@@ -15,6 +15,7 @@ import client/internal/ffi_os
 import client/peer_mail
 import client/project_records
 import client/project_repo
+import client/projectseam
 import client/worktrees
 import core/json
 import gleam/dict
@@ -1689,6 +1690,43 @@ pub fn a_crashed_actor_is_rebuilt_from_its_ledger_under_a_fresh_handle_test() {
     poll_until(fn() {
       list.contains(drain(rig.seen), Started(first_key("t-c")))
     })
+}
+
+// A session built before the crash keeps its seat, and the seat reaches the
+// restarted actor: the feed looks the handle up on every call, so a resident
+// worker's scanner does not talk to the dead one.
+pub fn a_seat_built_before_a_crash_reaches_the_restarted_actor_test() {
+  let rig = rig("crash-seat")
+  let assert Ok(book) = project_book.start() as "the book starts"
+  let assert Ok(old) = project_book.launch(book, rig.config)
+    as "the actor starts"
+  let feed = projectseam.feed(fn() { project_book.get(book, "p1") }, "w-1")
+  assert result.is_ok(feed.cursor())
+
+  crash(old)
+  let assert Ok(fresh) = replaced(book, old) as "the actor was started again"
+  assert fresh != old
+  let assert Ok(Nil) = poll_until(fn() { result.is_ok(feed.cursor()) })
+}
+
+// The router's pin is applied by boot, so an actor the table starts again is
+// pinned as the first one was, and nothing is sent after the launch.
+pub fn a_restarted_actor_asks_for_the_router_pin_at_boot_test() {
+  let rig = rig("crash-pin")
+  let asked = process.new_subject()
+  let ports =
+    project_host.Ports(..rig.config.ports(), router_pin: fn() {
+      process.send(asked, Nil)
+      Some(#("sha256:one", "profile:default model:a"))
+    })
+  let config = project_host.Config(..rig.config, ports: fn() { ports })
+  let assert Ok(book) = project_book.start() as "the book starts"
+  let assert Ok(old) = project_book.launch(book, config) as "the actor starts"
+  let assert Ok(Nil) = process.receive(asked, 2000) as "the first boot asks"
+
+  crash(old)
+  let assert Ok(_) = replaced(book, old) as "the actor was started again"
+  let assert Ok(Nil) = process.receive(asked, 2000) as "the restart asks"
 }
 
 // A project whose actor keeps crashing is restarted up to its budget and then
