@@ -402,13 +402,11 @@ fn crashed(
   }
 }
 
-/// How long the restart task may run, a backstop over the actor's own ten
-/// second initialiser.
-const restart_deadline_ms = 30_000
-
 /// Starts the actor again in a task of its own, from the same `Config`. The
 /// replay inside the start can take seconds and the table never waits, so the
-/// task answers with a message.
+/// task answers with a message. The task has no deadline of its own: the start
+/// is bounded by the actor's ten second initialiser, and a task killed
+/// mid-call would send no answer and leave a running actor nobody holds.
 fn restart(table: Table, config: project_host.Config) -> Nil {
   let inbox = table.inbox
   let actors = table.actors
@@ -426,7 +424,6 @@ fn restart(table: Table, config: project_host.Config) -> Nil {
         Ok(Nil)
       },
     ])
-    |> weft.deadline(restart_deadline_ms)
     |> weft.start_witnessed
   Nil
 }
