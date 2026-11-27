@@ -109,6 +109,7 @@ type Message {
     reply: Subject(Result(model.Mandate, Nil)),
   )
   SessionEnded(session: String, why: String)
+  Stop(reply: Subject(Nil))
   ActorDown(down: process.Down)
   Restarted(config: project_host.Config, pid: Pid, handle: Handle)
   RestartFailed(project: String, reason: String)
@@ -281,6 +282,13 @@ fn handle(table: Table, message: Message) -> actor.Next(Table, Message) {
       actor.continue(table)
     }
 
+    // The table ends normally, and with it every monitor it held, so nothing it
+    // watched is started again.
+    Stop(reply) -> {
+      process.send(reply, Nil)
+      actor.stop()
+    }
+
     // A watched actor ended. Only the process the table holds for a project
     // counts, so the end of an actor it already replaced changes nothing.
     ActorDown(process.ProcessDown(pid: pid, reason: reason, ..)) ->
@@ -447,6 +455,22 @@ fn forget(table: Table, project: String) -> Table {
 // pair cannot collide with another pair.
 fn mandate_key(project: String, ticket: String) -> String {
   project <> "/" <> ticket
+}
+
+/// Ends the table and returns once it has, so that an actor ended after this
+/// is not started again. A test that simulates a daemon's death by killing its
+/// project actors calls it first: a real daemon's table dies with the daemon,
+/// and one that outlived its actors would restart them under a ledger the next
+/// daemon has already opened.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_book.stop(book)
+/// ```
+pub fn stop(book: Book) -> Nil {
+  call.try_call(book.inbox, waiting: 2000, sending: Stop)
+  |> result.unwrap(Nil)
 }
 
 /// Records a running project's handle, replacing an earlier one.

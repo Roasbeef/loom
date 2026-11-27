@@ -635,7 +635,11 @@ fn boot(state: String, seen: Subject(Seen)) -> Daemon {
 // goes, and so do the project actors, which an operating-system process would
 // have taken with it.
 fn stop(daemon: Daemon) -> Nil {
-  list.each(project_book.all(daemon.env.book), fn(handle) {
+  // A daemon that dies takes its table with it. Ending the table first keeps
+  // it from starting the killed actors again beside the next daemon.
+  let handles = project_book.all(daemon.env.book)
+  project_book.stop(daemon.env.book)
+  list.each(handles, fn(handle) {
     case process.subject_owner(handle.commands) {
       Ok(pid) -> {
         process.unlink(pid)
