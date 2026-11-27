@@ -34,6 +34,7 @@ import storage/project_ledger
 import support/project_ports
 import support/project_rig
 import support/worktree_rig
+import telemetry/log
 import tools/project as tools
 import weft/poll
 
@@ -1618,4 +1619,132 @@ pub fn a_worker_and_the_router_come_back_once_the_lease_runs_out_test() {
   stop(handle)
   let assert Ok(third) = project_host.start(rig.config) as "the actor restarts"
   assert !string.contains(board_json(third), failed_stage)
+}
+
+// --- a crashed actor -------------------------------------------------------------------
+
+// Kills the actor's process the way a fault in it would, without a normal exit.
+fn crash(handle: project_host.Handle) -> Nil {
+  let assert Ok(pid) = process.subject_owner(handle.commands)
+    as "the actor has an owner"
+  process.kill(pid)
+}
+
+// Waits until the table holds a handle other than `old` for the project.
+fn replaced(
+  book: project_book.Book,
+  old: project_host.Handle,
+) -> Result(project_host.Handle, Nil) {
+  case
+    poll.until(within: 10_000, every: 25, attempt: fn() {
+      case project_book.get(book, "p1") {
+        Ok(found) ->
+          case found == old {
+            True -> poll.Retry
+            False -> poll.Done(found)
+          }
+        Error(Nil) -> poll.Retry
+      }
+    })
+  {
+    poll.Answered(found) -> Ok(found)
+    poll.Expired | poll.Failed(_) -> Error(Nil)
+  }
+}
+
+// A crashed actor is rebuilt from its ledger under the same project name. The
+// board is the one it replayed, no worker is started a second time, the dead
+// handle answers at once instead of after the ask's ten seconds, and a ticket
+// that was still queued starts when a slot frees.
+pub fn a_crashed_actor_is_rebuilt_from_its_ledger_under_a_fresh_handle_test() {
+  let rig = rig("crash-rebuild")
+  let config = project_host.Config(..rig.config, max_workers: 1, tick_ms: 100)
+  let assert Ok(book) = project_book.start() as "the book starts"
+  let assert Ok(old) = project_book.launch(book, config) as "the actor starts"
+  let assert Ok(_) = project_host.post(old, "a", "fix a")
+  let assert Ok(_) = project_host.post(old, "b", "fix b")
+  let assert Ok(_) = project_host.post(old, "c", "fix c")
+  let assert Ok([tools.Applied]) = project_host.route(old, [accept("a")])
+  let assert Ok([tools.Applied]) = project_host.route(old, [accept("b")])
+  let assert Ok([tools.Applied]) = project_host.route(old, [accept("c")])
+  let before = board_json(old)
+  assert !list.contains(drain(rig.seen), Started(first_key("t-c")))
+
+  // The dead handle fails fast, well inside the ask's ten seconds.
+  let began = ffi_os.system_time_ms()
+  crash(old)
+  let assert Ok(Nil) =
+    poll_until(fn() { result.is_error(project_host.board(old, 0)) })
+  assert ffi_os.system_time_ms() - began < 5000
+
+  // The table hands out a new handle whose board is the replayed one.
+  let assert Ok(fresh) = replaced(book, old) as "the actor was started again"
+  assert board_json(fresh) == before
+  assert !list.contains(drain(rig.seen), Started(first_key("t-a")))
+
+  // The queued ticket still progresses once the restarted actor hears that a
+  // worker's session is gone.
+  project_host.session_gone(fresh, "session-" <> first_key("t-a"), "it died")
+  let assert Ok(Nil) =
+    poll_until(fn() {
+      list.contains(drain(rig.seen), Started(first_key("t-c")))
+    })
+}
+
+// A project whose actor keeps crashing is restarted up to its budget and then
+// left stopped: its handle leaves the table, so callers are told at once, and
+// the next launch starts it afresh.
+pub fn a_project_that_keeps_crashing_is_given_up_and_can_be_launched_again_test() {
+  let rig = rig("crash-loop")
+  let assert Ok(book) =
+    project_book.start_with(
+      log.discard(),
+      project_book.Restarts(budget: 1, window_ms: 600_000),
+    )
+    as "the book starts"
+  let assert Ok(first) = project_book.launch(book, rig.config)
+    as "the actor starts"
+  crash(first)
+  let assert Ok(second) = replaced(book, first)
+    as "the first crash is restarted"
+
+  // The second crash in the window spends the budget.
+  crash(second)
+  let assert Ok(Nil) =
+    poll_until(fn() { project_book.get(book, "p1") == Error(Nil) })
+  assert result.is_error(project_host.board(second, 0))
+  assert project_book.all(book) == []
+
+  // A person's next request starts it again, with an empty history.
+  let assert Ok(third) = project_book.launch(book, rig.config)
+    as "the actor launches again"
+  assert result.is_ok(project_host.board(third, 0))
+  assert project_book.get(book, "p1") == Ok(third)
+}
+
+// A worker session that ends while the actor is still starting it, before its
+// binding is recorded, is not lost: the end bell reaches the actor as a message
+// that waits behind the turn that binds, so the assignment fails with the
+// bell's reason and frees its slot.
+pub fn a_session_that_dies_before_it_is_bound_fails_its_assignment_test() {
+  let rig = rig("dies-unbound")
+  let assert Ok(book) = project_book.start() as "the book starts"
+  let ports =
+    project_host.Ports(
+      ..rig.config.ports(),
+      start_session: fn(request: project_host.StartRequest) {
+        let session = "session-" <> request.key
+        project_book.session_ended(book, session, "the session died on start")
+        Ok(session)
+      },
+    )
+  let config = project_host.Config(..rig.config, ports: fn() { ports })
+  let assert Ok(handle) = project_book.launch(book, config)
+    as "the actor starts"
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let assert Ok([tools.Applied]) = project_host.route(handle, [accept("a")])
+
+  let assert Ok(Nil) =
+    poll_until(fn() { string.contains(board_json(handle), failed_stage) })
+  assert string.contains(board_json(handle), "the session died on start")
 }
