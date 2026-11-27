@@ -1085,10 +1085,11 @@ pub fn seat(
     Some(project) -> {
       use Nil <- result.try(sound_workspace(registry, standing, session))
 
-      // The project's handle carries the session's tools. The session may
-      // outlive the actor, so the seat holds a lookup and not the handle; only
-      // the workspace, which never changes, is read now.
+      // The session may outlive the actor, so the seat holds a lookup and not
+      // the handle; only the workspace, which never changes, is read now.
       let find = fn() { project_book.get(book, project) }
+
+      // A project that is not running has no tools to carry, so no seat.
       case find() {
         Ok(handle) -> {
           use jail <- result.map(jail_of(book, standing, owner))
