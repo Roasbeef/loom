@@ -11717,7 +11717,15 @@ ordinary top-level worker session per ticket assignment
   build), that the builder reads, and the
   `factory_supervisor` (temporary children) every actor is started under
   (`launch`), so a control handler that ends abnormally cannot take a project's
-  only ledger writer with it. A worker's
+  only ledger writer with it. The table also monitors each launched actor: a
+  crash starts a new one from the same `Config` in a weft task (boot replays the
+  ledger, so nothing is lost), the stale handle stays until the new one replaces
+  it, and more than `Restarts.budget` (3) crashes in `window_ms` (5 minutes), or
+  a restart that fails, gives the project up with a `project.actor_given_up`
+  error and no handle; `shutdown` is not a crash and `project_book.stop` ends
+  the table. The seat a session is built with holds a `projectseam.Finder`
+  (a table lookup per call), not a handle, and `Ports.router_pin` is applied by
+  boot. A worker's
   memory domain stays its own clone's: `domain.Scope` has only `WorkspacePrivate`
   and `SessionOnly`, and the id derives from the canonical workspace path.
 - `client/projectseam` fills `tools/project`'s closures over the actor. `serve.Settings`

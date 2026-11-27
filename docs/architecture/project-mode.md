@@ -97,8 +97,7 @@ sequenceDiagram
         else replayed
             Host->>Host: rearm_router_clock, recover_interrupted, queue_reopens
             Host->>Book: remember_mandates
-            Host->>Host: configure_rules, perform_due
-            Start->>Host: pin_router(prompt digest, model)
+            Host->>Host: configure_rules, pin_router_at_boot, perform_due
             Start->>Reg: open router, reopen each live worker
             opt manager.Catalogue(Missing) for a worker
                 Start->>Host: session_gone
@@ -113,7 +112,7 @@ The opens at the end of boot are one try each, and a session file can refuse the
 
 ## A crashed actor
 
-`project_book` starts each actor as a `Temporary` child of its factory supervisor and monitors it. A crash is therefore not the supervisor's to handle: a supervisor that gave up on a crash-looping child would end and, being linked to the daemon, take the daemon with it. The table decides instead, one project at a time. A project's state is its ledger, so a crashed actor is rebuilt by starting a new one from the same `Config`: `boot` replays the events, queues a `reopen` row for the router and each session that holds a slot, and performs what was left due. The table starts it in a weft task, because the replay can take seconds and the table never waits on an actor, and replaces the handle when the new actor answers. Until then the stale handle stays, so a caller in the gap asks a dead address and is told so at once (the ask monitors it), and no request can start a second writer on the ledger.
+`project_book` starts each actor as a `Temporary` child of its factory supervisor and monitors it. A crash is therefore not the supervisor's to handle: a supervisor that gave up on a crash-looping child would end and, being linked to the daemon, take the daemon with it. The table decides instead, one project at a time. A project's state is its ledger, so a crashed actor is rebuilt by starting a new one from the same `Config`: `boot` replays the events, queues a `reopen` row for the router and each session that holds a slot, and performs what was left due. The router pin is applied by `boot` (`Ports.router_pin`), so a restarted actor is pinned as the first one was. A session's seat holds a lookup in the table and not a handle (`projectseam.Finder`), so a resident router or worker reaches the new actor, and a call made while the project is not running is refused as unavailable. The table starts it in a weft task, because the replay can take seconds and the table never waits on an actor, and replaces the handle when the new actor answers. Until then the stale handle stays, so a caller in the gap asks a dead address and is told so at once (the ask monitors it), and no request can start a second writer on the ledger.
 
 A project that crashes more than `Restarts.budget` times (three) within `Restarts.window_ms` (five minutes), or whose restart fails because the ledger will not open or replay, is given up: the table logs `project.actor_given_up` at error level with the project and the reason, drops the handle, and the board reads the project as not running. The next boot, or the next request that starts the project, launches it afresh with an empty history. A worker session that ends while its project's actor is down is not lost either: its `reopen` row either opens it or fails the worker after the usual nine attempts.
 
@@ -541,7 +540,7 @@ Everything mutable in a project has one owning process, and every other process 
 Three rules follow from the table.
 
 - **The session builder can't call the actor.** The actor waits for a build when it starts or opens a worker, and the builder runs in the registry. So the builder reads the `Mandate` from the book, and the actor tells the book first.
-- **A timed-out `ask` says nothing about the outcome.** The caller sees "the project is not answering" after 10 s, and the actor may still commit the request. A repeat of a post with the same request id replies `Repeated`.
+- **A timed-out `ask` says nothing about the outcome.** The caller sees "the project is not answering" after 10 s, and the actor may still commit the request. A dead actor is different: `ask` monitors it, so the call fails at once. A repeat of a post with the same request id replies `Repeated`.
 - **A person's message can race a worker's rest.** A report sent by a worker whose assignment already rested is refused as stale, and the scanner creates the next assignment.
 
 ## Known gaps
