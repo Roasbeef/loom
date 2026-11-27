@@ -15,7 +15,7 @@ flowchart TB
     end
 
     subgraph Book["project_book"]
-        Table["table actor<br/>handles, mandates"]
+        Table["table actor<br/>handles, mandates, crash history"]
         Sup["factory_supervisor<br/>restart Temporary"]
     end
 
@@ -110,6 +110,14 @@ sequenceDiagram
 Mandates reach the book before `perform_due` because performing can start or open a worker, and that worker's builder runs in the registry while the actor waits for it, so it can't ask the actor. `pin_router` writes nothing when the digest and model are unchanged, and a change returns any `auto` rule to `observe` in that same event.
 
 The opens at the end of boot are one try each, and a session file can refuse them. A daemon killed with `kill -9` runs no release, so its writer lease on each session file lasts until it expires (60 seconds from the last renewal), and a daemon restarted inside that window is refused with `lease_held`. A second live daemon is refused the same way for as long as it lives, and nothing here weakens that. `queue_reopens` therefore writes a `reopen` row for the router and one for each session that holds a slot, due after the first tick, which is when the project's handle is in the table and a session builder can find it. The row calls `open_session`, which waits for the open to settle (`project_start.open_and_wait`) so that a refusal comes back with the registry's own words. A refusal defers the row under the usual back-off, and the ninth failure, about three minutes in, is final. A worker is then failed with `the worker's session did not reopen after 9 attempts: <reason>`, and the router, which the next offer opens on demand, is logged. A `reopen` row for a session whose assignment has since ended is settled without opening it. The `recover` row for the restart note goes through the same open and has the same nine attempts, so the note reaches the worker as soon as the lease is gone, with nobody to ask.
+
+## A crashed actor
+
+`project_book` starts each actor as a `Temporary` child of its factory supervisor and monitors it. A crash is therefore not the supervisor's to handle: a supervisor that gave up on a crash-looping child would end and, being linked to the daemon, take the daemon with it. The table decides instead, one project at a time. A project's state is its ledger, so a crashed actor is rebuilt by starting a new one from the same `Config`: `boot` replays the events, queues a `reopen` row for the router and each session that holds a slot, and performs what was left due. The table starts it in a weft task, because the replay can take seconds and the table never waits on an actor, and replaces the handle when the new actor answers. Until then the stale handle stays, so a caller in the gap asks a dead address and is told so at once (the ask monitors it), and no request can start a second writer on the ledger.
+
+A project that crashes more than `Restarts.budget` times (three) within `Restarts.window_ms` (five minutes), or whose restart fails because the ledger will not open or replay, is given up: the table logs `project.actor_given_up` at error level with the project and the reason, drops the handle, and the board reads the project as not running. The next boot, or the next request that starts the project, launches it afresh with an empty history. A worker session that ends while its project's actor is down is not lost either: its `reopen` row either opens it or fails the worker after the usual nine attempts.
+
+A session that ends between `create_scoped` returning and `SessionBound` being recorded is noticed without a further mechanism. `start_session` runs inside one actor turn, so the registry's end bell, which reaches the actor as a `SessionGone` message, waits in the mailbox until the turn has bound the session and marked it live, and then fails the assignment with the bell's reason (`a_session_that_dies_before_it_is_bound_fails_its_assignment_test`).
 
 ## Commit, then perform
 
@@ -540,8 +548,6 @@ Three rules follow from the table.
 
 This document rests on four reader summaries against `be5a7b58e`. Its constants were checked by grep, and its flows were spot-checked and not re-derived line by line.
 
-- A session that dies between `create_scoped` returning and `SessionBound` being recorded rings before the assignment is bound, so that assignment looks running.
-- `project_book` starts actors with restart `Temporary`, so a crashed project actor isn't restarted, and its stale `Handle` stays until the next boot or `Put`. Calls then fail after the 10 s `ask` wait.
 - `project_settings` parses `token_ceiling`, and no reader found a consumer of it. The engine handles `CeilingChanged`, and nothing in the daemon emits it, so the ceiling never engages outside tests.
 - A router's `clarify` or `decline` reply to an inferred trigger is posted to that trigger's GitHub thread when publishing is on. Its text is the router's, which has read the stranger's text, and `reply_body` removes `@ < > #` and invisible characters and nothing else, so it can carry a link. It goes to one thread, under the owner's account, and is limited by the router's tools (`project_read`, `reply`, `route`).
 - The check runner's policy has `readable_roots ["/"]`, with the state-root masks and each project's `host.git`, `ledger.db` and its SQLite side files masked (`protecting_project_files`). Worker-authored code in a check can still read what is not masked, such as the other clones, and up to 4000 characters of its failing output go back to the worker. Like `protecting_projects`, the mask covers what exists when the check starts.
