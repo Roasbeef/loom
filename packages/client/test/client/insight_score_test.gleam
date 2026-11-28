@@ -4,6 +4,7 @@
 //// printed first.
 
 import client/insight/answer
+import client/insight/jev_request
 import client/insight/score
 import evalstat/verdict
 import gleam/float
@@ -186,4 +187,117 @@ pub fn unmarked_and_crowded_sessions_are_listed_above_the_verdict_test() {
   assert unmarked == "Sessions with no open-first row: 1 (sessions 1)"
   assert crowded == "Sessions with 6 or more open-first rows: 1 (sessions 3)"
   assert string.starts_with(verdict_line, "Verdict: ")
+}
+
+// A Jev run that puts the given rows first, in the order given.
+fn jev_run(order: List(Int)) -> score.JevRun {
+  score.JevRun(
+    order:,
+    model: "jev-1.14.0",
+    input_tokens: 2000,
+    output_tokens: 8,
+    latency_ms: 200,
+    cap: jev_request.Whole,
+  )
+}
+
+pub fn jev_hits_count_open_first_rows_in_its_top_three_test() {
+  let rows = score.rank(8, [], [2, 4, 7])
+
+  assert score.jev_hits(rows, jev_run([7, 4, 2, 1, 3, 5, 6, 8])) == 3
+  assert score.jev_hits(rows, jev_run([1, 2, 5, 3, 4, 7, 6, 8])) == 1
+  assert score.jev_hits(rows, jev_run([1, 3, 5, 2, 4, 7, 6, 8])) == 0
+
+  // A row Jev was not asked about is not in its order, so it cannot score.
+  assert score.jev_hits(rows, jev_run([2])) == 1
+  assert score.jev_hits(rows, jev_run([])) == 0
+}
+
+// The thirty sessions of `judged_sessions`, where Jev finds the buried
+// seventh row in the twelve that have one and keeps the classifier's order
+// in the rest, so its newest-first top three is untouched there.
+fn compared_sessions() -> List(score.Compared) {
+  list.index_map(judged_sessions(), fn(judged, index) {
+    let order = case index {
+      index if index < 12 -> [7, 1, 2, 3, 4, 5, 6, 8]
+      _ -> [1, 2, 3, 4, 5, 6, 7, 8]
+    }
+
+    score.Compared(judged:, jev: Ok(jev_run(order)))
+  })
+}
+
+pub fn the_report_has_a_jev_column_beside_the_other_two_test() {
+  let report = score.compare(compared_sessions())
+  let assert verdict.Improved(effect:, ..) = report.jev_verdict
+
+  assert float.loosely_equals(effect, 12.0 /. 30.0, tolerating: 0.001)
+  let text = score.render(report, [])
+  assert string.contains(text, "Jev verdict, over 30 of 30 sessions: Improved")
+  assert string.contains(text, "The Jev order beat newest first.")
+  assert string.contains(
+    text,
+    "Sessions with an open-first row in Jev's top three: 30",
+  )
+  assert string.contains(
+    text,
+    "Jev input tokens 60000, output tokens 240; latency per session: mean 200 ms, slowest 200 ms",
+  )
+  assert string.contains(text, "Jev requests capped: 0 (0 by the row limit")
+  assert string.contains(
+    text,
+    "- session-0: 0 / 1 / 1 (2000 in, 8 out, 200 ms)",
+  )
+}
+
+pub fn a_session_jev_did_not_answer_reads_unavailable_and_the_rest_stands_test() {
+  let sessions =
+    list.index_map(compared_sessions(), fn(each, index) {
+      case index < 10 {
+        True -> score.Compared(..each, jev: Error("Unavailable"))
+        False -> each
+      }
+    })
+  let report = score.compare(sessions)
+  let text = score.render(report, [])
+
+  assert string.contains(text, "Jev verdict, over 20 of 30 sessions: ")
+  assert string.contains(text, "Jev unavailable for: Unavailable")
+  assert string.contains(text, "- session-0: 0 / 1 / unavailable (Unavailable)")
+
+  // The model's verdict is the same as with no Jev at all.
+  assert report.verdict == score.report(judged_sessions()).verdict
+}
+
+pub fn with_no_jev_answers_the_column_says_unavailable_and_nothing_else_moves_test() {
+  let sessions =
+    list.map(judged_sessions(), fn(judged) {
+      score.Compared(judged:, jev: Error("no Jev record"))
+    })
+  let text = score.render(score.compare(sessions), [])
+  let plain = score.render(score.report(judged_sessions()), [])
+
+  assert string.contains(text, "Jev: unavailable (no Jev record).")
+  assert !string.contains(text, "Jev verdict")
+  assert string.contains(text, "Verdict: Improved")
+  assert string.contains(text, "Minimum detectable effect: ")
+
+  // `report` is the same comparison with Jev not run.
+  assert score.report(judged_sessions()).verdict
+    == score.compare(sessions).verdict
+  assert string.contains(plain, "Jev: unavailable (not run).")
+}
+
+pub fn jev_is_scored_against_newest_first_over_the_sessions_it_answered_test() {
+  let outcome =
+    score.judge_compared(score.Compared(
+      score.Judged("s", score.rank(8, [], [7])),
+      Ok(jev_run([7, 1, 2])),
+    ))
+  let assert Ok(scored) = outcome.jev
+
+  assert outcome.baseline_hits == 0
+  assert scored.hits == 1
+  assert list.length(score.jev_trials(outcome)) == 2
+  assert score.jev_trials(score.judge_session(score.Judged("s", []))) == []
 }
