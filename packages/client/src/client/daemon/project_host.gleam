@@ -169,6 +169,11 @@ pub type Ports {
     /// A client with no key answers every request with `NoKey`, so the pass
     /// costs a project with no key nothing but the fallback line.
     jev: transport.Client,
+    /// The router's prompt revision and model, as `pin_router` takes them, or
+    /// none for a test that pins by hand. Boot applies it on every start, so an
+    /// actor the table starts again after a crash is pinned as the first one
+    /// was: in `jev` mode the pin is held in memory only.
+    router_pin: fn() -> Option(#(String, String)),
     /// Where the actor reports.
     logger: Logger,
   )
@@ -1128,14 +1133,27 @@ fn boot(config: Config, inbox: Subject(Message)) -> Result(Host, String) {
   Ok(
     perform_due(
       queue_template(
-        configure_rules(
-          remember_mandates(
-            queue_reopens(recover_interrupted(rearm_router_clock(replayed))),
+        pin_router_at_boot(
+          configure_rules(
+            remember_mandates(
+              queue_reopens(recover_interrupted(rearm_router_clock(replayed))),
+            ),
           ),
         ),
       ),
     ),
   )
+}
+
+/// Applies the router's pin the daemon computes, once the rules are set. The
+/// pin used to arrive as a message after the first start, which a restart after
+/// a crash never sent, and in `jev` mode it lives only in memory.
+fn pin_router_at_boot(host: Host) -> Host {
+  case host.ports.router_pin() {
+    Some(#(prompt_revision, router_model)) ->
+      router_pinned(host, prompt_revision, router_model)
+    None -> host
+  }
 }
 
 /// Settles where the template stands once the ledger is replayed, and queues a

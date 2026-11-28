@@ -338,24 +338,18 @@ pub fn ensure_running(
           ports: fn() { ports_for(env, project) },
         ),
       )
-      |> result.map(fn(started) {
-        pin_router(env, project, started)
-        started
-      })
   }
 }
 
-/// Tells a project's actor which router prompt and model it runs, so a verdict
-/// can be pinned to them. A prompt revision is the digest of the router's pack.
-/// The model is the one the router's registration names, by profile and model
-/// key, because the model a `[roles]` chain resolves to is chosen when the
-/// session opens and is not visible here. A change to that chain alone does not
-/// move this pin, and the verdict's words say what it is pinned to.
-fn pin_router(
-  env: Env,
-  project: catalogue.Project,
-  started: project_host.Handle,
-) -> Nil {
+/// The router prompt and model a project's actor runs, so a verdict can be
+/// pinned to them. The actor asks for it each time it starts, a restart after
+/// a crash included, because the pin is held in memory. A prompt revision is
+/// the digest of the router's pack. The model is the one the router's
+/// registration names, by profile and model key, because the model a `[roles]`
+/// chain resolves to is chosen when the session opens and is not visible here.
+/// A change to that chain alone does not move this pin, and the verdict's words
+/// say what it is pinned to.
+fn router_pin_of(env: Env, project: catalogue.Project) -> #(String, String) {
   let revision =
     crypto.hash(crypto.Sha256, bit_array.from_string(project_packs.router()))
     |> bit_array.base16_encode
@@ -372,7 +366,7 @@ fn pin_router(
     Error(_) -> "unknown"
   }
 
-  project_host.pin_router(started, "sha256:" <> revision, router_model)
+  #("sha256:" <> revision, router_model)
 }
 
 /// Opens the project's router session. The request key reserves the session
@@ -505,6 +499,7 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     gh_runner: fn() { project_poller.runner(project_publish.tools()) },
     remote_url: fn() { option.from_result(project_repo.pinned_url(layout)) },
     jev: env.jev,
+    router_pin: fn() { Some(router_pin_of(env, project)) },
     logger: env.logger,
   )
 }
@@ -1090,15 +1085,19 @@ pub fn seat(
     Some(project) -> {
       use Nil <- result.try(sound_workspace(registry, standing, session))
 
-      // The project's handle is what carries the session's tools.
-      case project_book.get(book, project) {
+      // The session may outlive the actor, so the seat holds a lookup and not
+      // the handle; only the workspace, which never changes, is read now.
+      let find = fn() { project_book.get(book, project) }
+
+      // A project that is not running has no tools to carry, so no seat.
+      case find() {
         Ok(handle) -> {
           use jail <- result.map(jail_of(book, standing, owner))
           Some(project_standing.Seat(
             standing:,
-            seam: projectseam.seam(handle, session),
-            feed: scan_feed(standing, handle, session),
-            run_ended: router_signal(standing, handle),
+            seam: projectseam.seam(find, handle.router_session, session),
+            feed: scan_feed(standing, find, session),
+            run_ended: router_signal(standing, find),
             workspace: handle.workspace,
             jail:,
           ))
@@ -1164,12 +1163,17 @@ fn sound_workspace(
 /// current batch from the late end of an earlier one.
 fn router_signal(
   standing: project_standing.Standing,
-  handle: project_host.Handle,
+  find: projectseam.Finder,
 ) -> Option(fn() -> Nil) {
   case standing {
     project_standing.Router(..) ->
       Some(fn() {
-        project_host.router_run_ended(handle, ffi_os.system_time_ms())
+        // A project that is not running has no batch for the end to settle.
+        case find() {
+          Ok(handle) ->
+            project_host.router_run_ended(handle, ffi_os.system_time_ms())
+          Error(Nil) -> Nil
+        }
       })
     project_standing.Worker(..) | project_standing.Ordinary -> None
   }
@@ -1215,11 +1219,11 @@ pub fn standings(
 /// project's at all.
 fn scan_feed(
   standing: project_standing.Standing,
-  handle: project_host.Handle,
+  find: projectseam.Finder,
   session: String,
 ) -> Option(project_scan.Feed) {
   case standing {
-    project_standing.Worker(..) -> Some(projectseam.feed(handle, session))
+    project_standing.Worker(..) -> Some(projectseam.feed(find, session))
     project_standing.Router(..) | project_standing.Ordinary -> None
   }
 }

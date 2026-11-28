@@ -259,7 +259,7 @@ fn supervise(
   runtime: api.Runtime,
   scanner: address.Address(writer.Event),
 ) -> Result(process.Pid, String) {
-  let real = projectseam.feed(handle, worker)
+  let real = projectseam.feed(fn() { Ok(handle) }, worker)
   let feed = case memory {
     Remembers -> real
     Forgets -> project_scan.Feed(..real, cursor: fn() { Ok(None) })

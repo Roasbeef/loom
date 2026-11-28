@@ -3554,7 +3554,10 @@ pub fn prepare_startup(
 
   // The project book is a running table, so only startup creates it; staged
   // validation reads the same numbers and starts nothing.
-  use project_table <- result.try(project_book.start())
+  use project_table <- result.try(project_book.start_with(
+    logger,
+    project_book.default_restarts,
+  ))
 
   // The registry of untrusted links is a running process too, so only startup
   // creates it. It starts empty, and `start_untrusted` fills it.

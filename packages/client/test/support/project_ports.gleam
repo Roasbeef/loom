@@ -51,6 +51,7 @@ pub fn inert() -> project_host.Ports {
     gh_runner: fn() { None },
     remote_url: fn() { None },
     jev: transport.client_with(None, 3000, fn(_, _, _) { Error("no network") }),
+    router_pin: fn() { None },
     logger: log.discard(),
   )
 }
