@@ -273,6 +273,10 @@ pub type Board {
     /// Whether the router has a batch out, or none from a daemon that predates
     /// the read.
     router: Option(Router),
+    /// What the daemon has asked of Jev since it started, or none from a daemon
+    /// that predates the count, one whose client is not metered, or a board page
+    /// after the first.
+    jev: Option(JevUse),
     /// What each source said about itself, such as why it is not being read or
     /// when a rate limit ends, in the order sent. A source with nothing to say
     /// adds none, so an empty list means every source is reading normally.
@@ -307,6 +311,28 @@ pub type Decision {
     reason: Option(String),
     /// Why Jev left the trigger to the router, for a router decision after Jev.
     fallback: Option(String),
+  )
+}
+
+/// What the daemon has asked of Jev since it started. Every field is a count
+/// the daemon kept, and an absent or malformed one is zero.
+pub type JevUse {
+  JevUse(
+    /// Requests sent to the service.
+    requests: Int,
+    /// Of those, the ones that got a valid answer.
+    answered: Int,
+    /// Of those, the ones that failed to get a usable reply.
+    unreachable: Int,
+    /// Of those, the ones whose reply was refused as invalid.
+    malformed: Int,
+    /// Milliseconds spent in all the requests sent.
+    elapsed_ms: Int,
+    /// Input tokens billed.
+    input_tokens: Int,
+    /// Triggers left to the model router, by the daemon's reason word, in the
+    /// order sent.
+    fallbacks: List(#(String, Int)),
   )
 }
 
@@ -1187,6 +1213,7 @@ fn board_of(fields: List(#(String, JsonValue))) -> Result(Board, String) {
         would: rows_in(fields, "would_have_done", would_row),
         decisions: rows_in(fields, "decisions", decision_row),
         router: router_in(fields),
+        jev: jev_in(fields),
         rules: rules_in(fields),
         notes: notes_in(fields),
       ))
@@ -1552,6 +1579,90 @@ fn router_in(fields: List(#(String, JsonValue))) -> Option(Router) {
       ))
     Ok(_) | Error(Nil) -> None
   }
+}
+
+/// The daemon's Jev counts, when the board carries them.
+fn jev_in(fields: List(#(String, JsonValue))) -> Option(JevUse) {
+  case list.key_find(fields, "jev") {
+    Ok(json.Object(inner)) ->
+      Some(JevUse(
+        requests: count_in(inner, "requests"),
+        answered: count_in(inner, "answered"),
+        unreachable: count_in(inner, "unreachable"),
+        malformed: count_in(inner, "malformed"),
+        elapsed_ms: count_in(inner, "elapsed_ms"),
+        input_tokens: count_in(inner, "input_tokens"),
+        fallbacks: fallbacks_in(inner),
+      ))
+    Ok(_) | Error(Nil) -> None
+  }
+}
+
+/// A count field, or zero when it is absent, not an integer or negative.
+fn count_in(fields: List(#(String, JsonValue)), key: String) -> Int {
+  int.max(0, option.unwrap(int_in(fields, key), 0))
+}
+
+/// The fallback counts by reason, in the order sent. A reason that is not a
+/// count is left out, and each word is made safe to draw.
+fn fallbacks_in(fields: List(#(String, JsonValue))) -> List(#(String, Int)) {
+  case list.key_find(fields, "fallbacks") {
+    Ok(json.Object(reasons)) ->
+      list.filter_map(reasons, fn(entry) {
+        case entry.1 {
+          json.Int(number) if number > 0 ->
+            Ok(#(text_hygiene.single_line(entry.0), number))
+          _ -> Error(Nil)
+        }
+      })
+    Ok(_) | Error(Nil) -> []
+  }
+}
+
+/// Jev's counts in a sentence: how many requests, how many failed, the average
+/// time and the input tokens billed, and then the triggers it left to the
+/// router with the reason for each. These are since the daemon started.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let seen = project_board.JevUse(2, 1, 1, 0, 300, 90, [#("low_clarity", 3)])
+/// assert project_board.jev_words(seen)
+///   == "Jev since the daemon started: 2 requests, 1 failed, 150 ms each, 90 input tokens. Left to the router: low clarity 3."
+/// ```
+pub fn jev_words(seen: JevUse) -> String {
+  let failed = seen.unreachable + seen.malformed
+
+  // A daemon that has sent nothing has no average to claim.
+  let each = case seen.requests {
+    0 -> ""
+    sent -> ", " <> int.to_string(seen.elapsed_ms / sent) <> " ms each"
+  }
+
+  // The fallbacks are named only when there are some.
+  let left = case seen.fallbacks {
+    [] -> ""
+    reasons ->
+      " Left to the router: "
+      <> string.join(
+        list.map(reasons, fn(reason) {
+          string.replace(reason.0, "_", " ") <> " " <> int.to_string(reason.1)
+        }),
+        ", ",
+      )
+      <> "."
+  }
+
+  "Jev since the daemon started: "
+  <> int.to_string(seen.requests)
+  <> " requests, "
+  <> int.to_string(failed)
+  <> " failed"
+  <> each
+  <> ", "
+  <> int.to_string(seen.input_tokens)
+  <> " input tokens."
+  <> left
 }
 
 /// A decision in a sentence: what became of a trigger and who decided it. The
