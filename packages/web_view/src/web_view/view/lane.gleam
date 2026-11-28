@@ -732,6 +732,15 @@ fn timeline_row(
         ]
         Error(Nil) -> []
       },
+
+      // A person's message carries its author on a line above the words, so
+      // its gutter holds the time alone and the stylesheet hides the dot. The
+      // dot stays in the tree, as the row's first child, so no admitted path
+      // moves.
+      case piece {
+        turns.Prompt(..) -> [attribute.class("by-person")]
+        _ -> []
+      },
     ]),
     [
       html.span(
