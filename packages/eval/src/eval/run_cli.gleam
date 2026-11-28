@@ -142,6 +142,7 @@ pub fn base_settings(
     tools: catalog.default_tools(),
     advisor: None,
     project: None,
+    released: None,
   )
 }
 
