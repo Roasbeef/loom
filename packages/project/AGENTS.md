@@ -65,7 +65,10 @@ it is pinned for release.
   configured bar, and `still_offered` names the candidates the model router
   still receives. It sends nothing, holds no key and has no authority: a
   decision names a ticket the request listed, or new work, or a decline, or a
-  fallback, and `route.route` still checks it.
+  fallback, and `route.route` still checks it. `jev.Why` is routing's reason in
+  the ledger's words: `Unavailable`, `Invalid` and `NoKey` are the shared
+  client's `client/jev.Failure` converted by `client/project_jev_judge.why_of`,
+  so this package names no transport.
 - `project/jev_verdict` is what a live verdict over Jev reads from its trials:
   `health` counts how they ended (decided, abstained, failed), `sweep`
   redecides the recorded answers at each attach bar for coverage and agreement,

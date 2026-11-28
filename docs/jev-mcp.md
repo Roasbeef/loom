@@ -446,7 +446,31 @@ verification session was stopped, preserving the operator's existing sessions.
 Seatbelt filesystem and network enforcement were active, with the same
 explicit macOS resource and process-lifecycle limitations described above.
 
-Loom currently connects MCP servers over stdio. Jevelin and the standalone
-SDK also support HTTP transport, but that transport is not configured by
-Loom's `[mcp.<name>]` table. Resources and prompts remain separate features,
-tracked in [Gleam MCP issue #1](https://github.com/Roasbeef/gleam-mcp/issues/1).
+Loom connects an MCP server over stdio with `command`, as this guide does, or
+over streamable HTTP with `url` (`client/mcp/http.gleam`). A server that
+`jevelin-mcp` runs as a loopback HTTP listener
+(`JEV_MCP_TRANSPORT=http`, `JEV_MCP_TOKEN`) is configured like this:
+
+```toml
+[mcp.jev]
+url = "http://127.0.0.1:8000/mcp"
+auth = "bearer"
+api_key_env = "JEV_MCP_TOKEN"
+```
+
+With `auth = "bearer"` Loom sends `Authorization: Bearer <value of
+JEV_MCP_TOKEN>`, resolved from the same `[secrets]` store as any other key
+(see [`[mcp.<name>]`](configuration.md#mcpname)). That token admits the caller
+to `jevelin-mcp` and is not the Jev key: the key stays in the server's own
+environment, so no session runtime holds it. `jevelin-mcp` accepts only a
+loopback listener, so the URL is a `127.0.0.1` one.
+
+What this guide has not checked: that one running `jevelin-mcp` serves several
+Loom session runtimes at once. The server's README describes its HTTP mode as
+POST with request-scoped SSE and no initialization session, which is the shape
+that would allow it, but nobody has run two sessions against one listener, and
+the per-session memory saving that motivates it
+(`docs/review/daemon-resource-usage-2026-10-01.md`) is unmeasured for HTTP.
+Until that is run, treat the stdio `command` form above as the verified setup.
+Resources and prompts remain separate features, tracked in
+[Gleam MCP issue #1](https://github.com/Roasbeef/gleam-mcp/issues/1).

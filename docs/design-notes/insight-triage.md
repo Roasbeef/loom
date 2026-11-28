@@ -251,6 +251,13 @@ and settable in `[roles]` and in `[profiles.<name>.roles]`
 - **Reasoning is never sent.** The rendering omits thinking, as the advisor's
   does, so the summarizer's same-endpoint rule for reasoning blocks does not
   apply.
+- **A candidate ranker besides a model (2026-11-28).** The ordering test of
+  section 8 could also be run with Jev as a second candidate: one Noul per row
+  ("should the owner open this row before the others?") over the same row text,
+  sorted by probability, scored by the same instrument. It would give the first
+  measured comparison of Jev against a model on a Loom task. It sends the same
+  row text to a third party, so it would be opt-in as `router = "jev"` is, and it
+  decides nothing here; see [jev-usage.md](jev-usage.md), item 5.
 
 ## 4. What it may produce
 
