@@ -25,6 +25,11 @@
 ////    rules: no reasoning, and every block cut from the middle at the block
 ////    cap.
 ////
+//// `parts` is the same cut without the model's prompt around it: it returns
+//// the closing message and each row's title and window, for a candidate that
+//// frames the evidence its own way. `client/insight/jev_request` is the one
+//// caller, so Jev and the model read the same text for the same rows.
+////
 //// ## What the model is told
 ////
 //// The brief says the lane text is evidence and not orders, as the advisor's
@@ -107,16 +112,81 @@ pub fn build(
 ) -> Request {
   let ended = final_answer(lane)
   let fixed = fixed_part(ended, limits.block_bytes)
+  let shown =
+    shown_rows(lane, candidates, limits, ended, notes.byte_size(fixed))
+
+  Request(
+    prompt: fixed <> string.join(list.map(shown, text), "\n\n"),
+    rows: list.map(shown, fn(each) { each.candidate }),
+  )
+}
+
+/// One row of a request as its parts: the row, the title that names it, and
+/// the window of the lane around it.
+pub type Shown {
+  Shown(
+    /// The row asked about.
+    candidate: Candidate,
+    /// `Event <number> · <kind> · <head>`, which numbers the row from one.
+    title: String,
+    /// The row's own piece, marked, and the pieces within reach, each cut to
+    /// its share.
+    window: String,
+  )
+}
+
+/// The rows and the closing message of a request, as parts, for a caller that
+/// frames them its own way.
+///
+/// The rows are cut exactly as `build` cuts them: the newest `max_rows`, an
+/// equal share of what the request cap leaves, and windows within `reach`.
+/// `reserved` is the bytes the caller's own framing takes outside the rows and
+/// the closing message, which this function counts against the cap itself. The
+/// text is the model request's text, so two candidates compared on the same
+/// rows read the same evidence.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert request.parts([], [], request.standard, 0).1 == []
+/// ```
+pub fn parts(
+  lane: List(Piece),
+  candidates: List(Candidate),
+  limits: Limits,
+  reserved: Int,
+) -> #(String, List(Shown)) {
+  let ended = final_answer(lane)
+  let closing = closing_text(ended, limits.block_bytes)
+
+  #(
+    closing,
+    shown_rows(
+      lane,
+      candidates,
+      limits,
+      ended,
+      reserved + notes.byte_size(closing),
+    ),
+  )
+}
+
+/// Cuts the rows a request asks about and renders each, given the bytes of
+/// everything else in the request.
+fn shown_rows(
+  lane: List(Piece),
+  candidates: List(Candidate),
+  limits: Limits,
+  ended: Option(#(Int, String)),
+  fixed_bytes: Int,
+) -> List(Shown) {
   let wanted = list.take(candidates, limits.max_rows)
   let count = list.length(wanted)
 
   // Each event is followed by a blank line but the last, and that costs the
   // room too.
   let room =
-    limits.request_bytes
-    - notes.byte_size(fixed)
-    - separator_bytes
-    * int.max(0, count - 1)
+    limits.request_bytes - fixed_bytes - separator_bytes * int.max(0, count - 1)
   let each = room / int.max(1, count)
   let frame =
     Frame(
@@ -125,29 +195,36 @@ pub fn build(
       ended_at: option.map(ended, fn(held) { held.0 }),
       each:,
     )
-  let shown =
-    list.index_map(wanted, fn(candidate, index) {
-      #(candidate, event(frame, candidate, index + 1))
-    })
 
-  Request(
-    prompt: fixed <> string.join(list.map(shown, fn(event) { event.1 }), "\n\n"),
-    rows: list.map(shown, fn(event) { event.0 }),
-  )
+  list.index_map(wanted, fn(candidate, index) {
+    event(frame, candidate, index + 1)
+  })
+}
+
+/// A row as the text a prompt carries.
+fn text(shown: Shown) -> String {
+  shown.title <> "\n" <> shown.window
 }
 
 /// The instructions, and how the run ended.
 fn fixed_part(ended: Option(#(Int, String)), block_bytes: Int) -> String {
-  // A run with no assistant message still has an ending to describe.
+  brief
+  <> "\n\nHow the run ended:\n"
+  <> closing_text(ended, block_bytes)
+  <> "\n\nEvents:\n\n"
+}
+
+/// How the run ended, cut to a block. A run with no assistant message still
+/// has an ending to describe.
+fn closing_text(ended: Option(#(Int, String)), block_bytes: Int) -> String {
+  // A run that said nothing last is told as that, so the model is not left to
+  // read an empty ending as a message.
   let last = case ended {
     Some(#(_, text)) -> text
     None -> "The run ended with no assistant message."
   }
 
-  brief
-  <> "\n\nHow the run ended:\n"
-  <> advisorslice.middle_clip(last, block_bytes)
-  <> "\n\nEvents:\n\n"
+  advisorslice.middle_clip(last, block_bytes)
 }
 
 /// What the model is asked, and the format it must answer in.
@@ -214,7 +291,7 @@ const marker_bytes = 13
 
 /// One event as the model reads it: its number, its kind word and head, and
 /// its window.
-fn event(frame: Frame, candidate: Candidate, number: Int) -> String {
+fn event(frame: Frame, candidate: Candidate, number: Int) -> Shown {
   let title =
     "Event "
     <> int.to_string(number)
@@ -250,7 +327,11 @@ fn event(frame: Frame, candidate: Candidate, number: Int) -> String {
     _ -> { spare - own } / context
   }
 
-  title <> "\n" <> window(frame, candidate.at, from, last, own, around)
+  Shown(
+    candidate:,
+    title:,
+    window: window(frame, candidate.at, from, last, own, around),
+  )
 }
 
 /// The pieces from `from` to `last` as text, with the row's own marked. The
