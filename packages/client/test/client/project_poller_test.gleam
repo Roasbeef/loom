@@ -359,3 +359,113 @@ pub fn times_are_compared_as_text_only_in_the_plain_shape_test() {
   assert project_poller.iso_from_ms(now_ms) == "2026-11-02T09:50:00Z"
   assert project_poller.iso_from_ms(951_782_400_000) == "2000-02-29T00:00:00Z"
 }
+
+// --- conditional requests -----------------------------------------------------
+
+fn serve_quiet_repository(fake: Fake) -> Nil {
+  fake_gh.ok(fake, "repos/o/r", "{\"default_branch\":\"main\"}")
+  fake_gh.etagged(
+    fake,
+    "repos/o/r/commits/main/check-runs",
+    "W/\"ci1\"",
+    "{\"check_runs\":[]}",
+  )
+}
+
+pub fn a_page_read_keeps_its_etag_beside_the_cursor_test() {
+  let fake = fake_gh.install("etag_kept")
+  fake_gh.etagged(fake, issues_path, "W/\"i1\"", issue_page)
+  fake_gh.ok(fake, comments_path, "[]")
+  fake_gh.ok(fake, reviews_path, "[]")
+  serve_quiet_repository(fake)
+  let polled = project_poller.poll(request(fake, started()))
+
+  assert list.key_find(polled.cursors, "etag:github:issues") == Ok("W/\"i1\"")
+  assert list.key_find(polled.cursors, "etag:github:ci:default")
+    == Ok("W/\"ci1\"")
+
+  // A stream whose reply carried no ETag has none to keep.
+  assert list.key_find(polled.cursors, "etag:github:comments") == Error(Nil)
+}
+
+pub fn a_304_means_nothing_is_new_and_the_cursor_stays_test() {
+  let fake = fake_gh.install("etag_304")
+  fake_gh.etagged(fake, issues_path, "W/\"i1\"", issue_page)
+  fake_gh.etagged(fake, comments_path, "W/\"c1\"", "[]")
+  fake_gh.etagged(fake, reviews_path, "W/\"r1\"", "[]")
+  serve_quiet_repository(fake)
+  let stored = [
+    #("etag:github:issues", "W/\"i1\""),
+    #("etag:github:comments", "W/\"c1\""),
+    #("etag:github:reviews", "W/\"r1\""),
+    #("etag:github:ci:default", "W/\"ci1\""),
+    ..started()
+  ]
+  let polled = project_poller.poll(request(fake, stored))
+
+  // No stream was read, so no trigger arrived and no cursor moved.
+  assert polled.arrivals == []
+  assert polled.health == Healthy
+  assert polled.notes == []
+  assert polled.cursors == []
+
+  // Each conditional call offered its own validator.
+  let calls = fake_gh.calls(fake)
+  assert list.any(calls, fn(call) {
+    string.contains(call, issues_path)
+    && string.contains(call, "-H If-None-Match: W/\"i1\"")
+  })
+  assert list.any(calls, fn(call) {
+    string.contains(call, "check-runs")
+    && string.contains(call, "-H If-None-Match: W/\"ci1\"")
+  })
+}
+
+pub fn a_changed_etag_reads_the_page_and_replaces_the_stored_one_test() {
+  let fake = fake_gh.install("etag_changed")
+  fake_gh.etagged(fake, issues_path, "W/\"i2\"", issue_page)
+  fake_gh.ok(fake, comments_path, "[]")
+  fake_gh.ok(fake, reviews_path, "[]")
+  serve_quiet_repository(fake)
+  let polled =
+    project_poller.poll(
+      request(fake, [#("etag:github:issues", "W/\"i1\""), ..started()]),
+    )
+
+  assert polled.arrivals != []
+  assert list.key_find(polled.cursors, "etag:github:issues") == Ok("W/\"i2\"")
+  assert list.key_find(polled.cursors, "github:issues")
+    == Ok("2026-11-02T10:01:00Z")
+}
+
+pub fn a_stored_etag_that_is_not_plain_is_never_sent_test() {
+  let fake = fake_gh.install("etag_hostile")
+  fake_gh.ok(fake, issues_path, "[]")
+  fake_gh.ok(fake, comments_path, "[]")
+  fake_gh.ok(fake, reviews_path, "[]")
+  serve_quiet_repository(fake)
+  let hostile = "x\r\nAuthorization: nope"
+  let _ =
+    project_poller.poll(
+      request(fake, [#("etag:github:issues", hostile), ..started()]),
+    )
+
+  assert !list.any(fake_gh.calls(fake), fn(call) {
+    string.contains(call, "If-None-Match") && string.contains(call, "nope")
+  })
+  assert project_poller.plain_etag(hostile) == Error(Nil)
+  assert project_poller.plain_etag("") == Error(Nil)
+  assert project_poller.plain_etag(string.repeat("a", 61)) == Error(Nil)
+  assert project_poller.plain_etag("W/\"abc\"") == Ok("W/\"abc\"")
+}
+
+pub fn a_304_without_a_validator_is_a_failure_not_an_empty_page_test() {
+  let fake = fake_gh.install("etag_unasked")
+  fake_gh.answer(fake, issues_path, "HTTP/2.0 304 Not Modified", [], "")
+  fake_gh.ok(fake, comments_path, "[]")
+  fake_gh.ok(fake, reviews_path, "[]")
+  serve_quiet_repository(fake)
+  let polled = project_poller.poll(request(fake, started()))
+
+  assert list.any(polled.notes, string.contains(_, "not conditional"))
+}

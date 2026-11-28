@@ -39,6 +39,18 @@
 //// reset too, so the next pass does not spend the last of them. With no reset
 //// to read, the wait is `fallback_wait_ms`.
 ////
+//// ## Conditional requests
+////
+//// A stream's page and the check runs of a branch are fetched with the
+//// `ETag` of the last page read, kept as a cursor named `etag:<key>` beside
+//// the stream's own. A 304 means nothing is new: the cursor stays and GitHub
+//// does not count the call. The `ETag` is stored with the cursors, after the
+//// pass's triggers were taken, so a 304 can never hide a page the engine does
+//// not hold. It is durable for that reason and because a restart would
+//// otherwise spend one full pass per stream. The repository description and a
+//// pull request's state are read unconditionally, since the pass needs their
+//// bodies.
+////
 //// ## Read positions
 ////
 //// A cursor is the newest `created_at` that decoded. A pass asks for items
@@ -232,7 +244,8 @@ fn pull_key(number: Int) -> String {
 
 /// The key of every cursor a pass reads, for the caller to look up before it
 /// builds the request: the three conversation streams, CI on the default
-/// branch, and one per pull request the pass will read.
+/// branch, and one per pull request the pass will read, each with the key of
+/// its `ETag`.
 ///
 /// ## Examples
 ///
@@ -240,11 +253,15 @@ fn pull_key(number: Int) -> String {
 /// assert list.contains(project_poller.cursor_keys([]), "github:issues")
 /// ```
 pub fn cursor_keys(watched: List(Watched)) -> List(String) {
-  list.flatten([
-    [issues_key, comments_key, reviews_key, default_ci_key],
-    list.take(watched, max_watched)
-      |> list.map(fn(each) { pull_key(each.number) }),
-  ])
+  let cursors =
+    list.flatten([
+      [issues_key, comments_key, reviews_key, default_ci_key],
+      list.take(watched, max_watched)
+        |> list.map(fn(each) { pull_key(each.number) }),
+    ])
+
+  // Each read position has the `ETag` of the page it came from beside it.
+  list.append(cursors, list.map(cursors, etag_key))
 }
 
 // --- running gh ---------------------------------------------------------------
@@ -279,12 +296,124 @@ pub fn runner(tools: project_publish.Tools) -> Option(Runner) {
 
 /// One GET, with its fields as query parameters. The path is built from
 /// validated names and numbers only, and a field is one whole argument.
+///
+/// This call sends no `If-None-Match`, so a 304 is not an answer it can get.
+/// One that arrives anyway is a failure and not an empty page, because
+/// nothing here is prepared to read a body that is not there.
 fn get(
   request: Request,
   path: String,
   fields: List(#(String, String)),
 ) -> Result(Reply, Refusal) {
-  send(request.run, request.now_ms, "GET", path, fields)
+  case send(request.run, request.now_ms, "GET", path, fields, []) {
+    Ok(Reply(status: 304, ..)) -> Error(unasked_304())
+    other -> other
+  }
+}
+
+/// The failure for a 304 that answers a request with no validator.
+fn unasked_304() -> Refusal {
+  Failed("GitHub answered 304 to a request that was not conditional")
+}
+
+/// What a conditional GET came to.
+type Answer {
+  /// GitHub sent the page, with the validator for the next request.
+  Changed(reply: Reply)
+
+  /// GitHub answered 304: nothing differs from the page the stored `ETag`
+  /// names, so nothing is new and the cursor stays. GitHub does not count a
+  /// 304 against the rate limit.
+  Unchanged(reply: Reply)
+}
+
+/// A GET that offers the stored `ETag` of its stream back to GitHub.
+///
+/// The `ETag` is the stream's own and is looked up under `etag_key`. One that
+/// is not a plain validator (`plain_etag`) is not sent, so a value read back
+/// from storage can never become a second header. With none stored the call
+/// is an ordinary one.
+fn get_conditional(
+  request: Request,
+  key: String,
+  path: String,
+  fields: List(#(String, String)),
+) -> Result(Answer, Refusal) {
+  let held =
+    dict.get(request.cursors, etag_key(key))
+    |> result.try(plain_etag)
+
+  // Only a validator that passed the check is offered.
+  let headers = case held {
+    Ok(etag) -> ["If-None-Match: " <> etag]
+    Error(Nil) -> []
+  }
+
+  let answered = send(request.run, request.now_ms, "GET", path, fields, headers)
+
+  // A 304 is the answer only to a request that carried a validator.
+  case answered, held {
+    Ok(Reply(status: 304, ..) as reply), Ok(_) -> Ok(Unchanged(reply))
+    Ok(Reply(status: 304, ..)), Error(Nil) -> Error(unasked_304())
+    Ok(reply), _ -> Ok(Changed(reply))
+    Error(refusal), _ -> Error(refusal)
+  }
+}
+
+/// The key a stream's `ETag` is stored under, beside its cursor.
+fn etag_key(key: String) -> String {
+  "etag:" <> key
+}
+
+/// The longest `ETag` that is kept, in bytes. The ledger's cursor value holds
+/// 64 and GitHub's are about 40.
+const longest_etag = 60
+
+/// An `ETag` that is safe to send back as a header value: one to `longest_etag`
+/// bytes of visible ASCII. GitHub's look like `W/"3f9a..."`. Anything else,
+/// control characters especially, is refused whole and never trimmed, because
+/// the value came from the network and goes to a process argument.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_poller.plain_etag("W/\"abc\"") == Ok("W/\"abc\"")
+/// ```
+///
+/// ```gleam
+/// assert project_poller.plain_etag("a b") == Error(Nil)
+/// ```
+pub fn plain_etag(text: String) -> Result(String, Nil) {
+  let visible =
+    list.all(string.to_utf_codepoints(text), fn(point) {
+      let code = string.utf_codepoint_to_int(point)
+      code > 0x20 && code < 0x7f
+    })
+
+  // One to `longest_etag` bytes, every one of them visible.
+  case string.byte_size(text) <= longest_etag && text != "" && visible {
+    True -> Ok(text)
+    False -> Error(Nil)
+  }
+}
+
+/// Keeps the `ETag` of a page that was read, to offer at the next pass.
+///
+/// It is stored in the same batch as the cursors and only after the page's
+/// triggers were taken, so a 304 can never hide a page the engine did not
+/// take. A reply with no usable `ETag` leaves the stored one, which is then
+/// stale and answered with a full page.
+fn with_etag(total: Pass, key: String, reply: Reply) -> Pass {
+  let sent =
+    header(reply.headers, "etag")
+    |> option.to_result(Nil)
+    |> result.try(plain_etag)
+
+  // A reply with no usable validator changes nothing.
+  case sent {
+    Ok(etag) -> store(total, etag_key(key), etag)
+    Error(Nil) -> total
+  }
 }
 
 /// One call with a method, a path and its fields. For a GET the fields are
@@ -296,11 +425,17 @@ fn send(
   method: String,
   path: String,
   fields: List(#(String, String)),
+  headers: List(String),
 ) -> Result(Reply, Refusal) {
   let parameters =
     list.flat_map(fields, fn(field) { ["-f", field.0 <> "=" <> field.1] })
+  let extra = list.flat_map(headers, fn(line) { ["-H", line] })
   let arguments =
-    list.flatten([["api", "--include", "--method", method, path], parameters])
+    list.flatten([
+      ["api", "--include", "--method", method, path],
+      extra,
+      parameters,
+    ])
 
   // A command that did not run is a failure, and one that did is read for its
   // status line, whatever its exit status was.
@@ -310,8 +445,9 @@ fn send(
   }
 }
 
-/// Reads a call's output. A status of 200 to 299 is a reply. 403 and 429 are
-/// a rate limit when a header says so. Everything else is a failure.
+/// Reads a call's output. A status of 200 to 299 is a reply, and so is 304,
+/// which only `get_conditional` accepts. 403 and 429 are a rate limit when a
+/// header says so. Everything else is a failure.
 fn classify(
   now_ms: Int,
   exit_status: Int,
@@ -325,7 +461,9 @@ fn classify(
         <> "); is it signed in?",
       ))
     Ok(reply) ->
-      case reply.status >= 200 && reply.status < 300 {
+      case
+        { reply.status >= 200 && reply.status < 300 } || reply.status == 304
+      {
         True -> Ok(reply)
         False -> Error(refusal_of(now_ms, reply))
       }
@@ -600,12 +738,16 @@ fn fetch_stream(
 
   // A reply that parses moves the cursor; one that does not, or that was
   // refused, is a note and leaves the cursor where it was.
-  case get(request, stream.path, fields) {
+  case get_conditional(request, stream.key, stream.path, fields) {
     Error(refusal) -> refused(total, stream.key, refusal)
-    Ok(reply) ->
+    Ok(Unchanged(reply)) -> counted(total, reply)
+    Ok(Changed(reply)) ->
       case stream.parse(reply.body, context, Some(since)) {
         Error(reason) -> noted(total, stream.key <> ": " <> reason)
-        Ok(page) -> taken(counted(total, reply), stream.key, since, page)
+        Ok(page) ->
+          counted(total, reply)
+          |> with_etag(stream.key, reply)
+          |> taken(stream.key, since, page)
       }
   }
 }
@@ -714,12 +856,19 @@ fn failures_on(
   total: Pass,
   target: Failures,
 ) -> Pass {
-  case get(request, target.path, [#("per_page", int.to_string(page_size))]) {
+  let fields = [#("per_page", int.to_string(page_size))]
+
+  // A 304 leaves the cursor where it was; a page moves it and keeps its ETag.
+  case get_conditional(request, target.key, target.path, fields) {
     Error(refusal) -> refused(total, target.key, refusal)
-    Ok(reply) ->
+    Ok(Unchanged(reply)) -> counted(total, reply)
+    Ok(Changed(reply)) ->
       case project_github.failures(reply.body, target.since) {
         Error(reason) -> noted(total, target.key <> ": " <> reason)
-        Ok(found) -> failed(counted(total, reply), context, found, target)
+        Ok(found) ->
+          counted(total, reply)
+          |> with_etag(target.key, reply)
+          |> failed(context, found, target)
       }
   }
 }
@@ -921,7 +1070,7 @@ pub fn post_reply(
 
   // A marker already on the issue means the reply is done. A listing that
   // fails is not taken as proof of absence, so nothing is posted blind.
-  case send(run, now_ms, "GET", path, listing) {
+  case send(run, now_ms, "GET", path, listing, []) {
     Error(refusal) -> posting_refused(refusal)
     Ok(reply) ->
       case holds_marker(reply.body, marker) {
@@ -939,7 +1088,7 @@ fn create_comment(
   body: String,
 ) -> Posting {
   // A refusal is a rate limit to wait out or a failure to try again.
-  case send(run, now_ms, "POST", path, [#("body", body)]) {
+  case send(run, now_ms, "POST", path, [#("body", body)], []) {
     Ok(_) -> Posted
     Error(refusal) -> posting_refused(refusal)
   }

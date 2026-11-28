@@ -664,7 +664,7 @@ whether those pull requests merged or closed. It uses no webhook and no GraphQL.
 pass only records the present as its read position, so a project that starts watching does
 not take in the repository's history. A rate limit (`retry-after`, or an exhausted
 `x-ratelimit-remaining` and its reset time) stops the pass and defers the next one to the
-time GitHub names.
+time GitHub names. Each stream and check-run read also sends the `ETag` of its last page, and a 304 changes nothing and costs no allowance.
 
 Every field of what GitHub returns is untrusted text. A person's comment becomes work only
 through the gate: the owner is never a sender that comes from GitHub; an `allow` login is a
