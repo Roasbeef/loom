@@ -78,6 +78,66 @@ pub type Offer(message) {
   )
 }
 
+/// What the GitHub section draws and the messages it sends. It is self-contained,
+/// so a page that lays its settings out differently can call it with these four
+/// values and nothing else of the project page.
+pub type SourcesOffer(message) {
+  SourcesOffer(
+    /// What the page knows of the settings, which hold the switch, the allow
+    /// list and the presets.
+    settings: project_page.Reading,
+    /// Whether a request is with the daemon, so the controls ask nothing more.
+    composing: project_page.Composing,
+    /// The message a source control sends, given what it asks for.
+    source: fn(Source) -> message,
+  )
+}
+
+/// What the rules section draws and the messages it sends. It needs the board
+/// the page holds, the labelling state and the four messages, and no other part
+/// of the project page.
+pub type RulesOffer(message) {
+  RulesOffer(
+    /// The project's board, which holds the rules and what `observe` would have
+    /// done, or none when it did not decode.
+    board: Option(board.Board),
+    /// Whether a request is with the daemon.
+    composing: project_page.Composing,
+    /// The triggers of one rule that want a label, when the person asked.
+    labels: Option(board.Labels),
+    /// The rule whose live verdict awaits confirmation.
+    confirming: Option(String),
+    /// The message a rule's control sends, given what it asks of the daemon.
+    govern: fn(projects.Governance) -> message,
+    /// The message that asks for a live verdict's confirmation.
+    verdict_ask: fn(String) -> message,
+    /// The message that declines the confirmation.
+    verdict_keep: message,
+  )
+}
+
+/// The sources section's offer, from the page's.
+fn sources_offer(offer: Offer(message)) -> SourcesOffer(message) {
+  SourcesOffer(
+    settings: offer.page.settings,
+    composing: offer.page.composing,
+    source: offer.source,
+  )
+}
+
+/// The rules section's offer, from the page's.
+fn rules_offer(offer: Offer(message)) -> RulesOffer(message) {
+  RulesOffer(
+    board: offer.loaded.board,
+    composing: offer.page.composing,
+    labels: offer.page.labels,
+    confirming: offer.page.confirming,
+    govern: offer.govern,
+    verdict_ask: offer.verdict_ask,
+    verdict_keep: offer.verdict_keep,
+  )
+}
+
 /// The page.
 ///
 /// ## Examples
@@ -112,8 +172,8 @@ pub fn view(offer: Offer(message)) -> Element(message) {
       router_panel(offer),
       composer(offer),
       tickets(offer),
-      github(offer),
-      rules(offer),
+      sources_section(sources_offer(offer)),
+      rules_section(rules_offer(offer)),
       settings(offer),
     ]),
   )
@@ -418,8 +478,8 @@ fn settings(offer: Offer(message)) -> List(Element(message)) {
 ///
 /// Every sentence of the daemon, every actor and every message of a stranger is
 /// a text node, and the address a message came from is text and never a link.
-fn rules(offer: Offer(message)) -> List(Element(message)) {
-  case offer.loaded.board {
+pub fn rules_section(offer: RulesOffer(message)) -> List(Element(message)) {
+  case offer.board {
     None -> []
     Some(held) ->
       case held.rules, held.would {
@@ -445,8 +505,8 @@ fn rules(offer: Offer(message)) -> List(Element(message)) {
 /// One rule: its words, the modes it can be set to, the way to its triggers and
 /// the two-press live verdict. The daemon decides `auto`, and its refusal is
 /// shown in its own words.
-fn rule_row(offer: Offer(message), each: board.Rule) -> Element(message) {
-  let out = offer.page.composing == project_page.Sending
+fn rule_row(offer: RulesOffer(message), each: board.Rule) -> Element(message) {
+  let out = offer.composing == project_page.Sending
   let press = fn(words, message) {
     html.button(
       [
@@ -470,7 +530,7 @@ fn rule_row(offer: Offer(message), each: board.Rule) -> Element(message) {
   }
 
   // The first press asks, with the cost in the question, and the second runs.
-  let verdict = case offer.page.confirming == Some(each.name) {
+  let verdict = case offer.confirming == Some(each.name) {
     True ->
       html.span([attribute.class("home-card-fact")], [
         html.text(project_page.verdict_question(each.name, each.labelled)),
@@ -493,8 +553,8 @@ fn rule_row(offer: Offer(message), each: board.Rule) -> Element(message) {
 }
 
 /// The triggers of one rule that want a label, when the person asked for them.
-fn labels(offer: Offer(message)) -> List(Element(message)) {
-  case offer.page.labels {
+fn labels(offer: RulesOffer(message)) -> List(Element(message)) {
+  case offer.labels {
     None -> []
     Some(read) -> [
       html.p([attribute.class("home-folder-path")], [
@@ -526,7 +586,7 @@ fn labels(offer: Offer(message)) -> List(Element(message)) {
 /// and the two judgements that act on it. A label is how a person says whether
 /// the project should have taken the message on, and it feeds a live verdict.
 fn would_have_done(
-  offer: Offer(message),
+  offer: RulesOffer(message),
   would: List(board.Would),
 ) -> List(Element(message)) {
   case would {
@@ -555,11 +615,11 @@ fn would_have_done(
 
 /// One message with the two judgements that label it. Its words are a text node.
 fn judged_row(
-  offer: Offer(message),
+  offer: RulesOffer(message),
   trigger: String,
   words: String,
 ) -> Element(message) {
-  let out = offer.page.composing == project_page.Sending
+  let out = offer.composing == project_page.Sending
   let judge = fn(label, word) {
     html.button(
       [
@@ -588,12 +648,12 @@ fn source_key(key: String) -> Bool {
 /// may start work, and the rule presets. The source is off until a person turns
 /// it on, and a preset's rule starts in `observe`. Every login is a text node
 /// and every button carries a message built here from the settings read.
-fn github(offer: Offer(message)) -> List(Element(message)) {
+pub fn sources_section(offer: SourcesOffer(message)) -> List(Element(message)) {
   // Nothing is drawn before the settings were read, since they hold the switch.
-  case offer.page.settings {
+  case offer.settings {
     project_page.Unread -> []
     project_page.Held(held) -> {
-      let out = offer.page.composing == project_page.Sending
+      let out = offer.composing == project_page.Sending
       let on = project_page.value_of(held, "github") == ["on"]
       let turned = project_page.value_of(held, "presets")
       let allowed = project_page.value_of(held, "github_allow")
@@ -642,7 +702,7 @@ fn github(offer: Offer(message)) -> List(Element(message)) {
 /// The allow list's form: one box, started as the list in force. An empty list
 /// means the login `gh` is signed in as, and says so.
 fn allow_form(
-  offer: Offer(message),
+  offer: SourcesOffer(message),
   revision: Int,
   allowed: List(String),
 ) -> Element(message) {
@@ -671,7 +731,7 @@ fn allow_form(
               [
                 attribute.type_("submit"),
                 attribute.class("place-send"),
-                attribute.disabled(offer.page.composing == project_page.Sending),
+                attribute.disabled(offer.composing == project_page.Sending),
               ],
               [html.text("Save the allow list")],
             ),
@@ -685,7 +745,7 @@ fn allow_form(
 /// One row for each preset the daemon offers, with its switch. A new rule starts
 /// in observe: it is offered to the router and records what would have been done.
 fn presets(
-  offer: Offer(message),
+  offer: SourcesOffer(message),
   held: settings.Settings,
   turned: List(String),
   out: Bool,
