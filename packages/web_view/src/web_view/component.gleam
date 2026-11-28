@@ -8937,6 +8937,9 @@ fn place_of(model: Model(socket)) -> Option(String) {
     list.flat_map(model.view.groups, fn(group) { group.entries })
     |> list.find(fn(entry) { entry.id == model.shared.session })
 
+  // A local session the catalogue placed in a repository names the repository.
+  // Anything else falls back to the label, which is the only place that is
+  // known for a session not in the list or one on an executor.
   case own {
     Ok(sessions.Entry(project: Some(root), executor: None, ..)) -> Some(root)
     Ok(_) | Error(Nil) ->

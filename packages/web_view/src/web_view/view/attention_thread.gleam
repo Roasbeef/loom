@@ -1174,6 +1174,8 @@ pub fn evidence(seen: Seen) -> Element(message) {
   let provenance =
     "Read from the escalation record. Any owner or operator may decide; the first decision wins."
 
+  // A read that was not answered says so in its own words; an answered one is
+  // the card and the sentence under it.
   case seen {
     approval_evidence.Unseen(words:) ->
       html.p([attribute.class("inbox-meta")], [html.text(words)])
