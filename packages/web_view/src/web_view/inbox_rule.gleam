@@ -615,20 +615,35 @@ pub type Saved {
   SavedFromCatalogue
 }
 
-/// The note under the rail's folders: how many running sessions the counts read
-/// and whether the saved ones were read too.
+/// The note under the rail's folders: how many running sessions the counts read,
+/// out of how many the page lists, and whether the saved ones were read too.
+/// `read` is the number the daemon's activity read answered for and `listed` is
+/// every running session the page lists, which the rail's top line also says, so
+/// the two statements agree. A read that has not reached every session says so,
+/// since a count must not claim more than it looked at.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert inbox_rule.count_note(6, inbox_rule.SavedUnchecked)
+/// assert inbox_rule.count_note(6, 6, inbox_rule.SavedUnchecked)
 ///   == "Counts read 6 running sessions. Saved sessions are not checked."
+/// assert inbox_rule.count_note(2, 4, inbox_rule.SavedUnchecked)
+///   == "Counts read 2 of 4 running sessions. Saved sessions are not checked."
 /// ```
-pub fn count_note(running: Int, saved: Saved) -> String {
-  // One session is worded in the singular.
-  let sessions = case running {
-    1 -> "1 running session"
-    many -> int.to_string(many) <> " running sessions"
+pub fn count_note(read: Int, listed: Int, saved: Saved) -> String {
+  // A read that covered every listed session names one number, and a partial
+  // one names both. One session is worded in the singular.
+  let sessions = case read == listed, listed {
+    True, 1 -> "1 running session"
+    True, _ -> int.to_string(listed) <> " running sessions"
+    False, _ ->
+      int.to_string(read)
+      <> " of "
+      <> int.to_string(listed)
+      <> case listed {
+        1 -> " running session"
+        _ -> " running sessions"
+      }
   }
 
   // Whether the saved sessions were read decides the note's second sentence.

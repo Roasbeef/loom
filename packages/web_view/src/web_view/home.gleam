@@ -8666,6 +8666,26 @@ fn running_sessions(model: Model) -> Int {
   )
 }
 
+/// How many of the running sessions the page lists the daemon's last activity
+/// read answered for. The rail's note says this number against
+/// `running_sessions`, so the two sentences it sits beside cannot disagree: a
+/// project session that is idle has a report and is read, though it is not a
+/// thread, and a session the read has not reached yet is not.
+fn answered_sessions(model: Model) -> Int {
+  list.count(
+    list.append(listing.entries(model.groups), model.machinery),
+    fn(entry) {
+      case entry.residency {
+        Live -> dict.has_key(model.reports, entry.id)
+        sessions.Saved
+        | sessions.Blocked
+        | sessions.FailedStart(_)
+        | sessions.Moving(_) -> False
+      }
+    },
+  )
+}
+
 /// What the page holds that bears on setup, which the checklist, the rail's
 /// entry and the hint are all derived from.
 fn setup_facts(model: Model) -> get_started.Facts {
@@ -9238,7 +9258,11 @@ fn rail_folders(model: Model) -> sidebar.Folders(Msg) {
       False -> None
     },
     way: sidebar.Pick(FolderPicked),
-    note: inbox_rule.count_note(list.length(inbox_threads(model)), saved),
+    note: inbox_rule.count_note(
+      answered_sessions(model),
+      running_sessions(model),
+      saved,
+    ),
     running: running_sessions(model),
   )
 }

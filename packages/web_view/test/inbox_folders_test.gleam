@@ -302,3 +302,36 @@ pub fn the_rail_note_says_what_the_counts_read_test() {
     "Counts read 3 running sessions. Saved sessions are not checked.",
   )
 }
+
+// The rail's top line counts the running sessions the page lists, and the note
+// under the folders counts the ones the activity read answered for. When the
+// read has not reached every one, the note says "N of M" with the same M, so the
+// two sentences cannot read "4 running" and "read 0 running".
+pub fn the_note_and_the_top_line_agree_on_a_partial_read_test() {
+  let only_b = [
+    #(
+      "B",
+      Report(
+        sessions.NeedsYou,
+        None,
+        [],
+        last_message_at: None,
+        turn_started_at: None,
+        asks: 0,
+      ),
+    ),
+  ]
+  let html = drawn(opened(start_with(home.OperatorCeiling, only_b)))
+
+  assert string.contains(html, "3 running sessions")
+  assert string.contains(
+    html,
+    "Counts read 1 of 3 running sessions. Saved sessions are not checked.",
+  )
+
+  let silent = drawn(opened(start_with(home.OperatorCeiling, [])))
+  assert string.contains(
+    silent,
+    "Counts read 0 of 3 running sessions. Saved sessions are not checked.",
+  )
+}
