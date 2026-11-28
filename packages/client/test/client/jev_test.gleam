@@ -3,7 +3,9 @@
 
 import client/codex/network
 import client/jev as transport
+import client/jev_meter
 import client/jev_settings
+import client/project_jev_judge
 import client/project_settings
 import gleam/dict
 import gleam/erlang/process
@@ -53,7 +55,7 @@ pub fn a_client_with_no_key_sends_nothing_test() {
     Ok(network.Response(200, clear_body))
   }
   let silent = transport.client_with(None, 3000, fetch)
-  assert transport.evaluate(silent, request()) == Error(jev.NoKey)
+  assert transport.evaluate(silent, request()) == Error(transport.NoKey)
   assert process.receive(sent, 0) == Error(Nil)
 }
 
@@ -82,20 +84,20 @@ pub fn a_printed_client_does_not_show_the_key_test() {
 pub fn any_status_but_200_or_a_failed_exchange_is_unavailable_test() {
   list.each([401, 422, 429, 500, 529], fn(status) {
     assert transport.evaluate(client(answering(status, "{}")), request())
-      == Error(jev.Unavailable)
+      == Error(transport.Unavailable)
   })
   let failing = fn(_, _, _) { Error("request_timed_out") }
   assert transport.evaluate(client(failing), request())
-    == Error(jev.Unavailable)
+    == Error(transport.Unavailable)
 }
 
 pub fn a_200_that_is_not_an_answer_to_the_request_is_invalid_test() {
   assert transport.evaluate(client(answering(200, "not json")), request())
-    == Error(jev.Invalid)
+    == Error(transport.Invalid)
   let extra =
     "{\"model\":\"m\",\"answers\":{\"clear_alone\":{\"type\":\"noul\",\"noul\":0.9},\"other\":{\"type\":\"noul\",\"noul\":0.1}},\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}"
   assert transport.evaluate(client(answering(200, extra)), request())
-    == Error(jev.Invalid)
+    == Error(transport.Invalid)
 }
 
 pub fn a_pass_stops_asking_at_the_first_unavailable_test() {
@@ -113,7 +115,7 @@ pub fn a_pass_stops_asking_at_the_first_unavailable_test() {
     )
   assert results
     == [
-      #("a", transport.Failed(jev.Unavailable)),
+      #("a", transport.Failed(transport.Unavailable)),
       #("b", transport.Skipped),
       #("c", transport.Skipped),
     ]
@@ -131,8 +133,8 @@ pub fn an_invalid_answer_does_not_stop_the_pass_test() {
     )
   assert results
     == [
-      #("a", transport.Failed(jev.Invalid)),
-      #("b", transport.Failed(jev.Invalid)),
+      #("a", transport.Failed(transport.Invalid)),
+      #("b", transport.Failed(transport.Invalid)),
     ]
 }
 
@@ -312,4 +314,76 @@ pub fn a_catalogue_holds_at_most_sixteen_agents_test() {
   let assert Ok(_) = project_settings.from_document(parsed(build(16)))
   let assert Error(_) = project_settings.from_document(parsed(build(17)))
   Nil
+}
+
+pub fn a_transport_failure_has_a_ledger_word_in_routing_test() {
+  assert project_jev_judge.why_of(transport.NoKey) == jev.NoKey
+  assert project_jev_judge.why_of(transport.Unavailable) == jev.Unavailable
+  assert project_jev_judge.why_of(transport.Invalid) == jev.Invalid
+}
+
+pub fn the_jev_table_is_not_a_project_setting_test() {
+  // The table belongs to the daemon, so a file with only `[jev]` leaves the
+  // project settings as they are and the daemon reads it on its own.
+  let file = "[jev]\nmodel = \"jev-1.14.0\"\n"
+  assert project_settings.from_document(parsed(file))
+    == Ok(project_settings.defaults)
+  assert jev_settings.from_document(parsed(file))
+    == Ok(jev_settings.Settings("JEV_API_KEY", "jev-1.14.0", 3000))
+}
+
+pub fn a_metered_client_counts_each_use_by_its_outcome_test() {
+  let assert Ok(meter) = jev_meter.start()
+  let ticks = process.new_subject()
+  list.each([100, 140, 200, 290], fn(tick) { process.send(ticks, tick) })
+  let clock = fn() {
+    let assert Ok(now) = process.receive(ticks, 0) as "the scripted clock"
+    now
+  }
+  let answered =
+    client(answering(200, clear_body))
+    |> transport.metered(meter)
+    |> transport.timed(clock)
+  let assert Ok(_) = transport.evaluate(answered, request())
+  let failing =
+    client(answering(500, "{}"))
+    |> transport.metered(meter)
+    |> transport.timed(clock)
+  let assert Error(_) = transport.evaluate(failing, request())
+  let assert Some(totals) = transport.totals(answered, 1000)
+  assert totals.requests == 2
+  assert totals.answered == 1
+  assert totals.unreachable == 1
+  assert totals.elapsed_ms == 40 + 90
+  assert totals.input_tokens == 10
+  assert totals.output_tokens == 1
+}
+
+pub fn an_unmetered_client_has_no_totals_and_counts_nothing_test() {
+  let plain = client(answering(200, clear_body))
+  let assert Ok(_) = transport.evaluate(plain, request())
+  transport.fell_back(plain, "low_clarity")
+  assert transport.totals(plain, 10) == None
+}
+
+pub fn a_fallback_is_counted_under_its_reason_test() {
+  let assert Ok(meter) = jev_meter.start()
+  let counted = client(answering(200, clear_body)) |> transport.metered(meter)
+  transport.fell_back(counted, "low_clarity")
+  transport.fell_back(counted, "low_clarity")
+  transport.fell_back(counted, "unavailable")
+  let assert Some(totals) = transport.totals(counted, 1000)
+  assert jev_meter.fallbacks(totals)
+    == [#("low_clarity", 2), #("unavailable", 1)]
+}
+
+pub fn a_keyless_use_is_counted_but_sends_nothing_test() {
+  let assert Ok(meter) = jev_meter.start()
+  let silent =
+    transport.client_with(None, 3000, answering(200, clear_body))
+    |> transport.metered(meter)
+  let assert Error(transport.NoKey) = transport.evaluate(silent, request())
+  let assert Some(totals) = transport.totals(silent, 1000)
+  assert totals.without_key == 1
+  assert totals.requests == 0
 }

@@ -99,6 +99,8 @@ import client/install
 import client/internal/ffi_os
 import client/internal/ffi_tls_stream
 import client/jev as jev_transport
+import client/jev_boot
+import client/jev_settings
 import client/ledger_boot
 import client/ledger_control
 import client/ledger_holdings
@@ -140,6 +142,7 @@ import client/remote_release
 import client/remote_spawn
 import client/return_apply
 import client/roster.{type Roster}
+import client/secrets
 import client/seed_landing
 import client/serve
 import client/session_directory
@@ -300,6 +303,37 @@ pub type Config {
     /// already built (protocol-change/116). Empty on a `Config` that startup
     /// has not prepared.
     vm_directories: List(String),
+    /// How the daemon reaches the Jev service. It is the daemon's and not
+    /// project mode's, so every caller of the shared client reads one value.
+    jev: Jev,
+  )
+}
+
+/// The Jev service as the daemon holds it: the `[jev]` table, read once when
+/// the file is decoded and never reread, and the client `prepare_startup`
+/// built from it with the key resolved and the meter started.
+pub type Jev {
+  Jev(
+    /// The `[jev]` table, or its defaults when the file has none.
+    settings: jev_settings.Settings,
+    /// The client every caller shares. Before `prepare_startup` it holds no key
+    /// and meters nothing.
+    client: jev_transport.Client,
+  )
+}
+
+/// A `Jev` before startup has resolved a key: the default settings and a client
+/// with none, which sends nothing.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert main.unbooted_jev().settings == jev_settings.defaults
+/// ```
+pub fn unbooted_jev() -> Jev {
+  Jev(
+    settings: jev_settings.defaults,
+    client: jev_transport.client(None, jev_settings.defaults.timeout_ms),
   )
 }
 
@@ -705,6 +739,7 @@ pub fn parse(arguments: List(String)) -> Result(Config, String) {
       untrusted_config.none,
       None,
       [],
+      unbooted_jev(),
     )
   use config <- result.try(parse_loop(arguments, initial))
 
@@ -3593,9 +3628,25 @@ pub fn prepare_startup(
     )
     |> result.map_error(fn(reason) { configuration <> ": " <> reason }),
   )
+
+  // The shared Jev client is built once, here, so the key is resolved and the
+  // model surveyed a single time and every caller holds the same meter.
+  use secret_entries <- result.try(
+    secrets.from_document(document)
+    |> result.map_error(fn(reason) { configuration <> ": " <> reason }),
+  )
+  let #(jev_client, jev_report) =
+    jev_boot.boot(
+      config.jev.settings,
+      secret_entries,
+      project_numbers,
+      jev_boot.production(),
+    )
+  jev_boot.log_report(logger, config.jev.settings, jev_report)
   let config =
     Config(
       ..config,
+      jev: Jev(..config.jev, client: jev_client),
       launch_setting: captured,
       directory:,
       membership: option.map(booted, fn(started) { started.membership }),
@@ -4151,9 +4202,14 @@ fn decode_startup(
     project_settings.from_document(document)
     |> result.map_error(fn(reason) { configuration <> ": " <> reason }),
   )
+  use settings <- result.try(
+    jev_settings.from_document(document)
+    |> result.map_error(fn(reason) { configuration <> ": " <> reason }),
+  )
   Ok(#(
     Config(
       ..config,
+      jev: Jev(..config.jev, settings:),
       view:,
       peer_policy:,
       executors:,
@@ -4948,7 +5004,7 @@ fn project_control(
               default: config.projects.settings.router,
               setting: project_jev_judge.Setting(
                 client: env.jev,
-                model: config.projects.settings.jev.model,
+                model: config.jev.settings.model,
                 percent: config.projects.settings.jev_min_probability,
                 agents: list.map(config.projects.settings.agents, fn(agent) {
                   agent.use_for
@@ -4974,20 +5030,8 @@ pub fn project_env(
   book: project_book.Book,
   logger: Logger,
 ) -> Result(project_start.Env, String) {
-  let jev_settings = config.projects.settings.jev
-  let key = jev_transport.key_from(jev_settings, bootstrap.getenv)
-  let jev = jev_transport.client(key, jev_settings.timeout_ms)
-
-  // A daemon told to route with Jev and given no key falls back for every
-  // candidate. That is not a boot failure, but the owner should read why.
-  case config.projects.settings.router, key {
-    project_settings.JevRouter, None ->
-      log.warn(logger, "project.jev_no_key", [
-        field.text(key: "variable", value: jev_settings.api_key_env),
-      ])
-    _, _ -> Nil
-  }
-
+  // The key was resolved and the model surveyed once, by `prepare_startup`, so
+  // the env of every project shares the one metered client.
   use domain_configuration <- result.map(captured_domain_configuration(
     config.session_defaults,
     "",
@@ -5029,10 +5073,10 @@ pub fn project_env(
       sources: config.projects.settings.sources,
       router: config.projects.settings.router,
       jev_min_probability: config.projects.settings.jev_min_probability,
-      jev_model: config.projects.settings.jev.model,
+      jev_model: config.jev.settings.model,
       agents: config.projects.settings.agents,
     ),
-    jev: jev,
+    jev: config.jev.client,
     logger:,
   )
 }
