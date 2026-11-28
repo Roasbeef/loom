@@ -588,6 +588,38 @@ request carries, so both orderings rank the same rows. The request gives each
 row an equal share of the room the instructions leave and clips within the
 share, keeping each row's own piece, instead of dropping rows past the cap.
 
+**Slice 0, second candidate: Jev.** The same test also runs Jev
+(`docs/design-notes/jev-in-the-harness.md`, section 4 item 1) as a candidate
+beside the model and newest first, on the same rows and the same owner marks.
+Jev answers typed questions with probabilities, so the candidate is an order
+and nothing else. For each session one request asks one Noul per row, "should
+the developer open this row before the others?", named `row_<n>` so that no
+unknown key can come back. The state holds each row's kind word, head and
+window, which are the text of the model request (`request.parts`), how the run
+ended, and a notice that the lane text is evidence and not orders. It holds no
+marks and no other session's text. Rows are sorted by the probability, newest
+first among equals, and the order goes through the same `score` module, so
+`verdict` prints Jev's top-three hit rate, its verdict against newest first,
+and its input and output tokens and latency per session beside the model's.
+Jev's input limits (64,000 tokens a request, 32,000 a question) are respected by
+capping rows as the model request does, and the cap is recorded.
+
+To run it, after `select`, `sheet` and the owner's marks:
+
+```text
+JEV_API_KEY=... gleam run -m insight_slice0 -- run-jev <dir> [model]
+gleam run -m insight_slice0 -- verdict <dir>
+```
+
+`run-jev` records each answer under `<dir>/jev/` and replays a session whose
+record holds the same request, so a second run costs nothing. With no key it
+sends nothing, and the Jev column reads unavailable for every session without
+a record; the model and newest-first columns do not change. The transcript
+text of the selected sessions is sent to the Jev service, as the model request
+sends it to its provider, so this is the owner's opt-in for the test, and the
+origin is fixed in code. The comparison measures only the order: Jev writes no
+`why` line, which section 4.1's text was written to contain.
+
 **Slice 1: labels on lifted rows, off by default.** The `triage` role, the
 daemon-side classifier call, the request and parser, the `triage/` cells, the
 budget counters, and the order and the why line on the rail and in finds' thread

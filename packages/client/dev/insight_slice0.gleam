@@ -8,6 +8,7 @@
 //// gleam run -m insight_slice0 -- select  <dir>
 //// gleam run -m insight_slice0 -- sheet   <dir>
 //// gleam run -m insight_slice0 -- run     <dir> <loom.toml> <role>
+//// JEV_API_KEY=... gleam run -m insight_slice0 -- run-jev <dir> [model]
 //// gleam run -m insight_slice0 -- verdict <dir>
 //// ```
 ////
@@ -31,26 +32,41 @@
 ////    code under the owner's routing for a role, and records the request and
 ////    the answer under `runs/`. A session whose record already holds the same
 ////    request is replayed from it and costs nothing.
-//// 4. `verdict` reads the marked sheet and the records and prints the
-////    comparison, the minimum detectable effect first.
+//// 4. `run-jev` is the second candidate: it sends each session's rows to Jev
+////    (`client/insight/jev_request`), one question per row, and records the
+////    probabilities under `jev/`. It needs `JEV_API_KEY` in the environment,
+////    and without it sends nothing. A record that holds the same request is
+////    replayed, so a second run costs nothing.
+//// 5. `verdict` reads the marked sheet and the records and prints the
+////    comparison, the minimum detectable effect first. Jev's column is its
+////    top-three hit rate beside the model's and newest first, with its tokens
+////    and latency per session, and reads unavailable for a session with no
+////    Jev record.
 ////
 //// ## What is never printed
 ////
 //// The catalogue names the environment variable a key is read from, and the
 //// secret store reads it at dispatch. This module prints the role, the entry
-//// and the model identifier a record names, and never a key.
+//// and the model identifier a record names, and never a key. The Jev key is
+//// read from `JEV_API_KEY` into the transport's client and no further: a
+//// Jev record holds the request body and the probabilities, and the report
+//// names the model Jev reported.
 
 import argv
 import client/auxiliary
 import client/catalog
 import client/insight/answer
 import client/insight/guard
+import client/insight/jev_ask
+import client/insight/jev_record
+import client/insight/jev_request
 import client/insight/lane
 import client/insight/record
 import client/insight/request
 import client/insight/score
 import client/insight/sheet
 import client/internal/ffi_os
+import client/jev as transport
 import core/clock
 import core/register
 import gleam/dict.{type Dict}
@@ -61,7 +77,10 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import host/bootstrap
+import jevelin
 import machine/strand
+import project/jev
 import provider/gateway as provider_gateway
 import provider/http
 import provider/model
@@ -99,6 +118,8 @@ pub fn main() {
     ["select", dir] -> finish(select(dir))
     ["sheet", dir] -> finish(write_sheet(dir))
     ["run", dir, config, role] -> finish(run(dir, config, role))
+    ["run-jev", dir] -> finish(run_jev(dir, jevelin.latest))
+    ["run-jev", dir, model] -> finish(run_jev(dir, model))
     ["verdict", dir] -> finish(verdict(dir))
     _ -> io.println(usage)
   }
@@ -109,6 +130,7 @@ const usage =
   "usage: gleam run -m insight_slice0 -- select <dir>
        gleam run -m insight_slice0 -- sheet <dir>
        gleam run -m insight_slice0 -- run <dir> <loom.toml> <role>
+       JEV_API_KEY=... gleam run -m insight_slice0 -- run-jev <dir> [model]
        gleam run -m insight_slice0 -- verdict <dir>"
 
 /// Prints a command's report, or its failure and a non-zero exit.
@@ -446,25 +468,7 @@ fn run_session(
   summarizer: auxiliary.Summarizer,
   chosen: sheet.SheetSession,
 ) -> Result(String, String) {
-  use opened <- result.try(open_lane(store_path(dir, chosen.id)))
-  use found <- result.try(option.to_result(
-    opened,
-    chosen.id <> " no longer reads as finished",
-  ))
-  let candidates = lane.candidates(found.pieces)
-  let shown = list.take(candidates, request.standard.max_rows)
-
-  // The sheet was marked against these rows, so a store that now lifts others
-  // would score the owner's marks against the wrong rows.
-  use _ <- result.try(
-    case
-      list.map(shown, fn(candidate) { candidate.row.key })
-      == list.map(chosen.rows, fn(row) { row.key })
-    {
-      True -> Ok(Nil)
-      False -> Error(chosen.id <> " lifts different rows than the sheet shows")
-    },
-  )
+  use #(found, candidates) <- result.try(sheet_lane(dir, chosen))
   let built = request.build(found.pieces, candidates, request.standard)
   let asked = list.length(built.rows)
   let path = dir <> "/runs/" <> chosen.id <> ".json"
@@ -511,6 +515,35 @@ fn run_session(
   }
 }
 
+/// A selected session's lane and the rows it lifts, after checking that the
+/// store still lifts the rows the sheet was marked against.
+fn sheet_lane(
+  dir: String,
+  chosen: sheet.SheetSession,
+) -> Result(#(Opened, List(lane.Candidate)), String) {
+  use opened <- result.try(open_lane(store_path(dir, chosen.id)))
+  use found <- result.try(option.to_result(
+    opened,
+    chosen.id <> " no longer reads as finished",
+  ))
+  let candidates = lane.candidates(found.pieces)
+  let shown = list.take(candidates, request.standard.max_rows)
+
+  // The sheet was marked against these rows, so a store that now lifts others
+  // would score the owner's marks against the wrong rows.
+  use _ <- result.try(
+    case
+      list.map(shown, fn(candidate) { candidate.row.key })
+      == list.map(chosen.rows, fn(row) { row.key })
+    {
+      True -> Ok(Nil)
+      False -> Error(chosen.id <> " lifts different rows than the sheet shows")
+    },
+  )
+
+  Ok(#(found, candidates))
+}
+
 /// Whether an answer was usable, in words that show no weight, so the owner's
 /// marks stay blind to what the model said.
 fn readable(text: String, asked: Int) -> String {
@@ -546,6 +579,120 @@ fn held_record(
   }
 }
 
+// --- run-jev ---------------------------------------------------------------
+
+/// The environment variable the Jev key is read from, the daemon's default.
+const jev_key_env = "JEV_API_KEY"
+
+/// The most one Jev request may take, in milliseconds. Jev answers in a
+/// fraction of a second, so this only bounds a service that has stopped.
+const jev_timeout_ms = 30_000
+
+/// Sends each selected session's Jev request and records the answers under
+/// `jev/`, the second candidate of the comparison.
+///
+/// With no key in the environment nothing is sent, a session whose record
+/// already holds the same request is still replayed, and `verdict` reports
+/// Jev unavailable for the sessions with no record.
+fn run_jev(dir: String, model: String) -> Result(String, String) {
+  use selection <- result.try(read_selection(dir))
+  use _ <- result.try(case jev.valid_model(model) {
+    True -> Ok(Nil)
+    False -> Error(model <> " is not a Jev model name")
+  })
+  use _ <- result.try(
+    simplifile.create_directory_all(dir <> "/jev") |> failed("jev directory"),
+  )
+
+  // The key stays inside the client, which sends it as a header and shows it
+  // nowhere. Only whether there is one is kept here.
+  let key = jev_key()
+  let from = transport.client(key, jev_timeout_ms)
+  let lines =
+    list.try_map(selection, jev_session(dir, from, model, _))
+    |> result.map(string.join(_, "\n"))
+
+  case key {
+    Some(_) -> lines
+    None ->
+      result.map(lines, fn(held) {
+        jev_key_env <> " is not set, so nothing was sent.\n" <> held
+      })
+  }
+}
+
+/// The key named by `jev_key_env`, or none when it is unset or blank.
+fn jev_key() -> Option(String) {
+  case secret.lookup(secret.env(), jev_key_env) {
+    Ok(value) ->
+      case string.trim(value) {
+        "" -> None
+        key -> Some(key)
+      }
+    Error(Nil) -> None
+  }
+}
+
+/// One session's Jev request, replayed from its record when the record holds
+/// the same request, and sent otherwise. A request that gets no answer is
+/// reported and leaves no record, so the next run asks again.
+fn jev_session(
+  dir: String,
+  from: transport.Client,
+  model: String,
+  chosen: sheet.SheetSession,
+) -> Result(String, String) {
+  use #(found, candidates) <- result.try(sheet_lane(dir, chosen))
+  let path = dir <> "/jev/" <> chosen.id <> ".json"
+
+  case jev_request.build(found.pieces, candidates, request.standard, model) {
+    Error(jev_request.Refused(_)) ->
+      Error(chosen.id <> ": jevelin refused to build the request")
+    Error(jev_request.TooLarge(tokens:)) ->
+      Ok(
+        chosen.id
+        <> ": request too large, about "
+        <> int.to_string(tokens)
+        <> " tokens, not sent",
+      )
+    Ok(built) -> {
+      let body = jevelin.http_request(built.request).body
+
+      case held_jev(path, body) {
+        Some(_) -> Ok(chosen.id <> ": replayed, no spend")
+        None ->
+          case
+            jev_ask.ask(from, chosen.id, built, bootstrap.monotonic_time_ms)
+          {
+            Error(reason) -> Ok(chosen.id <> ": unavailable, " <> reason)
+            Ok(held) ->
+              jev_record.encode(held)
+              |> simplifile.write(path, _)
+              |> failed(path)
+              |> result.replace(
+                chosen.id
+                <> ": answered in "
+                <> int.to_string(held.latency_ms)
+                <> " ms",
+              )
+          }
+      }
+    }
+  }
+}
+
+/// The Jev record on disk when it was made for exactly this request body.
+fn held_jev(path: String, body: String) -> Option(jev_record.Record) {
+  case simplifile.read(path) {
+    Error(_) -> None
+    Ok(text) ->
+      case jev_record.decode(text) {
+        Ok(held) if held.body == body -> Some(held)
+        Ok(_) | Error(_) -> None
+      }
+  }
+}
+
 // --- verdict ---------------------------------------------------------------
 
 /// Scores the recorded answers against the owner's marks.
@@ -569,7 +716,7 @@ fn verdict(dir: String) -> Result(String, String) {
     |> list.sort(string.compare)
 
   Ok(
-    score.render(score.report(list.map(judged, fn(each) { each.0 })), [
+    score.render(score.compare(list.map(judged, fn(each) { each.0 })), [
       "Models: " <> string.join(models, ", "),
       "Answers refused whole (scored as all normal): " <> int.to_string(refused),
     ]),
@@ -589,7 +736,7 @@ fn judge(
   numbers: Dict(String, Dict(String, Int)),
   marks: Dict(String, List(#(Int, sheet.Mark))),
   chosen: sheet.SheetSession,
-) -> Result(#(score.Judged, Reading, String), String) {
+) -> Result(#(score.Compared, Reading, String), String) {
   use held_numbers <- result.try(
     dict.get(numbers, chosen.id)
     |> result.replace_error(chosen.id <> ": rows.json does not list it"),
@@ -618,8 +765,38 @@ fn judge(
   }
 
   Ok(#(
-    score.Judged(session: chosen.id, rows: score.rank(asked, labels, opened)),
+    score.Compared(
+      judged: score.Judged(
+        session: chosen.id,
+        rows: score.rank(asked, labels, opened),
+      ),
+      jev: read_jev(dir, chosen),
+    ),
     reading,
     held.model,
   ))
+}
+
+/// Jev's run of one session from its record, or in words why there is none.
+/// A missing record is how a session Jev was never asked about, or could not
+/// answer, reads. A record made for other rows than the sheet's first ones is
+/// refused as a stale one, since scoring it would credit Jev for another
+/// session's order.
+fn read_jev(
+  dir: String,
+  chosen: sheet.SheetSession,
+) -> Result(score.JevRun, String) {
+  use text <- result.try(
+    simplifile.read(dir <> "/jev/" <> chosen.id <> ".json")
+    |> result.replace_error("no Jev record, so run-jev has not answered it"),
+  )
+  use held <- result.try(jev_record.decode(text))
+  let keys = list.map(chosen.rows, fn(row) { row.key })
+
+  // Jev may ask about fewer rows than the sheet shows when its limits cap the
+  // request, and always about the newest ones, so its rows are a prefix.
+  case held.rows != [] && held.rows == list.take(keys, list.length(held.rows)) {
+    True -> Ok(jev_record.run(held))
+    False -> Error("the Jev record was made for other rows than the sheet's")
+  }
 }

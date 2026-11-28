@@ -11949,12 +11949,38 @@ only product is a verdict and a recorded run.
 - `insight/sheet` writes the label sheet and `rows.json`, and reads the owner's
   checkboxes back; `insight/record` is the replay file for one request and its
   answer.
+- Jev is a second candidate beside the model and newest first
+  (`docs/design-notes/jev-in-the-harness.md`, section 4 item 1).
+  `insight/jev_request` is pure:
+  one Jev request per session with one Noul per row named `row_<n>`, over a
+  state object holding each row's kind word, head and window (the text
+  `request.parts` renders for the model, so both read the same evidence), how
+  the run ended, and a notice that the lane text is evidence and not orders. It
+  holds no marks and no other session's text. `fit` tightens the model
+  request's limits to Jev's (64k tokens a request, 32k a question, two bytes a
+  token) and `Built.cap` records `Whole`, `RowLimit` or `TokenLimit`; `order`
+  sorts rows by basis points, newest first among equals, so a Jev that rates
+  every row alike is the baseline. `jevelin` refuses a response with an unknown,
+  missing or extra row. `insight/jev_ask` sends it through `client/jev.evaluate`
+  (the only network path, key held inside the `Client`), times it on a
+  monotonic clock and returns a `jev_record.Record`; a failure is the
+  transport's own word (`NoKey`, `Unavailable`, `Invalid`), and a reported model
+  name must pass `project/jev.valid_model`. `insight/jev_record` is the replay
+  file under `jev/`, keyed by the request body. `score.compare` takes
+  `Compared(judged, jev)` per session and adds the Jev verdict against newest
+  first (over the sessions Jev answered), its top-three hit rate, tokens,
+  latency and cap counts; `score.report` is the same with Jev not run, and a
+  session with no Jev run reads "unavailable" while the model and newest-first
+  columns are unchanged. Nothing in a test calls the live service.
 - The script runs only on copies of the owner's stores
   (`sqlite3 <store> ".backup '<copy>'"`), opens them under a far-future clock so
   a copied writer lease has expired, and never prints a key. Commands: `select`,
-  `sheet`, `run <dir> <loom.toml> <role>` and `verdict`, each as
-  `gleam run -m insight_slice0 -- <command> <dir>`; `run` replays a session whose
-  record already holds the same prompt, so a second run costs nothing.
+  `sheet`, `run <dir> <loom.toml> <role>`, `run-jev <dir> [model]` and
+  `verdict`, each as `gleam run -m insight_slice0 -- <command> <dir>`; `run`
+  replays a session whose record already holds the same prompt, so a second run
+  costs nothing. `run-jev` reads `JEV_API_KEY` from the environment, sends
+  nothing without it, and replays a session whose `jev/` record holds the same
+  request body.
 
 ## Session timeline read (protocol-change/134)
 
