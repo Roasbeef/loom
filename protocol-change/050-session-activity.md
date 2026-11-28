@@ -236,3 +236,46 @@ terminal already does, through `text_hygiene.single_line` in the session picker
 and its detail view, and the web page takes the first line for a title. A
 reader outside this repository that printed the string raw will now see newlines
 in it.
+
+## Addendum: what a pending approval wants, on the activity row (2026-11-28)
+
+**Status**: PROPOSED. Additive: a client that does not read the member ignores
+it. Nothing here is built; the web view's inbox row for an approval still shows
+the session's last message until it is.
+
+### The problem
+
+The final inbox mockup titles an approval's row by what it asks (`proc.run ·
+wants a write grant`). The web view cannot draw that today. The row is built
+from this activity row, which names an approval only as `state: needs_you`, and
+the tool and the grant live in the escalation record that `approval.read`
+returns (protocol-change/120, its addendum on approval evidence). The page reads
+that record for the open thread alone, so a subject drawn from it would read
+differently for the row that is open and for the rows that are not, and would
+change when a row is pressed. The last message is the wrong subject: it is what
+the agent said before it stopped, not what it asks.
+
+### The decision
+
+The row gains one optional member, `wants`: one line of at most 120 bytes that
+the resident composes from the oldest pending escalation of the session, in the
+form `<tool> · wants a <grant> grant`, where `<grant>` is `network` or `write`
+when the escalation wants that grant and the member is left out otherwise. It is
+present only while the row's `state` is `needs_you` because of a pending
+approval, never for a failed run. The tool is the escalation's tool name and
+nothing from the call's arguments, so it is a name the harness chose and not
+text a model wrote. A receiver reads a missing member, or one that is not a
+string within the bound, as absent, and then keeps drawing the last message as
+the title, as it does today.
+
+The daemon's decoder reads it into `web_view/sessions.Report.wants`. The session
+page's activity read narrows a report to `sessions.Watch`, which still learns
+nothing a session said.
+
+### What it costs
+
+The resident already holds the pending escalations in `Overview`'s records. It
+reads the oldest one and composes the line, with no transcript read. At most 120
+bytes on a row bounded at 2,300. `sessions.Report` is a record the web view
+constructs in many tests, so adding the field is a mechanical edit of each
+constructor. No frozen Part 1 interface changes: the activity row is not one.
