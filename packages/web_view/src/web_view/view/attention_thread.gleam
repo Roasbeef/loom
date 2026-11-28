@@ -360,16 +360,22 @@ pub fn pane(offer: Offer(message)) -> Element(message) {
           },
           body(item, offer),
           message_field(item, offer),
-          html.div([attribute.class("inbox-acts")], [
-            html.button(
-              [
-                attribute.type_("button"),
-                attribute.class("inbox-open"),
-                event.on_click(offer.open(attention_rule.session_of(item))),
-              ],
-              [html.text("Open session ›")],
-            ),
-          ]),
+          // An ask draws its link under "Where it stopped"; a find or a stuck
+          // strand keeps the plain button at the foot.
+          case item {
+            attention_rule.AskItem(..) -> element.none()
+            attention_rule.FindItem(..) | attention_rule.StuckItem(..) ->
+              html.div([attribute.class("inbox-acts")], [
+                html.button(
+                  [
+                    attribute.type_("button"),
+                    attribute.class("inbox-open"),
+                    event.on_click(offer.open(attention_rule.session_of(item))),
+                  ],
+                  [html.text("Open session ›")],
+                ),
+              ])
+          },
         ],
         outbox(offer),
       )
@@ -452,12 +458,29 @@ fn body(item: Item, offer: Offer(message)) -> Element(message) {
     attention_rule.AskItem(..) ->
       element.fragment([
         where_it_stopped(offer),
+        open_stream(item, offer),
         coordinator(offer),
         ask_body(offer),
       ])
     attention_rule.FindItem(find:, ..) -> find_body(find, offer)
     attention_rule.StuckItem(stuck:, ..) -> stuck_body(stuck, offer)
   }
+}
+
+/// The link that opens the session's page, drawn under "Where it stopped" as
+/// the final design draws it. The design's "· 14 messages" is left out because
+/// the feed carries no message count for the strand.
+fn open_stream(item: Item, offer: Offer(message)) -> Element(message) {
+  html.div([attribute.class("inbox-acts")], [
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("inbox-open"),
+        event.on_click(offer.open(attention_rule.session_of(item))),
+      ],
+      [html.text("Open the stream at this point ›")],
+    ),
+  ])
 }
 
 /// The agent's latest message under "Where it stopped", from the session's
@@ -481,12 +504,14 @@ fn coordinator(offer: Offer(message)) -> Element(message) {
 fn ask_body(offer: Offer(message)) -> Element(message) {
   case offer.state.loaded {
     item_pane.Loaded(item_pane.AskRecord(ask:, revision: _)) ->
-      parts.section(questions_label(ask), [
+      element.fragment([
+        // The ask's reason is a quote of its own, drawn with the place the
+        // agent stopped, so the options below are headed by one word only.
         case ask.why {
           Some(why) -> parts.quote("The agent asks, untrusted text", why)
           None -> element.none()
         },
-        ask_form(ask, offer),
+        parts.section("Options", [ask_form(ask, offer)]),
       ])
     item_pane.Loaded(item_pane.FindRecord(..)) | item_pane.NoRecord ->
       element.none()
@@ -496,16 +521,6 @@ fn ask_body(offer: Offer(message)) -> Element(message) {
       ])
     item_pane.Unavailable(words:) ->
       html.p([attribute.class("inbox-standing")], [html.text(words)])
-  }
-}
-
-/// The label over an ask's questions: `Options` for the usual single question,
-/// whose title already says it, and `Questions` for several.
-fn questions_label(ask: attention.Ask) -> String {
-  // Only an ask with more than one question needs the plural word.
-  case ask.questions {
-    [_, _, ..] -> "Questions"
-    [_] | [] -> "Options"
   }
 }
 
@@ -1154,6 +1169,11 @@ fn form_field() -> decode.Decoder(#(String, String)) {
 /// // attention_thread.evidence(approval_evidence.Unseen("not answered"))
 /// ```
 pub fn evidence(seen: Seen) -> Element(message) {
+  // The sentence under the card says where it was read from and who may decide.
+  // The escalation's sequence number is not on the page, so none is drawn.
+  let provenance =
+    "Read from the escalation record. Any owner or operator may decide; the first decision wins."
+
   case seen {
     approval_evidence.Unseen(words:) ->
       html.p([attribute.class("inbox-meta")], [html.text(words)])
@@ -1166,9 +1186,10 @@ pub fn evidence(seen: Seen) -> Element(message) {
           [
             html.p([attribute.class("inbox-meta")], [
               html.text(case approval_evidence.oldest_raised(read) {
-                Some(_) -> "It is decided on the session's page."
+                Some(_) -> provenance
                 None ->
-                  "The record carries no time, so no age is shown. It is decided on the session's page."
+                  "The record carries no time, so no age is shown. "
+                  <> provenance
               }),
             ]),
           ],

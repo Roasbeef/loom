@@ -453,6 +453,29 @@ pub fn a_row_of_another_strand_is_named_by_the_strand_test() {
   assert !string.contains(html, "0123456789abcdef</span>")
 }
 
+// K2 and K6: one heading over the options, and the link to the stream under
+// where the agent stopped, not at the foot with the message box.
+pub fn an_ask_has_one_options_heading_and_its_stream_link_under_where_it_stopped_test() {
+  let html = drawn(run(owner(), home.ItemPicked(ask_key())))
+
+  assert string.contains(html, ">Options<")
+  assert !string.contains(html, ">Questions<")
+
+  // The link reads as the mockup's, without the message count the feed lacks.
+  assert string.contains(html, "Open the stream at this point ›")
+  assert !string.contains(html, "Open session ›")
+
+  let at = fn(needle) {
+    case string.split_once(html, needle) {
+      Ok(#(before, _)) -> string.byte_size(before)
+      Error(Nil) -> -1
+    }
+  }
+  // The link comes before the options, not after the message box.
+  assert at("Open the stream at this point") < at(">Options<")
+  assert at(">Options<") < at("Add a message to web ui")
+}
+
 // A find whose text the title already holds draws no quote that repeats it.
 pub fn a_short_find_is_not_drawn_twice_test() {
   let html = drawn(run(owner(), home.ItemPicked(find_key())))

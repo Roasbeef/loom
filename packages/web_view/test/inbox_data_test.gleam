@@ -427,6 +427,31 @@ pub fn an_ask_draws_the_coordinator_and_where_it_stopped_test() {
   assert !string.contains(html, "phase")
 }
 
+// A3 and A6: the line under the card says where it was read and who decides,
+// and the hint follows the Decide button, with no sequence number drawn.
+pub fn an_approval_says_who_may_decide_and_what_its_card_echoes_test() {
+  let #(model, _, _) = fresh(full_evidence(), None)
+  let html = drawn(run(model, home.InboxOpened("A")))
+
+  assert string.contains(
+    html,
+    "Read from the escalation record. Any owner or operator may decide; the first decision wins.",
+  )
+  assert !string.contains(html, "It is decided on the session&#39;s page.")
+  assert !string.contains(html, "at seq")
+
+  let at = fn(needle) {
+    case string.split_once(html, needle) {
+      Ok(#(before, _)) -> string.byte_size(before)
+      Error(Nil) -> -1
+    }
+  }
+  assert at("Decide on the session&#39;s page ›")
+    < at(
+      "Its card echoes the action text, the grant and the sequence you read there.",
+    )
+}
+
 pub fn a_session_with_only_its_own_strand_has_no_coordinator_test() {
   let lone =
     Brief(..the_brief(), goal: None, strands: [
