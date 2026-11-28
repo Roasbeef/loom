@@ -544,6 +544,15 @@ demonstrated by a test rather than by a human at a terminal.
 
 **Labels.** `release-blocker`, `phase:3`, `kind:feature`, `area:tools`
 
+> **Cut, 2026-11-28.** The owner closed #26 as not planned, and M5 no
+> longer requires a DAP breakpoint session. An agent can already drive a
+> debugger (`dlv`, `gdb`, Erlang's `dbg`) as a program through the jailed
+> `bash` tool and background jobs, so a harness-side protocol adapter and
+> tool family would duplicate a capability the agent has. The argument
+> against below held. If a debugger surface is wanted later, it arrives
+> as a skill or an extension profile, the way ADR-014 ships language
+> servers, not as a harness tool family.
+
 ### #14. Settle the wiring seam's four model-routing questions
 
 Already filed. Moves into the release: M5's third acceptance criterion is
@@ -848,6 +857,10 @@ session is inherently interactive in a harness whose core is headless — the
 demonstration is a test driving a debugger rather than an engineer using
 one. Cutting it would remove a protocol adapter and a tool family from the
 release and cost nothing else in the tree.
+
+> **Resolved, 2026-11-28.** DAP was cut from the release and #26 closed;
+> see the amendment under #26 above. M5's remaining criteria are the LSP
+> rename and the 429 storm.
 
 The second-weakest is memory stage M2 (#29), which could ship as M1-only
 recall and still leave the release coherent; its cost is a durable pipeline
