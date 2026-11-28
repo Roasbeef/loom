@@ -42,7 +42,7 @@ import lustre/element/keyed
 import lustre/event
 import session_view/project_board as board
 import session_view/project_settings_view as settings
-import web_view/project_page.{type Form, type Page, type Publishing}
+import web_view/project_page.{type Form, type Page, type Publishing, type Source}
 import web_view/projects.{type Loaded}
 
 /// What the page is given to draw.
@@ -65,6 +65,14 @@ pub type Offer(message) {
     save: fn(Form) -> message,
     /// The message a publishing button sends, given what it asks for.
     publish: fn(Publishing) -> message,
+    /// The message a GitHub source control sends, given what it asks for.
+    source: fn(Source) -> message,
+    /// The message a rule's control sends, given what it asks of the daemon.
+    govern: fn(projects.Governance) -> message,
+    /// The message that asks for a live verdict's confirmation, given the rule.
+    verdict_ask: fn(String) -> message,
+    /// The message that declines the confirmation.
+    verdict_keep: message,
     /// The message that closes the page.
     back: message,
   )
@@ -104,6 +112,8 @@ pub fn view(offer: Offer(message)) -> Element(message) {
       router_panel(offer),
       composer(offer),
       tickets(offer),
+      github(offer),
+      rules(offer),
       settings(offer),
     ]),
   )
@@ -383,22 +393,344 @@ fn settings(offer: Offer(message)) -> List(Element(message)) {
         [
           html.ul(
             [attribute.class("home-list")],
-            list.map(held.settings, fn(each) {
-              html.li([attribute.class("home-folder home-detail")], [
-                html.span([attribute.class("home-folder-name")], [
-                  html.text(each.key <> ": " <> settings.value_text(each)),
-                ]),
-                html.span([attribute.class("home-folder-path")], [
-                  html.text(settings.source_words(each.source)),
-                ]),
-              ])
-            }),
+            list.filter(held.settings, fn(each) { !source_key(each.key) })
+              |> list.map(fn(each) {
+                html.li([attribute.class("home-folder home-detail")], [
+                  html.span([attribute.class("home-folder-name")], [
+                    html.text(each.key <> ": " <> settings.value_text(each)),
+                  ]),
+                  html.span([attribute.class("home-folder-path")], [
+                    html.text(settings.source_words(each.source)),
+                  ]),
+                ])
+              }),
           ),
         ],
         [settings_form(offer, held)],
         publishing(offer, held),
       ])
   }
+}
+
+/// The rules the project reads its triggers with, from the board the page holds:
+/// each one's mode and where its verdict stands, the controls that change them,
+/// what `observe` would have done, and the triggers that want a label.
+///
+/// Every sentence of the daemon, every actor and every message of a stranger is
+/// a text node, and the address a message came from is text and never a link.
+fn rules(offer: Offer(message)) -> List(Element(message)) {
+  case offer.loaded.board {
+    None -> []
+    Some(held) ->
+      case held.rules, held.would {
+        [], [] -> []
+        listed, would ->
+          list.flatten([
+            [
+              html.p([attribute.class("home-folder-path")], [html.text("RULES")]),
+            ],
+            [
+              html.ul(
+                [attribute.class("home-list")],
+                list.map(listed, fn(each) { rule_row(offer, each) }),
+              ),
+            ],
+            labels(offer),
+            would_have_done(offer, would),
+          ])
+      }
+  }
+}
+
+/// One rule: its words, the modes it can be set to, the way to its triggers and
+/// the two-press live verdict. The daemon decides `auto`, and its refusal is
+/// shown in its own words.
+fn rule_row(offer: Offer(message), each: board.Rule) -> Element(message) {
+  let out = offer.page.composing == project_page.Sending
+  let press = fn(words, message) {
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("home-new"),
+        attribute.disabled(out),
+        event.on_click(message),
+      ],
+      [html.text(words)],
+    )
+  }
+  let mode = fn(word) {
+    case each.mode == word {
+      True -> element.none()
+      False ->
+        press(
+          "Set to " <> word,
+          offer.govern(projects.SetMode(each.name, word)),
+        )
+    }
+  }
+
+  // The first press asks, with the cost in the question, and the second runs.
+  let verdict = case offer.page.confirming == Some(each.name) {
+    True ->
+      html.span([attribute.class("home-card-fact")], [
+        html.text(project_page.verdict_question(each.name, each.labelled)),
+        press("Run it", offer.govern(projects.Verdict(each.name))),
+        press("Cancel", offer.verdict_keep),
+      ])
+    False -> press("Run a live verdict", offer.verdict_ask(each.name))
+  }
+
+  html.li([attribute.class("home-folder home-detail")], [
+    html.span([attribute.class("home-folder-name")], [
+      html.text(board.rule_words(each)),
+    ]),
+    mode("off"),
+    mode("observe"),
+    mode("auto"),
+    press("Label its triggers", offer.govern(projects.ReadLabels(each.name))),
+    verdict,
+  ])
+}
+
+/// The triggers of one rule that want a label, when the person asked for them.
+fn labels(offer: Offer(message)) -> List(Element(message)) {
+  case offer.page.labels {
+    None -> []
+    Some(read) -> [
+      html.p([attribute.class("home-folder-path")], [
+        html.text(
+          "LABEL "
+          <> read.rule
+          <> ": "
+          <> int.to_string(read.labelled)
+          <> " of "
+          <> int.to_string(read.needed)
+          <> " labelled",
+        ),
+      ]),
+      html.ul(
+        [attribute.class("home-list")],
+        list.map(read.candidates, fn(each) {
+          judged_row(
+            offer,
+            each.trigger,
+            each.actor <> ": " <> each.text <> " (" <> each.recorded <> ")",
+          )
+        }),
+      ),
+    ]
+  }
+}
+
+/// What `observe` would have done: each message as words, its address as text,
+/// and the two judgements that act on it. A label is how a person says whether
+/// the project should have taken the message on, and it feeds a live verdict.
+fn would_have_done(
+  offer: Offer(message),
+  would: List(board.Would),
+) -> List(Element(message)) {
+  case would {
+    [] -> []
+    _ -> [
+      html.p([attribute.class("home-folder-path")], [
+        html.text("WOULD HAVE DONE (observe)"),
+      ]),
+      html.ul(
+        [attribute.class("home-list")],
+        list.map(would, fn(each) {
+          judged_row(
+            offer,
+            each.trigger,
+            board.would_words(each)
+              <> case each.link {
+              Some(address) -> " " <> address
+              None -> ""
+            },
+          )
+        }),
+      ),
+    ]
+  }
+}
+
+/// One message with the two judgements that label it. Its words are a text node.
+fn judged_row(
+  offer: Offer(message),
+  trigger: String,
+  words: String,
+) -> Element(message) {
+  let out = offer.page.composing == project_page.Sending
+  let judge = fn(label, word) {
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("home-new"),
+        attribute.disabled(out),
+        event.on_click(offer.govern(projects.Label(trigger, word))),
+      ],
+      [html.text(label)],
+    )
+  }
+
+  html.li([attribute.class("home-folder home-detail")], [
+    html.span([attribute.class("home-folder-name")], [html.text(words)]),
+    judge("Should have taken it", "accept"),
+    judge("Should not have", "reject"),
+  ])
+}
+
+/// The keys the GitHub section draws, which the general list leaves out.
+fn source_key(key: String) -> Bool {
+  key == "github" || key == "github_allow" || key == "presets"
+}
+
+/// The GitHub source: whether the project reads its repository, whose comments
+/// may start work, and the rule presets. The source is off until a person turns
+/// it on, and a preset's rule starts in `observe`. Every login is a text node
+/// and every button carries a message built here from the settings read.
+fn github(offer: Offer(message)) -> List(Element(message)) {
+  // Nothing is drawn before the settings were read, since they hold the switch.
+  case offer.page.settings {
+    project_page.Unread -> []
+    project_page.Held(held) -> {
+      let out = offer.page.composing == project_page.Sending
+      let on = project_page.value_of(held, "github") == ["on"]
+      let turned = project_page.value_of(held, "presets")
+      let allowed = project_page.value_of(held, "github_allow")
+      let button = fn(words, change) {
+        html.button(
+          [
+            attribute.type_("button"),
+            attribute.class("home-new"),
+            attribute.disabled(out),
+            event.on_click(offer.source(change)),
+          ],
+          [html.text(words)],
+        )
+      }
+
+      list.flatten([
+        [
+          html.p([attribute.class("home-folder-path")], [html.text("GITHUB")]),
+          case on {
+            True ->
+              html.p([attribute.class("home-card-fact")], [
+                html.text("This project reads its repository. "),
+                button("Turn the source off", project_page.SourceOff),
+              ])
+            False ->
+              html.p([attribute.class("home-card-fact")], [
+                html.text(
+                  "Off. Nothing is read from GitHub until you turn it on. ",
+                ),
+                button("Turn the source on", project_page.SourceOn),
+              ])
+          },
+        ],
+        case on {
+          False -> []
+          True -> [
+            allow_form(offer, held.revision, allowed),
+            ..presets(offer, held, turned, out)
+          ]
+        },
+      ])
+    }
+  }
+}
+
+/// The allow list's form: one box, started as the list in force. An empty list
+/// means the login `gh` is signed in as, and says so.
+fn allow_form(
+  offer: Offer(message),
+  revision: Int,
+  allowed: List(String),
+) -> Element(message) {
+  keyed.div([], [
+    #(
+      "allow-" <> int.to_string(revision),
+      html.form(
+        [
+          attribute.class("place-composer"),
+          event.on(
+            "submit",
+            one_field("allow", fn(text) {
+              offer.source(project_page.AllowSet(text))
+            }),
+          )
+            |> event.prevent_default,
+        ],
+        [
+          box(
+            "allow",
+            "People whose comments may start work (blank is your own login)",
+            string.join(allowed, " "),
+          ),
+          html.div([attribute.class("cbar")], [
+            html.button(
+              [
+                attribute.type_("submit"),
+                attribute.class("place-send"),
+                attribute.disabled(offer.page.composing == project_page.Sending),
+              ],
+              [html.text("Save the allow list")],
+            ),
+          ]),
+        ],
+      ),
+    ),
+  ])
+}
+
+/// One row for each preset the daemon offers, with its switch. A new rule starts
+/// in observe: it is offered to the router and records what would have been done.
+fn presets(
+  offer: Offer(message),
+  held: settings.Settings,
+  turned: List(String),
+  out: Bool,
+) -> List(Element(message)) {
+  [
+    html.p([attribute.class("home-folder-path")], [
+      html.text("RULES YOU CAN TURN ON (each starts in observe)"),
+    ]),
+    html.ul(
+      [attribute.class("home-list")],
+      list.map(held.presets, fn(each) {
+        let on = list.contains(turned, each.id)
+
+        // The button asks for the opposite of what the preset is now.
+        let #(words, change) = case on {
+          True -> #(
+            "Turn off",
+            project_page.PresetTurned(each.id, project_page.Unswitched),
+          )
+          False -> #(
+            "Turn on",
+            project_page.PresetTurned(each.id, project_page.Switched),
+          )
+        }
+
+        html.li([attribute.class("home-folder home-detail")], [
+          html.span([attribute.class("home-folder-name")], [
+            html.text(each.title),
+          ]),
+          html.span([attribute.class("home-folder-path")], [
+            html.text(each.says),
+          ]),
+          html.button(
+            [
+              attribute.type_("button"),
+              attribute.class("home-new"),
+              attribute.disabled(out),
+              event.on_click(offer.source(change)),
+            ],
+            [html.text(words)],
+          ),
+        ])
+      }),
+    ),
+  ]
 }
 
 /// The form: one box for each key, started as the value in force and keyed by the

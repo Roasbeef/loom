@@ -38,10 +38,12 @@
 //// assert page.settings == project_page.Unread
 //// ```
 
+import core/json.{type JsonValue}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
+import session_view/project_board as board
 import session_view/project_settings_view.{type Settings, FromProject}
 import web_view/projects
 
@@ -68,6 +70,12 @@ pub type Page {
     sent: Int,
     /// What the page last said, or nothing.
     notice: Option(Note),
+    /// The recorded triggers of one rule that want a label, as last read, or
+    /// none before the person asked for them.
+    labels: Option(board.Labels),
+    /// The rule whose live verdict the person has asked for and not yet
+    /// confirmed. The confirmation states the number of model calls.
+    confirming: Option(String),
   )
 }
 
@@ -124,6 +132,8 @@ pub fn open(project: String, opened: Int) -> Page {
     composing: Ready,
     sent: 0,
     notice: None,
+    labels: None,
+    confirming: None,
   )
 }
 
@@ -265,6 +275,206 @@ pub fn publishing(
     PublishOn -> #([#("publish", Some(["pull_request"]))], settings.publish_url)
     PublishOff -> #([#("publish", Some(["off"]))], None)
   }
+}
+
+/// The model calls one live trial costs for each labelled trigger. It is the
+/// daemon's `live_trials`, stated in the confirmation so the person sees the
+/// cost before it is spent.
+pub const calls_per_label = 3
+
+/// The words that ask a person to confirm a live verdict: how many triggers
+/// were labelled, and so about how many model calls the run spends. A replay
+/// costs none and unlocks nothing, so this is the only lane the page offers.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_page.verdict_question("ci", 30) == "A live verdict on ci asks the router's model about each of the 30 triggers you labelled, three times each: about 90 model calls. Run it?"
+/// ```
+pub fn verdict_question(rule: String, labelled: Int) -> String {
+  "A live verdict on "
+  <> rule
+  <> " asks the router's model about each of the "
+  <> int.to_string(labelled)
+  <> " triggers you labelled, three times each: about "
+  <> int.to_string(labelled * calls_per_label)
+  <> " model calls. Run it?"
+}
+
+/// A request for a live verdict was pressed: the page waits for the person to
+/// confirm it, and sends nothing.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_page.verdict_asked(project_page.open("p1", 1), "ci").confirming == Some("ci")
+/// ```
+pub fn verdict_asked(page: Page, rule: String) -> Page {
+  Page(..page, confirming: Some(rule), notice: None)
+}
+
+/// The confirmation was declined.
+pub fn verdict_kept(page: Page) -> Page {
+  Page(..page, confirming: None)
+}
+
+/// A governance request is with the daemon. The page asks nothing more of it
+/// until it answers.
+pub fn governing(page: Page) -> Page {
+  Page(..page, composing: Sending, notice: None, confirming: None)
+}
+
+/// The daemon's word on a governance request. A refusal is said in the daemon's
+/// own sentence, which is how a refusal of `auto` says what is missing. A read of
+/// the triggers that want a label is kept if it decodes, and a label removes its
+/// trigger from the list the page holds, so the person sees the list shrink.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_page.governed(page, projects.SetMode("ci", "auto"), answer)
+/// ```
+pub fn governed(
+  page: Page,
+  request: projects.Governance,
+  answer: projects.Governed,
+) -> Page {
+  let settled = Page(..page, composing: Ready)
+
+  // A refusal is said as it came; an answer is read by the request it answers.
+  case answer {
+    projects.GovernDeclined(code: _, words:) ->
+      Page(..settled, notice: Some(Refusal(words)))
+    projects.Governed(body:) ->
+      case request {
+        projects.SetMode(rule:, mode:) ->
+          Page(
+            ..settled,
+            notice: Some(Told(rule <> " is now in " <> mode <> " mode.")),
+          )
+        projects.ReadLabels(rule: _) -> labels_heard(settled, body)
+        projects.Label(trigger:, judgement: _) ->
+          Page(
+            ..settled,
+            labels: option.map(settled.labels, fn(held) {
+              board.Labels(
+                ..held,
+                labelled: held.labelled + 1,
+                candidates: list.filter(held.candidates, fn(each) {
+                  each.trigger != trigger
+                }),
+              )
+            }),
+            notice: Some(Told("Labelled.")),
+          )
+        projects.Verdict(rule:) ->
+          Page(
+            ..settled,
+            notice: Some(
+              Told(board.verdict_reply_words(board.Live, rule, body)),
+            ),
+          )
+      }
+  }
+}
+
+/// A read of the triggers that want a label. A body that does not decode is said
+/// in words and keeps the list the page held.
+fn labels_heard(page: Page, body: JsonValue) -> Page {
+  case board.decode_labels(body) {
+    Ok(read) -> Page(..page, labels: Some(read), notice: None)
+    Error(_) ->
+      Page(
+        ..page,
+        notice: Some(Refusal("The triggers to label could not be read.")),
+      )
+  }
+}
+
+/// Whether a preset is to be on.
+pub type Switch {
+  /// Turn it on.
+  Switched
+
+  /// Turn it off.
+  Unswitched
+}
+
+/// What a person asks of the project's GitHub source from the page.
+pub type Source {
+  /// Read the project's repository. The source stays off until this is sent.
+  SourceOn
+
+  /// Read nothing from GitHub.
+  SourceOff
+
+  /// Turn one preset's rule on or off. A rule a preset makes starts in
+  /// `observe`, which the daemon decides.
+  PresetTurned(
+    /// The preset's word.
+    id: String,
+    /// On or off.
+    switch: Switch,
+  )
+
+  /// Set whose comments may start or steer work, as typed: logins separated by
+  /// spaces or commas. A blank box gives the key back to the default, the login
+  /// the owner's `gh` is signed in as.
+  AllowSet(
+    /// The text of the box.
+    text: String,
+  )
+}
+
+/// The write a source control asks for: the keys it changes and no URL, since
+/// nothing here turns publishing on. The daemon judges every value with the
+/// file's own rules, so a login it refuses is refused in its words.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_page.source_changes(settings, project_page.SourceOn)
+/// ```
+pub fn source_changes(
+  settings: Settings,
+  change: Source,
+) -> #(List(#(String, Option(List(String)))), Option(String)) {
+  // Each control is one key of the one settings write.
+  case change {
+    SourceOn -> #([#("github", Some(["on"]))], None)
+    SourceOff -> #([#("github", Some(["off"]))], None)
+    PresetTurned(id:, switch:) -> {
+      let held = value_of(settings, "presets")
+
+      // A preset is added once and removed alone, and the rest stay as held.
+      let next = case switch {
+        Switched -> list.unique([id, ..held])
+        Unswitched -> list.filter(held, fn(each) { each != id })
+      }
+
+      #([#("presets", Some(next))], None)
+    }
+    AllowSet(text:) ->
+      case logins(text) {
+        [] -> #([#("github_allow", None)], None)
+        listed -> #([#("github_allow", Some(listed))], None)
+      }
+  }
+}
+
+/// The words of a key in force, or none.
+pub fn value_of(settings: Settings, key: String) -> List(String) {
+  case list.find(settings.settings, fn(each) { each.key == key }) {
+    Ok(found) -> found.value
+    Error(Nil) -> []
+  }
+}
+
+/// The logins in a box: words separated by spaces or commas.
+fn logins(text: String) -> List(String) {
+  string.replace(text, ",", " ")
+  |> string.split(" ")
+  |> list.filter(fn(word) { word != "" })
 }
 
 /// The daemon's word on a settings write. A stored write replaces the settings

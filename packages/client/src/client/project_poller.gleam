@@ -574,10 +574,18 @@ pub fn poll(request: Request) -> Polled {
   case resolve_account(request) {
     Error(refusal) -> unresolved(refusal)
     Ok(account) -> {
+      // An allow list nobody wrote is the login the credentials belong to,
+      // which is the owner's own. It is what a project that was switched on
+      // from its page gets, so turning the source on never opens it wider.
+      let allow = case request.allow {
+        [] -> [account]
+        listed -> listed
+      }
+
       let context =
         project_github.Context(
           account:,
-          allow: request.allow,
+          allow:,
           bots: request.bots,
           rules: request.rules,
           generations: request.generations,

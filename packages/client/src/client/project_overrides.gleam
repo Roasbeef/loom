@@ -5,10 +5,14 @@
 //// The table in `loom.toml` is the daemon's default for every project. A
 //// project that needs another `check` or `setup` holds its own, in its ledger,
 //// and the effective value of a key is the project's own, else the table's,
-//// else the built-in default. Five keys can be held this way: `check`,
-//// `setup`, `publish`, `max_workers` and `protected_paths`. `token_ceiling`
-//// and the event sources stay daemon-wide, because nothing about one project
-//// changes what they bound.
+//// else the built-in default. Eight keys can be held this way: `check`,
+//// `setup`, `publish`, `max_workers` and `protected_paths`, and three that
+//// switch the project's GitHub source on or off (`github`), name whose
+//// comments may start work (`github_allow`) and turn rule presets on
+//// (`presets`, see `client/project_presets`). `token_ceiling`, the overload
+//// limits, a source's `bots`, `account` and `interval_s`, and rules written in
+//// `loom.toml` stay daemon-wide, because nothing about one project changes
+//// what they bound.
 ////
 //// This module is pure. It owns the shape of an override, the precedence rule
 //// and the question "where did this value come from", and it checks a value
@@ -21,13 +25,24 @@
 ////
 //// `parse` → `with` → `effective` → `source_of`
 
+import client/project_presets
 import client/project_settings.{type PublishMode, type Settings}
+import client/project_sources.{type Sources, Github}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 
-/// One of the five keys a project can hold for itself.
+/// Whether the project reads a GitHub source.
+pub type SourceSwitch {
+  /// The project polls the repository its pinned URL names.
+  SourceOn
+
+  /// The project reads no source. The composer is the only way work starts.
+  SourceOff
+}
+
+/// One of the eight keys a project can hold for itself.
 pub type Key {
   /// The command run against a worker's head.
   CheckKey
@@ -43,6 +58,15 @@ pub type Key {
 
   /// The paths whose change keeps the check from running.
   ProtectedPathsKey
+
+  /// Whether the GitHub source is on.
+  GithubKey
+
+  /// The logins whose comments may start or steer work.
+  AllowKey
+
+  /// The rule presets that are on.
+  PresetsKey
 }
 
 /// Every key, in the order a client lists them.
@@ -52,6 +76,9 @@ pub const keys = [
   PublishKey,
   MaxWorkersKey,
   ProtectedPathsKey,
+  GithubKey,
+  AllowKey,
+  PresetsKey,
 ]
 
 /// A checked value for one key. It can only be built by `parse`, which applies
@@ -71,6 +98,16 @@ pub type Override {
 
   /// The project's own protected path patterns.
   ProtectedPathsAre(patterns: List(String))
+
+  /// The project's own switch for its GitHub source.
+  GithubIs(switch: SourceSwitch)
+
+  /// The project's own allow list.
+  AllowIs(logins: List(String))
+
+  /// The presets the project has turned on, each once, in the order of
+  /// `project_presets.all`.
+  PresetsAre(words: List(String))
 }
 
 /// The values a project holds for itself. A key that is `None` is inherited.
@@ -86,6 +123,12 @@ pub type Overrides {
     max_workers: Option(Int),
     /// The project's own protected path patterns.
     protected_paths: Option(List(String)),
+    /// The project's own switch for its GitHub source.
+    github: Option(SourceSwitch),
+    /// The project's own allow list.
+    allow: Option(List(String)),
+    /// The presets the project has turned on.
+    presets: Option(List(String)),
   )
 }
 
@@ -97,9 +140,12 @@ pub const none =
     publish: None,
     max_workers: None,
     protected_paths: None,
+    github: None,
+    allow: None,
+    presets: None,
   )
 
-/// The five keys with a value each: what the file gives, or what is in force.
+/// The eight keys with a value each: what the file gives, or what is in force.
 pub type Values {
   Values(
     /// The check command, or none.
@@ -112,10 +158,20 @@ pub type Values {
     max_workers: Int,
     /// The protected path patterns.
     protected_paths: List(String),
+    /// Whether the GitHub source is on.
+    github: SourceSwitch,
+    /// The logins whose comments may start or steer work. Empty means the
+    /// login the owner's `gh` is signed in as, which the poller resolves.
+    allow: List(String),
+    /// The rule presets that are on.
+    presets: List(String),
+    /// What the file says of the sources and rules. It is the base that
+    /// `sources_in_force` overlays, and no key changes it.
+    sources: Sources,
   )
 }
 
-/// The five keys of the `[project]` table, with their defaults filled in.
+/// The eight keys of the `[project]` table, with their defaults filled in.
 ///
 /// ## Examples
 ///
@@ -129,6 +185,57 @@ pub fn file_values(file: Settings) -> Values {
     publish: file.publish,
     max_workers: file.max_workers,
     protected_paths: file.protected_paths,
+    github: case file.sources.github {
+      option.Some(_) -> SourceOn
+      None -> SourceOff
+    },
+    allow: case file.sources.github {
+      option.Some(found) -> found.allow
+      None -> []
+    },
+    presets: [],
+    sources: file.sources,
+  )
+}
+
+/// The sources and rules a project reads with: the file's, with the GitHub
+/// source switched and its allow list replaced as the project says, and the
+/// rules of the presets that are on after the file's own. A source the file
+/// does not have is made with no bots, no account and the default interval.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let file = project_overrides.file_values(project_settings.defaults)
+/// assert project_overrides.sources_in_force(file).github == option.None
+/// ```
+pub fn sources_in_force(values: Values) -> Sources {
+  let base = values.sources
+
+  // The source is read only when it is on, and one the file does not have is
+  // made with nothing but the allow list.
+  let github = case values.github {
+    SourceOff -> None
+    SourceOn ->
+      option.Some(case base.github {
+        option.Some(found) -> Github(..found, allow: values.allow)
+        None ->
+          Github(
+            allow: values.allow,
+            bots: [],
+            account: None,
+            interval_s: project_sources.default_interval_s,
+          )
+      })
+  }
+
+  project_sources.Sources(
+    ..base,
+    github:,
+    rules: list.append(
+      base.rules,
+      project_presets.rules(values.presets, base.rules),
+    ),
   )
 }
 
@@ -158,10 +265,13 @@ pub fn key_word(key: Key) -> String {
     PublishKey -> "publish"
     MaxWorkersKey -> "max_workers"
     ProtectedPathsKey -> "protected_paths"
+    GithubKey -> "github"
+    AllowKey -> "github_allow"
+    PresetsKey -> "presets"
   }
 }
 
-/// The key a word names, or a refusal that lists the five.
+/// The key a word names, or a refusal that lists the eight.
 ///
 /// ## Examples
 ///
@@ -173,8 +283,8 @@ pub fn key_from_word(word: String) -> Result(Key, String) {
     Ok(key) -> Ok(key)
     Error(Nil) ->
       Error(
-        "a project holds check, setup, publish, max_workers and "
-        <> "protected_paths, not `"
+        "a project holds check, setup, publish, max_workers, "
+        <> "protected_paths, github, github_allow and presets, not `"
         <> word
         <> "`",
       )
@@ -221,8 +331,35 @@ pub fn parse(key: Key, values: List(String)) -> Result(Override, String) {
       |> result.map(MaxWorkersIs)
     ProtectedPathsKey, patterns ->
       project_settings.path_patterns(patterns) |> result.map(ProtectedPathsAre)
+    GithubKey, ["on"] -> Ok(GithubIs(SourceOn))
+    GithubKey, ["off"] -> Ok(GithubIs(SourceOff))
+    GithubKey, _ -> Error("project.github is on or off")
+    AllowKey, logins -> allow_logins(logins) |> result.map(AllowIs)
+    PresetsKey, words -> preset_words(words) |> result.map(PresetsAre)
     _, _ -> Error("project." <> key_word(key) <> " takes exactly one value")
   }
+}
+
+/// A list of logins, each judged as the file judges one, at most as many as the
+/// file allows and with none twice.
+fn allow_logins(logins: List(String)) -> Result(List(String), String) {
+  use checked <- result.try(
+    list.try_map(logins, project_sources.plain_login(_, "project.github_allow")),
+  )
+
+  // The file's bound on the list, applied to what was typed.
+  case list.length(checked) <= 64 {
+    True -> Ok(list.unique(checked))
+    False -> Error("project.github_allow holds more than 64 logins")
+  }
+}
+
+/// The preset words, each one a preset, kept once and in the order of
+/// `project_presets.all`.
+fn preset_words(words: List(String)) -> Result(List(String), String) {
+  use presets <- result.map(list.try_map(words, project_presets.from_word))
+  list.filter(project_presets.all, fn(each) { list.contains(presets, each) })
+  |> list.map(project_presets.word)
 }
 
 /// The key and the words an override was parsed from, which is what the ledger
@@ -241,6 +378,10 @@ pub fn words(override: Override) -> #(Key, List(String)) {
     PublishIs(mode) -> #(PublishKey, [project_settings.publish_mode_word(mode)])
     MaxWorkersIs(count) -> #(MaxWorkersKey, [int.to_string(count)])
     ProtectedPathsAre(patterns) -> #(ProtectedPathsKey, patterns)
+    GithubIs(SourceOn) -> #(GithubKey, ["on"])
+    GithubIs(SourceOff) -> #(GithubKey, ["off"])
+    AllowIs(logins) -> #(AllowKey, logins)
+    PresetsAre(words) -> #(PresetsKey, words)
   }
 }
 
@@ -260,6 +401,9 @@ pub fn with(held: Overrides, override: Override) -> Overrides {
     MaxWorkersIs(count) -> Overrides(..held, max_workers: Some(count))
     ProtectedPathsAre(patterns) ->
       Overrides(..held, protected_paths: Some(patterns))
+    GithubIs(switch) -> Overrides(..held, github: Some(switch))
+    AllowIs(logins) -> Overrides(..held, allow: Some(logins))
+    PresetsAre(words) -> Overrides(..held, presets: Some(words))
   }
 }
 
@@ -278,6 +422,9 @@ pub fn without(held: Overrides, key: Key) -> Overrides {
     PublishKey -> Overrides(..held, publish: None)
     MaxWorkersKey -> Overrides(..held, max_workers: None)
     ProtectedPathsKey -> Overrides(..held, protected_paths: None)
+    GithubKey -> Overrides(..held, github: None)
+    AllowKey -> Overrides(..held, allow: None)
+    PresetsKey -> Overrides(..held, presets: None)
   }
 }
 
@@ -297,6 +444,10 @@ pub fn effective(file: Values, held: Overrides) -> Values {
     publish: option.unwrap(held.publish, file.publish),
     max_workers: option.unwrap(held.max_workers, file.max_workers),
     protected_paths: option.unwrap(held.protected_paths, file.protected_paths),
+    github: option.unwrap(held.github, file.github),
+    allow: option.unwrap(held.allow, file.allow),
+    presets: option.unwrap(held.presets, file.presets),
+    sources: file.sources,
   )
 }
 
@@ -330,6 +481,12 @@ pub fn source_of(file: Values, held: Overrides, key: Key) -> Source {
     ProtectedPathsKey -> #(
       option.is_some(held.protected_paths),
       file.protected_paths != defaults.protected_paths,
+    )
+    GithubKey -> #(option.is_some(held.github), file.github != defaults.github)
+    AllowKey -> #(option.is_some(held.allow), file.allow != defaults.allow)
+    PresetsKey -> #(
+      option.is_some(held.presets),
+      file.presets != defaults.presets,
     )
   }
 
@@ -374,7 +531,7 @@ pub type View {
     /// How many changes the project has had. A write names the revision it
     /// read, and a write that read an older one is refused as stale.
     revision: Int,
-    /// The five keys, in the order of `keys`.
+    /// The eight keys, in the order of `keys`.
     entries: List(Entry),
     /// The URL a verified branch would be published to, when the project has
     /// a remote. Turning `publish` on names it.
@@ -397,5 +554,12 @@ pub fn value_words(values: Values, key: Key) -> List(String) {
     PublishKey -> [project_settings.publish_mode_word(values.publish)]
     MaxWorkersKey -> [int.to_string(values.max_workers)]
     ProtectedPathsKey -> values.protected_paths
+    GithubKey ->
+      case values.github {
+        SourceOn -> ["on"]
+        SourceOff -> ["off"]
+      }
+    AllowKey -> values.allow
+    PresetsKey -> values.presets
   }
 }

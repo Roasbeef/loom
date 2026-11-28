@@ -8,6 +8,7 @@
 //// `session_view/project_settings_view`.
 
 import client/project_overrides.{type Entry, type View}
+import client/project_presets
 import client/project_proposal.{type Proposal, type Proposals}
 import core/json.{type JsonValue}
 import gleam/list
@@ -26,6 +27,16 @@ pub fn view_json(project: String, view: View) -> JsonValue {
     #("revision", json.Int(view.revision)),
     #("publish_url", nullable_text(view.publish_url)),
     #("settings", json.Array(list.map(view.entries, entry_json))),
+    #("presets", json.Array(list.map(project_presets.all, preset_json))),
+  ])
+}
+
+/// One preset a project can turn on: its word, its name and what it admits.
+fn preset_json(preset: project_presets.Preset) -> JsonValue {
+  json.Object([
+    #("id", json.String(project_presets.word(preset))),
+    #("title", json.String(project_presets.title(preset))),
+    #("says", json.String(project_presets.explanation(preset))),
   ])
 }
 

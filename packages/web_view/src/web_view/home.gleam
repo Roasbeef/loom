@@ -842,6 +842,11 @@ pub type Projects {
       Option(String),
       fn(feed.SettingsWrite) -> Nil,
     ) -> Nil,
+    /// A person's act on a project's rules (a mode, a label, a live verdict, or
+    /// the read of the triggers that want a label): the project, the request and
+    /// the function the daemon's word goes to. The daemon checks the page and the
+    /// owner again, and decides `auto`.
+    govern: fn(String, feed.Governance, fn(feed.Governed) -> Nil) -> Nil,
     /// Posts the owner's request to a project's router as an explicit trigger:
     /// the project, a request id that makes a repeat harmless, and the text.
     post: fn(String, String, String, fn(feed.Posted) -> Nil) -> Nil,
@@ -1799,6 +1804,29 @@ pub type Msg {
 
   /// A publishing button was pressed.
   ProjectPublishChosen(how: project_page.Publishing)
+
+  /// A GitHub source control on the project page: the source, a preset or the
+  /// allow list.
+  ProjectSourceChosen(change: project_page.Source)
+
+  /// A press on a rule's controls: a mode, the triggers that want a label, one
+  /// label, or a confirmed live verdict. The page sends a verdict only for the
+  /// rule it is confirming.
+  ProjectGoverning(request: feed.Governance)
+
+  /// A live verdict was asked for. The page shows the question with the number
+  /// of model calls and sends nothing yet.
+  ProjectVerdictAsked(rule: String)
+
+  /// The verdict's confirmation was declined.
+  ProjectVerdictKept
+
+  /// The daemon's word on a governance request. It is the effect's own message.
+  ProjectGoverned(
+    project: String,
+    request: feed.Governance,
+    answer: feed.Governed,
+  )
 
   /// The daemon's word on a settings write. It is the effect's own message.
   ProjectSettingsSettled(project: String, write: feed.SettingsWrite)
@@ -3899,6 +3927,65 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
     ProjectPublishChosen(how:) ->
       project_settings_sending(model, fn(held) {
         project_page.publishing(held, how)
+      })
+
+    ProjectGoverning(request:) -> project_governing(model, request)
+
+    // A verdict is asked for in two presses, and the first sends nothing.
+    ProjectVerdictAsked(rule:) ->
+      case model.pane {
+        Projected(page) -> #(
+          Model(
+            ..model,
+            pane: Projected(project_page.verdict_asked(page, rule)),
+          ),
+          effect.none(),
+        )
+        ProjectCreating(_)
+        | GettingStarted
+        | Ticketed(_)
+        | NewSession
+        | SessionList
+        | Relayed(_) -> #(model, effect.none())
+      }
+
+    ProjectVerdictKept ->
+      case model.pane {
+        Projected(page) -> #(
+          Model(..model, pane: Projected(project_page.verdict_kept(page))),
+          effect.none(),
+        )
+        ProjectCreating(_)
+        | GettingStarted
+        | Ticketed(_)
+        | NewSession
+        | SessionList
+        | Relayed(_) -> #(model, effect.none())
+      }
+
+    // The answer is for the project the page has open. The board is read again,
+    // so a mode or a verdict's standing shows without waiting for the timer.
+    ProjectGoverned(project:, request:, answer:) ->
+      case model.pane {
+        Projected(page) if page.project == project ->
+          reading_boards(
+            Model(
+              ..model,
+              pane: Projected(project_page.governed(page, request, answer)),
+            ),
+          )
+        Projected(_)
+        | ProjectCreating(_)
+        | GettingStarted
+        | Ticketed(_)
+        | NewSession
+        | SessionList
+        | Relayed(_) -> #(model, effect.none())
+      }
+
+    ProjectSourceChosen(change:) ->
+      project_settings_sending(model, fn(held) {
+        project_page.source_changes(held, change)
       })
 
     // The daemon's word on a write. A stale one is read again, because the
@@ -6117,6 +6204,52 @@ fn project_settings_reading(
   }
 }
 
+/// Sends a governance request the open page asked for. A page that is not
+/// connected, one already waiting on the daemon and a verdict the page is not
+/// confirming ask nothing.
+fn project_governing(
+  model: Model,
+  request: feed.Governance,
+) -> #(Model, Effect(Msg)) {
+  case model.pane, model.start.projects, model.status {
+    Projected(page), Some(Projects(govern:, ..)), Connected ->
+      case page.composing, may_send(page, request) {
+        project_page.Ready, True -> #(
+          Model(..model, pane: Projected(project_page.governing(page))),
+          {
+            use dispatch <- effect.from
+            govern(page.project, request, fn(answer) {
+              dispatch(ProjectGoverned(page.project, request, answer))
+            })
+          },
+        )
+        project_page.Sending, _ | project_page.Ready, False -> #(
+          model,
+          effect.none(),
+        )
+      }
+    Projected(_), Some(_), Connecting
+    | Projected(_), Some(_), Ended(_)
+    | Projected(_), None, _
+    | ProjectCreating(_), _, _
+    | GettingStarted, _, _
+    | Ticketed(_), _, _
+    | NewSession, _, _
+    | SessionList, _, _
+    | Relayed(_), _, _
+    -> #(model, effect.none())
+  }
+}
+
+/// Whether the page may send the request now. Only a verdict waits for a
+/// confirmation, and only for the rule it was asked for.
+fn may_send(page: project_page.Page, request: feed.Governance) -> Bool {
+  case request {
+    feed.Verdict(rule:) -> page.confirming == Some(rule)
+    feed.SetMode(..) | feed.ReadLabels(..) | feed.Label(..) -> True
+  }
+}
+
 /// Sends a settings write the open page asked for. `build` turns the settings
 /// held into the changes and the URL a publish names. A page that holds no
 /// settings, one with nothing to change and one already sending asks nothing,
@@ -6712,6 +6845,10 @@ fn project_page_view_of(model: Model, page: project_page.Page) -> Element(Msg) {
         request: ProjectRequested,
         save: ProjectSettingsSaved,
         publish: ProjectPublishChosen,
+        source: ProjectSourceChosen,
+        govern: ProjectGoverning,
+        verdict_ask: ProjectVerdictAsked,
+        verdict_keep: ProjectVerdictKept,
         back: ProjectPageClosed,
       ))
     Error(Nil) ->

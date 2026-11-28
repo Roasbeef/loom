@@ -34,12 +34,14 @@ import client/daemon/project_book
 import client/daemon/project_host
 import client/daemon/project_settings_wire
 import client/daemon/project_start
+import client/daemon/project_verdict
 import client/project_overrides
 import client/project_proposal
 import core/json.{type JsonValue}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import project/model as project_model
 import web_view/creations
 import web_view/projects
 
@@ -76,6 +78,10 @@ pub type Feed {
     ) -> projects.SettingsWrite,
     /// The owner's request as an explicit trigger, keyed by a request id.
     post: fn(String, String, String) -> projects.Posted,
+    /// A person's act on a project's rules: a mode, the triggers that want a
+    /// label, a label, or a live verdict. Each is the control command of the
+    /// same name, answered with its body.
+    govern: fn(String, projects.Governance) -> projects.Governed,
   )
 }
 
@@ -107,6 +113,7 @@ pub fn feed(control: Option(project_start.Control)) -> Option(Feed) {
         settings_written(held, project, revision, changes, publish_to)
       },
       post: fn(project, request, text) { posted(held, project, request, text) },
+      govern: fn(project, request) { governed(held, project, request) },
       propose: proposal_for,
       create: fn(workspace, check, setup) {
         made(held, workspace, check, setup)
@@ -464,6 +471,98 @@ fn setting_change(
     None -> Ok(project_overrides.Release(key))
     Some(words) ->
       project_overrides.parse(key, words) |> result.map(project_overrides.Hold)
+  }
+}
+
+/// A person's act on a project's rules. Each arm is the actor call the control
+/// command of the same name makes, with the same refusals in the actor's words,
+/// so the page and the terminal cannot disagree about what `auto` needs. A
+/// verdict is the live lane on the model that routes the project, which is the
+/// only lane that unlocks `auto`; it answers at once with the run started.
+fn governed(
+  control: project_start.Control,
+  project: String,
+  request: projects.Governance,
+) -> projects.Governed {
+  case project_book.get(control.book, project) {
+    Error(Nil) -> projects.GovernDeclined("not_found", "That project is gone.")
+    Ok(handle) ->
+      case request {
+        projects.SetMode(rule:, mode:) ->
+          case mode_of(mode) {
+            Error(words) -> projects.GovernDeclined("bad_request", words)
+            Ok(parsed) ->
+              project_host.set_mode(handle, rule, parsed, "owner")
+              |> told(
+                json.Object([
+                  #("rule", json.String(rule)),
+                  #("mode", json.String(mode)),
+                ]),
+              )
+          }
+        projects.ReadLabels(rule:) ->
+          project_host.labels(handle, rule, 20) |> shown
+        projects.Label(trigger:, judgement:) ->
+          case judgement {
+            "accept" ->
+              project_host.label(
+                handle,
+                trigger,
+                project_model.ShouldAccept,
+                "owner",
+              )
+              |> told(json.Object([#("trigger", json.String(trigger))]))
+            "reject" ->
+              project_host.label(
+                handle,
+                trigger,
+                project_model.ShouldNotAccept,
+                "owner",
+              )
+              |> told(json.Object([#("trigger", json.String(trigger))]))
+            _ ->
+              projects.GovernDeclined(
+                "bad_request",
+                "a label is accept or reject",
+              )
+          }
+        projects.Verdict(rule:) ->
+          case
+            project_verdict.lane_of(Some("live"), None, control.jev, fn() {
+              control.judge(project)
+            })
+          {
+            Error(words) -> projects.GovernDeclined("bad_request", words)
+            Ok(lane) ->
+              project_host.run_verdict(handle, rule, lane, "owner") |> shown
+          }
+      }
+  }
+}
+
+/// The three words of a mode, or the sentence that lists them.
+fn mode_of(word: String) -> Result(project_model.Mode, String) {
+  case word {
+    "off" -> Ok(project_model.Off)
+    "observe" -> Ok(project_model.Observe)
+    "auto" -> Ok(project_model.Auto)
+    _ -> Error("a mode is off, observe or auto")
+  }
+}
+
+/// An actor's answer that carries a body.
+fn shown(answer: Result(JsonValue, String)) -> projects.Governed {
+  case answer {
+    Ok(body) -> projects.Governed(body)
+    Error(words) -> projects.GovernDeclined("bad_request", words)
+  }
+}
+
+/// An actor's answer that carries none, given the body to say it was done.
+fn told(answer: Result(Nil, String), body: JsonValue) -> projects.Governed {
+  case answer {
+    Ok(Nil) -> projects.Governed(body)
+    Error(words) -> projects.GovernDeclined("bad_request", words)
   }
 }
 

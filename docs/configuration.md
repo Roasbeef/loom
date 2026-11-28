@@ -554,7 +554,7 @@ that changes while the daemon is down moves every project that did not set that 
 itself. `loom project set <key> <value>` sets one for the project of the working
 directory and `loom project unset <key>` gives it back to this table. See
 [Per-project settings](#per-project-settings). `token_ceiling`, `queue_limit`,
-`attention_limit` and the sources are daemon-wide and need this file and a restart.
+`attention_limit` and a source's `bots`, `account` and `interval_s` are daemon-wide and need this file and a restart. A project can also hold its own GitHub source switch, allow list and rule presets from its page (`github`, `github_allow` and `presets` of `projects.set_settings`), over the file's `[[project.source]]` and `[[project.rule]]`.
 
 The keys change a project's limits, what the host does with a worker's finished work, and
 where else work can come from. The composer is always a source. `[[project.source]]` and

@@ -1295,6 +1295,11 @@ pub fn upgrade_home(
               post_for(standing, open, feed, project, request, text)
             })
           },
+          govern: fn(project, request, deliver) {
+            read_task(deliver, fn() {
+              govern_for(standing, open, feed, project, request)
+            })
+          },
           propose: fn(folder, deliver) {
             read_task(deliver, fn() {
               propose_for(
@@ -5928,6 +5933,34 @@ pub fn set_settings_for(
       page_projects.SettingsDeclined(
         "forbidden",
         "Only the owner can change a project's settings.",
+      )
+  }
+}
+
+/// A person's act on a project's rules from the owner's page, after the same
+/// owner check. A page that fails it changes no mode, label or verdict and is
+/// told `forbidden`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ui_socket.govern_for(standing, open, feed, "p1", page_projects.Verdict("ci"))
+/// ```
+@internal
+pub fn govern_for(
+  standing: Standing(instance),
+  open: fn() -> Result(Int, Nil),
+  feed: ui_projects.Feed,
+  project: String,
+  request: page_projects.Governance,
+) -> page_projects.Governed {
+  // The check comes before the actor, so a page that may not act reaches none.
+  case authorized_owner(standing, open) {
+    Ok(_) -> feed.govern(project, request)
+    Error(_) ->
+      page_projects.GovernDeclined(
+        "forbidden",
+        "Only the owner can change a project's rules.",
       )
   }
 }

@@ -409,7 +409,8 @@ fn arrival(context: Context, note: Note) -> Result(Arrival, Nil) {
 fn build(context: Context, note: Note) -> Arrival {
   let thread = model.github_thread(note.number)
   let body = bounded(note.text)
-  let matched = project_sources.matching(context.rules, "github", body)
+  let sender = sender_of(context, note.login)
+  let matched = project_sources.matching(context.rules, "github", sender, body)
   let generation = result.unwrap(dict.get(context.generations, thread.value), 0)
 
   // A text addresses the agent when it holds the exact `@account` token.
@@ -425,7 +426,7 @@ fn build(context: Context, note: Note) -> Arrival {
       thread:,
       actor: ActorId(note.login),
       inputs: model.Inputs(
-        sender: sender_of(context, note.login),
+        sender:,
         addressing:,
         rule: option.map(matched, fn(rule) {
           model.RuleMatch(model.RuleId(rule.name), rule.approvals)
@@ -783,7 +784,8 @@ pub fn failure_arrival(
     <> " at commit "
     <> string.slice(failure.commit, 0, 12)
     <> "."
-  let matched = project_sources.matching(context.rules, "github", body)
+  let matched =
+    project_sources.matching(context.rules, "github", model.CiFailure, body)
   let generation = result.unwrap(dict.get(context.generations, thread.value), 0)
   let trigger =
     model.Trigger(

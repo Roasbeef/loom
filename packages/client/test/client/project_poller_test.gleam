@@ -43,6 +43,7 @@ fn request(
         model.Observe,
         ["CI failure"],
         model.ApprovalsNotGranted,
+        [],
       ),
     ],
     generations: dict.new(),

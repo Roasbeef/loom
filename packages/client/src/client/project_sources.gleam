@@ -33,7 +33,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-import project/model.{type ApprovalGrant, type Mode}
+import project/model.{type ApprovalGrant, type Mode, type Sender}
 import tom
 
 /// The most `[[project.source]]` tables. Only `github` exists in this slice.
@@ -106,6 +106,11 @@ pub type Rule {
     matches: List(String),
     /// Whether work admitted by the rule may route approvals to a person.
     approvals: ApprovalGrant,
+    /// The classes of sender the rule applies to. A rule written in
+    /// `loom.toml` has none, and so applies to every sender, as the file
+    /// documents. A preset (`client/project_presets`) names the classes it is
+    /// for, so a stranger's text can never be admitted by it.
+    senders: List(Sender),
   )
 }
 
@@ -312,7 +317,7 @@ fn parse_rule(fields: Dict(String, tom.Toml)) -> Result(Rule, String) {
   use mode <- result.try(mode_of(fields, place))
   use matches <- result.try(literals(fields, place))
   use approvals <- result.map(approvals_of(fields, place))
-  Rule(name:, source:, mode:, matches:, approvals:)
+  Rule(name:, source:, mode:, matches:, approvals:, senders: [])
 }
 
 /// A rule's name: it becomes a ledger identity and a board word, so it is
@@ -447,26 +452,34 @@ fn known_keys(
 }
 
 /// The first rule of the list whose literals occur in `text`, compared
-/// without case. Rules are tried in file order and only those of `source`
-/// are considered.
+/// without case. Rules are tried in file order, and only those of `source`
+/// that apply to the sender's class are considered.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// let rule = project_sources.Rule("ci", "github", model.Observe, ["CI failure"], model.ApprovalsNotGranted)
-/// assert project_sources.matching([rule], "github", "ci failure on main") == Some(rule)
+/// let rule = project_sources.Rule("ci", "github", model.Observe, ["CI failure"], model.ApprovalsNotGranted, [])
+/// assert project_sources.matching([rule], "github", model.Unlisted, "ci failure on main") == Some(rule)
 /// ```
 pub fn matching(
   rules: List(Rule),
   source: String,
+  sender: Sender,
   text: String,
 ) -> Option(Rule) {
   let lowered = string.lowercase(text)
   list.find(rules, fn(rule) {
     rule.source == source
+    && applies_to(rule, sender)
     && list.any(rule.matches, fn(literal) {
       string.contains(lowered, string.lowercase(literal))
     })
   })
   |> option.from_result
+}
+
+/// Whether a rule applies to a class of sender. A rule that names none applies
+/// to all of them.
+fn applies_to(rule: Rule, sender: Sender) -> Bool {
+  rule.senders == [] || list.contains(rule.senders, sender)
 }

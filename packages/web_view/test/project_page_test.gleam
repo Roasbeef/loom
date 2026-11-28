@@ -2,6 +2,7 @@
 //// changes, how publishing names its URL, and how the composer takes a request.
 
 import core/json
+import gleam/list
 import gleam/option.{None, Some}
 import session_view/project_settings_view as settings_view
 import web_view/project_page.{Form, Page}
@@ -145,4 +146,99 @@ pub fn two_visits_to_one_project_never_share_a_request_id_test() {
   let second = project_page.open("p1", 2000)
 
   assert project_page.request_id(first) != project_page.request_id(second)
+}
+
+// --- the GitHub source controls ----------------------------------------------------
+
+fn with_source(on: String, presets: List(String)) -> settings_view.Settings {
+  let base = held()
+  settings_view.Settings(
+    ..base,
+    settings: list.append(base.settings, [
+      settings_view.Setting(
+        "github",
+        [on],
+        settings_view.FromDefault,
+        None,
+        None,
+      ),
+      settings_view.Setting(
+        "presets",
+        presets,
+        settings_view.FromProject,
+        None,
+        None,
+      ),
+    ]),
+  )
+}
+
+// The source is a switch that stays off until it is sent, and it asks for no URL.
+pub fn the_source_is_switched_by_one_key_and_names_no_url_test() {
+  assert project_page.source_changes(held(), project_page.SourceOn)
+    == #([#("github", Some(["on"]))], None)
+  assert project_page.source_changes(held(), project_page.SourceOff)
+    == #([#("github", Some(["off"]))], None)
+}
+
+// A preset is added to the words in force once, and removed without the others.
+pub fn a_preset_is_added_once_and_removed_alone_test() {
+  let settings = with_source("on", ["failed-checks"])
+  assert project_page.source_changes(
+      settings,
+      project_page.PresetTurned("issues-i-open", project_page.Switched),
+    )
+    == #([#("presets", Some(["issues-i-open", "failed-checks"]))], None)
+  assert project_page.source_changes(
+      settings,
+      project_page.PresetTurned("failed-checks", project_page.Switched),
+    )
+    == #([#("presets", Some(["failed-checks"]))], None)
+  assert project_page.source_changes(
+      settings,
+      project_page.PresetTurned("failed-checks", project_page.Unswitched),
+    )
+    == #([#("presets", Some([]))], None)
+}
+
+// The allow box takes logins separated by spaces or commas, and a blank box gives
+// the key back to its default, which is the owner's own login.
+pub fn the_allow_box_is_split_and_a_blank_box_releases_it_test() {
+  assert project_page.source_changes(held(), project_page.AllowSet("a, b  c"))
+    == #([#("github_allow", Some(["a", "b", "c"]))], None)
+  assert project_page.source_changes(held(), project_page.AllowSet("  "))
+    == #([#("github_allow", None)], None)
+}
+
+// The daemon's catalogue of presets is read as text and an entry with no id is
+// left out.
+pub fn the_presets_the_daemon_offers_are_decoded_totally_test() {
+  let assert Ok(decoded) =
+    settings_view.decode_settings(
+      json.Object([
+        #("project", json.String("p1")),
+        #("revision", json.Int(1)),
+        #("settings", json.Array([])),
+        #(
+          "presets",
+          json.Array([
+            json.Object([
+              #("id", json.String("failed-checks")),
+              #("title", json.String("Failed checks")),
+              #("says", json.String("A check run that fails.")),
+            ]),
+            json.Object([#("title", json.String("no id"))]),
+            json.Int(3),
+          ]),
+        ),
+      ]),
+    )
+  assert decoded.presets
+    == [
+      settings_view.Preset(
+        "failed-checks",
+        "Failed checks",
+        "A check run that fails.",
+      ),
+    ]
 }

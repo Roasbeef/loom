@@ -1117,6 +1117,16 @@ fn boot(config: Config, inbox: Subject(Message)) -> Result(Host, String) {
         publish: config.policy.publish,
         max_workers: config.max_workers,
         protected_paths: config.policy.protected_paths,
+        github: case config.policy.sources.github {
+          Some(_) -> project_overrides.SourceOn
+          None -> project_overrides.SourceOff
+        },
+        allow: case config.policy.sources.github {
+          Some(found) -> found.allow
+          None -> []
+        },
+        presets: [],
+        sources: config.policy.sources,
       ),
       held: project_overrides.none,
       changed: dict.new(),
@@ -1745,6 +1755,7 @@ fn in_force(host: Host) -> Host {
       setup: values.setup,
       publish: values.publish,
       protected_paths: values.protected_paths,
+      sources: project_overrides.sources_in_force(values),
     )
   let engine_config =
     state.Config(..host.engine.config, max_workers: values.max_workers)
@@ -1816,7 +1827,11 @@ fn change_settings_now(
           )),
         )
         Ok(next) -> {
-          let settled = retemplate(host, next) |> perform_due
+          // A preset that was turned on is a rule the engine has no mode for
+          // yet, and gets the first mode every rule gets.
+          let settled =
+            retemplate(host, configure_rules(next))
+            |> perform_due
           log.info(host.ports.logger, "project.settings_changed", [
             field.count(key: "changes", value: list.length(moving)),
             field.ident(key: "by", value: by),

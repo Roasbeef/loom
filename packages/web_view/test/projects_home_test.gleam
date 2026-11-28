@@ -181,6 +181,7 @@ fn projects_with(
 ) -> home.Projects {
   home.Projects(
     settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
+    govern: fn(_, _, _) { Nil },
     set_settings: fn(_, _, _, _, deliver) {
       deliver(feed.SettingsDeclined("bad_request", "no"))
     },
@@ -775,6 +776,7 @@ pub fn a_refused_close_is_said_in_words_test() {
   let projects =
     home.Projects(
       settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
+      govern: fn(_, _, _) { Nil },
       set_settings: fn(_, _, _, _, deliver) {
         deliver(feed.SettingsDeclined("bad_request", "no"))
       },
@@ -824,6 +826,7 @@ pub fn a_failed_start_shows_the_reason_and_offers_what_is_listed_test() {
   let projects =
     home.Projects(
       settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
+      govern: fn(_, _, _) { Nil },
       set_settings: fn(_, _, _, _, deliver) {
         deliver(feed.SettingsDeclined("bad_request", "no"))
       },
@@ -868,6 +871,7 @@ pub fn an_ended_ticket_has_no_close_button_test() {
   let projects =
     home.Projects(
       settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
+      govern: fn(_, _, _) { Nil },
       set_settings: fn(_, _, _, _, deliver) {
         deliver(feed.SettingsDeclined("bad_request", "no"))
       },
@@ -1216,6 +1220,7 @@ fn serving_check(output: String) -> home.Model {
   let projects =
     home.Projects(
       settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
+      govern: fn(_, _, _) { Nil },
       set_settings: fn(_, _, _, _, deliver) {
         deliver(feed.SettingsDeclined("bad_request", "no"))
       },
@@ -1713,6 +1718,7 @@ fn paging(asked: Subject(Paged)) -> home.Model {
         process.send(asked, ReadSettings(project))
         deliver(feed.SettingsHeard(settings_body(3, "make check")))
       },
+      govern: fn(_, _, _) { Nil },
       set_settings: fn(project, revision, changes, publish_to, deliver) {
         process.send(asked, Wrote(project, revision, changes, publish_to))
         deliver(feed.SettingsStored(settings_body(revision + 1, "make verify")))
@@ -1824,4 +1830,148 @@ pub fn a_project_the_page_does_not_hold_opens_nothing_test() {
 
   let after = run(model, home.ProjectOpened("p-gone"))
   assert after == model
+}
+
+// --- a project's rules from its page ---------------------------------------------
+
+fn ruled_board() -> json.JsonValue {
+  let rule =
+    json.Object([
+      #("name", json.String("ci")),
+      #("mode", json.String("observe")),
+      #(
+        "verdict",
+        json.Object([
+          #("state", json.String("none")),
+          #("words", json.String("No verdict yet.")),
+          #("labelled", json.Int(30)),
+          #("needed", json.Int(30)),
+        ]),
+      ),
+    ])
+  let would =
+    json.Object([
+      #("trigger", json.String("gh-c-5")),
+      #("rule", json.String("ci")),
+      #("actor", json.String("mallory")),
+      #("text", json.String("bump <script>alert(1)</script>")),
+      #("link", json.String("https://github.com/o/r/issues/5")),
+    ])
+  json.Object([
+    #("project", json.String("p1")),
+    #("revision", json.Int(3)),
+    #("total", json.Int(1)),
+    #("tickets", json.Array([ticket("t-1", "working", 1, "quiet")])),
+    #("would_have_done", json.Array([would])),
+    #(
+      "sources",
+      json.Array([
+        json.Object([
+          #("source", json.String("github")),
+          #("rules", json.Array([rule])),
+        ]),
+      ]),
+    ),
+  ])
+}
+
+type Governed {
+  Governing(project: String, request: feed.Governance)
+}
+
+fn governing(asked: Subject(Governed), answer: feed.Governed) -> home.Model {
+  let projects =
+    home.Projects(
+      ..projects_with(
+        asked_unused(),
+        fn() { listed(ruled_board()) },
+        fn(_, _) { feed.TicketGone },
+        fn(_, _, _, _) { feed.Recorded },
+      ),
+      settings: fn(_, deliver) {
+        deliver(feed.SettingsHeard(settings_body(3, "make check")))
+      },
+      govern: fn(project, request, deliver) {
+        process.send(asked, Governing(project, request))
+        deliver(answer)
+      },
+    )
+
+  run(opened(start_with(Some(projects))), home.ProjectOpened("p1"))
+}
+
+fn drain_governed(asked: Subject(Governed)) -> List(Governed) {
+  case process.receive(asked, 0) {
+    Ok(next) -> [next, ..drain_governed(asked)]
+    Error(Nil) -> []
+  }
+}
+
+// What observe would have done is drawn as escaped text with its address as text,
+// and each message can be labelled from the page.
+pub fn the_page_lists_what_observe_would_have_done_and_labels_it_test() {
+  let asked = process.new_subject()
+  let model = governing(asked, feed.Governed(json.Object([])))
+  let html = drawn(model)
+
+  assert string.contains(html, "WOULD HAVE DONE (observe)")
+  assert string.contains(html, "https://github.com/o/r/issues/5")
+  assert !string.contains(html, "<script>alert(1)")
+  assert !string.contains(html, "href=\"https://github.com/o/r/issues/5\"")
+
+  let _ = run(model, home.ProjectGoverning(feed.Label("gh-c-5", "accept")))
+  assert drain_governed(asked)
+    == [Governing("p1", feed.Label("gh-c-5", "accept"))]
+}
+
+// A live verdict is two presses: the first states the number of model calls and
+// sends nothing, a confirmation for another rule sends nothing, and the second
+// sends it once.
+pub fn a_live_verdict_states_its_cost_and_is_sent_only_when_confirmed_test() {
+  let asked = process.new_subject()
+  let model = governing(asked, feed.Governed(json.Object([])))
+
+  // Without the first press, a verdict is not sent.
+  let _ = run(model, home.ProjectGoverning(feed.Verdict("ci")))
+  assert drain_governed(asked) == []
+
+  let asking = run(model, home.ProjectVerdictAsked("ci"))
+  assert drain_governed(asked) == []
+  assert string.contains(
+    drawn(asking),
+    "A live verdict on ci asks the router&#39;s model about each of the 30 triggers you labelled, three times each: about 90 model calls. Run it?",
+  )
+
+  // A confirmation for a rule the page did not ask about sends nothing.
+  let _ = run(asking, home.ProjectGoverning(feed.Verdict("other")))
+  assert drain_governed(asked) == []
+
+  // Declining puts the question away and sends nothing.
+  let kept = run(asking, home.ProjectVerdictKept)
+  assert !string.contains(drawn(kept), "Run it?")
+  assert drain_governed(asked) == []
+
+  let _ = run(asking, home.ProjectGoverning(feed.Verdict("ci")))
+  assert drain_governed(asked) == [Governing("p1", feed.Verdict("ci"))]
+}
+
+// A refusal of auto is shown in the daemon's own sentence, and the mode request
+// is the one word the button names.
+pub fn the_daemons_refusal_of_auto_is_shown_plainly_test() {
+  let asked = process.new_subject()
+  let model =
+    governing(
+      asked,
+      feed.GovernDeclined(
+        "bad_request",
+        "ci has no passing live verdict, so it cannot run on its own",
+      ),
+    )
+  let refused = run(model, home.ProjectGoverning(feed.SetMode("ci", "auto")))
+
+  assert drain_governed(asked) == [Governing("p1", feed.SetMode("ci", "auto"))]
+  assert string.contains(
+    drawn(refused),
+    "ci has no passing live verdict, so it cannot run on its own",
+  )
 }
