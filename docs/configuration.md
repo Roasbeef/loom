@@ -719,14 +719,35 @@ fixed confidence the `[roles]` chain is used.
 
 (From protocol-change 106.) Optional, read once when the daemon starts. It says how the
 daemon reaches the Jev service, which `[project] router = "jev"` asks first about each
-message. The service's address is fixed in code and is not a key, so a file cannot point the
-key at another host. The key is read once from the environment variable named below and is
-sent only as a bearer header. A daemon with `router = "jev"` and no key logs one warning and
-sends every message to the router session, which is today's behaviour.
+message. The table is the daemon's and not project mode's, so any part of the daemon that
+calls Jev reads the same value. The service's address is fixed in code and is not a key, so a
+file cannot point the key at another host. The key is sent only as a bearer header.
+
+At startup the daemon looks the key up once, the way a model's or an MCP server's key is
+looked up: a [`[secrets]`](#secrets) entry named like `api_key_env` runs its host command
+(bounded to 10 seconds) and its output is the key, and the daemon's environment answers when
+there is no such entry or the command fails. A `[secrets]` value wins over the environment,
+and only the entry `api_key_env` names is run. A failed command is one warned line
+(`jev.secret_unresolved`).
+
+When a key is found the daemon also reads the service's model list once, bounded by
+`timeout_ms` or 10 seconds, whichever is smaller, and logs the model `model` names
+(`jev.model`). A version id is pinned. For an alias the line names the version that shares its
+release date in the list, or `unknown` when the list does not single one out. A list that
+cannot be read is one warning (`jev.models_unavailable`) and never stops the start. With
+`router = "jev"` and a `[[project.rule]]` that starts in `auto`, an alias is also warned about
+(`jev.alias_with_auto_rules`), since a new Jev release changes the router pin and returns
+every `auto` rule to `observe`. A daemon with `router = "jev"` and no key logs one warning
+and sends every message to the router session, which is today's behaviour.
+
+The daemon counts its own use of Jev from startup: requests, the time they took, the input and
+output tokens, failures by kind and the triggers left to the router by reason. The counts
+are in memory and restart with the daemon. The project board shows them
+(`projects.board`, additive `jev` object on the first page).
 
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
-| `api_key_env` | string | `JEV_API_KEY` | an environment variable name of at most 64 letters, digits and `_`, not starting with a digit | The variable the key is read from. A rotated key needs a daemon restart. |
+| `api_key_env` | string | `JEV_API_KEY` | an environment variable name of at most 64 letters, digits and `_`, not starting with a digit | The variable, or `[secrets]` entry, the key is read from. A rotated key needs a daemon restart. |
 | `model` | string | `jev-latest` | at most 64 characters of letters, digits, `.`, `_` and `-` | The model or alias each request names. Jev moves `jev-latest` to each new release, which changes the model a verdict was measured under; a version id such as `jev-1.14.0` keeps it stable. |
 | `timeout_ms` | integer | `3000` | 500 to 30000 | The bound on one request. A whole pass over a batch is bounded to 45 seconds, and the first request that fails to answer ends it. |
 
