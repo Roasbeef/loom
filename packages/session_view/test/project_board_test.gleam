@@ -858,3 +858,60 @@ pub fn the_routers_decisions_and_state_decode_and_word_test() {
   assert older.decisions == []
   assert older.router == None
 }
+
+fn with_jev(counts: json.JsonValue) -> json.JsonValue {
+  let assert json.Object(fields) = body([])
+  json.Object([#("jev", counts), ..fields])
+}
+
+// The daemon's Jev counts decode totally, say what they mean in one sentence,
+// and are absent from a daemon that predates them.
+pub fn the_jev_counts_decode_and_word_themselves_test() {
+  let counts =
+    json.Object([
+      #("requests", json.Int(4)),
+      #("answered", json.Int(3)),
+      #("unreachable", json.Int(1)),
+      #("malformed", json.Int(0)),
+      #("elapsed_ms", json.Int(1000)),
+      #("input_tokens", json.Int(900)),
+      #(
+        "fallbacks",
+        json.Object([
+          #("unavailable", json.Int(1)),
+          #("low_clarity", json.Int(2)),
+          #("empty", json.Int(0)),
+        ]),
+      ),
+    ])
+  let assert Ok(decoded) = board.decode_board(with_jev(counts))
+  let assert Some(seen) = decoded.jev
+  assert seen
+    == board.JevUse(4, 3, 1, 0, 1000, 900, [
+      #("unavailable", 1),
+      #("low_clarity", 2),
+    ])
+  assert board.jev_words(seen)
+    == "Jev since the daemon started: 4 requests, 1 failed, 250 ms each, 900 input tokens. Left to the router: unavailable 1, low clarity 2."
+
+  // A board with no count, or one that is not an object, has none.
+  let assert Ok(older) = board.decode_board(body([]))
+  assert older.jev == None
+  let assert Ok(null) = board.decode_board(with_jev(json.Null))
+  assert null.jev == None
+}
+
+// A count that is absent or negative is zero, and a daemon that has made no
+// request does not claim an average time.
+pub fn a_malformed_jev_count_is_zero_test() {
+  let counts =
+    json.Object([
+      #("requests", json.Int(-3)),
+      #("input_tokens", json.String("many")),
+    ])
+  let assert Ok(decoded) = board.decode_board(with_jev(counts))
+  let assert Some(seen) = decoded.jev
+  assert seen == board.JevUse(0, 0, 0, 0, 0, 0, [])
+  assert board.jev_words(seen)
+    == "Jev since the daemon started: 0 requests, 0 failed, 0 input tokens."
+}

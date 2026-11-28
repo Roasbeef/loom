@@ -48,6 +48,7 @@ fn board_of(tickets: List(board.Ticket)) -> projects.Loaded {
       notes: [],
       decisions: [],
       router: None,
+      jev: None,
     )),
   )
 }
