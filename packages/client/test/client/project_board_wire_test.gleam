@@ -563,5 +563,8 @@ pub fn the_feed_reads_and_writes_settings_and_posts_requests_test() {
   let assert Ok(json.Object(router)) = list.key_find(fields, "router")
   assert list.key_find(router, "phase") |> result.is_ok
   let assert Ok(json.Array(_)) = list.key_find(fields, "decisions")
+
+  // A host whose Jev client is not metered sends `null` and not a made-up zero.
+  assert list.key_find(fields, "jev") == Ok(json.Null)
   stop(handle)
 }

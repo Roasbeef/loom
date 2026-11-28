@@ -57,6 +57,7 @@ fn config(handle: ledger_control.Handle) -> main.Config {
       untrusted_config.none,
       None,
       [],
+      main.unbooted_jev(),
     ),
     ledger: Some(handle),
   )

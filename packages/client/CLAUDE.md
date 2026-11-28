@@ -11771,12 +11771,24 @@ ordinary top-level worker session per ticket assignment
   `[project]` is `client/project_settings` (`max_workers`, `token_ceiling`,
   `check`, `setup`, `protected_paths`, `publish`, `queue_limit`, `attention_limit`, and the
   tables `source` and `rule`, read by `client/project_sources`, and `router`,
-  `jev_min_probability` and the `agent` catalogue, with `[jev]` read by `client/jev_settings`).
-- The Jev pass (protocol-change/106, "the Jev pass in the daemon") is `client/jev`, the one
-  transport to the service (`key_from`, `client`, `evaluate`, `pass`), and a section of
-  `project_host`. `jev.evaluate` adds the bearer key at the boundary and maps every failure to a
-  `project/jev.Why`; `jev.pass` runs a batch one request at a time under a 45 s bound and stops
-  asking at the first `Unavailable`. With `Policy.router` `JevRouter`, `project_host.offer`
+  `jev_min_probability` and the `agent` catalogue). `[jev]` is not part of it: `client/jev_settings`
+  reads it as the daemon's table into `main.Config.jev` (`main.Jev`, the settings and the shared
+  client).
+- Jev is a shared client (protocol-change/106, "Jev is the daemon's, and it is counted").
+  `client/jev` is the one transport to the service (`key_from`, `client`, `evaluate`, `call`,
+  `pass`) and knows nothing of routing: its failure type is `jev.Failure` (`NoKey`, `Unavailable`,
+  `Invalid`), and `project_jev_judge.why_of` converts it to the ledger's `project/jev.Why`.
+  `jev_boot.boot` runs once from `main.prepare_startup`: it resolves `[jev] api_key_env` through
+  the `[secrets]` entry of that name and then the environment (`secrets.default_timeout_ms`),
+  starts the `client/jev_meter` actor, builds the metered client and, with a key, reads
+  `GET /v1/models` through `jev.call` and reports the model and whether it is an alias. No step
+  can fail the start. `jev_meter` counts requests, latency, tokens and outcomes from `jev.evaluate`
+  and the triggers `project_host.fell_back` leaves to the router by reason; `jev.totals` reads it,
+  and `Board.jev` carries it on page zero of `projects.board` (`null` when unmetered).
+- The Jev pass (protocol-change/106, "the Jev pass in the daemon") is a section of
+  `project_host` over `client/jev`. `jev.evaluate` adds the bearer key at the boundary and
+  reports every failure as a `jev.Failure`; `jev.pass` runs a batch one request at a time under a
+  45 s bound and stops asking at the first `Unavailable`. With `Policy.router` `JevRouter`, `project_host.offer`
   builds each first-offer candidate's request, runs the pass in a task with `offered_at_ms` set to
   0, commits `AgentChosen` then the routing (or `RoutedIgnore`) per candidate, writes
   `JevFallback` records for what it leaves, and makes the offer row due so its next run hands

@@ -57,6 +57,7 @@ import broker/internal/call
 import client/daemon/project_verdict
 import client/goalstate
 import client/jev as transport
+import client/jev_meter
 import client/notes
 import client/peer_mail
 import client/project_github
@@ -476,6 +477,10 @@ pub type Board {
     /// Whether the router has a batch out, and how many candidates wait for it,
     /// shown on every page.
     router: JsonValue,
+    /// What the daemon has asked of Jev since it started and how that went
+    /// (`client/jev_meter`), shown on the first page, or `null` when the
+    /// daemon's client is not metered or its meter did not answer.
+    jev: JsonValue,
   )
 }
 
@@ -4420,7 +4425,8 @@ fn settle_candidate(
 ) -> Host {
   case attempt {
     transport.Skipped -> host
-    transport.Failed(why) -> fell_back(host, candidate.trigger, why)
+    transport.Failed(failure) ->
+      fell_back(host, candidate.trigger, project_jev_judge.why_of(failure))
     transport.Answered(evaluation) ->
       case jev.accept(evaluation) {
         Error(why) -> fell_back(host, candidate.trigger, why)
@@ -4551,6 +4557,9 @@ fn commit_each(host: Host, events: List(Event)) -> Result(Host, Host) {
 /// Records why a trigger was left to the model router. A record that cannot be
 /// written is dropped: it is evidence for a reader and no state depends on it.
 fn fell_back(host: Host, trigger: String, why: jev.Why) -> Host {
+  transport.fell_back(host.ports.jev, jev.why_word(why))
+
+  // A record that did not write leaves the host as it was.
   case record(host, project_records.JevFallback(trigger, jev.why_word(why))) {
     Ok(next) -> next
     Error(_) -> host
@@ -4845,7 +4854,24 @@ fn board_page(host: Host, page: Int) -> Board {
       _ -> []
     },
     router: router_json(host),
+    jev: case page {
+      0 -> jev_use_json(host)
+      _ -> json.Null
+    },
   )
+}
+
+/// How long a board read waits for the meter, in milliseconds. The meter holds
+/// a few integers, so a longer wait means it is wedged, and the board is drawn
+/// without the counts rather than held.
+const meter_read_ms = 200
+
+/// The daemon's Jev counts as the board carries them, or `null`.
+fn jev_use_json(host: Host) -> JsonValue {
+  case transport.totals(host.ports.jev, meter_read_ms) {
+    Some(totals) -> jev_meter.json_of(totals)
+    None -> json.Null
+  }
 }
 
 /// The most routing decisions the board lists.

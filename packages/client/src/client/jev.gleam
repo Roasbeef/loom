@@ -4,9 +4,11 @@
 //// half of routing with it, the request to build and the rule that turns the
 //// answers into a decision, is `project/jev`. This module is the half that
 //// touches the network and the one secret: it holds the key, adds it to the
-//// request, bounds the exchange and reports a failure as a reason the ledger
-//// can keep. It has one caller today, the project actor's routing pass, and
-//// no registry and no cache.
+//// request, bounds the exchange and reports a failure as a `Failure`. It is a
+//// shared client and knows nothing of routing: `Failure` names only what went
+//// wrong with the exchange, and a caller that keeps a reason of its own, as the
+//// project actor's routing pass does, converts it. There is no registry and no
+//// cache.
 ////
 //// ## Flow
 ////
@@ -15,10 +17,18 @@
 //// 1. `key_from` reads the key once, from the variable the file names, when
 ////    the daemon starts. A rotated key needs a restart.
 //// 2. `client` pairs it with the per-request bound and the production fetch.
-//// 3. `evaluate` sends one prepared request and returns the decoded answer or
-////    a `jev.Why`.
+//// 3. `evaluate` sends one prepared request, counts the use and returns the
+////    decoded answer or a `Failure`.
 //// 4. `pass` runs a batch's requests one after another, under one bound, and
 ////    stops asking at the first `Unavailable`.
+////
+//// ## What is counted
+////
+//// A client the daemon builds at startup carries a `client/jev_meter` meter,
+//// and `evaluate` reports each use to it: how it ended, how long it took and
+//// the tokens the service billed. Counting is a send to another process and
+//// never waits, and a client with no meter, as in a test, counts nothing.
+//// `call`, the unmetered door, serves the catalogue read at boot.
 ////
 //// ## Where the key goes
 ////
@@ -39,12 +49,13 @@
 //// reason, not a loop.
 
 import client/codex/network
+import client/jev_meter
 import client/jev_settings
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
+import host/bootstrap
 import jevelin
-import project/jev
 import provider/http
 
 /// The most response bytes the transport reads. A response is a few hundred
@@ -54,6 +65,23 @@ pub const response_limit_bytes = 65_536
 /// The bound on a whole pass over one batch, in milliseconds. It is well under
 /// the router's turn deadline, which a pass that overran would otherwise eat.
 pub const pass_bound_ms = 45_000
+
+/// Why an exchange got no usable answer. The variants are the transport's:
+/// whether the key was missing, the service unreachable or its answer refused.
+/// A caller that records the reason in its own vocabulary converts it, so
+/// nothing here depends on what the answer was for.
+pub type Failure {
+  /// No key was available to ask with.
+  NoKey
+
+  /// The service did not answer in time or at all, or answered with a status
+  /// other than 200.
+  Unavailable
+
+  /// The service answered 200 with a body that is not a valid answer to this
+  /// request.
+  Invalid
+}
 
 /// How one exchange is carried out: the request, the most bytes of response to
 /// keep and the bound on the whole exchange in milliseconds. The production
@@ -66,7 +94,13 @@ pub type Fetch =
 /// returns it, so printing a `Client`, or a process's state that holds one,
 /// shows a function and not the key. Only `evaluate` calls it.
 pub opaque type Client {
-  Client(key: Option(fn() -> String), timeout_ms: Int, fetch: Fetch)
+  Client(
+    key: Option(fn() -> String),
+    timeout_ms: Int,
+    fetch: Fetch,
+    meter: Option(jev_meter.Meter),
+    clock: fn() -> Int,
+  )
 }
 
 /// The key named by the settings, or none. A variable that is unset or holds
@@ -101,7 +135,7 @@ pub fn key_from(
 /// // jev.client(Some(key), 3000)
 /// ```
 pub fn client(key: Option(String), timeout_ms: Int) -> Client {
-  Client(key: hidden(key), timeout_ms:, fetch: fn(request, limit, timeout) {
+  client_with(key, timeout_ms, fn(request, limit, timeout) {
     network.fetch_within(
       http.httpc_transport_with_timeout(timeout),
       request,
@@ -123,7 +157,64 @@ pub fn client_with(
   timeout_ms: Int,
   fetch: Fetch,
 ) -> Client {
-  Client(key: hidden(key), timeout_ms:, fetch:)
+  Client(
+    key: hidden(key),
+    timeout_ms:,
+    fetch:,
+    meter: None,
+    clock: bootstrap.monotonic_time_ms,
+  )
+}
+
+/// The same client with its uses counted by `meter`. A client built without
+/// this counts nothing.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev.metered(jev.client(Some(key), 3000), meter)
+/// ```
+pub fn metered(from: Client, meter: jev_meter.Meter) -> Client {
+  Client(..from, meter: Some(meter))
+}
+
+/// The same client reading time from `clock`, in milliseconds, for a test that
+/// asserts a latency.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev.timed(client, fn() { 0 })
+/// ```
+pub fn timed(from: Client, clock: fn() -> Int) -> Client {
+  Client(..from, clock:)
+}
+
+/// What the client's meter holds, or none for a client that is not metered or
+/// whose meter did not answer within `within_ms`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert jev.totals(jev.client(None, 3000), 100) == None
+/// ```
+pub fn totals(from: Client, within_ms: Int) -> Option(jev_meter.Totals) {
+  option.then(from.meter, fn(meter) { jev_meter.read(meter, within_ms) })
+}
+
+/// Counts one trigger left to the model router, under the ledger's word for
+/// why. A client that is not metered counts nothing.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev.fell_back(client, "low_probability")
+/// ```
+pub fn fell_back(from: Client, reason: String) -> Nil {
+  case from.meter {
+    Some(meter) -> jev_meter.fell_back(meter, reason)
+    None -> Nil
+  }
 }
 
 /// The key behind a function, so it does not print.
@@ -131,7 +222,7 @@ fn hidden(key: Option(String)) -> Option(fn() -> String) {
   option.map(key, fn(secret) { fn() { secret } })
 }
 
-/// Sends one prepared request and decodes the answer.
+/// Sends one prepared evaluation and decodes the answer, counting the use.
 ///
 /// A client with no key sends nothing and says `NoKey`. Every failure to get
 /// an answer, whether the connection, the bound, an oversized body or any
@@ -142,16 +233,65 @@ fn hidden(key: Option(String)) -> Option(fn() -> String) {
 /// ## Examples
 ///
 /// ```gleam
-/// // jev.evaluate(client, request) -> Error(jev.NoKey) for a client with no key
+/// // jev.evaluate(client, request) -> Error(NoKey) for a client with no key
 /// ```
 pub fn evaluate(
   from: Client,
   request: jevelin.Request(jevelin.Evaluation(a)),
-) -> Result(jevelin.Evaluation(a), jev.Why) {
+) -> Result(jevelin.Evaluation(a), Failure) {
+  let started = from.clock()
+  let outcome = call(from, request)
+  count(from, outcome, from.clock() - started)
+  outcome
+}
+
+/// Sends one prepared request of any kind and decodes the answer, with the same
+/// failures as `evaluate` and no count. It is for a caller that reads the
+/// service's catalogue, which is neither routing spend nor an evaluation.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev.call(client, jevelin.models()) -> Ok([jevelin.Model(..)])
+/// ```
+pub fn call(from: Client, request: jevelin.Request(a)) -> Result(a, Failure) {
   // A client with no key never builds the request.
   case from.key {
-    None -> Error(jev.NoKey)
+    None -> Error(NoKey)
     Some(reveal) -> send(from, reveal(), request)
+  }
+}
+
+/// Reports one use of the transport to the meter, if the client has one.
+fn count(
+  from: Client,
+  outcome: Result(jevelin.Evaluation(a), Failure),
+  elapsed_ms: Int,
+) -> Nil {
+  case from.meter {
+    None -> Nil
+    Some(meter) -> jev_meter.record(meter, sample_of(outcome, elapsed_ms))
+  }
+}
+
+/// What one evaluation came to, in the meter's words. Time and tokens are the
+/// service's and are kept only where it answered or the exchange was timed.
+fn sample_of(
+  outcome: Result(jevelin.Evaluation(a), Failure),
+  elapsed_ms: Int,
+) -> jev_meter.Sample {
+  case outcome {
+    Ok(answered) ->
+      jev_meter.Sample(
+        jev_meter.Answered,
+        elapsed_ms,
+        answered.usage.input_tokens,
+        answered.usage.output_tokens,
+      )
+    Error(NoKey) -> jev_meter.Sample(jev_meter.WithoutKey, 0, 0, 0)
+    Error(Unavailable) ->
+      jev_meter.Sample(jev_meter.Unreachable, elapsed_ms, 0, 0)
+    Error(Invalid) -> jev_meter.Sample(jev_meter.Malformed, elapsed_ms, 0, 0)
   }
 }
 
@@ -159,8 +299,8 @@ pub fn evaluate(
 fn send(
   from: Client,
   key: String,
-  request: jevelin.Request(jevelin.Evaluation(a)),
-) -> Result(jevelin.Evaluation(a), jev.Why) {
+  request: jevelin.Request(a),
+) -> Result(a, Failure) {
   let prepared = jevelin.http_request(request)
   let sent =
     http.HttpRequest(
@@ -172,24 +312,24 @@ fn send(
 
   // A failed exchange carries no response, so there is nothing to decode.
   case from.fetch(sent, response_limit_bytes, from.timeout_ms) {
-    Error(_) -> Error(jev.Unavailable)
+    Error(_) -> Error(Unavailable)
     Ok(response) -> read(request, response)
   }
 }
 
 /// Reads a response as the answer to a request.
 fn read(
-  request: jevelin.Request(jevelin.Evaluation(a)),
+  request: jevelin.Request(a),
   response: network.Response,
-) -> Result(jevelin.Evaluation(a), jev.Why) {
+) -> Result(a, Failure) {
   let received = jevelin.HttpResponse(response.status, [], response.body)
 
   // The service refusing is not the service answering badly: only a 200 whose
   // body fails decoding is `Invalid`.
   case jevelin.decode_response(request, received) {
     Ok(answered) -> Ok(answered)
-    Error(jevelin.HttpFailure(_)) -> Error(jev.Unavailable)
-    Error(jevelin.InvalidResponse(_)) -> Error(jev.Invalid)
+    Error(jevelin.HttpFailure(_)) -> Error(Unavailable)
+    Error(jevelin.InvalidResponse(_)) -> Error(Invalid)
   }
 }
 
@@ -206,7 +346,7 @@ pub type Attempt(a) {
   Answered(jevelin.Evaluation(a))
 
   /// The request got no usable answer, for this reason.
-  Failed(jev.Why)
+  Failed(Failure)
 
   /// The pass stopped before this candidate, so no request was sent for it.
   /// The model router receives it with no fallback recorded, since Jev was
@@ -247,8 +387,8 @@ pub fn pass(
         False ->
           case evaluate(from, item.1) {
             Ok(answered) -> #([#(item.0, Answered(answered)), ..so_far], False)
-            Error(jev.Unavailable) -> #(
-              [#(item.0, Failed(jev.Unavailable)), ..so_far],
+            Error(Unavailable) -> #(
+              [#(item.0, Failed(Unavailable)), ..so_far],
               True,
             )
             Error(why) -> #([#(item.0, Failed(why)), ..so_far], False)
