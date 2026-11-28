@@ -8927,6 +8927,23 @@ fn queue_action(
   )
 }
 
+/// The place the bar's crumb names: the session's project, the repository root
+/// the catalogue found for its workspace, when the page's own session is in the
+/// list it read, and otherwise the label's workspace. The crumb reads
+/// , as the final design draws it, and not the name of a worktree
+/// directory.
+fn place_of(model: Model(socket)) -> Option(String) {
+  let own =
+    list.flat_map(model.view.groups, fn(group) { group.entries })
+    |> list.find(fn(entry) { entry.id == model.shared.session })
+
+  case own {
+    Ok(sessions.Entry(project: Some(root), executor: None, ..)) -> Some(root)
+    Ok(_) | Error(Nil) ->
+      option.map(model.view.label, fn(label) { label.workspace })
+  }
+}
+
 /// The sidebar's groups: the principal's sessions by workspace, newest
 /// first, as last read. Only the operator's page draws them; the observer's
 /// page has none to draw, because the daemon supplies an observer's page an
@@ -10130,7 +10147,7 @@ pub fn heading(
       None -> element.none()
     },
     name: option.map(model.view.label, fn(label) { label.name }),
-    workspace: option.map(model.view.label, fn(label) { label.workspace }),
+    workspace: place_of(model),
     model: model_of(model.shared, agent_roster.primary),
     status: status_text(model.view.status),
     tone: status_tone(model.view.status),
