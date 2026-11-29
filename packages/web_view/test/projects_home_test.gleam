@@ -1840,7 +1840,6 @@ pub fn a_project_page_shows_the_router_its_decisions_and_the_tickets_test() {
     "Ignored, decided by the router, which Jev left: abstained",
   )
   assert string.contains(html, "ANSWER<")
-  assert string.contains(html, "worker working")
   assert string.contains(html, "Showing 2 of 25 tickets.")
 
   // The list shows the ticket's title and never its raw id.
@@ -1857,6 +1856,47 @@ pub fn the_header_shows_the_folder_name_and_the_path_as_text_test() {
   assert string.contains(html, "<p class=\"project-path\">/src/loom</p>")
   assert string.contains(html, "<span>loom</span>")
   assert !string.contains(html, "=\"/src/loom\"")
+}
+
+// A row shows a worker's label only when it is not a placeholder: with none, the
+// chip is all the row says after its title, and a real label follows it.
+pub fn a_row_shows_a_worker_label_only_when_it_is_worth_showing_test() {
+  let html = drawn(paging(process.new_subject()))
+
+  // The only listed worker is named "the worker", and the other has no row.
+  assert !string.contains(html, "worker answer")
+  assert !string.contains(html, "worker working")
+  assert !string.contains(html, "no worker yet")
+
+  let projects =
+    projects_with(
+      process.new_subject(),
+      fn() { listed(routed_board()) },
+      fn(_, _) { feed.TicketGone },
+      fn(_, _, _, _) { feed.Recorded },
+    )
+  let start =
+    home.Start(..start_with(Some(projects)), sessions: fn(deliver) {
+      deliver(
+        home.Listed([
+          Entry(
+            id: "worker-1",
+            name: "builder-7",
+            workspace: "/src/loom",
+            created_at: 100_000,
+            residency: Live,
+            subtitle: None,
+            role: None,
+            project: None,
+            executor: None,
+            standing: sessions.Ordinary,
+          ),
+        ]),
+      )
+    })
+  let named = drawn(run(opened(start), home.ProjectOpened("p1")))
+
+  assert string.contains(named, "<span class=\"inbox-head\">builder-7</span>")
 }
 
 // The activity pane names the ticket each decision opened by its title and says

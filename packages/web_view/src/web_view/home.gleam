@@ -6542,6 +6542,7 @@ fn project_page_view_of(model: Model, page: project_page.Page) -> Element(Msg) {
         loaded:,
         now: model.now,
         choose: ProjectPaneChosen,
+        worker: worker_name(model, _),
         ticket: project_ticket_pane(model, page),
         open_router: worker_press(model, loaded.router_session),
         request: ProjectRequested,
@@ -7804,8 +7805,12 @@ fn worker_name(model: Model, ticket: board.Ticket) -> Option(String) {
       |> result.map(sessions.label)
       |> result.try(fn(name) {
         // A project's worker session is named for its ticket, and a title that
-        // says its own name twice says nothing of the worker.
-        case name == board.title_words(ticket) {
+        // says its own name twice says nothing of the worker. A placeholder
+        // name says nothing either.
+        case
+          name == board.title_words(ticket)
+          || list.contains(["", "worker", "the worker"], string.lowercase(name))
+        {
           True -> Error(Nil)
           False -> Ok(name)
         }

@@ -61,6 +61,9 @@ pub type Offer(message) {
     /// The message a link of the left pane sends, given what the right pane is
     /// to show.
     choose: fn(project_page.Right) -> message,
+    /// The worker's label for a ticket, when the home lists its session and the
+    /// label is worth showing.
+    worker: fn(board.Ticket) -> Option(String),
     /// The shared ticket pane for the selected ticket, drawn by the home because
     /// the home holds the ticket's thread. None when the page holds no thread for
     /// the selection, which the pane says in words.
@@ -208,22 +211,19 @@ fn list_pane(offer: Offer(message)) -> Element(message) {
             html.text(folder_name(offer.loaded.workspace)),
           ]),
         ]),
-        router_line(offer),
-      ],
-      composer(offer),
         // The whole path is a quiet line of its own, as text: a path is never
         // an attribute.
         html.p([attribute.class("project-path")], [
           html.text(offer.loaded.workspace),
         ]),
+        router_line(offer),
+      ],
+      composer(offer),
       tickets(offer),
     ]),
   )
 }
 
-/// The router's state in one line, with the links that choose the right pane's
-/// Activity and Settings and the way to the router's session. A daemon that
-/// predates the read says nothing of the router's state, and the line says so.
 /// A project's name as the crumb and the inbox's eyebrow say it: the last folder
 /// of its workspace path. A path with no folder in it is drawn as it is.
 ///
@@ -241,6 +241,9 @@ pub fn folder_name(path: String) -> String {
   }
 }
 
+/// The router's state in one line, with the links that choose the right pane's
+/// Activity and Settings and the way to the router's session. A daemon that
+/// predates the read says nothing of the router's state, and the line says so.
 fn router_line(offer: Offer(message)) -> Element(message) {
   // The board carries the router's state only from a daemon that reports it.
   let words = case option.then(offer.loaded.board, fn(held) { held.router }) {
@@ -565,7 +568,7 @@ fn ticket_row(offer: Offer(message), each: board.Ticket) -> Element(message) {
         parts.Age(board.age_words(each.opened_ms, offer.now), parts.Ordinary)
       }),
       kind: board.stage_word(each.stage),
-      head: parts.words(worker(each)),
+      head: parts.words(worker(offer, each)),
       selection: case offer.page.right == chosen {
         True -> parts.Selected
         False -> parts.Unselected
@@ -575,13 +578,11 @@ fn ticket_row(offer: Offer(message), each: board.Ticket) -> Element(message) {
   )
 }
 
-/// What the ticket's worker is, in the daemon's words: whether it has a session,
-/// and a ticket with none has no worker yet.
-fn worker(each: board.Ticket) -> String {
-  case each.session {
-    Some(_) -> "worker " <> board.stage_word(each.stage)
-    None -> "no worker yet"
-  }
+/// What follows a row's stage chip: the worker's label when the home has one that
+/// is not the ticket's own title or a placeholder, and nothing otherwise, so a
+/// row never repeats its stage or names a worker "worker".
+fn worker(offer: Offer(message), each: board.Ticket) -> String {
+  option.unwrap(offer.worker(each), "")
 }
 
 /// The body of the Settings pane: the notice the last act left, the settings,
