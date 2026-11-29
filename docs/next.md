@@ -2,8 +2,8 @@
 
 The web view and desktop sections were written on November 23 against `main`
 at `d0a8d99d0`, and on November 24 against `0e4f6b3e8`, where `make check` and
-`make doc-check` exit 0. The project mode section was last updated
-on November 21. The session hot-path section was re-baselined on November 13
+`make doc-check` exit 0. The project mode section was rewritten
+on November 29 against `8434e7522`. The session hot-path section was re-baselined on November 13
 against source `3e28c16f4`. Other sections retain their upstream baselines;
 this scoped update does not revalidate their hosted CI or live status.
 
@@ -499,42 +499,80 @@ observed abnormal exits remain faults. Sequential and concurrent retirement
 are covered in the storage tests. The concurrent test exercises competing
 callers but does not force the original check-to-monitor scheduling window.
 
-## Project mode (#1164, merged; first-class work paused on #1167)
+## Project mode (#1167): steps 1 to 4 merged, 2026-11-29
 
-#1164 merged on 2026-11-02, so project mode is on `main` as an opt-in feature.
-The work to make it first class (#1167, with #1168 for its GitHub controls on
-the page) is paused by the owner. Three stacked branches are pushed and
-unreviewed: `project/warm-template`, `project/visible-failures` and
-`project/project-settings`. The attention-inbox design note (section 3, question 6) leaves open
-whether to take the pure half of `visible-failures` or merge `warm-template`
-first. The bullets that follow describe #1164 as
-it landed.
+This section was rewritten on November 29 against `main` at `8434e7522`.
+Every PR below merged on local gates, each checked by its own exit code,
+after a Fable review whose findings were fixed. The signoff host was still
+unreachable. Read [docs/architecture/project-mode.md](architecture/project-mode.md)
+first; its Known gaps section lists what is open in the code.
 
-One router session decides what becomes work for a repository, and each piece
-of work runs in its own session. Read
-[docs/architecture/project-mode.md](architecture/project-mode.md) first; its
-Known gaps section is the list of what's open. The owner merges this PR.
+**What landed since #1164.**
 
-- **Rulings not to reopen:** typed routing with no free text for a worker;
-  `auto` per source and rule, and only after a passing live verdict; the host
-  runs the check, the push and the pull request; a person's turn is recorded
-  with explicit strength; a project is a catalogue row and a role. Inferred text
-  never reaches an explicit worker, and inferred work is published only by a
-  person. A replay pass unlocks nothing, because replay agrees with its own
-  recording whatever the labels say. An inferred worker has no network, since
-  the broker refuses every allowlist.
-- **Verified live, on macOS with Kimi K3 and publishing off:** fan-out, the host
-  check catching bad work, close and resume keeping commits, strangers reaching
-  no model, jail refusals of writes, and a passing live verdict that unlocked
-  `auto`.
-- **Never run:** Linux jail enforcement of a worker, publishing against real
-  GitHub, posted replies, masked secret reads from a worker (the model refused
-  to try), remote workers.
-- **Unexplained:** one worker read failed with "the session was stopped" after a
-  graceful restart. `daemon.session_stop` now logs who stopped a session, so
-  look there if it recurs.
-- **Next:** drive publishing against a real repository, then a Linux drive.
-  An egress proxy would let inferred workers fetch dependencies.
+- #1383, #1386 and #1409: the project page in the web view. You can create a
+  project, ask it for work, and open tickets with their diff and check output.
+  The page is drawn from the daemon's `projects.*` commands.
+- #1388, #1394, #1396, #1403 and #1405: Jev routing. With `[project] router =
+  "jev"`, Jev reads each incoming project message first and the key comes
+  from `JEV_API_KEY`. `[[project.agent]]` is optional: a catalogue of worker
+  models Jev may pick from, not the router itself.
+- #1410: a project's actor restarts. The `project_book` table process
+  restarts a failed project at most 3 times in 300 s and then gives up with a
+  log line. The seat resolves its handle on every call, so it never holds a
+  dead one. The router pin is applied at boot.
+- #1414: the GitHub source and rule presets on the page. The poller sends
+  `If-None-Match` and treats a 304 as unchanged. GitHub's tags are 68 bytes
+  and a ledger cursor holds 64, so only the opaque part is stored. A blank
+  allow list admits no one, because Loom posts as the owner's own login and
+  drops its own comments.
+- #1415: the project page is two panes, like the inbox. The right pane is the
+  one ticket view (`ticket_thread.pane`); the old ticket page is gone, so the
+  inbox and the project page can no longer disagree about what a ticket
+  offers. A ticket whose check failed carries Recheck, drawn only when the
+  daemon lists `recheck` and owner-checked by `recheck_ticket_for`. A Sonnet
+  council chose this layout over two others; its dissent was that a 388 px
+  left pane may be cramped.
+- #1417: the attention-fidelity list is closed. Approvals are titled by what
+  they want. An option press stages the answer (K5). The rail says how many
+  running sessions it read. The headline count includes project sessions.
+- #1416: `make gen-client` provisions the pinned Tailwind 4.3.5 again, so a
+  fresh worktree builds the stylesheet without hand-copying a binary.
+
+**Rulings not to reopen.** Typed routing with no free text for a worker.
+`auto` per source and rule, and only after a passing live verdict. The host
+runs the check, the push and the pull request. A person's turn is recorded
+with explicit strength. Inferred text never reaches an explicit worker, and
+inferred work is published only by a person. A replay pass unlocks nothing.
+An inferred worker has no network. The project page is two panes with one
+ticket view (#1415).
+
+**Not verified live.** Every model account the drives use was out of credit
+on November 28 and 29: Baseten answered 402, and Gemini 429 at its monthly
+cap. So the #1415 and #1417 captures are partly renders of the real view
+code over test fixtures, and the PRs say which. These were never seen
+against a live model:
+
+- the failed-check ticket before and after Recheck;
+- an option pick surviving a submit in a real browser (K5).
+
+The #1414 capture drive's router never turned requests into tickets. Its
+daemon log has `glance.unusable ... provider returned http 402`, so the
+likely cause is the same empty account, not project mode. Confirm it with a
+funded key before treating it as explained.
+
+**Never run.** Linux jail enforcement of a worker, publishing against real
+GitHub, posted replies, remote workers.
+
+**Next, in order.**
+
+1. Fund a model account and re-drive the two unverified items above.
+2. Step 5 on #1167: a real GitHub poll and publish. The owner picks the
+   repository.
+3. Step 6: a final drive of two real tasks from the page alone, at 1440 and
+   390 px, ending in an opened pull request.
+4. Add `scripts/web_assets.sh` and `packages/web_client/gleam.toml` to the
+   stylesheet's digest inputs, so a Tailwind bump stales the gate.
+5. A Linux drive of a worker's jail.
 
 ## MicroVM executor tier (issue #85)
 
