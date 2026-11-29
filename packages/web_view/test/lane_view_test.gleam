@@ -318,6 +318,11 @@ pub fn a_prompt_carries_its_authors_role_never_the_readers_test() {
   // for a person's message by a class on the row, and is still in the tree.
   assert string.contains(mine, "by-person")
 
+  // An agent's own rows have an author line of no person, so they keep the dot.
+  let agent = html(page([lane_fixture.answered(["Done."])]))
+  assert string.contains(agent, "Done.")
+  assert !string.contains(agent, "by-person")
+
   // The observer's page on the same session: the reader's role is observer,
   // and the words are still the author's.
   let observed =

@@ -739,7 +739,17 @@ fn timeline_row(
       // moves.
       case piece {
         turns.Prompt(..) -> [attribute.class("by-person")]
-        _ -> []
+        turns.Plain(..)
+        | turns.Work(..)
+        | turns.Spawned(..)
+        | turns.Returned(..)
+        | turns.Nudged(..)
+        | turns.Commentary(..)
+        | turns.Peer(..)
+        | turns.Sibling(..)
+        | turns.Trigger(..)
+        | turns.Missed(..)
+        | turns.Decided(..) -> []
       },
     ]),
     [

@@ -706,14 +706,14 @@ fn note(items: List(Item), dock: Dock) -> Element(message) {
         True, InDock -> [
           "An approval is decided only from the dock on this page. The rail points at it and never decides.",
         ]
-        True, NoDock | False, _ -> []
+        True, NoDock | False, InDock | False, NoDock -> []
       },
     ])
 
   // A rail with no rows has no rule to state.
   case rules {
     [] -> element.none()
-    _ ->
+    [_, ..] ->
       html.p([attribute.class("lift-note")], [
         html.text(string.join(rules, " ")),
       ])
