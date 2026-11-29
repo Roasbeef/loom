@@ -298,6 +298,19 @@ pub type Report {
   )
 }
 
+/// Whether a character may stand in a `wants` line: not a control (C0, DEL and
+/// C1), not a zero-width character or byte order mark, and not a bidirectional
+/// control, which can reorder the words around it and make a tool name read as
+/// something else.
+fn drawable(point: Int) -> Bool {
+  point >= 32
+  && { point < 127 || point > 159 }
+  && { point < 0x200B || point > 0x200F }
+  && { point < 0x202A || point > 0x202E }
+  && { point < 0x2066 || point > 0x2069 }
+  && point != 0xFEFF
+}
+
 /// The place a session is shown under: the repository root the catalogue found
 /// for a local session's workspace, and the workspace itself for any other (no
 /// repository, or a session on an executor, whose project is not a path on this
@@ -336,7 +349,7 @@ pub const wants_bytes = 120
 pub fn wants_of(text: String) -> Option(String) {
   let plain =
     list.all(string.to_utf_codepoints(text), fn(point) {
-      string.utf_codepoint_to_int(point) >= 32
+      drawable(string.utf_codepoint_to_int(point))
     })
 
   // A line past the bound, an empty one and one with a control are not drawn.

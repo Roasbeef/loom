@@ -65,6 +65,30 @@ pub fn a_wants_line_is_bounded_and_plain_test() {
     == Some("bash · wants a network grant")
   assert sessions.wants_of("") == None
   assert sessions.wants_of("a\nb") == None
+
+  // DEL, a C1 control, zero-width characters, a byte order mark and the
+  // bidirectional controls are no line, since they can hide or reorder words.
+  list.each(
+    [
+      "a\u{7F}b",
+      "a\u{85}b",
+      "a\u{9F}b",
+      "a\u{200B}b",
+      "a\u{200F}b",
+      "a\u{FEFF}b",
+      "a\u{202A}b",
+      "a\u{202E}b",
+      "a\u{2066}b",
+      "a\u{2069}b",
+    ],
+    fn(text) {
+      assert sessions.wants_of(text) == None
+    },
+  )
+
+  // The characters either side of those ranges are drawn.
+  assert sessions.wants_of("a\u{A0}b") == Some("a\u{A0}b")
+  assert sessions.wants_of("a\u{2010}b") == Some("a\u{2010}b")
   assert sessions.wants_of(string.repeat("x", sessions.wants_bytes))
     == Some(string.repeat("x", sessions.wants_bytes))
   assert sessions.wants_of(string.repeat("x", sessions.wants_bytes + 1)) == None
