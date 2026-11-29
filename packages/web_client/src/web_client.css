@@ -748,12 +748,14 @@
   .inbox-glances{margin:0;padding:0;list-style:none;font:12px/1.7 var(--font-mono);color:var(--color-fg-quiet);overflow-wrap:anywhere;}
   /* What a session's brief draws (view/brief_view): the last few steps as a
      monospace card, and the coordinator's card of goal, counts and strands. A
-     step's outcome word is the added colour for a success and the danger colour
-     for a failure. */
+     step is one line: the time, the tool in bold, the words cut with an
+     ellipsis when they do not fit, and the outcome inline after them. A
+     success's outcome word is quiet and a failure's is the danger colour. */
   .brief-steps{margin:0;padding:0;list-style:none;font:12px/1.7 var(--font-mono);color:var(--color-fg-quiet);}
-  .brief-steps li{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;overflow-wrap:anywhere;}
+  .brief-steps li{display:flex;gap:8px;align-items:baseline;flex-wrap:nowrap;min-width:0;}
+  .brief-steps li > *{flex:none;}
   .brief-tool{color:var(--color-fg);font-weight:700;}
-  .brief-words{flex:0 1 auto;min-width:0;}
+  .brief-steps li > .brief-words{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .brief-ok{color:var(--color-fg-quiet);}
   .brief-bad{color:var(--color-danger-text);}
   .inbox-pill.brief-command{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
