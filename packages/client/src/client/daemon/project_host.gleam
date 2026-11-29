@@ -4882,7 +4882,8 @@ fn routed_word(fate: state.Fate) -> Option(String) {
 
 /// One decision of the board: the trigger, what became of it, who decided and,
 /// for Jev, the model it reported, the probability that decided it and the
-/// reason. The entry carries no trigger text.
+/// reason. The entry carries no trigger text. A decision that opened, joined or
+/// resumed a ticket also names it, so the page can say which ticket it was.
 fn decision_json(host: Host, stored: state.TriggerRecord) -> JsonValue {
   let id = stored.trigger.id.value
   let decided = option.unwrap(routed_word(stored.fate), "")
@@ -4890,6 +4891,12 @@ fn decision_json(host: Host, stored: state.TriggerRecord) -> JsonValue {
     #("trigger", json.String(id)),
     #("decision", json.String(decided)),
     #("at_ms", json.Int(stored.trigger.at_ms)),
+    #("ticket", case stored.fate {
+      state.Decided(state.Accepted(ticket:))
+      | state.Decided(state.Attached(ticket:))
+      | state.Decided(state.Resumed(ticket:)) -> json.String(ticket.value)
+      _ -> json.Null
+    }),
   ]
   json.Object(case stored.judgement {
     Some(found) ->

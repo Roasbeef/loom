@@ -944,3 +944,15 @@ costs one git-cow copy once per build, which copies the bytes where the file sys
 - Polling is conditional (the poller's module doc): the three conversation streams and the check-run reads send the `ETag` of their last page as `If-None-Match`, and a 304 changes nothing. The `ETag` is stored as a cursor named `etag:<stream>` beside its stream's cursor, in the same batch and after the pass's triggers were taken.
 
 **What it costs.** The keys of `loom project settings` grow by three. A project cannot yet hold a source's `bots`, `account` or `interval_s`: those stay in the file, and a source made from the page has none. With `account` unset and the credentials the owner's own, the default allow list is the account that the poller drops as the agent's own, so it admits no one until a person names a login. An `ETag` that the ledger's 64-byte cursor value cannot hold is not stored and the stream is read in full.
+
+## Addendum: a decision names its ticket (2026-11-28)
+
+**Status**: PROPOSED, built with the project page's two-pane rebuild. **Affects**: one additive member of each entry of the `decisions` list in the `projects.board` reply. No new command, no change to a ledger event or to any Part 1 interface.
+
+**The problem.** The project page draws what the router decided, and a decision that opened a ticket could say only that it had, because an entry carried the trigger's id and the decision's word and no ticket. A person reading the activity could not tell which ticket a decision had opened without matching ages.
+
+**What was considered.** Matching a decision to a ticket in the client, by the trigger's time or by the ticket's mandate, was rejected: it guesses, and a ticket opened from a trigger that arrived long before has no reliable time to match. Sending the ticket's title was rejected: the title is a ticket's own field, the page already holds the board's tickets, and a second copy would disagree with it when a title changed.
+
+**The decision.** An entry of `decisions` carries `ticket`, the id of the ticket the decision opened, joined or resumed (the fate's `Accepted`, `Attached` or `Resumed`), and null for any other decision. The id is the ticket's own, so the page looks the title up in the board it holds and draws that, as a text node. A daemon that predates the member sends none, and a client that does not read it ignores it. The reason of a Jev decline, already sent as `reason`, is drawn beside it.
+
+**What it costs.** The `ticket` member can name a ticket that is not among the first page of the board, which the page says in words. Nothing is stored that was not stored.
