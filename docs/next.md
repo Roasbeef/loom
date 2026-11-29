@@ -563,16 +563,42 @@ funded key before treating it as explained.
 **Never run.** Linux jail enforcement of a worker, publishing against real
 GitHub, posted replies, remote workers.
 
-**Next, in order.**
+**Next, in order.** #1167's body carries the same list, kept current.
 
-1. Fund a model account and re-drive the two unverified items above.
-2. Step 5 on #1167: a real GitHub poll and publish. The owner picks the
-   repository.
-3. Step 6: a final drive of two real tasks from the page alone, at 1440 and
-   390 px, ending in an opened pull request.
-4. Add `scripts/web_assets.sh` and `packages/web_client/gleam.toml` to the
+1. Fund a model account and re-drive the two unverified items above, then
+   confirm the #1414 router failure was the 402.
+2. Step 5 on #1167: a real GitHub poll and publish. It waits on the owner's
+   choice of repository; on November 29 the owner said to wait.
+3. Step 6: a final drive of two real tasks, Loom and magi, from the page
+   alone, at 1440 and 390 px, ending in an opened pull request.
+4. Publish is not drawn on the ticket pane. The board carries no reason for
+   a publish that is listed and not allowed (`ticket_rule.gleam`), so the
+   page has nothing true to say about it yet. Retry, Stop, Recheck, Close
+   and Answer are there.
+5. Add `scripts/web_assets.sh` and `packages/web_client/gleam.toml` to the
    stylesheet's digest inputs, so a Tailwind bump stales the gate.
-5. A Linux drive of a worker's jail.
+6. A Linux drive of a worker's jail.
+
+**Still open from before.** A session that dies before it is bound to an
+assignment is not noticed. `token_ceiling` is parsed and nothing consumes
+it. One worker read `worker_failed` after a graceful restart, with no cause
+found. magi's `make unit` is red in the jail and green on the host.
+
+**Turning Jev on.** Put `[project] router = "jev"` in `loom.toml`, export
+`JEV_API_KEY`, and restart the daemon. A daemon built before #1403 refuses
+the key. After the restart, read the daemon log for a missing-key warning.
+
+**How the captures were made.** Each PR in this batch carries captures at
+1440 px light and dark, and 390 px light, on an `assets/<branch>` ref,
+because the owner reviews UI changes from them. With a funded model, a
+drive is an isolated daemon (its own state dir, port and `HOME`) driven
+through `agent-browser` and Chrome for Testing. Keep the drive's workspace
+under that `HOME`, because the folder picker only searches there. Without a
+model, the captures for #1417 drove `home.update` through the messages the
+tests use, rendered `home.view` to HTML with `element.to_string`, and served
+it with the built stylesheet and `web_client.mjs`. Wait out the rail's 180 ms
+width transition before a shot after any viewport change; an early shot
+caught a half-width rail and looked like a layout bug.
 
 ## MicroVM executor tier (issue #85)
 
