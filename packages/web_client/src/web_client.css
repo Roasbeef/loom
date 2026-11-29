@@ -656,6 +656,8 @@
      with the ceiling as a quiet pill, and the status as the same pill. */
   .session-head .home-who{display:flex;align-items:center;gap:8px;margin-left:auto;color:var(--color-fg);font:500 13px/1.4 var(--font-sans);}
   .home-badge{padding:0 8px;border:1px solid var(--color-divider);border-radius:99px;color:var(--color-fg-quiet);font:12px/1.6 var(--font-sans);white-space:nowrap;}
+  /* The checklist and the project maker are whole-centre pages under a centre that clips, so they scroll on their own, as the session list does. */
+  main.centre > .home-get-started,main.centre > .home-project-create{flex:1 1 0;min-height:0;padding-bottom:24px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;}
   main.centre > .home-sessions{flex:1 1 0;min-height:0;max-width:960px;padding-bottom:24px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;}
   .home-heading{margin:0 0 12px 0;font:600 15px/1.4 var(--font-sans);}
   .home-empty{margin:0;color:var(--color-fg-quiet);}
