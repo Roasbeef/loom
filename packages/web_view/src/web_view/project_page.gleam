@@ -356,15 +356,7 @@ pub fn governed(
         projects.Label(trigger:, judgement: _) ->
           Page(
             ..settled,
-            labels: option.map(settled.labels, fn(held) {
-              board.Labels(
-                ..held,
-                labelled: held.labelled + 1,
-                candidates: list.filter(held.candidates, fn(each) {
-                  each.trigger != trigger
-                }),
-              )
-            }),
+            labels: option.map(settled.labels, labelled_one(_, trigger)),
             notice: Some(Told("Labelled.")),
           )
         projects.Verdict(rule:) ->
@@ -419,7 +411,8 @@ pub type Source {
 
   /// Set whose comments may start or steer work, as typed: logins separated by
   /// spaces or commas. A blank box gives the key back to the default, the login
-  /// the owner's `gh` is signed in as.
+  /// the owner's `gh` is signed in as, which the poller skips as the agent's own,
+  /// so a blank list admits no person's comments.
   AllowSet(
     /// The text of the box.
     text: String,
@@ -589,4 +582,20 @@ pub fn request_id(page: Page) -> String {
   <> int.to_string(page.opened)
   <> "-"
   <> int.to_string(page.sent)
+}
+
+/// The open label list after one of its triggers was labelled. The count moves
+/// only when the trigger was one of this list's candidates: a row labelled from
+/// another rule's "would have done" list belongs to that rule, and its count is
+/// read again with that rule's labels.
+fn labelled_one(held: board.Labels, trigger: String) -> board.Labels {
+  let #(taken, left) =
+    list.partition(held.candidates, fn(each) { each.trigger == trigger })
+
+  // An empty `taken` is a label for another rule: nothing here moves.
+  case taken {
+    [] -> held
+    [_, ..] ->
+      board.Labels(..held, labelled: held.labelled + 1, candidates: left)
+  }
 }

@@ -723,7 +723,7 @@ fn allow_form(
         [
           box(
             "allow",
-            "People whose comments may start work (blank is your own login)",
+            "Logins whose issues and comments may start work. Name at least one: Loom posts as your own login, so your own comments are skipped and a blank list admits no one.",
             string.join(allowed, " "),
           ),
           html.div([attribute.class("cbar")], [

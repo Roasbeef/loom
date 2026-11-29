@@ -97,7 +97,7 @@ pub fn from_word(text: String) -> Result(Preset, String) {
 pub fn title(preset: Preset) -> String {
   case preset {
     FailedChecks -> "Failed checks"
-    IssuesIOpen -> "Issues I open"
+    IssuesIOpen -> "Issues opened by allowed logins"
     AllowedComments -> "Comments from allowed logins"
   }
 }
