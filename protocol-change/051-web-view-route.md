@@ -5742,7 +5742,11 @@ changes in what it admits.
   the revision is the one the record was read at, the question is one the ask has
   that takes one option from a list, and the position is one of that question's
   options. A stale revision, an unknown question, a question that takes boxes and
-  an out of range position change nothing.
+  an out of range position change nothing. These checks are defence in depth.
+  The server resolves a handler from the tree it last drew, so a frame can reach
+  only a handler of the form on the page, whose message was built from the record
+  the page then held; the checks hold even if that resolution ever lets a message
+  of an earlier tree through.
 - **What a press does.** The pick is kept as the question's pick. When the picks
   so far answer every question, the answer is staged by the same rule a submit
   is checked by (`answer_rule.stage`). An ask with a question the radios cannot

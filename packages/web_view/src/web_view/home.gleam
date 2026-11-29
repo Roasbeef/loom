@@ -7373,9 +7373,11 @@ fn acting(model: Model) -> Option(Act) {
 
 /// The model after an option of the open ask's form was pressed. The page must
 /// be one that may act, the open thread must be an ask whose record it holds,
-/// and the press must name that ask at the revision it was read at (a form that
-/// outlived its record carries another), a question of it that takes one option
-/// from a list, and a position that list has. Any other press changes nothing.
+/// and the press must name that ask at the revision it was read at, a question
+/// of it that takes one option from a list, and a position that list has. The
+/// server resolves a handler from the tree it drew, so these checks are defence
+/// in depth, not the only thing between a frame and the outbox. Any other press
+/// changes nothing.
 /// A good press is kept as the question's pick, and the pick is staged when the
 /// picks so far answer every question, by the same rule a submit is checked by.
 fn option_picked(

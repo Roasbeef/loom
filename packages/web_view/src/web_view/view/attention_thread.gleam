@@ -569,8 +569,8 @@ fn ask_form(ask: attention.Ask, offer: Offer(message)) -> Element(message) {
         "Stage the answer",
         acting.stage,
         // Pressing an option stages it, as the final design draws. The press
-        // names the ask and the revision this form was drawn at, so one that
-        // outlived its record is refused by the page.
+        // names the ask and the revision this form was drawn at, which the page
+        // checks again against its record as defence in depth.
         case offer.state.loaded {
           item_pane.Loaded(item_pane.AskRecord(revision:, ..)) ->
             Some(fn(question_key, index) {
