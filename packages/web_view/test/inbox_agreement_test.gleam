@@ -115,6 +115,7 @@ fn projects_with(
     },
     stop: fn(_, _, deliver) { deliver(feed.Acted) },
     retry: fn(_, _, deliver) { deliver(feed.Acted) },
+    recheck: fn(_, _, deliver) { deliver(feed.Acted) },
   )
 }
 

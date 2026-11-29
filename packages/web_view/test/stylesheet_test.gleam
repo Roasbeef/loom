@@ -309,7 +309,7 @@ pub fn a_step_lines_tool_never_shrinks_and_its_words_do_test() {
   let css = stylesheet()
   let assert Ok(#(_, after)) = string.split_once(css, ".brief-tool{")
   let assert Ok(#(tool, _)) = string.split_once(after, "}")
-  assert string.contains(tool, "flex:0 0 auto")
+  assert string.contains(tool, "flex:none")
   assert !string.contains(tool, "flex-shrink:1")
   assert !string.contains(tool, "min-width:0")
   let assert Ok(#(_, after)) = string.split_once(css, ".brief-words{")

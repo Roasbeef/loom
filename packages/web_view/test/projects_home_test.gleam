@@ -664,7 +664,7 @@ pub fn pressing_a_ticket_reads_it_and_shows_why_it_was_allowed_test() {
 pub fn the_ticket_and_project_states_register_no_change_handler_test() {
   let #(start, _) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
   let section = run(opened(start), home.FolderPicked(inbox_rule.Projecting))
-  let ticket = run(opened(start), home.OpeningTicket("p1", "t-ask"))
+  let ticket = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
   let project = run(opened(start), home.ProjectOpened("p1"))
 
   list.each([opened(start), section, ticket, project], fn(shown) {
