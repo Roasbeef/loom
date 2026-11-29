@@ -458,12 +458,31 @@ fn body(item: Item, offer: Offer(message)) -> Element(message) {
     attention_rule.AskItem(..) ->
       element.fragment([
         where_it_stopped(offer),
+        why_it_asks(offer),
         open_stream(item, offer),
         coordinator(offer),
         ask_body(offer),
       ])
     attention_rule.FindItem(find:, ..) -> find_body(find, offer)
     attention_rule.StuckItem(stuck:, ..) -> stuck_body(stuck, offer)
+  }
+}
+
+/// The ask's reason as a quote of its own, drawn directly under "Where it
+/// stopped" and before the link to the stream, so the options below are headed
+/// by one word only. Nothing until the record is read, or when the ask gave no
+/// reason.
+fn why_it_asks(offer: Offer(message)) -> Element(message) {
+  case offer.state.loaded {
+    item_pane.Loaded(item_pane.AskRecord(ask: item_ask, ..)) ->
+      case item_ask.why {
+        Some(why) -> parts.quote("The agent asks, untrusted text", why)
+        None -> element.none()
+      }
+    item_pane.Loaded(item_pane.FindRecord(..))
+    | item_pane.NoRecord
+    | item_pane.Loading
+    | item_pane.Unavailable(_) -> element.none()
   }
 }
 
@@ -504,15 +523,7 @@ fn coordinator(offer: Offer(message)) -> Element(message) {
 fn ask_body(offer: Offer(message)) -> Element(message) {
   case offer.state.loaded {
     item_pane.Loaded(item_pane.AskRecord(ask:, revision: _)) ->
-      element.fragment([
-        // The ask's reason is a quote of its own, drawn with the place the
-        // agent stopped, so the options below are headed by one word only.
-        case ask.why {
-          Some(why) -> parts.quote("The agent asks, untrusted text", why)
-          None -> element.none()
-        },
-        parts.section("Options", [ask_form(ask, offer)]),
-      ])
+      parts.section("Options", [ask_form(ask, offer)])
     item_pane.Loaded(item_pane.FindRecord(..)) | item_pane.NoRecord ->
       element.none()
     item_pane.Loading ->

@@ -471,7 +471,10 @@ pub fn an_ask_has_one_options_heading_and_its_stream_link_under_where_it_stopped
       Error(Nil) -> -1
     }
   }
-  // The link comes before the options, not after the message box.
+  // The reason's quote is drawn first, directly under where the agent stopped,
+  // then the link, then the options, and the message box last.
+  assert at("The agent asks") >= 0
+  assert at("The agent asks") < at("Open the stream at this point")
   assert at("Open the stream at this point") < at(">Options<")
   assert at(">Options<") < at("Add a message to web ui")
 }
