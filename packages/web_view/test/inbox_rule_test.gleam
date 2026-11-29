@@ -48,10 +48,10 @@ pub fn an_approval_is_titled_by_what_it_asks_and_never_by_its_last_message_test(
   assert inbox_rule.thread_head(thread("abcdef012345", "lint", asking))
     == "bash · wants a network grant"
 
-  // No `wants`: the kind's word or the name, never the message.
+  // No `wants`: the kind's word in both, never the name or the message.
   assert inbox_rule.head(silent) == "Approval"
   assert inbox_rule.thread_head(thread("abcdef012345", "lint", silent))
-    == "lint"
+    == "Approval"
 
   // A session that is not waiting on an approval keeps its own words.
   let idle = Report(..report(sessions.Idle, said), wants: Some("bash · x"))

@@ -384,13 +384,13 @@ pub fn thread_head(thread: Thread) -> String {
   let report = thread.report
   let first = first_line(report)
 
-  // An approval is titled by what it asks, and by the session's name when the
+  // An approval is titled by what it asks, and by the kind's word when the
   // daemon did not say. Its last message and glances are never its subject.
   // Any other thread's own words win, and the name stands in only when it has
   // none.
   case kind(report), report.wants {
     ApprovalPending, Some(wants) -> cut(wants)
-    ApprovalPending, None -> cut(shown_name(thread))
+    ApprovalPending, None -> words(ApprovalPending)
     Idle, _ | Failed, _ | Working, _ | Settled, _ ->
       case first, newest_summary(report) {
         None, None -> cut(shown_name(thread))
