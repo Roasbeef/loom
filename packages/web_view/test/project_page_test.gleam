@@ -87,7 +87,7 @@ pub fn the_composer_sends_once_and_counts_a_recorded_request_test() {
   let page = project_page.open("p1", 1000)
 
   assert project_page.posting(page, "  ") == Error(page)
-  let assert Error(Page(notice: Some(project_page.Refusal(_)), ..)) =
+  let assert Error(Page(request_note: Some(project_page.Refusal(_)), ..)) =
     project_page.posting(page, string_of(project_page.request_limit + 1))
 
   let assert Ok(#(waiting, "fix the flaky test")) =
@@ -104,6 +104,65 @@ pub fn the_composer_sends_once_and_counts_a_recorded_request_test() {
     project_page.post_settled(waiting, projects.NotPosted("not_found"))
   assert refused.sent == 0
   assert refused.composing == project_page.Ready
+}
+
+// The right pane is the page's own choice, and a narrow screen shows it only
+// after a link chose it.
+pub fn choosing_a_pane_reveals_it_and_back_keeps_the_choice_test() {
+  let page = project_page.open("p1", 1)
+
+  assert page.right == project_page.Activity
+  assert page.reveal == project_page.ListShown
+
+  let chosen = project_page.choose(page, project_page.Ticket("t-1"))
+  assert chosen.right == project_page.Ticket("t-1")
+  assert chosen.reveal == project_page.PaneShown
+
+  let back = project_page.list_shown(chosen)
+  assert back.right == project_page.Ticket("t-1")
+  assert back.reveal == project_page.ListShown
+}
+
+// The one publishing button asks for the opposite of the state in force.
+pub fn the_publishing_button_asks_for_the_opposite_test() {
+  let settings = held()
+
+  // The fixture holds no `publish` key, so publishing is off.
+  assert project_page.publishing_change(settings) == project_page.PublishOn
+
+  let assert Ok(on) =
+    settings_view.decode_settings(
+      json.Object([
+        #("project", json.String("p1")),
+        #("revision", json.Int(4)),
+        #("settings", json.Array([row("publish", ["pull_request"], "project")])),
+      ]),
+    )
+  assert project_page.publishing_change(on) == project_page.PublishOff
+}
+
+// A refusal of one rule is kept for that rule until the person acts on it again,
+// and acting on another rule leaves it.
+pub fn a_rules_refusal_is_cleared_only_by_acting_on_that_rule_test() {
+  let page = project_page.open("p1", 1)
+  let refused =
+    project_page.governed(
+      page,
+      projects.SetMode("ci", "auto"),
+      projects.GovernDeclined("bad_request", "not yet"),
+    )
+
+  assert refused.rule_note == Some(#("ci", project_page.Refusal("not yet")))
+  assert refused.notice == None
+
+  let other = project_page.governing(refused, projects.ReadLabels("lint"))
+  assert other.rule_note == refused.rule_note
+
+  let same = project_page.governing(refused, projects.SetMode("ci", "observe"))
+  assert same.rule_note == None
+
+  let asked = project_page.verdict_asked(refused, "ci")
+  assert asked.rule_note == None
 }
 
 fn string_of(count: Int) -> String {

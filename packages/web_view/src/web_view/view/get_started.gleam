@@ -62,6 +62,7 @@ pub fn view(offer: Offer(message)) -> Element(message) {
   html.section(
     [
       attribute.class("home-group"),
+      attribute.class("home-get-started"),
       attribute.aria_label("Get started"),
     ],
     [

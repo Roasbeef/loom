@@ -286,6 +286,10 @@ pub type Decision {
   Decision(
     /// The trigger's id.
     trigger: String,
+    /// The ticket the decision opened, joined or resumed, when the daemon names
+    /// one. A decision that opened none, and a daemon that predates the field,
+    /// have none.
+    ticket: Option(String),
     /// The daemon's word: `accepted`, `attached`, `resumed`, `ignored`,
     /// `would_accept`, or a word this client does not know, kept as text.
     decision: String,
@@ -1521,6 +1525,12 @@ fn decision_row(value: JsonValue) -> Result(Decision, Nil) {
   use decision <- result.map(option.to_result(text_in(fields, "decision"), Nil))
   Decision(
     trigger: text_hygiene.single_line(trigger),
+    ticket: option.then(text_in(fields, "ticket"), fn(id) {
+      case addressable(id) {
+        True -> Some(id)
+        False -> None
+      }
+    }),
     decision: text_hygiene.single_line(decision),
     at_ms: int_in(fields, "at_ms"),
     decider: safe_in(fields, "decider"),
@@ -1551,7 +1561,7 @@ fn router_in(fields: List(#(String, JsonValue))) -> Option(Router) {
 /// ## Examples
 ///
 /// ```gleam
-/// let each = project_board.Decision("tr-1", "accepted", None, "model", None, None, None, None)
+/// let each = project_board.Decision("tr-1", None, "accepted", None, "model", None, None, None, None)
 /// assert project_board.decision_words(each) == "Opened a ticket, decided by the router"
 /// ```
 pub fn decision_words(each: Decision) -> String {

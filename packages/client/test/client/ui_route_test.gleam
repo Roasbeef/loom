@@ -11595,6 +11595,10 @@ pub fn a_ticket_stop_and_retry_run_the_owner_check_before_the_actor_test() {
           process.send(reached, "retry " <> project <> " " <> ticket)
           page_projects.Acted
         },
+        recheck: fn(project, ticket) {
+          process.send(reached, "recheck " <> project <> " " <> ticket)
+          page_projects.Acted
+        },
       )
     let #(standing, _) = standing_of(ready, "ui-ticket-member", access.Operator)
 
@@ -11608,6 +11612,8 @@ pub fn a_ticket_stop_and_retry_run_the_owner_check_before_the_actor_test() {
         assert ui_socket.stop_ticket_for(page.0, page.1, feed, "p1", "t-a")
           == page_projects.Declined("forbidden")
         assert ui_socket.retry_ticket_for(page.0, page.1, feed, "p1", "t-a")
+          == page_projects.Declined("forbidden")
+        assert ui_socket.recheck_ticket_for(page.0, page.1, feed, "p1", "t-a")
           == page_projects.Declined("forbidden")
       },
     )
@@ -11658,6 +11664,7 @@ pub fn a_project_is_proposed_and_made_only_for_the_owner_and_a_usable_folder_tes
         close: fn(_, _) { page_projects.NotClosed("unused") },
         stop: fn(_, _) { page_projects.Declined("unused") },
         retry: fn(_, _) { page_projects.Declined("unused") },
+        recheck: fn(_, _) { page_projects.Declined("unused") },
       )
 
     // The folder check as production runs it, and a stand-in that accepts one

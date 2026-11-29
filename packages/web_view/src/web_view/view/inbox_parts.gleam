@@ -391,6 +391,26 @@ pub fn pane_with(
   message_block: List(Element(message)),
   outbox: Element(message),
 ) -> Element(message) {
+  pane_named("‹ Inbox", opening, back, body, message_block, outbox)
+}
+
+/// A reading pane whose back control, drawn on a narrow screen only, carries
+/// the words of the list it returns to. The project page's panes return to the
+/// project's own list and say so.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // inbox_parts.pane_named("‹ Project", inbox_parts.ByDefault, Closed, [title], [], bar)
+/// ```
+pub fn pane_named(
+  back_words: String,
+  opening: Opening,
+  back: message,
+  body: List(Element(message)),
+  message_block: List(Element(message)),
+  outbox: Element(message),
+) -> Element(message) {
   html.section(
     [
       attribute.class("inbox-reading"),
@@ -407,7 +427,7 @@ pub fn pane_with(
             attribute.class("inbox-back"),
             event.on_click(back),
           ],
-          [html.text("‹ Inbox")],
+          [html.text(back_words)],
         ),
         ..body
       ]),
@@ -573,6 +593,26 @@ pub fn quote_nodes(
     html.div(
       [attribute.class("inbox-quote-words"), attribute.class("markdown")],
       markdown_view.quoted(block_clip.clip(words, quote_bytes)),
+    ),
+  ])
+}
+
+/// The same box with the whole text, never cut. A worker's question is the
+/// decision the owner is asked to make, so a pane that holds the answer box under
+/// it shows all of it. The words are drawn as Markdown exactly as `quote` draws
+/// them.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // inbox_parts.quote_whole("The worker asks, untrusted text", "Which database?")
+/// ```
+pub fn quote_whole(source: String, words: String) -> Element(message) {
+  html.div([attribute.class("inbox-quote")], [
+    html.b([attribute.class("inbox-quote-source")], [html.text(source)]),
+    html.div(
+      [attribute.class("inbox-quote-words"), attribute.class("markdown")],
+      markdown_view.quoted(words),
     ),
   ])
 }

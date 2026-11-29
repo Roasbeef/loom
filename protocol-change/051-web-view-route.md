@@ -5678,3 +5678,27 @@ untrusted (`latest message`, or `last finished message` before the brief is read
 a step, a strand, a command and a machine's name are plain text lines, as the
 reading pane draws them. `update_card_test` pins that markup in a message is
 escaped and that no attribute holds it.
+
+## Addendum: a ticket's pane draws the check and Recheck (2026-11-28)
+
+This settles the open question in "project tickets on Home" above, which left
+the check's output and Recheck out "until the owner settles question 6". The
+owner's fidelity review (`docs/design-notes/attention-inbox/fidelity-2026-11-24.md`,
+rows T1 to T3 and T5) ruled it, and the project page's rebuild made the inbox's
+ticket pane the one view of a ticket.
+
+- The pane draws the check's sentence and output, the stage in words and, for a
+  failed check, a title that adds the failure to the ticket's own. Nothing about
+  the board changed: `Ticket.check` already carried the output.
+- Recheck is a control. `ticket_rule.controls` draws it from the daemon's
+  `recheck` action (`project_board.CanRecheck`) and never from the stage, as it
+  does Close, Retry and Stop, so a ticket the daemon does not list it for has
+  none. It is sent at once, since it only asks for the check to run again on the
+  commit it already judged, and a retry of a failed check is drawn as the
+  recommended "Send back".
+- `Projects` gains `recheck`, which `ui_socket.recheck_ticket_for` gates with the
+  owner check before `ui_projects` asks `project_host.recheck`, the actor call the
+  control command `projects.recheck` already makes. The daemon's refusal for a
+  ticket whose check has not failed or given no result is worded as for the
+  other acts. No new command, frame or wire field.
+- A page that may not operate is handed no controls, as before.

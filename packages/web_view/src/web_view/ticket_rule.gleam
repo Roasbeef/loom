@@ -25,7 +25,7 @@
 ////   and so never reads a board; the observer-with-a-thread case is one a test
 ////   builds. The daemon checks the owner again at every press.
 //// - Stop and Close end a ticket's work and cannot be undone, so each asks
-////   for one more click on a button that names the act. Retry and Answer are
+////   for one more click on a button that names the act. Retry, Recheck and Answer are
 ////   sent at once: a retry asks for a new worker, and an answer is a person's
 ////   own words which the daemon refuses if the question has moved on.
 ////
@@ -99,6 +99,10 @@ pub type Control {
 
   /// Ask for a new worker.
   Retry
+
+  /// Run the check again on the commit it already judged. It changes nothing a
+  /// person cannot ask for again, so it is sent at once.
+  Recheck
 
   /// Withdraw the ticket's mandate.
   Stop
@@ -285,8 +289,118 @@ pub fn current(opened: Opened, held: List(Loaded)) -> Option(Ticket) {
   }
 }
 
+/// The title a ticket's thread and row carry. A check that failed adds its own
+/// failure to the ticket's title, with the classification the daemon reported and
+/// the command that ran, because the failure is what the person has to judge and
+/// the title is what tells one failed ticket from another; any other ticket keeps
+/// the title its opening message gave.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ticket_rule.headline(ticket) == "Fix lint · The check failed on the code: make lint"
+/// ```
+pub fn headline(ticket: Ticket) -> String {
+  // Only a failed check at `person/check` is titled by its failure.
+  case ticket.stage, ticket.check {
+    board.PersonCheck, Some(found) ->
+      board.title_words(ticket) <> " · " <> failure_words(found)
+    board.PersonCheck, None
+    | board.PersonDelivery, _
+    | board.PersonAnswer, _
+    | board.PersonReview, _
+    | board.PersonBlocked, _
+    | board.PersonFailed, _
+    | board.Queued, _
+    | board.Idle, _
+    | board.Working, _
+    | board.Ended(_), _
+    | board.UnknownStage(_), _
+    -> board.title_words(ticket)
+  }
+}
+
+/// A failed check as a title: what it was about, by the cause the daemon
+/// reported, and the command that ran when it recorded one.
+fn failure_words(check: board.Check) -> String {
+  // The cause the daemon reported decides what the failure is said to be about.
+  let what = case check.cause {
+    Some("test") -> "The check failed on the code"
+    Some("environment") -> "The check could not run as written"
+    Some(_) | None -> "The check failed"
+  }
+
+  // The command that ran follows, when the daemon recorded it.
+  case check.command {
+    Some(command) -> what <> ": " <> command
+    None -> what
+  }
+}
+
+/// What the meta line says of the worker and the failure, ahead of how long ago
+/// the ticket opened: the state of the worker's session as the daemon's newest
+/// assignment records it, and the classification of a failed check when the
+/// daemon gave one. Nothing is said that the daemon did not report.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ticket_rule.state_words(None, ticket) == "A worker session is bound."
+/// ```
+pub fn state_words(detail: Option(Detail), ticket: Ticket) -> String {
+  // The detail holds the assignments newest first, and the ticket's own row
+  // holds none.
+  let newest = case detail {
+    Some(read) -> list.first(read.assignments) |> option.from_result
+    None -> None
+  }
+
+  // The newest assignment's status says what the worker's session is doing.
+  let worker = case newest, ticket.session {
+    Some(assigned), _ ->
+      "The worker's session is " <> status_words(assigned.status) <> "."
+    None, Some(_) -> "A worker session is bound."
+    None, None -> "No worker session is bound yet."
+  }
+
+  // A failed check's classification follows what is said of the worker.
+  case ticket.check {
+    Some(found) -> worker <> classification(found)
+    None -> worker
+  }
+}
+
+/// The daemon's word for an assignment's status, as a phrase.
+fn status_words(status: String) -> String {
+  case status {
+    "pending" -> "starting"
+    "running" -> "running"
+    "done/exited" -> "finished"
+    "done/crashed" -> "crashed"
+    other -> "reported as " <> other
+  }
+}
+
+/// The classification of a failed check, as a sentence led by a space, or
+/// nothing when the check did not fail or the daemon did not say.
+fn classification(check: board.Check) -> String {
+  case check.outcome, check.cause {
+    board.CheckFailed, Some("test") -> " The failure is in the code."
+    board.CheckFailed, Some("environment") ->
+      " The failure is in the environment, not the code."
+    board.CheckFailed, Some(_)
+    | board.CheckFailed, None
+    | board.CheckPassed, _
+    | board.CheckOverridden, _
+    | board.CheckUnfinished, _
+    | board.CheckWaiting, _
+    | board.CheckUnknown(_), _
+    -> ""
+  }
+}
+
 /// The controls a ticket's thread draws, in a fixed order: Answer, Close,
-/// Retry, Stop. Each is there only when the daemon lists its action for the
+/// Retry, Recheck, Stop. Each is there only when the daemon lists its action for the
 /// ticket and the page may operate. Answer also needs the open question whose
 /// number it carries. Publish and any action this client does not know have
 /// none.
@@ -307,6 +421,7 @@ pub fn controls(ticket: Ticket, standing: Standing) -> List(Control) {
         },
         offered(ticket, board.CanClose, Close),
         offered(ticket, board.CanRetry, Retry),
+        offered(ticket, board.CanRecheck, Recheck),
         offered(ticket, board.CanStop, Stop),
       ])
   }
@@ -398,7 +513,8 @@ pub fn press(opened: Opened, control: Control) -> Press {
     Sending, _ -> Nothing
     Resting, Close | Resting, Stop ->
       Confirming(Opened(..opened, confirm: Asked(control), notice: None))
-    Resting, Retry | Resting, Answer(_) -> Send(sending(opened), control)
+    Resting, Retry | Resting, Recheck | Resting, Answer(_) ->
+      Send(sending(opened), control)
   }
 }
 
@@ -473,7 +589,7 @@ pub fn settled(opened: Opened, control: Control, outcome: Acted) -> Opened {
         notice: Some(Told(done_words(control))),
         answered: opened.answered + 1,
       )
-    Acted, Close | Acted, Retry | Acted, Stop ->
+    Acted, Close | Acted, Retry | Acted, Recheck | Acted, Stop ->
       Opened(
         ..opened,
         progress: Resting,
@@ -505,6 +621,7 @@ pub fn done_words(control: Control) -> String {
     Answer(_) -> "Answer queued for the worker."
     Close -> "Ticket closed."
     Retry -> "A new worker was requested."
+    Recheck -> "The check was asked to run again."
     Stop -> "Ticket stopped."
   }
 }
@@ -525,10 +642,19 @@ pub fn refusal_words(control: Control, code: String) -> String {
     Answer(_), "unanswered" | Close, "unanswered" -> unanswered_words
     Answer(_), _ -> board.answer_refusal_words(code)
     Close, _ -> board.close_refusal_words(code)
-    Retry, "not_found" | Stop, "not_found" -> "That ticket no longer exists."
+    Retry, "not_found" | Recheck, "not_found" | Stop, "not_found" ->
+      "That ticket no longer exists."
     Retry, "forbidden" -> "Only the owner can retry a project's ticket."
+    Recheck, "forbidden" -> "Only the owner can recheck a project's ticket."
     Stop, "forbidden" -> "Only the owner can stop a project's ticket."
-    Retry, "unanswered" | Stop, "unanswered" -> unanswered_words
+    Retry, "unanswered" | Recheck, "unanswered" | Stop, "unanswered" ->
+      unanswered_words
+    Recheck, "bad_request" ->
+      "That ticket's check cannot be run again now: it has not failed or given no result at its head."
+    Recheck, _ ->
+      "The daemon refused the recheck ("
+      <> text_hygiene.single_line(code)
+      <> ")."
     Retry, "bad_request" -> "That ticket cannot be retried now."
     Stop, "bad_request" ->
       "That ticket cannot be stopped: it has ended or was already stopped."
@@ -551,6 +677,7 @@ pub fn control_words(control: Control) -> String {
     Answer(_) -> "Send answer"
     Close -> "Close ticket"
     Retry -> "Retry"
+    Recheck -> "Recheck"
     Stop -> "Stop"
   }
 }
@@ -570,7 +697,7 @@ pub fn confirm_words(control: Control) -> String {
       "Stop this ticket? Its mandate is withdrawn and this cannot be undone."
     Close ->
       "Close this ticket? The work is accepted and the ticket ends; only a later message can resume it."
-    Answer(_) | Retry -> ""
+    Answer(_) | Retry | Recheck -> ""
   }
 }
 

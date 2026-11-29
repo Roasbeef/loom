@@ -799,6 +799,7 @@ pub fn the_routers_decisions_and_state_decode_and_word_test() {
   let model_row =
     json.Object([
       #("trigger", json.String("tr-1")),
+      #("ticket", json.String("t-9")),
       #("decision", json.String("accepted")),
       #("at_ms", json.Int(5)),
       #("decider", json.String("model")),
@@ -818,6 +819,7 @@ pub fn the_routers_decisions_and_state_decode_and_word_test() {
   let odd_row =
     json.Object([
       #("trigger", json.String("tr-3")),
+      #("ticket", json.String("bad id\twith a tab")),
       #("decision", json.String("from-the-future")),
       #("decider", json.String("model")),
     ])
@@ -853,6 +855,11 @@ pub fn the_routers_decisions_and_state_decode_and_word_test() {
       "from-the-future, decided by the router",
     ]
   assert decoded.router == Some(board.Router("busy", 2, 1))
+
+  // The ticket a decision named is kept when it is an address this client will
+  // use, and left out when it is not, or when the daemon sent none.
+  assert list.map(decoded.decisions, fn(each) { each.ticket })
+    == [Some("t-9"), None, None]
 
   let assert Ok(older) = board.decode_board(body([]))
   assert older.decisions == []

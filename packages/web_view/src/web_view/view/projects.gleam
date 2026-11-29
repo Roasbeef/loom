@@ -1,20 +1,16 @@
-//// The home's Projects section and a ticket's page (protocol-change/106, the
-//// addendum on the web view).
+//// The home's Projects section (protocol-change/106, the addendum on the web
+//// view).
 ////
-//// The section sits at the top of the owner's home, above whatever the centre
-//// shows, and answers one question: what is waiting on me in my projects? A
-//// project with nothing waiting is one line. A project with tickets that need a
-//// person lists them grouped by the daemon's stage word, most urgent first, as
-//// buttons, and ends with the one line that counts the rest. The order, the
+//// The section is a full-width table of the owner's projects, one row for each:
+//// its workspace, how many of its tickets wait on a person, where its router
+//// stands and the button that opens its page. Under a row is what is waiting in
+//// that project: a project with nothing waiting is one line, and a project with
+//// tickets that need a person lists them grouped by the daemon's stage word, most
+//// urgent first, as buttons that open the project's page with that ticket
+//// selected, and ends with the one line that counts the rest. The order, the
 //// words and the ages come from `session_view/project_board`, which the
-//// terminal's board screen uses too.
-////
-//// A ticket's page is the centre while a ticket is open. It says why the ticket
-//// was allowed, shows the worker's question with an answer box, lists the
-//// messages the worker was given, and links to the worker's session when the
-//// page holds that session's row. It draws what the check made of the latest
-//// commit. Nothing here is a control for a mode, a re-run or publishing, which
-//// are not built.
+//// terminal's board screen uses too. A ticket's own view is
+//// `view/ticket_thread`, which the project page and the inbox share.
 ////
 //// ## What is drawn
 ////
@@ -25,24 +21,21 @@
 //// has checked is made of the characters the daemon's own ids use, so it holds
 //// no tab, carriage return or newline), and the buttons send messages built from
 //// the ids the server drew into the tree, never from anything the browser
-//// supplies. The one value the browser supplies is the answer's text, from a
-//// form with exactly one field.
+//// supplies.
 ////
-//// The section and the page use the home's existing tinted boxes with a
-//// hairline border. There is no left accent bar and no shadow.
+//// The section uses the home's existing tinted boxes with a hairline border.
+//// There is no left accent bar and no shadow.
 ////
 //// ## Flow
 ////
-//// `section` → `project` → `ticket_row`, and `ticket_page` → `answer_form`
+//// `section` → `projects_table` → `project` → `detail` → `ticket_row`
 ////
-//// 1. `section` draws the heading and a `project` for each project the page
-////    holds.
-//// 2. `project` draws one project's name and either its healthy line or its
-////    stage groups of `ticket_row` buttons.
-//// 3. `ticket_page` draws the open ticket, with `answer_form` when it has a
-////    question.
+//// 1. `section` draws the heading and the table of the projects the page holds.
+//// 2. `projects_table` draws the header row and a `project` for each project.
+//// 3. `project` draws one project's summary row and its `detail` row.
+//// 4. `detail` draws either the project's healthy line or its stage groups of
+////    `ticket_row` buttons.
 
-import gleam/dynamic/decode
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -53,12 +46,7 @@ import lustre/element/html
 import lustre/element/keyed
 import lustre/event
 import session_view/project_board as board
-import web_view/markdown_view
 import web_view/projects.{type Loaded}
-
-/// The most bytes of an answer the page sends. The daemon takes more; this is
-/// the size of a reply typed into a box.
-pub const answer_limit = 8192
 
 /// What the page offers for projects.
 pub type Offer(message) {
@@ -81,60 +69,6 @@ pub type Offer(message) {
     /// The message the "New project" button sends, or none on a page that may
     /// not make a project.
     create: Option(message),
-  )
-}
-
-/// What the page last said about an answer, in words.
-pub type Note {
-  /// Something that went well, drawn quietly and fading.
-  Told(
-    /// The words.
-    words: String,
-  )
-
-  /// Something that did not go through, drawn in the danger colour and kept.
-  Refusal(
-    /// The words.
-    words: String,
-  )
-}
-
-/// Whether an answer is being sent.
-pub type Asking {
-  /// The box can be used.
-  Ready
-
-  /// An answer is with the daemon, so the box is disabled.
-  Sending
-}
-
-/// What the ticket page is given.
-pub type Page(message) {
-  Page(
-    /// The ticket as the board holds it, or as the ticket read last gave it.
-    ticket: board.Ticket,
-    /// The ticket read, once it has answered.
-    detail: Option(board.Detail),
-    /// The time of the last list read, in Unix milliseconds.
-    now: Int,
-    /// Whether an answer is out.
-    asking: Asking,
-    /// What the page last said about an answer, or nothing.
-    notice: Option(Note),
-    /// How many answers have been recorded, which keys the answer box so a
-    /// recorded answer leaves an empty box and a refused one keeps the text.
-    answered: Int,
-    /// The message the Back button sends.
-    back: message,
-    /// The message the answer form sends, given the question's sequence number
-    /// the form was drawn with and the text.
-    answer: fn(Int, String) -> message,
-    /// The message the "Close ticket" button sends, or none when the ticket
-    /// has ended or the page may not ask.
-    close: Option(message),
-    /// The message that opens the worker's session, when the page holds the
-    /// session's row, and none otherwise.
-    worker: Option(message),
   )
 }
 
@@ -182,7 +116,7 @@ pub fn section(offer: Offer(message)) -> Element(message) {
                 ),
               ]),
             ]
-            _ -> list.map(projects, project(_, now, open, open_project))
+            [_, ..] -> [projects_table(projects, now, open, open_project)]
           }
         ],
       )
@@ -205,27 +139,92 @@ fn new_project(create: Option(message)) -> Element(message) {
   }
 }
 
-/// One project: its workspace as its name, and what is waiting in it.
+/// The projects as one full-width table: a row for each project with its
+/// workspace, how many of its tickets need the owner, where its router stands and
+/// the button that opens its page, and under that row what is waiting in it.
+/// The stylesheet gives a table in the Projects folder the whole width of the
+/// centre, because it is a list of projects and has no reading pane of its own.
+fn projects_table(
+  projects: List(Loaded),
+  now: Int,
+  open: fn(String, String) -> message,
+  open_project: fn(String) -> message,
+) -> Element(message) {
+  html.table([attribute.class("projects-table")], [
+    html.thead([], [
+      html.tr([], [
+        html.th([attribute.scope("col")], [html.text("Project")]),
+        html.th([attribute.scope("col")], [html.text("Needs you")]),
+        html.th([attribute.scope("col")], [html.text("Router")]),
+        html.th([attribute.scope("col")], [html.text("")]),
+      ]),
+    ]),
+    keyed.tbody(
+      [],
+      list.map(projects, fn(loaded) {
+        #(loaded.id, project(loaded, now, open, open_project))
+      }),
+    ),
+  ])
+}
+
+/// How many of a project's tickets wait on a person, as the table's cell says
+/// it, or a sentence when the board could not be read.
+fn needing_words(loaded: Loaded) -> String {
+  case loaded.board {
+    None -> "board not read"
+    Some(held) ->
+      case list.length(board.needing(held)) {
+        0 -> "none"
+        count -> int.to_string(count)
+      }
+  }
+}
+
+/// The router's phase in one word for the table, or that the daemon did not say.
+fn router_cell(loaded: Loaded) -> String {
+  case option.then(loaded.board, fn(held) { held.router }) {
+    Some(state) -> state.phase
+    None -> "not reported"
+  }
+}
+
+/// One project: its summary row, and under it what is waiting in it.
 fn project(
   loaded: Loaded,
   now: Int,
   open: fn(String, String) -> message,
   open_project: fn(String) -> message,
 ) -> Element(message) {
-  html.div([attribute.class("home-project")], [
-    html.div([attribute.class("home-group-head")], [
-      html.span([attribute.class("home-folder-name")], [
-        html.text(loaded.workspace),
+  element.fragment([
+    html.tr([attribute.class("projects-row")], [
+      html.th([attribute.scope("row")], [html.text(loaded.workspace)]),
+      html.td([], [html.text(needing_words(loaded))]),
+      html.td([], [html.text(router_cell(loaded))]),
+      html.td([], [
+        html.button(
+          [
+            attribute.type_("button"),
+            attribute.class("inbox-btn"),
+            event.on_click(open_project(loaded.id)),
+          ],
+          [html.text("Open project")],
+        ),
       ]),
-      html.button(
-        [
-          attribute.type_("button"),
-          attribute.class("home-new"),
-          event.on_click(open_project(loaded.id)),
-        ],
-        [html.text("Open project")],
-      ),
     ]),
+    html.tr([attribute.class("projects-detail")], [
+      html.td([attribute.colspan(4)], [detail(loaded, now, open)]),
+    ]),
+  ])
+}
+
+/// What is waiting in a project, under its row.
+fn detail(
+  loaded: Loaded,
+  now: Int,
+  open: fn(String, String) -> message,
+) -> Element(message) {
+  html.div([attribute.class("home-project")], [
     case loaded.board {
       None ->
         html.p([attribute.class("home-empty")], [
@@ -409,339 +408,5 @@ fn ticket_row(
         ]),
       ],
     ),
-  ])
-}
-
-/// The ticket's page.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // projects_view.ticket_page(page)
-/// ```
-pub fn ticket_page(page: Page(message)) -> Element(message) {
-  let ticket = page.ticket
-
-  html.section(
-    [
-      attribute.class("home-group"),
-      attribute.class("home-ticket-page"),
-      attribute.aria_label("Ticket"),
-    ],
-    list.flatten([
-      [
-        html.div([attribute.class("home-group-head")], [
-          html.button(
-            [
-              attribute.type_("button"),
-              attribute.class("home-new"),
-              event.on_click(page.back),
-            ],
-            [html.text("Back")],
-          ),
-          html.h3([attribute.class("home-workspace")], [
-            html.text(board.title_words(ticket)),
-          ]),
-        ]),
-        html.p([attribute.class("home-folder-path")], [
-          html.text(
-            board.stage_word(ticket.stage)
-            <> " · "
-            <> board.opened_words(ticket.opened_ms, page.now)
-            <> " · "
-            <> ticket.id,
-          ),
-        ]),
-        html.p([attribute.class("home-card-fact")], [
-          html.text(board.mandate_words(ticket.mandate)),
-        ]),
-      ],
-      failure(ticket),
-      check(ticket, page.now),
-      noticed(page.notice),
-      question(page),
-      closer(page),
-      worker(page),
-      inputs(page.detail),
-    ]),
-  )
-}
-
-/// The daemon's reason for a worker that never reported, when it gave one.
-fn failure(ticket: board.Ticket) -> List(Element(message)) {
-  case ticket.failure {
-    None -> []
-    Some(why) -> [
-      html.p([attribute.class("home-note"), attribute.class("refused")], [
-        html.text("The worker failed: " <> why),
-      ]),
-    ]
-  }
-}
-
-/// What the check made of the latest commit, as a sentence and, when the
-/// daemon recorded it, the check's output.
-///
-/// The output is what a process printed while running the worker's code, so it
-/// is drawn as one text node inside a `pre` and nowhere else: it can hold
-/// markup, and the text node escapes it. The `pre` wraps long lines and scrolls
-/// a long log inside a box of its own (`.home-check-output`), so at phone width
-/// nothing runs past the screen's edge and nothing is cut off. A failure is
-/// drawn in the signal colour and any other result in the plain one. The sentence
-/// is not a `home-note`, which fades after four seconds: the result stays.
-fn check(ticket: board.Ticket, now: Int) -> List(Element(message)) {
-  // A ticket whose check has made nothing draws nothing.
-  case ticket.check {
-    None -> []
-    Some(found) -> {
-      let sentence =
-        html.p(
-          [
-            attribute.class("home-card-fact"),
-            attribute.class("home-check"),
-            ..check_marks(found.outcome)
-          ],
-          [html.text(board.check_words(found, now))],
-        )
-
-      // The output, when the daemon recorded it, is one text node in a box of
-      // its own below the sentence.
-      case found.output {
-        Some(printed) -> [
-          sentence,
-          html.pre([attribute.class("home-check-output")], [html.text(printed)]),
-        ]
-        None -> [sentence]
-      }
-    }
-  }
-}
-
-/// The class that marks a result that did not go well, so a failure is not
-/// mistaken for a pass at a glance. A pass or an override adds none.
-fn check_marks(
-  outcome: board.CheckOutcome,
-) -> List(attribute.Attribute(message)) {
-  case outcome {
-    board.CheckFailed
-    | board.CheckUnfinished
-    | board.CheckWaiting
-    | board.CheckUnknown(_) -> [attribute.class("warn")]
-    board.CheckPassed | board.CheckOverridden -> []
-  }
-}
-
-/// The "Close ticket" button: the owner accepts the work. The ticket ends as
-/// closed and can be resumed by a later message. It is disabled while a request
-/// is with the daemon, and absent when it could only be refused.
-fn closer(page: Page(message)) -> List(Element(message)) {
-  case page.close {
-    None -> []
-    Some(press) -> [
-      html.p([attribute.class("home-folder-path")], [
-        html.button(
-          [
-            attribute.type_("button"),
-            attribute.class("home-new"),
-            attribute.disabled(page.asking == Sending),
-            event.on_click(press),
-          ],
-          [html.text("Close ticket")],
-        ),
-      ]),
-    ]
-  }
-}
-
-/// The last thing the page said about an answer.
-fn noticed(notice: Option(Note)) -> List(Element(message)) {
-  case notice {
-    None -> []
-    Some(Told(words)) -> [
-      html.p([attribute.class("home-note")], [html.text(words)]),
-    ]
-    Some(Refusal(words)) -> [
-      html.p([attribute.class("home-note"), attribute.class("refused")], [
-        html.text(words),
-      ]),
-    ]
-  }
-}
-
-/// The worker's question, drawn as Markdown and never cut (this page is the only
-/// one that shows the whole question, and the answer form sits below it), and
-/// the answer form, or a line that says there is no open question.
-fn question(page: Page(message)) -> List(Element(message)) {
-  case page.ticket.question {
-    None -> [
-      html.p([attribute.class("home-empty")], [html.text("No open question.")]),
-    ]
-    Some(asked) -> [
-      html.p([attribute.class("home-folder-path")], [
-        html.text("QUESTION " <> int.to_string(asked.seq)),
-      ]),
-      html.div(
-        [attribute.class("home-card-fact"), attribute.class("markdown")],
-        markdown_view.quoted(asked.text),
-      ),
-      case asked.options {
-        [] -> element.none()
-        found ->
-          html.p([attribute.class("home-folder-path")], [
-            html.text("Options: " <> string.join(found, " · ")),
-          ])
-      },
-      answer_form(page, asked.seq),
-    ]
-  }
-}
-
-/// The answer form: one box and one button. The box is keyed by how many answers
-/// have been recorded, so a recorded answer leaves an empty box and a refused or
-/// unanswered one stays as the person typed it. The question's sequence number
-/// is drawn into the handler, so the browser supplies the text and nothing else.
-fn answer_form(page: Page(message), seq: Int) -> Element(message) {
-  let out = page.asking == Sending
-
-  keyed.div([attribute.class("relayed-reply")], [
-    #(
-      "answer-"
-        <> page.ticket.id
-        <> "-"
-        <> int.to_string(seq)
-        <> "-"
-        <> int.to_string(page.answered),
-      html.form(
-        [
-          attribute.class("place-composer"),
-          event.on("submit", submitted(seq, page.answer))
-            |> event.prevent_default,
-        ],
-        [
-          html.textarea(
-            [
-              attribute.name("answer"),
-              attribute.class("composer-name"),
-              attribute.aria_label("Answer"),
-              attribute.placeholder("Answer the worker"),
-              attribute.attribute("rows", "3"),
-              attribute.attribute("maxlength", int.to_string(answer_limit)),
-            ],
-            "",
-          ),
-          html.div([attribute.class("cbar")], [
-            html.button(
-              [
-                attribute.type_("submit"),
-                attribute.class("place-send"),
-                attribute.disabled(out),
-              ],
-              [
-                html.text(case page.asking {
-                  Sending -> "Sending"
-                  Ready -> "Send answer"
-                }),
-              ],
-            ),
-          ]),
-        ],
-      ),
-    ),
-  ])
-}
-
-/// The form's submit as the message that carries the one text field it has. Any
-/// other field, a repeated one or a missing one refuses the event.
-fn submitted(
-  seq: Int,
-  answer: fn(Int, String) -> message,
-) -> decode.Decoder(message) {
-  use fields <- decode.subfield(
-    ["detail", "formData"],
-    decode.list(form_field()),
-  )
-
-  // The form has exactly one field, so anything else is a forged event and the
-  // runtime refuses it.
-  case fields {
-    [#("answer", text)] -> decode.success(answer(seq, text))
-    _ -> decode.failure(answer(seq, ""), "answer form")
-  }
-}
-
-fn form_field() -> decode.Decoder(#(String, String)) {
-  use name <- decode.field(0, decode.string)
-  use value <- decode.field(1, decode.string)
-  decode.success(#(name, value))
-}
-
-/// The worker's session: a button when the page holds the session's row, and
-/// words when it does not, so there is no button that could only be refused.
-fn worker(page: Page(message)) -> List(Element(message)) {
-  case page.ticket.session, page.worker {
-    Some(_), Some(press) -> [
-      html.p([attribute.class("home-card-fact")], [html.text("Worker session")]),
-      html.button(
-        [
-          attribute.type_("button"),
-          attribute.class("home-new"),
-          event.on_click(press),
-        ],
-        [html.text("Open the worker's session")],
-      ),
-    ]
-    Some(id), None -> [
-      html.p([attribute.class("home-empty")], [
-        html.text("The worker's session " <> id <> " is not in this list."),
-      ]),
-    ]
-    None, _ -> [
-      html.p([attribute.class("home-empty")], [
-        html.text("No worker session is bound yet."),
-      ]),
-    ]
-  }
-}
-
-/// The messages the worker was given, newest last. A message whose text the
-/// ledger does not hold says so, because an empty line would read as an empty
-/// message.
-fn inputs(detail: Option(board.Detail)) -> List(Element(message)) {
-  case detail {
-    None -> []
-    Some(held) ->
-      case held.inputs {
-        [] -> []
-        found -> [
-          html.p([attribute.class("home-folder-path")], [html.text("MESSAGES")]),
-          keyed.ul(
-            [attribute.class("home-list")],
-            list.index_map(found, fn(each, index) {
-              #(int.to_string(index), input(each))
-            }),
-          ),
-        ]
-      }
-  }
-}
-
-/// One message: who sent it and where it stands, then its text.
-fn input(each: board.Input) -> Element(message) {
-  html.li([attribute.class("home-folder")], [
-    html.p([attribute.class("home-folder-path")], [
-      html.text(
-        option.unwrap(each.actor, "someone")
-        <> " via "
-        <> option.unwrap(each.source, "a source")
-        <> " · "
-        <> board.delivery_words(each.delivery),
-      ),
-    ]),
-    html.p([attribute.class("home-card-fact")], [
-      html.text(case each.text {
-        Some(text) -> text
-        None -> "(the text is not in the ledger)"
-      }),
-    ]),
   ])
 }

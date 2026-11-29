@@ -28,6 +28,7 @@ import web_view/project_page
 import web_view/projects as feed
 import web_view/sessions.{Entry, Live}
 import web_view/signins
+import web_view/ticket_rule
 
 @external(erlang, "page_events_ffi", "handlers")
 fn handlers(view: Element(message)) -> List(String)
@@ -210,6 +211,7 @@ fn projects_with(
     },
     stop: fn(_, _, deliver) { deliver(feed.Acted) },
     retry: fn(_, _, deliver) { deliver(feed.Acted) },
+    recheck: fn(_, _, deliver) { deliver(feed.Acted) },
   )
 }
 
@@ -627,7 +629,10 @@ pub fn a_hostile_question_and_input_are_escaped_on_the_ticket_page_test() {
       fn(_, _, _, _) { feed.Recorded },
     )
   let model =
-    run(opened(start_with(Some(projects))), home.OpeningTicket("p1", "t-ask"))
+    run(
+      opened(start_with(Some(projects))),
+      home.ProjectTicketOpened("p1", "t-ask"),
+    )
   let html = drawn(model)
 
   assert !string.contains(html, "<b onmouseover")
@@ -641,12 +646,12 @@ pub fn a_hostile_question_and_input_are_escaped_on_the_ticket_page_test() {
 
 pub fn pressing_a_ticket_reads_it_and_shows_why_it_was_allowed_test() {
   let #(start, asked) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
-  let model = run(opened(start), home.OpeningTicket("p1", "t-ask"))
+  let model = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
   let html = drawn(model)
 
   assert list.contains(drain(asked), ReadTicket("p1", "t-ask"))
   assert string.contains(html, "You asked for it in the composer. Policy v1.")
-  assert string.contains(html, "QUESTION 9")
+  assert string.contains(html, "The worker&#39;s question")
   assert string.contains(html, "which database?")
   assert string.contains(html, "Send answer")
   assert string.contains(html, "add storage")
@@ -666,7 +671,7 @@ pub fn a_question_is_drawn_as_markdown_with_unopenable_links_as_code_test() {
   let html =
     drawn(run(
       opened(start_with(Some(projects))),
-      home.OpeningTicket("p1", "t-ask"),
+      home.ProjectTicketOpened("p1", "t-ask"),
     ))
 
   assert string.contains(html, "<strong>Postgres</strong>")
@@ -689,7 +694,7 @@ pub fn a_long_question_is_drawn_whole_test() {
   let html =
     drawn(run(
       opened(start_with(Some(projects))),
-      home.OpeningTicket("p1", "t-ask"),
+      home.ProjectTicketOpened("p1", "t-ask"),
     ))
 
   assert string.byte_size(words) > 1600
@@ -701,8 +706,8 @@ pub fn a_press_for_a_ticket_the_page_does_not_hold_opens_nothing_test() {
   let #(start, asked) = serving(mixed())
   let model = opened(start)
   let _ = drain(asked)
-  let after = run(model, home.OpeningTicket("p1", "t-forged"))
-  let elsewhere = run(model, home.OpeningTicket("other", "t-new-answer"))
+  let after = run(model, home.ProjectTicketOpened("p1", "t-forged"))
+  let elsewhere = run(model, home.ProjectTicketOpened("other", "t-new-answer"))
 
   assert after == model
   assert elsewhere == model
@@ -711,28 +716,29 @@ pub fn a_press_for_a_ticket_the_page_does_not_hold_opens_nothing_test() {
 
 pub fn an_answer_sends_the_sequence_number_the_form_was_drawn_with_test() {
   let #(start, asked) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
-  let model = run(opened(start), home.OpeningTicket("p1", "t-ask"))
+  let model = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
   let _ = drain(asked)
-  let after = run(model, home.Answering(9, "sqlite"))
+  let after = run(model, home.TicketAnswerSent(9, "sqlite"))
 
   // The answer, and then the read that shows the question as the daemon now has
   // it.
-  assert drain(asked)
-    == [Answered("p1", "t-ask", 9, "sqlite"), ReadTicket("p1", "t-ask")]
+  let said = drain(asked)
+  assert list.first(said) == Ok(Answered("p1", "t-ask", 9, "sqlite"))
+  assert list.contains(said, ReadTicket("p1", "t-ask"))
   assert string.contains(drawn(after), "Answer queued for the worker.")
 }
 
 pub fn an_empty_answer_asks_nothing_test() {
   let #(start, asked) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
-  let model = run(opened(start), home.OpeningTicket("p1", "t-ask"))
+  let model = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
   let _ = drain(asked)
-  let after = run(model, home.Answering(9, "   "))
+  let after = run(model, home.TicketAnswerSent(9, "   "))
 
   assert after == model
   assert drain(asked) == []
 }
 
-pub fn a_stale_answer_is_refused_and_said_in_words_test() {
+pub fn an_answer_to_a_question_that_moved_on_asks_nothing_test() {
   let asked = process.new_subject()
   let projects =
     projects_with(
@@ -742,31 +748,61 @@ pub fn a_stale_answer_is_refused_and_said_in_words_test() {
       fn(_, _, _, _) { feed.Refused("conflict") },
     )
   let model =
-    run(opened(start_with(Some(projects))), home.OpeningTicket("p1", "t-ask"))
+    run(
+      opened(start_with(Some(projects))),
+      home.ProjectTicketOpened("p1", "t-ask"),
+    )
+  let _ = drain(asked)
 
   // The form on screen was drawn with the old question's number, which the
-  // daemon no longer has open.
-  let after = run(model, home.Answering(9, "sqlite"))
-  let html = drawn(after)
+  // thread no longer lists an answer for, so the press is refused before the
+  // daemon is asked.
+  let after = run(model, home.TicketAnswerSent(9, "sqlite"))
+
+  assert after == model
+  assert drain(asked) == []
+}
+
+pub fn a_daemon_refusal_of_an_answer_is_said_in_words_test() {
+  let asked = process.new_subject()
+  let projects =
+    projects_with(
+      asked,
+      fn() { listed(board_body(12, [asking("t-ask", 10, "pick")])) },
+      fn(_, _) { feed.TicketHeard(detail(10)) },
+      fn(_, _, _, _) { feed.Refused("conflict") },
+    )
+  let model =
+    run(
+      opened(start_with(Some(projects))),
+      home.ProjectTicketOpened("p1", "t-ask"),
+    )
+  let html = drawn(run(model, home.TicketAnswerSent(10, "sqlite")))
 
   assert string.contains(
     html,
     "The question changed while you were typing. Nothing was recorded",
   )
   assert !string.contains(html, "Answer queued for the worker.")
-  assert list.contains(drain(asked), Answered("p1", "t-ask", 9, "sqlite"))
 }
 
 // The owner who accepts a ticket's work closes it from the ticket page. The
 // daemon is asked once, and the ticket is read again to show where it stands.
 pub fn closing_a_ticket_asks_the_daemon_once_and_reads_it_again_test() {
   let #(start, asked) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
-  let model = run(opened(start), home.OpeningTicket("p1", "t-ask"))
+  let model = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
   let _ = drain(asked)
   assert string.contains(drawn(model), "Close ticket")
 
-  let after = run(model, home.ClosingWork)
-  assert drain(asked) == [Accepted("p1", "t-ask"), ReadTicket("p1", "t-ask")]
+  let key = ticket_rule.Key("p1", "t-ask")
+  let asking_first = run(model, home.TicketControlPressed(ticket_rule.Close))
+  assert drain(asked) == []
+  assert string.contains(drawn(asking_first), "Confirm: Close ticket")
+
+  let after = run(asking_first, home.TicketActConfirmed(key, ticket_rule.Close))
+  let said = drain(asked)
+  assert list.first(said) == Ok(Accepted("p1", "t-ask"))
+  assert list.contains(said, ReadTicket("p1", "t-ask"))
   assert string.contains(drawn(after), "Ticket closed.")
 }
 
@@ -798,11 +834,20 @@ pub fn a_refused_close_is_said_in_words_test() {
       },
       stop: fn(_, _, deliver) { deliver(feed.Acted) },
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
+      recheck: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   let model =
-    run(opened(start_with(Some(projects))), home.OpeningTicket("p1", "t-ask"))
+    run(
+      opened(start_with(Some(projects))),
+      home.ProjectTicketOpened("p1", "t-ask"),
+    )
 
-  let after = run(model, home.ClosingWork)
+  let pressed = run(model, home.TicketControlPressed(ticket_rule.Close))
+  let after =
+    run(
+      pressed,
+      home.TicketActConfirmed(ticket_rule.Key("p1", "t-ask"), ticket_rule.Close),
+    )
   assert string.contains(
     drawn(after),
     "That ticket cannot be closed: it has ended or was stopped.",
@@ -855,9 +900,13 @@ pub fn a_failed_start_shows_the_reason_and_offers_what_is_listed_test() {
       close: fn(_, _, deliver) { deliver(feed.Closed) },
       stop: fn(_, _, deliver) { deliver(feed.Acted) },
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
+      recheck: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   let model =
-    run(opened(start_with(Some(projects))), home.OpeningTicket("p1", "t-bad"))
+    run(
+      opened(start_with(Some(projects))),
+      home.ProjectTicketOpened("p1", "t-bad"),
+    )
   assert string.contains(
     drawn(model),
     "The worker failed: the clone was not made",
@@ -900,20 +949,33 @@ pub fn an_ended_ticket_has_no_close_button_test() {
       close: fn(_, _, deliver) { deliver(feed.Closed) },
       stop: fn(_, _, deliver) { deliver(feed.Acted) },
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
+      recheck: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   let model =
-    run(opened(start_with(Some(projects))), home.OpeningTicket("p1", "t-done"))
-  assert string.contains(drawn(model), "t-done")
+    run(
+      opened(start_with(Some(projects))),
+      home.ProjectTicketOpened("p1", "t-done"),
+    )
+  assert string.contains(drawn(model), "ended: closed")
   assert !string.contains(drawn(model), "Close ticket")
 }
 
-pub fn back_returns_to_the_composer_or_the_list_test() {
+pub fn a_phone_reveals_the_pane_and_back_shows_the_list_test() {
   let #(start, _) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
-  let model = run(opened(start), home.OpeningTicket("p1", "t-ask"))
-  let back = run(model, home.ClosingTicket)
+  let model = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
 
-  assert !string.contains(drawn(back), "QUESTION 9")
-  assert string.contains(drawn(back), "Projects")
+  // The ticket was chosen, so its pane covers the list on a narrow screen.
+  assert string.contains(drawn(model), "inbox-reading-pressed")
+
+  // The pane's own back control shows the list again, and keeps the choice.
+  let back = run(model, home.ProjectListShown)
+  assert string.contains(drawn(back), "inbox-reading-default")
+  assert !string.contains(drawn(back), "inbox-reading-pressed")
+  assert string.contains(drawn(back), "‹ Project")
+
+  // The page's own back leaves for the list of projects.
+  let left = run(model, home.ProjectPageClosed)
+  assert !string.contains(drawn(left), "project-two-pane")
 }
 
 // --- the checklist -----------------------------------------------------------
@@ -1106,9 +1168,13 @@ pub fn a_ticket_the_project_no_longer_holds_sends_the_person_back_test() {
       fn(_, _, _, _) { feed.Recorded },
     )
   let model =
-    run(opened(start_with(Some(projects))), home.OpeningTicket("p1", "t-ask"))
+    run(
+      opened(start_with(Some(projects))),
+      home.ProjectTicketOpened("p1", "t-ask"),
+    )
 
-  assert !string.contains(drawn(model), "QUESTION 9")
+  assert !string.contains(drawn(model), "The worker&#39;s question")
+  assert string.contains(drawn(model), "This ticket is not on the board.")
 }
 
 // --- repainting --------------------------------------------------------------
@@ -1149,8 +1215,9 @@ pub fn a_page_without_the_capability_draws_nothing_and_ignores_the_messages_test
   let model = opened(start_with(None))
 
   assert !string.contains(drawn(model), "Projects")
-  assert run(model, home.OpeningTicket("p1", "t-new-answer")) == model
-  assert run(model, home.Answering(9, "sqlite")) == model
+  assert run(model, home.ProjectTicketOpened("p1", "t-new-answer")) == model
+  assert run(model, home.TicketAnswerSent(9, "sqlite")) == model
+  assert run(model, home.ProjectPaneChosen(project_page.Settings)) == model
   assert run(model, home.BoardsRead(0, listed(mixed()))) == model
 }
 
@@ -1170,9 +1237,9 @@ pub fn every_handler_of_the_section_is_beneath_its_own_region_test() {
   assert home.table_path == "0\t2\t1"
 }
 
-pub fn a_ticket_pages_handlers_are_beneath_the_table_region_test() {
+pub fn a_project_pages_handlers_are_beneath_the_table_region_test() {
   let #(start, _) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
-  let model = run(opened(start), home.OpeningTicket("p1", "t-ask"))
+  let model = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
   let keys = handlers(home.view(model))
   let page_keys =
     list.filter(keys, string.starts_with(_, home.table_path <> "\t"))
@@ -1249,8 +1316,12 @@ fn serving_check(output: String) -> home.Model {
       close: fn(_, _, deliver) { deliver(feed.Closed) },
       stop: fn(_, _, deliver) { deliver(feed.Acted) },
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
+      recheck: fn(_, _, deliver) { deliver(feed.Acted) },
     )
-  run(opened(start_with(Some(projects))), home.OpeningTicket("p1", "t-chk"))
+  run(
+    opened(start_with(Some(projects))),
+    home.ProjectTicketOpened("p1", "t-chk"),
+  )
 }
 
 // The board never says nothing needs the owner while a check is failing and no
@@ -1279,7 +1350,7 @@ pub fn a_failed_check_is_listed_as_needing_the_owner_and_its_output_is_drawn_tes
     drawn(serving_check("exit status 127\nmake: go: command not found"))
   assert string.contains(page, "The check failed at 0123456789ab, 3m ago.")
   assert string.contains(page, "the worker was not told")
-  assert string.contains(page, "home-check-output")
+  assert string.contains(page, "inbox-out")
   assert string.contains(page, "make: go: command not found")
 }
 
@@ -1299,7 +1370,7 @@ pub fn the_checks_output_is_escaped_text_in_its_own_scrolling_box_test() {
   // One box holds the whole output, however long it is.
   let long = string.repeat("a_very_long_unbroken_word_", 400)
   let wide = drawn(serving_check(long))
-  assert at(wide, "<pre class=\"home-check-output\">")
+  assert at(wide, "<pre class=\"inbox-out\">")
     < at(wide, "a_very_long_unbroken_word_")
   assert string.contains(wide, string.repeat("a_very_long_unbroken_word_", 400))
 }
@@ -1308,18 +1379,19 @@ pub fn the_checks_output_is_escaped_text_in_its_own_scrolling_box_test() {
 // check's account must not.
 pub fn the_checks_sentence_does_not_fade_test() {
   let page = drawn(serving_check("exit status 1"))
-  let sentence = string.split(page, "The check failed")
+  let sentence = string.split(page, "The check failed at")
   let assert [before, _, ..] = sentence
   let tag = string.split(before, "<p ") |> list.last
   let assert Ok(opening) = tag
-  assert string.contains(opening, "home-check")
+  assert string.contains(opening, "inbox-meta")
   assert !string.contains(opening, "home-note")
 }
 
-// This slice draws the result and no new control for it.
-pub fn the_page_has_no_recheck_or_publish_control_yet_test() {
+// The failed check's ticket draws Recheck, which the daemon lists, and no
+// publish control, which is not built.
+pub fn the_check_ticket_draws_recheck_and_no_publish_control_test() {
   let page = drawn(serving_check("exit status 1"))
-  assert !string.contains(page, "Run the check again")
+  assert string.contains(page, ">Recheck<")
   assert !string.contains(page, "Publish")
 }
 
@@ -1685,6 +1757,7 @@ fn routed_board() -> json.JsonValue {
       json.Array([
         json.Object([
           #("trigger", json.String("tr-1")),
+          #("ticket", json.String("t-ask")),
           #("decision", json.String("accepted")),
           #("at_ms", json.Int(1000)),
           #("decider", json.String("jev")),
@@ -1692,6 +1765,16 @@ fn routed_board() -> json.JsonValue {
           #("probability", json.Int(9400)),
           #("reason", json.Null),
           #("agent", json.Null),
+        ]),
+        json.Object([
+          #("trigger", json.String("tr-3")),
+          #("ticket", json.Null),
+          #("decision", json.String("ignored")),
+          #("at_ms", json.Int(950)),
+          #("decider", json.String("jev")),
+          #("model", json.String("jev-3")),
+          #("probability", json.Int(8000)),
+          #("reason", json.String("a <b>thanks</b> message asks for no work")),
         ]),
         json.Object([
           #("trigger", json.String("tr-2")),
@@ -1756,11 +1839,179 @@ pub fn a_project_page_shows_the_router_its_decisions_and_the_tickets_test() {
     html,
     "Ignored, decided by the router, which Jev left: abstained",
   )
-  assert string.contains(html, "ANSWER (1)")
-  assert string.contains(html, "worker working")
+  assert string.contains(html, "ANSWER<")
   assert string.contains(html, "Showing 2 of 25 tickets.")
-  assert string.contains(html, "check: make check")
-  assert string.contains(html, "set for this project")
+
+  // The list shows the ticket's title and never its raw id.
+  assert string.contains(html, "pick a database")
+  assert !string.contains(html, ">t-ask<")
+}
+
+// Leaving a project's page leaves its selected ticket behind: the inbox must not
+// draw that ticket's pane with no row chosen, which on a phone would cover the
+// list. Every way off the page goes through the one place that clears it.
+pub fn a_folder_press_leaves_the_project_pages_ticket_behind_no_more_test() {
+  let #(start, _) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
+  let model = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
+
+  // On the page the ticket's pane covers the list on a phone.
+  assert string.contains(drawn(model), "inbox-reading-pressed")
+
+  // Everything is the folder where the inbox's reading pane is drawn, so a
+  // leaked thread would be drawn there.
+  let inbox = run(model, home.FolderPicked(inbox_rule.Everything))
+  assert !string.contains(drawn(inbox), "inbox-reading-pressed")
+  assert !string.contains(drawn(inbox), "The worker&#39;s question")
+}
+
+// The same for the list: it is left and the inbox is then shown, which is where
+// a leaked thread would be drawn.
+pub fn the_list_then_the_inbox_shows_no_leaked_ticket_test() {
+  let #(start, _) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
+  let model = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
+
+  let list = run(run(model, home.ShowingList), home.ShowingInbox)
+  assert !string.contains(drawn(list), "inbox-reading-pressed")
+  assert !string.contains(drawn(list), "The worker&#39;s question")
+}
+
+// The header is the project's folder name, with the whole path as a quiet line
+// of text and never as an attribute.
+pub fn the_header_shows_the_folder_name_and_the_path_as_text_test() {
+  let html = drawn(paging(process.new_subject()))
+
+  assert string.contains(html, "<h2 class=\"project-name\">loom</h2>")
+  assert string.contains(html, "<p class=\"project-path\">/src/loom</p>")
+  assert string.contains(html, "<span>loom</span>")
+  assert !string.contains(html, "=\"/src/loom\"")
+}
+
+// A row shows a worker's label only when it is not a placeholder: with none, the
+// chip is all the row says after its title, and a real label follows it.
+pub fn a_row_shows_a_worker_label_only_when_it_is_worth_showing_test() {
+  let html = drawn(paging(process.new_subject()))
+
+  // The only listed worker is named "the worker", and the other has no row.
+  assert !string.contains(html, "worker answer")
+  assert !string.contains(html, "worker working")
+  assert !string.contains(html, "no worker yet")
+
+  let projects =
+    projects_with(
+      process.new_subject(),
+      fn() { listed(routed_board()) },
+      fn(_, _) { feed.TicketGone },
+      fn(_, _, _, _) { feed.Recorded },
+    )
+  let start =
+    home.Start(..start_with(Some(projects)), sessions: fn(deliver) {
+      deliver(
+        home.Listed([
+          Entry(
+            id: "worker-1",
+            name: "builder-7",
+            workspace: "/src/loom",
+            created_at: 100_000,
+            residency: Live,
+            subtitle: None,
+            role: None,
+            project: None,
+            executor: None,
+            standing: sessions.Ordinary,
+          ),
+        ]),
+      )
+    })
+  let named = drawn(run(opened(start), home.ProjectOpened("p1")))
+
+  assert string.contains(named, "<span class=\"inbox-head\">builder-7</span>")
+}
+
+// The activity pane names the ticket each decision opened by its title and says
+// the reason the decider gave, as text. A time follows a space: "5m ago".
+pub fn activity_rows_name_their_ticket_and_reason_test() {
+  let asked = process.new_subject()
+  let html = drawn(paging(asked))
+
+  assert string.contains(html, "Ticket: ")
+  assert string.contains(html, ">pick a database<")
+  assert string.contains(
+    html,
+    "Reason: a &lt;b&gt;thanks&lt;/b&gt; message asks for no work",
+  )
+  assert !string.contains(html, "<b>thanks</b>")
+  assert string.contains(html, "ago")
+  assert !string.contains(html, "1h<")
+}
+
+// One form holds the settings, and each field says where its value comes from
+// beside its label.
+pub fn the_settings_form_shows_each_fields_source_test() {
+  let asked = process.new_subject()
+  let html =
+    drawn(run(paging(asked), home.ProjectPaneChosen(project_page.Settings)))
+
+  assert string.contains(html, "Check · set for this project")
+  assert string.contains(html, "Most workers at once · the default")
+  assert string.contains(html, "value=\"make check\"")
+  assert !string.contains(html, "Settings saved.")
+}
+
+// The notice after a write says only what happened.
+pub fn the_saved_notice_does_not_promise_a_reread_test() {
+  let asked = process.new_subject()
+  let model = run(paging(asked), home.ProjectPaneChosen(project_page.Settings))
+  let saved =
+    drawn(run(
+      model,
+      home.ProjectSettingsSaved(project_page.Form("make verify", "", "4", "")),
+    ))
+
+  assert string.contains(saved, "Settings saved.")
+  assert !string.contains(saved, "They are read again")
+
+  let page =
+    project_page.settings_settled(
+      project_page.open("p1", 1),
+      feed.SettingsStored(json.String("garbage")),
+    )
+  assert page.notice
+    == Some(project_page.Told(
+      "Settings saved. The reply could not be read, so the form shows what it held before.",
+    ))
+}
+
+// Selecting a ticket survives a board refresh, and a ticket the new board no
+// longer holds is said in words.
+pub fn the_selected_ticket_survives_a_board_refresh_test() {
+  let asked = process.new_subject()
+  let model =
+    run(paging(asked), home.ProjectPaneChosen(project_page.Ticket("t-ask")))
+  let newer = board_with_ticket_only("t-ask", 8)
+  let refreshed =
+    run(model, home.BoardsRead(home.board_reads(model), listed(newer)))
+
+  assert string.contains(drawn(refreshed), "inbox-reading-pressed")
+  assert string.contains(drawn(refreshed), "pick a database")
+
+  let gone =
+    run(
+      refreshed,
+      home.BoardsRead(
+        home.board_reads(refreshed),
+        listed(board_with_ticket_only("t-other", 9)),
+      ),
+    )
+  assert string.contains(drawn(gone), "This ticket is not on the board.")
+}
+
+fn board_with_ticket_only(id: String, revision: Int) -> json.JsonValue {
+  json.Object([
+    #("project", json.String("p1")),
+    #("revision", json.Int(revision)),
+    #("total", json.Int(1)),
+    #("tickets", json.Array([asking(id, 9, "pick a database")])),
+  ])
 }
 
 // A request goes to the router under a request id the page counts, once.
@@ -1782,7 +2033,7 @@ pub fn a_request_is_posted_to_the_router_once_test() {
 // that key at the revision read, and the stored settings are drawn.
 pub fn the_settings_form_writes_only_what_changed_test() {
   let asked = process.new_subject()
-  let model = paging(asked)
+  let model = run(paging(asked), home.ProjectPaneChosen(project_page.Settings))
   let _ = drain_paged(asked)
 
   let unchanged =
@@ -1801,7 +2052,7 @@ pub fn the_settings_form_writes_only_what_changed_test() {
   assert drain_paged(asked)
     == [Wrote("p1", 3, [#("check", Some(["make verify"]))], None)]
   assert string.contains(drawn(saved), "Settings saved.")
-  assert string.contains(drawn(saved), "check: make verify")
+  assert string.contains(drawn(saved), "value=\"make verify\"")
 }
 
 // Turning publishing on names the URL the settings showed.
@@ -1835,20 +2086,37 @@ pub fn a_project_the_page_does_not_hold_opens_nothing_test() {
 // --- a project's rules from its page ---------------------------------------------
 
 fn ruled_board() -> json.JsonValue {
-  let rule =
+  ruled_with(30, [])
+}
+
+// The same board with `ci` holding `labelled` labels and one more rule, as `ci`
+// is, for each name in `others`.
+fn ruled_with(labelled: Int, others: List(String)) -> json.JsonValue {
+  ruled_at(3, labelled, others)
+}
+
+// The same board at a given revision.
+fn ruled_at(
+  revision: Int,
+  labelled: Int,
+  others: List(String),
+) -> json.JsonValue {
+  let rule_of = fn(name) {
     json.Object([
-      #("name", json.String("ci")),
+      #("name", json.String(name)),
       #("mode", json.String("observe")),
       #(
         "verdict",
         json.Object([
           #("state", json.String("none")),
           #("words", json.String("No verdict yet.")),
-          #("labelled", json.Int(30)),
+          #("labelled", json.Int(labelled)),
           #("needed", json.Int(30)),
         ]),
       ),
     ])
+  }
+  let rules = list.map(["ci", ..others], rule_of)
   let would =
     json.Object([
       #("trigger", json.String("gh-c-5")),
@@ -1859,7 +2127,7 @@ fn ruled_board() -> json.JsonValue {
     ])
   json.Object([
     #("project", json.String("p1")),
-    #("revision", json.Int(3)),
+    #("revision", json.Int(revision)),
     #("total", json.Int(1)),
     #("tickets", json.Array([ticket("t-1", "working", 1, "quiet")])),
     #("would_have_done", json.Array([would])),
@@ -1868,11 +2136,218 @@ fn ruled_board() -> json.JsonValue {
       json.Array([
         json.Object([
           #("source", json.String("github")),
-          #("rules", json.Array([rule])),
+          #("rules", json.Array(rules)),
         ]),
       ]),
     ),
   ])
+}
+
+// Settings that turn the GitHub source on, name two logins, turn one preset on
+// and publish (or not), with the catalogue of presets.
+fn sourced_settings(publish: String) -> json.JsonValue {
+  let setting = fn(key, value) {
+    json.Object([
+      #("key", json.String(key)),
+      #("value", json.Array(list.map(value, json.String))),
+      #("source", json.String("project")),
+    ])
+  }
+
+  json.Object([
+    #("project", json.String("p1")),
+    #("revision", json.Int(3)),
+    #("publish_url", json.String("https://github.com/o/n")),
+    #(
+      "settings",
+      json.Array([
+        setting("github", ["on"]),
+        setting("github_allow", ["alice", "bob"]),
+        setting("presets", ["failed-checks"]),
+        setting("publish", [publish]),
+      ]),
+    ),
+    #(
+      "presets",
+      json.Array([
+        json.Object([
+          #("id", json.String("failed-checks")),
+          #("title", json.String("Failed checks")),
+          #("says", json.String("a failing check")),
+        ]),
+      ]),
+    ),
+  ])
+}
+
+// The page on its Settings pane with the given board and settings, answering a
+// rule's control with `answer`.
+fn sourcing(
+  board: json.JsonValue,
+  settings: json.JsonValue,
+  asked: Subject(Governed),
+  answer: feed.Governed,
+) -> home.Model {
+  let projects =
+    home.Projects(
+      ..projects_with(
+        asked_unused(),
+        fn() { listed(board) },
+        fn(_, _) { feed.TicketGone },
+        fn(_, _, _, _) { feed.Recorded },
+      ),
+      settings: fn(_, deliver) { deliver(feed.SettingsHeard(settings)) },
+      govern: fn(project, request, deliver) {
+        process.send(asked, Governing(project, request))
+        deliver(answer)
+      },
+    )
+
+  run(
+    run(opened(start_with(Some(projects))), home.ProjectOpened("p1")),
+    home.ProjectPaneChosen(project_page.Settings),
+  )
+}
+
+// Publishing draws only the button that changes the state in force.
+pub fn publishing_draws_only_the_change_from_the_current_state_test() {
+  let asked = process.new_subject()
+  let on =
+    drawn(sourcing(
+      ruled_board(),
+      sourced_settings("pull_request"),
+      asked,
+      feed.Governed(json.Object([])),
+    ))
+  assert string.contains(on, "Turn publishing off")
+  assert !string.contains(on, "Turn publishing on")
+
+  let off =
+    drawn(sourcing(
+      ruled_board(),
+      sourced_settings("off"),
+      asked,
+      feed.Governed(json.Object([])),
+    ))
+  assert string.contains(off, "Turn publishing on")
+  assert !string.contains(off, "Turn publishing off")
+}
+
+// The allow list has a short label, its explanation as hint text, and the
+// current logins as the field's value.
+pub fn the_allow_list_shows_its_current_logins_under_a_short_label_test() {
+  let html =
+    drawn(sourcing(
+      ruled_board(),
+      sourced_settings("off"),
+      process.new_subject(),
+      feed.Governed(json.Object([])),
+    ))
+
+  assert string.contains(html, ">Allowed logins<")
+  assert string.contains(html, "value=\"alice bob\"")
+  assert string.contains(html, "<p class=\"inbox-hint\">Logins whose issues")
+}
+
+// A preset that is on and has no rule on the board yet says it is starting in
+// observe, and says nothing once the board lists the rule.
+pub fn a_preset_that_is_on_says_it_is_starting_until_its_rule_lands_test() {
+  let pending =
+    drawn(sourcing(
+      ruled_board(),
+      sourced_settings("off"),
+      process.new_subject(),
+      feed.Governed(json.Object([])),
+    ))
+  assert string.contains(pending, "failed-checks: starting in observe")
+
+  let landed =
+    drawn(sourcing(
+      ruled_with(30, ["failed-checks"]),
+      sourced_settings("off"),
+      process.new_subject(),
+      feed.Governed(json.Object([])),
+    ))
+  assert !string.contains(landed, "starting in observe")
+}
+
+// With nothing labelled no verdict is offered, and the row says to label first;
+// with some, the confirmation states the count.
+pub fn no_verdict_is_offered_before_anything_is_labelled_test() {
+  let none =
+    drawn(sourcing(
+      ruled_with(0, []),
+      sourced_settings("off"),
+      process.new_subject(),
+      feed.Governed(json.Object([])),
+    ))
+  assert string.contains(none, "Label triggers first")
+  assert !string.contains(none, "Run a live verdict")
+  assert !string.contains(none, "0 model calls")
+
+  let some =
+    drawn(sourcing(
+      ruled_with(30, []),
+      sourced_settings("off"),
+      process.new_subject(),
+      feed.Governed(json.Object([])),
+    ))
+  assert string.contains(some, "Run a live verdict")
+  assert !string.contains(some, "Label triggers first")
+}
+
+// The refusal of auto is drawn beside its rule, below the settings and not above
+// them, and stays through a redraw until the person acts on that rule again.
+pub fn a_refusal_stays_beside_its_rule_until_the_rule_is_acted_on_test() {
+  let words = "ci has no passing live verdict, so it cannot run on its own"
+  let asked = process.new_subject()
+  let model =
+    sourcing(
+      ruled_board(),
+      sourced_settings("off"),
+      asked,
+      feed.GovernDeclined("bad_request", words),
+    )
+  let refused = run(model, home.ProjectGoverning(feed.SetMode("ci", "auto")))
+  let html = drawn(refused)
+
+  assert string.contains(html, words)
+  assert at(html, words) > at(html, "PUBLISHING")
+  assert at(html, words) > at(html, "Set to auto")
+
+  // A new board does not take it away.
+  let newer = ruled_at(4, 30, ["other"])
+  let after =
+    run(refused, home.BoardsRead(home.board_reads(refused), listed(newer)))
+  assert string.contains(drawn(after), words)
+
+  // Acting on the rule again asks the daemon again; the page's own rules for
+  // clearing the note are pinned in `project_page_test`.
+  assert drain_governed(asked) == [Governing("p1", feed.SetMode("ci", "auto"))]
+}
+
+// A read of a rule's triggers that finds none says why next to the control.
+pub fn nothing_to_label_says_why_next_to_the_control_test() {
+  let empty =
+    json.Object([
+      #("rule", json.String("ci")),
+      #("labelled", json.Int(0)),
+      #("needed", json.Int(30)),
+      #("triggers", json.Array([])),
+    ])
+  let model =
+    sourcing(
+      ruled_with(0, []),
+      sourced_settings("off"),
+      process.new_subject(),
+      feed.Governed(empty),
+    )
+  let html = drawn(run(model, home.ProjectGoverning(feed.ReadLabels("ci"))))
+
+  assert string.contains(
+    html,
+    "No triggers have arrived from the source yet, so there is nothing to label.",
+  )
 }
 
 type Governed {
@@ -1897,7 +2372,10 @@ fn governing(asked: Subject(Governed), answer: feed.Governed) -> home.Model {
       },
     )
 
-  run(opened(start_with(Some(projects))), home.ProjectOpened("p1"))
+  run(
+    run(opened(start_with(Some(projects))), home.ProjectOpened("p1")),
+    home.ProjectPaneChosen(project_page.Settings),
+  )
 }
 
 fn drain_governed(asked: Subject(Governed)) -> List(Governed) {

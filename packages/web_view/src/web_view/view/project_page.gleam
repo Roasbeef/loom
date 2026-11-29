@@ -1,11 +1,14 @@
 //// A project's page (protocol-change/106, the addendum on the project page).
 ////
-//// The page is the centre while one project is open. From the top it shows the
-//// project's router and what it decided lately, a composer that posts a request
-//// to the router, the project's tickets by stage with the worker each one has,
-//// and the project's own settings with the form that changes them. It decides
-//// nothing: `web_view/project_page` holds the state and the rules, and every
-//// button carries a message the server built from a board it holds.
+//// The page is the inbox's two panes while one project is open. On the left are
+//// the project's router in one line, the request box that posts to the router
+//// and the project's tickets by stage; on the right is what a link of the left
+//// pane chose: the selected ticket, the router's activity or the project's
+//// settings. The ticket is the inbox's own pane (`view/ticket_thread`, built by
+//// the home, which holds the ticket's thread), so a ticket has the same controls
+//// and check output wherever it is opened. This module decides nothing:
+//// `web_view/project_page` holds the state and the rules, and every button
+//// carries a message the server built from a board it holds.
 ////
 //// ## What is drawn
 ////
@@ -19,16 +22,16 @@
 ////
 //// ## Flow
 ////
-//// `view` → `router_panel` → `composer` → `tickets` → `settings`
+//// `view` → `list_pane` → `right_pane` → `activity` / `settings_body`
 ////
-//// 1. `view` lays out the back button, the heading and the notice.
-//// 2. `router_panel` draws the router's state, the way to its session and its
-////    recent decisions.
-//// 3. `composer` draws the request box.
-//// 4. `tickets` draws the stage groups, or the line that says how many of the
-////    project's tickets the board shows.
-//// 5. `settings` draws each key with where its value came from, the form, and the
-////    publishing buttons.
+//// 1. `view` lays out the two panes in the inbox's grid.
+//// 2. `list_pane` draws the heading, the router's line, the request box and the
+////    tickets by stage.
+//// 3. `right_pane` draws the ticket, the activity or the settings, by what the
+////    page chose.
+//// 4. `activity` draws each decision of the router, with its ticket and reason.
+//// 5. `settings_body` draws the settings form with each field's source, the
+////    publishing buttons, the GitHub source and the rules.
 
 import gleam/dynamic/decode
 import gleam/int
@@ -44,6 +47,7 @@ import session_view/project_board as board
 import session_view/project_settings_view as settings
 import web_view/project_page.{type Form, type Page, type Publishing, type Source}
 import web_view/projects.{type Loaded}
+import web_view/view/inbox_parts as parts
 
 /// What the page is given to draw.
 pub type Offer(message) {
@@ -54,8 +58,16 @@ pub type Offer(message) {
     loaded: Loaded,
     /// The time of the last read, in Unix milliseconds, which ages count from.
     now: Int,
-    /// The message a ticket's button sends, given the ticket's id.
-    open_ticket: fn(String) -> message,
+    /// The message a link of the left pane sends, given what the right pane is
+    /// to show.
+    choose: fn(project_page.Right) -> message,
+    /// The worker's label for a ticket, when the home lists its session and the
+    /// label is worth showing.
+    worker: fn(board.Ticket) -> Option(String),
+    /// The shared ticket pane for the selected ticket, drawn by the home because
+    /// the home holds the ticket's thread. None when the page holds no thread for
+    /// the selection, which the pane says in words.
+    ticket: Option(Element(message)),
     /// The message that opens the router's session, or none when the page may
     /// not.
     open_router: Option(message),
@@ -75,6 +87,8 @@ pub type Offer(message) {
     verdict_keep: message,
     /// The message that closes the page.
     back: message,
+    /// The message that shows the left pane again on a narrow screen.
+    list_shown: message,
   )
 }
 
@@ -90,6 +104,9 @@ pub type SourcesOffer(message) {
     composing: project_page.Composing,
     /// The message a source control sends, given what it asks for.
     source: fn(Source) -> message,
+    /// The names of the rules the board lists, so a preset that is on and has no
+    /// rule yet can say it is starting.
+    known_rules: List(String),
   )
 }
 
@@ -113,6 +130,8 @@ pub type RulesOffer(message) {
     verdict_ask: fn(String) -> message,
     /// The message that declines the confirmation.
     verdict_keep: message,
+    /// What the daemon last refused of one rule, with the rule's name.
+    note: Option(#(String, project_page.Note)),
   )
 }
 
@@ -122,6 +141,10 @@ fn sources_offer(offer: Offer(message)) -> SourcesOffer(message) {
     settings: offer.page.settings,
     composing: offer.page.composing,
     source: offer.source,
+    known_rules: case offer.loaded.board {
+      Some(held) -> list.map(held.rules, fn(each) { each.name })
+      None -> []
+    },
   )
 }
 
@@ -135,10 +158,13 @@ fn rules_offer(offer: Offer(message)) -> RulesOffer(message) {
     govern: offer.govern,
     verdict_ask: offer.verdict_ask,
     verdict_keep: offer.verdict_keep,
+    note: offer.page.rule_note,
   )
 }
 
-/// The page.
+/// The page: the inbox's two panes. The list on the left is the project's
+/// router line, the request box and its tickets by stage; the pane on the right
+/// is what the left pane's links chose.
 ///
 /// ## Examples
 ///
@@ -146,93 +172,121 @@ fn rules_offer(offer: Offer(message)) -> RulesOffer(message) {
 /// // project_page_view.view(offer)
 /// ```
 pub fn view(offer: Offer(message)) -> Element(message) {
-  html.section(
+  html.div(
     [
-      attribute.class("home-group"),
-      attribute.class("home-project-page"),
+      attribute.class("inbox"),
+      attribute.class("project-two-pane"),
       attribute.aria_label("Project"),
     ],
+    [list_pane(offer), right_pane(offer)],
+  )
+}
+
+/// How the right pane is shown on a narrow screen: over the list once a link
+/// chose it, and behind the list until then.
+pub fn opening(page: Page) -> parts.Opening {
+  case page.reveal {
+    project_page.PaneShown -> parts.ByPress
+    project_page.ListShown -> parts.ByDefault
+  }
+}
+
+/// The left pane: the heading and its way back, the router's line, the request
+/// box and the tickets.
+fn list_pane(offer: Offer(message)) -> Element(message) {
+  html.div(
+    [attribute.class("inbox-list"), attribute.class("project-list")],
     list.flatten([
       [
-        html.div([attribute.class("home-group-head")], [
+        html.div([attribute.class("project-head")], [
           html.button(
             [
               attribute.type_("button"),
-              attribute.class("home-new"),
+              attribute.class("inbox-btn"),
               event.on_click(offer.back),
             ],
-            [html.text("Back")],
+            [html.text("‹ Projects")],
           ),
-          html.h3([attribute.class("home-workspace")], [
-            html.text(offer.loaded.workspace),
+          html.h2([attribute.class("project-name")], [
+            html.text(folder_name(offer.loaded.workspace)),
           ]),
         ]),
+        // The whole path is a quiet line of its own, as text: a path is never
+        // an attribute.
+        html.p([attribute.class("project-path")], [
+          html.text(offer.loaded.workspace),
+        ]),
+        router_line(offer),
       ],
-      noticed(offer.page.notice),
-      router_panel(offer),
       composer(offer),
       tickets(offer),
-      sources_section(sources_offer(offer)),
-      rules_section(rules_offer(offer)),
-      settings(offer),
     ]),
   )
 }
 
-/// What the page last said.
-fn noticed(notice: Option(project_page.Note)) -> List(Element(message)) {
-  case notice {
-    None -> []
-    Some(project_page.Told(words)) -> [
-      html.p([attribute.class("home-note")], [html.text(words)]),
-    ]
-    Some(project_page.Refusal(words)) -> [
-      html.p([attribute.class("home-note"), attribute.class("refused")], [
-        html.text(words),
-      ]),
-    ]
+/// A project's name as the crumb and the inbox's eyebrow say it: the last folder
+/// of its workspace path. A path with no folder in it is drawn as it is.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_page_view.folder_name("/src/loom/") == "loom"
+/// ```
+pub fn folder_name(path: String) -> String {
+  case
+    list.last(list.filter(string.split(path, "/"), fn(each) { each != "" }))
+  {
+    Ok(name) -> name
+    Error(Nil) -> path
   }
 }
 
-/// The router: whether a batch is out with it, the way to its session and what
-/// it decided lately. A daemon that predates the read says nothing of the
-/// router's state or its decisions, and the panel says so and keeps the button.
-fn router_panel(offer: Offer(message)) -> List(Element(message)) {
-  // The router's state is worded when the board carries it.
-  let found = case offer.loaded.board {
-    Some(held) -> Some(held)
-    None -> None
+/// The router's state in one line, with the links that choose the right pane's
+/// Activity and Settings and the way to the router's session. A daemon that
+/// predates the read says nothing of the router's state, and the line says so.
+fn router_line(offer: Offer(message)) -> Element(message) {
+  // The board carries the router's state only from a daemon that reports it.
+  let words = case option.then(offer.loaded.board, fn(held) { held.router }) {
+    Some(state) -> router_words(state)
+    None -> "The daemon did not report the router's state."
   }
 
-  [
-    html.p([attribute.class("home-folder-path")], [html.text("ROUTER")]),
-    html.p([attribute.class("home-card-fact")], [
-      html.text(case option.then(found, fn(held) { held.router }) {
-        Some(state) -> router_words(state)
-        None -> "The daemon did not report the router's state."
-      }),
-    ]),
-    case offer.open_router {
-      Some(press) ->
-        html.p([attribute.class("home-folder-path")], [
+  // Each link chooses what the right pane shows.
+  let link = fn(label, right) {
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("inbox-btn"),
+        event.on_click(offer.choose(right)),
+      ],
+      [html.text(label)],
+    )
+  }
+
+  html.div([attribute.class("project-block")], [
+    html.p([attribute.class("project-line")], [html.text(words)]),
+    html.div([attribute.class("inbox-acts")], [
+      link("Activity", project_page.Activity),
+      link("Settings", project_page.Settings),
+      case offer.open_router {
+        Some(press) ->
           html.button(
             [
               attribute.type_("button"),
-              attribute.class("home-new"),
+              attribute.class("inbox-btn"),
               event.on_click(press),
             ],
-            [html.text("Open the router's session")],
-          ),
-        ])
-      None -> element.none()
-    },
-    decisions(offer, found),
-  ]
+            [html.text("Router's session")],
+          )
+        None -> element.none()
+      },
+    ]),
+  ])
 }
 
 /// The router's state in a sentence.
 fn router_words(state: board.Router) -> String {
-  // The phase decides how the router's state is worded.
+  // The queue's length is worded as none, one or a count.
   let queued = case state.queued {
     0 -> "nothing waits for it"
     1 -> "1 request waits for it"
@@ -252,37 +306,121 @@ fn router_words(state: board.Router) -> String {
   }
 }
 
-/// What the router decided about the triggers it was given, newest first, as the
-/// daemon records it: which trigger became which ticket, or was declined, with
-/// its reason. A trigger is never drawn by its text.
-fn decisions(
-  offer: Offer(message),
-  found: Option(board.Board),
-) -> Element(message) {
-  case option.map(found, fn(held) { held.decisions }) {
-    None | Some([]) ->
-      html.p([attribute.class("home-empty")], [
-        html.text("The router has decided nothing yet."),
-      ])
-    Some(rows) ->
-      keyed.ul(
-        [attribute.class("home-list")],
-        list.map(rows, fn(each) { #(each.trigger, decision(offer, each)) }),
-      )
+/// The right pane: the ticket the left pane's row chose, the router's activity
+/// or the project's settings.
+fn right_pane(offer: Offer(message)) -> Element(message) {
+  case offer.page.right {
+    project_page.Ticket(_) ->
+      case offer.ticket {
+        Some(pane) -> pane
+        None ->
+          reading(offer, "Ticket", [
+            html.p([attribute.class("inbox-meta")], [
+              html.text("This ticket is not on the board."),
+            ]),
+          ])
+      }
+    project_page.Activity -> reading(offer, "Activity", activity(offer))
+    project_page.Settings -> reading(offer, "Settings", settings_body(offer))
   }
 }
 
-/// One decision: the sentence, which says who decided, then how long ago the
-/// trigger arrived.
+/// A reading pane of the project page that is not a ticket: an eyebrow naming
+/// the project, the title and the body, with the back control that shows the
+/// list on a narrow screen.
+fn reading(
+  offer: Offer(message),
+  title: String,
+  body: List(Element(message)),
+) -> Element(message) {
+  parts.pane_named(
+    "‹ Project",
+    opening(offer.page),
+    offer.list_shown,
+    [
+      parts.eyebrow("Project", folder_name(offer.loaded.workspace), None),
+      parts.title(title),
+      ..body
+    ],
+    [],
+    element.none(),
+  )
+}
+
+/// What the router decided about the triggers it was given, newest first, as the
+/// daemon records it: which trigger became which ticket, or was declined, with
+/// its reason. A trigger is never drawn by its text.
+fn activity(offer: Offer(message)) -> List(Element(message)) {
+  case option.map(offer.loaded.board, fn(held) { held.decisions }) {
+    None | Some([]) -> [
+      html.p([attribute.class("inbox-meta")], [
+        html.text("The router has decided nothing yet."),
+      ]),
+    ]
+    Some(rows) -> [
+      keyed.ul(
+        [attribute.class("inbox-thread")],
+        list.map(rows, fn(each) { #(each.trigger, decision(offer, each)) }),
+      ),
+    ]
+  }
+}
+
+/// One decision: the sentence, which says who decided, the ticket it opened or
+/// joined by its title (a button that selects it, when the board still holds it),
+/// the reason the decider gave, and how long ago the trigger arrived. The reason
+/// and the title are text nodes.
 fn decision(offer: Offer(message), each: board.Decision) -> Element(message) {
-  html.li([attribute.class("home-folder")], [
-    html.span([attribute.class("home-folder-name")], [
-      html.text(board.decision_words(each)),
-    ]),
-    html.span([attribute.class("home-folder-path")], [
-      html.text(board.age_words(each.at_ms, offer.now)),
+  html.li([], [
+    html.p([], [html.text(board.decision_words(each))]),
+    named_ticket(offer, each),
+    case each.reason {
+      Some(why) ->
+        html.p([attribute.class("inbox-meta")], [html.text("Reason: " <> why)])
+      None -> element.none()
+    },
+    html.p([attribute.class("inbox-meta")], [
+      html.text(case board.age_words(each.at_ms, offer.now) {
+        "now" -> "just now"
+        "?" -> "at an unknown time"
+        age -> age <> " ago"
+      }),
     ]),
   ])
+}
+
+/// The ticket a decision named, by its title. A ticket the board no longer holds
+/// is said so, and a decision that named none draws nothing.
+fn named_ticket(
+  offer: Offer(message),
+  each: board.Decision,
+) -> Element(message) {
+  case each.ticket {
+    None -> element.none()
+    Some(id) ->
+      case
+        option.map(offer.loaded.board, fn(held) {
+          list.find(held.tickets, fn(found) { found.id == id })
+        })
+      {
+        Some(Ok(found)) ->
+          html.p([attribute.class("inbox-meta")], [
+            html.text("Ticket: "),
+            html.button(
+              [
+                attribute.type_("button"),
+                attribute.class("inbox-btn"),
+                event.on_click(offer.choose(project_page.Ticket(id))),
+              ],
+              [html.text(board.title_words(found))],
+            ),
+          ])
+        Some(Error(Nil)) | None ->
+          html.p([attribute.class("inbox-meta")], [
+            html.text("Ticket: no longer on the board."),
+          ])
+      }
+  }
 }
 
 /// The request box and its button. The box is keyed by how many requests the page
@@ -291,79 +429,95 @@ fn composer(offer: Offer(message)) -> List(Element(message)) {
   let out = offer.page.composing == project_page.Sending
 
   [
-    html.p([attribute.class("home-folder-path")], [html.text("REQUEST")]),
-    keyed.div([attribute.class("relayed-reply")], [
-      #(
-        "request-" <> int.to_string(offer.page.sent),
-        html.form(
-          [
-            attribute.class("place-composer"),
-            event.on("submit", one_field("request", offer.request))
-              |> event.prevent_default,
-          ],
-          [
-            html.textarea(
-              [
-                attribute.name("request"),
-                attribute.class("composer-name"),
-                attribute.aria_label("Request"),
-                attribute.placeholder("Ask the project for work"),
-                attribute.attribute("rows", "3"),
-                attribute.attribute(
-                  "maxlength",
-                  int.to_string(project_page.request_limit),
-                ),
-              ],
-              "",
-            ),
-            html.div([attribute.class("cbar")], [
-              html.button(
+    html.div([attribute.class("project-block")], [
+      keyed.div([attribute.class("relayed-reply")], [
+        #(
+          "request-" <> int.to_string(offer.page.sent),
+          html.form(
+            [
+              attribute.class("place-composer"),
+              event.on("submit", one_field("request", offer.request))
+                |> event.prevent_default,
+            ],
+            [
+              html.textarea(
                 [
-                  attribute.type_("submit"),
-                  attribute.class("place-send"),
-                  attribute.disabled(out),
+                  attribute.name("request"),
+                  attribute.class("composer-name"),
+                  attribute.aria_label("Request"),
+                  attribute.placeholder("Ask the project for work"),
+                  attribute.attribute("rows", "3"),
+                  attribute.attribute(
+                    "maxlength",
+                    int.to_string(project_page.request_limit),
+                  ),
                 ],
-                [
-                  html.text(case out {
-                    True -> "Sending"
-                    False -> "Send to the router"
-                  }),
-                ],
+                "",
               ),
-            ]),
-          ],
+              html.div([attribute.class("cbar")], [
+                html.button(
+                  [
+                    attribute.type_("submit"),
+                    attribute.class("place-send"),
+                    attribute.disabled(out),
+                  ],
+                  [
+                    html.text(case out {
+                      True -> "Sending"
+                      False -> "Send to the router"
+                    }),
+                  ],
+                ),
+              ]),
+            ],
+          ),
         ),
-      ),
+      ]),
+      case offer.page.request_note {
+        Some(note) -> noted(note)
+        None -> element.none()
+      },
     ]),
   ]
 }
 
-/// The tickets by stage, most urgent first, each as a button with its stage's
-/// worker. When the board holds more tickets than its first page, a line says how
-/// many it shows, because the rest are the quieter ones.
+/// What the page said about an act, in words. A refusal stays until the next act.
+fn noted(note: project_page.Note) -> Element(message) {
+  case note {
+    project_page.Told(words) ->
+      html.p([attribute.class("home-note")], [html.text(words)])
+    project_page.Refusal(words) ->
+      html.p([attribute.class("home-note"), attribute.class("refused")], [
+        html.text(words),
+      ])
+  }
+}
+
+/// The tickets by stage, most urgent first, each as a row that chooses the
+/// ticket for the right pane. When the board holds more tickets than its first
+/// page, a line says how many it shows, because the rest are the quieter ones.
 fn tickets(offer: Offer(message)) -> List(Element(message)) {
   case offer.loaded.board {
     None -> [
-      html.p([attribute.class("home-empty")], [
+      html.p([attribute.class("inbox-empty")], [
         html.text("This project's board could not be read."),
       ]),
     ]
     Some(held) ->
-      list.flatten([
-        [html.p([attribute.class("home-folder-path")], [html.text("TICKETS")])],
-        case held.tickets {
-          [] -> [
-            html.p([attribute.class("home-empty")], [
-              html.text("No ticket yet."),
-            ]),
-          ]
-          rows ->
+      case held.tickets {
+        [] -> [
+          html.p([attribute.class("inbox-empty")], [
+            html.text("No ticket yet."),
+          ]),
+        ]
+        rows ->
+          list.append(
             list.map(board.groups(board.ordered(rows)), fn(stage) {
               group(offer, stage)
-            })
-        },
-        shown_of(held),
-      ])
+            }),
+            shown_of(held),
+          )
+      }
   }
 }
 
@@ -374,7 +528,7 @@ fn shown_of(held: board.Board) -> List(Element(message)) {
   // A board that holds more than it shows says how many it shows.
   case held.total > shown {
     True -> [
-      html.p([attribute.class("home-empty")], [
+      html.p([attribute.class("inbox-empty")], [
         html.text(
           "Showing "
           <> int.to_string(shown)
@@ -390,52 +544,59 @@ fn shown_of(held: board.Board) -> List(Element(message)) {
 
 /// A stage heading and its tickets.
 fn group(offer: Offer(message), stage: board.Group) -> Element(message) {
-  html.div([attribute.class("home-project-stage")], [
-    html.p([attribute.class("home-folder-path")], [
-      html.text(
-        string.uppercase(stage.word)
-        <> " ("
-        <> int.to_string(list.length(stage.tickets))
-        <> ")",
-      ),
-    ]),
-    keyed.ul(
-      [attribute.class("home-list")],
-      list.map(stage.tickets, fn(each) { #(each.id, ticket_row(offer, each)) }),
+  parts.group(
+    parts.band(
+      string.uppercase(stage.word),
+      Some(list.length(stage.tickets)),
+      "",
+      parts.Plain,
     ),
-  ])
+    list.map(stage.tickets, fn(each) { ticket_row(offer, each) }),
+  )
 }
 
-/// One ticket as a button: its title, its age and the state of its worker.
+/// One ticket as a row: its title, its stage as a chip, its worker, and its age.
+/// The row never shows the ticket's raw id.
 fn ticket_row(offer: Offer(message), each: board.Ticket) -> Element(message) {
-  html.li([attribute.class("home-folder")], [
-    html.button(
-      [
-        attribute.type_("button"),
-        attribute.class("home-ticket"),
-        event.on_click(offer.open_ticket(each.id)),
-      ],
-      [
-        html.span([attribute.class("home-folder-name")], [
-          html.text(board.title_words(each)),
-        ]),
-        html.span([attribute.class("home-folder-path")], [
-          html.text(
-            board.age_words(each.opened_ms, offer.now) <> " · " <> worker(each),
-          ),
-        ]),
-      ],
+  let chosen = project_page.Ticket(each.id)
+
+  parts.row(
+    parts.Facts(
+      reading: parts.Read,
+      name: board.title_words(each),
+      age: option.map(each.opened_ms, fn(_) {
+        parts.Age(board.age_words(each.opened_ms, offer.now), parts.Ordinary)
+      }),
+      kind: board.stage_word(each.stage),
+      head: parts.words(worker(offer, each)),
+      selection: case offer.page.right == chosen {
+        True -> parts.Selected
+        False -> parts.Unselected
+      },
     ),
-  ])
+    offer.choose(chosen),
+  )
 }
 
-/// What the ticket's worker is, in the daemon's words: its stage says whether it
-/// works, waits or has gone, and a ticket with no session has no worker yet.
-fn worker(each: board.Ticket) -> String {
-  case each.session {
-    Some(_) -> "worker " <> board.stage_word(each.stage)
-    None -> "no worker yet"
-  }
+/// What follows a row's stage chip: the worker's label when the home has one that
+/// is not the ticket's own title or a placeholder, and nothing otherwise, so a
+/// row never repeats its stage or names a worker "worker".
+fn worker(offer: Offer(message), each: board.Ticket) -> String {
+  option.unwrap(offer.worker(each), "")
+}
+
+/// The body of the Settings pane: the notice the last act left, the settings,
+/// the GitHub source and the rules.
+fn settings_body(offer: Offer(message)) -> List(Element(message)) {
+  list.flatten([
+    case offer.page.notice {
+      Some(note) -> [noted(note)]
+      None -> []
+    },
+    settings(offer),
+    sources_section(sources_offer(offer)),
+    rules_section(rules_offer(offer)),
+  ])
 }
 
 /// The settings in force, the form that changes them and the publishing buttons.
@@ -447,28 +608,10 @@ fn settings(offer: Offer(message)) -> List(Element(message)) {
         html.text("The settings have not been read."),
       ]),
     ]
-    project_page.Held(held) ->
-      list.flatten([
-        [html.p([attribute.class("home-folder-path")], [html.text("SETTINGS")])],
-        [
-          html.ul(
-            [attribute.class("home-list")],
-            list.filter(held.settings, fn(each) { !source_key(each.key) })
-              |> list.map(fn(each) {
-                html.li([attribute.class("home-folder home-detail")], [
-                  html.span([attribute.class("home-folder-name")], [
-                    html.text(each.key <> ": " <> settings.value_text(each)),
-                  ]),
-                  html.span([attribute.class("home-folder-path")], [
-                    html.text(settings.source_words(each.source)),
-                  ]),
-                ])
-              }),
-          ),
-        ],
-        [settings_form(offer, held)],
-        publishing(offer, held),
-      ])
+    project_page.Held(held) -> [
+      settings_form(offer, held),
+      ..publishing(offer, held)
+    ]
   }
 }
 
@@ -529,15 +672,21 @@ fn rule_row(offer: RulesOffer(message), each: board.Rule) -> Element(message) {
     }
   }
 
-  // The first press asks, with the cost in the question, and the second runs.
-  let verdict = case offer.confirming == Some(each.name) {
-    True ->
+  // A rule with nothing labelled has no verdict to run, so the row says to label
+  // first. With some, the first press asks with the cost in the question, and the
+  // second runs.
+  let verdict = case each.labelled == 0, offer.confirming == Some(each.name) {
+    True, True | True, False ->
+      html.span([attribute.class("home-card-fact")], [
+        html.text("Label triggers first"),
+      ])
+    False, True ->
       html.span([attribute.class("home-card-fact")], [
         html.text(project_page.verdict_question(each.name, each.labelled)),
         press("Run it", offer.govern(projects.Verdict(each.name))),
         press("Cancel", offer.verdict_keep),
       ])
-    False -> press("Run a live verdict", offer.verdict_ask(each.name))
+    False, False -> press("Run a live verdict", offer.verdict_ask(each.name))
   }
 
   html.li([attribute.class("home-folder home-detail")], [
@@ -548,8 +697,41 @@ fn rule_row(offer: RulesOffer(message), each: board.Rule) -> Element(message) {
     mode("observe"),
     mode("auto"),
     press("Label its triggers", offer.govern(projects.ReadLabels(each.name))),
+    nothing_to_label(offer, each),
     verdict,
+    refused_beside(offer, each),
   ])
+}
+
+/// Why "Label its triggers" shows nothing, beside its control: the read of this
+/// rule's triggers found none, which is because none has arrived from the source.
+fn nothing_to_label(
+  offer: RulesOffer(message),
+  each: board.Rule,
+) -> Element(message) {
+  // Only a read of this rule that found no candidate says it.
+  case offer.labels {
+    Some(read) if read.rule == each.name && read.candidates == [] ->
+      html.span([attribute.class("home-card-fact")], [
+        html.text(
+          "No triggers have arrived from the source yet, so there is nothing to label.",
+        ),
+      ])
+    Some(_) | None -> element.none()
+  }
+}
+
+/// The daemon's refusal of this rule's last act, in its own words, beside the rule
+/// and kept until the person acts on the rule again.
+fn refused_beside(
+  offer: RulesOffer(message),
+  each: board.Rule,
+) -> Element(message) {
+  // A refusal of another rule is drawn beside that rule.
+  case offer.note {
+    Some(#(named, note)) if named == each.name -> noted(note)
+    Some(_) | None -> element.none()
+  }
 }
 
 /// The triggers of one rule that want a label, when the person asked for them.
@@ -639,11 +821,6 @@ fn judged_row(
   ])
 }
 
-/// The keys the GitHub section draws, which the general list leaves out.
-fn source_key(key: String) -> Bool {
-  key == "github" || key == "github_allow" || key == "presets"
-}
-
 /// The GitHub source: whether the project reads its repository, whose comments
 /// may start work, and the rule presets. The source is off until a person turns
 /// it on, and a preset's rule starts in `observe`. Every login is a text node
@@ -721,16 +898,17 @@ fn allow_form(
             |> event.prevent_default,
         ],
         [
-          box(
-            "allow",
-            "Logins whose issues and comments may start work. Name at least one: Loom posts as your own login, so your own comments are skipped and a blank list admits no one.",
-            string.join(allowed, " "),
-          ),
-          html.div([attribute.class("cbar")], [
+          box("allow", "Allowed logins", string.join(allowed, " ")),
+          html.p([attribute.class("inbox-hint")], [
+            html.text(
+              "Logins whose issues and comments may start work, separated by spaces. Name at least one: Loom posts as your own login, so your own comments are skipped and a blank list admits no one.",
+            ),
+          ]),
+          html.div([attribute.class("inbox-acts")], [
             html.button(
               [
                 attribute.type_("submit"),
-                attribute.class("place-send"),
+                attribute.class("inbox-btn"),
                 attribute.disabled(offer.composing == project_page.Sending),
               ],
               [html.text("Save the allow list")],
@@ -778,6 +956,15 @@ fn presets(
           html.span([attribute.class("home-folder-path")], [
             html.text(each.says),
           ]),
+          // A preset that is on has a rule once the board is read again; until
+          // then the row says what the rule will be.
+          case on && !list.contains(offer.known_rules, each.id) {
+            True ->
+              html.span([attribute.class("home-card-fact")], [
+                html.text(each.id <> ": starting in observe"),
+              ])
+            False -> element.none()
+          },
           html.button(
             [
               attribute.type_("button"),
@@ -816,10 +1003,20 @@ fn settings_form(
           event.on("submit", four_fields(offer.save)) |> event.prevent_default,
         ],
         [
-          box("check", "Check", value("check")),
-          box("setup", "Setup", value("setup")),
-          box("max_workers", "Most workers at once", value("max_workers")),
-          box("protected_paths", "Protected paths", value("protected_paths")),
+          sourced_box(held, "check", "Check", value("check")),
+          sourced_box(held, "setup", "Setup", value("setup")),
+          sourced_box(
+            held,
+            "max_workers",
+            "Most workers at once",
+            value("max_workers"),
+          ),
+          sourced_box(
+            held,
+            "protected_paths",
+            "Protected paths",
+            value("protected_paths"),
+          ),
           html.div([attribute.class("cbar")], [
             html.button(
               [
@@ -833,6 +1030,38 @@ fn settings_form(
         ],
       ),
     ),
+  ])
+}
+
+/// One box of the settings form with where its value comes from beside the
+/// label: `set for this project`, `from loom.toml` or `the default`. A key the
+/// daemon did not list is drawn as the default, which is what applies to it.
+fn sourced_box(
+  held: settings.Settings,
+  name: String,
+  label: String,
+  value: String,
+) -> Element(message) {
+  // The daemon lists a source for each key it holds, and a key it left out has
+  // only the default.
+  let source = case list.find(held.settings, fn(each) { each.key == name }) {
+    Ok(found) -> settings.source_words(found.source)
+    Error(Nil) -> settings.source_words(settings.FromDefault)
+  }
+
+  html.div([], [
+    html.p([attribute.class("home-folder-path")], [
+      html.text(label <> " · " <> source),
+    ]),
+    html.input([
+      attribute.type_("text"),
+      attribute.name(name),
+      attribute.class("composer-typed"),
+      attribute.aria_label(label),
+      attribute.value(value),
+      attribute.attribute("maxlength", "4096"),
+      attribute.autocomplete("off"),
+    ]),
   ])
 }
 
@@ -876,11 +1105,24 @@ fn publishing(
     html.p([attribute.class("home-folder-path")], [html.text("PUBLISHING")]),
     case held.publish_url {
       Some(url) ->
-        html.p([attribute.class("home-card-fact")], [
-          html.text("Verified branches would be pushed to " <> url <> ". "),
-          button("Turn publishing on", project_page.PublishOn),
-          button("Turn publishing off", project_page.PublishOff),
-        ])
+        // Only the change from the state in force is offered, so the two
+        // buttons are never drawn together.
+        case project_page.publishing_change(held) {
+          project_page.PublishOn ->
+            html.p([attribute.class("home-card-fact")], [
+              html.text(
+                "Publishing is off. Verified branches would be pushed to "
+                <> url
+                <> ". ",
+              ),
+              button("Turn publishing on", project_page.PublishOn),
+            ])
+          project_page.PublishOff ->
+            html.p([attribute.class("home-card-fact")], [
+              html.text("Verified branches are pushed to " <> url <> ". "),
+              button("Turn publishing off", project_page.PublishOff),
+            ])
+        }
       None ->
         html.p([attribute.class("home-empty")], [
           html.text(
