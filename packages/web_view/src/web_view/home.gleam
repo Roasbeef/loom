@@ -3637,16 +3637,19 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         Ok(_) -> {
           let #(opened, reading) = update(model, ProjectOpened(project))
 
-          // The page opened only if the press was honoured, and then it takes
-          // the ticket's choice as a press on the left pane's row would.
+          // The page opened for this project only if the press was honoured, and
+          // then it takes the ticket's choice as a press on the left pane's row
+          // would. A refused open leaves the page on whatever project it was on,
+          // and that project must not take a ticket of the same id.
           case opened.pane {
-            Projected(_) -> {
+            Projected(page) if page.project == project -> {
               let #(chosen, choosing) =
                 update(opened, ProjectPaneChosen(project_page.Ticket(ticket)))
 
               #(chosen, effect.batch([reading, choosing]))
             }
-            ProjectCreating(_)
+            Projected(_)
+            | ProjectCreating(_)
             | GettingStarted
             | NewSession
             | SessionList
