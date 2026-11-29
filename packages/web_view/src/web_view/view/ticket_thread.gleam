@@ -472,7 +472,10 @@ fn move(offer: Offer(message)) -> Element(message) {
     list.filter(offer.controls, fn(control) {
       case control {
         ticket_rule.Answer(_) -> False
-        ticket_rule.Close | ticket_rule.Retry | ticket_rule.Stop -> True
+        ticket_rule.Close
+        | ticket_rule.Retry
+        | ticket_rule.Recheck
+        | ticket_rule.Stop -> True
       }
     })
 
@@ -526,6 +529,7 @@ fn buttons_row(
           let recommended = case control, offer.ticket.stage {
             ticket_rule.Retry, board.PersonCheck -> True
             ticket_rule.Retry, _
+            | ticket_rule.Recheck, _
             | ticket_rule.Close, _
             | ticket_rule.Stop, _
             | ticket_rule.Answer(_), _

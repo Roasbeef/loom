@@ -1272,6 +1272,11 @@ pub fn upgrade_home(
               retry_ticket_for(standing, open, feed, project, ticket)
             })
           },
+          recheck: fn(project, ticket, deliver) {
+            read_task(deliver, fn() {
+              recheck_ticket_for(standing, open, feed, project, ticket)
+            })
+          },
           settings: fn(project, deliver) {
             read_task(deliver, fn() {
               settings_for(standing, open, feed, project)
@@ -5881,6 +5886,30 @@ pub fn retry_ticket_for(
   // The check comes before the actor, as it does for a stop.
   case authorized_owner(standing, open) {
     Ok(_) -> feed.retry(project, ticket)
+    Error(_) -> page_projects.Declined("forbidden")
+  }
+}
+
+/// Asks for a ticket's check to run again for the owner's page, after the same
+/// owner check. The actor refuses it for a ticket whose check has not failed or
+/// given no result at its head.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ui_socket.recheck_ticket_for(standing, open, feed, "p1", "t-a")
+/// ```
+@internal
+pub fn recheck_ticket_for(
+  standing: Standing(instance),
+  open: fn() -> Result(Int, Nil),
+  feed: ui_projects.Feed,
+  project: String,
+  ticket: String,
+) -> page_projects.Acted {
+  // The check comes before the actor, as it does for a retry.
+  case authorized_owner(standing, open) {
+    Ok(_) -> feed.recheck(project, ticket)
     Error(_) -> page_projects.Declined("forbidden")
   }
 }

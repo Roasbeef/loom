@@ -828,6 +828,10 @@ pub type Projects {
     stop: fn(String, String, fn(feed.Acted) -> Nil) -> Nil,
     /// Asks for a new worker on a stalled ticket, with the same arguments.
     retry: fn(String, String, fn(feed.Acted) -> Nil) -> Nil,
+    /// Asks for the check to run again on the commit it already judged, with the
+    /// same arguments. The daemon refuses it for a ticket whose check has not
+    /// failed or given no result at its head.
+    recheck: fn(String, String, fn(feed.Acted) -> Nil) -> Nil,
     /// Starts the read of a project's settings in force. The daemon checks the
     /// page and the owner again.
     settings: fn(String, fn(feed.SettingsRead) -> Nil) -> Nil,
@@ -5869,7 +5873,7 @@ fn ticket_acted(
 
   // A page with no projects capability has nothing to send through.
   case model.start.projects {
-    Some(Projects(answer:, close:, stop:, retry:, ..)) -> #(model, {
+    Some(Projects(answer:, close:, stop:, retry:, recheck:, ..)) -> #(model, {
       use dispatch <- effect.from
       let settle = fn(outcome) {
         dispatch(TicketActSettled(key, control, outcome))
@@ -5893,6 +5897,7 @@ fn ticket_acted(
             })
           })
         ticket_rule.Retry -> retry(key.project, key.ticket, settle)
+        ticket_rule.Recheck -> recheck(key.project, key.ticket, settle)
         ticket_rule.Stop -> stop(key.project, key.ticket, settle)
       }
     })

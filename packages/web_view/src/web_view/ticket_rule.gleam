@@ -25,7 +25,7 @@
 ////   and so never reads a board; the observer-with-a-thread case is one a test
 ////   builds. The daemon checks the owner again at every press.
 //// - Stop and Close end a ticket's work and cannot be undone, so each asks
-////   for one more click on a button that names the act. Retry and Answer are
+////   for one more click on a button that names the act. Retry, Recheck and Answer are
 ////   sent at once: a retry asks for a new worker, and an answer is a person's
 ////   own words which the daemon refuses if the question has moved on.
 ////
@@ -99,6 +99,10 @@ pub type Control {
 
   /// Ask for a new worker.
   Retry
+
+  /// Run the check again on the commit it already judged. It changes nothing a
+  /// person cannot ask for again, so it is sent at once.
+  Recheck
 
   /// Withdraw the ticket's mandate.
   Stop
@@ -383,7 +387,7 @@ fn classification(check: board.Check) -> String {
 }
 
 /// The controls a ticket's thread draws, in a fixed order: Answer, Close,
-/// Retry, Stop. Each is there only when the daemon lists its action for the
+/// Retry, Recheck, Stop. Each is there only when the daemon lists its action for the
 /// ticket and the page may operate. Answer also needs the open question whose
 /// number it carries. Publish and any action this client does not know have
 /// none.
@@ -404,6 +408,7 @@ pub fn controls(ticket: Ticket, standing: Standing) -> List(Control) {
         },
         offered(ticket, board.CanClose, Close),
         offered(ticket, board.CanRetry, Retry),
+        offered(ticket, board.CanRecheck, Recheck),
         offered(ticket, board.CanStop, Stop),
       ])
   }
@@ -495,7 +500,8 @@ pub fn press(opened: Opened, control: Control) -> Press {
     Sending, _ -> Nothing
     Resting, Close | Resting, Stop ->
       Confirming(Opened(..opened, confirm: Asked(control), notice: None))
-    Resting, Retry | Resting, Answer(_) -> Send(sending(opened), control)
+    Resting, Retry | Resting, Recheck | Resting, Answer(_) ->
+      Send(sending(opened), control)
   }
 }
 
@@ -570,7 +576,7 @@ pub fn settled(opened: Opened, control: Control, outcome: Acted) -> Opened {
         notice: Some(Told(done_words(control))),
         answered: opened.answered + 1,
       )
-    Acted, Close | Acted, Retry | Acted, Stop ->
+    Acted, Close | Acted, Retry | Acted, Recheck | Acted, Stop ->
       Opened(
         ..opened,
         progress: Resting,
@@ -602,6 +608,7 @@ pub fn done_words(control: Control) -> String {
     Answer(_) -> "Answer queued for the worker."
     Close -> "Ticket closed."
     Retry -> "A new worker was requested."
+    Recheck -> "The check was asked to run again."
     Stop -> "Ticket stopped."
   }
 }
@@ -622,10 +629,19 @@ pub fn refusal_words(control: Control, code: String) -> String {
     Answer(_), "unanswered" | Close, "unanswered" -> unanswered_words
     Answer(_), _ -> board.answer_refusal_words(code)
     Close, _ -> board.close_refusal_words(code)
-    Retry, "not_found" | Stop, "not_found" -> "That ticket no longer exists."
+    Retry, "not_found" | Recheck, "not_found" | Stop, "not_found" ->
+      "That ticket no longer exists."
     Retry, "forbidden" -> "Only the owner can retry a project's ticket."
+    Recheck, "forbidden" -> "Only the owner can recheck a project's ticket."
     Stop, "forbidden" -> "Only the owner can stop a project's ticket."
-    Retry, "unanswered" | Stop, "unanswered" -> unanswered_words
+    Retry, "unanswered" | Recheck, "unanswered" | Stop, "unanswered" ->
+      unanswered_words
+    Recheck, "bad_request" ->
+      "That ticket's check cannot be run again now: it has not failed or given no result at its head."
+    Recheck, _ ->
+      "The daemon refused the recheck ("
+      <> text_hygiene.single_line(code)
+      <> ")."
     Retry, "bad_request" -> "That ticket cannot be retried now."
     Stop, "bad_request" ->
       "That ticket cannot be stopped: it has ended or was already stopped."
@@ -648,6 +664,7 @@ pub fn control_words(control: Control) -> String {
     Answer(_) -> "Send answer"
     Close -> "Close ticket"
     Retry -> "Retry"
+    Recheck -> "Recheck"
     Stop -> "Stop"
   }
 }
@@ -667,7 +684,7 @@ pub fn confirm_words(control: Control) -> String {
       "Stop this ticket? Its mandate is withdrawn and this cannot be undone."
     Close ->
       "Close this ticket? The work is accepted and the ticket ends; only a later message can resume it."
-    Answer(_) | Retry -> ""
+    Answer(_) | Retry | Recheck -> ""
   }
 }
 

@@ -60,6 +60,8 @@ pub type Feed {
     stop: fn(String, String) -> projects.Acted,
     /// A request for a new worker on a stalled ticket.
     retry: fn(String, String) -> projects.Acted,
+    /// A request that the check run again on the commit it already judged.
+    recheck: fn(String, String) -> projects.Acted,
     /// The proposal for a folder the socket has already judged: what the table
     /// in `project_proposal` reads from the folder's own files. Nothing runs.
     propose: fn(String) -> projects.Proposal,
@@ -107,6 +109,9 @@ pub fn feed(control: Option(project_start.Control)) -> Option(Feed) {
       },
       retry: fn(project, ticket) {
         acted(held, project, ticket, project_host.retry)
+      },
+      recheck: fn(project, ticket) {
+        acted(held, project, ticket, project_host.recheck)
       },
       settings: fn(project) { settings_of(held, project) },
       set_settings: fn(project, revision, changes, publish_to) {

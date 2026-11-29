@@ -41,6 +41,7 @@ type Asked {
   Closed(project: String, ticket: String)
   Stopped(project: String, ticket: String)
   Retried(project: String, ticket: String)
+  Rechecked(project: String, ticket: String)
 }
 
 // What the daemon says to each act.
@@ -116,7 +117,7 @@ fn tickets() -> List(json.JsonValue) {
       "t-check",
       "person/check",
       "checks failed",
-      ["retry"],
+      ["retry", "recheck"],
       None,
     )),
     ticket(
@@ -208,6 +209,10 @@ fn projects_for(asked: Subject(Asked), says: Says) -> home.Projects {
     },
     retry: fn(project, id, deliver) {
       process.send(asked, Retried(project, id))
+      deliver(says.act)
+    },
+    recheck: fn(project, id, deliver) {
+      process.send(asked, Rechecked(project, id))
       deliver(says.act)
     },
   )
@@ -368,7 +373,7 @@ pub fn waiting_tickets_are_rows_under_needs_you_test() {
 
 // A failed check is named in words in the eyebrow, never by its raw stage or its
 // id, and the pane draws only what the daemon lists: here a Retry, drawn as the
-// recommended Send back under "Your move", and no Recheck.
+// recommended Send back under "Your move", and a Recheck.
 pub fn person_check_is_named_with_only_what_is_listed_test() {
   let #(model, _) = owner(accepting())
   let html = drawn(picked(model, "t-check"))
@@ -378,7 +383,7 @@ pub fn person_check_is_named_with_only_what_is_listed_test() {
   assert string.contains(html, "Your move")
   assert string.contains(html, "inbox-primary")
   assert string.contains(html, ">Send back<")
-  assert !string.contains(html, "Recheck")
+  assert string.contains(html, ">Recheck<")
   assert !string.contains(html, "Close ticket")
   assert !string.contains(html, "Send answer")
 }
@@ -565,6 +570,46 @@ pub fn retry_sends_at_once_test() {
   assert string.contains(drawn(after), "A new worker was requested.")
 }
 
+// Recheck is drawn only for a ticket whose list holds it, which is the failed
+// check, and is sent at once for that ticket.
+pub fn recheck_is_drawn_only_when_listed_and_sends_at_once_test() {
+  let #(model, asked) = owner(accepting())
+
+  assert string.contains(drawn(picked(model, "t-check")), ">Recheck<")
+  assert !string.contains(drawn(picked(model, "t-ask")), "Recheck")
+  assert !string.contains(drawn(picked(model, "t-pub")), "Recheck")
+
+  let model = picked(model, "t-check")
+  let _ = drain(asked)
+  let after = run(model, home.TicketControlPressed(ticket_rule.Recheck))
+
+  assert same(drain(asked), [
+    Rechecked("p1", "t-check"),
+    ReadTicket("p1", "t-check"),
+    ReadBoards,
+  ])
+  assert string.contains(drawn(after), "The check was asked to run again.")
+}
+
+// A press for a recheck the ticket's list does not hold asks nothing, and the
+// daemon's refusal is said in words.
+pub fn a_recheck_the_list_does_not_hold_asks_nothing_test() {
+  let #(model, asked) = owner(accepting())
+  let model = picked(model, "t-ask")
+  let _ = drain(asked)
+  let _ = run(model, home.TicketControlPressed(ticket_rule.Recheck))
+  assert drain(asked) == []
+
+  let #(refusing, _) =
+    owner(Says(..accepting(), act: feed.Declined("bad_request")))
+  let after =
+    run(
+      picked(refusing, "t-check"),
+      home.TicketControlPressed(ticket_rule.Recheck),
+    )
+  assert string.contains(drawn(after), "cannot be run again now")
+}
+
 // A refusal of a stop or a retry shows the daemon's code as a sentence.
 pub fn a_refused_stop_is_shown_in_words_test() {
   let #(model, _) = owner(Says(..accepting(), act: feed.Declined("forbidden")))
@@ -598,6 +643,7 @@ pub fn an_observer_sees_the_thread_and_has_no_controls_test() {
   let _ = run(model, home.TicketControlPressed(ticket_rule.Close))
   let _ = run(model, confirm("t-ask", ticket_rule.Stop))
   let _ = run(model, confirm("t-ask", ticket_rule.Close))
+  let _ = run(model, home.TicketControlPressed(ticket_rule.Recheck))
   assert drain(asked) == []
 }
 
