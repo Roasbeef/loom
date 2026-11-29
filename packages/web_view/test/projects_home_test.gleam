@@ -1847,6 +1847,25 @@ pub fn a_project_page_shows_the_router_its_decisions_and_the_tickets_test() {
   assert !string.contains(html, ">t-ask<")
 }
 
+// Leaving a project's page leaves its selected ticket behind: the inbox must not
+// draw that ticket's pane with no row chosen, which on a phone would cover the
+// list. Every way off the page goes through the one place that clears it.
+pub fn leaving_the_project_page_drops_its_selected_ticket_test() {
+  let #(start, _) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
+  let model = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
+
+  // On the page the ticket's pane covers the list on a phone.
+  assert string.contains(drawn(model), "inbox-reading-pressed")
+
+  let folder = run(model, home.FolderPicked(inbox_rule.Projecting))
+  assert !string.contains(drawn(folder), "inbox-reading-pressed")
+  assert !string.contains(drawn(folder), "The worker&#39;s question")
+
+  let list = run(model, home.ShowingList)
+  assert !string.contains(drawn(list), "inbox-reading-pressed")
+  assert !string.contains(drawn(list), "The worker&#39;s question")
+}
+
 // The header is the project's folder name, with the whole path as a quiet line
 // of text and never as an attribute.
 pub fn the_header_shows_the_folder_name_and_the_path_as_text_test() {

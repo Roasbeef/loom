@@ -2362,7 +2362,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
       {
         True -> #(
           Model(
-            ..model,
+            ..off_project(model),
             folder:,
             pane: inbox_pane(model),
             centre_choice: Decided(InboxCentre),
@@ -3311,7 +3311,11 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
     )
 
     ShowingList -> #(
-      Model(..model, pane: SessionList, centre_choice: Decided(ListCentre)),
+      Model(
+        ..off_project(model),
+        pane: SessionList,
+        centre_choice: Decided(ListCentre),
+      ),
       effect.none(),
     )
 
@@ -3319,7 +3323,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
       case model.start.create {
         Some(_) -> #(
           Model(
-            ..model,
+            ..off_project(model),
             pane: NewSession,
             note: None,
             centre_choice: Decided(FormCentre),
@@ -3714,7 +3718,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
       case model.start.projects, model.start.ceiling, model.status {
         Some(_), OperatorCeiling, Connected -> #(
           Model(
-            ..model,
+            ..off_project(model),
             pane: ProjectCreating(project_create.open()),
             note: None,
           ),
@@ -4016,7 +4020,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
     GettingStartedOpened ->
       case model.start.create {
         Some(_) -> #(
-          Model(..model, pane: GettingStarted, note: None),
+          Model(..off_project(model), pane: GettingStarted, note: None),
           effect.none(),
         )
         None -> #(model, effect.none())
@@ -5960,6 +5964,25 @@ fn boards_heard(
 
 /// The pane under the inbox when a folder is pressed. The composer and the list
 /// keep their state beneath the inbox; a ticket's page and a relayed session
+/// The model with the open ticket thread dropped when the page is on a project's
+/// page, which is the only pane that selects one itself. `Model.ticket` is the
+/// one thread open wherever it is drawn, so a project page that is left for any
+/// other pane must not leave its selection behind: the inbox would draw that
+/// ticket's pane with no row selected, and on a phone it would cover the list.
+/// Every move off the project page goes through this, so the leak is one place.
+fn off_project(model: Model) -> Model {
+  // Only a project page selects a thread by itself; the inbox's own threads are
+  // closed by the presses that move them.
+  case model.pane {
+    Projected(_) -> Model(..model, ticket: None)
+    ProjectCreating(_)
+    | GettingStarted
+    | NewSession
+    | SessionList
+    | Relayed(_) -> model
+  }
+}
+
 /// are the centre's whole subject, so leaving for the inbox closes them as their
 /// own way back does.
 fn inbox_pane(model: Model) -> Pane {
