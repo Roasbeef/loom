@@ -3039,7 +3039,10 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         ->
           case answer_rule.stage(key.session, ask, revision, fields) {
             Ok(staged) -> #(
-              Model(..model, item: item_pane.staged_answer(model.item, staged)),
+              Model(
+                ..model,
+                item: item_pane.restaged(model.item, staged, fields),
+              ),
               effect.none(),
             )
             Error(problem) -> #(
@@ -7427,15 +7430,17 @@ fn option_picked(
         item_pane.picked(
           model.item,
           answer_rule.field_name(each),
+          answer_rule.other_name(each),
           answer_rule.position(index),
         )
 
-      // The picks stage only when they answer every question; until then the
-      // owner's earlier staging stands.
+      // The picks stage only when they answer every question. A press that
+      // leaves the form incomplete takes back the staged answer, because the
+      // radio now shows a choice that answer does not hold.
       case answer_rule.stage(key.session, record, revision, item.picks) {
         Ok(staged) ->
           Model(..model, item: item_pane.staged_answer(item, staged))
-        Error(_) -> Model(..model, item:)
+        Error(_) -> Model(..model, item: item_pane.answer_dropped(item))
       }
     }
     Error(Nil) -> model

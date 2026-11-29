@@ -15,6 +15,7 @@ import gleam/string
 import lustre/effect
 import lustre/element
 import session_view/operator
+import web_view/answer_rule
 import web_view/approval_evidence
 import web_view/attention_feed.{Ask, Find, Row, Section, Stuck}
 import web_view/attention_rule
@@ -614,6 +615,97 @@ pub fn a_press_that_leaves_a_question_open_stages_nothing_test() {
   // A press on the question that takes several options is not an option press.
   let boxes = run(picked, home.ItemOptionPicked(ask_id, 7, "q2", 0))
   assert !string.contains(drawn(boxes), ">Clear<")
+}
+
+fn two_radios_ask() -> attention.Ask {
+  let radio = fn(key: String, prompt: String) {
+    attention.Question(key:, prompt:, kind: attention.Choice, options: [
+      attention.Alternative(
+        label: "left",
+        note: None,
+        emphasis: attention.Plain,
+      ),
+      attention.Alternative(
+        label: "right",
+        note: None,
+        emphasis: attention.Plain,
+      ),
+    ])
+  }
+
+  attention.Ask(..the_ask(), questions: [
+    radio("q1", "First?"),
+    radio("q2", "Second?"),
+  ])
+}
+
+fn with_ask(model: home.Model, ask: attention.Ask) -> home.Model {
+  run(
+    run(model, home.ItemPicked(ask_key())),
+    home.RecordRead(ask_key(), Ok(item_pane.AskRecord(ask:, revision: 7))),
+  )
+}
+
+// After a submit stages a form, a later press replaces one question of that
+// form and stages again by the same rule. Other typed on the first question and
+// submitted is not undone by a press on the second, which would otherwise bring
+// back the first question's old radio.
+pub fn a_press_after_a_submit_changes_one_question_of_the_staged_form_test() {
+  let model = with_ask(owner(), two_radios_ask())
+  let submitted =
+    run(
+      model,
+      home.ItemStaged([
+        #("q1", "other"),
+        #("q1-other", "my own words"),
+        #("q2", "0"),
+      ]),
+    )
+  assert string.contains(drawn(submitted), "my own words")
+
+  let pressed = run(submitted, home.ItemOptionPicked(ask_id, 7, "q2", 1))
+  let html = drawn(pressed)
+  assert string.contains(html, "Second? — right")
+  assert string.contains(html, "my own words")
+  assert !string.contains(html, "First? — left")
+
+  // Pressing the first question's own option unchooses its Other text.
+  let first = run(pressed, home.ItemOptionPicked(ask_id, 7, "q1", 0))
+  let html = drawn(first)
+  assert string.contains(html, "First? — left")
+  assert !string.contains(html, "my own words")
+}
+
+// A radio and boxes: the boxes the submit staged stand, so a press on the radio
+// re-stages the answer with the new radio and the same boxes, and what the
+// outbox lists is what the form shows.
+pub fn a_press_after_a_submit_keeps_the_boxes_it_staged_test() {
+  let submitted =
+    run(
+      run(owner(), home.ItemPicked(ask_key())),
+      home.ItemStaged([#("q1", "1"), #("q2", "0"), #("q2", "1")]),
+    )
+  assert string.contains(drawn(submitted), long_prompt <> " — beta")
+
+  let pressed = run(submitted, home.ItemOptionPicked(ask_id, 7, "q1", 0))
+  let html = drawn(pressed)
+  assert string.contains(html, "alpha")
+  assert !string.contains(html, long_prompt <> " — beta")
+  assert string.contains(html, "Which files? — a.gleam, b.gleam")
+}
+
+// A press that leaves the form incomplete takes back the staged answer, so the
+// outbox never lists a choice the form no longer shows.
+pub fn a_press_that_leaves_the_form_incomplete_takes_back_the_staged_answer_test() {
+  let state = item_pane.closed()
+  let assert Ok(staged) =
+    answer_rule.stage("A", the_ask(), 7, [
+      #("q1", "1"),
+      #("q2", "0"),
+    ])
+  let held = item_pane.staged_answer(state, staged)
+  assert held.outbox.answer == Some(staged)
+  assert item_pane.answer_dropped(held).outbox.answer == None
 }
 
 // A page that may not act draws no handler for the event, and honours no press.
