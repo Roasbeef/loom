@@ -64,6 +64,11 @@ pub type Acting(message) {
   Acting(
     /// An ask's form was submitted: its fields, to be checked and staged.
     stage: fn(List(#(String, String))) -> message,
+    /// An option of the ask's form was pressed: the ask's identifier and the
+    /// revision the form was drawn at, the question's key and the option's
+    /// position, all of which the server drew into the handler. The page checks
+    /// each against the record it holds before it stages anything.
+    pick: fn(String, Int, String, Int) -> message,
     /// The note form was submitted: its text, to be staged.
     note: fn(String) -> message,
     /// Take back everything staged.
@@ -360,16 +365,22 @@ pub fn pane(offer: Offer(message)) -> Element(message) {
           },
           body(item, offer),
           message_field(item, offer),
-          html.div([attribute.class("inbox-acts")], [
-            html.button(
-              [
-                attribute.type_("button"),
-                attribute.class("inbox-open"),
-                event.on_click(offer.open(attention_rule.session_of(item))),
-              ],
-              [html.text("Open session ›")],
-            ),
-          ]),
+          // An ask draws its link under "Where it stopped"; a find or a stuck
+          // strand keeps the plain button at the foot.
+          case item {
+            attention_rule.AskItem(..) -> element.none()
+            attention_rule.FindItem(..) | attention_rule.StuckItem(..) ->
+              html.div([attribute.class("inbox-acts")], [
+                html.button(
+                  [
+                    attribute.type_("button"),
+                    attribute.class("inbox-open"),
+                    event.on_click(offer.open(attention_rule.session_of(item))),
+                  ],
+                  [html.text("Open session ›")],
+                ),
+              ])
+          },
         ],
         outbox(offer),
       )
@@ -452,12 +463,48 @@ fn body(item: Item, offer: Offer(message)) -> Element(message) {
     attention_rule.AskItem(..) ->
       element.fragment([
         where_it_stopped(offer),
+        why_it_asks(offer),
+        open_stream(item, offer),
         coordinator(offer),
         ask_body(offer),
       ])
     attention_rule.FindItem(find:, ..) -> find_body(find, offer)
     attention_rule.StuckItem(stuck:, ..) -> stuck_body(stuck, offer)
   }
+}
+
+/// The ask's reason as a quote of its own, drawn directly under "Where it
+/// stopped" and before the link to the stream, so the options below are headed
+/// by one word only. Nothing until the record is read, or when the ask gave no
+/// reason.
+fn why_it_asks(offer: Offer(message)) -> Element(message) {
+  case offer.state.loaded {
+    item_pane.Loaded(item_pane.AskRecord(ask: item_ask, ..)) ->
+      case item_ask.why {
+        Some(why) -> parts.quote("The agent asks, untrusted text", why)
+        None -> element.none()
+      }
+    item_pane.Loaded(item_pane.FindRecord(..))
+    | item_pane.NoRecord
+    | item_pane.Loading
+    | item_pane.Unavailable(_) -> element.none()
+  }
+}
+
+/// The link that opens the session's page, drawn under "Where it stopped" as
+/// the final design draws it. The design's "· 14 messages" is left out because
+/// the feed carries no message count for the strand.
+fn open_stream(item: Item, offer: Offer(message)) -> Element(message) {
+  html.div([attribute.class("inbox-acts")], [
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("inbox-open"),
+        event.on_click(offer.open(attention_rule.session_of(item))),
+      ],
+      [html.text("Open the stream at this point ›")],
+    ),
+  ])
 }
 
 /// The agent's latest message under "Where it stopped", from the session's
@@ -481,13 +528,7 @@ fn coordinator(offer: Offer(message)) -> Element(message) {
 fn ask_body(offer: Offer(message)) -> Element(message) {
   case offer.state.loaded {
     item_pane.Loaded(item_pane.AskRecord(ask:, revision: _)) ->
-      parts.section(questions_label(ask), [
-        case ask.why {
-          Some(why) -> parts.quote("The agent asks, untrusted text", why)
-          None -> element.none()
-        },
-        ask_form(ask, offer),
-      ])
+      parts.section("Options", [ask_form(ask, offer)])
     item_pane.Loaded(item_pane.FindRecord(..)) | item_pane.NoRecord ->
       element.none()
     item_pane.Loading ->
@@ -496,16 +537,6 @@ fn ask_body(offer: Offer(message)) -> Element(message) {
       ])
     item_pane.Unavailable(words:) ->
       html.p([attribute.class("inbox-standing")], [html.text(words)])
-  }
-}
-
-/// The label over an ask's questions: `Options` for the usual single question,
-/// whose title already says it, and `Questions` for several.
-fn questions_label(ask: attention.Ask) -> String {
-  // Only an ask with more than one question needs the plural word.
-  case ask.questions {
-    [_, _, ..] -> "Questions"
-    [_] | [] -> "Options"
   }
 }
 
@@ -537,6 +568,19 @@ fn ask_form(ask: attention.Ask, offer: Offer(message)) -> Element(message) {
         offer.state.problem,
         "Stage the answer",
         acting.stage,
+        // Pressing an option stages it, as the final design draws. The press
+        // names the ask and the revision this form was drawn at, which the page
+        // checks again against its record as defence in depth.
+        case offer.state.loaded {
+          item_pane.Loaded(item_pane.AskRecord(revision:, ..)) ->
+            Some(fn(question_key, index) {
+              acting.pick(ask.header.id, revision, question_key, index)
+            })
+          item_pane.Loaded(item_pane.FindRecord(..))
+          | item_pane.NoRecord
+          | item_pane.Loading
+          | item_pane.Unavailable(_) -> None
+        },
       )
   }
 }
@@ -565,6 +609,7 @@ pub fn answer_form(
   refused: Option(answer_rule.Problem),
   label: String,
   submit: fn(List(#(String, String))) -> message,
+  pick: Option(fn(String, Int) -> message),
 ) -> Element(message) {
   keyed.div([], [
     #(
@@ -575,7 +620,7 @@ pub fn answer_form(
           event.on("submit", fields_of(submit)) |> event.prevent_default,
         ],
         list.flatten([
-          list.map(ask.questions, question),
+          list.map(ask.questions, question(_, pick)),
           [
             problem(refused),
             html.button(
@@ -643,7 +688,10 @@ fn held_line(words: String) -> Element(message) {
 }
 
 /// One question with its component, chosen by the question's kind.
-fn question(question: Question) -> Element(message) {
+fn question(
+  question: Question,
+  pick: Option(fn(String, Int) -> message),
+) -> Element(message) {
   html.fieldset([attribute.class("inbox-question")], [
     html.legend([attribute.class("inbox-label")], [html.text(question.prompt)]),
     ..case question.kind {
@@ -655,11 +703,16 @@ fn question(question: Question) -> Element(message) {
       attention.Choice ->
         list.flatten([
           list.index_map(question.options, fn(option, index) {
-            radio(
+            // The press of an option names the question's key and the option's
+            // position, both of which the server drew here, and nothing the
+            // browser sends.
+            control(
+              "radio",
               question,
               answer_rule.position(index),
               option.label,
               Some(option),
+              option.map(pick, fn(pressed) { pressed(question.key, index) }),
             )
           }),
           [other_option("radio", question)],
@@ -699,7 +752,7 @@ fn radio(
   label: String,
   option: Option(attention.Alternative),
 ) -> Element(message) {
-  control("radio", question, value, label, option)
+  control("radio", question, value, label, option, None)
 }
 
 /// One checkbox of a question.
@@ -709,22 +762,31 @@ fn box(
   label: String,
   option: Option(attention.Alternative),
 ) -> Element(message) {
-  control("checkbox", question, value, label, option)
+  control("checkbox", question, value, label, option, None)
 }
 
 /// A labelled control and, for an option, the model's mark and note as text.
+/// `changed` is the message the control's `change` sends, which only an option
+/// radio of an ask the owner may answer has. The handler ignores the event's
+/// data: the message was built when the page was drawn, so a browser can choose
+/// only among the options that were drawn.
 fn control(
   kind: String,
   question: Question,
   value: String,
   label: String,
   option: Option(attention.Alternative),
+  changed: Option(message),
 ) -> Element(message) {
   html.label([attribute.class("inbox-option")], [
     html.input([
       attribute.type_(kind),
       attribute.name(answer_rule.field_name(question)),
       attribute.value(value),
+      ..case changed {
+        Some(pressed) -> [event.on("change", decode.success(pressed))]
+        None -> []
+      }
     ]),
     html.span([], [html.text(label)]),
     case option {
@@ -1154,6 +1216,13 @@ fn form_field() -> decode.Decoder(#(String, String)) {
 /// // attention_thread.evidence(approval_evidence.Unseen("not answered"))
 /// ```
 pub fn evidence(seen: Seen) -> Element(message) {
+  // The sentence under the card says where it was read from and who may decide.
+  // The escalation's sequence number is not on the page, so none is drawn.
+  let provenance =
+    "Read from the escalation record. Any owner or operator may decide; the first decision wins."
+
+  // A read that was not answered says so in its own words; an answered one is
+  // the card and the sentence under it.
   case seen {
     approval_evidence.Unseen(words:) ->
       html.p([attribute.class("inbox-meta")], [html.text(words)])
@@ -1166,9 +1235,10 @@ pub fn evidence(seen: Seen) -> Element(message) {
           [
             html.p([attribute.class("inbox-meta")], [
               html.text(case approval_evidence.oldest_raised(read) {
-                Some(_) -> "It is decided on the session's page."
+                Some(_) -> provenance
                 None ->
-                  "The record carries no time, so no age is shown. It is decided on the session's page."
+                  "The record carries no time, so no age is shown. "
+                  <> provenance
               }),
             ]),
           ],

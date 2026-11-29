@@ -143,6 +143,17 @@ pub fn a_pending_approval_needs_the_operator_test() {
   let row = overview(runtime)
   assert field(row, "state") == json.String("needs_you")
   assert field(row, "approvals") == json.Int(1)
+
+  // The escalation names no tool and wants no grant, so the row says nothing of
+  // what it asks: the member is absent and not empty.
+  let assert json.Object(fields) = row
+  assert list.key_find(fields, "wants") == Error(Nil)
+}
+
+pub fn a_session_with_nothing_pending_carries_no_wants_test() {
+  let runtime = gateway_test.reserved_fixture(session_id(505)).runtime
+  let assert json.Object(fields) = overview(runtime)
+  assert list.key_find(fields, "wants") == Error(Nil)
 }
 
 pub fn a_running_strand_is_working_and_shows_only_its_current_glance_test() {

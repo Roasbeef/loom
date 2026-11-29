@@ -288,7 +288,75 @@ pub type Report {
     /// that predates the field, or whose field is not a whole non-negative
     /// number, says none.
     asks: Int,
+    /// What the session's oldest pending approval asks, in one line
+    /// (`bash · wants a network grant`), composed by the resident from the
+    /// escalation's tool and wanted grants (protocol-change/050, the addendum
+    /// on what an approval wants). It is nothing when no approval is pending,
+    /// when the daemon predates the member, and when the member is not a
+    /// string of at most `wants_bytes` bytes (`wants_of`).
+    wants: Option(String),
   )
+}
+
+/// Whether a character may stand in a `wants` line: not a control (C0, DEL and
+/// C1), not a zero-width character or byte order mark, and not a bidirectional
+/// control, which can reorder the words around it and make a tool name read as
+/// something else.
+fn drawable(point: Int) -> Bool {
+  point >= 32
+  && { point < 127 || point > 159 }
+  && { point < 0x200B || point > 0x200F }
+  && { point < 0x202A || point > 0x202E }
+  && { point < 0x2066 || point > 0x2069 }
+  && point != 0xFEFF
+}
+
+/// The place a session is shown under: the repository root the catalogue found
+/// for a local session's workspace, and the workspace itself for any other (no
+/// repository, or a session on an executor, whose project is not a path on this
+/// machine). The session page's crumb and the inbox's eyebrow both name this, so
+/// a session in a worktree reads as its repository and not as the directory of
+/// its worktree.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // sessions.place_of(an entry in /src/btcd/.claude/worktrees/x whose project
+/// // is /src/btcd) == "/src/btcd"
+/// ```
+pub fn place_of(entry: Entry) -> String {
+  case entry.project, entry.executor {
+    option.Some(root), option.None -> root
+    option.Some(_), option.Some(_) | option.None, _ -> entry.workspace
+  }
+}
+
+/// The longest `wants` line, in bytes. The resident cuts to it and the reader
+/// refuses a line past it, so neither end trusts the other.
+pub const wants_bytes = 120
+
+/// The line a row's `wants` member says, or nothing when the member is empty,
+/// longer than `wants_bytes` bytes, or holds a newline or another control
+/// character, which a composed line never does.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert sessions.wants_of("bash · wants a network grant")
+///   == option.Some("bash · wants a network grant")
+/// assert sessions.wants_of("") == option.None
+/// ```
+pub fn wants_of(text: String) -> Option(String) {
+  let plain =
+    list.all(string.to_utf_codepoints(text), fn(point) {
+      drawable(string.utf_codepoint_to_int(point))
+    })
+
+  // A line past the bound, an empty one and one with a control are not drawn.
+  case text != "" && plain && string.byte_size(text) <= wants_bytes {
+    True -> option.Some(text)
+    False -> option.None
+  }
 }
 
 /// What a session page's sidebar learns of another running session from the

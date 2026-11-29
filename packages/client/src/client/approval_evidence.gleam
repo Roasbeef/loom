@@ -156,6 +156,67 @@ pub fn read(
   ])
 }
 
+/// The longest `wants` line, in bytes. The reader refuses a longer one
+/// (`web_view/sessions.wants_bytes`), and a test pins the two equal.
+pub const wants_bytes = 120
+
+/// What a session's oldest pending approval asks, as the activity row's one line
+/// (protocol-change/050, the addendum on what an approval wants):
+/// `<tool> · wants a network grant`, `<tool> · wants a write grant`, or
+/// `<tool> · wants a write and a network grant` when both are wanted. Nothing
+/// when no record is pending, when the record names no tool, or when it wants
+/// neither a network that opens nor a writable root, so the page then has no
+/// line to draw rather than one that guesses. The line holds the tool's name and
+/// fixed words and nothing from the call's arguments, and is cut to
+/// `wants_bytes`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // approval_evidence.wants(records) == Some("bash · wants a network grant")
+/// ```
+pub fn wants(records: List(Escalation)) -> Option(String) {
+  let oldest =
+    records
+    |> list.filter(fn(record) { record.status == escalation.Pending })
+    |> list.sort(fn(left, right) { string.compare(left.id, right.id) })
+    |> list.first
+
+  // No pending record, no line.
+  case oldest {
+    Ok(record) -> wants_line(record)
+    Error(Nil) -> None
+  }
+}
+
+/// One record's line, or nothing when it names no tool or wants no grant the
+/// line has words for. The tool is cut to `tool_bytes` and the whole to
+/// `wants_bytes`, and nothing from the call's arguments is read: only the
+/// denial's wanted grants, by kind.
+fn wants_line(record: Escalation) -> Option(String) {
+  let tool = glance.clip(tool_of(record), tool_bytes)
+  let network = wanted_network(record.denial) == WantsNetwork
+  let write =
+    list.any(wanted_list(record.denial), fn(grant) {
+      field_text(grant, "grant") == "writable_root"
+    })
+
+  // Each wanted grant has its own words, and none leaves no line.
+  let grants = case write, network {
+    True, True -> Some("a write and a network grant")
+    True, False -> Some("a write grant")
+    False, True -> Some("a network grant")
+    False, False -> None
+  }
+
+  // A record with no tool name or no grant the words cover says nothing.
+  case tool, grants {
+    "", _ | _, None -> None
+    _, Some(words) ->
+      Some(glance.clip(tool <> " · wants " <> words, wants_bytes))
+  }
+}
+
 /// One pending record worded at the revision of its cell, or nothing when the
 /// cell cannot be read again, which happens only when it was decided between
 /// the listing and this read.

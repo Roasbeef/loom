@@ -7974,6 +7974,9 @@ fn rail_filled(
           False -> send
         },
         fn(fields) { observed(RailAnswered(id, fields)) },
+        // The rail sends the form whole. Its socket admits no `change`, so the
+        // radios carry no handler.
+        None,
       )
     Ok(item_pane.FindRecord(..)) | Error(Nil) -> element.none()
   }
@@ -8925,6 +8928,25 @@ fn queue_action(
     [tick_at(at)],
     at,
   )
+}
+
+/// The place the bar's crumb names: the session's project, the repository root
+/// the catalogue found for its workspace, when the page's own session is in the
+/// list it read, and otherwise the label's workspace. The crumb reads
+/// , as the final design draws it, and not the name of a worktree
+/// directory.
+fn place_of(model: Model(socket)) -> Option(String) {
+  let own =
+    list.flat_map(model.view.groups, fn(group) { group.entries })
+    |> list.find(fn(entry) { entry.id == model.shared.session })
+
+  // A local session the catalogue placed in a repository names the repository.
+  // Anything else falls back to the label, which is the only place that is
+  // known for a session not in the list or one on an executor.
+  case own {
+    Ok(entry) -> Some(sessions.place_of(entry))
+    Error(Nil) -> option.map(model.view.label, fn(label) { label.workspace })
+  }
 }
 
 /// The sidebar's groups: the principal's sessions by workspace, newest
@@ -10130,7 +10152,7 @@ pub fn heading(
       None -> element.none()
     },
     name: option.map(model.view.label, fn(label) { label.name }),
-    workspace: option.map(model.view.label, fn(label) { label.workspace }),
+    workspace: place_of(model),
     model: model_of(model.shared, agent_roster.primary),
     status: status_text(model.view.status),
     tone: status_tone(model.view.status),

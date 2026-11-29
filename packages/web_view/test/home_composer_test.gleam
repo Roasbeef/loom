@@ -112,8 +112,8 @@ fn owner(asked: Asked) -> home.Start {
     now: fn() { 7_400_000 },
     activity: fn(_, deliver) {
       deliver([
-        #("B", sessions.Report(sessions.Idle, None, [], None, None, 0)),
-        #("A", sessions.Report(sessions.Idle, None, [], None, None, 0)),
+        #("B", sessions.Report(sessions.Idle, None, [], None, None, 0, None)),
+        #("A", sessions.Report(sessions.Idle, None, [], None, None, 0, None)),
       ])
     },
     rename: None,
@@ -200,8 +200,8 @@ fn settle(model: home.Model, dispatched: Subject(home.Msg)) -> home.Model {
 fn needing(start: home.Start) -> home.Start {
   home.Start(..start, activity: fn(_, deliver) {
     deliver([
-      #("B", sessions.Report(sessions.NeedsYou, None, [], None, None, 0)),
-      #("A", sessions.Report(sessions.Working, None, [], None, None, 0)),
+      #("B", sessions.Report(sessions.NeedsYou, None, [], None, None, 0, None)),
+      #("A", sessions.Report(sessions.Working, None, [], None, None, 0, None)),
     ])
   })
 }
@@ -626,6 +626,22 @@ pub fn every_composer_handler_is_beneath_the_table_region_test() {
   assert list.count(keys, string.ends_with(_, "\nsubmit")) == 2
 }
 
+// The composer has no handler for `change`. The owner's socket admits that event
+// beneath the table for the inbox's option radios alone (protocol-change/051),
+// so no other element on the page may register one.
+pub fn the_composer_registers_no_change_handler_test() {
+  let model = opened(owner(process.new_subject()))
+  let open = run(model, compose(composer.Toggled(composer.CodeChip)))
+
+  list.each([model, open], fn(shown) {
+    assert list.count(handlers(home.view(shown)), string.ends_with(
+        _,
+        "\nchange",
+      ))
+      == 0
+  })
+}
+
 // The sidebar groups the sessions by what each needs, tags each with the machine
 // that runs the agent and where its code is, and offers a pill for a machine only
 // when it tells rows apart.
@@ -684,7 +700,10 @@ pub fn the_owner_lands_on_the_inbox_when_something_waits_test() {
     run(
       chosen,
       home.Observed([
-        #("B", sessions.Report(sessions.NeedsYou, None, [], None, None, 0)),
+        #(
+          "B",
+          sessions.Report(sessions.NeedsYou, None, [], None, None, 0, None),
+        ),
       ]),
     )
   assert string.contains(drawn(read), "What should the agent work on?")

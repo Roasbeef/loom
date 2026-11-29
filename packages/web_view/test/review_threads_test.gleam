@@ -69,8 +69,14 @@ fn entry(id: String, name: String) -> Entry {
 
 fn reports() -> List(#(String, sessions.Report)) {
   [
-    #("A", Report(sessions.Idle, Some("Done <b>it</b>."), [], None, None, 0)),
-    #("B", Report(sessions.Idle, Some("Nothing changed."), [], None, None, 0)),
+    #(
+      "A",
+      Report(sessions.Idle, Some("Done <b>it</b>."), [], None, None, 0, None),
+    ),
+    #(
+      "B",
+      Report(sessions.Idle, Some("Nothing changed."), [], None, None, 0, None),
+    ),
   ]
 }
 
@@ -704,11 +710,27 @@ pub fn the_receipt_goes_when_the_agent_next_speaks_test() {
       home.Observed([
         #(
           "A",
-          Report(sessions.Working, Some("Done <b>it</b>."), [], None, None, 0),
+          Report(
+            sessions.Working,
+            Some("Done <b>it</b>."),
+            [],
+            None,
+            None,
+            0,
+            None,
+          ),
         ),
         #(
           "B",
-          Report(sessions.Idle, Some("Nothing changed."), [], None, None, 0),
+          Report(
+            sessions.Idle,
+            Some("Nothing changed."),
+            [],
+            None,
+            None,
+            0,
+            None,
+          ),
         ),
       ]),
     )
@@ -725,11 +747,27 @@ pub fn the_receipt_goes_when_the_agent_next_speaks_test() {
       home.Observed([
         #(
           "A",
-          Report(sessions.Idle, Some("Capped the wait."), [], None, None, 0),
+          Report(
+            sessions.Idle,
+            Some("Capped the wait."),
+            [],
+            None,
+            None,
+            0,
+            None,
+          ),
         ),
         #(
           "B",
-          Report(sessions.Idle, Some("Nothing changed."), [], None, None, 0),
+          Report(
+            sessions.Idle,
+            Some("Nothing changed."),
+            [],
+            None,
+            None,
+            0,
+            None,
+          ),
         ),
       ]),
     )
@@ -866,7 +904,7 @@ fn gate_loop(inbox: Subject(Gate), left: Int, asked: Int) -> Nil {
 
 fn five() -> List(#(String, sessions.Report)) {
   list.map(["S1", "S2", "S3", "S4", "S5"], fn(id) {
-    #(id, Report(sessions.Idle, Some("Done " <> id), [], None, None, 0))
+    #(id, Report(sessions.Idle, Some("Done " <> id), [], None, None, 0, None))
   })
 }
 
@@ -1089,7 +1127,7 @@ pub fn an_older_page_is_taken_once_and_only_for_its_cursor_test() {
 pub fn a_failed_thread_draws_its_timeline_test() {
   let listed = [entry("A", "web ui"), entry("B", "lint"), entry("C", "broken")]
   let answered = [
-    #("C", Report(sessions.Failed, None, [], None, None, 0)),
+    #("C", Report(sessions.Failed, None, [], None, None, 0, None)),
     ..reports()
   ]
   let model =

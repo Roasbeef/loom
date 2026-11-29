@@ -132,6 +132,58 @@ pub fn an_empty_group_draws_nothing_test() {
   assert !string.contains(html, "Needs you")
 }
 
+// V6: each rule at the rail's foot is said only when a row it governs is on the
+// page. A rail of insights does not promise that anything stays pinned, a rail
+// of one approval does not say what folds, and the dock sentence needs an
+// approval.
+pub fn each_rule_is_drawn_only_with_a_row_it_governs_test() {
+  let insights_only =
+    lifted.Rail(
+      items: [
+        lifted.Item(
+          attention.Lifted(
+            "9.0",
+            attention.FailedTurn,
+            attention.FoldsOnceOpened,
+            "boom",
+          ),
+          "9.0",
+          None,
+        ),
+      ],
+      opened: [],
+      strand: "main",
+      dock: lifted.InDock,
+      names: fn(_) { None },
+      open: None,
+      under: fn(_) { element.none() },
+      offer: fn(_) { lifted.NoOffer },
+      status: "",
+    )
+  let folding = element.to_string(lifted.view(insights_only))
+  assert string.contains(folding, "fold to one line once opened.")
+  assert !string.contains(folding, "stay pinned here")
+  assert !string.contains(folding, "decided only from the dock")
+
+  let pinned_only =
+    lifted.Rail(..insights_only, items: [
+      lifted.Item(
+        attention.Lifted(
+          "9.1",
+          attention.ApprovalPending("bash"),
+          attention.PinnedUntilAnswered,
+          "bash",
+        ),
+        "9.1",
+        None,
+      ),
+    ])
+  let pinning = element.to_string(lifted.view(pinned_only))
+  assert string.contains(pinning, "stay pinned here until they are answered.")
+  assert string.contains(pinning, "decided only from the dock")
+  assert !string.contains(pinning, "fold to one line")
+}
+
 fn one_card(at: option.Option(Int)) -> String {
   lifted.Rail(
     items: [

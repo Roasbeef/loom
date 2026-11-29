@@ -333,6 +333,7 @@ fn nothing_waits(offer: Offer(message)) -> Element(message) {
     Some(threads) ->
       list.length(threads.needs)
       + list.length(threads.tickets)
+      + list.length(threads.reviews)
       + list.length(threads.finds)
     None -> 0
   }
@@ -1176,6 +1177,14 @@ fn standing(
               offer,
               Primary,
             ),
+
+            // The page does not decide the approval, so it says what the
+            // session's own card will show once the owner is there.
+            html.span([attribute.class("inbox-hint")], [
+              html.text(
+                "Its card echoes the action text, the grant and the sequence you read there.",
+              ),
+            ]),
           ]),
         ]),
       ])

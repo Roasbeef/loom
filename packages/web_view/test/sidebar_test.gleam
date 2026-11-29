@@ -638,7 +638,23 @@ pub fn a_worktree_row_says_which_worktree_test() {
   )
 
   // No project heading is drawn: the groups are by what the session needs.
-  assert list.length(string.split(drawn, "class=\"workspace\"")) == 1
+  // The bar's crumb names the project and is not the sidebar's.
+  let assert Ok(sidebar) = sidebar_of(drawn)
+  assert list.length(string.split(sidebar, "class=\"workspace\"")) == 1
+}
+
+// V12: the bar's crumb names the project the catalogue found for the page's own
+// session, not the worktree directory its workspace is in.
+pub fn the_crumb_names_the_project_not_the_worktree_test() {
+  let tree = "/src/btcd/.claude/worktrees/hungry-euclid-d93364"
+  let drawn =
+    operator_html(listed_page([in_project("A", tree, "/src/btcd", 100, Live)]))
+
+  assert string.contains(
+    drawn,
+    "<span class=\"workspace\" title=\"/src/btcd\">btcd</span>",
+  )
+  assert !string.contains(drawn, ">hungry-euclid-d93364</span>")
 }
 
 // The sidebar lists the sessions a process runs, and the saved ones sit behind

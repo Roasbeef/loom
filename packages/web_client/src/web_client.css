@@ -748,13 +748,15 @@
   .inbox-glances{margin:0;padding:0;list-style:none;font:12px/1.7 var(--font-mono);color:var(--color-fg-quiet);overflow-wrap:anywhere;}
   /* What a session's brief draws (view/brief_view): the last few steps as a
      monospace card, and the coordinator's card of goal, counts and strands. A
-     step's outcome word is the added colour for a success and the danger colour
-     for a failure. */
+     step is one line: the time, the tool in bold, the words cut with an
+     ellipsis when they do not fit, and the outcome inline after them. A
+     success's outcome word is quiet and a failure's is the danger colour. */
   .brief-steps{margin:0;padding:0;list-style:none;font:12px/1.7 var(--font-mono);color:var(--color-fg-quiet);}
-  .brief-steps li{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;overflow-wrap:anywhere;}
-  .brief-tool{color:var(--color-fg);font-weight:500;}
-  .brief-words{flex:1 1 12em;min-width:0;}
-  .brief-ok{color:var(--color-added-text);}
+  .brief-steps li{display:flex;gap:8px;align-items:baseline;flex-wrap:nowrap;min-width:0;}
+  .brief-steps li > *{flex:none;}
+  .brief-steps li > .brief-tool{flex:0 0 auto;max-width:16em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg);font-weight:700;}
+  .brief-steps li > .brief-words{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .brief-ok{color:var(--color-fg-quiet);}
   .brief-bad{color:var(--color-danger-text);}
   .inbox-pill.brief-command{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .brief-ctx{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;}
@@ -773,6 +775,7 @@
   .inbox-reading .inbox-questions .place-send:hover{border-color:var(--color-fg-faint);}
   .inbox-reading .inbox-question .composer-name{box-sizing:border-box;width:100%;padding:6px 10px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg);color:var(--color-fg);font:inherit;}
   .inbox-acts + .inbox-hint,.inbox-hint{margin:8px 0 0 0;color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}
+  .inbox-acts > .inbox-hint{margin:0;}
   .inbox-btn,button.inbox-open{margin:0;padding:6px 12px;border:1px solid var(--color-divider);border-radius:6px;background:var(--color-bg-raised);color:var(--color-fg);font:550 13px/1.45 var(--font-sans);text-align:left;cursor:pointer;}
   .inbox-btn:hover:not(:disabled),button.inbox-open:hover:not(:disabled){border-color:var(--color-fg-faint);}
   .inbox-btn:disabled,button.inbox-open:disabled{opacity:.5;cursor:default;}
@@ -1419,6 +1422,7 @@
   .dot{position:absolute;left:46px;top:13px;width:6px;height:6px;margin:0;box-sizing:border-box;border:0;border-radius:50%;background:var(--hue,var(--color-current));transition:box-shadow 120ms;}
   .dot[data-loom-focus]{cursor:pointer;}
   .dot.pulse{animation:pulse 1.4s infinite;}
+  .tl-row.by-person > .dot{display:none;}
   .dot[data-loom-focus]::after{content:"";position:absolute;inset:-6px;}
   .dot[data-loom-focus]:hover{box-shadow:0 0 0 3px color-mix(in srgb,var(--hue,var(--color-current)) 28%,transparent);}
   .transcript.lane > .block.live{padding-left:54px;}

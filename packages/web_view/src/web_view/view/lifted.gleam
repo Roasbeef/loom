@@ -685,22 +685,37 @@ fn note(items: List(Item), dock: Dock) -> Element(message) {
       }
     })
 
-  // A rail with no rows has nothing to explain.
-  case items {
+  // Each rule is said only when a row it governs is in the rail, so a rail of
+  // finds does not promise that something stays pinned.
+  let #(pinned, rest) = split(items)
+  let rules =
+    list.flatten([
+      case pinned {
+        [] -> []
+        [_, ..] -> [
+          "Asks, approvals and stuck strands stay pinned here until they are answered.",
+        ]
+      },
+      case rest {
+        [] -> []
+        [_, ..] -> [
+          "Finds, failed calls and turns, sub-agent results and peer messages fold to one line once opened.",
+        ]
+      },
+      case approving, dock {
+        True, InDock -> [
+          "An approval is decided only from the dock on this page. The rail points at it and never decides.",
+        ]
+        True, NoDock | False, InDock | False, NoDock -> []
+      },
+    ])
+
+  // A rail with no rows has no rule to state.
+  case rules {
     [] -> element.none()
     [_, ..] ->
       html.p([attribute.class("lift-note")], [
-        html.text(
-          "Asks, approvals and stuck strands stay pinned here until they are "
-          <> "answered. Finds, failed calls and turns, sub-agent results and "
-          <> "peer messages fold to one line once opened."
-          <> case approving, dock {
-            True, InDock ->
-              " An approval is decided only from the dock on this page. The "
-              <> "rail points at it and never decides."
-            True, NoDock | False, _ -> ""
-          },
-        ),
+        html.text(string.join(rules, " ")),
       ])
   }
 }

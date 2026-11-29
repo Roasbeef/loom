@@ -56,7 +56,10 @@ fn listing(count: Int) -> List(Entry) {
 fn reports(count: Int) -> List(#(String, sessions.Report)) {
   numbers(count)
   |> list.map(fn(n) {
-    #(id(n), Report(sessions.Working, None, [], None, Some(now - n * 1000), 0))
+    #(
+      id(n),
+      Report(sessions.Working, None, [], None, Some(now - n * 1000), 0, None),
+    )
   })
 }
 
@@ -278,7 +281,7 @@ pub fn a_session_that_leaves_updates_is_forgotten_test() {
     run(
       model,
       home.Observed([
-        #("w02", Report(sessions.Working, None, [], None, Some(now), 0)),
+        #("w02", Report(sessions.Working, None, [], None, Some(now), 0, None)),
       ]),
     )
   let model = run(model, home.CardTicked)

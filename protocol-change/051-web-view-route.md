@@ -5702,3 +5702,72 @@ ticket pane the one view of a ticket.
   ticket whose check has not failed or given no result is worded as for the
   other acts. No new command, frame or wire field.
 - A page that may not operate is handed no controls, as before.
+
+## Addendum: an option stages on its own press (2026-11-28)
+
+**Status**: ACCEPTED by the owner 2026-11-28. Built with this addendum.
+
+### The problem
+
+The final inbox mockup stages an ask's answer when the owner presses an option.
+The page's form has radios and a Stage the answer button, because the one event
+the home admits from a form is its `submit`, and a staged answer is read from a
+submit's form data. A radio's change reaches the server as no event at all, so
+the page cannot stage on a press without admitting one.
+
+### The decision
+
+The home's socket admits exactly one new event name, `change`, and nothing else
+changes in what it admits.
+
+- **Where.** Only the owner's operating home takes it (`Submitting` and
+  `Administering` in `ui_socket.home_event`), and only at a path beneath
+  `home.table_path`, where the inbox's pane is. A member's home, an
+  observer-ceiling home, the sidebar, the account panel, the bar, the region's
+  own path and a sibling that shares its digits drop it, alone or inside a batch.
+  The session page's operator and observer sockets take no `change`.
+- **Which elements.** The only handlers for `change` in the page are on the
+  option radios of an ask's form, one for each option of a question that takes
+  one option from a list. The checkboxes, the Other radio, the yes and no
+  radios, the text fields and everything outside the form have none. The socket
+  admits by path, so this is held by the page: a test walks every handler of the
+  rendered page and finds `change` only on those radios, and Lustre drops an
+  event for a path that has no handler.
+- **What the handler carries.** The handler ignores the event's data. Its message
+  was built when the page was drawn and holds four values the server chose: the
+  ask's identifier, the revision of the record the form was drawn at, the
+  question's key and the option's position. No text the browser sends is read.
+- **What the server checks.** The page honours a press only when the page may
+  act, the open thread is an ask it holds in full, the identifier is that ask's,
+  the revision is the one the record was read at, the question is one the ask has
+  that takes one option from a list, and the position is one of that question's
+  options. A stale revision, an unknown question, a question that takes boxes and
+  an out of range position change nothing. These checks are defence in depth.
+  The server resolves a handler from the tree it last drew, so a frame can reach
+  only a handler of the form on the page, whose message was built from the record
+  the page then held; the checks hold even if that resolution ever lets a message
+  of an earlier tree through.
+- **What a press does.** The pick is kept as the question's pick. When the picks
+  so far answer every question, the answer is staged by the same rule a submit
+  is checked by (`answer_rule.stage`). An ask with a question the radios cannot
+  answer, such as a list of boxes, stays unstaged until the form's own button
+  stages it, which still reads every field. The message box stays a departure:
+  the draft is browser-side.
+
+### What it costs
+
+One event name in one match arm, admitted for one page in one region, and one
+handler per option radio. A frame can still choose only among options the server
+drew, and it can stage only what a submit of the same form could. The session
+page's rail draws the same form without the handler, since its socket admits no
+`change`. Clear takes back the staged answer and the picks, but the browser keeps
+its radios checked until the form is drawn again, so a pick made after Clear
+stages only when it completes the form.
+
+### Verification
+
+`ui_socket_test.only_an_owners_home_admits_change_beneath_the_table_test` pins
+the admission. `web_view/test/attention_threads_test.gleam` pins that a press
+stages, that a forged or stale press and a press on a page that may not act
+change nothing, and that `change` has handlers on the option radios and nowhere
+else.

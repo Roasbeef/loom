@@ -1543,6 +1543,12 @@ fn overview(runtime: api.Runtime) -> Result(JsonValue, String) {
     #("last_outcome", last_outcome(last)),
     #("model", model),
     #("turn_started_at", turn_started_at(states)),
+    ..case approval_evidence.wants(escalations) {
+      // The member is present only while an approval is pending and it wants a
+      // grant the line has words for.
+      Some(line) -> [#("wants", json.String(line))]
+      None -> []
+    }
   ]
   let #(message, message_at) = final_message(runtime, last)
   fit_overview(base, message, message_at, glances)

@@ -42,10 +42,10 @@ fn listing() -> List(Entry) {
 
 fn reports() -> List(#(String, sessions.Report)) {
   [
-    #("O", Report(sessions.Idle, Some("Done."), [], None, None, 0)),
-    #("W1", Report(sessions.NeedsYou, None, [], None, None, 1)),
-    #("W2", Report(sessions.Idle, Some("Waiting."), [], None, None, 0)),
-    #("R", Report(sessions.Working, None, [], None, None, 0)),
+    #("O", Report(sessions.Idle, Some("Done."), [], None, None, 0, None)),
+    #("W1", Report(sessions.NeedsYou, None, [], None, None, 1, None)),
+    #("W2", Report(sessions.Idle, Some("Waiting."), [], None, None, 0, None)),
+    #("R", Report(sessions.Working, None, [], None, None, 0, None)),
   ]
 }
 

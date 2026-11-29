@@ -658,6 +658,24 @@ pub fn pressing_a_ticket_reads_it_and_shows_why_it_was_allowed_test() {
   assert string.contains(html, "Open the worker")
 }
 
+// A ticket's page, the Projects section and a project's page register no
+// handler for `change`: the owner's socket admits it for the inbox's option
+// radios alone (protocol-change/051).
+pub fn the_ticket_and_project_states_register_no_change_handler_test() {
+  let #(start, _) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
+  let section = run(opened(start), home.FolderPicked(inbox_rule.Projecting))
+  let ticket = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
+  let project = run(opened(start), home.ProjectOpened("p1"))
+
+  list.each([opened(start), section, ticket, project], fn(shown) {
+    assert list.count(handlers(home.view(shown)), string.ends_with(
+        _,
+        "\nchange",
+      ))
+      == 0
+  })
+}
+
 pub fn a_question_is_drawn_as_markdown_with_unopenable_links_as_code_test() {
   let words = "Use **Postgres**?\n\n- one\n- two\n\nSee [the file](notes/a.md)."
   let asked = process.new_subject()

@@ -15,6 +15,7 @@ import gleam/string
 import lustre/effect
 import lustre/element
 import session_view/operator
+import web_view/answer_rule
 import web_view/approval_evidence
 import web_view/attention_feed.{Ask, Find, Row, Section, Stuck}
 import web_view/attention_rule
@@ -60,8 +61,8 @@ fn entry(id: String, name: String, residency: sessions.Residency) -> Entry {
 
 fn reports() -> List(#(String, sessions.Report)) {
   [
-    #("A", Report(sessions.Idle, Some("Done."), [], None, None, 0)),
-    #("B", Report(sessions.Idle, None, [], None, None, 0)),
+    #("A", Report(sessions.Idle, Some("Done."), [], None, None, 0, None)),
+    #("B", Report(sessions.Idle, None, [], None, None, 0, None)),
   ]
 }
 
@@ -453,6 +454,32 @@ pub fn a_row_of_another_strand_is_named_by_the_strand_test() {
   assert !string.contains(html, "0123456789abcdef</span>")
 }
 
+// K2 and K6: one heading over the options, and the link to the stream under
+// where the agent stopped, not at the foot with the message box.
+pub fn an_ask_has_one_options_heading_and_its_stream_link_under_where_it_stopped_test() {
+  let html = drawn(run(owner(), home.ItemPicked(ask_key())))
+
+  assert string.contains(html, ">Options<")
+  assert !string.contains(html, ">Questions<")
+
+  // The link reads as the mockup's, without the message count the feed lacks.
+  assert string.contains(html, "Open the stream at this point ›")
+  assert !string.contains(html, "Open session ›")
+
+  let at = fn(needle) {
+    case string.split_once(html, needle) {
+      Ok(#(before, _)) -> string.byte_size(before)
+      Error(Nil) -> -1
+    }
+  }
+  // The reason's quote is drawn first, directly under where the agent stopped,
+  // then the link, then the options, and the message box last.
+  assert at("The agent asks") >= 0
+  assert at("The agent asks") < at("Open the stream at this point")
+  assert at("Open the stream at this point") < at(">Options<")
+  assert at(">Options<") < at("Add a message to web ui")
+}
+
 // A find whose text the title already holds draws no quote that repeats it.
 pub fn a_short_find_is_not_drawn_twice_test() {
   let html = drawn(run(owner(), home.ItemPicked(find_key())))
@@ -520,6 +547,199 @@ pub fn staging_an_answer_sends_nothing_until_send_test() {
     drawn(sent),
     "Answered. Delivered to the strand · admitted",
   )
+}
+
+// The ask the K5 tests press on: one question that takes one option from a
+// list, so a single press answers the whole form.
+fn lone_ask() -> attention.Ask {
+  attention.Ask(..the_ask(), questions: list.take(the_ask().questions, 1))
+}
+
+fn with_lone_ask(model: home.Model) -> home.Model {
+  let picked = run(model, home.ItemPicked(ask_key()))
+
+  run(
+    picked,
+    home.RecordRead(
+      ask_key(),
+      Ok(item_pane.AskRecord(ask: lone_ask(), revision: 7)),
+    ),
+  )
+}
+
+fn staged_in(html: String) -> Bool {
+  string.contains(html, long_prompt <> " — beta")
+  && string.contains(html, ">Clear<")
+}
+
+// K5: pressing an option stages it, as the final design draws, with no submit.
+// The press names the ask and its revision, the question's key and the option's
+// position, all drawn into the handler by the server.
+pub fn pressing_an_option_stages_it_test() {
+  let model = with_lone_ask(owner())
+  assert !staged_in(drawn(model))
+
+  let pressed = run(model, home.ItemOptionPicked(ask_id, 7, "q1", 1))
+  assert staged_in(drawn(pressed))
+}
+
+// A press that is not for the ask and revision the page holds, a question the
+// ask lacks, a question that takes no single option, or a position its options
+// lack stages nothing. A frame can name only what the page drew, and these are
+// what a forged or stale one would name.
+pub fn a_forged_or_stale_press_stages_nothing_test() {
+  let model = with_lone_ask(owner())
+
+  let refused = [
+    home.ItemOptionPicked(ask_id, 6, "q1", 1),
+    home.ItemOptionPicked(ask_id, 8, "q1", 1),
+    home.ItemOptionPicked("ask-other", 7, "q1", 1),
+    home.ItemOptionPicked(ask_id, 7, "q9", 1),
+    home.ItemOptionPicked(ask_id, 7, "q1", 2),
+    home.ItemOptionPicked(ask_id, 7, "q1", -1),
+    home.ItemOptionPicked(ask_id, 7, "q1", 99),
+  ]
+
+  list.each(refused, fn(message) {
+    assert !string.contains(drawn(run(model, message)), ">Clear<")
+  })
+}
+
+// The two-question ask is answered by its radio and its boxes together, so a
+// press of the radio alone stages nothing; the form's own submit still does.
+pub fn a_press_that_leaves_a_question_open_stages_nothing_test() {
+  let picked = run(owner(), home.ItemPicked(ask_key()))
+  let pressed = run(picked, home.ItemOptionPicked(ask_id, 7, "q1", 1))
+  assert !string.contains(drawn(pressed), ">Clear<")
+
+  // A press on the question that takes several options is not an option press.
+  let boxes = run(picked, home.ItemOptionPicked(ask_id, 7, "q2", 0))
+  assert !string.contains(drawn(boxes), ">Clear<")
+}
+
+fn two_radios_ask() -> attention.Ask {
+  let radio = fn(key: String, prompt: String) {
+    attention.Question(key:, prompt:, kind: attention.Choice, options: [
+      attention.Alternative(
+        label: "left",
+        note: None,
+        emphasis: attention.Plain,
+      ),
+      attention.Alternative(
+        label: "right",
+        note: None,
+        emphasis: attention.Plain,
+      ),
+    ])
+  }
+
+  attention.Ask(..the_ask(), questions: [
+    radio("q1", "First?"),
+    radio("q2", "Second?"),
+  ])
+}
+
+fn with_ask(model: home.Model, ask: attention.Ask) -> home.Model {
+  run(
+    run(model, home.ItemPicked(ask_key())),
+    home.RecordRead(ask_key(), Ok(item_pane.AskRecord(ask:, revision: 7))),
+  )
+}
+
+// After a submit stages a form, a later press replaces one question of that
+// form and stages again by the same rule. Other typed on the first question and
+// submitted is not undone by a press on the second, which would otherwise bring
+// back the first question's old radio.
+pub fn a_press_after_a_submit_changes_one_question_of_the_staged_form_test() {
+  let model = with_ask(owner(), two_radios_ask())
+  let submitted =
+    run(
+      model,
+      home.ItemStaged([
+        #("q1", "other"),
+        #("q1-other", "my own words"),
+        #("q2", "0"),
+      ]),
+    )
+  assert string.contains(drawn(submitted), "my own words")
+
+  let pressed = run(submitted, home.ItemOptionPicked(ask_id, 7, "q2", 1))
+  let html = drawn(pressed)
+  assert string.contains(html, "Second? — right")
+  assert string.contains(html, "my own words")
+  assert !string.contains(html, "First? — left")
+
+  // Pressing the first question's own option unchooses its Other text.
+  let first = run(pressed, home.ItemOptionPicked(ask_id, 7, "q1", 0))
+  let html = drawn(first)
+  assert string.contains(html, "First? — left")
+  assert !string.contains(html, "my own words")
+}
+
+// A radio and boxes: the boxes the submit staged stand, so a press on the radio
+// re-stages the answer with the new radio and the same boxes, and what the
+// outbox lists is what the form shows.
+pub fn a_press_after_a_submit_keeps_the_boxes_it_staged_test() {
+  let submitted =
+    run(
+      run(owner(), home.ItemPicked(ask_key())),
+      home.ItemStaged([#("q1", "1"), #("q2", "0"), #("q2", "1")]),
+    )
+  assert string.contains(drawn(submitted), long_prompt <> " — beta")
+
+  let pressed = run(submitted, home.ItemOptionPicked(ask_id, 7, "q1", 0))
+  let html = drawn(pressed)
+  assert string.contains(html, "alpha")
+  assert !string.contains(html, long_prompt <> " — beta")
+  assert string.contains(html, "Which files? — a.gleam, b.gleam")
+}
+
+// A press that leaves the form incomplete takes back the staged answer, so the
+// outbox never lists a choice the form no longer shows.
+pub fn a_press_that_leaves_the_form_incomplete_takes_back_the_staged_answer_test() {
+  let state = item_pane.closed()
+  let assert Ok(staged) =
+    answer_rule.stage("A", the_ask(), 7, [
+      #("q1", "1"),
+      #("q2", "0"),
+    ])
+  let held = item_pane.staged_answer(state, staged)
+  assert held.outbox.answer == Some(staged)
+  assert item_pane.answer_dropped(held).outbox.answer == None
+}
+
+// A page that may not act draws no handler for the event, and honours no press.
+pub fn an_observer_has_no_change_handlers_and_stages_nothing_test() {
+  let model =
+    opened(start(listing(), reports(), [], None))
+    |> run(home.ItemPicked(ask_key()))
+  let pressed = run(model, home.ItemOptionPicked(ask_id, 7, "q1", 1))
+
+  assert changes(model) == []
+  assert !string.contains(drawn(pressed), ">Clear<")
+}
+
+fn changes(model: home.Model) -> List(String) {
+  handlers(home.view(model))
+  |> list.filter(string.ends_with(_, "\nchange"))
+}
+
+// The `change` event has handlers on the option radios of an ask's form and on
+// nothing else: one for each option of a question that takes one, and none for
+// the checkboxes, the Other radio, the text fields or anything outside the
+// form. The socket admits the event beneath the table, so this is what keeps it
+// from reaching any other element.
+pub fn only_the_option_radios_have_a_change_handler_test() {
+  // No ask open: no handler anywhere on the page.
+  assert changes(owner()) == []
+
+  // The ask with a radio question of two options and a question of boxes.
+  let two = run(owner(), home.ItemPicked(ask_key()))
+  assert list.length(changes(two)) == 2
+  assert list.length(changes(with_lone_ask(owner()))) == 2
+
+  // A find has no form and so no handler.
+  assert changes(run(owner(), home.ItemPicked(find_key()))) == []
 }
 
 // A form the daemon's own rule would refuse is not staged, and the page words
@@ -915,8 +1135,9 @@ pub fn a_saved_row_resumes_and_says_what_happened_test() {
   assert !string.contains(drawn(observer), "Resume and open")
 }
 
-// Every handler an item thread registers is a click or a submit beneath the
-// table's region, which the socket admits already.
+// Every handler an item thread registers is a click, a submit or a change
+// beneath the table's region, which the socket admits (the change only for the
+// owner's page: protocol-change/051, the addendum on the answer form).
 pub fn every_handler_is_beneath_the_table_test() {
   let model = run(owner(), home.ItemPicked(ask_key()))
   let keys =
@@ -925,7 +1146,9 @@ pub fn every_handler_is_beneath_the_table_test() {
 
   assert keys != []
   assert list.all(keys, fn(key) {
-    string.ends_with(key, "\nclick") || string.ends_with(key, "\nsubmit")
+    string.ends_with(key, "\nclick")
+    || string.ends_with(key, "\nsubmit")
+    || string.ends_with(key, "\nchange")
   })
 }
 
@@ -953,7 +1176,7 @@ pub fn an_approval_thread_lists_its_evidence_and_still_only_points_away_test() {
   let model =
     opened(start(
       listing(),
-      [#("A", Report(sessions.NeedsYou, None, [], None, None, 0))],
+      [#("A", Report(sessions.NeedsYou, None, [], None, None, 0, None))],
       [],
       None,
     ))
@@ -1164,7 +1387,7 @@ fn quiet_and_saved() -> List(Entry) {
 }
 
 fn quiet_report() -> List(#(String, sessions.Report)) {
-  [#("A", Report(sessions.Idle, None, [], None, None, 0))]
+  [#("A", Report(sessions.Idle, None, [], None, None, 0, None))]
 }
 
 // A saved session with nothing pending lands the composer once its summary has
@@ -1246,7 +1469,9 @@ pub fn a_decided_composer_is_never_covered_by_a_later_read_test() {
     |> run(home.FeedRead(feed_rows()))
     |> run(home.SavedRead([approval_waiting()]))
     |> run(
-      home.Observed([#("A", Report(sessions.Working, None, [], None, None, 0))]),
+      home.Observed([
+        #("A", Report(sessions.Working, None, [], None, None, 0, None)),
+      ]),
     )
   let html = drawn(later)
 

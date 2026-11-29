@@ -65,6 +65,7 @@ fn reports() -> List(#(String, Report)) {
         None,
         None,
         asks: 0,
+        wants: None,
       ),
     ),
     #(
@@ -78,6 +79,7 @@ fn reports() -> List(#(String, Report)) {
         None,
         None,
         asks: 0,
+        wants: None,
       ),
     ),
     #(
@@ -92,6 +94,7 @@ fn reports() -> List(#(String, Report)) {
         None,
         None,
         asks: 0,
+        wants: None,
       ),
     ),
   ]
@@ -197,7 +200,9 @@ pub fn the_inbox_groups_the_threads_and_counts_what_it_read_test() {
   // A thread's row says its kind, its session and one line of what was said.
   assert string.contains(html, "<span class=\"inbox-name\">vetting lint</span>")
   assert string.contains(html, "<span class=\"inbox-kind\">Approval</span>")
-  assert string.contains(html, "Approve the push?")
+  // An approval's row is titled by its session when the daemon said nothing of
+  // what it asks, and never by the session's last message.
+  assert !string.contains(html, "Approve the push?")
   // An Updates session is a card, whose title is its name.
   assert string.contains(html, "<span class=\"upd-title\">docs sweep</span>")
   assert string.contains(html, "upd-card")
@@ -216,6 +221,46 @@ pub fn the_reading_pane_shows_the_first_thread_and_labels_its_words_test() {
     "vetting lint · main · loom · waiting on an approval",
   )
   assert string.contains(html, "Decide on the session&#39;s page ›")
+}
+
+// The eyebrow names the project, as the session page's crumb does: a session
+// in a worktree reads as its repository and not as its worktree's directory,
+// and a session on an executor keeps its own workspace word.
+pub fn the_eyebrow_names_the_project_not_the_worktree_test() {
+  let tree = "/src/loom/.claude/worktrees/hungry-euclid-d93364"
+  let placed =
+    Entry(
+      ..entry("B", "vetting lint", Live),
+      workspace: tree,
+      project: Some("/src/loom"),
+    )
+  let remote =
+    Entry(
+      ..entry("C", "docs sweep", Live),
+      workspace: "/srv/sweep",
+      project: Some("/src/loom"),
+      executor: Some("box"),
+    )
+  let base = start(home.OperatorCeiling, reports())
+  let model =
+    opened(
+      home.Start(..base, sessions: fn(deliver) {
+        deliver(home.Listed([placed, remote]))
+      }),
+    )
+  let html = drawn(model)
+
+  assert string.contains(
+    html,
+    "vetting lint · main · loom · waiting on an approval",
+  )
+  assert !string.contains(html, "hungry-euclid-d93364")
+
+  // The session on an executor keeps its own workspace word.
+  assert string.contains(
+    drawn(run(model, home.InboxOpened("C"))),
+    "docs sweep · main · sweep · working",
+  )
 }
 
 // A press on a thread selects it, and its message is drawn as escaped text, so
@@ -258,7 +303,7 @@ pub fn an_approval_is_named_and_never_decided_here_test() {
 // A failed run is named as failed, and nothing is offered but the session.
 pub fn a_failed_run_is_named_test() {
   let failed = [
-    #("A", Report(sessions.Failed, Some("It broke."), [], None, None, 0)),
+    #("A", Report(sessions.Failed, Some("It broke."), [], None, None, 0, None)),
   ]
   let html = drawn(opened(start(home.OperatorCeiling, failed)))
 
@@ -270,9 +315,9 @@ pub fn a_failed_run_is_named_test() {
 // The quiet sessions are one line of names and are not rows.
 pub fn quiet_sessions_fold_to_one_line_test() {
   let quiet = [
-    #("A", Report(sessions.Idle, None, [], None, None, 0)),
-    #("B", Report(sessions.Idle, None, [], None, None, 0)),
-    #("C", Report(sessions.Working, None, [], None, None, 0)),
+    #("A", Report(sessions.Idle, None, [], None, None, 0, None)),
+    #("B", Report(sessions.Idle, None, [], None, None, 0, None)),
+    #("C", Report(sessions.Working, None, [], None, None, 0, None)),
   ]
   let html = drawn(opened(start(home.OperatorCeiling, quiet)))
 
@@ -287,7 +332,7 @@ pub fn quiet_sessions_fold_to_one_line_test() {
 // With nothing waiting or running the page keeps the list, and an owner
 // with no capability to create sees the old page.
 pub fn nothing_to_read_leaves_the_list_test() {
-  let quiet = [#("A", Report(sessions.Idle, None, [], None, None, 0))]
+  let quiet = [#("A", Report(sessions.Idle, None, [], None, None, 0, None))]
   let html = drawn(opened(start(home.OperatorCeiling, quiet)))
 
   assert !string.contains(html, "<h1>Inbox</h1>")
@@ -715,6 +760,7 @@ pub fn the_default_thread_is_sticky_test() {
         None,
         None,
         0,
+        None,
       ),
     ),
   ]
@@ -872,7 +918,7 @@ fn saved_only() -> List(Entry) {
 // landed on the composer keeps it when a session starts working later, and
 // offers the "Inbox" control, which is the way back.
 pub fn a_session_starting_later_does_not_change_the_centre_test() {
-  let quiet = [#("A", Report(sessions.Idle, None, [], None, None, 0))]
+  let quiet = [#("A", Report(sessions.Idle, None, [], None, None, 0, None))]
   let model =
     opened(
       home.Start(
@@ -904,7 +950,7 @@ pub fn a_missed_read_does_not_change_the_centre_test() {
     "<span class=\"inbox-name\">vetting lint</span>",
   )
 
-  let quiet = [#("A", Report(sessions.Idle, None, [], None, None, 0))]
+  let quiet = [#("A", Report(sessions.Idle, None, [], None, None, 0, None))]
   let calm = run(model, home.Observed(quiet))
   assert string.contains(drawn(calm), "<h1>Inbox</h1>")
 }

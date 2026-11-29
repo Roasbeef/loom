@@ -3227,6 +3227,16 @@ fn home_event(rights: HomeRights) -> decode.Decoder(Bool) {
         "input", Submitting | "input", Administering ->
           string.starts_with(path, home.table_path <> "\t")
         "input", Browsing -> False
+
+        // An option radio of the inbox's ask form stages its option on its own
+        // press (protocol-change/051, the addendum on the answer form's
+        // `change`). The only handlers for the event are those radios, and
+        // each carries a message the server built, so the frame's data is
+        // never read. Only the owner's page draws them, and the other homes
+        // admit none.
+        "change", Submitting | "change", Administering ->
+          string.starts_with(path, home.table_path <> "\t")
+        "change", Browsing -> False
         _, _ -> False
       })
     }

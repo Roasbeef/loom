@@ -24,11 +24,74 @@ fn report(activity: Activity, message: option.Option(String)) -> Report {
     last_message_at: None,
     turn_started_at: None,
     asks: 0,
+    wants: None,
   )
 }
 
 fn thread(id: String, name: String, report: Report) -> inbox_rule.Thread {
   inbox_rule.Thread(id:, name:, workspace: "", report:)
+}
+
+// L7: an approval's subject is what it asks when the daemon said, and the
+// session's name when it did not. The last message, which is what the agent said
+// before it stopped, is never the subject, whatever the kind.
+pub fn an_approval_is_titled_by_what_it_asks_and_never_by_its_last_message_test() {
+  let said = Some("Checked: the sweep leaves the generated SQL alone.")
+  let asking =
+    Report(
+      ..report(sessions.NeedsYou, said),
+      wants: Some("bash · wants a network grant"),
+    )
+  let silent = report(sessions.NeedsYou, said)
+
+  assert inbox_rule.head(asking) == "bash · wants a network grant"
+  assert inbox_rule.thread_head(thread("abcdef012345", "lint", asking))
+    == "bash · wants a network grant"
+
+  // No `wants`: the kind's word in both, never the name or the message.
+  assert inbox_rule.head(silent) == "Approval"
+  assert inbox_rule.thread_head(thread("abcdef012345", "lint", silent))
+    == "Approval"
+
+  // A session that is not waiting on an approval keeps its own words.
+  let idle = Report(..report(sessions.Idle, said), wants: Some("bash · x"))
+  assert inbox_rule.head(idle)
+    == "Checked: the sweep leaves the generated SQL alone."
+}
+
+// The reader holds the bound whatever the resident sent.
+pub fn a_wants_line_is_bounded_and_plain_test() {
+  assert sessions.wants_of("bash · wants a network grant")
+    == Some("bash · wants a network grant")
+  assert sessions.wants_of("") == None
+  assert sessions.wants_of("a\nb") == None
+
+  // DEL, a C1 control, zero-width characters, a byte order mark and the
+  // bidirectional controls are no line, since they can hide or reorder words.
+  list.each(
+    [
+      "a\u{7F}b",
+      "a\u{85}b",
+      "a\u{9F}b",
+      "a\u{200B}b",
+      "a\u{200F}b",
+      "a\u{FEFF}b",
+      "a\u{202A}b",
+      "a\u{202E}b",
+      "a\u{2066}b",
+      "a\u{2069}b",
+    ],
+    fn(text) {
+      assert sessions.wants_of(text) == None
+    },
+  )
+
+  // The characters either side of those ranges are drawn.
+  assert sessions.wants_of("a\u{A0}b") == Some("a\u{A0}b")
+  assert sessions.wants_of("a\u{2010}b") == Some("a\u{2010}b")
+  assert sessions.wants_of(string.repeat("x", sessions.wants_bytes))
+    == Some(string.repeat("x", sessions.wants_bytes))
+  assert sessions.wants_of(string.repeat("x", sessions.wants_bytes + 1)) == None
 }
 
 fn activities() -> List(Activity) {
@@ -120,7 +183,15 @@ pub fn the_head_falls_back_in_order_test() {
   assert inbox_rule.head(report(sessions.Idle, Some("\n  First line  \nSecond")))
     == "First line"
 
-  assert inbox_rule.head(Report(sessions.Working, None, glances, None, None, 0))
+  assert inbox_rule.head(Report(
+      sessions.Working,
+      None,
+      glances,
+      None,
+      None,
+      0,
+      None,
+    ))
     == "newest"
   assert inbox_rule.head(Report(
       sessions.Working,
@@ -129,6 +200,7 @@ pub fn the_head_falls_back_in_order_test() {
       None,
       None,
       asks: 0,
+      wants: None,
     ))
     == "newest"
 
@@ -143,6 +215,7 @@ pub fn the_head_falls_back_in_order_test() {
       None,
       None,
       asks: 0,
+      wants: None,
     ))
     == "Quiet"
 }

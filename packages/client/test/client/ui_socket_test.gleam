@@ -1078,6 +1078,62 @@ fn submit_on(path: String) -> String {
   <> ",\"name\":\"submit\",\"event\":{}}"
 }
 
+fn change_on(path: String) -> String {
+  "{\"kind\":1,\"path\":"
+  <> json.to_string(json.string(path))
+  <> ",\"name\":\"change\",\"event\":{}}"
+}
+
+// Protocol-change/051, the addendum on the answer form's `change`: only an
+// owner's home admits the event, and only beneath the table, where the inbox's
+// ask form is. A member's or observer-ceiling home, the other regions of the
+// home, the session page's operator and observer sockets, a batch with one in
+// it, and every other event name still drop it.
+pub fn only_an_owners_home_admits_change_beneath_the_table_test() {
+  let radio = home.table_path <> "\t1\t0\t2\t1\t0\t0"
+  assert ui_socket.home_owner_accepts(change_on(radio))
+  assert ui_socket.home_admin_accepts(change_on(radio))
+  assert ui_socket.home_owner_accepts(
+    "{\"kind\":3,\"messages\":["
+    <> click_on(radio)
+    <> ","
+    <> change_on(radio)
+    <> "]}",
+  )
+
+  // Not a home that is not the owner's operating page.
+  assert !ui_socket.home_accepts(change_on(radio))
+  assert !ui_socket.home_accepts(
+    "{\"kind\":3,\"messages\":["
+    <> click_on(radio)
+    <> ","
+    <> change_on(radio)
+    <> "]}",
+  )
+
+  // Not outside the table: not the sidebar, the account panel, the bar, the
+  // region's own path or a sibling that shares its digits.
+  list.each(
+    [
+      home.sidebar_path <> "\t1\t0",
+      home.signins_path <> "\t1\t0",
+      home.admin_path,
+      home.table_path,
+      home.table_path <> "0",
+      "0\t0\t0",
+    ],
+    fn(path) {
+      assert !ui_socket.home_owner_accepts(change_on(path))
+      assert !ui_socket.home_admin_accepts(change_on(path))
+    },
+  )
+
+  // Not a session page's socket, operator's or observer's.
+  assert !ui_socket.operator_accepts(change_on(radio))
+  assert !ui_socket.operator_accepts(change_on(component.rail_path <> "\t1"))
+  assert !ui_socket.observer_accepts(change_on(radio))
+}
+
 // Protocol-change/066: only an owner's socket admits an event at or beneath the
 // rename control's path, whether a submit or a click. A member operator's socket
 // drops it, alone or inside a batch, and an observer's drops it as it drops
@@ -1239,13 +1295,15 @@ pub fn the_home_socket_admits_a_rename_submit_only_for_an_owner_test() {
 // admits it as the member's does, since the page draws the panel only for an
 // owner and the component refuses the message from any other page. What the
 // panel could not use stays dropped: the page names its placement itself, so no
-// change or input event from a field is admitted for it, and a click outside
-// the section is no more welcome than it was.
+// input event from a field is admitted for it, and a click outside the section
+// is no more welcome than it was. (A `change` is admitted beneath the table
+// since protocol-change/051's addendum on the answer form, for the inbox's
+// option radios, and the panel has no handler for it.)
 pub fn a_card_needs_no_new_event_class_test() {
   let card_button = home.table_path <> "\t2\t1\t2\t0\t1"
   assert ui_socket.home_owner_accepts(click_on(card_button))
   assert ui_socket.home_accepts(click_on(card_button))
-  list.each(["change", "input", "keydown", "focus"], fn(name) {
+  list.each(["input", "keydown", "focus"], fn(name) {
     assert !ui_socket.home_owner_accepts(
       "{\"kind\":1,\"path\":\""
       <> card_button
@@ -2288,7 +2346,9 @@ pub fn the_owners_home_admits_a_typed_search_only_beneath_the_composer_test() {
       input_on("0\t0\t5"),
       input_on(""),
       "{\"kind\":1,\"name\":\"input\"}",
-      "{\"kind\":1,\"path\":\"0\\t2\\t1\\t0\",\"name\":\"change\"}",
+      // A `change` is admitted beneath the table since protocol-change/051's
+      // addendum on the answer form, so this one names a path outside it.
+      "{\"kind\":1,\"path\":\"0\\t0\\t5\",\"name\":\"change\"}",
       "{\"kind\":1,\"path\":\"0\\t2\\t1\\t0\",\"name\":\"keydown\"}",
       "{\"kind\":3,\"messages\":["
         <> input_on(search)

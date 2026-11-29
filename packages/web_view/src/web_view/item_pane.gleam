@@ -24,6 +24,7 @@
 //// 4. `sending` marks the outbox out, and `settled` takes the daemon's word.
 
 import core/attention.{type Ask, type Find}
+import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import web_view/answer_rule.{type Problem, type Staged}
@@ -89,6 +90,11 @@ pub type State {
     problem: Option(Problem),
     /// Where the send stands.
     progress: Progress,
+    /// The options the owner pressed on the ask's radios, as the form's own
+    /// fields (a question's name and the position of the option), one for each
+    /// question, newest pick replacing the last. They are the server's record of
+    /// presses and nothing a browser typed.
+    picks: List(#(String, String)),
   )
 }
 
@@ -118,7 +124,61 @@ pub fn closed() -> State {
     outbox: Outbox(answer: None, note: None),
     problem: None,
     progress: Resting,
+    picks: [],
   )
+}
+
+/// Takes one pressed option: the question's field and the option's position,
+/// replacing any earlier pick of the same question and the question's Other
+/// text, which a radio press unchooses. The fields so far are the form a stage
+/// would check, and after a submit they are the form that was staged, so a press
+/// changes one question of what the form shows.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert item_pane.picked(item_pane.closed(), "q1", "q1-other", "0").picks == [#("q1", "0")]
+/// ```
+pub fn picked(
+  state: State,
+  field: String,
+  other: String,
+  position: String,
+) -> State {
+  let kept =
+    list.filter(state.picks, fn(pick) { pick.0 != field && pick.0 != other })
+
+  State(..state, picks: [#(field, position), ..kept])
+}
+
+/// Stages an answer from a submitted form and remembers the form's fields as
+/// the picks, so that a later press of an option replaces one question of the
+/// form the owner last saw and stages by the same rule.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert item_pane.restaged(item_pane.closed(), staged, [#("q1", "0")]).picks == [#("q1", "0")]
+/// ```
+pub fn restaged(
+  state: State,
+  staged: Staged,
+  fields: List(#(String, String)),
+) -> State {
+  State(..staged_answer(state, staged), picks: fields)
+}
+
+/// Takes back the staged answer and leaves the note and the picks. A press that
+/// leaves the form incomplete calls it, because the radio now shows a choice the
+/// staged answer does not hold.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert item_pane.answer_dropped(item_pane.closed()).outbox.answer == None
+/// ```
+pub fn answer_dropped(state: State) -> State {
+  State(..state, outbox: Outbox(..state.outbox, answer: None))
 }
 
 /// Opens a thread. The outbox is emptied, because what was staged belongs to
@@ -233,6 +293,7 @@ pub fn unstaged(state: State) -> State {
     outbox: Outbox(answer: None, note: None),
     problem: None,
     progress: Resting,
+    picks: [],
   )
 }
 

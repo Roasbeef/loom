@@ -2389,7 +2389,12 @@ pub fn a_homes_activity_read_is_a_state_word_for_each_held_answer_test() {
       let read =
         server.home_activity(config, ready.registry, digest_of(credential))
       assert read(asked)
-        == [#(idle_id, sessions.Report(sessions.Idle, None, [], None, None, 0))]
+        == [
+          #(
+            idle_id,
+            sessions.Report(sessions.Idle, None, [], None, None, 0, None),
+          ),
+        ]
 
       // A pending approval moves it to needs you.
       let assert Ok(Nil) =
@@ -2399,7 +2404,7 @@ pub fn a_homes_activity_read_is_a_state_word_for_each_held_answer_test() {
         == [
           #(
             idle_id,
-            sessions.Report(sessions.NeedsYou, None, [], None, None, 0),
+            sessions.Report(sessions.NeedsYou, None, [], None, None, 0, None),
           ),
         ]
 
@@ -2411,7 +2416,7 @@ pub fn a_homes_activity_read_is_a_state_word_for_each_held_answer_test() {
         == [
           #(
             idle_id,
-            sessions.Report(sessions.NeedsYou, None, [], None, None, 0),
+            sessions.Report(sessions.NeedsYou, None, [], None, None, 0, None),
           ),
         ]
 
@@ -2455,7 +2460,7 @@ fn glance(strand: String, title: String, summary: String) -> json.JsonValue {
 // they are well-formed and are no message and no glances when they are not.
 pub fn a_row_decodes_into_a_report_with_or_without_its_extras_test() {
   assert server.report_of(row([]))
-    == Ok(#("S", sessions.Report(sessions.Idle, None, [], None, None, 0)))
+    == Ok(#("S", sessions.Report(sessions.Idle, None, [], None, None, 0, None)))
 
   assert server.report_of(
       row([
@@ -2478,14 +2483,15 @@ pub fn a_row_decodes_into_a_report_with_or_without_its_extras_test() {
         None,
         None,
         asks: 0,
+        wants: None,
       ),
     ))
 
   // A null message is none, and so is one of the wrong type.
   assert server.report_of(row([#("last_message", json.Null)]))
-    == Ok(#("S", sessions.Report(sessions.Idle, None, [], None, None, 0)))
+    == Ok(#("S", sessions.Report(sessions.Idle, None, [], None, None, 0, None)))
   assert server.report_of(row([#("last_message", json.Int(3))]))
-    == Ok(#("S", sessions.Report(sessions.Idle, None, [], None, None, 0)))
+    == Ok(#("S", sessions.Report(sessions.Idle, None, [], None, None, 0, None)))
 }
 
 // A malformed glance is dropped alone: its neighbours and the row's state and
@@ -2525,11 +2531,12 @@ pub fn a_malformed_glance_is_dropped_and_never_fails_the_row_test() {
         None,
         None,
         asks: 0,
+        wants: None,
       ),
     ))
 
   assert server.report_of(row([#("glances", json.String("nope"))]))
-    == Ok(#("S", sessions.Report(sessions.Idle, None, [], None, None, 0)))
+    == Ok(#("S", sessions.Report(sessions.Idle, None, [], None, None, 0, None)))
 }
 
 // A row the page cannot read at all, an unknown state or no session, is no
@@ -2559,9 +2566,15 @@ pub fn a_reports_activity_follows_the_approvals_count_test() {
   }
 
   assert server.report_of(needs(0))
-    == Ok(#("S", sessions.Report(sessions.Failed, None, [], None, None, 0)))
+    == Ok(#(
+      "S",
+      sessions.Report(sessions.Failed, None, [], None, None, 0, None),
+    ))
   assert server.report_of(needs(2))
-    == Ok(#("S", sessions.Report(sessions.NeedsYou, None, [], None, None, 0)))
+    == Ok(#(
+      "S",
+      sessions.Report(sessions.NeedsYou, None, [], None, None, 0, None),
+    ))
 }
 
 fn sha256_hex(text: String) -> String {
