@@ -6671,7 +6671,7 @@ fn machinery_threads(model: Model) -> List(inbox_rule.Thread) {
             Ok(inbox_rule.Thread(
               id: entry.id,
               name: standing_name(model, entry),
-              workspace: entry.workspace,
+              workspace: sessions.place_of(entry),
               report:,
             ))
           inbox_rule.Idle
@@ -6714,7 +6714,7 @@ fn thread_of(entry: Entry, report: sessions.Report) -> inbox_rule.Thread {
   inbox_rule.Thread(
     id: entry.id,
     name: sessions.label(entry),
-    workspace: entry.workspace,
+    workspace: sessions.place_of(entry),
     report:,
   )
 }

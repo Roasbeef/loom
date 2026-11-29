@@ -8941,9 +8941,8 @@ fn place_of(model: Model(socket)) -> Option(String) {
   // Anything else falls back to the label, which is the only place that is
   // known for a session not in the list or one on an executor.
   case own {
-    Ok(sessions.Entry(project: Some(root), executor: None, ..)) -> Some(root)
-    Ok(_) | Error(Nil) ->
-      option.map(model.view.label, fn(label) { label.workspace })
+    Ok(entry) -> Some(sessions.place_of(entry))
+    Error(Nil) -> option.map(model.view.label, fn(label) { label.workspace })
   }
 }
 

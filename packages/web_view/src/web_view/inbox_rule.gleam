@@ -111,8 +111,10 @@ pub type Thread {
     id: String,
     /// The display name the page shows, as `sessions.label` words it.
     name: String,
-    /// The catalogue's workspace for the session, or empty when it has none:
-    /// the host's own text, a path or an executor's registered name.
+    /// The place the session is shown under (`sessions.place_of`): the
+    /// repository root of a local session the catalogue placed in one, else its
+    /// workspace, or empty when it has none: the host's own text, a path or an
+    /// executor's registered name.
     workspace: String,
     /// What the daemon's activity read said of the session.
     report: Report,
