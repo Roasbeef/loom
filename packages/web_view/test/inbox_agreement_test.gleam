@@ -86,6 +86,7 @@ fn projects_with(
 ) -> home.Projects {
   home.Projects(
     settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
+    govern: fn(_, _, _) { Nil },
     set_settings: fn(_, _, _, _, deliver) {
       deliver(feed.SettingsDeclined("bad_request", "no"))
     },
