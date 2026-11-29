@@ -4895,7 +4895,20 @@ fn decision_json(host: Host, stored: state.TriggerRecord) -> JsonValue {
       state.Decided(state.Accepted(ticket:))
       | state.Decided(state.Attached(ticket:))
       | state.Decided(state.Resumed(ticket:)) -> json.String(ticket.value)
-      _ -> json.Null
+
+      // A decision that opened, joined or resumed no ticket names none. The
+      // other decisions are listed so a new one has to be decided here.
+      state.Awaiting
+      | state.Offered
+      | state.Decided(state.OwnMessage)
+      | state.Decided(state.RecordedOnly)
+      | state.Decided(state.Delivered(_))
+      | state.Decided(state.StoppedTicket(_))
+      | state.Decided(state.Ignored)
+      | state.Decided(state.Shed)
+      | state.Decided(state.WouldAccept)
+      | state.Decided(state.Held(_))
+      | state.Decided(state.Unrouted(_)) -> json.Null
     }),
   ]
   json.Object(case stored.judgement {
