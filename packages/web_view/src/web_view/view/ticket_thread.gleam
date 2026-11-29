@@ -59,7 +59,7 @@ import session_view/project_board as board
 import web_view/ticket_rule.{type Control, type Key, type Opened, type Waiting}
 import web_view/view/inbox_parts as parts
 
-/// The most characters of an answer the box takes, which is the ticket page's.
+/// The most characters of an answer the box takes.
 pub const answer_limit = 8192
 
 /// What the pane draws from, and the messages its buttons send.

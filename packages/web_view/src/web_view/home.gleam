@@ -5736,8 +5736,8 @@ fn ticket_thread_heard(
 }
 
 /// What the page may do to a ticket: operate when the page holds the projects
-/// capability at the owner's Operator ceiling, which `closable` requires too.
-/// Any other page draws the thread and no control.
+/// capability at the owner's Operator ceiling. Any other page draws the thread
+/// and no control.
 fn ticket_standing(model: Model) -> ticket_rule.Standing {
   case model.start.projects, model.start.ceiling {
     Some(_), OperatorCeiling -> ticket_rule.Operating
@@ -5941,9 +5941,8 @@ fn boards_heard(
       // hold is part of what the round decides by.
       let model = arrived(Model(..model, boards:), landing_rule.BoardsSource)
 
-      // A ticket page is refreshed only when it is open and stale, so a board
-      // that moved elsewhere costs the open page nothing. The same holds for
-      // the inbox's ticket thread.
+      // The open ticket thread, wherever it is drawn, is read again only when
+      // it is stale, so a board that moved elsewhere costs it nothing.
       case model.pane, model.ticket {
         NewSession, Some(opened)
         | SessionList, Some(opened)
@@ -5965,8 +5964,6 @@ fn boards_heard(
   }
 }
 
-/// The pane under the inbox when a folder is pressed. The composer and the list
-/// keep their state beneath the inbox; a ticket's page and a relayed session
 /// The model with the open ticket thread dropped when the page is on a project's
 /// page, which is the only pane that selects one itself. `Model.ticket` is the
 /// one thread open wherever it is drawn, so a project page that is left for any
@@ -5986,8 +5983,10 @@ fn off_project(model: Model) -> Model {
   }
 }
 
-/// are the centre's whole subject, so leaving for the inbox closes them as their
-/// own way back does.
+/// The pane under the inbox when a folder is pressed. The composer and the list
+/// keep their state beneath the inbox; a project's page, the checklist, the
+/// project maker and a relayed session are the centre's whole subject, so
+/// leaving for the inbox closes them as their own way back does.
 fn inbox_pane(model: Model) -> Pane {
   case model.pane {
     Relayed(_) | ProjectCreating(_) | Projected(_) | GettingStarted ->
@@ -5996,8 +5995,9 @@ fn inbox_pane(model: Model) -> Pane {
   }
 }
 
-/// The centre the page returns to when a ticket page closes: the composer for the
-/// owner's operating page, and the list otherwise.
+/// The centre the page returns to when a project's page or another whole-centre
+/// pane closes: the composer for the owner's operating page, and the list
+/// otherwise.
 fn resting_pane(model: Model) -> Pane {
   case model.start.create {
     Some(_) -> NewSession
@@ -6614,7 +6614,7 @@ fn worker_press(model: Model, session: String) -> Option(Msg) {
       }
 
     // The list does not hold the row: a worker's session is the project's, and
-    // the lists leave it out. The ticket page still reaches it, and the daemon
+    // the lists leave it out. The ticket pane still reaches it, and the daemon
     // judges the press as it judges any other.
     Ok(_) | Error(Nil) ->
       case model.start.ceiling {
@@ -6920,7 +6920,7 @@ fn settled_selection(model: Model) -> Selection {
 }
 
 /// Whether the centre is the inbox: the pane is the composer's or the list's
-/// and the centre was decided to be the inbox. A ticket's page and a relayed
+/// and the centre was decided to be the inbox. A project's page and a relayed
 /// session are the centre's whole subject.
 fn landed_inbox(model: Model) -> Bool {
   case model.pane, model.centre_choice {
@@ -8710,7 +8710,7 @@ fn get_started_page(model: Model) -> Element(Msg) {
   ))
 }
 
-/// The centre's body when the inbox is not it: the composer, a ticket's page,
+/// The centre's body when the inbox is not it: the composer, a project's page,
 /// a relayed session or the list.
 fn centre_pane(model: Model) -> Element(Msg) {
   case model.pane, model.start.create {

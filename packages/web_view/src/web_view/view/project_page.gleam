@@ -286,7 +286,7 @@ fn router_line(offer: Offer(message)) -> Element(message) {
 
 /// The router's state in a sentence.
 fn router_words(state: board.Router) -> String {
-  // The phase decides how the router's state is worded.
+  // The queue's length is worded as none, one or a count.
   let queued = case state.queued {
     0 -> "nothing waits for it"
     1 -> "1 request waits for it"
