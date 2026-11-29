@@ -409,7 +409,7 @@ fn without_note_of(
 ) -> Option(#(String, Note)) {
   case held, rule {
     Some(#(named, _)), Some(acted) if named == acted -> None
-    Some(_), Some(_) | Some(_), None | None, _ -> held
+    Some(_), Some(_) | Some(_), None | None, Some(_) | None, None -> held
   }
 }
 

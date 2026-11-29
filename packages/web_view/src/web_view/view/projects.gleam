@@ -116,7 +116,7 @@ pub fn section(offer: Offer(message)) -> Element(message) {
                 ),
               ]),
             ]
-            _ -> [projects_table(projects, now, open, open_project)]
+            [_, ..] -> [projects_table(projects, now, open, open_project)]
           }
         ],
       )

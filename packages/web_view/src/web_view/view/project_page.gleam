@@ -652,18 +652,18 @@ fn rule_row(offer: RulesOffer(message), each: board.Rule) -> Element(message) {
   // A rule with nothing labelled has no verdict to run, so the row says to label
   // first. With some, the first press asks with the cost in the question, and the
   // second runs.
-  let verdict = case each.labelled, offer.confirming == Some(each.name) {
-    0, _ ->
+  let verdict = case each.labelled == 0, offer.confirming == Some(each.name) {
+    True, True | True, False ->
       html.span([attribute.class("home-card-fact")], [
         html.text("Label triggers first"),
       ])
-    _, True ->
+    False, True ->
       html.span([attribute.class("home-card-fact")], [
         html.text(project_page.verdict_question(each.name, each.labelled)),
         press("Run it", offer.govern(projects.Verdict(each.name))),
         press("Cancel", offer.verdict_keep),
       ])
-    _, False -> press("Run a live verdict", offer.verdict_ask(each.name))
+    False, False -> press("Run a live verdict", offer.verdict_ask(each.name))
   }
 
   html.li([attribute.class("home-folder home-detail")], [

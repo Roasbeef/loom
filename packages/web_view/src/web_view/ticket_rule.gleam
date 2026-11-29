@@ -303,7 +303,18 @@ pub fn headline(ticket: Ticket) -> String {
   // Only a failed check at `person/check` is titled by its failure.
   case ticket.stage, ticket.check {
     board.PersonCheck, Some(found) -> failure_words(found)
-    _, _ -> board.title_words(ticket)
+    board.PersonCheck, None
+    | board.PersonDelivery, _
+    | board.PersonAnswer, _
+    | board.PersonReview, _
+    | board.PersonBlocked, _
+    | board.PersonFailed, _
+    | board.Queued, _
+    | board.Idle, _
+    | board.Working, _
+    | board.Ended(_), _
+    | board.UnknownStage(_), _
+    -> board.title_words(ticket)
   }
 }
 

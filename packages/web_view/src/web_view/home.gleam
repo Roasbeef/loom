@@ -3642,7 +3642,11 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
 
               #(chosen, effect.batch([reading, choosing]))
             }
-            _ -> #(opened, reading)
+            ProjectCreating(_)
+            | GettingStarted
+            | NewSession
+            | SessionList
+            | Relayed(_) -> #(opened, reading)
           }
         }
         Error(Nil) -> #(model, effect.none())
@@ -3681,7 +3685,12 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           ),
           effect.none(),
         )
-        _, _ -> #(model, effect.none())
+        ProjectCreating(_), _
+        | GettingStarted, _
+        | NewSession, _
+        | SessionList, _
+        | Relayed(_), _
+        -> #(model, effect.none())
       }
 
     ProjectListShown ->
@@ -3690,7 +3699,11 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           Model(..model, pane: Projected(project_page.list_shown(page))),
           effect.none(),
         )
-        _ -> #(model, effect.none())
+        ProjectCreating(_)
+        | GettingStarted
+        | NewSession
+        | SessionList
+        | Relayed(_) -> #(model, effect.none())
       }
 
     // The page that makes a project opens only for the owner's operating page,
