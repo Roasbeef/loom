@@ -1484,6 +1484,14 @@ pub type Msg {
   /// The ask's form was submitted: check it and stage the answer.
   ItemStaged(fields: List(#(String, String)))
 
+  /// An option radio of the open ask's form was pressed (protocol-change/051,
+  /// the addendum on the answer form's `change`). The four values were drawn
+  /// into the handler by the server: the ask's identifier, the revision of the
+  /// record the form was drawn at, the question's key and the option's
+  /// position. The page honours the press only for the ask it holds at that
+  /// revision and an option that question has.
+  ItemOptionPicked(ask: String, revision: Int, question: String, index: Int)
+
   /// The note form was submitted: stage the message.
   ItemNoted(text: String)
 
@@ -3047,6 +3055,14 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         | None, _, _
         -> #(model, effect.none())
       }
+
+    // An option pressed on the ask's form is staged on its own press. Nothing
+    // here trusts the frame: the press is checked against the record the page
+    // holds, and a stale or forged one changes nothing.
+    ItemOptionPicked(ask:, revision:, question:, index:) -> #(
+      option_picked(model, ask, revision, question, index),
+      effect.none(),
+    )
 
     ItemNoted(text:) ->
       case acting(model) {
@@ -7355,6 +7371,75 @@ fn acting(model: Model) -> Option(Act) {
   }
 }
 
+/// The model after an option of the open ask's form was pressed. The page must
+/// be one that may act, the open thread must be an ask whose record it holds,
+/// and the press must name that ask at the revision it was read at (a form that
+/// outlived its record carries another), a question of it that takes one option
+/// from a list, and a position that list has. Any other press changes nothing.
+/// A good press is kept as the question's pick, and the pick is staged when the
+/// picks so far answer every question, by the same rule a submit is checked by.
+fn option_picked(
+  model: Model,
+  ask: String,
+  revision: Int,
+  question: String,
+  index: Int,
+) -> Model {
+  // The press is for the ask the page holds, at the revision it read, or for
+  // nothing.
+  let held = case acting(model), model.item.key, model.item.loaded {
+    Some(_),
+      Some(key),
+      item_pane.Loaded(item_pane.AskRecord(ask: record, revision: read))
+      if record.header.id == ask && read == revision
+    -> Ok(#(key, record))
+    Some(_), Some(_), item_pane.Loaded(item_pane.AskRecord(..))
+    | Some(_), Some(_), item_pane.Loaded(item_pane.FindRecord(..))
+    | Some(_), Some(_), item_pane.NoRecord
+    | Some(_), Some(_), item_pane.Loading
+    | Some(_), Some(_), item_pane.Unavailable(_)
+    | Some(_), None, _
+    | None, _, _
+    -> Error(Nil)
+  }
+
+  // The question must be one the ask has that takes one option from a list, and
+  // the position one of that list.
+  let found = case held {
+    Ok(#(key, record)) ->
+      list.find(record.questions, fn(each) {
+        each.key == question
+        && each.kind == attention.Choice
+        && index >= 0
+        && index < list.length(each.options)
+      })
+      |> result.map(fn(each) { #(key, record, each) })
+    Error(Nil) -> Error(Nil)
+  }
+
+  // A press that passed every check is kept, and staged when it completes the
+  // form; any other changes nothing.
+  case found {
+    Ok(#(key, record, each)) -> {
+      let item =
+        item_pane.picked(
+          model.item,
+          answer_rule.field_name(each),
+          answer_rule.position(index),
+        )
+
+      // The picks stage only when they answer every question; until then the
+      // owner's earlier staging stands.
+      case answer_rule.stage(key.session, record, revision, item.picks) {
+        Ok(staged) ->
+          Model(..model, item: item_pane.staged_answer(item, staged))
+        Error(_) -> Model(..model, item:)
+      }
+    }
+    Error(Nil) -> model
+  }
+}
+
 /// Dismisses the open stuck strand's failure, naming the failed run the page's
 /// last feed read held for it. A thread that is not a stuck strand's, a strand the
 /// read no longer holds and a row that names no failed run ask nothing, because
@@ -7679,6 +7764,7 @@ fn attention_threads(model: Model) -> Option(inbox_view.Threads(Msg)) {
                     Some(_) ->
                       Some(attention_thread.Acting(
                         stage: ItemStaged,
+                        pick: ItemOptionPicked,
                         note: ItemNoted,
                         unstage: ItemCleared,
                         send: ItemSent,

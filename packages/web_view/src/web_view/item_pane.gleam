@@ -24,6 +24,7 @@
 //// 4. `sending` marks the outbox out, and `settled` takes the daemon's word.
 
 import core/attention.{type Ask, type Find}
+import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import web_view/answer_rule.{type Problem, type Staged}
@@ -89,6 +90,11 @@ pub type State {
     problem: Option(Problem),
     /// Where the send stands.
     progress: Progress,
+    /// The options the owner pressed on the ask's radios, as the form's own
+    /// fields (a question's name and the position of the option), one for each
+    /// question, newest pick replacing the last. They are the server's record of
+    /// presses and nothing a browser typed.
+    picks: List(#(String, String)),
   )
 }
 
@@ -118,7 +124,23 @@ pub fn closed() -> State {
     outbox: Outbox(answer: None, note: None),
     problem: None,
     progress: Resting,
+    picks: [],
   )
+}
+
+/// Takes one pressed option: the question's field and the option's position,
+/// replacing any earlier pick of the same question. The fields so far are the
+/// form a stage would check.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert item_pane.picked(item_pane.closed(), "q1", "0").picks == [#("q1", "0")]
+/// ```
+pub fn picked(state: State, field: String, position: String) -> State {
+  let others = list.filter(state.picks, fn(pick) { pick.0 != field })
+
+  State(..state, picks: [#(field, position), ..others])
 }
 
 /// Opens a thread. The outbox is emptied, because what was staged belongs to
@@ -233,6 +255,7 @@ pub fn unstaged(state: State) -> State {
     outbox: Outbox(answer: None, note: None),
     problem: None,
     progress: Resting,
+    picks: [],
   )
 }
 

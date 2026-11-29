@@ -548,6 +548,108 @@ pub fn staging_an_answer_sends_nothing_until_send_test() {
   )
 }
 
+// The ask the K5 tests press on: one question that takes one option from a
+// list, so a single press answers the whole form.
+fn lone_ask() -> attention.Ask {
+  attention.Ask(..the_ask(), questions: list.take(the_ask().questions, 1))
+}
+
+fn with_lone_ask(model: home.Model) -> home.Model {
+  let picked = run(model, home.ItemPicked(ask_key()))
+
+  run(
+    picked,
+    home.RecordRead(
+      ask_key(),
+      Ok(item_pane.AskRecord(ask: lone_ask(), revision: 7)),
+    ),
+  )
+}
+
+fn staged_in(html: String) -> Bool {
+  string.contains(html, long_prompt <> " — beta")
+  && string.contains(html, ">Clear<")
+}
+
+// K5: pressing an option stages it, as the final design draws, with no submit.
+// The press names the ask and its revision, the question's key and the option's
+// position, all drawn into the handler by the server.
+pub fn pressing_an_option_stages_it_test() {
+  let model = with_lone_ask(owner())
+  assert !staged_in(drawn(model))
+
+  let pressed = run(model, home.ItemOptionPicked(ask_id, 7, "q1", 1))
+  assert staged_in(drawn(pressed))
+}
+
+// A press that is not for the ask and revision the page holds, a question the
+// ask lacks, a question that takes no single option, or a position its options
+// lack stages nothing. A frame can name only what the page drew, and these are
+// what a forged or stale one would name.
+pub fn a_forged_or_stale_press_stages_nothing_test() {
+  let model = with_lone_ask(owner())
+
+  let refused = [
+    home.ItemOptionPicked(ask_id, 6, "q1", 1),
+    home.ItemOptionPicked(ask_id, 8, "q1", 1),
+    home.ItemOptionPicked("ask-other", 7, "q1", 1),
+    home.ItemOptionPicked(ask_id, 7, "q9", 1),
+    home.ItemOptionPicked(ask_id, 7, "q1", 2),
+    home.ItemOptionPicked(ask_id, 7, "q1", -1),
+    home.ItemOptionPicked(ask_id, 7, "q1", 99),
+  ]
+
+  list.each(refused, fn(message) {
+    assert !string.contains(drawn(run(model, message)), ">Clear<")
+  })
+}
+
+// The two-question ask is answered by its radio and its boxes together, so a
+// press of the radio alone stages nothing; the form's own submit still does.
+pub fn a_press_that_leaves_a_question_open_stages_nothing_test() {
+  let picked = run(owner(), home.ItemPicked(ask_key()))
+  let pressed = run(picked, home.ItemOptionPicked(ask_id, 7, "q1", 1))
+  assert !string.contains(drawn(pressed), ">Clear<")
+
+  // A press on the question that takes several options is not an option press.
+  let boxes = run(picked, home.ItemOptionPicked(ask_id, 7, "q2", 0))
+  assert !string.contains(drawn(boxes), ">Clear<")
+}
+
+// A page that may not act draws no handler for the event, and honours no press.
+pub fn an_observer_has_no_change_handlers_and_stages_nothing_test() {
+  let model =
+    opened(start(listing(), reports(), [], None))
+    |> run(home.ItemPicked(ask_key()))
+  let pressed = run(model, home.ItemOptionPicked(ask_id, 7, "q1", 1))
+
+  assert changes(model) == []
+  assert !string.contains(drawn(pressed), ">Clear<")
+}
+
+fn changes(model: home.Model) -> List(String) {
+  handlers(home.view(model))
+  |> list.filter(string.ends_with(_, "\nchange"))
+}
+
+// The `change` event has handlers on the option radios of an ask's form and on
+// nothing else: one for each option of a question that takes one, and none for
+// the checkboxes, the Other radio, the text fields or anything outside the
+// form. The socket admits the event beneath the table, so this is what keeps it
+// from reaching any other element.
+pub fn only_the_option_radios_have_a_change_handler_test() {
+  // No ask open: no handler anywhere on the page.
+  assert changes(owner()) == []
+
+  // The ask with a radio question of two options and a question of boxes.
+  let two = run(owner(), home.ItemPicked(ask_key()))
+  assert list.length(changes(two)) == 2
+  assert list.length(changes(with_lone_ask(owner()))) == 2
+
+  // A find has no form and so no handler.
+  assert changes(run(owner(), home.ItemPicked(find_key()))) == []
+}
+
 // A form the daemon's own rule would refuse is not staged, and the page words
 // the refusal beside the ask.
 pub fn an_invalid_form_is_refused_in_the_rules_words_test() {
@@ -941,8 +1043,9 @@ pub fn a_saved_row_resumes_and_says_what_happened_test() {
   assert !string.contains(drawn(observer), "Resume and open")
 }
 
-// Every handler an item thread registers is a click or a submit beneath the
-// table's region, which the socket admits already.
+// Every handler an item thread registers is a click, a submit or a change
+// beneath the table's region, which the socket admits (the change only for the
+// owner's page: protocol-change/051, the addendum on the answer form).
 pub fn every_handler_is_beneath_the_table_test() {
   let model = run(owner(), home.ItemPicked(ask_key()))
   let keys =
@@ -951,7 +1054,9 @@ pub fn every_handler_is_beneath_the_table_test() {
 
   assert keys != []
   assert list.all(keys, fn(key) {
-    string.ends_with(key, "\nclick") || string.ends_with(key, "\nsubmit")
+    string.ends_with(key, "\nclick")
+    || string.ends_with(key, "\nsubmit")
+    || string.ends_with(key, "\nchange")
   })
 }
 

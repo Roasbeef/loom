@@ -7974,6 +7974,9 @@ fn rail_filled(
           False -> send
         },
         fn(fields) { observed(RailAnswered(id, fields)) },
+        // The rail sends the form whole. Its socket admits no `change`, so the
+        // radios carry no handler.
+        None,
       )
     Ok(item_pane.FindRecord(..)) | Error(Nil) -> element.none()
   }

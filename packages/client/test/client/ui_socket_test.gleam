@@ -1078,6 +1078,62 @@ fn submit_on(path: String) -> String {
   <> ",\"name\":\"submit\",\"event\":{}}"
 }
 
+fn change_on(path: String) -> String {
+  "{\"kind\":1,\"path\":"
+  <> json.to_string(json.string(path))
+  <> ",\"name\":\"change\",\"event\":{}}"
+}
+
+// Protocol-change/051, the addendum on the answer form's `change`: only an
+// owner's home admits the event, and only beneath the table, where the inbox's
+// ask form is. A member's or observer-ceiling home, the other regions of the
+// home, the session page's operator and observer sockets, a batch with one in
+// it, and every other event name still drop it.
+pub fn only_an_owners_home_admits_change_beneath_the_table_test() {
+  let radio = home.table_path <> "\t1\t0\t2\t1\t0\t0"
+  assert ui_socket.home_owner_accepts(change_on(radio))
+  assert ui_socket.home_admin_accepts(change_on(radio))
+  assert ui_socket.home_owner_accepts(
+    "{\"kind\":3,\"messages\":["
+    <> click_on(radio)
+    <> ","
+    <> change_on(radio)
+    <> "]}",
+  )
+
+  // Not a home that is not the owner's operating page.
+  assert !ui_socket.home_accepts(change_on(radio))
+  assert !ui_socket.home_accepts(
+    "{\"kind\":3,\"messages\":["
+    <> click_on(radio)
+    <> ","
+    <> change_on(radio)
+    <> "]}",
+  )
+
+  // Not outside the table: not the sidebar, the account panel, the bar, the
+  // region's own path or a sibling that shares its digits.
+  list.each(
+    [
+      home.sidebar_path <> "\t1\t0",
+      home.signins_path <> "\t1\t0",
+      home.admin_path,
+      home.table_path,
+      home.table_path <> "0",
+      "0\t0\t0",
+    ],
+    fn(path) {
+      assert !ui_socket.home_owner_accepts(change_on(path))
+      assert !ui_socket.home_admin_accepts(change_on(path))
+    },
+  )
+
+  // Not a session page's socket, operator's or observer's.
+  assert !ui_socket.operator_accepts(change_on(radio))
+  assert !ui_socket.operator_accepts(change_on(component.rail_path <> "\t1"))
+  assert !ui_socket.observer_accepts(change_on(radio))
+}
+
 // Protocol-change/066: only an owner's socket admits an event at or beneath the
 // rename control's path, whether a submit or a click. A member operator's socket
 // drops it, alone or inside a batch, and an observer's drops it as it drops
