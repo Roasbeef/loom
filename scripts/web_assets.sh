@@ -27,20 +27,16 @@
 # They land in packages/web_view/priv/static, which the daemon reads once at
 # startup and a release carries like any application's priv.
 #
-# lustre_dev_tools downloads its bundler (Bun) and Tailwind the first time,
-# checking each against a sha256 it carries for its pinned version, and
-# caches them under packages/web_client/.lustre/bin. That is the one step
-# that needs the network, and only `make gen-client` takes it.
-#
-# On macOS the Tailwind it downloads does not run as shipped. Tailwind's
-# standalone binary is built with `bun --compile`, which appends the program
-# after the linker's ad-hoc signature, so the signature no longer covers the
-# file and the kernel kills it on exec. The cache is per working tree and
-# ignored by git, so every fresh worktree downloads a copy that fails the
-# same way. lustre_build re-signs that one file ad hoc and runs the build
-# again. An ad-hoc signature adds no trust: the file is still the one whose
-# sha256 lustre_dev_tools checked before writing it, and the signature only
-# makes it match itself again.
+# lustre_dev_tools downloads its bundler (Bun) the first time, checking it
+# against a sha256 it carries for its pinned version, and caches it under
+# packages/web_client/.lustre/bin. Tailwind is pinned here instead: Lustre
+# 2.4.0 would fetch Tailwind 4.1.13, whose stylesheet differs from the
+# committed one, and its standalone macOS binary carries a signature the
+# kernel rejects. prepare_tailwind downloads Tailwind 4.3.5 from the
+# official release, checks it against the sha256 listed there for the
+# platform, and places it at the path packages/web_client/gleam.toml names
+# under [tools.lustre.bin]. Those downloads are the steps that need the
+# network, and only `make gen-client` takes them.
 #
 # ## Why the gate needs no toolchain
 #
@@ -214,6 +210,42 @@ stamp() {
 	} >"$output"
 }
 
+# Keep unverified downloads away from Lustre's executable path. The digest
+# also rejects a cache populated for another platform or Tailwind version.
+prepare_tailwind() (
+	local version=4.3.5 target sha binary download platform
+	platform="$(uname -s)/$(uname -m)"
+	if [[ $platform == Linux/* && $(ldd --version 2>&1 || true) == *musl* ]]; then
+		platform+=/musl
+	fi
+	case "$platform" in
+	Darwin/arm64) target=macos-arm64; sha=f3f4f5d1727e2b693b8f1c9a1492b5dd87008c86ea286bee1589cb458e6235fc ;;
+	Darwin/x86_64) target=macos-x64; sha=a63702686a3ed048b3135d84a73be49ea9d47f880c9b20e54b3ef60934ad8cdf ;;
+	Linux/aarch64|Linux/arm64) target=linux-arm64; sha=ffcd0d21dbd7c605dc12743ff0c0b47debc963c86b399674084c1c8f2c96ecad ;;
+	Linux/x86_64) target=linux-x64; sha=e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc ;;
+	Linux/aarch64/musl|Linux/arm64/musl) target=linux-arm64-musl; sha=564dad3028c029b0c69042c66a7a79873ed7289b73fcb7b37973fbf79cb9a32f ;;
+	Linux/x86_64/musl) target=linux-x64-musl; sha=bb050edd13f15006d872a9bb1772b908618a8df6806d30bf095cba26a09e640b ;;
+	*) echo "web_assets: unsupported Tailwind platform: $platform" >&2; return 1 ;;
+	esac
+
+	binary="$client/build/web_asset_tools/tailwindcss"
+	if [ -x "$binary" ] && [ "$(digest_of "$binary")" = "$sha" ]; then
+		return 0
+	fi
+	mkdir -p "$(dirname "$binary")"
+	download=$(mktemp "$binary.XXXXXXXX")
+	trap 'rm -f "$download"' EXIT
+	curl --fail --silent --show-error --location \
+		"https://github.com/tailwindlabs/tailwindcss/releases/download/v$version/tailwindcss-$target" \
+		--output "$download"
+	if [ "$(digest_of "$download")" != "$sha" ]; then
+		echo "web_assets: Tailwind v$version ($target) checksum mismatch" >&2
+		return 1
+	fi
+	chmod +x "$download"
+	mv -f "$download" "$binary"
+)
+
 # Tailwind as lustre_dev_tools caches it on Apple silicon, the one binary
 # lustre_build may re-sign.
 tailwind="$client/.lustre/bin/tailwindcss-macos-arm64/tailwindcss-macos-arm64"
@@ -238,6 +270,7 @@ lustre_build_signed() {
 
 build() {
 	local path
+	prepare_tailwind
 	rm -rf "$scratch"
 	mkdir -p "$static"
 	lustre_build_signed
