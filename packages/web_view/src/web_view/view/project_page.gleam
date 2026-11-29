@@ -205,12 +205,17 @@ fn list_pane(offer: Offer(message)) -> Element(message) {
             [html.text("‹ Projects")],
           ),
           html.h2([attribute.class("project-name")], [
-            html.text(offer.loaded.workspace),
+            html.text(folder_name(offer.loaded.workspace)),
           ]),
         ]),
         router_line(offer),
       ],
       composer(offer),
+        // The whole path is a quiet line of its own, as text: a path is never
+        // an attribute.
+        html.p([attribute.class("project-path")], [
+          html.text(offer.loaded.workspace),
+        ]),
       tickets(offer),
     ]),
   )
@@ -219,6 +224,23 @@ fn list_pane(offer: Offer(message)) -> Element(message) {
 /// The router's state in one line, with the links that choose the right pane's
 /// Activity and Settings and the way to the router's session. A daemon that
 /// predates the read says nothing of the router's state, and the line says so.
+/// A project's name as the crumb and the inbox's eyebrow say it: the last folder
+/// of its workspace path. A path with no folder in it is drawn as it is.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_page_view.folder_name("/src/loom/") == "loom"
+/// ```
+pub fn folder_name(path: String) -> String {
+  case
+    list.last(list.filter(string.split(path, "/"), fn(each) { each != "" }))
+  {
+    Ok(name) -> name
+    Error(Nil) -> path
+  }
+}
+
 fn router_line(offer: Offer(message)) -> Element(message) {
   // The board carries the router's state only from a daemon that reports it.
   let words = case option.then(offer.loaded.board, fn(held) { held.router }) {
@@ -313,7 +335,7 @@ fn reading(
     opening(offer.page),
     offer.list_shown,
     [
-      parts.eyebrow("Project", offer.loaded.workspace, None),
+      parts.eyebrow("Project", folder_name(offer.loaded.workspace), None),
       parts.title(title),
       ..body
     ],

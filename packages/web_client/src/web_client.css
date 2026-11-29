@@ -717,6 +717,7 @@
   .project-head button{flex:0 0 auto;white-space:nowrap;}
   .project-head{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--color-divider);}
   .project-name{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 14px/1.4 var(--font-sans);}
+  .project-path{margin:0;padding:6px 14px 0 14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg-quiet);font:12px/1.45 var(--font-sans);}
   .project-block{padding:10px 14px;border-bottom:1px solid var(--color-divider);}
   .project-line{margin:0 0 8px 0;color:var(--color-fg-quiet);font:13px/1.5 var(--font-sans);}
   .project-block .place-composer{margin:0;}

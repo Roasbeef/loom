@@ -1848,6 +1848,17 @@ pub fn a_project_page_shows_the_router_its_decisions_and_the_tickets_test() {
   assert !string.contains(html, ">t-ask<")
 }
 
+// The header is the project's folder name, with the whole path as a quiet line
+// of text and never as an attribute.
+pub fn the_header_shows_the_folder_name_and_the_path_as_text_test() {
+  let html = drawn(paging(process.new_subject()))
+
+  assert string.contains(html, "<h2 class=\"project-name\">loom</h2>")
+  assert string.contains(html, "<p class=\"project-path\">/src/loom</p>")
+  assert string.contains(html, "<span>loom</span>")
+  assert !string.contains(html, "=\"/src/loom\"")
+}
+
 // The activity pane names the ticket each decision opened by its title and says
 // the reason the decider gave, as text. A time follows a space: "5m ago".
 pub fn activity_rows_name_their_ticket_and_reason_test() {
