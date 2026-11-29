@@ -1295,13 +1295,15 @@ pub fn the_home_socket_admits_a_rename_submit_only_for_an_owner_test() {
 // admits it as the member's does, since the page draws the panel only for an
 // owner and the component refuses the message from any other page. What the
 // panel could not use stays dropped: the page names its placement itself, so no
-// change or input event from a field is admitted for it, and a click outside
-// the section is no more welcome than it was.
+// input event from a field is admitted for it, and a click outside the section
+// is no more welcome than it was. (A `change` is admitted beneath the table
+// since protocol-change/051's addendum on the answer form, for the inbox's
+// option radios, and the panel has no handler for it.)
 pub fn a_card_needs_no_new_event_class_test() {
   let card_button = home.table_path <> "\t2\t1\t2\t0\t1"
   assert ui_socket.home_owner_accepts(click_on(card_button))
   assert ui_socket.home_accepts(click_on(card_button))
-  list.each(["change", "input", "keydown", "focus"], fn(name) {
+  list.each(["input", "keydown", "focus"], fn(name) {
     assert !ui_socket.home_owner_accepts(
       "{\"kind\":1,\"path\":\""
       <> card_button
@@ -2344,7 +2346,9 @@ pub fn the_owners_home_admits_a_typed_search_only_beneath_the_composer_test() {
       input_on("0\t0\t5"),
       input_on(""),
       "{\"kind\":1,\"name\":\"input\"}",
-      "{\"kind\":1,\"path\":\"0\\t2\\t1\\t0\",\"name\":\"change\"}",
+      // A `change` is admitted beneath the table since protocol-change/051's
+      // addendum on the answer form, so this one names a path outside it.
+      "{\"kind\":1,\"path\":\"0\\t0\\t5\",\"name\":\"change\"}",
       "{\"kind\":1,\"path\":\"0\\t2\\t1\\t0\",\"name\":\"keydown\"}",
       "{\"kind\":3,\"messages\":["
         <> input_on(search)
