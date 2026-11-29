@@ -266,4 +266,12 @@ pub fn tickets_that_only_wait_to_be_read_do_not_raise_the_pill_test() {
 
   assert !string.contains(html, "need-pill")
   assert !string.contains(html, "Needs you<span class=\"inbox-count\">")
+
+  // Two tickets wait to be read, so the page does not say that nothing waits on
+  // the owner above a To review band that holds them.
+  assert string.contains(
+    html,
+    "To review<span class=\"inbox-count\"> · 2</span>",
+  )
+  assert !string.contains(html, "Nothing waits on you right now.")
 }

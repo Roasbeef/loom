@@ -333,6 +333,7 @@ fn nothing_waits(offer: Offer(message)) -> Element(message) {
     Some(threads) ->
       list.length(threads.needs)
       + list.length(threads.tickets)
+      + list.length(threads.reviews)
       + list.length(threads.finds)
     None -> 0
   }
