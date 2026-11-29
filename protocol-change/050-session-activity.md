@@ -239,9 +239,8 @@ in it.
 
 ## Addendum: what a pending approval wants, on the activity row (2026-11-28)
 
-**Status**: PROPOSED. Additive: a client that does not read the member ignores
-it. Nothing here is built; the web view's inbox row for an approval still shows
-the session's last message until it is.
+**Status**: ACCEPTED by the owner 2026-11-28. Built with this addendum.
+Additive: a client that does not read the member ignores it.
 
 ### The problem
 
@@ -260,13 +259,18 @@ the agent said before it stopped, not what it asks.
 The row gains one optional member, `wants`: one line of at most 120 bytes that
 the resident composes from the oldest pending escalation of the session, in the
 form `<tool> · wants a <grant> grant`, where `<grant>` is `network` or `write`
-when the escalation wants that grant and the member is left out otherwise. It is
-present only while the row's `state` is `needs_you` because of a pending
-approval, never for a failed run. The tool is the escalation's tool name and
-nothing from the call's arguments, so it is a name the harness chose and not
-text a model wrote. A receiver reads a missing member, or one that is not a
-string within the bound, as absent, and then keeps drawing the last message as
-the title, as it does today.
+when the escalation wants that grant (`a write and a network grant` when it
+wants both), and the member is left out otherwise, and when the record names no
+tool. It is present only while an approval is pending, never for a failed run.
+The line holds the escalation's tool name and fixed words and nothing from the
+call's arguments. The tool name is not the harness's own text: an MCP or
+extension tool is named by the server or extension that offers it. So the line
+is untrusted. The resident cuts the tool to 64 bytes and the line to 120, the
+reader refuses a longer line, an empty one and one with a control character, and
+the page draws it as a text node, never as an attribute, a class or a key. A
+receiver reads a missing member, or one that is not an acceptable string, as
+absent. An approval with no line is titled by the session's name, and its last
+message is never its title.
 
 The daemon's decoder reads it into `web_view/sessions.Report.wants`. The session
 page's activity read narrows a report to `sessions.Watch`, which still learns

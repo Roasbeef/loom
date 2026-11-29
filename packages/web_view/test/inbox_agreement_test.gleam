@@ -212,6 +212,7 @@ fn approval() -> sessions.Report {
     last_message_at: None,
     turn_started_at: None,
     asks: 0,
+    wants: None,
   )
 }
 

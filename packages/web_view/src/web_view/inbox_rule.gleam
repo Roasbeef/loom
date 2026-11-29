@@ -126,7 +126,7 @@ pub type Thread {
 /// ## Examples
 ///
 /// ```gleam
-/// let report = sessions.Report(sessions.Idle, option.Some("Done."), [], None, None, 0)
+/// let report = sessions.Report(sessions.Idle, option.Some("Done."), [], None, None, 0, None)
 /// assert inbox_rule.kind(report) == inbox_rule.Idle
 /// ```
 pub fn kind(report: Report) -> Kind {
@@ -164,7 +164,7 @@ pub fn words(kind: Kind) -> String {
 /// ## Examples
 ///
 /// ```gleam
-/// let report = sessions.Report(sessions.Working, option.None, [], None, None, 0)
+/// let report = sessions.Report(sessions.Working, option.None, [], None, None, 0, None)
 /// assert inbox_rule.group(report) == inbox_rule.Updates
 /// ```
 pub fn group(report: Report) -> Group {
@@ -319,11 +319,19 @@ pub fn selection(
 /// ## Examples
 ///
 /// ```gleam
-/// let report = sessions.Report(sessions.Idle, option.Some("Done.\nMore."), [], None, None, 0)
+/// let report = sessions.Report(sessions.Idle, option.Some("Done.\nMore."), [], None, None, 0, None)
 /// assert inbox_rule.head(report) == "Done."
 /// ```
 pub fn head(report: Report) -> String {
-  cut(line_of(first_line(report), report))
+  // An approval's subject is what it asks, when the daemon said, and the kind's
+  // word otherwise. Its last message is never the subject: it is what the agent
+  // said before it stopped, not what it asks.
+  case kind(report), report.wants {
+    ApprovalPending, Some(wants) -> cut(wants)
+    ApprovalPending, None -> words(ApprovalPending)
+    Idle, _ | Failed, _ | Working, _ | Settled, _ ->
+      cut(line_of(first_line(report), report))
+  }
 }
 
 /// The line a head is cut from: the message's first line when there is one,
@@ -348,7 +356,7 @@ fn line_of(first: Option(String), report: Report) -> String {
 /// ## Examples
 ///
 /// ```gleam
-/// let report = sessions.Report(sessions.Idle, option.None, [], None, None, 0)
+/// let report = sessions.Report(sessions.Idle, option.None, [], None, None, 0, None)
 /// let thread = inbox_rule.Thread("abcdef012345", " ", "", report)
 /// assert inbox_rule.shown_name(thread) == "Session abcdef01"
 /// ```
@@ -366,7 +374,7 @@ pub fn shown_name(thread: Thread) -> String {
 /// ## Examples
 ///
 /// ```gleam
-/// let report = sessions.Report(sessions.Working, option.None, [], None, None, 0)
+/// let report = sessions.Report(sessions.Working, option.None, [], None, None, 0, None)
 /// let thread = inbox_rule.Thread("abcdef012345", "build", "", report)
 /// assert inbox_rule.thread_head(thread) == "build"
 /// ```
@@ -374,10 +382,18 @@ pub fn thread_head(thread: Thread) -> String {
   let report = thread.report
   let first = first_line(report)
 
-  // The report's own words win; the name stands in only when it has none.
-  case first, newest_summary(report) {
-    None, None -> cut(shown_name(thread))
-    Some(_), _ | None, Some(_) -> cut(line_of(first, report))
+  // An approval is titled by what it asks, and by the session's name when the
+  // daemon did not say. Its last message and glances are never its subject.
+  // Any other thread's own words win, and the name stands in only when it has
+  // none.
+  case kind(report), report.wants {
+    ApprovalPending, Some(wants) -> cut(wants)
+    ApprovalPending, None -> cut(shown_name(thread))
+    Idle, _ | Failed, _ | Working, _ | Settled, _ ->
+      case first, newest_summary(report) {
+        None, None -> cut(shown_name(thread))
+        Some(_), _ | None, Some(_) -> cut(line_of(first, report))
+      }
   }
 }
 

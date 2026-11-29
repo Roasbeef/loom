@@ -36,6 +36,7 @@ pub fn both_times_are_read_when_the_row_carries_them_test() {
         Some(1_763_400_000_000),
         Some(1_763_400_060_000),
         asks: 0,
+        wants: None,
       ),
     ))
 }
@@ -44,7 +45,7 @@ pub fn a_row_from_an_older_resident_has_no_times_test() {
   assert server.report_of(row([]))
     == Ok(#(
       "S",
-      sessions.Report(sessions.Working, Some("Done."), [], None, None, 0),
+      sessions.Report(sessions.Working, Some("Done."), [], None, None, 0, None),
     ))
 }
 
@@ -57,7 +58,7 @@ pub fn a_damaged_time_is_no_time_and_never_costs_the_row_test() {
     )
     == Ok(#(
       "S",
-      sessions.Report(sessions.Working, Some("Done."), [], None, None, 0),
+      sessions.Report(sessions.Working, Some("Done."), [], None, None, 0, None),
     ))
   assert server.report_of(
       row([
@@ -67,7 +68,7 @@ pub fn a_damaged_time_is_no_time_and_never_costs_the_row_test() {
     )
     == Ok(#(
       "S",
-      sessions.Report(sessions.Working, Some("Done."), [], None, None, 0),
+      sessions.Report(sessions.Working, Some("Done."), [], None, None, 0, None),
     ))
 }
 
@@ -104,7 +105,12 @@ pub fn a_damaged_count_of_asks_is_none_and_never_costs_the_row_test() {
 // said.
 pub fn the_page_is_given_the_state_and_the_asks_only_test() {
   let reports = fn(_ids) {
-    [#("S", sessions.Report(sessions.Idle, Some("Done."), [], None, None, 3))]
+    [
+      #(
+        "S",
+        sessions.Report(sessions.Idle, Some("Done."), [], None, None, 3, None),
+      ),
+    ]
   }
   assert server.watches_of(reports)(["S"])
     == [#("S", sessions.Watch(sessions.Idle, 3))]

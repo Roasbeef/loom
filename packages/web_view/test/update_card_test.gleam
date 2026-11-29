@@ -25,6 +25,7 @@ fn thread() -> inbox_rule.Thread {
       None,
       Some(1),
       asks: 0,
+      wants: None,
     ),
   )
 }

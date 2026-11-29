@@ -61,6 +61,7 @@ fn reports() -> List(#(String, Report)) {
         last_message_at: None,
         turn_started_at: None,
         asks: 0,
+        wants: None,
       ),
     ),
     #(
@@ -74,6 +75,7 @@ fn reports() -> List(#(String, Report)) {
         last_message_at: None,
         turn_started_at: None,
         asks: 0,
+        wants: None,
       ),
     ),
     #(
@@ -88,6 +90,7 @@ fn reports() -> List(#(String, Report)) {
         last_message_at: None,
         turn_started_at: None,
         asks: 0,
+        wants: None,
       ),
     ),
   ]
@@ -249,6 +252,7 @@ pub fn an_emptied_folder_draws_as_everything_test() {
         last_message_at: None,
         turn_started_at: None,
         asks: 0,
+        wants: None,
       ),
     ),
   ]
@@ -276,6 +280,7 @@ pub fn the_bar_counts_what_waits_on_the_owner_test() {
         last_message_at: None,
         turn_started_at: None,
         asks: 0,
+        wants: None,
       ),
     ),
   ]
@@ -318,6 +323,7 @@ pub fn the_note_and_the_top_line_agree_on_a_partial_read_test() {
         last_message_at: None,
         turn_started_at: None,
         asks: 0,
+        wants: None,
       ),
     ),
   ]

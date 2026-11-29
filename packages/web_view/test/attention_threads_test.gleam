@@ -60,8 +60,8 @@ fn entry(id: String, name: String, residency: sessions.Residency) -> Entry {
 
 fn reports() -> List(#(String, sessions.Report)) {
   [
-    #("A", Report(sessions.Idle, Some("Done."), [], None, None, 0)),
-    #("B", Report(sessions.Idle, None, [], None, None, 0)),
+    #("A", Report(sessions.Idle, Some("Done."), [], None, None, 0, None)),
+    #("B", Report(sessions.Idle, None, [], None, None, 0, None)),
   ]
 }
 
@@ -979,7 +979,7 @@ pub fn an_approval_thread_lists_its_evidence_and_still_only_points_away_test() {
   let model =
     opened(start(
       listing(),
-      [#("A", Report(sessions.NeedsYou, None, [], None, None, 0))],
+      [#("A", Report(sessions.NeedsYou, None, [], None, None, 0, None))],
       [],
       None,
     ))
@@ -1190,7 +1190,7 @@ fn quiet_and_saved() -> List(Entry) {
 }
 
 fn quiet_report() -> List(#(String, sessions.Report)) {
-  [#("A", Report(sessions.Idle, None, [], None, None, 0))]
+  [#("A", Report(sessions.Idle, None, [], None, None, 0, None))]
 }
 
 // A saved session with nothing pending lands the composer once its summary has
@@ -1272,7 +1272,9 @@ pub fn a_decided_composer_is_never_covered_by_a_later_read_test() {
     |> run(home.FeedRead(feed_rows()))
     |> run(home.SavedRead([approval_waiting()]))
     |> run(
-      home.Observed([#("A", Report(sessions.Working, None, [], None, None, 0))]),
+      home.Observed([
+        #("A", Report(sessions.Working, None, [], None, None, 0, None)),
+      ]),
     )
   let html = drawn(later)
 

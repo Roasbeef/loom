@@ -65,6 +65,7 @@ fn reports() -> List(#(String, Report)) {
         None,
         None,
         asks: 0,
+        wants: None,
       ),
     ),
     #(
@@ -78,6 +79,7 @@ fn reports() -> List(#(String, Report)) {
         None,
         None,
         asks: 0,
+        wants: None,
       ),
     ),
     #(
@@ -92,6 +94,7 @@ fn reports() -> List(#(String, Report)) {
         None,
         None,
         asks: 0,
+        wants: None,
       ),
     ),
   ]
@@ -197,7 +200,9 @@ pub fn the_inbox_groups_the_threads_and_counts_what_it_read_test() {
   // A thread's row says its kind, its session and one line of what was said.
   assert string.contains(html, "<span class=\"inbox-name\">vetting lint</span>")
   assert string.contains(html, "<span class=\"inbox-kind\">Approval</span>")
-  assert string.contains(html, "Approve the push?")
+  // An approval's row is titled by its session when the daemon said nothing of
+  // what it asks, and never by the session's last message.
+  assert !string.contains(html, "Approve the push?")
   // An Updates session is a card, whose title is its name.
   assert string.contains(html, "<span class=\"upd-title\">docs sweep</span>")
   assert string.contains(html, "upd-card")

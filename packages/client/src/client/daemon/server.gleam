@@ -8096,6 +8096,14 @@ pub fn report_of(
           // field, or a value that is not a whole non-negative number, says
           // none.
           count_field(fields, "asks") |> option.unwrap(0),
+          // What the oldest pending approval asks. Any type but a string, an
+          // empty line, a line past the bound and one with a control character
+          // is no line (`sessions.wants_of`), so the reader holds the bound
+          // whatever the resident sent.
+          case list.key_find(fields, "wants") {
+            Ok(json.String(text)) -> listed_sessions.wants_of(text)
+            Ok(_) | Error(Nil) -> None
+          },
         ),
       ))
     }
