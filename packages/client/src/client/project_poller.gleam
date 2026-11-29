@@ -51,6 +51,13 @@
 //// pull request's state are read unconditionally, since the pass needs their
 //// bodies.
 ////
+//// One tag is kept per stream even though the URL behind it changes: the
+//// `since` of a conversation stream moves, and a watched pull request's check
+//// runs are read at its current head. Offering the old tag to the new URL is
+//// safe because GitHub's tag is a digest of the body, so a 304 means a body
+//// byte-identical to one already parsed. That property is GitHub's and not
+//// documented; if it stopped holding, the key would have to carry the URL.
+////
 //// ## Read positions
 ////
 //// A cursor is the newest `created_at` that decoded. A pass asks for items
@@ -343,9 +350,11 @@ fn get_conditional(
     dict.get(request.cursors, etag_key(key))
     |> result.try(plain_etag)
 
-  // Only a validator that passed the check is offered.
+  // Only a validator that passed the check is offered, rebuilt in the weak
+  // form GitHub sends. If-None-Match compares weakly, so the form does not
+  // change which answer comes back.
   let headers = case held {
-    Ok(etag) -> ["If-None-Match: " <> etag]
+    Ok(tag) -> ["If-None-Match: W/\"" <> tag <> "\""]
     Error(Nil) -> []
   }
 
@@ -365,19 +374,51 @@ fn etag_key(key: String) -> String {
   "etag:" <> key
 }
 
-/// The longest `ETag` that is kept, in bytes. The ledger's cursor value holds
-/// 64 and GitHub's are about 40.
-const longest_etag = 60
+/// The longest opaque tag that is kept, in bytes. The ledger's cursor value
+/// holds 64, and GitHub's tags are 64 hex digits inside `W/"..."`, so only the
+/// part between the quotes is stored and the header is rebuilt around it.
+const longest_etag = 64
 
-/// An `ETag` that is safe to send back as a header value: one to `longest_etag`
-/// bytes of visible ASCII. GitHub's look like `W/"3f9a..."`. Anything else,
-/// control characters especially, is refused whole and never trimmed, because
-/// the value came from the network and goes to a process argument.
+/// The opaque part of an `ETag` header value: the text between the quotes of
+/// `W/"..."` or `"..."`. It is refused whole, never trimmed, unless it is one
+/// to `longest_etag` bytes of visible ASCII with no quote, because the value
+/// came from the network and is stored and later sent as a process argument.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert project_poller.plain_etag("W/\"abc\"") == Ok("W/\"abc\"")
+/// assert project_poller.opaque_tag("W/\"abc\"") == Ok("abc")
+/// ```
+///
+/// ```gleam
+/// assert project_poller.opaque_tag("abc") == Error(Nil)
+/// ```
+pub fn opaque_tag(header: String) -> Result(String, Nil) {
+  // A weak tag's `W/` prefix is dropped; a strong tag has none to drop.
+  let quoted = case string.starts_with(header, "W/") {
+    True -> string.drop_start(header, 2)
+    False -> header
+  }
+
+  // Exactly one pair of quotes around the tag, and the tag itself plain.
+  case string.starts_with(quoted, "\"") && string.ends_with(quoted, "\"") {
+    True ->
+      quoted
+      |> string.drop_start(1)
+      |> string.drop_end(1)
+      |> plain_etag
+    False -> Error(Nil)
+  }
+}
+
+/// A stored opaque tag that is safe to send back inside a header: one to
+/// `longest_etag` bytes of visible ASCII with no quote. Anything else, control
+/// characters especially, is refused whole.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_poller.plain_etag("abc") == Ok("abc")
 /// ```
 ///
 /// ```gleam
@@ -387,10 +428,10 @@ pub fn plain_etag(text: String) -> Result(String, Nil) {
   let visible =
     list.all(string.to_utf_codepoints(text), fn(point) {
       let code = string.utf_codepoint_to_int(point)
-      code > 0x20 && code < 0x7f
+      code > 0x20 && code < 0x7f && code != 0x22
     })
 
-  // One to `longest_etag` bytes, every one of them visible.
+  // One to `longest_etag` bytes, every one of them visible and none a quote.
   case string.byte_size(text) <= longest_etag && text != "" && visible {
     True -> Ok(text)
     False -> Error(Nil)
@@ -407,7 +448,7 @@ fn with_etag(total: Pass, key: String, reply: Reply) -> Pass {
   let sent =
     header(reply.headers, "etag")
     |> option.to_result(Nil)
-    |> result.try(plain_etag)
+    |> result.try(opaque_tag)
 
   // A reply with no usable validator changes nothing.
   case sent {
