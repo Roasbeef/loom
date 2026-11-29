@@ -1850,18 +1850,27 @@ pub fn a_project_page_shows_the_router_its_decisions_and_the_tickets_test() {
 // Leaving a project's page leaves its selected ticket behind: the inbox must not
 // draw that ticket's pane with no row chosen, which on a phone would cover the
 // list. Every way off the page goes through the one place that clears it.
-pub fn leaving_the_project_page_drops_its_selected_ticket_test() {
+pub fn a_folder_press_leaves_the_project_pages_ticket_behind_no_more_test() {
   let #(start, _) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
   let model = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
 
   // On the page the ticket's pane covers the list on a phone.
   assert string.contains(drawn(model), "inbox-reading-pressed")
 
-  let folder = run(model, home.FolderPicked(inbox_rule.Projecting))
-  assert !string.contains(drawn(folder), "inbox-reading-pressed")
-  assert !string.contains(drawn(folder), "The worker&#39;s question")
+  // Everything is the folder where the inbox's reading pane is drawn, so a
+  // leaked thread would be drawn there.
+  let inbox = run(model, home.FolderPicked(inbox_rule.Everything))
+  assert !string.contains(drawn(inbox), "inbox-reading-pressed")
+  assert !string.contains(drawn(inbox), "The worker&#39;s question")
+}
 
-  let list = run(model, home.ShowingList)
+// The same for the list: it is left and the inbox is then shown, which is where
+// a leaked thread would be drawn.
+pub fn the_list_then_the_inbox_shows_no_leaked_ticket_test() {
+  let #(start, _) = serving(board_body(12, [asking("t-ask", 9, "pick")]))
+  let model = run(opened(start), home.ProjectTicketOpened("p1", "t-ask"))
+
+  let list = run(run(model, home.ShowingList), home.ShowingInbox)
   assert !string.contains(drawn(list), "inbox-reading-pressed")
   assert !string.contains(drawn(list), "The worker&#39;s question")
 }
