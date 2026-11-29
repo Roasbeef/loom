@@ -399,7 +399,7 @@ pub fn the_inbox_and_the_project_page_draw_one_ticket_view_test() {
 
   list.each(
     [
-      ">The check failed on the code: make lint<",
+      ">checks failed · The check failed on the code: make lint<",
       "The failure is in the code.",
       "R11: &lt;b&gt;welded&lt;/b&gt;",
       "inbox-out",

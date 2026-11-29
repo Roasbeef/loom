@@ -289,20 +289,22 @@ pub fn current(opened: Opened, held: List(Loaded)) -> Option(Ticket) {
   }
 }
 
-/// The title a ticket's thread and row carry. A check that failed names its
-/// own failure, with the classification the daemon reported and the command that
-/// ran, because the failure is what the person has to judge; any other ticket
-/// keeps the title its opening message gave.
+/// The title a ticket's thread and row carry. A check that failed adds its own
+/// failure to the ticket's title, with the classification the daemon reported and
+/// the command that ran, because the failure is what the person has to judge and
+/// the title is what tells one failed ticket from another; any other ticket keeps
+/// the title its opening message gave.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // ticket_rule.headline(ticket) == "The check failed on the code: make lint"
+/// // ticket_rule.headline(ticket) == "Fix lint · The check failed on the code: make lint"
 /// ```
 pub fn headline(ticket: Ticket) -> String {
   // Only a failed check at `person/check` is titled by its failure.
   case ticket.stage, ticket.check {
-    board.PersonCheck, Some(found) -> failure_words(found)
+    board.PersonCheck, Some(found) ->
+      board.title_words(ticket) <> " · " <> failure_words(found)
     board.PersonCheck, None
     | board.PersonDelivery, _
     | board.PersonAnswer, _
