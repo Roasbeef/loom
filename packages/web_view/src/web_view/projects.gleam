@@ -211,6 +211,60 @@ pub type SettingsWrite {
   )
 }
 
+/// What a person asks of a project's rules, as one of four requests the
+/// governance capability takes. Each names a rule or a trigger the page took
+/// from a board it holds, never text typed into a box.
+pub type Governance {
+  /// Set a rule's mode: `off`, `observe` or `auto`. The daemon refuses `auto`
+  /// for a rule with no current passing live verdict, in a sentence.
+  SetMode(
+    /// The rule.
+    rule: String,
+    /// The mode word.
+    mode: String,
+  )
+
+  /// Read the recorded triggers of a rule that want a label.
+  ReadLabels(
+    /// The rule.
+    rule: String,
+  )
+
+  /// Judge one recorded trigger: `accept` or `reject`.
+  Label(
+    /// The trigger's id.
+    trigger: String,
+    /// The judgement word.
+    judgement: String,
+  )
+
+  /// Run a live verdict for a rule. It spends model calls, about three for each
+  /// labelled trigger, which the page's confirmation states before this is sent.
+  Verdict(
+    /// The rule.
+    rule: String,
+  )
+}
+
+/// What the daemon said to a `Governance` request.
+pub type Governed {
+  /// The daemon did it. The body is its reply, to be read by the decoder for the
+  /// request that asked.
+  Governed(
+    /// The reply, as the daemon sent it.
+    body: JsonValue,
+  )
+
+  /// The daemon refused, in its own sentence. It is shown as it came, because
+  /// it says what is missing, such as the labels a verdict needs.
+  GovernDeclined(
+    /// The daemon's error code.
+    code: String,
+    /// The daemon's sentence, drawn as a text node.
+    words: String,
+  )
+}
+
 /// What the daemon said to a request posted from the composer.
 pub type Posted {
   /// The request was recorded as an explicit trigger.

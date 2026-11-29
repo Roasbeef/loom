@@ -2,11 +2,13 @@
 //// the project's value, else the file's, else the default.
 
 import client/project_overrides as overrides
+import client/project_presets
 import client/project_records
 import client/project_settings
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
+import project/model
 import tom
 
 fn file_from(text: String) -> overrides.Values {
@@ -70,6 +72,9 @@ pub fn every_key_round_trips_its_words_test() {
     #(overrides.PublishKey, ["pull_request"]),
     #(overrides.MaxWorkersKey, ["8"]),
     #(overrides.ProtectedPathsKey, ["Makefile", ".github/**"]),
+    #(overrides.GithubKey, ["on"]),
+    #(overrides.AllowKey, ["alice", "bob"]),
+    #(overrides.PresetsKey, ["failed-checks", "allowed-comments"]),
   ]
   assert list.map(words, fn(each) { each.0 }) == overrides.keys
   assert result.all(
@@ -104,4 +109,47 @@ pub fn a_setting_record_round_trips_through_the_ledger_line_test() {
     )
   assert project_records.decode_line(project_records.encode_record(released))
     == Ok(project_records.Host(released))
+}
+
+pub fn the_source_keys_refuse_what_the_file_would_refuse_test() {
+  assert result.is_error(overrides.parse(overrides.GithubKey, ["maybe"]))
+  assert result.is_error(overrides.parse(overrides.GithubKey, []))
+  assert result.is_error(overrides.parse(overrides.AllowKey, ["a b"]))
+  assert result.is_error(overrides.parse(overrides.PresetsKey, ["everything"]))
+}
+
+pub fn presets_are_kept_once_in_the_catalogues_order_test() {
+  assert overrides.parse(overrides.PresetsKey, [
+      "allowed-comments",
+      "failed-checks",
+      "allowed-comments",
+    ])
+    == Ok(overrides.PresetsAre(["failed-checks", "allowed-comments"]))
+}
+
+pub fn a_project_with_no_source_in_the_file_reads_none_until_it_turns_one_on_test() {
+  let file = overrides.file_values(project_settings.defaults)
+  assert overrides.sources_in_force(file).github == None
+  let held =
+    overrides.none
+    |> overrides.with(overrides.GithubIs(overrides.SourceOn))
+    |> overrides.with(overrides.AllowIs(["alice"]))
+    |> overrides.with(overrides.PresetsAre(["failed-checks"]))
+  let sources = overrides.sources_in_force(overrides.effective(file, held))
+  let assert Some(github) = sources.github
+  assert github.allow == ["alice"]
+  assert github.bots == []
+  assert list.map(sources.rules, fn(rule) { rule.name }) == ["failed-checks"]
+}
+
+pub fn a_preset_rule_starts_in_observe_and_names_its_senders_test() {
+  assert list.all(project_presets.all, fn(preset) {
+    let rule = project_presets.rule_of(preset)
+    rule.mode == model.Observe && rule.senders != []
+  })
+}
+
+pub fn a_file_rule_of_the_same_name_keeps_its_place_test() {
+  let file_rule = project_presets.rule_of(project_presets.FailedChecks)
+  assert project_presets.rules(["failed-checks"], [file_rule]) == []
 }

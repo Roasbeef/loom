@@ -11577,6 +11577,7 @@ pub fn a_ticket_stop_and_retry_run_the_owner_check_before_the_actor_test() {
       ui_projects.Feed(
         propose: fn(_) { page_projects.ProposalRefused(creations.Unavailable) },
         settings: fn(_) { page_projects.SettingsUnread },
+        govern: fn(_, _) { page_projects.GovernDeclined("x", "x") },
         set_settings: fn(_, _, _, _) {
           page_projects.SettingsDeclined("unused", "unused")
         },
@@ -11630,6 +11631,7 @@ pub fn a_project_is_proposed_and_made_only_for_the_owner_and_a_usable_folder_tes
     let feed =
       ui_projects.Feed(
         settings: fn(_) { page_projects.SettingsUnread },
+        govern: fn(_, _) { page_projects.GovernDeclined("x", "x") },
         set_settings: fn(_, _, _, _) {
           page_projects.SettingsDeclined("unused", "unused")
         },

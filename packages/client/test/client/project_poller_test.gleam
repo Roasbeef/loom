@@ -43,6 +43,7 @@ fn request(
         model.Observe,
         ["CI failure"],
         model.ApprovalsNotGranted,
+        [],
       ),
     ],
     generations: dict.new(),
@@ -358,4 +359,126 @@ pub fn times_are_compared_as_text_only_in_the_plain_shape_test() {
   assert !project_github.plain_time("2026-11-02T10:00:00+00:00")
   assert project_poller.iso_from_ms(now_ms) == "2026-11-02T09:50:00Z"
   assert project_poller.iso_from_ms(951_782_400_000) == "2000-02-29T00:00:00Z"
+}
+
+// --- conditional requests -----------------------------------------------------
+
+fn serve_quiet_repository(fake: Fake) -> Nil {
+  fake_gh.ok(fake, "repos/o/r", "{\"default_branch\":\"main\"}")
+  fake_gh.etagged(
+    fake,
+    "repos/o/r/commits/main/check-runs",
+    "W/\"ci1\"",
+    "{\"check_runs\":[]}",
+  )
+}
+
+pub fn a_page_read_keeps_its_etag_beside_the_cursor_test() {
+  let fake = fake_gh.install("etag_kept")
+  fake_gh.etagged(fake, issues_path, "W/\"i1\"", issue_page)
+  fake_gh.ok(fake, comments_path, "[]")
+  fake_gh.ok(fake, reviews_path, "[]")
+  serve_quiet_repository(fake)
+  let polled = project_poller.poll(request(fake, started()))
+
+  assert list.key_find(polled.cursors, "etag:github:issues") == Ok("i1")
+  assert list.key_find(polled.cursors, "etag:github:ci:default") == Ok("ci1")
+
+  // A stream whose reply carried no ETag has none to keep.
+  assert list.key_find(polled.cursors, "etag:github:comments") == Error(Nil)
+}
+
+pub fn a_304_means_nothing_is_new_and_the_cursor_stays_test() {
+  let fake = fake_gh.install("etag_304")
+  fake_gh.etagged(fake, issues_path, "W/\"i1\"", issue_page)
+  fake_gh.etagged(fake, comments_path, "W/\"c1\"", "[]")
+  fake_gh.etagged(fake, reviews_path, "W/\"r1\"", "[]")
+  serve_quiet_repository(fake)
+  let stored = [
+    #("etag:github:issues", "i1"),
+    #("etag:github:comments", "c1"),
+    #("etag:github:reviews", "r1"),
+    #("etag:github:ci:default", "ci1"),
+    ..started()
+  ]
+  let polled = project_poller.poll(request(fake, stored))
+
+  // No stream was read, so no trigger arrived and no cursor moved.
+  assert polled.arrivals == []
+  assert polled.health == Healthy
+  assert polled.notes == []
+  assert polled.cursors == []
+
+  // Each conditional call offered its own validator.
+  let calls = fake_gh.calls(fake)
+  assert list.any(calls, fn(call) {
+    string.contains(call, issues_path)
+    && string.contains(call, "-H If-None-Match: W/\"i1\"")
+  })
+  assert list.any(calls, fn(call) {
+    string.contains(call, "check-runs")
+    && string.contains(call, "-H If-None-Match: W/\"ci1\"")
+  })
+}
+
+pub fn a_changed_etag_reads_the_page_and_replaces_the_stored_one_test() {
+  let fake = fake_gh.install("etag_changed")
+  fake_gh.etagged(fake, issues_path, "W/\"i2\"", issue_page)
+  fake_gh.ok(fake, comments_path, "[]")
+  fake_gh.ok(fake, reviews_path, "[]")
+  serve_quiet_repository(fake)
+  let polled =
+    project_poller.poll(
+      request(fake, [#("etag:github:issues", "i1"), ..started()]),
+    )
+
+  assert polled.arrivals != []
+  assert list.key_find(polled.cursors, "etag:github:issues") == Ok("i2")
+  assert list.key_find(polled.cursors, "github:issues")
+    == Ok("2026-11-02T10:01:00Z")
+}
+
+pub fn a_stored_etag_that_is_not_plain_is_never_sent_test() {
+  let fake = fake_gh.install("etag_hostile")
+  fake_gh.ok(fake, issues_path, "[]")
+  fake_gh.ok(fake, comments_path, "[]")
+  fake_gh.ok(fake, reviews_path, "[]")
+  serve_quiet_repository(fake)
+  let hostile = "x\r\nAuthorization: nope"
+  let _ =
+    project_poller.poll(
+      request(fake, [#("etag:github:issues", hostile), ..started()]),
+    )
+
+  assert !list.any(fake_gh.calls(fake), fn(call) {
+    string.contains(call, "If-None-Match") && string.contains(call, "nope")
+  })
+  assert project_poller.plain_etag(hostile) == Error(Nil)
+  assert project_poller.plain_etag("") == Error(Nil)
+  assert project_poller.plain_etag(string.repeat("a", 65)) == Error(Nil)
+  assert project_poller.plain_etag("ab\"c") == Error(Nil)
+  assert project_poller.plain_etag("abc") == Ok("abc")
+}
+
+pub fn a_304_without_a_validator_is_a_failure_not_an_empty_page_test() {
+  let fake = fake_gh.install("etag_unasked")
+  fake_gh.answer(fake, issues_path, "HTTP/2.0 304 Not Modified", [], "")
+  fake_gh.ok(fake, comments_path, "[]")
+  fake_gh.ok(fake, reviews_path, "[]")
+  serve_quiet_repository(fake)
+  let polled = project_poller.poll(request(fake, started()))
+
+  assert list.any(polled.notes, string.contains(_, "not conditional"))
+}
+
+/// GitHub's real tags are 64 hex digits inside `W/"..."`, 68 bytes in all,
+/// which is longer than a ledger cursor holds. Only the opaque part is kept,
+/// so a real tag is stored and offered back rather than refused.
+pub fn a_real_length_github_etag_is_kept_and_offered_back_test() {
+  let real = string.repeat("d1e2", 16)
+  assert string.byte_size("W/\"" <> real <> "\"") == 68
+  assert project_poller.opaque_tag("W/\"" <> real <> "\"") == Ok(real)
+  assert project_poller.opaque_tag("\"" <> real <> "\"") == Ok(real)
+  assert project_poller.opaque_tag(real) == Error(Nil)
+  assert project_poller.opaque_tag("W/\"" <> real <> "0\"") == Error(Nil)
 }

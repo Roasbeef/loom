@@ -737,3 +737,73 @@ pub fn releasing_publish_back_to_the_files_pull_request_must_name_the_url_test()
   assert entry(handle, overrides.PublishKey).values == ["off"]
   stop(handle)
 }
+
+// --- the GitHub source and its rule presets -------------------------------------------
+
+pub fn a_preset_turned_on_is_a_rule_in_observe_and_survives_a_restart_test() {
+  let path = directory("preset")
+  let seen = process.new_subject()
+  let first =
+    start(config(
+      path,
+      seen,
+      hold(Open),
+      file_policy("file check", "file setup"),
+      Some(url),
+    ))
+
+  // A project with no source in the file has none until a person turns it on,
+  // and then it holds the rule of each preset in `observe`.
+  assert !string.contains(sources(first), "failed-checks")
+  let assert Ok(_) = hold_value(first, overrides.GithubKey, ["on"])
+  let assert Ok(_) = hold_value(first, overrides.AllowKey, ["alice"])
+  let assert Ok(_) = hold_value(first, overrides.PresetsKey, ["failed-checks"])
+  assert eventually(fn() { sources(first) }, "failed-checks")
+  assert string.contains(sources(first), "observe")
+
+  // A person's mode is the ledger's, and `auto` still needs a live verdict.
+  let assert Ok(Nil) =
+    project_host.set_mode(first, "failed-checks", model.Off, "owner")
+  assert result.is_error(project_host.set_mode(
+    first,
+    "failed-checks",
+    model.Auto,
+    "owner",
+  ))
+  stop(first)
+
+  // Everything is replayed from the ledger, and the mode the person set is not
+  // given back to `observe`.
+  let second =
+    start(config(
+      path,
+      seen,
+      hold(Open),
+      file_policy("file check", "file setup"),
+      Some(url),
+    ))
+  assert entry(second, overrides.GithubKey).values == ["on"]
+  assert entry(second, overrides.PresetsKey).values == ["failed-checks"]
+  assert entry(second, overrides.AllowKey).source == overrides.FromProject
+  assert string.contains(sources(second), "failed-checks")
+  assert string.contains(sources(second), "\"off\"")
+  stop(second)
+}
+
+pub fn turning_the_source_off_reads_no_source_test() {
+  let path = directory("source_off")
+  let seen = process.new_subject()
+  let handle =
+    start(config(
+      path,
+      seen,
+      hold(Open),
+      file_policy("file check", "file setup"),
+      Some(url),
+    ))
+  let assert Ok(_) = hold_value(handle, overrides.GithubKey, ["on"])
+  assert entry(handle, overrides.GithubKey).values == ["on"]
+  let assert Ok(_) = hold_value(handle, overrides.GithubKey, ["off"])
+  assert entry(handle, overrides.GithubKey).values == ["off"]
+  stop(handle)
+}

@@ -2344,6 +2344,7 @@ pub fn only_an_owners_operating_home_is_handed_the_projects_capability_test() {
     home.Projects(
       propose: fn(_, _) { Nil },
       settings: fn(_, _) { Nil },
+      govern: fn(_, _, _) { Nil },
       set_settings: fn(_, _, _, _, _) { Nil },
       post: fn(_, _, _, _) { Nil },
       create: fn(_, _, _, _) { Nil },

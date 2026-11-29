@@ -54,6 +54,18 @@ pub type Setting {
   )
 }
 
+/// A rule preset the project can turn on, as the daemon described it.
+pub type Preset {
+  Preset(
+    /// The preset's word, which `presets` holds when it is on.
+    id: String,
+    /// What a page calls it.
+    title: String,
+    /// What it admits, in a sentence.
+    says: String,
+  )
+}
+
 /// A project's settings as `projects.settings` replied.
 pub type Settings {
   Settings(
@@ -63,8 +75,10 @@ pub type Settings {
     revision: Int,
     /// The URL that publishing would send to, when the project has a remote.
     publish_url: Option(String),
-    /// The five keys, in the daemon's order.
+    /// The keys, in the daemon's order.
     settings: List(Setting),
+    /// The presets the daemon offers. A daemon that predates them sends none.
+    presets: List(Preset),
   )
 }
 
@@ -153,7 +167,31 @@ fn settings_of(fields: List(#(String, JsonValue))) -> Result(Settings, String) {
     publish_url: text_in(fields, "publish_url")
       |> option.map(text_hygiene.single_line),
     settings: list.filter_map(rows, setting_of),
+    presets: case list.key_find(fields, "presets") {
+      Ok(json.Array(items)) -> list.filter_map(items, preset_of)
+      _ -> []
+    },
   )
+}
+
+/// One preset the daemon offers. It needs an id, and its words are text.
+fn preset_of(item: JsonValue) -> Result(Preset, Nil) {
+  // Only an object with an id is a preset the page could name.
+  case item {
+    json.Object(fields) -> {
+      use id <- result.map(option.to_result(text_in(fields, "id"), Nil))
+      Preset(
+        id: text_hygiene.single_line(id),
+        title: text_in(fields, "title")
+          |> option.map(text_hygiene.single_line)
+          |> option.unwrap(id),
+        says: text_in(fields, "says")
+          |> option.map(text_hygiene.single_line)
+          |> option.unwrap(""),
+      )
+    }
+    _ -> Error(Nil)
+  }
 }
 
 /// The rows of the `settings` array.

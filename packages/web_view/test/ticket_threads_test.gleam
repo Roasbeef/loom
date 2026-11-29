@@ -143,6 +143,7 @@ fn detail_of(id: String) -> json.JsonValue {
 fn projects_for(asked: Subject(Asked), says: Says) -> home.Projects {
   home.Projects(
     settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
+    govern: fn(_, _, _) { Nil },
     set_settings: fn(_, _, _, _, deliver) {
       deliver(feed.SettingsDeclined("bad_request", "no"))
     },

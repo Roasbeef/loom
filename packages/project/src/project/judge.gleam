@@ -80,7 +80,9 @@ import project/tape.{type Frame, type Tape}
 /// tasks, and the claim a pass makes is only as large as that size allows.
 pub const needed_labels: Int = 30
 
-/// The trials of each trigger in the live lane.
+/// The trials of each trigger in the live lane. The web page states a live
+/// verdict's cost as this many calls per labelled trigger
+/// (`web_view/project_page.calls_per_label`), so change both together.
 pub const live_trials: Int = 3
 
 /// The largest drop in agreement with the labels, in points, that a pass may

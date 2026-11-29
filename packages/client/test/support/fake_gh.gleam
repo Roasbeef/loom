@@ -24,11 +24,13 @@ echo \"$*\" >> \"$d/calls\"
 method=GET
 path=
 prev=
+inm=
 for a in \"$@\"; do
   if [ \"$prev\" = --method ]; then method=\"$a\"; fi
   case \"$a\" in
     repos/*|user) path=\"$a\" ;;
     body=*) printf '%s' \"${a#body=}\" > \"$d/body\" ;;
+    \"If-None-Match: \"*) inm=\"${a#If-None-Match: }\" ;;
   esac
   prev=\"$a\"
 done
@@ -37,6 +39,10 @@ file=\"$d/resp/$name\"
 if [ \"$method\" = POST ]; then
   printf '%s\\n' \"$(echo \"$*\" | tr '\\n' ' ')\" >> \"$d/posts\"
   file=\"$d/resp/post_$name\"
+fi
+if [ -n \"$inm\" ] && [ -f \"$file.etag\" ] && [ \"$inm\" = \"$(cat \"$file.etag\")\" ]; then
+  printf 'HTTP/2.0 304 Not Modified\\r\\nX-RateLimit-Remaining: 4000\\r\\n\\r\\n'
+  exit 1
 fi
 if [ -f \"$file\" ]; then
   cat \"$file\"
@@ -112,6 +118,26 @@ pub fn answer(
   body: String,
 ) -> Nil {
   write(fake, file_name(path), status, headers, body)
+}
+
+/// Sets the answer to a GET of `path` to a 200 reply that carries `etag`, and
+/// makes a request that offers the same `etag` in `If-None-Match` get a 304
+/// with no body, as GitHub does.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // fake_gh.etagged(fake, "repos/o/r/issues", "W/\"v1\"", "[]")
+/// ```
+pub fn etagged(fake: Fake, path: String, etag: String, body: String) -> Nil {
+  answer(fake, path, "HTTP/2.0 200 OK", ["ETag: " <> etag], body)
+  let assert Ok(Nil) =
+    simplifile.write(
+      fake.directory <> "/resp/" <> file_name(path) <> ".etag",
+      etag,
+    )
+    as "the fake gh etag is written"
+  Nil
 }
 
 /// Sets the answer to a POST to `path`.

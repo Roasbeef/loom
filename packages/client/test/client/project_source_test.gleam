@@ -87,6 +87,7 @@ fn rule(name: String, literal: String) -> project_sources.Rule {
     model.Observe,
     [literal],
     model.ApprovalsNotGranted,
+    [],
   )
 }
 

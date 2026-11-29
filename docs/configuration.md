@@ -554,7 +554,7 @@ that changes while the daemon is down moves every project that did not set that 
 itself. `loom project set <key> <value>` sets one for the project of the working
 directory and `loom project unset <key>` gives it back to this table. See
 [Per-project settings](#per-project-settings). `token_ceiling`, `queue_limit`,
-`attention_limit` and the sources are daemon-wide and need this file and a restart.
+`attention_limit` and a source's `bots`, `account` and `interval_s` are daemon-wide and need this file and a restart. A project can also hold its own GitHub source switch, allow list and rule presets from its page (`github`, `github_allow` and `presets` of `projects.set_settings`), over the file's `[[project.source]]` and `[[project.rule]]`.
 
 The keys change a project's limits, what the host does with a worker's finished work, and
 where else work can come from. The composer is always a source. `[[project.source]]` and
@@ -664,7 +664,7 @@ whether those pull requests merged or closed. It uses no webhook and no GraphQL.
 pass only records the present as its read position, so a project that starts watching does
 not take in the repository's history. A rate limit (`retry-after`, or an exhausted
 `x-ratelimit-remaining` and its reset time) stops the pass and defers the next one to the
-time GitHub names.
+time GitHub names. Each stream and check-run read also sends the `ETag` of its last page, and a 304 changes nothing and costs no allowance.
 
 Every field of what GitHub returns is untrusted text. A person's comment becomes work only
 through the gate: the owner is never a sender that comes from GitHub; an `allow` login is a
