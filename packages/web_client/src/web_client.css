@@ -754,7 +754,7 @@
   .brief-steps{margin:0;padding:0;list-style:none;font:12px/1.7 var(--font-mono);color:var(--color-fg-quiet);}
   .brief-steps li{display:flex;gap:8px;align-items:baseline;flex-wrap:nowrap;min-width:0;}
   .brief-steps li > *{flex:none;}
-  .brief-steps li > .brief-tool{flex:0 1 auto;min-width:0;max-width:16em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg);font-weight:700;}
+  .brief-steps li > .brief-tool{flex:0 0 auto;max-width:16em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg);font-weight:700;}
   .brief-steps li > .brief-words{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .brief-ok{color:var(--color-fg-quiet);}
   .brief-bad{color:var(--color-danger-text);}

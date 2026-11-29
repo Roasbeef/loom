@@ -301,3 +301,19 @@ pub fn the_evolution_pane_has_hairlines_and_tints_and_no_bars_or_shadows_test() 
     && !string.contains(rule, "border-inline-start")
   })
 }
+
+// A step line gives way in its words and nowhere else. The tool name is a
+// bold fixed-width label that must read whole, so it may not shrink; only the
+// words column is cut with an ellipsis when a long command crowds the line.
+pub fn a_step_lines_tool_never_shrinks_and_its_words_do_test() {
+  let css = stylesheet()
+  let assert Ok(#(_, after)) = string.split_once(css, ".brief-tool{")
+  let assert Ok(#(tool, _)) = string.split_once(after, "}")
+  assert string.contains(tool, "flex:0 0 auto")
+  assert !string.contains(tool, "flex-shrink:1")
+  assert !string.contains(tool, "min-width:0")
+  let assert Ok(#(_, after)) = string.split_once(css, ".brief-words{")
+  let assert Ok(#(words, _)) = string.split_once(after, "}")
+  assert string.contains(words, "text-overflow:ellipsis")
+  assert string.contains(words, "min-width:0")
+}
