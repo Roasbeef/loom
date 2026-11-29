@@ -1,6 +1,6 @@
 # Project mode: one agent for a repository, many sessions underneath
 
-Status: **built on draft PR #1164, not merged.** [docs/architecture/project-mode.md](../architecture/project-mode.md) describes the code as it stands. The owner asked on 2026-11-01 for a version
+Status: **on `main` since #1164 (2026-11-02); first-class work tracked on #1167, steps 1 to 4 merged by 2026-11-29.** [docs/architecture/project-mode.md](../architecture/project-mode.md) describes the code as it stands. The owner asked on 2026-11-01 for a version
 of DeepSeek's [Super-agent design](https://github.com/deepseek-ai/dsh-superagent-prototype)
 as a default mode of Loom, and said to aim higher than the prototype. The owner
 accepted the five decisions in [section 2](#2-decisions-already-made). The wire and
