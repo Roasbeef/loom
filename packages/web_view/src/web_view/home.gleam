@@ -804,7 +804,7 @@ pub type Elsewhere {
 /// What the daemon lets the owner's page do with its projects
 /// (protocol-change/106). Each function returns at once and answers from the
 /// daemon's own task, which is a weft run that dies with the page, and the answer
-/// arrives as `BoardsRead`, `TicketRead` or `AnswerSettled`.
+/// arrives as `BoardsRead`, `TicketThreadRead` or `TicketActSettled`.
 pub type Projects {
   Projects(
     /// Starts the read of every project's first board page. It is asked after
@@ -1296,25 +1296,6 @@ pub opaque type Model {
   )
 }
 
-/// A ticket the centre is showing: where it is, what the last read of it said,
-/// and where its answer stands.
-pub type OpenTicket {
-  OpenTicket(
-    /// The project's id, a value of a board the page holds.
-    project: String,
-    /// The ticket's id, a value of that board.
-    ticket: String,
-    /// The last read of the ticket; none until one has answered.
-    detail: Option(board.Detail),
-    /// Whether an answer is out.
-    asking: projects_view.Asking,
-    /// What the page last said about the answer.
-    notice: Option(projects_view.Note),
-    /// How many answers have been recorded, which keys the answer box.
-    answered: Int,
-  )
-}
-
 /// Whether the page has decided its centre. The decision is made once per page
 /// load, when the last read of the first round has answered (`landing_rule`):
 /// the inbox when anything across the round's reads waits or runs, the composer
@@ -1377,12 +1358,10 @@ pub type Suggestion {
 /// not moved (rename, move, delete, the remembered folders, the other
 /// orchestrators' sessions).
 pub type Pane {
-  /// A ticket of a project (`view/projects`): why it was allowed, its question
-  /// with an answer box, and a link to the worker's session.
-  Ticketed(ticket: OpenTicket)
-
-  /// One project's page (`view/project_page`): its router and what the router
-  /// decided, a composer for a request, its tickets by stage and its settings.
+  /// One project's page (`view/project_page`): two panes, the router, the
+  /// request box and the tickets by stage on the left, and on the right one of
+  /// the selected ticket (the inbox's own ticket pane, over `Model.ticket`), the
+  /// router's activity or the project's settings.
   Projected(page: project_page.Page)
 
   /// The owner is making a project (`view/project_create`): a folder, the
@@ -1729,29 +1708,19 @@ pub type Msg {
   /// handler carries it, so a browser cannot put a ticket on the page.
   BoardsRead(serial: Int, read: feed.Read)
 
-  /// A ticket's button was pressed: show its page. The project and the ticket are
-  /// the board's, fixed when the tree was drawn, and the page honours the press
-  /// only for a pair it holds.
-  OpeningTicket(project: String, ticket: String)
+  /// A ticket's row in the Projects folder was pressed: show its project's page
+  /// with the ticket selected. The project and the ticket are the board's, fixed
+  /// when the tree was drawn, and the page honours the press only for a pair it
+  /// holds.
+  ProjectTicketOpened(project: String, ticket: String)
 
-  /// A read of the open ticket arrived. It is the effect's own message.
-  TicketRead(project: String, ticket: String, read: feed.TicketRead)
+  /// A link in the project page's left pane chose what the right pane shows. A
+  /// ticket's id is the board's, fixed when the tree was drawn.
+  ProjectPaneChosen(chosen: project_page.Right)
 
-  /// The ticket page's Back button was pressed.
-  ClosingTicket
-
-  /// The answer form was submitted: the question's sequence number the form was
-  /// drawn with, and the one text field the browser supplies.
-  Answering(seq: Int, text: String)
-
-  /// The daemon answered an answer. It is the effect's own message.
-  AnswerSettled(project: String, ticket: String, answer: feed.Answer)
-
-  /// The ticket page's "Close ticket" was pressed: the owner accepts the work.
-  ClosingWork
-
-  /// The daemon's word on a close. It is the effect's own message.
-  CloseSettled(project: String, ticket: String, closing: feed.Closing)
+  /// The project page's right pane's Back was pressed on a phone: show the left
+  /// pane again.
+  ProjectListShown
 
   /// The Projects section's "New project" was pressed: show the page that makes
   /// one. Only a page that holds the projects capability at the owner's ceiling
@@ -3652,109 +3621,72 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         True, None, _ | False, None, _ -> #(model, effect.none())
       }
 
-    // A ticket's button opens its page, on a page that lists projects and only
-    // for a pair the page holds. A press for a pair a read has since removed
-    // opens nothing.
-    OpeningTicket(project:, ticket:) ->
-      case
-        model.start.projects,
-        model.status,
-        feed.find(model.boards, project, ticket)
-      {
-        Some(_), Connected, Ok(_) ->
-          reading_ticket(
-            Model(
-              ..model,
-              pane: Ticketed(OpenTicket(
-                project:,
-                ticket:,
-                detail: None,
-                asking: projects_view.Ready,
-                notice: None,
-                answered: 0,
-              )),
-              note: None,
-            ),
-            project,
-            ticket,
-          )
-        Some(_), Connected, Error(Nil)
-        | Some(_), Connecting, _
-        | Some(_), Ended(_), _
-        | None, _, _
-        -> #(model, effect.none())
+    // A ticket row of the Projects folder opens its project's page with the
+    // ticket selected, for a pair the last board read holds. A press for a pair a
+    // read has since removed opens nothing.
+    ProjectTicketOpened(project:, ticket:) ->
+      case feed.find(model.boards, project, ticket) {
+        Ok(_) -> {
+          let #(opened, reading) = update(model, ProjectOpened(project))
+
+          // The page opened only if the press was honoured, and then it takes
+          // the ticket's choice as a press on the left pane's row would.
+          case opened.pane {
+            Projected(_) -> {
+              let #(chosen, choosing) =
+                update(opened, ProjectPaneChosen(project_page.Ticket(ticket)))
+
+              #(chosen, effect.batch([reading, choosing]))
+            }
+            _ -> #(opened, reading)
+          }
+        }
+        Error(Nil) -> #(model, effect.none())
       }
 
-    // A ticket read keeps its detail for the page that asked, and a ticket the
-    // project no longer holds sends the person back to where they came from.
-    TicketRead(project:, ticket:, read:) ->
+    // A link of the left pane chooses the right pane. A ticket is chosen only
+    // when the page's project holds it, and then its thread is opened through the
+    // inbox's own ticket state and read; any other choice closes the thread.
+    ProjectPaneChosen(chosen:) ->
+      case model.pane, chosen {
+        Projected(page), project_page.Ticket(ticket) ->
+          case feed.find(model.boards, page.project, ticket) {
+            Ok(_) -> {
+              let key = ticket_rule.Key(page.project, ticket)
+
+              reading_ticket_thread(
+                Model(
+                  ..model,
+                  pane: Projected(project_page.choose(page, chosen)),
+                  item: item_pane.closed(),
+                  opened: set.insert(model.opened, ticket_rule.opened_key(key)),
+                  ticket: Some(thread_reopened(model.ticket, key)),
+                ),
+                key,
+              )
+            }
+            Error(Nil) -> #(model, effect.none())
+          }
+        Projected(page), project_page.Activity
+        | Projected(page), project_page.Settings
+        -> #(
+          Model(
+            ..model,
+            pane: Projected(project_page.choose(page, chosen)),
+            ticket: None,
+          ),
+          effect.none(),
+        )
+        _, _ -> #(model, effect.none())
+      }
+
+    ProjectListShown ->
       case model.pane {
-        Ticketed(open) if open.project == project && open.ticket == ticket ->
-          ticket_heard(model, open, read)
-        Ticketed(_)
-        | ProjectCreating(_)
-        | Projected(_)
-        | GettingStarted
-        | NewSession
-        | SessionList
-        | Relayed(_) -> #(model, effect.none())
-      }
-
-    ClosingTicket -> #(Model(..model, pane: resting_pane(model)), effect.none())
-
-    // The form sends the sequence number it was drawn with and the text. An
-    // empty answer asks nothing, an answer past the box's limit is refused here
-    // in words, and a page already sending one asks nothing. The sequence number
-    // is not checked against the page's current question, because the daemon is
-    // the authority: an answer to a question that has since changed is refused
-    // there and the page says so.
-    Answering(seq:, text:) ->
-      case model.pane, model.start.projects, model.status {
-        Ticketed(open), Some(Projects(answer:, ..)), Connected ->
-          answering(model, open, answer, seq, text)
-        Ticketed(_), Some(_), Connecting
-        | Ticketed(_), Some(_), Ended(_)
-        | Ticketed(_), None, _
-        | ProjectCreating(_), _, _
-        | Projected(_), _, _
-        | GettingStarted, _, _
-        | NewSession, _, _
-        | SessionList, _, _
-        | Relayed(_), _, _
-        -> #(model, effect.none())
-      }
-
-    // The close button asks the daemon once, and the box is busy until it
-    // answers. Only a connected page with the capability asks.
-    ClosingWork ->
-      case model.pane, model.start.projects, model.status {
-        Ticketed(open), Some(Projects(close:, ..)), Connected ->
-          closing(model, open, close)
-        Ticketed(_), Some(_), Connecting
-        | Ticketed(_), Some(_), Ended(_)
-        | Ticketed(_), None, _
-        | ProjectCreating(_), _, _
-        | Projected(_), _, _
-        | GettingStarted, _, _
-        | NewSession, _, _
-        | SessionList, _, _
-        | Relayed(_), _, _
-        -> #(model, effect.none())
-      }
-
-    // The daemon's word on a close, and then the read that shows the ticket as
-    // it now stands.
-    CloseSettled(project:, ticket:, closing:) ->
-      case model.pane {
-        Ticketed(open) if open.project == project && open.ticket == ticket ->
-          close_settled(model, open, closing)
-        Ticketed(_)
-        | ProjectCreating(_)
-        | Projected(_)
-        | GettingStarted
-        | NewSession
-        | SessionList
-        | Relayed(_) -> #(model, effect.none())
+        Projected(page) -> #(
+          Model(..model, pane: Projected(project_page.list_shown(page))),
+          effect.none(),
+        )
+        _ -> #(model, effect.none())
       }
 
     // The page that makes a project opens only for the owner's operating page,
@@ -3789,7 +3721,6 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         | ProjectCreating(_), Some(_), Ended(_)
         | ProjectCreating(_), None, _
         | GettingStarted, _, _
-        | Ticketed(_), _, _
         | Projected(_), _, _
         | NewSession, _, _
         | SessionList, _, _
@@ -3812,12 +3743,10 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           ),
           effect.none(),
         )
-        Ticketed(_)
-        | Projected(_)
-        | GettingStarted
-        | NewSession
-        | SessionList
-        | Relayed(_) -> #(model, effect.none())
+        Projected(_) | GettingStarted | NewSession | SessionList | Relayed(_) -> #(
+          model,
+          effect.none(),
+        )
       }
 
     // The owner pressed Create. The daemon is asked once: the step that waits
@@ -3830,7 +3759,6 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         | ProjectCreating(_), Some(_), Ended(_)
         | ProjectCreating(_), None, _
         | GettingStarted, _, _
-        | Ticketed(_), _, _
         | Projected(_), _, _
         | NewSession, _, _
         | SessionList, _, _
@@ -3854,12 +3782,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
               )),
             ),
           )
-        Ticketed(_)
-        | Projected(_)
-        | GettingStarted
-        | NewSession
-        | SessionList
-        | Relayed(_) ->
+        Projected(_) | GettingStarted | NewSession | SessionList | Relayed(_) ->
           // The owner left the page while the daemon worked, and a project it
           // made is still to be listed, so the boards are read all the same.
           case made {
@@ -3872,7 +3795,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
       }
 
     ProjectCreationClosed ->
-      reading_boards(Model(..model, pane: resting_pane(model)))
+      reading_boards(Model(..model, pane: resting_pane(model), ticket: None))
 
     // A project's page opens for a project the page holds, on a connected page
     // with the capability. It reads the settings now and the boards with them.
@@ -3887,6 +3810,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
             Model(
               ..model,
               pane: Projected(project_page.open(project, model.start.now())),
+              ticket: None,
               note: None,
             ),
             project,
@@ -3911,7 +3835,6 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         Projected(_)
         | ProjectCreating(_)
         | GettingStarted
-        | Ticketed(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
@@ -3943,7 +3866,6 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         )
         ProjectCreating(_)
         | GettingStarted
-        | Ticketed(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
@@ -3957,7 +3879,6 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         )
         ProjectCreating(_)
         | GettingStarted
-        | Ticketed(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
@@ -3977,7 +3898,6 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         Projected(_)
         | ProjectCreating(_)
         | GettingStarted
-        | Ticketed(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
@@ -4012,7 +3932,6 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         Projected(_)
         | ProjectCreating(_)
         | GettingStarted
-        | Ticketed(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
@@ -4048,7 +3967,6 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         | Projected(_), None, _
         | ProjectCreating(_), _, _
         | GettingStarted, _, _
-        | Ticketed(_), _, _
         | NewSession, _, _
         | SessionList, _, _
         | Relayed(_), _, _
@@ -4067,14 +3985,13 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         Projected(_)
         | ProjectCreating(_)
         | GettingStarted
-        | Ticketed(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
       }
 
     ProjectPageClosed ->
-      reading_boards(Model(..model, pane: resting_pane(model)))
+      reading_boards(Model(..model, pane: resting_pane(model), ticket: None))
 
     // The checklist opens for any page that lists projects or sessions, because
     // it only reads what the page holds. Its one button, New project, still goes
@@ -4103,22 +4020,6 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
     )
 
     SuggestionDeclined -> #(Model(..model, suggestion: Declined), effect.none())
-
-    // The daemon's word on an answer. A recorded one leaves an empty box, and a
-    // refusal keeps the text and says why in words. Either way the ticket is read
-    // again, so the page shows the question the daemon now has.
-    AnswerSettled(project:, ticket:, answer:) ->
-      case model.pane {
-        Ticketed(open) if open.project == project && open.ticket == ticket ->
-          settled(model, open, answer)
-        Ticketed(_)
-        | ProjectCreating(_)
-        | Projected(_)
-        | GettingStarted
-        | NewSession
-        | SessionList
-        | Relayed(_) -> #(model, effect.none())
-      }
 
     // The first pages of the other orchestrators. An answer a newer read
     // overtook is dropped, and so is one for a page that lists none; a read that
@@ -5623,7 +5524,6 @@ fn relay_reading(
     }
     Some(_), NewSession
     | Some(_), SessionList
-    | Some(_), Ticketed(_)
     | Some(_), ProjectCreating(_)
     | Some(_), Projected(_)
     | Some(_), GettingStarted
@@ -5660,7 +5560,6 @@ fn relay_heard(model: Model, read: relayed.Read) -> Model {
       )
     NewSession
     | SessionList
-    | Ticketed(_)
     | ProjectCreating(_)
     | Projected(_)
     | GettingStarted -> model
@@ -5725,7 +5624,6 @@ fn relay_after(
       relay_reading(Model(..model, pane: Relayed(apply(state))), RelayAnswered)
     NewSession
     | SessionList
-    | Ticketed(_)
     | ProjectCreating(_)
     | Projected(_)
     | GettingStarted -> #(model, effect.none())
@@ -6022,96 +5920,23 @@ fn boards_heard(
       // that moved elsewhere costs the open page nothing. The same holds for
       // the inbox's ticket thread.
       case model.pane, model.ticket {
-        Ticketed(open), _ ->
-          case ticket_is_stale(boards, open) {
-            True -> reading_ticket(model, open.project, open.ticket)
-            False -> #(model, effect.none())
-          }
         NewSession, Some(opened)
         | SessionList, Some(opened)
         | Relayed(_), Some(opened)
+        | Projected(_), Some(opened)
         ->
           case ticket_rule.stale(opened, boards) {
             True -> reading_ticket_thread(model, opened.key)
             False -> #(model, effect.none())
           }
-        ProjectCreating(_), _ | Projected(_), _ -> #(model, effect.none())
-        GettingStarted, _ -> #(model, effect.none())
-        NewSession, None | SessionList, None | Relayed(_), None -> #(
-          model,
-          effect.none(),
-        )
+        ProjectCreating(_), _ | GettingStarted, _ -> #(model, effect.none())
+        NewSession, None
+        | SessionList, None
+        | Relayed(_), None
+        | Projected(_), None
+        -> #(model, effect.none())
       }
     }
-  }
-}
-
-/// Whether the open ticket's detail is missing or older than its project's board.
-fn ticket_is_stale(boards: List(feed.Loaded), open: OpenTicket) -> Bool {
-  case open.detail {
-    None -> True
-    Some(detail) ->
-      case list.find(boards, fn(each) { each.id == open.project }) {
-        Ok(feed.Loaded(board: Some(held), ..)) ->
-          detail.revision < held.revision
-        Ok(feed.Loaded(board: None, ..)) | Error(Nil) -> False
-      }
-  }
-}
-
-/// Starts the read of one ticket from the daemon's own task.
-fn reading_ticket(
-  model: Model,
-  project: String,
-  ticket: String,
-) -> #(Model, Effect(Msg)) {
-  case model.start.projects {
-    Some(Projects(ticket: read, ..)) -> #(model, {
-      use dispatch <- effect.from
-      read(project, ticket, fn(heard) {
-        dispatch(TicketRead(project, ticket, heard))
-      })
-    })
-    None -> #(model, effect.none())
-  }
-}
-
-/// What a ticket read changes on the open page.
-fn ticket_heard(
-  model: Model,
-  open: OpenTicket,
-  read: feed.TicketRead,
-) -> #(Model, Effect(Msg)) {
-  case read {
-    feed.TicketHeard(detail: document) ->
-      case board.decode_detail(document) {
-        Ok(detail) -> #(
-          Model(
-            ..model,
-            pane: Ticketed(OpenTicket(..open, detail: Some(detail))),
-          ),
-          effect.none(),
-        )
-        Error(_) -> #(
-          Model(
-            ..model,
-            pane: Ticketed(
-              OpenTicket(
-                ..open,
-                notice: Some(projects_view.Refusal(
-                  "This ticket could not be read.",
-                )),
-              ),
-            ),
-          ),
-          effect.none(),
-        )
-      }
-    feed.TicketGone -> #(
-      Model(..model, pane: resting_pane(model)),
-      effect.none(),
-    )
-    feed.TicketUnread -> #(model, effect.none())
   }
 }
 
@@ -6121,11 +5946,8 @@ fn ticket_heard(
 /// own way back does.
 fn inbox_pane(model: Model) -> Pane {
   case model.pane {
-    Ticketed(_)
-    | Relayed(_)
-    | ProjectCreating(_)
-    | Projected(_)
-    | GettingStarted -> resting_pane(model)
+    Relayed(_) | ProjectCreating(_) | Projected(_) | GettingStarted ->
+      resting_pane(model)
     NewSession | SessionList -> model.pane
   }
 }
@@ -6136,55 +5958,6 @@ fn resting_pane(model: Model) -> Pane {
   case model.start.create {
     Some(_) -> NewSession
     None -> SessionList
-  }
-}
-
-/// Sends an answer, or says why it will not be sent.
-fn answering(
-  model: Model,
-  open: OpenTicket,
-  answer: fn(String, String, Int, String, fn(feed.Answer) -> Nil) -> Nil,
-  seq: Int,
-  text: String,
-) -> #(Model, Effect(Msg)) {
-  // Only an idle box with something in it, within the limit, asks the daemon.
-  case
-    open.asking,
-    string.trim(text),
-    string.length(text) > projects_view.answer_limit
-  {
-    projects_view.Sending, _, _ | projects_view.Ready, "", _ -> #(
-      model,
-      effect.none(),
-    )
-    projects_view.Ready, _, True -> #(
-      Model(
-        ..model,
-        pane: Ticketed(
-          OpenTicket(
-            ..open,
-            notice: Some(projects_view.Refusal(
-              "That answer is longer than the box allows.",
-            )),
-          ),
-        ),
-      ),
-      effect.none(),
-    )
-    projects_view.Ready, _, False -> #(
-      Model(
-        ..model,
-        pane: Ticketed(
-          OpenTicket(..open, asking: projects_view.Sending, notice: None),
-        ),
-      ),
-      {
-        use dispatch <- effect.from
-        answer(open.project, open.ticket, seq, text, fn(outcome) {
-          dispatch(AnswerSettled(open.project, open.ticket, outcome))
-        })
-      },
-    )
   }
 }
 
@@ -6215,7 +5988,7 @@ fn project_governing(
     Projected(page), Some(Projects(govern:, ..)), Connected ->
       case page.composing, may_send(page, request) {
         project_page.Ready, True -> #(
-          Model(..model, pane: Projected(project_page.governing(page))),
+          Model(..model, pane: Projected(project_page.governing(page, request))),
           {
             use dispatch <- effect.from
             govern(page.project, request, fn(answer) {
@@ -6233,7 +6006,6 @@ fn project_governing(
     | Projected(_), None, _
     | ProjectCreating(_), _, _
     | GettingStarted, _, _
-    | Ticketed(_), _, _
     | NewSession, _, _
     | SessionList, _, _
     | Relayed(_), _, _
@@ -6311,7 +6083,6 @@ fn project_settings_sending(
     | Projected(_), None, _
     | ProjectCreating(_), _, _
     | GettingStarted, _, _
-    | Ticketed(_), _, _
     | NewSession, _, _
     | SessionList, _, _
     | Relayed(_), _, _
@@ -6383,92 +6154,6 @@ fn project_folder_choices(model: Model) -> List(String) {
 
   composer.folders_offered(listing.entries(model.groups), model.recent)
   |> list.filter(fn(path) { !list.contains(held, path) })
-}
-
-/// Sends a close, unless one is already out.
-fn closing(
-  model: Model,
-  open: OpenTicket,
-  close: fn(String, String, fn(feed.Closing) -> Nil) -> Nil,
-) -> #(Model, Effect(Msg)) {
-  // A page already closing asks nothing more.
-  case open.asking {
-    projects_view.Sending -> #(model, effect.none())
-    projects_view.Ready -> #(
-      Model(
-        ..model,
-        pane: Ticketed(
-          OpenTicket(..open, asking: projects_view.Sending, notice: None),
-        ),
-      ),
-      {
-        use dispatch <- effect.from
-        close(open.project, open.ticket, fn(outcome) {
-          dispatch(CloseSettled(open.project, open.ticket, outcome))
-        })
-      },
-    )
-  }
-}
-
-/// What the daemon's word on a close changes, and the read that follows it.
-fn close_settled(
-  model: Model,
-  open: OpenTicket,
-  closing: feed.Closing,
-) -> #(Model, Effect(Msg)) {
-  // Either way the daemon has judged the close, so the page is ready again.
-  let next = case closing {
-    feed.Closed ->
-      OpenTicket(
-        ..open,
-        asking: projects_view.Ready,
-        notice: Some(projects_view.Told("Ticket closed.")),
-      )
-    feed.NotClosed(code:) ->
-      OpenTicket(
-        ..open,
-        asking: projects_view.Ready,
-        notice: Some(projects_view.Refusal(board.close_refusal_words(code))),
-      )
-  }
-
-  reading_ticket(
-    Model(..model, pane: Ticketed(next)),
-    open.project,
-    open.ticket,
-  )
-}
-
-/// What the daemon's word on an answer changes, and the read that follows it.
-fn settled(
-  model: Model,
-  open: OpenTicket,
-  answer: feed.Answer,
-) -> #(Model, Effect(Msg)) {
-  // A recorded answer leaves an empty box and a refused one keeps the text, and
-  // both leave the box ready for the next, since the daemon has judged this one.
-  let next = case answer {
-    feed.Recorded ->
-      OpenTicket(
-        ..open,
-        asking: projects_view.Ready,
-        notice: Some(projects_view.Told("Answer queued for the worker.")),
-        answered: open.answered + 1,
-      )
-    feed.Refused(code:) ->
-      OpenTicket(
-        ..open,
-        asking: projects_view.Ready,
-        notice: Some(projects_view.Refusal(board.answer_refusal_words(code))),
-      )
-  }
-
-  reading_ticket(
-    Model(..model, pane: Ticketed(next)),
-    open.project,
-    open.ticket,
-  )
 }
 
 // Arms the timer for the next read, when the runtime has made it.
@@ -6723,7 +6408,6 @@ pub fn view(model: Model) -> Element(Msg) {
         NewSession, True | SessionList, True -> "Inbox"
         NewSession, False -> "New session"
         SessionList, False -> "Sessions"
-        Ticketed(_), _ -> "Ticket"
         ProjectCreating(_), _ -> "New project"
         Projected(_), _ -> "Project"
         GettingStarted, _ -> "Get started"
@@ -6787,7 +6471,6 @@ fn centre_head(model: Model) -> Element(Msg) {
   case model.pane {
     NewSession
     | Relayed(_)
-    | Ticketed(_)
     | ProjectCreating(_)
     | Projected(_)
     | GettingStarted -> element.none()
@@ -6823,7 +6506,7 @@ fn projects_offer(model: Model) -> projects_view.Offer(Msg) {
       projects_view.Shown(
         projects: model.boards,
         now: model.now,
-        open: OpeningTicket,
+        open: ProjectTicketOpened,
         open_project: ProjectOpened,
         create: Some(ProjectCreationOpened),
       )
@@ -6840,7 +6523,8 @@ fn project_page_view_of(model: Model, page: project_page.Page) -> Element(Msg) {
         page:,
         loaded:,
         now: model.now,
-        open_ticket: fn(ticket) { OpeningTicket(page.project, ticket) },
+        choose: ProjectPaneChosen,
+        ticket: project_ticket_pane(model, page),
         open_router: worker_press(model, loaded.router_session),
         request: ProjectRequested,
         save: ProjectSettingsSaved,
@@ -6850,6 +6534,7 @@ fn project_page_view_of(model: Model, page: project_page.Page) -> Element(Msg) {
         verdict_ask: ProjectVerdictAsked,
         verdict_keep: ProjectVerdictKept,
         back: ProjectPageClosed,
+        list_shown: ProjectListShown,
       ))
     Error(Nil) ->
       html.p([attribute.class("home-empty")], [
@@ -6863,64 +6548,6 @@ fn project_page_view_of(model: Model, page: project_page.Page) -> Element(Msg) {
           [html.text("Back")],
         ),
       ])
-  }
-}
-
-/// The open ticket's page, with the press that opens its worker's session when
-/// the page holds that session's row.
-fn ticket_page(model: Model, open: OpenTicket) -> Element(Msg) {
-  let held = feed.find(model.boards, open.project, open.ticket)
-
-  // The ticket read is newer than the board's row for it, so it wins when it has
-  // answered; before that the board's row draws the page.
-  let current = case open.detail, held {
-    Some(detail), _ -> Ok(detail.ticket)
-    None, Ok(found) -> Ok(found)
-    None, Error(Nil) -> Error(Nil)
-  }
-
-  // A ticket neither source holds is not drawn as a page; the person is told and
-  // offered the way back.
-  case current {
-    Error(Nil) ->
-      html.p([attribute.class("home-empty")], [
-        html.text("This ticket is not on the board."),
-        html.button(
-          [
-            attribute.type_("button"),
-            attribute.class("home-new"),
-            event.on_click(ClosingTicket),
-          ],
-          [html.text("Back")],
-        ),
-      ])
-    Ok(ticket) ->
-      projects_view.ticket_page(projects_view.Page(
-        ticket:,
-        detail: open.detail,
-        now: model.now,
-        asking: open.asking,
-        notice: open.notice,
-        answered: open.answered,
-        back: ClosingTicket,
-        answer: Answering,
-        close: closable(ticket, model),
-        worker: option.then(ticket.session, worker_press(model, _)),
-      ))
-  }
-}
-
-/// The press that closes a ticket, when the page may ask the daemon and the
-/// daemon lists a close for the ticket. The daemon's list is the engine's own
-/// rule, so no button could only be refused.
-fn closable(ticket: board.Ticket, model: Model) -> Option(Msg) {
-  case
-    board.offers(ticket, board.CanClose),
-    model.start.projects,
-    model.start.ceiling
-  {
-    True, Some(_), OperatorCeiling -> Some(ClosingWork)
-    True, Some(_), ObserverCeiling | True, None, _ | False, _, _ -> None
   }
 }
 
@@ -7253,8 +6880,7 @@ fn settled_selection(model: Model) -> Selection {
 fn landed_inbox(model: Model) -> Bool {
   case model.pane, model.centre_choice {
     NewSession, Decided(InboxCentre) | SessionList, Decided(InboxCentre) -> True
-    Ticketed(_), _
-    | ProjectCreating(_), _
+    ProjectCreating(_), _
     | Projected(_), _
     | GettingStarted, _
     | Relayed(_), _
@@ -8074,7 +7700,6 @@ fn ticketed(
   shown: Option(#(ticket_rule.Opened, board.Ticket)),
 ) -> inbox_view.Threads(Msg) {
   let selected = option.map(model.ticket, fn(opened) { opened.key })
-  let standing = ticket_standing(model)
 
   inbox_view.Threads(
     ..held,
@@ -8086,6 +7711,7 @@ fn ticketed(
           model.now,
           selected,
           model.opened,
+          worker_name(model, each.ticket),
           TicketThreadPicked,
         )
       },
@@ -8098,30 +7724,107 @@ fn ticketed(
           model.now,
           selected,
           model.opened,
+          worker_name(model, each.ticket),
           TicketThreadPicked,
         )
       },
     ),
     pane: case shown {
       Some(#(opened, ticket)) ->
-        Some(
-          ticket_thread.pane(ticket_thread.Offer(
-            now: model.now,
-            opened:,
-            ticket:,
-            standing:,
-            controls: ticket_rule.controls(ticket, standing),
-            press: TicketControlPressed,
-            answer: TicketAnswerSent,
-            confirm: TicketActConfirmed,
-            keep: TicketActKept,
-            back: InboxClosed,
-            check: None,
-          )),
-        )
+        Some(ticket_pane(
+          model,
+          opened,
+          ticket,
+          InboxClosed,
+          inbox_parts.ByPress,
+          "‹ Inbox",
+        ))
       None -> held.pane
     },
   )
+}
+
+/// The one view of a ticket, for the inbox's reading pane and the project page's
+/// right-hand pane alike. Only the press of its back control differs, because
+/// each page returns to its own list.
+fn ticket_pane(
+  model: Model,
+  opened: ticket_rule.Opened,
+  ticket: board.Ticket,
+  back: Msg,
+  opening: inbox_parts.Opening,
+  back_words: String,
+) -> Element(Msg) {
+  let standing = ticket_standing(model)
+
+  ticket_thread.pane(ticket_thread.Offer(
+    now: model.now,
+    opened:,
+    ticket:,
+    standing:,
+    controls: ticket_rule.controls(ticket, standing),
+    press: TicketControlPressed,
+    answer: TicketAnswerSent,
+    confirm: TicketActConfirmed,
+    keep: TicketActKept,
+    back:,
+    worker: worker_name(model, ticket),
+    opening:,
+    back_words:,
+    open_worker: option.then(ticket.session, worker_press(model, _)),
+  ))
+}
+
+/// The name of a ticket's worker session, when the page lists the session. A
+/// project's workers are machinery the list leaves out, and the machinery's rows
+/// carry the daemon's name for them.
+fn worker_name(model: Model, ticket: board.Ticket) -> Option(String) {
+  case ticket.session {
+    Some(session) ->
+      list.append(listing.entries(model.groups), model.machinery)
+      |> list.find(fn(entry) { entry.id == session })
+      |> result.map(sessions.label)
+      |> result.try(fn(name) {
+        // A project's worker session is named for its ticket, and a title that
+        // says its own name twice says nothing of the worker.
+        case name == board.title_words(ticket) {
+          True -> Error(Nil)
+          False -> Ok(name)
+        }
+      })
+      |> option.from_result
+    None -> None
+  }
+}
+
+/// The right pane of the project page when it holds a ticket: the shared ticket
+/// pane for the thread the page opened, and a sentence when the board no longer
+/// holds the ticket or the thread was not read.
+fn project_ticket_pane(
+  model: Model,
+  shown: project_page.Page,
+) -> Option(Element(Msg)) {
+  let project = shown.project
+
+  // The pane is drawn only for the thread whose key is the page's selection; a
+  // selection with no thread, such as a ticket the board dropped, has none.
+  case shown.right, open_ticket(model) {
+    project_page.Ticket(ticket:), Some(#(opened, found))
+      if opened.key == ticket_rule.Key(project, ticket)
+    ->
+      Some(ticket_pane(
+        model,
+        opened,
+        found,
+        ProjectListShown,
+        project_page_view.opening(shown),
+        "‹ Project",
+      ))
+    project_page.Ticket(_), _
+    | project_page.Activity, _
+    | project_page.Settings, _
+    -> None
+  }
 }
 
 /// The inbox, drawn from the page's reports. Its buttons send messages the home
@@ -8889,7 +8592,6 @@ fn inbox_return(model: Model) -> Option(Msg) {
     NewSession, False, True | SessionList, False, True -> Some(ShowingInbox)
     NewSession, _, _
     | SessionList, _, _
-    | Ticketed(_), _, _
     | ProjectCreating(_), _, _
     | Projected(_), _, _
     | GettingStarted, _, _
@@ -8964,7 +8666,6 @@ fn get_started_page(model: Model) -> Element(Msg) {
 fn centre_pane(model: Model) -> Element(Msg) {
   case model.pane, model.start.create {
     NewSession, Some(_) -> new_session.view(new_pane(model))
-    Ticketed(open), _ -> ticket_page(model, open)
     Projected(page), _ -> project_page_view_of(model, page)
     GettingStarted, _ -> get_started_page(model)
     ProjectCreating(creation), _ ->

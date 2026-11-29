@@ -79,6 +79,30 @@ fn ticket(
   ])
 }
 
+// The same ticket with a failed check the daemon classified as the code's, with
+// its output.
+fn with_check(row: json.JsonValue) -> json.JsonValue {
+  case row {
+    json.Object(fields) ->
+      json.Object(
+        list.append(fields, [
+          #(
+            "check",
+            json.Object([
+              #("commit", json.String("0123456789abcdef")),
+              #("outcome", json.String("failed")),
+              #("command", json.String("make lint")),
+              #("output", json.String("exit status 2\nR11: <b>welded</b>")),
+              #("cause", json.String("test")),
+              #("handling", json.String("person")),
+            ]),
+          ),
+        ]),
+      )
+    other -> other
+  }
+}
+
 fn tickets() -> List(json.JsonValue) {
   [
     ticket(
@@ -88,7 +112,13 @@ fn tickets() -> List(json.JsonValue) {
       ["answer", "close", "stop"],
       Some(7),
     ),
-    ticket("t-check", "person/check", "checks failed", ["retry"], None),
+    with_check(ticket(
+      "t-check",
+      "person/check",
+      "checks failed",
+      ["retry"],
+      None,
+    )),
     ticket(
       "t-pub",
       "person/review",
@@ -326,9 +356,9 @@ pub fn waiting_tickets_are_rows_under_needs_you_test() {
 
   assert string.contains(html, "Needs you")
   assert string.contains(html, "<span class=\"inbox-kind\">Ticket</span>")
-  assert string.contains(html, " · review</span>")
-  assert string.contains(html, "t-check · person/check")
-  assert !string.contains(html, "t-check · check failed")
+  assert string.contains(html, ">review</span>")
+  assert string.contains(html, ">check failed</span>")
+  assert !string.contains(html, "t-check · ")
   assert string.contains(
     html,
     "<span class=\"nm\">Projects</span><span class=\"n\">4</span>",
@@ -336,19 +366,60 @@ pub fn waiting_tickets_are_rows_under_needs_you_test() {
   assert !string.contains(html, "building")
 }
 
-// A failed check keeps the daemon's stage word, person/check, until the owner
-// rules on what the inbox calls it, and the pane draws only what the daemon
-// lists: here a Retry and nothing else, so no Recheck.
+// A failed check is named in words in the eyebrow, never by its raw stage or its
+// id, and the pane draws only what the daemon lists: here a Retry, drawn as the
+// recommended Send back under "Your move", and no Recheck.
 pub fn person_check_is_named_with_only_what_is_listed_test() {
   let #(model, _) = owner(accepting())
   let html = drawn(picked(model, "t-check"))
 
-  assert string.contains(html, "t-check · person/check")
-  assert !string.contains(html, "t-check · check failed")
-  assert string.contains(html, "Retry")
+  assert string.contains(html, ">check failed</span>")
+  assert !string.contains(html, "person/check")
+  assert string.contains(html, "Your move")
+  assert string.contains(html, "inbox-primary")
+  assert string.contains(html, ">Send back<")
   assert !string.contains(html, "Recheck")
   assert !string.contains(html, "Close ticket")
   assert !string.contains(html, "Send answer")
+}
+
+// The inbox and the project page draw one ticket view: the failure is the title,
+// the check's output is escaped text, "Your move" holds the listed controls and
+// the stage is in words, wherever the ticket is opened.
+pub fn the_inbox_and_the_project_page_draw_one_ticket_view_test() {
+  let #(model, _) = owner(accepting())
+  let from_inbox = drawn(picked(model, "t-check"))
+  let from_project =
+    drawn(run(model, home.ProjectTicketOpened("p1", "t-check")))
+
+  list.each(
+    [
+      ">The check failed on the code: make lint<",
+      "The failure is in the code.",
+      "R11: &lt;b&gt;welded&lt;/b&gt;",
+      "inbox-out",
+      "Your move",
+      ">Send back<",
+      ">check failed</span>",
+    ],
+    fn(words) {
+      assert string.contains(from_inbox, words)
+      assert string.contains(from_project, words)
+    },
+  )
+  assert !string.contains(from_inbox, "<b>welded</b>")
+  assert !string.contains(from_project, "<b>welded</b>")
+
+  // The same controls for an answer, too.
+  let ask_inbox = drawn(picked(model, "t-ask"))
+  let ask_project = drawn(run(model, home.ProjectTicketOpened("p1", "t-ask")))
+  list.each(
+    ["Send answer", "Close ticket", ">Stop<", "Your move", "Or message"],
+    fn(words) {
+      assert string.contains(ask_inbox, words)
+      assert string.contains(ask_project, words)
+    },
+  )
 }
 
 // The controls are exactly the daemon's listed actions. The first ticket lists

@@ -76,7 +76,70 @@ pub type Page {
     /// The rule whose live verdict the person has asked for and not yet
     /// confirmed. The confirmation states the number of model calls.
     confirming: Option(String),
+    /// What the right pane shows. It is the page's own, and a refresh of the
+    /// board replaces the tickets and leaves it alone.
+    right: Right,
+    /// Which pane a narrow screen shows.
+    reveal: Reveal,
+    /// What the page last said about a request it posted, drawn under the
+    /// request box. Settings and rules have their own notice.
+    request_note: Option(Note),
+    /// What the daemon last refused of one rule, with the rule's name. It is drawn
+    /// beside that rule and kept until the person acts on that rule again.
+    rule_note: Option(#(String, Note)),
   )
+}
+
+/// What the right pane shows, chosen from the left pane's links.
+pub type Right {
+  /// The ticket whose id the left pane's row carries, drawn by the inbox's own
+  /// ticket pane. A ticket the board no longer holds is drawn as a sentence.
+  Ticket(
+    /// The ticket's id, a value of the project's board.
+    ticket: String,
+  )
+
+  /// What the router decided lately.
+  Activity
+
+  /// The project's settings, its sources and its rules.
+  Settings
+}
+
+/// Which pane is the page on a narrow screen, where the two panes do not fit
+/// side by side. A wide screen shows both whatever this says.
+pub type Reveal {
+  /// The left pane covers the right.
+  ListShown
+
+  /// The right pane covers the left, with its own Back.
+  PaneShown
+}
+
+/// Chooses what the right pane shows, and shows it on a narrow screen.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let page = project_page.choose(project_page.open("p1", 1), project_page.Settings)
+/// assert page.right == project_page.Settings
+/// assert page.reveal == project_page.PaneShown
+/// ```
+pub fn choose(page: Page, right: Right) -> Page {
+  Page(..page, right:, reveal: PaneShown)
+}
+
+/// The right pane's Back on a narrow screen: the left pane again. The choice
+/// the right pane holds is kept.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let page = project_page.choose(project_page.open("p1", 1), project_page.Settings)
+/// assert project_page.list_shown(page).reveal == project_page.ListShown
+/// ```
+pub fn list_shown(page: Page) -> Page {
+  Page(..page, reveal: ListShown)
 }
 
 /// Where the read of the settings stands.
@@ -134,6 +197,10 @@ pub fn open(project: String, opened: Int) -> Page {
     notice: None,
     labels: None,
     confirming: None,
+    right: Activity,
+    reveal: ListShown,
+    request_note: None,
+    rule_note: None,
   )
 }
 
@@ -258,6 +325,22 @@ pub type Publishing {
   PublishOff
 }
 
+/// The change the one publishing button asks for: turning publishing off while the
+/// project publishes, and on otherwise. A project publishes when its `publish`
+/// key holds a word other than `off`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_page.publishing_change(settings) == project_page.PublishOff
+/// ```
+pub fn publishing_change(settings: Settings) -> Publishing {
+  case value_of(settings, "publish") {
+    [] | ["off"] -> PublishOn
+    [_, ..] -> PublishOff
+  }
+}
+
 /// The write that sets publishing, and the URL it names: the one the settings
 /// showed when turning it on, or nothing when the project has no remote, which
 /// the daemon refuses in words.
@@ -310,7 +393,35 @@ pub fn verdict_question(rule: String, labelled: Int) -> String {
 /// assert project_page.verdict_asked(project_page.open("p1", 1), "ci").confirming == Some("ci")
 /// ```
 pub fn verdict_asked(page: Page, rule: String) -> Page {
-  Page(..page, confirming: Some(rule), notice: None)
+  Page(
+    ..page,
+    confirming: Some(rule),
+    notice: None,
+    rule_note: without_note_of(page.rule_note, Some(rule)),
+  )
+}
+
+/// The refusal a page keeps for a rule, less the one for `rule` when the person
+/// acts on that rule. A refusal of another rule stays where it is.
+fn without_note_of(
+  held: Option(#(String, Note)),
+  rule: Option(String),
+) -> Option(#(String, Note)) {
+  case held, rule {
+    Some(#(named, _)), Some(acted) if named == acted -> None
+    Some(_), Some(_) | Some(_), None | None, _ -> held
+  }
+}
+
+/// The rule a governance request is about, when it is about one. A label names a
+/// trigger and not a rule.
+fn rule_of(request: projects.Governance) -> Option(String) {
+  case request {
+    projects.SetMode(rule:, mode: _)
+    | projects.ReadLabels(rule:)
+    | projects.Verdict(rule:) -> Some(rule)
+    projects.Label(trigger: _, judgement: _) -> None
+  }
 }
 
 /// The confirmation was declined.
@@ -320,8 +431,14 @@ pub fn verdict_kept(page: Page) -> Page {
 
 /// A governance request is with the daemon. The page asks nothing more of it
 /// until it answers.
-pub fn governing(page: Page) -> Page {
-  Page(..page, composing: Sending, notice: None, confirming: None)
+pub fn governing(page: Page, request: projects.Governance) -> Page {
+  Page(
+    ..page,
+    composing: Sending,
+    notice: None,
+    confirming: None,
+    rule_note: without_note_of(page.rule_note, rule_of(request)),
+  )
 }
 
 /// The daemon's word on a governance request. A refusal is said in the daemon's
@@ -344,7 +461,10 @@ pub fn governed(
   // A refusal is said as it came; an answer is read by the request it answers.
   case answer {
     projects.GovernDeclined(code: _, words:) ->
-      Page(..settled, notice: Some(Refusal(words)))
+      case rule_of(request) {
+        Some(rule) -> Page(..settled, rule_note: Some(#(rule, Refusal(words))))
+        None -> Page(..settled, notice: Some(Refusal(words)))
+      }
     projects.Governed(body:) ->
       case request {
         projects.SetMode(rule:, mode:) ->
@@ -494,7 +614,9 @@ pub fn settings_settled(page: Page, write: projects.SettingsWrite) -> Page {
           Page(
             ..page,
             composing: Ready,
-            notice: Some(Told("Settings saved. They are read again.")),
+            notice: Some(Told(
+              "Settings saved. The reply could not be read, so the form shows what it held before.",
+            )),
           )
       }
     projects.SettingsDeclined(code: _, words:) ->
@@ -522,12 +644,13 @@ pub fn posting(page: Page, text: String) -> Result(#(Page, String), Page) {
           Error(
             Page(
               ..page,
-              notice: Some(Refusal(
+              request_note: Some(Refusal(
                 "That request is longer than the page sends.",
               )),
             ),
           )
-        False -> Ok(#(Page(..page, composing: Sending, notice: None), trimmed))
+        False ->
+          Ok(#(Page(..page, composing: Sending, request_note: None), trimmed))
       }
   }
 }
@@ -547,10 +670,14 @@ pub fn post_settled(page: Page, posted: projects.Posted) -> Page {
         ..page,
         composing: Ready,
         sent: page.sent + 1,
-        notice: Some(Told("Request sent to the router.")),
+        request_note: Some(Told("Request sent to the router.")),
       )
     projects.NotPosted(code:) ->
-      Page(..page, composing: Ready, notice: Some(Refusal(post_refusal(code))))
+      Page(
+        ..page,
+        composing: Ready,
+        request_note: Some(Refusal(post_refusal(code))),
+      )
   }
 }
 
