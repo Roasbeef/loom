@@ -5,6 +5,7 @@
 //// worker with nothing pending is not, and none of them reaches a list.
 
 import gleam/erlang/process.{type Subject}
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import lustre/effect
@@ -217,4 +218,39 @@ pub fn a_project_session_with_an_ask_or_a_stuck_strand_is_a_thread_test() {
   assert string.contains(html, "Which database?")
   assert string.contains(html, "Worker for ticket t-quiet")
   assert string.contains(html, "Router of")
+}
+
+// The home lands on the inbox when the only thing waiting is a project
+// session's ask: nothing the owner started needs them and no approval is
+// pending, but the quiet worker asks which database to use. The page holds a
+// new-session form, so without the ask it would land there instead.
+pub fn a_project_sessions_ask_alone_lands_on_the_inbox_test() {
+  let quiet = [
+    #("O", Report(sessions.Idle, Some("Done."), [], None, None, 0, None)),
+    #("W1", Report(sessions.Idle, None, [], None, None, 0, None)),
+    #("W2", Report(sessions.Idle, Some("Waiting."), [], None, None, 0, None)),
+    #("R", Report(sessions.Idle, None, [], None, None, 0, None)),
+  ]
+  let asked = [
+    attention_feed_row_of("W2", feed_rows()),
+  ]
+  let html =
+    drawn_with(
+      home.Start(
+        ..start(),
+        activity: fn(_, deliver) { deliver(quiet) },
+        attention: attention(asked),
+        create: Some(fn(_, _, _, _, _, _, _, _) { Nil }),
+      ),
+    )
+
+  assert string.contains(html, "Which database?")
+}
+
+fn attention_feed_row_of(
+  id: String,
+  rows: List(#(String, attention_feed.Row)),
+) -> #(String, attention_feed.Row) {
+  let assert Ok(row) = list.key_find(rows, id) as "the fixture holds the row"
+  #(id, row)
 }

@@ -3637,11 +3637,19 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
     // ticket again, because the board moved.
     BoardsRead(serial:, read:) ->
       case serial == model.board_reads, model.start.projects, read {
-        True, Some(_), feed.Heard(projects: listed) ->
-          boards_heard(
-            Model(..model, boards_known: get_started.Heard),
-            feed.decode(listed),
-          )
+        True, Some(_), feed.Heard(projects: listed) -> {
+          let #(heard, reading) =
+            boards_heard(
+              Model(..model, boards_known: get_started.Heard),
+              feed.decode(listed),
+            )
+
+          // A project page whose settings read told nothing asks again with
+          // every board read, so a slow first answer does not leave the form
+          // unread until the page is reopened.
+          let #(heard, retrying) = unread_settings_reading(heard)
+          #(heard, effect.batch([reading, retrying]))
+        }
 
         // A read that told nothing, or that a newer one overtook, still ends the
         // wait for the first board, so the round is not held open for ever.
@@ -6029,6 +6037,23 @@ fn resting_pane(model: Model) -> Pane {
   case model.start.create {
     Some(_) -> NewSession
     None -> SessionList
+  }
+}
+
+/// Reads the open project's settings again when the page still holds none. A
+/// page that holds them, and any other pane, asks nothing.
+fn unread_settings_reading(model: Model) -> #(Model, Effect(Msg)) {
+  case model.pane {
+    Projected(page) ->
+      case page.settings {
+        project_page.Unread -> project_settings_reading(model, page.project)
+        project_page.Held(_) -> #(model, effect.none())
+      }
+    ProjectCreating(_)
+    | GettingStarted
+    | NewSession
+    | SessionList
+    | Relayed(_) -> #(model, effect.none())
   }
 }
 
