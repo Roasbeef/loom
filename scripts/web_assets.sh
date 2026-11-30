@@ -65,9 +65,13 @@ bundle_inputs() {
 	find "$client/src" \( -name '*.gleam' -o -name '*.mjs' \) | LC_ALL=C sort
 }
 
-# The stylesheet's inputs: the Tailwind input, every source it scans, and
-# the lock that names the lustre_dev_tools, and so the Tailwind, version.
+# The stylesheet's inputs: this script, which says how the build runs; the
+# Tailwind input and every source it scans; the client's manifest, which names
+# the Tailwind binary the build runs; and the lock that names the
+# lustre_dev_tools, and so the Tailwind, version.
 stylesheet_inputs() {
+	echo scripts/web_assets.sh
+	echo "$client/gleam.toml"
 	echo "$client/src/web_client.css"
 	echo "$client/manifest.toml"
 	find packages/web_view/src "$client/src" -name '*.gleam' | LC_ALL=C sort
