@@ -5771,3 +5771,53 @@ the admission. `web_view/test/attention_threads_test.gleam` pins that a press
 stages, that a forged or stale press and a press on a page that may not act
 change nothing, and that `change` has handlers on the option radios and nowhere
 else.
+
+## Addendum: a ticket's pane draws Publish (2026-11-29)
+
+**Status**: ACCEPTED. The owner asked for it on #1167; built with this addendum.
+
+### The problem
+
+The addendum on project tickets on Home ruled that Publish draws no control,
+because "the board carries no reason for a publish that is listed and not
+allowed". That premise does not hold. Since 2026-11-02 (`86bddb5f2`) the daemon
+lists `publish` only when the project lets the host push:
+`project_host.actions_json` drops it unless the project's `publish` is
+`pull_request`, which is the same refusal `publish_now` gives. The engine lists
+it only when `PersonPublished` would be accepted and change the ticket
+(`project/action.available`). So a listed publish is an allowed one, and there is
+no disabled button to explain. Without the control, a ticket from inferred work
+had no way out from the page, since such work is published only by a person.
+
+### The decision
+
+- Publish is a control. `ticket_rule.controls` draws it from the daemon's
+  `publish` action (`project_board.CanPublish`) and never from the stage, in the
+  engine's order: Answer, Close, Retry, Recheck, Publish, Stop. A ticket the
+  daemon does not list it for, including every ticket of a project that keeps
+  publishing off, has no button and no disabled one.
+- It waits for a second click, as Stop and Close do. The host pushes the branch
+  and opens a pull request under the owner's account, which leaves the machine
+  and cannot be taken back, and it does so whatever the check said. The question
+  says both.
+- `Projects` gains `publish`, which `ui_socket.publish_ticket_for` gates with the
+  owner check before `ui_projects` asks `project_host.publish`, the actor call the
+  control command `projects.publish` already makes. The commit it answers is
+  dropped; the page reads the ticket again, and the pull request's address is
+  drawn once the host records it. A refusal is worded as for the other acts. No
+  new command, frame or wire field.
+
+### What it costs
+
+One control, one capability field and one owner-checked socket function. The
+push and the pull request run after the press is recorded, so a push that fails
+later is not the press's refusal; it shows in the ticket as the host records it.
+
+### Verification
+
+`ticket_rule_test.publish_needs_one_confirm_click_test` pins the confirm and the
+words. `ticket_threads_test.publish_needs_one_confirm_click_test` and
+`a_publish_the_list_does_not_hold_asks_nothing_test` pin that the page sends it
+only after the confirm and only when listed, and an observer's page sends none.
+`ui_route_test.a_ticket_stop_and_retry_run_the_owner_check_before_the_actor_test`
+pins that a page that fails the owner check reaches no actor.

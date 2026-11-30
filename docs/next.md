@@ -571,10 +571,10 @@ GitHub, posted replies, remote workers.
    choice of repository; on November 29 the owner said to wait.
 3. Step 6: a final drive of two real tasks, Loom and magi, from the page
    alone, at 1440 and 390 px, ending in an opened pull request.
-4. Publish is not drawn on the ticket pane. The board carries no reason for
-   a publish that is listed and not allowed (`ticket_rule.gleam`), so the
-   page has nothing true to say about it yet. Retry, Stop, Recheck, Close
-   and Answer are there.
+4. Publish is drawn on the ticket pane, behind one confirm click, when the
+   daemon lists it, which it does only for a project that lets the host push
+   (protocol-change/051, the addendum "a ticket's pane draws Publish"). It
+   has not been pressed against real GitHub; that is step 5.
 5. Add `scripts/web_assets.sh` and `packages/web_client/gleam.toml` to the
    stylesheet's digest inputs, so a Tailwind bump stales the gate.
 6. A Linux drive of a worker's jail.
