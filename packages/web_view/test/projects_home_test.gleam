@@ -2004,6 +2004,58 @@ pub fn the_saved_notice_does_not_promise_a_reread_test() {
     ))
 }
 
+// A first read of the settings that told nothing is asked again with the next
+// board read, and a page that holds its settings does not ask again.
+pub fn unread_settings_are_read_with_the_next_board_test() {
+  let asked = process.new_subject()
+  let first_unread = process.new_subject()
+  process.send(first_unread, Nil)
+
+  let projects =
+    home.Projects(
+      ..projects_with(
+        asked_unused(),
+        fn() { listed(routed_board()) },
+        fn(_, _) { feed.TicketGone },
+        fn(_, _, _, _) { feed.Recorded },
+      ),
+      settings: fn(project, deliver) {
+        process.send(asked, ReadSettings(project))
+
+        // The first read is slow and tells nothing; later ones answer.
+        case process.receive(first_unread, 0) {
+          Ok(Nil) -> deliver(feed.SettingsUnread)
+          Error(Nil) ->
+            deliver(feed.SettingsHeard(settings_body(3, "make check")))
+        }
+      },
+    )
+  let model =
+    run(
+      run(opened(start_with(Some(projects))), home.ProjectOpened("p1")),
+      home.ProjectPaneChosen(project_page.Settings),
+    )
+  assert string.contains(drawn(model), "The settings have not been read.")
+  assert drain_paged(asked) == [ReadSettings("p1")]
+
+  let newer = board_with_ticket_only("t-ask", 8)
+  let refreshed =
+    run(model, home.BoardsRead(home.board_reads(model), listed(newer)))
+  assert string.contains(drawn(refreshed), "value=\"make check\"")
+  assert drain_paged(asked) == [ReadSettings("p1")]
+
+  let again =
+    run(
+      refreshed,
+      home.BoardsRead(
+        home.board_reads(refreshed),
+        listed(board_with_ticket_only("t-ask", 9)),
+      ),
+    )
+  assert string.contains(drawn(again), "value=\"make check\"")
+  assert drain_paged(asked) == []
+}
+
 // Selecting a ticket survives a board refresh, and a ticket the new board no
 // longer holds is said in words.
 pub fn the_selected_ticket_survives_a_board_refresh_test() {
