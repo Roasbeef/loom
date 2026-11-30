@@ -5823,6 +5823,11 @@ does, and changes none of them:
 - A person's publish records the ticket as published by that person
   (`readiness.person_publishes`), so pressing it on a ticket whose check passed
   turns the check's word from `passed` into `overridden`.
+
+  *Amended 2026-11-29:* no longer. `readiness.person_publishes` now keeps a
+  `Ready` ticket's proof when the person publishes the commit the check passed
+  at, so the word stays `passed` and the host publishes it as verified. Only a
+  publish of a commit with no pass is recorded as `overridden`.
 - The press names the ticket and not a commit, so a confirm publishes the head
   the ticket has at that moment. If the worker commits between the question and
   the confirm, the newer commit is the one pushed.
