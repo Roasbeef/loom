@@ -1284,16 +1284,19 @@ pub fn a_passing_check_on_inferred_work_asks_for_no_publish_test() {
   assert state.stage_of(held) == stage.PersonReview
 }
 
-// A person's publish is the one way inferred work leaves the machine.
+// A person's publish is the one way inferred work leaves the machine. Its
+// check passed at that commit, so the ticket keeps the pass and is not recorded
+// as published past the check.
 pub fn a_person_publishes_inferred_work_past_the_reason_test() {
   let #(ready, _) = step(inferred_checked(), passed_for("o1", "a"))
+  let before = ticket(ready, ticket_of("o1")).readiness
   let by = world_principal()
   let #(published, effects) =
     step(ready, event.PersonPublished(ticket_of("o1"), by, CommitId("a")))
   assert effects
     == [PublishBranch(ticket_of("o1"), "project/t-o1", CommitId("a"))]
-  assert ticket(published, ticket_of("o1")).readiness
-    == readiness.Published(by, CommitId("a"))
+  let assert readiness.Ready(_) = before as "the pass made the ticket ready"
+  assert ticket(published, ticket_of("o1")).readiness == before
 }
 
 pub fn a_check_that_nobody_requested_cannot_make_a_ticket_ready_test() {
