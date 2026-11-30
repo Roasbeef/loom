@@ -5784,8 +5784,8 @@ allowed". That premise does not hold. Since 2026-11-02 (`86bddb5f2`) the daemon
 lists `publish` only when the project lets the host push:
 `project_host.actions_json` drops it unless the project's `publish` is
 `pull_request`, which is the same refusal `publish_now` gives. The engine lists
-it only when `PersonPublished` would be accepted and change the ticket
-(`project/action.available`). So a listed publish is an allowed one, and there is
+it for an open ticket with a head (`project/action.available`), which is when
+`PersonPublished` is accepted. So a listed publish is an allowed one, and there is
 no disabled button to explain. Without the control, a ticket from inferred work
 had no way out from the page, since such work is published only by a person.
 
@@ -5812,6 +5812,24 @@ had no way out from the page, since such work is published only by a person.
 One control, one capability field and one owner-checked socket function. The
 push and the pull request run after the press is recorded, so a push that fails
 later is not the press's refusal; it shows in the ticket as the host records it.
+
+The page inherits three things the control command `projects.publish` already
+does, and changes none of them:
+
+- The engine keeps Publish listed after a publish, and on a ticket whose check
+  passed and was published by itself, because a later head has to reach the same
+  branch. A second press pushes the same commit again; the host finds the open
+  pull request and opens no second one.
+- A person's publish records the ticket as published by that person
+  (`readiness.person_publishes`), so pressing it on a ticket whose check passed
+  turns the check's word from `passed` into `overridden`.
+- The press names the ticket and not a commit, so a confirm publishes the head
+  the ticket has at that moment. If the worker commits between the question and
+  the confirm, the newer commit is the one pushed.
+
+Withholding the button on a passed check or an open pull request would be the
+client deciding what the engine decides, which is what this addendum removes. If
+either is wrong, the fix is in `project/action`.
 
 ### Verification
 
