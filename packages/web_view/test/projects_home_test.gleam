@@ -1415,7 +1415,7 @@ pub fn the_checks_sentence_does_not_fade_test() {
 pub fn the_check_ticket_draws_recheck_and_no_unlisted_publish_test() {
   let page = drawn(serving_check("exit status 1"))
   assert string.contains(page, ">Recheck<")
-  assert !string.contains(page, ">Publish<")
+  assert !string.contains(page, "Publish")
 }
 
 // --- making a project ---------------------------------------------------------

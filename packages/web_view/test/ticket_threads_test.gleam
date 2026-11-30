@@ -628,14 +628,36 @@ pub fn publish_needs_one_confirm_click_test() {
   assert string.contains(drawn(after), "Publish recorded.")
 }
 
-// A publish the ticket's list does not hold asks nothing, even confirmed, and
-// the daemon's refusal is said in words.
-pub fn a_publish_the_list_does_not_hold_asks_nothing_test() {
+// A publish asked about and then dropped from the ticket's list asks nothing
+// when confirmed, and the daemon's refusal is said in words.
+pub fn a_publish_the_list_no_longer_holds_asks_nothing_test() {
   let #(model, asked) = owner(accepting())
-  let model = picked(model, "t-ask")
+  let armed =
+    run(picked(model, "t-pub"), home.TicketControlPressed(ticket_rule.Publish))
   let _ = drain(asked)
-  let armed = run(model, home.TicketControlPressed(ticket_rule.Publish))
-  let _ = run(armed, confirm("t-ask", ticket_rule.Publish))
+
+  // The ticket is read again, and the daemon no longer lists a publish.
+  let changed =
+    run(
+      armed,
+      home.TicketThreadRead(
+        key("t-pub"),
+        feed.TicketHeard(
+          json.Object([
+            #("project", json.String("p1")),
+            #("revision", json.Int(13)),
+            #(
+              "ticket",
+              ticket("t-pub", "person/review", "ready", ["close"], None),
+            ),
+            #("assignments", json.Array([])),
+            #("inputs", json.Array([])),
+          ]),
+        ),
+      ),
+    )
+  assert !string.contains(drawn(changed), "Confirm: Publish")
+  let _ = run(changed, confirm("t-pub", ticket_rule.Publish))
   assert drain(asked) == []
 
   let #(refusing, _) =
@@ -702,8 +724,13 @@ pub fn an_observer_sees_the_thread_and_has_no_controls_test() {
   let _ = run(model, confirm("t-ask", ticket_rule.Stop))
   let _ = run(model, confirm("t-ask", ticket_rule.Close))
   let _ = run(model, home.TicketControlPressed(ticket_rule.Recheck))
-  let _ = run(model, home.TicketControlPressed(ticket_rule.Publish))
-  let _ = run(model, confirm("t-ask", ticket_rule.Publish))
+
+  // The review ticket lists a publish, so only the page's standing stops it.
+  let review = picked(model, "t-pub")
+  let _ = drain(asked)
+  assert !string.contains(drawn(review), ">Publish<")
+  let _ = run(review, home.TicketControlPressed(ticket_rule.Publish))
+  let _ = run(review, confirm("t-pub", ticket_rule.Publish))
   assert drain(asked) == []
 }
 

@@ -636,7 +636,7 @@ pub fn done_words(control: Control) -> String {
     Retry -> "A new worker was requested."
     Recheck -> "The check was asked to run again."
     Publish ->
-      "Publish recorded. The host pushes the branch and opens a pull request; its link appears here once it is open."
+      "Publish recorded. The host pushes the branch and opens a pull request if none is open; its address appears here once there is one."
     Stop -> "Ticket stopped."
   }
 }
@@ -678,7 +678,7 @@ pub fn refusal_words(control: Control, code: String) -> String {
       <> text_hygiene.single_line(code)
       <> ")."
     Publish, "bad_request" ->
-      "That ticket cannot be published now: the project keeps publishing off, or the ticket has ended or has no commit."
+      "That ticket cannot be published now: the project keeps publishing off, the ticket has ended or has no commit, or the daemon could not record it."
     Publish, _ ->
       "The daemon refused the publish ("
       <> text_hygiene.single_line(code)
@@ -727,7 +727,7 @@ pub fn confirm_words(control: Control) -> String {
     Close ->
       "Close this ticket? The work is accepted and the ticket ends; only a later message can resume it."
     Publish ->
-      "Publish this ticket? Its branch is pushed and a pull request is opened under your account, whatever its check said. This cannot be undone."
+      "Publish this ticket? Its branch is pushed and a pull request is opened under your account if none is open, whatever its check said. This cannot be undone."
     Answer(_) | Retry | Recheck -> ""
   }
 }

@@ -116,7 +116,7 @@
    input 1533bc29539fc4df404543c9df351001f315f265c453530ca393a499d5440742  packages/web_view/src/web_view/span_feed.gleam
    input 200539cb9bd419f333cfded9e15821f5c6f3aebffbcf73836bad8617a831dcdb  packages/web_view/src/web_view/thread_send.gleam
    input dbad44ad8bfdf00f875cbf06cf0130be4bfea658b05f000d5dcaa0bf94dc1654  packages/web_view/src/web_view/thread_words.gleam
-   input 8d0ed9b11599d88f085df91d05c0a57510285a998664406bea9e263dea0c9aa5  packages/web_view/src/web_view/ticket_rule.gleam
+   input c75d6b1f39d0b443414006a978489fd9a866068ddcc5ed4185af688b098cc5e3  packages/web_view/src/web_view/ticket_rule.gleam
    input 189d23076d313c302e7a4047d2c3e775eb4b8ff71d3406d2928e6d69bf50a4e6  packages/web_view/src/web_view/timeline_feed.gleam
    input cb98a1640efec6a9a7c702d9c1d5dc6a1c64e7a34acf348c4aab8c942b8620d7  packages/web_view/src/web_view/timeline_rule.gleam
    input 367bdfb5073aa6f5e2fef9db9de2165814ed3e7c37ca63e17e525779191349be  packages/web_view/src/web_view/tool_result.gleam
@@ -185,7 +185,7 @@
    input 37a06ef42e549445ff1bf33059b2d53f837b29061c3a004092b55ca775059727  packages/web_view/src/web_view/view/stream_head.gleam
    input 8aaa4e929e788db56dc196802e5055b95b905850fabcf5187b92106a2f51f87b  packages/web_view/src/web_view/view/strip.gleam
    input c92ba43b26a80f739378c587300878b8fcb73181561dbe826d6de6cb7a79dc18  packages/web_view/src/web_view/view/switch.gleam
-   input 49af70b99984580f726eedb6ef3685aa18beb367d4dfc08970f4d582dcec2421  packages/web_view/src/web_view/view/ticket_thread.gleam
+   input ba88d9a24c2e4b9ecb2eed0b0d4daef0788aa956594ac1e0b8d85c8eb8a97993  packages/web_view/src/web_view/view/ticket_thread.gleam
    input 2dfce082827c998524a295fa60ba4317700fd48cf946d860c66888767efb0abd  packages/web_view/src/web_view/view/timeline_view.gleam
    input 9fbaecb154ab8ecbe40aee9e739727d97bdb171cf46dac8e95255ea1fd8945e5  packages/web_view/src/web_view/view/todo_panel.gleam
    input cd0bdad8869d2d5aab5c90e5821c1612e5da6a78dca69cce100d3785b93ee694  packages/web_view/src/web_view/view/trace.gleam

@@ -464,9 +464,9 @@ fn form_field() -> decode.Decoder(#(String, String)) {
   decode.success(#(name, value))
 }
 
-/// The buttons for Close, Retry, Recheck, Publish and Stop, in the rule's order, or the
-/// confirmation when one of the acts that cannot be undone was pressed. A page
-/// that holds no control says who can act.
+/// The buttons for Close, Retry, Recheck, Publish and Stop, in the rule's
+/// order, or the confirmation when one of the acts that cannot be undone was
+/// pressed. A page that holds no control says who can act.
 fn move(offer: Offer(message)) -> Element(message) {
   let buttons =
     list.filter(offer.controls, fn(control) {
@@ -560,8 +560,8 @@ fn buttons_row(
   }
 }
 
-/// The question that guards Stop, Close or Publish: it names the act, says that it
-/// cannot be undone, and offers a button that does it and one that does not.
+/// The question that guards Stop, Close or Publish: it names the act, says that
+/// it cannot be undone, and offers a button that does it and one that does not.
 fn confirmation(offer: Offer(message), control: Control) -> Element(message) {
   html.div([attribute.class("inbox-section")], [
     html.p([attribute.class("inbox-meta"), attribute.role("alert")], [
