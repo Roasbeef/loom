@@ -268,7 +268,8 @@ pub type Event {
     result: CheckResult,
   )
 
-  /// A person published past a failing check.
+  /// A person published the ticket's head: past the check when it has no
+  /// pass, and as verified when the check passed at that commit.
   PersonPublished(
     /// The ticket.
     ticket: TicketId,

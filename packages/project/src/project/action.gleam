@@ -41,7 +41,7 @@ pub type Action {
   /// Run the check again on the commit it already judged.
   Recheck
 
-  /// Publish the ticket's head past the check.
+  /// Publish the ticket's head, whatever the check said of it.
   Publish
 
   /// Withdraw the mandate for good.

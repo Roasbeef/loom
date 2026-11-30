@@ -1091,7 +1091,8 @@ fn vouched(
   }
 }
 
-/// A person published past the check. The commit must be the ticket's head.
+/// A person published the ticket's head, past the check unless the check
+/// passed at that commit. The commit must be the ticket's head.
 ///
 /// ## Examples
 ///

@@ -3873,8 +3873,8 @@ fn pull_request_opened(
   }
 }
 
-/// A person's publish of a ticket's current head, past a failing check or a
-/// missing one. It is the owner's command and is recorded with who gave it. A
+/// A person's publish of a ticket's current head, whatever the check said of
+/// it; a head the check passed at stays verified. It is the owner's command and is recorded with who gave it. A
 /// project that keeps `publish` off refuses it with a sentence saying so,
 /// because the setting is the owner's word about what may leave the machine.
 fn publish_now(
@@ -5597,8 +5597,8 @@ pub fn requeue(
   |> result.flatten
 }
 
-/// A person's publish of a ticket's current head past a failing check, or a
-/// missing one. It answers the commit it published. The command is the owner's
+/// A person's publish of a ticket's current head, whatever the check said of
+/// it. It answers the commit it published. The command is the owner's
 /// alone: it is recorded with `by`, and nothing a worker or the router can call
 /// reaches it.
 ///
