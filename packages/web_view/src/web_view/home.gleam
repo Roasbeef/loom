@@ -832,6 +832,10 @@ pub type Projects {
     /// same arguments. The daemon refuses it for a ticket whose check has not
     /// failed or given no result at its head.
     recheck: fn(String, String, fn(feed.Acted) -> Nil) -> Nil,
+    /// Publishes a ticket's head, with the same arguments: the host pushes its
+    /// branch and opens a pull request. The daemon refuses it when the project
+    /// keeps publishing off or the ticket has no commit.
+    publish: fn(String, String, fn(feed.Acted) -> Nil) -> Nil,
     /// Starts the read of a project's settings in force. The daemon checks the
     /// page and the owner again.
     settings: fn(String, fn(feed.SettingsRead) -> Nil) -> Nil,
@@ -5912,34 +5916,38 @@ fn ticket_acted(
 
   // A page with no projects capability has nothing to send through.
   case model.start.projects {
-    Some(Projects(answer:, close:, stop:, retry:, recheck:, ..)) -> #(model, {
-      use dispatch <- effect.from
-      let settle = fn(outcome) {
-        dispatch(TicketActSettled(key, control, outcome))
-      }
+    Some(Projects(answer:, close:, stop:, retry:, recheck:, publish:, ..)) -> #(
+      model,
+      {
+        use dispatch <- effect.from
+        let settle = fn(outcome) {
+          dispatch(TicketActSettled(key, control, outcome))
+        }
 
-      // Each act goes through its own capability, and each answer is read into
-      // the rule's one outcome.
-      case control {
-        ticket_rule.Answer(seq) ->
-          answer(key.project, key.ticket, seq, text, fn(told) {
-            settle(case told {
-              feed.Recorded -> feed.Acted
-              feed.Refused(code:) -> feed.Declined(code)
+        // Each act goes through its own capability, and each answer is read into
+        // the rule's one outcome.
+        case control {
+          ticket_rule.Answer(seq) ->
+            answer(key.project, key.ticket, seq, text, fn(told) {
+              settle(case told {
+                feed.Recorded -> feed.Acted
+                feed.Refused(code:) -> feed.Declined(code)
+              })
             })
-          })
-        ticket_rule.Close ->
-          close(key.project, key.ticket, fn(told) {
-            settle(case told {
-              feed.Closed -> feed.Acted
-              feed.NotClosed(code:) -> feed.Declined(code)
+          ticket_rule.Close ->
+            close(key.project, key.ticket, fn(told) {
+              settle(case told {
+                feed.Closed -> feed.Acted
+                feed.NotClosed(code:) -> feed.Declined(code)
+              })
             })
-          })
-        ticket_rule.Retry -> retry(key.project, key.ticket, settle)
-        ticket_rule.Recheck -> recheck(key.project, key.ticket, settle)
-        ticket_rule.Stop -> stop(key.project, key.ticket, settle)
-      }
-    })
+          ticket_rule.Retry -> retry(key.project, key.ticket, settle)
+          ticket_rule.Recheck -> recheck(key.project, key.ticket, settle)
+          ticket_rule.Publish -> publish(key.project, key.ticket, settle)
+          ticket_rule.Stop -> stop(key.project, key.ticket, settle)
+        }
+      },
+    )
     None -> #(model, effect.none())
   }
 }

@@ -15,19 +15,21 @@
 ////   the daemon lists actions from the engine's own rules and a stage this
 ////   client does not know, `person/check` among them, would otherwise get
 ////   none or the wrong ones. An action word the client does not know has no
-////   control. Publish is such a case for now: the board carries no reason for
-////   a publish that is listed and not allowed, so there is nothing true to
-////   draw beside a disabled button, and no button is drawn.
+////   control. The daemon lists `publish` only when the project lets the host
+////   push, so a project that keeps publishing off draws no Publish button,
+////   and no disabled one either.
 //// - A thread is acted on only by a page that may operate. The page's
 ////   standing is the owner at the Operator ceiling, which the home already
 ////   derives for its other acts, and an observing page gets the thread with no
 ////   controls. A real observer's or member's page holds no projects capability
 ////   and so never reads a board; the observer-with-a-thread case is one a test
 ////   builds. The daemon checks the owner again at every press.
-//// - Stop and Close end a ticket's work and cannot be undone, so each asks
-////   for one more click on a button that names the act. Retry, Recheck and Answer are
-////   sent at once: a retry asks for a new worker, and an answer is a person's
-////   own words which the daemon refuses if the question has moved on.
+//// - Stop, Close and Publish cannot be undone, so each asks for one more click
+////   on a button that names the act. Publish also leaves the machine: the
+////   host pushes the branch and opens a pull request under the owner's
+////   account. Retry, Recheck and Answer are sent at once: a retry asks for a
+////   new worker, and an answer is a person's own words which the daemon
+////   refuses if the question has moved on.
 ////
 //// Every string in a ticket, its title, question, stage word and pull
 //// request, is external text. The decoders have made them safe to draw, and
@@ -41,8 +43,8 @@
 ////    board's own order.
 //// 2. `controls` says which controls the daemon's list and the page's standing
 ////    leave for one ticket.
-//// 3. `press` takes a control: Close and Stop ask for confirmation, and Retry
-////    is sent.
+//// 3. `press` takes a control: Close, Stop and Publish ask for confirmation,
+////    and Retry, Recheck and Answer are sent.
 //// 4. `confirmed` sends the act that was asked about, and `cancelled` takes the
 ////    question back.
 //// 5. `settled` takes the daemon's word and makes the notice the pane shows.
@@ -103,6 +105,11 @@ pub type Control {
   /// Run the check again on the commit it already judged. It changes nothing a
   /// person cannot ask for again, so it is sent at once.
   Recheck
+
+  /// Publish the ticket's head: the host pushes its branch and opens a pull
+  /// request, whatever the check said of it. It leaves the machine and cannot
+  /// be taken back, so it waits for a second click.
+  Publish
 
   /// Withdraw the ticket's mandate.
   Stop
@@ -400,9 +407,9 @@ fn classification(check: board.Check) -> String {
 }
 
 /// The controls a ticket's thread draws, in a fixed order: Answer, Close,
-/// Retry, Recheck, Stop. Each is there only when the daemon lists its action for the
-/// ticket and the page may operate. Answer also needs the open question whose
-/// number it carries. Publish and any action this client does not know have
+/// Retry, Recheck, Publish, Stop. Each is there only when the daemon lists its
+/// action for the ticket and the page may operate. Answer also needs the open
+/// question whose number it carries. An action this client does not know has
 /// none.
 ///
 /// ## Examples
@@ -422,6 +429,7 @@ pub fn controls(ticket: Ticket, standing: Standing) -> List(Control) {
         offered(ticket, board.CanClose, Close),
         offered(ticket, board.CanRetry, Retry),
         offered(ticket, board.CanRecheck, Recheck),
+        offered(ticket, board.CanPublish, Publish),
         offered(ticket, board.CanStop, Stop),
       ])
   }
@@ -498,10 +506,10 @@ pub fn unreadable(opened: Opened) -> Opened {
   )
 }
 
-/// A press on a control. Close and Stop cannot be undone, so the first press
-/// only asks: the pane then names the act on a button, and `confirmed` sends
-/// it. A press on the other of the two replaces the question. Retry and Answer
-/// are sent at once. Nothing is asked while an act is out.
+/// A press on a control. Close, Stop and Publish cannot be undone, so the first
+/// press only asks: the pane then names the act on a button, and `confirmed`
+/// sends it. A press on another of the three replaces the question. Retry,
+/// Recheck and Answer are sent at once. Nothing is asked while an act is out.
 ///
 /// ## Examples
 ///
@@ -511,7 +519,7 @@ pub fn unreadable(opened: Opened) -> Opened {
 pub fn press(opened: Opened, control: Control) -> Press {
   case opened.progress, control {
     Sending, _ -> Nothing
-    Resting, Close | Resting, Stop ->
+    Resting, Close | Resting, Stop | Resting, Publish ->
       Confirming(Opened(..opened, confirm: Asked(control), notice: None))
     Resting, Retry | Resting, Recheck | Resting, Answer(_) ->
       Send(sending(opened), control)
@@ -589,7 +597,12 @@ pub fn settled(opened: Opened, control: Control, outcome: Acted) -> Opened {
         notice: Some(Told(done_words(control))),
         answered: opened.answered + 1,
       )
-    Acted, Close | Acted, Retry | Acted, Recheck | Acted, Stop ->
+    Acted, Close
+    | Acted, Retry
+    | Acted, Recheck
+    | Acted, Publish
+    | Acted, Stop
+    ->
       Opened(
         ..opened,
         progress: Resting,
@@ -622,6 +635,8 @@ pub fn done_words(control: Control) -> String {
     Close -> "Ticket closed."
     Retry -> "A new worker was requested."
     Recheck -> "The check was asked to run again."
+    Publish ->
+      "Publish recorded. The host pushes the branch and opens a pull request if none is open; its address appears here once there is one."
     Stop -> "Ticket stopped."
   }
 }
@@ -642,17 +657,30 @@ pub fn refusal_words(control: Control, code: String) -> String {
     Answer(_), "unanswered" | Close, "unanswered" -> unanswered_words
     Answer(_), _ -> board.answer_refusal_words(code)
     Close, _ -> board.close_refusal_words(code)
-    Retry, "not_found" | Recheck, "not_found" | Stop, "not_found" ->
-      "That ticket no longer exists."
+    Retry, "not_found"
+    | Recheck, "not_found"
+    | Publish, "not_found"
+    | Stop, "not_found"
+    -> "That ticket no longer exists."
     Retry, "forbidden" -> "Only the owner can retry a project's ticket."
     Recheck, "forbidden" -> "Only the owner can recheck a project's ticket."
+    Publish, "forbidden" -> "Only the owner can publish a project's ticket."
     Stop, "forbidden" -> "Only the owner can stop a project's ticket."
-    Retry, "unanswered" | Recheck, "unanswered" | Stop, "unanswered" ->
-      unanswered_words
+    Retry, "unanswered"
+    | Recheck, "unanswered"
+    | Publish, "unanswered"
+    | Stop, "unanswered"
+    -> unanswered_words
     Recheck, "bad_request" ->
       "That ticket's check cannot be run again now: it has not failed or given no result at its head."
     Recheck, _ ->
       "The daemon refused the recheck ("
+      <> text_hygiene.single_line(code)
+      <> ")."
+    Publish, "bad_request" ->
+      "That ticket cannot be published now: the project keeps publishing off, the ticket has ended or has no commit, or the daemon could not record it."
+    Publish, _ ->
+      "The daemon refused the publish ("
       <> text_hygiene.single_line(code)
       <> ")."
     Retry, "bad_request" -> "That ticket cannot be retried now."
@@ -678,6 +706,7 @@ pub fn control_words(control: Control) -> String {
     Close -> "Close ticket"
     Retry -> "Retry"
     Recheck -> "Recheck"
+    Publish -> "Publish"
     Stop -> "Stop"
   }
 }
@@ -697,6 +726,8 @@ pub fn confirm_words(control: Control) -> String {
       "Stop this ticket? Its mandate is withdrawn and this cannot be undone."
     Close ->
       "Close this ticket? The work is accepted and the ticket ends; only a later message can resume it."
+    Publish ->
+      "Publish this ticket? Its branch is pushed and a pull request is opened under your account if none is open, whatever its check said. This cannot be undone."
     Answer(_) | Retry | Recheck -> ""
   }
 }

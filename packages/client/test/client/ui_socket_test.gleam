@@ -2415,6 +2415,7 @@ pub fn only_an_owners_operating_home_is_handed_the_projects_capability_test() {
       stop: fn(_, _, _) { Nil },
       retry: fn(_, _, _) { Nil },
       recheck: fn(_, _, _) { Nil },
+      publish: fn(_, _, _) { Nil },
     )
   let owner = home_principal(access.OwnerPrincipal)
   let member = home_principal(access.MemberPrincipal)

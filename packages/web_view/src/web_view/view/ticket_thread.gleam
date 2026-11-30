@@ -27,10 +27,10 @@
 //// and the daemon checks again. The classes are complete literals.
 ////
 //// The controls are the ones `web_view/ticket_rule.controls` leaves, so this
-//// module decides none. Close and Stop first turn into a question that names
-//// the act, with a button that confirms it and one that keeps the ticket. A
-//// page that may not operate is handed no controls and draws the words that
-//// say who can act.
+//// module decides none. Close, Stop and Publish first turn into a question
+//// that names the act, with a button that confirms it and one that keeps the
+//// ticket. A page that may not operate is handed no controls and draws the
+//// words that say who can act.
 ////
 //// ## Flow
 ////
@@ -464,9 +464,9 @@ fn form_field() -> decode.Decoder(#(String, String)) {
   decode.success(#(name, value))
 }
 
-/// The buttons for Close, Retry and Stop, in the rule's order, or the
-/// confirmation when one of the acts that cannot be undone was pressed. A page
-/// that holds no control says who can act.
+/// The buttons for Close, Retry, Recheck, Publish and Stop, in the rule's
+/// order, or the confirmation when one of the acts that cannot be undone was
+/// pressed. A page that holds no control says who can act.
 fn move(offer: Offer(message)) -> Element(message) {
   let buttons =
     list.filter(offer.controls, fn(control) {
@@ -475,6 +475,7 @@ fn move(offer: Offer(message)) -> Element(message) {
         ticket_rule.Close
         | ticket_rule.Retry
         | ticket_rule.Recheck
+        | ticket_rule.Publish
         | ticket_rule.Stop -> True
       }
     })
@@ -530,6 +531,7 @@ fn buttons_row(
             ticket_rule.Retry, board.PersonCheck -> True
             ticket_rule.Retry, _
             | ticket_rule.Recheck, _
+            | ticket_rule.Publish, _
             | ticket_rule.Close, _
             | ticket_rule.Stop, _
             | ticket_rule.Answer(_), _
@@ -558,8 +560,8 @@ fn buttons_row(
   }
 }
 
-/// The question that guards Stop or Close: it names the act, says that it
-/// cannot be undone, and offers a button that does it and one that does not.
+/// The question that guards Stop, Close or Publish: it names the act, says that
+/// it cannot be undone, and offers a button that does it and one that does not.
 fn confirmation(offer: Offer(message), control: Control) -> Element(message) {
   html.div([attribute.class("inbox-section")], [
     html.p([attribute.class("inbox-meta"), attribute.role("alert")], [

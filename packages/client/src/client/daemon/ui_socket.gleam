@@ -1277,6 +1277,11 @@ pub fn upgrade_home(
               recheck_ticket_for(standing, open, feed, project, ticket)
             })
           },
+          publish: fn(project, ticket, deliver) {
+            read_task(deliver, fn() {
+              publish_ticket_for(standing, open, feed, project, ticket)
+            })
+          },
           settings: fn(project, deliver) {
             read_task(deliver, fn() {
               settings_for(standing, open, feed, project)
@@ -5920,6 +5925,32 @@ pub fn recheck_ticket_for(
   // The check comes before the actor, as it does for a retry.
   case authorized_owner(standing, open) {
     Ok(_) -> feed.recheck(project, ticket)
+    Error(_) -> page_projects.Declined("forbidden")
+  }
+}
+
+/// Publishes a ticket's head for the owner's page, after the same owner check.
+/// The host pushes the branch and opens a pull request under the owner's
+/// account, so no other page reaches it. The actor refuses it when the project
+/// keeps publishing off or the ticket has no commit.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ui_socket.publish_ticket_for(standing, open, feed, "p1", "t-a")
+/// ```
+@internal
+pub fn publish_ticket_for(
+  standing: Standing(instance),
+  open: fn() -> Result(Int, Nil),
+  feed: ui_projects.Feed,
+  project: String,
+  ticket: String,
+) -> page_projects.Acted {
+  // The check comes before the actor, so a page that is not the owner's
+  // never starts a push.
+  case authorized_owner(standing, open) {
+    Ok(_) -> feed.publish(project, ticket)
     Error(_) -> page_projects.Declined("forbidden")
   }
 }
