@@ -8,8 +8,8 @@ import gleam/string
 import session_view/project_board as board
 import web_view/projects.{Acted, Declined}
 import web_view/ticket_rule.{
-  Answer, Asked, Close, Confirming, Nothing, Operating, Resting, Retry, Send,
-  Sending, Stop, Unasked, Watching,
+  Answer, Asked, Close, Confirming, Nothing, Operating, Publish, Resting, Retry,
+  Send, Sending, Stop, Unasked, Watching,
 }
 
 fn ticket(
@@ -98,10 +98,9 @@ pub fn controls_follow_the_daemons_list_and_never_the_stage_test() {
   assert ticket_rule.controls(none, Operating) == []
 }
 
-// Answer carries the question's number and needs the question; the order is
-// fixed; and Publish has no control, because the board carries no reason for a
-// publish that is listed and not allowed.
-pub fn answer_needs_its_question_and_publish_draws_nothing_test() {
+// Answer carries the question's number and needs the question, and the order is
+// fixed whatever order the daemon listed the actions in.
+pub fn answer_needs_its_question_and_the_order_is_fixed_test() {
   let all =
     ticket("t-a", board.PersonAnswer, [
       board.CanStop,
@@ -110,10 +109,12 @@ pub fn answer_needs_its_question_and_publish_draws_nothing_test() {
       board.CanClose,
       board.CanAnswer,
     ])
-  assert ticket_rule.controls(all, Operating) == [Answer(7), Close, Retry, Stop]
+  assert ticket_rule.controls(all, Operating)
+    == [Answer(7), Close, Retry, Publish, Stop]
 
   let no_question = board.Ticket(..all, question: None)
-  assert ticket_rule.controls(no_question, Operating) == [Close, Retry, Stop]
+  assert ticket_rule.controls(no_question, Operating)
+    == [Close, Retry, Publish, Stop]
 }
 
 // An observing page has the thread and no control, and a press that names a
@@ -149,6 +150,22 @@ pub fn stop_and_close_need_one_confirm_click_test() {
 
   assert ticket_rule.cancelled(asked).confirm == Unasked
   assert ticket_rule.confirmed(ticket_rule.cancelled(asked)) == Nothing
+}
+
+// Publish pushes a branch and opens a pull request, which cannot be taken back,
+// so it asks first like Stop and Close, and its question says what leaves the
+// machine.
+pub fn publish_needs_one_confirm_click_test() {
+  let opened = ticket_rule.open(key())
+
+  let assert Confirming(asked) = ticket_rule.press(opened, Publish)
+  assert asked.confirm == Asked(Publish)
+
+  let assert Send(out, Publish) = ticket_rule.confirmed(asked)
+  assert out.progress == Sending
+  assert string.contains(ticket_rule.confirm_words(Publish), "pull request")
+  assert ticket_rule.refusal_words(Publish, "forbidden")
+    == "Only the owner can publish a project's ticket."
 }
 
 // Retry and Answer are sent at once, and nothing is sent while an act is out.

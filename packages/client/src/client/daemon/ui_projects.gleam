@@ -62,6 +62,10 @@ pub type Feed {
     retry: fn(String, String) -> projects.Acted,
     /// A request that the check run again on the commit it already judged.
     recheck: fn(String, String) -> projects.Acted,
+    /// A person's publish of a ticket's head: the host pushes its branch and
+    /// opens a pull request. The commit it answers is dropped, since the page
+    /// reads the ticket again for its pull request.
+    publish: fn(String, String) -> projects.Acted,
     /// The proposal for a folder the socket has already judged: what the table
     /// in `project_proposal` reads from the folder's own files. Nothing runs.
     propose: fn(String) -> projects.Proposal,
@@ -112,6 +116,11 @@ pub fn feed(control: Option(project_start.Control)) -> Option(Feed) {
       },
       recheck: fn(project, ticket) {
         acted(held, project, ticket, project_host.recheck)
+      },
+      publish: fn(project, ticket) {
+        acted(held, project, ticket, fn(handle, ticket, by) {
+          project_host.publish(handle, ticket, by) |> result.replace(Nil)
+        })
       },
       settings: fn(project) { settings_of(held, project) },
       set_settings: fn(project, revision, changes, publish_to) {
@@ -218,9 +227,9 @@ pub fn closing_of(settled: Result(Nil, String)) -> projects.Closing {
   }
 }
 
-/// The actor's word on a stop or a retry, which take the same arguments and
-/// answer the same way, as the page needs it: done, or refused with the code
-/// the control command would answer.
+/// The actor's word on a stop, a retry, a recheck or a publish, which take the
+/// same arguments and answer the same way, as the page needs it: done, or
+/// refused with the code the control command would answer.
 fn acted(
   control: project_start.Control,
   project: String,

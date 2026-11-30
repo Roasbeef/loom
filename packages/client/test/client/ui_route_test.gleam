@@ -11565,10 +11565,11 @@ pub fn a_review_is_read_only_for_a_page_that_may_operate_test() {
   })
 }
 
-// A stop or a retry of a ticket from Home is the owner's alone. A page whose
-// standing check fails (a read-only page, a member at Operator, an ended page)
-// reaches no actor and is told `forbidden`, so a project's ledger is written by
-// nothing a member or an observer could press (protocol-change/051, the
+// A stop, a retry, a recheck or a publish of a ticket from Home is the owner's
+// alone. A page whose standing check fails (a read-only page, a member at
+// Operator, an ended page) reaches no actor and is told `forbidden`, so a
+// project's ledger is written, and a branch pushed, by nothing a member or an
+// observer could press (protocol-change/051, the
 // addendum on project tickets on Home).
 pub fn a_ticket_stop_and_retry_run_the_owner_check_before_the_actor_test() {
   fixture(fn(ready, _, _) {
@@ -11599,6 +11600,10 @@ pub fn a_ticket_stop_and_retry_run_the_owner_check_before_the_actor_test() {
           process.send(reached, "recheck " <> project <> " " <> ticket)
           page_projects.Acted
         },
+        publish: fn(project, ticket) {
+          process.send(reached, "publish " <> project <> " " <> ticket)
+          page_projects.Acted
+        },
       )
     let #(standing, _) = standing_of(ready, "ui-ticket-member", access.Operator)
 
@@ -11614,6 +11619,8 @@ pub fn a_ticket_stop_and_retry_run_the_owner_check_before_the_actor_test() {
         assert ui_socket.retry_ticket_for(page.0, page.1, feed, "p1", "t-a")
           == page_projects.Declined("forbidden")
         assert ui_socket.recheck_ticket_for(page.0, page.1, feed, "p1", "t-a")
+          == page_projects.Declined("forbidden")
+        assert ui_socket.publish_ticket_for(page.0, page.1, feed, "p1", "t-a")
           == page_projects.Declined("forbidden")
       },
     )
@@ -11665,6 +11672,7 @@ pub fn a_project_is_proposed_and_made_only_for_the_owner_and_a_usable_folder_tes
         stop: fn(_, _) { page_projects.Declined("unused") },
         retry: fn(_, _) { page_projects.Declined("unused") },
         recheck: fn(_, _) { page_projects.Declined("unused") },
+        publish: fn(_, _) { page_projects.Declined("unused") },
       )
 
     // The folder check as production runs it, and a stand-in that accepts one

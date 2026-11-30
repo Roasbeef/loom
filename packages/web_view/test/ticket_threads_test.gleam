@@ -42,6 +42,7 @@ type Asked {
   Stopped(project: String, ticket: String)
   Retried(project: String, ticket: String)
   Rechecked(project: String, ticket: String)
+  Published(project: String, ticket: String)
 }
 
 // What the daemon says to each act.
@@ -213,6 +214,10 @@ fn projects_for(asked: Subject(Asked), says: Says) -> home.Projects {
     },
     recheck: fn(project, id, deliver) {
       process.send(asked, Rechecked(project, id))
+      deliver(says.act)
+    },
+    publish: fn(project, id, deliver) {
+      process.send(asked, Published(project, id))
       deliver(says.act)
     },
   )
@@ -428,8 +433,9 @@ pub fn the_inbox_and_the_project_page_draw_one_ticket_view_test() {
 }
 
 // The controls are exactly the daemon's listed actions. The first ticket lists
-// an answer, a close and a stop; the third lists a publish and a close, and a
-// publish draws nothing because the board carries no reason to show with it.
+// an answer, a close and a stop; the third lists a publish and a close. The
+// daemon lists a publish only when the project lets the host push, so a ticket
+// whose list lacks it draws no Publish button.
 pub fn controls_match_the_listed_actions_test() {
   let #(model, _) = owner(accepting())
 
@@ -439,9 +445,11 @@ pub fn controls_match_the_listed_actions_test() {
   assert string.contains(ask, ">Stop<")
   assert !string.contains(ask, ">Retry<")
 
+  assert !string.contains(ask, ">Publish<")
+
   let review = drawn(picked(model, "t-pub"))
   assert string.contains(review, "Close ticket")
-  assert !string.contains(review, "Publish")
+  assert string.contains(review, ">Publish<")
   assert !string.contains(review, ">Stop<")
   assert !string.contains(review, "Send answer")
 }
@@ -591,6 +599,56 @@ pub fn recheck_is_drawn_only_when_listed_and_sends_at_once_test() {
   assert string.contains(drawn(after), "The check was asked to run again.")
 }
 
+// Publish pushes a branch and opens a pull request under the owner's account,
+// so the first press only asks, in words that say so, and the confirm sends it.
+// "Keep" takes the question back and sends nothing.
+pub fn publish_needs_one_confirm_click_test() {
+  let #(model, asked) = owner(accepting())
+  let model = picked(model, "t-pub")
+  let _ = drain(asked)
+
+  let asking = run(model, home.TicketControlPressed(ticket_rule.Publish))
+  assert drain(asked) == []
+  assert string.contains(
+    drawn(asking),
+    "pull request is opened under your account",
+  )
+  assert string.contains(drawn(asking), "Confirm: Publish")
+
+  let kept = run(asking, home.TicketActKept)
+  assert !string.contains(drawn(kept), "Confirm: Publish")
+  assert drain(asked) == []
+
+  let after = run(asking, confirm("t-pub", ticket_rule.Publish))
+  assert same(drain(asked), [
+    Published("p1", "t-pub"),
+    ReadTicket("p1", "t-pub"),
+    ReadBoards,
+  ])
+  assert string.contains(drawn(after), "Publish recorded.")
+}
+
+// A publish the ticket's list does not hold asks nothing, even confirmed, and
+// the daemon's refusal is said in words.
+pub fn a_publish_the_list_does_not_hold_asks_nothing_test() {
+  let #(model, asked) = owner(accepting())
+  let model = picked(model, "t-ask")
+  let _ = drain(asked)
+  let armed = run(model, home.TicketControlPressed(ticket_rule.Publish))
+  let _ = run(armed, confirm("t-ask", ticket_rule.Publish))
+  assert drain(asked) == []
+
+  let #(refusing, _) =
+    owner(Says(..accepting(), act: feed.Declined("bad_request")))
+  let asking =
+    run(
+      picked(refusing, "t-pub"),
+      home.TicketControlPressed(ticket_rule.Publish),
+    )
+  let after = run(asking, confirm("t-pub", ticket_rule.Publish))
+  assert string.contains(drawn(after), "cannot be published now")
+}
+
 // A press for a recheck the ticket's list does not hold asks nothing, and the
 // daemon's refusal is said in words.
 pub fn a_recheck_the_list_does_not_hold_asks_nothing_test() {
@@ -644,6 +702,8 @@ pub fn an_observer_sees_the_thread_and_has_no_controls_test() {
   let _ = run(model, confirm("t-ask", ticket_rule.Stop))
   let _ = run(model, confirm("t-ask", ticket_rule.Close))
   let _ = run(model, home.TicketControlPressed(ticket_rule.Recheck))
+  let _ = run(model, home.TicketControlPressed(ticket_rule.Publish))
+  let _ = run(model, confirm("t-ask", ticket_rule.Publish))
   assert drain(asked) == []
 }
 

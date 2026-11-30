@@ -212,6 +212,7 @@ fn projects_with(
     stop: fn(_, _, deliver) { deliver(feed.Acted) },
     retry: fn(_, _, deliver) { deliver(feed.Acted) },
     recheck: fn(_, _, deliver) { deliver(feed.Acted) },
+    publish: fn(_, _, deliver) { deliver(feed.Acted) },
   )
 }
 
@@ -853,6 +854,7 @@ pub fn a_refused_close_is_said_in_words_test() {
       stop: fn(_, _, deliver) { deliver(feed.Acted) },
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
       recheck: fn(_, _, deliver) { deliver(feed.Acted) },
+      publish: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   let model =
     run(
@@ -919,6 +921,7 @@ pub fn a_failed_start_shows_the_reason_and_offers_what_is_listed_test() {
       stop: fn(_, _, deliver) { deliver(feed.Acted) },
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
       recheck: fn(_, _, deliver) { deliver(feed.Acted) },
+      publish: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   let model =
     run(
@@ -968,6 +971,7 @@ pub fn an_ended_ticket_has_no_close_button_test() {
       stop: fn(_, _, deliver) { deliver(feed.Acted) },
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
       recheck: fn(_, _, deliver) { deliver(feed.Acted) },
+      publish: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   let model =
     run(
@@ -1335,6 +1339,7 @@ fn serving_check(output: String) -> home.Model {
       stop: fn(_, _, deliver) { deliver(feed.Acted) },
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
       recheck: fn(_, _, deliver) { deliver(feed.Acted) },
+      publish: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   run(
     opened(start_with(Some(projects))),
@@ -1406,11 +1411,11 @@ pub fn the_checks_sentence_does_not_fade_test() {
 }
 
 // The failed check's ticket draws Recheck, which the daemon lists, and no
-// publish control, which is not built.
-pub fn the_check_ticket_draws_recheck_and_no_publish_control_test() {
+// Publish, which the daemon does not list for it here.
+pub fn the_check_ticket_draws_recheck_and_no_unlisted_publish_test() {
   let page = drawn(serving_check("exit status 1"))
   assert string.contains(page, ">Recheck<")
-  assert !string.contains(page, "Publish")
+  assert !string.contains(page, ">Publish<")
 }
 
 // --- making a project ---------------------------------------------------------
