@@ -10,8 +10,9 @@
 //// code, which the check jail contains.
 //// A person may publish past a failing check, which is a recorded command
 //// (`Published`) and not a `Ready`, so the board can tell a verified ticket
-//// from one a person overrode. A later commit invalidates whatever came
-//// before it.
+//// from one a person overrode. A person's publish of the commit a pass already
+//// vouches for overrides nothing, so a `Ready` ticket keeps its proof. A later
+//// commit invalidates whatever came before it.
 ////
 //// Every transition is a pure function here, and the engine calls these and
 //// never constructs `Ready` itself.
@@ -22,7 +23,7 @@
 //// | --- | --- | --- | --- | --- | --- |
 //// | `InProgress` | `Ready` with the proof | `Published` | `AwaitingReview` | unchanged | `AwaitingReview` |
 //// | `AwaitingReview` | refused, no check ran | `Published` | unchanged | `InProgress` | unchanged |
-//// | `Ready` | refused, already ready | `Published` | unchanged | `InProgress` | unchanged |
+//// | `Ready` | refused, already ready | unchanged at the proof's commit, `Published` at another | unchanged | `InProgress` | unchanged |
 //// | `Published` | refused, a person already decided | `Published` with the new commit | unchanged | `InProgress` | unchanged |
 
 import gleam/option.{type Option}
@@ -78,7 +79,10 @@ pub fn check_passed(
   }
 }
 
-/// Record that a person published past the check.
+/// Record a person's publish of a commit. A publish of the commit the check
+/// passed at goes past nothing, so the ticket keeps its proof: the board still
+/// says the check passed, and the host still publishes it as verified. Only a
+/// publish of a commit with no pass is past the check.
 ///
 /// ## Examples
 ///
@@ -96,8 +100,14 @@ pub fn person_publishes(
   case current {
     InProgress -> Published(by, commit)
     AwaitingReview -> Published(by, commit)
-    Ready(_) -> Published(by, commit)
     Published(_, _) -> Published(by, commit)
+
+    // A pass at another commit vouches for nothing a person publishes now.
+    Ready(proof) ->
+      case host.commit(proof) == commit {
+        True -> current
+        False -> Published(by, commit)
+      }
   }
 }
 

@@ -451,13 +451,25 @@ pub fn a_person_may_publish_from_any_state_test() {
     [
       readiness.InProgress,
       readiness.AwaitingReview,
-      readiness.Ready(proof("a")),
+      readiness.Ready(proof("b")),
       published,
     ],
     fn(found) {
       assert readiness.person_publishes(found, by, CommitId("a")) == published
     },
   )
+}
+
+// A publish of the commit the check passed at is not past the check, so the
+// ticket keeps its proof and the board keeps saying the check passed.
+pub fn a_publish_of_the_passed_commit_keeps_the_proof_test() {
+  let ready = readiness.Ready(proof("a"))
+  assert readiness.person_publishes(
+      ready,
+      model.PrincipalId("p"),
+      CommitId("a"),
+    )
+    == ready
 }
 
 pub fn a_ticket_needing_review_keeps_what_it_earned_test() {

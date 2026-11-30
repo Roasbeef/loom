@@ -212,13 +212,14 @@ stateDiagram-v2
     InProgress --> AwaitingReview: ProtectedPathsTouched, or ReviewRequested
     InProgress --> Published: PersonPublished(by, commit)
     AwaitingReview --> Published: PersonPublished(by, commit)
-    Ready --> Published: PersonPublished(by, commit)
+    Ready --> Ready: PersonPublished at the proof's commit
+    Ready --> Published: PersonPublished at another commit
     AwaitingReview --> InProgress: new_commit
     Ready --> InProgress: new_commit
     Published --> InProgress: new_commit
 ```
 
-`check_passed` from any state but `InProgress` is an error that `work` maps to `Stale`, and a rejected check changes no readiness. It sets `rejected` and leaves `last_checked` at that commit, so only a new commit or a retry runs the check again. `PublishBranch` follows a pass on an explicit Mandate, or a person's publish, and the host turns it into a `PublishingOff` review when `[project].publish` is off. A pass on an inferred Mandate makes the ticket `Ready` and asks the host for nothing: `work.vouched` sets the `InferredWork` review reason, and only `PersonPublished` publishes the commit. The host publishes with the owner's credentials, and a worker that a stranger's text steered can commit anything its sandbox reads, so a passing check is not enough to send that commit outward.
+`check_passed` from any state but `InProgress` is an error that `work` maps to `Stale`, and a rejected check changes no readiness. It sets `rejected` and leaves `last_checked` at that commit, so only a new commit or a retry runs the check again. A person's publish of the commit a pass vouches for leaves the ticket `Ready`, so the board still says `passed` and the host publishes it as verified, not as overridden. `PublishBranch` follows a pass on an explicit Mandate, or a person's publish, and the host turns it into a `PublishingOff` review when `[project].publish` is off. A pass on an inferred Mandate makes the ticket `Ready` and asks the host for nothing: `work.vouched` sets the `InferredWork` review reason, and only `PersonPublished` publishes the commit. The host publishes with the owner's credentials, and a worker that a stranger's text steered can commit anything its sandbox reads, so a passing check is not enough to send that commit outward.
 
 ```mermaid
 flowchart TD
