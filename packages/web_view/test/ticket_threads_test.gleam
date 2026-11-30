@@ -729,8 +729,8 @@ pub fn an_observer_sees_the_thread_and_has_no_controls_test() {
   let review = picked(model, "t-pub")
   let _ = drain(asked)
   assert !string.contains(drawn(review), ">Publish<")
-  let _ = run(review, home.TicketControlPressed(ticket_rule.Publish))
-  let _ = run(review, confirm("t-pub", ticket_rule.Publish))
+  let armed = run(review, home.TicketControlPressed(ticket_rule.Publish))
+  let _ = run(armed, confirm("t-pub", ticket_rule.Publish))
   assert drain(asked) == []
 }
 
