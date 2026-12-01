@@ -505,7 +505,8 @@ pub fn covers_to(one: Brief, lineage: Set(String)) -> Option(Covers) {
 ///
 /// ```gleam
 /// let one = brief.Brief(1, 0, [], [], [], [], [], None, 0, "", [])
-/// assert brief.stamp(one, None, 1, "m").number == 1
+/// let assert Ok(stamped) = brief.stamp(one, None, 1, "m")
+/// assert stamped.number == 1
 /// ```
 pub fn stamp(
   now: Brief,

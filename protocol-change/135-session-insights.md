@@ -131,7 +131,7 @@ six-byte escape and measures it).
 bytes; every sum below is of bytes of text before escaping.
 
 - *Fact.* Text and `why` of 1,280 bytes each and a quote of 640: 3,200 bytes, 19,200
-  escaped. Four entry ids (a UUID is 36 bytes; 64 allowed), at most 12 links (a
+  escaped. Four entry ids (a UUID is 36 bytes; the worst case allows 64, and the decoder holds no limit on an id: the cell's size check does), at most 12 links (a
   fact links only to facts its request showed, at most 75; the same link twice is
   kept once; D9) and the fixed fields add under 1,100. A withheld fact has no text
   and `why`, and names an author instead: a name of at most 160 bytes, a

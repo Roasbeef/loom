@@ -21,6 +21,11 @@ import session_view/insight/fact
 import session_view/insight/progress
 import session_view/insight/state
 
+// The bytes the worst case gives an entry id. Entry ids are UUIDs of 36 bytes, so
+// this is a margin, and the decoder holds no limit on them: the size check of the
+// cell is what holds it, as it holds every other part of a cell.
+const entry_id_bytes = 64
+
 // A control character that JSON writes as `\u0001`.
 const control = "\u{1}"
 
@@ -41,7 +46,7 @@ fn worst_fact(says: fact.Says) -> fact.Fact {
     kind: fact.Milestone,
     says:,
     basis: fact.FromResult,
-    cites: list.repeat(string.repeat("e", insight.entry_id_bytes), 4),
+    cites: list.repeat(string.repeat("e", entry_id_bytes), 4),
     quote: controls(insight.quote_bytes),
     links: list.repeat(fact.Link(fact.Corrects, 999), insight.links_most),
     at:,
@@ -82,10 +87,10 @@ pub fn the_largest_claim_fits_its_cell_test() {
       text: controls(insight.quote_bytes),
       principal: controls(insight.principal_bytes),
       name: controls(insight.name_bytes),
-      message: string.repeat("m", insight.entry_id_bytes),
+      message: string.repeat("m", entry_id_bytes),
       quote: controls(insight.quote_bytes),
       accepts: Some(fact.Accepts(
-        string.repeat("a", insight.entry_id_bytes),
+        string.repeat("a", entry_id_bytes),
         controls(insight.quote_bytes),
       )),
       at:,
@@ -98,7 +103,7 @@ pub fn the_largest_claim_fits_its_cell_test() {
 }
 
 pub fn the_largest_state_fits_its_cell_test() {
-  let id = string.repeat("e", insight.entry_id_bytes)
+  let id = string.repeat("e", entry_id_bytes)
   let big = 2_000_000_000
   let counted = 999_999_999
   let one =
@@ -206,7 +211,7 @@ fn brief_with(lines: List(brief.Line), since: List(#(Int, Int))) -> Brief {
     open: [],
     changes: [],
     covers: Some(brief.Covers(
-      string.repeat("e", insight.entry_id_bytes),
+      string.repeat("e", entry_id_bytes),
       2_000_000_000,
       at,
     )),

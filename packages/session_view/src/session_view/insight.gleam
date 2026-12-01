@@ -112,10 +112,6 @@ pub const name_bytes = 160
 /// a withheld fact stores.
 pub const label_bytes = 128
 
-/// The most bytes in an entry id. Entry ids are UUIDs of 36 bytes, so this is a
-/// margin, and the size check of the cell is what holds it.
-pub const entry_id_bytes = 64
-
 /// The most links one fact stores. A fact can link only to a fact its request
 /// showed, which is at most 75, and the same link twice says nothing more.
 pub const links_most = 12
