@@ -12,6 +12,7 @@ import client/insight_failure.{
 import core/accounting
 import core/corruption.{CorruptionReport}
 import core/message
+import core/usage_evidence
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
@@ -508,4 +509,60 @@ fn steps(from: Int, to: Int) -> List(Int) {
     True -> []
     False -> [from, ..steps(from + 1, to)]
   }
+}
+
+// --- settled requests --------------------------------------------------------------
+
+fn settled_report(
+  tokens: Int,
+  evidence: usage_evidence.Evidence,
+) -> accounting.RequestAccounting {
+  accounting.from_usage(
+    message.Usage(
+      ..accounting.zero_usage(),
+      input: tokens,
+      total_tokens: tokens,
+      evidence:,
+    ),
+  )
+}
+
+pub fn a_settled_request_is_charged_by_what_the_evidence_vouches_for_test() {
+  let complete = usage_evidence.reported(usage_evidence.Api)
+  let partial =
+    usage_evidence.Remote(
+      usage_evidence.Api,
+      usage_evidence.Reported(usage_evidence.Partial, usage_evidence.Unpriced),
+    )
+  let none = usage_evidence.unknown(usage_evidence.Api)
+
+  // Complete: as reported, even under the reservation (the cap bounds it).
+  assert insight_failure.settled_charge(
+      settled_report(103, complete),
+      reservation:,
+    )
+    == 103
+
+  // Complete and above the reservation: as reported.
+  assert insight_failure.settled_charge(
+      settled_report(90_000, complete),
+      reservation:,
+    )
+    == 90_000
+
+  // Partial: the larger of the two.
+  assert insight_failure.settled_charge(
+      settled_report(103, partial),
+      reservation:,
+    )
+    == reservation
+  assert insight_failure.settled_charge(
+      settled_report(90_000, partial),
+      reservation:,
+    )
+    == 90_000
+
+  // Unreported: the reservation, never zero.
+  assert insight_failure.settled_charge(settled_report(0, none), reservation:)
+    == reservation
 }

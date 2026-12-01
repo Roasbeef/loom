@@ -34,6 +34,7 @@
 //// proves.
 
 import core/accounting
+import core/usage_evidence
 import gleam/int
 import gleam/option.{type Option, None, Some}
 import provider/retry
@@ -283,6 +284,38 @@ fn reported_tokens(report: accounting.RequestAccounting) -> Int {
   let usage = accounting.total(report)
   let summed = usage.input + usage.output + usage.cache_read + usage.cache_write
   int.max(0, int.max(usage.total_tokens, summed))
+}
+
+/// The charge for a request that settled, from the evidence its usage
+/// carries: complete usage is charged as reported (the output cap bounds it),
+/// partial usage as the larger of what was reported and the reservation, and
+/// usage the provider did not report as the reservation. No number is guessed:
+/// a missing figure is replaced by the reservation, never by zero.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // Complete usage of 103 tokens against a reservation of 51_216 is 103.
+/// // No usage reported is 51_216.
+/// ```
+pub fn settled_charge(
+  report: accounting.RequestAccounting,
+  reservation reservation: Int,
+) -> Int {
+  let reserved = int.max(reservation, 0)
+  let reported = reported_tokens(report)
+
+  // The evidence says how much of the figure the provider vouched for.
+  case accounting.total(report).evidence {
+    usage_evidence.Remote(
+      _,
+      usage_evidence.Reported(usage_evidence.Complete, _),
+    ) -> reported
+    usage_evidence.Remote(_, usage_evidence.Reported(usage_evidence.Partial, _)) ->
+      int.max(reported, reserved)
+    usage_evidence.Remote(_, usage_evidence.Unreported)
+    | usage_evidence.NoProvider -> int.max(reported, reserved)
+  }
 }
 
 // --- the schedule ----------------------------------------------------------------
