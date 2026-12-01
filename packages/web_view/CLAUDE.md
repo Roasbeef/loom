@@ -2529,7 +2529,7 @@ constant in `sent` with the text here.
 
 ## The Insights feed page (first slice, not connected to Home)
 
-This page follows version 5 of the shared rules (the contract both apps hold).
+This page follows version 6 of the shared rules (the contract both apps hold).
 A head or row whose status is missing or not a string is kept as `NotRead`.
 `insights_feed` is the types and total decoders of `sessions.insight_heads`,
 `sessions.insight_cards` and `insights.source` (protocol-change/135, section 7).
@@ -2559,7 +2559,11 @@ and the reasons, and a count of zero becomes "New count not known". Every waitin
 card is an open problem and stays out of the fold, and a gap is never one.
 `cannot_mark_words` is the line under "Mark all caught up" (each skip reason once,
 in order) and `group_keys` the keys of a row's groups (`people/<place>`, never a
-principal). `plan` gives each session a card or a reason (the reasons come in the contract's
+principal). `person_name` makes another person named "You" read "You (another
+person)" in a group's title and a record's label. A principal can be any text.
+`state_words` says since when a session is idle. A count of newer records that is
+missing or damaged is a lower bound, so it never says "Covers everything".
+`plan` gives each session a card or a reason (the reasons come in the contract's
 order, and only a `Current` or `Behind` session with a mark and nothing open may
 say "Nothing new"), orders the cards totally, and works out the title and the two
 lines under it; `layout` groups a row's cards (one function, `person_group`, gives
@@ -2584,7 +2588,9 @@ host answers each `CardMarkChanged` exactly once with `SaveAnswered(key, Saved |
 Failed)` (no reply is `Failed`), after it has put a saved mark into the data it
 gives the page. Only the host sends that message: no handler in the page makes it.
 The answer removes the save, so the card draws the data's mark again; a failure
-also says "The mark was not saved." until the next press. While a save waits, the
+also says "The mark was not saved." until the next press, but only when the card
+is still on the page when the answer arrives (in a group or in the fold, whatever
+the filter shows). An open card that is saving says "Saving…". While a save waits, the
 card's buttons are disabled and a press or U, N, W changes nothing
 (`controls_work`, `mark_of` are the one place the view, the keys and `update`
 ask). The phone's menu sends `all` or `session/<id>` and `menu_choice` reads it
