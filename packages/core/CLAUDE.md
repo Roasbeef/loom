@@ -229,7 +229,13 @@ wire boundary. WP-A, and the root of the dependency DAG — `core` depends on
   Nonempty runs validate their matched slice directly and consume a successful
   delimiter in the same cursor update; errors retain their original offsets
   and contexts. Reversed chunks and final concatenation retain the previous
-  output ownership. Simple escapes keep a fixed origin and advance the raw
+  output ownership. `json.parse_string_body` is the whole string loop: every
+  escape, `\u` ones included, continues by a direct call to itself
+  (`parse_unicode_escape` is a leaf returning text and a cursor), because only
+  a function's own direct calls become a loop on JavaScript and a scan split
+  across helpers takes a frame for each escape there;
+  `session_view`'s `insight_json_strings_test` holds twenty thousand escapes on
+  both targets. Simple escapes keep a fixed origin and advance the raw
   unread suffix; `json.string_cursor` reconstructs the document-relative cursor
   only for a closing quote, Unicode escape or refusal. Validating an ordinary
   run creates no cursor-capturing error callback. Mixed-fragment qcheck oracles

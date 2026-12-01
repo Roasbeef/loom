@@ -39,7 +39,9 @@
 ////
 //// Main parsing and serialization operations:
 //// - `parse`: decodes JSON text into a typed `JsonValue`; `parse_string_body`
-////   walks escaped strings, and `decode_string_run` validates ordinary runs.
+////   walks escaped strings as one self-recursive loop, `parse_unicode_escape`
+////   decodes a `\u` escape for it, and `decode_string_run` validates ordinary
+////   runs.
 //// - `parse_bounded`: the same parse, refusing a document of more values than
 ////   its bound; `parse_value` takes one value from the cursor's allowance.
 //// - `count_values`: the number of values a built document holds.
@@ -832,6 +834,14 @@ fn check_depth(cursor: Cursor, depth: Int) -> Result(Nil, CorruptionReport) {
 /// Constructing the next cursor once at the closing quote avoids rebuilding
 /// its record for every escape. Refusals and Unicode escapes still
 /// receive the exact current position through `string_cursor`.
+///
+/// This function is the whole loop: every path that continues a string calls
+/// it directly, in tail position, and no path reaches it through another
+/// function or a callback. Gleam compiles only a function's direct calls to
+/// itself into a loop on JavaScript, so a scan split across mutually recursive
+/// helpers takes a stack frame for each escape there and overflows on a string
+/// of a few thousand. A `\u` escape is decoded by `parse_unicode_escape`, which
+/// returns the text and the cursor after it and never calls back in.
 fn parse_string_body(
   input: BitArray,
   origin: Cursor,
@@ -839,11 +849,35 @@ fn parse_string_body(
 ) -> Result(#(String, Cursor), CorruptionReport) {
   let length = clean_run(input, 0)
 
-  // Delimiters and adjacent escapes have no ordinary run to cut or validate.
+  // Delimiters and escapes have no ordinary run to cut or validate. Each
+  // escape pushes its text and continues with the bytes after it.
   case input {
     <<0x22, rest:bits>> ->
       Ok(#(string.concat(list.reverse(chunks)), string_cursor(origin, rest)))
-    <<0x5C, rest:bits>> -> parse_escape(rest, origin, chunks)
+    <<0x5C, 0x22, rest:bits>> ->
+      parse_string_body(rest, origin, ["\"", ..chunks])
+    <<0x5C, 0x5C, rest:bits>> ->
+      parse_string_body(rest, origin, ["\\", ..chunks])
+    <<0x5C, 0x2F, rest:bits>> ->
+      parse_string_body(rest, origin, ["/", ..chunks])
+    <<0x5C, 0x62, rest:bits>> ->
+      parse_string_body(rest, origin, ["\u{0008}", ..chunks])
+    <<0x5C, 0x66, rest:bits>> ->
+      parse_string_body(rest, origin, ["\u{000C}", ..chunks])
+    <<0x5C, 0x6E, rest:bits>> ->
+      parse_string_body(rest, origin, ["\n", ..chunks])
+    <<0x5C, 0x72, rest:bits>> ->
+      parse_string_body(rest, origin, ["\r", ..chunks])
+    <<0x5C, 0x74, rest:bits>> ->
+      parse_string_body(rest, origin, ["\t", ..chunks])
+    <<0x5C, 0x75, rest:bits>> ->
+      case parse_unicode_escape(string_cursor(origin, rest)) {
+        Ok(#(text, after)) ->
+          parse_string_body(after.rest, origin, [text, ..chunks])
+        Error(report) -> Error(report)
+      }
+    <<0x5C, rest:bits>> ->
+      Error(fail(string_cursor(origin, rest), "a valid escape character"))
     <<byte, _:bits>> if byte < 0x20 ->
       Error(fail(
         string_cursor(origin, input),
@@ -854,30 +888,16 @@ fn parse_string_body(
         string_cursor(origin, input),
         "a closing \" before end of input",
       ))
-    <<run:bytes-size(length), after:bits>> -> {
-      // Validate only the run. Its error cursor is built lazily so a valid
-      // run does not allocate a record or an error-mapping callback.
-      use chunk <- result.try(decode_string_run(run, input, origin))
-      let chunks = [chunk, ..chunks]
-
-      // Refusals stop before the offending byte, preserving the original
-      // codepoint offset even though successful scans have no interim cursor.
-      case after {
-        <<0x22, rest:bits>> ->
-          Ok(#(string.concat(list.reverse(chunks)), string_cursor(origin, rest)))
-        <<0x5C, rest:bits>> -> parse_escape(rest, origin, chunks)
-        <<_, _:bits>> ->
-          Error(fail(
-            string_cursor(origin, after),
-            "control characters to be escaped in a string",
-          ))
-        _ ->
-          Error(fail(
-            string_cursor(origin, after),
-            "a closing \" before end of input",
-          ))
+    // Validate only the run. Its error cursor is built lazily so a valid
+    // run does not allocate a record or an error-mapping callback. The run
+    // stops at a quote, a backslash, a control byte or the end of the input,
+    // so continuing with what follows it reaches the arm above that answers
+    // each of them, with the same offset the refusal always reported.
+    <<run:bytes-size(length), after:bits>> ->
+      case decode_string_run(run, input, origin) {
+        Ok(chunk) -> parse_string_body(after, origin, [chunk, ..chunks])
+        Error(report) -> Error(report)
       }
-    }
     _shorter ->
       Error(fail(string_cursor(origin, input), "a valid utf-8 string"))
   }
@@ -993,33 +1013,14 @@ fn cut(
   result.map_error(pieces, fn(_) { fail(cursor, "a valid utf-8 string") })
 }
 
-/// Parses an escape sequence following a backslash character.
-fn parse_escape(
-  input: BitArray,
-  origin: Cursor,
-  chunks: List(String),
-) -> Result(#(String, Cursor), CorruptionReport) {
-  case input {
-    <<0x22, rest:bits>> -> parse_string_body(rest, origin, ["\"", ..chunks])
-    <<0x5C, rest:bits>> -> parse_string_body(rest, origin, ["\\", ..chunks])
-    <<0x2F, rest:bits>> -> parse_string_body(rest, origin, ["/", ..chunks])
-    <<0x62, rest:bits>> ->
-      parse_string_body(rest, origin, ["\u{0008}", ..chunks])
-    <<0x66, rest:bits>> ->
-      parse_string_body(rest, origin, ["\u{000C}", ..chunks])
-    <<0x6E, rest:bits>> -> parse_string_body(rest, origin, ["\n", ..chunks])
-    <<0x72, rest:bits>> -> parse_string_body(rest, origin, ["\r", ..chunks])
-    <<0x74, rest:bits>> -> parse_string_body(rest, origin, ["\t", ..chunks])
-    <<0x75, rest:bits>> ->
-      parse_unicode_escape(string_cursor(origin, rest), chunks)
-    _ -> Error(fail(string_cursor(origin, input), "a valid escape character"))
-  }
-}
-
-/// Parses a `\uXXXX` escape sequence including surrogate pairs.
+/// Decodes a `\uXXXX` escape, including a surrogate pair, to its text.
+///
+/// The cursor is just after the `u`. The answer is the decoded character and
+/// the cursor after the last hex digit consumed. It is a leaf of the string
+/// scan: it never calls `parse_string_body`, which would turn the scan into
+/// mutual recursion that JavaScript cannot run as a loop.
 fn parse_unicode_escape(
   cursor: Cursor,
-  chunks: List(String),
 ) -> Result(#(String, Cursor), CorruptionReport) {
   use #(code, after_first) <- result.try(parse_hex_4(cursor))
 
@@ -1037,24 +1038,19 @@ fn parse_unicode_escape(
         Error(fail(after_first, "a low surrogate escape"))
       })
       let combined = 0x10000 + { code - 0xD800 } * 0x400 + { low - 0xDC00 }
-      append_codepoint(after_second, chunks, combined)
+      codepoint_text(after_second, combined)
     }
-    False -> append_codepoint(after_first, chunks, code)
+    False -> codepoint_text(after_first, code)
   }
 }
 
-/// Validates a codepoint integer and appends it to decoded chunks.
-fn append_codepoint(
+/// Validates a codepoint integer and answers its text with the cursor after it.
+fn codepoint_text(
   cursor: Cursor,
-  chunks: List(String),
   code: Int,
 ) -> Result(#(String, Cursor), CorruptionReport) {
   case string.utf_codepoint(code) {
-    Ok(codepoint) ->
-      parse_string_body(cursor.rest, cursor, [
-        string.from_utf_codepoints([codepoint]),
-        ..chunks
-      ])
+    Ok(codepoint) -> Ok(#(string.from_utf_codepoints([codepoint]), cursor))
     Error(Nil) ->
       Error(fail(cursor, "a valid unicode escape, not a lone surrogate"))
   }
