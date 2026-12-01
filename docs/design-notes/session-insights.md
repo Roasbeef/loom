@@ -859,7 +859,10 @@ Only the last page has `mark_to`, and only when every new card at or below `cove
     rows fit a 60,000-byte reply. When a row does not fit, cards are left out in
     this order, oldest first within each: cards from before the mark, then newer
     cards, then open problems and gaps of any age, with "May be waiting on you"
-    last. With no mark, every card counts as newer. A card is never dropped for
+    last. With no mark, every card counts as newer. (**Correction, from building
+    `insight/fit`:** that sentence is about what to leave out and nothing else.
+    With no mark a card's age is "unmarked" and section 4.7 stands: no new count
+    is shown.) A card is never dropped for
     its own size. In every reply, each of its texts (its line, its quote, a
     proposal, an ask's questions together, its answers together) is clipped to
     1,600 encoded bytes, and the card says when it was. A card has at most three
