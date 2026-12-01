@@ -1575,10 +1575,11 @@ pub fn finish_move(
           sql.finish_session_move(id, op),
         ))
 
-        // The copy and the marks describe a session this catalogue served.
-        // Once it has given the session away they would keep showing insights
-        // that the receiving daemon now owns and rebuilds.
-        use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
+        // The copy, the marks and the attention row describe a session this
+        // catalogue served. Once it has given the session away they would keep
+        // showing insights and counts that the receiving daemon now owns and
+        // rebuilds, and `record_attention` refuses a late write from here on.
+        use Nil <- result.try(delete_served_rows_in_transaction(catalogue, id))
         use Nil <- result.try(statement(
           catalogue,
           sql.increment_catalogue_revision(),
@@ -1783,7 +1784,7 @@ pub fn import_in_transaction(
   // Validate state transitions when importing an incoming session.
   case current {
     Resident -> {
-      use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
+      use Nil <- result.try(delete_served_rows_in_transaction(catalogue, id))
       use Nil <- result.try(insert_move(catalogue, id, op, from, "imported"))
       Ok(Imported(op:, from:))
     }
@@ -1793,11 +1794,12 @@ pub fn import_in_transaction(
       use Nil <- result.try(statement(catalogue, sql.delete_session_move(id)))
 
       // Nothing the session showed before it left may come back with it.
-      // `finish_move` removed the rows and the copy writers refuse a moved
-      // session, so none should exist; clearing them again means that a row
-      // that got in some other way is not inherited either. The receiving
-      // daemon rebuilds the copy when it opens the session.
-      use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
+      // `finish_move` removed the rows and the copy and attention writers
+      // refuse a moved session, so none should exist; clearing them again
+      // means that a row that got in some other way is not inherited either.
+      // The receiving daemon rebuilds the copy and the counts when it opens
+      // the session.
+      use Nil <- result.try(delete_served_rows_in_transaction(catalogue, id))
 
       // The owner may have archived the stub while the session was away. The
       // session is back and serves here again, so it must not return hidden.
@@ -4460,6 +4462,13 @@ pub type AttentionSummary {
 /// constraints and surfaces as `Database`. An identity with no registration
 /// is refused by the foreign key.
 ///
+/// A session that has moved to another orchestrator takes no write: the call
+/// answers `Ok(Nil)` and stores nothing, because the row describes records
+/// this catalogue's daemon no longer serves, and the registry may have queued
+/// this write before the move finished. A session that is moving still takes
+/// writes, since an abort returns it. The custody is read in the same
+/// immediate transaction as the write, so a move cannot finish in between.
+///
 /// ## Examples
 ///
 /// ```gleam
@@ -4470,17 +4479,27 @@ pub fn record_attention(
   id: String,
   summary: AttentionSummary,
 ) -> Result(Nil, Error) {
-  statement(
-    catalogue,
-    sql.set_session_attention(
-      session_id: id,
-      pending_approvals: summary.pending_approvals,
-      open_asks: summary.open_asks,
-      open_finds: summary.open_finds,
-      oldest_open_at: summary.oldest_open_at,
-      updated_at: summary.updated_at,
-    ),
-  )
+  transaction(catalogue.connection, fn() {
+    use current <- result.try(stored_custody(catalogue, id))
+
+    // Only a session this catalogue gave away is refused. An identity with no
+    // registration reads as resident here and meets the foreign key below.
+    case current {
+      Moved(..) -> Ok(Nil)
+      Resident | Moving(..) | Imported(..) ->
+        statement(
+          catalogue,
+          sql.set_session_attention(
+            session_id: id,
+            pending_approvals: summary.pending_approvals,
+            open_asks: summary.open_asks,
+            open_finds: summary.open_finds,
+            oldest_open_at: summary.oldest_open_at,
+            updated_at: summary.updated_at,
+          ),
+        )
+    }
+  })
 }
 
 /// Reads the attention row for `id`, or `None` when the session's summary has
@@ -4543,6 +4562,17 @@ pub fn attention_for(
     }
   })
   |> result.map(list.reverse)
+}
+
+/// Removes what a catalogue caches about a session it serves, other than its
+/// registration: the insights rows and the attention row. A move finishing and
+/// an import both start the session's served state from nothing.
+fn delete_served_rows_in_transaction(
+  catalogue: Catalogue,
+  id: String,
+) -> Result(Nil, Error) {
+  use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
+  statement(catalogue, sql.delete_session_attention(id))
 }
 
 /// Removes a session's insights rows: every reader's line marks, every
