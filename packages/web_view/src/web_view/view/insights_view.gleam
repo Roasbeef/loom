@@ -4,10 +4,12 @@
 ////
 //// The page keeps a small state of its own: which session the filter shows, the
 //// one card that is open, whether Open now is on, how much of each Open now list
-//// is shown, the reader's line marks, the confirmation that is asking and the
-//// folds that are open. `update` is a pure function of the page, that state and
-//// one message. It sends nothing: it returns a typed `Event` for what must leave
-//// the page, and nothing is stored here.
+//// is shown, the mark each card is being saved with, the cards whose save failed,
+//// the confirmation that is asking and the folds that are open. `update` is a
+//// pure function of the page, that state and one message. It sends nothing: it
+//// returns a typed `Event` for what must leave the page, and nothing is stored
+//// here. The host answers each mark event once with `SaveAnswered`. The page has
+//// no control and no handler that sends that message.
 ////
 //// ## Flow
 ////

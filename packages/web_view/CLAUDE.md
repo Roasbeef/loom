@@ -2529,7 +2529,8 @@ constant in `sent` with the text here.
 
 ## The Insights feed page (first slice, not connected to Home)
 
-This page follows version 3 of the shared rules (the contract both apps hold).
+This page follows version 5 of the shared rules (the contract both apps hold).
+A head or row whose status is missing or not a string is kept as `NotRead`.
 `insights_feed` is the types and total decoders of `sessions.insight_heads`,
 `sessions.insight_cards` and `insights.source` (protocol-change/135, section 7).
 A damaged card, row or left-out entry is skipped and counted, and a row keeps
@@ -2549,7 +2550,16 @@ decoder each. Every string a session wrote is `session_brief.Untrusted`.
 status (the head's, the row's, or the first of the reasons list), its mark (the
 row's when there is a row, else the head's), its new count, whether it has cards
 and whether its head and row can be trusted; every other rule reads those `Facts`.
-`plan` gives each session a card or a reason (the reasons come in the contract's
+A repeated head (`Facts.heads`, kept apart from `trust`, which also covers a second
+row and a damaged one) always gives its session a card, takes its place in the
+order from the first head, has no known count and is never marked, even when it is
+`NotRead`. A row that has a mark, left cards out and has no `mark_to` may have left
+out a new card (`Facts.unsent`): it counts as a new card for the card, the order
+and the reasons, and a count of zero becomes "New count not known". Every waiting
+card is an open problem and stays out of the fold, and a gap is never one.
+`cannot_mark_words` is the line under "Mark all caught up" (each skip reason once,
+in order) and `group_keys` the keys of a row's groups (`people/<place>`, never a
+principal). `plan` gives each session a card or a reason (the reasons come in the contract's
 order, and only a `Current` or `Behind` session with a mark and nothing open may
 say "Nothing new"), orders the cards totally, and works out the title and the two
 lines under it; `layout` groups a row's cards (one function, `person_group`, gives
@@ -2568,7 +2578,18 @@ returns a typed `Event` or nothing: `CaughtUp` carries the `mark_to` and `view`
 the confirmation was opened with, and the list is fixed in `Asking(offered)`;
 `CardMarkChanged` carries the session, card, the row's `view` and the mark or its
 clearing; `NowRemembered` is Open now's setting, for the host to keep. Nothing is
-stored here. Nothing in the page decides: an ask's options are text, and the only
+stored here. **A mark being saved:** `State.marks` holds each card's mark that is
+waiting for its answer and `State.failed` the cards whose last save failed. The
+host answers each `CardMarkChanged` exactly once with `SaveAnswered(key, Saved |
+Failed)` (no reply is `Failed`), after it has put a saved mark into the data it
+gives the page. Only the host sends that message: no handler in the page makes it.
+The answer removes the save, so the card draws the data's mark again; a failure
+also says "The mark was not saved." until the next press. While a save waits, the
+card's buttons are disabled and a press or U, N, W changes nothing
+(`controls_work`, `mark_of` are the one place the view, the keys and `update`
+ask). The phone's menu sends `all` or `session/<id>` and `menu_choice` reads it
+against the page's sessions; `open_now_words` words the Open now button's four
+states. Nothing in the page decides: an ask's options are text, and the only
 controls that leave the page are `AskRequested` and `SessionRequested`. Every list
 with handlers is keyed (`card/<session>/<card>` and the other keys in the module
 doc), from checked ids and fixed words only; `element.to_string` does not show
@@ -2589,8 +2610,9 @@ first place to connect it is `home.gleam`'s `Pane` type and `centre_body`.
 `dev/insights_preview.gleam` makes the page's HTML for one theme from
 `test/insights_feed_sample.json` (made-up data) through the real decoders, rules,
 update and view, with the stylesheet the product serves
-(`priv/static/web_client.css`) and no other. It shows the seven states and the
-feed after the first Useful mark became Noise, each in a section whose `id` is
+(`priv/static/web_client.css`) and no other. It shows ten states: the seven states,
+a mark being saved, a save that failed, and the feed after the first Useful mark
+became Noise and was saved (a host's order: press, data, answer), each in a section whose `id` is
 `<state>-<theme>`. `insights_preview_light` and `insights_preview_dark` print it:
 the stylesheet reads each theme's tokens on the root element only, so a section's
 own `data-theme` would set none. The page says in words when the built stylesheet
