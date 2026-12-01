@@ -165,11 +165,15 @@ pub fn the_starting_limits_for_an_estimate_add_twice_the_output_test() {
     == Error(spend.ConfiguredOutputOutOfRange(ceiling + 1))
 }
 
-// The starting limits never read an output that a cap makes irrelevant, so they
-// can accept one that a reservation refuses. The machine reserves before every
-// request, and refuses it there.
-pub fn the_start_limits_and_a_reservation_can_disagree_on_an_unused_output_test() {
-  assert spend.start_limits(spend.CapSent, 0) == Ok(limits)
+// The starting limits refuse the outputs a reservation refuses, for either
+// dialect, so a session is never started under limits that no request could
+// use. A configured output of 0 or below is refused by both, a cap or not.
+pub fn the_start_limits_refuse_an_output_below_one_whatever_the_cap_test() {
+  assert spend.start_limits(spend.CapSent, 0)
+    == Error(spend.ConfiguredOutputOutOfRange(0))
+  assert spend.start_limits(spend.CapSent, -5)
+    == Error(spend.ConfiguredOutputOutOfRange(-5))
+  assert spend.start_limits(spend.CapSent, 1) == Ok(limits)
   assert spend.reserve(
       progress.no_spend,
       limits,
@@ -179,6 +183,41 @@ pub fn the_start_limits_and_a_reservation_can_disagree_on_an_unused_output_test(
       0,
     )
     == Error(spend.ConfiguredOutputOutOfRange(0))
+}
+
+// Whatever output the starting limits accept, a request with an empty prompt
+// can be reserved under them in each share, so they never accept an output that
+// a reservation always refuses.
+pub fn the_start_limits_never_accept_an_output_no_reservation_can_use_test() {
+  let outputs = [
+    1,
+    4096,
+    8192,
+    128_000,
+    9_775_000,
+    9_775_001,
+    9_925_000,
+    9_925_001,
+    ceiling,
+    ceiling + 1,
+  ]
+
+  list.each([spend.CapSent, spend.CapNotSent], fn(cap) {
+    list.each(outputs, fn(output) {
+      case spend.start_limits(cap, output) {
+        Error(_) -> Nil
+        Ok(started) ->
+          list.each([spend.Extraction, spend.Briefs], fn(share) {
+            assert case
+              spend.reserve(progress.no_spend, started, share, cap, 0, output)
+            {
+              Ok(_) -> True
+              Error(_) -> False
+            }
+          })
+      }
+    })
+  })
 }
 
 // With the starting limits of an estimate target, one reservation fits in each
@@ -444,21 +483,106 @@ pub fn the_spend_cell_has_a_reservation_for_each_share_test() {
 // The model test
 // ---------------------------------------------------------------------------
 
+// The numbers of the reservation, written here from the design (protocol 135,
+// section 9) and not read from the code under test: the framing of the
+// messages, the output cap insights sends for each share, the most bytes of a
+// prompt and the ceiling of any amount of tokens.
+const framing = 1024
+
+const extract_cap = 8192
+
+const brief_cap = 4096
+
+const prompt_most = 16_777_216
+
 // One generated operation: the share, the size of the prompt, how the attempt
-// ends, and how many tokens the provider really billed as a fraction of the
-// reservation in per mille.
+// ends, how many tokens the provider really billed as a fraction of the
+// reservation in per mille, and the maximum output the target is configured
+// for. The prompt reaches the bound of 16 MiB from both sides, and the
+// configured output is below 1 (refused), below and above both caps, and
+// around the ceiling (refused for an estimate, accepted but capped for an
+// enforced one).
 type Op {
-  Op(share: Int, prompt: Int, ending: Int, per_mille: Int)
+  Op(share: Int, prompt: Int, ending: Int, per_mille: Int, configured: Int)
 }
 
 fn op_generator() -> qcheck.Generator(Op) {
-  qcheck.map4(
+  qcheck.map5(
     qcheck.bounded_int(0, 1),
-    qcheck.bounded_int(0, 60_000),
+    qcheck.map(qcheck.bounded_int(0, 62_000), fn(n) {
+      case n > 60_000 {
+        True -> prompt_most + n - 61_000
+        False -> n
+      }
+    }),
     qcheck.bounded_int(0, 7),
     qcheck.bounded_int(0, 1000),
-    Op,
+    qcheck.map(qcheck.bounded_int(-2, 20_020), fn(n) {
+      case n > 20_000 {
+        True -> ceiling + n - 20_010
+        False -> n
+      }
+    }),
+    fn(share, prompt, ending, per_mille, configured) {
+      Op(share, prompt, ending, per_mille, configured)
+    },
   )
+}
+
+// What the design says a request with these numbers gets, worked out from the
+// numbers alone: the output is the smaller of the cap and the configured
+// maximum where a cap is sent and the configured maximum where it is not, the
+// reservation is the prompt, the framing and that output, and the refusals
+// come in the order the design lists them.
+type Expected {
+  Refused(spend.Refusal)
+  Accepted(tokens: Int, send_limit: option.Option(Int))
+}
+
+fn cap_number(share: Int) -> Int {
+  case share {
+    0 -> extract_cap
+    _ -> brief_cap
+  }
+}
+
+// The starting limit of a share, from the design: the plain budget, and for an
+// estimate twice the configured output of 128,000 more.
+fn limit_number(basis: spend.Basis, share: Int) -> Int {
+  case basis, share {
+    spend.Enforced, 0 -> 450_000
+    spend.Enforced, _ -> 150_000
+    spend.Estimate, 0 -> 450_000 + 2 * 128_000
+    spend.Estimate, _ -> 150_000 + 2 * 128_000
+  }
+}
+
+fn expected(world: World, basis: spend.Basis, op: Op) -> Expected {
+  let output = case basis {
+    spend.Enforced -> int.min(cap_number(op.share), op.configured)
+    spend.Estimate -> op.configured
+  }
+  let tokens = op.prompt + framing + output
+  let used = pick(#(world.spent.extract, world.spent.brief), op.share)
+
+  case
+    op.prompt < 0 || op.prompt > prompt_most,
+    op.configured < 1,
+    basis == spend.Estimate && op.configured > ceiling,
+    tokens > ceiling,
+    used + tokens > limit_number(basis, op.share)
+  {
+    True, _, _, _, _ -> Refused(spend.PromptBytesOutOfRange(op.prompt))
+    _, True, _, _, _ -> Refused(spend.ConfiguredOutputOutOfRange(op.configured))
+    _, _, True, _, _ -> Refused(spend.ConfiguredOutputOutOfRange(op.configured))
+    _, _, _, True, _ -> Refused(spend.ExceedsCeiling(tokens))
+    _, _, _, _, True -> Refused(spend.OverLimit)
+    _, _, _, _, False ->
+      Accepted(tokens, case basis {
+        spend.Enforced -> Some(output)
+        spend.Estimate -> None
+      })
+  }
 }
 
 // The world: the spend under test, and the oracle's own ledger of what the
@@ -506,11 +630,11 @@ fn billed_for(basis: spend.Basis, reserved: Int, per_mille: Int) -> Int {
   top * per_mille / 1000
 }
 
+// The limits a session of this basis starts with, from the design's numbers
+// above. `start_limits` is checked against them in its own test, so the model
+// does not rely on it.
 fn limits_for(basis: spend.Basis) -> spend.Limits {
-  case spend.start_limits(cap_of(basis), 128_000) {
-    Ok(found) -> found
-    Error(_) -> limits
-  }
+  spend.Limits(limit_number(basis, 0), limit_number(basis, 1))
 }
 
 fn step(world: World, basis: spend.Basis, op: Op) -> World {
@@ -521,29 +645,66 @@ fn step(world: World, basis: spend.Basis, op: Op) -> World {
   }
   let share = share_of(op.share)
 
-  // The reservation comes first, and nothing is sent without it.
-  case
+  // The reservation comes first, and nothing is sent without it. What it must
+  // be, or why it must be refused, is worked out from the numbers alone.
+  let made =
     spend.reserve(
       start.spent,
       limits_for(basis),
       share,
       cap_of(basis),
       op.prompt,
-      128_000,
+      op.configured,
     )
-  {
-    Error(_) -> start
-    Ok(made) -> send(start, made, op, basis)
+
+  case made, expected(start, basis, op) {
+    Error(why), Refused(wanted) -> {
+      assert why == wanted as "the refusal is the one the numbers give"
+
+      start
+    }
+    Ok(held), Accepted(amount, wanted_send) -> {
+      assert spend.tokens(held) == amount
+        as "the reservation is prompt, framing and output"
+      assert spend.send_limit(held) == wanted_send
+        as "the cap sent is the output reserved, and none where no cap is sent"
+      assert spend.basis(held) == basis
+      assert spend.share(held) == share
+      assert spend.stored(held)
+        == case op.share {
+          0 -> Spend(..start.spent, reserved_extract: amount)
+          _ -> Spend(..start.spent, reserved_brief: amount)
+        }
+
+      send(start, held, amount, op, basis)
+    }
+    Ok(_), Refused(_) -> refused_but_made()
+    Error(_), Accepted(_, _) -> made_but_refused()
   }
+}
+
+// The code made a reservation that the numbers refuse.
+fn refused_but_made() -> World {
+  assert False as "a reservation was made that the numbers refuse"
+
+  World(progress.no_spend, False, #(0, 0), #(0, 0))
+}
+
+// The code refused a reservation that the numbers allow.
+fn made_but_refused() -> World {
+  assert False as "a reservation was refused that the numbers allow"
+
+  World(progress.no_spend, False, #(0, 0), #(0, 0))
 }
 
 fn send(
   world: World,
   made: spend.Reservation,
+  amount: Int,
   op: Op,
   basis: spend.Basis,
 ) -> World {
-  let amount = spend.tokens(made)
+  // The bill comes from the model's amount, never from `spend.tokens`.
   let actual = billed_for(basis, amount, op.per_mille)
 
   // The usage the provider reports is a part of what it billed, or all of it.
@@ -576,15 +737,27 @@ fn send(
   let excess = add_to(world.excess, op.share, over)
   let stored = spend.stored(made)
 
+  // The premise of the bound: where a cap is sent a request is never billed
+  // beyond its reservation, so its excess is always zero.
+  case basis {
+    spend.Enforced -> {
+      assert over == 0 as "an enforced request is never billed past its cap"
+      Nil
+    }
+    spend.Estimate -> Nil
+  }
+
   case crashed {
     True -> World(spent: stored, crashed: True, billed: ledger, excess: excess)
-    False ->
-      case spend.settle(stored, made, attempt) {
-        Ok(settled) ->
-          World(spent: settled, crashed: False, billed: ledger, excess: excess)
-        Error(_) ->
-          World(..world, spent: stored, billed: ledger, excess: excess)
-      }
+    False -> {
+      // The spend that was stored holds this reservation, so settling it is
+      // always accepted. A refusal here is a failure of the test, not a turn
+      // to skip.
+      let assert Ok(settled) = spend.settle(stored, made, attempt)
+        as "the stored spend holds the reservation, so it settles"
+
+      World(spent: settled, crashed: False, billed: ledger, excess: excess)
+    }
   }
 }
 
@@ -650,23 +823,6 @@ pub fn an_estimate_undercounts_only_by_what_exceeded_its_reservation_test() {
     config,
     qcheck.generic_list(op_generator(), qcheck.bounded_int(0, 40)),
     fn(ops) { run(ops, spend.Estimate) },
-  )
-}
-
-// With a cap enforced the oracle's excess is always zero, so the generic bound
-// above is the claim "never undercounted". This checks that premise directly.
-pub fn an_enforced_request_never_exceeds_its_reservation_test() {
-  let config =
-    qcheck.default_config()
-    |> qcheck.with_test_count(200)
-    |> qcheck.with_seed(qcheck.seed(seed + 2))
-
-  qcheck.run(
-    config,
-    qcheck.tuple2(qcheck.bounded_int(0, 200_000), qcheck.bounded_int(0, 1000)),
-    fn(drawn) {
-      assert billed_for(spend.Enforced, drawn.0, drawn.1) <= drawn.0
-    },
   )
 }
 
