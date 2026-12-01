@@ -141,6 +141,12 @@ pub fn no_part_of_a_secret_survives_any_separator_quote_or_line_shape_test() {
       assert !string.contains(plain, window)
       assert !string.contains(escaped, window)
     })
+
+    // What surrounds the secret is not masked with it: the key, the words
+    // after the value on a shell line and the next line of a file stay.
+    assert string.contains(plain, pick(keys, key_at))
+    assert !shell || string.contains(plain, " tail")
+    assert ending % 3 == 0 || string.contains(plain, "next=1")
   })
 }
 
