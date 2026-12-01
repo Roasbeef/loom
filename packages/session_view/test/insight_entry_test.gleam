@@ -11,6 +11,7 @@ import core/message
 import core/usage_evidence
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/set
 import session_view/composer
 import session_view/insight/record
 import session_view/transcript_lines
@@ -21,6 +22,15 @@ fn id(seq: Int) -> ids.EntryId {
 
 fn name(seq: Int) -> String {
   ids.entry_id_to_string(id(seq))
+}
+
+// The principals the tests' daemon holds.
+fn known() -> set.Set(String) {
+  set.from_list(["p-1", "p"])
+}
+
+fn seqs(found: record.Lineage) -> List(Int) {
+  list.map(found.records, fn(r) { r.seq })
 }
 
 fn usage() -> message.Usage {
@@ -87,7 +97,7 @@ fn answered(
 
 fn one(entries: List(Entry), seq: Int) -> Option(record.Record) {
   case list.find(entries, fn(e) { e.seq == seq }) {
-    Ok(found) -> record.of_entry(found)
+    Ok(found) -> record.of_entry(found, known())
     Error(Nil) -> None
   }
 }
@@ -100,7 +110,7 @@ pub fn the_lineage_follows_parent_links_and_skips_an_abandoned_branch_test() {
     said(4, Some(1), "kept", None),
     said(5, Some(4), "leaf", None),
   ]
-  let records = record.lineage(entries, name(5))
+  let records = record.lineage(entries, name(5), known()).records
 
   assert list.map(records, fn(r) { r.seq }) == [1, 4, 5]
   assert list.map(records, fn(r) { r.id }) == [name(1), name(4), name(5)]
@@ -113,16 +123,16 @@ pub fn a_rewind_changes_the_lineage_without_changing_the_entries_test() {
     said(3, Some(2), "c", None),
   ]
 
-  assert list.map(record.lineage(entries, name(3)), fn(r) { r.seq })
-    == [1, 2, 3]
-  assert list.map(record.lineage(entries, name(2)), fn(r) { r.seq }) == [1, 2]
+  assert seqs(record.lineage(entries, name(3), known())) == [1, 2, 3]
+  assert seqs(record.lineage(entries, name(2), known())) == [1, 2]
 }
 
 pub fn a_missing_parent_or_leaf_ends_the_walk_test() {
   let entries = [said(2, Some(1), "orphan", None)]
 
-  assert list.map(record.lineage(entries, name(2)), fn(r) { r.seq }) == [2]
-  assert record.lineage(entries, name(9)) == []
+  assert seqs(record.lineage(entries, name(2), known())) == [2]
+  assert record.lineage(entries, name(9), known())
+    == record.Lineage([], [], record.Cut)
 }
 
 pub fn kinds_insights_ignore_are_walked_through_test() {
@@ -142,7 +152,7 @@ pub fn kinds_insights_ignore_are_walked_through_test() {
     said(4, Some(3), "b", None),
   ]
 
-  assert list.map(record.lineage(entries, name(4)), fn(r) { r.seq }) == [1, 4]
+  assert seqs(record.lineage(entries, name(4), known())) == [1, 4]
 }
 
 pub fn the_origin_decides_the_source_test() {
@@ -283,4 +293,68 @@ pub fn a_tool_result_keeps_its_tool_and_outcome_test() {
     ))
   assert one(entries, 2)
     == Some(record.Record(name(2), None, 2, 2000, record.Compacted))
+}
+
+pub fn the_walk_names_every_entry_it_passed_and_says_it_reached_the_root_test() {
+  let entries = [
+    said(1, None, "a", None),
+    entry.CustomEntry(id(2), Some(id(1)), 2, 2000, "x", None),
+    said(3, Some(2), "b", None),
+    said(9, Some(3), "off the lineage", None),
+  ]
+  let found = record.lineage(entries, name(3), known())
+
+  // The skipped entry is walked, and the entry after the leaf is not.
+  assert found.walked == [name(1), name(2), name(3)]
+  assert seqs(found) == [1, 3]
+  assert found.reach == record.ReachedRoot
+}
+
+pub fn a_missing_parent_or_a_loop_is_a_cut_walk_test() {
+  let orphan = record.lineage([said(2, Some(1), "o", None)], name(2), known())
+
+  assert orphan.reach == record.Cut
+  assert orphan.walked == [name(2)]
+
+  let loop =
+    record.lineage(
+      [said(1, Some(2), "a", None), said(2, Some(1), "b", None)],
+      name(1),
+      known(),
+    )
+
+  assert loop.reach == record.Cut
+  assert list.length(loop.walked) == 2
+}
+
+pub fn a_human_origin_is_a_person_only_when_the_daemon_holds_it_test() {
+  let entries = [
+    said(1, None, "mine", Some(message.Origin("p-1", "Alice"))),
+    said(2, Some(1), "theirs", Some(message.Origin("far", "Mallory"))),
+    said(3, Some(2), "again", Some(message.Origin("p-1", "Alice"))),
+  ]
+  let sources = fn(held) {
+    record.lineage(entries, name(3), held).records
+    |> list.filter_map(fn(r) {
+      case r.body {
+        record.Said(source:, ..) -> Ok(source)
+        _ -> Error(Nil)
+      }
+    })
+  }
+
+  assert sources(known())
+    == [
+      record.Human("p-1", "Alice"),
+      record.Unknown(record.PlainFrame),
+      record.Human("p-1", "Alice"),
+    ]
+
+  // A relayed session passes no known people, and nobody is a person.
+  assert sources(set.new())
+    == [
+      record.Unknown(record.PlainFrame),
+      record.Unknown(record.PlainFrame),
+      record.Unknown(record.PlainFrame),
+    ]
 }
