@@ -111,22 +111,66 @@ only `"`, `\` and C0 controls (at most 6 bytes for one byte) and writes all
 other text as UTF-8, so a string's encoding is at most 6 times its bytes.
 Slice 1 bounds text by *graphemes* (`string.length`, `validate.gleam:165-178,
 504-505`; `brief.gleam:288`), which does not bound bytes (D9 adds byte caps of 4
-per character).
+per character). Every stored value also has a byte limit that a real value cannot
+pass, so each cell has a worst case that is worked out below and held by a test
+(`insight_cells_test`, which encodes the worst case of each kind with the
+six-byte escape and measures it).
 
 | What | Limit |
 |---|---|
 | Facts, claims per session (off the lineage included) | 1,000, 400 |
 | Facts, claims one part may add | 60, 30 (D5) |
 | Part ends plus gaps | 256 together (D4) |
-| Fact cell | 20,480 B (text, why, quote at most 1,280, 1,280, 640 bytes; times 6, plus 800) |
-| Claim cell | 12,288 B (three texts of 640 bytes, times 6, plus 700) |
+| Fact cell | 20,480 B |
+| Claim cell | 14,336 B |
 | `insight/state` | 131,072 B |
-| `insight/brief` | 65,536 B (lines are cut from the end of the longest list until it fits; counted as `line_cut`) |
+| `insight/brief` | 131,072 B |
 | `spend`, `control` | 1,024 B |
 
-A cell over its cap is never written; the status is `failed`. Extraction stops
-before a request when facts are at 940 or claims at 370 (status `limit`).
-Nothing is evicted, because a removed fact can change another's state.
+**The worst cases, from the limits.** A string's encoding is at most 6 times its
+bytes; every sum below is of bytes of text before escaping.
+
+- *Fact.* Text and `why` of 1,280 bytes each and a quote of 640: 3,200 bytes, 19,200
+  escaped. Four entry ids (a UUID is 36 bytes; 64 allowed), at most 12 links (a
+  fact links only to facts its request showed, at most 75; the same link twice is
+  kept once; D9) and the fixed fields add under 1,100. A withheld fact has no text
+  and `why`, and names an author instead: a name of at most 160 bytes, a
+  principal of at most 128, a tool or other label of at most 128. The cell is
+  20,480, and the measured worst case is 19,934.
+- *Claim.* Text, quote and `accepts` quote of 640 bytes each, a name of 160 and a
+  principal of 128 (an id longer than that is never known to the daemon, so no
+  cell holds one): 2,208 bytes, 13,248 escaped. Two entry ids of 64 and the fixed
+  fields add under 300. The measured worst case is 13,521 and the cell is 14,336
+  (it was 12,288 before a name and a principal had limits).
+- *State.* 256 ends and gaps with an entry id of up to 64 bytes, 1,000 facts not
+  rechecked and the counters, under 80,000. The cell is 131,072.
+- *Brief.* At most 32 lines (the line limit; a list of one line is never emptied,
+  and 5 is under 14). A line has at most 400 characters and 1,600 bytes. A control
+  character that JSON writes as six bytes is refused in a line (`line_too_long`),
+  and a character that escapes at all (a quote, a backslash) is a grapheme of its
+  own, so a line is at most 2,000 bytes written (400 characters of two bytes and
+  1,200 bytes of combining marks). With 12 cites and a standing for each
+  (63 bytes at most) a line is 3,160 bytes; 32 lines are 101,120. The `since` map
+  of 384 pairs of up to 13 bytes is 4,992; the model name of 128 bytes that escape
+  to 768, the covered point and the rest add about 1,700. The worst brief is about
+  106,800 bytes. The cell is 131,072, so a brief that the checks produced is never
+  refused and never cut, and no line is dropped to make it fit.
+
+The cell was 65,536 when a line could be 9,600 bytes written, and the brief held
+a row of code for each open problem no line cited, with no limit on how many. The
+brief now stores only the model's lines (section 8), and the cards build a row
+for every open problem from the facts as they are now, so nothing needs the
+stored rows and a problem is shown whether or not a line cites it.
+
+A cell is written only through `codec.encode_part`, `encode_brief`,
+`encode_state` and `encode_spend`, which check the text against its kind's size
+and that it reads back as the value. A fact or claim that fails is left out and
+counted (`too_long`) and the others of the part are still written. A brief or a
+state that fails is refused whole: its status is `failed`. The limits above keep
+every valid value inside its cell, so this refuses only what no valid value can
+be. Extraction stops before a request when facts are at 940 or claims at 370
+(status `limit`). Nothing is evicted, because a removed fact can change
+another's state.
 
 **Reading in pages.** `api.reserved_facts` (3441) lists a whole prefix and is not
 used. The machine reads with `session.snapshot_reader.capture` and
@@ -165,14 +209,22 @@ changes `state`'s sequence.
 Settling: `used += charge; reserved_<share> = 0`, where charge is
 `max(total_tokens, input + output + cache_read + cache_write)` from
 `accounting.total` (`core/accounting.gleam:116`; `Usage` at `core/message.gleam:377`)
-when the attempt **Settled**; otherwise `max(reported, R)` unless
-`accounting.attempts(report) == 0`, which proves nothing was billed
-(`stream.gleam:1357`: a start failure; `1516-1530`: a local refusal that the
-transport proves never reached inference) and charges 0. A provider status such
-as 429 arrives as an ordinary terminal with usage unreported
-(`stream.gleam:1410-1450`, `from_usage`), so nothing proves nothing was billed
-and it is charged `R`. Reported usage above `R` is charged as reported. If the
-share is used up the machine stops sending.
+when the attempt **Settled** and its usage is complete, and never below zero:
+a figure below zero counts as zero, and a complete report of zero is charged
+`R`, because an answered request is never free. A report with counts that are
+not marked complete is charged the larger of the counts and `R`, and one with no
+counts is charged `R`. Any other outcome is charged `max(reported, R)`, unless it
+is outcome A of section 9: `accounting.attempts(report) == 0`, which proves
+nothing was billed (`stream.gleam:1357`: a start failure; `1516-1530`: a local
+refusal that the transport proves never reached inference), or an `HttpError`
+with a non-terminal 4xx status such as 429 or 408, a status line before any
+stream. Those are charged 0, as section 9, decision 3 and test 5 say. A
+provider status is classified from the typed error (`retry.classify`), never
+from the usage, which it leaves unreported. Reported usage above `R` is charged
+as reported. If the share is used up the machine stops sending. Every one of
+these rules is in `session_view/insight/spend`: `settle` takes the share and the
+amount from the reservation it made, and the client names only the outcome
+(`Answered`, `Rejected`, `Lost`) and the report.
 
 What a crash or race leaves:
 
@@ -265,7 +317,7 @@ fails the removal. A session in `Moving` or `Moved` custody is refused first.
 
 **Moving.** `session_move` copies the whole store file (`size_limit` 268,435,456,
 `session_move.gleam:58`), so every `insight/` cell and the spend travel (cells
-at their caps are about 24 MB, inside it; typical 1 to 2 MB). The copy row and
+at their caps are about 26.5 MB (1,000 facts of 20,480, 400 claims of 14,336, a brief and a state of 131,072), inside it; typical 1 to 2 MB). The copy row and
 marks do not. **Copies left behind:** `catalogue.finish_move` (1560) deletes the
 session's copy, caught-up and line marks in its transaction, so the source
 daemon stops showing insights for a session it gave away, and an import (new
@@ -565,13 +617,14 @@ out. Cards are not stored; the daemon builds them at read time (D6) from the
   is new again and a position cannot move back while a lineage grows; a claim's
   and an answer's is their message's; a gap's is its `to_seq`.
 - **`since`** (the brief's map and each model line's) is section 8's: the brief
-  carries `since: [[fact, brief number], ...]` for every fact a **model** line cites
+  carries `since: [[fact, brief number], ...]` for every fact a line cites
   (at most 384), the standing each line already stores (`Line.states`) is what is
   compared, and a line's `since` is the largest over its cites. The brief's
   `number` is for `since`; a line's `id` uses the brief's `at`
   (`b<at>.<section letter><index>`, the name the cards branch uses), so a mark on a
-  line stays with the brief that was marked. Code rows are not lines and have no
-  `since`; an open problem's row comes from the facts that are open now.
+  line stays with the brief that was marked. Every stored line is one the model
+  wrote: the brief stores no row that code added. An open problem's row is built
+  by the cards from the facts that are open now, and has no `since`.
 - **`cited`** holds the kind and the quote of each fact a line cites that is not an
   open row (at most 384, each quote clipped to 1,600 bytes, about 0.75 MB at the
   most), so a saved session can open the sources of a line from the copy. Settled
@@ -617,9 +670,9 @@ out. Cards are not stored; the daemon builds them at read time (D6) from the
 | claims | 400 | text, quote, accepts | 5,500 each: 2.2 MB |
 | answers | 232 (`max_open_asks` 32 + `max_settled` 200, `core/attention.gleam`) | question, answer | 3,800 each: 0.9 MB |
 | gaps, harness, budget | 256 | | 0.03 MB |
-| brief | 1 | | 0.064 MB |
+| brief | 1 | 32 lines (at most the cell, 131,072 bytes) | 0.131 MB |
 | cited non-open facts | 384 | kind, quote | 1,900 each: 0.7 MB |
-| **worst case** | | | **9.1 MB** |
+| **worst case** | | | **9.2 MB** (9.17) |
 
 A long session saves about 100 facts: roughly 30 open rows at 1.2 KB, 20 claims
 at 1 KB, a few answers and a brief of 6 to 10 KB, **about 70 to 80 KB**. The
@@ -885,14 +938,15 @@ one whose row is `unknown`, shows "Needs not checked", never "needs nothing".
 **Names.** A *view* `V` is a copy at one `(generation, lineage, revision)`; `K(V)` is
 the set of cards built from it. Every brief has a number `b(V)` (`state.briefs`,
 never repeated). A card has a position `pos` (a store sequence; none for a count). A
-brief has lines of two kinds (`brief.Line.from`): **model** lines (`from: Model`),
-which become line cards, and **code** rows (`from: Code`), which
-`brief.open_rows` appends to the brief's `open` list so that no open problem is
-hidden. The cards branch draws only model lines as line cards and builds problem
-rows at view time from the facts that are open now. **Only model lines count as
-citing a fact** in `since` and in the cited set below.
+brief has only lines the model wrote, and each becomes a line card. The brief
+stores no row that code added: the cards build a row for every open problem no
+line under "Open or untested" cites, at view time, from the facts that are open
+now (`assemble`), so an open problem is shown whether or not a line cites it and a
+row is never older than the facts. A problem shown only as a row is cited by no
+line, so it has no `since`. Only lines count as citing a fact, in `since` and in
+the cited set below.
 
-Each cited fact `f` has `since(f)` and a `standing(f)`, and a model line's
+Each cited fact `f` has `since(f)` and a `standing(f)`, and a line's
 `since(L)` is the largest `since(f)` over the facts it cites. `c(V)` is `covers.seq`,
 undefined with no brief or when its entry is off the lineage. A reader's mark is
 `(m, mb)`, a sequence and a brief number, stored with `(generation, lineage)`; it is
@@ -904,8 +958,8 @@ or `mb < since(L) <= b(V)`; with no valid mark, every card.
 
 **`since`.** When brief `N` is written, the machine reads the stored brief `N-1` (an
 absent or unreadable cell counts as citing nothing) and builds a map of every fact
-cited by a model line of `N`. For each such fact: `since_N(f) = since_{N-1}(f)` if
-`f` is cited by **a model line of `N-1`** *and* `standing_N(f)` equals `standing_{N-1}(f)`;
+cited by a line of `N`. For each such fact: `since_N(f) = since_{N-1}(f)` if
+`f` is cited by **a line of `N-1`** *and* `standing_N(f)` equals `standing_{N-1}(f)`;
 otherwise `N`. The standing is the one each stored line already carries
 (`Line.states`, `brief.gleam:62-72`, the standing when the line was written:
 `Current`, `Closed`, `ClaimedClosed` or `Reopened`, compared in full), so a fact
@@ -914,14 +968,21 @@ newer fact) is new once, and a fact whose standing did not change is not new aga
 The map is stored in the brief cell as `[fact, since]` pairs, **at most 384** (12
 cites a line times 32 lines).
 
-**Why code rows do not count (the counterexample).** (1) Brief `N` is stored with a
-code row citing blocker `f41`. (2) A later part adds `f70`, which settles `f41`;
-its position is above `c(V)` and no line cites it. (3) The reader opens view `N`:
-`f41` is no longer open, so there is no row card, and the code row is not a line
-card; the reader presses at `(c, N)`. (4) Brief `N+1` has a model line citing only
-`f41`; if the code row had counted, `since(f41)` would carry `N` and the line would
-not be new, though `f41`'s text was never sent. A test builds exactly this
-sequence and fails without the rule.
+**Why a problem shown only as a row does not carry a `since` (the counterexample).**
+(1) Brief `N` has a line citing `f1` and none citing blocker `f41`, which is open:
+the cards show it as a row, and the map of `N` has no entry for it. (2) A later
+part adds `f70`, which settles `f41`; its position is above `c(V)` and no line
+cites it. (3) The reader opens view `N`: `f41` is no longer open, so there is no
+row card, and the reader presses at `(c, N)`. (4) Brief `N+1` has a line citing only
+`f41`. Had a row counted as citing it, `since(f41)` would carry `N` and the line
+would not be new, though `f41`'s text was never sent as a line. Because `N`'s map
+has no entry for `f41`, `since(f41)` is `N+1`. This case is also caught when the
+standing differs (here `f41` is settled in `N+1` and open before). The case the
+standing rule cannot catch is the one where the standing is equal in both
+briefs, and only the missing entry makes `f41` new there. `insight_since_test` has
+both sequences and fails the second if a row counts. This replaces the earlier
+design, where the brief stored a row of code for each open problem and the rule
+had to say that those rows did not count.
 
 **Rule.** A reply `R` carries `mark_to = {seq: c(V), brief: b(V), at: t(V)}`, where
 `t(V)` is `covers.at` (the time of the record at `c(V)`), iff (1) `c(V)` is
@@ -1115,6 +1176,29 @@ charged as reported even when above `R`, and sending stops when the share is
 used up. (Not verified: that every provider enforces `max_output_tokens` over
 reasoning plus text.)
 
+**Who works the numbers out.** `session_view/insight/spend` does all of it, and
+the client only passes what it reads from provider types. `reserve(spent, limits,
+share, cap, prompt_bytes, configured_output)` makes the one `Reservation` a request
+may be sent under: when the dialect sends a cap, `out` is the smaller of the
+share's insights cap and the entry's own `max_output_tokens` (an entry that allows
+only 4,096 is not sent 8,192 and then refused for good), that same number is the
+cap on the wire (`send_limit`), and `R` uses it; when the dialect sends none,
+`out` is the configured maximum and `send_limit` is `None`. The machine stores
+`stored(reservation)` (the `Spend` with `R` held) before it sends and sends
+`send_limit(reservation)`; it has no other number for either. `settle` takes the
+share and `R` from the reservation and refuses a `Spend` that does not hold it.
+Out-of-range numbers are refused with a typed reason and never clamped: a prompt
+below 0 or over 16,777,216 bytes, a configured maximum below 1, an estimate's
+maximum over the ceiling of 20,000,000, and an `R` over the ceiling. A maximum
+over the ceiling is fine for a dialect that sends a cap, because only the smaller
+number is used. The start limits (`start_limits`) read the maximum only for an
+estimate, so they can accept a maximum that a reservation later refuses; the
+reservation refuses it before any request. Usage is mapped by the client exactly:
+`Complete` for complete evidence, `Unreported` only when there are no counts at
+all, and everything else, counts the provider did not mark complete and no provider
+evidence, as `Partial` with the counts it has, which is charged the larger of the
+counts and `R`.
+
 **The cap is a property of the dialect, not of a model.** `catalog.output_cap(dialect)
 -> OutputCap` (`CapSent | CapNotSent`) is a `case` over every `Dialect` variant with
 no wildcard, so a new dialect does not compile until it chooses (lint R3 refuses a
@@ -1305,8 +1389,22 @@ only if its principal is in **this daemon's** `access_principals`
 origin is an unknown author ("harness or unknown"). The machine reads, for the
 distinct principals in the lineage's human origins, whether this daemon holds
 them (one registry call each, bounded by the distinct count) and passes the set
-to the pure code (D8: `record.lineage(entries, leaf, known)` makes `Human` only
-for a known principal, else `Unknown(PlainFrame)`).
+to the pure code as one value (D8: `record.known(set)` makes a `record.Known`,
+which never holds the empty id or an id over 128 bytes, and
+`record.lineage(entries, leaf, known)` makes `Human` only for a known principal,
+else `Unknown(PlainFrame)`).
+
+**The same value is asked again when the cards are built** (D10). A claim or an
+answer is stored with its principal, and a session that moves carries them, so
+extraction alone is not enough: `assemble.Stored` takes the same `Known`, and a
+claim, an answer or a withheld fact's author whose principal is not in it is left
+out of the cards with no failure, at every read. The reader is never matched to
+an unknown principal, because an unknown principal's card is not built. Counts,
+"May be waiting on you", `open_now`, the fit and the heads are all derived from
+the cards, so none shows a person this daemon does not hold. An open problem
+whose withheld quote came from such a person is still shown, as a row with a
+fixed phrase ("A message from a sender this daemon does not know says") and no
+name. A relayed session passes `record.no_one()`.
 
 Fails safe for every way a session arrives: made here (its principals are held);
 **moved from another daemon** (the first daemon's owner id is not held here, so
@@ -1358,10 +1456,19 @@ For each value `v`:
 | Rule | |
 |---|---|
 | Minimum length | a value under 8 UTF-8 bytes, or one repeated character, is not matched and is only counted (a number, never the value), so a one-character value cannot mask everything |
-| Forms | raw; JSON-escaped (`"`, `\`, controls, `/` as `\/`); percent-encoded (both hex cases, `+`); base64 (standard and URL-safe, padded or not) **at each of the three byte alignments**. Shell escaping, hex, HTML entities and others are **not** matched |
+| Forms | up to 25 for each value: raw (1); JSON-escaped (2: the form Loom's own encoder writes, and the one that writes `/` as `\/`); percent-encoded (4: both hex cases, a space as `%20` or as `+`); base64 (18: standard and URL-safe, **at each of the three byte alignments**, and for each the characters the value alone fixes, the same run to the end of the encoded text unpadded, and padded). Shell escaping, hex, HTML entities and others are **not** matched. Percent-encoding escapes every byte except letters, digits and `-._~`, so a value written with `/`, `+`, `=`, `:` or `@` left bare, as a URL path or query may, is **not** matched in that form. At a base64 edge, the characters that are partly the bytes outside the value are not removed: each edge leaves at most four bits of the value, eight in all, and never the whole of a character |
 | Whole values only | only a value that appears whole is matched. A value split across lines, or a password inside a longer secret such as a URL, is not matched (a limit); a non-secret value in `[tools] env` is masked everywhere it appears |
-| Bounds | at most 128 values and 16 forms each, over a text of at most 96 KiB (`default_bounds`, `mask.gleam:2129`); more than 128 values is a refusal that sends nothing (status `failed`, "too many configured secrets"); time is not measured and slice 2 measures it with a worst-case set |
+| Whitespace | a value is matched without the whitespace around it, and as it is when that differs (a command's output usually ends in a newline that the secret does not) |
+| Bounds | at most 128 distinct values; a value of at most **4,096** bytes; **16,384** bytes for all the values together; over a text of at most 96 KiB (`default_bounds`, `mask.gleam:2129`). A count, a value or a total over its bound is a refusal that sends nothing (status `failed`, "too many configured secrets", "a configured secret is too long"), and the refusal carries a number and never a value. The matcher is one automaton whose size is about 40 times the bytes of the values, so the total bounds it: measured with random values at the limit (128 values of 128 bytes, or 4 of 4,096) a build takes 0.3 to 0.45 s and about 50 MiB on Erlang and 0.6 to 0.75 s and about 64 MiB on Node; at 32 KiB it was 1.2 s and 111 MiB, and 128 values of 4,096 bytes would have been about 1.8 GB. 128 values of 64 bytes take 0.1 s and 18 MiB |
 | Replacement | `[secret]` |
+
+**One function builds the mask.** `mask.sending(hosts, home, values)` returns a
+`mask.Sending` or the refusal, and `render.parts`, `coverage.unread_parts` and the
+prompts accept only a `Sending`, never the bare `mask.Policy` that `mask.default`
+is. A caller that is refused the values has no mask and sends nothing; it has no
+weaker mask to fall back on. `mask.skipped(sending)` is how many values were not
+matched for being short or one repeated character, so the owner is not told they
+are safer than they are; the number of places masked in a request is not counted.
 
 Missed, plainly: values split across lines; values the daemon does not hold (a key the person pasted, a
 token an agent fetched inside a tool); forms not listed; values under 8 bytes;
@@ -1390,12 +1497,15 @@ change. B3 remains available later for correct names.
 |---|---|---|
 | D1 | `Spend` becomes `{extract, brief, reserved_extract, reserved_brief}` | recovery must charge the right share |
 | D2 | `Brief` gains `number` (from `Progress.briefs`) and `model` (at most 128 bytes) | marks and the tab |
-| D3 | `Brief` gains `since`, at most 384 `[fact, since]` pairs, built from the **model** lines of the brief and of the previous brief, comparing each fact's standing as `Line.states` stores it (section 8) | a brief's new or changed facts are new |
+| D3 | `Brief` gains `since`, at most 384 `[fact, since]` pairs, built from the lines of the brief and of the previous brief (every stored line is the model's: the brief stores no row that code added), comparing each fact's standing as `Line.states` stores it (section 8). `brief.stamp` is the one function that builds it | a brief's new or changed facts are new |
 | D4 | `Progress` gains `briefs`; ends plus gaps bounded at 256 together in `add_gap` and the codec | the code bounds only ends (`progress.add_end`) |
-| D5 | `validate.extract` keeps the first 60 facts and 30 claims, counter `over_part_cap` | a subscription target's output is bounded only by the model |
-| D7 | `mask.Policy` gains `secrets` and `with_secrets` and the exact-value pass (whole values only) | 10c |
-| D8 | `record.lineage(entries, leaf, known)` makes `Human` only for a known principal, returns the walked entry ids (including skipped entries) and says whether the walk **reached the root** (false at a missing parent or a loop) | 10b, section 3 |
-| D9 | `validate` refuses a fact `text` or `why` over **1,280** bytes, a fact `quote` over **640**, a claim `text`, `quote` or `accepts` quote over **640**, and a brief line over **1,600**, counted as `too_long` | the limits count graphemes (`validate.gleam:165-178, 504-505`; `brief.gleam:288`), so bytes are unbounded |
+| D5 | `validate.extract` keeps the first 60 facts and the first 30 claims that pass validation; later items are counted in `over_part_cap` without being read, and an item that fails does not use up the cap. The extraction request tells the model the limit and to write blockers and caveats first | a subscription target's output is bounded only by the model |
+| D7 | `mask.Policy` gains `secrets` and `with_secrets` and the exact-value pass (whole values only); `mask.sending(hosts, home, values)` is the one function that builds the mask a request is built under (type `mask.Sending`), which `render`, `coverage` and `prompt` accept in place of `Policy`, and it returns `Error` when the values are refused (10c) | 10c |
+| D8 | `record.lineage(entries, leaf, known)` makes `Human` only for a known principal (`record.Known`, built by `record.known`, which never holds the empty id or one over 128 bytes), returns the walked entry ids (including skipped entries) and says whether the walk **reached the root** (false at a missing parent or a loop) | 10b, section 3 |
+| D9 | `validate` refuses a fact `text` or `why` over **1,280** bytes, a fact `quote` over **640**, a claim `text`, `quote` or `accepts` quote over **640**, and a brief line over **1,600**, counted as `too_long`; a brief line with a control character that JSON writes as six bytes is refused the same way. A fact keeps at most 12 distinct links; a name is at most 160 bytes, a principal 128, a tool or other author 128 | the limits count graphemes (`validate.gleam:165-178, 504-505`; `brief.gleam:288`), so bytes are unbounded, and the cell sizes of section 1 rest on these |
+| D10 | `assemble.Stored` takes `known` (the value `record.lineage` was given); a claim, an answer or a withheld fact's author whose principal is not in it is left out of the cards, with no failure; a withheld fact stores its author's principal | 10b: a session that moved here carries the first daemon's claims |
+| D11 | `brief.Line` has no `from`; `open_rows`, `has_code_rows` and the code case of the codec go; a brief stores only the model's lines. `codec.encode_part`, `encode_brief`, `encode_state` and `encode_spend` are the only way to make a cell to write; the cell limits are those of section 1 | a brief of rows could pass its cell and no new one could be saved |
+| D12 | `session_view/insight/spend` owns every number of the budget: the reservation and the output cap sent (`reserve` makes an opaque `Reservation` holding both and the `Spend` to store), the start limits, grants, the fit check, `settle` and `recover`; a complete report of zero or less is charged the reservation, and a figure is never negative. The client keeps the error class, the retry schedule, the recipient and the mapping of usage to `Report` | section 9 |
 
 (There is no D6; the card builder is the cards branch's.) D9 against the real limits
 (`fact_chars` 320, `claim_chars` 160, `quote_chars` 160, `line_chars` 400, each 4 bytes
@@ -1410,7 +1520,7 @@ final names may differ, so these are behaviours):
 | # | Behaviour the daemon needs |
 |---|---|
 | C1 | a mark holds a sequence and a brief number, and "is this card new" is asked two ways: by position alone for open rows, claims, answers and gaps, and by position and `since` for a model line |
-| C2 | the input of a model line carries the largest `since` among its cited facts and the brief's number; a code row is not a line and has none |
+| C2 | the input of a line carries the largest `since` among its cited facts and the brief's number; an open problem's row is built from the facts and has none |
 | C3 | the reader is one of three states (no mark, mark reset by a rewind, a valid mark); a reset mark ages every card `unmarked` |
 | C4 | **`mark_to` is not a field of the built cards.** It is one pure function beside the builder: it takes the at-risk cards, the ids of the cards delivered and whether this is the last page, and answers the pair of covered sequence and brief number, or nothing |
 | C5 | one pure function builds the cards' input from slice 1's values (the daemon does not assemble it by hand). A record with no stamp fails the **whole** view: no cards and no `mark_to` |
@@ -1419,34 +1529,6 @@ final names may differ, so these are behaviours):
 
 C5 and C6 are done on the cards branch. `input.Row.place` takes the position rule
 of section 6 for every open row, not only a reopened one.
-
-**Corrections found while building D1 to D9** (branch `insights/s2-pure`; each is where the
-accepted text disagreed with itself or with the code, and the code follows the side named):
-
-1. *A 429 is charged nothing.* Section 2 says a provider status such as 429 "is charged `R`",
-   and section 9 (outcome A), decision 3 and test 5 say a non-terminal 4xx is charged 0. The
-   code follows section 9. `spend.charge` takes the outcome the machine classified
-   (`Answered`, `Rejected`, `Lost`); it does not read errors.
-2. *Sixteen forms are too few.* The 10c table lists raw, JSON-escaped, percent-encoded (both
-   hex cases, `+`) and base64 (both alphabets, padded or not, three alignments) and bounds
-   them at 16 for each value. Written out they are up to 25: raw 1, JSON 2 (the `\/` form and
-   the form Loom's own encoder writes, which differ), percent 4 (two hex cases, space as `%20`
-   or `+`), base64 18 (two alphabets, three alignments, and for each the characters the value
-   fixes, that run to the end unpadded and padded). The bound is a planning figure for time,
-   and the matcher is one automaton whose cost does not depend on it, so `exact` has no
-   forms limit; the limit that holds is 128 values. Measured times are in the commit.
-3. *The counterexample of section 8 is also caught by the standing rule.* In the sequence as
-   written, fact 41 is open in brief `N` and settled in brief `N+1`, so its standing differs
-   and it is new whether or not code rows count. The exclusion of code rows matters when the
-   standing is equal in both briefs; `insight_since_test` has both sequences and fails the
-   second if code rows count. The rule is unchanged.
-4. *"Keeps the first 60 facts and 30 claims" (D5)* is built as: the first 60 facts and 30
-   claims that pass validation; later items are counted in `over_part_cap` without being read,
-   and an item that fails does not use up the cap.
-5. *Base64 boundaries.* A base64 form is matched only where the value fixes the characters. The
-   one or two characters at an edge that depend on bytes outside the value are not removed, so
-   "no part of a value 3 characters long" holds as: no run of three characters that the value
-   alone fixes.
 
 ## 12b. Pure recipient function [S2]
 
@@ -1467,8 +1549,11 @@ One migration; up to 1,404 cells a session (typically 1 to 2 MB); a copy row of
 typically 80 KB, at most 10 MiB; one registry command for each copy write and for
 each press; reads of columns for heads and of one view for cards, decoded by the caller; two Agency read commands for resident facts and sources.
 The budget refuses requests up to one reservation early (75k to 177k tokens of a
-share). Only the first `summarize` entry is used. The mask is linear in text for
-each of up to 2,048 forms (not measured). 10a: queued ask answers and multi-block
+share). Only the first `summarize` entry is used. The mask is one automaton over
+all the forms of all the values, up to 25 forms for each of up to 128 values, so it
+is linear in the text whatever the number of forms; building it for each request
+costs up to 0.75 s and about 64 MiB at the 16 KiB bound on the values (measured,
+section 10c). 10a: queued ask answers and multi-block
 prompts cannot be edited. 10b: relayed and moved sessions lose person claims.
 10c: seven kinds of secret are shape-masked only. A rewind resets every reader's
 marks.
@@ -1590,8 +1675,13 @@ fixed seed; `statem` for models.
     non-ASCII and a repeated character: each long value is masked in every
     listed form, including base64 at three alignments, not split across lines (a split value is
     not matched, and the test says so); the short ones are only counted; the rest of the
-    text is unchanged; 129 values refuse. A property embeds a value in each form at
-    random offsets and checks no literal remains. **Fails without the pass.**
+    text is unchanged; 129 values, a value of 4,097 bytes and values of more than
+    16,384 bytes together refuse, with a number and never a value; a value is matched
+    with and without the whitespace around it. A property embeds a value in each form at
+    random offsets and checks no literal remains, and a base64 test runs every
+    combination of the three alignments, eight endings, two alphabets and values of
+    8 to 13 bytes. The renderer test uses 128 values that no shape rule masks and
+    shows they survive without the pass. **Fails without the pass.**
 22. **10c, no command, no leak.** A `[secrets]` command that counts its runs: once
     at open, never again for ten prompts. A sentinel value and its encodings are
     searched for in every log, cell, usage row, copy, reply and error after a
@@ -1647,10 +1737,10 @@ fixed phrase plus the model; (h) no test fixture names a real model.
     nothing; (e) the stored value is the max-min of section 8; (f) after a return to
     an older branch no card is hidden; (g) a model line that cites a fact new in this brief, or a fact whose standing
     changed from the previous brief, is new, and a reworded line that cites only
-    facts of the marked brief in the same standing is not; (g2) **the code-row
-    counterexample** of section 8 (a code row citing a blocker that a later fact
-    settles, a press, then a model line citing only that blocker) yields a new
-    line, and fails if code rows count as citing; (g3) a standing that does not
+    facts of the marked brief in the same standing is not; (g2) **the row-only
+    counterexample** of section 8 (a blocker shown only as a row, which a later fact
+    settles or leaves open in the same standing, a press, then a line citing only
+    that blocker) yields a new line, and fails if a row counts as citing; (g3) a standing that does not
     change is not new again over many briefs; (g4) a record with no stamp fails
     the whole view: no cards, no `mark_to`;
     (h) a press never stores more than the current `covers` and brief number of the
