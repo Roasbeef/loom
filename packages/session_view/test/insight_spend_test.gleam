@@ -11,6 +11,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import qcheck
+import session_view/insight
 import session_view/insight/codec
 import session_view/insight/progress.{type Spend, Spend}
 import session_view/insight/spend
@@ -948,6 +949,42 @@ pub fn an_estimate_undercounts_only_by_what_exceeded_its_reservation_test() {
   })
 }
 
+// The same operations on a configured output that is refused: in equal parts
+// from -2 up to 0, which is below 1, and from nine below the ceiling to ten
+// above it, which an estimate refuses as over the ceiling or as past it. The
+// first generator draws such an output about once in a thousand histories.
+fn refused_history_generator() -> qcheck.Generator(History) {
+  qcheck.map2(
+    qcheck.from_weighted_generators(#(1, qcheck.bounded_int(-2, 0)), [
+      #(1, qcheck.bounded_int(ceiling - 9, ceiling + 10)),
+    ]),
+    qcheck.generic_list(op_generator(), qcheck.bounded_int(0, 40)),
+    History,
+  )
+}
+
+fn refused_config_for(extra: Int) -> qcheck.Config {
+  qcheck.default_config()
+  |> qcheck.with_test_count(40)
+  |> qcheck.with_seed(qcheck.seed(seed + extra))
+}
+
+pub fn the_budget_holds_with_a_refused_output_where_a_cap_is_enforced_test() {
+  qcheck.run(refused_config_for(5), refused_history_generator(), fn(history) {
+    let _ = run(history, spend.Enforced)
+
+    Nil
+  })
+}
+
+pub fn the_budget_holds_with_a_refused_output_for_an_estimate_test() {
+  qcheck.run(refused_config_for(6), refused_history_generator(), fn(history) {
+    let _ = run(history, spend.Estimate)
+
+    Nil
+  })
+}
+
 // ---------------------------------------------------------------------------
 // The census: what the histories above reach
 // ---------------------------------------------------------------------------
@@ -1064,13 +1101,23 @@ fn counted(histories: List(History), basis: spend.Basis) -> Census {
   )
 }
 
-fn census_of(basis: spend.Basis, extra: Int) -> Census {
+// The histories a census counts: the 400 of the model test of this basis, from
+// its generator, seed and count, and the 40 of the test that adds the refused
+// outputs, from its own generator, seed and count.
+fn census_of(basis: spend.Basis, extra: Int, refused_extra: Int) -> Census {
   let #(histories, _) =
     qcheck.generate(history_generator(), 400, qcheck.seed(seed + extra))
+  let #(refused, _) =
+    qcheck.generate(
+      refused_history_generator(),
+      40,
+      qcheck.seed(seed + refused_extra),
+    )
 
-  counted(histories, basis)
+  counted(list.append(histories, refused), basis)
 }
 
+// Every case but the refusals, which differ between the two bases.
 fn reached(census: Census) -> Bool {
   census.over_limit.0 > 0
   && census.over_limit.1 > 0
@@ -1078,20 +1125,49 @@ fn reached(census: Census) -> Bool {
   && census.reserved.1 > 0
   && list.all(census.endings, fn(n) { n > 0 })
   && census.after_recovery > 0
-  && list.all(census.reasons, fn(n) { n > 0 })
   && census.both_shares > 0
 }
 
+// All five reasons a reservation is refused, each at least once.
+fn every_reason_reached(census: Census) -> Bool {
+  list.all(census.reasons, fn(n) { n > 0 })
+}
+
+// Every reason but `ExceedsCeiling` at least once, and that one never.
+fn every_reason_but_the_ceiling_reached(census: Census) -> Bool {
+  case census.reasons {
+    [prompt, configured, ceiling_reason, held, over] ->
+      prompt > 0
+      && configured > 0
+      && ceiling_reason == 0
+      && held > 0
+      && over > 0
+    _ -> False
+  }
+}
+
 pub fn the_enforced_histories_reach_every_case_test() {
-  let census = census_of(spend.Enforced, 0)
+  let census = census_of(spend.Enforced, 0, 5)
 
   assert reached(census) as string.inspect(census)
+  assert every_reason_but_the_ceiling_reached(census) as string.inspect(census)
+
+  // `ExceedsCeiling` cannot happen where a cap is sent. The reservation is the
+  // prompt, the framing and an output of at most the larger cap, and the largest
+  // prompt `reserve` accepts is `prompt_bytes_most`, so the largest reservation is
+  // below the ceiling and the refusal has no input that gives it.
+  assert insight.prompt_bytes_most
+    + insight.framing_bytes
+    + insight.extract_output_cap
+    < insight.limit_ceiling
+    as "the largest enforced reservation is below the ceiling"
 }
 
 pub fn the_estimate_histories_reach_every_case_test() {
-  let census = census_of(spend.Estimate, 1)
+  let census = census_of(spend.Estimate, 1, 6)
 
   assert reached(census) as string.inspect(census)
+  assert every_reason_reached(census) as string.inspect(census)
   assert list.all(census.estimates, fn(n) { n > 0 }) as string.inspect(census)
 }
 
