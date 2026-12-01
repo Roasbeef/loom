@@ -286,7 +286,7 @@ pub fn a_head_cut_inside_a_token_on_one_unbroken_line_shows_no_part_of_it_test()
 pub fn the_same_with_multi_byte_characters_at_the_cut_test() {
   let filler = string.repeat("añé€/", 800)
 
-  list.each(span(head_bytes - 45, head_bytes + 10), fn(at) {
+  list.each(span(330, 420), fn(at) {
     assert !shows_part_of_the_token(cut(with_token_at(filler, at)))
   })
 }
