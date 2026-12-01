@@ -1188,7 +1188,9 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   without a reason. `Chosen.question` and `Chosen.answer` are
   `attention_answer.question_words` and `answers_words`: each question and each
   answer numbered as `prompt_text` numbers them, so one answer cannot be read as
-  another question's. The result is ordered by ask id. Limit: a later change to
+  another question's. The result is ordered by ask id; only matched asks are
+  ordered and their ids have the fixed ASCII shape `sent` checks, so
+  `string.compare` agrees on both targets. Limit: a later change to
   `prompt_text` or `check` makes older answers stop matching, and they go
   missing and are counted, never shown wrongly. `is_prompt` and `is_answer_to`
   answer other questions (does this text have the shape of an answer for

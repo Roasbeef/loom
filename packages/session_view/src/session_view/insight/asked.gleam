@@ -56,8 +56,8 @@
 ////
 //// `of` → `outcome` → `answered` → `delivery_of`
 ////
-//// 1. `of` finds the ask ids that more than one record uses, sorts the
-////    outcomes by ask id so the result does not depend on the order the asks
+//// 1. `of` finds the ask ids that more than one record uses, sorts the matched
+////    answers by ask id so the result does not depend on the order the asks
 ////    arrive in, and counts.
 //// 2. `outcome` sets an open ask aside, and sends an answered one to `answered`.
 //// 3. `answered` checks the stored values and builds the exact text. It takes
@@ -67,7 +67,6 @@ import core/attention.{type Ask, Answered, AskOpen}
 import core/attention_answer
 import gleam/bool
 import gleam/list
-import gleam/order
 import gleam/result
 import gleam/set.{type Set}
 import gleam/string
@@ -113,21 +112,23 @@ type Outcome {
 pub fn of(asks: List(Ask), records: List(Record)) -> Asked {
   let shared = shared_ids(asks)
   let newest_first = list.reverse(records)
-  let outcomes =
-    list.map(asks, fn(ask) {
-      #(ask.header.id, outcome(ask, shared, newest_first))
-    })
-    |> list.sort(fn(a, b) { string_order(a.0, b.0) })
+  let outcomes = list.map(asks, outcome(_, shared, newest_first))
 
+  // Only a matched ask is ordered. Its id passed `sent.of_blocks`, which holds
+  // an ask id to `ask-` and ten lower-case hexadecimal digits, so every id
+  // compared here is ASCII and `string.compare` orders it the same on both
+  // targets. An unmatched ask's id, which may be anything a caller built, takes
+  // no part.
   Asked(
     chosen: list.filter_map(outcomes, fn(one) {
-      case one.1 {
+      case one {
         Matched(chosen) -> Ok(chosen)
         Waiting | Missing -> Error(Nil)
       }
-    }),
-    open: Open(list.count(outcomes, fn(one) { one.1 == Waiting })),
-    unmatched: Unmatched(list.count(outcomes, fn(one) { one.1 == Missing })),
+    })
+      |> list.sort(fn(a, b) { string.compare(a.ask, b.ask) }),
+    open: Open(list.count(outcomes, fn(one) { one == Waiting })),
+    unmatched: Unmatched(list.count(outcomes, fn(one) { one == Missing })),
   )
 }
 
@@ -145,11 +146,6 @@ fn shared_ids(asks: List(Ask)) -> Set(String) {
     })
 
   twice
-}
-
-/// Orders ids by code point, the same on both targets.
-fn string_order(a: String, b: String) -> order.Order {
-  string.compare(a, b)
 }
 
 /// What one ask came to on this lineage.
