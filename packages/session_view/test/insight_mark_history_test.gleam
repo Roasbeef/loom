@@ -711,9 +711,9 @@ pub fn a_mark_never_hides_what_decision_six_calls_new_in_any_history_test() {
 
 /// The history of exactly 48 steps drawn from `seed`, whose steps are chosen
 /// from a table of 24 slots, so that the histories reach a valid mark often.
-/// Each step takes the next value `x` of the stream `ops_from` uses and looks up
-/// `x / 7 % 24`; the fact, the mask and the other values of a step come from the
-/// stream as they do in `ops_from`.
+/// Each step is drawn by `steps_from`, as in `ops_from`: its code is
+/// `marking_code(x / 7 % 24)` for the step's first value `x`, and the fact, the
+/// mask and the other values are the step's other three values.
 ///
 /// | Slots | Code | Step |
 /// |---|---|---|
@@ -762,7 +762,14 @@ pub fn a_mark_never_hides_what_decision_six_calls_new_in_marking_histories_test(
 // What the generated histories reach. The properties draw their integers from
 // qcheck, and the censuses use the fixed seeds of `support.seeds`, so a census
 // shows what the generator reaches and not which cases a property ran. The
-// minimums were chosen before the first run. A history has 30 steps on average
+// minimums for checks, rewinds, refused and unmarked were chosen before the
+// first run. `applied` was first set to 200, also before the first run, and that
+// run failed with 64 applied presses, because the 200 had left out that a press
+// is applied only when its random mask delivers every at-risk card. It is now
+// 15. That was chosen after the run, from the estimate below and not from the
+// 64, which was measured with the earlier step generator. `rewound`,
+// `lines_before` and `new_unseen_only` had minimums here too. They moved to the
+// second census, with higher minimums. A history has 30 steps on average
 // and each step checks the newest brief, so about 9,150 steps and as many checks
 // are made. A step is a rewind one time in 40, which is about 225 in all, and 100
 // is less than half of that. A step is a press with a random mask 6 times in 40,
@@ -793,8 +800,11 @@ pub fn the_generated_histories_reach_marks_rewinds_and_hidden_lines_test() {
 
 // What the marking histories reach, over 300 histories of 48 steps from the
 // fixed seeds. The minimums were worked out from the table of `ops_marking_from`
-// and nobody has measured them. All of them are asserted together, as a tuple,
-// so that one run shows every failure.
+// before the first run, and none has changed. That run failed only
+// `older_applied`, because the step generator then made each step all but
+// decide the next. With `steps_from`, every minimum passes. The expected numbers
+// below are estimates. All of the minimums are asserted together, as a tuple, so
+// that one run shows every failure.
 //
 // - `checks`: every step checks once, so 300 histories of 48 steps make exactly
 //   14,400.
@@ -815,8 +825,10 @@ pub fn the_generated_histories_reach_marks_rewinds_and_hidden_lines_test() {
 // - `new_unseen_only`: 2 steps in 24 change a standing with no record and a brief
 //   is written later, so more than 1,000 lines are new only because a fact was
 //   not sent.
-// - `older_applied`: a press of slot B is applied from an older view when slot A
-//   marked a newer brief after the view in slot B was read. The slots out of 24
+// - `older_applied`: a press of slot B is applied from an older view when the
+//   stored mark's brief is newer than the brief of the view in slot B, which
+//   happens when slot A read and marked a brief written after slot B was read.
+//   This estimate was worked out after the first run. The slots out of 24
 //   are: write 3, read into A 4, read into B 2, full press of A 3, full press of
 //   B 2 and rewind 1. There are 14,400 x 2/24 = 1,200 reads into B, and about
 //   85% of them come after a brief has been written, which leaves about 1,020.
