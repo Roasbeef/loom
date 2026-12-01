@@ -17,6 +17,11 @@
       "workspace": "btcd"
     },
     {
+      "session": "s-budget",
+      "name": "import-tidy",
+      "workspace": "aegis"
+    },
+    {
       "session": "s-parser",
       "name": "parser-limits",
       "workspace": "aegis"
@@ -83,6 +88,15 @@
       "state": "idle",
       "state_at": 1795522800000,
       "needs": "not_checked",
+      "asks": [],
+      "approvals": 0,
+      "stuck": 0
+    },
+    {
+      "session": "s-budget",
+      "state": "idle",
+      "state_at": 1795509600000,
+      "needs": "checked",
       "asks": [],
       "approvals": 0,
       "stuck": 0
@@ -206,6 +220,28 @@
         },
         "new_cards": 6,
         "newest_card_at": 1795522800000,
+        "open_rows": 0,
+        "may_wait": "no",
+        "gaps": 0
+      },
+      {
+        "session": "s-budget",
+        "status": "budget",
+        "covers_to": {
+          "seq": 450,
+          "at": 1795509600000
+        },
+        "newer_records": 25,
+        "newer": "exact",
+        "records_at": 1795530000000,
+        "written_at": 1795530000000,
+        "mark": {
+          "seq": 300,
+          "brief": 4,
+          "at": 1795456800000
+        },
+        "new_cards": 5,
+        "newest_card_at": 1795509000000,
         "open_rows": 0,
         "may_wait": "no",
         "gaps": 0
@@ -610,7 +646,7 @@
         "left": [
           {
             "group": "results",
-            "principal": null,
+            "by": null,
             "cards": 3,
             "open": 1
           }
@@ -761,6 +797,133 @@
         "left": []
       },
       {
+        "session": "s-budget",
+        "status": "budget",
+        "view": "1.1.5.sample",
+        "covers_to": {
+          "seq": 450,
+          "at": 1795509600000
+        },
+        "mark": {
+          "seq": 300,
+          "brief": 4,
+          "at": 1795456800000
+        },
+        "mark_to": {
+          "seq": 450,
+          "brief": 5,
+          "at": 1795509600000
+        },
+        "cards": [
+          {
+            "id": "b1795529160000.r0",
+            "group": "results",
+            "kind": "result",
+            "seq": 410,
+            "at": 1795507200000,
+            "age": "new",
+            "source": "brief",
+            "text": "The import handles every sample file.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "b1795529160000.r1",
+            "group": "results",
+            "kind": "event",
+            "seq": 420,
+            "at": 1795507800000,
+            "age": "new",
+            "source": "brief",
+            "text": "The nightly run was started by hand.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "b1795529160000.r2",
+            "group": "results",
+            "kind": "progress",
+            "seq": 430,
+            "at": 1795508400000,
+            "age": "new",
+            "source": "brief",
+            "text": "Four of six importers now use the shared parser.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "c8",
+            "group": "people",
+            "kind": "chose",
+            "seq": 440,
+            "at": 1795509000000,
+            "age": "new",
+            "source": "claim",
+            "text": "You chose the shared parser.",
+            "quote": "use the shared one",
+            "by": {
+              "from": "reader",
+              "role": "person",
+              "principal": "p-reader",
+              "name": "You",
+              "same": null
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "c9",
+            "group": "people",
+            "kind": "corrected",
+            "seq": 435,
+            "at": 1795508700000,
+            "age": "new",
+            "source": "claim",
+            "text": "You corrected the folder for the output.",
+            "quote": "no, put it in out, not build",
+            "by": {
+              "from": "reader",
+              "role": "person",
+              "principal": "p-reader",
+              "name": "You",
+              "same": null
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          }
+        ],
+        "left": [
+          {
+            "group": "people",
+            "by": {
+              "from": "reader",
+              "role": "person",
+              "principal": "p-reader",
+              "name": "You",
+              "same": null
+            },
+            "cards": 1,
+            "open": 0
+          }
+        ]
+      },
+      {
         "session": "s-parser",
         "status": "current",
         "view": "1.1.5.sample",
@@ -845,8 +1008,8 @@
           "entry": "e-sample-1",
           "seq": 7120,
           "at": 1795518900000,
-          "by": "tool",
-          "name": "terminal",
+          "by": "agent",
+          "name": null,
           "text": "the scripted provider returns 429 twice, then succeeds",
           "clipped": "no"
         }
