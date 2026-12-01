@@ -203,7 +203,7 @@ fn pressed_u(page: insights.Page) -> insights.State {
   |> simulate.event(
     on: query.element(query.class("insights-card")),
     name: "keydown",
-    payload: [#("key", gjson.string("u"))],
+    data: [#("key", gjson.string("u"))],
   )
   |> simulate.model
 }
