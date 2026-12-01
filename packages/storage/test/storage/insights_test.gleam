@@ -635,11 +635,13 @@ pub fn a_superseded_delete_removes_no_mark_test() {
   assert insights.write_copy(store, record.id, fx.copy(2, 0, 100, 5))
     == insights.Written(1)
   let assert insights.Stored(..) = pressed(store, held, 2, 0, 50, 2)
+  let assert insights.Marked(None) =
+    put(store, held, 2, 0, "b1.r1", insights.Useful, 1)
 
   // The copy is already past the generation this cleanup carries.
   assert insights.erase(store, record.id, insights.Stub(1, 0, 500))
     == insights.Superseded
-  assert rows(store, record.id) == #(1, 1, 0)
+  assert rows(store, record.id) == #(1, 1, 1)
   assert insights.erase(store, "no-such-session", insights.Stub(1, 0, 500))
     == insights.EraseNoSuchSession
   assert catalogue.close(store) == Ok(Nil)
