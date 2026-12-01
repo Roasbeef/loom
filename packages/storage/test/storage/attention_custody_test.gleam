@@ -144,6 +144,7 @@ pub fn a_write_while_moving_is_cleared_when_the_move_finishes_test() {
   assert catalogue.attention(store, record.id) == Ok(Some(summary(4)))
   let assert Ok(_) = catalogue.finish_move(store, record.id, op: "move-1")
   assert catalogue.attention(store, record.id) == Ok(None)
+  assert stored(store, record.id) == 0
   assert catalogue.close(store) == Ok(Nil)
 }
 
@@ -847,4 +848,201 @@ pub fn attention_rows_follow_custody_through_random_histories_test() {
       }
     }
   })
+}
+
+// --- what the generator reaches ----------------------------------------------
+
+/// A command, the model before it and the answer the model gives it.
+type Seen {
+  Seen(before: Model, command: Command, answer: Answer)
+}
+
+/// The commands the model test draws, run by run, in the order each run
+/// executes them. It asks `statem` for the same runs of the same seeds that
+/// `attention_rows_follow_custody_through_random_histories_test` checks, with
+/// the same generator and the same run counts, and executes nothing.
+fn drawn_runs() -> List(List(Seen)) {
+  list.flat_map(sequence_seeds, fn(seed) {
+    let config =
+      statem.default_config(seed:)
+      |> statem.with_test_count(sequence_count)
+      |> statem.with_max_commands(sequence_length)
+    let runs = int.range(0, sequence_count, [], fn(runs, run) { [run, ..runs] })
+    list.map(runs, fn(run) {
+      let drawn = statem.commands(spec(), config, run)
+      let walked =
+        list.fold(drawn, #(spec().initial, []), fn(state, command) {
+          let #(model, seen) = state
+          let #(answer, next) = step(model, command)
+          #(next, [Seen(before: model, command:, answer:), ..seen])
+        })
+      list.reverse(walked.1)
+    })
+  })
+}
+
+fn kind_of(command: Command) -> String {
+  case command {
+    Register(..) -> "Register"
+    Write(..) -> "Write"
+    BeginMove(..) -> "BeginMove"
+    FinishMove(..) -> "FinishMove"
+    AbortMove(..) -> "AbortMove"
+    ImportNew(..) -> "ImportNew"
+    ImportBack(..) -> "ImportBack"
+    Delete(..) -> "Delete"
+    Reopen -> "Reopen"
+  }
+}
+
+/// Whether `seen` is step `stage` of the history the attention row has to
+/// survive, on `slot`: a write that is saved, the move begun, the move
+/// finished, a late write while the session is away (answered `Ok` and stored
+/// nowhere), the session imported back, and then a write that is saved again.
+fn is_step(stage: Int, seen: Seen, slot: Int) -> Bool {
+  let held = slot_of(seen.before, slot)
+  let accepted = seen.answer == Accepted
+  case stage, seen.command {
+    0, Write(slot: at, ..) ->
+      at == slot && accepted && held.registered && held.at == Here
+    1, BeginMove(slot: at) -> at == slot && accepted && held.at == Here
+    2, FinishMove(slot: at) -> at == slot && accepted && held.at == Moving
+    3, Write(slot: at, ..) -> at == slot && accepted && held.at == Away
+    4, ImportBack(slot: at) | 4, ImportNew(slot: at) ->
+      at == slot && accepted && held.at == Away
+    5, Write(slot: at, ..) -> at == slot && accepted && held.at == Back
+    _, _ -> False
+  }
+}
+
+/// Whether `seen` undoes the progress on `slot`: a cancelled move or a delete
+/// returns the session to where it started.
+fn is_reset(seen: Seen, slot: Int) -> Bool {
+  case seen.command {
+    AbortMove(slot: at) -> at == slot && slot_of(seen.before, slot).at == Moving
+    Delete(slot: at) -> at == slot && seen.answer == Accepted
+    _ -> False
+  }
+}
+
+/// How far a run gets along the six steps on one slot, 6 meaning all of them.
+fn progress(run: List(Seen), slot: Int) -> Int {
+  list.fold(run, 0, fn(stage, seen) {
+    case is_reset(seen, slot), is_step(stage, seen, slot) {
+      True, _ -> 0
+      False, True -> stage + 1
+      False, False -> stage
+    }
+  })
+}
+
+/// The matcher above has to recognise the history it counts, so it is given
+/// one written by hand, with and without a cancelled move in the middle.
+pub fn the_census_recognises_a_history_written_by_hand_test() {
+  let walk = fn(commands: List(Command)) {
+    let walked =
+      list.fold(commands, #(empty(), []), fn(state, command) {
+        let #(model, seen) = state
+        let #(answer, next) = step(model, command)
+        #(next, [Seen(before: model, command:, answer:), ..seen])
+      })
+    list.reverse(walked.1)
+  }
+  let round_trip = [
+    Register(0),
+    Write(0, 1),
+    BeginMove(0),
+    FinishMove(0),
+    Write(0, 2),
+    ImportBack(0),
+    Write(0, 3),
+  ]
+  assert progress(walk(round_trip), 0) == 6
+  assert progress(walk(round_trip), 1) == 0
+  assert progress(
+      walk(
+        list.flatten([
+          [Register(0), Write(0, 1), BeginMove(0), AbortMove(0)],
+          [FinishMove(0), Write(0, 2)],
+        ]),
+      ),
+      0,
+    )
+    == 1
+}
+
+fn count_of(counts: Dict(String, Int), kind: String) -> Int {
+  result.unwrap(dict.get(counts, kind), 0)
+}
+
+/// A property that cannot reach a case proves nothing about it, so the runs of
+/// the model test are asked whether they draw each kind of command, have each
+/// accepted, and contain the history the rule is about: a saved write, a move
+/// begun and finished, a write that arrives while the session is away, the
+/// session imported back, and a write that is saved again. The counts go to
+/// standard error so the run shows what the generator reaches.
+pub fn the_generator_reaches_the_history_the_rule_is_about_test() {
+  let runs = drawn_runs()
+  let all = list.flatten(runs)
+  let generated =
+    list.fold(all, dict.new(), fn(counts, seen) {
+      dict.insert(
+        counts,
+        kind_of(seen.command),
+        count_of(counts, kind_of(seen.command)) + 1,
+      )
+    })
+  let accepted =
+    list.fold(all, dict.new(), fn(counts, seen) {
+      case seen.answer {
+        Accepted ->
+          dict.insert(
+            counts,
+            kind_of(seen.command),
+            count_of(counts, kind_of(seen.command)) + 1,
+          )
+        Refused | Nothing -> counts
+      }
+    })
+  let kinds = [
+    "Register", "Write", "BeginMove", "FinishMove", "AbortMove", "ImportNew",
+    "ImportBack", "Delete", "Reopen",
+  ]
+  list.each(kinds, fn(kind) {
+    io.println_error(
+      "census "
+      <> kind
+      <> ": generated "
+      <> int.to_string(count_of(generated, kind))
+      <> ", accepted "
+      <> int.to_string(count_of(accepted, kind)),
+    )
+  })
+  let reached =
+    list.flat_map(runs, fn(run) {
+      list.filter(slots(), fn(slot) { progress(run, slot) == 6 })
+    })
+  io.println_error(
+    "census: "
+    <> int.to_string(list.length(runs))
+    <> " runs, "
+    <> int.to_string(list.length(all))
+    <> " commands, "
+    <> int.to_string(list.length(reached))
+    <> " slot histories reach the saved write after coming back",
+  )
+
+  // Every kind of command is drawn, and each one that answers at all is
+  // sometimes accepted. `Register` and `Reopen` answer nothing.
+  assert list.all(kinds, fn(kind) { count_of(generated, kind) > 0 })
+  assert list.all(
+    [
+      "Write", "BeginMove", "FinishMove", "AbortMove", "ImportNew", "ImportBack",
+      "Delete",
+    ],
+    fn(kind) { count_of(accepted, kind) > 0 },
+  )
+
+  // The history itself is reached.
+  assert reached != []
 }
