@@ -9,15 +9,15 @@
 ////
 //// ## Flow
 ////
-//// `extract` → `valid_fact` / `valid_claim` → `cited` / `quoted`
+//// `extract` → `valid_fact` / `valid_claim` → `cited` / `person_message`
 ////
 //// 1. `extract` validates each fact and claim of an answer, numbering the
 ////    accepted ones from the numbers the caller gives.
 //// 2. `valid_fact` checks kind, length, citations, quote and links, then sets
 ////    the basis, then applies the person-decision check.
 //// 3. `valid_claim` requires a person's message and a quote inside the part
-////    that person sent, and checks `accepts` against the nearest agent
-////    message before it.
+////    that person sent, and checks the accepted proposal against the nearest
+////    agent message before it.
 ////
 //// ## What a match proves
 ////
@@ -122,6 +122,7 @@ fn add_fact(
 ) -> Validated {
   let number = context.next_fact + list.length(done.facts)
 
+  // A refused fact adds only its counts.
   case valid_fact(item, number, part, context) {
     Accepted(one, counted) ->
       Validated(
@@ -156,11 +157,13 @@ fn valid_fact(
 
 /// Checks the length of a fact's words and quote.
 fn words_ok(item: FactItem) -> Result(Nil, Drops) {
+  // A missing reason has no length.
   let why_chars = case item.why {
     Some(why) -> string.length(why)
     None -> 0
   }
 
+  // A fact must have words, and its words, reason and quote must fit.
   case string.trim(item.text) {
     "" -> Error(Drops(..drops.none, empty_text: 1))
     text ->
@@ -289,6 +292,7 @@ pub fn cited(
     |> list.filter_map(fn(id) { list.find(records, fn(one) { one.rid == id }) })
     |> list.take(insight.cites_most)
 
+  // A fact must cite a record of the part and quote enough words to prove it.
   case named, quote_length_ok(quote, insight.quote_least_chars) {
     [], _ -> Error(Drops(..drops.none, no_cite: 1))
     _, False -> Error(Drops(..drops.none, quote_short: 1))
@@ -332,6 +336,7 @@ fn basis_of(records: List(Rendered), quote: String) -> fact.Basis {
       }
     })
 
+  // A cited tool result that holds the quote makes the fact a result.
   case shows {
     True -> fact.FromResult
     False -> fact.FromClaim
@@ -386,6 +391,7 @@ fn add_claim(
 ) -> Validated {
   let number = context.next_claim + list.length(done.claims)
 
+  // A refused claim adds only its counts.
   case valid_claim(item, number, part) {
     Accepted(one, counted) ->
       Validated(
@@ -472,6 +478,7 @@ fn person_message(
   quote: String,
   part: Part,
 ) -> Result(#(Rendered, Int), Drops) {
+  // Only a person's message can hold a claim.
   case message.label {
     render.Person(..) -> {
       let least =
@@ -480,6 +487,7 @@ fn person_message(
           string.length(words.normalize(message.claimable)),
         )
 
+      // A quote shorter than the message allows is too short to prove anything.
       case quote_length_ok(quote, int.max(least, 1)) {
         False -> Error(Drops(..drops.none, quote_short: 1))
         True ->
@@ -503,6 +511,7 @@ fn holder(quote: String, part: Part) -> Result(#(Rendered, Int), Drops) {
       }
     })
 
+  // Exactly one holder is a repair. None or several is no match.
   case holders {
     [only] -> Ok(#(only, 1))
     _ -> Error(Drops(..drops.none, quote_unmatched: 1))

@@ -14,7 +14,11 @@
 ////
 //// ## Flow
 ////
-//// `decides_for_person` → `tokens` → `person_word` / `decision_word`
+//// `decides_for_person` → `tokens` → `has_person` / `has_decision`
+////
+//// 1. `tokens` lowercases the text and splits it into words.
+//// 2. `has_person` and `has_decision` each look for one kind of word, and
+////    `decides_for_person` requires both.
 ////
 //// The text is lowercased and split into words at anything that is not a
 //// letter or digit. Words from outside ASCII count as letters, so a name in
@@ -76,6 +80,7 @@ pub fn tokens(text: String) -> List(String) {
   |> list.fold(#([], []), fn(state, grapheme) {
     let #(done, current) = state
 
+    // A word character extends the current word. Anything else ends it.
     case word_character(grapheme) {
       True -> #(done, [grapheme, ..current])
       False -> #(close(current, done), [])
@@ -95,6 +100,7 @@ fn close(current: List(String), done: List(String)) -> List(String) {
 
 /// Whether a grapheme is part of a word.
 fn word_character(grapheme: String) -> Bool {
+  // A multi-codepoint grapheme counts as a word character.
   case string.to_utf_codepoints(grapheme) {
     [codepoint] -> {
       let n = string.utf_codepoint_to_int(codepoint)

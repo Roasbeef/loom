@@ -99,6 +99,7 @@ pub fn work_out(facts: List(Fact), lineage: Set(String)) -> List(Derived) {
     })
 
   list.map(on_lineage, fn(one) {
+    // A fact nothing links to is current.
     let standing = case dict.get(standings, one.n) {
       Ok(found) -> found
       Error(Nil) -> Current

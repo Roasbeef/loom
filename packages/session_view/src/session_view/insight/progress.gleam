@@ -7,7 +7,7 @@
 //// request, so a crash can only make it overcount. These are plain data. The
 //// machine that decides when to read, and writes the cells, is not here.
 ////
-//// ## Flow
+//// ## Who builds and reads these
 ////
 //// `Progress` is read and replaced as a whole by the machine and written by
 //// `codec`. `Spend` is replaced on its own.

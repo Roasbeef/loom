@@ -111,10 +111,12 @@ pub fn extraction(
   earlier: List(Derived),
   policy: mask.Policy,
 ) -> String {
+  // With no earlier facts the section says so, so the model does not look for any.
   let facts = case earlier {
     [] -> "none"
     _ -> string.join(list.map(earlier, earlier_line(_, policy)), "\n")
   }
+
   let records = string.join(list.map(part.records, render.line), "\n")
 
   extraction_instructions
@@ -211,6 +213,7 @@ pub fn fact_line(one: Derived, policy: mask.Policy) -> String {
     <> when.words(fact.at)
     <> "] "
 
+  // A withheld fact has no words to show.
   case fact.says {
     fact.Says(text:, why:) ->
       head

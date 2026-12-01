@@ -148,6 +148,9 @@ pub fn check(
       dict.insert(table, one.fact.n, one)
     })
   let read = fn(section, items) { check_section(section, items, index, names) }
+
+  // Each list is checked on its own, so the counts of one cannot hide a
+  // failure in another.
   let #(where, d1) = read(Where, given.where)
   let #(decisions, d2) = read(Decisions, given.decisions)
   let #(results, d3) = read(Results, given.results)
@@ -156,6 +159,9 @@ pub fn check(
   let counted =
     [d1, d2, d3, d4, d5]
     |> list.fold(Drops(..drops.none, malformed: given.malformed), drops.merge)
+
+  // The limit is applied before the open rows are added, because those rows
+  // are owed whatever the limit is.
   let #(fitted, cut) =
     fit(
       Brief(at, newest_fact(facts), where, decisions, results, open, changes),
@@ -208,6 +214,7 @@ fn check_line(
   let cited = list.filter_map(numbers, fn(one) { one }) |> list.unique
   let all_read = list.all(numbers, result.is_ok)
 
+  // Each check refuses with its own reason, so the counts say which rule fired.
   case text, cited, all_read {
     "", _, _ -> Error(Drops(..drops.none, empty_text: 1))
     _, [], True -> Error(Drops(..drops.none, line_no_cite: 1))
@@ -241,6 +248,7 @@ fn check_text(
 ) -> Result(Line, Drops) {
   let is_open = list.any(found, state.is_open)
 
+  // The checks that read the text come in the order of the design: a person's decision, length, then openness.
   case
     words.decides_for_person(text, names),
     string.length(text) > insight.line_chars,
@@ -289,6 +297,7 @@ fn total(brief: Brief) -> Int {
 /// of ties is changes, results, decisions, open, so a tie costs the least
 /// important list first. A list of one line is never emptied by the limit.
 fn trim(brief: Brief, limit: Int) -> Brief {
+  // A brief that fits needs no cut.
   case total(brief) > limit {
     False -> brief
     True -> {
@@ -306,6 +315,7 @@ fn trim(brief: Brief, limit: Int) -> Brief {
           }
         })
 
+      // A list of one line is never emptied by the limit, so a tie of single lines ends the cut.
       case longest.1 < 2 {
         True -> brief
         False -> trim(without_last(brief, longest.0), limit)
@@ -320,6 +330,7 @@ fn without_last(brief: Brief, section: Section) -> Brief {
     list.take(items, list.length(items) - 1)
   }
 
+  // Each section drops its own last line.
   case section {
     Where -> Brief(..brief, where: drop_last(brief.where))
     Decisions -> Brief(..brief, decisions: drop_last(brief.decisions))
@@ -357,12 +368,15 @@ pub fn open_rows(brief: Brief, facts: List(Derived)) -> Brief {
 /// and cites the later fact beside it.
 fn open_row(one: Derived, facts: List(Derived)) -> Line {
   let fact = one.fact
+
+  // A withheld fact has no words of its own, so its quote and author stand in.
   let base = case fact.says {
     fact.Says(text:, ..) -> text
     fact.Withheld(author:) ->
       fact.author_words(author) <> ": \"" <> fact.quote <> "\""
   }
 
+  // A fact that only an agent says is settled keeps its open row and names the later fact.
   case one.standing {
     state.ClaimedClosed(by:, ..) ->
       Line(

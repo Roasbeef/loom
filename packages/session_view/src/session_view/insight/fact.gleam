@@ -8,7 +8,7 @@
 //// What a model returned is a different type (`answer`), so a value that was
 //// never checked cannot be stored by accident.
 ////
-//// ## Flow
+//// ## Who builds and reads these
 ////
 //// `Fact` and `Claim` are built only by `validate`, are read by `state`,
 //// `brief` and `prompt`, and are written and read by `codec`.

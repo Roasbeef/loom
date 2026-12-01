@@ -18,9 +18,10 @@
 //// `mark` → `units` → `remember`
 ////
 //// 1. `units` cuts a text into paragraphs and list items.
-//// 2. `mark` replaces each unit of 40 characters or more that `seen` holds.
-//// 3. `remember` adds a record's own units to `seen` after the record is
-////    marked, so a record never points at itself.
+//// 2. `mark` replaces each unit of 40 characters or more that the seen set
+////    holds.
+//// 3. `remember` adds a record's own units to the seen set after the record
+////    is marked, so a record never points at itself.
 
 import gleam/dict.{type Dict}
 import gleam/int
@@ -86,11 +87,13 @@ pub fn mark(text: String, seen: Seen, part: Int) -> String {
 /// ```
 pub fn remember(seen: Seen, text: String, at: Sighting) -> Seen {
   list.fold(units(text), seen, fn(table, unit) {
+    // Only a long unit is remembered.
     case long_enough(unit) {
       False -> table
       True -> {
         let key = words.normalize(unit)
 
+        // The first sighting of a unit is kept, so a pointer names the oldest record.
         case dict.has_key(table, key) {
           True -> table
           False -> dict.insert(table, key, at)
@@ -126,6 +129,7 @@ pub fn units(text: String) -> List(String) {
     list.fold(string.split(text, "\n"), #([], []), fn(state, line) {
       let #(done, current) = state
 
+      // A blank line ends a unit and is a unit of its own.
       case string.trim(line) {
         "" -> #(["", ..flush(current, done)], [])
         trimmed ->

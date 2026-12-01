@@ -15,9 +15,14 @@
 ////
 //// ## Flow
 ////
-//// `*_to_json` / `*_of_json` for each cell, `*_to_string` / `*_of_string`
-//// around them, and small field readers (`text_at`, `count_at`, …) at the
-//// bottom.
+//// `fact_of_string` → `fact_of_json` → `versioned` → `text_at` / `count_at`
+////
+//// 1. Each cell has a `*_to_json` and a `*_of_json`, and a `*_to_string` and
+////    `*_of_string` around them.
+//// 2. `versioned` reads the object and refuses a version this build does not
+////    read.
+//// 3. The field readers at the bottom (`text_at`, `count_at`, `list_at`) are
+////    the only code that looks inside a JSON value.
 
 import core/json.{type JsonValue}
 import gleam/list
@@ -100,6 +105,7 @@ pub fn fact_of_json(value: JsonValue) -> Result(Fact, Refusal) {
   )
   use at <- result.try(count_at(fields, "at"))
 
+  // The invariants validation set are checked again here, so a hand-edited cell cannot break them.
   case n >= 1 && cites != [] && list.length(cites) <= insight.cites_most {
     True -> Ok(fact.Fact(n:, kind:, says:, basis:, cites:, quote:, links:, at:))
     False -> Error(Wrong("n or cites"))
@@ -171,10 +177,12 @@ fn author_to_json(author: fact.Author) -> JsonValue {
 
 /// Reads an author.
 fn author_of_json(value: JsonValue) -> Result(fact.Author, Refusal) {
+  // An author is an object with a kind.
   case value {
     json.Object(fields) -> {
       use kind <- result.try(text_at(fields, "kind"))
 
+      // Each kind of author carries its own field, if it has one.
       case kind {
         "agent" -> Ok(fact.ByAgent)
         "subagent" -> Ok(fact.BySubagent)
@@ -218,6 +226,7 @@ fn links_of_json(value: JsonValue, n: Int) -> Result(List(fact.Link), Refusal) {
   case value {
     json.Array(items) ->
       list.try_map(items, fn(item) {
+        // A link is an object of a word and a number.
         case item {
           json.Object(fields) -> {
             use word <- result.try(text_at(fields, "rel"))
@@ -226,6 +235,7 @@ fn links_of_json(value: JsonValue, n: Int) -> Result(List(fact.Link), Refusal) {
             )
             use to <- result.try(count_at(fields, "to"))
 
+            // A link must point to an earlier fact, as validation required.
             case to >= 1 && to < n {
               True -> Ok(fact.Link(rel, to))
               False -> Error(Wrong("links"))
@@ -287,6 +297,7 @@ pub fn claim_of_json(value: JsonValue) -> Result(Claim, Refusal) {
   use accepts <- result.try(accepts_at(fields))
   use at <- result.try(count_at(fields, "at"))
 
+  // A claim's number starts at one.
   case n >= 1 {
     True ->
       Ok(fact.Claim(
@@ -318,6 +329,7 @@ pub fn claim_of_string(text: String) -> Result(Claim, Refusal) {
 fn accepts_at(
   fields: List(#(String, JsonValue)),
 ) -> Result(Option(fact.Accepts), Refusal) {
+  // Accepts is absent or null for a claim that accepted nothing.
   case list.key_find(fields, "accepts") {
     Ok(json.Object(inner)) -> {
       use entry <- result.try(text_at(inner, "entry"))
@@ -390,6 +402,7 @@ pub fn progress_of_string(text: String) -> Result(Progress, Refusal) {
 fn cursor_at(
   fields: List(#(String, JsonValue)),
 ) -> Result(Option(progress.Cursor), Refusal) {
+  // The cursor is null until a part has been stored.
   case list.key_find(fields, "cursor") {
     Ok(json.Object(inner)) -> {
       use seq <- result.try(count_at(inner, "seq"))
@@ -661,6 +674,7 @@ fn line_of_json(value: JsonValue) -> Result(Line, Refusal) {
   use from_word <- result.try(text_at(fields, "from"))
   use states <- result.try(list_at(fields, "states", state_of_json))
 
+  // A line cites at least one fact, and its source is one of two words.
   case from_word, cites {
     _, [] -> Error(Wrong("cites"))
     "model", _ -> Ok(brief.Line(text, cites, brief.Model, states))
@@ -703,6 +717,7 @@ fn standing_of_json(value: JsonValue) -> Result(Standing, Refusal) {
   use fields <- result.try(object(value))
   use kind <- result.try(text_at(fields, "k"))
 
+  // A standing is current, closed, or claimed closed.
   case kind {
     "current" -> Ok(state.Current)
     "closed" ->
@@ -748,6 +763,7 @@ fn versioned(value: JsonValue) -> Result(List(#(String, JsonValue)), Refusal) {
   use fields <- result.try(object(value))
   use found <- result.try(count_at(fields, "v"))
 
+  // Only the version this build writes is read.
   case found == version {
     True -> Ok(fields)
     False -> Error(UnknownVersion(found))
@@ -769,6 +785,7 @@ fn text_at(
 ) -> Result(String, Refusal) {
   use found <- result.try(member(fields, key))
 
+  // A member that is not a string is the wrong type, not a missing one.
   case found {
     json.String(text) -> Ok(text)
     _ -> Error(Wrong(key))
@@ -782,6 +799,7 @@ fn count_at(
 ) -> Result(Int, Refusal) {
   use found <- result.try(member(fields, key))
 
+  // A count is a whole number that is not negative.
   case found {
     json.Int(n) if n >= 0 -> Ok(n)
     _ -> Error(Wrong(key))
@@ -809,6 +827,7 @@ fn list_at(
 ) -> Result(List(a), Refusal) {
   use found <- result.try(member(fields, key))
 
+  // A member that is not a list is the wrong type.
   case found {
     json.Array(items) -> list.try_map(items, read)
     _ -> Error(Wrong(key))

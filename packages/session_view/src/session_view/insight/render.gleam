@@ -190,6 +190,7 @@ pub fn parts(
     )
   let fold = list.fold(records, start, step)
 
+  // Whatever is still open is the trailing part.
   case fold.open {
     [] -> list.reverse(fold.done)
     open ->
@@ -202,15 +203,18 @@ pub fn parts(
 
 /// Reads one record into the fold.
 fn step(fold: Fold, one: Record) -> Fold {
+  // A record that renders to nothing leaves the fold as it was.
   case draft(fold.policy, one, fold.latest_agent) {
     None -> fold
     Some(drafted) -> {
+      // The newest agent prose is what a later person's message may accept.
       let fold = case drafted.label, drafted.claimable {
         Agent, said if said != "" ->
           Fold(..fold, latest_agent: Some(Proposal(one.id, said)))
         _, _ -> fold
       }
 
+      // A covered record only feeds the fold. A new record is placed in a part.
       case one.seq <= fold.covered {
         True -> remember(fold, drafted, one, -1, "")
         False -> place(fold, drafted, one)
@@ -224,10 +228,13 @@ fn place(fold: Fold, drafted: Draft, one: Record) -> Fold {
   let number = list.length(fold.open) + 1
   let candidate = finalize(fold, drafted, one, number, fold.part)
   let size = string.length(line(candidate)) + 1
+
+  // Only a person's message can close a part early.
   let is_person = case drafted.label {
     Person(..) -> True
     _ -> False
   }
+
   let too_big = fold.chars + size > insight.part_hard_chars
   let person_break = is_person && fold.chars >= insight.part_soft_chars
 
@@ -294,6 +301,7 @@ fn finalize(
   number: Int,
   part: Int,
 ) -> Rendered {
+  // A record the repeat rule applies to is rewritten against what was seen before.
   let text = case drafted.repeats {
     Marked -> repeat.mark(drafted.text, fold.seen, part)
     Exempt -> drafted.text
@@ -416,6 +424,7 @@ fn person(
 ) -> Option(Draft) {
   let label = Person(label_name(policy, name), principal)
 
+  // An answer to an ask shows no text, and anything else shows the part the person sent.
   case sent.of_text(text) {
     sent.AskAnswer ->
       Some(Draft(
@@ -445,6 +454,7 @@ fn label_name(policy: mask.Policy, name: String) -> String {
     |> string.replace("]", ")")
     |> string.trim
 
+  // A name that is empty after cleaning reads as unnamed.
   case clip(flat, 40, 0) {
     "" -> "unnamed"
     shown -> shown
@@ -474,15 +484,20 @@ fn responded(
 ) -> Option(Draft) {
   let prose = clip(mask.text(policy, text), 1800, 40)
   let lines = list.filter_map(calls, fn(call) { call_line(policy, call) })
+
+  // A failed response is shown with the provider's reason.
   let failed = case failure {
     Some(why) -> ["RESPONSE FAILED " <> clip(mask.text(policy, why), 300, 40)]
     None -> []
   }
+
+  // Prose comes first when there is any.
   let all = case prose {
     "" -> list.append(lines, failed)
     _ -> [prose, ..list.append(lines, failed)]
   }
 
+  // A response with no prose, no kept call and no failure is not rendered.
   case all {
     [] -> None
     _ -> Some(Draft(Agent, string.join(all, "\n"), prose, Marked, None))
@@ -536,16 +551,20 @@ fn returned(
   outcome: record.Outcome,
 ) -> Option(Draft) {
   let kept = result_limit(tool)
+
+  // A failed result is shown with at least 400 characters.
   let limit = case outcome {
     record.Failed -> int.max(option.unwrap(kept, 0), 400)
     record.Succeeded -> option.unwrap(kept, 0)
   }
 
+  // A tool whose results are not kept has no limit and renders nothing.
   case limit {
     0 -> None
     _ -> {
       let shown = clip(mask.text(policy, text), limit, 60)
 
+      // A result that is empty after clipping is not rendered.
       case shown {
         "" -> None
         _ -> Some(result_draft(tool, outcome, shown))
@@ -600,11 +619,13 @@ pub fn clip(text: String, limit: Int, tail: Int) -> String {
   let flat = text |> collapse_blank_lines |> string.trim
   let size = string.length(flat)
 
+  // Text within the limit is kept whole.
   case size <= limit {
     True -> flat
     False -> {
       let end = limit * tail / 100
 
+      // With no tail share, only the start is kept.
       case end {
         0 -> string.slice(flat, 0, limit) <> " […]"
         _ ->

@@ -150,6 +150,8 @@ fn walk(
       case set.contains(seen, id), dict.get(by_id, id) {
         False, Ok(one) -> {
           let parent = option.map(one.parent, ids.entry_id_to_string)
+
+          // A record kind insights ignore is walked through and not returned.
           let records = case of_entry(one) {
             Some(found) -> [found, ..records]
             None -> records
@@ -190,6 +192,7 @@ pub fn of_entry(one: Entry) -> Option(Record) {
 
 /// The body of one message. Custom messages have none.
 fn body_of(sent: AgentMessage) -> Option(Body) {
+  // A custom message has no body.
   case sent {
     message.UserMessage(content:, origin:, ..) -> {
       let text = user_text(content)
@@ -315,6 +318,7 @@ fn calls_of(content: List(message.AssistantBlock)) -> List(Call) {
 
 /// One call as the renderer reads it: name, path argument and JSON text.
 fn call_of(call: message.ToolCall) -> Call {
+  // Only a string `path` argument is read, since the file tools name their target there.
   let path = case call.arguments {
     json.Object(fields) ->
       case list.key_find(fields, "path") {

@@ -8,7 +8,7 @@
 //// it has stored. This module holds the limits all the submodules share. The
 //// work is split by what each step may trust.
 ////
-//// ## Flow
+//// ## Pipeline
 ////
 //// `record` → `sent` → `render` → `prompt` → `answer` → `validate` → `state`
 //// → `brief` → `codec`

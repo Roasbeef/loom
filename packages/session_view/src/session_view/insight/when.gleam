@@ -64,6 +64,7 @@ fn month_and_day(days: Int) -> #(Int, Int) {
   let shifted = { 5 * day_of_year + 2 } / 153
   let day = day_of_year - { 153 * shifted + 2 } / 5 + 1
 
+  // The year starts in March in this algorithm, so January and February are the high months.
   case shifted < 10 {
     True -> #(shifted + 3, day)
     False -> #(shifted - 9, day)
@@ -77,6 +78,7 @@ fn month_name(month: Int) -> String {
     "Dec",
   ]
 
+  // A month outside 1 to 12 cannot occur, and reads as unknown.
   case list.drop(names, month - 1) {
     [name, ..] -> name
     [] -> "???"

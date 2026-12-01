@@ -162,6 +162,8 @@ pub fn extract_of_json(value: JsonValue) -> Result(Extract, Refusal) {
       case list.key_find(fields, "facts") {
         Ok(json.Array(items)) -> {
           let #(facts, bad_facts) = read_items(items, fact_item)
+
+          // The claims list is optional, because a part may hold facts only.
           let #(claims, bad_claims) = case list.key_find(fields, "claims") {
             Ok(json.Array(more)) -> read_items(more, claim_item)
             _ -> #([], 0)
@@ -183,10 +185,12 @@ pub fn extract_of_json(value: JsonValue) -> Result(Extract, Refusal) {
 /// assert answer.brief_of_json(json.Array([])) == Error(answer.WrongShape)
 /// ```
 pub fn brief_of_json(value: JsonValue) -> Result(Brief, Refusal) {
+  // An answer is an object, and anything else is the wrong shape.
   case value {
     json.Object(fields) -> {
       let keys = ["where", "decisions", "results", "open", "changes"]
 
+      // An answer with none of the five lists is not a brief.
       case
         list.any(keys, fn(key) { list.key_find(fields, key) != Error(Nil) })
       {
@@ -195,6 +199,7 @@ pub fn brief_of_json(value: JsonValue) -> Result(Brief, Refusal) {
           let read = list.map(keys, section(fields, _))
           let bad = list.fold(read, 0, fn(total, one) { total + one.1 })
 
+          // The five sections are read in the order the brief shows them.
           case read {
             [a, b, c, d, e] -> Ok(Brief(a.0, b.0, c.0, d.0, e.0, bad))
             _ -> Error(WrongShape)
@@ -229,6 +234,7 @@ fn read_items(
 
 /// One fact item. The kind, text, cites and quote are required.
 fn fact_item(value: JsonValue) -> Result(FactItem, Nil) {
+  // A fact item is an object with its required fields, or it is malformed.
   case value {
     json.Object(fields) -> {
       use kind <- result.try(text_field(fields, "kind"))
@@ -251,6 +257,7 @@ fn fact_item(value: JsonValue) -> Result(FactItem, Nil) {
 
 /// One claim item. The act, text, message and quote are required.
 fn claim_item(value: JsonValue) -> Result(ClaimItem, Nil) {
+  // A claim item is an object with its required fields, or it is malformed.
   case value {
     json.Object(fields) -> {
       use act <- result.try(text_field(fields, "act"))
@@ -272,6 +279,7 @@ fn claim_item(value: JsonValue) -> Result(ClaimItem, Nil) {
 
 /// One brief line. The text and a list of fact ids are required.
 fn line_item(value: JsonValue) -> Result(LineItem, Nil) {
+  // A line item is an object with text and fact ids, or it is malformed.
   case value {
     json.Object(fields) -> {
       use text <- result.try(text_field(fields, "text"))
@@ -334,6 +342,7 @@ fn links_of(fields: List(#(String, JsonValue))) -> List(LinkItem) {
   case list.key_find(fields, "links") {
     Ok(json.Array(items)) ->
       list.filter_map(items, fn(item) {
+        // A link must be an object of two strings. Anything else is left out.
         case item {
           json.Object(link) -> {
             use rel <- result.try(text_field(link, "rel"))

@@ -193,6 +193,7 @@ fn flush(current: List(String), done: List(Piece)) -> List(Piece) {
 
 /// Whether a grapheme is part of a credential token.
 fn token_character(grapheme: String) -> Bool {
+  // Only a single ASCII codepoint can be part of a token.
   case string.to_utf_codepoints(grapheme) {
     [codepoint] -> {
       let n = string.utf_codepoint_to_int(codepoint)
@@ -214,6 +215,7 @@ fn scan(
   seeking: Seeking,
   kept: List(String),
 ) -> List(String) {
+  // A gap passes through and moves the wait for a value. A token is decided on its own.
   case pieces {
     [] -> list.reverse(kept)
 
@@ -242,11 +244,13 @@ fn after_gap(seeking: Seeking, grapheme: String) -> Seeking {
 
 /// Decides one token: the masked or kept text, and the wait that follows.
 fn read_token(word: String, seeking: Seeking) -> #(String, Seeking) {
+  // A value is wanted only right after a credential word and its separator.
   let value_wanted = case seeking {
     AwaitingValue -> string.length(word) >= 12
     AwaitingSeparator | Idle -> False
   }
 
+  // A value that was wanted, or a token that looks like a credential, is masked.
   case value_wanted || secret_shaped(word) {
     True -> #(secret_marker, Idle)
     False -> #(word, waiting_after(word))
@@ -258,6 +262,7 @@ fn read_token(word: String, seeking: Seeking) -> #(String, Seeking) {
 fn waiting_after(word: String) -> Seeking {
   let lower = string.lowercase(word)
 
+  // Bearer takes its value after a space and needs no separator.
   case lower == "bearer" {
     True -> AwaitingValue
     False ->
@@ -282,6 +287,7 @@ fn waiting_after(word: String) -> Seeking {
 pub fn secret_shaped(word: String) -> Bool {
   let size = string.length(word)
 
+  // A short token is never credential material.
   case size < 16 {
     True -> False
     False ->
@@ -381,6 +387,7 @@ fn mask_address(word: String, hosts: List(String)) -> String {
   let name = trim_dots(word)
   let dots = string.drop_start(word, string.length(name))
 
+  // Trailing dots stay outside the marker, because they end a sentence.
   case address_marker(name, hosts) {
     Some(marker) -> marker <> dots
     None -> word
