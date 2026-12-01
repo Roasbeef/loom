@@ -2529,37 +2529,71 @@ constant in `sent` with the text here.
 
 ## The Insights feed page (first slice, not connected to Home)
 
+This page follows version 3 of the shared rules (the contract both apps hold).
 `insights_feed` is the types and total decoders of `sessions.insight_heads`,
 `sessions.insight_cards` and `insights.source` (protocol-change/135, section 7).
-A damaged card, row or left-out entry is skipped and counted, and a row that lost
-a card or an entry, or whose lists were not lists, is `Incomplete` and is never
-marked caught up. An unknown word becomes the value 135 names for it (an unknown
-status is `NotRead` and its row has no cards). The two shapes 135 has not fixed,
-who wrote a quote and what was left out, are one small decoder each (`author_of`,
-`left`). Every string a session wrote is `session_brief.Untrusted`.
-`insights_rule` is pure: `plan` gives each session a card or a reason (only a
-`Current` or `Behind` session with a mark and nothing open may say "Nothing
-new"), orders the cards totally, and works out the title; `layout` groups a row's
-cards and folds those from before the mark except open problems; `strip` is Open
-now; `confirmation` is whom "Mark all caught up" marks and whom it skips. It
-reuses the words of `session_view/insight/card` and `open_now`. The page's input
-from activity and attention is the typed `Context` (`Known`, `Needs`, `Ask`), and
-its decoders are not in product code. `view/insights_view` draws the page and
-holds its own `State` and the pure `update`: a mark changes that state and sends
-nothing, and the one event that writes is `CaughtUp`, with exactly the `mark_to`
-and `view` of the row it came from. Nothing in it decides: an ask's options are
-text, and the only controls that leave the page are `AskRequested` and
-`SessionRequested`. Its card handler reads `ctrlKey`, `metaKey`, `altKey` and
-`target.tagName` through `server_component.include`, so a socket that admits it
-needs `keydown` on those properties. Nothing draws it yet: Home's navigation, the
-routes, the daemon reads, the remembered Open now choice (local storage) and the
-live rail's rename are later slices. The first place to connect it is
-`home.gleam`'s `Pane` type and `centre_body`.
+A damaged card, row or left-out entry is skipped and counted, and a row keeps
+each way it was damaged in `Row.damage` (a lost card or entry, a missing list, a
+repeated card id, a damaged `mark` or `mark_to`, no `view`); any damage makes it
+`Incomplete`, and it is never marked caught up. A count that is missing or
+damaged (`open_rows`, `gaps`, `new_cards`) is `None` and `may_wait` has
+`WaitUnknown`; none is ever zero or "no". A card id and a session id are checked
+by `checked_id` (letters, digits, `.`, `:` and `-`), so they may be keys. An
+unknown word becomes the value 135 names for it (an unknown status is `NotRead`
+and its row has no cards, and "settled" is a note). The three shapes 135 has not
+fixed, who wrote a quote (`author_of`), what was left out (`left`, whose `by`
+gives the group of a person) and which texts were cut (`clipped`), are one small
+decoder each. Every string a session wrote is `session_brief.Untrusted`.
 
-`dev/insights_preview.gleam` prints the page from `test/insights_feed_sample.json`
-(made-up data) through the real decoders, rules, update and view, with the
-stylesheet inlined. `gleam run` reads no arguments without a dependency, so a
-state and theme are chosen by the module run, `insights_preview/<state>_<theme>`
-(`feed`, `open_now`, `card_open`, `filtered`, `confirm`, `other_open`, `empty`;
-`light`, `dark`), and a plain banner says the data is made up. The `dev` folder is
-compiled only by build, run and test.
+`insights_rule` is pure. `facts_of` is the one place that works out a session's
+status (the head's, the row's, or the first of the reasons list), its mark (the
+row's when there is a row, else the head's), its new count, whether it has cards
+and whether its head and row can be trusted; every other rule reads those `Facts`.
+`plan` gives each session a card or a reason (the reasons come in the contract's
+order, and only a `Current` or `Behind` session with a mark and nothing open may
+say "Nothing new"), orders the cards totally, and works out the title and the two
+lines under it; `layout` groups a row's cards (one function, `person_group`, gives
+the group of a card and of a left-out entry) and folds those from before the mark
+except open problems and gaps; `strip` is Open now, newest first by time and never
+by `seq`; `confirmation` is whom "Mark all caught up" marks and whom it skips. It
+reuses the words of `session_view/insight/card`, `open_now` and `when`. The page's
+input from activity and attention is the typed `Context` (`Known`, `Needs`,
+`Ask`), and its decoders are not in product code.
+
+`view/insights_view` draws the page and holds its own `State` and the pure
+`update(page, state, message)`. `settled` is the one function that makes a state
+fit a page (a filter for a gone session is "All sessions", an open card that is
+gone or hidden is closed), and `view` and `update` both use it. Every message
+returns a typed `Event` or nothing: `CaughtUp` carries the `mark_to` and `view`
+the confirmation was opened with, and the list is fixed in `Asking(offered)`;
+`CardMarkChanged` carries the session, card, the row's `view` and the mark or its
+clearing; `NowRemembered` is Open now's setting, for the host to keep. Nothing is
+stored here. Nothing in the page decides: an ask's options are text, and the only
+controls that leave the page are `AskRequested` and `SessionRequested`. Every list
+with handlers is keyed (`card/<session>/<card>` and the other keys in the module
+doc), from checked ids and fixed words only; `element.to_string` does not show
+keys, so the tests read them from the tree. A card is one `article` whose head
+button holds its time, kind, "Summary", "New", text and quote, so its name for a
+screen reader says what it says. Its key handler (U, N, W) is on cards that take
+marks only, and `key_fields` is exactly what `key_decoder` reads through
+`server_component.include`; Return and Space are the head button's own.
+
+Nothing draws it yet. To connect it: the socket must admit `keydown` with those
+seven properties and `change` with `target.value` at the page's path (and
+protocol-change/051 must say so), the host must feed `start(now, clock)` the
+remembered Open now setting and the time, read the daemon's replies, store what the
+events send (the marks, Open now), and move focus into and out of the confirmation
+dialog (`role="dialog"`, labelled by its title), which needs browser code. The
+first place to connect it is `home.gleam`'s `Pane` type and `centre_body`.
+
+`dev/insights_preview.gleam` makes the page's HTML for one theme from
+`test/insights_feed_sample.json` (made-up data) through the real decoders, rules,
+update and view, with the stylesheet the product serves
+(`priv/static/web_client.css`) and no other. It shows the seven states and the
+feed after the first Useful mark became Noise, each in a section whose `id` is
+`<state>-<theme>`. `insights_preview_light` and `insights_preview_dark` print it:
+the stylesheet reads each theme's tokens on the root element only, so a section's
+own `data-theme` would set none. The page says in words when the built stylesheet
+is older than the rules it needs. A dev module cannot import a test module, so the
+sample's `sessions` and `needs` decoders are written once here and once in
+`test/insights_fixture`. The `dev` folder is compiled only by build, run and test.
