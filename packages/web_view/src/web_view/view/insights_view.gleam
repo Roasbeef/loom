@@ -523,7 +523,7 @@ fn apply(
       None,
     )
     CardMarked(key, mark) -> marked(page, state, key, mark)
-    SaveAnswered(key, answer) -> answered(state, key, answer)
+    SaveAnswered(key, answer) -> answered(page, state, key, answer)
     NowToggled -> {
       let now = flipped(state.now)
 
@@ -617,9 +617,10 @@ fn marked(
 
 /// The host's answer to a card's save. It removes the mark that was being saved,
 /// so the card draws the data's mark again, and a failed save also leaves the
-/// card saying so until the next press. It does not look at whether the card is
-/// still on the page. An answer for a card with no save waiting does nothing.
+/// card saying so until the next press. A failure is said only when the
+/// card is still on the page. An answer for a card with no save waiting does nothing.
 fn answered(
+  page: Page,
   state: State,
   key: rule.CardKey,
   answer: Answer,
@@ -631,11 +632,11 @@ fn answered(
     False -> {
       let marks = dict.delete(state.marks, key)
 
-      // A save that worked leaves the data's mark to be drawn. One that failed
-      // also leaves the words that say so, until the next press.
-      case answer {
-        Saved -> #(State(..state, marks:), None)
-        Failed -> #(
+      // A failed save is said only on a card that is still on the page, because
+      // a later card can have the same id.
+      case answer, placed(page, key) {
+        Saved, _ | Failed, Absent -> #(State(..state, marks:), None)
+        Failed, InGroup | Failed, InFold -> #(
           State(..state, marks:, failed: set.insert(state.failed, key)),
           None,
         )
@@ -1377,12 +1378,11 @@ fn show_all(
           event.on_click(ListExpanded(which)),
         ],
         [
-          html.text("Show all"),
-          html.span([attribute.class("insights-sr")], [html.text(spoken)]),
-          html.text(" "),
+          html.text("Show all "),
           html.span([attribute.class("insights-showall-count")], [
             html.text(int.to_string(list.length(lines))),
           ]),
+          html.span([attribute.class("insights-sr")], [html.text(spoken)]),
         ],
       )
     False -> element.none()
@@ -2197,9 +2197,10 @@ fn sources_view(
 fn record_view(state: State, record: insights_feed.Record) -> Element(Message) {
   let who =
     rule.role_words(record.by)
-    <> case rule.name_of(record.name) {
-      Some(name) -> " " <> name
-      None -> ""
+    <> case rule.name_of(record.name), record.by {
+      Some(name), insights_feed.PersonRole -> ", " <> rule.person_name(name)
+      Some(name), _ -> ", " <> name
+      None, _ -> ""
     }
     <> case record.at {
       Some(at) -> ", " <> rule.clock_words(state.clock, at)
@@ -2277,7 +2278,14 @@ fn marks_view(
                 attribute.class("insights-note"),
                 attribute.attribute("role", "status"),
               ],
-              [html.text("The mark is being saved.")],
+              [
+                html.span([attribute.attribute("aria-hidden", "true")], [
+                  html.text("Saving…"),
+                ]),
+                html.span([attribute.class("insights-sr")], [
+                  html.text("The mark is being saved."),
+                ]),
+              ],
             )
         },
       ]

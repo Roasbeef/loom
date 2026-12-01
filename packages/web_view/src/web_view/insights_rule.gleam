@@ -1302,6 +1302,22 @@ pub fn name_of(name: Option(Untrusted)) -> Option(String) {
   }
 }
 
+/// A name another person goes by. "You" is only for the reader, so a person
+/// named "You", in any capitals and ignoring spaces at its ends, is told apart.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert rule.person_name("You") == "You (another person)"
+/// ```
+pub fn person_name(name: String) -> String {
+  // Only the one word, in any capitals, is the reader's.
+  case string.lowercase(string.trim(name)) {
+    "you" -> name <> " (another person)"
+    _ -> name
+  }
+}
+
 /// The words above a quote. Only the reader is "You", and another person's name
 /// is never drawn alone, so it can never read as the reader.
 ///
@@ -1650,7 +1666,10 @@ fn person_of(row: Row, principal: String) -> card.Sender {
     [author, ..] ->
       card.Person(
         principal:,
-        name: option.unwrap(name_of(author.name), "another person"),
+        name: option.unwrap(
+          option.map(name_of(author.name), person_name),
+          "another person",
+        ),
         same: case author.same {
           Some(insights_feed.Same(number:, of:)) -> card.Numbered(number:, of:)
           None -> card.Distinct
