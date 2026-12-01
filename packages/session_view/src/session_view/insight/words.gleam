@@ -25,6 +25,7 @@
 //// another script is one word.
 
 import gleam/list
+import gleam/result
 import gleam/string
 
 /// Collapses every run of whitespace to one space and trims the ends. Quotes
@@ -69,8 +70,9 @@ pub fn contains_quote(haystack: String, quote: String) -> Bool {
 /// ignored first, so they can neither split a word nor join two. Then the
 /// text splits at ASCII punctuation and space and at the Unicode punctuation
 /// and space blocks (U+00A0 to U+00BF, U+2000 to U+206F, U+2E00 to U+2E7F,
-/// U+3000 to U+303F and the fullwidth punctuation). Curly apostrophes are
-/// punctuation, so they split like the straight one. Any other codepoint
+/// U+3000 to U+303F and the fullwidth punctuation). Curly apostrophes and the
+/// modifier-letter apostrophe U+02BC are punctuation, so they split like the
+/// straight one. Any other codepoint
 /// outside ASCII counts as a letter.
 ///
 /// ## Examples
@@ -133,7 +135,8 @@ fn word_character(n: Int) -> Bool {
 
 /// Whether a codepoint outside ASCII is punctuation or space.
 fn separator(n: Int) -> Bool {
-  { n >= 0xA0 && n <= 0xBF }
+  n == 0x2BC
+  || { n >= 0xA0 && n <= 0xBF }
   || n == 0xD7
   || n == 0xF7
   || { n >= 0x2000 && n <= 0x206F }
@@ -145,9 +148,28 @@ fn separator(n: Int) -> Bool {
   || { n >= 0xFF5B && n <= 0xFF65 }
 }
 
-// Words that name the owner or the reader. Any one of these says who decided,
-// so each trips the check by itself.
-const strong_words = ["owner", "owners", "you", "your", "yours", "yourself"]
+// Words that name the reader. Any one of these says who decided, so each trips
+// the check by itself. "owner" is handled apart, since it is also a technical
+// word.
+const strong_words = ["you", "your", "yours", "yourself"]
+
+// The word for the session's owner, in both numbers. It is strong unless a
+// technical word stands right beside it, as in "lock owner" or "owner of the
+// file", and then it is weak.
+const owner_words = ["owner", "owners"]
+
+// Words that make "owner" mean something other than the person: what a lock,
+// a file or a process has as its owner. The list is short and a heuristic. A
+// person who owns one of these ("the file owner approved it") is still caught,
+// because the word is weak and "approved" is a decision word, but "the file
+// owner is root" is not.
+const technical_words = [
+  "lock", "locks", "mutex", "file", "files", "directory", "dir", "inode",
+  "process", "processes", "pid", "thread", "threads", "socket", "port",
+  "resource", "resources", "handle", "pool", "buffer", "cell", "register",
+  "table", "column", "field", "record", "type", "module", "function", "struct",
+  "class", "pointer", "memory", "cache", "queue", "actor", "node", "job", "task",
+]
 
 // Words for a kind of person. They name a person without saying which, so they
 // trip only beside a decision word: "the user requested", not "the user agent".
@@ -185,7 +207,11 @@ const decision_words = [
 /// Whether a model-written text says what a person decided.
 ///
 /// A strong person word (the owner, you, or the name or id of a principal of
-/// the session, matched as a whole word sequence) trips it alone. A weak one
+/// the session, matched as a whole word sequence) trips it alone. "Owner" with
+/// a technical word right beside it, such as "lock owner", is weak. A principal
+/// id is any ASCII identifier the owner chose, so it can be an ordinary word,
+/// and a display name can be one too: either trips on every whole-word
+/// occurrence, which is a known over-catch. A weak one
 /// (user, human, operator, person, people, maintainer, reviewer) trips it only
 /// beside a decision word. Passive wording with no person in it, such as "the
 /// merge was approved", is not caught, and section 10 of the design note
@@ -214,10 +240,45 @@ pub fn decides_for_person(text: String, names: List(String)) -> Bool {
   has_strong(found, names) || { has_weak(found) && has_decision(found) }
 }
 
-/// Whether a strong word or a name of the session appears.
+/// Whether a strong word, an owner that no technical word qualifies, or a name
+/// of the session appears.
 fn has_strong(found: List(String), names: List(String)) -> Bool {
   list.any(found, list.contains(strong_words, _))
+  || owner_senses(found).0
   || list.any(names, fn(name) { names_in(found, tokens(name)) })
+}
+
+/// How the owner words of a text read, as `#(plain, technical)`: whether one
+/// has no technical word right before or after it, and whether one has.
+fn owner_senses(found: List(String)) -> #(Bool, Bool) {
+  senses("", found, #(False, False))
+}
+
+/// Walks the words with the one before.
+fn senses(
+  before: String,
+  found: List(String),
+  seen: #(Bool, Bool),
+) -> #(Bool, Bool) {
+  // The walk ends with what it has seen when the words run out.
+  case found {
+    [] -> seen
+    [word, ..rest] -> {
+      let after = result.unwrap(list.first(rest), "")
+      let beside =
+        list.contains(technical_words, before)
+        || list.contains(technical_words, after)
+
+      // Only an owner word has a sense, and a technical neighbour makes it weak.
+      let next = case list.contains(owner_words, word), beside {
+        True, True -> #(seen.0, True)
+        True, False -> #(True, seen.1)
+        False, _ -> seen
+      }
+
+      senses(word, rest, next)
+    }
+  }
 }
 
 /// Whether the name's words appear in order and together. A name of one word
@@ -248,9 +309,9 @@ fn starts_with(found: List(String), run: List(String)) -> Bool {
   }
 }
 
-/// Whether any word is a weak person word.
+/// Whether any word is a weak person word, or an owner beside a technical word.
 fn has_weak(found: List(String)) -> Bool {
-  list.any(found, list.contains(weak_words, _))
+  list.any(found, list.contains(weak_words, _)) || owner_senses(found).1
 }
 
 /// Whether any word is a decision word, or "ruled out" or "signed off" appears.

@@ -178,6 +178,48 @@ pub fn names_and_principal_ids_are_whole_word_sequences_test() {
   assert !words.decides_for_person("Cyan merged it", names)
 }
 
+pub fn owner_beside_a_technical_word_needs_a_decision_word_test() {
+  // The technical sense alone does not trip.
+  assert !words.decides_for_person("The lock owner is a goroutine", [])
+  assert !words.decides_for_person("The file owner is root", [])
+  assert !words.decides_for_person("The process owner changed to nobody", [])
+  assert !words.decides_for_person("It tests the mutex owner", [])
+  assert !words.decides_for_person("The owners table has an index", [])
+}
+
+pub fn owner_beside_a_technical_word_still_trips_with_a_decision_word_test() {
+  assert words.decides_for_person("The lock owner approved it", [])
+  assert words.decides_for_person("The file owner wanted a rollback", [])
+}
+
+pub fn a_plain_owner_still_trips_alone_even_near_a_technical_one_test() {
+  assert words.decides_for_person("The owner is away", [])
+  assert words.decides_for_person("The lock is held, and the owner is away", [])
+  assert words.decides_for_person("Ask the owner of this repo", [])
+}
+
+pub fn the_modifier_letter_apostrophe_splits_a_word_test() {
+  assert words.tokens("owner\u{02BC}s") == ["owner", "s"]
+  assert words.decides_for_person("the owner\u{02BC}s call", [])
+}
+
+pub fn principal_ids_that_are_ordinary_words_match_only_whole_words_test() {
+  // The daemon lets an owner pick any 1 to 128 ASCII identifier bytes, so an
+  // id can be an ordinary word, or a run of words joined by - _ and .
+  assert words.decides_for_person("alice merged it", ["alice"])
+  assert !words.decides_for_person("a malice merged it", ["alice"])
+  assert !words.decides_for_person("alices merged it", ["alice"])
+  assert words.decides_for_person("ops-bot merged it", ["ops-bot"])
+  assert words.decides_for_person("ops bot merged it", ["ops-bot"])
+  assert !words.decides_for_person("bot ops merged it", ["ops-bot"])
+}
+
+pub fn a_display_name_that_is_an_ordinary_word_still_trips_test() {
+  // A known over-catch: nothing tells a name from a word, so a person called
+  // Will trips on any "will".
+  assert words.decides_for_person("this will pass", ["Will"])
+}
+
 pub fn passive_wording_with_no_person_is_not_caught_test() {
   // A known limit. Section 10 of the design note measures it.
   assert !words.decides_for_person("The merge was approved", [])
