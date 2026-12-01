@@ -112,8 +112,8 @@ pub type Refusal {
 }
 
 /// Builds a matcher for the distinct values in `values`. A value is matched as
-/// it is, and also without the whitespace around it when that differs, since a
-/// command's output usually ends in a newline that the secret does not.
+/// it is, and also without the whitespace around it when that differs (see
+/// `candidates` for why both). A value that is only whitespace is not matched.
 ///
 /// ## Examples
 ///
@@ -123,33 +123,35 @@ pub type Refusal {
 /// ```
 pub fn build(values: List(String)) -> Result(Exact, Refusal) {
   let distinct = set.from_list(values) |> set.to_list
-  let sizes = list.map(distinct, insight.bytes)
-  let total = int.sum(sizes)
-  let longest = list.fold(sizes, 0, int.max)
+  let longest =
+    list.fold(distinct, 0, fn(most, one) { int.max(most, insight.bytes(one)) })
 
-  // A count, a value or a total past its bound is refused whole, and the refusal
-  // says how big it was and never what it held.
+  // A count or a value past its bound is refused whole, before any value is
+  // read for its patterns, and the refusal says how big it was and never what it
+  // held. Both checks read only the number of values and the byte size of each,
+  // so what runs before them is one pass over the input.
   case list.length(distinct) > values_most, longest > value_bytes_most {
     True, _ -> Error(TooManyValues(list.length(distinct)))
     _, True -> Error(ValueTooLong(longest))
-    False, False ->
-      case total > total_bytes_most {
-        True -> Error(ValuesTooLong(total))
-        False -> matching(distinct)
-      }
+    False, False -> matching(distinct)
   }
 }
 
-/// The matcher for values already held to their count, size and total. The
-/// automaton is built from the patterns, and a value with whitespace around it
-/// is two patterns, so the total is checked again over the bytes of the patterns
-/// before any form is written or any automaton is built.
+/// The matcher for values already held to their count and size. At most 128
+/// values of at most 4,096 bytes are read here, each in time and memory linear in
+/// its bytes, whatever their total. The automaton is built from the distinct
+/// patterns, and the total of their bytes is checked before any form is written
+/// or any automaton is built. It is the only total there is, so `ValuesTooLong`
+/// always carries the bytes of the distinct patterns: a value and the same value
+/// with a newline share the trimmed pattern and it counts once, and a value that
+/// is not matched has no pattern and counts nothing.
 fn matching(distinct: List(String)) -> Result(Exact, Refusal) {
   let found = list.map(distinct, candidates)
-  let patterns = list.flatten(found)
+  let patterns = list.unique(list.flatten(found))
   let size = int.sum(list.map(patterns, insight.bytes))
 
   // A total over the bound is refused whole, with its size and never a value.
+  // `skipped` counts the values none of whose patterns can be matched.
   case size > total_bytes_most {
     True -> Error(ValuesTooLong(size))
     False ->
@@ -164,10 +166,26 @@ fn matching(distinct: List(String)) -> Result(Exact, Refusal) {
 /// the value as it is when that is different, each only if it is long and varied
 /// enough to match. A value of seven letters and a newline is matched as the
 /// seven letters only when the newline makes it eight, which the untrimmed form
-/// does.
+/// does. A value of only whitespace has no pattern: it would match the ordinary
+/// whitespace of any text.
+///
+/// Both patterns stay when a value has whitespace around it. A `[secrets]`
+/// command's output loses one trailing newline (`client/secrets`), so a value
+/// still has whitespace around it only when the command printed two newlines or
+/// a space, or the value is an environment variable's that has it. Matching only
+/// the trimmed value would leave bits of the value in other text at its end: the
+/// base64 of `abcdefghij` ends `pag` and of `abcdefghij` and a newline `pago`,
+/// padded `ago=`, so the last characters of the one are bits of the whitespace of
+/// the other, and a value known with its newline fixes up to four more bits of
+/// itself at each end than the trimmed value does. The second pattern is what
+/// removes them, and `insight_exact_test` fails without it.
 fn candidates(value: String) -> List(String) {
-  list.unique([string.trim(value), value])
-  |> list.filter(matchable)
+  let trimmed = string.trim(value)
+
+  case trimmed == "" {
+    True -> []
+    False -> list.unique([trimmed, value]) |> list.filter(matchable)
+  }
 }
 
 /// How many values were counted and not matched.
@@ -201,12 +219,17 @@ pub fn masked(found: Exact, text: String, marker: String) -> String {
   }
 }
 
-/// Whether a value is long enough and varied enough to match.
+/// Whether a value is long enough and varied enough to match: at least
+/// `shortest_bytes` bytes and not one character repeated. Varied is read in one
+/// pass, as a codepoint that differs from the first, because counting the
+/// distinct codepoints of a value of 4,096 bytes is quadratic and a total check
+/// that runs after this one must not wait on it.
 fn matchable(value: String) -> Bool {
-  let points = string.to_utf_codepoints(value)
-
   bit_array.byte_size(bit_array.from_string(value)) >= shortest_bytes
-  && list.length(list.unique(points)) > 1
+  && case string.to_utf_codepoints(value) {
+    [first, ..rest] -> list.any(rest, fn(point) { point != first })
+    [] -> False
+  }
 }
 
 // ---------------------------------------------------------------------------
