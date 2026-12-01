@@ -3,11 +3,12 @@
 //// steps, and each names the rule it holds in place.
 
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import gleam/set
 import gleam/string
 import insight_support as support
 import session_view/insight/answer
+import session_view/insight/assemble
 import session_view/insight/brief
 import session_view/insight/fact
 import session_view/insight/mask
@@ -234,10 +235,28 @@ pub fn a_blocker_waiting_for_approval_stays_visible_without_the_models_words_tes
 
   let checked =
     brief.check(answer.Brief([], [], [], [], [], 0), derived, ["Alice"], 0, 2)
-  let assert [row] = checked.brief.open
 
-  assert row.text == "The agent wrote: \"I cannot merge until it is reviewed\""
-  assert !string.contains(row.text, "approval")
+  // The brief stores no row. The cards build one from the fact, with its quote
+  // and author and none of the model's words.
+  assert checked.brief.open == []
+
+  let stored =
+    assemble.Stored(
+      Some(checked.brief),
+      [one],
+      [],
+      [],
+      [],
+      state.Counts(0, 0),
+      set.from_list(["e1"]),
+      [assemble.Stamp("e1", 1, 1000)],
+      record.no_one(),
+    )
+  let assert Ok(given) = assemble.assemble(stored)
+  let assert [row] = given.rows
+
+  assert row.says == fact.Withheld(fact.ByAgent)
+  assert row.quote == "I cannot merge until it is reviewed"
 
   // And a brief request never carries it.
   assert !string.contains(prompt.brief(derived, 14, mask.default), "reviewed")

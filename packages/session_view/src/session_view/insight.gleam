@@ -27,8 +27,8 @@
 ////    values and counts everything it dropped, by reason.
 //// 7. `state` works out which facts are current from their links, on the
 ////    current lineage only, and counts the harness's failed responses.
-//// 8. `brief` checks the lines of a model's brief and adds the open rows that
-////    code owes, so no open blocker or caveat is hidden.
+//// 8. `brief` checks the lines of a model's brief. The cards build a row for
+////    every open blocker or caveat no line cites, so none is hidden.
 //// 9. `codec` is the total, versioned JSON form of every stored cell.
 ////
 //// ## What stays out

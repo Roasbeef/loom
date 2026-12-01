@@ -4,7 +4,6 @@
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
-import gleam/set
 import gleam/string
 import insight_support as support
 import session_view/insight/answer.{LineItem}
@@ -161,17 +160,17 @@ pub fn the_line_limit_grows_with_the_session_and_is_capped_test() {
   assert brief.line_limit(1_000_000) == 32
 }
 
-pub fn an_open_blocker_that_no_line_cites_gets_a_row_test() {
+// A stored brief holds only the model's lines. The row for an open blocker that
+// no line cites is built by `assemble` from the current facts
+// (`insight_assemble_test`), so the brief stores none.
+pub fn an_open_blocker_that_no_line_cites_stores_no_row_test() {
   let facts = [current(blocker(1))]
   let done = check(facts, given([], []))
-  let assert [row] = done.brief.open
 
-  assert row.text == "fact 1"
-  assert row.cites == [1]
-  assert row.from == brief.Code
+  assert done.brief.open == []
 }
 
-pub fn a_dropped_line_cannot_hide_an_open_blocker_test() {
+pub fn a_dropped_line_stores_nothing_in_its_place_test() {
   let facts = [current(blocker(1))]
   let done =
     check(
@@ -180,10 +179,10 @@ pub fn a_dropped_line_cannot_hide_an_open_blocker_test() {
     )
 
   assert done.drops.person_decision == 1
-  assert list.map(done.brief.open, fn(line) { line.cites }) == [[1]]
+  assert done.brief.open == []
 }
 
-pub fn a_cut_line_cannot_hide_an_open_caveat_test() {
+pub fn a_cut_never_empties_the_open_list_test() {
   let caveat = support.stored(30, fact.Caveat, fact.FromResult, ["e1"], [])
   let facts = [current(milestone(1)), current(caveat)]
   let many =
@@ -194,45 +193,15 @@ pub fn a_cut_line_cannot_hide_an_open_caveat_test() {
     answer.Brief([], [], many, [LineItem("the caveat", ["f30"])], [], 0)
   let done = brief.check(model, facts, [], 0, 0)
 
-  // The model's lines are cut to the limit, and the caveat's own line is
-  // either kept or replaced by a code row. It is never absent.
-  let cited =
-    list.flat_map([done.brief.results, done.brief.open], fn(lines) {
-      list.flat_map(lines, fn(line) { line.cites })
-    })
+  // The results are cut to the limit, and a list of one line is never emptied,
+  // so the caveat's own line stays.
+  let cited = list.flat_map(done.brief.open, fn(line) { line.cites })
 
-  assert list.contains(cited, 30)
-}
-
-pub fn a_withheld_blocker_is_listed_by_its_quote_and_author_test() {
-  let withheld =
-    fact.Fact(
-      ..blocker(1),
-      says: fact.Withheld(fact.ByAgent),
-      quote: "I need sign-off before merging",
-    )
-  let done = check([current(withheld)], given([], []))
-  let assert [row] = done.brief.open
-
-  assert row.text == "The agent wrote: \"I need sign-off before merging\""
-}
-
-pub fn a_blocker_only_an_agent_says_is_settled_stays_open_and_says_so_test() {
-  let open = blocker(1)
-  let claim =
-    support.stored(2, fact.Event, fact.FromClaim, ["e1"], [
-      fact.Link(fact.Resolves, 1),
-    ])
-  let facts = state.work_out([open, claim], set.from_list(["e1"]))
-  let done = check(facts, given([], []))
-  let assert [row] = done.brief.open
-
-  assert string.contains(row.text, "The agent says this is settled (f2)")
-  assert row.cites == [1, 2]
+  assert cited == [30]
 }
 
 pub fn a_line_changed_since_it_was_written_is_marked_test() {
-  let line = brief.Line("x", [1], brief.Model, [#(1, state.Current)])
+  let line = brief.Line("x", [1], [#(1, state.Current)])
   let now_closed = support.derived(blocker(1), state.Closed(fact.Resolves, 2))
 
   assert !brief.changed(line, [current(blocker(1))])
@@ -373,17 +342,18 @@ pub fn a_secret_in_a_fact_is_masked_in_both_requests_test() {
   assert !string.contains(writing, "ghp_abcdefghij")
 }
 
-pub fn a_blocker_whose_settler_was_corrected_says_so_and_never_claims_no_result_test() {
-  let facts = [
-    support.derived(blocker(1), state.Reopened(fact.Resolves, 2, 3)),
-  ]
-  let done = check(facts, given([], []))
-  let assert [row] = done.brief.open
+// The cards word a row's settlement with these two sentences. A settler that
+// was corrected never says "which no tool result shows", because it may have
+// had one.
+pub fn the_settlement_sentences_are_worded_exactly_test() {
+  assert brief.claimed_settled_words(2)
+    == "The agent says this is settled (f2), which no tool result shows."
 
-  assert string.contains(row.text, "marked settled by f2")
-  assert string.contains(row.text, "later corrected by f3")
-  assert !string.contains(row.text, "no tool result shows")
-  assert row.cites == [1, 2, 3]
+  let corrected = brief.corrected_settlement_words(2, 3)
+
+  assert corrected
+    == "It was marked settled by f2, and that was later corrected by f3."
+  assert !string.contains(corrected, "no tool result shows")
 }
 
 pub fn a_reopened_fact_is_worded_for_the_model_test() {
@@ -400,7 +370,7 @@ pub fn a_reopened_fact_is_worded_for_the_model_test() {
   )
 }
 
-pub fn a_citation_outside_open_or_untested_does_not_replace_the_row_test() {
+pub fn a_citation_outside_open_or_untested_is_no_open_line_test() {
   let facts = [current(blocker(1))]
   let model =
     answer.Brief(
@@ -413,24 +383,10 @@ pub fn a_citation_outside_open_or_untested_does_not_replace_the_row_test() {
     )
   let done = check(facts, model)
 
-  // The changes line stays, and the blocker still gets its own open row.
+  // The changes line stays and is no line under "Open or untested", so the
+  // blocker is shown by a row that `assemble` builds.
   assert list.map(done.brief.changes, fn(line) { line.cites }) == [[1]]
-  assert list.map(done.brief.open, fn(line) { line.from }) == [brief.Code]
-}
-
-pub fn a_cut_open_line_gives_its_fact_a_row_test() {
-  let caveat = support.stored(30, fact.Caveat, fact.FromResult, ["e1"], [])
-  let facts = [current(milestone(1)), current(caveat)]
-  let many =
-    list.map(support.upto(40), fn(i) {
-      LineItem("r" <> int.to_string(i), ["f1"])
-    })
-  let model =
-    answer.Brief([], [], many, [LineItem("the caveat", ["f30"])], [], 0)
-  let done = brief.check(model, facts, [], 0, 0)
-
-  // However many model lines survive, the caveat is cited in the open list.
-  assert list.any(done.brief.open, fn(line) { list.contains(line.cites, 30) })
+  assert done.brief.open == []
 }
 
 pub fn a_line_cites_one_to_twelve_facts_test() {

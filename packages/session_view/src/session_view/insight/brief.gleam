@@ -1,5 +1,4 @@
-//// The brief: a model's lines, checked, and the rows code adds so no open
-//// problem is hidden.
+//// The brief: a model's lines, checked.
 ////
 //// A brief is a view of the facts. Every line cites facts, and code checks
 //// every line before it is stored: that it cites at least one fact, that
@@ -8,37 +7,38 @@
 //// say what a person decided, even when it cites a source. A line that fails
 //// is left out and counted.
 ////
-//// Leaving a line out must never hide an open blocker or caveat. After the
-//// checks and the line limit, code adds a row for each open blocker or caveat
-//// that no remaining line cites, in its own words or, when its words were
-//// withheld, by its quote. The line limit does not apply to those rows.
+//// The stored brief holds only lines the model wrote. Leaving a line out must
+//// never hide an open blocker or caveat, and the cards owe that: `assemble`
+//// builds a row from the current facts for every open problem that no line
+//// under "Open or untested" cites, so a row is never stored and never frozen
+//// in a state that the facts have since left. Storing no rows also bounds a
+//// stored brief by the line limit alone, which `insight.brief_cell_bytes` is
+//// sized for.
 ////
 //// ## Flow
 ////
-//// `check` → `check_line` → `fit` → `open_rows`
+//// `check` → `check_line` → `fit`
 ////
 //// 1. `check` reads the five lists of a model's answer and checks each line.
 //// 2. `fit` cuts the lines that pass to the limit, from the end of the longest
 ////    list, because the model puts the line whose absence would mislead most
 ////    first.
-//// 3. `open_rows` adds the rows that keep every open fact visible.
-//// 4. `stamp` gives the checked brief its number and model and works out its
+//// 3. `stamp` gives the checked brief its number and model and works out its
 ////    map of first appearances from the previous stored brief. `line_since`
 ////    reads a line's value back from the map.
-//// 5. `changed` tells a reader that a line's facts have moved on since the
+//// 4. `changed` tells a reader that a line's facts have moved on since the
 ////    line was written.
 ////
 //// ## What is new in a brief
 ////
-//// A reader who marked a brief has been sent the facts its model lines cited,
-//// each in the standing the line stored. A later model line is new unless
-//// every fact it cites was also cited, in the same standing, by a model line of
-//// every brief since the marked one. `since` records, for each fact a brief's
-//// model lines cite, the number of the first brief of the unbroken run that
-//// cites the fact in its current standing. Only model lines count. A code row
-//// is a row the reader may never have been sent as a card, so letting one carry
-//// a fact forward would hide a fact whose words were never delivered
-//// (protocol-change/135, section 8).
+//// A reader who marked a brief has been sent the facts its lines cited, each in
+//// the standing the line stored. A later line is new unless every fact it cites
+//// was also cited, in the same standing, by a line of every brief since the
+//// marked one. `since` records, for each fact a brief's lines cite, the number
+//// of the first brief of the unbroken run that cites the fact in its current
+//// standing. An open problem that is shown only as a row and never cited by a
+//// line has no `since`, so a line that first cites it is new in the brief that
+//// does (protocol-change/135, section 8).
 
 import gleam/bit_array
 import gleam/dict.{type Dict}
@@ -65,22 +65,12 @@ pub type Section {
   Changes
 }
 
-/// Who wrote a line.
-pub type From {
-  /// The model wrote the text, and code checked it.
-  Model
-
-  /// Code wrote the text from a fact, so no model words are in it.
-  Code
-}
-
-/// One line of a brief.
+/// One line of a brief, written by the model and checked by code.
 pub type Line {
   Line(
     text: String,
     /// The numbers of the facts it cites, at least one.
     cites: List(Int),
-    from: From,
     /// What each cited fact's standing was when the line was written, so a
     /// later change can be shown.
     states: List(#(Int, Standing)),
@@ -184,9 +174,9 @@ pub fn lines(brief: Brief, section: Section) -> List(Line) {
   }
 }
 
-/// Checks a model's brief against the facts on the lineage and adds the open
-/// rows. `names` are the people in the session, `records` the length of the
-/// lineage, and `at` the time of writing.
+/// Checks a model's brief against the facts on the lineage. `names` are the
+/// people in the session, `records` the length of the lineage, and `at` the time
+/// of writing.
 ///
 /// ## Examples
 ///
@@ -218,8 +208,8 @@ pub fn check(
     [d1, d2, d3, d4, d5]
     |> list.fold(Drops(..drops.none, malformed: given.malformed), drops.merge)
 
-  // The limit is applied before the open rows are added, because those rows
-  // are owed whatever the limit is.
+  // The limit cuts lines only. An open problem that a cut line cited still has
+  // its row, which the cards rebuild from the facts.
   let #(fitted, cut) =
     fit(
       Brief(
@@ -238,10 +228,7 @@ pub fn check(
       line_limit(records),
     )
 
-  Checked(
-    open_rows(fitted, facts),
-    Drops(..counted, line_cut: counted.line_cut + cut),
-  )
+  Checked(fitted, Drops(..counted, line_cut: counted.line_cut + cut))
 }
 
 /// The number of the newest fact, or 0.
@@ -339,7 +326,6 @@ fn check_text(
       Ok(Line(
         text:,
         cites: list.map(found, fn(one) { one.fact.n }),
-        from: Model,
         states: snapshot(found),
       ))
   }
@@ -418,77 +404,6 @@ fn without_last(brief: Brief, section: Section) -> Brief {
   }
 }
 
-/// Adds a row under "Open or untested" for each open blocker or caveat that no
-/// line cites. The line limit does not apply to these rows.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // With one open blocker and no lines, `open_rows` adds one row citing it.
-/// ```
-pub fn open_rows(brief: Brief, facts: List(Derived)) -> Brief {
-  // Only a line under "Open or untested" counts. A line that says "found and
-  // fixed" under "What changed" may rest on the agent's word alone, so it does
-  // not take the place of the open row.
-  let cited = list.flat_map(brief.open, fn(line) { line.cites })
-  let rows =
-    facts
-    |> list.filter(state.is_open)
-    |> list.filter(fn(one) { !list.contains(cited, one.fact.n) })
-    |> list.sort(fn(a, b) { int.compare(a.fact.n, b.fact.n) })
-    |> list.map(open_row(_, facts))
-
-  Brief(..brief, open: list.append(brief.open, rows))
-}
-
-/// The row for one open fact, in the fact's own words, or by its quote when
-/// its words were withheld. A fact that only an agent says is settled says so,
-/// and cites the later fact beside it.
-fn open_row(one: Derived, facts: List(Derived)) -> Line {
-  let fact = one.fact
-
-  // A withheld fact has no words of its own, so its quote and author stand in.
-  let base = case fact.says {
-    fact.Says(text:, ..) -> text
-    fact.Withheld(author:) ->
-      fact.author_words(author) <> ": \"" <> fact.quote <> "\""
-  }
-
-  // A fact that only an agent says is settled keeps its open row and names the later fact.
-  case one.standing {
-    state.ClaimedClosed(by:, ..) ->
-      Line(
-        text: base <> " " <> claimed_settled_words(by),
-        cites: [fact.n, by],
-        from: Code,
-        states: snapshot(
-          list.filter(facts, fn(any) {
-            any.fact.n == fact.n || any.fact.n == by
-          }),
-        ),
-      )
-
-    // A settler that was corrected says so, and never "which no tool result
-    // shows", because the settler may well have had a result behind it.
-    state.Reopened(by:, corrected_by:, ..) ->
-      Line(
-        text: base <> " " <> corrected_settlement_words(by, corrected_by),
-        cites: [fact.n, by, corrected_by],
-        from: Code,
-        states: snapshot(
-          list.filter(facts, fn(any) {
-            any.fact.n == fact.n
-            || any.fact.n == by
-            || any.fact.n == corrected_by
-          }),
-        ),
-      )
-
-    state.Current | state.Closed(..) ->
-      Line(base, [fact.n], Code, [#(fact.n, one.standing)])
-  }
-}
-
 /// The sentence for an open fact that only an agent says is settled. The row
 /// of a brief and a card of the cards use these words, so they cannot differ.
 ///
@@ -527,7 +442,7 @@ pub fn corrected_settlement_words(by: Int, corrected_by: Int) -> String {
 /// ## Examples
 ///
 /// ```gleam
-/// let line = brief.Line("x", [1], brief.Model, [#(1, state.Current)])
+/// let line = brief.Line("x", [1], [#(1, state.Current)])
 /// assert brief.changed(line, [])
 /// ```
 pub fn changed(line: Line, facts: List(Derived)) -> Bool {
@@ -537,17 +452,6 @@ pub fn changed(line: Line, facts: List(Derived)) -> Bool {
       Error(Nil) -> True
     }
   })
-}
-
-/// Whether a section holds a line that code wrote.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // brief.has_code_rows(a_brief_with_an_open_row) == True
-/// ```
-pub fn has_code_rows(brief: Brief) -> Bool {
-  list.any(brief.open, fn(line) { line.from == Code })
 }
 
 /// A brief with its covered point set.
@@ -585,8 +489,8 @@ pub fn covers_to(one: Brief, lineage: Set(String)) -> Option(Covers) {
 /// from the previous stored brief. This is the one function that computes
 /// `since`, so no caller can build the map another way.
 ///
-/// For each fact a model line of `now` cites, `since` is the previous brief's
-/// value when a model line of the previous brief cited the fact too and the
+/// For each fact a line of `now` cites, `since` is the previous brief's
+/// value when a line of the previous brief cited the fact too and the
 /// fact's standing, as each line stored it, is equal in both briefs. Otherwise
 /// it is `number`, so a fact that is new, left and came back, or changed
 /// standing is new once. `previous` is `None` when no previous brief can be
@@ -610,7 +514,6 @@ pub fn stamp(
 ) -> Result(Brief, Refusal) {
   let size = bit_array.byte_size(bit_array.from_string(model))
 
-  // The number and the model are checked before any work is done.
   // The number and the model are refused before any work is done.
   case number < 1, size < 1 || size > insight.model_bytes_most {
     True, _ -> Error(BadNumber)
@@ -630,9 +533,9 @@ pub fn stamp(
   }
 }
 
-// What the model lines of a brief say about one fact's standing.
+// What the lines of a brief say about one fact's standing.
 type Standings {
-  // Every model line that cites the fact stored this standing.
+  // Every line that cites the fact stored this standing.
   Agreed(Standing)
 
   // The lines disagree, or one stored none. The fact counts as changed.
@@ -640,16 +543,8 @@ type Standings {
 }
 
 /// The `since` map of `now` against the previous brief, as pairs sorted by
-/// fact. See `stamp`. It reads only model lines of both briefs.
-///
-/// ## Examples
-///
-/// ```gleam
-/// let line = brief.Line("x", [1], brief.Model, [#(1, state.Current)])
-/// let one = brief.Brief(1, 0, [line], [], [], [], [], None, 0, "", [])
-/// assert brief.since_map(None, one, 4) == Ok([#(1, 4)])
-/// ```
-pub fn since_map(
+/// fact. `stamp` is its only caller, so no one else can build the map.
+fn since_map(
   previous: Option(Brief),
   now: Brief,
   number: Int,
@@ -700,15 +595,13 @@ fn since_of(
   }
 }
 
-/// Each fact a model line of a brief cites, with the standing the lines stored.
-/// A code line is not read.
+/// Each fact a line of a brief cites, with the standing the lines stored.
 fn standings(one: Brief) -> Dict(Int, Standings) {
-  let model_lines =
+  let lines =
     [one.where, one.decisions, one.results, one.open, one.changes]
     |> list.flatten
-    |> list.filter(fn(line) { line.from == Model })
 
-  list.fold(model_lines, dict.new(), fn(table, line) {
+  list.fold(lines, dict.new(), fn(table, line) {
     list.fold(line.cites, table, fn(table, n) {
       // A cite with no stored standing cannot be compared.
       let said = case list.key_find(line.states, n) {
@@ -728,31 +621,24 @@ fn standings(one: Brief) -> Dict(Int, Standings) {
   })
 }
 
-/// A line's `since`: the largest value over the facts it cites, for a line the
-/// model wrote. A code row is not a line a reader is sent, so it has none. A
-/// cited fact the map lacks reads as the brief's own number, which is new.
+/// A line's `since`: the largest value over the facts it cites. A cited fact the
+/// map lacks reads as the brief's own number, which is new.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // A model line citing facts 1 and 2 with since 3 and 5 has since 5.
+/// // A line citing facts 1 and 2 with since 3 and 5 has since 5.
 /// ```
-pub fn line_since(one: Brief, line: Line) -> Option(Int) {
-  case line.from {
-    Code -> None
-    Model ->
-      Some(
-        list.fold(line.cites, 0, fn(largest, n) {
-          case list.key_find(one.since, n) {
-            Ok(value) -> int.max(largest, value)
-            Error(Nil) -> int.max(largest, one.number)
-          }
-        }),
-      )
-  }
+pub fn line_since(one: Brief, line: Line) -> Int {
+  list.fold(line.cites, 0, fn(largest, n) {
+    case list.key_find(one.since, n) {
+      Ok(value) -> int.max(largest, value)
+      Error(Nil) -> int.max(largest, one.number)
+    }
+  })
 }
 
-/// The facts the model lines of a brief cite, each once, in order.
+/// The facts the lines of a brief cite, each once, in order.
 ///
 /// ## Examples
 ///

@@ -813,7 +813,7 @@ fn since_pair_of_json(value: JsonValue) -> Result(#(Int, Int), Refusal) {
 /// Whether a decoded brief holds what `brief.stamp` sets: a number of 1 or more,
 /// a model of 1 to 128 bytes, and a `since` map of at most 384 pairs, sorted and
 /// unique by fact, each value from 1 to the brief's number, whose facts are
-/// exactly those that model lines cite.
+/// exactly those that its lines cite.
 fn brief_is_stamped(one: Brief) -> Bool {
   let facts = list.map(one.since, fn(pair) { pair.0 })
   let size = bit_array.byte_size(bit_array.from_string(one.model))
@@ -866,13 +866,6 @@ fn line_to_json(line: Line) -> JsonValue {
     #("text", json.String(line.text)),
     #("cites", json.Array(list.map(line.cites, json.Int))),
     #(
-      "from",
-      json.String(case line.from {
-        brief.Model -> "model"
-        brief.Code -> "code"
-      }),
-    ),
-    #(
       "states",
       json.Array(
         list.map(line.states, fn(one) {
@@ -893,15 +886,12 @@ fn line_of_json(value: JsonValue) -> Result(Line, Refusal) {
     text_at(fields, "text") |> result.try(within(_, insight.line_bytes, "line")),
   )
   use cites <- result.try(list_at(fields, "cites", int_of_json))
-  use from_word <- result.try(text_at(fields, "from"))
   use states <- result.try(list_at(fields, "states", state_of_json))
 
-  // A line cites at least one fact, and its source is one of two words.
-  case from_word, cites {
-    _, [] -> Error(Wrong("cites"))
-    "model", _ -> Ok(brief.Line(text, cites, brief.Model, states))
-    "code", _ -> Ok(brief.Line(text, cites, brief.Code, states))
-    _, _ -> Error(Wrong("from"))
+  // A line cites at least one fact.
+  case cites {
+    [] -> Error(Wrong("cites"))
+    [_, ..] -> Ok(brief.Line(text, cites, states))
   }
 }
 

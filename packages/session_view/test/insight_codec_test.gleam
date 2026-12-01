@@ -63,12 +63,11 @@ fn a_progress() -> progress.Progress {
 
 fn a_brief() -> brief.Brief {
   let line =
-    brief.Line("done", [1, 2], brief.Model, [
+    brief.Line("done", [1, 2], [
       #(1, state.Current),
       #(2, state.ClaimedClosed(fact.Resolves, 3)),
     ])
-  let row =
-    brief.Line("open", [4], brief.Code, [#(4, state.Closed(fact.Replaces, 6))])
+  let row = brief.Line("open", [4], [#(4, state.Closed(fact.Replaces, 6))])
 
   brief.Brief(
     at: 1_796_049_600_000,
@@ -81,7 +80,7 @@ fn a_brief() -> brief.Brief {
     covers: Some(brief.Covers("e40", 40, 1_796_049_600_000)),
     number: 3,
     model: "glm-5.2",
-    since: [#(1, 2), #(2, 3)],
+    since: [#(1, 2), #(2, 3), #(4, 3)],
   )
 }
 
@@ -502,7 +501,7 @@ fn unique_keys(
 
 pub fn a_reopened_standing_round_trips_test() {
   let line =
-    brief.Line("x", [1, 2, 3], brief.Code, [
+    brief.Line("x", [1, 2, 3], [
       #(1, state.Reopened(fact.Corrects, 2, 3)),
     ])
   let one =
@@ -517,7 +516,7 @@ pub fn a_reopened_standing_round_trips_test() {
       covers: None,
       number: 1,
       model: "m",
-      since: [],
+      since: [#(1, 1), #(2, 1), #(3, 1)],
     )
 
   assert codec.brief_of_string(codec.brief_to_string(one)) == Ok(one)

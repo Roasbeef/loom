@@ -25,16 +25,7 @@ import session_view/insight/validate
 const seed = 20_261_220
 
 fn model(text: String, cites: List(Int), standing: Standing) -> Line {
-  brief.Line(
-    text,
-    cites,
-    brief.Model,
-    list.map(cites, fn(n) { #(n, standing) }),
-  )
-}
-
-fn code(text: String, cites: List(Int), standing: Standing) -> Line {
-  brief.Line(text, cites, brief.Code, list.map(cites, fn(n) { #(n, standing) }))
+  brief.Line(text, cites, list.map(cites, fn(n) { #(n, standing) }))
 }
 
 fn a_brief(where: List(Line), open: List(Line)) -> Brief {
@@ -112,25 +103,24 @@ pub fn a_line_is_as_new_as_its_newest_fact_test() {
   let second = stamped(a_brief([merged], []), Some(first), 2)
 
   assert second.since == [#(1, 1), #(2, 2)]
-  assert brief.line_since(second, merged) == Some(2)
+  assert brief.line_since(second, merged) == 2
 }
 
-pub fn a_code_row_is_not_a_line_and_has_no_since_test() {
-  let row = code("open", [4], state.Current)
-  let one = stamped(a_brief([model("a", [1], state.Current)], [row]), None, 1)
+// A fact a line never cited has no entry in the map, and a line that cites it
+// reads it as the brief's own number, which is new.
+pub fn a_fact_the_map_lacks_reads_as_the_briefs_number_test() {
+  let one = stamped(a_brief([model("a", [1], state.Current)], []), None, 4)
 
-  assert one.since == [#(1, 1)]
-  assert brief.line_since(one, row) == None
+  assert brief.line_since(one, model("other", [1, 9], state.Current)) == 4
 }
 
-// The sequence of section 8: brief 1 has a code row citing fact 41, a later
-// fact settles it, and brief 2 has a model line citing only fact 41.
-// As written, the standing rule also makes fact 41 new here, because it is
-// settled in brief 2 and open in brief 1. The next test is the case where only
-// the exclusion of code rows does.
-pub fn a_code_row_citing_a_blocker_does_not_carry_it_forward_test() {
-  let row = code("blocker", [41], state.Current)
-  let first = stamped(a_brief([model("a", [1], state.Current)], [row]), None, 1)
+// The danger of section 8: an open problem that is shown only as a row, and is
+// cited by no line, is not in the map. When a later brief first cites it, it is
+// new in that brief, because its words were never sent as a line. Here fact 41
+// is an open blocker that brief 1 shows only as a row, and brief 2 has a line
+// that cites only it, settled.
+pub fn a_problem_shown_only_as_a_row_is_new_when_a_line_first_cites_it_test() {
+  let first = stamped(a_brief([model("a", [1], state.Current)], []), None, 1)
   let settled = state.Closed(fact.Resolves, 70)
   let second =
     stamped(a_brief([model("fixed", [41], settled)], []), Some(first), 2)
@@ -138,12 +128,11 @@ pub fn a_code_row_citing_a_blocker_does_not_carry_it_forward_test() {
   assert second.since == [#(41, 2)]
 }
 
-// The same sequence where the standing is equal in both briefs, which is the
-// case the standing rule cannot catch. Only the exclusion of code rows makes
-// fact 41 new here, and the test fails if code rows count.
-pub fn a_code_row_does_not_carry_a_fact_even_in_an_equal_standing_test() {
-  let row = code("blocker", [41], state.Current)
-  let first = stamped(a_brief([model("a", [1], state.Current)], [row]), None, 1)
+// The same sequence where the standing is equal in both briefs, which a change
+// of standing cannot catch. Only the absence of fact 41 from brief 1's map makes
+// it new here.
+pub fn a_problem_shown_only_as_a_row_is_new_in_an_equal_standing_test() {
+  let first = stamped(a_brief([model("a", [1], state.Current)], []), None, 1)
   let second =
     stamped(
       a_brief([model("about it", [41], state.Current)], []),
@@ -184,7 +173,7 @@ pub fn lines_that_disagree_on_a_standing_are_read_as_changed_test() {
 }
 
 pub fn a_cite_with_no_stored_standing_is_read_as_changed_test() {
-  let bare = brief.Line("a", [1], brief.Model, [])
+  let bare = brief.Line("a", [1], [])
   let first = stamped(a_brief([bare], []), None, 1)
   let second = stamped(a_brief([bare], []), Some(first), 2)
 
@@ -317,7 +306,7 @@ fn next(x: Int) -> Int {
 }
 
 // One line drawn from the stream at `x`: one to three facts at their present
-// standing, written by the model or, one time in three, by code.
+// standing.
 fn line_from(world: World, x: Int) -> #(Int, Line) {
   let a = next(x)
   let b = next(a)
@@ -332,12 +321,8 @@ fn line_from(world: World, x: Int) -> #(Int, Line) {
     ])
     |> list.take(1 + a % 3)
   let states = list.map(cites, fn(n) { #(n, standing_of(world, n)) })
-  let from = case e % 3 {
-    0 -> brief.Code
-    _ -> brief.Model
-  }
 
-  #(e / 7 % 5, brief.Line("line", cites, from, states))
+  #(e / 7 % 5, brief.Line("line", cites, states))
 }
 
 fn write(world: World, e: Int) -> World {
@@ -383,7 +368,6 @@ fn write(world: World, e: Int) -> World {
 fn model_pairs(one: Brief) -> Set(#(Int, Standing)) {
   [one.where, one.decisions, one.results, one.open, one.changes]
   |> list.flatten
-  |> list.filter(fn(line) { line.from == brief.Model })
   |> list.flat_map(fn(line) { line.states })
   |> set.from_list
 }
@@ -495,9 +479,12 @@ fn unbroken(world: World, from: Int, to: Int, n: Int, s: Standing) -> Bool {
   )
 }
 
-fn check(world: World) -> Nil {
+// Checks every reader's mark against the newest brief, and returns how many
+// lines were found not new for some reader. A test below counts them, so the
+// property cannot pass by only ever meeting new lines.
+fn check(world: World) -> Int {
   case world.history {
-    [] -> Nil
+    [] -> 0
     [latest, ..] -> {
       let lines =
         [
@@ -508,9 +495,9 @@ fn check(world: World) -> Nil {
           latest.brief.changes,
         ]
         |> list.flatten
-        |> list.filter(fn(line) { line.from == brief.Model })
 
-      list.each(dict.to_list(world.marks), fn(mark) {
+      dict.to_list(world.marks)
+      |> list.map(fn(mark) {
         let #(reader, marked) = mark
         let delivered = case dict.get(world.seen, reader) {
           Ok(found) -> found
@@ -554,12 +541,8 @@ fn check(world: World) -> Nil {
           }
         })
 
-        list.each(lines, fn(line) {
-          let value = case brief.line_since(latest.brief, line) {
-            Some(found) -> found
-            None -> 999_999
-          }
-          let not_new = value <= marked
+        list.count(lines, fn(line) {
+          let not_new = brief.line_since(latest.brief, line) <= marked
 
           // Safe: a line that is not new uses only facts, in the standings,
           // that a model line of the marked brief cites, and that the reader
@@ -590,8 +573,11 @@ fn check(world: World) -> Nil {
             }
             False -> Nil
           }
+
+          not_new
         })
       })
+      |> int.sum
     }
   }
 }
@@ -619,7 +605,7 @@ pub fn a_reader_never_misses_a_new_fact_in_any_history_test() {
         list.fold(ops, start(), fn(world, op) {
           let next = apply(world, op)
 
-          check(next)
+          let _ = check(next)
           next
         })
 
@@ -628,9 +614,36 @@ pub fn a_reader_never_misses_a_new_fact_in_any_history_test() {
   )
 }
 
-// The oracle is able to fail: a rule that counted code rows, or ignored the
-// standing, would break it. This holds the claim that the generated histories
-// reach the interesting cases at all.
+// The property above would pass if its histories never produced a line that is
+// not new, because then only the "new" side would be tested. This replays 300
+// histories drawn from a fixed stream and counts the lines the checks found not
+// new for some reader. A history that never marks a brief and then writes the
+// same facts again would make the count zero.
+pub fn the_generated_histories_contain_lines_that_are_not_new_test() {
+  let not_new =
+    list.map(support.upto(300), fn(h) {
+      let ops =
+        list.map(support.upto(60), fn(i) {
+          let x = next(h * 1013 + i * 7919)
+          let y = next(x)
+          let z = next(y)
+
+          #(x % 40, y % 51, z % 51, next(z) % 51)
+        })
+
+      list.fold(ops, #(start(), 0), fn(state, op) {
+        let moved = apply(state.0, op)
+
+        #(moved, state.1 + check(moved))
+      }).1
+    })
+
+  assert int.sum(not_new) > 1000
+}
+
+// The oracle is able to fail: a rule that ignored the standing or the run
+// would break it. This holds the claim that the generated histories reach the
+// interesting cases at all.
 pub fn the_generated_histories_reach_marks_and_changes_test() {
   let ops = [
     #(0, 1, 1, 1),

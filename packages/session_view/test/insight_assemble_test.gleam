@@ -98,7 +98,7 @@ fn reader() -> input.Principal {
   support.reader()
 }
 
-/// A brief as `brief.check` stores it, so it holds the rows that code adds.
+/// A brief as `brief.check` stores it: the model's checked lines and nothing else.
 fn checked(
   facts: List(state.Derived),
   where: List(answer.LineItem),
@@ -111,11 +111,10 @@ fn line_of(ids: List(String), text: String) -> answer.LineItem {
   answer.LineItem(text, ids)
 }
 
-// A brief as slice 1 stores it holds a code-written row for every open fact the
-// model did not cite. Those rows are not lines of the cards: the facts they stand
-// for are rows, built from the current state, and a withheld one is a waiting
-// row with no text.
-pub fn code_written_lines_are_not_lines_test() {
+// A brief as slice 1 stores it holds only the model's lines. Every open fact the
+// model did not cite is a row, built from the current state, and a withheld one
+// is a waiting row with no text.
+pub fn every_open_problem_no_line_cites_is_a_row_test() {
   let facts = [
     fact_at(1, fact.Blocker, fact.FromClaim, 10, []),
     fact_at(2, fact.Caveat, fact.FromClaim, 11, []),
@@ -127,9 +126,8 @@ pub fn code_written_lines_are_not_lines_test() {
   let derived = state.work_out(facts, lineage())
   let written = checked(derived, [], [line_of(["f1"], "The blocker is open.")])
 
-  // The stored brief holds the model's line and two code rows.
-  assert list.map(written.open, fn(line) { line.from })
-    == [brief.Model, brief.Code, brief.Code]
+  // The stored brief holds the model's line and no row for the other two.
+  assert list.map(written.open, fn(line) { line.cites }) == [[1]]
 
   let one = assemble.Stored(..stored(facts), brief: Some(written))
   let built = card.build(input_of(one), reader(), None)
@@ -162,6 +160,36 @@ pub fn code_written_lines_are_not_lines_test() {
   assert built.counts.open_problem_cards == 3
   assert built.counts.open_rows == 2
   assert built.counts.waiting == 1
+}
+
+// The line limit cuts lines and stores nothing in their place. An open problem
+// that a cut line cited is still shown, as a row, because `assemble` builds a
+// row for every open fact no stored line cites.
+pub fn a_problem_whose_line_was_cut_is_still_shown_test() {
+  let facts =
+    list.map(base.upto(20), fn(n) {
+      fact_at(n, fact.Blocker, fact.FromClaim, n + 10, [])
+    })
+  let derived = state.work_out(facts, lineage())
+  let items =
+    list.map(base.upto(20), fn(n) {
+      line_of(["f" <> int.to_string(n)], "Blocker " <> int.to_string(n))
+    })
+  let checked =
+    brief.check(answer.Brief([], [], [], items, [], 0), derived, [], 777, 0)
+
+  // The limit for a short session is 14 lines, so six were cut.
+  assert checked.drops.line_cut == 6
+  assert list.length(checked.brief.open) == 14
+
+  let got =
+    input_of(assemble.Stored(..stored(facts), brief: Some(checked.brief)))
+  let shown = list.map(got.rows, fn(row) { row.fact })
+
+  // Six rows, one for each cut line's fact: 15 to 20.
+  assert shown == [15, 16, 17, 18, 19, 20]
+  assert list.map(got.rows, fn(row) { row.problem })
+    == list.repeat(input.OpenBlocker, 6)
 }
 
 // A row is rebuilt from the state as it is now. A brief written when a fact was
@@ -554,23 +582,20 @@ fn brief_of(where: List(brief.Line), open: List(brief.Line)) -> brief.Brief {
   brief.Brief(777, 0, where, [], [], open, [], None, 0, "", [])
 }
 
-fn stored_line(cites: List(Int), from: brief.From) -> brief.Line {
-  brief.Line("a line", cites, from, [])
+fn stored_line(cites: List(Int)) -> brief.Line {
+  brief.Line("a line", cites, [])
 }
 
 // A fact number that a stored line cites and the caller did not give fails the
-// view, whether the line is the model's or a row that code added, and a line
-// with no fact left on the lineage is checked before it is dropped.
+// view, and a line with no fact left on the lineage is checked before it is
+// dropped.
 pub fn a_cite_that_was_not_given_fails_the_view_test() {
   let facts = [fact_at(1, fact.Blocker, fact.FromClaim, 10, [])]
   let one =
     assemble.Stored(
       ..stored(facts),
       brief: Some(
-        brief_of(
-          [stored_line([1, 9], brief.Model), stored_line([7], brief.Model)],
-          [stored_line([8], brief.Code)],
-        ),
+        brief_of([stored_line([1, 9]), stored_line([7])], [stored_line([8])]),
       ),
     )
 
@@ -594,12 +619,7 @@ pub fn a_cite_off_the_lineage_is_left_out_test() {
   let one =
     assemble.Stored(
       ..stored(facts),
-      brief: Some(
-        brief_of(
-          [stored_line([1, 2], brief.Model), stored_line([2], brief.Model)],
-          [],
-        ),
-      ),
+      brief: Some(brief_of([stored_line([1, 2]), stored_line([2])], [])),
     )
   let got = input_of(one)
 
@@ -621,7 +641,7 @@ pub fn a_partly_present_line_names_only_the_missing_fact_test() {
   let one =
     assemble.Stored(
       ..stored(facts),
-      brief: Some(brief_of([stored_line([1, 2, 9], brief.Model)], [])),
+      brief: Some(brief_of([stored_line([1, 2, 9])], [])),
     )
 
   assert assemble.assemble(one)
@@ -959,9 +979,7 @@ pub fn every_open_fact_is_covered_exactly_once_test() {
       let got = input_of(one)
       let built = card.build(got, reader(), None)
       let open = list.filter(derived, state.is_open)
-      let model_open =
-        list.filter(written.open, fn(l) { l.from == brief.Model })
-      let covered = list.flat_map(model_open, fn(l) { l.cites })
+      let covered = list.flat_map(written.open, fn(l) { l.cites })
 
       // Rows are exactly the open facts no model line stands in for.
       assert list.map(got.rows, fn(row) { row.fact })
@@ -980,11 +998,11 @@ pub fn every_open_fact_is_covered_exactly_once_test() {
         assert by_row + int.min(by_line, 1) == 1
       })
 
-      // No code row reached the cards as a line.
+      // Every stored line reached the cards as a line, and no other did.
       assert case got.brief {
         Some(w) ->
           list.length(w.lines)
-          == list.count(
+          == list.length(
             list.flatten([
               written.where,
               written.decisions,
@@ -992,7 +1010,6 @@ pub fn every_open_fact_is_covered_exactly_once_test() {
               written.open,
               written.changes,
             ]),
-            fn(l) { l.from == brief.Model },
           )
         None -> False
       }

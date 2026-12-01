@@ -246,9 +246,7 @@ pub fn a_stored_claim_over_a_text_limit_is_refused_by_field_test() {
 }
 
 pub fn a_stored_brief_line_over_1600_bytes_is_refused_test() {
-  let line = fn(text) {
-    brief.Line(text, [1], brief.Model, [#(1, state.Current)])
-  }
+  let line = fn(text) { brief.Line(text, [1], [#(1, state.Current)]) }
   let one = fn(text) {
     brief.Brief(
       at: 0,

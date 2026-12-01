@@ -1,18 +1,18 @@
 //// Building the cards' input from slice 1's own values, in one place.
 ////
-//// The daemon hands this module what slice 1 stores: the stored brief with the
-//// rows that code added to it, every stored fact, the claims, the gaps, the
+//// The daemon hands this module what slice 1 stores: the stored brief, which
+//// holds only lines the model wrote, every stored fact, the claims, the gaps, the
 //// harness's counts, the lineage's records and the ask answers it chose. The
 //// states of the facts are worked out here (`state.work_out`), so a caller
 //// cannot pass the states of another lineage or a shortened list. Everything
 //// else the cards need is worked out here too, so that a wrong choice cannot be
 //// made elsewhere:
 ////
-//// - Only lines the model wrote become `Line`s. The rows that `brief.check`
-////   added to the stored brief (`brief.Code`) are dropped, and a `Row` is
-////   rebuilt from the current state for every open blocker or caveat that no
-////   model line under "Open or untested" cites. A frozen row can never say
-////   "found settled" about a fact that was reopened since.
+//// - A stored brief holds only lines the model wrote, and a `Row` is built from
+////   the current state for every open blocker or caveat that no line under
+////   "Open or untested" cites. Every open problem is shown, including one that
+////   a line the limit cut used to cite, and no stored row can say "found
+////   settled" about a fact that was reopened since.
 //// - A fact's position is the newest record among its own cites, the cites of
 ////   every fact on the lineage that links to it directly (whatever the link's
 ////   kind and basis, and including a settler that a later fact replaced), and
@@ -108,7 +108,7 @@ pub type Chosen {
 /// Slice 1's values and the lineage.
 pub type Stored {
   Stored(
-    /// As stored, with the rows that code added to it.
+    /// As stored: the model's checked lines only.
     brief: Option(Brief),
     /// Every stored fact, the ones off the lineage included.
     facts: List(fact.Fact),
@@ -353,9 +353,8 @@ type Entry {
   Entry(section: Section, index: Int, line: brief.Line)
 }
 
-/// The model's lines of a stored brief, as lines of the cards. Every line of
-/// the stored brief is checked, the rows code added included: a fact number it
-/// cites that the caller did not give fails the view.
+/// The lines of a stored brief, as lines of the cards. Every line is checked: a
+/// fact number it cites that the caller did not give fails the view.
 fn written_of(
   stored: Stored,
   index: Index,
@@ -369,7 +368,6 @@ fn written_of(
         list.flat_map(entries, fn(entry) { unknown_cites(entry, index) })
       let #(lines, failures) =
         entries
-        |> list.filter(fn(entry) { entry.line.from == brief.Model })
         |> list.map(fn(entry) { line_of(entry, index) })
         |> split
 
@@ -385,8 +383,7 @@ fn written_of(
   }
 }
 
-/// Every line of the stored brief with its section and its place in it. The
-/// lines the model wrote keep their places because code rows are added last.
+/// Every line of the stored brief with its section and its place in it.
 fn entries_of(one: Brief) -> List(Entry) {
   [
     #(brief.Where, one.where),
@@ -486,7 +483,6 @@ fn covered_by_lines(stored: Option(Brief)) -> Set(Int) {
     None -> set.new()
     Some(one) ->
       one.open
-      |> list.filter(fn(line) { line.from == brief.Model })
       |> list.flat_map(fn(line) { line.cites })
       |> set.from_list
   }
