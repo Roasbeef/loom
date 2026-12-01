@@ -1,6 +1,6 @@
 //// What the Insights page reads from the daemon: the replies of
 //// `sessions.insight_heads` and `sessions.insight_cards`, and the records of
-//// `insights.source` (protocol-change/135, section 7), as version 5 of the
+//// `insights.source` (protocol-change/135, section 7), as version 6 of the
 //// shared rules reads them.
 ////
 //// A head is one line of facts about a session's insights. A row holds one
@@ -36,7 +36,7 @@
 ////
 //// ## Three drafts
 ////
-//// 135 does not fix three shapes yet. Each has one small decoder here, `author`
+//// 135 does not fix three shapes yet. Each has one small decoder here, `author_of`
 //// (who wrote a quote), `left` (cards left out of a group) and `clipped` (which
 //// texts were cut), so they are easy to change when 135 does.
 
@@ -185,8 +185,8 @@ pub type Same {
 }
 
 /// Who wrote a quote (draft 1 of the three that 135 does not fix yet). The
-/// principal tells people apart and is never drawn. It is kept only when it is
-/// a safe id, so it may be an element key.
+/// principal tells people apart. It can be any text but the empty one, and it
+/// is never drawn and never part of an element key.
 pub type Author {
   Author(
     from: Origin,
@@ -423,15 +423,19 @@ fn keep(
 fn head(fields: List(#(String, JsonValue))) -> Result(Head, Nil) {
   use session <- result.map(id_member(fields, "session", session_id_most))
 
+  // A count of newer records that is missing or damaged is read as a lower
+  // bound, so it can never say "Covers everything".
+  let newer = case text(fields, "newer"), whole(fields, "newer_records") {
+    Ok("exact"), Ok(_) -> Exact
+    Ok(_), _ | Error(Nil), _ -> AtLeast
+  }
+
   Head(
     session:,
     status: status_in(fields),
     covers_to: stamp(fields, "covers_to"),
     newer_records: count(fields, "newer_records"),
-    newer: case text(fields, "newer") {
-      Ok("exact") -> Exact
-      Ok(_) | Error(Nil) -> AtLeast
-    },
+    newer:,
     records_at: count(fields, "records_at"),
     written_at: count(fields, "written_at"),
     mark: marking(fields, "mark", BadMark).0,
@@ -734,11 +738,7 @@ fn author_of(
             _ -> FromOther
           },
           role: role_of(role),
-          principal: option.from_result(id_member(
-            inner,
-            "principal",
-            session_id_most,
-          )),
+          principal: principal(inner),
           name: option.map(
             option.from_result(text(inner, "name")),
             session_brief.untrusted,
@@ -747,6 +747,15 @@ fn author_of(
         )),
       )
     }
+  }
+}
+
+/// What tells two people apart. It can be any text but the empty one, and it is
+/// never drawn and never part of a key.
+fn principal(fields: List(#(String, JsonValue))) -> Option(String) {
+  case text(fields, "principal") {
+    Ok("") | Error(Nil) -> None
+    Ok(found) -> Some(found)
   }
 }
 

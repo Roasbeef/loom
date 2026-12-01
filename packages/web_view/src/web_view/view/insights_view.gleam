@@ -44,8 +44,9 @@
 //// ## Keys
 ////
 //// Every list whose items have handlers or can change order is a keyed list. A
-//// key is a fixed word, a `/` and a checked id (`card/<session>/<card>`), so two
-//// different things never share one and a key never holds a name or a tab. A key
+//// key is made only from fixed words, checked ids and places in a list, joined with
+//// `/` (`card/<session>/<card>`, `group/people/<place>`, `filter/all`), so it never
+//// holds a name, a principal or a tab. A key
 //// need only be unique among its siblings. `element.to_string` does not show a
 //// key, so the tests read the keys from the tree itself.
 
@@ -1754,7 +1755,7 @@ fn source_head(tag_class: String, tag: String) -> Element(Message) {
 }
 
 /// An open ask, with how long it has waited. Its options are plain text in small
-/// tinted shapes, never buttons, because the feed decides nothing, and the
+/// raised pills with a hairline border, never buttons, because the feed decides nothing, and the
 /// recommended one says so. The link is below them, at the right.
 fn ask_view(state: State, session: String, ask: rule.Ask) -> Element(Message) {
   html.div([attribute.class("insights-need")], [
@@ -2294,7 +2295,8 @@ fn marks_view(
 }
 
 /// The id of the note that says a mark is being saved. Only one card is open at
-/// a time, so the id is on the page once.
+/// a time, so the id is on the page once. (The developer preview
+/// draws the page many times, so there it is not.)
 const saving_id = "insights-saving"
 
 /// The line under a card whose last save failed, until the next press on it.

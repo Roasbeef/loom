@@ -1,6 +1,6 @@
 //// Which sessions the Insights page draws as cards, in what order, and what
 //// each card and the page's own lines say (docs/design-notes/session-insights.md,
-//// sections 4.7 and 9.1, and protocol-change/135, section 7), as version 5 of the
+//// sections 4.7 and 9.1, and protocol-change/135, section 7), as version 6 of the
 //// shared rules defines them.
 ////
 //// The page reads three things: a head for each session, rows of cards for the
