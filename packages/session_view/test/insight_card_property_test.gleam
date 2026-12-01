@@ -1,0 +1,333 @@
+//// Properties of the cards over generated sessions. The oracle is
+//// `insight_card_support.expected`, which works from the generated items and
+//// writes its own sort keys as strings, so it does not call the code under
+//// test to decide what a card should be.
+
+import gleam/int
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/string
+import insight_card_support as support
+import qcheck
+import session_view/insight/brief
+import session_view/insight/card.{type Card}
+import session_view/insight/mark
+import session_view/insight/open_now
+
+const sweep_seed = 20_261_201
+
+fn config(offset: Int) -> qcheck.Config {
+  qcheck.default_config()
+  |> qcheck.with_test_count(300)
+  |> qcheck.with_seed(qcheck.seed(sweep_seed + offset))
+}
+
+fn keys(cards: List(Card)) -> List(String) {
+  list.map(cards, fn(one) { card.ref_key(card.ref(one)) })
+}
+
+// The cards come in the oracle's order, and are exactly the oracle's cards.
+pub fn cards_are_the_expected_cards_in_order_test() {
+  qcheck.run(
+    config(1),
+    qcheck.tuple2(support.items_generator(), support.mark_generator()),
+    fn(drawn) {
+      let #(items, reader_mark) = drawn
+      let built =
+        card.build(support.input_of(items), support.reader, reader_mark)
+      let expected = list.map(support.expected(items), fn(one) { one.ref })
+
+      assert keys(built.cards) == expected
+    },
+  )
+}
+
+// The order of the cards, the groups and the counts does not depend on the
+// order the input lists arrive in.
+pub fn order_does_not_depend_on_input_order_test() {
+  qcheck.run(
+    config(2),
+    qcheck.tuple3(
+      support.items_generator(),
+      support.mark_generator(),
+      qcheck.bounded_int(0, 5),
+    ),
+    fn(drawn) {
+      let #(items, reader_mark, turn) = drawn
+      let one = support.input_of(items)
+      let same = card.build(one, support.reader, reader_mark)
+      let moved =
+        card.build(support.shuffled(one, turn), support.reader, reader_mark)
+
+      assert same == moved
+    },
+  )
+}
+
+// A card is new exactly when its position is above the mark. A mark at or
+// above the position is not new, and with no mark nothing is new or old.
+pub fn age_follows_the_mark_test() {
+  qcheck.run(
+    config(3),
+    qcheck.tuple2(support.items_generator(), support.mark_generator()),
+    fn(drawn) {
+      let #(items, reader_mark) = drawn
+      let built =
+        card.build(support.input_of(items), support.reader, reader_mark)
+      let expected = support.expected(items)
+
+      list.each(built.cards, fn(one) {
+        let key = card.ref_key(card.ref(one))
+        let want = case list.find(expected, fn(e) { e.ref == key }) {
+          Ok(found) -> found.seq
+          Error(Nil) -> -1
+        }
+
+        case one, reader_mark {
+          card.Tally(..), _ -> {
+            assert !card.is_new(one)
+          }
+          card.Dated(age:, position:, ..), None -> {
+            assert age == card.Unmarked
+            assert position.seq == want
+          }
+          card.Dated(age:, position:, ..), Some(placed) -> {
+            assert position.seq == want
+            assert age
+              == case want > placed.seq {
+                True -> card.New
+                False -> card.Before
+              }
+          }
+        }
+      })
+    },
+  )
+}
+
+// Each count equals the cards it counts, and with no mark there is no new
+// count at all.
+pub fn counts_equal_the_cards_they_count_test() {
+  qcheck.run(
+    config(4),
+    qcheck.tuple2(support.items_generator(), support.mark_generator()),
+    fn(drawn) {
+      let #(items, reader_mark) = drawn
+      let built =
+        card.build(support.input_of(items), support.reader, reader_mark)
+      let dated =
+        list.filter(support.expected(items), fn(e) {
+          !string.starts_with(e.ref, "h:")
+        })
+      let lines = case support.has_brief(items) {
+        True -> list.count(items, fn(i) { i.kind == 0 && is_open_section(i) })
+        False -> 0
+      }
+      let rows = list.count(items, fn(i) { i.kind == 1 })
+
+      assert built.counts.new
+        == case reader_mark {
+          None -> card.NotMarked
+          Some(placed) ->
+            card.NewCards(list.count(dated, fn(e) { e.seq > placed.seq }))
+        }
+      assert built.counts.open_problems == lines + rows
+      assert built.counts.waiting
+        == list.count(items, fn(i) { i.kind == 1 && support.withheld(i) })
+      assert built.counts.gaps == list.count(items, fn(i) { i.kind == 4 })
+      assert built.counts.newer_facts == support.expected_newer(items)
+    },
+  )
+}
+
+fn is_open_section(item: support.Item) -> Bool {
+  support.section_of(item) == brief.Open
+}
+
+// Every open row is one card, as a blocker, a caveat or a waiting row, and the
+// words blocker and caveat belong only to open cards: a line in another section
+// that cites an open blocker is not called one.
+pub fn open_problems_are_never_lost_or_made_to_look_settled_test() {
+  qcheck.run(
+    config(5),
+    qcheck.tuple2(support.items_generator(), support.mark_generator()),
+    fn(drawn) {
+      let #(items, reader_mark) = drawn
+      let built =
+        card.build(support.input_of(items), support.reader, reader_mark)
+      let indexed = list.index_map(items, fn(item, i) { #(i, item) })
+
+      list.each(indexed, fn(pair) {
+        let #(i, item) = pair
+
+        case item.kind {
+          1 -> {
+            let found =
+              list.filter(built.cards, fn(one) {
+                card.ref(one) == card.FactRef(i + 1)
+              })
+
+            assert list.length(found) == 1
+            assert list.map(found, card.kind)
+              == case support.withheld(item), item.b % 2 {
+                True, _ -> [card.MayBeWaiting]
+                False, 0 -> [card.Blocker]
+                False, _ -> [card.Caveat]
+              }
+          }
+          _ -> Nil
+        }
+      })
+
+      list.each(built.cards, fn(one) {
+        let called = case card.kind(one) {
+          card.Blocker | card.Caveat -> True
+          _ -> False
+        }
+        let open = case one {
+          card.Dated(content: card.OpenCard(..), ..) -> True
+          card.Dated(content: card.LineCard(section: brief.Open, ..), ..) ->
+            True
+          _ -> False
+        }
+
+        assert called == open
+      })
+    },
+  )
+}
+
+// A claim or an answer shows its quote and the right principal, and no other
+// card sits in a group of people's messages.
+pub fn only_claims_and_answers_credit_a_person_test() {
+  qcheck.run(
+    config(6),
+    qcheck.tuple2(support.items_generator(), support.mark_generator()),
+    fn(drawn) {
+      let #(items, reader_mark) = drawn
+      let built =
+        card.build(support.input_of(items), support.reader, reader_mark)
+
+      list.each(built.cards, fn(one) {
+        let from_people = case card.group(one) {
+          card.FromMessages(..) -> True
+          _ -> False
+        }
+
+        case one {
+          card.Dated(content: card.ClaimCard(sender:, claim:), ..) -> {
+            assert from_people
+            assert string.starts_with(claim.quote, "claim quote ")
+            assert sender_agrees(sender, claim.principal)
+            assert card.group(one) == card.FromMessages(sender)
+          }
+          card.Dated(content: card.AnswerCard(sender:, answer:), ..) -> {
+            assert from_people
+            assert sender_agrees(sender, answer.principal)
+          }
+          _ -> {
+            assert !from_people
+          }
+        }
+      })
+
+      let claims = list.count(items, fn(i) { i.kind == 2 })
+      let answers = list.count(items, fn(i) { i.kind == 3 })
+      assert list.count(built.cards, is_claim) == claims
+      assert list.count(built.cards, is_answer) == answers
+    },
+  )
+}
+
+fn is_claim(one: Card) -> Bool {
+  case one {
+    card.Dated(content: card.ClaimCard(..), ..) -> True
+    _ -> False
+  }
+}
+
+fn is_answer(one: Card) -> Bool {
+  case one {
+    card.Dated(content: card.AnswerCard(..), ..) -> True
+    _ -> False
+  }
+}
+
+fn sender_agrees(sender: card.Sender, principal: String) -> Bool {
+  case sender {
+    card.Reader -> principal == support.reader
+    card.Person(principal: who, ..) -> who == principal && who != support.reader
+  }
+}
+
+// "Open now" lines point to cards that exist, show at most three of each list,
+// count them all, and put the newest first.
+pub fn open_now_lines_point_to_existing_cards_test() {
+  qcheck.run(
+    config(7),
+    qcheck.tuple2(support.items_generator(), support.mark_generator()),
+    fn(drawn) {
+      let #(items, reader_mark) = drawn
+      let built =
+        card.build(support.input_of(items), support.reader, reader_mark)
+      let strip = open_now.of_cards(built.cards)
+      let existing = keys(built.cards)
+      let lines = list.append(strip.waiting.shown, strip.problems.shown)
+
+      list.each(lines, fn(line) {
+        assert list.contains(existing, card.ref_key(line.ref))
+      })
+      assert list.length(strip.waiting.shown) <= 3
+      assert list.length(strip.problems.shown) <= 3
+      assert strip.waiting.total
+        == list.count(items, fn(i) { i.kind == 1 && support.withheld(i) })
+
+      let open_lines = case support.has_brief(items) {
+        True -> list.count(items, fn(i) { i.kind == 0 && is_open_section(i) })
+        False -> 0
+      }
+
+      assert strip.problems.total
+        == open_lines
+        + list.count(items, fn(i) { i.kind == 1 && !support.withheld(i) })
+      assert strip.waiting.shown == newest_first(strip.waiting.shown, items)
+      assert strip.problems.shown == newest_first(strip.problems.shown, items)
+    },
+  )
+}
+
+// The lines sorted newest first by the oracle's sequence for each one.
+fn newest_first(
+  lines: List(open_now.Line),
+  items: List(support.Item),
+) -> List(open_now.Line) {
+  let expected = support.expected(items)
+  let seq_of = fn(line: open_now.Line) {
+    case list.find(expected, fn(e) { e.ref == card.ref_key(line.ref) }) {
+      Ok(found) -> found.seq
+      Error(Nil) -> -1
+    }
+  }
+
+  list.sort(lines, fn(a, b) { int.compare(seq_of(b), seq_of(a)) })
+}
+
+// A card whose position is at or below the mark is never new, and the first
+// one above it is. This is the same rule as `age_follows_the_mark_test` read
+// from one card.
+pub fn mark_boundary_test() {
+  qcheck.run(
+    config(8),
+    qcheck.tuple2(qcheck.bounded_int(0, 50), qcheck.bounded_int(0, 50)),
+    fn(drawn) {
+      let #(seq, at_mark) = drawn
+      let age = card.age_of(support.at(seq), Some(mark.Mark(at_mark)))
+
+      assert age
+        == case seq > at_mark {
+          True -> card.New
+          False -> card.Before
+        }
+    },
+  )
+}
