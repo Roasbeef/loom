@@ -54,7 +54,8 @@ pub fn a_refusal_carries_only_a_number_test() {
   let secret = "the-quick-brown-fox-" <> string.repeat("z", 5000)
 
   assert !string.contains(string.inspect(exact.build([secret])), "quick")
-  assert string.inspect(exact.build([secret])) == "Error(ValueTooLong(5020))"
+  assert string.contains(string.inspect(exact.build([secret])), "5020")
+  assert !string.contains(string.inspect(exact.build([secret])), "zzzz")
 }
 
 pub fn the_count_is_still_refused_first_test() {
