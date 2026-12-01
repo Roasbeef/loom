@@ -70,6 +70,9 @@ type World {
     /// The facts, each in the standing a delivered line showed, on this lineage.
     seen: Set(#(Int, state.Standing)),
     held: Option(View),
+    /// A second slot for a view, so that a press can come from an older view than
+    /// the newest one the reader holds (the proof's `B < mb` case).
+    held_b: Option(View),
     lineage: Int,
   )
 }
@@ -78,6 +81,10 @@ type World {
 type Event {
   Quiet
   Applied
+
+  /// A press that was applied from a view of a brief below the brief of the mark
+  /// stored before it. It counts as an applied press too.
+  AppliedBehind
   Refused
   Rewinding
 }
@@ -94,11 +101,14 @@ type Tally {
     applied: Int,
     refused: Int,
     rewinds: Int,
+    /// The applied presses made from a view of an older brief than the stored
+    /// mark's.
+    older_applied: Int,
   )
 }
 
 fn nothing() -> Tally {
-  Tally(0, 0, 0, 0, 0, 0, 0, 0, 0)
+  Tally(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 }
 
 fn add(a: Tally, b: Tally) -> Tally {
@@ -112,6 +122,7 @@ fn add(a: Tally, b: Tally) -> Tally {
     a.applied + b.applied,
     a.refused + b.refused,
     a.rewinds + b.rewinds,
+    a.older_applied + b.older_applied,
   )
 }
 
@@ -126,6 +137,7 @@ fn start() -> World {
     False,
     mark.NoMark,
     set.new(),
+    None,
     None,
     0,
   )
@@ -305,8 +317,10 @@ fn specs_of(given: input.Input) -> List(#(card.Ref, support.Spec)) {
   list.append(lines, claims)
 }
 
-fn press(world: World, mask: Int) -> #(World, Event) {
-  case world.held {
+/// A press from the view in `slot`, with the cards whose bits are set in `mask`
+/// delivered.
+fn press(world: World, slot: Option(View), mask: Int) -> #(World, Event) {
+  case slot {
     None -> #(world, Quiet)
 
     // A press from before a rewind is refused by the registry and changes
@@ -333,12 +347,32 @@ fn press(world: World, mask: Int) -> #(World, Event) {
         |> list.filter(fn(pair) { support.delivered(mask, pair.0) })
         |> list.map(fn(pair) { card.ref({ pair.1 }) })
 
-      case card.mark_to(built, risky, sent, card.LastPage) {
+      // The code picks the at-risk cards itself, and they are the model's. A view
+      // with no brief has no covered point, so no press can mark it and nothing
+      // is at risk.
+      let model_refs = case held.given.brief {
+        Some(_) -> set.from_list(list.map(risky, card.ref))
+        None -> set.new()
+      }
+
+      assert set.from_list(list.map(card.at_risk(built), card.ref))
+        == model_refs
+
+      case card.mark_to(built, sent, card.LastPage) {
         None -> #(world, Refused)
-        Some(#(seq, brief_number)) -> #(
-          land(world, held, sent, seq, brief_number),
-          Applied,
-        )
+        Some(#(seq, brief_number)) -> {
+          // A press from a view of an older brief than the stored mark's is the
+          // case of the proof where the brief stays and only the sequence moves.
+          let behind = case world.place {
+            mark.Marked(mark.Mark(_, stored)) -> held.number < stored
+            mark.NoMark | mark.Rewound -> False
+          }
+
+          #(land(world, held, sent, seq, brief_number), case behind {
+            True -> AppliedBehind
+            False -> Applied
+          })
+        }
       }
     }
   }
@@ -459,23 +493,9 @@ fn apply(world: World, op: #(Int, Int, Int, Int)) -> #(World, Event) {
     k if k < 24 -> #(write(world, e), Quiet)
 
     // The reader reads the newest brief's cards.
-    k if k < 29 -> #(
-      World(
-        ..world,
-        held: Some(View(
-          case world.briefs {
-            [latest, ..] -> latest.number
-            [] -> 0
-          },
-          input_for(world, newest(world)),
-          world.place,
-          world.lineage,
-        )),
-      ),
-      Quiet,
-    )
+    k if k < 29 -> #(World(..world, held: Some(read(world))), Quiet)
 
-    k if k < 35 -> press(world, a * 5 + b)
+    k if k < 35 -> press(world, world.held, a * 5 + b)
 
     // A rewind raises the lineage, so no mark applies and no view can be pressed.
     35 -> #(
@@ -494,8 +514,35 @@ fn apply(world: World, op: #(Int, Int, Int, Int)) -> #(World, Event) {
     // The cell of the previous brief is lost.
     36 -> #(World(..world, lose_next: True), Quiet)
 
+    // The codes below are drawn only by `ops_marking_from`, never by `ops_from`,
+    // whose codes are 0 to 39. A press that delivers every card, from slot A.
+    40 -> press(world, world.held, every_card)
+
+    // The reader reads the newest brief's cards into the second slot.
+    41 -> #(World(..world, held_b: Some(read(world))), Quiet)
+
+    // A press that delivers every card, from slot B.
+    42 -> press(world, world.held_b, every_card)
+
     _ -> #(world, Quiet)
   }
+}
+
+/// A mask that has the bit of every card of a view set. A view has at most 5
+/// lines and 6 claims.
+const every_card = 1_048_575
+
+/// The cards of the newest brief as a reader holds them after reading.
+fn read(world: World) -> View {
+  View(
+    case world.briefs {
+      [latest, ..] -> latest.number
+      [] -> 0
+    },
+    input_for(world, newest(world)),
+    world.place,
+    world.lineage,
+  )
 }
 
 /// Checks the cards of the newest brief for the reader as they stand, and says
@@ -611,6 +658,8 @@ fn run(ops: List(#(Int, Int, Int, Int))) -> Tally {
 
       #(moved, case event {
         Applied -> add(checked, Tally(..nothing(), applied: 1))
+        AppliedBehind ->
+          add(checked, Tally(..nothing(), applied: 1, older_applied: 1))
         Refused -> add(checked, Tally(..nothing(), refused: 1))
         Rewinding -> add(checked, Tally(..nothing(), rewinds: 1))
         Quiet -> checked
@@ -641,17 +690,80 @@ pub fn a_mark_never_hides_what_decision_six_calls_new_in_any_history_test() {
   })
 }
 
-// What the generated histories reach, counted over 300 histories drawn from the
-// seeds above. The minimums were chosen before the first run. A history has 30
-// steps on average and each step checks the newest brief, so about 9,000 checks
+/// The history of exactly 48 steps drawn from `seed`, whose steps are chosen
+/// from a table of 24 slots, so that the histories reach a valid mark often.
+/// Each step takes the next value `x` of the stream `ops_from` uses and looks up
+/// `x / 7 % 24`; the fact, the mask and the other values of a step come from the
+/// stream as they do in `ops_from`.
+///
+/// | Slots | Code | Step |
+/// |---|---|---|
+/// | 0-3 | 0 | record |
+/// | 4 | 10 | standing with a record |
+/// | 5-6 | 13 | standing with no record |
+/// | 7-9 | 16 | write a brief |
+/// | 10-13 | 24 | read into A |
+/// | 14-15 | 41 | read into B |
+/// | 16-18 | 40 | press A, all delivered |
+/// | 19 | 29 | press A, random mask |
+/// | 20-21 | 42 | press B, all delivered |
+/// | 22 | 35 | rewind |
+/// | 23 | 36 | lose the previous brief |
+fn ops_marking_from(drawn: Int) -> List(#(Int, Int, Int, Int)) {
+  list.index_map(list.repeat(Nil, 48), fn(_, i) {
+    let x = next(drawn * 1013 + i * 7919)
+    let y = next(x)
+    let z = next(y)
+
+    #(marking_code(x / 7 % 24), y / 7 % 51, z / 7 % 51, next(z) / 7 % 51)
+  })
+}
+
+/// The code of `apply` that a slot of the table of `ops_marking_from` stands for.
+fn marking_code(slot: Int) -> Int {
+  case slot {
+    0 | 1 | 2 | 3 -> 0
+    4 -> 10
+    5 | 6 -> 13
+    7 | 8 | 9 -> 16
+    10 | 11 | 12 | 13 -> 24
+    14 | 15 -> 41
+    16 | 17 | 18 -> 40
+    19 -> 29
+    20 | 21 -> 42
+    22 -> 35
+    _ -> 36
+  }
+}
+
+// The same checks over histories that reach a valid mark often. The checks are
+// the ones `run` makes after every step, and the first property shares them.
+pub fn a_mark_never_hides_what_decision_six_calls_new_in_marking_histories_test() {
+  qcheck.run(config(2), qcheck.bounded_int(0, 1_000_000), fn(drawn) {
+    let _ = run(ops_marking_from(drawn))
+
+    Nil
+  })
+}
+
+// What the generated histories reach. The properties draw their integers from
+// qcheck, and the censuses use the fixed seeds of `support.seeds`, so a census
+// shows what the generator reaches and not which cases a property ran. The
+// minimums were chosen before the first run. A history has 30 steps on average
+// and each step checks the newest brief, so about 9,150 steps and as many checks
 // are made. A step is a rewind one time in 40, which is about 225 in all, and 100
-// is less than half of that. A step presses one time in 7, about 1,300, and
-// half or more of the presses reach a view, so 200 applied and 30 refused are
-// well below what is drawn. A reader is unmarked after a rewind until the next
-// press lands, which is a few steps, so 100 such checks is small. About a third
-// of the checks have a valid mark with a line to read, so 200 lines that are not
-// new, and 50 that are new only because a fact was never sent to the reader, are
-// small shares of the lines drawn.
+// is less than half of that. A step is a press with a random mask 6 times in 40,
+// about 1,370 of the 9,150 steps. A press is applied only if a view of the
+// current lineage with a brief is held (about half the time) and the random mask
+// delivers every at-risk card. With no mark that is every card, so the chance is
+// about 2^-k for k cards, usually 3 to 6 percent. The mask never exceeds 300
+// (`a * 5 + b` with `a` and `b` at most 50), so a view of 10 or more cards can
+// never be applied. That gives about 60 applied presses, and a quarter of that,
+// 15, is the minimum. This is why the second census exists: these histories
+// reach a valid mark so rarely that it is the one to check marks, older views
+// and hidden lines with, and it holds the minimums for them. A reader is
+// unmarked after a rewind until the next press lands, so 500 unmarked checks is
+// small, and 30 refused presses is well below what is drawn.
 pub fn the_generated_histories_reach_marks_rewinds_and_hidden_lines_test() {
   let total =
     list.fold(support.seeds(300), nothing(), fn(sum, drawn) {
@@ -660,10 +772,53 @@ pub fn the_generated_histories_reach_marks_rewinds_and_hidden_lines_test() {
 
   assert total.checks >= 3000
   assert total.rewinds >= 100
-  assert total.applied >= 200
+  assert total.applied >= 15
   assert total.refused >= 30
-  assert total.rewound >= 100
   assert total.unmarked >= 500
-  assert total.lines_before >= 200
-  assert total.new_unseen_only >= 50
+}
+
+// What the marking histories reach, over 300 histories of 48 steps from the
+// fixed seeds. The minimums were worked out from the table of `ops_marking_from`
+// and nobody has measured them. All of them are asserted together, as a tuple,
+// so that one run shows every failure.
+//
+// - `checks`: every step checks once, so 300 histories of 48 steps make exactly
+//   14,400.
+// - `rewinds`: a rewind is 1 slot in 24, so 600 are expected and 300 is half.
+// - `applied`: 5 slots in 24 are presses that deliver every card, which is
+//   3,000 presses. Slot A holds a valid view about 0.8 of the time and slot B
+//   about 0.67, and about 0.78 remain after the warm-up, so about 1,750 are
+//   expected and 500 is under a third of that.
+// - `refused`: the 600 presses with a random mask are mostly refused, and so are
+//   the full presses on a view with no brief, so more than 300 are expected.
+// - `rewound`: about 480 rewinds are of a marked reader, and about 10 steps pass
+//   before the next applied press, so about 4,000 checks are of a rewound
+//   reader.
+// - `unmarked`: the warm-up before the first applied press and the time after a
+//   rewind make about 7,000 unmarked checks.
+// - `lines_before`: about 7,400 checks have a mark, with about 3 lines each, so
+//   several thousand lines are not new and 1,000 is small.
+// - `new_unseen_only`: 2 steps in 24 change a standing with no record and a brief
+//   is written later, so more than 1,000 lines are new only because a fact was
+//   not sent.
+// - `older_applied`: about 600 applied presses come from slot B, some after slot
+//   A marked a newer brief, so about 75 are expected and 10 is small.
+pub fn the_marking_histories_reach_older_views_and_hidden_lines_test() {
+  let total =
+    list.fold(support.seeds(300), nothing(), fn(sum, drawn) {
+      add(sum, run(ops_marking_from(drawn)))
+    })
+
+  assert #(
+      total.checks == 14_400,
+      total.rewinds >= 300,
+      total.applied >= 500,
+      total.refused >= 100,
+      total.rewound >= 500,
+      total.unmarked >= 2000,
+      total.lines_before >= 1000,
+      total.new_unseen_only >= 100,
+      total.older_applied >= 10,
+    )
+    == #(True, True, True, True, True, True, True, True, True)
 }

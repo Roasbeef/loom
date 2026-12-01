@@ -5,17 +5,22 @@
 //// on the lineage, every at-risk card was delivered, and this is the last page.
 //// The pair is all or nothing, so a mark never goes past a card that was not
 //// delivered. The property below draws sessions, readers, views, deliveries and
-//// pages, takes the at-risk set from the model of section 8 (never from the code
-//// under test), and checks both the answer and what a reader who uses the mark
+//// pages, works out the at-risk set from the model of section 8, checks that
+//// `card.at_risk` gives the same cards, and checks both the answer and what a
+//// reader who uses the mark
 //// sees afterwards: every card that was new before and was not delivered is still
 //// new, and every card that the mark covers is not new.
 
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/set
 import insight_mark_support as support
 import qcheck
+import session_view/insight/brief
 import session_view/insight/card
+import session_view/insight/input
 import session_view/insight/mark
+import session_view/insight/state
 
 const seed = 20_261_203
 
@@ -61,7 +66,6 @@ fn two_cards() -> #(card.Built, card.Card, card.Card, card.Ref, card.Ref) {
 }
 
 pub fn a_last_page_with_nothing_at_risk_gives_the_pair_test() {
-  let #(built, _, _, _, _) = two_cards()
   let empty =
     card.build(
       support.input_of([], Some(3), Some(8)),
@@ -69,16 +73,29 @@ pub fn a_last_page_with_nothing_at_risk_gives_the_pair_test() {
       mark.NoMark,
     )
 
-  assert card.mark_to(empty, [], [], card.LastPage) == Some(#(8, 3))
-  assert card.mark_to(built, [], [], card.LastPage) == Some(#(8, 3))
+  // The same two cards as `two_cards`, under a mark that already covers both, so
+  // that `card.at_risk` finds none of them.
+  let covered =
+    card.build(
+      support.input_of(
+        [spec(support.RowKind, 4), spec(support.ClaimKind, 6)],
+        Some(3),
+        Some(8),
+      ),
+      support.reader(),
+      mark.Marked(mark.Mark(8, 3)),
+    )
+
+  assert card.mark_to(empty, [], card.LastPage) == Some(#(8, 3))
+  assert card.at_risk(covered) == []
+  assert card.mark_to(covered, [], card.LastPage) == Some(#(8, 3))
 }
 
 pub fn an_earlier_page_gives_nothing_test() {
-  let #(built, first, second, one, two) = two_cards()
+  let #(built, _, _, one, two) = two_cards()
 
-  assert card.mark_to(built, [], [], card.EarlierPage) == None
-  assert card.mark_to(built, [first, second], [one, two], card.EarlierPage)
-    == None
+  assert card.mark_to(built, [], card.EarlierPage) == None
+  assert card.mark_to(built, [one, two], card.EarlierPage) == None
 }
 
 pub fn a_view_with_no_brief_or_no_covered_point_gives_nothing_test() {
@@ -91,25 +108,110 @@ pub fn a_view_with_no_brief_or_no_covered_point_gives_nothing_test() {
       mark.NoMark,
     )
 
-  assert card.mark_to(no_brief, [], [], card.LastPage) == None
-  assert card.mark_to(off_lineage, [], [], card.LastPage) == None
+  assert card.mark_to(no_brief, [], card.LastPage) == None
+  assert card.mark_to(off_lineage, [], card.LastPage) == None
 }
 
 // A card at risk that was not delivered holds the whole pair back, whichever
 // other card was delivered, and extra references that are not at risk change
 // nothing.
 pub fn an_at_risk_card_that_was_not_delivered_holds_the_pair_back_test() {
-  let #(built, first, second, one, two) = two_cards()
+  let #(built, _, _, one, two) = two_cards()
   let extra = card.GapRef(99)
 
-  assert card.mark_to(built, [first, second], [one], card.LastPage) == None
-  assert card.mark_to(built, [first, second], [two], card.LastPage) == None
-  assert card.mark_to(built, [first, second], [], card.LastPage) == None
-  assert card.mark_to(built, [first, second], [one, two], card.LastPage)
-    == Some(#(8, 3))
-  assert card.mark_to(built, [first, second], [two, extra, one], card.LastPage)
-    == Some(#(8, 3))
-  assert card.mark_to(built, [first], [one], card.LastPage) == Some(#(8, 3))
+  // The same two cards under a mark at 4: only the claim, at 6, is at risk.
+  let marked =
+    card.build(
+      support.input_of(
+        [spec(support.RowKind, 4), spec(support.ClaimKind, 6)],
+        Some(3),
+        Some(8),
+      ),
+      support.reader(),
+      mark.Marked(mark.Mark(4, 3)),
+    )
+
+  assert card.mark_to(built, [one], card.LastPage) == None
+  assert card.mark_to(built, [two], card.LastPage) == None
+  assert card.mark_to(built, [], card.LastPage) == None
+  assert card.mark_to(built, [one, two], card.LastPage) == Some(#(8, 3))
+  assert card.mark_to(built, [two, extra, one], card.LastPage) == Some(#(8, 3))
+  assert card.mark_to(marked, [two], card.LastPage) == Some(#(8, 3))
+  assert card.mark_to(marked, [one], card.LastPage) == None
+}
+
+// A later fact moved the line above the cover. The line also cites a fact that
+// the marked brief lacked, so its `since` is above the marked brief number. A
+// press that did not send the line would record brief 2 as sent and hide that
+// fact, although the line stays new by its position. The line is at risk by its
+// `since` whatever its position, so the press waits for it.
+pub fn a_line_above_the_cover_with_a_newer_fact_holds_the_pair_back_test() {
+  let built =
+    card.build(
+      support.input_of(
+        [
+          support.Spec(support.LineKind, 25, 2),
+          support.Spec(support.ClaimKind, 15, 0),
+        ],
+        Some(2),
+        Some(20),
+      ),
+      support.reader(),
+      mark.Marked(mark.Mark(10, 1)),
+    )
+  let line = card.LineRef(777, brief.Where, 1)
+  let claim = card.ClaimRef(2)
+
+  assert set.from_list(list.map(card.at_risk(built), card.ref))
+    == set.from_list([line, claim])
+  assert card.mark_to(built, [claim], card.LastPage) == None
+  assert card.mark_to(built, [line, claim], card.LastPage) == Some(#(20, 2))
+}
+
+// The same view for a reader whose mark is of brief 2: the line cites nothing
+// that the marked brief lacked and its position is above the cover, so only the
+// claim is at risk.
+pub fn a_view_of_an_older_brief_leaves_the_line_out_test() {
+  let built =
+    card.build(
+      support.input_of(
+        [
+          support.Spec(support.LineKind, 25, 2),
+          support.Spec(support.ClaimKind, 15, 0),
+        ],
+        Some(2),
+        Some(20),
+      ),
+      support.reader(),
+      mark.Marked(mark.Mark(10, 2)),
+    )
+
+  assert list.map(card.at_risk(built), card.ref) == [card.ClaimRef(2)]
+}
+
+// With no valid mark, protocol-change/135 as written makes every card at risk,
+// a count included. This is waiting for the owner, who has been asked whether a
+// count that was not sent should hold back the mark.
+pub fn a_count_that_was_not_sent_holds_the_pair_back_without_a_mark_test() {
+  let given =
+    input.Input(
+      ..support.input_of(
+        [
+          support.Spec(support.LineKind, 25, 2),
+          support.Spec(support.ClaimKind, 15, 0),
+        ],
+        Some(2),
+        Some(20),
+      ),
+      harness: state.Counts(3, 0),
+    )
+  let built = card.build(given, support.reader(), mark.NoMark)
+  let count = card.CountRef(card.FailedResponses)
+  let others = [card.LineRef(777, brief.Where, 1), card.ClaimRef(2)]
+
+  assert list.contains(list.map(card.at_risk(built), card.ref), count)
+  assert card.mark_to(built, others, card.LastPage) == None
+  assert card.mark_to(built, [count, ..others], card.LastPage) == Some(#(20, 2))
 }
 
 // ---------------------------------------------------------------------------
@@ -154,13 +256,6 @@ fn check(one: support.Case) -> Verdict {
     })
   let sent =
     list.filter(indexed, fn(pair) { support.delivered(one.mask, pair.0) })
-  let cards_of = fn(pairs: List(#(Int, support.Spec))) {
-    list.filter_map(pairs, fn(pair) {
-      list.find(built.cards, fn(got) {
-        card.ref(got) == support.ref_of(pair.0, pair.1)
-      })
-    })
-  }
   let all_sent =
     list.all(risky, fn(pair) { support.delivered(one.mask, pair.0) })
 
@@ -178,11 +273,21 @@ fn check(one: support.Case) -> Verdict {
   let got =
     card.mark_to(
       built,
-      cards_of(risky),
       list.map(sent, fn(pair) { support.ref_of(pair.0, pair.1) }),
       one.page,
     )
 
+  // The code's at-risk set is the model's, and it is empty when the view has no
+  // covered point or no number, because no press can mark such a view.
+  let model_refs = case target {
+    Some(_) ->
+      set.from_list(
+        list.map(risky, fn(pair) { support.ref_of(pair.0, pair.1) }),
+      )
+    None -> set.new()
+  }
+
+  assert set.from_list(list.map(card.at_risk(built), card.ref)) == model_refs
   assert got == want
 
   let undelivered =
@@ -257,8 +362,9 @@ pub fn mark_to_never_covers_a_card_that_was_at_risk_and_not_delivered_test() {
   })
 }
 
-// What the generated cases reach, counted over the seeds the property is drawn
-// from. The minimums were chosen before the first run. Over 600 seeds the view
+// What the generated cases reach. The property draws its integers from qcheck,
+// and this census uses the fixed seeds of `support.seeds`, so it shows what the
+// generator reaches and not which cases the property ran. The minimums were chosen before the first run. Over 600 seeds the view
 // has no brief for a fifth of them and no covered point for another fifth, so
 // about 240 have no point, and 30 is an eighth of that. A quarter are earlier
 // pages, about 90 of the rest, and 30 is a third of that. The answer is given

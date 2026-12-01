@@ -968,9 +968,12 @@ undefined with no brief or when its entry is off the lineage. A reader's mark is
 `(m, mb)`, a sequence and a brief number, stored with `(generation, lineage)`; it is
 *valid* when those equal the copy's. A card is **new** iff the mark is valid and `pos
 > m`, or (for a line) `since(L) > mb`. With no valid mark a card is
-`unmarked`: not new, not counted. The *at-risk set* of a reply is the cards that
-pressing `mark_to = (c(V), b(V))` would turn from new to not new: `m < pos <= c(V)`
-or `mb < since(L) <= b(V)`; with no valid mark, every card.
+`unmarked`: not new, not counted. The *at-risk set* of a reply is the cards a press
+of `mark_to = (c(V), b(V))` must not pass unless they were delivered: every card
+with `m < pos <= c(V)`, and every line with `mb < since(L) <= b(V)` whatever its
+position. Such a line can stay new by its position after the press, but the press
+records brief `b(V)` as sent, so its facts must have been. With no valid mark,
+every card.
 
 **`since`.** When brief `N` is written, the machine reads the stored brief `N-1` (an
 absent or unreadable cell counts as citing nothing) and builds a map of every fact
@@ -1003,8 +1006,9 @@ had to say that those rows did not count.
 **Rule.** A reply `R` carries `mark_to = {seq: c(V), brief: b(V), at: t(V)}`, where
 `t(V)` is `covers.at` (the time of the record at `c(V)`), iff (1) `c(V)` is
 defined, (2) every at-risk card is among the cards delivered by `R` and the earlier
-pages of the same read (same `view`), (3) `R` is the last page, and (4) no card of
-the view was left out. If any record a card cites has no stamp the **whole view**
+pages of the same read (same `view`), and (3) `R` is the last page. No fourth rule is
+needed: the copy is complete, and a view that cannot be built fails whole. If any
+record a card cites has no stamp the **whole view**
 fails: the reply has status `failed`, no cards and no `mark_to`, and the words "a
 record this view cites could not be placed". The copy is complete, so `K(V)` is every
 card of the view.
@@ -1552,7 +1556,7 @@ final names may differ, so these are behaviours):
 | C1 | a mark holds a sequence and a brief number, and "is this card new" is asked two ways: by position alone for open rows, claims, answers and gaps, and by position and `since` for a model line |
 | C2 | the input of a line carries the largest `since` among its cited facts and the brief's number; an open problem's row is built from the facts and has none |
 | C3 | the reader is one of three states (no mark, mark reset by a rewind, a valid mark); a reset mark ages every card `unmarked` |
-| C4 | **`mark_to` is not a field of the built cards.** It is one pure function beside the builder: it takes the at-risk cards, the ids of the cards delivered and whether this is the last page, and answers the pair of covered sequence and brief number, or nothing; the reply's `mark_to` is that pair with `at`, the time of the record at the sequence (the reply's `covers_to.at`), which the daemon adds from the lineage's stamps (section 7) |
+| C4 | **`mark_to` is not a field of the built cards.** It is one pure function beside the builder, `mark_to(view, delivered, page)`: it takes the built view, the ids of the cards delivered and whether this is the last page, takes the at-risk cards from `at_risk(view)` (a second pure function, so no caller can pass a wrong list), and answers the pair of covered sequence and brief number, or nothing; the reply's `mark_to` is that pair with `at`, the time of the record at the sequence (the reply's `covers_to.at`), which the daemon adds from the lineage's stamps (section 7) |
 | C5 | one pure function builds the cards' input from slice 1's values (the daemon does not assemble it by hand). A record with no stamp fails the **whole** view: no cards and no `mark_to` |
 | C6 | the open-now listing takes the delivered cards, not all cards |
 | C7 | the heads' count of new cards comes from the same two newness functions applied to the `cards` column, so the two cannot differ |
@@ -1569,10 +1573,12 @@ C1 to C4 and C7 are built in `session_view/insight` and no daemon code uses them
   `input.Written.number`. A `Row` has no field for either.
 - C3: `mark.Place` is `NoMark`, `Rewound` or `Marked(mark)`; the first two age every
   card `unmarked` and give no count.
-- C4: `card.mark_to(view, at_risk, delivered, page)` with `card.Page`
-  (`LastPage` or `EarlierPage`) gives `Some(#(seq, brief))` or `None`. The caller
-  passes the at-risk cards and the references of the cards delivered, and the daemon
-  adds `at`. It is not a field of `card.Built`.
+- C4: `card.at_risk(view)` gives the at-risk cards of a built view in drawing order
+  (`card.Built` holds the reader's `place` for it), and `card.mark_to(view,
+  delivered, page)` with `card.Page` (`LastPage` or `EarlierPage`) gives
+  `Some(#(seq, brief))` or `None`. The caller passes the references of the cards
+  delivered and cannot choose the at-risk cards, and the daemon adds `at`. Neither
+  is a field of `card.Built`.
 - C7: `card.basis_of` gives the way a card is asked (`card.OnlyPosition`, or
   `card.PositionAndSince` for a line), and `card.count_new` counts new cards from
   those values through `card.age`, the function that `card.build` uses. The daemon
@@ -1795,8 +1801,8 @@ fixed phrase plus the model; (h) no test fixture names a real model.
     the whole view: no cards, no `mark_to`;
     (h) a press never stores more than the current `covers` and brief number of the
     same generation and lineage; (i) `mark_to` is computed by one pure function from
-    the at-risk cards, the delivered ids and the last-page flag, and is not a field
-    of the built cards. Fails if the rule drops `since`, `lineage`
+    the built view (whose at-risk cards `at_risk` picks), the delivered ids and the
+    last-page flag, and is not a field of the built cards. Fails if the rule drops `since`, `lineage`
     or `generation`, or counts instead of comparing positions.
 31. **The copy is complete.** A session with 1,000 open facts and 400 claims has a
     copy that holds all; no test of trimming exists, and `mark_to` is withheld only

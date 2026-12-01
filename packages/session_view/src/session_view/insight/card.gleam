@@ -28,8 +28,11 @@
 //// 4. `basis_of` and `count_new` give the feed's heads the same count from
 ////    stored cards, through the same `age`, so the heads and the cards cannot
 ////    disagree about which cards are new.
-//// 5. `mark_to` says what a press may mark, from the at-risk cards and the ones
-////    delivered. It is a function beside `build` and never a field of `Built`.
+//// 5. `at_risk` picks, from a built view, the cards that a press of its
+////    `mark_to` must not pass unless they were delivered, and `mark_to` says
+////    what a press may mark from that set and the cards delivered. Both are
+////    functions beside `build` and neither is a field of `Built`, so a caller
+////    cannot pass a wrong at-risk list.
 //// 6. The wording that both apps share follows the types: `group_title`,
 ////    `kind_words`, `settlement_words`, `count_words`, `gap_words` and
 ////    `ref_key`.
@@ -298,6 +301,10 @@ pub type Built {
     /// The number of the brief, or nothing before the first brief. With
     /// `covers` it is what a press may mark (`mark_to`).
     number: Option(Int),
+    /// Where the reader stood when the cards were built. `at_risk` reads it, so
+    /// the cards that a press must deliver are chosen from the same place that
+    /// aged them.
+    place: Place,
     counts: Counts,
   )
 }
@@ -351,7 +358,7 @@ pub fn build(given: Input, reader: Principal, place: Place) -> Built {
   // The brief's number goes with its covered point to `mark_to`.
   let number = option.map(given.brief, fn(written) { written.number })
 
-  Built(cards, covers, number, tally(cards, given, place))
+  Built(cards, covers, number, place, tally(cards, given, place))
 }
 
 /// The cards in drawing order. The key reads each card and nothing about where
@@ -775,6 +782,69 @@ pub type Page {
   EarlierPage
 }
 
+/// The cards that a press of this view's `mark_to` must not pass unless they
+/// were delivered, in drawing order (protocol-change/135, section 8). With a
+/// valid mark `(m, mb)` and the view's covered point `c` and brief number `b`, a
+/// dated card is in the set when its position `p` has `m < p <= c`, and a line
+/// is also in it when its `since` `s` has `mb < s <= b`, whatever its position.
+/// Such a line can stay new by its position after the press, but the press
+/// records brief `b` as sent, so its facts must have been. A count is never in
+/// the set under a valid mark, because it has no position and is never new.
+///
+/// With no covered point or no brief number the set is empty, because no press
+/// can mark such a view. A reader with no valid mark (none, or one a rewind
+/// reset) has no `m` to compare with, so `unmarked_at_risk` chooses the cards.
+///
+/// This is not a third rule for whether a card is new. `mark.is_new_by_position`
+/// and `mark.is_new_line` stay the only two, and they are what `age` asks. This
+/// selection asks what a press must not pass, which is a different question: it
+/// looks at the span the press would cover, and a line can be in it while it
+/// is not new. Each card's position and `since` come from `basis_of`, so
+/// neither is worked out a second time here.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let empty = input.Input(None, [], [], [], [], state.Counts(0, 0), [])
+/// let assert Ok(reader) = input.principal("p1")
+/// assert card.at_risk(card.build(empty, reader, mark.NoMark)) == []
+/// ```
+pub fn at_risk(view: Built) -> List(Card) {
+  // Without both a covered point and a number no press can mark anything.
+  case view.covers, view.number {
+    Some(covers), Some(number) ->
+      list.filter(view.cards, in_span(view.place, _, covers.seq, number))
+    None, _ | _, None -> []
+  }
+}
+
+/// Whether a press of `(covers, number)` must not pass a card, for a reader at
+/// `place`.
+fn in_span(place: Place, one: Card, covers: Int, number: Int) -> Bool {
+  case place {
+    mark.NoMark | mark.Rewound -> unmarked_at_risk(one, covers)
+
+    // A card with no basis is a count, and a count is never new.
+    mark.Marked(mark: held) ->
+      case basis_of(one) {
+        None -> False
+        Some(OnlyPosition(seq:)) -> held.seq < seq && seq <= covers
+        Some(PositionAndSince(seq:, since:)) ->
+          { held.seq < seq && seq <= covers }
+          || { held.brief < since && since <= number }
+      }
+  }
+}
+
+/// Whether a card is at risk for a reader with no valid mark. Protocol-change
+/// 135, section 8, says that with no valid mark every card is at risk, counts
+/// included, so this is `True` for now. The owner has been asked two questions
+/// about it: whether a count that was not sent holds back the mark, and whether
+/// a card above the covered point does. The answer changes only this function.
+fn unmarked_at_risk(_one: Card, _covers: Int) -> Bool {
+  True
+}
+
 /// What a press of "Mark caught up" may mark, as the covered sequence and the
 /// brief number, or nothing. The daemon adds `at`, the time of the record at the
 /// sequence, from the lineage's stamps.
@@ -785,30 +855,32 @@ pub type Page {
 ///
 /// 1. the view has a brief that covers a record on the lineage, so `c(V)` is
 ///    defined;
-/// 2. every at-risk card is among the delivered ones, by its reference. The
-///    caller passes the at-risk cards, which are the ones a press would turn
-///    from new to not new, and the references of every card delivered by this
-///    reply and the earlier pages of the same read;
+/// 2. every card of `at_risk(view)` is among the delivered ones, by its
+///    reference. The caller passes the references of every card delivered by
+///    this reply and the earlier pages of the same read, and cannot choose the
+///    at-risk cards;
 /// 3. this is the last page.
 ///
-/// Rule 4 of section 8, that no card of the view was left out, is about the
-/// copy, which is complete, so a built view always holds it. A view that cannot
-/// be built fails whole in `assemble` and never reaches this function.
+/// There is no fourth rule: the copy is complete, so a built view holds every
+/// card, and a view that cannot be built fails whole in `assemble` and never
+/// reaches this function.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// let nothing = card.Built([], None, None, card.Counts(card.NotMarked, 0, 0, 0, 0, 0))
-/// assert card.mark_to(nothing, [], [], card.LastPage) == None
+/// let empty = input.Input(None, [], [], [], [], state.Counts(0, 0), [])
+/// let assert Ok(reader) = input.principal("p1")
+/// let view = card.build(empty, reader, mark.NoMark)
+/// assert card.mark_to(view, [], card.LastPage) == None
 /// ```
 pub fn mark_to(
   view: Built,
-  at_risk: List(Card),
   delivered: List(Ref),
   page: Page,
 ) -> Option(#(Int, Int)) {
   let sent = set.from_list(delivered)
-  let all_sent = list.all(at_risk, fn(one) { set.contains(sent, ref(one)) })
+  let all_sent =
+    list.all(at_risk(view), fn(one) { set.contains(sent, ref(one)) })
 
   // Each rule withholds the whole pair, and the last page comes first because
   // an earlier page cannot know what the later ones deliver.
