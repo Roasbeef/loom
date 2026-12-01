@@ -999,6 +999,46 @@ pub fn the_census_recognises_a_history_written_by_hand_test() {
       0,
     )
     == 1
+
+  // An accepted delete in the middle starts the progress over: the write before
+  // it is lost with the registration, so after it the history is counted from
+  // the next register, and with no tail it stays at nothing.
+  assert progress(
+      walk([
+        Register(0),
+        Write(0, 1),
+        Delete(0),
+        Register(0),
+        Write(0, 2),
+        BeginMove(0),
+        FinishMove(0),
+        Write(0, 3),
+        ImportBack(0),
+        Write(0, 4),
+      ]),
+      0,
+    )
+    == 6
+  assert progress(
+      walk([Register(0), Write(0, 1), Delete(0), BeginMove(0), FinishMove(0)]),
+      0,
+    )
+    == 0
+
+  // An import before the late write is not that history: the write after it
+  // finds the session back, and not away, so the progress stops at the finish.
+  assert progress(
+      walk([
+        Register(0),
+        Write(0, 1),
+        BeginMove(0),
+        FinishMove(0),
+        ImportBack(0),
+        Write(0, 2),
+      ]),
+      0,
+    )
+    == 3
 }
 
 fn count_of(counts: Dict(String, Int), kind: String) -> Int {
