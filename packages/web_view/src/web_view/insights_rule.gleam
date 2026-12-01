@@ -1,6 +1,6 @@
 //// Which sessions the Insights page draws as cards, in what order, and what
 //// each card and the page's own lines say (docs/design-notes/session-insights.md,
-//// sections 4.7 and 9.1, and protocol-change/135, section 7), as version 3 of the
+//// sections 4.7 and 9.1, and protocol-change/135, section 7), as version 5 of the
 //// shared rules defines them.
 ////
 //// The page reads three things: a head for each session, rows of cards for the
@@ -36,6 +36,7 @@
 //// count not known". A session that insights do not cover is never "Nothing
 //// new".
 
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -134,11 +135,27 @@ pub type Trust {
   Doubted
 }
 
+/// Whether the page holds one head for a session or more than one. Replies are
+/// joined into one context, so a head repeated in a later reply is seen here.
+pub type Heads {
+  OneHead
+  RepeatedHead
+}
+
+/// Whether a row that left cards out of its reply may have left out a new one:
+/// it has a mark, left some cards out and has no `mark_to`, which the daemon
+/// sends only when no new card was left out.
+pub type Unsent {
+  MaybeUnsent
+  NoneUnsent
+}
+
 /// What the page works out once about a session. The mark, the count, the status
 /// and whether it has cards are decided here and nowhere else.
 pub type Facts {
   Facts(
-    /// The first head the session has, which is the one used.
+    /// The first head the session has, which is the one used for the order and
+    /// for every figure except the count, which a repeated head does not give.
     head: Option(Head),
     /// The first row the session has, which is the one used.
     row: Option(Row),
@@ -149,7 +166,12 @@ pub type Facts {
     mark: Option(Mark),
     count: NewCount,
     cards: Presence,
+    /// Whether a head, a row or a mark of the session cannot be believed whole.
     trust: Trust,
+    /// Whether the session has a repeated head. This is about its place on the
+    /// page and its cards, and is kept apart from `trust`.
+    heads: Heads,
+    unsent: Unsent,
   )
 }
 
@@ -186,6 +208,10 @@ pub type Reason {
 
   /// Another count was missing or damaged.
   CountsUnread
+
+  /// The session has its own card, no row and no cards, so there is nothing for
+  /// "Mark all caught up" to mark.
+  NothingToMark
 }
 
 /// What a card's row holds.
@@ -356,20 +382,57 @@ fn facts_of(context: Context, session: String) -> Facts {
   let mark = mark_of(head, row)
   let status = status_of(head, row)
 
+  // Two heads are a repeated head, whichever replies they came from, because
+  // the replies are joined into one context before this runs.
+  let repeated = case heads {
+    [_, _, ..] -> RepeatedHead
+    [_] | [] -> OneHead
+  }
+  let unsent = unsent_of(row)
+
   Facts(
     head:,
     row:,
     status:,
     mark:,
-    count: count_of(mark, head, row, list.length(heads)),
-    cards: cards_of(status, head, row),
-    trust: case
-      list.length(heads) > 1 || list.length(rows) > 1 || damaged(row)
-    {
-      True -> Doubted
-      False -> Trusted
-    },
+    count: count_of(status, mark, head, row, repeated, unsent),
+    cards: cards_of(status, head, row, repeated),
+    trust: trust_of(repeated, rows, row),
+    heads: repeated,
+    unsent:,
   )
+}
+
+/// Whether a session's head and row can be believed whole: not when it has two
+/// heads or two rows, or when its row lost something.
+fn trust_of(heads: Heads, rows: List(Row), row: Option(Row)) -> Trust {
+  case heads, rows {
+    RepeatedHead, _ | OneHead, [_, _, ..] -> Doubted
+    OneHead, [_] | OneHead, [] ->
+      case damaged(row) {
+        True -> Doubted
+        False -> Trusted
+      }
+  }
+}
+
+/// Whether a row may have left out a new card. It has a mark and left cards out,
+/// and has no `mark_to`, which the daemon sends only when no new card was left
+/// out. This is the one place that says so, and every rule that asks whether a
+/// session has new cards asks it here.
+fn unsent_of(row: Option(Row)) -> Unsent {
+  case row {
+    None -> NoneUnsent
+    Some(row) ->
+      case
+        row.mark,
+        row.mark_to,
+        list.any(row.left, fn(left) { left.cards > 0 })
+      {
+        Some(_), None, True -> MaybeUnsent
+        Some(_), None, False | Some(_), Some(_), _ | None, _, _ -> NoneUnsent
+      }
+  }
 }
 
 /// Whether a row is incomplete.
@@ -431,21 +494,36 @@ fn mark_of(head: Option(Head), row: Option(Row)) -> Option(Mark) {
 
 /// How many cards of a session are new. With no mark there is no count. With one,
 /// it is the larger of the head's count and the new cards of the row, and a count
-/// that is missing, damaged or from a repeated head is not known.
+/// that is missing, damaged or from a repeated head is not known. A session that
+/// is not read has no count, and a count of zero is not known when the row may
+/// have left out a new card.
 fn count_of(
+  status: Status,
   mark: Option(Mark),
   head: Option(Head),
   row: Option(Row),
-  heads: Int,
+  heads: Heads,
+  unsent: Unsent,
 ) -> NewCount {
-  case mark, head {
-    None, _ -> Unmarked
-    Some(_), Some(head) if heads == 1 ->
+  use <- bool.guard(status == insights_feed.NotRead, Unmarked)
+
+  case mark, head, heads {
+    None, _, _ -> Unmarked
+    Some(_), _, RepeatedHead | Some(_), None, OneHead -> Uncounted
+    Some(_), Some(head), OneHead ->
       case head.new_cards {
-        Some(count) -> NewCards(int.max(count, new_in(row)))
+        Some(count) -> known_count(int.max(count, new_in(row)), unsent)
         None -> Uncounted
       }
-    Some(_), Some(_) | Some(_), None -> Uncounted
+  }
+}
+
+/// A count that was worked out. Zero is not known while a new card may be missing
+/// from the row.
+fn known_count(count: Int, unsent: Unsent) -> NewCount {
+  case count, unsent {
+    0, MaybeUnsent -> Uncounted
+    _, MaybeUnsent | _, NoneUnsent -> NewCards(count)
   }
 }
 
@@ -457,31 +535,59 @@ fn new_in(row: Option(Row)) -> Int {
   }
 }
 
-/// Whether a session has cards. With a row it has some when the row does. With
-/// none, its head says: a newest card, a count above zero or a card that may be
-/// waiting. A session that is not read has none, and neither has an off session
-/// with no row.
-fn cards_of(status: Status, head: Option(Head), row: Option(Row)) -> Presence {
-  case status, row {
-    insights_feed.NotRead, _ -> NoCards
-    _, Some(row) ->
-      case row.cards {
-        [] -> NoCards
-        [_, ..] -> HasCards
-      }
-    insights_feed.Off, None -> NoCards
-    _, None ->
-      case head {
-        Some(head) -> head_has_cards(head)
-        None -> NoCards
+/// Whether a session has cards. With a row it has some when the row kept some or
+/// left some out. With none, its head says. A session that is not read has none,
+/// and neither has an off session with no row. A repeated head with no row has
+/// cards whatever its status says, because the head that was dropped may have
+/// said otherwise.
+fn cards_of(
+  status: Status,
+  head: Option(Head),
+  row: Option(Row),
+  heads: Heads,
+) -> Presence {
+  case row, heads {
+    None, RepeatedHead -> HasCards
+    None, OneHead -> head_cards(status, head)
+    Some(row), RepeatedHead | Some(row), OneHead -> row_cards(status, row)
+  }
+}
+
+/// Whether a session with no row has cards, from its head.
+fn head_cards(status: Status, head: Option(Head)) -> Presence {
+  case head {
+    None -> NoCards
+    Some(head) ->
+      case status {
+        insights_feed.NotRead | insights_feed.Off -> NoCards
+        insights_feed.Current
+        | insights_feed.Behind
+        | insights_feed.Working
+        | insights_feed.NoRoute
+        | insights_feed.Consent
+        | insights_feed.Budget
+        | insights_feed.Limit
+        | insights_feed.Failed
+        | insights_feed.TooLarge -> head_has_cards(head)
       }
   }
 }
 
-/// Whether a head says its session has cards.
+/// Whether a row holds cards that were sent or left out. A row whose status is
+/// not read has none to draw.
+fn row_cards(status: Status, row: Row) -> Presence {
+  case status == insights_feed.NotRead, row.cards, row.left {
+    True, _, _ | False, [], [] -> NoCards
+    False, [_, ..], _ | False, [], [_, ..] -> HasCards
+  }
+}
+
+/// Whether a head says its session has cards: it has a newest card, a count
+/// above zero or a card that may be waiting.
 fn head_has_cards(head: Head) -> Presence {
   let counts = [head.new_cards, head.open_rows, head.gaps]
 
+  // Any one of these signs is enough, and a count that is not known is not one.
   case
     option.is_some(head.newest_card_at)
     || list.any(counts, fn(count) { option.unwrap(count, 0) > 0 })
@@ -583,7 +689,13 @@ fn class_of(facts: Facts, needs: Needs) -> Option(Class) {
     False, Stopped -> Some(StoppedRun)
     False, Running | False, Idle | False, Saved ->
       case facts.status {
-        insights_feed.NotRead -> None
+        // Nothing of a session that is not read is drawn, unless its head was
+        // repeated, because the head that was dropped may have said otherwise.
+        insights_feed.NotRead ->
+          case facts.heads {
+            RepeatedHead -> insight_class(facts)
+            OneHead -> None
+          }
         insights_feed.Current
         | insights_feed.Behind
         | insights_feed.Working
@@ -599,13 +711,17 @@ fn class_of(facts: Facts, needs: Needs) -> Option(Class) {
 }
 
 /// The class a session's insights give it, when they give one: it may be waiting,
-/// it has new cards, or it has cards and no mark.
+/// it has new cards, or it has cards and no mark. A repeated head always gives
+/// its session a card, so it is at least the last class.
 fn insight_class(facts: Facts) -> Option(Class) {
-  case waits(facts), has_new(facts), facts.cards, facts.mark {
-    True, _, _, _ -> Some(MayWait)
-    False, True, _, _ -> Some(HasNew)
-    False, False, HasCards, None -> Some(Rest)
-    False, False, HasCards, Some(_) | False, False, NoCards, _ -> None
+  case waits(facts), has_new(facts), facts.cards, facts.mark, facts.heads {
+    True, _, _, _, _ -> Some(MayWait)
+    False, True, _, _, _ -> Some(HasNew)
+    False, False, HasCards, None, _
+    | False, False, HasCards, Some(_), RepeatedHead
+    -> Some(Rest)
+    False, False, HasCards, Some(_), OneHead | False, False, NoCards, _, _ ->
+      None
   }
 }
 
@@ -621,12 +737,17 @@ fn waits(facts: Facts) -> Bool {
 }
 
 /// Whether a session has new cards: its count is above zero, or its row holds a
-/// new card and the session has a mark.
+/// new card or may have left one out. A count that is not known still gives the
+/// session its place in the order from the first head's own count.
 fn has_new(facts: Facts) -> Bool {
   case facts.count {
     NewCards(count) if count > 0 -> True
     NewCards(_) | Unmarked -> False
-    Uncounted -> new_in(facts.row) > 0
+    Uncounted ->
+      new_in(facts.row) > 0
+      || facts.unsent == MaybeUnsent
+      || option.unwrap(option.then(facts.head, fn(head) { head.new_cards }), 0)
+      > 0
   }
 }
 
@@ -1018,7 +1139,14 @@ fn count_text(count: NewCount) -> String {
 /// // a head with a mark and 8 new cards: "8 new"
 /// ```
 pub fn new_words(head: Head) -> String {
-  count_text(count_of(head.mark, Some(head), None, 1))
+  count_text(count_of(
+    head.status,
+    head.mark,
+    Some(head),
+    None,
+    OneHead,
+    NoneUnsent,
+  ))
 }
 
 /// A session's state.
@@ -1076,6 +1204,7 @@ pub fn reason_words(reason: Reason) -> String {
       "No new cards, " <> int.to_string(count) <> " open problems"
     UnreadRecords -> "No new cards, some records could not be read"
     CountsUnread -> "Some counts could not be read"
+    NothingToMark -> "Nothing to mark yet"
   }
 }
 
@@ -1145,6 +1274,25 @@ pub fn role_words(role: insights_feed.Role) -> String {
   }
 }
 
+/// A name as drawn: with the spaces at its ends taken off, and nothing when
+/// nothing is left, because a name of only spaces is no name.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert rule.name_of(Some(session_brief.untrusted("  "))) == None
+/// ```
+pub fn name_of(name: Option(Untrusted)) -> Option(String) {
+  case
+    option.map(name, fn(name) {
+      string.trim(session_brief.untrusted_text(name))
+    })
+  {
+    Some("") -> None
+    named -> named
+  }
+}
+
 /// The words above a quote. Only the reader is "You", and another person's name
 /// is never drawn alone, so it can never read as the reader.
 ///
@@ -1157,10 +1305,10 @@ pub fn author_words(by: Option(Author)) -> String {
   case by {
     None -> "Another source"
     Some(author) ->
-      case author.from, author.role, author.name {
+      case author.from, author.role, name_of(author.name) {
         insights_feed.FromReader, _, _ -> "You wrote"
         insights_feed.FromOther, insights_feed.PersonRole, Some(name) ->
-          session_brief.untrusted_text(name) <> " (another person) wrote"
+          name <> " (another person) wrote"
         insights_feed.FromOther, insights_feed.PersonRole, None ->
           "Another person wrote"
         insights_feed.FromOther, insights_feed.AgentRole, _ -> "The agent wrote"
@@ -1270,8 +1418,9 @@ pub fn takes_marks(card: Card) -> Bool {
   !is_gap(card) && !is_count(card)
 }
 
-/// Whether a card is an open problem: a fact or a quote, or a line that is
-/// called a blocker or a caveat. A gap is never one.
+/// Whether a card is an open problem: a fact or a quote, a line that is called a
+/// blocker or a caveat, or any card that may be waiting on the reader. A gap is
+/// never one, even when it is also a waiting card.
 ///
 /// ## Examples
 ///
@@ -1287,7 +1436,7 @@ pub fn is_open_problem(card: Card) -> Bool {
         _, insights_feed.Known(card.Blocker)
         | _, insights_feed.Known(card.Caveat)
         -> True
-        _, _ -> False
+        _, _ -> is_waiting(card)
       }
   }
 }
@@ -1484,10 +1633,7 @@ fn person_of(row: Row, principal: String) -> card.Sender {
     [author, ..] ->
       card.Person(
         principal:,
-        name: case author.name {
-          Some(name) -> session_brief.untrusted_text(name)
-          None -> "another person"
-        },
+        name: option.unwrap(name_of(author.name), "another person"),
         same: case author.same {
           Some(insights_feed.Same(number:, of:)) -> card.Numbered(number:, of:)
           None -> card.Distinct
@@ -1497,26 +1643,55 @@ fn person_of(row: Row, principal: String) -> card.Sender {
   }
 }
 
-/// A group's key as a fixed word, or a word and a principal that is a safe id,
-/// so it may be an element key.
+/// The element keys of a row's groups, in the groups' order. A group's key is a
+/// fixed word, and a group of people is `people/` and its place among the row's
+/// groups of people. A principal is never part of a key, and every key is unique
+/// among its siblings.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert rule.group_word(rule.KeyMine) == "mine"
+/// assert rule.group_keys(rule.layout(row).blocks) == ["results", "people/0"]
 /// ```
-pub fn group_word(key: GroupKey) -> String {
+pub fn group_keys(blocks: List(Block)) -> List(String) {
+  let #(_, keys) =
+    list.fold(blocks, #(0, []), fn(state, block) {
+      let #(people, kept) = state
+
+      case block.key {
+        KeyMine | KeyTheirs(_) | KeyUnknownPerson -> #(people + 1, [
+          people_key(people),
+          ..kept
+        ])
+        KeyWaiting
+        | KeyWhere
+        | KeyResults
+        | KeyChoices
+        | KeyChanges
+        | KeyCounted
+        | KeyOther -> #(people, [fixed_key(block.key), ..kept])
+      }
+    })
+
+  list.reverse(keys)
+}
+
+/// The key of a group of people, from its place among them.
+fn people_key(place: Int) -> String {
+  "people/" <> int.to_string(place)
+}
+
+/// The key of a group that is not people.
+fn fixed_key(key: GroupKey) -> String {
   case key {
     KeyWaiting -> "waiting"
     KeyWhere -> "where"
     KeyResults -> "results"
     KeyChoices -> "choices"
     KeyChanges -> "changes"
-    KeyMine -> "mine"
-    KeyTheirs(principal:) -> "from/" <> principal
-    KeyUnknownPerson -> "from-other"
     KeyCounted -> "counted"
     KeyOther -> "other"
+    KeyMine | KeyTheirs(_) | KeyUnknownPerson -> "people"
   }
 }
 
@@ -1669,26 +1844,23 @@ pub fn strip(plan: Plan) -> Strip {
 
 /// How many open problems the strip says were not shown. A session whose cards
 /// are drawn counts what its row left out. A session whose cards are not drawn,
-/// and a session in the row of others, counts its head's known open rows, once.
+/// and a session in the row of others, counts the larger of its head's known
+/// open rows and its row's open problems, once, so none is lost and none is
+/// counted twice.
 fn left_out_of(plan: Plan) -> Int {
   let own =
     list.fold(plan.cards, 0, fn(sum, session) {
       case session.reading {
         Cards(row) ->
           sum + list.fold(row.left, 0, fn(open, left) { open + left.open })
-        Loading | ReadFailed | NoInsights(_) -> sum + head_open(session.head)
+        Loading | ReadFailed | NoInsights(_) ->
+          sum + open_problems(session.facts)
       }
     })
 
-  list.fold(plan.others, own, fn(sum, other) { sum + head_open(other.head) })
-}
-
-/// The open rows a head says, when it says them.
-fn head_open(head: Option(Head)) -> Int {
-  case head {
-    Some(head) -> option.unwrap(head.open_rows, 0)
-    None -> 0
-  }
+  list.fold(plan.others, own, fn(sum, other) {
+    sum + open_problems(other.facts)
+  })
 }
 
 /// Which list a model-written line is in.
@@ -1718,17 +1890,21 @@ fn line_of(
     ))
   }
 
-  // A card that may be waiting says its quote and never the model's words.
+  // A card that may be waiting says its quote and never the model's words. With
+  // no quote it says its kind's words.
   let quote = case card.quote {
     Some(quote) -> session_brief.untrusted_text(quote)
-    None -> "The words were withheld"
+    None -> kind_words(card.kind)
   }
 
-  // A waiting card is a waiting line, and any other open problem a problem line.
-  case is_waiting(card), is_open_problem(card) {
-    True, _ -> make(Waiting, quote)
-    False, True -> make(Problem, session_brief.untrusted_text(card.text))
-    False, False -> Error(Nil)
+  // A gap is no line, even when it is also a waiting card. Any other waiting
+  // card is a waiting line, and any other open problem a problem line, so no
+  // card is on both lists.
+  case is_gap(card), is_waiting(card), is_open_problem(card) {
+    True, _, _ -> Error(Nil)
+    False, True, _ -> make(Waiting, quote)
+    False, False, True -> make(Problem, session_brief.untrusted_text(card.text))
+    False, False, False -> Error(Nil)
   }
 }
 
@@ -1828,6 +2004,49 @@ pub fn confirmation(plan: Plan) -> Confirmation {
   )
 }
 
+/// Why a session with its own card, no row and no cards cannot be marked: the
+/// status says so when it is not a calm one, and otherwise there is nothing to
+/// mark yet.
+fn nothing_reason(facts: Facts, reason: Reason) -> Reason {
+  case facts.status {
+    insights_feed.Current | insights_feed.Behind -> NothingToMark
+    insights_feed.Working
+    | insights_feed.Off
+    | insights_feed.NoRoute
+    | insights_feed.Consent
+    | insights_feed.Budget
+    | insights_feed.Limit
+    | insights_feed.Failed
+    | insights_feed.TooLarge
+    | insights_feed.NotRead -> reason
+  }
+}
+
+/// The words of the line under "Mark all caught up" when no session can be
+/// marked: the reason of each skipped session, each said once, in the order the
+/// sessions are skipped, or a sentence of its own when no session is listed.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert rule.cannot_mark_words(rule.plan(empty_context)) == "No sessions are listed, so none can be marked caught up."
+/// ```
+pub fn cannot_mark_words(plan: Plan) -> String {
+  case plan.cards, plan.others {
+    [], [] -> "No sessions are listed, so none can be marked caught up."
+    _, _ -> {
+      let reasons =
+        list.unique(
+          list.map(confirmation(plan).skipped, fn(skipped) { skipped.reason }),
+        )
+
+      "No session can be marked caught up. "
+      <> string.join(reasons, ". ")
+      <> "."
+    }
+  }
+}
+
 /// A session with a card is marked or skipped with its reason. The reasons come
 /// in the contract's order: damage, the status when there are no cards, the
 /// cards that could not be read or are not loaded, and a missing point.
@@ -1840,15 +2059,15 @@ fn marking_of(session: Session) -> Result(Marking, Skipped) {
     ))
   }
 
-  // Damage, a status with no cards, a read that did not finish and a missing
-  // point each skip the session, and only a complete row with a point is marked.
-  case session.facts.trust, session.facts.cards, session.reading {
-    Doubted, _, _ -> skip(SomeUnread)
-    Trusted, NoCards, _ -> skip(session.reason)
-    Trusted, HasCards, Loading -> skip(NotLoaded)
-    Trusted, HasCards, ReadFailed -> skip(CardsFailed)
-    Trusted, HasCards, NoInsights(reason) -> skip(reason)
-    Trusted, HasCards, Cards(row) ->
+  // Damage, a session with no row and no cards, a read that did not finish and a
+  // missing point each skip the session, and only a complete row with a point is
+  // marked.
+  case session.facts.trust, session.reading {
+    Doubted, _ -> skip(SomeUnread)
+    Trusted, NoInsights(reason) -> skip(nothing_reason(session.facts, reason))
+    Trusted, Loading -> skip(NotLoaded)
+    Trusted, ReadFailed -> skip(CardsFailed)
+    Trusted, Cards(row) ->
       case row.mark_to {
         Some(mark_to) ->
           Ok(Marking(

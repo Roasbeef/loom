@@ -50,6 +50,7 @@ import gleam/dynamic/decode
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/set.{type Set}
 import lustre/attribute.{type Attribute}
 import lustre/element.{type Element}
@@ -105,9 +106,13 @@ pub type State {
     now: Now,
     waiting: Shown,
     problems: Shown,
-    /// The reader's marks on lines, set on this page. A cleared mark is
-    /// `None`, which hides the mark the daemon sent.
+    /// The mark each card is being saved with. A card has at most one, drawn at
+    /// once and held until the host answers it, and a cleared mark is `None`,
+    /// which hides the mark the daemon sent. An answer removes it, and so an old
+    /// mark can never come back.
     marks: Dict(rule.CardKey, Option(LineMark)),
+    /// The cards whose last save failed, until the next press on the card.
+    failed: Set(rule.CardKey),
     confirm: Confirm,
     /// The sessions whose fold of older cards is open.
     folds: Set(String),
@@ -128,6 +133,11 @@ pub type Message {
   FilterChosen(Filter)
   CardToggled(rule.CardKey)
   CardMarked(rule.CardKey, LineMark)
+
+  /// The host's answer to the one save of a card. Only the host sends it. The
+  /// page draws no control that makes it, and a browser has no handler to reach
+  /// it, so the answer to a save cannot come from the page's own reader.
+  SaveAnswered(rule.CardKey, Answer)
   NowToggled
   ListExpanded(Which)
   LineOpened(rule.CardKey)
@@ -138,6 +148,12 @@ pub type Message {
   MarkAllConfirmed(List(rule.Marking))
   AskOpened(String)
   SessionOpened(String)
+}
+
+/// How a save of a card's mark ended. A reply that never came is `Failed`.
+pub type Answer {
+  Saved
+  Failed
 }
 
 /// A reader's mark on one card, with the view of the row that the card came
@@ -195,10 +211,11 @@ type Placed {
   Absent
 }
 
-/// One choice of the filter: what it chooses, the word its key is made from and
-/// the words it says.
+/// One choice of the filter: what it chooses, the word its key is made from, the
+/// value its menu option sends, which is made only of a fixed word and a checked
+/// id, and the words it says.
 type Choice {
-  Choice(filter: Filter, key: String, words: String)
+  Choice(filter: Filter, key: String, value: String, words: String)
 }
 
 /// The fields of a key press that the page asks the browser for. They are exactly
@@ -230,6 +247,7 @@ pub fn initial() -> State {
     waiting: FirstThree,
     problems: FirstThree,
     marks: dict.new(),
+    failed: set.new(),
     confirm: NotAsking,
     folds: set.new(),
     clock: 0,
@@ -263,8 +281,9 @@ pub fn sources_by_key(read: List(Sources)) -> Dict(rule.CardKey, Sources) {
   )
 }
 
-/// The reader's mark on a card: the one set on this page, which may be a clear,
-/// else the one the daemon sent.
+/// The reader's mark on a card, as it is drawn: the one being saved, which may be
+/// a clear, else the one the data holds. The keys, the buttons and `update` all
+/// read the mark through this function.
 ///
 /// ## Examples
 ///
@@ -277,9 +296,22 @@ pub fn mark_of(
   sent: Option(LineMark),
 ) -> Option(LineMark) {
   case dict.get(state.marks, key) {
-    Ok(set_here) -> set_here
+    Ok(saving) -> saving
     Error(Nil) -> sent
   }
+}
+
+/// Whether a card's mark controls work: they do not while a save of its mark
+/// waits for its answer. The view draws them disabled, the keys do nothing and
+/// `update` changes nothing, all from this one answer.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insights_view.controls_work(insights_view.initial(), key)
+/// ```
+pub fn controls_work(state: State, key: rule.CardKey) -> Bool {
+  !dict.has_key(state.marks, key)
 }
 
 // --- what a state may hold on a page ----------------------------------------
@@ -481,12 +513,13 @@ fn apply(
   // Each message is one thing a person can do, and the events it returns are the
   // only things that leave the page.
   case message {
-    FilterChosen(filter) -> #(State(..state, filter:, open_other: None), None)
+    FilterChosen(filter) -> filtered(page, state, filter)
     CardToggled(key) -> #(
       State(..state, open_card: toggled(state.open_card, key)),
       None,
     )
     CardMarked(key, mark) -> marked(page, state, key, mark)
+    SaveAnswered(key, answer) -> answered(state, key, answer)
     NowToggled -> {
       let now = flipped(state.now)
 
@@ -519,19 +552,39 @@ fn toggled(open: Option(a), item: a) -> Option(a) {
   }
 }
 
+/// A filter chosen by a press or by the phone's menu. A session the page does not
+/// list changes nothing, so a choice made just before new data arrived never
+/// moves the reader somewhere else.
+fn filtered(
+  page: Page,
+  state: State,
+  filter: Filter,
+) -> #(State, Option(Event)) {
+  case filter {
+    AllSessions -> #(State(..state, filter:, open_other: None), None)
+    OneSession(session) ->
+      case list.contains(known_sessions(page.plan), session) {
+        True -> #(State(..state, filter:, open_other: None), None)
+        False -> #(state, None)
+      }
+  }
+}
+
 /// A mark on a card that is drawn and takes marks. Pressing the mark that is held,
-/// whether it was set here or came from the daemon, clears it. A card that is
-/// gone, takes no marks or has no view changes nothing and sends nothing.
+/// whether it came from this page or from the daemon, clears it. The mark is
+/// drawn at once and held as the card's one save until the host answers. A card
+/// that is gone, takes no marks, has no view or is saving a mark changes nothing
+/// and sends nothing.
 fn marked(
   page: Page,
   state: State,
   key: rule.CardKey,
   mark: LineMark,
 ) -> #(State, Option(Event)) {
-  // A card that cannot be marked changes nothing.
-  case markable(page, state, key) {
-    Error(Nil) -> #(state, None)
-    Ok(#(row, card)) -> {
+  // A card that cannot be marked, or whose controls do not work, changes nothing.
+  case markable(page, state, key), controls_work(state, key) {
+    Error(Nil), _ | Ok(_), False -> #(state, None)
+    Ok(#(row, card)), True -> {
       // The held mark pressed again is a clear, and any other press sets it.
       let next = case mark_of(state, key, card.mark) == Some(mark) {
         True -> None
@@ -547,9 +600,38 @@ fn marked(
         )
 
       #(
-        State(..state, marks: dict.insert(state.marks, key, next)),
+        State(
+          ..state,
+          marks: dict.insert(state.marks, key, next),
+          failed: set.delete(state.failed, key),
+        ),
         Some(CardMarkChanged(change)),
       )
+    }
+  }
+}
+
+/// The host's answer to a card's save. It removes the mark that was being saved,
+/// so the card draws the data's mark again, and a failed save also leaves the
+/// card saying so until the next press. It does not look at whether the card is
+/// still on the page. An answer for a card with no save waiting does nothing.
+fn answered(
+  state: State,
+  key: rule.CardKey,
+  answer: Answer,
+) -> #(State, Option(Event)) {
+  case controls_work(state, key) {
+    True -> #(state, None)
+    False -> {
+      let marks = dict.delete(state.marks, key)
+
+      case answer {
+        Saved -> #(State(..state, marks:), None)
+        Failed -> #(
+          State(..state, marks:, failed: set.insert(state.failed, key)),
+          None,
+        )
+      }
     }
   }
 }
@@ -768,52 +850,110 @@ fn header(
     html.div([attribute.class("insights-tools")], [
       filter(plan, state),
       html.div([attribute.class("insights-main-controls")], [
-        html.button(
-          [
-            attribute.class("insights-now"),
-            attribute.type_("button"),
-            pressed(case state.now {
-              NowOn -> Chosen
-              NowOff -> Unchosen
-            }),
-            event.on_click(NowToggled),
-          ],
-          [
-            html.text("Open now "),
-            html.span([attribute.class("insights-count")], [
-              html.text(int.to_string(lines)),
-            ]),
-          ],
-        ),
+        open_now_button(state, lines),
         mark_all(marks),
       ]),
     ]),
+    why_nothing(plan, marks),
   ])
 }
 
+/// The words of the Open now button in each of its four states: off or on, with
+/// every session shown or with a filter that hides the strip.
+pub type OpenNowWords {
+  OpenNowWords(
+    /// The words drawn on the button. Only an open strip that a filter hides
+    /// says so.
+    visible: String,
+    /// The button's help text.
+    title: String,
+    /// The button's name for a screen reader, with the number of lines.
+    label: String,
+  )
+}
+
+/// The one function that words the Open now button, so that what it shows, what
+/// its help says and what a screen reader hears always match its state.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insights_view.open_now_words(insights_view.NowOff, insights_view.AllSessions, 9).visible == "Open now"
+/// ```
+pub fn open_now_words(now: Now, filter: Filter, lines: Int) -> OpenNowWords {
+  let how_many = case lines {
+    1 -> "Open now, 1 line"
+    _ -> "Open now, " <> int.to_string(lines) <> " lines"
+  }
+
+  // A filter hides the strip, so only a strip that is on can be hidden by one.
+  case now, filter {
+    NowOff, AllSessions ->
+      OpenNowWords(
+        visible: "Open now",
+        title: "Shows what is open now, above the cards.",
+        label: how_many <> ", off",
+      )
+    NowOn, AllSessions ->
+      OpenNowWords(
+        visible: "Open now",
+        title: "Hides the Open now strip.",
+        label: how_many <> ", on",
+      )
+    NowOff, OneSession(_) ->
+      OpenNowWords(
+        visible: "Open now",
+        title: "Open now is off. It shows only for All sessions.",
+        label: how_many <> ", off. It shows only for all sessions",
+      )
+    NowOn, OneSession(_) ->
+      OpenNowWords(
+        visible: "Open now, hidden by the filter",
+        title: "A session filter is hiding Open now. Choose All sessions to see it.",
+        label: how_many <> ", on, hidden by the filter",
+      )
+  }
+}
+
+/// The Open now button, worded by `open_now_words`.
+fn open_now_button(state: State, lines: Int) -> Element(Message) {
+  let words = open_now_words(state.now, state.filter, lines)
+
+  html.button(
+    [
+      attribute.class("insights-now"),
+      attribute.type_("button"),
+      attribute.title(words.title),
+      attribute.attribute("aria-label", words.label),
+      pressed(case state.now {
+        NowOn -> Chosen
+        NowOff -> Unchosen
+      }),
+      event.on_click(NowToggled),
+    ],
+    [
+      html.text(words.visible <> " "),
+      html.span([attribute.class("insights-count")], [
+        html.text(int.to_string(lines)),
+      ]),
+    ],
+  )
+}
+
 /// "Mark all caught up", the page's main button. When no session can be marked it
-/// is disabled, and a line beside it says why.
+/// is disabled, and the line below the controls says why.
 fn mark_all(marks: List(rule.Marking)) -> Element(Message) {
   case marks {
     [] ->
-      html.span([attribute.class("insights-markall-group")], [
-        html.button(
-          [
-            attribute.class("insights-markall"),
-            attribute.type_("button"),
-            attribute.disabled(True),
-            attribute.attribute("aria-describedby", "insights-markall-why"),
-          ],
-          [html.text("Mark all caught up")],
-        ),
-        html.span(
-          [
-            attribute.class("insights-note"),
-            attribute.id("insights-markall-why"),
-          ],
-          [html.text("No session can be marked now.")],
-        ),
-      ])
+      html.button(
+        [
+          attribute.class("insights-markall"),
+          attribute.type_("button"),
+          attribute.disabled(True),
+          attribute.attribute("aria-describedby", "insights-markall-why"),
+        ],
+        [html.text("Mark all caught up")],
+      )
     [_, ..] ->
       html.button(
         [
@@ -823,6 +963,22 @@ fn mark_all(marks: List(rule.Marking)) -> Element(Message) {
         ],
         [html.text("Mark all caught up")],
       )
+  }
+}
+
+/// Why nothing can be marked, in a line of its own below the controls and at the
+/// full width of the page. It is drawn only when no session can be marked.
+fn why_nothing(plan: rule.Plan, marks: List(rule.Marking)) -> Element(Message) {
+  case marks {
+    [] ->
+      html.p(
+        [
+          attribute.id("insights-markall-why"),
+          attribute.class("insights-why"),
+        ],
+        [html.text(rule.cannot_mark_words(plan))],
+      )
+    [_, ..] -> element.none()
   }
 }
 
@@ -865,15 +1021,43 @@ fn choices(plan: rule.Plan) -> List(Choice) {
     )
 
   [
-    Choice(filter: AllSessions, key: "all", words: "All sessions"),
+    Choice(
+      filter: AllSessions,
+      key: "all",
+      value: all_value,
+      words: "All sessions",
+    ),
     ..list.map(known, fn(known) {
       Choice(
         filter: OneSession(known.session),
         key: known.session,
+        value: session_value <> known.session,
         words: session_brief.untrusted_text(known.name),
       )
     })
   ]
+}
+
+/// The menu value of "All sessions", a fixed word.
+const all_value = "all"
+
+/// What a menu value for one session starts with, followed by its checked id.
+const session_value = "session/"
+
+/// The filter a menu value names, when the page has that choice. A value made of
+/// a position, an unknown id or nothing at all names no choice, so the page
+/// ignores it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insights_view.menu_choice(plan, "all") == Some(insights_view.AllSessions)
+/// ```
+pub fn menu_choice(plan: rule.Plan, value: String) -> Option(Filter) {
+  choices(plan)
+  |> list.find(fn(choice) { choice.value == value })
+  |> result.map(fn(choice) { choice.filter })
+  |> option.from_result
 }
 
 /// The filter: a row of buttons, and on a phone a labelled menu. Both are drawn
@@ -903,15 +1087,15 @@ fn filter(plan: rule.Plan, state: State) -> Element(Message) {
         "select",
         [
           attribute.id("insights-filter-menu"),
-          event.on_change(fn(value) { FilterChosen(pick(all, value)) })
+          event.on("change", menu_decoder(plan))
             |> server_component.include(["target.value"]),
         ],
-        list.index_map(all, fn(choice, index) {
+        list.map(all, fn(choice) {
           #(
             "option/" <> choice.key,
             html.option(
               [
-                attribute.value(int.to_string(index)),
+                attribute.value(choice.value),
                 attribute.selected(state.filter == choice.filter),
               ],
               choice.words,
@@ -923,16 +1107,15 @@ fn filter(plan: rule.Plan, state: State) -> Element(Message) {
   ])
 }
 
-/// The filter a menu value names: the position of a choice, or every session when
-/// the value names none.
-fn pick(all: List(Choice), value: String) -> Filter {
-  case int.parse(value) {
-    Ok(index) ->
-      case list.first(list.drop(all, index)) {
-        Ok(choice) -> choice.filter
-        Error(Nil) -> AllSessions
-      }
-    Error(Nil) -> AllSessions
+/// Reads the menu's change event. It reads only `target.value`, and a value the
+/// page has no choice for is a failure, so the event is dropped and nothing
+/// changes.
+fn menu_decoder(plan: rule.Plan) -> decode.Decoder(Message) {
+  use value <- decode.subfield(["target", "value"], decode.string)
+
+  case menu_choice(plan, value) {
+    Some(filter) -> decode.success(FilterChosen(filter))
+    None -> decode.failure(NowToggled, "a menu value the page does not have")
   }
 }
 
@@ -1158,6 +1341,10 @@ fn show_all(
         [
           html.text("Show all"),
           html.span([attribute.class("insights-sr")], [html.text(spoken)]),
+          html.text(" "),
+          html.span([attribute.class("insights-showall-count")], [
+            html.text(int.to_string(list.length(lines))),
+          ]),
         ],
       )
     False -> element.none()
@@ -1580,11 +1767,8 @@ fn row_view(
 ) -> Element(Message) {
   let layout = rule.layout(row)
   let groups =
-    list.map(layout.blocks, fn(block) {
-      #(
-        "group/" <> rule.group_word(block.key),
-        block_view(page, state, session, row, block),
-      )
+    list.map2(rule.group_keys(layout.blocks), layout.blocks, fn(word, block) {
+      #("group/" <> word, block_view(page, state, session, row, block))
     })
 
   // A row with nothing from before the mark has no fold.
@@ -1695,6 +1879,7 @@ fn card_view(
     },
     list.flatten([
       [card_head(state, row, key, one, open)],
+      failed_note(state, key),
       case open {
         Chosen -> open_view(page, state, key, one)
         Unchosen -> []
@@ -1914,8 +2099,8 @@ fn sources_view(
 fn record_view(state: State, record: insights_feed.Record) -> Element(Message) {
   let who =
     rule.role_words(record.by)
-    <> case record.name {
-      Some(name) -> " " <> session_brief.untrusted_text(name)
+    <> case rule.name_of(record.name) {
+      Some(name) -> " " <> name
       None -> ""
     }
     <> case record.at {
@@ -1950,6 +2135,14 @@ fn marks_view(
     False -> []
     True -> {
       let current = mark_of(state, key, one.mark)
+      let working = controls_work(state, key)
+
+      // While a save waits for its answer the buttons are disabled, and each says
+      // why to a screen reader through the note below them.
+      let saving = case working {
+        True -> []
+        False -> [attribute.attribute("aria-describedby", saving_id)]
+      }
 
       [
         keyed.div(
@@ -1964,20 +2157,53 @@ fn marks_view(
               #(
                 "mark/" <> mark_words(mark),
                 html.button(
-                  [
+                  list.append(saving, [
                     attribute.class("insights-mark-button"),
                     attribute.type_("button"),
+                    attribute.disabled(!working),
                     pressed(mood(current, Some(mark))),
                     event.on_click(CardMarked(key, mark)),
-                  ],
+                  ]),
                   [html.text(mark_words(mark))],
                 ),
               )
             },
           ),
         ),
+        case working {
+          True -> element.none()
+          False ->
+            html.p(
+              [
+                attribute.id(saving_id),
+                attribute.class("insights-note"),
+                attribute.attribute("role", "status"),
+              ],
+              [html.text("The mark is being saved.")],
+            )
+        },
       ]
     }
+  }
+}
+
+/// The id of the note that says a mark is being saved. Only one card is open at
+/// a time, so the id is on the page once.
+const saving_id = "insights-saving"
+
+/// The line under a card whose last save failed, until the next press on it.
+fn failed_note(state: State, key: rule.CardKey) -> List(Element(Message)) {
+  case set.contains(state.failed, key) {
+    True -> [
+      html.p(
+        [
+          attribute.class("insights-note insights-failed"),
+          attribute.attribute("role", "status"),
+        ],
+        [html.text("The mark was not saved.")],
+      ),
+    ]
+    False -> []
   }
 }
 
