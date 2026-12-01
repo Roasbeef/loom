@@ -2,8 +2,11 @@
 //// one place that makes the page's HTML for a theme; `insights_preview_light` and
 //// `insights_preview_dark` print it.
 ////
-//// A page holds the seven states of the feed and one more, the feed after the
-//// first Useful mark was changed to Noise. Each state is reached by sending
+//// A page holds ten states: the seven states of the feed, a mark being saved, a
+//// save that failed, and the feed after the first Useful mark was changed to Noise
+//// and saved. That last one does what a host does, in order: the press, then the
+//// saved mark put into the data the page is built from, and then the answer. Each
+//// state is reached by sending
 //// messages to the real `insights_view.update`, drawn by the real view from the
 //// sample's real decoders and rules, and wrapped in a section whose `id` is
 //// `<state>-<theme>`, such as `open-now-dark`. Open the page at `#open-now-dark`
@@ -65,6 +68,8 @@ type Name {
   OtherOpen
   Empty
   MarkChanged
+  Saving
+  SaveFailed
 }
 
 /// What a state was reached with: the page it draws, the state and the event the
@@ -115,7 +120,18 @@ pub fn page(theme: Theme) -> String {
 
 /// The states, in the order the page shows them.
 fn names() -> List(Name) {
-  [Feed, OpenNow, CardOpen, Filtered, Confirm, OtherOpen, Empty, MarkChanged]
+  [
+    Feed,
+    OpenNow,
+    CardOpen,
+    Filtered,
+    Confirm,
+    OtherOpen,
+    Empty,
+    MarkChanged,
+    Saving,
+    SaveFailed,
+  ]
 }
 
 /// The words of a theme, as the stylesheet reads them.
@@ -137,6 +153,8 @@ fn name_words(name: Name) -> #(String, String) {
     OtherOpen -> #("An other session open", "other-open")
     Empty -> #("No sessions", "empty")
     MarkChanged -> #("The first Useful mark changed to Noise", "mark-changed")
+    Saving -> #("A mark being saved, a card open", "saving")
+    SaveFailed -> #("A save that failed, a card open", "save-failed")
   }
 }
 
@@ -191,12 +209,74 @@ fn reached(name: Name) -> Reached {
       ])
     Confirm -> apply(full, first, [insights.MarkAllAsked])
     OtherOpen -> apply(full, first, [insights.OtherToggled("s-docs")])
-    MarkChanged ->
-      apply(full, first, [
-        insights.CardToggled(marked),
-        insights.CardMarked(marked, insights_feed.Noise),
-      ])
+    MarkChanged -> {
+      // What a host does, in order: the press, then the saved mark put into the
+      // data the page is built from, and then the answer.
+      let pressed = press(full, first, marked)
+      let stored = stored_page(sample, marked)
+      let #(state, _) =
+        insights.update(
+          stored,
+          pressed.state,
+          insights.SaveAnswered(marked, insights.Saved),
+        )
+
+      Reached(stored, state, pressed.event)
+    }
+    Saving -> press(full, first, marked)
+    SaveFailed -> {
+      let pressed = press(full, first, marked)
+      let #(state, _) =
+        insights.update(
+          pressed.page,
+          pressed.state,
+          insights.SaveAnswered(marked, insights.Failed),
+        )
+
+      Reached(pressed.page, state, pressed.event)
+    }
   }
+}
+
+/// A card opened and its mark changed to Noise, through the real update. The event
+/// is the one the press returned, which is what the host would be asked to save.
+fn press(
+  page: insights.Page,
+  state: insights.State,
+  key: rule.CardKey,
+) -> Reached {
+  apply(page, state, [
+    insights.CardToggled(key),
+    insights.CardMarked(key, insights_feed.Noise),
+  ])
+}
+
+/// The page the host would build after it stored Noise as a card's mark: the
+/// sample's rows with that one card's mark changed before the plan is made.
+fn stored_page(sample: JsonValue, key: rule.CardKey) -> insights.Page {
+  let context = context_of(sample)
+  let rows =
+    list.map(context.rows, fn(row) {
+      case row.session == key.session {
+        True ->
+          insights_feed.Row(
+            ..row,
+            cards: list.map(row.cards, fn(card) {
+              case card.id == key.card {
+                True ->
+                  insights_feed.Card(..card, mark: Some(insights_feed.Noise))
+                False -> card
+              }
+            }),
+          )
+        False -> row
+      }
+    })
+
+  insights.Page(
+    plan: rule.plan(rule.Context(..context, rows:)),
+    sources: insights.sources_by_key(sources_of(sample)),
+  )
 }
 
 /// The state after a list of messages, through the real update, and the event the
@@ -219,7 +299,7 @@ fn apply(
 fn saved_note(name: Name, reached: Reached) -> String {
   let event = case name {
     Confirm -> confirmed(reached)
-    MarkChanged -> reached.event
+    MarkChanged | Saving | SaveFailed -> reached.event
     Feed | OpenNow | CardOpen | Filtered | OtherOpen | Empty -> None
   }
 
