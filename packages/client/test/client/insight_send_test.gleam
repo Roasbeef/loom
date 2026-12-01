@@ -168,3 +168,56 @@ pub fn a_sent_cap_ignores_a_maximum_the_code_never_uses_test() {
     )
   assert spend.send_limit(held) == Some(4096)
 }
+
+// Counts how many requests of `each` complete tokens a share sends before a
+// reservation is first refused. Each request is reserved for a prompt of
+// `prompt_bytes` bytes and settled before the next one is reserved.
+fn sent_count(
+  spent: progress.Spend,
+  limits: spend.Limits,
+  share: spend.Share,
+  route: insight_route.Route,
+  prompt_bytes: Int,
+  each: Int,
+) -> Int {
+  let reserved =
+    insight_send.reserve(
+      spent,
+      limits,
+      share,
+      route,
+      string.repeat("p", prompt_bytes),
+    )
+
+  // A refusal ends the count, and a reservation that is held is settled at
+  // the reported usage before the next one is asked for.
+  case reserved {
+    Error(_) -> 0
+    Ok(held) -> {
+      let reservation = insight_send.reservation(held)
+      let assert Ok(after) =
+        spend.settle(
+          spend.stored(reservation),
+          reservation,
+          spend.Answered(spend.Complete(spend.Usage(each, 0, 0, 0, each))),
+        )
+        as "a reservation held by its own spend settles"
+      1 + sent_count(after, limits, share, route, prompt_bytes, each)
+    }
+  }
+}
+
+pub fn the_worked_numbers_of_section_nine_test() {
+  let codex = CodexSubscription(profile: "default")
+  let wide = route_for(codex, "128000")
+  let assert Ok(raised) = spend.start_limits(spend.CapNotSent, 128_000)
+  assert raised == spend.Limits(706_000, 406_000)
+  assert spend.start_limits(spend.CapNotSent, 32_000)
+    == Ok(spend.Limits(514_000, 214_000))
+
+  let none = progress.no_spend
+  assert sent_count(none, limits, spend.Extraction, wide, 42_000, 9000) == 31
+  assert sent_count(none, limits, spend.Briefs, wide, 48_000, 13_500) == 0
+  assert sent_count(none, raised, spend.Extraction, wide, 42_000, 9000) == 60
+  assert sent_count(none, raised, spend.Briefs, wide, 48_000, 13_500) == 17
+}
