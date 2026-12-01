@@ -209,6 +209,61 @@ pub fn a_stored_fact_over_a_text_limit_is_refused_by_field_test() {
     == Error(codec.TooLong("quote"))
 }
 
+// A withheld fact stores its author, and each part of an author has its own
+// byte limit: 160 for a person's name, 128 for a principal, 128 for a tool and
+// 128 for the words of another source. Each is read back at its limit and
+// refused, by field, one byte over it.
+fn withheld(author: fact.Author) -> fact.Fact {
+  fact.Fact(..a_fact("t", None, "q"), says: fact.Withheld(author))
+}
+
+fn read_back(author: fact.Author) -> Result(fact.Fact, codec.Refusal) {
+  codec.fact_of_string(codec.fact_to_string(withheld(author)))
+}
+
+pub fn a_stored_author_over_a_byte_limit_is_refused_by_field_test() {
+  let person = fn(name, principal) { fact.ByPerson(name, principal) }
+
+  // At each limit the author is read back as it was written.
+  assert read_back(person(bytes_of(160), "p"))
+    == Ok(withheld(person(bytes_of(160), "p")))
+  assert read_back(person("n", bytes_of(128)))
+    == Ok(withheld(person("n", bytes_of(128))))
+  assert read_back(fact.ByTool(bytes_of(128)))
+    == Ok(withheld(fact.ByTool(bytes_of(128))))
+  assert read_back(fact.ByOther(bytes_of(128)))
+    == Ok(withheld(fact.ByOther(bytes_of(128))))
+
+  // One byte over, the cell is refused and the field is named.
+  assert read_back(person(bytes_of(161), "p")) == Error(codec.TooLong("name"))
+  assert read_back(person("n", bytes_of(129)))
+    == Error(codec.TooLong("principal"))
+  assert read_back(fact.ByTool(bytes_of(129))) == Error(codec.TooLong("tool"))
+  assert read_back(fact.ByOther(bytes_of(129))) == Error(codec.TooLong("words"))
+}
+
+pub fn a_stored_claim_over_a_name_or_principal_limit_is_refused_test() {
+  let claim = fn(name, principal) {
+    fact.Claim(
+      n: 1,
+      act: fact.Chose,
+      text: "t",
+      principal: principal,
+      name: name,
+      message: "e2",
+      quote: "q",
+      accepts: None,
+      at: 0,
+    )
+  }
+  let read = fn(one) { codec.claim_of_string(codec.claim_to_string(one)) }
+
+  assert read(claim(bytes_of(160), bytes_of(128)))
+    == Ok(claim(bytes_of(160), bytes_of(128)))
+  assert read(claim(bytes_of(161), "p")) == Error(codec.TooLong("name"))
+  assert read(claim("n", bytes_of(129))) == Error(codec.TooLong("principal"))
+}
+
 pub fn a_stored_claim_over_a_text_limit_is_refused_by_field_test() {
   let claim = fn(text, quote, accepts) {
     fact.Claim(
