@@ -974,6 +974,92 @@ The [delivery reading guide](../../docs/architecture/delivery.md#reading-the-hel
 explains the relevant Gleam idioms and traces an older reply, a later notice,
 a queued mutation and a correlated automatic read refusal in both hosts.
 
+## Session insights (slice 1 of `docs/design-notes/session-insights.md`)
+
+`session_view/insight` and its submodules are the pure part of session
+insights: records in, prompts out, model answers checked, facts and state worked
+out, brief lines checked. Nothing in them reads a clock, a store or a socket, or
+starts a model request. The machine, the storage, the read, the pacing and the
+views are later slices. The modules hold no `@external`, as R6 requires, and
+their suites run on both targets except `insight_entry_test`, which mints entry
+ids.
+
+- `insight` holds the limits the submodules share (13,000 and 6,000 characters
+  for a part, 60 and 15 facts shown, 320, 160 and 160 characters for fact text,
+  claim text and quote, the line limits, the budgets).
+- `insight/record`: `Record(id, parent, seq, ts, body)`, `Body` (`Said`,
+  `Responded`, `Returned`, `Compacted`), `Source` (`Human`, `Peer`, `Strand`,
+  `Trigger`, `Unknown(Frame)`) and `Frame`. `lineage(entries, leaf)` walks parent
+  links from a leaf, so an abandoned branch is never read, and `of_entry` reduces
+  one entry. The author comes from the stored `Origin` and never from the text.
+  The frame is read only for a message with no origin (memory and notes
+  context, a `[loom] ` rule or heartbeat, an advisor frame, a job notice).
+  Reasoning blocks and images do not exist in a `Record`.
+- `insight/sent`: `of_text(text)` is the one function that reduces a
+  human-origin message to `Words(part the person sent)` or `AskAnswer`. An
+  answer to an ask (`attention_answer.is_prompt`) has no words. A skill command
+  keeps only the lines before the first `Skill instructions from ` line. Render
+  and the claim check both call it.
+- `insight/mask`: `text(policy, s)` masks vendor-prefixed keys, a value after a
+  credential word, PEM blocks, 32-character runs with digits (not a UUID, not a
+  40-character git commit), emails, private IPv4 ranges, private suffixes and
+  the host labels the `Policy` names (never hard-coded). It masks before the
+  clip.
+- `insight/render`: `parts(records, covered, policy)` returns `Part`s of
+  `Rendered` records with request-local ids (`r1`, restarting in each part), the
+  `Label` from the origin, clipped and masked text, `claimable` (the sent part
+  of a person's message, or the agent's prose) and `before` (the nearest agent
+  prose before a person's message, with its entry id). A part closes before a
+  record that would pass 13,000 characters, and before a person's message once
+  it holds 6,000. `line`, `label_words` and `clip` are the pieces a request
+  uses.
+- `insight/repeat`: the repeated-paragraph rule. Units are paragraphs and list
+  items of 40 or more normalized characters. It applies only to the agent's
+  text, saved notes, sub-agent reports and messages with no origin. It never
+  applies to another tool result or to a person's message. The seen set is exact
+  text and is rebuilt from the lineage.
+- `insight/fact`: `Fact`, `Claim`, `Kind`, `Basis`, `Rel`, `Link`, `Says`
+  (`Says(text, why)` or `Withheld(author)`), `Author`, `Act`, `Accepts`.
+- `insight/answer`: the model's answers, kept as strings, never stored:
+  `parse_extract`, `parse_brief`, `extract_of_json`, `brief_of_json`. They are
+  total, skip and count malformed items, and refuse an answer of the wrong
+  shape.
+- `insight/validate`: `extract(answer, part, context)` gives `Validated(facts,
+  claims, drops)`. It enforces the section 4.3 rules and sets the basis from
+  the records. `cited` is the citation repair. `drops.Drops` has one counter for
+  each reason.
+- `insight/state`: `work_out(facts, lineage)` gives `Derived(fact, Standing)`
+  with `Current`, `Closed(rel, by)` and `ClaimedClosed(rel, by)`. A link closes a
+  blocker or caveat only when the newer fact's basis is a tool result.
+  `shown_for_request` picks the newest 60 open blockers and caveats and the
+  newest 15 other live facts, `not_rechecked` keeps "not rechecked since", and
+  `counts(records)` counts failed responses and a bare "continue" straight after
+  one.
+- `insight/prompt`: `extraction(part, earlier, policy)` and `brief(facts, lines,
+  policy)`. The brief request takes `Derived` facts only, so it has no slot for
+  a claim or a person's message, and it skips a fact whose words were withheld.
+- `insight/brief`: `check(answer, facts, names, at, records)` checks every
+  line, applies the line limit, then `open_rows` adds a row for each open
+  blocker or caveat that no line cites. `changed(line, facts)` is "changed
+  since". `line_limit` is 11 plus one per 25 records, from 14 to 32.
+- `insight/progress` (`Progress`, `Cursor`, `Gap`, `Spend`) and `insight/codec`
+  (`*_to_json`, `*_of_json`, `*_to_string`, `*_of_string` for fact, claim,
+  progress, spend and brief) hold the stored cells. Every decoder is total, each
+  cell carries `v: 1`, an unknown version is refused, and a decoder keeps the
+  invariants validation set (one to four cites, no forward link).
+
+Invariants worth keeping when this changes:
+
+- Only a `Person` label, from a human origin, can support a claim, and the quote
+  is checked against `sent.of_text`. Do not read the origin anywhere else.
+- A blocker or caveat that trips the person-decision check is kept and withheld.
+  It is never dropped, and a brief request never carries it.
+- A claim-based link never closes a blocker or caveat.
+- A brief row for an open blocker or caveat is added by code after the line
+  limit, so no dropped or cut line can hide one.
+- `insight_support` is a test helper with no `_test` suffix. The Erlang-only
+  suite is `insight_entry_test`.
+
 ## Deep Docs
 
 - `docs/adr/013-tui-effects-as-values.md`: why the lane's effects are
@@ -988,6 +1074,8 @@ a queued mutation and a correlated automatic read refusal in both hosts.
 - `docs/architecture/web-view.md`: the web host that drives it.
 - `docs/design-notes/step-extraction.md`: how the step moved here, the
   field split, the facts, and the rulings on the host's loop.
+- `docs/design-notes/session-insights.md`: the design the `insight` modules
+  implement (slice 1), with its trial evidence and the test it must pass.
 - `docs/architecture/delivery.md`: how both hosts deliver traffic to the
   lane and wake for `next_due`, traced from the socket to the screen.
 - `docs/client-protocol.md`: the protocol the lane speaks.
