@@ -33,9 +33,13 @@
 ////
 //// The gateway is not part of a `Held`. The route and the gateway that sends
 //// must be built from one catalogue value, as `insight_route` says, and nothing
-//// here checks that. `send` also does not add to the prompt: the adapter
-//// frames the messages, and the reservation covers that framing with its fixed
-//// allowance.
+//// here checks that. `send` adds nothing to the prompt. The adapter frames
+//// the messages, and the reservation's fixed allowance covers that framing
+//// only when the gateway has no prose profile. A profile can add up to 65,536
+//// bytes of system text that no reservation counts (protocol-change/135,
+//// section 9), so the machine must send through a gateway that has none.
+////
+//// A `Held` can be sent more than once. The machine must send each one once.
 ////
 //// Nothing here adds a number up, reads a key or names a model or provider.
 
