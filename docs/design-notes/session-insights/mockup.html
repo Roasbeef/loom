@@ -82,25 +82,26 @@ summary{cursor:pointer;font-size:12.5px;color:var(--quiet)}
     <div class="where">
       <h2>Where it stands</h2>
       <div class="row"><p>The gateway retry fix is on an open pull request. Hosted CI passed on the head before the last rebase. It has not run on the current head.</p></div>
-      <div class="row"><p>The retry limit is still undecided. The agent is waiting for your answer.</p></div>
+      <div class="row"><p>The retry limit is still undecided.</p></div>
     </div>
     <p class="q"><a href="#">1 item needs you, shown above the tabs</a></p>
 
     <h2>Since you last looked <span class="n">3</span><button>Mark caught up</button></h2>
     <div class="row"><p>Caveat: the timeout path has only a scripted test. It has not run against a live provider.</p></div>
-    <div class="row"><p>You chose to keep the existing public interface.</p></div>
+    <div class="row"><p>You answered that the public interface should stay.</p></div>
     <div class="row"><p>The earlier "no race" finding was withdrawn. A second caller could see a closed socket.</p></div>
 
-    <h2>You decided <span class="n">2</span></h2>
+        <h2>You decided <span class="n">3</span></h2>
+    <div class="row"><p>You answered an ask.</p><blockquote><b>Question:</b> "Keep the public interface?"<br><b>Answer:</b> "Yes"</blockquote></div>
     <div class="row">
       <p>You asked the agent to fix the retry bug from start to finish.</p>
-      <blockquote><b>You wrote:</b> "ok yeah let's fix this, taking it all the way"</blockquote>
+      <blockquote><b>From your message:</b> "ok yeah let's fix this, taking it all the way"</blockquote>
       <div class="act"><button>Open message</button><span class="marks" role="group" aria-label="Mark this line"><button aria-pressed="true">Useful</button><button aria-pressed="false">Noise</button><button aria-pressed="false">Wrong</button></span></div>
     </div>
     <div class="row">
       <p>You limited the change to the gateway.</p>
-      <blockquote><b>You wrote:</b> "do 1 and 2"<br><b>The agent had proposed:</b> "1. Wait for the advised delay. 2. Add a retry test."</blockquote>
-      <span class="check">Check this: your message may not say this</span>
+      <blockquote><b>From your message:</b> "do 1 and 2"<br><b>The agent had proposed:</b> "1. Wait for the advised delay. 2. Add a retry test."</blockquote>
+      <span class="check">Check this: the message may not say this</span>
       <div class="act"><button>Open message</button><span class="marks" role="group" aria-label="Mark this line"><button aria-pressed="false">Useful</button><button aria-pressed="false">Noise</button><button aria-pressed="false">Wrong</button></span></div>
     </div>
 
@@ -140,25 +141,26 @@ summary{cursor:pointer;font-size:12.5px;color:var(--quiet)}
     <div class="where">
       <h2>Where it stands</h2>
       <div class="row"><p>The gateway retry fix is on an open pull request. Hosted CI passed on the head before the last rebase. It has not run on the current head.</p></div>
-      <div class="row"><p>The retry limit is still undecided. The agent is waiting for your answer.</p></div>
+      <div class="row"><p>The retry limit is still undecided.</p></div>
     </div>
-    <h2>Needs you <span class="n">1</span></h2>
-    <div class="row"><p>Ask · Which retry limit should the gateway use?</p><div class="act"><button>Answer</button></div></div>
+        <p class="q"><a href="#">1 item needs you, shown below the tabs</a></p>
     <h2>Since you last looked <span class="n">3</span><button>Mark Caught Up</button></h2>
     <div class="row"><p>Caveat: the timeout path has only a scripted test. It has not run against a live provider.</p></div>
-    <div class="row"><p>You chose to keep the existing public interface.</p></div>
+    <div class="row"><p>You answered that the public interface should stay.</p></div>
     <div class="row"><p>The earlier "no race" finding was withdrawn. A second caller could see a closed socket.</p></div>
-    <h2>You decided <span class="n">2</span></h2>
-    <div class="row"><p>You asked the agent to fix the retry bug from start to finish.</p><blockquote><b>You wrote:</b> "ok yeah let's fix this, taking it all the way"</blockquote></div>
-    <div class="row"><p>You limited the change to the gateway.</p><blockquote><b>You wrote:</b> "do 1 and 2"<br><b>The agent had proposed:</b> "1. Wait for the advised delay. 2. Add a retry test."</blockquote><span class="check">Check this: your message may not say this</span></div>
+        <h2>You decided <span class="n">3</span></h2>
+    <div class="row"><p>You answered an ask.</p><blockquote><b>Question:</b> "Keep the public interface?"<br><b>Answer:</b> "Yes"</blockquote></div>
+    <div class="row"><p>You asked the agent to fix the retry bug from start to finish.</p><blockquote><b>From your message:</b> "ok yeah let's fix this, taking it all the way"</blockquote></div>
+    <div class="row"><p>You limited the change to the gateway.</p><blockquote><b>From your message:</b> "do 1 and 2"<br><b>The agent had proposed:</b> "1. Wait for the advised delay. 2. Add a retry test."</blockquote><span class="check">Check this: the message may not say this</span></div>
     <details class="fold" open><summary>The agent decided (1)</summary><div class="row"><p>It kept raw error labels and added a separate namespaced label.</p><p class="why">Reason: callers already match the raw labels.</p></div></details>
     <details class="fold"><summary>Results (1)</summary></details>
     <details class="fold" open><summary>Open or untested (2)</summary><div class="row"><p>The retry path has not been tested against a live provider.</p></div><div class="row"><p>One CI failure also happens on main. Its cause is unknown.</p></div></details>
     <details class="fold"><summary>What changed (1)</summary></details>
     <details class="fold" open><summary>Counted by Loom</summary><div class="row"><p>69 model responses failed. You had to say "continue" after 11 of them.</p></div></details>
     <details class="fold"><summary>Settled (6)</summary></details>
-    <details class="fold"><summary>All saved facts (114)</summary></details>
+        <details class="fold"><summary>All saved facts (114)</summary></details>
   </div>
+  <div class="rail"><b>Needs you · 1</b><div class="q">Ask · Which retry limit should the gateway use?</div></div>
 </section>
 
 <p class="cap" style="margin-top:28px">Both apps: what the tab says when there are no insights</p>
@@ -166,25 +168,26 @@ summary{cursor:pointer;font-size:12.5px;color:var(--quiet)}
   <div class="row"><p><b>No summary model is set.</b></p><p class="q">Route <code>summarize</code> to a model to use Insights. Loom won't send this session to another model instead.</p></div>
   <div class="row"><p><b>Insights are off for this session.</b></p><p class="q">Nothing from this session is sent for insights.</p><div class="act"><button>Turn on</button></div></div>
   <div class="row"><p><b>This older session hasn't been read.</b></p><p class="q">Catching up would send about 170,000 tokens to gpt-6-luna.</p><div class="act"><button>Catch up now</button></div></div>
-  <div class="row"><p><b>This session reached its limit.</b></p><p class="q">These insights cover up to Nov 13, 18:20. There are 212 newer records.</p></div>
+  <div class="row"><p><b>Where it stood on Nov 13, 18:20</b></p><p class="q">This session reached its limit, so 212 newer records are not covered. Continuing could send about 90,000 more tokens to gpt-6-luna.</p><div class="act"><button>Continue</button></div></div>
+    <div class="row"><p><b>You decided</b></p><p class="q">No message in this session can be used to show what you decided. Requests sent through a project reach it as outside messages.</p></div>
   <div class="row"><p><b>Part of this session couldn't be read.</b></p><p class="q">10:05 to 10:20 is missing from these insights.</p><div class="act"><button>Try again</button></div></div>
 </div></section>
 </div>
 
 <div class="phonebox">
-<p class="cap">Web on a phone</p>
+<p class="cap">Web on a phone: Insights opens as a full-height sheet, with the rail's bar above the dock</p>
 <section class="phone" aria-label="Phone">
-  <div class="rail"><b>Needs you · 1</b><div class="q">Ask · Which retry limit should the gateway use?</div></div>
-  <div class="tabs"><span class="on">Insights</span><span>Strands</span><span>Changes</span><span>Session</span><span>Trace</span><span>Notes</span><span>Evolution</span></div>
+    <div class="tabs"><b>Insights</b><button style="margin-left:auto">Close</button></div>
   <div class="body">
     <div class="fresh"><span>Covers up to 14:20 · 14 newer records</span><button aria-label="Insights menu">Menu</button></div>
     <div class="where"><h2>Where it stands</h2><div class="row"><p>The gateway retry fix is on an open pull request. Hosted CI has not run on the current head.</p></div></div>
     <h2>Since you last looked <span class="n">3</span><button>Mark caught up</button></h2>
     <div class="row"><p>Caveat: the timeout path has only a scripted test.</p></div>
-    <h2>You decided <span class="n">2</span></h2>
-    <div class="row"><p>You limited the change to the gateway.</p><blockquote><b>You wrote:</b> "do 1 and 2"</blockquote><span class="check">Check this: your message may not say this</span><details><summary>Sources</summary><ul class="src"><li><b>You</b> · 10:12<br><button>Open in transcript</button></li></ul></details></div>
-    <details class="fold"><summary>Open or untested (2)</summary></details>
+        <h2>You decided <span class="n">3</span></h2>
+    <div class="row"><p>You limited the change to the gateway.</p><blockquote><b>From your message:</b> "do 1 and 2"</blockquote><span class="check">Check this: the message may not say this</span><details><summary>Sources</summary><ul class="src"><li><b>You</b> · 10:12<br><button>Open in transcript</button></li></ul></details></div>
+        <details class="fold"><summary>Open or untested (2)</summary></details>
   </div>
+  <div class="rail"><b>1 needs you</b> · <span class="q">3 finds and failures</span></div>
 </section>
 </div>
 

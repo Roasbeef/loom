@@ -1,8 +1,10 @@
 # Insight triage: a cheap model that labels what the inbox lifts
 
 Status: **replaced on 2026-11-30 by [session-insights.md](session-insights.md).**
-It was a proposal, and no product code was built from it. Slice 0's developer
-script exists, and the owner never marked its label sheet. The sheet's 240 rows
+It was a proposal, and no user-facing feature was built from it. Slice 0's
+offline test was built: the modules in `packages/client/src/client/insight/`,
+their tests and the script `insight_slice0`. Nothing in the daemon calls them,
+and the owner never marked the label sheet. The sheet's 240 rows
 are 152 failures and 88 sub-agent results, so no order of them can show a
 decision, a milestone or a caveat. The rest of this note is kept as a record.
 

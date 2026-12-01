@@ -42,18 +42,20 @@ never mentioned the timeline. **Keep this section until insights ship.**
   is a small trial with a model judge that missed two misleading lines. Section
   2 of the note has the limits, and section 10 has the test that must pass
   before insights are on by default.
-- **The main risk** is crediting a person with an agent's choice. Each claim
-  about a person is its own record with the message's quote. Code checks the
-  origin and the quote, and the brief cannot reword it.
+- **The main risk** is crediting a person with something they did not decide.
+  A human origin is not enough: Loom adds the skill document to a skill command
+  and the agent's question to an ask answer. Claims use only the part the
+  person sent, answers are built from stored records, and no other text in the
+  view may say what a person decided.
 - **Jev** checks one claim against one message. It is opt-in, runs in shadow
   first, and can only add a "check this" mark. It does not choose what to reread
   or close anything.
 
-**Next, in order.** Review and merge the shared Jev client (`jev/shared-client`,
-#1420 items 1 to 4). Build slice 1 (pure code) and slice 0 (port the trial, then
+**Next, in order.** Build slice 1 (pure code) and slice 0 (port the trial, then
 test it) side by side. Then build the daemon (slice 2, with its protocol
-change), and the Insights tab on both apps together (slice 3). Section 12 lists
-what the owner decides.
+change), and the Insights tab on both apps together (slice 3). The shared Jev
+client (`jev/shared-client`, #1420 items 1 to 4) has to land before slice 4, and
+its review can start at any time. Section 12 lists what the owner decides.
 
 **A related bug.** loom-desktop's transcript can still go blank during a long
 live session. Its PR #11 did not fix that. A branch there,

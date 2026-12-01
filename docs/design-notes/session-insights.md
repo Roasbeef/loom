@@ -66,6 +66,10 @@ those two sessions were:
 | **v2 without Jev** | **15 / 6 / 2** | **9** | **0** | **2 of 2** |
 | v2 with a Jev-chosen reread and repair | 17 / 5 / 1 | 9 | 0 | 2 of 2 |
 
+The pass mark was set for v2 with Jev. On the judge's scores that version met
+it. On the author's check below, it did not: the mark required no false lines,
+and its brief contained one.
+
 What the trial does and does not show:
 
 - **It is small.** There were two test sessions, one run of each version, one
@@ -100,8 +104,11 @@ the owner.
   scored at least 0.74 and 12 false ones at most 0.55. Flagging scores below
   0.70 caught all 12 and no true claim. The test cost about $0.001.
 - The author wrote and labelled those 28 claims, so the result shows that the
-  question works, not how well it will work on real ones. Section 10 tests that
-  on claims the pipeline produces.
+  question works, not how well it will work on real ones. Most of the 12 false
+  claims name something the message does not mention at all. Few are the harder
+  kind, a limit added to a real request. The test also gave Jev the agent
+  message just before the owner's, not a record the model picked. Slice 4 tests
+  claims the pipeline produces.
 
 ## 3. The decisions
 
@@ -110,12 +117,14 @@ the owner.
    links. A model never rewrites the record.
 2. **A claim about a person is its own record.** It says one thing that one
    person asked for, chose, approved, limited, ruled out or corrected. It names
-   the message and quotes it. It is never joined to what the agent chose.
+   the message and quotes words that the person sent, not words the harness
+   added. Answers to asks are built by code from the stored answer. No other
+   text in the view may say what a person decided.
 3. **Code checks what code can check:** that the cited records exist, that the
    quote is in the cited record, who sent a message, how many responses failed,
    and exit codes. No model writes a count.
-4. **A brief is a view of the facts.** Every line cites them. The model cannot
-   add a row to "You decided". Code builds that section from the stored claims.
+4. **A brief is a view of the facts.** Every line cites them. The brief request
+   gets no messages from people and no claims. Code builds "You decided".
 5. **Both apps read the same stored result.** The daemon makes it once. Neither
    app runs a model or works out state for itself.
 6. **`summarize` only, with no fallback.** Reading a page never starts a request.
@@ -134,8 +143,9 @@ flowchart LR
   F --> S[Work out state: code]
   S --> B[Write brief: summarize model]
   B --> K[Check lines: code]
+  F -->|claims, by code| O
   F -.->|opt-in, single claims| J[Jev]
-  K --> O[(Brief)]
+  K --> O[(View)]
   J -.->|check this| O
   O --> W[Web: Insights tab]
   O --> D[Desktop: Insights tab]
@@ -148,18 +158,38 @@ from its leaf, as `session_view/timeline` does, so records on an abandoned
 branch are never read. It renders each record with a short id that is used only
 inside that request, the time, and a label for who wrote it.
 
-- **The label comes from the stored `Origin` and not from the text.** Only a
-  message whose origin is a human principal is labelled as a person. Messages
-  from a strand, a peer, a trigger, a hook or the harness get their own labels.
-  A message with no origin, as in older histories, is labelled "unknown" and
-  cannot support a claim about a person.
+- **The label comes from the stored `Origin` and not from the text.** `Origin`
+  is a human principal, a peer session, a strand, an outside trigger, or absent.
+  Hooks, schedules, notices and old histories all have no origin, so they share
+  the label "harness or unknown". Only a human origin can support a claim.
+- **A human origin does not mean a person typed all of it,** so each message is
+  reduced to the part that the person sent. One pure function does this, and
+  both the rendering and the quote check use it:
+  - *An answer to an ask* holds the agent's question and the label of the chosen
+    option (`core/attention_answer`). It gives the model no text that can
+    support a claim. Code makes its row from the stored ask record: the
+    question, the answer, and who answered. Without that record there is no row.
+  - *A skill command* is stored as the command, its arguments and the whole
+    skill document (`host/skill`, `expand`). Only the text before the first
+    "Skill instructions from" line counts. The cut can only remove words. Someone
+    who types that line loses the text after it.
+  - *Anything else* counts in full, and that has limits. Text pasted into a
+    message, an editor's context in an ACP prompt, and a script's text in `loom
+    run -p` or Harbor all arrive under the account that sent them. Nothing
+    stored tells them apart. Rows therefore say "From your message" with the
+    quote, and not "you typed".
 - **Reasoning is never rendered.** Injected memory notes, skill text, file
   contents and heartbeats are left out. The agent's answers, its own notes, its
   todo changes, its asks, sub-agent reports and advisor messages are kept nearly
   whole. Tool results are clipped, and errors less so.
-- **Notes replayed inside a later record are labelled as possibly old.** In the
-  trial, a sub-agent's old note arrived with a later report and made a fixed
-  fault look open.
+- **Repeated text is marked as old.** A paragraph or list item of 40 characters
+  or more that also appears in an earlier record on the lineage is replaced by
+  "[repeated from record N]" with that record's id, or by its time when it is
+  in an earlier part. The comparison uses the masked text with its whitespace
+  normalized. In the trial, a sub-agent's old note came back in a later report
+  and made a fixed fault look open. Todo lists and asks repeat text in the same
+  way. A copy whose words were changed is not caught, so the prompt also says
+  that a note can be older than the record that carries it.
 - **Secret-shaped strings, email addresses and private host names are masked**
   before the prompt is built. Masking reduces the exposure and does not remove
   it. Section 7 says what still leaves the machine.
@@ -169,10 +199,12 @@ once it holds 6,000. These are the trial's values.
 
 ### 4.2 Extract
 
-For each part, one request carries the rendered records and up to 45 earlier
-facts. Those are the facts that no link has settled, replaced or corrected, up to
-30 of them from the decisions, blockers, caveats and progress, then the newest
-of the rest. The answer holds two lists.
+For each part, one request carries the rendered records and earlier facts that
+are still current: the newest 60 blockers and caveats, then the newest 15 of the
+rest. A link can only point to a fact the request showed, so an older open fact
+could stay open after it was fixed. Once a fact is no longer shown to the model,
+the view marks it "not rechecked since" with the time. The answer holds two
+lists.
 
 **Facts.** Each has:
 
@@ -184,9 +216,10 @@ of the rest. The answer holds two lists.
 - one to four cited records, and a quote copied from one of them;
 - links to earlier facts: `resolves`, `replaces` or `corrects`.
 
-A decision here is one the agent made. `caveat` covers what was not tested, weak
-evidence, an accepted risk, an unexplained failure, or a question left for a
-person. Missing caveats were version 1's main fault.
+A decision here is one the agent made. A fact may not say what a person asked
+for, chose, approved or limited. That belongs in a claim. `caveat` covers what
+was not tested, weak evidence, an accepted risk, an unexplained failure, or a
+question left for a person. Missing caveats were version 1's main fault.
 
 **Claims about people.** Each has:
 
@@ -195,8 +228,8 @@ person. Missing caveats were version 1's main fault.
   agent did;
 - the message it cites, and a quote copied from that message;
 - `accepts`, only when the message accepts something the agent proposed ("do 1
-  and 2", or an answer to an ask). It names the agent's record and quotes the
-  accepted proposal.
+  and 2"). It quotes the proposal, which has to be in the nearest agent message
+  before it on the lineage. The model does not choose which record.
 
 This is a change from version 2, which stored a decision with a `by` field and
 let the brief reword it. That is how the "other retries" error got through.
@@ -209,22 +242,28 @@ Code applies these rules, and nothing that fails one is stored:
 - the quote, with whitespace normalized, is in a cited record. When it is in
   exactly one other record of the part, code adds that record to the citation.
   Otherwise the fact or claim is dropped and counted;
-- a claim's message has a human origin, and its quote is in that message. The
-  daemon records which principal sent it, and the model does not choose;
-- an `accepts` record is an agent record from before the message, and its quote
-  is in that record;
+- a claim's message has a human origin, and its quote is in the part that
+  section 4.1 keeps. The daemon records which principal sent it, and the model
+  does not choose;
+- an `accepts` quote is in the nearest agent message before the claim's message;
+- **no fact says what a person decided.** Code drops a fact that has both a word
+  for a person (owner, user, human, operator, you, or a principal's name in the
+  session) and a decision word (asked, wanted, told, chose, decided, approved,
+  authorized, allowed, required, limited, ruled out, directed, and their other
+  forms). The check is strict and not complete. It also drops some harmless
+  lines, such as "the page the user requested". Section 10 counts both kinds of
+  error;
 - a link points to a fact that the request showed, and cannot point forward.
 
-In the trial about 4% of extracted facts had a quote that did not match its
-record. Version 2 kept them, and this design drops them. The test in section 10
-therefore has to measure what that loses.
+All quotes are compared with the masked and clipped text that the request
+carried. In the trial 9 of 193 first-pass facts on the test sessions (4.7%) had
+a quote that did not match its record. Version 2 kept them, and this design
+drops them. The test in section 10 therefore has to measure what that loses.
 
 A quote that matches proves that the record exists and holds those words. It
-does not prove that the claim is right. A message can also hold pasted text. The
-daemon knows that a person sent it, but not which words are theirs. The prompt
-says that pasted text belongs to its author. In the trial an early draft took
-the author of a pasted announcement for the owner. So every claim is drawn with
-its quote beside it.
+does not prove that the claim is right, or that the person wrote the words
+themselves. In the trial, an early draft took the author of a pasted
+announcement for the owner. So every claim is drawn with its quote beside it.
 
 An answer that is not valid JSON in the expected shape is asked for once more.
 A second failure is stored as a gap over that part's records, which the view
@@ -240,9 +279,13 @@ earlier state without deleting anything.
 
 Two kinds of fact need care:
 
-- **Links are model output.** A wrong `resolves` could hide a live problem. A
-  blocker or caveat settled by a model's link moves to a "Settled" group with
-  both facts and their sources, and stays one press away. It is not removed.
+- **Links are model output.** A wrong `resolves` could hide a live problem, so a
+  link moves a blocker or caveat to "Settled" only when the newer fact's basis
+  is `result`. When it is `claim`, the row stays under "Open or untested" and
+  says "The agent says this is settled", with the newer fact beside it. Settled
+  rows keep both facts and their sources, one press away. `replaces` and
+  `corrects` have the same effect on state. The view words them differently.
+  For a blocker or caveat, both follow the same basis rule.
   Nothing in this design closes an approval, an ask or a stuck strand. Those are
   registers, and they close when a person or the harness closes them.
 - **The harness counts failed responses.** It counts the assistant messages on
@@ -254,30 +297,36 @@ Two kinds of fact need care:
 
 ### 4.5 Write the brief
 
-A brief request carries the facts with their states, the claims with their ids,
-and the latest messages from people, clipped. It returns five lists of lines:
+A brief request carries the facts with their states and nothing else. It gets
+no claims and no messages from people, because those are how "without changing
+other retries" got into a line about the owner. Version 2 did give the brief the
+owner's messages, and got the person who decided right for 9 of 9 facts. The
+claims have to do as well without that, and section 10 tests it. The brief
+returns five lists of lines:
 
 1. **Where it stands**, at most three lines;
 2. **The agent's decisions**, with reasons;
 3. **Results**, with their evidence and limits;
-4. **Open or untested**;
+4. **Open or untested**. A question left for a person is worded as the question;
 5. **What changed**: claims corrected or withdrawn, problems found and fixed,
    and changes of direction.
 
-It also returns the claim ids to show first. It does not return their words.
+Code checks every line and leaves out, and counts, any line that fails:
 
-Code then checks every line. It cites at least one stored fact, its ids exist,
-and no line in "Open or untested" rests only on facts that a later fact settled.
-A line that says what a person wanted, chose or approved belongs in "You
-decided", so a line that mentions the owner or the user must cite a claim. A
-line that fails a check is left out and counted. The word check catches the
-usual wordings and not every one, so the prompt says the same thing and the test
-counts what gets through.
+- it cites at least one stored fact, and every id exists;
+- a line in "Open or untested" cites at least one fact that is still open;
+- it passes the check on what a person decided (section 4.3), so it cannot say
+  what a person wanted, chose or approved **even when it cites a source**.
 
-Two rules from the trial are in both prompts. **A missing fact is not evidence**:
-a line may not say that something was not tested, recorded or approved unless a
-fact or a message says so. **A result names what it ran on**: a check on one
-commit may not be worded as if it covered a later one.
+"You decided" is built by code from the claims and the stored ask answers,
+newest first, with no limit a model can set. Whether a person has to act comes
+from the registers, in "Needs you", and not from a line.
+
+Two rules from the trial are in both prompts. **A missing fact is not
+evidence**: a fact or a line may not say that something was not tested, recorded
+or approved unless a source says so. The source is a record when saving facts,
+and a fact when writing the brief. **A result names what it ran on**: a check on
+one commit may not be worded as if it covered a later one.
 
 The brief has at most 14 lines for a short session and 32 for a long one
 (version 2's limits, 11 plus one per 25 records). The line whose absence would
@@ -287,65 +336,100 @@ the view shows the facts grouped by kind.
 
 ### 4.6 When it runs, and what it costs
 
-`client/insight` is one state machine per resident session, built on
+`client/session_insight` is one state machine per resident session, built on
 `weft/state_machine`, with pacing as a pure function in its own module, as
-`client/blocksummary` has `blocksummarybook`.
+`client/blocksummary` has `blocksummarybook`. (`client/insight/*` is the code
+for insight triage's slice 0 and its offline test. It has no production caller,
+and section 11 removes it.)
 
-- **Extraction** runs when a part is full, or when an operation settles and at
-  least 1,500 new rendered characters wait. The writer's commit hints can be
-  lost, so a settled operation and a session open both compare the stored cursor
-  with the leaf.
+- **Extraction** runs when a part is full. It also runs on a shorter last part,
+  once the session has been idle for 60 seconds with at least 1,500 characters
+  waiting. Each request carries about 3,500 tokens of instructions and earlier
+  facts whatever its size, so many small parts cost far more than a few full
+  ones. The writer's commit hints can be lost, so a settled operation and a
+  session open both compare the stored cursor with the leaf.
+- **After a rewind**, the cursor moves back to the newest covered record that is
+  still on the lineage. Facts off the lineage stay stored and still count
+  towards the limits in section 5.
 - **The brief** is rewritten when the session has been idle for 60 seconds and
-  there are new facts, and at most once every 10 minutes. State from the links
-  and the harness's counts is current between briefs, because code works it out.
+  has new facts, at most once every 30 minutes. Between briefs, code still
+  updates the state from links and the harness's counts. A brief line whose
+  facts' state has changed since it was written is marked "changed since".
 - **One request at a time per session, and two per daemon.** Extraction comes
   before briefs. A failed request backs off.
-- **Spend is counted before each request is sent,** in the session's own store,
-  so a crash cannot reset it. Each request also writes its usage row with
-  `auxiliary.record_request`, with the phase `insight_extract` or
-  `insight_brief`.
 
 Version 2 without Jev used 173,000 input tokens for a one-day session with 792
-rendered records, and 244,000 for a two-week session with 926. Output was
-11,000 and 16,000. That trial wrote the brief once. Rewriting it costs up to
-about 12,000 input tokens each time for the longer session, so a session that
-goes idle often costs more. The daemon therefore stops at 400,000 input tokens
-and 40 briefs per session, and at 3,000,000 input tokens per day across all
-sessions. These are first values for slice 2 to replace. A session that reaches
-a limit keeps what it has, and the view says which limit and how much of the
-session it covers.
+rendered records, and 244,000 for a two-week session with 926. Output was 11,000
+and 16,000 tokens. Each wrote its brief once. A brief can cost up to about
+12,000 input tokens for the longer session. The running daemon will cost more
+than the trial, because it also extracts short last parts and rewrites briefs.
+
+**One budget covers every attempt.** It counts input and output tokens,
+including the second request for bad JSON, retries along the role's chain, and
+"Catch up now". Before each attempt, the machine reserves the most it can use:
+its input, plus its output cap. The reservation goes in the session's own store
+first, so a crash cannot reset it, and a crash at any point can only overcount.
+Afterwards it is replaced by the reported usage, or kept if none was reported. A
+request that would not fit is not sent. The request must run one attempt at a
+time and report each one, because a chain the machine cannot see cannot be
+bounded. Slice 2 has to show that the gateway allows it, or else pin one entry
+as `blocksummary.route` does. Each request also writes its usage row with
+`auxiliary.record_request`, under `insight_extract` or `insight_brief`.
+
+A session starts with 600,000 tokens: 450,000 for extraction and 150,000 for
+briefs. These are first values for slice 2 to replace. When the extraction
+budget runs out, the view must not present old state as current:
+
+- "Where it stands" is renamed "Where it stood on" with the date it covers, and
+  the header says how many newer records it does not cover;
+- the owner can add another 600,000 tokens from that header, with the estimate
+  shown first. Extraction then continues from where it stopped, in order. It
+  does not skip ahead, because a fact cannot settle one that was never read.
 
 ## 5. Where it is stored
 
 | What | Where | Why |
 |---|---|---|
-| Facts and claims: `insight/fact/<n>`, `insight/claim/<n>` | the session's store, reserved cells | They go with the session and its history. |
-| Cursor, spend and gaps: `insight/state` | the session's store | One transaction writes a part's facts, its claims and the cursor, so a crash cannot repeat or skip a part. Spend is written before the request. |
+| Facts and claims: `insight/fact/<n>`, `insight/claim/<n>`, with `<n>` zero-padded | the session's store, reserved cells | They go with the session and its history. Register keys sort as strings. |
+| Cursor and gaps: `insight/state` | the session's store | One batch (`edit_reserved_facts`) writes a part's facts, its claims and the cursor, so a crash cannot store half a part or skip one. |
+| Spend: `insight/spend` | the session's store | It is written before each attempt, in its own commit. The spend, the part and the usage row are three commits. A crash between them can repeat a request, which the spend already counts. It cannot store a part twice. |
 | The current brief: `insight/brief` | the session's store | It names the last fact it was written from, which gives its age. |
-| A copy of the view, at most 64 KB | the catalogue, a new table | The daemon never opens a saved session to answer a read ([122](../../protocol-change/122-attention-catalogue-summary.md)). The owner's main need is to read sessions that are not running. |
-| Caught-up marks: principal, session, fact number | the catalogue, a new table | Both apps share them, and each person has their own. |
+| A copy for saved sessions, at most 64 KB | the catalogue, a new table | The daemon never opens a saved session to answer a read ([122](../../protocol-change/122-attention-catalogue-summary.md)). The owner's main need is to read sessions that are not running. |
+| Line marks (Useful, Noise, Wrong): principal, session, line, mark | the catalogue, a new table | They are evidence about the output and not part of the session's record. |
+| From slice 5, caught-up marks: principal, session, fact number | the catalogue, a new table | Both apps share them, and each person has their own. |
 
 - `insight/` joins `reserved_fact_key` in `runtime/api`. The model's fact tools
   can neither read nor write it. Nothing in it is ever sent to the session's
   agents or to another session, so what the model wrote cannot return as an
   instruction. It is not under `client/`, so transcript captures do not carry it.
-- The catalogue copy can be rebuilt. It is rewritten after each change and again
-  when a session opens, as the attention summary is. The session's store is the
-  record.
-- A session keeps at most 1,000 facts and 400 claims. At that limit extraction
-  stops and says so. Nothing is evicted, because a removed fact could change
-  another fact's state.
-- Deleting a session deletes its copy and marks, and the cells go with its
-  store. Moving a session has to carry the cells. The protocol change must say
-  what a fork does. The recommended rule is that a fork starts with no insight
-  cells, because the copied facts' entry ids and budgets belong to the source.
-  It can then run its own backfill.
+- **The copy holds** the brief, the claims and their quotes, the open facts,
+  the harness's counts, coverage and status. When these do not fit, the oldest
+  claims go first, then the oldest open facts. The copy says how many are left
+  out. Settled facts and older facts need the session to be open, and the tab
+  says so. The copy is written with each brief, when coverage or a check
+  changes, and when a session opens. Like 122's summary, it is written after the
+  store commits, so it can be behind until the next write. It can always be
+  rebuilt, and the session's store is the record.
+- **Reading cells.** A session keeps at most 1,000 facts and 400 claims,
+  including those off the lineage after a rewind. That is more than one metadata
+  snapshot holds (1,024 cells), so code reads them in pages of at most 100
+  (`KeyPage`). It cannot capture the whole prefix at once. At either limit
+  extraction stops and says so. Nothing is evicted, because a removed fact could
+  change another fact's state.
+- **Deleting a session** deletes its copy and marks, one statement per table,
+  beside the others in the delete path. The cells go with its store. **Moving
+  one** carries the cells. The copy is rebuilt on the new host, but the line
+  and caught-up marks do not travel, and the protocol change says so. **A fork
+  command** makes a strand in the same session, so it needs no rule until
+  strands other than `main` are covered.
 
 ## 6. The read
 
 `sessions.insights` takes a session and returns the view, with an optional fact
-cursor for older facts. It needs a new protocol change, the next free number
-(135 on this tree), and the next catalogue version (25). It returns:
+cursor for older facts. It needs a new protocol change and a new catalogue
+version. It takes the next free number of each when it lands:
+[setup-wizard.md](setup-wizard.md) also proposes protocol change 135. It
+returns:
 
 ```json
 {"insights": {
@@ -354,12 +438,15 @@ cursor for older facts. It needs a new protocol change, the next free number
   "newer_records": 14,
   "brief": {"at": 1790000000000, "through": "f114", "where": [], "agent_decisions": [],
             "results": [], "open": [], "changes": []},
+  "answers": [{"ask": "ask-0123456789", "principal": "…", "name": "Alice",
+               "question": "…", "answer": "…"}],
   "claims": [{"id": "c7", "principal": "…", "name": "Alice", "act": "approved",
               "text": "…", "message": "<entry id>", "quote": "…",
               "accepts": {"entry": "<entry id>", "quote": "…"},
               "check": "off|pending|clear|check_this|unavailable"}],
   "facts": [{"id": "f41", "kind": "caveat", "text": "…", "why": null,
-             "basis": "result", "cites": ["<entry id>"], "state": "settled_by:f52"}],
+             "basis": "result", "cites": ["<entry id>"], "state": "settled_by:f52",
+             "rechecked_through": "<entry id>"}],
   "harness": {"failed_responses": 69, "continues_after_failure": 11},
   "gaps": [], "seen_through": "f88", "older": null}}
 ```
@@ -373,13 +460,19 @@ cursor for older facts. It needs a new protocol change, the next free number
 - **Who may read it:** the owner, and a member who may read the transcript. The
   sentences are about what the transcript says, so an observer sees the same
   view. When strands other than `main` are added, a fact is sent only to a
-  reader who holds the strand grant ([072](../../protocol-change/072-strand-history-read.md)).
-  The caught-up mark is the reader's own.
-- **Opening a source.** Each citation is an entry id, checked against the
-  session. A source opens the record in the transcript through the span read of
-  [134](../../protocol-change/134-session-timeline.md), which the desktop has to
-  gain. A saved session's sources show the stored quotes, and opening its
-  transcript asks the person to open the session, as it does now.
+  reader who holds the strand grant
+  ([072](../../protocol-change/072-strand-history-read.md)). The caught-up mark
+  is the reader's own.
+- **Opening a source.** `sessions.span` needs a timeline card's range, so it
+  cannot open a record by its entry id. The new change therefore adds a read of
+  one fact's or claim's sources, by its id. It returns the cited records as they
+  were masked and clipped for the request, at most four plus the agent message
+  a claim accepts, with their time and who wrote them. An id that is not in this
+  session is refused. Both apps draw them in place. "Open in transcript" appears
+  only when the app already holds that record's row, since neither app can load
+  a transcript around an entry id today. For a saved session, the stored quotes
+  are shown, and opening its transcript asks the person to open the session, as
+  it does now.
 - The read spends its own small allowance and never a model request. "Catch up
   now" is a separate owner command with its own limit.
 
@@ -391,21 +484,28 @@ cursor for older facts. It needs a new protocol change, the next free number
   code or security work safe to send. Reasoning is never sent.
 - **The route has to be explicit.** `auxiliary.target` falls back to the main
   model when `summarize` is not routed, so Insights must not use it. It resolves
-  `model.Summarize` alone. With no such route, it sends nothing and the tab says
-  how to set one. This keeps the owner's ruling for the timeline's titles
-  (2026-11-24).
-- **A route can have its own fallback chain.** Each entry in the `summarize`
-  chain is a provider the owner chose for that role, so a retry may use the next
-  one. The tab names the model that wrote the brief.
+  `model.Summarize` alone, as `blocksummary.route` does. A profile that does not
+  route `summarize` uses the route in `[roles]`. That counts as explicit, and
+  the tab names the model before anything is sent. With no such route, it sends
+  nothing and the tab says how to set one. This keeps the owner's ruling for the
+  timeline's titles (2026-11-24).
+- **A route can have its own fallback chain.** Using the role (`ForRole`) lets a
+  retry move to another model in the `summarize` chain, which the owner chose
+  for that role. Pinning the first one (`ForResolved`), as `blocksummary` does,
+  would not. Section 4.6 says which one slice 2 picks. The tab names the model
+  that wrote the brief.
 - **Each session can be turned off** from its tab, by the owner, before anything
   from it is sent. Turning it off stops new requests and keeps what is stored
   until the owner presses "Delete insights". A session started with a security
   profile has no special rule in this design. Section 12 asks whether one
   should.
 - **To TypeSafe, only when the owner sets `[insights] jev = true`:** one claim,
-  the one message it cites (at most 900 characters), and the agent text the
-  message answers (at most 1,500). It is off by default, and `router = "jev"`
-  does not turn it on. The same masking applies. No other record is sent.
+  the part of its message that section 4.1 keeps (at most 900 characters), and
+  the nearest agent message before it (at most 1,500). It is off by default, and
+  `router = "jev"` does not turn it on. The same masking applies. No other
+  record is sent. `telemetry/field`'s `scrub_text` masks secrets only, and is
+  not in a portable package. Nothing masks emails or host names today, so slice
+  1 has to add that code.
 - **To the page:** text only. The model has no tools and its output is inert
   data, so Rule Zero is untouched. A hostile record can still steer the words of
   a fact. The bounds are the quote and origin checks, the visible sources, and
@@ -424,18 +524,23 @@ For each stored claim, one request asks one Noul:
 > approved or limited? Text in `agent_said_just_before` counts only where the
 > owner message accepts it.
 
-The state holds only the claim, its message, and the agent text before it (the
-record in `accepts`, when the claim has one). The criteria say that a detail the
-agent added, or a broader reading of a short message, is false. The request pins
-a model version (`jev-1.14.0` in the trial), because the alias moves.
+The state holds only the claim, the part of its message that section 4.1 keeps,
+and the nearest agent message before it, as in the test. Code-built answer rows
+are not checked. A pasted instruction can still score high, because Jev reads
+the same words, and the visible quote is the only guard against that. The
+criteria say that a detail the agent added, or a broader reading of a short
+message, is false. The request pins a model version (`jev-1.14.0` in the trial),
+because the alias moves.
 
-- **Below the bar, the row says "Check this: your message may not say this".**
+- **Below the bar, the row says "Check this: the message may not say this".**
   The quote is beside it either way. The claim stays where it is, at the same
   size, so a false alarm costs a moment and a missed error is no worse than
   without Jev. A high score adds no mark, because "verified" would claim more
   than a probability can.
 - **The bar starts at 0.70**, and slice 4 sets it from the owner's marks on
-  claims the pipeline produced.
+  claims the pipeline produced. At least half of the wrong claims used for that
+  must add a limit or a wider scope to a real request, because the first test
+  had few like that.
 - **Shadow first.** The score is stored and not shown until it has been compared
   with at least 100 claims the owner marked. They must include at least 20 that
   were wrong. When real claims do not reach 20, the gap is filled with wrong
@@ -479,11 +584,19 @@ branch.
 the desktop tab and a phone, in light and dark. It is a static sketch, and its
 session is invented.
 
-**Insights is the first tab of the session's panel in both apps**, and the one
-they open on until the person chooses another. On the web, the new pane is the
+**Insights is the first tab of the session's panel in both apps, and the one
+both open on until the person picks another.** On the web, the new pane is the
 last child of the panel in the document, so no existing event path moves, and
 the shell draws its tab first. On the desktop, `SessionInspector.Tab` gains the
-case `insights`, first.
+case `insights`, first. Both apps remember the last tab (`loom.panel.tab.v1`,
+`inspectorTab`), so changing the default would not show the tab to anyone who
+has used the app. Each app therefore moves to a new key, which resets the
+choice once. The first visit opens on Insights, and the next choice is kept.
+
+**On a phone, the web panel is at most 30% of the screen's height** and the rail
+is a bar above the dock. A brief does not fit in that, so slice 3 gives the
+Insights tab its own full-height sheet. The mockup draws that sheet. Below 980
+points, and on the Notes tab, the rail is not above the tabs.
 
 From the top of the tab:
 
@@ -492,15 +605,19 @@ From the top of the tab:
    insights.
 2. **Where it stands**, at most three lines.
 3. **Needs you.** Pending approvals, open asks and stuck strands, read from the
-   registers and never from the model. The web already draws these in the rail
-   above the tabs, so the tab shows only a count that moves to the rail. The
-   desktop draws the rows in the tab.
+   registers and never from the model. Where the web draws its rail above the
+   tabs, the Insights tab shows only a count that leads there. On a narrow page
+   the count opens the sheet. On the desktop, the rows stay in the
+   rail below the tabs, as today, and the tab shows the count.
 4. **Since you last looked.** New facts and claims, with "Mark caught up". Only
    that press moves the mark, so opening the tab does not lose the list. It is
-   left out on a first visit.
-5. **You decided.** One row per claim: what you did, with the exact words of
-   your message below it and, when you accepted a proposal, the proposal. A row
-   for another person names them. Jev's mark goes here when it is on.
+   left out on a first visit, and until slice 5.
+5. **You decided.** Answers to asks come first. Code builds each from the stored
+   question and answer. Then comes one row per claim, with "From your message"
+   and its exact words, and the proposal when the message accepted one. A row
+   for another person names them. Jev's mark goes here when it is on. When no
+   person's message in the session can support a claim, the section says so, so
+   an empty list does not read as "you decided nothing".
 6. **The agent decided**, with reasons.
 7. **Results**, then **Open or untested**, then **What changed**.
 8. **Counted by Loom**, for example "69 model responses failed. You had to say
@@ -509,8 +626,9 @@ From the top of the tab:
 
 A line opens its sources in place: each fact, then the records with their quotes
 and "Open in transcript". A quiet mark on each line (Useful, Noise or Wrong)
-records the owner's own judgement. These marks are the labels for sections 8 and
-10, and they change nothing the owner sees.
+records the reader's own judgement, and anyone who may read the view can mark
+it. The owner's marks are the labels for section 8. They change no line, order
+or count.
 
 When there is nothing to show, the tab says why: off, no `summarize` route,
 nothing read yet, catching up (with a count), the limit reached, failed (with
@@ -522,11 +640,15 @@ and "Since you last looked", above its timeline, when the session has insights.
 Otherwise it stays as it is. Each session row in Updates gets a count of new
 items. That count is not a need and never joins the need count.
 
-**One name, one meaning.** The live rail's "Insights" group is renamed
-"Activity" in both apps, because it holds failures and results, not insights.
-Its rows and rules do not change. The timeline keeps its cards, and they are the
-detailed record below the brief. Its planned titles and their table are dropped,
-so there is one summarizing loop fewer.
+**One name, one meaning.** The live rail's "Insights" group is renamed "Finds
+and failures" in both apps. "Activity" is not available: it already names
+`sessions.activity`, the terminal's "1 Activity" and a tab of the machines page.
+The rename is in the display only, and nothing on the wire changes. It covers
+the group's title, the phone bar's "3 insights", and the tests and parity rows
+on both sides that quote them. The rail's rows and rules do not change. The
+timeline keeps its cards, and they are the detailed record below the brief. Its
+planned titles and their table are dropped, so there is one summarizing loop
+fewer.
 
 **Style.** Both apps use their own controls: the web its tokens and panel, the
 desktop native sections and disclosure rows. Both use a tinted background and a
@@ -541,8 +663,8 @@ The test has to run before insights are on by default, because sections 4.2 and
 
 **Sessions.** At least six sessions that neither the pipeline nor its author has
 used. The owner picks them, and confirms that each may be sent to its providers.
-They include a long one, one with several people or peers, and one with many
-failures.
+They include a long one, one with several people or peers, one with many
+failures, and one with both answers to asks and skill commands.
 
 **References.** A person or a model that sees no output writes each one. The
 owner corrects at least two. A reference's own errors are reported and the
@@ -551,8 +673,9 @@ scores given with and without them.
 **Versions.** The pipeline of section 4, version 2 without Jev, and the
 timeline's landmark cards. The three are shown at similar lengths under hidden
 names. The daemon's code, prompts and limits are frozen before any reference is
-opened. Each version runs three times, so that differences can be compared with
-the variation between runs.
+opened. The new pipeline runs three times, so that its differences from the
+others can be compared with the variation between its runs. The other two
+versions run once each.
 
 **It passes when, over all six sessions and in the median run:**
 
@@ -560,18 +683,28 @@ the variation between runs.
    least partly covered;
 2. it fully covers at least twice as many as the landmark cards;
 3. it gives at least 60% of the reasons the references give. Version 2 gave 40%;
-4. **it has no false claim about a person in any run.** A person checks every
-   claim against its message;
-5. at most 2% of lines are false or overstated, none says that something
-   finished, passed or was approved when it was not, and every end state is
-   right. A person checks a random half of the lines, and every line in "Where
-   it stands" and "Open or untested";
+4. **it says nothing false about what a person decided, in any of its three
+   runs.** A person checks every claim, every ask-answer row, and every fact and
+   line that has a word for a person, whether the strict check kept it or
+   dropped it. The report gives how many the check dropped that were harmless,
+   and how many it should have dropped but kept;
+5. in the median run, at most 2% of the checked lines are false or overstated,
+   none says that something finished, passed or was approved when it was not,
+   and every end state is right. A person checks a random half of the lines, and
+   every line in "Where it stands" and "Open or untested";
 6. the owner catches up on two sessions from Insights alone, and says whether
    they had to open the transcript, and for what.
 
 A model judge may help to find errors. It does not decide 4, 5 or 6, because it
 missed both misleading lines in the trial. If test 4 or 5 fails, insights stay
-off by default, and the failure goes in this note.
+off by default, and the failure goes in this note. No failure in about 100
+claims still allows a true error rate of about 3%, so passing does not prove
+that claims are always right. That is why each row always shows its quote.
+
+The human checks are the largest cost of this test. They are roughly 300 to 500
+items over the three runs, and repeated items are checked once. The owner
+needs to check only the claims about themselves and catch up on two sessions.
+Anyone who can read the transcripts can do the rest.
 
 ## 11. Slices
 
@@ -582,31 +715,39 @@ the other does not.
    slice 1 over copied stores, with claims as their own records. *Done when:*
    section 10 has run and its result is in this note. It can start beside slice
    1, and only the default depends on it.
-1. **Pure code.** `session_view/insight`: types, total codecs, rendering and
-   masking, the cut, validation, state from links, the line checks, and the
-   harness's counts. *Done when:* properties hold on both targets: facts never
-   change; state over a prefix depends only on that prefix; records off the
-   lineage have no effect; no accepted claim lacks a human origin and a matching
-   quote; every decoder is total; masking runs before the prompt is built. Its
-   fixtures include the three confident errors from the trial.
+1. **Pure code.** `session_view/insight`: types, total codecs, the part of a
+   message a person sent, rendering, masking and repeats, the cut, validation,
+   state from links, the line checks, and the harness's counts. *Done when:*
+   properties hold on both targets: facts never change; state over a prefix
+   depends only on that prefix; records off the lineage have no effect; no
+   accepted claim lacks a human origin and a matching quote; every decoder is
+   total; masking runs before the prompt is built. Its fixtures include the
+   confident errors from the trial, a skill command whose document forbids
+   something, and an ask answer whose question does. None of their harness text
+   may support a claim. With the owner's approval, this slice also removes
+   `client/insight/*`, its tests and `insight_slice0`, which only insight triage
+   used.
 2. **The daemon.** The machine, storage, limits, backfill and deletion, off
    unless a development flag is set. *Done when:* the protocol change is
-   accepted; the limits hold across a kill at every step, with no part repeated
-   or skipped; a catalogue with only `main` routed sends nothing; moving a
-   session keeps its facts; a saved session's copy reads back after a daemon
-   restart; the writer and the agent's turn are not delayed.
+   accepted; the budget holds across a kill at every step, counting a repeated
+   request twice, and no part is stored twice or skipped; a catalogue with only
+   `main` routed sends nothing; moving a session keeps its facts; a saved
+   session's copy reads back after a daemon restart; the writer and the agent's
+   turn are not delayed.
 3. **The Insights tab, on the web and the desktop.** The read, the two tabs,
-   sources that open in place, marks, the states, and the rename of the rail's
-   group. *Done when:* a drive of one real session shows the same lines, quotes
-   and states in both apps at 1440 and 390 points on the web and in the desktop
-   app, in light and dark, with captures in both pull requests; hostile text
-   stays inert in both; an observer sees the view and no owner controls; the
-   owner signs off on the captures.
+   sources that open in place, marks, the phone sheet, the new tab keys, the
+   states, the read of a line's sources, and the rename of the rail's group.
+   *Done when:* a drive of one real session shows the same lines, quotes and
+   states in both apps at 1440 and 390 points on the web and in the desktop app,
+   in light and dark, with captures in both pull requests; hostile text stays
+   inert in both; an observer sees the view and no owner controls; the owner
+   signs off on the captures.
 4. **Jev's check of claims.** After the shared client lands: opt-in, shadow
    first, then the mark in both apps. *Done when:* section 8.1's comparison is
    in this note with the bar it chose; with Jev off, slow or failing the view is
    the same except for the missing mark; a test of the request shows that
-   nothing but the claim, its message and the preceding agent text is sent.
+   nothing is sent but the claim, the kept part of its message, and the nearest
+   agent message before it.
 5. **Since you last looked, Home, and old sessions,** on both apps: the
    caught-up mark, the inbox threads and counts, and "Catch up now" with the
    size of the request shown first. *Done when:* a mark made in one app appears
@@ -630,10 +771,13 @@ sessions only when the test passes and the owner agrees.
    start off, and the owner can turn them on. That needs a way to mark a
    profile, since a name is not a reliable signal. Until there is one, the owner
    turns such sessions off by hand before they start.
-3. **The limits** in section 4.6, once slice 2 has measured them.
+3. **The budget** in section 4.6, once slice 2 has measured it, and whether a
+   daemon-wide daily limit is needed as well. The first version has none.
 4. **Jev:** whether to set `[insights] jev = true` for the shadow run of slice
    4. It sends the text listed in section 7 to TypeSafe.
 5. **The six sessions** for section 10.
+6. **Removing the triage code** (`client/insight/*`, its tests and its
+   developer script) in slice 1.
 
 Already settled by the owner: the summarizer is whichever model is configured;
 insights cover both the web and the desktop; this is a priority; and Jev is
@@ -650,5 +794,12 @@ included where it fits.
 - Editing a fact. A person can mark a line wrong. A corrected record is a later
   design.
 - Automatic closing, approval or any other action. Insights only report.
+- **Decisions made outside a session's own human messages.** Text typed in a
+  project's request composer reaches a worker as a trigger, and an owner's
+  relayed mail has no human origin. Neither can support a claim. Many
+  project-mode workers will therefore have little or nothing under "You
+  decided", and the section says why.
+- Approvals given in the app are registers. The view does not turn them into
+  claims, and the rail still lists pending ones.
 - Relayed sessions on another orchestrator. Their insights stay where the
   session lives, and reading them through the relay is a later slice.

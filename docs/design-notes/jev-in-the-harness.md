@@ -111,5 +111,6 @@ weight, and the recommendation to do it first. Its trial found two things.
 - **Checking one claim against one message looks useful.** On 28 claims written
   and labelled by the author, 16 true ones scored at least 0.74 and 12 false
   ones at most 0.55. On longer lines that joined two claims it did not work. The
-  set is small and was made by the author, so the design runs the check in
+  set is small and was made by the author, and few of its false claims are the
+  harder kind, a limit added to a real request. The design runs the check in
   shadow first.
