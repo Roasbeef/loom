@@ -64,6 +64,67 @@ pub fn the_trimmed_copies_count_towards_the_total_test() {
   assert exact.build(over) == Error(exact.ValuesTooLong(16_386))
 }
 
+// A value and the same value with a newline share the trimmed pattern, which is
+// one pattern, counted once and built once. Eight pairs of a core of 1,000 bytes
+// and the core with a newline are 8 x (1,000 + 1,001) = 16,008 bytes of patterns,
+// and counting the trimmed copy twice would make them 24,008. A ninth pair is
+// 18,009 and is refused with that number. Both values of a pair are still masked.
+pub fn a_pattern_two_values_share_counts_once_test() {
+  let core = fn(i) { value_of(1000, i) }
+  let pairs = fn(count) {
+    list.flat_map(support.upto(count), fn(i) { [core(i), core(i) <> "\n"] })
+  }
+
+  let assert Ok(on) = mask.sending([], None, pairs(8))
+  let policy = mask.policy_of(on)
+
+  assert mask.skipped(on) == 0
+  assert mask.text(policy, "a " <> core(3) <> " b") == "a [secret] b"
+  assert mask.text(policy, "a " <> core(3) <> "\n b") == "a [secret] b"
+  assert exact.build(pairs(9)) == Error(exact.ValuesTooLong(18_009))
+}
+
+// A value of only whitespace matches ordinary whitespace wherever it occurs, so
+// it is not matched and is counted as skipped, though it is long enough and has
+// more than one character.
+pub fn a_value_of_only_whitespace_is_skipped_and_masks_nothing_test() {
+  let blank = "  \n \t \n   "
+  let assert Ok(on) = mask.sending([], None, [blank, "a value long enough"])
+  let policy = mask.policy_of(on)
+
+  assert mask.skipped(on) == 1
+  assert mask.secrets_skipped(policy) == 1
+  assert mask.text(policy, "one  \n \t \n   two") == "one  \n \t \n   two"
+  assert mask.text(policy, "a value long enough") == "[secret]"
+}
+
+// A value too short without its whitespace and long enough with it is matched
+// as it is, whether the whitespace is a newline or a space at either end.
+pub fn a_value_long_enough_only_with_its_whitespace_is_matched_as_it_is_test() {
+  let assert Ok(on) = mask.sending([], None, ["  abcdefg ", "hijklmn\n"])
+  let policy = mask.policy_of(on)
+
+  assert mask.secrets_skipped(policy) == 0
+  assert mask.text(policy, "x   abcdefg  y") == "x [secret] y"
+  assert mask.text(policy, "x abcdefg y") == "x abcdefg y"
+  assert mask.text(policy, "x hijklmn\ny") == "x [secret]y"
+  assert mask.text(policy, "x hijklmn y") == "x hijklmn y"
+}
+
+// Values too short or of one repeated character are not matched, so they cost
+// nothing and do not count towards the total: five of 4,096 bytes of one
+// character together pass the 16,384 that five matched values would not.
+pub fn values_that_are_not_matched_do_not_count_towards_the_total_test() {
+  let of = fn(count) {
+    list.map(support.upto(count), fn(i) {
+      string.repeat(string.slice("abcdefghij", i, 1), 4096)
+    })
+  }
+  let assert Ok(on) = mask.sending([], None, of(5))
+
+  assert mask.skipped(on) == 5
+}
+
 // The same value twice is one value, and counts once towards the total.
 pub fn a_repeated_value_counts_once_in_the_total_test() {
   let one = value_of(4096, 1)
