@@ -272,9 +272,13 @@ pub fn a_writer_looping_while_another_connection_finishes_the_move_test() {
     catalogue.begin_move(setup, record.id, op: "move-1", to: "desk")
   assert catalogue.close(setup) == Ok(Nil)
 
-  // The writer writes until it has done so a few hundred times, while the
-  // finish lands somewhere among them. Whichever write it was, the file ends
-  // with no row, and no write fails.
+  // The writer writes a few hundred times while the finish lands somewhere
+  // among them. Whichever write it was, the file ends with no row, and no
+  // write fails. This does not prove that the custody is read in the same
+  // transaction as the write: the finish often completes before the writer has
+  // started, and a writer that read the custody first would pass whenever it
+  // did. `a_writer_waiting_for_the_lock_reads_the_custody_after_it_test` is the
+  // test that holds the writer at the lock.
   let done = process.new_subject()
   let _ =
     process.spawn_unlinked(fn() {
@@ -293,6 +297,87 @@ pub fn a_writer_looping_while_another_connection_finishes_the_move_test() {
   assert catalogue.attention(mover, record.id) == Ok(None)
   assert stored(mover, record.id) == 0
   assert catalogue.close(mover) == Ok(Nil)
+}
+
+/// How long the test leaves the writer waiting at the lock before the move is
+/// finished. The writer needs a message send and a function call to reach the
+/// lock, which takes microseconds, and gives up only after the connection's
+/// five-second busy timeout, so 200 ms is far above the first and far below the
+/// second. If a loaded machine were slow enough that the writer had not reached
+/// the lock yet, it would find the custody `Moved` either way and the test
+/// would pass without having tested the ordering. It cannot fail for that
+/// reason.
+const lock_wait_ms = 200
+
+pub fn a_writer_waiting_for_the_lock_reads_the_custody_after_it_test() {
+  let path = fx.path("att-lock-wait")
+  let assert #(setup, [record]) = fx.open_with_sessions(path, 1, 6100)
+  assert catalogue.record_attention(setup, record.id, summary(1)) == Ok(Nil)
+  let assert Ok(_) =
+    catalogue.begin_move(setup, record.id, op: "move-1", to: "desk")
+  assert catalogue.close(setup) == Ok(Nil)
+
+  // A second connection takes the write lock and keeps it, as a mover does
+  // while it finishes the move. The catalogue is in WAL mode, so the writer
+  // can still open and read while the lock is held.
+  let assert Ok(raw) = sqlight.open(path) as "the mover's connection opens"
+  let locked = sqlight.exec("BEGIN IMMEDIATE", on: raw)
+
+  // The writer says it is about to write, then writes. Its statement has to
+  // wait for the lock, so the custody it sees depends on whether it reads
+  // before waiting or after.
+  let about_to_write = process.new_subject()
+  let wrote = process.new_subject()
+  let _ =
+    process.spawn_unlinked(fn() {
+      let assert Ok(store) = catalogue.open(path) as "the writer's catalogue"
+      process.send(about_to_write, Nil)
+      let result = catalogue.record_attention(store, record.id, summary(9))
+      let _ = catalogue.close(store)
+      process.send(wrote, result)
+    })
+  let announced = process.receive(about_to_write, 10_000)
+  process.sleep(lock_wait_ms)
+
+  // The move finishes in the transaction that holds the lock: the row says
+  // `moved` and the attention row goes, as `finish_move` does both.
+  let finished =
+    sqlight.exec(
+      "UPDATE catalogue_session_moves SET state = 'moved' WHERE session_id = '"
+        <> record.id
+        <> "'",
+      on: raw,
+    )
+  let deleted =
+    sqlight.exec(
+      "DELETE FROM catalogue_session_attention WHERE session_id = '"
+        <> record.id
+        <> "'",
+      on: raw,
+    )
+  let committed = sqlight.exec("COMMIT", on: raw)
+  let written = process.receive(wrote, 10_000)
+
+  // Every connection is closed before any check can stop the test.
+  let raw_closed = sqlight.close(raw)
+  let assert Ok(reader) = catalogue.open(path) as "the reader's catalogue"
+  let rows = stored(reader, record.id)
+  let custody = catalogue.custody(reader, record.id)
+  let reader_closed = catalogue.close(reader)
+
+  assert locked == Ok(Nil)
+  assert announced == Ok(Nil)
+  assert finished == Ok(Nil)
+  assert deleted == Ok(Nil)
+  assert committed == Ok(Nil)
+  assert raw_closed == Ok(Nil)
+  assert reader_closed == Ok(Nil)
+  assert custody == Ok(catalogue.Moved(op: "move-1", to: "desk"))
+
+  // With the custody read after the lock, the writer saw `Moved` and wrote
+  // nothing. Read before it, the writer saw `Moving` and saved a row.
+  assert written == Ok(Ok(Nil))
+  assert rows == 0
 }
 
 // --- a generated history against a model -------------------------------------
