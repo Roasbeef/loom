@@ -16,6 +16,7 @@ import session_view/insight/assemble
 import session_view/insight/card
 import session_view/insight/fact
 import session_view/insight/input
+import session_view/insight/mark
 import session_view/insight/record
 import session_view/insight/state
 
@@ -87,7 +88,7 @@ fn built(one: assemble.Stored) -> card.Built {
   let assert Ok(reader) = input.principal(reader_id)
     as "the reader's id is not empty"
 
-  card.build(given, reader, None)
+  card.build(given, reader, mark.NoMark)
 }
 
 /// The principals that claim and answer cards credit, in drawing order.

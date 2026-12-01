@@ -703,19 +703,19 @@ facts, and a card for each would bring back the noise. A card is one of:
   these are the facts whose number is above the brief's and that have no row;
   with no brief, every fact that has no row.
 
-**New** means that a card's position is after the reader's mark. A mark is a
-store sequence for one principal and one session. With no mark, the app says
+**New** means that a card is beyond the reader's mark. A mark is a store
+sequence and a brief number for one principal and one session, on one lineage
+(135, section 8). With no mark, the app says
 "Not caught up yet" and shows no "new" count.
 
 - **Only a press of "Mark caught up" moves a mark.** Opening the view, pressing
   a card or letting time pass does not.
 - **A press can cover only what was delivered.** A reply carries `mark_to`,
   equal to its `covers_to`, only when it holds every new card for that session.
-  (135, section 9, states the rule exactly: every new card at or below
-  `covers_to`, and a copy whose trim removed nothing new. It is weaker than this
-  sentence and as safe, and a proof is given there.)
+  (135, section 8, states the rule exactly: a covered point, the last page, and
+  every at-risk card delivered.)
   It is absent when there is no brief, or when a new card was left out to fit a
-  row, left out of the catalogue's copy, or is on a page not read yet. This is
+  row, or is on a page not read yet. This is
   the one rule that decides whether a session can be marked, and the apps work
   out nothing else. A press sends the `mark_to` from the same reply as the cards
   on screen, never one from a later refresh. The daemon stores the lower of that

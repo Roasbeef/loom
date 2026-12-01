@@ -130,7 +130,7 @@ pub fn every_open_problem_no_line_cites_is_a_row_test() {
   assert list.map(written.open, fn(line) { line.cites }) == [[1]]
 
   let one = assemble.Stored(..stored(facts), brief: Some(written))
-  let built = card.build(input_of(one), reader(), None)
+  let built = card.build(input_of(one), reader(), mark.NoMark)
 
   assert list.map(built.cards, fn(c) { #(card.group(c), card.kind(c)) })
     == [
@@ -238,7 +238,7 @@ pub fn a_closed_fact_has_no_row_and_its_line_is_settled_test() {
       [line_of(["f1"], "The blocker is open.")],
     )
   let got = input_of(assemble.Stored(..stored(facts), brief: Some(written)))
-  let built = card.build(got, reader(), None)
+  let built = card.build(got, reader(), mark.NoMark)
 
   assert got.rows == []
   assert list.map(built.cards, card.kind) == [card.Settled]
@@ -254,7 +254,7 @@ pub fn a_claimed_settlement_makes_the_card_new_test() {
     fact_at(9, fact.Milestone, fact.FromClaim, 150, [link(fact.Resolves, 3)])
   let before = input_of(stored([blocker]))
   let after = input_of(stored([blocker, settler]))
-  let at_mark = Some(mark.Mark(100))
+  let at_mark = mark.Marked(mark.Mark(100, 0))
   let seen = card.build(before, reader(), at_mark)
   let now = card.build(after, reader(), at_mark)
 
@@ -284,7 +284,7 @@ pub fn a_later_link_never_moves_a_position_back_test() {
   assert list.map(again.rows, fn(row) { #(row.settlement, row.place.seq) })
     == [#(input.AgentSaysSettled(12), 200)]
   assert list.map(
-      card.build(again, reader(), Some(mark.Mark(100))).cards,
+      card.build(again, reader(), mark.Marked(mark.Mark(100, 0))).cards,
       card.is_new,
     )
     == [True]
@@ -307,7 +307,7 @@ pub fn a_line_takes_the_story_of_the_facts_it_cites_test() {
       brief: Some(written),
     )
   let got = input_of(one)
-  let built = card.build(got, reader(), Some(mark.Mark(150)))
+  let built = card.build(got, reader(), mark.Marked(mark.Mark(150, 0)))
 
   assert got.rows == []
   assert list.map(built.cards, fn(c) { #(card.kind(c), card.is_new(c)) })
@@ -497,7 +497,7 @@ pub fn a_chain_of_replaces_stops_at_the_first_link_test() {
       link(fact.Corrects, 2),
     ])
   let reopened = input_of(stored([first, ..list.append(chain, [corrector])]))
-  let built = card.build(reopened, reader(), Some(mark.Mark(100)))
+  let built = card.build(reopened, reader(), mark.Marked(mark.Mark(100, 0)))
 
   assert row_seq(reopened, 1) == Ok(150)
   assert list.map(reopened.rows, fn(row) { row.settlement })
@@ -547,7 +547,7 @@ pub fn a_corrector_reopens_a_blocker_and_makes_it_new_test() {
     fact_at(3, fact.Event, fact.FromClaim, 200, [link(fact.Corrects, 2)])
   let before = input_of(stored([blocker, settler]))
   let after = input_of(stored([blocker, settler, corrector]))
-  let built = card.build(after, reader(), Some(mark.Mark(100)))
+  let built = card.build(after, reader(), mark.Marked(mark.Mark(100, 0)))
 
   assert before.rows == []
   assert row_seq(after, 1) == Ok(200)
@@ -899,14 +899,14 @@ pub fn a_changed_card_gets_a_higher_position_test() {
       let before =
         assemble.Stored(..stored(facts), brief: Some(written))
         |> input_of
-        |> card.build(reader(), Some(mark.Mark(0)))
+        |> card.build(reader(), mark.Marked(mark.Mark(0, 0)))
       let after =
         assemble.Stored(
           ..stored(list.append(facts, [appended])),
           brief: Some(written),
         )
         |> input_of
-        |> card.build(reader(), Some(mark.Mark(0)))
+        |> card.build(reader(), mark.Marked(mark.Mark(0, 0)))
 
       list.each(before.cards, fn(old) {
         case list.find(after.cards, fn(c) { card.ref(c) == card.ref(old) }) {
@@ -977,7 +977,7 @@ pub fn every_open_fact_is_covered_exactly_once_test() {
       let written = brief.check(given, derived, [], 777, 100).brief
       let one = assemble.Stored(..stored(facts), brief: Some(written))
       let got = input_of(one)
-      let built = card.build(got, reader(), None)
+      let built = card.build(got, reader(), mark.NoMark)
       let open = list.filter(derived, state.is_open)
       let covered = list.flat_map(written.open, fn(l) { l.cites })
 
@@ -1059,7 +1059,7 @@ pub fn a_row_is_new_when_its_position_passes_the_mark_test() {
       let #(specs, at_mark) = drawn
       let facts = facts_of(specs)
       let got = input_of(stored(facts))
-      let built = card.build(got, reader(), Some(mark.Mark(at_mark)))
+      let built = card.build(got, reader(), mark.Marked(mark.Mark(at_mark, 0)))
 
       list.each(got.rows, fn(row) {
         let found =
