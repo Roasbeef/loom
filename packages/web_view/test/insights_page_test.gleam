@@ -1191,4 +1191,12 @@ pub fn an_idle_session_says_since_when_test() {
   assert rule.state_words(now, idle) == "Idle since Tue 14:20 UTC"
   assert rule.state_words(now, rule.Needs(..idle, run_at: None)) == "Idle"
   assert rule.state_words(now, running) == "Running"
+
+  let other =
+    step(
+      sample(),
+      insights.start(insights.NowOff, now),
+      insights.OtherToggled("s-unread"),
+    )
+  assert count_of(draw(sample(), other), "Idle since Sun 09:00 UTC") == 1
 }

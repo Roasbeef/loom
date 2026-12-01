@@ -1384,7 +1384,8 @@ pub type GroupKey {
   /// The reader's own messages.
   KeyMine
 
-  /// Another person's messages, told apart by a principal that is a safe id.
+  /// Another person's messages, told apart by a principal. It can be any text,
+  /// and it is never drawn or part of an element key.
   KeyTheirs(principal: String)
 
   /// The messages of people with no principal, drawn as one group.
