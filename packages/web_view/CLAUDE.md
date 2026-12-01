@@ -2526,3 +2526,40 @@ is never claimable, because nothing stored separates it from the headings.
 `session_view` cannot import this package, so `test/insight_stored_text_test.gleam`
 composes every staged shape and fails when either wording changes. Change the
 constant in `sent` with the text here.
+
+## The Insights feed page (first slice, not connected to Home)
+
+`insights_feed` is the types and total decoders of `sessions.insight_heads`,
+`sessions.insight_cards` and `insights.source` (protocol-change/135, section 7).
+A damaged card, row or left-out entry is skipped and counted, and a row that lost
+a card or an entry, or whose lists were not lists, is `Incomplete` and is never
+marked caught up. An unknown word becomes the value 135 names for it (an unknown
+status is `NotRead` and its row has no cards). The two shapes 135 has not fixed,
+who wrote a quote and what was left out, are one small decoder each (`author_of`,
+`left`). Every string a session wrote is `session_brief.Untrusted`.
+`insights_rule` is pure: `plan` gives each session a card or a reason (only a
+`Current` or `Behind` session with a mark and nothing open may say "Nothing
+new"), orders the cards totally, and works out the title; `layout` groups a row's
+cards and folds those from before the mark except open problems; `strip` is Open
+now; `confirmation` is whom "Mark all caught up" marks and whom it skips. It
+reuses the words of `session_view/insight/card` and `open_now`. The page's input
+from activity and attention is the typed `Context` (`Known`, `Needs`, `Ask`), and
+its decoders are not in product code. `view/insights_view` draws the page and
+holds its own `State` and the pure `update`: a mark changes that state and sends
+nothing, and the one event that writes is `CaughtUp`, with exactly the `mark_to`
+and `view` of the row it came from. Nothing in it decides: an ask's options are
+text, and the only controls that leave the page are `AskRequested` and
+`SessionRequested`. Its card handler reads `ctrlKey`, `metaKey`, `altKey` and
+`target.tagName` through `server_component.include`, so a socket that admits it
+needs `keydown` on those properties. Nothing draws it yet: Home's navigation, the
+routes, the daemon reads, the remembered Open now choice (local storage) and the
+live rail's rename are later slices. The first place to connect it is
+`home.gleam`'s `Pane` type and `centre_body`.
+
+`dev/insights_preview.gleam` prints the page from `test/insights_feed_sample.json`
+(made-up data) through the real decoders, rules, update and view, with the
+stylesheet inlined. `gleam run` reads no arguments without a dependency, so a
+state and theme are chosen by the module run, `insights_preview/<state>_<theme>`
+(`feed`, `open_now`, `card_open`, `filtered`, `confirm`, `other_open`, `empty`;
+`light`, `dark`), and a plain banner says the data is made up. The `dev` folder is
+compiled only by build, run and test.
