@@ -67,14 +67,19 @@ pub const values_most = 128
 /// value of this size takes about 40 times its bytes in forms.
 pub const value_bytes_most = 4096
 
-/// The most bytes all the values may have together. The automaton holds about
-/// 40 times as many bytes as the values (see `forms`), so this is what bounds the
-/// time and the memory of `build`, whatever the number of values. Measured with
-/// random values, at the limit (128 values of 128 bytes, or 4 of 4,096): building
-/// takes 0.3 to 0.45 s and about 50 MiB on Erlang, and 0.6 to 0.75 s and about
-/// 64 MiB on Node. 128 values of 64 bytes take 0.1 s and 18 MiB on Erlang. At 32
-/// KiB it was 1.2 s and 111 MiB, and with no total bound 128 values of 4 KiB
-/// would have been about 1.8 GB, which is why the total is bounded.
+/// The most bytes all the patterns may have together, and all the values. A
+/// pattern is what a value is matched as: a value with whitespace around it is
+/// two, without the whitespace and as it is, and so counts about twice. The
+/// automaton holds about 40 times as many bytes as the patterns (see `forms`),
+/// so this is what bounds the time and the memory of `build`, whatever the number
+/// of values. Measured again once the patterns were counted, with random values
+/// at the limit on Erlang, one scheduler: 128 values of 63 bytes with a space on
+/// each side, 128 of 128 bytes and 4 of 4,096 each build in 0.20 to 0.26 s and
+/// leave at most 39 MiB of heap in the building process (heap held when the
+/// build returned, which includes garbage). Earlier measurements, not repeated:
+/// 0.6 to 0.75 s and about 64 MiB on Node; 128 values of 64 bytes took 0.1 s and
+/// 18 MiB; 32 KiB took 1.2 s and 111 MiB, and with no total bound 128 values of
+/// 4 KiB would have been about 1.8 GB, which is why the total is bounded.
 pub const total_bytes_most = 16_384
 
 /// The fewest bytes a value may have to be matched.
@@ -101,7 +106,8 @@ pub type Refusal {
   /// One value had more than `value_bytes_most` bytes.
   ValueTooLong(bytes: Int)
 
-  /// The distinct values together had more than `total_bytes_most` bytes.
+  /// The distinct values together, or the patterns they are matched as (a value
+  /// with whitespace around it is two), had more than `total_bytes_most` bytes.
   ValuesTooLong(bytes: Int)
 }
 
@@ -129,20 +135,28 @@ pub fn build(values: List(String)) -> Result(Exact, Refusal) {
     False, False ->
       case total > total_bytes_most {
         True -> Error(ValuesTooLong(total))
-        False -> {
-          let usable =
-            list.filter(distinct, fn(value) { candidates(value) != [] })
-
-          Ok(Exact(
-            scan: automaton(
-              list.flat_map(usable, fn(value) {
-                list.flat_map(candidates(value), forms)
-              }),
-            ),
-            skipped: list.length(distinct) - list.length(usable),
-          ))
-        }
+        False -> matching(distinct)
       }
+  }
+}
+
+/// The matcher for values already held to their count, size and total. The
+/// automaton is built from the patterns, and a value with whitespace around it
+/// is two patterns, so the total is checked again over the bytes of the patterns
+/// before any form is written or any automaton is built.
+fn matching(distinct: List(String)) -> Result(Exact, Refusal) {
+  let found = list.map(distinct, candidates)
+  let patterns = list.flatten(found)
+  let size = int.sum(list.map(patterns, insight.bytes))
+
+  // A total over the bound is refused whole, with its size and never a value.
+  case size > total_bytes_most {
+    True -> Error(ValuesTooLong(size))
+    False ->
+      Ok(Exact(
+        scan: automaton(list.flat_map(patterns, forms)),
+        skipped: list.count(found, fn(patterns) { patterns == [] }),
+      ))
   }
 }
 
