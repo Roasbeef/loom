@@ -526,6 +526,9 @@ pub fn validate(field: Field, value: Int) -> Result(Nil, Field) {
   // The value is the number to judge: a generation, a lineage, a sequence, a
   // brief number, a count, or a byte length for the two text fields.
   let fits = value >= int_floor && value <= int_ceiling
+
+  // Each field has the table's own bound, and every integer must also fit
+  // SQLite's, since a larger one cannot be bound.
   let holds = case field {
     Generation | Lineage -> value >= 0 && value <= point_ceiling
     Seq | NewerRecords -> value >= 0 && fits
@@ -1178,6 +1181,8 @@ fn press_one(catalogue: Catalogue, press: Press) -> PressResult {
   }
 }
 
+/// The values of a press that have a CHECK or must fit SQLite's integer: the
+/// view's point, the sequence, the brief number and both times.
 fn validate_press(press: Press) -> Result(Nil, Field) {
   use Nil <- result.try(validate_point(press.generation, press.lineage))
   use Nil <- result.try(validate(Seq, press.seq))
