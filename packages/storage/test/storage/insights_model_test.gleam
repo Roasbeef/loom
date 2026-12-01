@@ -79,6 +79,11 @@ pub type Command {
   WriteCopy(slot: Int, generation: Int, lineage: Int, seq: Int, brief: Int)
   WriteBare(slot: Int, generation: Int, lineage: Int)
   WriteBigCards(slot: Int, generation: Int, lineage: Int)
+
+  /// A copy with one bad value, named by `field` modulo eight: an empty model,
+  /// a model of 129 bytes, negative newer records, a negative sequence, a brief
+  /// number of 0, a time too big for SQLite, a bad generation, a bad lineage.
+  WriteBad(slot: Int, generation: Int, lineage: Int, field: Int)
   Press(
     slot: Int,
     reader: Int,
@@ -268,6 +273,9 @@ pub fn step(model: Model, command: Command) -> #(Answer, Model) {
     WriteBigCards(slot:, generation:, lineage:) ->
       write(ticked, slot, generation, lineage, Some(#(1, 1)), BigCards)
 
+    WriteBad(slot:, generation:, lineage:, field:) ->
+      write_bad(ticked, slot, generation, lineage, field % 8)
+
     Press(slot:, reader:, generation:, lineage:, seq:, brief:) ->
       press(ticked, slot, reader, #(generation, lineage), #(seq, brief))
 
@@ -316,6 +324,45 @@ pub fn step(model: Model, command: Command) -> #(Answer, Model) {
 type Size {
   Plain
   BigCards
+  FailedCopy
+}
+
+/// A copy with a bad value: with a bad generation or lineage there is no point
+/// to write at and nothing changes; otherwise the model stores the failed copy
+/// that replaces it, at the same point and through the same guards, and says
+/// what became of it.
+fn write_bad(
+  model: Model,
+  slot: Int,
+  generation: Int,
+  lineage: Int,
+  field: Int,
+) -> #(Answer, Model) {
+  let named = case field {
+    0 | 1 -> insights.Model
+    2 -> insights.NewerRecords
+    3 -> insights.Seq
+    4 -> insights.Brief
+    5 -> insights.Time
+    6 -> insights.Generation
+    _ -> insights.Lineage
+  }
+
+  case field >= 6 {
+    True -> #(Copied(insights.Invalid(named, insights.NoPoint)), model)
+    False -> {
+      let #(answer, next) =
+        write(model, slot, generation, lineage, None, FailedCopy)
+      let replacement = case answer {
+        Copied(insights.Written(revision)) -> insights.Replaced(revision)
+        Copied(insights.Stale) -> insights.ReplacementStale
+        Copied(insights.NoSuchSession) -> insights.ReplacementNoSuchSession
+        Copied(insights.MovedAway) -> insights.ReplacementMovedAway
+        _ -> insights.ReplacementFailed("the model has no such answer")
+      }
+      #(Copied(insights.Invalid(named, replacement)), next)
+    }
+  }
 }
 
 fn write(
@@ -343,6 +390,7 @@ fn write(
       }
       let #(status, stored, outcome) = case size {
         Plain -> #(insights.Current, covers, insights.Written(revision))
+        FailedCopy -> #(insights.Failed, None, insights.Written(revision))
         BigCards -> #(
           insights.TooLarge,
           None,
@@ -354,6 +402,7 @@ fn write(
       }
       let status = case covers, size {
         None, Plain -> insights.NotRead
+        None, FailedCopy -> insights.Failed
         _, _ -> status
       }
       let same_point = case found {
@@ -594,6 +643,23 @@ fn kind_of(kind: Int) -> insights.Mark {
   }
 }
 
+/// A good copy with exactly one value made bad, as the model's `write_bad`
+/// names it.
+fn bad_copy(generation: Int, lineage: Int, field: Int) -> insights.Copy {
+  let good = fx.copy(generation, lineage, 3, 1)
+
+  case field {
+    0 -> insights.Copy(..good, model: Some(""))
+    1 -> insights.Copy(..good, model: Some(string.repeat("m", 129)))
+    2 -> insights.Copy(..good, newer_records: -1)
+    3 -> insights.Copy(..good, covers: Some(insights.Covers("e", -1, 1, 1)))
+    4 -> insights.Copy(..good, covers: Some(insights.Covers("e", 1, 1, 0)))
+    5 -> insights.Copy(..good, written_at: 1_180_591_620_717_411_303_424)
+    6 -> insights.Copy(..good, generation: -1)
+    _ -> insights.Copy(..good, lineage: -1)
+  }
+}
+
 fn perform(sut: Sut, model: Model, command: Command) -> Answer {
   let store = sut.store
 
@@ -629,6 +695,13 @@ fn perform(sut: Sut, model: Model, command: Command) -> Answer {
           ..fx.copy(generation, lineage, 1, 1),
           cards: string.repeat("c", insights.cards_limit + 1),
         ),
+      ))
+
+    WriteBad(slot:, generation:, lineage:, field:) ->
+      Copied(insights.write_copy(
+        store,
+        session(slot),
+        bad_copy(generation, lineage, field % 8),
       ))
 
     Press(slot:, reader:, generation:, lineage:, seq:, brief:) -> {
@@ -714,7 +787,8 @@ fn family(command: Command) -> String {
     | FinishMove(..)
     | ImportBack(..)
     | AbortMove(..) -> "catalogue-answer"
-    WriteCopy(..) | WriteBare(..) | WriteBigCards(..) -> "copy-answer"
+    WriteCopy(..) | WriteBare(..) | WriteBigCards(..) | WriteBad(..) ->
+      "copy-answer"
     Press(..) -> "press-answer"
     PutMark(..) | ClearMark(..) -> "mark-answer"
     Erase(..) -> "erase-answer"
@@ -1089,6 +1163,16 @@ fn command(model: Model) -> qcheck.Generator(Command) {
       #(2, qcheck.map3(slot(), point_part(), point_part(), WriteBare)),
       #(1, qcheck.map3(slot(), point_part(), point_part(), WriteBigCards)),
       #(
+        2,
+        qcheck.map4(
+          slot(),
+          point_part(),
+          point_part(),
+          qcheck.bounded_int(from: 0, to: 7),
+          WriteBad,
+        ),
+      ),
+      #(
         4,
         qcheck.map6(
           slot(),
@@ -1205,6 +1289,7 @@ fn admit(model: Model, command: Command) -> statem.Admission {
       admit_coverage(model, slot, generation, lineage, Some(#(seq, brief)))
     WriteBare(..)
     | WriteBigCards(..)
+    | WriteBad(..)
     | Register(..)
     | DeleteSession(..)
     | Press(..)
@@ -1337,6 +1422,21 @@ pub fn the_generator_reaches_every_answer_the_model_specifies_test() {
     }
   })
   assert reached(fn(a) { a == Copied(insights.Stale) })
+  assert reached(fn(a) {
+    case a {
+      Copied(insights.Invalid(_, insights.Replaced(_))) -> True
+      _ -> False
+    }
+  })
+  assert reached(fn(a) {
+    a == Copied(insights.Invalid(insights.Generation, insights.NoPoint))
+  })
+  assert reached(fn(a) {
+    case a {
+      Copied(insights.Invalid(_, insights.ReplacementStale)) -> True
+      _ -> False
+    }
+  })
   assert reached(fn(a) {
     case a {
       Copied(insights.CopyTooLarge(..)) -> True

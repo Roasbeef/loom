@@ -110,7 +110,7 @@ fn is_written(outcome: insights.CopyOutcome) -> Bool {
     | insights.Stale
     | insights.NoSuchSession
     | insights.MovedAway
-    | insights.Invalid(_)
+    | insights.Invalid(_, _)
     | insights.StorageError(_) -> False
   }
 }

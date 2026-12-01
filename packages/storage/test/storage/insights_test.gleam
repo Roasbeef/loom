@@ -165,32 +165,24 @@ pub fn a_value_the_table_would_refuse_is_named_and_never_reaches_sql_test() {
   assert insights.write_copy(store, record.id, fx.copy(0, 0, 5, 1))
     == insights.Written(1)
 
-  // Each value with a CHECK is refused with its own name, nothing is written
-  // and the revision does not move.
+  // A value with a bad generation or lineage has no point to write at, so it
+  // is named, nothing is written and the revision does not move.
   let good = fx.copy(0, 0, 6, 1)
-  let refused = [
-    #(
-      insights.Copy(..good, model: Some(string.repeat("m", 129))),
-      insights.Model,
-    ),
-    #(insights.Copy(..good, model: Some("")), insights.Model),
-    #(insights.Copy(..good, newer_records: -1), insights.NewerRecords),
-    #(insights.Copy(..good, generation: -1), insights.Generation),
-    #(insights.Copy(..good, generation: 2_147_483_648), insights.Generation),
-    #(insights.Copy(..good, lineage: -1), insights.Lineage),
-    #(
-      insights.Copy(..good, covers: Some(insights.Covers("e", -1, 1, 1))),
-      insights.Seq,
-    ),
-    #(
-      insights.Copy(..good, covers: Some(insights.Covers("e", 1, 1, 0))),
-      insights.Brief,
-    ),
-  ]
-  list.each(refused, fn(case_) {
-    assert insights.write_copy(store, record.id, case_.0)
-      == insights.Invalid(case_.1)
-  })
+  list.each(
+    [
+      #(insights.Copy(..good, generation: -1), insights.Generation),
+      #(insights.Copy(..good, generation: 2_147_483_648), insights.Generation),
+      #(insights.Copy(..good, lineage: -1), insights.Lineage),
+    ],
+    fn(case_) {
+      assert insights.write_copy(store, record.id, case_.0)
+        == insights.Invalid(case_.1, insights.NoPoint)
+    },
+  )
+  let assert Ok(Some(untouched)) = fx.view(store, held)
+  assert untouched.row.revision == 1
+  assert untouched.row.status == insights.Current
+
   assert insights.write_copy(
       store,
       record.id,
@@ -198,40 +190,124 @@ pub fn a_value_the_table_would_refuse_is_named_and_never_reaches_sql_test() {
     )
     == insights.Written(2)
   let assert Ok(Some(read)) = fx.view(store, held)
-  assert read.row.revision == 2
   assert read.row.model == Some(string.repeat("m", 128))
   assert catalogue.close(store) == Ok(Nil)
 }
 
-pub fn the_machine_replaces_a_bad_copy_with_a_failed_one_and_nothing_looks_current_test() {
-  let assert #(store, [record]) =
-    fx.open_with_sessions(fx.path("copy-failed"), 1, 85)
+const too_big_for_sqlite = 1_180_591_620_717_411_303_424
+
+pub fn a_bad_value_is_replaced_by_a_failed_copy_in_the_same_call_for_every_field_test() {
+  let bad_copies = [
+    #(
+      insights.Copy(..fx.copy(0, 0, 6, 1), model: Some(string.repeat("m", 129))),
+      insights.Model,
+    ),
+    #(insights.Copy(..fx.copy(0, 0, 6, 1), model: Some("")), insights.Model),
+    #(
+      insights.Copy(..fx.copy(0, 0, 6, 1), newer_records: -1),
+      insights.NewerRecords,
+    ),
+    #(
+      insights.Copy(
+        ..fx.copy(0, 0, 6, 1),
+        covers: Some(insights.Covers("e", -1, 1, 1)),
+      ),
+      insights.Seq,
+    ),
+    #(
+      insights.Copy(
+        ..fx.copy(0, 0, 6, 1),
+        covers: Some(insights.Covers("e", 1, 1, 0)),
+      ),
+      insights.Brief,
+    ),
+    #(
+      insights.Copy(..fx.copy(0, 0, 6, 1), written_at: too_big_for_sqlite),
+      insights.Time,
+    ),
+    #(
+      insights.Copy(..fx.copy(0, 0, 6, 1), records_at: too_big_for_sqlite),
+      insights.Time,
+    ),
+    #(
+      insights.Copy(
+        ..fx.copy(0, 0, 6, 1),
+        covers: Some(insights.Covers("e", 1, too_big_for_sqlite, 1)),
+      ),
+      insights.Time,
+    ),
+    #(
+      insights.Copy(..fx.copy(0, 0, 6, 1), newer_records: too_big_for_sqlite),
+      insights.NewerRecords,
+    ),
+  ]
+
+  list.index_map(bad_copies, fn(entry, index) {
+    let assert #(store, [record]) =
+      fx.open_with_sessions(
+        fx.path("copy-failed-" <> int.to_string(index)),
+        1,
+        500 + index,
+      )
+    let held = fx.held_by_owner(store, record.id)
+    assert insights.write_copy(store, record.id, fx.copy(0, 0, 5, 1))
+      == insights.Written(1)
+
+    // The bad copy is not stored. The same call replaces the current row with
+    // a valid failed copy at the same point, which its answer reports.
+    assert insights.write_copy(store, record.id, entry.0)
+      == insights.Invalid(entry.1, insights.Replaced(2))
+    let assert Ok(Some(now)) = fx.view(store, held)
+    assert now.row.status == insights.Failed
+    assert now.row.covers == None
+    assert now.row.model == None
+    assert now.row.newer_records == 0
+    assert now.view == ""
+    let assert Ok([head]) = fx.heads(store, [held])
+    assert head.cards == ""
+
+    // The next good copy replaces the failed one.
+    assert insights.write_copy(store, record.id, fx.copy(0, 0, 7, 2))
+      == insights.Written(3)
+    let assert Ok(Some(again)) = fx.view(store, held)
+    assert again.row.status == insights.Current
+    assert catalogue.close(store) == Ok(Nil)
+  })
+  |> list.length
+  |> fn(n) {
+    assert n == 9
+  }
+}
+
+pub fn a_failed_copy_obeys_the_same_guards_as_any_other_copy_test() {
+  let assert #(store, [record, moved]) =
+    fx.open_with_sessions(fx.path("copy-failed-guards"), 2, 520)
   let held = fx.held_by_owner(store, record.id)
-  assert insights.write_copy(store, record.id, fx.copy(0, 0, 5, 1))
-    == insights.Written(1)
-
-  // The refusal leaves the old row, which still says current. The rule for
-  // the machine is to write a valid copy with status failed at once.
   let bad = insights.Copy(..fx.copy(0, 0, 6, 1), model: Some(""))
-  assert insights.write_copy(store, record.id, bad)
-    == insights.Invalid(insights.Model)
-  let assert Ok(Some(old)) = fx.view(store, held)
-  assert old.row.status == insights.Current
 
-  let failed =
-    insights.Copy(
-      ..fx.copy(0, 0, 6, 1),
-      status: insights.Failed,
-      covers: None,
-      model: None,
-      newer_records: 0,
-      cards: "",
-      view: "",
-    )
-  assert insights.write_copy(store, record.id, failed) == insights.Written(2)
-  let assert Ok(Some(now)) = fx.view(store, held)
-  assert now.row.status == insights.Failed
-  assert now.view == ""
+  // An older point cannot replace a newer row.
+  assert insights.write_copy(store, record.id, fx.copy(2, 3, 50, 4))
+    == insights.Written(1)
+  assert insights.write_copy(store, record.id, bad)
+    == insights.Invalid(insights.Model, insights.ReplacementStale)
+  let assert Ok(Some(newer)) = fx.view(store, held)
+  assert newer.row.status == insights.Current
+  assert newer.row.revision == 1
+
+  // A point at the stored one replaces it.
+  let same_point = insights.Copy(..bad, generation: 2, lineage: 3)
+  assert insights.write_copy(store, record.id, same_point)
+    == insights.Invalid(insights.Model, insights.Replaced(2))
+
+  // A session that has moved away, and one that is not registered, are refused.
+  let assert Ok(_) =
+    catalogue.begin_move(store, moved.id, op: "move-1", to: "desk")
+  let assert Ok(_) = catalogue.finish_move(store, moved.id, op: "move-1")
+  assert insights.write_copy(store, moved.id, bad)
+    == insights.Invalid(insights.Model, insights.ReplacementMovedAway)
+  assert insights.write_copy(store, "no-such-session", bad)
+    == insights.Invalid(insights.Model, insights.ReplacementNoSuchSession)
+  assert fx.view(store, fx.held_by_owner(store, moved.id)) == Ok(None)
   assert catalogue.close(store) == Ok(Nil)
 }
 

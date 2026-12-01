@@ -42,16 +42,29 @@
 //// reader holds and only then calls `heads`, `read_view` or `marks`. A session
 //// the reader does not hold must never reach this module.
 ////
-//// ## What the machine does with each write outcome
+//// ## What the machine knows, and what the registry does with an outcome
 ////
-//// - `Written` and `CopyTooLarge`: nothing more.
-//// - `Stale`, `NoSuchSession`, `MovedAway`: the write is obsolete. The machine
-////   drops it and keeps only its latest copy for the session.
-//// - `Invalid`: the machine's own copy was malformed, which is a bug. The old
-////   row still stands and may say `current`, so the machine must write a copy
-////   with status `Failed`, no covers, `newer_records` 0, no model and empty
-////   cards and view, at the same `(generation, lineage)`. A row must never keep
-////   looking current after the machine knows its copy could not be stored.
+//// The machine sends each copy to the registry with a fire-and-forget command,
+//// so it gets no reply. It sends its copies in the order it made them, and the
+//// registry applies them in the order it receives them from that one sender.
+//// The machine knows what it sent and when. It cannot know whether a copy was
+//// written, was older than the row, was refused or failed, so it does nothing
+//// in answer to one: the copy it sends next supersedes the last, and the
+//// reconcile at open rewrites the copy whatever was lost. Every outcome below
+//// is for the registry, which logs each one except `Written` and
+//// `CopyTooLarge`.
+////
+//// - `Written` and `CopyTooLarge`: stored.
+//// - `Stale`, `NoSuchSession`, `MovedAway`: the write was obsolete and was
+////   dropped.
+//// - `Invalid(field, replacement)`: the copy had a value the table would
+////   refuse, which is a bug in the machine. The row can never go on looking
+////   current because of it: `write_copy` has already replaced the row with a
+////   valid copy of status `Failed` at the same point, in the same atomic step
+////   (`replacement` says whether that was stored, was older, or was refused for
+////   a session that has moved or does not exist). A bad generation or lineage
+////   has no point to write at, so nothing is written (`NoPoint`) and the
+////   registry's log is the only trace.
 //// - `StorageError`: an I/O failure. The copy lags until the next write or the
 ////   reconcile at open, which `written_at` and `records_at` make visible. This
 ////   lag is accepted.
@@ -96,6 +109,11 @@ pub const batch_limit = 24
 /// The largest generation or lineage the table accepts.
 const point_ceiling = 2_147_483_647
 
+/// The range of SQLite's integer. A Gleam integer outside it cannot be bound.
+const int_ceiling = 9_223_372_036_854_775_807
+
+const int_floor = -9_223_372_036_854_775_808
+
 /// The machine's status for a session's insights. The copy stores it as text.
 pub type Status {
   Current
@@ -134,6 +152,10 @@ pub type Field {
 
   /// A card id that is empty or longer than 64 bytes.
   CardId
+
+  /// A time that does not fit SQLite's 64-bit integer. The table has no CHECK
+  /// on a time, but a larger integer cannot be bound, so it is judged here.
+  Time
 }
 
 /// The point a copy's brief covers: the newest record it read, when that
@@ -187,6 +209,29 @@ pub type Oversize {
   CardsOver(bytes: Int)
 }
 
+/// What happened to the `Failed` copy that `write_copy` writes in place of a
+/// copy with a bad value. It is for the registry's log: the machine gets no
+/// reply, and the copy it sent is already replaced.
+pub type Replacement {
+  /// The `Failed` copy is stored at this revision.
+  Replaced(revision: Int)
+
+  /// The stored row has a newer point, so it was left alone.
+  ReplacementStale
+
+  /// No registration has this session id.
+  ReplacementNoSuchSession
+
+  /// The session has moved away, so nothing was written.
+  ReplacementMovedAway
+
+  /// SQLite could not complete the write; the old row stands.
+  ReplacementFailed(reason: String)
+
+  /// The generation or lineage was bad, so there was no point to write at.
+  NoPoint
+}
+
 /// What `write_copy` did, one value for each way it can end. A caller that
 /// matches with a `case` and no catch-all cannot leave one unhandled.
 pub type CopyOutcome {
@@ -201,9 +246,13 @@ pub type CopyOutcome {
   /// given, and the caller has nothing more to write.
   CopyTooLarge(revision: Int, over: Oversize)
 
-  /// A value the table would refuse, named. Nothing was written and the old
-  /// row stands: the machine must follow the rule in the module header.
-  Invalid(field: Field)
+  /// A value the table would refuse, named. The bad copy is never stored. When
+  /// the point is valid the call itself replaces the row with a valid copy of
+  /// status `Failed` at the same point, so the old row cannot go on looking
+  /// current, and `replacement` says what happened to that copy. A bad
+  /// generation or lineage leaves no point to write at, and answers `NoPoint`
+  /// with nothing written.
+  Invalid(field: Field, replacement: Replacement)
 
   /// The stored row has a newer `(generation, lineage)`, so nothing changed.
   /// A late write after a deletion or a rewind ends here.
@@ -223,9 +272,12 @@ pub type CopyOutcome {
 
 /// Stores a copy, unless the stored row is from a newer point.
 ///
-/// Every value the table has a CHECK for is validated first (`validate`), so a
-/// bad value is refused as `Invalid` with its field and never reaches SQL, and
-/// nothing is changed or dropped silently. The write is then an `INSERT .. ON
+/// Every value the table has a CHECK for, and every integer that must fit
+/// SQLite's, is validated first (`validate`), so a bad value is named in
+/// `Invalid` and never reaches SQL, and nothing is changed or dropped silently:
+/// the bad copy is not stored. The row is instead replaced, in the same call,
+/// by a valid `Failed` copy at the same point (see `Replacement`), so it cannot
+/// go on looking current. The write of a good copy is an `INSERT .. ON
 /// CONFLICT DO UPDATE .. WHERE` statement: the guard `(generation, lineage) >=`
 /// the stored pair is evaluated by SQLite in the same step that writes, so a
 /// late, duplicate or out-of-order write at an older point can never replace a
@@ -258,10 +310,14 @@ pub fn write_copy(
   session_id: String,
   copy: Copy,
 ) -> CopyOutcome {
-  // A value the table would refuse never reaches SQL.
-  case validate_copy(copy) {
-    Error(field) -> Invalid(field)
-    Ok(Nil) -> {
+  // A value the table would refuse never reaches SQL. A bad generation or
+  // lineage leaves no point to write at. Any other bad value is replaced by a
+  // valid `Failed` copy at the same point, written through the same guard.
+  case validate_point(copy.generation, copy.lineage), validate_values(copy) {
+    Error(field), _ -> Invalid(field, NoPoint)
+    Ok(Nil), Error(field) ->
+      Invalid(field, replace_with_failed(catalogue, session_id, copy))
+    Ok(Nil), Ok(Nil) -> {
       let #(stored, over) = fit(copy)
 
       // The transaction answers where the write landed, except that a
@@ -276,6 +332,50 @@ pub fn write_copy(
         Error(error) -> StorageError(string.inspect(error))
       }
     }
+  }
+}
+
+/// Writes the valid `Failed` copy that stands in for a copy with a bad value:
+/// the same point, no covers, no model, no newer records and empty cards and
+/// view. Its times are the copy's own when they fit a 64-bit integer, and 0
+/// when they do not, so the replacement is always bindable. It goes through
+/// `land`, so an older point cannot replace a newer row, and a session that has
+/// moved or does not exist is refused, exactly as for any other copy.
+fn replace_with_failed(
+  catalogue: Catalogue,
+  session_id: String,
+  copy: Copy,
+) -> Replacement {
+  let failed =
+    Copy(
+      generation: copy.generation,
+      lineage: copy.lineage,
+      status: Failed,
+      covers: None,
+      newer_records: 0,
+      records_at: time_or_zero(copy.records_at),
+      model: None,
+      written_at: time_or_zero(copy.written_at),
+      cards: "",
+      view: "",
+    )
+
+  // The same transaction and guard as any copy, mapped to what a log needs.
+  case
+    catalogue.atomic(catalogue, fn() { land(catalogue, session_id, failed) })
+  {
+    Ok(Landed(revision)) -> Replaced(revision)
+    Ok(Older) -> ReplacementStale
+    Ok(Away) -> ReplacementMovedAway
+    Error(catalogue.Missing) -> ReplacementNoSuchSession
+    Error(error) -> ReplacementFailed(string.inspect(error))
+  }
+}
+
+fn time_or_zero(time: Int) -> Int {
+  case validate(Time, time) {
+    Ok(Nil) -> time
+    Error(_) -> 0
   }
 }
 
@@ -425,12 +525,14 @@ fn covers_columns(
 pub fn validate(field: Field, value: Int) -> Result(Nil, Field) {
   // The value is the number to judge: a generation, a lineage, a sequence, a
   // brief number, a count, or a byte length for the two text fields.
+  let fits = value >= int_floor && value <= int_ceiling
   let holds = case field {
     Generation | Lineage -> value >= 0 && value <= point_ceiling
-    Seq | NewerRecords -> value >= 0
-    Brief -> value >= 1
+    Seq | NewerRecords -> value >= 0 && fits
+    Brief -> value >= 1 && fits
     Model -> value >= 1 && value <= 128
     CardId -> value >= 1 && value <= 64
+    Time -> fits
   }
 
   // The same field comes back, so the caller can say which one was refused.
@@ -440,15 +542,20 @@ pub fn validate(field: Field, value: Int) -> Result(Nil, Field) {
   }
 }
 
-/// Every value of a copy that has a CHECK, in the order of the columns.
-fn validate_copy(copy: Copy) -> Result(Nil, Field) {
-  use Nil <- result.try(validate_point(copy.generation, copy.lineage))
+/// Every value of a copy except its point that has a CHECK or must fit a 64-bit
+/// integer, in the order of the columns. The point is judged first and apart,
+/// because a copy with a bad value but a good point is replaced by a `Failed`
+/// copy at that point.
+fn validate_values(copy: Copy) -> Result(Nil, Field) {
   use Nil <- result.try(validate(NewerRecords, copy.newer_records))
+  use Nil <- result.try(validate(Time, copy.records_at))
+  use Nil <- result.try(validate(Time, copy.written_at))
 
-  // A brief's sequence and number are judged only when the copy has a brief.
+  // A brief's sequence, number and time are judged only when the copy has one.
   use Nil <- result.try(case copy.covers {
     Some(covers) -> {
       use Nil <- result.try(validate(Seq, covers.seq))
+      use Nil <- result.try(validate(Time, covers.at))
       validate(Brief, covers.brief)
     }
     None -> Ok(Nil)
@@ -530,7 +637,11 @@ pub fn erase(
   stub: Stub,
 ) -> EraseOutcome {
   // A generation or lineage the table would refuse is named before any SQL.
-  case validate_point(stub.generation, stub.lineage) {
+  case
+    result.try(validate_point(stub.generation, stub.lineage), fn(_) {
+      validate(Time, stub.at)
+    })
+  {
     Error(field) -> EraseInvalid(field)
     Ok(Nil) -> {
       let off =
@@ -1064,6 +1175,8 @@ fn press_one(catalogue: Catalogue, press: Press) -> PressResult {
 fn validate_press(press: Press) -> Result(Nil, Field) {
   use Nil <- result.try(validate_point(press.generation, press.lineage))
   use Nil <- result.try(validate(Seq, press.seq))
+  use Nil <- result.try(validate(Time, press.at))
+  use Nil <- result.try(validate(Time, press.pressed_at))
   validate(Brief, press.brief)
 }
 
@@ -1288,7 +1401,7 @@ pub fn mark(
   marked_at marked_at: Int,
 ) -> MarkResult {
   // A value the table would refuse is named before any SQL.
-  case validate_mark(generation, lineage, change) {
+  case validate_mark(generation, lineage, change, marked_at) {
     Error(field) -> Refused(BadMarkValue(field))
     Ok(Nil) ->
       case
@@ -1316,8 +1429,10 @@ fn validate_mark(
   generation: Int,
   lineage: Int,
   change: MarkChange,
+  marked_at: Int,
 ) -> Result(Nil, Field) {
   use Nil <- result.try(validate_point(generation, lineage))
+  use Nil <- result.try(validate(Time, marked_at))
   validate(CardId, byte_size(change.card_id))
 }
 
