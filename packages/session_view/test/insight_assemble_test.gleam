@@ -518,6 +518,27 @@ pub fn a_corrector_reopens_a_blocker_and_makes_it_new_test() {
   assert list.map(built.cards, card.is_new) == [True]
 }
 
+// Every corrector counts, not only the latest. Two facts correct the settler,
+// and the later one cites an older record, as a fact of one part can. The
+// position is the newest of them all, so it cannot move back when the later
+// corrector arrives.
+pub fn every_corrector_counts_not_only_the_latest_test() {
+  let blocker = fact_at(3, fact.Blocker, fact.FromClaim, 40, [])
+  let settler =
+    fact_at(5, fact.Milestone, fact.FromResult, 60, [link(fact.Resolves, 3)])
+  let first =
+    fact_at(7, fact.Event, fact.FromClaim, 200, [link(fact.Corrects, 5)])
+  let second =
+    fact_at(8, fact.Event, fact.FromClaim, 150, [link(fact.Corrects, 5)])
+  let one = input_of(stored([blocker, settler, first]))
+  let two = input_of(stored([blocker, settler, first, second]))
+
+  assert row_seq(one, 3) == Ok(200)
+  assert row_seq(two, 3) == Ok(200)
+  assert list.map(two.rows, fn(row) { row.settlement })
+    == [input.SettlementCorrected(5, 8)]
+}
+
 // ------------------------------------------------- cites and missing facts
 
 /// A stored brief with lines written by hand.
