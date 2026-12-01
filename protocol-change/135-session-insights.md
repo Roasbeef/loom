@@ -124,7 +124,7 @@ six-byte escape and measures it).
 | Fact cell | 20,480 B |
 | Claim cell | 14,336 B |
 | `insight/state` | 131,072 B |
-| `insight/brief` | 131,072 B |
+| `insight/brief` | 122,880 B |
 | `spend`, `control` | 1,024 B |
 
 **The worst cases, from the limits.** A string's encoding is at most 6 times its
@@ -146,15 +146,22 @@ bytes; every sum below is of bytes of text before escaping.
   rechecked and the counters, under 80,000. The cell is 131,072.
 - *Brief.* At most 32 lines (the line limit; a list of one line is never emptied,
   and 5 is under 14). A line has at most 400 characters and 1,600 bytes. A control
-  character that JSON writes as six bytes is refused in a line (`line_too_long`),
-  and a character that escapes at all (a quote, a backslash) is a grapheme of its
-  own, so a line is at most 2,000 bytes written (400 characters of two bytes and
-  1,200 bytes of combining marks). With 12 cites and a standing for each
-  (63 bytes at most) a line is 3,160 bytes; 32 lines are 101,120. The `since` map
-  of 384 pairs of up to 13 bytes is 4,992; the model name of 128 bytes that escape
-  to 768, the covered point and the rest add about 1,700. The worst brief is about
-  106,800 bytes. The cell is 131,072, so a brief that the checks produced is never
-  refused and never cut, and no line is dropped to make it fit.
+  character that JSON writes as six bytes is refused in a line (`line_too_long`).
+  The bytes JSON writes as two are the quote, the backslash and the controls
+  `\b`, `\f`, `\n`, `\r` and `\t`. A carriage return and a line feed together are
+  one grapheme, so the longest a line can be written is 399 such pairs and then
+  one quote grapheme holding marks up to 1,600 bytes (a three-byte mark and 399 of
+  two): 400 graphemes, 1,600 bytes, **2,399 bytes written**. Nothing is longer: a
+  grapheme holds at most two bytes that escape and only the pair does, so with
+  `p` pairs and `q` other graphemes of one such byte the extra over 1,600 is
+  `2p + q` with `p + q <= 400`, and 400 pairs hold only 800 bytes. With 12 cites
+  and a standing for each, a line is 3,548 bytes; 32 lines are 113,536. The
+  `since` map of 384 pairs of up to 13 bytes is 4,992; the model name of 128 bytes
+  that escape to 768, the covered point and the fixed fields add 1,030.
+  `insight_cells_test` encodes the worst brief: **119,558 bytes**. The
+  cell is 122,880 (120 KiB), which holds it with 3,322 bytes of room (the test
+  requires under 10,000), so a brief that the checks produced is never refused and
+  never cut, and no line is dropped to make it fit.
 
 The cell was 65,536 when a line could be 9,600 bytes written, and the brief held
 a row of code for each open problem no line cited, with no limit on how many. The
@@ -317,7 +324,7 @@ fails the removal. A session in `Moving` or `Moved` custody is refused first.
 
 **Moving.** `session_move` copies the whole store file (`size_limit` 268,435,456,
 `session_move.gleam:58`), so every `insight/` cell and the spend travel (cells
-at their caps are about 26.5 MB (1,000 facts of 20,480, 400 claims of 14,336, a brief and a state of 131,072), inside it; typical 1 to 2 MB). The copy row and
+at their caps are about 26.5 MB (1,000 facts of 20,480, 400 claims of 14,336, a brief of 122,880 and a state of 131,072: 26.47 MB), inside it; typical 1 to 2 MB). The copy row and
 marks do not. **Copies left behind:** `catalogue.finish_move` (1560) deletes the
 session's copy, caught-up and line marks in its transaction, so the source
 daemon stops showing insights for a session it gave away, and an import (new
@@ -672,9 +679,9 @@ out. Cards are not stored; the daemon builds them at read time (D6) from the
 | claims | 400 | text, quote, accepts | 5,500 each: 2.2 MB |
 | answers | 232 (`max_open_asks` 32 + `max_settled` 200, `core/attention.gleam`) | question, answer | 3,800 each: 0.9 MB |
 | gaps, harness, budget | 256 | | 0.03 MB |
-| brief | 1 | 32 lines (at most the cell, 131,072 bytes) | 0.131 MB |
+| brief | 1 | 32 lines (at most the cell, 122,880 bytes) | 0.123 MB |
 | cited non-open facts | 384 | kind, quote | 1,900 each: 0.7 MB |
-| **worst case** | | | **9.2 MB** (9.17) |
+| **worst case** | | | **9.2 MB** (9.16) |
 
 A long session saves about 100 facts: roughly 30 open rows at 1.2 KB, 20 claims
 at 1 KB, a few answers and a brief of 6 to 10 KB, **about 70 to 80 KB**. The

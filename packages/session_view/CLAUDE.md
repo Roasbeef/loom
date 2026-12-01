@@ -1212,7 +1212,7 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   (`TooLong`: fact text and reason 1,280, a quote 640, a claim's text, quote and
   accepts quote 640, a name 160, a principal 128, a tool or other author 128, a
   line 1,600; at most 12 links) and a cell over the size of its kind
-  (`TooLarge`: 20,480, 14,336, 131,072, 131,072 and 1,024 for fact, claim, state,
+  (`TooLarge`: 20,480, 14,336, 131,072, 122,880 and 1,024 for fact, claim, state,
   brief and spend) before it parses; `insight_cells_test` encodes the worst case
   of each kind. A stored brief must be stamped: a
   number, a model, and a `since` map that names exactly the facts its

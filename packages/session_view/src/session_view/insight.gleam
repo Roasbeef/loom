@@ -140,15 +140,17 @@ pub const state_cell_bytes = 131_072
 
 /// The most bytes a stored `insight/brief` cell may hold. The worst case is 32
 /// lines, each of at most 400 characters and 1,600 bytes. A line may hold no
-/// control character that JSON writes as six bytes, and a character that
-/// escapes (a quote or a backslash) is a grapheme of its own, so a line is at
-/// most 2,000 bytes written (400 characters of two bytes, and 1,200 bytes of
-/// marks). With twelve cites and their standings, 3,160 bytes a line, 384
-/// `since` pairs of 13 bytes, and a model name of 128 bytes that escape to 768,
-/// the worst brief is about 106,800 bytes
-/// (`insight_cells_test` encodes it and measures it). The cell is 131,072, the
-/// same as the state cell, so no brief a check produced is ever refused or cut.
-pub const brief_cell_bytes = 131_072
+/// control character that JSON writes as six bytes, and the bytes JSON writes
+/// as two are a quote, a backslash and the controls `\b`, `\f`, `\n`, `\r` and
+/// `\t`. A carriage return and a line feed are one grapheme, so the longest a
+/// line is written is 399 such pairs and one quote with marks up to 1,600
+/// bytes: 2,399 bytes (`insight_cells_test` proves that nothing is longer).
+/// With twelve cites and their standings that is 3,548 bytes a line (113,536
+/// for 32), 384 `since` pairs of 13 bytes (4,992) and 1,030 for the rest, which
+/// holds a model name of 128 bytes that escape to 768: the worst brief is
+/// 119,558 bytes (`insight_cells_test` encodes it and measures it). The cell is 122,880 (120 KiB), which holds it and leaves under 10,000
+/// bytes of room, so no brief a check produced is ever refused or cut.
+pub const brief_cell_bytes = 122_880
 
 /// The most bytes a stored `insight/spend` cell may hold.
 pub const spend_cell_bytes = 1024
