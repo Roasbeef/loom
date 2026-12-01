@@ -300,6 +300,16 @@ inside that request, the time, and a label for who wrote it.
   - A mnemonic that is not on its own line, not labelled, or not 12, 15, 18, 21
     or 24 lowercase words; a seed list that holds a blank line; a hyphenated or
     capitalised phrase.
+  - A tail can start inside a bracketed list whose items have no indentation,
+    when the key that names the list is above the cut: the items show.
+  - A long text with many unclosed quotes can take seconds to mask, since each
+    unclosed quote is searched for its closing mark up to the search limit.
+  - Masking can remove evidence. A hard word matches inside a longer word, so
+    `password_reset_test: FAILED`, `invalid credentials: user not found` and
+    `secretName: db-creds` lose their values. A seed label hides the lines after
+    it up to a blank line, and the word `machine` can start a netrc entry that
+    masks a later `password`. Section 10 should measure how often masking
+    removes a fact that a brief needs.
   - Docker's `ENV NAME value`, where a space is the separator, is not masked.
   - `let secret = secrets.resolve(entries)` has its value masked although it is
     only a call: a hard word's value is masked whatever it looks like.
@@ -310,14 +320,18 @@ inside that request, the time, and a label for who wrote it.
     breaking a caller.
 
   **Long texts are cut before they are masked.** Masking costs about 5 ms for
-  each KB, so a text over 96 KiB is masked as a head and a tail. The two passes
-  that read lines over the whole text (key blocks, seed banners, then seed lists
-  and netrc entries) run first on all of it, because they can span any cut. The
-  head ends at a line boundary and is masked as a text that ends at the cut: a
+  each KB, so a text over 96 KiB is masked as a head and a tail. The passes that
+  span lines read all of the text first (key blocks, seed banners, seed lists
+  and netrc entries), because they can span any cut. Only the token pass reads
+  the head and the tail alone. The
+  head ends at a line boundary (at a space when it has one long line, and
+  before the run of credential characters at its end when it has no space, so
+  a key is never shown cut short; with nothing left only the marker is shown)
+  and is masked as a text that ends at the cut: a
   quoted value that reaches the cut is masked to it, since its closing quote
   may be in the part left out. The tail starts at the first line that is not
   blank and not indented, so no block scalar or deeper value can continue into
-  it. A marker (`[… N characters left out …]`) says how much was left out. A
+  it. A marker (`[… N bytes left out …]`) says how much was left out. A
   text with no such line near its end shows only its head. The failure
   summary at the end of a test run is lost then: that is the cost. The head and
   tail are each at least what the clip keeps plus 16 KiB. A claim that quotes

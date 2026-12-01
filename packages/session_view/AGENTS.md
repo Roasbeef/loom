@@ -1041,13 +1041,21 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   and `without_banners` read the whole text, `line_rules` reads lines, and
   `secrets` reads tokens. `bounded(policy, text, head, tail)` is what `render`
   calls: a text over 96 KiB has the whole-text passes run, is cut to a head (at
-  a line boundary, masked as a text that ends there, with `cut_mark` standing for
-  the rest) and a tail (from the first line that is not indented), and is joined
-  with `omitted_marker_start` and a count. `Policy` is built from `default` with
+  a line boundary, at a space, or before its trailing run of credential
+  characters, masked as a text that ends there, with `cut_mark` standing for the
+  rest) and a tail (from the first line that is neither blank nor indented, or
+  none), and is joined with `omitted_marker_start` and a count of bytes. `Policy` is built from `default` with
   `with_hosts` and `with_home`. It masks before the clip. Shapes left out are
   listed in section 4.1 of the design note, among them Docker's `ENV NAME value`
   (a space as separator, not masked) and `let secret = secrets.resolve(entries)`
-  (a call whose value is masked). `rpcpass` is a hard word. Tests: `insight_mask_examples_test`,
+  (a call whose value is masked). A tail can start inside a bracketed list whose
+  items have no indentation, when its key is above the cut; a long text with many
+  unclosed quotes can take seconds; and masking can remove evidence (a hard word
+  matches inside a longer one, so `password_reset_test: FAILED`, `invalid
+  credentials: user not found` and `secretName: db-creds` lose their values, a
+  seed label hides the lines after it up to a blank line, and `machine` can start
+  a netrc entry), which section 10 of the design note should measure.
+  `rpcpass` is a hard word. Tests: `insight_mask_examples_test`,
   `insight_mask_classes_test` (through `mask.text`), `insight_mask_generated_test`,
   `insight_mask_bounded_test` (every shape at every line around both cuts) and
   `insight_mask_test`.
