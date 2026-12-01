@@ -97,6 +97,13 @@ pub const brief_budget_tokens = 150_000
 /// this limit extraction stops and says so, and an end is never dropped.
 pub const ends_most = 256
 
+/// The most facts one part may add. An answer with more is cut here, because
+/// a target whose output is not capped is bounded only by the model.
+pub const part_facts_most = 60
+
+/// The most claims one part may add.
+pub const part_claims_most = 30
+
 /// The most facts a session keeps, including those off the lineage.
 pub const facts_most = 1000
 

@@ -60,7 +60,10 @@ pub type Validated {
   Validated(facts: List(Fact), claims: List(Claim), drops: Drops)
 }
 
-/// Validates an extraction answer against its part.
+/// Validates an extraction answer against its part. A part adds at most
+/// `insight.part_facts_most` facts and `insight.part_claims_most` claims: the
+/// first items that pass are kept, and each later item is counted in
+/// `over_part_cap` without being read.
 ///
 /// ## Examples
 ///
@@ -78,19 +81,37 @@ pub fn extract(
   let names = list.append(context.names, names_in(part))
   let context = Context(..context, names:)
   let start = Validated([], [], Drops(..drops.none, malformed: given.malformed))
+
+  // A part adds at most 60 facts and 30 claims. Items are read in the order the
+  // model wrote them and the first ones that pass are kept. Once the part is
+  // full the rest are counted and not read, so the cap also bounds the work.
   let after_facts =
     list.fold(given.facts, start, fn(done, item) {
-      add_fact(done, item, part, context)
+      case list.length(done.facts) >= insight.part_facts_most {
+        True -> over_part_cap(done)
+        False -> add_fact(done, item, part, context)
+      }
     })
   let after_claims =
     list.fold(given.claims, after_facts, fn(done, item) {
-      add_claim(done, item, part, context)
+      case list.length(done.claims) >= insight.part_claims_most {
+        True -> over_part_cap(done)
+        False -> add_claim(done, item, part, context)
+      }
     })
 
   Validated(
     list.reverse(after_claims.facts),
     list.reverse(after_claims.claims),
     after_claims.drops,
+  )
+}
+
+/// The result with one more item counted as past the part's cap.
+fn over_part_cap(done: Validated) -> Validated {
+  Validated(
+    ..done,
+    drops: drops.merge(done.drops, Drops(..drops.none, over_part_cap: 1)),
   )
 }
 

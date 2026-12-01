@@ -516,6 +516,7 @@ fn drops_to_json(counted: Drops) -> JsonValue {
     #("line_too_long", json.Int(counted.line_too_long)),
     #("line_too_many_cites", json.Int(counted.line_too_many_cites)),
     #("line_cut", json.Int(counted.line_cut)),
+    #("over_part_cap", json.Int(counted.over_part_cap)),
   ])
 }
 
@@ -546,6 +547,7 @@ fn drops_of_json(value: JsonValue) -> Result(Drops, Refusal) {
     "line_too_many_cites",
   ))
   use line_cut <- result.try(counter_at(fields, "line_cut"))
+  use over_part_cap <- result.try(counter_at(fields, "over_part_cap"))
 
   Ok(Drops(
     malformed:,
@@ -568,6 +570,7 @@ fn drops_of_json(value: JsonValue) -> Result(Drops, Refusal) {
     line_too_long:,
     line_too_many_cites:,
     line_cut:,
+    over_part_cap:,
   ))
 }
 

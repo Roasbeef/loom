@@ -54,6 +54,8 @@ pub type Drops {
     line_too_many_cites: Int,
     /// Lines cut to fit the line limit.
     line_cut: Int,
+    /// Facts and claims past the most one part may add, which are not read.
+    over_part_cap: Int,
   )
 }
 
@@ -80,6 +82,7 @@ pub const none =
     line_too_long: 0,
     line_too_many_cites: 0,
     line_cut: 0,
+    over_part_cap: 0,
   )
 
 /// The sum of two counts, reason by reason.
@@ -112,6 +115,7 @@ pub fn merge(a: Drops, b: Drops) -> Drops {
     line_too_long: a.line_too_long + b.line_too_long,
     line_too_many_cites: a.line_too_many_cites + b.line_too_many_cites,
     line_cut: a.line_cut + b.line_cut,
+    over_part_cap: a.over_part_cap + b.over_part_cap,
   )
 }
 
@@ -141,4 +145,5 @@ pub fn lost(counts: Drops) -> Int {
   + counts.line_too_long
   + counts.line_too_many_cites
   + counts.line_cut
+  + counts.over_part_cap
 }
