@@ -163,9 +163,9 @@ pub fn calm(session: String) -> insights_feed.Head {
     mark: Some(insights_feed.Mark(10, 1, 900)),
     new_cards: Some(0),
     newest_card_at: Some(500),
-    open_rows: 0,
+    open_rows: Some(0),
     may_wait: insights_feed.WaitNo,
-    gaps: 0,
+    gaps: Some(0),
   )
 }
 

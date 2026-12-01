@@ -8,6 +8,7 @@ import gleam/option.{None, Some}
 import insights_fixture as fixture
 import session_view/insight/card
 import web_view/insights_feed.{type Card, type Row}
+import web_view/insights_rule as rule
 import web_view/session_brief
 
 fn s(text: String) -> JsonValue {
@@ -88,17 +89,23 @@ fn card_of(changes: List(#(String, JsonValue))) -> Card {
 pub fn the_sample_decodes_every_head_and_row_test() {
   let context = fixture.context()
 
-  assert list.length(context.heads) == 9
-  assert list.length(context.rows) == 4
-  let assert [gateway, index, review, parser] = context.rows
-  assert list.map([gateway, index, review, parser], fn(row) {
+  assert list.length(context.heads) == 10
+  assert list.length(context.rows) == 5
+  let assert [gateway, index, review, budget, parser] = context.rows
+  assert list.map([gateway, index, review, budget, parser], fn(row) {
       list.length(row.cards)
     })
-    == [9, 4, 6, 3]
+    == [9, 4, 6, 5, 3]
   assert list.all(context.rows, fn(row) {
     row.completeness == insights_feed.Complete
   })
   assert index.left == [insights_feed.Left(insights_feed.InResults, None, 3, 1)]
+  let assert [entry] = budget.left
+  assert entry.group == insights_feed.InPeople
+  assert entry.cards == 1
+  assert entry.open == 0
+  let assert Some(by) = entry.by
+  assert by.from == insights_feed.FromReader
 }
 
 pub fn a_reply_that_is_not_the_shape_is_an_error_test() {
@@ -208,8 +215,15 @@ pub fn a_line_mark_is_read_and_an_unknown_one_is_none_test() {
 }
 
 pub fn clipped_texts_are_kept_and_unknown_ones_are_dropped_test() {
-  assert card_of([#("clipped", a([s("open_text"), s("a-later-text")]))]).clipped
-    == [card.OpenText]
+  let drawn = fn(names) {
+    rule.clip_words(card_of([#("clipped", a(names))]).clipped)
+  }
+
+  assert drawn([s("open_text"), s("a-later-text")])
+    == ["The text was cut short."]
+  assert drawn([s("quote_text")]) == ["The quote was cut short."]
+  assert drawn([s("quote_text"), s("line_text"), s("zzz")])
+    == ["The quote was cut short.", "The text was cut short."]
 }
 
 pub fn an_unknown_newer_is_at_least_and_a_stopped_head_keeps_its_word_test() {
@@ -286,7 +300,7 @@ pub fn a_damaged_left_entry_makes_the_row_incomplete_and_keeps_the_others_test()
   let good =
     o([
       #("group", s("results")),
-      #("principal", json.Null),
+      #("by", json.Null),
       #("cards", i(2)),
       #("open", i(1)),
     ])
@@ -370,8 +384,8 @@ pub fn source_records_decode_with_their_authors_test() {
   assert gateway.session == "s-gateway"
   assert gateway.id == "f60"
   let assert [record] = gateway.records
-  assert record.by == insights_feed.ToolRole
-  assert record.seq == 7120
+  assert record.by == insights_feed.AgentRole
+  assert record.seq == Some(7120)
   assert record.clipped == insights_feed.Whole
   assert session_brief.untrusted_text(record.text)
     == "the scripted provider returns 429 twice, then succeeds"

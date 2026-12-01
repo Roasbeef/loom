@@ -3,6 +3,7 @@
 //// default with a count that does not move, a confirmation that sends exactly
 //// what it was given, and no option of an ask that can be pressed.
 
+import gleam/dict
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
@@ -34,7 +35,7 @@ fn count_of(html: String, needle: String) -> Int {
 }
 
 fn step(state: insights.State, message: insights.Message) -> insights.State {
-  let #(next, _) = insights.update(state, message)
+  let #(next, _) = insights.update(sample(), state, message)
   next
 }
 
@@ -47,7 +48,7 @@ const index_waiting = rule.CardKey("s-index", "f12")
 pub fn the_page_says_its_title_and_how_many_sessions_were_not_counted_test() {
   let html = draw(sample(), insights.initial())
 
-  assert string.contains(html, "16 new since you last caught up")
+  assert string.contains(html, "21 new since you last caught up")
   assert string.contains(html, "1 session was not counted")
 }
 
@@ -241,7 +242,8 @@ pub fn an_answer_keeps_its_leading_spaces_test() {
 pub fn a_clipped_text_says_it_was_clipped_test() {
   let html = draw(sample(), insights.initial())
 
-  assert string.contains(html, "Some of this text was clipped.")
+  assert string.contains(html, "The text was cut short.")
+  assert !string.contains(html, "The quote was cut short.")
 }
 
 pub fn a_row_that_lost_a_card_says_so_test() {
@@ -403,12 +405,23 @@ pub fn a_closed_card_shows_a_mark_only_when_one_is_set_test() {
 pub fn marking_changes_the_pages_state_and_sends_nothing_test() {
   let #(state, event) =
     insights.update(
+      sample(),
       insights.initial(),
       insights.CardMarked(gateway_f60, insights_feed.Noise),
     )
 
-  assert event == None
+  assert event
+    == Some(
+      insights.CardMarkChanged(insights.MarkChange(
+        session: "s-gateway",
+        card: "f60",
+        view: "1.1.5.sample",
+        mark: Some(insights_feed.Noise),
+      )),
+    )
   assert insights.mark_of(state, gateway_f60, None) == Some(insights_feed.Noise)
+  assert state.marks
+    == dict.from_list([#(gateway_f60, Some(insights_feed.Noise))])
   assert state.open_card == None
   assert state.confirm == insights.NotAsking
 }
@@ -420,10 +433,25 @@ pub fn pressing_the_same_mark_again_clears_it_test() {
       insights.CardMarked(gateway_f60, insights_feed.Noise),
     )
   let twice = step(once, insights.CardMarked(gateway_f60, insights_feed.Noise))
+  let #(_, second) =
+    insights.update(
+      sample(),
+      once,
+      insights.CardMarked(gateway_f60, insights_feed.Noise),
+    )
 
   assert insights.mark_of(once, gateway_f60, None) == Some(insights_feed.Noise)
   assert insights.mark_of(twice, gateway_f60, Some(insights_feed.Useful))
     == None
+  assert second
+    == Some(
+      insights.CardMarkChanged(insights.MarkChange(
+        session: "s-gateway",
+        card: "f60",
+        view: "1.1.5.sample",
+        mark: None,
+      )),
+    )
 }
 
 // --- the keys -----------------------------------------------------------------
@@ -490,6 +518,7 @@ pub fn each_model_list_shows_three_lines_then_show_all_test() {
 pub fn pressing_a_line_opens_its_card_test() {
   let #(state, event) =
     insights.update(
+      sample(),
       step(insights.initial(), insights.NowToggled),
       insights.LineOpened(gateway_f60),
     )
@@ -642,7 +671,11 @@ pub fn confirming_sends_exactly_the_mark_to_and_view_it_was_given_test() {
   let confirmation = rule.confirmation(sample().plan)
   let asking = step(insights.initial(), insights.MarkAllAsked)
   let #(state, event) =
-    insights.update(asking, insights.MarkAllConfirmed(confirmation.marks))
+    insights.update(
+      sample(),
+      asking,
+      insights.MarkAllConfirmed(confirmation.marks),
+    )
 
   assert event == Some(insights.CaughtUp(confirmation.marks))
   assert state.confirm == insights.NotAsking
@@ -655,6 +688,7 @@ pub fn a_confirmation_that_was_not_asked_for_sends_nothing_test() {
   let confirmation = rule.confirmation(sample().plan)
   let #(state, event) =
     insights.update(
+      sample(),
       insights.initial(),
       insights.MarkAllConfirmed(confirmation.marks),
     )
@@ -665,7 +699,8 @@ pub fn a_confirmation_that_was_not_asked_for_sends_nothing_test() {
 
 pub fn cancelling_closes_the_confirmation_and_sends_nothing_test() {
   let asking = step(insights.initial(), insights.MarkAllAsked)
-  let #(state, event) = insights.update(asking, insights.MarkAllCancelled)
+  let #(state, event) =
+    insights.update(sample(), asking, insights.MarkAllCancelled)
 
   assert event == None
   assert state.confirm == insights.NotAsking
@@ -673,9 +708,17 @@ pub fn cancelling_closes_the_confirmation_and_sends_nothing_test() {
 
 pub fn the_two_links_send_their_own_events_and_leave_the_page_alone_test() {
   let #(state, ask) =
-    insights.update(insights.initial(), insights.AskOpened("s-gateway"))
+    insights.update(
+      sample(),
+      insights.initial(),
+      insights.AskOpened("s-gateway"),
+    )
   let #(_, session) =
-    insights.update(insights.initial(), insights.SessionOpened("s-index"))
+    insights.update(
+      sample(),
+      insights.initial(),
+      insights.SessionOpened("s-index"),
+    )
 
   assert ask == Some(insights.AskRequested("s-gateway"))
   assert session == Some(insights.SessionRequested("s-index"))

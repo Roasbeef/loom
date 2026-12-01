@@ -42,7 +42,7 @@ pub fn the_sample_orders_its_session_cards_test() {
   let plan = rule.plan(fixture.context())
 
   assert names(plan.cards)
-    == ["s-gateway", "s-hidden", "s-index", "s-review", "s-parser"]
+    == ["s-gateway", "s-hidden", "s-index", "s-review", "s-budget", "s-parser"]
 }
 
 pub fn the_sample_gives_each_other_session_its_reason_test() {
@@ -64,8 +64,8 @@ pub fn the_sample_gives_each_other_session_its_reason_test() {
 pub fn the_sample_counts_sixteen_new_and_one_session_not_counted_test() {
   let plan = rule.plan(fixture.context())
 
-  assert plan.title == rule.NewSinceLast(16)
-  assert rule.title_words(plan.title) == "16 new since you last caught up"
+  assert plan.title == rule.NewSinceLast(21)
+  assert rule.title_words(plan.title) == "21 new since you last caught up"
   assert plan.not_counted == 1
 }
 
@@ -151,8 +151,8 @@ pub fn a_session_whose_needs_were_not_checked_never_says_nothing_new_test() {
 }
 
 pub fn open_rows_or_gaps_keep_a_session_from_saying_nothing_new_test() {
-  let open = insights_feed.Head(..fixture.calm("s-1"), open_rows: 1)
-  let gaps = insights_feed.Head(..fixture.calm("s-1"), gaps: 2)
+  let open = insights_feed.Head(..fixture.calm("s-1"), open_rows: Some(1))
+  let gaps = insights_feed.Head(..fixture.calm("s-1"), gaps: Some(2))
 
   list.each([open, gaps], fn(head) {
     let plan = plan_of(head, fixture.quiet("s-1"))
@@ -211,7 +211,7 @@ pub fn a_session_with_cards_and_no_mark_keeps_its_card_test() {
   assert session.class == rule.Rest
 }
 
-pub fn a_session_with_cards_whose_needs_were_not_checked_keeps_its_card_test() {
+pub fn a_session_with_new_cards_and_unchecked_needs_keeps_its_card_and_says_so_test() {
   let head = insights_feed.Head(..fixture.calm("s-1"), new_cards: Some(3))
   let needs = rule.Needs(..fixture.quiet("s-1"), check: rule.NotChecked)
   let assert [session] = plan_of(head, needs).cards
@@ -717,7 +717,7 @@ pub fn the_confirmation_includes_every_complete_row_with_a_mark_to_test() {
   let confirmation = rule.confirmation(rule.plan(fixture.context()))
 
   assert list.map(confirmation.marks, fn(marking) { marking.session })
-    == ["s-gateway", "s-index", "s-review", "s-parser"]
+    == ["s-gateway", "s-index", "s-review", "s-budget", "s-parser"]
   let assert [gateway, ..] = confirmation.marks
   assert gateway.mark_to == insights_feed.Mark(7312, 5, 1_795_529_160_000)
   assert gateway.view == "1.1.5.sample"
@@ -731,9 +731,9 @@ pub fn the_confirmation_lists_each_skipped_session_with_its_reason_test() {
     })
     == [
       #("s-hidden", "Insights off"),
-      #("s-docs", "Cards were not loaded"),
+      #("s-docs", "Nothing new"),
       #("s-play", "Insights off"),
-      #("s-saved", "Cards were not loaded"),
+      #("s-saved", "Needs not checked"),
       #("s-unread", "Not read yet"),
     ]
 }
