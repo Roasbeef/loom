@@ -48,6 +48,9 @@ pub type FactItem {
     cites: List(String),
     quote: String,
     links: List(LinkItem),
+    /// Links that were not an object of two strings. They are counted as
+    /// malformed, and not silently left out.
+    bad_links: Int,
   )
 }
 
@@ -169,7 +172,10 @@ pub fn extract_of_json(value: JsonValue) -> Result(Extract, Refusal) {
             _ -> #([], 0)
           }
 
-          Ok(Extract(facts, claims, bad_facts + bad_claims))
+          let bad_links =
+            list.fold(facts, 0, fn(total, one) { total + one.bad_links })
+
+          Ok(Extract(facts, claims, bad_facts + bad_claims + bad_links))
         }
         _ -> Error(WrongShape)
       }
@@ -248,7 +254,8 @@ fn fact_item(value: JsonValue) -> Result(FactItem, Nil) {
         why: optional_text(fields, "why"),
         cites:,
         quote:,
-        links: links_of(fields),
+        links: links_of(fields).0,
+        bad_links: links_of(fields).1,
       ))
     }
     _ -> Error(Nil)
@@ -337,11 +344,12 @@ fn strings_field(
   }
 }
 
-/// A fact's links. A link that is not an object of two strings is left out.
-fn links_of(fields: List(#(String, JsonValue))) -> List(LinkItem) {
+/// A fact's links, and how many entries of the list were not links. A link is
+/// an object of two strings.
+fn links_of(fields: List(#(String, JsonValue))) -> #(List(LinkItem), Int) {
   case list.key_find(fields, "links") {
     Ok(json.Array(items)) ->
-      list.filter_map(items, fn(item) {
+      read_items(items, fn(item) {
         // A link must be an object of two strings. Anything else is left out.
         case item {
           json.Object(link) -> {
@@ -353,6 +361,6 @@ fn links_of(fields: List(#(String, JsonValue))) -> List(LinkItem) {
           _ -> Error(Nil)
         }
       })
-    _ -> []
+    _ -> #([], 0)
   }
 }

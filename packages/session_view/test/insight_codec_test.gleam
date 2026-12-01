@@ -4,6 +4,7 @@
 import core/json.{type JsonValue}
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 import qcheck
 import session_view/insight/answer
 import session_view/insight/brief
@@ -193,12 +194,18 @@ pub fn the_extract_answer_decodes_and_counts_what_it_skips_test() {
     "Here you go:\n```json\n{\"facts\":[{\"kind\":\"event\",\"text\":\"t\",\"why\":\"null\",\"cites\":[\"r1\"],\"quote\":\"q\",\"links\":[{\"rel\":\"resolves\",\"to\":\"f1\"},7]},{\"kind\":3},\"x\"],\"claims\":[{\"act\":\"asked\",\"text\":\"t\",\"message\":\"r2\",\"quote\":\"q\",\"accepts\":\"\"},{}]}\n```"
   let assert Ok(read) = answer.parse_extract(text)
 
-  assert read.malformed == 3
+  assert read.malformed == 4
   assert read.facts
     == [
-      answer.FactItem("event", "t", None, ["r1"], "q", [
-        answer.LinkItem("resolves", "f1"),
-      ]),
+      answer.FactItem(
+        "event",
+        "t",
+        None,
+        ["r1"],
+        "q",
+        [answer.LinkItem("resolves", "f1")],
+        1,
+      ),
     ]
   assert read.claims == [answer.ClaimItem("asked", "t", "r2", "q", None)]
 }
@@ -504,4 +511,61 @@ pub fn a_reopened_standing_round_trips_test() {
     )
 
   assert codec.brief_of_string(codec.brief_to_string(one)) == Ok(one)
+}
+
+// What the encoder writes the decoder reads back, for times of either sign and
+// for text outside ASCII.
+pub fn generated_cells_round_trip_with_negative_times_and_wide_text_test() {
+  let config =
+    qcheck.default_config()
+    |> qcheck.with_test_count(300)
+    |> qcheck.with_seed(qcheck.seed(sweep_seed + 9))
+  let generator =
+    qcheck.tuple3(
+      qcheck.bounded_int(-5000, 5000),
+      qcheck.string(),
+      qcheck.bounded_int(1, 8),
+    )
+
+  qcheck.run(config, generator, fn(drawn) {
+    let #(at, text, n) = drawn
+    let long = string.repeat("é字🙂", 107)
+    let one =
+      fact.Fact(
+        n: n + 1,
+        kind: fact.Event,
+        says: fact.Says(text <> long, Some(long)),
+        basis: fact.FromClaim,
+        cites: ["e1"],
+        quote: text,
+        links: [fact.Link(fact.Corrects, n)],
+        at: at,
+      )
+    let mine =
+      fact.Claim(
+        n: n,
+        act: fact.Chose,
+        text: long,
+        principal: text,
+        name: long,
+        message: "e2",
+        quote: text,
+        accepts: None,
+        at: at,
+      )
+
+    assert codec.fact_of_string(codec.fact_to_string(one)) == Ok(one)
+    assert codec.claim_of_string(codec.claim_to_string(mine)) == Ok(mine)
+
+    let stored =
+      progress.Progress(
+        ..progress.start(),
+        ends: [progress.End(text, 5, at)],
+        gaps: [progress.Gap(1, 2, text, at)],
+        unseen: [state.Unseen(1, at)],
+      )
+
+    assert codec.progress_of_string(codec.progress_to_string(stored))
+      == Ok(stored)
+  })
 }

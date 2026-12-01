@@ -64,7 +64,8 @@ pub type Frame {
   /// index, a rule or a heartbeat. It is left out.
   InjectedFrame
 
-  /// A background job or async notice. It is kept short.
+  /// A `[loom] ` notice that is not a routine injection, such as a background
+  /// job or an approval notice. It is kept short, as harness text.
   NoticeFrame
 }
 
@@ -273,12 +274,15 @@ pub fn frame_of_text(text: String) -> Frame {
   case string.starts_with(text, composer.harness_injection_prefix) {
     False -> PlainFrame
     True ->
+      // Only the routine injections that repeat standing configuration are
+      // dropped. Any other `[loom] ` text, an approval notice for example, is
+      // kept as harness text, which can never support a claim.
       case
-        string.starts_with(text, "[loom] background job")
-        || string.starts_with(text, "[loom] async")
+        string.starts_with(text, "[loom] heartbeat")
+        || string.starts_with(text, "[loom] rule")
       {
-        True -> NoticeFrame
-        False -> InjectedFrame
+        True -> InjectedFrame
+        False -> NoticeFrame
       }
   }
 }

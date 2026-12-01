@@ -604,7 +604,7 @@ fn returned(
       // A result that is empty after clipping is not rendered.
       case shown {
         "" -> None
-        _ -> Some(result_draft(tool, outcome, shown))
+        _ -> Some(result_draft(label_name(policy, tool), outcome, shown))
       }
     }
   }

@@ -109,7 +109,15 @@ pub fn fact_item(
   cites: List(String),
   quote: String,
 ) -> answer.FactItem {
-  answer.FactItem(kind:, text:, why: None, cites:, quote:, links: [])
+  answer.FactItem(
+    kind:,
+    text:,
+    why: None,
+    cites:,
+    quote:,
+    links: [],
+    bad_links: 0,
+  )
 }
 
 /// A claim item.

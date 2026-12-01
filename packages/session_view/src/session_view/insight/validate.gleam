@@ -479,10 +479,10 @@ fn claim_from(
 ) -> Verdict(Claim) {
   case person_message(message, item.quote, part) {
     Error(reason) -> Refused(reason)
-    Ok(#(found, repaired)) ->
-      case accepts_of(item.accepts, found), found.label {
-        Error(reason), _ -> Refused(reason)
-        Ok(accepts), render.Person(name:, principal:) ->
+    Ok(#(found, name, principal, repaired)) ->
+      case accepts_of(item.accepts, found) {
+        Error(reason) -> Refused(reason)
+        Ok(accepts) ->
           Accepted(
             fact.Claim(
               n: number,
@@ -497,30 +497,29 @@ fn claim_from(
             ),
             Drops(..drops.none, repaired: repaired),
           )
-
-        // `person_message` returns only a person's message, so this arm is
-        // not reached, and it refuses rather than guess an author.
-        Ok(_), _ -> Refused(Drops(..drops.none, not_a_person: 1))
       }
   }
 }
 
-/// The person's message whose sent part holds the quote. The cited message is
-/// tried first. When it does not hold it, exactly one other person's message
-/// of the part that does may stand in for it.
+/// The person's message whose sent part holds the quote, with the person's
+/// name and principal. The cited message is tried first. When it does not hold
+/// the quote, exactly one other message of the same principal that does may
+/// stand in for it.
 fn person_message(
   message: Rendered,
   quote: String,
   part: Part,
-) -> Result(#(Rendered, Int), Drops) {
-  // Only a person's message can hold a claim.
+) -> Result(#(Rendered, String, String, Int), Drops) {
+  // Only a person's message can hold a claim. The person's name and principal
+  // travel with the message, so no later step has to read the label again.
   case message.label {
-    render.Person(principal:, ..) ->
+    render.Person(name:, principal:) ->
       case words.contains_quote(message.claimable, quote) {
-        True -> long_enough(message, quote, 0)
+        True -> long_enough(message, name, principal, quote, 0)
         False ->
           case holder(quote, part, principal) {
-            Ok(only) -> long_enough(only, quote, 1)
+            Ok(#(only, only_name)) ->
+              long_enough(only, only_name, principal, quote, 1)
             Error(reason) -> Error(reason)
           }
       }
@@ -533,9 +532,11 @@ fn person_message(
 /// the holder, because a repaired claim rests on the holder's words.
 fn long_enough(
   holder: Rendered,
+  name: String,
+  principal: String,
   quote: String,
   repaired: Int,
-) -> Result(#(Rendered, Int), Drops) {
+) -> Result(#(Rendered, String, String, Int), Drops) {
   let least =
     int.min(
       insight.quote_least_chars,
@@ -544,7 +545,7 @@ fn long_enough(
 
   // A quote shorter than the message allows is too short to prove anything.
   case quote_length_ok(quote, int.max(least, 1)) {
-    True -> Ok(#(holder, repaired))
+    True -> Ok(#(holder, name, principal, repaired))
     False -> Error(Drops(..drops.none, quote_short: 1))
   }
 }
@@ -556,13 +557,16 @@ fn holder(
   quote: String,
   part: Part,
   principal: String,
-) -> Result(Rendered, Drops) {
+) -> Result(#(Rendered, String), Drops) {
   let holders =
-    list.filter(part.records, fn(one) {
+    list.filter_map(part.records, fn(one) {
       case one.label {
-        render.Person(principal: who, ..) ->
-          who == principal && words.contains_quote(one.claimable, quote)
-        _ -> False
+        render.Person(name:, principal: who) if who == principal ->
+          case words.contains_quote(one.claimable, quote) {
+            True -> Ok(#(one, name))
+            False -> Error(Nil)
+          }
+        _ -> Error(Nil)
       }
     })
 

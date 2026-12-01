@@ -103,7 +103,7 @@ pub fn fact_of_json(value: JsonValue) -> Result(Fact, Refusal) {
   use links <- result.try(
     member(fields, "links") |> result.try(links_of_json(_, n)),
   )
-  use at <- result.try(count_at(fields, "at"))
+  use at <- result.try(time_at(fields, "at"))
 
   // The invariants validation set are checked again here, so a hand-edited cell cannot break them.
   case n >= 1 && cites != [] && list.length(cites) <= insight.cites_most {
@@ -295,7 +295,7 @@ pub fn claim_of_json(value: JsonValue) -> Result(Claim, Refusal) {
   use message <- result.try(text_at(fields, "message"))
   use quote <- result.try(text_at(fields, "quote"))
   use accepts <- result.try(accepts_at(fields))
-  use at <- result.try(count_at(fields, "at"))
+  use at <- result.try(time_at(fields, "at"))
 
   // A claim's number starts at one.
   case n >= 1 {
@@ -409,7 +409,7 @@ fn ends_at(
       use inner <- result.try(object(item))
       use seq <- result.try(count_at(inner, "seq"))
       use through <- result.try(text_at(inner, "through"))
-      use at <- result.try(count_at(inner, "at"))
+      use at <- result.try(time_at(inner, "at"))
 
       Ok(progress.End(through, seq, at))
     }),
@@ -438,7 +438,7 @@ fn gap_of_json(value: JsonValue) -> Result(progress.Gap, Refusal) {
   use from <- result.try(count_at(fields, "from"))
   use to <- result.try(count_at(fields, "to"))
   use through <- result.try(text_at(fields, "through"))
-  use at <- result.try(count_at(fields, "at"))
+  use at <- result.try(time_at(fields, "at"))
 
   Ok(progress.Gap(from, to, through, at))
 }
@@ -452,7 +452,7 @@ fn unseen_to_json(one: state.Unseen) -> JsonValue {
 fn unseen_of_json(value: JsonValue) -> Result(state.Unseen, Refusal) {
   use fields <- result.try(object(value))
   use fact <- result.try(count_at(fields, "fact"))
-  use since <- result.try(count_at(fields, "since"))
+  use since <- result.try(time_at(fields, "since"))
 
   Ok(state.Unseen(fact, since))
 }
@@ -636,7 +636,7 @@ pub fn brief_to_json(one: Brief) -> JsonValue {
 /// ```
 pub fn brief_of_json(value: JsonValue) -> Result(Brief, Refusal) {
   use fields <- result.try(versioned(value))
-  use at <- result.try(count_at(fields, "at"))
+  use at <- result.try(time_at(fields, "at"))
   use through <- result.try(count_at(fields, "through"))
   use where <- result.try(list_at(fields, "where", line_of_json))
   use decisions <- result.try(list_at(fields, "decisions", line_of_json))
@@ -676,7 +676,7 @@ fn covers_at(
     Ok(json.Object(inner)) -> {
       use entry <- result.try(text_at(inner, "entry"))
       use seq <- result.try(count_at(inner, "seq"))
-      use at <- result.try(count_at(inner, "at"))
+      use at <- result.try(time_at(inner, "at"))
 
       Ok(Some(brief.Covers(entry, seq, at)))
     }
@@ -865,6 +865,21 @@ fn count_at(
   // A count is a whole number that is not negative.
   case found {
     json.Int(n) if n >= 0 -> Ok(n)
+    _ -> Error(Wrong(key))
+  }
+}
+
+/// A time in Unix milliseconds. It may be negative, as a stored record's time
+/// can be, so that what `*_to_json` writes is always what `*_of_json` reads.
+fn time_at(
+  fields: List(#(String, JsonValue)),
+  key: String,
+) -> Result(Int, Refusal) {
+  use found <- result.try(member(fields, key))
+
+  // Any whole number is a time, including a negative one.
+  case found {
+    json.Int(n) -> Ok(n)
     _ -> Error(Wrong(key))
   }
 }
