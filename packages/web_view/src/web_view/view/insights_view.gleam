@@ -1180,17 +1180,21 @@ fn strip_view(strip: rule.Strip, state: State) -> Element(Message) {
                 strip.waiting,
                 state.waiting,
                 WaitingList,
+                element.none(),
               ),
+
+              // The open problems that were left out are said under the list of
+              // open blockers and caveats, where they would have been.
               lines_list(
                 "Open blockers and caveats",
                 ", open blockers and caveats",
                 strip.problems,
                 state.problems,
                 ProblemList,
+                left_out_note(strip.left_out),
               ),
             ]),
           ),
-          left_out_note(strip.left_out),
         ],
       )
     NowOff, _ | NowOn, OneSession(_) -> element.none()
@@ -1222,15 +1226,18 @@ fn records_list(records: List(rule.RecordLine)) -> List(Element(Message)) {
 fn record_line(line: rule.RecordLine) -> Element(Message) {
   let name = session_brief.untrusted_text(line.name)
 
+  // Each of Loom's lines has its tag, in the colour of the same tag on a card.
   html.li([attribute.class("insights-line")], case line.what {
     rule.AskOpen(head) -> [
-      html.span([], [
+      record_tag("insights-tag", "Needs you"),
+      html.span([attribute.class("insights-line-text")], [
         html.text(name <> ": " <> session_brief.untrusted_text(head)),
       ]),
       link("Open the ask", AskOpened(line.session)),
     ]
     rule.ApprovalsWaiting(count) -> [
-      html.span([], [
+      record_tag("insights-tag", "Needs you"),
+      html.span([attribute.class("insights-line-text")], [
         html.text(
           name
           <> ": "
@@ -1241,7 +1248,8 @@ fn record_line(line: rule.RecordLine) -> Element(Message) {
       link("Open the session", SessionOpened(line.session)),
     ]
     rule.StrandsStuck(count) -> [
-      html.span([], [
+      record_tag("insights-tag", "Needs you"),
+      html.span([attribute.class("insights-line-text")], [
         html.text(
           name <> ": " <> plural(count, "strand is", "strands are") <> " stuck",
         ),
@@ -1249,10 +1257,18 @@ fn record_line(line: rule.RecordLine) -> Element(Message) {
       link("Open the session", SessionOpened(line.session)),
     ]
     rule.RunStopped -> [
-      html.span([], [html.text(name <> ": " <> rule.stopped_words)]),
+      record_tag("insights-tag insights-tag-stopped", "Stopped"),
+      html.span([attribute.class("insights-line-text")], [
+        html.text(name <> ": " <> rule.stopped_words),
+      ]),
       link("Open the session", SessionOpened(line.session)),
     ]
   })
+}
+
+/// The tag at the start of one of Loom's own lines.
+fn record_tag(tag_class: String, tag: String) -> Element(Message) {
+  html.span([attribute.class(tag_class)], [html.text(tag)])
 }
 
 /// A count and its noun.
@@ -1271,10 +1287,21 @@ fn lines_list(
   lines: List(rule.Line),
   shown: Shown,
   which: Which,
+  after: Element(Message),
 ) -> List(Element(Message)) {
-  // An empty list draws no heading, so the strip has no empty section.
+  // An empty list draws no heading, so the strip has no empty section, unless a
+  // note about it has to be said.
   case lines {
-    [] -> []
+    [] ->
+      case after == element.none() {
+        True -> []
+        False -> [
+          html.div([attribute.class("insights-strip-list")], [
+            html.h3([], [html.text(title)]),
+            after,
+          ]),
+        ]
+      }
     _ -> {
       // The shared limit decides how many model-written lines show at first.
       let cut = case shown {
@@ -1295,6 +1322,7 @@ fn lines_list(
             }),
           ),
           show_all(lines, cut, spoken, which),
+          after,
         ]),
       ]
     }
@@ -1310,13 +1338,12 @@ fn line_button(line: rule.Line) -> Element(Message) {
       event.on_click(LineOpened(line.key)),
     ],
     [
-      html.text(
-        session_brief.untrusted_text(line.session)
-        <> ": "
-        <> rule.kind_words(line.kind)
-        <> ", "
-        <> session_brief.untrusted_text(line.words),
-      ),
+      html.span([attribute.class("insights-line-text")], [
+        html.text(session_brief.untrusted_text(line.words)),
+      ]),
+      html.span([attribute.class("insights-line-session")], [
+        html.text(session_brief.untrusted_text(line.session)),
+      ]),
     ],
   )
 }
@@ -1485,7 +1512,7 @@ fn session_card(
 ) -> Element(Message) {
   html.article([attribute.class("insights-session")], [
     session_head(state, session),
-    needs_view(session),
+    needs_view(state, session),
     stopped_view(session),
     reading_view(page, state, session),
   ])
@@ -1502,42 +1529,90 @@ fn session_head(state: State, session: rule.Session) -> Element(Message) {
       html.h2([], [html.text(session_brief.untrusted_text(known.name))]),
       count_view(session),
     ]),
-    html.p([attribute.class("insights-meta")], [
-      html.text(
-        string_join(
-          list.flatten([
-            [
-              session_brief.untrusted_text(known.workspace),
-              rule.run_words(session.needs.run),
-            ],
-            coverage(state, session.facts),
-          ]),
-        ),
-      ),
-    ]),
+    parts_view(
+      list.flatten([
+        [
+          Part(session_brief.untrusted_text(known.workspace), Plain),
+          Part(rule.run_words(session.needs.run), StateWord),
+        ],
+        coverage(state, session.facts),
+      ]),
+    ),
     notes_view(session),
   ])
 }
 
-/// Words joined by a middle dot.
-fn string_join(parts: List(String)) -> String {
-  list.fold(parts, "", fn(all, part) {
-    case all {
-      "" -> part
-      _ -> all <> " · " <> part
-    }
-  })
+/// How a part of a head line is drawn: in plain words, as the state, which is in
+/// medium weight, or as records that are not covered, in the warning colour.
+type Tone {
+  Plain
+  StateWord
+  Uncovered
+}
+
+/// One part of a head line.
+type Part {
+  Part(words: String, tone: Tone)
+}
+
+/// The parts of a head line, drawn as the desktop does: separated by dots, with
+/// no dot at the start or the end of a line.
+///
+/// Each part draws its own dot in its left padding, and the container is moved
+/// left by the width of that padding inside a wrapper that clips. A part that
+/// starts a line therefore has its dot outside the wrapper, where it is clipped,
+/// and a part that follows another on the same line has its dot between the two.
+/// A dot is never at the end of a line, because a dot comes before its part. A
+/// part breaks inside only when it alone is too wide for a line. The dots are
+/// hidden from a screen reader.
+fn parts_view(parts: List(Part)) -> Element(Message) {
+  html.div([attribute.class("insights-meta")], [
+    html.div(
+      [attribute.class("insights-parts")],
+      list.map(parts, fn(part) {
+        html.span(
+          [
+            attribute.class(case part.tone {
+              Plain -> "insights-part"
+              StateWord -> "insights-part insights-state"
+              Uncovered -> "insights-part insights-uncovered"
+            }),
+          ],
+          [
+            html.span(
+              [
+                attribute.class("insights-dot"),
+                attribute.attribute("aria-hidden", "true"),
+              ],
+              [html.text("·")],
+            ),
+            html.span([attribute.class("insights-part-text")], [
+              html.text(part.words),
+            ]),
+          ],
+        )
+      }),
+    ),
+  ])
 }
 
 /// What the head says of its coverage: when its cards cover to and how many
-/// records are newer. A session that is off or not read, and has no cards, says
-/// neither.
-fn coverage(state: State, facts: rule.Facts) -> List(String) {
+/// records are newer, which are in the warning colour when some are not covered.
+/// A session that is off or not read, and has no cards, says neither.
+fn coverage(state: State, facts: rule.Facts) -> List(Part) {
   case facts.head, facts.cards {
     Some(head), rule.HasCards ->
-      option.values([
-        rule.covers_words_at(head, state.clock),
-        rule.newer_words(head),
+      list.flatten([
+        list.map(
+          option.values([rule.covers_words_at(head, state.clock)]),
+          fn(words) { Part(words, Plain) },
+        ),
+        list.map(option.values([rule.newer_words(head)]), fn(words) {
+          Part(words, case head.newer_records {
+            0 -> Plain
+            _ -> Uncovered
+          })
+        }),
       ])
     Some(_), rule.NoCards | None, _ -> []
   }
@@ -1603,12 +1678,12 @@ fn notes_view(session: rule.Session) -> Element(Message) {
 /// What needs the reader, from Loom's own records: asks as text with a link,
 /// approvals and stuck strands with a link. It is its own section, and a session
 /// that needs nothing draws none.
-fn needs_view(session: rule.Session) -> Element(Message) {
+fn needs_view(state: State, session: rule.Session) -> Element(Message) {
   let needs = session.needs
   let id = session.known.session
   let pieces =
     list.flatten([
-      list.map(needs.asks, fn(ask) { ask_view(id, ask) }),
+      list.map(needs.asks, fn(ask) { ask_view(state, id, ask) }),
       count_view_of(
         needs.approvals,
         "approval is",
@@ -1629,12 +1704,7 @@ fn needs_view(session: rule.Session) -> Element(Message) {
           attribute.class("insights-needs"),
           attribute.attribute("aria-label", "Needs you"),
         ],
-        [
-          html.span([attribute.class("insights-tag")], [
-            html.text("Needs you"),
-          ]),
-          ..pieces
-        ],
+        [source_head("insights-tag", "Needs you"), ..pieces],
       )
   }
 }
@@ -1650,7 +1720,7 @@ fn stopped_view(session: rule.Session) -> Element(Message) {
           attribute.attribute("aria-label", "Stopped"),
         ],
         [
-          html.span([attribute.class("insights-tag")], [html.text("Stopped")]),
+          source_head("insights-tag insights-tag-stopped", "Stopped"),
           html.div([attribute.class("insights-need")], [
             html.p([], [html.text(rule.stopped_words)]),
             link("Open the session", SessionOpened(session.known.session)),
@@ -1661,12 +1731,27 @@ fn stopped_view(session: rule.Session) -> Element(Message) {
   }
 }
 
-/// An open ask. Its options are plain text side by side, never buttons, because
-/// the feed decides nothing, and the recommended one says so.
-fn ask_view(session: String, ask: rule.Ask) -> Element(Message) {
+/// The head of a section that comes from Loom's own records: its tag, then where
+/// the section comes from.
+fn source_head(tag_class: String, tag: String) -> Element(Message) {
+  html.div([attribute.class("insights-source-head")], [
+    html.span([attribute.class(tag_class)], [html.text(tag)]),
+    html.span([attribute.class("insights-source")], [
+      html.text("Loom's records"),
+    ]),
+  ])
+}
+
+/// An open ask, with how long it has waited. Its options are plain text in small
+/// tinted shapes, never buttons, because the feed decides nothing, and the
+/// recommended one says so. The link is below them, at the right.
+fn ask_view(state: State, session: String, ask: rule.Ask) -> Element(Message) {
   html.div([attribute.class("insights-need")], [
     html.p([attribute.class("insights-ask")], [
       html.text(session_brief.untrusted_text(ask.head)),
+    ]),
+    html.p([attribute.class("insights-waiting")], [
+      html.text("Waiting since " <> rule.clock_words(state.clock, ask.at)),
     ]),
     options_view(ask),
     link("Open the ask", AskOpened(session)),
@@ -1938,6 +2023,14 @@ fn card_meta(
           html.text(rule.kind_words(one.kind)),
         ]),
       ],
+      // "New" comes right after the kind, as on the desktop, and "Summary" after
+      // it.
+      case rule.shows_new(row, one.age) {
+        True -> [
+          html.span([attribute.class("insights-new")], [html.text("New")]),
+        ]
+        False -> []
+      },
       case one.source {
         insights_feed.FromBrief -> [
           html.span([attribute.class("insights-summary")], [
@@ -1951,12 +2044,6 @@ fn card_meta(
         | insights_feed.FromGap
         | insights_feed.FromHarness
         | insights_feed.NoSource -> []
-      },
-      case rule.shows_new(row, one.age) {
-        True -> [
-          html.span([attribute.class("insights-new")], [html.text("New")]),
-        ]
-        False -> []
       },
       case mark {
         Some(mark) -> [
@@ -2274,20 +2361,18 @@ fn other_view(state: State, other: rule.Other) -> Element(Message) {
 /// What an open session of the others says: its workspace, state and coverage.
 fn other_detail(state: State, other: rule.Other) -> Element(Message) {
   html.div([attribute.class("insights-detail")], [
-    html.p([attribute.class("insights-meta")], [
-      html.text(
-        string_join(
-          list.flatten([
-            [
-              session_brief.untrusted_text(other.known.workspace),
-              rule.run_words(other.needs.run),
-            ],
-            coverage(state, other.facts),
-            option.values([rule.needs_words(other.needs)]),
-          ]),
-        ),
-      ),
-    ]),
+    parts_view(
+      list.flatten([
+        [
+          Part(session_brief.untrusted_text(other.known.workspace), Plain),
+          Part(rule.run_words(other.needs.run), StateWord),
+        ],
+        coverage(state, other.facts),
+        list.map(option.values([rule.needs_words(other.needs)]), fn(words) {
+          Part(words, Plain)
+        }),
+      ]),
+    ),
   ])
 }
 
