@@ -372,3 +372,30 @@ pub fn a_secret_in_a_fact_is_masked_in_both_requests_test() {
   assert !string.contains(writing, "sk-abcdefghij")
   assert !string.contains(writing, "ghp_abcdefghij")
 }
+
+pub fn a_blocker_whose_settler_was_corrected_says_so_and_never_claims_no_result_test() {
+  let facts = [
+    support.derived(blocker(1), state.Reopened(fact.Resolves, 2, 3)),
+  ]
+  let done = check(facts, given([], []))
+  let assert [row] = done.brief.open
+
+  assert string.contains(row.text, "marked settled by f2")
+  assert string.contains(row.text, "later corrected by f3")
+  assert !string.contains(row.text, "no tool result shows")
+  assert row.cites == [1, 2, 3]
+}
+
+pub fn a_reopened_fact_is_worded_for_the_model_test() {
+  let text =
+    prompt.brief(
+      [support.derived(milestone(1), state.Reopened(fact.Resolves, 2, 3))],
+      14,
+      mask.default,
+    )
+
+  assert string.contains(
+    text,
+    "open again: f2 had settled it, and f3 corrected that",
+  )
+}

@@ -392,6 +392,28 @@ fn open_row(one: Derived, facts: List(Derived)) -> Line {
           }),
         ),
       )
+
+    // A settler that was corrected says so, and never "which no tool result
+    // shows", because the settler may well have had a result behind it.
+    state.Reopened(by:, corrected_by:, ..) ->
+      Line(
+        text: base
+          <> " It was marked settled by f"
+          <> int.to_string(by)
+          <> ", and that was later corrected by f"
+          <> int.to_string(corrected_by)
+          <> ".",
+        cites: [fact.n, by, corrected_by],
+        from: Code,
+        states: snapshot(
+          list.filter(facts, fn(any) {
+            any.fact.n == fact.n
+            || any.fact.n == by
+            || any.fact.n == corrected_by
+          }),
+        ),
+      )
+
     state.Current | state.Closed(..) ->
       Line(base, [fact.n], Code, [#(fact.n, one.standing)])
   }

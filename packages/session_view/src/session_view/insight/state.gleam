@@ -48,6 +48,13 @@ pub type Standing {
   /// A later fact that only an agent says closes it. A blocker or caveat in
   /// this standing is still shown as open, with the later fact beside it.
   ClaimedClosed(rel: Rel, by: Int)
+
+  /// A blocker or caveat that the fact `by` settled, and a later fact
+  /// `corrected_by` corrected. It is open again, and its words must say that
+  /// what settled it was later corrected. It is not `ClaimedClosed`, which says
+  /// an agent's word has not been checked, because here the settler is known
+  /// to have been wrong.
+  Reopened(rel: Rel, by: Int, corrected_by: Int)
 }
 
 /// A fact and its standing on the current lineage.
@@ -98,6 +105,8 @@ pub fn work_out(facts: List(Fact), lineage: Set(String)) -> List(Derived) {
       fold_links(table, later, by_number)
     })
 
+  let corrected = corrections(on_lineage, by_number)
+
   list.map(on_lineage, fn(one) {
     // A fact nothing links to is current.
     let standing = case dict.get(standings, one.n) {
@@ -105,8 +114,45 @@ pub fn work_out(facts: List(Fact), lineage: Set(String)) -> List(Derived) {
       Error(Nil) -> Current
     }
 
-    Derived(one, standing)
+    Derived(one, reopened(one, standing, corrected))
   })
+}
+
+/// For each fact that some fact on the lineage `corrects`, the newest such
+/// corrector. It is read from the links alone, whatever the corrector's basis
+/// and whatever happened to the corrector since, so it does not depend on the
+/// order the facts arrive in.
+fn corrections(
+  on_lineage: List(Fact),
+  by_number: Dict(Int, Fact),
+) -> Dict(Int, Int) {
+  list.fold(on_lineage, dict.new(), fn(table, later) {
+    list.fold(later.links, table, fn(table, link) {
+      case link.rel, link.to < later.n, dict.has_key(by_number, link.to) {
+        fact.Corrects, True, True -> dict.insert(table, link.to, later.n)
+        _, _, _ -> table
+      }
+    })
+  })
+}
+
+/// A blocker or caveat whose settling fact was later corrected is open again.
+/// Only a correction does this, and a correction of the correction does not
+/// close it: the corrected settler stays corrected. A new direct link to the
+/// blocker from a fact nobody corrected closes it by the normal rule.
+fn reopened(
+  one: Fact,
+  standing: Standing,
+  corrected: Dict(Int, Int),
+) -> Standing {
+  case fact.must_stay_visible(one.kind), standing {
+    True, Closed(rel:, by:) | True, ClaimedClosed(rel:, by:) ->
+      case dict.get(corrected, by) {
+        Ok(corrector) -> Reopened(rel, by, corrector)
+        Error(Nil) -> standing
+      }
+    _, _ -> standing
+  }
 }
 
 /// Applies the links of one fact. A link counts only when it points to an
@@ -149,7 +195,7 @@ pub fn standing_after(target: Fact, later: Fact, rel: Rel) -> Standing {
 /// ```
 pub fn is_live(derived: Derived) -> Bool {
   case derived.standing {
-    Current | ClaimedClosed(..) -> True
+    Current | ClaimedClosed(..) | Reopened(..) -> True
     Closed(..) -> False
   }
 }

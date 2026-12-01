@@ -383,3 +383,183 @@ fn rel_of(n: Int) -> fact.Rel {
     _ -> fact.Corrects
   }
 }
+
+fn chain(
+  settler_basis: fact.Basis,
+  later: List(#(Int, fact.Basis, fact.Rel, Int)),
+) -> List(Fact) {
+  let blocker = support.stored(1, fact.Blocker, fact.FromResult, ["e1"], [])
+  let settler =
+    support.stored(2, fact.Event, settler_basis, ["e1"], [
+      fact.Link(fact.Resolves, 1),
+    ])
+  let rest =
+    list.map(later, fn(item) {
+      let #(n, basis, rel, to) = item
+
+      support.stored(n, fact.Event, basis, ["e1"], [fact.Link(rel, to)])
+    })
+
+  [blocker, settler, ..rest]
+}
+
+fn first_standing(facts: List(Fact)) -> state.Standing {
+  case standings(facts, ["e1"]) {
+    [#(1, found), ..] -> found
+    _ -> state.Current
+  }
+}
+
+pub fn a_settler_that_was_corrected_reopens_the_blocker_test() {
+  let facts = chain(fact.FromResult, [#(3, fact.FromClaim, fact.Corrects, 2)])
+
+  assert first_standing(facts) == state.Reopened(fact.Resolves, 2, 3)
+  assert state.work_out(facts, lineage(["e1"])) |> list.any(state.is_open)
+}
+
+pub fn a_claim_settler_that_was_corrected_reopens_it_too_test() {
+  let facts = chain(fact.FromClaim, [#(3, fact.FromResult, fact.Corrects, 2)])
+
+  assert first_standing(facts) == state.Reopened(fact.Resolves, 2, 3)
+}
+
+pub fn only_a_correction_reopens_and_a_replacement_does_not_test() {
+  let facts = chain(fact.FromResult, [#(3, fact.FromResult, fact.Replaces, 2)])
+
+  assert first_standing(facts) == state.Closed(fact.Resolves, 2)
+}
+
+pub fn a_correction_of_the_correction_never_closes_it_again_test() {
+  let facts =
+    chain(fact.FromResult, [
+      #(3, fact.FromResult, fact.Corrects, 2),
+      #(4, fact.FromResult, fact.Corrects, 3),
+    ])
+
+  assert first_standing(facts) == state.Reopened(fact.Resolves, 2, 3)
+}
+
+pub fn only_a_new_direct_link_from_an_uncorrected_fact_closes_it_again_test() {
+  let corrected = [#(3, fact.FromResult, fact.Corrects, 2)]
+  let fresh = #(4, fact.FromResult, fact.Resolves, 1)
+  let claimed = #(4, fact.FromClaim, fact.Resolves, 1)
+
+  assert first_standing(chain(fact.FromResult, [fresh, ..corrected]))
+    == state.Closed(fact.Resolves, 4)
+  assert first_standing(chain(fact.FromResult, [claimed, ..corrected]))
+    == state.ClaimedClosed(fact.Resolves, 4)
+
+  // The new settler is corrected in turn.
+  let again = [#(5, fact.FromClaim, fact.Corrects, 4), fresh, ..corrected]
+
+  assert first_standing(chain(fact.FromResult, again))
+    == state.Reopened(fact.Resolves, 4, 5)
+}
+
+pub fn a_corrected_settler_only_reopens_a_blocker_or_a_caveat_test() {
+  let decision = support.stored(1, fact.Decision, fact.FromResult, ["e1"], [])
+  let replacer =
+    support.stored(2, fact.Decision, fact.FromResult, ["e1"], [
+      fact.Link(fact.Replaces, 1),
+    ])
+  let corrector =
+    support.stored(3, fact.Event, fact.FromResult, ["e1"], [
+      fact.Link(fact.Corrects, 2),
+    ])
+
+  assert first_standing([decision, replacer, corrector])
+    == state.Closed(fact.Replaces, 2)
+}
+
+pub fn a_correction_off_the_lineage_does_not_reopen_test() {
+  let facts = chain(fact.FromResult, [])
+  let off =
+    support.stored(3, fact.Event, fact.FromResult, ["e9"], [
+      fact.Link(fact.Corrects, 2),
+    ])
+
+  assert first_standing([off, ..facts]) == state.Closed(fact.Resolves, 2)
+}
+
+fn linked_facts_generator() -> qcheck.Generator(List(Fact)) {
+  qcheck.generic_list(
+    elements_from: qcheck.tuple4(
+      qcheck.bounded_int(0, 5),
+      qcheck.bounded_int(0, 1),
+      qcheck.bounded_int(0, 3),
+      qcheck.bounded_int(0, 9),
+    ),
+    length_from: qcheck.bounded_int(0, 9),
+  )
+  |> qcheck.map(fn(draws) {
+    list.index_map(draws, fn(draw, index) {
+      let #(kind, basis, link, target) = draw
+      let n = index + 1
+
+      support.stored(
+        n,
+        kind_of(kind),
+        case basis {
+          0 -> fact.FromResult
+          _ -> fact.FromClaim
+        },
+        ["e1"],
+        case n > 1 && link > 0 {
+          True -> [
+            fact.Link(
+              case link {
+                1 -> fact.Resolves
+                2 -> fact.Replaces
+                _ -> fact.Corrects
+              },
+              1 + target % { n - 1 },
+            ),
+          ]
+          False -> []
+        },
+      )
+    })
+  })
+}
+
+// The standings do not depend on the order the facts arrive in, and a blocker
+// or caveat is open again exactly when the fact that last linked to it was
+// corrected by some fact, whatever that fact's basis.
+pub fn reopening_is_order_free_and_follows_the_correction_rule_test() {
+  let config =
+    qcheck.default_config()
+    |> qcheck.with_test_count(400)
+    |> qcheck.with_seed(qcheck.seed(sweep_seed + 7))
+
+  qcheck.run(config, linked_facts_generator(), fn(facts) {
+    let forward = standings(facts, ["e1"])
+
+    assert standings(list.reverse(facts), ["e1"]) == forward
+
+    let corrected =
+      list.flat_map(facts, fn(one) {
+        list.filter_map(one.links, fn(link) {
+          case link.rel {
+            fact.Corrects -> Ok(link.to)
+            _ -> Error(Nil)
+          }
+        })
+      })
+
+    list.each(state.work_out(facts, lineage(["e1"])), fn(one) {
+      case one.standing, fact.must_stay_visible(one.fact.kind) {
+        state.Closed(by:, ..), True -> {
+          assert !list.contains(corrected, by)
+        }
+        state.ClaimedClosed(by:, ..), True -> {
+          assert !list.contains(corrected, by)
+        }
+        state.Reopened(by:, corrected_by:, ..), _ -> {
+          assert list.contains(corrected, by)
+          assert corrected_by > by
+        }
+        _, _ -> Nil
+      }
+    })
+  })
+}

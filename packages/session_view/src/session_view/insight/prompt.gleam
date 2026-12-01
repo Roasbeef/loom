@@ -247,6 +247,12 @@ pub fn standing_words(standing: state.Standing) -> String {
     state.Closed(rel:, by:) -> closing_words(rel) <> " f" <> int.to_string(by)
     state.ClaimedClosed(by:, ..) ->
       "open, though f" <> int.to_string(by) <> " says it is settled"
+    state.Reopened(by:, corrected_by:, ..) ->
+      "open again: f"
+      <> int.to_string(by)
+      <> " had settled it, and f"
+      <> int.to_string(corrected_by)
+      <> " corrected that"
   }
 }
 

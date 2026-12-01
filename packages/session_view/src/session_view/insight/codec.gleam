@@ -700,6 +700,13 @@ fn standing_to_json(standing: Standing) -> JsonValue {
     state.Current -> json.Object([#("k", json.String("current"))])
     state.Closed(rel:, by:) -> closing("closed", rel, by)
     state.ClaimedClosed(rel:, by:) -> closing("claimed", rel, by)
+    state.Reopened(rel:, by:, corrected_by:) ->
+      json.Object([
+        #("k", json.String("reopened")),
+        #("rel", json.String(fact.rel_word(rel))),
+        #("by", json.Int(by)),
+        #("corrected_by", json.Int(corrected_by)),
+      ])
   }
 }
 
@@ -724,6 +731,12 @@ fn standing_of_json(value: JsonValue) -> Result(Standing, Refusal) {
       closing_of(fields) |> result.map(fn(c) { state.Closed(c.0, c.1) })
     "claimed" ->
       closing_of(fields) |> result.map(fn(c) { state.ClaimedClosed(c.0, c.1) })
+    "reopened" -> {
+      use settled <- result.try(closing_of(fields))
+      use corrected_by <- result.try(count_at(fields, "corrected_by"))
+
+      Ok(state.Reopened(settled.0, settled.1, corrected_by))
+    }
     _ -> Error(Wrong("standing"))
   }
 }

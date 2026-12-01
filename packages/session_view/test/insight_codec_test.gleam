@@ -481,3 +481,22 @@ fn unique_keys(
     }
   })
 }
+
+pub fn a_reopened_standing_round_trips_test() {
+  let line =
+    brief.Line("x", [1, 2, 3], brief.Code, [
+      #(1, state.Reopened(fact.Corrects, 2, 3)),
+    ])
+  let one =
+    brief.Brief(
+      at: 1,
+      through: 3,
+      where: [],
+      decisions: [],
+      results: [],
+      open: [line],
+      changes: [],
+    )
+
+  assert codec.brief_of_string(codec.brief_to_string(one)) == Ok(one)
+}
