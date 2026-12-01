@@ -165,17 +165,25 @@ pub type CopyOutcome {
   /// No registration has this session id.
   NoSuchSession
 
+  /// The session has moved to another orchestrator. Its copy was removed when
+  /// the move finished, and a write that arrives afterwards is refused, so a
+  /// session this catalogue gave away shows no insights here.
+  MovedAway
+
   /// SQLite could not complete the write; the row is as it was.
   StorageError(reason: String)
 }
 
 /// Stores a copy, unless the stored row is from a newer point.
 ///
-/// This is one `INSERT .. ON CONFLICT DO UPDATE .. WHERE` statement: the
+/// The write is an `INSERT .. ON CONFLICT DO UPDATE .. WHERE` statement: the
 /// guard `(generation, lineage) >=` the stored pair is evaluated by SQLite in
 /// the same step that writes, so a late, duplicate or out-of-order write at an
 /// older point can never replace a newer copy or bring back a deleted one. The
-/// revision rises by one on each accepted write.
+/// revision rises by one on each accepted write. The statement runs in one
+/// immediate transaction with a read of the session's custody, because a write
+/// that was queued before a move finished must not put a copy back for a
+/// session this catalogue gave away; that write answers `MovedAway`.
 ///
 /// A write at the same point as the stored row is accepted, because the
 /// machine is the only sender and the registry applies its writes in the order
@@ -204,19 +212,43 @@ pub fn write_copy(
 ) -> CopyOutcome {
   let #(stored, over) = fit(copy)
 
-  case upsert(catalogue, session_id, stored) {
-    Ok([row]) ->
-      case over {
-        Some(over) -> CopyTooLarge(revision: row.revision, over:)
-        None -> Written(revision: row.revision)
-      }
+  case
+    catalogue.atomic(catalogue, fn() {
+      write_if_served(catalogue, session_id, stored, over)
+    })
+  {
+    Ok(outcome) -> outcome
+    Error(catalogue.Missing) -> NoSuchSession
+    Error(error) -> StorageError(string.inspect(error))
+  }
+}
 
-    // The guard refused the write: the stored row has a newer point.
-    Ok([]) -> Stale
-    Ok([_, _, ..]) -> StorageError("one upsert returned several revisions")
-    Error(catalogue.Database(reason)) ->
-      refine_failure(catalogue, session_id, reason)
-    Error(other) -> StorageError(string.inspect(other))
+/// The write itself, after the custody check, inside the caller's immediate
+/// transaction. A session that has moved away takes no copy, and a registration
+/// that does not exist answers `Missing`.
+fn write_if_served(
+  catalogue: Catalogue,
+  session_id: String,
+  stored: Copy,
+  over: Option(Oversize),
+) -> Result(CopyOutcome, catalogue.Error) {
+  use custody <- result.try(catalogue.custody(catalogue, session_id))
+
+  case custody {
+    catalogue.Moved(..) -> Ok(MovedAway)
+    catalogue.Resident | catalogue.Moving(..) | catalogue.Imported(..) -> {
+      use rows <- result.try(upsert(catalogue, session_id, stored))
+
+      case rows, over {
+        [row], Some(over) -> Ok(CopyTooLarge(revision: row.revision, over:))
+        [row], None -> Ok(Written(revision: row.revision))
+
+        // The guard refused the write: the stored row has a newer point.
+        [], _ -> Ok(Stale)
+        [_, _, ..], _ ->
+          Error(catalogue.Invalid("one upsert returned two rows"))
+      }
+    }
   }
 }
 
@@ -288,20 +320,6 @@ fn covers_columns(
   }
 }
 
-/// Names a failed statement. A write for a session that is not registered
-/// fails on the foreign key, and the registration is the only thing it can
-/// name, so the failure path asks the catalogue whether it exists.
-fn refine_failure(
-  catalogue: Catalogue,
-  session_id: String,
-  reason: String,
-) -> CopyOutcome {
-  case catalogue.get(catalogue, session_id) {
-    Error(catalogue.Missing) -> NoSuchSession
-    Ok(_) | Error(_) -> StorageError(reason)
-  }
-}
-
 /// What "Delete insights" asks the catalogue to keep for the session: a copy
 /// of the new generation that says insights are off.
 pub type Stub {
@@ -327,6 +345,9 @@ pub type EraseOutcome {
 
   /// No registration has this session id.
   EraseNoSuchSession
+
+  /// The session has moved to another orchestrator; nothing was written.
+  EraseMovedAway
 
   /// SQLite could not complete the transaction; nothing changed.
   EraseFailed(reason: String)
@@ -374,12 +395,8 @@ pub fn erase(
     })
   {
     Ok(outcome) -> outcome
-    Error(catalogue.Database(reason)) ->
-      case catalogue.get(catalogue, session_id) {
-        Error(catalogue.Missing) -> EraseNoSuchSession
-        Ok(_) | Error(_) -> EraseFailed(reason)
-      }
-    Error(other) -> EraseFailed(string.inspect(other))
+    Error(catalogue.Missing) -> EraseNoSuchSession
+    Error(error) -> EraseFailed(string.inspect(error))
   }
 }
 
@@ -388,21 +405,28 @@ fn erase_in_transaction(
   session_id: String,
   off: Copy,
 ) -> Result(EraseOutcome, catalogue.Error) {
-  use written <- result.try(upsert(catalogue, session_id, off))
+  use custody <- result.try(catalogue.custody(catalogue, session_id))
 
-  case written {
-    [row] -> {
-      use Nil <- result.try(catalogue.statement(
-        catalogue,
-        sql.delete_insight_marks(session_id),
-      ))
-      use Nil <- result.try(catalogue.statement(
-        catalogue,
-        sql.delete_insight_caught_up(session_id),
-      ))
-      Ok(Erased(revision: row.revision))
+  case custody {
+    catalogue.Moved(..) -> Ok(EraseMovedAway)
+    catalogue.Resident | catalogue.Moving(..) | catalogue.Imported(..) -> {
+      use written <- result.try(upsert(catalogue, session_id, off))
+
+      case written {
+        [row] -> {
+          use Nil <- result.try(catalogue.statement(
+            catalogue,
+            sql.delete_insight_marks(session_id),
+          ))
+          use Nil <- result.try(catalogue.statement(
+            catalogue,
+            sql.delete_insight_caught_up(session_id),
+          ))
+          Ok(Erased(revision: row.revision))
+        }
+        _ -> Ok(Superseded)
+      }
     }
-    _ -> Ok(Superseded)
   }
 }
 
