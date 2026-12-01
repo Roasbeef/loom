@@ -1,0 +1,511 @@
+//// Tests for `client/insight_failure` (protocol-change/135, section 9,
+//// "Failures: four outcomes", and Verification 5 and 7).
+////
+//// The classification tests cover every `ProviderError` variant. The
+//// schedule tests simulate a day, a week and a month of failures with a
+//// virtual clock and count attempts, so the stated limits are measured and
+//// not recomputed from the same formula.
+
+import client/insight_failure.{
+  A, B, Failing, Healthy, Opened, Started, Terminal, Timer, TryAgain,
+}
+import core/accounting
+import core/corruption.{CorruptionReport}
+import core/message
+import gleam/int
+import gleam/list
+import gleam/option.{None, Some}
+import provider/stream.{type ProviderError}
+import qcheck
+
+const seed = 20_261_203
+
+const reservation = 51_216
+
+fn config() -> qcheck.Config {
+  qcheck.default_config()
+  |> qcheck.with_test_count(300)
+  |> qcheck.with_seed(qcheck.seed(seed))
+}
+
+// A report with one attempt that reported `tokens` of input.
+fn reported(tokens: Int) -> accounting.RequestAccounting {
+  accounting.from_usage(
+    message.Usage(
+      ..accounting.zero_usage(),
+      input: tokens,
+      total_tokens: tokens,
+    ),
+  )
+}
+
+fn http(status: Int, kind: String) -> ProviderError {
+  stream.HttpError(
+    status:,
+    api_error_type: kind,
+    message: "m",
+    retry_after_ms: None,
+  )
+}
+
+fn assess(
+  error: ProviderError,
+  report: accounting.RequestAccounting,
+  progress: insight_failure.Progress,
+) -> #(insight_failure.Class, Int) {
+  let found =
+    insight_failure.assess(Some(error), report, progress, reservation:)
+  #(found.class, found.charge)
+}
+
+fn corruption() -> corruption.CorruptionReport {
+  CorruptionReport(boundary: "b", subject: "s", expected: "e", context: "c")
+}
+
+// Every constructor of `ProviderError` once. The `case` has no wildcard, so
+// a new variant fails to compile here until it is added to the list.
+fn every_error() -> List(ProviderError) {
+  let errors = [
+    stream.WithContext(
+      stream.ProviderCancelled,
+      stream.FailureContext(observations: []),
+    ),
+    stream.ProviderCancelled,
+    stream.CancellationUnconfirmed,
+    stream.DrainProofLost,
+    stream.TransportFailed(reason: "r"),
+    http(503, "server_error"),
+    stream.StreamError(api_error_type: "t", message: "m", retry_after_ms: None),
+    stream.StreamDisconnected(context: "c"),
+    stream.MalformedStream(report: corruption()),
+    stream.RecoverableStreamCorruption(report: corruption()),
+    stream.UnmappedStopReason(raw: "x"),
+    stream.NoIdentity(role: "r"),
+    stream.UnknownProvider(provider: "p"),
+    stream.NoSecret(provider: "p", secret_name: "s"),
+  ]
+  list.each(errors, fn(error) {
+    case error {
+      stream.WithContext(..)
+      | stream.ProviderCancelled
+      | stream.CancellationUnconfirmed
+      | stream.DrainProofLost
+      | stream.TransportFailed(..)
+      | stream.HttpError(..)
+      | stream.StreamError(..)
+      | stream.StreamDisconnected(..)
+      | stream.MalformedStream(..)
+      | stream.RecoverableStreamCorruption(..)
+      | stream.UnmappedStopReason(..)
+      | stream.NoIdentity(..)
+      | stream.UnknownProvider(..)
+      | stream.NoSecret(..) -> Nil
+    }
+  })
+  errors
+}
+
+// --- classes and charges ----------------------------------------------------------
+
+pub fn a_local_refusal_is_class_a_and_free_test() {
+  // `attempts == 0` wins over whatever the error says.
+  list.each(every_error(), fn(error) {
+    let found =
+      insight_failure.assess(
+        Some(error),
+        accounting.empty(),
+        Started,
+        reservation:,
+      )
+    assert found == insight_failure.Assessment(class: A, charge: 0)
+  })
+}
+
+pub fn status_lines_that_say_try_later_are_class_a_and_free_test() {
+  let used = reported(1234)
+  assert assess(http(429, "rate_limit_error"), used, insight_failure.NotStarted)
+    == #(A, 0)
+  assert assess(http(408, ""), used, insight_failure.NotStarted) == #(A, 0)
+
+  // A transient error type under a 4xx status.
+  assert assess(http(400, "overloaded_error"), used, insight_failure.NotStarted)
+    == #(A, 0)
+}
+
+pub fn a_5xx_may_have_been_billed_test() {
+  assert assess(http(503, "server_error"), reported(10), Started)
+    == #(B, reservation)
+  assert assess(http(500, ""), reported(10), Started) == #(B, reservation)
+}
+
+pub fn usage_above_the_reservation_is_charged_as_reported_test() {
+  assert assess(http(503, "server_error"), reported(90_000), Started)
+    == #(B, 90_000)
+}
+
+pub fn a_missing_error_is_class_b_and_charges_the_larger_test() {
+  let none = insight_failure.assess(None, reported(5), Started, reservation:)
+  assert none == insight_failure.Assessment(class: B, charge: reservation)
+}
+
+pub fn transport_and_stream_failures_are_class_b_test() {
+  assert assess(stream.TransportFailed(reason: "closed"), reported(0), Started)
+    == #(B, reservation)
+  assert assess(stream.StreamDisconnected(context: "c"), reported(0), Started)
+    == #(B, reservation)
+  assert assess(
+      stream.StreamError(
+        api_error_type: "rate_limit_error",
+        message: "rate limit",
+        retry_after_ms: None,
+      ),
+      reported(0),
+      Started,
+    )
+    == #(B, reservation)
+  assert assess(
+      stream.RecoverableStreamCorruption(report: corruption()),
+      reported(0),
+      Started,
+    )
+    == #(B, reservation)
+}
+
+pub fn permanent_status_lines_are_terminal_and_free_test() {
+  let used = reported(777)
+  assert assess(
+      http(401, "authentication_error"),
+      used,
+      insight_failure.NotStarted,
+    )
+    == #(Terminal, 0)
+  assert assess(
+      http(400, "invalid_request_error"),
+      used,
+      insight_failure.NotStarted,
+    )
+    == #(Terminal, 0)
+  assert assess(http(404, ""), used, insight_failure.NotStarted)
+    == #(Terminal, 0)
+  assert assess(
+      http(429, "insufficient_quota"),
+      used,
+      insight_failure.NotStarted,
+    )
+    == #(Terminal, 0)
+}
+
+pub fn a_terminal_error_after_the_stream_started_is_charged_test() {
+  let used = reported(10)
+  assert assess(stream.MalformedStream(report: corruption()), used, Started)
+    == #(Terminal, reservation)
+  assert assess(stream.UnmappedStopReason(raw: "x"), used, Started)
+    == #(Terminal, reservation)
+  assert assess(stream.ProviderCancelled, used, Started)
+    == #(Terminal, reservation)
+  assert assess(
+      stream.MalformedStream(report: corruption()),
+      used,
+      insight_failure.NotStarted,
+    )
+    == #(Terminal, 0)
+}
+
+pub fn the_context_envelope_does_not_change_the_answer_test() {
+  let inner = http(429, "rate_limit_error")
+  let wrapped =
+    stream.WithContext(inner, stream.FailureContext(observations: []))
+  assert assess(wrapped, reported(3), insight_failure.NotStarted)
+    == assess(inner, reported(3), insight_failure.NotStarted)
+  assert insight_failure.progress_of(wrapped) == insight_failure.NotStarted
+}
+
+pub fn every_error_has_a_class_and_a_non_negative_charge_test() {
+  list.each(every_error(), fn(error) {
+    list.each([reported(0), reported(400_000)], fn(report) {
+      let found =
+        insight_failure.assess(
+          Some(error),
+          report,
+          insight_failure.progress_of(error),
+          reservation:,
+        )
+      assert found.charge >= 0
+      case found.class {
+        A -> {
+          assert found.charge == 0
+        }
+        B -> {
+          assert found.charge >= reservation
+        }
+        Terminal -> {
+          assert found.charge == 0 || found.charge >= reservation
+        }
+      }
+    })
+  })
+}
+
+pub fn a_charge_never_undercounts_its_class_test() {
+  qcheck.run(
+    config(),
+    qcheck.tuple3(
+      qcheck.bounded_int(0, 2_000_000),
+      qcheck.bounded_int(0, 2_000_000),
+      qcheck.bounded_int(400, 599),
+    ),
+    fn(drawn) {
+      let #(used, reserved, status) = drawn
+      let found =
+        insight_failure.assess(
+          Some(http(status, "")),
+          reported(used),
+          insight_failure.NotStarted,
+          reservation: reserved,
+        )
+
+      // A charged failure is at least both numbers; a free one is exactly 0.
+      case found.charge {
+        0 -> {
+          assert found.class != B
+        }
+        charged -> {
+          assert charged >= used
+          assert charged >= reserved
+          assert charged == int.max(used, reserved)
+        }
+      }
+    },
+  )
+}
+
+pub fn the_advice_is_read_through_the_envelope_test() {
+  let advised =
+    stream.HttpError(
+      status: 429,
+      api_error_type: "",
+      message: "",
+      retry_after_ms: Some(7000),
+    )
+  assert insight_failure.advice_of(stream.WithContext(
+      advised,
+      stream.FailureContext(observations: []),
+    ))
+    == Some(7000)
+  assert insight_failure.advice_of(stream.ProviderCancelled) == None
+}
+
+// --- the schedule, on a virtual clock -------------------------------------------
+
+const second = 1000
+
+const hour = 3_600_000
+
+const day = 86_400_000
+
+// Fails at every scheduled time for `span_ms` and returns the times at which
+// attempts were made, the first failure at time 0 not included.
+fn run(
+  class: insight_failure.Class,
+  advice: option.Option(Int),
+  span_ms: Int,
+) -> List(Int) {
+  let start = insight_failure.failed(Healthy, 0, class, advice)
+  collect(start, class, advice, span_ms, [])
+  |> list.reverse
+}
+
+fn collect(
+  health: insight_failure.Health,
+  class: insight_failure.Class,
+  advice: option.Option(Int),
+  span_ms: Int,
+  attempts: List(Int),
+) -> List(Int) {
+  let assert Some(at) = insight_failure.next_at(health)
+  case at > span_ms {
+    True -> attempts
+    False ->
+      collect(
+        insight_failure.failed(health, at, class, advice),
+        class,
+        advice,
+        span_ms,
+        [at, ..attempts],
+      )
+  }
+}
+
+fn within(times: List(Int), from: Int, to: Int) -> Int {
+  list.count(times, fn(at) { at >= from && at < to })
+}
+
+pub fn class_a_follows_one_minute_five_minutes_then_half_hours_test() {
+  let times = run(A, None, day)
+  assert list.take(times, 4)
+    == [60 * second, 360 * second, 2160 * second, 3960 * second]
+
+  // 49 retries in the first 24 hours after the first failure, the limit of
+  // the proposal's table. With the failure that began the run, 50 attempts.
+  assert list.length(times) == 49
+}
+
+pub fn class_a_honours_a_longer_retry_after_test() {
+  let times = run(A, Some(10 * 60 * second), day)
+
+  // The first retry waits for the advice, not the minute.
+  assert list.first(times) == Ok(600 * second)
+}
+
+pub fn class_b_follows_one_minute_five_minutes_then_six_hours_test() {
+  let times = run(B, None, day)
+  assert list.take(times, 3)
+    == [60 * second, 360 * second, 360 * second + 6 * hour]
+
+  // 5 retries on the first day, as in the proposal's table, then 4 a day.
+  assert list.length(times) == 5
+  assert within(run(B, None, 3 * day), day, 2 * day) == 4
+}
+
+pub fn a_terminal_failure_retries_every_six_hours_test() {
+  let times = run(Terminal, None, day)
+  assert times == [6 * hour, 12 * hour, 18 * hour, 24 * hour]
+
+  // The provider's advice does not shorten it.
+  assert run(Terminal, Some(1), day) == times
+}
+
+pub fn after_seven_days_every_class_tries_once_a_day_test() {
+  list.each([A, B, Terminal], fn(class) {
+    let times = run(class, None, 20 * day)
+    assert within(times, 8 * day, 9 * day) <= 1
+    assert within(times, 8 * day, 9 * day) == 1
+    assert within(times, 15 * day, 16 * day) == 1
+  })
+}
+
+pub fn no_class_exceeds_its_daily_limit_in_any_window_test() {
+  // The limit is counted over every closed 24-hour window that starts at
+  // an attempt: class A at most 49, B at most 5 on the first day and 4 a
+  // day after, Terminal 4, and 1 after a week.
+  let limits = [#(A, 49), #(B, 5), #(Terminal, 4)]
+  list.each(limits, fn(entry) {
+    let #(class, limit) = entry
+    let times = run(class, None, 30 * day)
+    list.each([0, ..times], fn(from) {
+      let in_window =
+        list.count(times, fn(at) { at > from && at <= from + day })
+      assert in_window <= limit
+    })
+  })
+}
+
+pub fn the_schedule_never_stops_for_good_test() {
+  qcheck.run(
+    config(),
+    qcheck.tuple3(
+      qcheck.bounded_int(0, 2),
+      qcheck.bounded_int(0, 400),
+      qcheck.bounded_int(-5, 100_000_000_000_000),
+    ),
+    fn(drawn) {
+      let #(which, count, advice) = drawn
+      let class = case which {
+        0 -> A
+        1 -> B
+        _ -> Terminal
+      }
+      let health =
+        list.fold(steps(1, count + 1), Healthy, fn(health, step) {
+          insight_failure.failed(health, step * hour, class, Some(advice))
+        })
+      let assert Failing(next_at_ms:, ..) = health
+
+      // From the last failure the next attempt is never more than a day
+      // away, whatever the advice was, and never in the past.
+      let last = { count + 1 } * hour
+      assert next_at_ms - last <= insight_failure.max_wait_ms
+      assert next_at_ms - last >= insight_failure.minute_ms
+    },
+  )
+}
+
+pub fn hostile_advice_is_bounded_test() {
+  let at = fn(advice) {
+    let assert Failing(next_at_ms:, ..) =
+      insight_failure.failed(Healthy, 0, A, advice)
+    next_at_ms
+  }
+  assert at(Some(-1)) == 60 * second
+  assert at(Some(-9_000_000_000_000_000)) == 60 * second
+  assert at(None) == 60 * second
+  assert at(Some(0)) == 60 * second
+  assert at(Some(1_000_000_000_000_000_000_000)) == day
+}
+
+pub fn a_clock_that_goes_backwards_never_waits_for_good_test() {
+  // A failure at a late time, then the clock steps back a year.
+  let health = insight_failure.failed(Healthy, 400 * day, B, None)
+  let assert Failing(next_at_ms:, ..) = health
+  assert !insight_failure.may_attempt(health, Timer, 400 * day)
+  assert insight_failure.may_attempt(health, Timer, next_at_ms)
+
+  // Far in the past, the scheduled time is more than a day ahead, so due.
+  assert insight_failure.may_attempt(health, Timer, 30 * day)
+
+  // A failure recorded before an earlier one still schedules forward.
+  let later = insight_failure.failed(health, 10 * day, B, None)
+  let assert Failing(next_at_ms: again, ..) = later
+  assert again > 10 * day
+  assert again - 10 * day <= insight_failure.max_wait_ms
+}
+
+pub fn times_outside_the_range_are_cut_test() {
+  let health = insight_failure.failed(Healthy, -5, A, None)
+  assert insight_failure.next_at(health) == Some(60 * second)
+  let late = insight_failure.failed(Healthy, 1_000_000_000_000_000_000, A, None)
+  let assert Some(at) = insight_failure.next_at(late)
+  assert at == insight_failure.max_time_ms + 60 * second
+}
+
+pub fn a_success_resets_every_ladder_and_the_seven_day_count_test() {
+  // Eight days of failures, then a success, then a failure: the ladder is
+  // at its first rung and the seven-day count has started again.
+  let long =
+    list.fold(steps(0, 8), Healthy, fn(health, step) {
+      insight_failure.failed(health, step * day, A, None)
+    })
+  let assert Failing(next_at_ms: slow, ..) = long
+  assert slow - 8 * day == day
+
+  let again =
+    insight_failure.failed(insight_failure.succeeded(), 9 * day, A, None)
+  assert insight_failure.next_at(again) == Some(9 * day + 60 * second)
+  let assert Failing(failures: 1, since_ms:, ..) = again
+  assert since_ms == 9 * day
+}
+
+pub fn triggers_decide_who_may_start_an_attempt_test() {
+  let terminal = insight_failure.failed(Healthy, 0, Terminal, None)
+  let transient = insight_failure.failed(Healthy, 0, A, None)
+
+  // Before the time: only a session open for a terminal failure, and
+  // Try again, start one.
+  assert !insight_failure.may_attempt(terminal, Timer, hour)
+  assert insight_failure.may_attempt(terminal, Opened, hour)
+  assert insight_failure.may_attempt(terminal, TryAgain, hour)
+  assert !insight_failure.may_attempt(transient, Opened, 1000)
+  assert insight_failure.may_attempt(transient, TryAgain, 1000)
+
+  // At the time, the timer does.
+  assert insight_failure.may_attempt(transient, Timer, 60 * second)
+  assert insight_failure.may_attempt(Healthy, Timer, 0)
+}
+
+// The integers from `from` through `to`.
+fn steps(from: Int, to: Int) -> List(Int) {
+  case from > to {
+    True -> []
+    False -> [from, ..steps(from + 1, to)]
+  }
+}
