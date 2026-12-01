@@ -357,7 +357,7 @@ fn basis_of(records: List(Rendered), quote: String) -> fact.Basis {
 /// - `fs_read`: file contents. An agent can have written the file, so this has
 ///   the same limit as `bash`.
 /// - `fs_edit` and `fs_write`: the harness's own account of an edit or write.
-/// - `job`: a background command's status and output, as `bash`.
+/// - `job_poll`: a background command's state and retained output, as `bash`. `job_kill` and `job_send` act on a job and are not its output, so they are left out.
 /// - `working_directory`: the harness's own report of a directory.
 ///
 /// Left out on purpose: `code_mode` and its `cap` calls, because a program can
@@ -377,7 +377,15 @@ fn basis_of(records: List(Rendered), quote: String) -> fact.Basis {
 /// assert !list.contains(validate.evidence_tools(), "code_mode")
 /// ```
 pub fn evidence_tools() -> List(String) {
-  ["bash", "grep", "fs_read", "fs_edit", "fs_write", "job", "working_directory"]
+  [
+    "bash",
+    "grep",
+    "fs_read",
+    "fs_edit",
+    "fs_write",
+    "job_poll",
+    "working_directory",
+  ]
 }
 
 /// Whether a tool's result can be evidence for a fact.

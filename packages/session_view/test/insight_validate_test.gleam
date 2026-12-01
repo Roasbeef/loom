@@ -513,7 +513,7 @@ pub fn only_the_built_in_allowlist_gives_a_result_basis_test() {
 pub fn the_allowlist_is_exactly_the_documented_tools_test() {
   assert validate.evidence_tools()
     == [
-      "bash", "grep", "fs_read", "fs_edit", "fs_write", "job",
+      "bash", "grep", "fs_read", "fs_edit", "fs_write", "job_poll",
       "working_directory",
     ]
 }

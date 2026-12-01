@@ -1042,7 +1042,7 @@ this package's suite does not run there and gleeunit has no filter.
 - `insight/validate`: `extract(answer, part, context)` gives `Validated(facts,
   claims, drops)`. It enforces the section 4.3 rules and sets the basis from
   the records: `result` only for the `evidence_tools` allowlist (`bash`, `grep`,
-  `fs_read`, `fs_edit`, `fs_write`, `job`, `working_directory`; not `code_mode`
+  `fs_read`, `fs_edit`, `fs_write`, `job_poll`, `working_directory`; not `code_mode`
   or any extension tool). A claim's repair stays within one principal. `cited` is the citation repair. `drops.Drops` has one counter for
   each reason.
 - `insight/state`: `work_out(facts, lineage)` gives `Derived(fact, Standing)`

@@ -321,14 +321,14 @@ Code applies these rules, and nothing that fails one is stored:
   tool on a short allowlist, and its quote is in that result. Otherwise code
   changes the basis to `claim`, whatever the model said. The allowlist is the
   tools whose output the harness produces and that cannot carry an agent's or a
-  peer's words: `bash`, `grep`, `fs_read`, `fs_edit`, `fs_write`, `job` and
+  peer's words: `bash`, `grep`, `fs_read`, `fs_edit`, `fs_write`, `job_poll` and
   `working_directory`. `code_mode` is not on it, because a program can return
   an agent's words, and neither is any extension, MCP, `agent_*`, `ask` or
   `blob` tool. The stored result carries only a tool's name. The boot-time
   registry refuses an extension that takes the name of an active built-in, so a
   name on the list means the built-in, except where an operator deactivated that
   built-in and an extension took its name, which the record cannot tell apart.
-  **Limit:** `bash`, `grep`, `fs_read` and `job` can print a file an agent wrote,
+  **Limit:** `bash`, `grep`, `fs_read` and `job_poll` can print a file an agent wrote,
   so a `result` basis shows that the words were in the output and not who wrote
   them;
 - a link points to a fact that the request showed, and cannot point forward.
@@ -1044,7 +1044,7 @@ versions run once each.
 A model judge may help to find errors. It does not decide 4, 5 or 6, because it
 missed both misleading lines in the trial. Test 4 also counts the passive statements with no person in them ("the merge
 was approved") that the check cannot see, and the `result` facts whose quote was
-printed by `bash`, `grep`, `fs_read` or `job` from a file an agent wrote.
+printed by `bash`, `grep`, `fs_read` or `job_poll` from a file an agent wrote.
 If test 4 or 5 fails, insights stay
 off by default, and the failure goes in this note. No failure in about 100
 claims still allows a true error rate of about 3%, so passing does not prove
