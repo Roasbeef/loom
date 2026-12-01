@@ -72,7 +72,7 @@ program calls it through the broker. Live inference was verified on
 | Transport | `packages/client/src/client/jev.gleam` (259 lines) | `key_from`, `client`, `evaluate`, `pass`. Uses `jevelin.http_request` and `jevelin.decode_response` over `client/codex/network`'s fetch. No retry. |
 | Settings | `packages/client/src/client/jev_settings.gleam` | `[jev] api_key_env`, `model` (default `jev-latest`), `timeout_ms`. |
 | Verdict candidate | `packages/client/src/client/project_jev_judge.gleam` | The composed decider for `projects.verdict` with `router = "jev"`, three rotations of the ticket order. |
-| Wiring | `packages/client/src/client/daemon/main.gleam:4977`, `project_host.gleam`, `project_verdict.gleam` | Builds one client at boot from `config.projects.settings.jev`. |
+| Wiring | `packages/client/src/client/daemon/main.gleam:4977`, `project_host.gleam`, `project_verdict.gleam` | Builds one client at boot from `config.projects.settings.jev` (before the groundwork below; the client is now `config.jev.client`). |
 
 Loom depends on jevelin at the pinned git commit in `packages/project/gleam.toml`
 and `packages/client/gleam.toml`. It calls `evaluate_with_model`,
@@ -199,11 +199,14 @@ proposal below assumes it.
 
 **2. One key path, and the resolved model at boot. (Medium, S.)** Resolve
 `[jev] api_key_env` through the same `[secrets]` sources the MCP path uses,
-once at boot. Call `jevelin.models()` at boot when a key is present, log the
-model `[jev] model` resolves to, and warn when it is an alias while a rule is
-in `auto`. Files: `client/jev.gleam`, `client/secrets.gleam`,
+once. Warn when `[jev] model` is an alias while a rule is in `auto`. (As first
+built, this called `jevelin.models()` at boot and guessed what an alias pointed
+at from release dates. That was removed: the answer was never used in a
+decision, every answer names its model, and startup sends nothing until a
+caller asks a question. The key is now resolved at the first use, or at startup
+when `router = "jev"`.) Files: `client/jev.gleam`, `client/secrets.gleam`,
 `client/daemon/main.gleam`, `docs/configuration.md`. Done: a key held only in
-a `[secrets]` command reaches routing; the boot log names the resolved model;
+a `[secrets]` command reaches routing; the log names where the key came from;
 a test covers each.
 
 **3. Meter Jev. (Medium, S.)** Count requests, latency, input tokens and

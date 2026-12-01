@@ -723,27 +723,35 @@ message. The table is the daemon's and not project mode's, so any part of the da
 calls Jev reads the same value. The service's address is fixed in code and is not a key, so a
 file cannot point the key at another host. The key is sent only as a bearer header.
 
-At startup the daemon looks the key up once, the way a model's or an MCP server's key is
-looked up: a [`[secrets]`](#secrets) entry named like `api_key_env` runs its host command
-(bounded to 10 seconds) and its output is the key, and the daemon's environment answers when
-there is no such entry or the command fails. A `[secrets]` value wins over the environment,
-and only the entry `api_key_env` names is run. A failed command is one warned line
-(`jev.secret_unresolved`).
+The daemon sends nothing to the Jev service until a caller asks it a question, and it
+looks the key up only when something needs it. The one feature that uses Jev today is
+`[project] router = "jev"`, so with the default `router = "model"` startup runs no
+`[secrets]` command for the key and contacts nobody, whatever keys the daemon holds.
+`projects.verdict` with `router` `jev` is the other caller, and it looks the key up on its
+first use.
 
-When a key is found the daemon also reads the service's model list once, bounded by
-`timeout_ms` or 10 seconds, whichever is smaller, and logs the model `model` names
-(`jev.model`). A version id is pinned. For an alias the line names the version that shares its
-release date in the list, or `unknown` when the list does not single one out. A list that
-cannot be read is one warning (`jev.models_unavailable`) and never stops the start. With
-`router = "jev"` and a `[[project.rule]]` that starts in `auto`, an alias is also warned about
-(`jev.alias_with_auto_rules`), since a new Jev release changes the router pin and returns
-every `auto` rule to `observe`. A daemon with `router = "jev"` and no key logs one warning
-and sends every message to the router session, which is today's behaviour.
+The key is looked up once, the way a model's or an MCP server's key is looked up: a
+[`[secrets]`](#secrets) entry named like `api_key_env` runs its host command (bounded to 10
+seconds) and its output is the key, and the daemon's environment answers when there is no
+such entry or the command did not produce a key. A `[secrets]` value wins over the
+environment, and only the entry `api_key_env` names is run. A command that fails, prints
+nothing or prints only whitespace is one warned line (`jev.secret_unresolved`), and the
+environment then answers, as it does for a session. When the key is found one line says
+where it came from, `secrets` or `environment` (`jev.key_resolved`), and never the key.
+A `[secrets]` table that does not parse is one warned line (`jev.secrets_table_invalid`)
+and no entry, so the environment answers; it does not stop a daemon that does not use Jev
+from starting. With `router = "jev"` the key is looked up at startup, so a missing key is
+reported then. The daemon does not ask the service for its model list: each answer names the
+model that gave it. With `router = "jev"` and a `[[project.rule]]` that starts in `auto`,
+an alias for `model` is warned about (`jev.alias_with_auto_rules`), since a new Jev release
+changes the router pin and returns every `auto` rule to `observe`. A daemon with `router =
+"jev"` and no key logs one warning and sends every message to the router session, which is
+today's behaviour.
 
-The daemon counts its own use of Jev from startup: requests, the time they took, the input and
+The daemon counts its own use of Jev since it started, for every feature together: requests, the time they took, the input and
 output tokens, failures by kind and the triggers left to the router by reason. The counts
 are in memory and restart with the daemon. The project board shows them
-(`projects.board`, additive `jev` object on the first page).
+(`projects.board`, additive `jev` object on the first page, `null` when the meter did not answer).
 
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
