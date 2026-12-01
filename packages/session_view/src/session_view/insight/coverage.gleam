@@ -52,6 +52,13 @@ pub fn covered_through(
 
 /// The records of the lineage that no stored part covers.
 ///
+/// This counts records and says nothing of how much text they render to. No
+/// function in this slice measures the unread rendered size, and the pacing
+/// slice that decides when to start an extraction must not use this list's
+/// length for it: a record of a long tool result and a record of "continue"
+/// count the same here and render to very different sizes. The measure is the
+/// characters of `unread_parts`, which is what a request carries.
+///
 /// ## Examples
 ///
 /// ```gleam

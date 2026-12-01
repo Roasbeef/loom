@@ -8,9 +8,12 @@
 # not run on JavaScript yet (tests that mint entry ids with core/ids fail
 # there), so `portable_js_test.sh` cannot take the whole package. gleeunit on
 # JavaScript runs every module under `test/` of the current package and has no
-# filter, so this script builds a throwaway package beside the real one with the
-# same source and manifest and only the `insight_*` suites, then runs it. The
-# one insight suite left out is `insight_entry_test`, which mints entry ids.
+# filter, so this script builds a throwaway package with the same source and
+# manifest and only the `insight_*` suites, then runs it. The one insight suite
+# left out is `insight_entry_test`, which mints entry ids. The package lives
+# under `build/`, which git ignores and neither `make doc-check` nor `make lint`
+# reads, and it is removed on exit, interrupt and termination. Its path
+# dependencies are rewritten to point at `packages/` from there.
 #
 # A machine with no JavaScript runtime prints a `SKIP insight_js_tests: ...`
 # line and exits zero, as `portable_js_test.sh` does, so the skip census turns it
@@ -31,17 +34,23 @@ if [ -z "$runtime" ]; then
 	exit 0
 fi
 
-probe="$PWD/packages/session_view_insight_js_$$"
+root="$PWD"
+probe="$root/build/insight_js_$$"
 cleanup() { rm -rf "$probe"; }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 mkdir -p "$probe/test"
-cp -R packages/session_view/src packages/session_view/gleam.toml packages/session_view/manifest.toml "$probe/"
+cp -R packages/session_view/src "$probe/"
+for manifest in gleam.toml manifest.toml; do
+	sed 's|path = "\.\./|path = "../../packages/|g' "packages/session_view/$manifest" >"$probe/$manifest"
+done
 cp packages/session_view/test/insight_*.gleam "$probe/test/"
 rm -f "$probe/test/insight_entry_test.gleam"
 printf 'import gleeunit\n\npub fn main() {\n  gleeunit.main()\n}\n' >"$probe/test/session_view_test.gleam"
 
 echo "==> session_view insight suites (JavaScript, $runtime)"
 cd "$probe"
-python3 ../../scripts/with_timeout.py 600 -- \
+python3 "$root/scripts/with_timeout.py" 600 -- \
 	gleam test --target javascript --runtime "$runtime"
