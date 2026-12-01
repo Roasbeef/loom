@@ -1207,7 +1207,12 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   only an `Estimate` can undercount. `start_limits(cap, output)` refuses an output
   below 1 for either dialect, as `reserve` does, and adds twice the configured
   output for an estimate; `grant` adds the standard amount and both refuse past
-  20,000,000.
+  20,000,000. `insight_spend_test` runs histories of one configured output (below
+  1, around both caps, around the ceiling, and 32,000, 64,000 and 128,000 often)
+  and works every reservation, refusal, cap sent and starting limit out from the
+  design's numbers alone, never from `spend`; its census counts, over the same
+  generator, seeds and histories, which cases they reach, and a count of zero
+  fails it.
 - `insight/coverage`: `covered_through(records, ends)`, `unread` and
   `unread_parts`. Coverage is the list of entry ids where stored parts ended
   (`progress.End`, a gap ends its part too; ends and gaps share the bound of 256,
