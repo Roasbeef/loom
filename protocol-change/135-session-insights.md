@@ -176,7 +176,7 @@ another's state.
 used. The machine reads with `session.snapshot_reader.capture` and
 `snapshot.KeyPage` (`storage/snapshot.gleam:112`; in-tree use
 `client/peer_mail.gleam:1980`), at most 40 facts or 60 claims a page (40 times
-20,480 and 60 times 12,288 stay under the 1,048,576-byte cut,
+20,480 and 60 times 14,336 (860,160) stay under the 1,048,576-byte cut; the brief and the state are read one cell at a time,
 `snapshot.gleam:36`) and a wait of at most 5,000 ms. A failed page fails the
 read, never the session.
 
