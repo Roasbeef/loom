@@ -159,6 +159,14 @@ pub fn a_modifier_a_repeat_or_typing_sends_nothing_test() {
     "target",
     payload([#("tagName", dynamic.string("TEXTAREA"))]),
   ))
+  assert result_is_error(with(
+    "target",
+    payload([#("tagName", dynamic.string("INPUT"))]),
+  ))
+  assert result_is_error(with(
+    "target",
+    payload([#("tagName", dynamic.string("SELECT"))]),
+  ))
 }
 
 pub fn missing_fields_are_treated_as_not_held_and_a_missing_key_is_nothing_test() {
@@ -390,10 +398,16 @@ pub fn a_hostile_name_or_text_never_reaches_a_key_test() {
       )
     })
   let page = page_of(rule.Context(..fixture.context(), sessions:))
-  let keys = keys_of(insights.view(page, insights.initial()))
+  let open =
+    insights.State(
+      ..insights.start(insights.NowOn, now),
+      open_card: Some(gateway_f60),
+    )
+  let confirming = step(page, open, insights.MarkAllAsked)
+  let keys = keys_of(insights.view(page, confirming))
 
   assert list.all(keys, safe_key)
-  assert siblings_are_unique(insights.view(page, insights.initial()))
+  assert siblings_are_unique(insights.view(page, confirming))
 }
 
 pub fn a_card_keeps_its_key_when_another_is_inserted_above_it_test() {
@@ -751,6 +765,8 @@ pub fn the_button_is_disabled_and_says_why_when_nothing_can_be_marked_test() {
   )
   assert step(page, insights.initial(), insights.MarkAllAsked)
     == insights.initial()
+  assert count_of(html, "id=\"insights-markall-why\"") == 1
+  assert string.contains(html, "aria-describedby=\"insights-markall-why\"")
 }
 
 // --- the filter on a phone --------------------------------------------------------
@@ -969,14 +985,19 @@ pub fn a_new_card_says_new_in_plain_small_text_test() {
 }
 
 pub fn s_budget_draws_its_reason_and_its_five_labels_test() {
-  let html = draw(sample(), insights.initial())
+  let only_budget =
+    insights.State(
+      ..insights.initial(),
+      filter: insights.OneSession("s-budget"),
+    )
+  let html = draw(sample(), only_budget)
 
-  list.each(
-    ["Budget reached", "Result", "Event", "Progress", "Chose", "Corrected"],
-    fn(word) {
-      assert string.contains(html, word)
-    },
-  )
+  assert string.contains(html, "Budget reached")
+  list.each(["Result", "Event", "Progress", "Chose", "Corrected"], fn(word) {
+    assert count_of(html, "<span class=\"insights-kind\">" <> word <> "</span>")
+      == 1
+  })
+  assert count_of(html, "class=\"insights-kind\"") == 5
 }
 
 pub fn s_hidden_says_insights_off_and_neither_of_the_others_test() {
@@ -1135,4 +1156,39 @@ pub fn new_comes_after_the_kind_and_before_summary_test() {
     string.split_once(after_kind, "insights-summary")
 
   assert string.contains(between, "insights-new")
+}
+
+pub fn a_failed_save_on_a_card_the_filter_hides_is_said_when_it_shows_test() {
+  let #(saving, _) =
+    insights.update(
+      sample(),
+      insights.initial(),
+      insights.CardMarked(gateway_f60, insights_feed.Noise),
+    )
+  let hidden =
+    step(
+      sample(),
+      saving,
+      insights.FilterChosen(insights.OneSession("s-index")),
+    )
+  let answered =
+    step(sample(), hidden, insights.SaveAnswered(gateway_f60, insights.Failed))
+  let back =
+    step(sample(), answered, insights.FilterChosen(insights.AllSessions))
+
+  assert !string.contains(draw(sample(), answered), "The mark was not saved.")
+  assert count_of(draw(sample(), back), "The mark was not saved.") == 1
+}
+
+pub fn an_idle_session_says_since_when_test() {
+  let html = draw(sample(), insights.start(insights.NowOff, now))
+  let idle = rule.Needs(..fixture.quiet("s-1"), run_at: Some(now))
+  let running = rule.Needs(..idle, run: rule.Running)
+
+  assert count_of(html, "Idle since Tue 12:20 UTC") == 1
+  assert count_of(html, "Idle since Tue 08:40 UTC") == 1
+  assert count_of(html, "Idle since Tue 09:30 UTC") == 1
+  assert rule.state_words(now, idle) == "Idle since Tue 14:20 UTC"
+  assert rule.state_words(now, rule.Needs(..idle, run_at: None)) == "Idle"
+  assert rule.state_words(now, running) == "Running"
 }

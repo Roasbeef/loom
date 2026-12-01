@@ -1092,6 +1092,7 @@ pub fn an_open_card_that_is_saving_says_saving_test() {
     )
     == 1
   assert count_of(html, "aria-describedby=\"insights-saving\"") == 3
+  assert count_of(html, "id=\"insights-saving\"") == 1
 }
 
 pub fn a_failed_answer_for_a_card_that_is_gone_says_nothing_later_test() {

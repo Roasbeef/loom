@@ -571,10 +571,11 @@ pub fn people_without_a_principal_share_one_group_test() {
   assert block.left == Some(rule.LeftOut(2, 0))
 }
 
-pub fn a_principal_that_is_not_a_safe_id_is_no_principal_test() {
+pub fn a_principal_is_opaque_and_names_its_own_group_test() {
   let card =
     j.card_json("c1", [
       #("group", j.s("people")),
+      #("age", j.s("new")),
       #(
         "by",
         j.o([
@@ -590,12 +591,14 @@ pub fn a_principal_that_is_not_a_safe_id_is_no_principal_test() {
   let assert [read] = row.cards
   let assert Some(by) = read.by
 
-  assert by.principal == None
+  assert by.principal == Some("p\tx")
   assert session_brief.untrusted_text(option.unwrap(
       by.name,
       session_brief.untrusted(""),
     ))
     == "Sam"
+  assert list.map(rule.layout(row).blocks, fn(block) { block.title })
+    == ["From Sam's messages"]
 }
 
 // --- gaps and counts ---------------------------------------------------------------
@@ -663,4 +666,68 @@ pub fn a_person_named_you_is_told_apart_in_a_groups_title_test() {
 
   assert list.map(rule.layout(row).blocks, fn(block) { block.title })
     == ["From you (another person)'s messages"]
+}
+
+pub fn a_damaged_count_of_newer_records_never_covers_everything_test() {
+  let exact = j.fields_of(j.head_json("s-1", [#("newer", j.s("exact"))]))
+  let damaged = [
+    j.o(j.with(exact, [#("newer_records", j.s("14"))])),
+    j.o(j.with(exact, [#("newer_records", j.i(-1))])),
+    j.o(j.with(exact, [#("newer_records", json.Null)])),
+    j.o(j.without(exact, "newer_records")),
+  ]
+
+  list.each(damaged, fn(head) {
+    let assert [read] = j.heads_of([head])
+
+    assert rule.newer_words(read) == None
+  })
+}
+
+pub fn two_people_with_unusual_principals_have_their_own_groups_test() {
+  let from = fn(id, principal, name) {
+    j.card_json(id, [
+      #("group", j.s("people")),
+      #("source", j.s("claim")),
+      #("age", j.s("new")),
+      #(
+        "by",
+        j.o([
+          #("from", j.s("other")),
+          #("role", j.s("person")),
+          #("principal", j.s(principal)),
+          #("name", j.s(name)),
+          #("same", json.Null),
+        ]),
+      ),
+    ])
+  }
+  let cards = [from("c1", "a@x", "Sam"), from("c2", "b@x", "Kim")]
+  let assert [row] = j.rows_of([j.row_json("s-1", "current", cards, [])])
+
+  assert list.map(rule.layout(row).blocks, fn(block) { block.title })
+    == ["From Sam's messages", "From Kim's messages"]
+}
+
+pub fn an_empty_principal_is_no_principal_test() {
+  let card =
+    j.card_json("c1", [
+      #("group", j.s("people")),
+      #("source", j.s("claim")),
+      #("age", j.s("new")),
+      #(
+        "by",
+        j.o([
+          #("from", j.s("other")),
+          #("role", j.s("person")),
+          #("principal", j.s("")),
+          #("name", j.s("Sam")),
+          #("same", json.Null),
+        ]),
+      ),
+    ])
+  let assert [row] = j.rows_of([j.row_json("s-1", "current", [card], [])])
+
+  assert list.map(rule.layout(row).blocks, fn(block) { block.title })
+    == ["From another person's messages"]
 }

@@ -392,6 +392,10 @@ fn needs(value: JsonValue) -> rule.Needs {
       "saved" -> rule.Saved
       _ -> rule.Idle
     },
+    run_at: case field(value, "state_at") {
+      json.Int(at) -> Some(at)
+      _ -> None
+    },
     check: case text(value, "needs") {
       "checked" -> rule.Checked
       _ -> rule.NotChecked

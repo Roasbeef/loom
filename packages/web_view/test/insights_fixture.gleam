@@ -101,6 +101,10 @@ fn needs(value: JsonValue) -> Needs {
       "saved" -> insights_rule.Saved
       _ -> insights_rule.Idle
     },
+    run_at: case field(value, "state_at") {
+      json.Int(at) -> Some(at)
+      _ -> None
+    },
     check: case text(value, "needs") {
       "checked" -> insights_rule.Checked
       _ -> insights_rule.NotChecked
@@ -143,6 +147,7 @@ pub fn quiet(session: String) -> Needs {
   insights_rule.Needs(
     session:,
     run: insights_rule.Idle,
+    run_at: None,
     check: insights_rule.Checked,
     asks: [],
     approvals: 0,

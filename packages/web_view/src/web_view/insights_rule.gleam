@@ -92,6 +92,9 @@ pub type Needs {
   Needs(
     session: String,
     run: Run,
+    /// When the session took its state, when Loom knows it. It is drawn only for
+    /// an idle session.
+    run_at: Option(Int),
     check: NeedsCheck,
     asks: List(Ask),
     approvals: Int,
@@ -681,6 +684,7 @@ fn needs_of(context: Context, session: String) -> Needs {
       Needs(
         session:,
         run: Idle,
+        run_at: None,
         check: NotChecked,
         asks: [],
         approvals: 0,
@@ -1171,6 +1175,23 @@ pub fn run_words(run: Run) -> String {
     Idle -> "Idle"
     Stopped -> "Stopped"
     Saved -> "Saved"
+  }
+}
+
+/// A session's state for its head line. An idle session also says since when,
+/// when that is known, as it does on the desktop. A failed run has no time.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // rule.state_words(clock, needs) == "Idle since Tue 12:20 UTC"
+/// ```
+pub fn state_words(clock: Int, needs: Needs) -> String {
+  // Only an idle session's time is drawn.
+  case needs.run, needs.run_at {
+    Idle, Some(at) -> run_words(Idle) <> " since " <> clock_words(clock, at)
+    Idle, None -> run_words(Idle)
+    Running, _ | Stopped, _ | Saved, _ -> run_words(needs.run)
   }
 }
 

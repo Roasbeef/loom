@@ -1544,7 +1544,7 @@ fn session_head(state: State, session: rule.Session) -> Element(Message) {
       list.flatten([
         [
           Part(session_brief.untrusted_text(known.workspace), Plain),
-          Part(rule.run_words(session.needs.run), StateWord),
+          Part(rule.state_words(state.clock, session.needs), StateWord),
         ],
         coverage(state, session.facts),
       ]),
@@ -2384,7 +2384,7 @@ fn other_detail(state: State, other: rule.Other) -> Element(Message) {
       list.flatten([
         [
           Part(session_brief.untrusted_text(other.known.workspace), Plain),
-          Part(rule.run_words(other.needs.run), StateWord),
+          Part(rule.state_words(state.clock, other.needs), StateWord),
         ],
         coverage(state, other.facts),
         list.map(option.values([rule.needs_words(other.needs)]), fn(words) {
