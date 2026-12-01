@@ -619,17 +619,26 @@ pub fn a_reader_never_misses_a_new_fact_in_any_history_test() {
 // histories drawn from a fixed stream and counts the lines the checks found not
 // new for some reader. A history that never marks a brief and then writes the
 // same facts again would make the count zero.
+//
+// Each history is drawn from one continuing sequence: every step carries its
+// last number to the next step. The earlier form started each step from a new
+// number a fixed distance from the last, and because `next` is close to linear
+// the first step all but decided the others. The minimum of 1,000 did not
+// change. A rough estimate for this generator is about 5,000 lines, and that
+// estimate was not measured.
 pub fn the_generated_histories_contain_lines_that_are_not_new_test() {
   let not_new =
     list.map(support.upto(300), fn(h) {
-      let ops =
-        list.map(support.upto(60), fn(i) {
-          let x = next(h * 1013 + i * 7919)
+      let #(_, drawn) =
+        list.fold(support.upto(60), #(next(h), []), fn(from, _) {
+          let x = next(from.0)
           let y = next(x)
           let z = next(y)
+          let w = next(z)
 
-          #(x % 40, y % 51, z % 51, next(z) % 51)
+          #(w, [#(x % 40, y % 51, z % 51, w % 51), ..from.1])
         })
+      let ops = list.reverse(drawn)
 
       list.fold(ops, #(start(), 0), fn(state, op) {
         let moved = apply(state.0, op)
