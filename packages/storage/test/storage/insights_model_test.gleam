@@ -1,0 +1,1348 @@
+//// The insights tables as one stateful property over a real SQLite file.
+////
+//// `insights_test` pins each rule with an example. This module states the
+//// whole behaviour once, as a pure model, and lets `statem` look for the
+//// sequence of copy writes, presses, marks, deletes, moves, imports and
+//// reopened catalogues that breaks it. The model is written from the proposal
+//// (protocol-change/135, sections 4, 5 and 8) and does not call the code under
+//// test: it holds plain dictionaries, and `step` says for each command both
+//// the answer the catalogue must give and the state it must leave.
+////
+//// ## The properties
+////
+//// Besides agreeing with the model after every step, `audit` reads the files
+//// back and checks five properties that do not depend on the model's rules:
+////
+//// 1. `mark-went-back`: at one `(generation, lineage)` a reader's stored
+////    sequence and brief number never fall between two reads.
+//// 2. `mark-over-copy`: a mark at the copy's own point never covers more than
+////    the copy's newest brief covers. The generator keeps the copy's coverage
+////    from falling at one point, as the machine does (assumptions A3 and A4).
+//// 3. `mark-outlives`: no caught-up mark or line mark is at a point above its
+////    copy, and none exists for a session with no copy.
+//// 4. `write-overwrote`: the stored copy's point is the highest any accepted
+////    write had, so no write that came first replaced one that came later.
+//// 5. `rows-left-behind`: a session that is not registered, and one that was
+////    moved away, has no row in any of the three tables.
+////
+//// ## Flow
+////
+//// `insights_spec` → `execute` → `step` → `audit`
+////
+//// 1. `step` is the model: it returns the expected `Answer` and the next
+////    `Model` for a command, and is the spec's `next_model`.
+//// 2. `perform` runs the command on the real catalogue and reduces its result
+////    to an `Answer`.
+//// 3. `audit` reads every table for every session and reader and compares
+////    them with the model, then runs the five properties.
+////
+//// The seed and counts are fixed, so the gate is deterministic.
+
+import gleam/dict.{type Dict}
+import gleam/dynamic/decode
+import gleam/int
+import gleam/io
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/result
+import gleam/string
+import parrot/dev
+import qcheck
+import statem
+import storage/access
+import storage/catalogue.{type Catalogue}
+import storage/insights
+import support/insight_fixtures as fx
+
+const sequence_count = 60
+
+const sequence_length = 40
+
+const sequence_seed = 4417
+
+/// Where a session is: here, given away, or taken in.
+pub type Custody {
+  Here
+  Away
+  Back
+}
+
+/// A command names its session and reader by index into a pool of three and
+/// two, and its numbers by small draws, so a stale point, a lower mark and a
+/// repeated press are all common.
+pub type Command {
+  Register(slot: Int)
+  DeleteSession(slot: Int)
+  WriteCopy(slot: Int, generation: Int, lineage: Int, seq: Int, brief: Int)
+  WriteBare(slot: Int, generation: Int, lineage: Int)
+  WriteBigCards(slot: Int, generation: Int, lineage: Int)
+  Press(
+    slot: Int,
+    reader: Int,
+    generation: Int,
+    lineage: Int,
+    seq: Int,
+    brief: Int,
+  )
+  PutMark(
+    slot: Int,
+    reader: Int,
+    generation: Int,
+    lineage: Int,
+    card: Int,
+    kind: Int,
+  )
+  ClearMark(slot: Int, reader: Int, generation: Int, lineage: Int, card: Int)
+  Erase(slot: Int, generation: Int, lineage: Int)
+  MoveAway(slot: Int)
+  ImportBack(slot: Int)
+  AbortMove(slot: Int)
+
+  /// Close the catalogue and open the same file again.
+  Reopen
+}
+
+/// What the model holds for one stored copy: its point, its revision, its
+/// status and what its brief covers (`seq` and brief number), if anything.
+pub type Copy {
+  Copy(
+    generation: Int,
+    lineage: Int,
+    revision: Int,
+    status: insights.Status,
+    covers: Option(#(Int, Int)),
+  )
+}
+
+/// A reader's stored caught-up mark: its point, sequence and brief number.
+pub type Mark {
+  Mark(generation: Int, lineage: Int, seq: Int, brief: Int, at: Int)
+}
+
+/// The expected catalogue.
+pub type Model {
+  Model(
+    registered: Dict(Int, Custody),
+    copies: Dict(Int, Copy),
+    caught_up: Dict(#(Int, Int), Mark),
+    marks: Dict(#(Int, Int), Dict(Int, #(Int, Int))),
+    // The highest coverage a copy has had at its present point, which the
+    // generator never lets a later copy at that point fall below.
+    peak: Dict(Int, #(Int, Int)),
+    // The highest point an accepted write has had since the rows were last
+    // removed, which property 4 compares with the stored copy.
+    ceiling: Dict(Int, #(Int, Int)),
+    ticks: Int,
+  )
+}
+
+/// An operation's answer.
+pub type Answer {
+  Copied(insights.CopyOutcome)
+  Pressed(insights.PressResult)
+  Marked(insights.MarkResult)
+  Erased(insights.EraseOutcome)
+  Catalogued(Result(Nil, catalogue.Error))
+  Done
+}
+
+type Sut {
+  Sut(
+    store: Catalogue,
+    path: String,
+    readers: List(access.Principal),
+    // What the last audit saw of each reader's mark, for property 1.
+    seen: Dict(#(Int, Int), Mark),
+  )
+}
+
+pub fn fail(tag: String, detail: String) -> Result(a, statem.Violation) {
+  Error(statem.Violation(tag:, detail:))
+}
+
+fn agree(
+  tag: String,
+  label: String,
+  expected: a,
+  observed: a,
+) -> Result(Nil, statem.Violation) {
+  case expected == observed {
+    True -> Ok(Nil)
+    False ->
+      fail(
+        tag,
+        label
+          <> ": expected "
+          <> string.inspect(expected)
+          <> " but the catalogue gave "
+          <> string.inspect(observed),
+      )
+  }
+}
+
+// --- the model --------------------------------------------------------------
+
+fn empty() -> Model {
+  Model(
+    registered: dict.new(),
+    copies: dict.new(),
+    caught_up: dict.new(),
+    marks: dict.new(),
+    peak: dict.new(),
+    ceiling: dict.new(),
+    ticks: 1,
+  )
+}
+
+fn wipe(model: Model, slot: Int) -> Model {
+  Model(
+    ..model,
+    copies: dict.delete(model.copies, slot),
+    caught_up: drop_slot(model.caught_up, slot),
+    marks: drop_slot(model.marks, slot),
+    peak: dict.delete(model.peak, slot),
+    ceiling: dict.delete(model.ceiling, slot),
+  )
+}
+
+fn drop_slot(rows: Dict(#(Int, Int), a), slot: Int) -> Dict(#(Int, Int), a) {
+  dict.filter(rows, fn(key, _) { key.0 != slot })
+}
+
+/// Whether a write at this point is older than the copy stored, if any.
+fn older_than_stored(
+  stored: Result(Copy, Nil),
+  generation: Int,
+  lineage: Int,
+) -> Bool {
+  case stored {
+    Ok(held) ->
+      !pair_at_least(#(generation, lineage), #(held.generation, held.lineage))
+    Error(Nil) -> False
+  }
+}
+
+fn pair_at_least(left: #(Int, Int), right: #(Int, Int)) -> Bool {
+  left.0 > right.0 || left.0 == right.0 && left.1 >= right.1
+}
+
+/// The expected answer and next model of a command.
+pub fn step(model: Model, command: Command) -> #(Answer, Model) {
+  let ticked = Model(..model, ticks: model.ticks + 1)
+
+  case command {
+    Register(slot:) -> #(
+      Catalogued(Ok(Nil)),
+      Model(..ticked, registered: case dict.has_key(model.registered, slot) {
+        True -> model.registered
+        False -> dict.insert(model.registered, slot, Here)
+      }),
+    )
+
+    DeleteSession(slot:) ->
+      case dict.get(model.registered, slot) {
+        Error(Nil) -> #(Catalogued(Error(catalogue.Missing)), ticked)
+        Ok(Away) -> #(Catalogued(Error(catalogue.Conflict)), ticked)
+        Ok(Here) | Ok(Back) -> #(
+          Catalogued(Ok(Nil)),
+          Model(
+            ..wipe(ticked, slot),
+            registered: dict.delete(model.registered, slot),
+          ),
+        )
+      }
+
+    WriteCopy(slot:, generation:, lineage:, seq:, brief:) ->
+      write(ticked, slot, generation, lineage, Some(#(seq, brief)), Plain)
+
+    WriteBare(slot:, generation:, lineage:) ->
+      write(ticked, slot, generation, lineage, None, Plain)
+
+    WriteBigCards(slot:, generation:, lineage:) ->
+      write(ticked, slot, generation, lineage, Some(#(1, 1)), BigCards)
+
+    Press(slot:, reader:, generation:, lineage:, seq:, brief:) ->
+      press(ticked, slot, reader, #(generation, lineage), #(seq, brief))
+
+    PutMark(slot:, reader:, generation:, lineage:, card:, kind:) ->
+      put_mark(ticked, slot, reader, #(generation, lineage), card, Some(kind))
+
+    ClearMark(slot:, reader:, generation:, lineage:, card:) ->
+      put_mark(ticked, slot, reader, #(generation, lineage), card, None)
+
+    Erase(slot:, generation:, lineage:) ->
+      erase(ticked, slot, generation, lineage)
+
+    MoveAway(slot:) -> #(
+      Catalogued(Ok(Nil)),
+      Model(
+        ..wipe(ticked, slot),
+        registered: dict.insert(model.registered, slot, Away),
+      ),
+    )
+
+    ImportBack(slot:) -> #(
+      Catalogued(Ok(Nil)),
+      Model(
+        ..wipe(ticked, slot),
+        registered: dict.insert(model.registered, slot, Back),
+      ),
+    )
+
+    AbortMove(slot: _) -> #(Catalogued(Ok(Nil)), ticked)
+    Reopen -> #(Done, ticked)
+  }
+}
+
+type Size {
+  Plain
+  BigCards
+}
+
+fn write(
+  model: Model,
+  slot: Int,
+  generation: Int,
+  lineage: Int,
+  covers: Option(#(Int, Int)),
+  size: Size,
+) -> #(Answer, Model) {
+  let point = #(generation, lineage)
+
+  let found = dict.get(model.copies, slot)
+  case
+    dict.get(model.registered, slot),
+    older_than_stored(found, generation, lineage)
+  {
+    Error(Nil), _ -> #(Copied(insights.NoSuchSession), model)
+    Ok(Away), _ -> #(Copied(insights.MovedAway), model)
+    Ok(_), True -> #(Copied(insights.Stale), model)
+    Ok(_), False -> {
+      let revision = case found {
+        Ok(held) -> held.revision + 1
+        Error(Nil) -> 1
+      }
+      let #(status, stored, outcome) = case size {
+        Plain -> #(insights.Current, covers, insights.Written(revision))
+        BigCards -> #(
+          insights.TooLarge,
+          None,
+          insights.CopyTooLarge(
+            revision,
+            insights.CardsOver(insights.cards_limit + 1),
+          ),
+        )
+      }
+      let status = case covers, size {
+        None, Plain -> insights.NotRead
+        _, _ -> status
+      }
+      let same_point = case found {
+        Ok(held) -> held.generation == generation && held.lineage == lineage
+        Error(Nil) -> False
+      }
+      let peak = case stored, same_point, dict.get(model.peak, slot) {
+        Some(now), True, Ok(before) -> #(
+          int.max(now.0, before.0),
+          int.max(now.1, before.1),
+        )
+        Some(now), _, _ -> now
+        None, True, Ok(before) -> before
+        None, _, _ -> #(0, 0)
+      }
+      let ceiling = case dict.get(model.ceiling, slot) {
+        Ok(highest) ->
+          case pair_at_least(point, highest) {
+            True -> point
+            False -> highest
+          }
+        Error(Nil) -> point
+      }
+      #(
+        Copied(outcome),
+        Model(
+          ..model,
+          copies: dict.insert(
+            model.copies,
+            slot,
+            Copy(generation:, lineage:, revision:, status:, covers: stored),
+          ),
+          peak: dict.insert(model.peak, slot, peak),
+          ceiling: dict.insert(model.ceiling, slot, ceiling),
+        ),
+      )
+    }
+  }
+}
+
+fn press(
+  model: Model,
+  slot: Int,
+  reader: Int,
+  point: #(Int, Int),
+  asked: #(Int, Int),
+) -> #(Answer, Model) {
+  case dict.get(model.copies, slot) {
+    Error(Nil) -> #(Pressed(insights.Skipped(insights.Unknown)), model)
+    Ok(held) if held.generation != point.0 || held.lineage != point.1 -> #(
+      Pressed(insights.Skipped(insights.StaleView)),
+      model,
+    )
+    Ok(Copy(covers: None, ..)) -> #(
+      Pressed(insights.Skipped(insights.NoBrief)),
+      model,
+    )
+    Ok(Copy(covers: Some(covers), ..)) -> {
+      let capped = #(int.min(asked.0, covers.0), int.min(asked.1, covers.1))
+      let lowered = capped.0 < asked.0 || capped.1 < asked.1
+      let old = case dict.get(model.caught_up, #(slot, reader)) {
+        Ok(Mark(generation:, lineage:, ..) as mark)
+          if #(generation, lineage) == point
+        -> Some(mark)
+        Ok(_) | Error(Nil) -> None
+      }
+      let #(seq, brief) = case old {
+        Some(mark) -> #(
+          int.max(mark.seq, capped.0),
+          int.max(mark.brief, capped.1),
+        )
+        None -> capped
+      }
+      let at = case old {
+        Some(mark) if mark.seq >= capped.0 -> mark.at
+        Some(_) | None -> 5000 + asked.0
+      }
+      let unchanged = case old {
+        Some(mark) -> mark.seq == seq && mark.brief == brief
+        None -> False
+      }
+      case unchanged {
+        True -> #(Pressed(insights.Skipped(insights.NoChange)), model)
+        False -> #(
+          Pressed(
+            insights.Stored(seq:, brief:, at:, capping: case lowered {
+              True -> insights.Lowered
+              False -> insights.AsRequested
+            }),
+          ),
+          Model(
+            ..model,
+            caught_up: dict.insert(
+              model.caught_up,
+              #(slot, reader),
+              Mark(point.0, point.1, seq, brief, at),
+            ),
+          ),
+        )
+      }
+    }
+  }
+}
+
+fn put_mark(
+  model: Model,
+  slot: Int,
+  reader: Int,
+  point: #(Int, Int),
+  card: Int,
+  kind: Option(Int),
+) -> #(Answer, Model) {
+  case dict.get(model.copies, slot) {
+    Error(Nil) -> #(Marked(insights.Refused(insights.NoCopy)), model)
+    Ok(held) if held.generation != point.0 || held.lineage != point.1 -> #(
+      Marked(insights.Refused(insights.MarkStaleView)),
+      model,
+    )
+    Ok(_) -> {
+      let mine =
+        dict.get(model.marks, #(slot, reader)) |> result.unwrap(dict.new())
+      case kind {
+        Some(kind) -> #(
+          Marked(insights.Marked(None)),
+          Model(
+            ..model,
+            marks: dict.insert(
+              model.marks,
+              #(slot, reader),
+              dict.insert(mine, card, #(point.0, kind)),
+            ),
+          ),
+        )
+        None -> #(
+          Marked(insights.Cleared),
+          Model(
+            ..model,
+            marks: dict.insert(
+              model.marks,
+              #(slot, reader),
+              dict.delete(mine, card),
+            ),
+          ),
+        )
+      }
+    }
+  }
+}
+
+fn erase(
+  model: Model,
+  slot: Int,
+  generation: Int,
+  lineage: Int,
+) -> #(Answer, Model) {
+  let found = dict.get(model.copies, slot)
+  case
+    dict.get(model.registered, slot),
+    older_than_stored(found, generation, lineage)
+  {
+    Error(Nil), _ -> #(Erased(insights.EraseNoSuchSession), model)
+    Ok(Away), _ -> #(Erased(insights.EraseMovedAway), model)
+    Ok(_), True -> #(Erased(insights.Superseded), model)
+    Ok(_), False -> {
+      let revision = case found {
+        Ok(held) -> held.revision + 1
+        Error(Nil) -> 1
+      }
+      let ceiling = case dict.get(model.ceiling, slot) {
+        Ok(highest) ->
+          case pair_at_least(#(generation, lineage), highest) {
+            True -> #(generation, lineage)
+            False -> highest
+          }
+        Error(Nil) -> #(generation, lineage)
+      }
+      #(
+        Erased(insights.Erased(revision)),
+        Model(
+          ..model,
+          copies: dict.insert(
+            model.copies,
+            slot,
+            Copy(
+              generation:,
+              lineage:,
+              revision:,
+              status: insights.Off,
+              covers: None,
+            ),
+          ),
+          caught_up: drop_slot(model.caught_up, slot),
+          marks: drop_slot(model.marks, slot),
+          peak: dict.insert(model.peak, slot, #(0, 0)),
+          ceiling: dict.insert(model.ceiling, slot, ceiling),
+        ),
+      )
+    }
+  }
+}
+
+// --- running a command on the catalogue -------------------------------------
+
+fn session(slot: Int) -> String {
+  fx.registration(8000 + slot).id
+}
+
+fn reader_of(sut: Sut, index: Int) -> access.Principal {
+  let assert Ok(found) = list.drop(sut.readers, index % 2) |> list.first
+    as "the reader pool has two readers"
+  found
+}
+
+fn held(sut: Sut, slot: Int, reader: Int) -> insights.Held {
+  insights.held(reader_of(sut, reader), access.Owner, session(slot))
+}
+
+fn card(index: Int) -> String {
+  "card-" <> int.to_string(index % 3)
+}
+
+fn kind_of(kind: Int) -> insights.Mark {
+  case kind % 3 {
+    0 -> insights.Useful
+    1 -> insights.Noise
+    _ -> insights.Wrong
+  }
+}
+
+fn perform(sut: Sut, model: Model, command: Command) -> Answer {
+  let store = sut.store
+
+  case command {
+    Register(slot:) ->
+      Catalogued(
+        catalogue.reserve(store, fx.registration(8000 + slot))
+        |> result.replace(Nil),
+      )
+
+    DeleteSession(slot:) ->
+      Catalogued(catalogue.delete(store, session(slot)) |> result.replace(Nil))
+
+    WriteCopy(slot:, generation:, lineage:, seq:, brief:) ->
+      Copied(insights.write_copy(
+        store,
+        session(slot),
+        fx.copy(generation, lineage, seq, brief),
+      ))
+
+    WriteBare(slot:, generation:, lineage:) ->
+      Copied(insights.write_copy(
+        store,
+        session(slot),
+        fx.copy_without_brief(generation, lineage),
+      ))
+
+    WriteBigCards(slot:, generation:, lineage:) ->
+      Copied(insights.write_copy(
+        store,
+        session(slot),
+        insights.Copy(
+          ..fx.copy(generation, lineage, 1, 1),
+          cards: string.repeat("c", insights.cards_limit + 1),
+        ),
+      ))
+
+    Press(slot:, reader:, generation:, lineage:, seq:, brief:) -> {
+      let assert Ok([answer]) =
+        insights.press(store, [
+          insights.Press(
+            held: held(sut, slot, reader),
+            generation:,
+            lineage:,
+            seq:,
+            brief:,
+            at: 5000 + seq,
+            pressed_at: 9000,
+          ),
+        ])
+      Pressed(answer)
+    }
+
+    PutMark(slot:, reader:, generation:, lineage:, card: index, kind:) ->
+      Marked(insights.mark(
+        store,
+        held(sut, slot, reader),
+        generation:,
+        lineage:,
+        change: insights.Put(card(index), kind_of(kind)),
+        marked_at: model.ticks,
+      ))
+
+    ClearMark(slot:, reader:, generation:, lineage:, card: index) ->
+      Marked(insights.mark(
+        store,
+        held(sut, slot, reader),
+        generation:,
+        lineage:,
+        change: insights.Clear(card(index)),
+        marked_at: model.ticks,
+      ))
+
+    Erase(slot:, generation:, lineage:) ->
+      Erased(insights.erase(
+        store,
+        session(slot),
+        insights.Stub(generation, lineage, model.ticks),
+      ))
+
+    MoveAway(slot:) -> {
+      let op = "move-" <> int.to_string(model.ticks)
+      let moved = {
+        use _ <- result.try(catalogue.begin_move(
+          store,
+          session(slot),
+          op:,
+          to: "peer",
+        ))
+        catalogue.finish_move(store, session(slot), op:)
+      }
+      Catalogued(result.replace(moved, Nil))
+    }
+
+    ImportBack(slot:) ->
+      Catalogued(
+        catalogue.import_session(
+          store,
+          session(slot),
+          op: "back-" <> int.to_string(model.ticks),
+          from: "peer",
+        )
+        |> result.replace(Nil),
+      )
+
+    AbortMove(slot:) -> {
+      let op = "abort-" <> int.to_string(model.ticks)
+      let aborted = {
+        use _ <- result.try(catalogue.begin_move(
+          store,
+          session(slot),
+          op:,
+          to: "peer",
+        ))
+        catalogue.abort_move(store, session(slot), op:)
+      }
+      Catalogued(result.replace(aborted, Nil))
+    }
+
+    Reopen -> Done
+  }
+}
+
+/// The family a command belongs to, which names the violation when its answer
+/// is wrong, so shrinking a bad copy answer never slides into a bad mark.
+fn family(command: Command) -> String {
+  case command {
+    Register(..)
+    | DeleteSession(..)
+    | MoveAway(..)
+    | ImportBack(..)
+    | AbortMove(..) -> "catalogue-answer"
+    WriteCopy(..) | WriteBare(..) | WriteBigCards(..) -> "copy-answer"
+    Press(..) -> "press-answer"
+    PutMark(..) | ClearMark(..) -> "mark-answer"
+    Erase(..) -> "erase-answer"
+    Reopen -> "reopen"
+  }
+}
+
+fn reopen(sut: Sut) -> Result(Sut, statem.Violation) {
+  case catalogue.close(sut.store), catalogue.open(sut.path) {
+    Ok(Nil), Ok(store) -> Ok(Sut(..sut, store:))
+    Error(error), _ -> fail("reopen", "close failed: " <> string.inspect(error))
+    _, Error(error) -> fail("reopen", "open failed: " <> string.inspect(error))
+  }
+}
+
+fn execute(
+  sut: Sut,
+  model: Model,
+  command: Command,
+) -> Result(Sut, statem.Violation) {
+  let #(expected, after) = step(model, command)
+
+  use sut <- result.try(case command {
+    Reopen -> reopen(sut)
+    _ -> Ok(sut)
+  })
+  let observed = case command {
+    Reopen -> Done
+    _ -> perform(sut, model, command)
+  }
+  use Nil <- result.try(agree(
+    family(command),
+    string.inspect(command),
+    expected,
+    observed,
+  ))
+  audit(sut, after)
+}
+
+// --- reading everything back ------------------------------------------------
+
+fn slots() -> List(Int) {
+  [0, 1, 2]
+}
+
+fn count(store: Catalogue, table: String, id: String) -> Int {
+  let assert Ok([n]) =
+    catalogue.query(store, #(
+      "SELECT COUNT(*) FROM " <> table <> " WHERE session_id = ?",
+      [dev.ParamString(id)],
+      decode.at([0], decode.int),
+    ))
+  n
+}
+
+fn expected_marks(
+  model: Model,
+  slot: Int,
+  reader: Int,
+) -> List(insights.LineMark) {
+  dict.get(model.marks, #(slot, reader))
+  |> result.unwrap(dict.new())
+  |> dict.to_list
+  |> list.sort(fn(left, right) { int.compare(left.0, right.0) })
+  |> list.map(fn(entry) {
+    insights.LineMark(card(entry.0), entry.1.0, kind_of(entry.1.1), 0)
+  })
+}
+
+fn without_time(marks: List(insights.LineMark)) -> List(insights.LineMark) {
+  list.map(marks, fn(mark) { insights.LineMark(..mark, marked_at: 0) })
+}
+
+fn audit(sut: Sut, model: Model) -> Result(Sut, statem.Violation) {
+  use seen <- result.try(
+    list.try_fold(slots(), sut.seen, fn(seen, slot) {
+      audit_slot(sut, model, seen, slot)
+    }),
+  )
+  Ok(Sut(..sut, seen:))
+}
+
+fn audit_slot(
+  sut: Sut,
+  model: Model,
+  seen: Dict(#(Int, Int), Mark),
+  slot: Int,
+) -> Result(Dict(#(Int, Int), Mark), statem.Violation) {
+  let id = session(slot)
+  let rows = #(
+    count(sut.store, "catalogue_insight_copies", id),
+    count(sut.store, "catalogue_insight_caught_up", id),
+    count(sut.store, "catalogue_insight_marks", id),
+  )
+
+  // Property 5: a session that is gone or was given away leaves no row.
+  use Nil <- result.try(case dict.get(model.registered, slot) {
+    Error(Nil) | Ok(Away) ->
+      agree("rows-left-behind", "rows of session " <> id, #(0, 0, 0), rows)
+    Ok(Here) | Ok(Back) -> Ok(Nil)
+  })
+
+  case dict.get(model.copies, slot) {
+    Error(Nil) -> audit_without_copy(sut, seen, slot, rows)
+    Ok(copy) -> audit_with_copy(sut, model, seen, slot, copy)
+  }
+}
+
+fn audit_without_copy(
+  sut: Sut,
+  seen: Dict(#(Int, Int), Mark),
+  slot: Int,
+  rows: #(Int, Int, Int),
+) -> Result(Dict(#(Int, Int), Mark), statem.Violation) {
+  // Property 3: with no copy there is no place and no mark.
+  use Nil <- result.try(agree(
+    "mark-outlives",
+    "rows of session " <> int.to_string(slot) <> " with no copy",
+    #(0, 0, 0),
+    rows,
+  ))
+  use Nil <- result.try(agree(
+    "copy-state",
+    "view of session " <> int.to_string(slot),
+    Ok(False),
+    insights.read_view(sut.store, held(sut, slot, 0))
+      |> result.map(option.is_some),
+  ))
+  Ok(dict.filter(seen, fn(key, _) { key.0 != slot }))
+}
+
+fn audit_with_copy(
+  sut: Sut,
+  model: Model,
+  seen: Dict(#(Int, Int), Mark),
+  slot: Int,
+  copy: Copy,
+) -> Result(Dict(#(Int, Int), Mark), statem.Violation) {
+  let label = "copy of session " <> int.to_string(slot)
+  let assert Ok(Some(read)) = insights.read_view(sut.store, held(sut, slot, 0))
+    as "the model has a copy, so the catalogue must have one"
+
+  use Nil <- result.try(
+    agree(
+      "copy-state",
+      label,
+      #(
+        copy.generation,
+        copy.lineage,
+        copy.revision,
+        copy.status,
+        option.map(copy.covers, fn(covers) { covers }),
+      ),
+      #(
+        read.row.generation,
+        read.row.lineage,
+        read.row.revision,
+        read.row.status,
+        option.map(read.row.covers, fn(covers) { #(covers.seq, covers.brief) }),
+      ),
+    ),
+  )
+
+  // Property 4: the stored point is the highest any accepted write carried.
+  use Nil <- result.try(
+    agree(
+      "write-overwrote",
+      label <> " point",
+      dict.get(model.ceiling, slot) |> result.unwrap(#(-1, -1)),
+      #(read.row.generation, read.row.lineage),
+    ),
+  )
+
+  use seen <- result.try(
+    list.try_fold([0, 1], seen, fn(seen, reader) {
+      audit_reader(sut, model, seen, slot, reader, read)
+    }),
+  )
+  Ok(seen)
+}
+
+fn audit_reader(
+  sut: Sut,
+  model: Model,
+  seen: Dict(#(Int, Int), Mark),
+  slot: Int,
+  reader: Int,
+  read: insights.ViewRead,
+) -> Result(Dict(#(Int, Int), Mark), statem.Violation) {
+  let label =
+    "reader " <> int.to_string(reader) <> " of session " <> int.to_string(slot)
+  let key = #(slot, reader)
+  let assert Ok(Some(mine)) =
+    insights.read_view(sut.store, held(sut, slot, reader))
+    as "the copy is there"
+  let stored =
+    option.map(mine.caught_up, fn(mark) {
+      Mark(mark.generation, mark.lineage, mark.seq, mark.brief, mark.at)
+    })
+
+  use Nil <- result.try(agree(
+    "caught-up-state",
+    label,
+    dict.get(model.caught_up, key) |> option.from_result,
+    stored,
+  ))
+  let assert Ok(line_marks) = insights.marks(sut.store, held(sut, slot, reader))
+    as "the marks read"
+  use Nil <- result.try(agree(
+    "line-marks-state",
+    label,
+    expected_marks(model, slot, reader),
+    without_time(line_marks)
+      |> list.sort(fn(a, b) { string.compare(a.card_id, b.card_id) }),
+  ))
+
+  use Nil <- result.try(check_mark_properties(
+    read,
+    seen,
+    key,
+    stored,
+    line_marks,
+    label,
+  ))
+  Ok(case stored {
+    Some(mark) -> dict.insert(seen, key, mark)
+    None -> dict.delete(seen, key)
+  })
+}
+
+fn check_mark_properties(
+  read: insights.ViewRead,
+  seen: Dict(#(Int, Int), Mark),
+  key: #(Int, Int),
+  stored: Option(Mark),
+  line_marks: List(insights.LineMark),
+  label: String,
+) -> Result(Nil, statem.Violation) {
+  let point = #(read.row.generation, read.row.lineage)
+
+  // Property 1: at one point neither number falls between two reads.
+  use Nil <- result.try(case stored, dict.get(seen, key) {
+    Some(now), Ok(before)
+      if now.generation == before.generation && now.lineage == before.lineage
+    ->
+      case now.seq >= before.seq && now.brief >= before.brief {
+        True -> Ok(Nil)
+        False ->
+          fail(
+            "mark-went-back",
+            label
+              <> ": "
+              <> string.inspect(before)
+              <> " fell to "
+              <> string.inspect(now),
+          )
+      }
+    _, _ -> Ok(Nil)
+  })
+
+  // Property 2: at the copy's own point a mark covers no more than the copy.
+  use Nil <- result.try(case stored, read.row.covers {
+    Some(now), Some(covers)
+      if now.generation == point.0 && now.lineage == point.1
+    ->
+      case now.seq <= covers.seq && now.brief <= covers.brief {
+        True -> Ok(Nil)
+        False ->
+          fail(
+            "mark-over-copy",
+            label
+              <> ": "
+              <> string.inspect(now)
+              <> " over "
+              <> string.inspect(covers),
+          )
+      }
+    _, _ -> Ok(Nil)
+  })
+
+  // Property 3: nothing refers to a point above the copy's.
+  use Nil <- result.try(case stored {
+    Some(now) ->
+      case pair_at_least(point, #(now.generation, now.lineage)) {
+        True -> Ok(Nil)
+        False -> fail("mark-outlives", label <> ": caught-up above its copy")
+      }
+    None -> Ok(Nil)
+  })
+  case
+    list.all(line_marks, fn(mark) { mark.generation <= read.row.generation })
+  {
+    True -> Ok(Nil)
+    False -> fail("mark-outlives", label <> ": a line mark above its copy")
+  }
+}
+
+// --- generation -------------------------------------------------------------
+
+fn slot() -> qcheck.Generator(Int) {
+  qcheck.bounded_int(from: 0, to: 2)
+}
+
+fn reader() -> qcheck.Generator(Int) {
+  qcheck.bounded_int(from: 0, to: 1)
+}
+
+fn point_part() -> qcheck.Generator(Int) {
+  qcheck.bounded_int(from: 0, to: 2)
+}
+
+fn seq() -> qcheck.Generator(Int) {
+  qcheck.bounded_int(from: 0, to: 6)
+}
+
+fn brief() -> qcheck.Generator(Int) {
+  qcheck.bounded_int(from: 1, to: 3)
+}
+
+fn card_index() -> qcheck.Generator(Int) {
+  qcheck.bounded_int(from: 0, to: 2)
+}
+
+/// The generator reads the model, never the catalogue, and aims some draws at
+/// the copy's own point so that a press or a mark is often current.
+fn command(model: Model) -> qcheck.Generator(Command) {
+  let current =
+    dict.to_list(model.copies)
+    |> list.map(fn(entry) {
+      #(entry.0, { entry.1 }.generation, { entry.1 }.lineage)
+    })
+
+  let aimed = case current {
+    [] -> []
+    [first, ..rest] -> [
+      #(10, qcheck.from_generators(aim_press(first), list.map(rest, aim_press))),
+      #(8, qcheck.from_generators(aim_mark(first), list.map(rest, aim_mark))),
+    ]
+  }
+
+  // Random indices rarely line a move, an import and a late write up with the
+  // session each one is about, so these draws read the model for it.
+  let away = slots_where(model, Away)
+  let here = slots_where(model, Here)
+  let moves =
+    list.flatten([
+      from_slots(away, 6, ImportBack),
+      from_slots(away, 3, DeleteSession),
+      from_slots(away, 3, fn(slot) { WriteCopy(slot, 0, 0, 1, 1) }),
+      from_slots(away, 2, fn(slot) { Erase(slot, 1, 0) }),
+      from_slots(here, 3, MoveAway),
+    ])
+
+  qcheck.from_weighted_generators(
+    #(6, qcheck.map(slot(), Register)),
+    list.append(list.append(aimed, moves), [
+      #(
+        10,
+        qcheck.map5(
+          slot(),
+          point_part(),
+          point_part(),
+          seq(),
+          brief(),
+          WriteCopy,
+        ),
+      ),
+      #(2, qcheck.map3(slot(), point_part(), point_part(), WriteBare)),
+      #(1, qcheck.map3(slot(), point_part(), point_part(), WriteBigCards)),
+      #(
+        4,
+        qcheck.map6(
+          slot(),
+          reader(),
+          point_part(),
+          point_part(),
+          seq(),
+          brief(),
+          Press,
+        ),
+      ),
+      #(
+        3,
+        qcheck.map6(
+          slot(),
+          reader(),
+          point_part(),
+          point_part(),
+          card_index(),
+          qcheck.bounded_int(from: 0, to: 2),
+          PutMark,
+        ),
+      ),
+      #(
+        2,
+        qcheck.map5(
+          slot(),
+          reader(),
+          point_part(),
+          point_part(),
+          card_index(),
+          ClearMark,
+        ),
+      ),
+      #(3, qcheck.map3(slot(), point_part(), point_part(), Erase)),
+      #(2, qcheck.map(slot(), DeleteSession)),
+      #(2, qcheck.map(slot(), MoveAway)),
+      #(2, qcheck.map(slot(), ImportBack)),
+      #(1, qcheck.map(slot(), AbortMove)),
+      #(1, qcheck.return(Reopen)),
+    ]),
+  )
+}
+
+fn slots_where(model: Model, custody: Custody) -> List(Int) {
+  list.filter(slots(), fn(slot) {
+    dict.get(model.registered, slot) == Ok(custody)
+  })
+}
+
+// A generator that picks one of the slots, or nothing when there are none.
+fn from_slots(
+  pool: List(Int),
+  weight: Int,
+  make: fn(Int) -> Command,
+) -> List(#(Int, qcheck.Generator(Command))) {
+  case pool {
+    [] -> []
+    [first, ..rest] -> [
+      #(
+        weight,
+        qcheck.from_generators(
+          qcheck.return(make(first)),
+          list.map(rest, fn(slot) { qcheck.return(make(slot)) }),
+        ),
+      ),
+    ]
+  }
+}
+
+fn aim_press(entry: #(Int, Int, Int)) -> qcheck.Generator(Command) {
+  qcheck.map3(reader(), seq(), brief(), fn(r, s, b) {
+    Press(entry.0, r, entry.1, entry.2, s, b)
+  })
+}
+
+fn aim_mark(entry: #(Int, Int, Int)) -> qcheck.Generator(Command) {
+  qcheck.map3(
+    reader(),
+    card_index(),
+    qcheck.bounded_int(from: 0, to: 3),
+    fn(r, c, k) {
+      case k {
+        3 -> ClearMark(entry.0, r, entry.1, entry.2, c)
+        _ -> PutMark(entry.0, r, entry.1, entry.2, c, k)
+      }
+    },
+  )
+}
+
+/// Which commands mean something in a model. A move needs a session that is
+/// here, an import one that was given away, and a copy written at the point
+/// the session already has must not cover less than that point already did,
+/// which is what the machine guarantees (A3 and A4).
+fn admit(model: Model, command: Command) -> statem.Admission {
+  case command {
+    MoveAway(slot:) | AbortMove(slot:) ->
+      case dict.get(model.registered, slot) {
+        Ok(Here) | Ok(Back) -> statem.Admit
+        Ok(Away) | Error(Nil) -> statem.Reject
+      }
+    ImportBack(slot:) ->
+      case dict.get(model.registered, slot) {
+        Ok(Away) -> statem.Admit
+        Ok(Here) | Ok(Back) | Error(Nil) -> statem.Reject
+      }
+    WriteCopy(slot:, generation:, lineage:, seq:, brief:) ->
+      admit_coverage(model, slot, generation, lineage, Some(#(seq, brief)))
+    WriteBare(..)
+    | WriteBigCards(..)
+    | Register(..)
+    | DeleteSession(..)
+    | Press(..)
+    | PutMark(..)
+    | ClearMark(..)
+    | Erase(..)
+    | Reopen -> statem.Admit
+  }
+}
+
+fn admit_coverage(
+  model: Model,
+  slot: Int,
+  generation: Int,
+  lineage: Int,
+  covers: Option(#(Int, Int)),
+) -> statem.Admission {
+  case dict.get(model.copies, slot), dict.get(model.peak, slot), covers {
+    Ok(held), Ok(peak), Some(now)
+      if held.generation == generation && held.lineage == lineage
+    ->
+      case now.0 >= peak.0 && now.1 >= peak.1 {
+        True -> statem.Admit
+        False -> statem.Reject
+      }
+    _, _, _ -> statem.Admit
+  }
+}
+
+fn new_sut() -> Sut {
+  let path = fx.path("model")
+  let assert Ok(store) = catalogue.open(path) as "the catalogue opens"
+  let readers = [fx.principal(store, "alice"), fx.principal(store, "bob")]
+  Sut(store:, path:, readers:, seen: dict.new())
+}
+
+fn insights_spec() -> statem.Spec(Model, Command, Sut) {
+  statem.Spec(
+    initial: empty(),
+    command:,
+    precondition: admit,
+    next_model: fn(model, command) { step(model, command).1 },
+    new_sut:,
+    execute:,
+    // A last close and reopen proves the final state is what the disk holds.
+    finish: fn(sut, model) {
+      use reopened <- result.try(reopen(sut))
+      audit(reopened, model)
+      |> result.map(fn(_) { Nil })
+      |> fn(verdict) {
+        let _closed = catalogue.close(reopened.store)
+        verdict
+      }
+    },
+    teardown: fn(sut) {
+      let _closed = catalogue.close(sut.store)
+      Nil
+    },
+  )
+}
+
+fn insights_config() -> statem.Config {
+  statem.default_config(seed: sequence_seed)
+  |> statem.with_test_count(sequence_count)
+  |> statem.with_max_commands(sequence_length)
+}
+
+pub fn the_insights_tables_follow_the_model_through_random_histories_test() {
+  case statem.check(insights_spec(), insights_config()) {
+    Ok(Nil) -> Nil
+    Error(failure) -> {
+      // The panic message is cut short in the runner's output, so the whole
+      // report goes to standard error first.
+      let report =
+        statem.report(failure, fn(command) { string.inspect(command) })
+      io.println_error(report)
+      panic as report
+    }
+  }
+}
+
+type Seen {
+  Seen(before: Model, command: Command, answer: Answer)
+}
+
+fn drawn_commands() -> List(Seen) {
+  int.range(0, sequence_count, [], fn(runs, run) { [run, ..runs] })
+  |> list.flat_map(fn(run) {
+    let spec = insights_spec()
+    statem.commands(spec, insights_config(), run)
+    |> list.fold(#(spec.initial, []), fn(state, command) {
+      let #(model, seen) = state
+      let #(answer, next) = step(model, command)
+      #(next, [Seen(before: model, command:, answer:), ..seen])
+    })
+    |> fn(done) { done.1 }
+  })
+}
+
+/// A property that cannot reach a case proves nothing about it, so the
+/// generator is asked whether the runs it checks draw each answer the model
+/// specifies: a copy written, one refused as stale, one too large, a press
+/// that stores, one that lowers, one that changes nothing, one refused as
+/// stale, a mark set and cleared, a cleanup that erases and one that is
+/// superseded, a session deleted, moved away and taken back.
+pub fn the_generator_reaches_every_answer_the_model_specifies_test() {
+  let drawn = drawn_commands()
+  let reached = fn(wanted: fn(Answer) -> Bool) {
+    list.any(drawn, fn(seen) { wanted(seen.answer) })
+  }
+  assert reached(fn(a) {
+    case a {
+      Copied(insights.Written(_)) -> True
+      _ -> False
+    }
+  })
+  assert reached(fn(a) { a == Copied(insights.Stale) })
+  assert reached(fn(a) {
+    case a {
+      Copied(insights.CopyTooLarge(..)) -> True
+      _ -> False
+    }
+  })
+  assert reached(fn(a) {
+    case a {
+      Pressed(insights.Stored(..)) -> True
+      _ -> False
+    }
+  })
+  assert reached(fn(a) {
+    case a {
+      Pressed(insights.Stored(capping: insights.Lowered, ..)) -> True
+      _ -> False
+    }
+  })
+  assert reached(fn(a) { a == Pressed(insights.Skipped(insights.NoChange)) })
+  assert reached(fn(a) { a == Pressed(insights.Skipped(insights.StaleView)) })
+  assert reached(fn(a) { a == Marked(insights.Marked(None)) })
+  assert reached(fn(a) { a == Marked(insights.Cleared) })
+  assert reached(fn(a) { a == Marked(insights.Refused(insights.MarkStaleView)) })
+  assert reached(fn(a) {
+    case a {
+      Erased(insights.Erased(_)) -> True
+      _ -> False
+    }
+  })
+  assert reached(fn(a) { a == Erased(insights.Superseded) })
+  assert reached(fn(a) { a == Catalogued(Error(catalogue.Conflict)) })
+  assert reached(fn(a) { a == Copied(insights.MovedAway) })
+  assert reached(fn(a) { a == Erased(insights.EraseMovedAway) })
+  assert list.any(drawn, fn(seen) {
+    case seen.command {
+      MoveAway(..) -> True
+      _ -> False
+    }
+  })
+  assert list.any(drawn, fn(seen) {
+    case seen.command {
+      ImportBack(..) -> True
+      _ -> False
+    }
+  })
+  assert list.any(drawn, fn(seen) {
+    case seen.command {
+      Reopen -> True
+      _ -> False
+    }
+  })
+}
