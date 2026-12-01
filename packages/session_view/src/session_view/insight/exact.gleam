@@ -178,13 +178,28 @@ fn matching(distinct: List(String)) -> Result(Exact, Refusal) {
 /// Both patterns stay when a value has whitespace around it. A `[secrets]`
 /// command's output loses one trailing newline (`client/secrets`), so a value
 /// still has whitespace around it only when the command printed two newlines or
-/// a space, or the value is an environment variable's that has it. Matching only
-/// the trimmed value would leave bits of the value in other text at its end: the
-/// base64 of `abcdefghij` ends `pag` and of `abcdefghij` and a newline `pago`,
-/// padded `ago=`, so the last characters of the one are bits of the whitespace of
-/// the other, and a value known with its newline fixes up to four more bits of
-/// itself at each end than the trimmed value does. The second pattern is what
-/// removes them, and `insight_exact_test` fails without it.
+/// a space, or the value is an environment variable's that has it. There are
+/// three reasons the untrimmed pattern stays, and each is a test in
+/// `insight_exact_test`:
+///
+/// - Whitespace at the start. In base64 a space before `abcdefghij` shares its
+///   first character with the `a`: ` abcdefghij` is `IGFiY2RlZmdoaWo`, and the
+///   `G` is two bits of the space and four of the `a`. The trimmed pattern leaves
+///   `IG` (`a_space_before_a_value_is_removed_with_the_untrimmed_pattern_test`).
+/// - A space at the end, with text after it. `abcdefghij xyz` is
+///   `YWJjZGVmZ2hpaiB4eXo`, and the `i` is two bits of the `j` and four of the
+///   space. The trimmed pattern leaves `iB4eXo`, the untrimmed one `B4eXo`
+///   (`a_space_after_a_value_is_removed_with_the_untrimmed_pattern_test`).
+/// - A value that is too short without its whitespace has no trimmed pattern at
+///   all, and is matched only as it is.
+///
+/// A newline at the end is different: its four high bits are zero, like base64
+/// padding, so the trimmed value's end form (`...pag`) already removes the `g`
+/// that comes before it (`a_newline_has_zero_high_bits_so_the_trimmed_end_form_removes_the_g_too_test`).
+/// What the untrimmed pattern adds there is the `o` of `...pago` and the `=` of
+/// `...ago=` at the end of a text, which come from the newline and the padding and
+/// are not more of the value's own text
+/// (`a_value_with_a_newline_loses_its_whole_base64_at_the_end_of_a_text_test`).
 fn candidates(value: String) -> List(String) {
   let trimmed = string.trim(value)
 

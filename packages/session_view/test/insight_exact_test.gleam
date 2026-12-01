@@ -549,49 +549,57 @@ pub fn no_fixed_character_of_a_base64_form_survives_in_any_combination_test() {
   })
 }
 
-// A value that ends in a newline is matched as it is and without the newline,
-// and the two differ at the end of its base64 form. `abcdefghij` is `...Z2hpag`
-// in base64 and its last character, `g`, is two bits of the `j` and four bits
-// of whatever follows, so the bytes after a value hide it. With the newline the
-// bytes after it are known, so `g` is fixed too, and only the `o` after it, which
-// holds two bits of the next byte, stays. A matcher that held only the trimmed
-// value would leave `go` and so four bits of the value more than this one does.
-pub fn a_value_with_a_newline_loses_one_more_character_of_its_base64_test() {
-  let encoded = "YWJjZGVmZ2hpago"
-  let text = filler <> encoded <> filler
-
-  assert mask.text(policy(["abcdefghij\n"]), text)
-    == filler <> "[secret]o" <> filler
-  // The same value without the newline leaves the last two characters.
-  assert mask.text(policy(["abcdefghij"]), filler <> "YWJjZGVmZ2hpag" <> filler)
-    == filler <> "[secret]g" <> filler
-  assert mask.text(policy(["abcdefghij"]), text)
-    == filler <> "[secret]go" <> filler
-}
-
-// The same, with bytes after the value, so that the end of the text does not
-// decide it. `abcdefghij\n` followed by `xyzw` is `YWJjZGVmZ2hpagp4eXp3`. With
-// the newline known, the `g` is fixed (two bits of the `j` and the four high bits
-// of the newline, which are zero) and the `p` is not (four bits of the newline
-// and two of the `x`), so the match ends after the `g` and `p4eXp3` stays. The
-// value without its newline fixes the `a` and not the `g`, so a matcher that held
-// only the trimmed value would leave `gp4eXp3`.
-pub fn a_value_with_a_newline_in_the_middle_of_base64_loses_the_g_too_test() {
+// A newline's four high bits are zero, the same as base64 padding, so the
+// trimmed value's own end form matches inside longer text too. `abcdefghij\n`
+// followed by `xyzw` is `YWJjZGVmZ2hpagp4eXp3`. The `g` is two bits of the `j` and
+// the four high bits of what follows, which are zero for a newline, so both
+// patterns remove it, and the `p` (four bits of the newline and two of the `x`)
+// stays in both. `abcdefghij` alone ends `...pag`, which is a prefix of this
+// text, so it removes the `g` here as well.
+pub fn a_newline_has_zero_high_bits_so_the_trimmed_end_form_removes_the_g_too_test() {
   let text = filler <> "YWJjZGVmZ2hpagp4eXp3" <> filler
 
   assert mask.text(policy(["abcdefghij\n"]), text)
     == filler <> "[secret]p4eXp3" <> filler
   assert mask.text(policy(["abcdefghij"]), text)
-    == filler <> "[secret]gp4eXp3" <> filler
+    == filler <> "[secret]p4eXp3" <> filler
 }
 
-// What the pattern with the newline is for, worked out again from the matcher's
+// A space at the start of a value is two bits and four bits of the characters
+// around it in base64, and the trimmed value cannot remove them. ` abcdefghij`
+// is `IGFiY2RlZmdoaWo`: the `G` is the low two bits of the space and the high
+// four bits of the `a`. The value with its space removes all of it, and the
+// trimmed value alone leaves `IG`.
+pub fn a_space_before_a_value_is_removed_with_the_untrimmed_pattern_test() {
+  let text = filler <> "IGFiY2RlZmdoaWo" <> filler
+
+  assert mask.text(policy([" abcdefghij"]), text)
+    == filler <> "[secret]" <> filler
+  assert mask.text(policy(["abcdefghij"]), text)
+    == filler <> "IG[secret]" <> filler
+}
+
+// A space at the end of a value, with bytes after it. `abcdefghij xyz` is
+// `YWJjZGVmZ2hpaiB4eXo`: the `i` is the low two bits of the `j` and the high four
+// bits of the space. The value with its space removes through the `i`, and stops
+// before the `B` (the low four bits of the space and the high two of the `x`).
+// The trimmed value alone fixes only through the `h` and leaves `iB4eXo`.
+pub fn a_space_after_a_value_is_removed_with_the_untrimmed_pattern_test() {
+  let text = filler <> "YWJjZGVmZ2hpaiB4eXo" <> filler
+
+  assert mask.text(policy(["abcdefghij "]), text)
+    == filler <> "[secret]B4eXo" <> filler
+  assert mask.text(policy(["abcdefghij"]), text)
+    == filler <> "[secret]iB4eXo" <> filler
+}
+
+// What the pattern with the newline removes, worked out from the matcher's
 // forms. Besides the characters a value fixes inside longer text, the matcher
 // holds its whole encoding for a text that ends there, unpadded and padded.
-// `abcdefghij` ends `...pag` and `abcdefghij\n` ends `...pago`, padded `ago=`:
-// the `o` is four bits of the newline and two of padding. A matcher that held
-// only the trimmed value would remove `...pag` (or `...pag==`) and leave the `o`
-// and the `=`, which are bits of the value's newline and so of the value.
+// `abcdefghij` ends `...pag` and `abcdefghij\n` ends `...pago`, padded `ago=`.
+// The `o` comes from the newline and the padding bits, and the `=` is padding:
+// they are not more of the secret's own text. The trimmed value alone removes
+// `...pag` and leaves them, and the value with its newline removes them too.
 pub fn a_value_with_a_newline_loses_its_whole_base64_at_the_end_of_a_text_test() {
   let value = policy(["abcdefghij\n"])
   let trimmed = policy(["abcdefghij"])
@@ -599,6 +607,9 @@ pub fn a_value_with_a_newline_loses_its_whole_base64_at_the_end_of_a_text_test()
   assert mask.text(value, filler <> "YWJjZGVmZ2hpago" <> filler)
     == filler <> "[secret]" <> filler
   assert mask.text(value, filler <> "YWJjZGVmZ2hpago=" <> filler)
+    == filler <> "[secret]" <> filler
+  // The trimmed value ends `...pag`, and removes all of that text.
+  assert mask.text(trimmed, filler <> "YWJjZGVmZ2hpag" <> filler)
     == filler <> "[secret]" <> filler
   // The trimmed value alone leaves the characters of the newline.
   assert mask.text(trimmed, filler <> "YWJjZGVmZ2hpago" <> filler)

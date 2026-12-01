@@ -1084,9 +1084,10 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   and values over 16,384 bytes together (`ValuesTooLong`) are refused with a
   number and never a value. The one total is over the distinct patterns the
   values are matched as, checked before any form is written: a value with
-  whitespace around it is two patterns (without it and as it is, both kept
-  because the trimmed one alone leaves bits of the value at the end of a base64
-  text), a value and the same value with a newline share the trimmed one, and a
+  whitespace around it is two patterns (without it and as it is, both kept: a
+  space at the start or at the end shares a base64 character with the value and
+  the trimmed pattern leaves it, and a newline at the end adds only the `o` and
+  `=` of the newline and the padding), a value and the same value with a newline share the trimmed one, and a
   value that is not matched (too short, one repeated character, only whitespace)
   has none and counts nothing. A `[secrets]` command's output loses one trailing
   newline, so its value is normally one pattern. Text with no match is returned
