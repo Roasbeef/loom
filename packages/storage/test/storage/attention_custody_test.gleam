@@ -511,6 +511,25 @@ pub fn damaged_counts_still_fail_the_whole_read_test() {
   assert catalogue.close(store) == Ok(Nil)
 }
 
+pub fn a_custody_read_that_fails_for_another_reason_fails_the_read_test() {
+  let path = fx.path("att-no-moves-table")
+  let assert #(store, [record]) = fx.open_with_sessions(path, 1, 6700)
+  assert catalogue.record_attention(store, record.id, summary(1)) == Ok(Nil)
+
+  // The move table goes, so the row is read and the custody read cannot be.
+  // That is a database failure, not a move row that breaks its grammar, so
+  // neither read may answer as if the session had no counts to show.
+  let assert Ok(raw) = sqlight.open(path) as "the damaging connection opens"
+  let dropped = sqlight.exec("DROP TABLE catalogue_session_moves", on: raw)
+  assert sqlight.close(raw) == Ok(Nil)
+  assert dropped == Ok(Nil)
+  let assert Error(catalogue.Database(_)) =
+    catalogue.attention(store, record.id)
+  let assert Error(catalogue.Database(_)) =
+    catalogue.attention_for(store, [record.id])
+  assert catalogue.close(store) == Ok(Nil)
+}
+
 // --- a generated history against a model -------------------------------------
 
 const sequence_count = 60
