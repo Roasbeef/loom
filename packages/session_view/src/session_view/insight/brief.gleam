@@ -28,7 +28,9 @@
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/set.{type Set}
 import gleam/string
 import session_view/insight
 import session_view/insight/answer
@@ -69,6 +71,19 @@ pub type Line {
   )
 }
 
+/// The record a brief was written through: the newest record its facts cover,
+/// as the brief's own stored point.
+pub type Covers {
+  Covers(
+    /// The entry id of that record.
+    entry: String,
+    /// Its sequence.
+    seq: Int,
+    /// Its time, in Unix milliseconds.
+    at: Int,
+  )
+}
+
 /// A stored brief.
 pub type Brief {
   Brief(
@@ -81,6 +96,9 @@ pub type Brief {
     results: List(Line),
     open: List(Line),
     changes: List(Line),
+    /// The point the brief covers, set by whoever stores it (`covering`). It
+    /// is `None` until then.
+    covers: Option(Covers),
   )
 }
 
@@ -164,7 +182,16 @@ pub fn check(
   // are owed whatever the limit is.
   let #(fitted, cut) =
     fit(
-      Brief(at, newest_fact(facts), where, decisions, results, open, changes),
+      Brief(
+        at,
+        newest_fact(facts),
+        where,
+        decisions,
+        results,
+        open,
+        changes,
+        None,
+      ),
       line_limit(records),
     )
 
@@ -453,4 +480,35 @@ pub fn changed(line: Line, facts: List(Derived)) -> Bool {
 /// ```
 pub fn has_code_rows(brief: Brief) -> Bool {
   list.any(brief.open, fn(line) { line.from == Code })
+}
+
+/// A brief with its covered point set.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // brief.covering(a_brief, brief.Covers("e9", 9, 0)).covers == Some(Covers("e9", 9, 0))
+/// ```
+pub fn covering(one: Brief, covers: Covers) -> Brief {
+  Brief(..one, covers: Some(covers))
+}
+
+/// Where the brief covers to, or nothing when that record is not on the
+/// current lineage. After a rewind to a branch that does not hold it, the view
+/// shows no covered point until the next brief is written.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert brief.covers_to(a_brief_without_a_point, set.new()) == None
+/// ```
+pub fn covers_to(one: Brief, lineage: Set(String)) -> Option(Covers) {
+  case one.covers {
+    Some(point) ->
+      case set.contains(lineage, point.entry) {
+        True -> Some(point)
+        False -> None
+      }
+    None -> None
+  }
 }

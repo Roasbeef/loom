@@ -48,8 +48,11 @@ fn a_claim() -> fact.Claim {
 
 fn a_progress() -> progress.Progress {
   progress.Progress(
-    cursor: Some(progress.Cursor(40, "e40", 1_796_049_600_000)),
-    gaps: [progress.Gap(10, 20, 1_796_049_700_000)],
+    ends: [
+      progress.End("e20", 20, 1_796_049_500_000),
+      progress.End("e40", 40, 1_796_049_600_000),
+    ],
+    gaps: [progress.Gap(10, 20, "e20", 1_796_049_700_000)],
     unseen: [state.Unseen(2, 1_796_049_650_000)],
     drops: drops.Drops(..drops.none, withheld: 2, quote_unmatched: 9),
     harness: state.Counts(69, 11),
@@ -73,6 +76,7 @@ fn a_brief() -> brief.Brief {
     results: [line],
     open: [row],
     changes: [],
+    covers: Some(brief.Covers("e40", 40, 1_796_049_600_000)),
   )
 }
 
@@ -496,6 +500,7 @@ pub fn a_reopened_standing_round_trips_test() {
       results: [],
       open: [line],
       changes: [],
+      covers: None,
     )
 
   assert codec.brief_of_string(codec.brief_to_string(one)) == Ok(one)

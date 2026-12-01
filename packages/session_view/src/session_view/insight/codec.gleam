@@ -350,15 +350,7 @@ fn accepts_at(
 pub fn progress_to_json(one: Progress) -> JsonValue {
   json.Object([
     #("v", json.Int(version)),
-    #("cursor", case one.cursor {
-      Some(progress.Cursor(seq:, through:, at:)) ->
-        json.Object([
-          #("seq", json.Int(seq)),
-          #("through", json.String(through)),
-          #("at", json.Int(at)),
-        ])
-      None -> json.Null
-    }),
+    #("ends", json.Array(list.map(one.ends, end_to_json))),
     #("gaps", json.Array(list.map(one.gaps, gap_to_json))),
     #("unseen", json.Array(list.map(one.unseen, unseen_to_json))),
     #("drops", drops_to_json(one.drops)),
@@ -375,7 +367,7 @@ pub fn progress_to_json(one: Progress) -> JsonValue {
 /// ```
 pub fn progress_of_json(value: JsonValue) -> Result(Progress, Refusal) {
   use fields <- result.try(versioned(value))
-  use cursor <- result.try(cursor_at(fields))
+  use ends <- result.try(ends_at(fields))
   use gaps <- result.try(list_at(fields, "gaps", gap_of_json))
   use unseen <- result.try(list_at(fields, "unseen", unseen_of_json))
   use counted <- result.try(
@@ -385,7 +377,7 @@ pub fn progress_of_json(value: JsonValue) -> Result(Progress, Refusal) {
     member(fields, "harness") |> result.try(counts_of_json),
   )
 
-  Ok(progress.Progress(cursor:, gaps:, unseen:, drops: counted, harness:))
+  Ok(progress.Progress(ends:, gaps:, unseen:, drops: counted, harness:))
 }
 
 /// The state cell as text.
@@ -398,22 +390,35 @@ pub fn progress_of_string(text: String) -> Result(Progress, Refusal) {
   parse(text) |> result.try(progress_of_json)
 }
 
-/// Reads the cursor, which may be null.
-fn cursor_at(
+/// A part's end as JSON.
+fn end_to_json(end: progress.End) -> JsonValue {
+  json.Object([
+    #("seq", json.Int(end.seq)),
+    #("through", json.String(end.through)),
+    #("at", json.Int(end.at)),
+  ])
+}
+
+/// Reads the list of part ends. It is bounded, so a hand-edited cell cannot
+/// make the reader walk an unbounded list.
+fn ends_at(
   fields: List(#(String, JsonValue)),
-) -> Result(Option(progress.Cursor), Refusal) {
-  // The cursor is null until a part has been stored.
-  case list.key_find(fields, "cursor") {
-    Ok(json.Object(inner)) -> {
+) -> Result(List(progress.End), Refusal) {
+  use ends <- result.try(
+    list_at(fields, "ends", fn(item) {
+      use inner <- result.try(object(item))
       use seq <- result.try(count_at(inner, "seq"))
       use through <- result.try(text_at(inner, "through"))
       use at <- result.try(count_at(inner, "at"))
 
-      Ok(Some(progress.Cursor(seq, through, at)))
-    }
-    Ok(json.Null) -> Ok(None)
-    Ok(_) -> Error(Wrong("cursor"))
-    Error(Nil) -> Error(Missing("cursor"))
+      Ok(progress.End(through, seq, at))
+    }),
+  )
+
+  // A list past the bound is refused, since the writer never makes one.
+  case list.drop(ends, insight.ends_most) {
+    [] -> Ok(ends)
+    _ -> Error(Wrong("ends"))
   }
 }
 
@@ -422,6 +427,7 @@ fn gap_to_json(gap: progress.Gap) -> JsonValue {
   json.Object([
     #("from", json.Int(gap.from_seq)),
     #("to", json.Int(gap.to_seq)),
+    #("through", json.String(gap.through)),
     #("at", json.Int(gap.at)),
   ])
 }
@@ -431,9 +437,10 @@ fn gap_of_json(value: JsonValue) -> Result(progress.Gap, Refusal) {
   use fields <- result.try(object(value))
   use from <- result.try(count_at(fields, "from"))
   use to <- result.try(count_at(fields, "to"))
+  use through <- result.try(text_at(fields, "through"))
   use at <- result.try(count_at(fields, "at"))
 
-  Ok(progress.Gap(from, to, at))
+  Ok(progress.Gap(from, to, through, at))
 }
 
 /// A not-rechecked entry as JSON.
@@ -608,6 +615,15 @@ pub fn brief_to_json(one: Brief) -> JsonValue {
     #("results", lines_to_json(one.results)),
     #("open", lines_to_json(one.open)),
     #("changes", lines_to_json(one.changes)),
+    #("covers", case one.covers {
+      Some(brief.Covers(entry:, seq:, at:)) ->
+        json.Object([
+          #("entry", json.String(entry)),
+          #("seq", json.Int(seq)),
+          #("at", json.Int(at)),
+        ])
+      None -> json.Null
+    }),
   ])
 }
 
@@ -627,8 +643,18 @@ pub fn brief_of_json(value: JsonValue) -> Result(Brief, Refusal) {
   use results <- result.try(list_at(fields, "results", line_of_json))
   use open <- result.try(list_at(fields, "open", line_of_json))
   use changes <- result.try(list_at(fields, "changes", line_of_json))
+  use covers <- result.try(covers_at(fields))
 
-  Ok(brief.Brief(at:, through:, where:, decisions:, results:, open:, changes:))
+  Ok(brief.Brief(
+    at:,
+    through:,
+    where:,
+    decisions:,
+    results:,
+    open:,
+    changes:,
+    covers:,
+  ))
 }
 
 /// A brief as the text of its cell.
@@ -639,6 +665,24 @@ pub fn brief_to_string(one: Brief) -> String {
 /// Reads a brief from the text of its cell. Total.
 pub fn brief_of_string(text: String) -> Result(Brief, Refusal) {
   parse(text) |> result.try(brief_of_json)
+}
+
+/// Reads the point a brief covers, which may be null or absent.
+fn covers_at(
+  fields: List(#(String, JsonValue)),
+) -> Result(Option(brief.Covers), Refusal) {
+  // A brief written before it was given a point has none.
+  case list.key_find(fields, "covers") {
+    Ok(json.Object(inner)) -> {
+      use entry <- result.try(text_at(inner, "entry"))
+      use seq <- result.try(count_at(inner, "seq"))
+      use at <- result.try(count_at(inner, "at"))
+
+      Ok(Some(brief.Covers(entry, seq, at)))
+    }
+    Ok(json.Null) | Error(Nil) -> Ok(None)
+    Ok(_) -> Error(Wrong("covers"))
+  }
 }
 
 /// A list of lines as JSON.

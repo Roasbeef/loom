@@ -203,6 +203,33 @@ pub fn parts(
 
 /// Reads one record into the fold.
 fn step(fold: Fold, one: Record) -> Fold {
+  // A covered record is drafted only when a later record needs it: the agent's
+  // prose, for a proposal a person may accept, and text the repeat rule
+  // remembers. Masking and clipping the rest would be work for nothing.
+  case one.seq <= fold.covered && !feeds_later_records(one) {
+    True -> fold
+    False -> step_drafted(fold, one)
+  }
+}
+
+/// Whether a record that is already covered still matters to what follows: it
+/// is an agent record, or it is of a kind the repeated-paragraph rule
+/// remembers.
+fn feeds_later_records(one: Record) -> Bool {
+  case one.body {
+    record.Responded(..) -> True
+    record.Said(source: record.Unknown(frame:), ..) ->
+      case frame {
+        record.InjectedFrame -> False
+        record.PlainFrame | record.AdvisorFrame | record.NoticeFrame -> True
+      }
+    record.Returned(tool:, ..) -> tool == "agent_wait" || tool == "agent_notes"
+    record.Said(..) | record.Compacted -> False
+  }
+}
+
+/// Drafts one record and puts it in the fold.
+fn step_drafted(fold: Fold, one: Record) -> Fold {
   // A record that renders to nothing leaves the fold as it was.
   case draft(fold.policy, one, fold.latest_agent) {
     None -> fold

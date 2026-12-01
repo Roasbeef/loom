@@ -91,6 +91,12 @@ pub const extract_budget_tokens = 450_000
 /// The tokens a session may spend on briefs before the owner adds more.
 pub const brief_budget_tokens = 150_000
 
+/// The most part ends a session stores. A request spends at least about 3,500
+/// tokens of instructions, so the 450,000-token extraction budget allows about
+/// 130 requests. 256 leaves room for the budget to be raised several times. At
+/// this limit extraction stops and says so, and an end is never dropped.
+pub const ends_most = 256
+
 /// The most facts a session keeps, including those off the lineage.
 pub const facts_most = 1000
 
