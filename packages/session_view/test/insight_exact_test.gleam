@@ -585,6 +585,28 @@ pub fn a_value_with_a_newline_in_the_middle_of_base64_loses_the_g_too_test() {
     == filler <> "[secret]gp4eXp3" <> filler
 }
 
+// What the pattern with the newline is for, worked out again from the matcher's
+// forms. Besides the characters a value fixes inside longer text, the matcher
+// holds its whole encoding for a text that ends there, unpadded and padded.
+// `abcdefghij` ends `...pag` and `abcdefghij\n` ends `...pago`, padded `ago=`:
+// the `o` is four bits of the newline and two of padding. A matcher that held
+// only the trimmed value would remove `...pag` (or `...pag==`) and leave the `o`
+// and the `=`, which are bits of the value's newline and so of the value.
+pub fn a_value_with_a_newline_loses_its_whole_base64_at_the_end_of_a_text_test() {
+  let value = policy(["abcdefghij\n"])
+  let trimmed = policy(["abcdefghij"])
+
+  assert mask.text(value, filler <> "YWJjZGVmZ2hpago" <> filler)
+    == filler <> "[secret]" <> filler
+  assert mask.text(value, filler <> "YWJjZGVmZ2hpago=" <> filler)
+    == filler <> "[secret]" <> filler
+  // The trimmed value alone leaves the characters of the newline.
+  assert mask.text(trimmed, filler <> "YWJjZGVmZ2hpago" <> filler)
+    == filler <> "[secret]o" <> filler
+  assert mask.text(trimmed, filler <> "YWJjZGVmZ2hpago=" <> filler)
+    == filler <> "[secret]o=" <> filler
+}
+
 // A value of distinct characters, so no part of it repeats inside itself, and
 // the base64 text that holds it after `before` bytes and before `after` bytes.
 fn base64_case(
