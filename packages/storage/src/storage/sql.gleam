@@ -2156,6 +2156,441 @@ pub fn delete_session_attention(session_id session_id: String) {
   #(sql, [dev.ParamString(session_id)])
 }
 
+pub type SetInsightCopy {
+  SetInsightCopy(revision: Int)
+}
+
+pub fn set_insight_copy(
+  session_id session_id: String,
+  generation generation: Int,
+  lineage lineage: Int,
+  status status: String,
+  covers_entry covers_entry: Option(String),
+  covers_seq covers_seq: Option(Int),
+  covers_at covers_at: Option(Int),
+  brief_no brief_no: Option(Int),
+  newer_records newer_records: Int,
+  records_at records_at: Int,
+  model model: Option(String),
+  written_at written_at: Int,
+  cards cards: String,
+  view view: String,
+) {
+  let sql =
+    "INSERT INTO catalogue_insight_copies (session_id, generation, lineage, revision, status, covers_entry, covers_seq, covers_at, brief_no, newer_records, records_at, model, written_at, cards, view)
+VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(session_id) DO UPDATE SET
+  generation = excluded.generation,
+  lineage = excluded.lineage,
+  revision = catalogue_insight_copies.revision + 1,
+  status = excluded.status,
+  covers_entry = excluded.covers_entry,
+  covers_seq = excluded.covers_seq,
+  covers_at = excluded.covers_at,
+  brief_no = excluded.brief_no,
+  newer_records = excluded.newer_records,
+  records_at = excluded.records_at,
+  model = excluded.model,
+  written_at = excluded.written_at,
+  cards = excluded.cards,
+  view = excluded.view
+WHERE (excluded.generation, excluded.lineage) >= (catalogue_insight_copies.generation, catalogue_insight_copies.lineage)
+RETURNING revision"
+  #(
+    sql,
+    [
+      dev.ParamString(session_id),
+      dev.ParamInt(generation),
+      dev.ParamInt(lineage),
+      dev.ParamString(status),
+      dev.ParamNullable(option.map(covers_entry, fn(v) { dev.ParamString(v) })),
+      dev.ParamNullable(option.map(covers_seq, fn(v) { dev.ParamInt(v) })),
+      dev.ParamNullable(option.map(covers_at, fn(v) { dev.ParamInt(v) })),
+      dev.ParamNullable(option.map(brief_no, fn(v) { dev.ParamInt(v) })),
+      dev.ParamInt(newer_records),
+      dev.ParamInt(records_at),
+      dev.ParamNullable(option.map(model, fn(v) { dev.ParamString(v) })),
+      dev.ParamInt(written_at),
+      dev.ParamString(cards),
+      dev.ParamString(view),
+    ],
+    set_insight_copy_decoder(),
+  )
+}
+
+pub fn set_insight_copy_decoder() -> decode.Decoder(SetInsightCopy) {
+  use revision <- decode.field(0, decode.int)
+  decode.success(SetInsightCopy(revision:))
+}
+
+pub type InsightCopyColumns {
+  InsightCopyColumns(
+    generation: Int,
+    lineage: Int,
+    revision: Int,
+    status: String,
+    covers_entry: Option(String),
+    covers_seq: Option(Int),
+    covers_at: Option(Int),
+    brief_no: Option(Int),
+    newer_records: Int,
+    records_at: Int,
+    model: Option(String),
+    written_at: Int,
+    cards: String,
+  )
+}
+
+pub fn insight_copy_columns(session_id session_id: String) {
+  let sql =
+    "SELECT generation, lineage, revision, status, covers_entry, covers_seq, covers_at, brief_no, newer_records, records_at, model, written_at, cards
+FROM catalogue_insight_copies WHERE session_id = ?"
+  #(sql, [dev.ParamString(session_id)], insight_copy_columns_decoder())
+}
+
+pub fn insight_copy_columns_decoder() -> decode.Decoder(InsightCopyColumns) {
+  use generation <- decode.field(0, decode.int)
+  use lineage <- decode.field(1, decode.int)
+  use revision <- decode.field(2, decode.int)
+  use status <- decode.field(3, decode.string)
+  use covers_entry <- decode.field(4, decode.optional(decode.string))
+  use covers_seq <- decode.field(5, decode.optional(decode.int))
+  use covers_at <- decode.field(6, decode.optional(decode.int))
+  use brief_no <- decode.field(7, decode.optional(decode.int))
+  use newer_records <- decode.field(8, decode.int)
+  use records_at <- decode.field(9, decode.int)
+  use model <- decode.field(10, decode.optional(decode.string))
+  use written_at <- decode.field(11, decode.int)
+  use cards <- decode.field(12, decode.string)
+  decode.success(InsightCopyColumns(
+    generation:,
+    lineage:,
+    revision:,
+    status:,
+    covers_entry:,
+    covers_seq:,
+    covers_at:,
+    brief_no:,
+    newer_records:,
+    records_at:,
+    model:,
+    written_at:,
+    cards:,
+  ))
+}
+
+pub type InsightCopyPress {
+  InsightCopyPress(
+    generation: Int,
+    lineage: Int,
+    revision: Int,
+    covers_seq: Option(Int),
+    brief_no: Option(Int),
+  )
+}
+
+pub fn insight_copy_press(session_id session_id: String) {
+  let sql =
+    "SELECT generation, lineage, revision, covers_seq, brief_no
+FROM catalogue_insight_copies WHERE session_id = ?"
+  #(sql, [dev.ParamString(session_id)], insight_copy_press_decoder())
+}
+
+pub fn insight_copy_press_decoder() -> decode.Decoder(InsightCopyPress) {
+  use generation <- decode.field(0, decode.int)
+  use lineage <- decode.field(1, decode.int)
+  use revision <- decode.field(2, decode.int)
+  use covers_seq <- decode.field(3, decode.optional(decode.int))
+  use brief_no <- decode.field(4, decode.optional(decode.int))
+  decode.success(InsightCopyPress(
+    generation:,
+    lineage:,
+    revision:,
+    covers_seq:,
+    brief_no:,
+  ))
+}
+
+pub type InsightCopyView {
+  InsightCopyView(
+    generation: Int,
+    lineage: Int,
+    revision: Int,
+    status: String,
+    covers_entry: Option(String),
+    covers_seq: Option(Int),
+    covers_at: Option(Int),
+    brief_no: Option(Int),
+    newer_records: Int,
+    records_at: Int,
+    model: Option(String),
+    written_at: Int,
+    view: String,
+  )
+}
+
+pub fn insight_copy_view(session_id session_id: String) {
+  let sql =
+    "SELECT generation, lineage, revision, status, covers_entry, covers_seq, covers_at, brief_no, newer_records, records_at, model, written_at, view
+FROM catalogue_insight_copies WHERE session_id = ?"
+  #(sql, [dev.ParamString(session_id)], insight_copy_view_decoder())
+}
+
+pub fn insight_copy_view_decoder() -> decode.Decoder(InsightCopyView) {
+  use generation <- decode.field(0, decode.int)
+  use lineage <- decode.field(1, decode.int)
+  use revision <- decode.field(2, decode.int)
+  use status <- decode.field(3, decode.string)
+  use covers_entry <- decode.field(4, decode.optional(decode.string))
+  use covers_seq <- decode.field(5, decode.optional(decode.int))
+  use covers_at <- decode.field(6, decode.optional(decode.int))
+  use brief_no <- decode.field(7, decode.optional(decode.int))
+  use newer_records <- decode.field(8, decode.int)
+  use records_at <- decode.field(9, decode.int)
+  use model <- decode.field(10, decode.optional(decode.string))
+  use written_at <- decode.field(11, decode.int)
+  use view <- decode.field(12, decode.string)
+  decode.success(InsightCopyView(
+    generation:,
+    lineage:,
+    revision:,
+    status:,
+    covers_entry:,
+    covers_seq:,
+    covers_at:,
+    brief_no:,
+    newer_records:,
+    records_at:,
+    model:,
+    written_at:,
+    view:,
+  ))
+}
+
+pub type InsightCaughtUpFor {
+  InsightCaughtUpFor(
+    generation: Int,
+    lineage: Int,
+    seq: Int,
+    brief: Int,
+    at: Int,
+    pressed_at: Int,
+  )
+}
+
+pub fn insight_caught_up_for(
+  session_id session_id: String,
+  principal_id principal_id: String,
+) {
+  let sql =
+    "SELECT generation, lineage, seq, brief, at, pressed_at
+FROM catalogue_insight_caught_up WHERE session_id = ? AND principal_id = ?"
+  #(
+    sql,
+    [dev.ParamString(session_id), dev.ParamString(principal_id)],
+    insight_caught_up_for_decoder(),
+  )
+}
+
+pub fn insight_caught_up_for_decoder() -> decode.Decoder(InsightCaughtUpFor) {
+  use generation <- decode.field(0, decode.int)
+  use lineage <- decode.field(1, decode.int)
+  use seq <- decode.field(2, decode.int)
+  use brief <- decode.field(3, decode.int)
+  use at <- decode.field(4, decode.int)
+  use pressed_at <- decode.field(5, decode.int)
+  decode.success(InsightCaughtUpFor(
+    generation:,
+    lineage:,
+    seq:,
+    brief:,
+    at:,
+    pressed_at:,
+  ))
+}
+
+pub fn set_insight_caught_up(
+  session_id session_id: String,
+  principal_id principal_id: String,
+  generation generation: Int,
+  lineage lineage: Int,
+  seq seq: Int,
+  brief brief: Int,
+  at at: Int,
+  pressed_at pressed_at: Int,
+) {
+  let sql =
+    "INSERT INTO catalogue_insight_caught_up (session_id, principal_id, generation, lineage, seq, brief, at, pressed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(session_id, principal_id) DO UPDATE SET
+  generation = excluded.generation,
+  lineage = excluded.lineage,
+  seq = excluded.seq,
+  brief = excluded.brief,
+  at = excluded.at,
+  pressed_at = excluded.pressed_at
+WHERE (excluded.generation, excluded.lineage) > (catalogue_insight_caught_up.generation, catalogue_insight_caught_up.lineage)
+   OR ((excluded.generation, excluded.lineage) = (catalogue_insight_caught_up.generation, catalogue_insight_caught_up.lineage)
+       AND excluded.seq >= catalogue_insight_caught_up.seq
+       AND excluded.brief >= catalogue_insight_caught_up.brief
+       AND (excluded.seq > catalogue_insight_caught_up.seq OR excluded.brief > catalogue_insight_caught_up.brief))"
+  #(sql, [
+    dev.ParamString(session_id),
+    dev.ParamString(principal_id),
+    dev.ParamInt(generation),
+    dev.ParamInt(lineage),
+    dev.ParamInt(seq),
+    dev.ParamInt(brief),
+    dev.ParamInt(at),
+    dev.ParamInt(pressed_at),
+  ])
+}
+
+pub type InsightChanges {
+  InsightChanges(changes: Int)
+}
+
+pub fn insight_changes() {
+  let sql = "SELECT changes()"
+  #(sql, [], insight_changes_decoder())
+}
+
+pub fn insight_changes_decoder() -> decode.Decoder(InsightChanges) {
+  use changes <- decode.field(0, decode.int)
+  decode.success(InsightChanges(changes:))
+}
+
+pub type InsightMarksFor {
+  InsightMarksFor(
+    card_id: String,
+    generation: Int,
+    mark: String,
+    marked_at: Int,
+  )
+}
+
+pub fn insight_marks_for(
+  session_id session_id: String,
+  principal_id principal_id: String,
+) {
+  let sql =
+    "SELECT card_id, generation, mark, marked_at
+FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ?
+ORDER BY card_id LIMIT 2000"
+  #(
+    sql,
+    [dev.ParamString(session_id), dev.ParamString(principal_id)],
+    insight_marks_for_decoder(),
+  )
+}
+
+pub fn insight_marks_for_decoder() -> decode.Decoder(InsightMarksFor) {
+  use card_id <- decode.field(0, decode.string)
+  use generation <- decode.field(1, decode.int)
+  use mark <- decode.field(2, decode.string)
+  use marked_at <- decode.field(3, decode.int)
+  decode.success(InsightMarksFor(card_id:, generation:, mark:, marked_at:))
+}
+
+pub type InsightMarkCount {
+  InsightMarkCount(count: Int)
+}
+
+pub fn insight_mark_count(
+  session_id session_id: String,
+  principal_id principal_id: String,
+) {
+  let sql =
+    "SELECT COUNT(*) FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ?"
+  #(
+    sql,
+    [dev.ParamString(session_id), dev.ParamString(principal_id)],
+    insight_mark_count_decoder(),
+  )
+}
+
+pub fn insight_mark_count_decoder() -> decode.Decoder(InsightMarkCount) {
+  use count <- decode.field(0, decode.int)
+  decode.success(InsightMarkCount(count:))
+}
+
+pub type InsightOldestMark {
+  InsightOldestMark(card_id: String)
+}
+
+pub fn insight_oldest_mark(
+  session_id session_id: String,
+  principal_id principal_id: String,
+) {
+  let sql =
+    "SELECT card_id FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ?
+ORDER BY marked_at, card_id LIMIT 1"
+  #(
+    sql,
+    [dev.ParamString(session_id), dev.ParamString(principal_id)],
+    insight_oldest_mark_decoder(),
+  )
+}
+
+pub fn insight_oldest_mark_decoder() -> decode.Decoder(InsightOldestMark) {
+  use card_id <- decode.field(0, decode.string)
+  decode.success(InsightOldestMark(card_id:))
+}
+
+pub fn set_insight_mark(
+  session_id session_id: String,
+  principal_id principal_id: String,
+  card_id card_id: String,
+  generation generation: Int,
+  mark mark: String,
+  marked_at marked_at: Int,
+) {
+  let sql =
+    "INSERT INTO catalogue_insight_marks (session_id, principal_id, card_id, generation, mark, marked_at)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(session_id, principal_id, card_id) DO UPDATE SET
+  generation = excluded.generation,
+  mark = excluded.mark,
+  marked_at = excluded.marked_at"
+  #(sql, [
+    dev.ParamString(session_id),
+    dev.ParamString(principal_id),
+    dev.ParamString(card_id),
+    dev.ParamInt(generation),
+    dev.ParamString(mark),
+    dev.ParamInt(marked_at),
+  ])
+}
+
+pub fn delete_insight_mark(
+  session_id session_id: String,
+  principal_id principal_id: String,
+  card_id card_id: String,
+) {
+  let sql =
+    "DELETE FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ? AND card_id = ?"
+  #(sql, [
+    dev.ParamString(session_id),
+    dev.ParamString(principal_id),
+    dev.ParamString(card_id),
+  ])
+}
+
+pub fn delete_insight_marks(session_id session_id: String) {
+  let sql = "DELETE FROM catalogue_insight_marks WHERE session_id = ?"
+  #(sql, [dev.ParamString(session_id)])
+}
+
+pub fn delete_insight_caught_up(session_id session_id: String) {
+  let sql = "DELETE FROM catalogue_insight_caught_up WHERE session_id = ?"
+  #(sql, [dev.ParamString(session_id)])
+}
+
+pub fn delete_insight_copy(session_id session_id: String) {
+  let sql = "DELETE FROM catalogue_insight_copies WHERE session_id = ?"
+  #(sql, [dev.ParamString(session_id)])
+}
+
 pub type DomainById {
   DomainById(
     domain_id: String,
