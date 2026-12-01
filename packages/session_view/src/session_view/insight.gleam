@@ -1,0 +1,104 @@
+//// Session insights: the pure code that turns one strand's records into facts
+//// a person can catch up on (`docs/design-notes/session-insights.md`).
+////
+//// A person who returns to a session wants its decisions, results and open
+//// problems without rereading it. A model can write those, but a model's
+//// words are not evidence. The pipeline here treats everything a model says
+//// as a claim that code checks against the records, and it never edits what
+//// it has stored. This module holds the limits all the submodules share. The
+//// work is split by what each step may trust.
+////
+//// ## Pipeline
+////
+//// `record` → `sent` → `render` → `prompt` → `answer` → `validate` → `state`
+//// → `brief` → `codec`
+////
+//// 1. `record` is the input: one strand's lineage, oldest first, with the
+////    author of each message taken from the stored `Origin` and never from
+////    its text.
+//// 2. `sent` reduces a message to the part a person sent. `render` and the
+////    claim quote check both call it, so they cannot disagree.
+//// 3. `render` masks (`mask`), clips, marks repeated paragraphs and cuts the
+////    lineage into parts, each with request-local short ids.
+//// 4. `prompt` builds the request text for one part, or for the brief.
+//// 5. `answer` decodes what a model returned, totally. These types never reach
+////    storage.
+//// 6. `validate` turns an extract answer into stored `fact` and `claim`
+////    values and counts everything it dropped, by reason.
+//// 7. `state` works out which facts are current from their links, on the
+////    current lineage only, and counts the harness's failed responses.
+//// 8. `brief` checks the lines of a model's brief and adds the open rows that
+////    code owes, so no open blocker or caveat is hidden.
+//// 9. `codec` is the total, versioned JSON form of every stored cell.
+////
+//// ## What stays out
+////
+//// Nothing here reads a clock, a store or a socket, and nothing starts a model
+//// request. The module is portable (lint R6): no `@external`, no processes.
+//// Every string in a fact, a claim or a brief is session text or model text,
+//// and a host draws it as a text node.
+
+/// The characters at which a part closes at the next person's message.
+pub const part_soft_chars = 6000
+
+/// The most characters a part holds before it closes.
+pub const part_hard_chars = 13_000
+
+/// How many open blockers and caveats an extraction request shows the model.
+pub const shown_open = 60
+
+/// How many other current facts an extraction request shows after those.
+pub const shown_other = 15
+
+/// The most characters in a fact's `text` and in its `why`.
+pub const fact_chars = 320
+
+/// The most characters in a claim's `text`.
+pub const claim_chars = 160
+
+/// The most characters in a quote.
+pub const quote_chars = 160
+
+/// The fewest characters a fact's quote may have, after whitespace is
+/// normalized. A shorter quote matches too many records to prove anything.
+pub const quote_least_chars = 8
+
+/// The most records a fact cites.
+pub const cites_most = 4
+
+/// The fewest characters of a paragraph that the repeated-text rule marks.
+pub const repeat_least_chars = 40
+
+/// The most characters in one line of a brief that a check accepts. The model
+/// is told 280. The check allows a margin so a slightly long line is not lost.
+pub const line_chars = 400
+
+/// The most facts one brief line cites.
+pub const line_cites_most = 12
+
+/// The fewest lines a brief may have, for a short session.
+pub const brief_lines_least = 14
+
+/// The most lines a brief may have, for a long session.
+pub const brief_lines_most = 32
+
+/// The most lines in "Where it stands".
+pub const where_lines_most = 3
+
+/// The tokens a session may spend on extraction before the owner adds more.
+pub const extract_budget_tokens = 450_000
+
+/// The tokens a session may spend on briefs before the owner adds more.
+pub const brief_budget_tokens = 150_000
+
+/// The most part ends a session stores. A request spends at least about 3,500
+/// tokens of instructions, so the 450,000-token extraction budget allows about
+/// 130 requests. 256 leaves room for the budget to be raised several times. At
+/// this limit extraction stops and says so, and an end is never dropped.
+pub const ends_most = 256
+
+/// The most facts a session keeps, including those off the lineage.
+pub const facts_most = 1000
+
+/// The most claims a session keeps, including those off the lineage.
+pub const claims_most = 400

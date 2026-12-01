@@ -2512,3 +2512,17 @@ string `Untrusted`), and Home reads it once when a card is opened
 older pages the person loaded and takes an older page only for the cursor the page
 holds; `shown` at the Landmarks density keeps the landmark cards of the turns where
 something happened and of the newest turn.
+
+## Fixed texts that session insights must not credit to a person
+
+`thread_send.retry_prompt` and the prompt `review_outbox_rule.compose` builds are
+sent under the person's name, so `session_view/insight/sent` holds their wording
+as constants: the retry text, the review prompt's exact first line (`I reviewed
+your changes.`, alone or with ` Verdict: ` and a `verdict_words` word) and its
+two section headings (`File comments:`, `Finds I closed:`). A message that is the
+retry text is nobody's words. A review prompt's first line is nobody's words, and
+what follows it (the owner's comments and finds notes) is shown to the model but
+is never claimable, because nothing stored separates it from the headings.
+`session_view` cannot import this package, so `test/insight_stored_text_test.gleam`
+composes every staged shape and fails when either wording changes. Change the
+constant in `sent` with the text here.

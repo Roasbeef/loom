@@ -11995,3 +11995,19 @@ cursor, and the open span. The page is `web_view/timeline_feed`.
 (under 5,000 records) and answers `span_lines`' lines; it has the timeline read's
 authority and the brief's allowance. `timeline_read` offers no card before the
 sliding window's first hard boundary.
+
+## Evidence tool names for session insights
+
+`session_view/insight/validate.evidence_tools` lists, as text, the built-in tools
+whose results count as evidence for a fact. `session_view` cannot import `tools`,
+so `test/insight_evidence_tools_test.gleam` takes each name from the tool's own
+value or constant (`job.poll_tool_name` for `job_poll`) and fails when the list
+names something that is not a tool, or leaves one out.
+
+`session_view/insight/record.routine_notices` lists, as text, how the notices
+that repeat standing configuration begin, and insights leaves them out of what a
+model reads. `test/insight_routine_notices_test.gleam` builds a real notice from
+`schedule.injection`, `notice.heartbeat_text` and `rules.injection` and fails
+when one is not read as an injection, does not begin with a listed opening, or
+a listed opening is one no producer writes.
+

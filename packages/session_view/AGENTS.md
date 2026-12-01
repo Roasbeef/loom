@@ -974,6 +974,163 @@ The [delivery reading guide](../../docs/architecture/delivery.md#reading-the-hel
 explains the relevant Gleam idioms and traces an older reply, a later notice,
 a queued mutation and a correlated automatic read refusal in both hosts.
 
+## Session insights (slice 1 of `docs/design-notes/session-insights.md`)
+
+`session_view/insight` and its submodules are the pure part of session
+insights: records in, prompts out, model answers checked, facts and state worked
+out, brief lines checked. Nothing in them reads a clock, a store or a socket, or
+starts a model request. The machine, the storage, the read, the pacing and the
+views are later slices. The modules hold no `@external`, as R6 requires, and
+their suites run on both targets except `insight_entry_test`, which mints entry
+ids. `scripts/session_view_insight_js.sh` runs every other `insight_*` suite on
+JavaScript from `scripts/check.sh`, in a throwaway package under the ignored
+`build/` directory (removed on exit, interrupt and termination, and not read by
+`make doc-check` or `make lint`), because the rest of this package's suite does
+not run there and gleeunit has no filter. With no JavaScript runtime it prints a
+`SKIP` line, which `.github/scripts/skip_census.sh` turns into a failure in CI.
+
+- `insight` holds the limits the submodules share (13,000 and 6,000 characters
+  for a part, 60 and 15 facts shown, 320, 160 and 160 characters for fact text,
+  claim text and quote, the line limits, the budgets).
+- `insight/record`: `Record(id, parent, seq, ts, body)`, `Body` (`Said(source,
+  blocks)`, which keeps the stored text blocks apart,
+  `Responded`, `Returned`, `Compacted`), `Source` (`Human`, `Peer`, `Strand`,
+  `Trigger`, `Unknown(Frame)`) and `Frame`. `routine_notices` lists how the
+  notices that repeat standing configuration begin (`[loom] scheduled
+  heartbeat`, `[loom] idle heartbeat:`, `[loom] triggered project rule`); a test
+  in `client` holds it to their producers. `lineage(entries, leaf)` walks parent
+  links from a leaf, so an abandoned branch is never read, and `of_entry` reduces
+  one entry. The author comes from the stored `Origin` and never from the text.
+  The frame is read only for a message with no origin (memory and notes
+  context, a `[loom] ` rule or heartbeat, an advisor frame, a job notice).
+  Reasoning blocks and images do not exist in a `Record`.
+- `insight/sent`: `of_blocks(blocks)` is the one function that reduces a
+  human-origin message to `Words(part the person sent)`, `AskAnswer` or
+  `FixedText(RetryRequest | ReviewVerdict)`. Each block is reduced on its own
+  and the results are joined. An answer to an ask has no words, a skill command
+  keeps only the lines before the first `Skill instructions from ` line, the
+  ACP bridge's `Attached` and `Referenced resource` blocks are set aside
+  (`attached`), and the web's retry text is recognised by its stored wording. The
+  web's review prompt is recognised only by its exact first line (`review_rest`:
+  alone, or with ` Verdict: ` and a verdict word) followed by nothing or a blank
+  line and a section heading. What follows is `ReviewPrompt(rest)`: rendered,
+  marked, never claimable. `web_view/test/insight_stored_text_test` holds the
+  constants to the web's. Render and the claim check both call it. A queued
+  ask answer whose first line was edited is a known gap.
+- `insight/mask`: `text(policy, s)` masks vendor-prefixed keys, URL userinfo
+  (one linear pass, ending at the first `/`, `?` or `#`), every credential value
+  to its own end, any private-key block including PGP, 32-character runs with
+  digits (not a UUID, not a 40- or 64-hex digest unless a hard word precedes
+  it), emails (not `git@` or `pkg@1.2.3`), private IPv4 ranges, private suffixes
+  and the host labels the `Policy` names (never hard-coded). A word is *hard*
+  (`password`, `api_key`, `encryption_key`, `signing_key` and the rest of
+  `hard_parts`; `PRIMARY_KEY`, `FOREIGN_KEY` and `map_key` are not), *soft*
+  (`token`, `auth`: a number or an identifier is kept), a header
+  (`Authorization`, `Proxy-Authorization`, cookies: to the line end) or the
+  `Bearer` scheme. A quoted value ends at its closing quote on the line, escaped
+  or not. A key at the start of a line takes an unquoted value to white space; on
+  a shell line it also ends at `;`, `&` and `|`. Flags (`--password X`, `-u`,
+  `--user`, `-pSECRET`; never `--no-`), a key with its value on the next deeper
+  line and `|` or `>` block scalars are handled. A hard value that is a declared
+  type is kept, a name ending `_env`, `_file`, `_name`, `_path` or `_var` is a
+  pointer whose value is kept unless secret-shaped, and `==` and `=~` compare.
+  Also read: an element named by a hard word, an indexed key, a table or list
+  after a hard key (strings masked, shape kept), `sshpass -p` and a registry
+  `login -p`, a netrc `password`, wallet seeds (labels, `lncli` banners, a bare
+  line of 12 to 24 short lowercase words) and "the password is x". `without_keys`
+  and `without_banners` read the whole text, `line_rules` reads lines, and
+  `secrets` reads tokens. `bounded(policy, text, head, tail)` is what `render`
+  calls: a text over 96 KiB has the whole-text passes run, is cut to a head (at
+  a line boundary, at a space, or before its trailing run of credential
+  characters, masked as a text that ends there, with `cut_mark` standing for the
+  rest) and a tail (from the first line that is neither blank nor indented, or
+  none), and is joined with `omitted_marker_start` and a count of bytes. `Policy` is built from `default` with
+  `with_hosts` and `with_home`. It masks before the clip. Shapes left out are
+  listed in section 4.1 of the design note, among them Docker's `ENV NAME value`
+  (a space as separator, not masked) and `let secret = secrets.resolve(entries)`
+  (a call whose value is masked). A tail can start inside a bracketed list whose
+  items have no indentation, when its key is above the cut; a long text with many
+  unclosed quotes can take seconds; and masking can remove evidence (a hard word
+  matches inside a longer one, so `password_reset_test: FAILED`, `invalid
+  credentials: user not found` and `secretName: db-creds` lose their values, a
+  seed label hides the lines after it up to a blank line, and `machine` can start
+  a netrc entry), which section 10 of the design note should measure.
+  `rpcpass` is a hard word. Tests: `insight_mask_examples_test`,
+  `insight_mask_classes_test` (through `mask.text`), `insight_mask_generated_test`,
+  `insight_mask_bounded_test` (every shape at every line around both cuts) and
+  `insight_mask_test`.
+- `insight/render`: `parts(records, covered, policy)` returns `Part`s of
+  `Rendered` records with request-local ids (`r1`, restarting in each part), the
+  `Label` from the origin, clipped and masked text, `claimable` (the sent part
+  of a person's message, or the agent's prose; attached blocks render after it,
+  marked, and are never claimable) and `before` (the nearest agent
+  prose before a person's message, with its entry id). A covered record that
+  nothing later needs is not drafted. A part closes before a
+  record that would pass 13,000 characters, and before a person's message once
+  it holds 6,000. `line`, `label_words` and `clip` are the pieces a request
+  uses.
+- `insight/repeat`: the repeated-paragraph rule. Units are paragraphs and list
+  items of 40 or more normalized characters. It applies only to the agent's
+  text, saved notes, sub-agent reports and messages with no origin. It never
+  applies to another tool result or to a person's message. The seen set is exact
+  text and is rebuilt from the lineage.
+- `insight/fact`: `Fact`, `Claim`, `Kind`, `Basis`, `Rel`, `Link`, `Says`
+  (`Says(text, why)` or `Withheld(author)`), `Author` (`ByAgent`, `ByPerson`,
+  `BySubagent`, `ByTool`, `ByAttachment`, `ByOther`), `Act`, `Accepts`.
+- `insight/answer`: the model's answers, kept as strings, never stored:
+  `parse_extract`, `parse_brief`, `extract_of_json`, `brief_of_json`. They are
+  total, skip and count malformed items, and refuse an answer of the wrong
+  shape.
+- `insight/validate`: `extract(answer, part, context)` gives `Validated(facts,
+  claims, drops)`. A withheld fact's author is found in the words the record's
+  author wrote first, then in the rest of the rendered text (a person's message
+  holding the quote only there means `ByAttachment`). It enforces the section 4.3 rules and sets the basis from
+  the records: `result` only for the `evidence_tools` allowlist (`bash`, `grep`,
+  `fs_read`, `fs_edit`, `fs_write`, `job_poll`, `working_directory`; not `code_mode`
+  or any extension tool). A claim's repair stays within one principal. `cited` is the citation repair. `drops.Drops` has one counter for
+  each reason.
+- `insight/state`: `work_out(facts, lineage)` gives `Derived(fact, Standing)`
+  with `Current`, `Closed(rel, by)`, `ClaimedClosed(rel, by)` and
+  `Reopened(rel, by, corrected_by)`. A link closes a blocker or caveat only when
+  the newer fact's basis is a tool result, and a blocker whose settler any fact
+  on the lineage `corrects` is `Reopened`.
+  `shown_for_request` picks the newest 60 open blockers and caveats and the
+  newest 15 other live facts, `not_rechecked` keeps "not rechecked since", and
+  `counts(records)` counts failed responses and a bare "continue" straight after
+  one.
+- `insight/prompt`: `extraction(part, earlier, policy)` and `brief(facts, lines,
+  policy)`. The brief request takes `Derived` facts only, so it has no slot for
+  a claim or a person's message, and it skips a fact whose words were withheld.
+- `insight/brief`: `check(answer, facts, names, at, records)` checks every
+  line, applies the line limit, then `open_rows` adds a row for each open
+  blocker or caveat that no line cites. `changed(line, facts)` is "changed
+  since". `line_limit` is 11 plus one per 25 records, from 14 to 32.
+- `insight/coverage`: `covered_through(records, ends)`, `unread` and
+  `unread_parts`. Coverage is the list of entry ids where stored parts ended
+  (`progress.End`, a gap ends its part too, at most 256, `add_end` refuses at the
+  bound), and on the current lineage it reaches the newest record that is a part
+  end. A rewind into a stored part reads its records again and can repeat a
+  fact.
+- `insight/progress` (`Progress`, `End`, `Gap`, `Spend`) and `insight/codec`
+  (`*_to_json`, `*_of_json`, `*_to_string`, `*_of_string` for fact, claim,
+  progress, spend and brief) hold the stored cells. Every decoder is total, each
+  cell carries `v: 1`, an unknown version is refused, and a decoder keeps the
+  invariants validation set (one to four cites, no forward link).
+
+Invariants worth keeping when this changes:
+
+- Only a `Person` label, from a human origin, can support a claim, and the quote
+  is checked against `sent.of_text`. Do not read the origin anywhere else.
+- A blocker or caveat that trips the person-decision check is kept and withheld.
+  It is never dropped, and a brief request never carries it.
+- A claim-based link never closes a blocker or caveat.
+- A brief row for an open blocker or caveat is added by code after the line
+  limit, so no dropped or cut line can hide one. Only a line under "Open or
+  untested" counts as citing it.
+- Coverage is by part ends on the lineage and never by a sequence number.
+- `insight_support` is a test helper with no `_test` suffix. The Erlang-only
+  suite is `insight_entry_test`.
+
 ## Deep Docs
 
 - `docs/adr/013-tui-effects-as-values.md`: why the lane's effects are
@@ -988,6 +1145,8 @@ a queued mutation and a correlated automatic read refusal in both hosts.
 - `docs/architecture/web-view.md`: the web host that drives it.
 - `docs/design-notes/step-extraction.md`: how the step moved here, the
   field split, the facts, and the rulings on the host's loop.
+- `docs/design-notes/session-insights.md`: the design the `insight` modules
+  implement (slice 1), with its trial evidence and the test it must pass.
 - `docs/architecture/delivery.md`: how both hosts deliver traffic to the
   lane and wake for `next_due`, traced from the socket to the screen.
 - `docs/client-protocol.md`: the protocol the lane speaks.
