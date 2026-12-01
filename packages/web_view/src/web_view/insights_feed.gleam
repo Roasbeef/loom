@@ -1,6 +1,7 @@
 //// What the Insights page reads from the daemon: the replies of
 //// `sessions.insight_heads` and `sessions.insight_cards`, and the records of
-//// `insights.source` (protocol-change/135, section 7).
+//// `insights.source` (protocol-change/135, section 7), as version 3 of the
+//// shared rules reads them.
 ////
 //// A head is one line of facts about a session's insights. A row holds one
 //// session's cards in drawing order, the point a press of "Mark all caught up"
@@ -16,13 +17,13 @@
 //// 1. Each decoder reads one reply and keeps every item that reads. A damaged
 ////    item is skipped and counted in the reply's unread field, so its
 ////    neighbours still draw.
-//// 2. A row that lost a card or a left-out entry, or whose lists were not
-////    lists, is marked `Incomplete`. It still draws what it has, and the page
-////    never marks it caught up, because a press would cover a card that was
-////    never shown.
+//// 2. A row that lost a card or a left-out entry, or whose lists, view or marks
+////    were damaged, keeps what it has and names each damage in `Row.damage`.
+////    It is `Incomplete`, and the page never marks it caught up, because a
+////    press would cover a card that was never shown.
 //// 3. A word the page does not know becomes the value the protocol names for
 ////    it: an unknown status is `NotRead`, and a row with that status has no
-////    cards.
+////    cards. A count that is missing or damaged is `None`, never zero.
 ////
 //// ## What is session text
 ////
@@ -30,17 +31,20 @@
 //// a model, a tool or a person. They are wrapped in `session_brief.Untrusted`,
 //// so a page must say `untrusted_text` to read one and draws it as a text node.
 //// Ids, sessions and views are the daemon's own and are only ever sent back in
-//// messages. They are never drawn, and never an attribute or a key.
+//// messages. A card id or a session id is checked by `checked_id`, so it holds
+//// only letters, digits and `.`, `:` and `-`, and may be an element key.
 ////
-//// ## Two drafts
+//// ## Three drafts
 ////
-//// 135 does not fix two shapes yet. Each has one small decoder here, `author`
-//// and `left`, so they are easy to change when 135 does.
+//// 135 does not fix three shapes yet. Each has one small decoder here, `author`
+//// (who wrote a quote), `left` (cards left out of a group) and `clipped` (which
+//// texts were cut), so they are easy to change when 135 does.
 
 import core/json.{type JsonValue}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import session_view/insight/card
 import web_view/session_brief.{type Untrusted}
 
@@ -73,6 +77,10 @@ pub type Newer {
 pub type Wait {
   WaitYes
   WaitNo
+
+  /// The head sent no word, or a word that is neither "yes" nor "no". It is
+  /// never read as "no".
+  WaitUnknown
 }
 
 /// A point in the session's records that the cards cover.
@@ -98,11 +106,15 @@ pub type Head {
     written_at: Int,
     /// The reader's mark. Without one there is no new count.
     mark: Option(Mark),
+    /// How many cards are new, or nothing when it was missing or damaged.
     new_cards: Option(Int),
     newest_card_at: Option(Int),
-    open_rows: Int,
+    /// How many open rows there are, or nothing when it was missing or damaged.
+    open_rows: Option(Int),
     may_wait: Wait,
-    gaps: Int,
+    /// How many stretches could not be read, or nothing when it was missing or
+    /// damaged.
+    gaps: Option(Int),
   )
 }
 
@@ -172,8 +184,9 @@ pub type Same {
   Same(number: Int, of: Int)
 }
 
-/// Who wrote a quote (draft 1 of the two that 135 does not fix yet). The
-/// principal tells people apart and is never drawn.
+/// Who wrote a quote (draft 1 of the three that 135 does not fix yet). The
+/// principal tells people apart and is never drawn. It is kept only when it is
+/// a safe id, so it may be an element key.
 pub type Author {
   Author(
     from: Origin,
@@ -191,10 +204,17 @@ pub type LineMark {
   Wrong
 }
 
+/// What was cut short on a card (draft 3). Only a quote is drawn as a quote, and
+/// every other text, known or not, is drawn as a text.
+pub type Cut {
+  QuoteCut
+  TextCut
+}
+
 /// One card of a row.
 pub type Card {
   Card(
-    /// The card's identity, used in messages only.
+    /// The card's identity, used in messages and keys only. It is a safe id.
     id: String,
     group: Group,
     kind: Kind,
@@ -206,23 +226,46 @@ pub type Card {
     quote: Option(Untrusted),
     by: Option(Author),
     mark: Option(LineMark),
-    /// The texts of the card that were cut to fit.
-    clipped: List(card.Text),
+    /// What was cut to fit, each kind at most once, the quote first.
+    clipped: List(Cut),
   )
 }
 
-/// Cards left out of one group of a row (draft 2 of the two that 135 does not
-/// fix yet).
+/// Cards left out of one group of a row (draft 2 of the three that 135 does not
+/// fix yet). `by` is null except in the people groups.
 pub type Left {
-  Left(group: Group, principal: Option(String), cards: Int, open: Int)
+  Left(group: Group, by: Option(Author), cards: Int, open: Int)
 }
 
 /// Whether a row holds everything the daemon sent for it.
 pub type Completeness {
   Complete
 
-  /// A card or an entry could not be read, or a list was missing.
+  /// Something was damaged. `Row.damage` says what.
   Incomplete
+}
+
+/// One way a row can be damaged.
+pub type Damage {
+  /// A card could not be read, or its id was not a safe id.
+  LostCard
+
+  /// A left-out entry could not be read, or said more open problems than cards.
+  LostEntry
+  NoCardList
+  NoEntryList
+
+  /// Two cards had one id. The second was dropped.
+  RepeatedCard
+
+  /// `mark` was present and could not be read.
+  BadMark
+
+  /// `mark_to` was present and could not be read.
+  BadMarkTo
+
+  /// `view` was missing or empty.
+  NoView
 }
 
 /// One session's cards, from `sessions.insight_cards`.
@@ -230,7 +273,8 @@ pub type Row {
   Row(
     session: String,
     status: Status,
-    /// The view the cards were built from, sent back with a press.
+    /// The view the cards were built from, sent back with a press. It is empty
+    /// when the daemon sent none, and then the row is damaged.
     view: String,
     covers_to: Option(Stamp),
     mark: Option(Mark),
@@ -240,6 +284,8 @@ pub type Row {
     cards: List(Card),
     left: List(Left),
     completeness: Completeness,
+    /// Each way the row was damaged, once, in the order they were found.
+    damage: List(Damage),
   )
 }
 
@@ -258,8 +304,8 @@ pub type ClipState {
 pub type Record {
   Record(
     entry: String,
-    seq: Int,
-    at: Int,
+    seq: Option(Int),
+    at: Option(Int),
     by: Role,
     name: Option(Untrusted),
     text: Untrusted,
@@ -272,8 +318,44 @@ pub type Sources {
   Sources(session: String, id: String, records: List(Record), unread: Int)
 }
 
+/// The most characters of a card id.
+const card_id_most = 64
+
+/// The most characters of a session id.
+const session_id_most = 128
+
+/// An id that may be an element key: one to `most` letters, digits, `.`, `:` or
+/// `-`, and nothing else. A name, a path or a piece of text is not one.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insights_feed.checked_id("h:failed", 64) == Ok("h:failed")
+/// assert insights_feed.checked_id("a b", 64) == Error(Nil)
+/// ```
+pub fn checked_id(words: String, most: Int) -> Result(String, Nil) {
+  let points =
+    list.map(string.to_utf_codepoints(words), string.utf_codepoint_to_int)
+
+  // An id is not empty, not too long and made only of safe characters.
+  case points != [] && list.length(points) <= most && list.all(points, safe) {
+    True -> Ok(words)
+    False -> Error(Nil)
+  }
+}
+
+/// Whether a code point may be in an id.
+fn safe(point: Int) -> Bool {
+  { point >= 48 && point <= 57 }
+  || { point >= 65 && point <= 90 }
+  || { point >= 97 && point <= 122 }
+  || point == 46
+  || point == 58
+  || point == 45
+}
+
 /// The heads of a reply `{"heads": [...]}`, or nothing for a reply that is not
-/// one. A head with no session or status is skipped and counted.
+/// one. A head with no safe session id or no status is skipped and counted.
 ///
 /// ## Examples
 ///
@@ -289,7 +371,7 @@ pub fn decode_heads(value: JsonValue) -> Result(Heads, Nil) {
 }
 
 /// The rows of a reply `{"rows": [...]}`, or nothing for a reply that is not
-/// one. A row with no session, status or view is skipped and counted.
+/// one. A row with no safe session id or no status is skipped and counted.
 ///
 /// ## Examples
 ///
@@ -314,8 +396,8 @@ pub fn decode_rows(value: JsonValue) -> Result(Rows, Nil) {
 /// ```
 pub fn decode_sources(value: JsonValue) -> Result(Sources, Nil) {
   use fields <- result.try(object(value))
-  use session <- result.try(text(fields, "session"))
-  use id <- result.try(text(fields, "id"))
+  use session <- result.try(id_member(fields, "session", session_id_most))
+  use id <- result.try(id_member(fields, "id", card_id_most))
   use raw <- result.try(array(fields, "records"))
   let #(records, unread) = keep(raw, record)
 
@@ -337,7 +419,7 @@ fn keep(
 
 /// One head.
 fn head(fields: List(#(String, JsonValue))) -> Result(Head, Nil) {
-  use session <- result.try(text(fields, "session"))
+  use session <- result.try(id_member(fields, "session", session_id_most))
   use status <- result.map(text(fields, "status"))
 
   Head(
@@ -351,15 +433,16 @@ fn head(fields: List(#(String, JsonValue))) -> Result(Head, Nil) {
     },
     records_at: count(fields, "records_at"),
     written_at: count(fields, "written_at"),
-    mark: mark(fields, "mark"),
+    mark: marking(fields, "mark", BadMark).0,
     new_cards: option.from_result(whole(fields, "new_cards")),
     newest_card_at: option.from_result(whole(fields, "newest_card_at")),
-    open_rows: count(fields, "open_rows"),
+    open_rows: option.from_result(whole(fields, "open_rows")),
     may_wait: case text(fields, "may_wait") {
       Ok("yes") -> WaitYes
-      Ok(_) | Error(Nil) -> WaitNo
+      Ok("no") -> WaitNo
+      Ok(_) | Error(Nil) -> WaitUnknown
     },
-    gaps: count(fields, "gaps"),
+    gaps: option.from_result(whole(fields, "gaps")),
   )
 }
 
@@ -380,33 +463,39 @@ fn status_of(word: String) -> Status {
   }
 }
 
-/// One row, with the cards of a row whose status is unknown left out.
+/// One row, with the cards of a row whose status is unknown left out. Every way
+/// the row is damaged is named, so the page decides what it may do in one place.
 fn row(fields: List(#(String, JsonValue))) -> Result(Row, Nil) {
-  use session <- result.try(text(fields, "session"))
-  use status <- result.try(text(fields, "status"))
-  use view <- result.map(text(fields, "view"))
+  use session <- result.try(id_member(fields, "session", session_id_most))
+  use status <- result.map(text(fields, "status"))
   let status = status_of(status)
 
-  // A list that is missing or is not a list counts as one lost item, so the row
-  // is incomplete and cannot be marked caught up.
-  let #(cards, lost_cards) = case array(fields, "cards") {
-    Ok(raw) -> keep(raw, card_of)
-    Error(Nil) -> #([], 1)
-  }
+  // Each part of the row is read on its own and brings its own damage.
+  let #(cards, card_damage) = card_list(fields)
+  let #(left, entry_damage) = left_list(fields)
+  let #(view, view_damage) = view_of(fields)
 
-  // The left-out entries are read the same way, for the same reason.
-  let #(left, lost_left) = case array(fields, "left") {
-    Ok(raw) -> keep(raw, left)
-    Error(Nil) -> #([], 1)
-  }
+  // The marks are read the same way.
+  let #(mark, mark_damage) = marking(fields, "mark", BadMark)
+  let #(mark_to, to_damage) = marking(fields, "mark_to", BadMarkTo)
+
+  // The row is damaged by anything any of its parts says.
+  let damage =
+    list.flatten([
+      card_damage,
+      entry_damage,
+      view_damage,
+      mark_damage,
+      to_damage,
+    ])
 
   Row(
     session:,
     status:,
     view:,
     covers_to: stamp(fields, "covers_to"),
-    mark: mark(fields, "mark"),
-    mark_to: mark(fields, "mark_to"),
+    mark:,
+    mark_to:,
     cards: case status {
       NotRead -> []
       Current
@@ -421,16 +510,85 @@ fn row(fields: List(#(String, JsonValue))) -> Result(Row, Nil) {
       | TooLarge -> cards
     },
     left:,
-    completeness: case lost_cards + lost_left {
-      0 -> Complete
-      _ -> Incomplete
+    completeness: case damage {
+      [] -> Complete
+      [_, ..] -> Incomplete
     },
+    damage:,
   )
+}
+
+/// The cards of a row. A list that is missing or is not a list is one damage, a
+/// card that cannot be read is another, and a second card with one id is a
+/// third and is dropped.
+fn card_list(
+  fields: List(#(String, JsonValue)),
+) -> #(List(Card), List(Damage)) {
+  // A list that is missing is one damage, and the cards of one that is there are
+  // read one by one.
+  case array(fields, "cards") {
+    Error(Nil) -> #([], [NoCardList])
+    Ok(raw) -> {
+      let #(read, lost) = keep(raw, card_of)
+      let kept = first_of_each(read)
+
+      #(
+        kept,
+        list.flatten([
+          case lost {
+            0 -> []
+            _ -> [LostCard]
+          },
+          case list.length(read) - list.length(kept) {
+            0 -> []
+            _ -> [RepeatedCard]
+          },
+        ]),
+      )
+    }
+  }
+}
+
+/// The cards with the second and later card of any id dropped.
+fn first_of_each(cards: List(Card)) -> List(Card) {
+  list.fold(cards, [], fn(kept, one) {
+    case list.any(kept, fn(other: Card) { other.id == one.id }) {
+      True -> kept
+      False -> list.append(kept, [one])
+    }
+  })
+}
+
+/// The left-out entries of a row, read the same way and for the same reason.
+fn left_list(
+  fields: List(#(String, JsonValue)),
+) -> #(List(Left), List(Damage)) {
+  // A list that is missing is one damage, and the entries of one that is there
+  // are read one by one.
+  case array(fields, "left") {
+    Error(Nil) -> #([], [NoEntryList])
+    Ok(raw) -> {
+      let #(read, lost) = keep(raw, left)
+
+      #(read, case lost {
+        0 -> []
+        _ -> [LostEntry]
+      })
+    }
+  }
+}
+
+/// The view of a row. A view that is missing or empty is damage.
+fn view_of(fields: List(#(String, JsonValue))) -> #(String, List(Damage)) {
+  case text(fields, "view") {
+    Ok("") | Error(Nil) -> #("", [NoView])
+    Ok(view) -> #(view, [])
+  }
 }
 
 /// One card. The words, the quote and the author are session text.
 fn card_of(fields: List(#(String, JsonValue))) -> Result(Card, Nil) {
-  use id <- result.try(text(fields, "id"))
+  use id <- result.try(id_member(fields, "id", card_id_most))
   use group <- result.try(text(fields, "group"))
   use kind <- result.try(text(fields, "kind"))
   use age <- result.try(text(fields, "age"))
@@ -474,7 +632,7 @@ fn group_of(word: String) -> Group {
   }
 }
 
-/// The kind a word names. An unknown word is a note.
+/// The kind a word names. An unknown word, "settled" included, is a note.
 fn kind_of(word: String) -> Kind {
   case word {
     "status" -> Known(card.Status)
@@ -523,31 +681,29 @@ fn source_of(word: String) -> Source {
   }
 }
 
-/// The texts of a card that were cut, leaving out words this page does not
-/// know.
-fn clipped(fields: List(#(String, JsonValue))) -> List(card.Text) {
-  // A list that is missing or not a list says nothing was clipped.
+/// Draft 3 of the three shapes 135 does not fix yet: the texts of a card that
+/// were cut. `quote_text` is a quote, and every other name, known or not, is
+/// some other text. A list that is missing or not a list says nothing was cut.
+fn clipped(fields: List(#(String, JsonValue))) -> List(Cut) {
+  // A list that is missing or not a list names nothing.
   let words = case array(fields, "clipped") {
     Ok(raw) -> list.filter_map(raw, fn(value) { string(value) })
     Error(Nil) -> []
   }
 
-  list.filter_map(words, fn(word) {
-    case word {
-      "line" -> Ok(card.LineText)
-      "open_text" -> Ok(card.OpenText)
-      "open_why" -> Ok(card.OpenWhy)
-      "quote" -> Ok(card.QuoteText)
-      "claim" -> Ok(card.ClaimText)
-      "proposal" -> Ok(card.ProposalText)
-      "question" -> Ok(card.QuestionText)
-      "answer" -> Ok(card.AnswerText)
-      _ -> Error(Nil)
-    }
-  })
+  list.flatten([
+    case list.contains(words, "quote_text") {
+      True -> [QuoteCut]
+      False -> []
+    },
+    case list.any(words, fn(word) { word != "quote_text" }) {
+      True -> [TextCut]
+      False -> []
+    },
+  ])
 }
 
-/// Draft 1 of the two shapes 135 does not fix yet: who wrote a quote. A card
+/// Draft 1 of the three shapes 135 does not fix yet: who wrote a quote. A card
 /// has no author when `by` is null or missing, and is damaged when `by` is
 /// present and is not an object with a `from` and a `role`.
 fn author_of(
@@ -568,7 +724,11 @@ fn author_of(
             _ -> FromOther
           },
           role: role_of(role),
-          principal: option.from_result(text(inner, "principal")),
+          principal: option.from_result(id_member(
+            inner,
+            "principal",
+            session_id_most,
+          )),
           name: option.map(
             option.from_result(text(inner, "name")),
             session_brief.untrusted,
@@ -609,43 +769,42 @@ fn role_of(word: String) -> Role {
   }
 }
 
-/// Draft 2 of the two shapes 135 does not fix yet: cards left out of a group.
-/// The principal is null except in the people groups.
+/// Draft 2 of the three shapes 135 does not fix yet: cards left out of a group.
+/// An entry that says more open problems than cards is damaged, and so is one
+/// whose `by` is present and cannot be read.
 fn left(fields: List(#(String, JsonValue))) -> Result(Left, Nil) {
   use group <- result.try(text(fields, "group"))
   use cards <- result.try(whole(fields, "cards"))
-  use open <- result.map(whole(fields, "open"))
+  use open <- result.try(whole(fields, "open"))
+  use by <- result.try(author_of(fields))
 
-  Left(
-    group: group_of(group),
-    principal: option.from_result(text(fields, "principal")),
-    cards:,
-    open:,
-  )
+  // An entry cannot leave out more open problems than it left out cards.
+  case open > cards {
+    True -> Error(Nil)
+    False -> Ok(Left(group: group_of(group), by:, cards:, open:))
+  }
 }
 
-/// One cited record.
+/// One cited record. A record's `seq` and `at` may be missing, and one whose
+/// `clipped` is anything but "no" says it was cut short.
 fn record(fields: List(#(String, JsonValue))) -> Result(Record, Nil) {
   use entry <- result.try(text(fields, "entry"))
-  use seq <- result.try(whole(fields, "seq"))
-  use at <- result.try(whole(fields, "at"))
   use by <- result.try(text(fields, "by"))
-  use words <- result.try(text(fields, "text"))
-  use clip <- result.map(text(fields, "clipped"))
+  use words <- result.map(text(fields, "text"))
 
   Record(
     entry:,
-    seq:,
-    at:,
+    seq: option.from_result(whole(fields, "seq")),
+    at: option.from_result(whole(fields, "at")),
     by: role_of(by),
     name: option.map(
       option.from_result(text(fields, "name")),
       session_brief.untrusted,
     ),
     text: session_brief.untrusted(words),
-    clipped: case clip {
-      "yes" -> Clipped
-      _ -> Whole
+    clipped: case text(fields, "clipped") {
+      Ok("no") -> Whole
+      Ok(_) | Error(Nil) -> Clipped
     },
   )
 }
@@ -665,19 +824,34 @@ fn stamp(fields: List(#(String, JsonValue)), name: String) -> Option(Stamp) {
   }
 }
 
-/// A mark, or nothing when it is null, missing or damaged.
-fn mark(fields: List(#(String, JsonValue)), name: String) -> Option(Mark) {
+/// A mark, and the damage to name when it was present and could not be read. A
+/// mark that is null or missing is no mark and no damage. A brief number is at
+/// least 1.
+fn marking(
+  fields: List(#(String, JsonValue)),
+  name: String,
+  damaged: Damage,
+) -> #(Option(Mark), List(Damage)) {
   case list.key_find(fields, name) {
+    Error(Nil) | Ok(json.Null) -> #(None, [])
     Ok(value) ->
-      object(value)
-      |> result.try(fn(inner) {
-        use seq <- result.try(whole(inner, "seq"))
-        use brief <- result.try(whole(inner, "brief"))
-        use at <- result.map(whole(inner, "at"))
-        Mark(seq:, brief:, at:)
-      })
-      |> option.from_result
-    Error(Nil) -> None
+      case read_mark(value) {
+        Ok(mark) -> #(Some(mark), [])
+        Error(Nil) -> #(None, [damaged])
+      }
+  }
+}
+
+/// A mark object.
+fn read_mark(value: JsonValue) -> Result(Mark, Nil) {
+  use inner <- result.try(object(value))
+  use seq <- result.try(whole(inner, "seq"))
+  use brief <- result.try(whole(inner, "brief"))
+  use at <- result.try(whole(inner, "at"))
+
+  case brief >= 1 {
+    True -> Ok(Mark(seq:, brief:, at:))
+    False -> Error(Nil)
   }
 }
 
@@ -726,6 +900,15 @@ fn text(
   list.key_find(fields, name) |> result.try(string)
 }
 
+/// A string member that is a safe id.
+fn id_member(
+  fields: List(#(String, JsonValue)),
+  name: String,
+  most: Int,
+) -> Result(String, Nil) {
+  text(fields, name) |> result.try(checked_id(_, most))
+}
+
 /// A member that is a string or null. A missing member is null.
 fn nullable_text(
   fields: List(#(String, JsonValue)),
@@ -746,7 +929,8 @@ fn whole(fields: List(#(String, JsonValue)), name: String) -> Result(Int, Nil) {
   }
 }
 
-/// A count that is zero when it is missing or damaged.
+/// A count that is zero when it is missing or damaged. It is used only for the
+/// head's figures that no rule reads as a count of cards.
 fn count(fields: List(#(String, JsonValue)), name: String) -> Int {
   option.unwrap(option.from_result(whole(fields, name)), 0)
 }
