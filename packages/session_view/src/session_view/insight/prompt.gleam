@@ -139,7 +139,10 @@ pub fn extraction(
 
 /// A fact as the extraction request shows it. A fact whose words were
 /// withheld shows its quote and who wrote it, so the model can still link to it
-/// but cannot copy the words that tripped the check.
+/// but cannot copy the words that tripped the check. A person is never named:
+/// the stored name is whatever the daemon that stored the fact knew, and after a
+/// session moves it can be the name of someone this daemon does not know, and
+/// nothing here checks. The quote already says what was written.
 fn earlier_line(one: Derived, policy: mask.Sending) -> String {
   case one.fact.says {
     fact.Says(..) -> fact_line(one, policy)
@@ -149,7 +152,14 @@ fn earlier_line(one: Derived, policy: mask.Sending) -> String {
       <> " ["
       <> fact.kind_word(one.fact.kind)
       <> "] "
-      <> fact.author_words(author)
+      <> case author {
+        fact.ByPerson(..) -> "A person wrote"
+        fact.ByAgent
+        | fact.BySubagent
+        | fact.ByTool(..)
+        | fact.ByAttachment
+        | fact.ByOther(..) -> fact.author_words(author)
+      }
       <> ": \""
       <> mask.text(mask.policy_of(policy), one.fact.quote)
       <> "\""

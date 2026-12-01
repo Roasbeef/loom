@@ -1146,7 +1146,10 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
 - `insight/prompt`: `extraction(part, earlier, sending)` and `brief(facts, lines,
   sending)`, each taking the `mask.Sending` of a request. The brief request
   takes `Derived` facts only, so it has no slot for a claim or a person's
-  message, and it skips a fact whose words were withheld. The extraction request
+  message, and it skips a fact whose words were withheld. A withheld fact in the extraction
+  request names its author as "A person wrote" for every person, never by the
+  stored name, because after a move that name can be of someone this daemon does
+  not know. The extraction request
   carries `part_limit_rule`: save at most 60 facts and 30 claims, blockers and
   caveats first.
 - `insight/brief`: `check(answer, facts, names, at, records)` checks every

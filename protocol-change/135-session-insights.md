@@ -1430,6 +1430,17 @@ applies); the readers of an origin found by search are `attention_hold`
 (`client/attention_hold.gleam:140-160`), `project_scan` (289) and
 `gateway.gleam:8503`; the list is not verified to be complete.
 
+**What a request says about a person.** A rendered record is labelled `PERSON
+<name>` only for a human origin whose principal this daemon holds (the `Known` of
+D8); any other human origin is `HARNESS OR UNKNOWN` and has no name. A withheld
+fact stored earlier is shown to the extraction request as "A person wrote", with
+its quote, and never with the stored name, because after a move the stored name
+can be that of someone this daemon does not know. A fact written by a tool, a
+sub-agent, an attachment or another source is worded as before. The brief request
+carries no author at all. A name can still appear inside the text of a record or
+in a fact's words, as a quote or in the model's own words; that text is not
+checked, and a name inside it is not removed.
+
 ### 10c. Removing the exact values of the secrets Loom holds
 
 **Today.** The only masker is shape-based: `telemetry/field.scrub_text`
