@@ -1,37 +1,49 @@
-//// Draws the Insights page: the sessions that have something to show as cards
-//// in a grid, the sessions that do not as one row of reasons, and the page's own
-//// controls (docs/design-notes/session-insights.md, section 9.1).
+//// Draws the Insights page: the sessions that have something to show as tinted
+//// cards in columns, the sessions that do not as one section of reasons, and the
+//// page's own controls (docs/design-notes/session-insights.md, section 9.1).
 ////
 //// The page keeps a small state of its own: which session the filter shows, the
 //// one card that is open, whether Open now is on, how much of each Open now list
-//// is shown, the reader's line marks and whether the confirmation is asking.
-//// `update` is a pure function of that state and one message, and it sends
-//// nothing: a mark changes this state only, and the one thing that leaves the
-//// page is the `Event` a confirmation returns, carrying exactly the points it was
-//// given.
+//// is shown, the reader's line marks, the confirmation that is asking and the
+//// folds that are open. `update` is a pure function of the page, that state and
+//// one message. It sends nothing: it returns a typed `Event` for what must leave
+//// the page, and nothing is stored here.
 ////
 //// ## Flow
 ////
-//// `view` → `header` → `strip_view` → `cards` → `session_card` → `block_view` →
-//// `card_view`
+//// `view` → `settled` → `header` → `strip_view` → `confirm_view` → `cards` →
+//// `session_card` → `block_view` → `card_view`
 ////
-//// 1. `header` is the title, the filter, the Open now button and "Mark all
-////    caught up". `strip_view` is Open now, drawn only when it is on and no
-////    filter is chosen.
-//// 2. `cards` draws each session's own card through `session_card`: its head
-////    line, what needs the reader (Loom's own records, as text and links), and
-////    the row's groups through `block_view`. `others` draws the one row of the
-////    sessions that have no card, each with its reason.
-//// 3. `card_view` draws one card. Opening it shows its sources and the three
+//// 1. `settled` is the one function that makes a state fit a page. The filter of
+////    a session that is gone is "All sessions", and an open card that is gone or
+////    hidden is closed. `view` and `update` both use it, so what is drawn and what
+////    a message acts on never differ.
+//// 2. `header` is the title, the filter, the Open now button and "Mark all caught
+////    up". `strip_view` is Open now, drawn only when it is on and no filter is
+////    chosen.
+//// 3. `cards` draws each session's own card through `session_card`: its head, what
+////    needs the reader (Loom's own records, as text and links), and the row's
+////    groups through `block_view`. `others` draws the sessions that have no card,
+////    each with its reason.
+//// 4. `card_view` draws one card. Opening it shows its sources and the three
 ////    marks. Nothing here decides anything: an ask's options are plain text, and
-////    the only controls that leave the page are the two links, "Open the ask"
-////    and "Open the session".
+////    the only controls that leave the page are the two links, "Open the ask" and
+////    "Open the session".
 ////
 //// ## What is session text
 ////
 //// Names, workspaces, cards, quotes, asks and source records are session text.
 //// Each is drawn as a text node, and none is an attribute, a class or a key. A
-//// card's id is only ever sent back in a message.
+//// card's id and a session's id are checked ids, and are only ever a key or a
+//// message's field.
+////
+//// ## Keys
+////
+//// Every list whose items have handlers or can change order is a keyed list. A
+//// key is a fixed word, a `/` and a checked id (`card/<session>/<card>`), so two
+//// different things never share one and a key never holds a name or a tab. A key
+//// need only be unique among its siblings. `element.to_string` does not show a
+//// key, so the tests read the keys from the tree itself.
 
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
@@ -42,9 +54,9 @@ import gleam/set.{type Set}
 import lustre/attribute.{type Attribute}
 import lustre/element.{type Element}
 import lustre/element/html
+import lustre/element/keyed
 import lustre/event
 import lustre/server_component
-import session_view/insight/card
 import session_view/insight/open_now
 import web_view/insights_feed.{type Card, type LineMark, type Row, type Sources}
 import web_view/insights_rule as rule
@@ -74,10 +86,12 @@ pub type Which {
   ProblemList
 }
 
-/// Whether the confirmation of "Mark all caught up" is open.
+/// Whether the confirmation of "Mark all caught up" is open. It holds the list it
+/// was opened with, so what is confirmed is what was shown, whatever data has
+/// arrived since.
 pub type Confirm {
   NotAsking
-  Asking
+  Asking(offered: rule.Confirmation)
 }
 
 /// The page's own state.
@@ -97,6 +111,9 @@ pub type State {
     confirm: Confirm,
     /// The sessions whose fold of older cards is open.
     folds: Set(String),
+    /// The time the page reads its times against, in milliseconds. It decides
+    /// whether a time says a weekday or a date.
+    clock: Int,
   )
 }
 
@@ -123,18 +140,35 @@ pub type Message {
   SessionOpened(String)
 }
 
-/// What leaves the page. A press of "Mark all caught up" is the only one that
-/// writes anything, and it carries the marks and views that were drawn.
+/// A reader's mark on one card, with the view of the row that the card came
+/// from. A mark of `None` clears it.
+pub type MarkChange {
+  MarkChange(
+    session: String,
+    card: String,
+    view: String,
+    mark: Option(LineMark),
+  )
+}
+
+/// What leaves the page. A press of "Mark all caught up" carries the marks and
+/// views that were offered, a card's mark carries its row's view, and Open now's
+/// setting is sent so that whoever hosts the page can remember it. In this slice
+/// nothing is stored.
 pub type Event {
   CaughtUp(marks: List(rule.Marking))
+  CardMarkChanged(change: MarkChange)
+  NowRemembered(now: Now)
   AskRequested(session: String)
   SessionRequested(session: String)
 }
 
-/// Whether a modifier key is held.
+/// What a key press may mark: a plain one, one with a modifier held (Shift,
+/// Control, Alt or Meta, and never Caps Lock), or one that is repeating.
 pub type Modifier {
   NoModifier
   Modified
+  Repeating
 }
 
 /// Where a key was pressed.
@@ -154,7 +188,33 @@ type Mood {
   Unchosen
 }
 
-/// The page when it opens: every session, no card open, Open now off.
+/// Where a card is on a page.
+type Placed {
+  InGroup
+  InFold
+  Absent
+}
+
+/// One choice of the filter: what it chooses, the word its key is made from and
+/// the words it says.
+type Choice {
+  Choice(filter: Filter, key: String, words: String)
+}
+
+/// The fields of a key press that the page asks the browser for. They are exactly
+/// the ones `key_decoder` reads.
+pub const key_fields = [
+  "key",
+  "shiftKey",
+  "ctrlKey",
+  "altKey",
+  "metaKey",
+  "repeat",
+  "target.tagName",
+]
+
+/// The page when it opens: every session, no card open, Open now off, and times
+/// read against no clock, so every time is a weekday.
 ///
 /// ## Examples
 ///
@@ -172,7 +232,20 @@ pub fn initial() -> State {
     marks: dict.new(),
     confirm: NotAsking,
     folds: set.new(),
+    clock: 0,
   )
+}
+
+/// The page's first state when the host remembered Open now's setting and knows
+/// the time.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insights_view.start(insights_view.NowOn, 0).now == insights_view.NowOn
+/// ```
+pub fn start(now: Now, clock: Int) -> State {
+  State(..initial(), now:, clock:)
 }
 
 /// The source records read for cards, by card.
@@ -209,35 +282,219 @@ pub fn mark_of(
   }
 }
 
-/// Moves the page by one message. A mark, a filter or a fold changes this state
-/// and sends nothing. A confirmation returns the one event that writes, and only
-/// while it is asking.
+// --- what a state may hold on a page ----------------------------------------
+
+/// Makes a state fit a page. A filter for a session that is gone shows every
+/// session, an open card that is not drawn is closed, and so is an open session
+/// of the others that the filter hides or the page no longer has. A fold of a
+/// session that is gone is forgotten. Data that arrives never moves anything the
+/// reader is using.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// let #(state, event) = insights_view.update(insights_view.initial(), insights_view.NowToggled)
-/// assert state.now == insights_view.NowOn
-/// assert event == None
+/// // insights_view.settled(page, state).filter is AllSessions for a gone session
 /// ```
-pub fn update(state: State, message: Message) -> #(State, Option(Event)) {
-  case message {
-    FilterChosen(filter) -> #(
-      State(..state, filter:, open_card: None, open_other: None),
-      None,
+pub fn settled(page: Page, state: State) -> State {
+  let known = known_sessions(page.plan)
+
+  // A filter that names a session the page no longer lists shows every session.
+  let filter = case state.filter {
+    AllSessions -> AllSessions
+    OneSession(session) ->
+      case list.contains(known, session) {
+        True -> state.filter
+        False -> AllSessions
+      }
+  }
+
+  // A fold of a session that is gone is forgotten.
+  let state =
+    State(
+      ..state,
+      filter:,
+      folds: set.filter(state.folds, fn(session) {
+        list.contains(known, session)
+      }),
     )
+  let drawn = drawn_cards(page, state)
+
+  State(
+    ..state,
+    open_card: case state.open_card {
+      Some(key) ->
+        case list.contains(drawn, key) {
+          True -> Some(key)
+          False -> None
+        }
+      None -> None
+    },
+    open_other: case state.open_other {
+      Some(session) ->
+        case list.contains(drawn_others(page, state), session) {
+          True -> Some(session)
+          False -> None
+        }
+      None -> None
+    },
+  )
+}
+
+/// Every session the page lists, with a card or without.
+fn known_sessions(plan: rule.Plan) -> List(String) {
+  list.append(
+    list.map(plan.cards, fn(session) { session.known.session }),
+    list.map(plan.others, fn(other) { other.known.session }),
+  )
+}
+
+/// Whether the filter shows a session.
+fn shown(filter: Filter, session: String) -> Bool {
+  case filter {
+    AllSessions -> True
+    OneSession(only) -> only == session
+  }
+}
+
+/// The cards the page draws under this filter and these folds: the cards of each
+/// shown session's groups, and those of its fold while the fold is open.
+fn drawn_cards(page: Page, state: State) -> List(rule.CardKey) {
+  list.flat_map(page.plan.cards, fn(session) {
+    let id = session.known.session
+
+    // A session the filter hides draws nothing, and one that shows no row draws
+    // no card.
+    case shown(state.filter, id), session.reading {
+      True, rule.Cards(row) -> {
+        let layout = rule.layout(row)
+        let grouped = list.flat_map(layout.blocks, fn(block) { block.cards })
+
+        // The cards of a fold are drawn only while the fold is open.
+        let folded = case set.contains(state.folds, id) {
+          True -> layout.before
+          False -> []
+        }
+
+        list.map(list.append(grouped, folded), fn(card) {
+          rule.CardKey(id, card.id)
+        })
+      }
+      True, rule.Loading
+      | True, rule.ReadFailed
+      | True, rule.NoInsights(_)
+      | False, _
+      -> []
+    }
+  })
+}
+
+/// The sessions of the row of others that the filter shows.
+fn drawn_others(page: Page, state: State) -> List(String) {
+  page.plan.others
+  |> list.map(fn(other) { other.known.session })
+  |> list.filter(shown(state.filter, _))
+}
+
+/// Where a card is on the page, whatever the filter and the folds say.
+fn placed(page: Page, key: rule.CardKey) -> Placed {
+  let found =
+    list.find(page.plan.cards, fn(session) {
+      session.known.session == key.session
+    })
+
+  // Only a session that shows its row has cards on the page.
+  case found {
+    Ok(rule.Session(reading: rule.Cards(row), ..)) -> {
+      let layout = rule.layout(row)
+      let in_group =
+        list.any(layout.blocks, fn(block) {
+          list.any(block.cards, fn(card) { card.id == key.card })
+        })
+
+      // A card is in a group, or in the fold of cards from before the mark.
+      case in_group, list.any(layout.before, fn(card) { card.id == key.card }) {
+        True, _ -> InGroup
+        False, True -> InFold
+        False, False -> Absent
+      }
+    }
+    Ok(_) | Error(Nil) -> Absent
+  }
+}
+
+/// The row and the card that a mark is for, when the card is drawn, takes marks
+/// and has a row with a view.
+fn markable(
+  page: Page,
+  state: State,
+  key: rule.CardKey,
+) -> Result(#(Row, Card), Nil) {
+  let session =
+    list.find(page.plan.cards, fn(session) {
+      session.known.session == key.session
+    })
+
+  // A mark needs a card that is drawn, whose row has a view, and that takes marks.
+  case session, list.contains(drawn_cards(page, state), key) {
+    Ok(rule.Session(reading: rule.Cards(row), ..)), True ->
+      case list.find(row.cards, fn(card) { card.id == key.card }), row.view {
+        Ok(card), view if view != "" ->
+          case rule.takes_marks(card) {
+            True -> Ok(#(row, card))
+            False -> Error(Nil)
+          }
+        _, _ -> Error(Nil)
+      }
+    _, _ -> Error(Nil)
+  }
+}
+
+// --- update -----------------------------------------------------------------
+
+/// Moves the page by one message. A mark, a filter or a fold changes this state,
+/// and the events that leave the page are typed. A confirmation returns the one
+/// event that writes, and only while it is asking, and with the list it was
+/// opened with.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let #(state, event) = insights_view.update(page, insights_view.initial(), insights_view.NowToggled)
+/// assert state.now == insights_view.NowOn
+/// ```
+pub fn update(
+  page: Page,
+  state: State,
+  message: Message,
+) -> #(State, Option(Event)) {
+  let #(next, event) = apply(page, settled(page, state), message)
+
+  #(settled(page, next), event)
+}
+
+/// One message against a state that already fits the page.
+fn apply(
+  page: Page,
+  state: State,
+  message: Message,
+) -> #(State, Option(Event)) {
+  // Each message is one thing a person can do, and the events it returns are the
+  // only things that leave the page.
+  case message {
+    FilterChosen(filter) -> #(State(..state, filter:, open_other: None), None)
     CardToggled(key) -> #(
       State(..state, open_card: toggled(state.open_card, key)),
       None,
     )
-    CardMarked(key, mark) -> #(
-      State(..state, marks: marked(state.marks, key, mark)),
-      None,
-    )
-    NowToggled -> #(State(..state, now: flipped(state.now)), None)
+    CardMarked(key, mark) -> marked(page, state, key, mark)
+    NowToggled -> {
+      let now = flipped(state.now)
+
+      #(State(..state, now:), Some(NowRemembered(now)))
+    }
     ListExpanded(WaitingList) -> #(State(..state, waiting: Every), None)
     ListExpanded(ProblemList) -> #(State(..state, problems: Every), None)
-    LineOpened(key) -> #(State(..state, open_card: Some(key)), None)
+    LineOpened(key) -> opened(page, state, key)
     OtherToggled(session) -> #(
       State(..state, open_other: toggled(state.open_other, session)),
       None,
@@ -246,7 +503,7 @@ pub fn update(state: State, message: Message) -> #(State, Option(Event)) {
       State(..state, folds: folded(state.folds, session)),
       None,
     )
-    MarkAllAsked -> #(State(..state, confirm: Asking), None)
+    MarkAllAsked -> asked(page, state)
     MarkAllCancelled -> #(State(..state, confirm: NotAsking), None)
     MarkAllConfirmed(marks) -> confirmed(state, marks)
     AskOpened(session) -> #(state, Some(AskRequested(session)))
@@ -262,15 +519,38 @@ fn toggled(open: Option(a), item: a) -> Option(a) {
   }
 }
 
-/// A mark pressed again clears it.
+/// A mark on a card that is drawn and takes marks. Pressing the mark that is held,
+/// whether it was set here or came from the daemon, clears it. A card that is
+/// gone, takes no marks or has no view changes nothing and sends nothing.
 fn marked(
-  marks: Dict(rule.CardKey, Option(LineMark)),
+  page: Page,
+  state: State,
   key: rule.CardKey,
   mark: LineMark,
-) -> Dict(rule.CardKey, Option(LineMark)) {
-  case dict.get(marks, key) {
-    Ok(Some(held)) if held == mark -> dict.insert(marks, key, None)
-    Ok(_) | Error(Nil) -> dict.insert(marks, key, Some(mark))
+) -> #(State, Option(Event)) {
+  // A card that cannot be marked changes nothing.
+  case markable(page, state, key) {
+    Error(Nil) -> #(state, None)
+    Ok(#(row, card)) -> {
+      // The held mark pressed again is a clear, and any other press sets it.
+      let next = case mark_of(state, key, card.mark) == Some(mark) {
+        True -> None
+        False -> Some(mark)
+      }
+
+      let change =
+        MarkChange(
+          session: key.session,
+          card: key.card,
+          view: row.view,
+          mark: next,
+        )
+
+      #(
+        State(..state, marks: dict.insert(state.marks, key, next)),
+        Some(CardMarkChanged(change)),
+      )
+    }
   }
 }
 
@@ -282,6 +562,26 @@ fn flipped(now: Now) -> Now {
   }
 }
 
+/// Opens a card from an Open now line, and opens its fold first when it is in one.
+fn opened(
+  page: Page,
+  state: State,
+  key: rule.CardKey,
+) -> #(State, Option(Event)) {
+  case placed(page, key) {
+    InGroup -> #(State(..state, open_card: Some(key)), None)
+    InFold -> #(
+      State(
+        ..state,
+        open_card: Some(key),
+        folds: set.insert(state.folds, key.session),
+      ),
+      None,
+    )
+    Absent -> #(state, None)
+  }
+}
+
 /// A fold's other state.
 fn folded(folds: Set(String), session: String) -> Set(String) {
   case set.contains(folds, session) {
@@ -290,19 +590,44 @@ fn folded(folds: Set(String), session: String) -> Set(String) {
   }
 }
 
-/// A confirmation that was asked for sends the marks it was given, once.
+/// Opens the confirmation with the list the page offers now. When no session can
+/// be marked there is nothing to confirm.
+fn asked(page: Page, state: State) -> #(State, Option(Event)) {
+  let offered = rule.confirmation(page.plan)
+
+  // With no session to mark, the confirmation does not open.
+  case offered.marks {
+    [] -> #(state, None)
+    [_, ..] -> #(State(..state, confirm: Asking(offered)), None)
+  }
+}
+
+/// A confirmation that was asked for sends the marks it was opened with, once.
+/// The buttons carry the list they were drawn with, and a list that is not the
+/// one held sends nothing.
 fn confirmed(
   state: State,
   marks: List(rule.Marking),
 ) -> #(State, Option(Event)) {
   case state.confirm {
-    Asking -> #(State(..state, confirm: NotAsking), Some(CaughtUp(marks)))
+    Asking(offered) ->
+      case offered.marks == marks {
+        True -> #(
+          State(..state, confirm: NotAsking),
+          Some(CaughtUp(offered.marks)),
+        )
+        False -> #(state, None)
+      }
     NotAsking -> #(state, None)
   }
 }
 
-/// What a key press does on a focused card: U, N and W mark it, unless a
-/// modifier is held or the press is in a text field.
+// --- keys -------------------------------------------------------------------
+
+/// What a key press does on a focused card: U, N and W mark it, unless a modifier
+/// is held, the key is repeating or the press is in a text field. Caps Lock is
+/// not a modifier, so a capital letter marks. Return and Space need no code: they
+/// press the card's own button.
 ///
 /// ## Examples
 ///
@@ -312,7 +637,7 @@ fn confirmed(
 /// ```
 pub fn key_message(key: rule.CardKey, press: Press) -> Option(Message) {
   case press.modifier, press.target {
-    Modified, _ | _, InText -> None
+    Modified, _ | Repeating, _ | NoModifier, InText -> None
     NoModifier, NotText ->
       case string_lower(press.key) {
         "u" -> Some(CardMarked(key, insights_feed.Useful))
@@ -333,6 +658,67 @@ fn string_lower(key: String) -> String {
   }
 }
 
+/// Reads a key press into a message for a card. The key is required. Each flag
+/// and the target are read when they are there and are not held when they are
+/// missing or null, and a value of another type is a refusal. A press that marks
+/// nothing is a failure, so the event is dropped.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // decode.run(payload, insights_view.key_decoder(key)) is Ok(CardMarked(..)) for "u"
+/// ```
+pub fn key_decoder(key: rule.CardKey) -> decode.Decoder(Message) {
+  use pressed <- decode.field("key", decode.string)
+  use shift <- flag("shiftKey")
+  use ctrl <- flag("ctrlKey")
+  use alt <- flag("altKey")
+  use meta <- flag("metaKey")
+  use repeat <- flag("repeat")
+  use tag <- decode.optional_field(
+    "target",
+    "",
+    decode.at(["tagName"], decode.string),
+  )
+
+  let press =
+    Press(
+      key: pressed,
+      modifier: case shift || ctrl || alt || meta, repeat {
+        True, _ -> Modified
+        False, True -> Repeating
+        False, False -> NoModifier
+      },
+      target: case tag {
+        "INPUT" | "TEXTAREA" | "SELECT" -> InText
+        _ -> NotText
+      },
+    )
+
+  // A key that marks nothing is dropped, so the event is not sent at all.
+  case key_message(key, press) {
+    Some(message) -> decode.success(message)
+    None -> decode.failure(NowToggled, "a key that marks nothing")
+  }
+}
+
+/// A flag of the event that is false when it is missing or null.
+fn flag(
+  name: String,
+  next: fn(Bool) -> decode.Decoder(a),
+) -> decode.Decoder(a) {
+  use held <- decode.optional_field(name, None, decode.optional(decode.bool))
+
+  next(option.unwrap(held, False))
+}
+
+/// The key handler of a card that takes marks: U, N and W, from the key and the
+/// properties the press needs to be told from typing.
+fn keys(key: rule.CardKey) -> Attribute(Message) {
+  event.on("keydown", key_decoder(key))
+  |> server_component.include(key_fields)
+}
+
 // --- the page ---------------------------------------------------------------
 
 /// The page.
@@ -343,8 +729,10 @@ fn string_lower(key: String) -> String {
 /// // insights_view.view(Page(plan, dict.new()), insights_view.initial())
 /// ```
 pub fn view(page: Page, state: State) -> Element(Message) {
+  let state = settled(page, state)
   let plan = page.plan
   let strip = rule.strip(plan)
+  let confirmation = rule.confirmation(plan)
 
   html.section(
     [
@@ -352,9 +740,9 @@ pub fn view(page: Page, state: State) -> Element(Message) {
       attribute.attribute("aria-labelledby", "insights-title"),
     ],
     [
-      header(plan, state, rule.strip_count(strip)),
+      header(plan, state, rule.strip_count(strip), confirmation.marks),
       strip_view(strip, state),
-      confirmation(plan, state),
+      confirm_view(state),
       cards(page, state),
       others(plan, state),
       empty(plan),
@@ -362,34 +750,71 @@ pub fn view(page: Page, state: State) -> Element(Message) {
   )
 }
 
-/// The title, what was not counted, and the controls.
-fn header(plan: rule.Plan, state: State, lines: Int) -> Element(Message) {
+/// The title, what was not counted, and the controls: the filter on the left,
+/// Open now and "Mark all caught up" on the right.
+fn header(
+  plan: rule.Plan,
+  state: State,
+  lines: Int,
+  marks: List(rule.Marking),
+) -> Element(Message) {
   html.header([attribute.class("insights-head")], [
     html.h1([attribute.id("insights-title")], [
-      html.text(rule.title_words(plan.title)),
+      html.text(rule.title_words_at(plan.title, state.clock)),
     ]),
     html.p([attribute.class("insights-sub")], [
-      html.text(counted_words(plan.not_counted, plan.unloaded)),
+      html.text(counted_words(plan)),
     ]),
     html.div([attribute.class("insights-tools")], [
       filter(plan, state),
-      html.button(
-        [
-          attribute.class("insights-now"),
-          attribute.type_("button"),
-          pressed(case state.now {
-            NowOn -> Chosen
-            NowOff -> Unchosen
-          }),
-          event.on_click(NowToggled),
-        ],
-        [
-          html.text("Open now "),
-          html.span([attribute.class("insights-count")], [
-            html.text(int.to_string(lines)),
-          ]),
-        ],
-      ),
+      html.div([attribute.class("insights-main-controls")], [
+        html.button(
+          [
+            attribute.class("insights-now"),
+            attribute.type_("button"),
+            pressed(case state.now {
+              NowOn -> Chosen
+              NowOff -> Unchosen
+            }),
+            event.on_click(NowToggled),
+          ],
+          [
+            html.text("Open now "),
+            html.span([attribute.class("insights-count")], [
+              html.text(int.to_string(lines)),
+            ]),
+          ],
+        ),
+        mark_all(marks),
+      ]),
+    ]),
+  ])
+}
+
+/// "Mark all caught up", the page's main button. When no session can be marked it
+/// is disabled, and a line beside it says why.
+fn mark_all(marks: List(rule.Marking)) -> Element(Message) {
+  case marks {
+    [] ->
+      html.span([attribute.class("insights-markall-group")], [
+        html.button(
+          [
+            attribute.class("insights-markall"),
+            attribute.type_("button"),
+            attribute.disabled(True),
+            attribute.attribute("aria-describedby", "insights-markall-why"),
+          ],
+          [html.text("Mark all caught up")],
+        ),
+        html.span(
+          [
+            attribute.class("insights-note"),
+            attribute.id("insights-markall-why"),
+          ],
+          [html.text("No session can be marked now.")],
+        ),
+      ])
+    [_, ..] ->
       html.button(
         [
           attribute.class("insights-markall"),
@@ -397,15 +822,15 @@ fn header(plan: rule.Plan, state: State, lines: Int) -> Element(Message) {
           event.on_click(MarkAllAsked),
         ],
         [html.text("Mark all caught up")],
-      ),
-    ]),
-  ])
+      )
+  }
 }
 
-/// What was not counted and what is still loading, as one quiet line.
-fn counted_words(not_counted: Int, unloaded: Int) -> String {
+/// What was not counted, what has no known count and what is still loading, as
+/// one quiet line.
+fn counted_words(plan: rule.Plan) -> String {
   // Nothing is said when every session was counted.
-  let counted = case not_counted {
+  let counted = case plan.not_counted {
     0 -> ""
     1 -> "1 session was not counted because it has no mark. "
     count ->
@@ -413,61 +838,114 @@ fn counted_words(not_counted: Int, unloaded: Int) -> String {
       <> " sessions were not counted because they have no mark. "
   }
 
+  // Nothing is said when every session with a mark has a count.
+  let unknown = case plan.count_unknown {
+    0 -> ""
+    1 -> "1 session's new count is not known. "
+    count -> int.to_string(count) <> " sessions' new counts are not known. "
+  }
+
   // Nothing is said when every session has loaded.
-  let loading = case unloaded {
+  let loading = case plan.unloaded {
     0 -> ""
     1 -> "1 session is still loading."
     count -> int.to_string(count) <> " sessions are still loading."
   }
 
-  counted <> loading
+  counted <> unknown <> loading
 }
 
-/// The filter: "All sessions" first, then every session, cards and others.
-fn filter(plan: rule.Plan, state: State) -> Element(Message) {
+/// The choices of the filter: "All sessions" first, then every session, cards and
+/// others.
+fn choices(plan: rule.Plan) -> List(Choice) {
   let known =
     list.append(
       list.map(plan.cards, fn(session) { session.known }),
       list.map(plan.others, fn(other) { other.known }),
     )
 
-  html.div(
-    [
-      attribute.class("insights-filter"),
-      attribute.attribute("role", "group"),
-      attribute.attribute("aria-label", "Filter by session"),
-    ],
-    [
-      filter_button(
-        "All sessions",
-        AllSessions,
-        mood(state.filter, AllSessions),
-      ),
-      ..list.map(known, fn(known) {
-        filter_button(
-          session_brief.untrusted_text(known.name),
-          OneSession(known.session),
-          mood(state.filter, OneSession(known.session)),
+  [
+    Choice(filter: AllSessions, key: "all", words: "All sessions"),
+    ..list.map(known, fn(known) {
+      Choice(
+        filter: OneSession(known.session),
+        key: known.session,
+        words: session_brief.untrusted_text(known.name),
+      )
+    })
+  ]
+}
+
+/// The filter: a row of buttons, and on a phone a labelled menu. Both are drawn
+/// and the stylesheet shows the one that fits.
+fn filter(plan: rule.Plan, state: State) -> Element(Message) {
+  let all = choices(plan)
+
+  html.div([attribute.class("insights-filters")], [
+    keyed.div(
+      [
+        attribute.class("insights-filter"),
+        attribute.attribute("role", "group"),
+        attribute.attribute("aria-label", "Filter by session"),
+      ],
+      list.map(all, fn(choice) {
+        #(
+          "filter/" <> choice.key,
+          filter_button(choice, mood(state.filter, choice.filter)),
         )
-      })
-    ],
-  )
+      }),
+    ),
+    html.div([attribute.class("insights-filter-menu")], [
+      html.label([attribute.for("insights-filter-menu")], [
+        html.text("Show session"),
+      ]),
+      keyed.element(
+        "select",
+        [
+          attribute.id("insights-filter-menu"),
+          event.on_change(fn(value) { FilterChosen(pick(all, value)) })
+            |> server_component.include(["target.value"]),
+        ],
+        list.index_map(all, fn(choice, index) {
+          #(
+            "option/" <> choice.key,
+            html.option(
+              [
+                attribute.value(int.to_string(index)),
+                attribute.selected(state.filter == choice.filter),
+              ],
+              choice.words,
+            ),
+          )
+        }),
+      ),
+    ]),
+  ])
+}
+
+/// The filter a menu value names: the position of a choice, or every session when
+/// the value names none.
+fn pick(all: List(Choice), value: String) -> Filter {
+  case int.parse(value) {
+    Ok(index) ->
+      case list.first(list.drop(all, index)) {
+        Ok(choice) -> choice.filter
+        Error(Nil) -> AllSessions
+      }
+    Error(Nil) -> AllSessions
+  }
 }
 
 /// One filter button.
-fn filter_button(
-  words: String,
-  filter: Filter,
-  state: Mood,
-) -> Element(Message) {
+fn filter_button(choice: Choice, state: Mood) -> Element(Message) {
   html.button(
     [
       attribute.class("insights-filter-button"),
       attribute.type_("button"),
       pressed(state),
-      event.on_click(FilterChosen(filter)),
+      event.on_click(FilterChosen(choice.filter)),
     ],
-    [html.text(words)],
+    [html.text(choice.words)],
   )
 }
 
@@ -495,17 +973,10 @@ fn expanded(state: Mood) -> Attribute(Message) {
   })
 }
 
-/// Whether the filter shows a session.
-fn shown(filter: Filter, session: String) -> Bool {
-  case filter {
-    AllSessions -> True
-    OneSession(only) -> only == session
-  }
-}
-
 // --- Open now ---------------------------------------------------------------
 
-/// The strip, only when it is on and no filter is chosen.
+/// The strip, only when it is on and no filter is chosen. Its three lists sit
+/// side by side when they fit.
 fn strip_view(strip: rule.Strip, state: State) -> Element(Message) {
   case state.now, state.filter {
     NowOn, AllSessions ->
@@ -514,23 +985,30 @@ fn strip_view(strip: rule.Strip, state: State) -> Element(Message) {
           attribute.class("insights-strip"),
           attribute.attribute("aria-label", "Open now"),
         ],
-        list.flatten([
-          [html.h2([], [html.text("Open now")])],
-          records_list(strip.records),
-          lines_list(
-            "May be waiting on you",
-            strip.waiting,
-            state.waiting,
-            WaitingList,
-          ),
-          lines_list(
-            "Open blockers and caveats",
-            strip.problems,
-            state.problems,
-            ProblemList,
+        [
+          html.h2([], [html.text("Open now")]),
+          html.div(
+            [attribute.class("insights-strip-lists")],
+            list.flatten([
+              records_list(strip.records),
+              lines_list(
+                "May be waiting on you",
+                ", may be waiting on you",
+                strip.waiting,
+                state.waiting,
+                WaitingList,
+              ),
+              lines_list(
+                "Open blockers and caveats",
+                ", open blockers and caveats",
+                strip.problems,
+                state.problems,
+                ProblemList,
+              ),
+            ]),
           ),
           left_out_note(strip.left_out),
-        ]),
+        ],
       )
     NowOff, _ | NowOn, OneSession(_) -> element.none()
   }
@@ -541,11 +1019,18 @@ fn records_list(records: List(rule.RecordLine)) -> List(Element(Message)) {
   case records {
     [] -> []
     _ -> [
-      html.h3([], [html.text("Needs you")]),
-      html.ul(
-        [attribute.class("insights-list")],
-        list.map(records, record_line),
-      ),
+      html.div([attribute.class("insights-strip-list")], [
+        html.h3([], [html.text("Loom's records")]),
+        keyed.ul(
+          [attribute.class("insights-list")],
+          list.index_map(records, fn(line, index) {
+            #(
+              "record/" <> line.session <> "/" <> int.to_string(index),
+              record_line(line),
+            )
+          }),
+        ),
+      ]),
     ]
   }
 }
@@ -595,9 +1080,11 @@ fn plural(count: Int, one: String, many: String) -> String {
   }
 }
 
-/// A model-written list: three lines, then "Show all".
+/// A model-written list: three lines, then "Show all". The button's name says
+/// which list it opens, so two of them are never named alike.
 fn lines_list(
   title: String,
+  spoken: String,
   lines: List(rule.Line),
   shown: Shown,
   which: Which,
@@ -612,37 +1099,43 @@ fn lines_list(
         Every -> lines
       }
 
-      let more = show_all(lines, cut, which)
-
       [
-        html.h3([], [html.text(title)]),
-        html.ul(
-          [attribute.class("insights-list")],
-          list.map(cut, fn(line) {
-            html.li([], [
-              html.button(
-                [
-                  attribute.class("insights-line"),
-                  attribute.type_("button"),
-                  event.on_click(LineOpened(line.key)),
-                ],
-                [
-                  html.text(
-                    session_brief.untrusted_text(line.session)
-                    <> ": "
-                    <> kind_words(line.kind)
-                    <> ", "
-                    <> session_brief.untrusted_text(line.words),
-                  ),
-                ],
-              ),
-            ])
-          }),
-        ),
-        ..more
+        html.div([attribute.class("insights-strip-list")], [
+          html.h3([], [html.text(title)]),
+          keyed.ul(
+            [attribute.class("insights-list")],
+            list.map(cut, fn(line) {
+              #(
+                "line/" <> line.key.session <> "/" <> line.key.card,
+                html.li([], [line_button(line)]),
+              )
+            }),
+          ),
+          show_all(lines, cut, spoken, which),
+        ]),
       ]
     }
   }
+}
+
+/// One line of a model-written list. Pressing it opens its card.
+fn line_button(line: rule.Line) -> Element(Message) {
+  html.button(
+    [
+      attribute.class("insights-line"),
+      attribute.type_("button"),
+      event.on_click(LineOpened(line.key)),
+    ],
+    [
+      html.text(
+        session_brief.untrusted_text(line.session)
+        <> ": "
+        <> rule.kind_words(line.kind)
+        <> ", "
+        <> session_brief.untrusted_text(line.words),
+      ),
+    ],
+  )
 }
 
 /// The "Show all" button of a list that has more lines than it shows, and
@@ -650,59 +1143,57 @@ fn lines_list(
 fn show_all(
   lines: List(rule.Line),
   cut: List(rule.Line),
+  spoken: String,
   which: Which,
-) -> List(Element(Message)) {
+) -> Element(Message) {
   // The button is offered only while some line is still cut.
   case list.length(lines) > list.length(cut) {
-    True -> [
+    True ->
       html.button(
         [
           attribute.class("insights-showall"),
           attribute.type_("button"),
           event.on_click(ListExpanded(which)),
         ],
-        [html.text("Show all")],
-      ),
-    ]
-    False -> []
+        [
+          html.text("Show all"),
+          html.span([attribute.class("insights-sr")], [html.text(spoken)]),
+        ],
+      )
+    False -> element.none()
   }
 }
 
 /// How many open problems the replies left out.
-fn left_out_note(count: Int) -> List(Element(Message)) {
+fn left_out_note(count: Int) -> Element(Message) {
   case count {
-    0 -> []
-    1 -> [
+    0 -> element.none()
+    1 ->
       html.p([attribute.class("insights-note")], [
-        html.text("1 open problem was left out of the cards read so far."),
-      ]),
-    ]
-    _ -> [
+        html.text("1 open problem was left out."),
+      ])
+    _ ->
       html.p([attribute.class("insights-note")], [
-        html.text(
-          int.to_string(count)
-          <> " open problems were left out of the cards read so far.",
-        ),
-      ]),
-    ]
+        html.text(int.to_string(count) <> " open problems were left out."),
+      ])
   }
 }
 
 // --- Mark all caught up -----------------------------------------------------
 
 /// The confirmation: each session and the point it would be marked up to, and
-/// each skipped session with its reason. It never depends on the filter.
-fn confirmation(plan: rule.Plan, state: State) -> Element(Message) {
+/// each skipped session with its reason, as they were when it opened. It never
+/// depends on the filter.
+fn confirm_view(state: State) -> Element(Message) {
   // The confirmation is drawn only while the reader has asked for it.
   case state.confirm {
     NotAsking -> element.none()
-    Asking -> {
-      let found = rule.confirmation(plan)
-
+    Asking(offered) ->
       html.div(
         [
           attribute.class("insights-confirm"),
           attribute.attribute("role", "dialog"),
+          attribute.attribute("aria-modal", "true"),
           attribute.attribute("aria-labelledby", "insights-confirm-title"),
         ],
         [
@@ -714,23 +1205,25 @@ fn confirmation(plan: rule.Plan, state: State) -> Element(Message) {
               "Each session below is marked as caught up to the point shown. A skipped session is not changed.",
             ),
           ]),
-          html.ul(
+          keyed.ul(
             [attribute.class("insights-list")],
-            list.map(found.marks, fn(marking) {
-              html.li([], [
-                html.text(
-                  session_brief.untrusted_text(marking.name)
-                  <> ": up to "
-                  <> rule.utc_words(marking.mark_to.at),
-                ),
-              ])
+            list.map(offered.marks, fn(marking) {
+              #(
+                "mark/" <> marking.session,
+                html.li([], [
+                  html.text(
+                    session_brief.untrusted_text(marking.name)
+                    <> ": up to "
+                    <> rule.clock_words(state.clock, marking.mark_to.at),
+                  ),
+                ]),
+              )
             }),
           ),
-          skipped_list(found.skipped),
-          confirm_buttons(found),
+          skipped_list(offered.skipped),
+          confirm_buttons(offered),
         ],
       )
-    }
   }
 }
 
@@ -741,38 +1234,34 @@ fn skipped_list(skipped: List(rule.Skipped)) -> Element(Message) {
     _ ->
       html.div([], [
         html.h3([], [html.text("Skipped")]),
-        html.ul(
+        keyed.ul(
           [attribute.class("insights-list")],
           list.map(skipped, fn(one) {
-            html.li([], [
-              html.text(
-                session_brief.untrusted_text(one.name) <> ": " <> one.reason,
-              ),
-            ])
+            #(
+              "skip/" <> one.session,
+              html.li([], [
+                html.text(
+                  session_brief.untrusted_text(one.name) <> ": " <> one.reason,
+                ),
+              ]),
+            )
           }),
         ),
       ])
   }
 }
 
-/// Confirm and Cancel. Confirm is drawn only when some session can be marked.
-fn confirm_buttons(found: rule.Confirmation) -> Element(Message) {
-  // With nothing to mark, the page says so and offers no button that sends.
-  let confirm = case found.marks {
-    [] -> html.p([], [html.text("No session can be marked now.")])
-    marks ->
-      html.button(
-        [
-          attribute.class("insights-confirm-yes"),
-          attribute.type_("button"),
-          event.on_click(MarkAllConfirmed(marks)),
-        ],
-        [html.text("Mark these caught up")],
-      )
-  }
-
+/// Confirm and Cancel. Confirm sends the list the dialog was drawn with.
+fn confirm_buttons(offered: rule.Confirmation) -> Element(Message) {
   html.div([attribute.class("insights-actions")], [
-    confirm,
+    html.button(
+      [
+        attribute.class("insights-confirm-yes"),
+        attribute.type_("button"),
+        event.on_click(MarkAllConfirmed(offered.marks)),
+      ],
+      [html.text("Mark these caught up")],
+    ),
     html.button(
       [
         attribute.class("insights-confirm-no"),
@@ -786,103 +1275,161 @@ fn confirm_buttons(found: rule.Confirmation) -> Element(Message) {
 
 // --- the cards --------------------------------------------------------------
 
-/// The grid of session cards the filter shows.
+/// The columns of session cards the filter shows. A card is keyed by its session.
 fn cards(page: Page, state: State) -> Element(Message) {
   let drawn =
     list.filter(page.plan.cards, fn(session) {
       shown(state.filter, session.known.session)
     })
 
-  html.div(
+  keyed.div(
     [attribute.class("insights-grid")],
-    list.map(drawn, fn(session) { session_card(page, state, session) }),
+    list.map(drawn, fn(session) {
+      #("session/" <> session.known.session, session_card(page, state, session))
+    }),
   )
 }
 
-/// One session's card.
+/// One session's card: one tinted card, with a hairline between its sections.
 fn session_card(
   page: Page,
   state: State,
   session: rule.Session,
 ) -> Element(Message) {
   html.article([attribute.class("insights-session")], [
-    session_head(session),
+    session_head(state, session),
     needs_view(session),
+    stopped_view(session),
     reading_view(page, state, session),
   ])
 }
 
-/// The session's name, workspace, state, what its cards cover and its new count.
-fn session_head(session: rule.Session) -> Element(Message) {
+/// The session's state marker and name with the number of new cards, then its
+/// workspace, state, coverage and newer records, then its reasons.
+fn session_head(state: State, session: rule.Session) -> Element(Message) {
   let known = session.known
 
   html.header([attribute.class("insights-session-head")], [
-    html.h2([], [html.text(session_brief.untrusted_text(known.name))]),
+    html.div([attribute.class("insights-session-title")], [
+      marker(session.needs.run),
+      html.h2([], [html.text(session_brief.untrusted_text(known.name))]),
+      count_view(session),
+    ]),
     html.p([attribute.class("insights-meta")], [
       html.text(
-        session_brief.untrusted_text(known.workspace)
-        <> " · "
-        <> rule.run_words(session.needs.run),
+        string_join(
+          list.flatten([
+            [
+              session_brief.untrusted_text(known.workspace),
+              rule.run_words(session.needs.run),
+            ],
+            coverage(state, session.facts),
+          ]),
+        ),
       ),
     ]),
-    head_line(session.head, rule.needs_words(session.needs)),
+    notes_view(session),
   ])
 }
 
-/// What a head says: when its cards cover to, how many records are newer, and
-/// the new count. A session with no mark says "Not caught up yet" and never 0.
-fn head_line(
-  head: Option(insights_feed.Head),
-  needs: Option(String),
-) -> Element(Message) {
-  // A session with no head has nothing to say about what its cards cover.
-  let words = case head {
-    Some(head) ->
-      list.filter_map(
-        [
-          option.to_result(rule.covers_words(head), Nil),
-          option.to_result(rule.newer_words(head), Nil),
-          Ok(rule.new_words(head)),
-        ],
-        fn(found) { found },
-      )
-    None -> []
-  }
+/// Words joined by a middle dot.
+fn string_join(parts: List(String)) -> String {
+  list.fold(parts, "", fn(all, part) {
+    case all {
+      "" -> part
+      _ -> all <> " · " <> part
+    }
+  })
+}
 
-  html.p(
-    [attribute.class("insights-lines")],
-    list.map(
-      list.append(words, case needs {
-        Some(words) -> [words]
-        None -> []
-      }),
-      fn(part) {
-        html.span([attribute.class("insights-fact")], [html.text(part)])
-      },
-    ),
+/// What the head says of its coverage: when its cards cover to and how many
+/// records are newer. A session that is off or not read, and has no cards, says
+/// neither.
+fn coverage(state: State, facts: rule.Facts) -> List(String) {
+  case facts.head, facts.cards {
+    Some(head), rule.HasCards ->
+      option.values([
+        rule.covers_words_at(head, state.clock),
+        rule.newer_words(head),
+      ])
+    Some(_), rule.NoCards | None, _ -> []
+  }
+}
+
+/// The state marker: a shape for each state, with the state's name for a screen
+/// reader, so the state is never shown by colour alone.
+fn marker(run: rule.Run) -> Element(Message) {
+  html.span(
+    [
+      attribute.class("insights-marker"),
+      marker_class(run),
+      attribute.attribute("role", "img"),
+      attribute.attribute("aria-label", rule.run_words(run)),
+    ],
+    [],
   )
 }
 
+/// The class of a state marker's shape.
+fn marker_class(run: rule.Run) -> Attribute(Message) {
+  case run {
+    rule.Running -> attribute.class("insights-marker-running")
+    rule.Idle -> attribute.class("insights-marker-idle")
+    rule.Stopped -> attribute.class("insights-marker-stopped")
+    rule.Saved -> attribute.class("insights-marker-saved")
+  }
+}
+
+/// The number of new cards, or what says there is none to give. A session that
+/// is off or not read and has no cards shows neither: only its reason.
+fn count_view(session: rule.Session) -> Element(Message) {
+  case session.facts.cards, session.facts.status {
+    rule.NoCards, insights_feed.Off | rule.NoCards, insights_feed.NotRead ->
+      element.none()
+    _, _ ->
+      html.span([attribute.class("insights-new-count")], [
+        html.text(rule.count_words(session.facts)),
+      ])
+  }
+}
+
+/// The reasons a card says: its status, unread cards, a read that did not
+/// finish, and needs that were not checked.
+fn notes_view(session: rule.Session) -> Element(Message) {
+  let words =
+    list.append(
+      list.map(session.notes, rule.reason_words),
+      option.values([rule.needs_words(session.needs)]),
+    )
+
+  // A card with nothing to say about itself draws no list.
+  case words {
+    [] -> element.none()
+    _ ->
+      html.ul(
+        [attribute.class("insights-reasons")],
+        list.map(words, fn(word) { html.li([], [html.text(word)]) }),
+      )
+  }
+}
+
 /// What needs the reader, from Loom's own records: asks as text with a link,
-/// approvals and stuck strands with a link, and a stopped run.
+/// approvals and stuck strands with a link. It is its own section, and a session
+/// that needs nothing draws none.
 fn needs_view(session: rule.Session) -> Element(Message) {
   let needs = session.needs
   let id = session.known.session
   let pieces =
     list.flatten([
       list.map(needs.asks, fn(ask) { ask_view(id, ask) }),
-      count_view(needs.approvals, "approval is", "approvals are", "waiting", id),
-      count_view(needs.stuck, "strand is", "strands are", "stuck", id),
-      case needs.run {
-        rule.Stopped -> [
-          html.div([attribute.class("insights-need")], [
-            html.h3([], [html.text("Stopped")]),
-            html.p([], [html.text(rule.stopped_words)]),
-            link("Open the session", SessionOpened(id)),
-          ]),
-        ]
-        rule.Running | rule.Idle | rule.Saved -> []
-      },
+      count_view_of(
+        needs.approvals,
+        "approval is",
+        "approvals are",
+        "waiting",
+        id,
+      ),
+      count_view_of(needs.stuck, "strand is", "strands are", "stuck", id),
     ])
 
   // A session that needs nothing draws no section, so nothing says it needs
@@ -895,41 +1442,89 @@ fn needs_view(session: rule.Session) -> Element(Message) {
           attribute.class("insights-needs"),
           attribute.attribute("aria-label", "Needs you"),
         ],
-        [html.h3([], [html.text("Needs you")]), ..pieces],
+        [
+          html.span([attribute.class("insights-tag")], [
+            html.text("Needs you"),
+          ]),
+          ..pieces
+        ],
       )
   }
 }
 
-/// An open ask. Its options are plain text, never buttons, because the feed
-/// decides nothing.
+/// The stopped run, in its own section with its own label. It says only that the
+/// last run failed.
+fn stopped_view(session: rule.Session) -> Element(Message) {
+  case session.needs.run {
+    rule.Stopped ->
+      html.section(
+        [
+          attribute.class("insights-stopped"),
+          attribute.attribute("aria-label", "Stopped"),
+        ],
+        [
+          html.span([attribute.class("insights-tag")], [html.text("Stopped")]),
+          html.div([attribute.class("insights-need")], [
+            html.p([], [html.text(rule.stopped_words)]),
+            link("Open the session", SessionOpened(session.known.session)),
+          ]),
+        ],
+      )
+    rule.Running | rule.Idle | rule.Saved -> element.none()
+  }
+}
+
+/// An open ask. Its options are plain text side by side, never buttons, because
+/// the feed decides nothing, and the recommended one says so.
 fn ask_view(session: String, ask: rule.Ask) -> Element(Message) {
   html.div([attribute.class("insights-need")], [
     html.p([attribute.class("insights-ask")], [
       html.text(session_brief.untrusted_text(ask.head)),
     ]),
-    case ask.options {
-      [] -> element.none()
-      options ->
-        html.ul(
-          [attribute.class("insights-options")],
-          list.map(options, fn(option) {
-            html.li([], [html.text(session_brief.untrusted_text(option))])
-          }),
-        )
-    },
-    case ask.recommended {
-      Some(words) ->
-        html.p([attribute.class("insights-note")], [
-          html.text("Recommended: " <> session_brief.untrusted_text(words)),
-        ])
-      None -> element.none()
-    },
+    options_view(ask),
     link("Open the ask", AskOpened(session)),
   ])
 }
 
+/// The options of an ask. The recommended one says so beside it, and one that is
+/// not among the options is listed as well.
+fn options_view(ask: rule.Ask) -> Element(Message) {
+  let words = list.map(ask.options, session_brief.untrusted_text)
+  let recommended = option.map(ask.recommended, session_brief.untrusted_text)
+
+  // A recommended option that is not among the options is listed after them.
+  let all = case recommended {
+    Some(found) ->
+      case list.contains(words, found) {
+        True -> words
+        False -> list.append(words, [found])
+      }
+    None -> words
+  }
+
+  // An ask with no option draws no list.
+  case all {
+    [] -> element.none()
+    _ ->
+      html.ul(
+        [attribute.class("insights-options")],
+        list.map(all, fn(one) {
+          html.li([], case Some(one) == recommended {
+            True -> [
+              html.text(one),
+              html.span([attribute.class("insights-rec")], [
+                html.text(" recommended"),
+              ]),
+            ]
+            False -> [html.text(one)]
+          })
+        }),
+      )
+  }
+}
+
 /// A count of approvals or stuck strands, with its link, or nothing for none.
-fn count_view(
+fn count_view_of(
   count: Int,
   one: String,
   many: String,
@@ -959,7 +1554,8 @@ fn link(words: String, message: Message) -> Element(Message) {
   )
 }
 
-/// What a card's row holds.
+/// What a card's row holds. The reasons a card could not show its cards are in its
+/// head, so a read that failed or insights that are off draw nothing here.
 fn reading_view(
   page: Page,
   state: State,
@@ -971,18 +1567,11 @@ fn reading_view(
       html.p([attribute.class("insights-note")], [
         html.text("The cards are loading."),
       ])
-    rule.ReadFailed ->
-      html.p([attribute.class("insights-note")], [
-        html.text("The cards could not be read."),
-      ])
-    rule.NoInsights(reason) ->
-      html.p([attribute.class("insights-note")], [
-        html.text(rule.reason_words(reason)),
-      ])
+    rule.ReadFailed | rule.NoInsights(_) -> element.none()
   }
 }
 
-/// A row's groups, its note if it lost something, and its fold.
+/// A row's groups and its fold, in one keyed list.
 fn row_view(
   page: Page,
   state: State,
@@ -990,22 +1579,23 @@ fn row_view(
   row: Row,
 ) -> Element(Message) {
   let layout = rule.layout(row)
+  let groups =
+    list.map(layout.blocks, fn(block) {
+      #(
+        "group/" <> rule.group_word(block.key),
+        block_view(page, state, session, row, block),
+      )
+    })
 
-  html.div([attribute.class("insights-row")], [
-    case row.completeness {
-      insights_feed.Complete -> element.none()
-      insights_feed.Incomplete ->
-        html.p([attribute.class("insights-note")], [
-          html.text("Some cards could not be read."),
-        ])
-    },
-    ..list.append(
-      list.map(layout.blocks, fn(block) {
-        block_view(page, state, session, row, block)
-      }),
-      [fold_view(page, state, session, row, layout.before)],
-    )
-  ])
+  // A row with nothing from before the mark has no fold.
+  let fold = case layout.before {
+    [] -> []
+    before -> [
+      #("fold/" <> session, fold_view(page, state, session, row, before)),
+    ]
+  }
+
+  keyed.div([attribute.class("insights-row")], list.append(groups, fold))
 }
 
 /// One group: its title, its cards and how many it lost to fit.
@@ -1018,12 +1608,7 @@ fn block_view(
 ) -> Element(Message) {
   html.section([attribute.class("insights-group")], [
     html.h3([], [html.text(block.title)]),
-    html.ul(
-      [attribute.class("insights-cards")],
-      list.map(block.cards, fn(one) {
-        html.li([], [card_view(page, state, session, row, one)])
-      }),
-    ),
+    card_list(page, state, session, row, block.cards),
     case block.left {
       Some(left) ->
         html.p([attribute.class("insights-note")], [
@@ -1034,7 +1619,27 @@ fn block_view(
   ])
 }
 
-/// The fold of cards from before the reader's mark. It is closed until pressed.
+/// A keyed list of cards. Each card is keyed by its session and its id.
+fn card_list(
+  page: Page,
+  state: State,
+  session: String,
+  row: Row,
+  cards: List(Card),
+) -> Element(Message) {
+  keyed.ul(
+    [attribute.class("insights-cards")],
+    list.map(cards, fn(one) {
+      #(
+        "card/" <> session <> "/" <> one.id,
+        html.li([], [card_view(page, state, session, row, one)]),
+      )
+    }),
+  )
+}
+
+/// The fold of cards from before the reader's mark. It is closed until pressed,
+/// and says how many items it holds and when the newest was.
 fn fold_view(
   page: Page,
   state: State,
@@ -1042,42 +1647,37 @@ fn fold_view(
   row: Row,
   before: List(Card),
 ) -> Element(Message) {
-  // A row with nothing from before the mark has no fold.
-  case before {
-    [] -> element.none()
-    _ -> {
-      let open = set.contains(state.folds, session)
+  let open = set.contains(state.folds, session)
 
-      html.section([attribute.class("insights-group")], [
-        html.button(
-          [
-            attribute.class("insights-fold"),
-            attribute.type_("button"),
-            expanded(case open {
-              True -> Chosen
-              False -> Unchosen
-            }),
-            event.on_click(FoldToggled(session)),
-          ],
-          [html.text("Before you last caught up")],
-        ),
-        case open {
-          True ->
-            html.ul(
-              [attribute.class("insights-cards")],
-              list.map(before, fn(one) {
-                html.li([], [card_view(page, state, session, row, one)])
-              }),
-            )
-          False -> element.none()
-        },
-      ])
-    }
-  }
+  html.section([attribute.class("insights-group")], [
+    html.button(
+      [
+        attribute.class("insights-fold"),
+        attribute.type_("button"),
+        expanded(case open {
+          True -> Chosen
+          False -> Unchosen
+        }),
+        event.on_click(FoldToggled(session)),
+      ],
+      [
+        html.span([attribute.class("insights-arrow")], []),
+        html.text("Before you last caught up"),
+        html.span([attribute.class("insights-fold-words")], [
+          html.text(rule.fold_words(state.clock, before)),
+        ]),
+      ],
+    ),
+    case open {
+      True -> card_list(page, state, session, row, before)
+      False -> element.none()
+    },
+  ])
 }
 
-/// One card. Its head is the control that opens it. Opening shows its sources
-/// and the marks.
+/// One card. Its head is the control that opens it, and holds its words, so its
+/// name for a screen reader says what it says. Opening shows its sources and the
+/// marks. A card that takes marks answers U, N and W.
 fn card_view(
   page: Page,
   state: State,
@@ -1089,10 +1689,12 @@ fn card_view(
   let open = mood(state.open_card, Some(key))
 
   html.article(
-    [attribute.class("insights-card"), keys(key)],
+    case rule.takes_marks(one) {
+      True -> [attribute.class("insights-card"), keys(key)]
+      False -> [attribute.class("insights-card")]
+    },
     list.flatten([
       [card_head(state, row, key, one, open)],
-      card_body(one),
       case open {
         Chosen -> open_view(page, state, key, one)
         Unchosen -> []
@@ -1101,43 +1703,8 @@ fn card_view(
   )
 }
 
-/// The key handler of a card: U, N and W, from the key and the properties the
-/// press needs to be told from typing.
-fn keys(key: rule.CardKey) -> Attribute(Message) {
-  event.on("keydown", {
-    use pressed <- decode.field("key", decode.string)
-    use ctrl <- decode.optional_field("ctrlKey", False, decode.bool)
-    use meta <- decode.optional_field("metaKey", False, decode.bool)
-    use alt <- decode.optional_field("altKey", False, decode.bool)
-    use tag <- decode.optional_field(
-      "target",
-      "",
-      decode.at(["tagName"], decode.string),
-    )
-
-    let press =
-      Press(
-        key: pressed,
-        modifier: case ctrl || meta || alt {
-          True -> Modified
-          False -> NoModifier
-        },
-        target: case tag {
-          "INPUT" | "TEXTAREA" | "SELECT" -> InText
-          _ -> NotText
-        },
-      )
-
-    // A key that marks nothing is dropped, so the event is not sent at all.
-    case key_message(key, press) {
-      Some(message) -> decode.success(message)
-      None -> decode.failure(NowToggled, "a key that marks nothing")
-    }
-  })
-  |> server_component.include(["ctrlKey", "metaKey", "altKey", "target.tagName"])
-}
-
-/// The card's head: its kind, whether it is new, its time and its mark.
+/// The card's head: one button holding, on its first line, an arrow, its time, its
+/// kind, "Summary" and "New", then its text and its quote.
 fn card_head(
   state: State,
   row: Row,
@@ -1145,8 +1712,6 @@ fn card_head(
   one: Card,
   open: Mood,
 ) -> Element(Message) {
-  let mark = mark_of(state, key, one.mark)
-
   html.button(
     [
       attribute.class("insights-card-head"),
@@ -1155,24 +1720,58 @@ fn card_head(
       event.on_click(CardToggled(key)),
     ],
     list.flatten([
+      [card_meta(state, row, key, one)],
+      card_body(one),
+    ]),
+  )
+}
+
+/// The first line of a card: its arrow, time, kind, "Summary", "New" and the mark
+/// it carries.
+fn card_meta(
+  state: State,
+  row: Row,
+  key: rule.CardKey,
+  one: Card,
+) -> Element(Message) {
+  let mark = mark_of(state, key, one.mark)
+
+  html.span(
+    [attribute.class("insights-card-meta")],
+    list.flatten([
+      [html.span([attribute.class("insights-arrow")], [])],
+      case one.at, rule.is_count(one) {
+        Some(at), False -> [
+          html.span([attribute.class("insights-time")], [
+            html.text(rule.clock_words(state.clock, at)),
+          ]),
+        ]
+        Some(_), True | None, _ -> []
+      },
       [
         html.span([attribute.class("insights-kind")], [
-          html.text(kind_words(one.kind)),
+          html.text(rule.kind_words(one.kind)),
         ]),
       ],
+      case one.source {
+        insights_feed.FromBrief -> [
+          html.span([attribute.class("insights-summary")], [
+            html.text("Summary"),
+          ]),
+        ]
+        insights_feed.FromFact
+        | insights_feed.FromClaim
+        | insights_feed.FromAnswer
+        | insights_feed.FromQuote
+        | insights_feed.FromGap
+        | insights_feed.FromHarness
+        | insights_feed.NoSource -> []
+      },
       case rule.shows_new(row, one.age) {
         True -> [
           html.span([attribute.class("insights-new")], [html.text("New")]),
         ]
         False -> []
-      },
-      case one.at {
-        Some(at) -> [
-          html.span([attribute.class("insights-time")], [
-            html.text(rule.utc_words(at)),
-          ]),
-        ]
-        None -> []
       },
       case mark {
         Some(mark) -> [
@@ -1186,14 +1785,6 @@ fn card_head(
   )
 }
 
-/// The kind word of a card.
-fn kind_words(kind: insights_feed.Kind) -> String {
-  case kind {
-    insights_feed.Known(kind) -> card.kind_words(kind)
-    insights_feed.Note -> "Note"
-  }
-}
-
 /// The word of a line mark.
 fn mark_words(mark: LineMark) -> String {
   case mark {
@@ -1203,55 +1794,40 @@ fn mark_words(mark: LineMark) -> String {
   }
 }
 
-/// The card's words, its quote and who wrote it. A card that may be waiting on
-/// the reader draws only its quote, never the model's text.
+/// The card's words, then its quote and who wrote it. A card that may be waiting
+/// on the reader draws only its quote, never the model's text. Each is a block
+/// inside the head's button, so the button's name holds them.
 fn card_body(one: Card) -> List(Element(Message)) {
   // A waiting card has no words of its own to draw, only its quote.
   let words = case rule.is_waiting(one) {
     True -> []
     False -> [
-      html.p([attribute.class("insights-text")], [
+      html.span([attribute.class("insights-text")], [
         html.text(session_brief.untrusted_text(one.text)),
       ]),
     ]
   }
 
-  // A line the model wrote from the brief says so, since it is a summary.
-  let summary = case one.source {
-    insights_feed.FromBrief -> [
-      html.span([attribute.class("insights-summary")], [html.text("Summary")]),
-    ]
-    insights_feed.FromFact
-    | insights_feed.FromClaim
-    | insights_feed.FromAnswer
-    | insights_feed.FromQuote
-    | insights_feed.FromGap
-    | insights_feed.FromHarness
-    | insights_feed.NoSource -> []
-  }
-
   list.flatten([
-    summary,
     words,
+    cut_note(one, insights_feed.TextCut),
     quote_view(one),
-    clipped_note(one),
   ])
 }
 
-/// A card that was cut to fit says so.
-fn clipped_note(one: Card) -> List(Element(Message)) {
-  // An empty list of clipped texts means the card is whole.
-  case one.clipped {
-    [] -> []
-    [_, ..] -> [
-      html.p([attribute.class("insights-note")], [
-        html.text("Some of this text was clipped."),
-      ]),
-    ]
+/// The note that says a text or a quote was cut short, when it was.
+fn cut_note(one: Card, which: insights_feed.Cut) -> List(Element(Message)) {
+  case list.contains(one.clipped, which) {
+    True ->
+      list.map(rule.clip_words([which]), fn(words) {
+        html.span([attribute.class("insights-note")], [html.text(words)])
+      })
+    False -> []
   }
 }
 
-/// The quote of a fact, claim, answer or quote card, with who wrote it.
+/// The quote of a fact, claim, answer or quote card, with who wrote it, and a
+/// note when the quote was cut short.
 fn quote_view(one: Card) -> List(Element(Message)) {
   // Only a fact, a claim, an answer or a quote carries words of a person or a
   // record worth quoting.
@@ -1269,42 +1845,22 @@ fn quote_view(one: Card) -> List(Element(Message)) {
   // A quote is drawn only for such a card, and only when the card has one.
   case quoted, one.quote {
     True, Some(quote) -> [
-      html.p([attribute.class("insights-quote")], [
-        html.span([attribute.class("insights-who")], [
-          html.text(author_words(one.by) <> " wrote: "),
+      html.span(
+        [attribute.class("insights-quote")],
+        list.flatten([
+          [
+            html.span([attribute.class("insights-who")], [
+              html.text(rule.author_words(one.by)),
+            ]),
+            html.span([attribute.class("insights-quote-text")], [
+              html.text("“" <> session_brief.untrusted_text(quote) <> "”"),
+            ]),
+          ],
+          cut_note(one, insights_feed.QuoteCut),
         ]),
-        html.text(session_brief.untrusted_text(quote)),
-      ]),
+      ),
     ]
     _, _ -> []
-  }
-}
-
-/// Who wrote a quote. Only the reader is "You", and another person's name is
-/// never drawn alone, so it can never read as the reader.
-fn author_words(by: Option(insights_feed.Author)) -> String {
-  case by {
-    None -> "Someone"
-    Some(author) ->
-      case author.from, author.role, author.name {
-        insights_feed.FromReader, _, _ -> "You"
-        insights_feed.FromOther, insights_feed.PersonRole, Some(name) ->
-          session_brief.untrusted_text(name) <> " (another person)"
-        insights_feed.FromOther, role, _ -> role_words(role)
-      }
-  }
-}
-
-/// What wrote a record, for a role that is not a named person.
-fn role_words(role: insights_feed.Role) -> String {
-  case role {
-    insights_feed.PersonRole -> "Another person"
-    insights_feed.AgentRole -> "The agent"
-    insights_feed.SubagentRole -> "A sub-agent"
-    insights_feed.ToolRole -> "A tool"
-    insights_feed.AttachmentRole -> "An attachment"
-    insights_feed.HarnessRole -> "Loom"
-    insights_feed.UnknownRole -> "Another source"
   }
 }
 
@@ -1315,12 +1871,13 @@ fn open_view(
   key: rule.CardKey,
   one: Card,
 ) -> List(Element(Message)) {
-  list.append(sources_view(page, key, one), marks_view(state, key, one))
+  list.append(sources_view(page, state, key, one), marks_view(state, key, one))
 }
 
 /// The cited records of a card. A card that cannot have sources draws none.
 fn sources_view(
   page: Page,
+  state: State,
   key: rule.CardKey,
   one: Card,
 ) -> List(Element(Message)) {
@@ -1335,9 +1892,11 @@ fn sources_view(
     | insights_feed.FromQuote ->
       case dict.get(page.sources, key) {
         Ok(sources) -> [
-          html.ul(
+          keyed.ul(
             [attribute.class("insights-sources")],
-            list.map(sources.records, record_view),
+            list.index_map(sources.records, fn(record, index) {
+              #("source/" <> int.to_string(index), record_view(state, record))
+            }),
           ),
         ]
         Error(Nil) -> [
@@ -1349,25 +1908,30 @@ fn sources_view(
   }
 }
 
-/// One cited record, with who wrote it and when.
-fn record_view(record: insights_feed.Record) -> Element(Message) {
-  // A record names its writer when it has a name, and its role when it has not.
-  let who = case record.name {
-    Some(name) -> session_brief.untrusted_text(name)
-    None -> role_words(record.by)
-  }
+/// One cited record, with its role, its name when it has one, and its time when
+/// it has one. A record shows its role before any name, so a name that says
+/// "You" is never the whole label.
+fn record_view(state: State, record: insights_feed.Record) -> Element(Message) {
+  let who =
+    rule.role_words(record.by)
+    <> case record.name {
+      Some(name) -> " " <> session_brief.untrusted_text(name)
+      None -> ""
+    }
+    <> case record.at {
+      Some(at) -> ", " <> rule.clock_words(state.clock, at)
+      None -> ""
+    }
 
   html.li([attribute.class("insights-record")], [
-    html.span([attribute.class("insights-who")], [
-      html.text(who <> ", " <> rule.utc_words(record.at)),
-    ]),
+    html.span([attribute.class("insights-who")], [html.text(who)]),
     html.p([attribute.class("insights-text")], [
       html.text(session_brief.untrusted_text(record.text)),
     ]),
     case record.clipped {
       insights_feed.Clipped ->
         html.p([attribute.class("insights-note")], [
-          html.text("This record was clipped."),
+          html.text("This record was cut short."),
         ])
       insights_feed.Whole -> element.none()
     },
@@ -1380,19 +1944,15 @@ fn marks_view(
   key: rule.CardKey,
   one: Card,
 ) -> List(Element(Message)) {
-  // A gap and a count are drawn by Loom and not read by a person, so they take
-  // no mark.
-  case one.source, one.kind {
-    insights_feed.FromGap, _
-    | insights_feed.FromHarness, _
-    | _, insights_feed.Known(card.CouldNotBeRead)
-    | _, insights_feed.Known(card.Counted)
-    -> []
-    _, _ -> {
+  // A gap and a count are drawn by Loom and not read by a person, so they take no
+  // mark.
+  case rule.takes_marks(one) {
+    False -> []
+    True -> {
       let current = mark_of(state, key, one.mark)
 
       [
-        html.div(
+        keyed.div(
           [
             attribute.class("insights-marks"),
             attribute.attribute("role", "group"),
@@ -1401,14 +1961,17 @@ fn marks_view(
           list.map(
             [insights_feed.Useful, insights_feed.Noise, insights_feed.Wrong],
             fn(mark) {
-              html.button(
-                [
-                  attribute.class("insights-mark-button"),
-                  attribute.type_("button"),
-                  pressed(mood(current, Some(mark))),
-                  event.on_click(CardMarked(key, mark)),
-                ],
-                [html.text(mark_words(mark))],
+              #(
+                "mark/" <> mark_words(mark),
+                html.button(
+                  [
+                    attribute.class("insights-mark-button"),
+                    attribute.type_("button"),
+                    pressed(mood(current, Some(mark))),
+                    event.on_click(CardMarked(key, mark)),
+                  ],
+                  [html.text(mark_words(mark))],
+                ),
               )
             },
           ),
@@ -1420,15 +1983,15 @@ fn marks_view(
 
 // --- the other sessions -----------------------------------------------------
 
-/// The one row of sessions with no card, each with its reason. One opens in
-/// place at a time.
+/// The sessions with no card of their own, in one tinted section, each with its
+/// name and its reason under it. One opens in place at a time.
 fn others(plan: rule.Plan, state: State) -> Element(Message) {
   let drawn =
     list.filter(plan.others, fn(other) {
       shown(state.filter, other.known.session)
     })
 
-  // With no other session in view, the row and its heading are not drawn.
+  // With no other session in view, the section and its heading are not drawn.
   case drawn {
     [] -> element.none()
     _ ->
@@ -1439,16 +2002,18 @@ fn others(plan: rule.Plan, state: State) -> Element(Message) {
         ],
         [
           html.h2([], [html.text("Other sessions")]),
-          html.ul(
-            [attribute.class("insights-cards")],
-            list.map(drawn, fn(other) { other_view(state, other) }),
+          keyed.ul(
+            [attribute.class("insights-other-list")],
+            list.map(drawn, fn(other) {
+              #("other/" <> other.known.session, other_view(state, other))
+            }),
           ),
         ],
       )
   }
 }
 
-/// One session of the row of others.
+/// One session of the others.
 fn other_view(state: State, other: rule.Other) -> Element(Message) {
   let id = other.known.session
   let open = state.open_other == Some(id)
@@ -1474,23 +2039,29 @@ fn other_view(state: State, other: rule.Other) -> Element(Message) {
       ],
     ),
     case open {
-      True -> other_detail(other)
+      True -> other_detail(state, other)
       False -> element.none()
     },
   ])
 }
 
-/// What an open session of the row says: its workspace, state and head.
-fn other_detail(other: rule.Other) -> Element(Message) {
+/// What an open session of the others says: its workspace, state and coverage.
+fn other_detail(state: State, other: rule.Other) -> Element(Message) {
   html.div([attribute.class("insights-detail")], [
     html.p([attribute.class("insights-meta")], [
       html.text(
-        session_brief.untrusted_text(other.known.workspace)
-        <> " · "
-        <> rule.run_words(other.needs.run),
+        string_join(
+          list.flatten([
+            [
+              session_brief.untrusted_text(other.known.workspace),
+              rule.run_words(other.needs.run),
+            ],
+            coverage(state, other.facts),
+            option.values([rule.needs_words(other.needs)]),
+          ]),
+        ),
       ),
     ]),
-    head_line(other.head, rule.needs_words(other.needs)),
   ])
 }
 
