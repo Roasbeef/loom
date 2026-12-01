@@ -53,6 +53,7 @@ pub fn a_repeated_value_counts_once_in_the_total_test() {
 pub fn a_refusal_carries_only_a_number_test() {
   let secret = "the-quick-brown-fox-" <> string.repeat("z", 5000)
 
+  assert exact.build([secret]) == Error(exact.ValueTooLong(5020))
   assert !string.contains(string.inspect(exact.build([secret])), "quick")
   assert string.contains(string.inspect(exact.build([secret])), "5020")
   assert !string.contains(string.inspect(exact.build([secret])), "zzzz")
