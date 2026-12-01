@@ -1,6 +1,6 @@
 //// What the Insights page reads from the daemon: the replies of
 //// `sessions.insight_heads` and `sessions.insight_cards`, and the records of
-//// `insights.source` (protocol-change/135, section 7), as version 3 of the
+//// `insights.source` (protocol-change/135, section 7), as version 5 of the
 //// shared rules reads them.
 ////
 //// A head is one line of facts about a session's insights. A row holds one
@@ -355,7 +355,8 @@ fn safe(point: Int) -> Bool {
 }
 
 /// The heads of a reply `{"heads": [...]}`, or nothing for a reply that is not
-/// one. A head with no safe session id or no status is skipped and counted.
+/// one. A head with no safe session id is skipped and counted. A head with no
+/// status, or one of the wrong type, is kept as `NotRead`.
 ///
 /// ## Examples
 ///
@@ -371,7 +372,8 @@ pub fn decode_heads(value: JsonValue) -> Result(Heads, Nil) {
 }
 
 /// The rows of a reply `{"rows": [...]}`, or nothing for a reply that is not
-/// one. A row with no safe session id or no status is skipped and counted.
+/// one. A row with no safe session id is skipped and counted. A row with no
+/// status, or one of the wrong type, is kept as `NotRead` and has no cards.
 ///
 /// ## Examples
 ///
@@ -419,12 +421,11 @@ fn keep(
 
 /// One head.
 fn head(fields: List(#(String, JsonValue))) -> Result(Head, Nil) {
-  use session <- result.try(id_member(fields, "session", session_id_most))
-  use status <- result.map(text(fields, "status"))
+  use session <- result.map(id_member(fields, "session", session_id_most))
 
   Head(
     session:,
-    status: status_of(status),
+    status: status_in(fields),
     covers_to: stamp(fields, "covers_to"),
     newer_records: count(fields, "newer_records"),
     newer: case text(fields, "newer") {
@@ -444,6 +445,16 @@ fn head(fields: List(#(String, JsonValue))) -> Result(Head, Nil) {
     },
     gaps: option.from_result(whole(fields, "gaps")),
   )
+}
+
+/// The status of a head or a row. A status that is missing or is not a string
+/// is `NotRead`, the same as one this page does not know, so the item is kept
+/// and its session is never shown as read.
+fn status_in(fields: List(#(String, JsonValue))) -> Status {
+  case text(fields, "status") {
+    Ok(word) -> status_of(word)
+    Error(Nil) -> NotRead
+  }
 }
 
 /// The status a word names. An unknown word is `NotRead`, as 135 says.
@@ -466,9 +477,8 @@ fn status_of(word: String) -> Status {
 /// One row, with the cards of a row whose status is unknown left out. Every way
 /// the row is damaged is named, so the page decides what it may do in one place.
 fn row(fields: List(#(String, JsonValue))) -> Result(Row, Nil) {
-  use session <- result.try(id_member(fields, "session", session_id_most))
-  use status <- result.map(text(fields, "status"))
-  let status = status_of(status)
+  use session <- result.map(id_member(fields, "session", session_id_most))
+  let status = status_in(fields)
 
   // Each part of the row is read on its own and brings its own damage.
   let #(cards, card_damage) = card_list(fields)
@@ -849,6 +859,8 @@ fn read_mark(value: JsonValue) -> Result(Mark, Nil) {
   use brief <- result.try(whole(inner, "brief"))
   use at <- result.try(whole(inner, "at"))
 
+  // A mark names a brief, and brief numbers start at 1, so a mark with brief 0
+  // is damaged and is no mark.
   case brief >= 1 {
     True -> Ok(Mark(seq:, brief:, at:))
     False -> Error(Nil)
