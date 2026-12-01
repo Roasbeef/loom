@@ -176,7 +176,7 @@ pub fn harness_frames_are_read_only_when_there_is_no_origin_test() {
     <> transcript_lines.advice_footer
   let entries = [
     said(1, None, memory, None),
-    said(2, None, "[loom] heartbeat: wake up", None),
+    said(2, None, "[loom] idle heartbeat: wake up", None),
     said(3, None, "[loom] background job 3 finished", None),
     said(4, None, advice, None),
     said(5, None, memory, Some(message.Origin("p", "Alice"))),

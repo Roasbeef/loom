@@ -257,7 +257,7 @@ pub fn source_of(
 /// ## Examples
 ///
 /// ```gleam
-/// assert record.frame_of_text("[loom] heartbeat") == record.InjectedFrame
+/// assert record.frame_of_text("[loom] idle heartbeat: work") == record.InjectedFrame
 /// ```
 pub fn frame_of(sent: AgentMessage, text: String) -> Frame {
   case transcript_lines.advisor_payload(sent) {
@@ -278,15 +278,21 @@ pub fn frame_of_text(text: String) -> Frame {
       // Only the routine injections that repeat standing configuration are
       // dropped. Any other `[loom] ` text, an approval notice for example, is
       // kept as harness text, which can never support a claim.
-      case
-        string.starts_with(text, "[loom] heartbeat")
-        || string.starts_with(text, "[loom] rule")
-      {
+      case list.any(routine_notices, string.starts_with(text, _)) {
         True -> InjectedFrame
         False -> NoticeFrame
       }
   }
 }
+
+/// How the routine notices that repeat standing configuration begin, as their
+/// producers write them: a scheduled heartbeat (`client/schedule.injection`), the
+/// idle heartbeat (`client/notice.heartbeat_text`) and a triggered project rule
+/// (`client/rules.injection`). A test in `client` holds each to its producer.
+pub const routine_notices = [
+  "[loom] scheduled heartbeat", "[loom] idle heartbeat:",
+  "[loom] triggered project rule",
+]
 
 /// A user message's text blocks, each alone. Images are not read.
 fn user_blocks(content: List(message.UserBlock)) -> List(String) {

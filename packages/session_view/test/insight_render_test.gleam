@@ -58,7 +58,7 @@ pub fn a_display_name_cannot_break_the_header_line_test() {
 
 pub fn injected_context_is_left_out_and_advisor_frames_are_kept_test() {
   let records = [
-    support.framed(1, record.InjectedFrame, "[loom] heartbeat: wake up"),
+    support.framed(1, record.InjectedFrame, "[loom] idle heartbeat: wake up"),
     support.framed(2, record.AdvisorFrame, "advice: check the cache"),
     support.framed(3, record.NoticeFrame, "[loom] background job 4 finished"),
     support.person(4, "Alice", "continue"),
@@ -360,10 +360,14 @@ pub fn a_tool_name_cannot_break_the_header_or_name_a_fake_label_test() {
 }
 
 pub fn only_routine_loom_injections_are_dropped_test() {
-  assert record.frame_of_text("[loom] heartbeat: wake up")
+  assert record.frame_of_text("[loom] idle heartbeat: wake up")
     == record.InjectedFrame
-  assert record.frame_of_text("[loom] rule \"r\"\n\nbody")
+  assert record.frame_of_text("[loom] triggered project rule \"r\"\n\nbody")
     == record.InjectedFrame
+  assert record.frame_of_text("[loom] scheduled heartbeat \"pulse\" (late)")
+    == record.InjectedFrame
+  // Words no producer writes are an ordinary notice.
+  assert record.frame_of_text("[loom] heartbeat: wake up") == record.NoticeFrame
   assert record.frame_of_text("[loom] approval needed for bash")
     == record.NoticeFrame
   assert record.frame_of_text("[loom] background job 4 finished")
