@@ -1123,8 +1123,8 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   cards' input in one place from slice 1's own values**: the stored brief as
   `brief.check` stored it (with the rows code added), `state.work_out`'s facts,
   the claims, gaps, harness counts, the lineage's entry ids and stamps, and the
-  ask answers the daemon chose (the newest matching message of the list the claims
-  come from, built from the stored ask). The daemon chooses nothing else.
+  ask answers from `asked.of(asks, records)`, the daemon's one choice (below). The
+  daemon chooses nothing else.
   `assemble` keeps only the lines the model wrote (`brief.Model`), rebuilds a
   `Row` from the current state for every open fact that no model line under
   "Open or untested" cites, works out every position, every cited state and the
@@ -1170,6 +1170,31 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   `assemble` and `card.build`), `insight_card_test`, `insight_card_property_test`
   (with the independent oracle in `insight_card_support`), `insight_card_fit_test`
   and `insight_card_scenario_test` (the 18 items of the owner's feed brief).
+
+- `insight/asked`: `of(asks, records) -> Asked(chosen, open, unmatched)` is the
+  one place that decides which message answered an ask, and so who is credited
+  with the answer. For an answered ask it takes the newest record that is a user
+  message from a `Human` origin whose principal equals the stored answer's `by`
+  (never a display name, never empty), whose stored blocks are exactly one text
+  block equal, byte for byte, to `attention_answer.prompt_text(ask, values)`, and
+  which `sent.of_blocks` reads as `AskAnswer`. Delivery sends one text block and
+  nothing else, so a second block, an attachment or a skill expansion is
+  refused, and an image (which `Record` does not keep) cannot be told apart.
+  The stored values must pass `attention_answer.check` over
+  `attention.answer_object(values)` with one value per question. Everything
+  else (look-alike, edited text, another principal, an unknown, agent or peer
+  origin, a removed or never delivered answer, an ask id that two asks share,
+  values the questions do not allow) gives no row and is counted in `unmatched`
+  without a reason. `Chosen.question` and `Chosen.answer` are
+  `attention_answer.question_words` and `answers_words`: each question and each
+  answer numbered as `prompt_text` numbers them, so one answer cannot be read as
+  another question's. The result is ordered by ask id. Limit: a later change to
+  `prompt_text` or `check` makes older answers stop matching, and they go
+  missing and are counted, never shown wrongly. `is_prompt` and `is_answer_to`
+  answer other questions (does this text have the shape of an answer for
+  hiding or reminding?) and loosely, and `sent` answers whether a message holds
+  words of the person; none of them gives credit. Tests: `insight_asked_test`,
+  `insight_asked_property_test` (a separate oracle over raw records).
 
 Invariants worth keeping when this changes:
 

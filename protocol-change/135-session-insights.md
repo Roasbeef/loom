@@ -440,11 +440,19 @@ out. Cards are not stored; the daemon builds them at read time (D6) from the
   and older facts that no line cites are not in the copy; a resident session
   reads them (`section: "facts"`).
 - **Answers** are built from the stored ask (`core/attention.Ask`,
-  `Answered(at, Answer(values, by))`) and the **newest** human message on the
-  lineage whose text passes `attention_answer.is_answer_to(text, ask id)`
-  (`core/attention_answer.gleam:178`), taken from the same record list that
-  claims use, so an origin ignored for claims (section 10b) is ignored here. No
-  such message, no row. The text is `attention_answer.prompt_text`'s (131).
+  `Answered(at, Answer(values, by))`) and the **newest** record on the lineage
+  that is exactly the delivery of that answer: a message from a human origin
+  whose principal equals the stored `by`, with one text block equal byte for byte
+  to `attention_answer.prompt_text(ask, values)` (131) and nothing else (the
+  daemon delivers one block; another block, an attachment or an expanded skill
+  is refused). It is taken from the same record list that claims use, so an
+  origin ignored for claims (section 10b) is ignored here. The stored values must
+  pass `attention_answer.check`. Anything else, a look-alike or an ask id that
+  two asks share included, gives no row and is counted as unmatched without a
+  reason (`session_view/insight/asked`). `question` and `answer` are the
+  questions and the answers, each numbered as the prompt numbers them. **Limit:**
+  a later change to `prompt_text` or `check` stops older answers matching; they
+  go missing and are counted.
 - **An answer cut short.** An extraction or brief answer whose
   `Answer.stop_reason` is `Length` (`auxiliary.gleam:56-70`) is not parsed and
   not retried (it would be cut again); it is a gap with the fixed words "the
