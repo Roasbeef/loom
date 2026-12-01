@@ -249,13 +249,77 @@ inside that request, the time, and a label for who wrote it.
   white space. Elsewhere on a shell line it also ends at `;`, `&` and `|`. An
   `Authorization`, `Proxy-Authorization` or cookie header masks to the line end.
   `--password X`, `-u`, `--user`, `-pSECRET` for the MySQL clients and `Bearer
-  X` are read by flag rules, and a `--no-` flag takes no value. URL userinfo
-  ends at the first `/`, `?` or `#`. A key whose value is on the next, deeper
-  line, and a `|` or `>` block scalar, are masked as a block. Every pass is
-  linear in the text. **Shapes left out:** a URL password that holds `/`, `?` or
-  `#`, which ends the userinfo; `-p VALUE` with a space; a lower-case `pwd` is
-  masked and an upper-case `PWD` is not; a quoted value past 8,192 characters is
-  masked to that limit only.
+  X` are read by flag rules, and a `--no-` flag and `--password-stdin` take no
+  value. `-p SECRET` with a space is read for `sshpass` and for the `login` of
+  `docker`, `podman`, `helm`, `oras`, `buildah` and `skopeo`, and nowhere else,
+  so `mkdir -p` and `-p 8080:80` stay. URL userinfo ends at the first `/`, `?`
+  or `#`. A key whose value is on the next, deeper line, and a `|` or `>` block
+  scalar, are masked as a block. `==`, `!=`, `<=`, `>=` and `=~` compare and
+  never open a value. A name ending `_env`, `_file`, `_name`, `_path` or `_var`
+  says where a secret is kept and does not hold one, so its value is kept unless
+  it is secret-shaped (`api_key_env = "JEV_API_KEY"`, the form `loom.toml` uses).
+  `type Password = String` is a type and stays. Other classes:
+  - *Elements and indexed keys.* `<password>x</password>` keeps its tags and
+    masks its text, and `environ["DB_PASSWORD"] = "x"` is read through the
+    closing bracket.
+  - *Tables, objects and lists after a hard key.* The strings are masked and the
+    shape is kept: `{ value = "[secret]" }`. A structure that holds a `command`
+    is a program to run, and its strings are kept unless one is secret-shaped.
+  - *netrc.* The word after `password` is masked when `machine` came before it
+    on the line or in the same entry (lines up to a blank line).
+  - *Wallet seeds.* After a label (seed phrase, seed words, mnemonic, recovery
+    phrase, cipher seed, aezeed, backup phrase, wallet seed) and a `:` or `=`,
+    or alone on its line, the rest of the line and the lines up to the next blank
+    line are masked. The lines between `BEGIN ... SEED` and `END ... SEED` banners
+    (what `lncli create` prints) are masked. A single number after a label
+    (`mnemonic: 42`) is kept, and prose that only holds the word "seed" is kept.
+    A line of exactly 12, 15, 18, 21 or 24 words of three to eight lowercase
+    ASCII letters, with nothing else but list numbers, is masked even with no
+    label. That also catches any such line of plain English with no capital and
+    no punctuation, which is rare in prose and may be over-masked.
+  - *Sentences.* After a hard word, `is`, `was`, `of`, `set to`, `changed to`
+    and `is now` lead to one token, which is masked when it holds a digit or a
+    symbol or is quoted: "the password is hunter2xyz." The words "the password is
+    wrong" and "the secret is safe" stay.
+
+  Every pass is linear in the text. **Shapes left out, in plain words:**
+  - A URL password that holds `/`, `?` or `#`: the userinfo ends there and the
+    rest shows.
+  - `-p VALUE` with a space for any command not named above.
+  - A lower-case `pwd` is masked and an upper-case `PWD` is not.
+  - A quoted value over 8,192 characters is masked to that limit and the rest of
+    the line shows.
+  - A secret of an unknown shape that sits in a word with no credential word
+    near it, unless it is a long run with digits or has a known prefix.
+  - A password in a sentence that is not introduced by one of the words above, or
+    one that is only letters (`the password is hunter`).
+  - A structure that spans blank lines, or whose inner lines are not indented,
+    when a cut falls inside it (see below), and a structure over 8,192 characters.
+  - A netrc entry whose `machine` line is separated from `password` by a blank
+    line, and one with `password` quoted or in a form other than `password X`.
+  - A mnemonic that is not on its own line, not labelled, or not 12, 15, 18, 21
+    or 24 lowercase words; a seed list that holds a blank line; a hyphenated or
+    capitalised phrase.
+  - A key that is split across a name: `pass` and `word` in different tokens.
+  - Anything that Loom holds and could name exactly (its own secrets). Slice 2
+    will remove their exact values, and `mask.Policy` is built with
+    `with_hosts` and `with_home` so that a field for them can be added without
+    breaking a caller.
+
+  **Long texts are cut before they are masked.** Masking costs about 5 ms for
+  each KB, so a text over 96 KiB is masked as a head and a tail. The two passes
+  that read lines over the whole text (key blocks, seed banners, then seed lists
+  and netrc entries) run first on all of it, because they can span any cut. The
+  head ends at a line boundary and is masked as a text that ends at the cut: a
+  quoted value that reaches the cut is masked to it, since its closing quote
+  may be in the part left out. The tail starts at the first line that is not
+  blank and not indented, so no block scalar or deeper value can continue into
+  it. A marker (`[… N characters left out …]`) says how much was left out. A
+  text with no such line near its end shows only its head. The failure
+  summary at the end of a test run is lost then: that is the cost. The head and
+  tail are each at least what the clip keeps plus 16 KiB. A claim that quotes
+  the marker is refused like one that spans the clip marker, so a quote is only
+  matched against text that was rendered.
 
 A part holds at most 13,000 characters and closes early at a person's message
 once it holds 6,000. These are the trial's values.

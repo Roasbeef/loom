@@ -1032,9 +1032,23 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   a shell line it also ends at `;`, `&` and `|`. Flags (`--password X`, `-u`,
   `--user`, `-pSECRET`; never `--no-`), a key with its value on the next deeper
   line and `|` or `>` block scalars are handled. A hard value that is a declared
-  type is kept. It masks before the clip. Shapes left out are listed in section
-  4.1 of the design note. Tests: `insight_mask_examples_test` (the listed
-  inputs with exact outputs), `insight_mask_generated_test`, `insight_mask_test`.
+  type is kept, a name ending `_env`, `_file`, `_name`, `_path` or `_var` is a
+  pointer whose value is kept unless secret-shaped, and `==` and `=~` compare.
+  Also read: an element named by a hard word, an indexed key, a table or list
+  after a hard key (strings masked, shape kept), `sshpass -p` and a registry
+  `login -p`, a netrc `password`, wallet seeds (labels, `lncli` banners, a bare
+  line of 12 to 24 short lowercase words) and "the password is x". `without_keys`
+  and `without_banners` read the whole text, `line_rules` reads lines, and
+  `secrets` reads tokens. `bounded(policy, text, head, tail)` is what `render`
+  calls: a text over 96 KiB has the whole-text passes run, is cut to a head (at
+  a line boundary, masked as a text that ends there, with `cut_mark` standing for
+  the rest) and a tail (from the first line that is not indented), and is joined
+  with `omitted_marker_start` and a count. `Policy` is built from `default` with
+  `with_hosts` and `with_home`. It masks before the clip. Shapes left out are
+  listed in section 4.1 of the design note. Tests: `insight_mask_examples_test`,
+  `insight_mask_classes_test` (through `mask.text`), `insight_mask_generated_test`,
+  `insight_mask_bounded_test` (every shape at every line around both cuts) and
+  `insight_mask_test`.
 - `insight/render`: `parts(records, covered, policy)` returns `Part`s of
   `Rendered` records with request-local ids (`r1`, restarting in each part), the
   `Label` from the origin, clipped and masked text, `claimable` (the sent part
