@@ -539,7 +539,7 @@ pub fn generated_cells_round_trip_with_negative_times_and_wide_text_test() {
 
   qcheck.run(config, generator, fn(drawn) {
     let #(at, text, n) = drawn
-    let long = string.repeat("é字🙂", 107)
+    let long = string.repeat("é字🙂", 70)
     let one =
       fact.Fact(
         n: n + 1,

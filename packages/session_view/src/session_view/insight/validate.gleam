@@ -186,6 +186,10 @@ fn words_ok(item: FactItem) -> Result(Nil, Drops) {
     Some(why) -> string.length(why)
     None -> 0
   }
+  let why_bytes = case item.why {
+    Some(why) -> insight.bytes(why)
+    None -> 0
+  }
 
   // A fact must have words, and its words, reason and quote must fit.
   case string.trim(item.text) {
@@ -195,6 +199,9 @@ fn words_ok(item: FactItem) -> Result(Nil, Drops) {
         string.length(text) > insight.fact_chars
         || why_chars > insight.fact_chars
         || string.length(item.quote) > insight.quote_chars
+        || insight.bytes(text) > insight.fact_bytes
+        || why_bytes > insight.fact_bytes
+        || insight.bytes(item.quote) > insight.quote_bytes
       {
         True -> Error(Drops(..drops.none, too_long: 1))
         False -> Ok(Nil)
@@ -524,6 +531,8 @@ fn claim_words_ok(item: ClaimItem) -> Result(Nil, Drops) {
       case
         string.length(text) > insight.claim_chars
         || string.length(item.quote) > insight.quote_chars
+        || insight.bytes(text) > insight.quote_bytes
+        || insight.bytes(item.quote) > insight.quote_bytes
       {
         True -> Error(Drops(..drops.none, too_long: 1))
         False -> Ok(Nil)
@@ -648,7 +657,13 @@ fn accepts_of(
 ) -> Result(Option(fact.Accepts), Drops) {
   case quote {
     None -> Ok(None)
-    Some(words_quoted) ->
+    Some(words_quoted) -> {
+      // A quote past the byte limit is too long, whatever it matches.
+      use <- bool.guard(
+        insight.bytes(words_quoted) > insight.quote_bytes,
+        Error(Drops(..drops.none, too_long: 1)),
+      )
+
       case message.before {
         Some(render.Proposal(id:, text:)) ->
           case
@@ -667,5 +682,6 @@ fn accepts_of(
           }
         None -> Error(Drops(..drops.none, accepts_unmatched: 1))
       }
+    }
   }
 }

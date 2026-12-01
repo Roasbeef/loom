@@ -56,6 +56,71 @@ pub type Refusal {
 
   /// The cell was written by a version this build does not read.
   UnknownVersion(found: Int)
+
+  /// A text in the cell is over its byte limit. The cell is refused whole and
+  /// never cut, because a cut fact is a different fact.
+  TooLong(field: String)
+
+  /// The text of the cell is over the size its kind may have, so it is not
+  /// parsed.
+  TooLarge(bytes: Int)
+}
+
+/// The kinds of cell, each with a size it may not pass.
+pub type Cell {
+  FactCell
+  ClaimCell
+  StateCell
+  BriefCell
+  SpendCell
+}
+
+/// The most bytes a cell of this kind may hold, as written to the store.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.cell_limit(codec.FactCell) == 20_480
+/// ```
+pub fn cell_limit(cell: Cell) -> Int {
+  case cell {
+    FactCell -> insight.fact_cell_bytes
+    ClaimCell -> insight.claim_cell_bytes
+    StateCell -> insight.state_cell_bytes
+    BriefCell -> insight.brief_cell_bytes
+    SpendCell -> insight.spend_cell_bytes
+  }
+}
+
+/// The text of a cell if it is within its kind's size, and `TooLarge` if not.
+/// A writer calls this on what `*_to_string` made and never writes a refusal,
+/// and every `*_of_string` calls it before it parses.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.sized(codec.SpendCell, "{}") == Ok("{}")
+/// ```
+pub fn sized(cell: Cell, text: String) -> Result(String, Refusal) {
+  let size = insight.bytes(text)
+
+  case size > cell_limit(cell) {
+    True -> Error(TooLarge(size))
+    False -> Ok(text)
+  }
+}
+
+/// Parses the text of a cell of this kind, after its size is checked.
+fn parse_cell(cell: Cell, text: String) -> Result(JsonValue, Refusal) {
+  sized(cell, text) |> result.try(parse)
+}
+
+/// A text that must be within `limit` bytes.
+fn within(text: String, limit: Int, field: String) -> Result(String, Refusal) {
+  case insight.bytes(text) > limit {
+    True -> Error(TooLong(field))
+    False -> Ok(text)
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -101,7 +166,10 @@ pub fn fact_of_json(value: JsonValue) -> Result(Fact, Refusal) {
   use basis_text <- result.try(text_at(fields, "basis"))
   use basis <- result.try(basis_of_word(basis_text))
   use cites <- result.try(strings_at(fields, "cites"))
-  use quote <- result.try(text_at(fields, "quote"))
+  use quote <- result.try(
+    text_at(fields, "quote")
+    |> result.try(within(_, insight.quote_bytes, "quote")),
+  )
   use links <- result.try(
     member(fields, "links") |> result.try(links_of_json(_, n)),
   )
@@ -127,7 +195,7 @@ pub fn fact_to_string(one: Fact) -> String {
 /// assert codec.fact_of_string("not json") == Error(codec.Unreadable)
 /// ```
 pub fn fact_of_string(text: String) -> Result(Fact, Refusal) {
-  parse(text) |> result.try(fact_of_json)
+  parse_cell(FactCell, text) |> result.try(fact_of_json)
 }
 
 /// The words of a fact, or the author of its quote when they were withheld.
@@ -147,8 +215,15 @@ fn says_of_json(value: JsonValue) -> Result(fact.Says, Refusal) {
       case list.key_find(fields, "withheld") {
         Ok(author) -> author_of_json(author) |> result.map(fact.Withheld)
         Error(Nil) -> {
-          use text <- result.try(text_at(fields, "text"))
+          use text <- result.try(
+            text_at(fields, "text")
+            |> result.try(within(_, insight.fact_bytes, "text")),
+          )
           use why <- result.try(optional_text_at(fields, "why"))
+          use _ <- result.try(case why {
+            Some(reason) -> within(reason, insight.fact_bytes, "why")
+            None -> Ok("")
+          })
 
           Ok(fact.Says(text, why))
         }
@@ -293,11 +368,17 @@ pub fn claim_of_json(value: JsonValue) -> Result(Claim, Refusal) {
   use act <- result.try(
     fact.act_of_word(act_text) |> result.replace_error(Wrong("act")),
   )
-  use text <- result.try(text_at(fields, "text"))
+  use text <- result.try(
+    text_at(fields, "text")
+    |> result.try(within(_, insight.quote_bytes, "text")),
+  )
   use principal <- result.try(text_at(fields, "principal"))
   use name <- result.try(text_at(fields, "name"))
   use message <- result.try(text_at(fields, "message"))
-  use quote <- result.try(text_at(fields, "quote"))
+  use quote <- result.try(
+    text_at(fields, "quote")
+    |> result.try(within(_, insight.quote_bytes, "quote")),
+  )
   use accepts <- result.try(accepts_at(fields))
   use at <- result.try(time_at(fields, "at"))
 
@@ -326,7 +407,7 @@ pub fn claim_to_string(one: Claim) -> String {
 
 /// Reads a claim from the text of its cell. Total.
 pub fn claim_of_string(text: String) -> Result(Claim, Refusal) {
-  parse(text) |> result.try(claim_of_json)
+  parse_cell(ClaimCell, text) |> result.try(claim_of_json)
 }
 
 /// Reads the optional `accepts` object.
@@ -337,7 +418,10 @@ fn accepts_at(
   case list.key_find(fields, "accepts") {
     Ok(json.Object(inner)) -> {
       use entry <- result.try(text_at(inner, "entry"))
-      use quote <- result.try(text_at(inner, "quote"))
+      use quote <- result.try(
+        text_at(inner, "quote")
+        |> result.try(within(_, insight.quote_bytes, "accepts")),
+      )
 
       Ok(Some(fact.Accepts(entry, quote)))
     }
@@ -406,7 +490,7 @@ pub fn progress_to_string(one: Progress) -> String {
 
 /// Reads the state cell from text. Total.
 pub fn progress_of_string(text: String) -> Result(Progress, Refusal) {
-  parse(text) |> result.try(progress_of_json)
+  parse_cell(StateCell, text) |> result.try(progress_of_json)
 }
 
 /// A part's end as JSON.
@@ -621,7 +705,7 @@ pub fn spend_to_string(one: Spend) -> String {
 
 /// Reads the spend cell from text. Total.
 pub fn spend_of_string(text: String) -> Result(Spend, Refusal) {
-  parse(text) |> result.try(spend_of_json)
+  parse_cell(SpendCell, text) |> result.try(spend_of_json)
 }
 
 // ---------------------------------------------------------------------------
@@ -738,7 +822,7 @@ pub fn brief_to_string(one: Brief) -> String {
 
 /// Reads a brief from the text of its cell. Total.
 pub fn brief_of_string(text: String) -> Result(Brief, Refusal) {
-  parse(text) |> result.try(brief_of_json)
+  parse_cell(BriefCell, text) |> result.try(brief_of_json)
 }
 
 /// Reads the point a brief covers, which may be null or absent.
@@ -793,7 +877,9 @@ fn line_to_json(line: Line) -> JsonValue {
 /// Reads a line. It must cite at least one fact.
 fn line_of_json(value: JsonValue) -> Result(Line, Refusal) {
   use fields <- result.try(object(value))
-  use text <- result.try(text_at(fields, "text"))
+  use text <- result.try(
+    text_at(fields, "text") |> result.try(within(_, insight.line_bytes, "line")),
+  )
   use cites <- result.try(list_at(fields, "cites", int_of_json))
   use from_word <- result.try(text_at(fields, "from"))
   use states <- result.try(list_at(fields, "states", state_of_json))

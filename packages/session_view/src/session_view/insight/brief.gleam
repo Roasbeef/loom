@@ -328,7 +328,8 @@ fn check_text(
   // The checks that read the text come in the order of the design: a person's decision, length, then openness.
   case
     words.decides_for_person(text, names),
-    string.length(text) > insight.line_chars,
+    string.length(text) > insight.line_chars
+    || insight.bytes(text) > insight.line_bytes,
     section == Open && !is_open
   {
     True, _, _ -> Error(Drops(..drops.none, person_decision: 1))

@@ -38,6 +38,8 @@
 //// Every string in a fact, a claim or a brief is session text or model text,
 //// and a host draws it as a text node.
 
+import gleam/bit_array
+
 /// The characters at which a part closes at the next person's message.
 pub const part_soft_chars = 6000
 
@@ -84,6 +86,44 @@ pub const brief_lines_most = 32
 
 /// The most lines in "Where it stands".
 pub const where_lines_most = 3
+
+/// The most bytes in a fact's `text` and in its `why`. The character limit
+/// counts graphemes, which do not bound bytes, so this is four bytes for each
+/// of `fact_chars` characters and is checked as well.
+pub const fact_bytes = 1280
+
+/// The most bytes in a quote, and in a claim's text and `accepts` quote.
+pub const quote_bytes = 640
+
+/// The most bytes in one line of a brief.
+pub const line_bytes = 1600
+
+/// The most bytes a stored `insight/fact/<n>` cell may hold. Its three texts
+/// escape to at most six times their bytes, and 800 bytes cover the rest.
+pub const fact_cell_bytes = 20_480
+
+/// The most bytes a stored `insight/claim/<n>` cell may hold.
+pub const claim_cell_bytes = 12_288
+
+/// The most bytes a stored `insight/state` cell may hold.
+pub const state_cell_bytes = 131_072
+
+/// The most bytes a stored `insight/brief` cell may hold.
+pub const brief_cell_bytes = 65_536
+
+/// The most bytes a stored `insight/spend` cell may hold.
+pub const spend_cell_bytes = 1024
+
+/// The size of a text in UTF-8 bytes.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insight.bytes("é") == 2
+/// ```
+pub fn bytes(text: String) -> Int {
+  bit_array.byte_size(bit_array.from_string(text))
+}
 
 /// The tokens a session may spend on extraction before the owner adds more.
 pub const extract_budget_tokens = 450_000
