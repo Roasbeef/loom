@@ -4504,7 +4504,10 @@ pub fn record_attention(
 
 /// Reads the attention row for `id`, or `None` when the session's summary has
 /// never been made. A row of zeros is `Some`: it says the records were read
-/// and nothing was open, which absence does not.
+/// and nothing was open, which absence does not. A session that has moved to
+/// another orchestrator has no summary here, whatever an older catalogue left
+/// in its row. A move row that breaks its grammar fails the read, as it does
+/// for `custody`.
 ///
 /// ## Examples
 ///
@@ -4521,16 +4524,27 @@ pub fn attention(
   // mean the primary key failed.
   case rows {
     [] -> Ok(None)
-    [row] ->
-      Ok(
-        Some(AttentionSummary(
-          pending_approvals: row.pending_approvals,
-          open_asks: row.open_asks,
-          open_finds: row.open_finds,
-          oldest_open_at: row.oldest_open_at,
-          updated_at: row.updated_at,
-        )),
-      )
+    [row] -> {
+      use current <- result.try(stored_custody(catalogue, id))
+
+      // `finish_move` removes the row and `record_attention` refuses a moved
+      // session, so a row for one can only be left from before they did. It
+      // describes records this catalogue's daemon no longer serves, so it
+      // reads as absent.
+      case current {
+        Moved(..) -> Ok(None)
+        Resident | Moving(..) | Imported(..) ->
+          Ok(
+            Some(AttentionSummary(
+              pending_approvals: row.pending_approvals,
+              open_asks: row.open_asks,
+              open_finds: row.open_finds,
+              oldest_open_at: row.oldest_open_at,
+              updated_at: row.updated_at,
+            )),
+          )
+      }
+    }
     [_, _, ..] -> Error(Invalid("duplicate session attention"))
   }
 }
