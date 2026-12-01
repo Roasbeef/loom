@@ -33,6 +33,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import qcheck
+import sqlight
 import statem
 import storage/catalogue.{type Catalogue}
 import support/insight_fixtures as fx
@@ -174,6 +175,39 @@ pub fn deleting_a_session_removes_its_row_and_no_other_test() {
   assert catalogue.delete(store, gone.id) == Ok(gone)
   assert catalogue.attention(store, gone.id) == Ok(None)
   assert catalogue.attention(store, kept.id) == Ok(Some(summary(2)))
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_row_a_moved_session_kept_from_before_the_fix_is_not_read_test() {
+  let path = fx.path("att-stale")
+  let assert #(store, [moved, resident]) = fx.open_with_sessions(path, 2, 5750)
+  assert catalogue.record_attention(store, resident.id, summary(7)) == Ok(Nil)
+  let assert Ok(_) =
+    catalogue.begin_move(store, moved.id, op: "move-1", to: "desk")
+  let assert Ok(_) = catalogue.finish_move(store, moved.id, op: "move-1")
+  assert catalogue.close(store) == Ok(Nil)
+
+  // A catalogue written before the fix could hold a row for a moved session.
+  let assert Ok(old) = sqlight.open(path) as "the fixture connection opens"
+  assert sqlight.exec(
+      "INSERT INTO catalogue_session_attention VALUES ('"
+        <> moved.id
+        <> "', 3, 0, 0, NULL, 3)",
+      on: old,
+    )
+    == Ok(Nil)
+  assert sqlight.close(old) == Ok(Nil)
+
+  // Neither read shows it, and the resident session's row is still shown.
+  let assert Ok(store) = catalogue.open(path)
+  assert catalogue.attention(store, moved.id) == Ok(None)
+  assert catalogue.attention_for(store, [moved.id, resident.id])
+    == Ok([#(resident.id, summary(7))])
+
+  // Coming back starts clean, with the stale row gone.
+  let assert Ok(_) =
+    catalogue.import_session(store, moved.id, op: "back-1", from: "desk")
+  assert catalogue.attention(store, moved.id) == Ok(None)
   assert catalogue.close(store) == Ok(Nil)
 }
 
