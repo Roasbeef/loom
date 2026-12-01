@@ -31,7 +31,6 @@
 //// and `evaluate` reports each use to it: how it ended, how long it took and
 //// the tokens the service billed. Counting is a send to another process and
 //// never waits, and a client with no meter, as in a test, counts nothing.
-//// `call`, the unmetered door, serves the catalogue read at boot.
 ////
 //// ## Where the key goes
 ////
@@ -271,19 +270,6 @@ pub fn evaluate(
   let outcome = call_with(from, key, request)
   count(from, outcome, from.clock() - started)
   outcome
-}
-
-/// Sends one prepared request of any kind and decodes the answer, with the same
-/// failures as `evaluate` and no count. It is for a caller that reads the
-/// service's catalogue, which is neither routing spend nor an evaluation.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // jev.call(client, jevelin.models()) -> Ok([jevelin.Model(..)])
-/// ```
-pub fn call(from: Client, request: jevelin.Request(a)) -> Result(a, Failure) {
-  call_with(from, from.key(), request)
 }
 
 /// Sends the request with the key already found, or says `NoKey`.

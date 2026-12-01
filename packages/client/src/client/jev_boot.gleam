@@ -38,31 +38,23 @@
 ////
 //// ## The model
 ////
-//// When a feature is wanted and a key is present the daemon reads the model
-//// catalogue once, under the smaller of the settings' bound and
-//// `secrets.default_timeout_ms`, and reports the model `[jev] model` names. A
-//// version id such as `jev-1.14.0` is pinned and needs no resolution. An alias
-//// such as `jev-latest` moves with each Jev release. The catalogue does not say
-//// what an alias points at, so the report infers it: when exactly one version
-//// id in the catalogue shares the alias's release date, that is what the alias
-//// resolves to. When none or several do, the report says the resolution is
-//// unknown. The answer to a request names the model that actually answered, and
-//// the router pin follows that, so the boot-time line is a warning in advance
-//// and not a guarantee. When nothing uses Jev the report says the model was not
-//// checked because no feature uses Jev, which is not a failure.
-////
-//// A router pin that names an alias demotes every `auto` rule to `observe` when
-//// Jev's release changes it, so a daemon that routes with Jev, holds an alias
-//// and starts a rule in `auto` is told so.
+//// Startup does not ask the service which model `[jev] model` names. A version
+//// id such as `jev-1.14.0` is that model. An alias such as `jev-latest` moves
+//// with each Jev release, and nothing available at startup says what it points
+//// at, so it is not guessed. Each answer to a request names the model that
+//// gave it (`Evaluation.model`), and the router pin follows that. A router pin
+//// that names an alias demotes every `auto` rule to `observe` when Jev's release
+//// changes it, so a daemon that routes with Jev, holds an alias and starts a
+//// rule in `auto` is told so.
 ////
 //// ## Flow
 ////
-//// `boot` → `demand_of` → `jev_key.ask` → `survey` → `log_report`
+//// `boot` → `demand_of` → `jev_key.ask` → `log_report`
 ////
 //// 1. `boot` starts the meter and the key's holder and builds the client.
 //// 2. `demand_of` says whether any feature uses Jev.
-//// 3. When one does, `jev_key.ask` resolves the key now, and `survey` reads the
-////    catalogue and says what it makes of the model.
+//// 3. When one does, `jev_key.ask` resolves the key now, so the report can say
+////    whether there is one. Nothing is sent to the service.
 //// 4. `log_report` writes the report as log lines. No step can fail the start:
 ////    every failure is a field of the report or a warned line.
 
@@ -72,12 +64,10 @@ import client/jev_meter
 import client/jev_settings
 import client/project_settings
 import client/secrets
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import host/bootstrap
-import jevelin
 import project/model
 import telemetry/field
 import telemetry/log.{type Logger}
@@ -90,8 +80,8 @@ pub type Seams {
     run: secrets.Runner,
     /// Reads the daemon's environment.
     getenv: fn(String) -> Result(String, Nil),
-    /// Builds a client from a key and a bound in milliseconds.
-    client: fn(Option(String), Int) -> transport.Client,
+    /// Builds a client with no key from a bound in milliseconds.
+    client: fn(Int) -> transport.Client,
   )
 }
 
@@ -103,11 +93,9 @@ pub type Seams {
 /// // jev_boot.production().getenv("JEV_API_KEY")
 /// ```
 pub fn production() -> Seams {
-  Seams(
-    run: secrets.host_runner(),
-    getenv: bootstrap.getenv,
-    client: transport.client,
-  )
+  Seams(run: secrets.host_runner(), getenv: bootstrap.getenv, client: fn(bound) {
+    transport.client(None, bound)
+  })
 }
 
 /// A feature that sends requests to Jev.
@@ -147,28 +135,6 @@ pub type Naming {
   Alias
 }
 
-/// What startup learned about the model `[jev] model` names.
-pub type Model {
-  /// No request was made, because no feature uses Jev.
-  NotWanted
-
-  /// No request was made, because there was no key.
-  Unchecked
-
-  /// The catalogue could not be read, for this reason.
-  Unreadable(failure: transport.Failure)
-
-  /// The model is a version id, which resolves to itself.
-  Pinned(name: String)
-
-  /// The alias shares its release date with exactly one version id.
-  Resolved(alias: String, to: String)
-
-  /// The alias is not in the catalogue, or its release date does not single out
-  /// one version.
-  Unresolved(alias: String)
-}
-
 /// What startup found, for the log and for a test.
 pub type Report {
   Report(
@@ -180,8 +146,6 @@ pub type Report {
     model: String,
     /// Whether that name is a version or an alias.
     naming: Naming,
-    /// What the catalogue says of it.
-    resolution: Model,
     /// Who decides a trigger first.
     routing: project_settings.Router,
     /// How many project rules start in `auto`.
@@ -190,9 +154,8 @@ pub type Report {
 }
 
 /// Starts the meter and the key's holder, builds the client and, when a feature
-/// uses Jev, resolves the key and surveys the model. Nothing here can fail the
-/// start: a meter that does not start leaves the client uncounted, and an
-/// unreadable catalogue is a field of the report.
+/// uses Jev, resolves the key. Nothing here sends a request, and nothing can
+/// fail the start: a meter that does not start leaves the client uncounted.
 ///
 /// `entries` is the `[secrets]` table as parsed, or the reason it did not
 /// parse. It is read only when the key is, so a table that is wrong costs a
@@ -211,7 +174,7 @@ pub fn boot(
   logger: Logger,
 ) -> #(transport.Client, Report) {
   let demand = demand_of(projects)
-  let base = seams.client(None, settings.timeout_ms)
+  let base = seams.client(settings.timeout_ms)
   let held = jev_key.start(fn() { found(settings, entries, seams, logger) })
   let keyed = case held {
     Ok(holder) -> transport.keyed_by(base, holder, key_wait_ms)
@@ -234,7 +197,6 @@ pub fn boot(
       key: key_state(demand, key),
       model: settings.model,
       naming:,
-      resolution: survey(settings, demand, key, naming, seams),
       routing: projects.router,
       auto_rules: list.count(projects.sources.rules, fn(rule) {
         rule.mode == model.Auto
@@ -372,70 +334,8 @@ fn versioned(model: String) -> Bool {
   }
 }
 
-/// Reads the catalogue, when there is a key, and says what it makes of the
-/// model.
-fn survey(
-  settings: jev_settings.Settings,
-  demand: Demand,
-  key: Option(String),
-  naming: Naming,
-  seams: Seams,
-) -> Model {
-  // With no feature, or no key, nothing is asked, so there is nothing to survey.
-  case demand, key {
-    Idle, _ -> NotWanted
-    Wanted(_), None -> Unchecked
-    Wanted(_), Some(_) -> {
-      // The read is bounded by the secrets deadline so that a service that
-      // accepts the connection and says nothing does not hold the start.
-      let bound = int.min(settings.timeout_ms, secrets.default_timeout_ms)
-
-      // A catalogue that cannot be read is reported, and one that is read is
-      // judged for what it says of the model.
-      case transport.call(seams.client(key, bound), jevelin.models()) {
-        Error(failure) -> Unreadable(failure)
-        Ok(catalogue) -> resolution(settings.model, naming, catalogue)
-      }
-    }
-  }
-}
-
-/// What a catalogue says of a model name.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert jev_boot.resolution("jev-1.14.0", jev_boot.Version, []) == jev_boot.Pinned("jev-1.14.0")
-/// ```
-pub fn resolution(
-  model: String,
-  naming: Naming,
-  catalogue: List(jevelin.Model),
-) -> Model {
-  // A version id needs no catalogue, and an alias is found in it by name.
-  case naming, list.find(catalogue, fn(entry) { entry.name == model }) {
-    Version, _ -> Pinned(model)
-    Alias, Error(Nil) -> Unresolved(model)
-    Alias, Ok(listed) -> {
-      let same_day =
-        list.filter(catalogue, fn(entry) {
-          naming_of(entry.name) == Version
-          && entry.release_date == listed.release_date
-        })
-
-      // One version on the alias's date is what it points at; none or several
-      // is a guess this module will not make.
-      case same_day {
-        [only] -> Resolved(model, only.name)
-        _ -> Unresolved(model)
-      }
-    }
-  }
-}
-
-/// Writes what startup found. A held key and a read catalogue are one `info`
-/// line; every shortfall, and an alias that an `auto` rule rests on, is a
-/// `warn`.
+/// Writes what startup found: every shortfall, and an alias that an `auto` rule
+/// rests on, is a `warn`.
 ///
 /// ## Examples
 ///
@@ -447,43 +347,8 @@ pub fn log_report(
   settings: jev_settings.Settings,
   report: Report,
 ) -> Nil {
-  log_model(logger, report)
   log_alias_with_auto(logger, report)
   log_no_key(logger, settings, report)
-}
-
-/// The model line, or the reason there is none.
-fn log_model(logger: Logger, report: Report) -> Nil {
-  case report.resolution {
-    NotWanted ->
-      log.info(logger, "jev.not_checked", [
-        field.text(key: "reason", value: "no feature uses Jev"),
-        field.text(key: "model", value: report.model),
-      ])
-    Unchecked -> Nil
-    Unreadable(failure:) ->
-      log.warn(logger, "jev.models_unavailable", [
-        field.text(key: "model", value: report.model),
-        field.text(key: "reason", value: failure_word(failure)),
-      ])
-    Pinned(name:) ->
-      log.info(logger, "jev.model", [
-        field.text(key: "model", value: name),
-        field.text(key: "naming", value: "version"),
-      ])
-    Resolved(alias:, to:) ->
-      log.info(logger, "jev.model", [
-        field.text(key: "model", value: alias),
-        field.text(key: "naming", value: "alias"),
-        field.text(key: "resolves_to", value: to),
-      ])
-    Unresolved(alias:) ->
-      log.info(logger, "jev.model", [
-        field.text(key: "model", value: alias),
-        field.text(key: "naming", value: "alias"),
-        field.text(key: "resolves_to", value: "unknown"),
-      ])
-  }
 }
 
 /// The warning for an alias under an `auto` rule.
@@ -492,6 +357,10 @@ fn log_alias_with_auto(logger: Logger, report: Report) -> Nil {
     project_settings.JevRouter, Alias, rules if rules > 0 ->
       log.warn(logger, "jev.alias_with_auto_rules", [
         field.text(key: "model", value: report.model),
+        field.text(
+          key: "note",
+          value: "each answer reports the model that gave it",
+        ),
         field.count("auto_rules", rules),
       ])
     _, _, _ -> Nil
@@ -512,14 +381,5 @@ fn log_no_key(
         field.text(key: "variable", value: settings.api_key_env),
       ])
     _, _ -> Nil
-  }
-}
-
-/// A transport failure as a log word.
-fn failure_word(failure: transport.Failure) -> String {
-  case failure {
-    transport.NoKey -> "no_key"
-    transport.Unavailable -> "unavailable"
-    transport.Invalid -> "invalid"
   }
 }
