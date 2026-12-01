@@ -1,38 +1,44 @@
-//// A developer preview of the Insights page, drawn from made-up data.
+//// A developer preview of the Insights page, drawn from made-up data. It is the
+//// one place that makes the page's HTML for a theme; `insights_preview_light` and
+//// `insights_preview_dark` print it.
 ////
-//// It prints one complete HTML page to standard output. The page is made by the
-//// real decoders, the real rules, the real update function and the real view,
-//// and it is the sample's sessions, needs, heads, cards and sources. Nothing is
-//// drawn separately: each state is reached by sending messages to
-//// `insights_view.update`. It writes no file, starts no server and has no
-//// script, and the stylesheet is inlined so the page needs no network.
+//// A page holds the seven states of the feed and one more, the feed after the
+//// first Useful mark was changed to Noise. Each state is reached by sending
+//// messages to the real `insights_view.update`, drawn by the real view from the
+//// sample's real decoders and rules, and wrapped in a section whose `id` is
+//// `<state>-<theme>`, such as `open-now-dark`. Open the page at `#open-now-dark`
+//// to see that one state alone, or with no target to see them all.
 ////
-//// ## Choosing a state
+//// ## Flow
 ////
-//// `gleam run -m` reads no arguments without a dependency this package does not
-//// have, so a state and a theme are chosen by the module that is run: the
-//// modules under `dev/insights_preview/` are one line each, `<state>_<theme>`,
-//// and every one calls `print`. The states are `feed`, `open_now`,
-//// `card_open`, `filtered`, `confirm`, `other_open` and `empty`, and the themes
-//// are `light` and `dark`. This module's own `main` prints the feed in the
-//// light theme.
+//// `page` → `state_section` → `reached` → `apply`
+////
+//// 1. `page` is one complete document for a theme: the stylesheet the product
+////    serves, a banner, and a section for each state.
+//// 2. `state_section` wraps one state in its heading and a column that stands for
+////    the navigation the product draws beside the page, so the page is as wide as
+////    it will be there.
+//// 3. `reached` sends the messages a person would cause and gives the state, and
+////    the event the last one returned.
+////
+//// ## Why there are two pages, one for each theme
+////
+//// The stylesheet sets every token for a theme on the root element only
+//// (`:root[data-theme="light"]` and the dark palette on `:root`). A section's own
+//// `data-theme` matches neither rule, so it would set no token, and the states
+//// would all be drawn in the root's theme. A page for each theme sets the theme on
+//// the root, where the stylesheet reads it.
 ////
 //// ## What is only here
 ////
-//// The sample's `sessions` and `needs` stand in for what the page reads from
-//// activity and attention, so their decoders live here and in the tests and
-//// never in product code. The banner that says the data is made up is here too,
-//// and the product page never says it.
-////
-//// ## The stylesheet
-////
-//// The built stylesheet in `priv/static` is what the app serves, and it holds
-//// every token. When it was built before the Insights rules were written, this
-//// module also inlines the Insights block of the stylesheet's source, which is
-//// plain CSS over the same tokens, so the preview is complete either way.
+//// The banner that says the data is made up, the note that nothing was saved, the
+//// column that says where the navigation goes, and the sample's decoders, which
+//// the tests use through `insights_fixture`. The product page says none of it. It
+//// has no script, link, image or download and writes no file. It reads the sample
+//// and the stylesheet, and tells the reader in words when the stylesheet is older
+//// than the rules the page needs.
 
 import core/json.{type JsonValue}
-import gleam/io
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
@@ -40,12 +46,17 @@ import lustre/element
 import simplifile
 import web_view/insights_feed
 import web_view/insights_rule as rule
-import web_view/page
 import web_view/session_brief
 import web_view/view/insights_view as insights
 
-/// The states the preview can show.
-pub type Name {
+/// The theme a page is drawn in.
+pub type Theme {
+  Light
+  Dark
+}
+
+/// The states a page shows.
+type Name {
   Feed
   OpenNow
   CardOpen
@@ -53,40 +64,35 @@ pub type Name {
   Confirm
   OtherOpen
   Empty
+  MarkChanged
 }
 
-/// The theme the page is drawn in.
-pub type Theme {
-  Light
-  Dark
+/// What a state was reached with: the page it draws, the state and the event the
+/// last message returned.
+type Reached {
+  Reached(
+    page: insights.Page,
+    state: insights.State,
+    event: Option(insights.Event),
+  )
 }
 
-/// Prints the feed in the light theme.
-pub fn main() -> Nil {
-  print(Feed, Light)
-}
+/// The stylesheet the product serves, relative to the package, which is where
+/// `gleam run` runs.
+const stylesheet_path = "priv/static/web_client.css"
 
-/// Prints one state in one theme, as one complete HTML page.
-pub fn print(name: Name, theme: Theme) -> Nil {
-  io.println(document(name, theme))
-}
+/// A rule that only the stylesheet built for this version has.
+const newest_rule = "insights-marker-running"
 
-/// The page for a state: a doctype, the inlined stylesheet, a plain banner and
-/// the real view.
-pub fn document(name: Name, theme: Theme) -> String {
-  let sample = read_sample()
-  let context = case name {
-    Empty ->
-      rule.Context(sessions: [], needs: [], heads: [], rows: [], failed: [])
-    Feed | OpenNow | CardOpen | Filtered | Confirm | OtherOpen ->
-      context_of(sample)
-  }
-  let page =
-    insights.Page(
-      plan: rule.plan(context),
-      sources: insights.sources_by_key(sources_of(sample)),
-    )
-  let state = reach(name)
+/// One complete HTML page for a theme.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_preview.page(insights_preview.Dark) is one HTML document
+/// ```
+pub fn page(theme: Theme) -> String {
+  let built = read(stylesheet_path)
 
   "<!doctype html>\n"
   <> "<html lang=\"en\" data-theme=\""
@@ -94,14 +100,22 @@ pub fn document(name: Name, theme: Theme) -> String {
   <> "\"><head><meta charset=\"utf-8\">"
   <> "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
   <> "<title>Insights preview</title><style>"
-  <> stylesheet()
+  <> built
   <> "</style><style>"
   <> preview_style
-  <> "</style></head><body><p class=\"preview-banner\">Preview: made-up data"
-  <> saved_note(name, page, state)
-  <> "</p>"
-  <> element.to_string(insights.view(page, state))
+  <> "</style></head><body><p class=\"preview-banner\">Preview: made-up data. "
+  <> theme_word(theme)
+  <> " theme. Open a state alone with its #id, such as #open-now-"
+  <> theme_word(theme)
+  <> ".</p>"
+  <> stylesheet_note(built)
+  <> string.join(list.map(names(), fn(name) { state_section(name, theme) }), "")
   <> "</body></html>"
+}
+
+/// The states, in the order the page shows them.
+fn names() -> List(Name) {
+  [Feed, OpenNow, CardOpen, Filtered, Confirm, OtherOpen, Empty, MarkChanged]
 }
 
 /// The words of a theme, as the stylesheet reads them.
@@ -112,92 +126,137 @@ fn theme_word(theme: Theme) -> String {
   }
 }
 
-/// The page's state for each preview state, reached by sending the real update
-/// function the messages a person would cause.
-fn reach(name: Name) -> insights.State {
-  let gateway = rule.CardKey("s-gateway", "f60")
-
+/// A state's name for its heading and, in lower case with hyphens, for its id.
+fn name_words(name: Name) -> #(String, String) {
   case name {
-    Feed | Empty -> insights.initial()
-    OpenNow -> apply([insights.NowToggled])
-    CardOpen -> apply([insights.CardToggled(gateway)])
-    Filtered ->
-      apply([
-        insights.NowToggled,
-        insights.FilterChosen(insights.OneSession("s-index")),
-      ])
-    Confirm -> apply([insights.MarkAllAsked])
-    OtherOpen -> apply([insights.OtherToggled("s-docs")])
+    Feed -> #("Feed", "feed")
+    OpenNow -> #("Open now", "open-now")
+    CardOpen -> #("A card open", "card-open")
+    Filtered -> #("Filtered to s-budget, Open now on", "filtered")
+    Confirm -> #("Mark all caught up", "confirm")
+    OtherOpen -> #("An other session open", "other-open")
+    Empty -> #("No sessions", "empty")
+    MarkChanged -> #("The first Useful mark changed to Noise", "mark-changed")
   }
 }
 
-/// The state after a list of messages from the page's first state.
-fn apply(messages: List(insights.Message)) -> insights.State {
-  list.fold(messages, insights.initial(), fn(state, message) {
-    let #(next, _) = insights.update(state, message)
-    next
+/// One state in one theme: its heading, then a column for the navigation and the
+/// real view beside it.
+fn state_section(name: Name, theme: Theme) -> String {
+  let #(heading, word) = name_words(name)
+  let reached = reached(name)
+
+  "<section class=\"preview-state\" id=\""
+  <> word
+  <> "-"
+  <> theme_word(theme)
+  <> "\"><h2 class=\"preview-heading\">"
+  <> heading
+  <> "</h2>"
+  <> saved_note(name, reached)
+  <> "<div class=\"preview-frame\"><div class=\"preview-nav\">Preview: navigation goes here</div><div class=\"preview-page\">"
+  <> element.to_string(insights.view(reached.page, reached.state))
+  <> "</div></div></section>"
+}
+
+/// What a person's messages did to the page in a state.
+fn reached(name: Name) -> Reached {
+  let sample = sample()
+  let clock = number(sample, "now")
+  let full =
+    insights.Page(
+      plan: rule.plan(context_of(sample)),
+      sources: insights.sources_by_key(sources_of(sample)),
+    )
+  let none =
+    insights.Page(
+      plan: rule.plan(
+        rule.Context(sessions: [], needs: [], heads: [], rows: [], failed: []),
+      ),
+      sources: insights.sources_by_key([]),
+    )
+  let first = insights.start(insights.NowOff, clock)
+  let gateway = rule.CardKey("s-gateway", "f60")
+  let marked = rule.CardKey("s-gateway", "b1795529160000.r0")
+
+  case name {
+    Feed -> Reached(full, first, None)
+    Empty -> Reached(none, first, None)
+    OpenNow -> apply(full, first, [insights.NowToggled])
+    CardOpen -> apply(full, first, [insights.CardToggled(gateway)])
+    Filtered ->
+      apply(full, first, [
+        insights.NowToggled,
+        insights.FilterChosen(insights.OneSession("s-budget")),
+      ])
+    Confirm -> apply(full, first, [insights.MarkAllAsked])
+    OtherOpen -> apply(full, first, [insights.OtherToggled("s-docs")])
+    MarkChanged ->
+      apply(full, first, [
+        insights.CardToggled(marked),
+        insights.CardMarked(marked, insights_feed.Noise),
+      ])
+  }
+}
+
+/// The state after a list of messages, through the real update, and the event the
+/// last one returned.
+fn apply(
+  page: insights.Page,
+  state: insights.State,
+  messages: List(insights.Message),
+) -> Reached {
+  list.fold(messages, Reached(page, state, None), fn(reached, message) {
+    let #(next, event) = insights.update(page, reached.state, message)
+
+    Reached(page, next, event)
   })
 }
 
-/// For the confirmation, the real update function is asked to confirm, and the
-/// preview says that nothing was saved. Nothing else ever says it.
-fn saved_note(
-  name: Name,
-  page: insights.Page,
-  state: insights.State,
-) -> String {
-  case name {
-    Confirm -> {
-      let marks = rule.confirmation(page.plan).marks
-      let #(_, event) = insights.update(state, insights.MarkAllConfirmed(marks))
+/// For the states whose last press would have written something, the preview says
+/// that nothing was saved. Nothing else ever says it. The confirmation is asked to
+/// confirm, through the real update, and a card's mark is the event it returned.
+fn saved_note(name: Name, reached: Reached) -> String {
+  let event = case name {
+    Confirm -> confirmed(reached)
+    MarkChanged -> reached.event
+    Feed | OpenNow | CardOpen | Filtered | OtherOpen | Empty -> None
+  }
 
-      case event {
-        Some(insights.CaughtUp(_)) -> ". Preview: nothing was saved."
-        Some(_) | None -> ""
-      }
+  case event {
+    Some(insights.CaughtUp(_)) | Some(insights.CardMarkChanged(_)) ->
+      "<p class=\"preview-saved\">Preview: nothing was saved</p>"
+    Some(insights.NowRemembered(_))
+    | Some(insights.AskRequested(_))
+    | Some(insights.SessionRequested(_))
+    | None -> ""
+  }
+}
+
+/// The event a press of Confirm would send on the page of a confirmation.
+fn confirmed(reached: Reached) -> Option(insights.Event) {
+  case reached.state.confirm {
+    insights.Asking(offered) -> {
+      let #(_, event) =
+        insights.update(
+          reached.page,
+          reached.state,
+          insights.MarkAllConfirmed(offered.marks),
+        )
+
+      event
     }
-    Feed | OpenNow | CardOpen | Filtered | OtherOpen | Empty -> ""
-  }
-}
-
-// --- the stylesheet ---------------------------------------------------------
-
-/// What only the preview's own banner needs.
-const preview_style =
-  "body{margin:0;background:var(--color-bg);color:var(--color-fg);font-family:var(--font-sans);}.preview-banner{margin:0;padding:6px 16px;border-bottom:1px solid var(--color-divider);background:var(--color-bg-sunk);color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}"
-
-/// The built stylesheet, then the Insights block of the source stylesheet.
-fn stylesheet() -> String {
-  let built = case page.static_file(page.stylesheet_asset) {
-    Ok(path) -> read(path)
-    Error(Nil) -> ""
-  }
-  let source = read("../web_client/src/web_client.css")
-
-  built <> insights_block(source)
-}
-
-/// The Insights rules of the source stylesheet, which are plain CSS.
-fn insights_block(source: String) -> String {
-  case string.split_once(source, "/* The Insights page") {
-    Ok(#(_, rest)) -> "/* The Insights page" <> rest
-    Error(Nil) -> ""
-  }
-}
-
-/// A file's text, or nothing when it cannot be read.
-fn read(path: String) -> String {
-  case simplifile.read(path) {
-    Ok(text) -> text
-    Error(_) -> ""
+    insights.NotAsking -> None
   }
 }
 
 // --- the sample -------------------------------------------------------------
 
-/// The sample, parsed. The path is relative to the package, which is where
-/// `gleam run` runs.
-fn read_sample() -> JsonValue {
+/// The sample, parsed. A dev module cannot import a test module, so the short
+/// decoders of the sample's `sessions` and `needs`, which the page reads
+/// elsewhere in the product, are written here as well as in
+/// `test/insights_fixture`, which the tests keep as it is.
+fn sample() -> JsonValue {
   case simplifile.read("test/insights_feed_sample.json") {
     Ok(text) ->
       case json.parse(text) {
@@ -208,9 +267,8 @@ fn read_sample() -> JsonValue {
   }
 }
 
-/// The context the whole sample makes. The `heads` and `cards` replies go
-/// through the product decoders, and `sessions` and `needs`, which the page
-/// reads elsewhere, through the decoders below.
+/// The context the whole sample makes. The `heads` and `cards` replies go through
+/// the product decoders.
 fn context_of(sample: JsonValue) -> rule.Context {
   let heads = case insights_feed.decode_heads(field(sample, "heads")) {
     Ok(heads) -> heads.heads
@@ -276,16 +334,11 @@ fn ask(value: JsonValue) -> rule.Ask {
         _ -> session_brief.untrusted("")
       }
     }),
-    recommended: recommended(field(value, "recommended")),
+    recommended: case field(value, "recommended") {
+      json.String(words) -> Some(session_brief.untrusted(words))
+      _ -> None
+    },
   )
-}
-
-/// The recommended option, when the ask names one.
-fn recommended(value: JsonValue) -> Option(session_brief.Untrusted) {
-  case value {
-    json.String(words) -> Some(session_brief.untrusted(words))
-    _ -> None
-  }
 }
 
 /// A member of an object, or null.
@@ -321,5 +374,36 @@ fn number(value: JsonValue, name: String) -> Int {
   case field(value, name) {
     json.Int(found) -> found
     _ -> 0
+  }
+}
+
+// --- the stylesheet ---------------------------------------------------------
+
+/// What only the preview needs: the page's base colours from the tokens, the
+/// banner, a column on the left of each state on wide screens as wide as the
+/// product's navigation, and the `:target` rule that shows one state alone.
+const preview_style =
+  "body{margin:0;background:var(--color-bg);color:var(--color-fg);font-family:var(--font-sans);}.preview-banner,.preview-warning,.preview-saved{margin:0;padding:6px 16px;border-bottom:1px solid var(--color-divider);background:var(--color-bg-sunk);color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}.preview-warning{color:var(--color-fg);font-weight:600;}.preview-heading{margin:0;padding:12px 16px 4px;font:650 14px/1.4 var(--font-sans);color:var(--color-fg-quiet);}.preview-frame{display:block;}.preview-nav{display:none;}@media (min-width:1100px){.preview-frame{display:grid;grid-template-columns:232px minmax(0,1fr);}.preview-nav{display:block;box-sizing:border-box;padding:16px;border-right:1px solid var(--color-divider);color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}}.preview-state{border-bottom:1px solid var(--color-divider);}body:has(.preview-state:target) .preview-state:not(:target){display:none;}"
+
+/// The stylesheet's text, or nothing when it cannot be read.
+fn read(path: String) -> String {
+  case simplifile.read(path) {
+    Ok(text) -> text
+    Error(_) -> ""
+  }
+}
+
+/// A plain sentence, on the page, when the stylesheet is missing or older than the
+/// rules this page needs. The page is still drawn.
+fn stylesheet_note(built: String) -> String {
+  case built {
+    "" ->
+      "<p class=\"preview-warning\">The stylesheet could not be read, so this page has no styles. Run make gen-client in a place with a network, then run the preview again.</p>"
+    _ ->
+      case string.contains(built, newest_rule) {
+        True -> ""
+        False ->
+          "<p class=\"preview-warning\">The built stylesheet is out of date: it was made before the Insights rules of this version, so the page below is drawn without them. Run make gen-client in a place with a network, then run the preview again.</p>"
+      }
   }
 }
