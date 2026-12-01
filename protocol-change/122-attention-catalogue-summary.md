@@ -275,3 +275,91 @@ daemon.
 
 None are open. The owner accepted autonomous protocol changes for this build on
 2026-11-17.
+
+## Addendum, 2026-12-01: the row follows the session's custody
+
+### Problem
+
+The row is a cache of records that this catalogue's daemon serves. Three paths
+left it describing a session this machine does not serve.
+
+- `finish_move` deleted the session's insights when it gave the session away
+  and left its attention row. The machine that handed a session over kept
+  counts for it.
+- `record_attention` wrote whatever custody the session had. The registry
+  handles each report as a cast, so one it had queued before the move finished
+  could write the row again afterwards.
+- `import_in_transaction` deleted insights when a session arrived or came back
+  and kept an old row.
+
+`sessions.saved_attention` answers for every session the credential holds, and
+the owner holds a tombstone as it holds any session, so a control client that
+named a moved session's id read its old counts. The home page does not ask
+for one, because its listing leaves out moved sessions.
+
+### Decision
+
+The row's lifetime now follows custody, by the rule `storage/insights` already
+applies to the saved copy.
+
+- `finish_move` deletes the attention row in the transaction that writes
+  `Moved`. Both arms of `import_in_transaction` that delete insights (a session
+  arriving as new and one coming back) delete it too, so a session starts on a
+  machine with no counts left from an earlier life there. `abort_move` and a
+  repeated import of the same op remove nothing, so a cancelled move keeps its
+  row.
+- `record_attention` reads the custody inside the immediate transaction that
+  holds the write, and does nothing for `Moved`. A move therefore cannot finish
+  between the check and the write. `Resident`, `Moving` and `Imported` still
+  write: a move can be cancelled, so a moving session keeps its row current.
+- The answer is still `Ok(Nil)` when a write is refused for custody. The
+  registry ignores the result, and a typed outcome such as the insights
+  `MovedAway` would add a branch to a caller that can do nothing with it. A real
+  database error, including the foreign key refusing an unregistered session,
+  is still an error.
+- `attention` (and so `attention_for`) read a `Moved` session as having no row.
+  Catalogues written before this change can hold such rows, and `finish_move`
+  never runs again for a session that has already moved, so clearing on write
+  could not reach them. Hiding them on read costs one more statement for each
+  id that has a row and needs no schema version. The rows stay in the file
+  until the session is deleted or imported again. A one-time cleanup would need
+  a new catalogue version, which cannot be undone, so it was not made and is
+  left to the owner (below). The move row is read with the same grammar check
+  as `custody`: a damaged one fails the read.
+
+### What was considered
+
+A second filter on `home_saved_attention` would repeat the rule in the client.
+The catalogue read is the one both the home page and the control command use, so
+the rule sits there. A typed `record_attention` outcome was rejected for the
+reason above.
+
+A write from the old runtime that arrives after the session has moved away and
+come back would put stale counts on the returned session. It cannot arrive in
+practice. The runtime stops when the move begins, the registry's mailbox is
+first in, first out for sends from one process on one node, and a move away and
+back needs two network exchanges. Even if one did arrive, opening the session
+reports once and rewrites the row from the records (this document, the
+reconcile rule), so the row is wrong only until the first open.
+
+### Cost
+
+One statement more (the delete) for a finishing move or an import, one more
+(the custody read) for a read of an existing row, and one more for each write. The write's transaction is
+`BEGIN IMMEDIATE`, as every other catalogue write is. The schema, its version
+and the wire are unchanged.
+
+### Verification
+
+`storage/test/storage/attention_custody_test` states the rule by example, with
+two connections on one file in both orders and with a writer looping while
+another connection finishes the move, and against a model of generated
+histories of writes, moves, cancels, imports and deletes at three fixed seeds.
+`client/test/client/daemon_manager_test` checks through the registry that a
+moved session shows no saved attention and that a late report does not restore
+it.
+
+### Decisions for the owner
+
+Whether to remove rows already left for moved sessions with a one-time cleanup
+in a new catalogue version. Until then they are stored and never shown.
