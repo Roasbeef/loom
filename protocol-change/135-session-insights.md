@@ -447,12 +447,24 @@ out. Cards are not stored; the daemon builds them at read time (D6) from the
   daemon delivers one block; another block, an attachment or an expanded skill
   is refused). It is taken from the same record list that claims use, so an
   origin ignored for claims (section 10b) is ignored here. The stored values must
-  pass `attention_answer.check`. Anything else, a look-alike or an ask id that
-  two asks share included, gives no row and is counted as unmatched without a
-  reason (`session_view/insight/asked`). `question` and `answer` are the
-  questions and the answers, each numbered as the prompt numbers them. **Limit:**
-  a later change to `prompt_text` or `check` stops older answers matching; they
-  go missing and are counted.
+  pass `attention_answer.check`, and the ask's id must have the shape of an ask
+  id. Only an ask made on the lineage's strand and routed to the owner counts
+  (`asked.of(asks, records, strand:)`); a sub-agent's ask and a strand-routed ask
+  give no row and are in neither count, so **answers on other strands are not
+  covered until insights read those strands**. An id that two asks share, on any
+  strand, is never credited: an answered ask with it is counted unmatched once,
+  an open one open once. Anything else, a look-alike included, gives no row and
+  is counted as unmatched without a reason (`session_view/insight/asked`).
+  `question` and `answer` are the questions and the answers, each numbered as
+  the prompt numbers them; every mandatory line break of Unicode in them is a
+  newline before the indent, and a client must keep leading spaces (`white-space:
+  pre-wrap`). "Newest" chooses between messages that match what the record
+  holds: when two people answer at once the row shows what the record says, not
+  necessarily the last prompt the agent read. The caller passes D8's
+  `lineage(entries, leaf, known).records`, never calls this when the walk is cut
+  short, passes no human origins for a relayed session, and never falls back to
+  the stored answer. **Limit:** a later change to `prompt_text` or `check` stops
+  older answers matching; they go missing and are counted.
 - **An answer cut short.** An extraction or brief answer whose
   `Answer.stop_reason` is `Length` (`auxiliary.gleam:56-70`) is not parsed and
   not retried (it would be cut again); it is a gap with the fixed words "the
