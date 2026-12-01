@@ -8,6 +8,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import insights_fixture as fixture
+import insights_json as j
 import lustre/element
 import qcheck
 import web_view/insights_feed
@@ -402,7 +403,7 @@ pub fn a_closed_card_shows_a_mark_only_when_one_is_set_test() {
   assert string.contains(after, "Marked: Wrong")
 }
 
-pub fn marking_changes_the_pages_state_and_sends_nothing_test() {
+pub fn marking_changes_the_pages_state_and_sends_one_event_test() {
   let #(state, event) =
     insights.update(
       sample(),
@@ -426,32 +427,380 @@ pub fn marking_changes_the_pages_state_and_sends_nothing_test() {
   assert state.confirm == insights.NotAsking
 }
 
+/// The sample, as the daemon would send it after it stored `mark` on f60.
+fn page_with_f60_mark(mark: String) -> insights.Page {
+  let rows =
+    j.gateway_changed(fn(fields) {
+      let assert Ok(cards) = list.key_find(fields, "cards")
+      let changed =
+        list.map(fixture.items(cards), fn(card) {
+          case fixture.text(card, "id") {
+            "f60" -> j.o(j.with(j.fields_of(card), [#("my_mark", j.s(mark))]))
+            _ -> card
+          }
+        })
+
+      j.with(fields, [#("cards", j.a(changed))])
+    })
+
+  page_of(j.sample_with_rows(rows))
+}
+
+fn gateway_change(
+  mark: option.Option(insights_feed.LineMark),
+) -> insights.Event {
+  insights.CardMarkChanged(insights.MarkChange(
+    session: "s-gateway",
+    card: "f60",
+    view: "1.1.5.sample",
+    mark:,
+  ))
+}
+
 pub fn pressing_the_same_mark_again_clears_it_test() {
-  let once =
-    step(
+  let noise = insights.CardMarked(gateway_f60, insights_feed.Noise)
+  let #(once, first) = insights.update(sample(), insights.initial(), noise)
+
+  // The press draws the mark at once and sends the one event.
+  assert insights.mark_of(once, gateway_f60, None) == Some(insights_feed.Noise)
+  assert first == Some(gateway_change(Some(insights_feed.Noise)))
+
+  // A second press before the answer changes nothing and sends nothing.
+  let #(again, second) = insights.update(sample(), once, noise)
+
+  assert again == once
+  assert second == None
+
+  // The host puts the saved mark into the data, and then answers "saved".
+  let saved = page_with_f60_mark("noise")
+  let #(answered, none) =
+    insights.update(
+      saved,
+      once,
+      insights.SaveAnswered(gateway_f60, insights.Saved),
+    )
+
+  assert none == None
+  assert answered.marks == dict.new()
+  assert insights.mark_of(answered, gateway_f60, Some(insights_feed.Noise))
+    == Some(insights_feed.Noise)
+  assert insights.controls_work(answered, gateway_f60)
+
+  // Now the same mark is the held one, so pressing it clears it.
+  let #(cleared, third) = insights.update(saved, answered, noise)
+
+  assert insights.mark_of(cleared, gateway_f60, Some(insights_feed.Noise))
+    == None
+  assert third == Some(gateway_change(None))
+}
+
+pub fn a_saved_answer_removes_the_pending_mark_and_the_datas_is_drawn_test() {
+  let wrong = insights.CardMarked(gateway_f60, insights_feed.Wrong)
+  let #(saving, _) = insights.update(sample(), insights.initial(), wrong)
+  let #(answered, _) =
+    insights.update(
+      sample(),
+      saving,
+      insights.SaveAnswered(gateway_f60, insights.Saved),
+    )
+
+  assert saving.marks
+    == dict.from_list([#(gateway_f60, Some(insights_feed.Wrong))])
+  assert answered == insights.initial()
+  assert !string.contains(draw(sample(), answered), "Marked: Wrong")
+}
+
+pub fn a_failed_answer_says_so_until_the_next_press_test() {
+  let open = insights.State(..insights.initial(), open_card: Some(gateway_f60))
+  let noise = insights.CardMarked(gateway_f60, insights_feed.Noise)
+  let #(saving, _) = insights.update(sample(), open, noise)
+  let #(failed, none) =
+    insights.update(
+      sample(),
+      saving,
+      insights.SaveAnswered(gateway_f60, insights.Failed),
+    )
+
+  assert none == None
+  assert failed.marks == dict.new()
+  assert insights.controls_work(failed, gateway_f60)
+  assert count_of(draw(sample(), failed), "The mark was not saved.") == 1
+  assert !string.contains(draw(sample(), failed), "Marked: Noise")
+
+  // The next press clears the words and sends one event.
+  let #(next, event) = insights.update(sample(), failed, noise)
+
+  assert event == Some(gateway_change(Some(insights_feed.Noise)))
+  assert !string.contains(draw(sample(), next), "The mark was not saved.")
+}
+
+pub fn while_a_mark_is_saving_the_keys_and_the_buttons_do_nothing_test() {
+  let open = insights.State(..insights.initial(), open_card: Some(gateway_f60))
+  let before = draw(sample(), open)
+  let #(saving, _) =
+    insights.update(
+      sample(),
+      open,
+      insights.CardMarked(gateway_f60, insights_feed.Noise),
+    )
+  let html = draw(sample(), saving)
+
+  assert !insights.controls_work(saving, gateway_f60)
+  assert count_of(before, "disabled") == 0
+  assert count_of(html, "disabled") == 3
+  assert string.contains(html, "The mark is being saved.")
+
+  // Each of U, N and W, and each of the three buttons, is the same message.
+  list.each(
+    [insights_feed.Useful, insights_feed.Noise, insights_feed.Wrong],
+    fn(mark) {
+      let #(state, event) =
+        insights.update(
+          sample(),
+          saving,
+          insights.CardMarked(gateway_f60, mark),
+        )
+
+      assert state == saving
+      assert event == None
+    },
+  )
+}
+
+pub fn new_data_during_a_save_does_not_change_the_mark_being_drawn_test() {
+  let open = insights.State(..insights.initial(), open_card: Some(gateway_f60))
+  let #(saving, _) =
+    insights.update(
+      sample(),
+      open,
+      insights.CardMarked(gateway_f60, insights_feed.Noise),
+    )
+  let newer = page_with_f60_mark("wrong")
+  let html = draw(newer, saving)
+
+  assert insights.settled(newer, saving).marks == saving.marks
+  assert string.contains(html, "Marked: Noise")
+  assert !string.contains(html, "Marked: Wrong")
+
+  // The data is updated first, and then "saved" arrives.
+  let #(answered, _) =
+    insights.update(
+      newer,
+      saving,
+      insights.SaveAnswered(gateway_f60, insights.Saved),
+    )
+
+  assert answered.marks == dict.new()
+  assert string.contains(draw(newer, answered), "Marked: Wrong")
+}
+
+pub fn an_answer_for_a_card_that_left_still_removes_its_save_test() {
+  let rows =
+    j.gateway_changed(fn(fields) {
+      let assert Ok(cards) = list.key_find(fields, "cards")
+      let kept =
+        list.filter(fixture.items(cards), fn(card) {
+          fixture.text(card, "id") != "f60"
+        })
+
+      j.with(fields, [#("cards", j.a(kept))])
+    })
+  let gone = page_of(j.sample_with_rows(rows))
+  let #(saving, _) =
+    insights.update(
+      sample(),
       insights.initial(),
       insights.CardMarked(gateway_f60, insights_feed.Noise),
     )
-  let twice = step(once, insights.CardMarked(gateway_f60, insights_feed.Noise))
-  let #(_, second) =
+
+  // The save outlives the card, and the card draws it again if it returns.
+  let away = insights.settled(gone, saving)
+
+  assert away.marks == saving.marks
+  assert string.contains(draw(sample(), away), "Marked: Noise")
+
+  let #(answered, event) =
     insights.update(
-      sample(),
-      once,
-      insights.CardMarked(gateway_f60, insights_feed.Noise),
+      gone,
+      saving,
+      insights.SaveAnswered(gateway_f60, insights.Saved),
     )
 
-  assert insights.mark_of(once, gateway_f60, None) == Some(insights_feed.Noise)
-  assert insights.mark_of(twice, gateway_f60, Some(insights_feed.Useful))
-    == None
-  assert second
-    == Some(
-      insights.CardMarkChanged(insights.MarkChange(
-        session: "s-gateway",
-        card: "f60",
-        view: "1.1.5.sample",
-        mark: None,
-      )),
+  assert event == None
+  assert answered == insights.initial()
+}
+
+pub fn an_answer_with_no_save_waiting_or_a_second_answer_does_nothing_test() {
+  let answer = fn(key, how) { insights.SaveAnswered(key, how) }
+  let #(none, event) =
+    insights.update(
+      sample(),
+      insights.initial(),
+      answer(gateway_f60, insights.Failed),
     )
+
+  assert none == insights.initial()
+  assert event == None
+
+  let #(saving, _) =
+    insights.update(
+      sample(),
+      insights.initial(),
+      insights.CardMarked(gateway_f60, insights_feed.Noise),
+    )
+  let #(answered, _) =
+    insights.update(sample(), saving, answer(gateway_f60, insights.Saved))
+  let #(second, again) =
+    insights.update(sample(), answered, answer(gateway_f60, insights.Failed))
+
+  assert second == answered
+  assert again == None
+}
+
+pub fn two_cards_saving_at_once_end_each_on_its_own_answer_test() {
+  let other = rule.CardKey("s-gateway", "b1795529160000.r0")
+  let #(first, _) =
+    insights.update(
+      sample(),
+      insights.initial(),
+      insights.CardMarked(gateway_f60, insights_feed.Noise),
+    )
+  let #(both, _) =
+    insights.update(
+      sample(),
+      first,
+      insights.CardMarked(other, insights_feed.Wrong),
+    )
+  let #(one_left, _) =
+    insights.update(
+      sample(),
+      both,
+      insights.SaveAnswered(gateway_f60, insights.Saved),
+    )
+
+  assert both.marks
+    == dict.from_list([
+      #(gateway_f60, Some(insights_feed.Noise)),
+      #(other, Some(insights_feed.Wrong)),
+    ])
+  assert one_left.marks == dict.from_list([#(other, Some(insights_feed.Wrong))])
+
+  let #(none_left, _) =
+    insights.update(
+      sample(),
+      one_left,
+      insights.SaveAnswered(other, insights.Failed),
+    )
+
+  assert none_left.marks == dict.new()
+  assert count_of(draw(sample(), none_left), "The mark was not saved.") == 1
+}
+
+// --- the Open now button and what nothing can be marked says ---------------
+
+pub fn the_open_now_button_has_its_words_in_each_of_the_four_cases_test() {
+  let filtered = insights.OneSession("s-index")
+  let table = [
+    #(
+      insights.NowOff,
+      insights.AllSessions,
+      "Open now",
+      "Shows what is open now, above the cards.",
+      "Open now, 9 lines, off",
+    ),
+    #(
+      insights.NowOn,
+      insights.AllSessions,
+      "Open now",
+      "Hides the Open now strip.",
+      "Open now, 9 lines, on",
+    ),
+    #(
+      insights.NowOff,
+      filtered,
+      "Open now",
+      "Open now is off. It shows only for All sessions.",
+      "Open now, 9 lines, off. It shows only for all sessions",
+    ),
+    #(
+      insights.NowOn,
+      filtered,
+      "Open now, hidden by the filter",
+      "A session filter is hiding Open now. Choose All sessions to see it.",
+      "Open now, 9 lines, on, hidden by the filter",
+    ),
+  ]
+
+  list.each(table, fn(row) {
+    let #(now, filter, visible, title, label) = row
+    let words = insights.open_now_words(now, filter, 9)
+
+    assert words.visible == visible
+    assert words.title == title
+    assert words.label == label
+  })
+}
+
+pub fn only_an_open_filtered_strip_says_it_is_hidden_by_the_filter_test() {
+  let on = step(insights.initial(), insights.NowToggled)
+  let hidden = step(on, insights.FilterChosen(insights.OneSession("s-index")))
+  let off_filtered =
+    step(
+      insights.initial(),
+      insights.FilterChosen(insights.OneSession("s-index")),
+    )
+
+  assert !string.contains(draw(sample(), on), "Open now, hidden by the filter")
+  assert !string.contains(
+    draw(sample(), insights.initial()),
+    "Open now, hidden by the filter",
+  )
+  assert !string.contains(
+    draw(sample(), off_filtered),
+    "Open now, hidden by the filter",
+  )
+  assert string.contains(
+    draw(sample(), hidden),
+    "Open now, hidden by the filter",
+  )
+  assert string.contains(
+    draw(sample(), hidden),
+    "title=\"A session filter is hiding Open now. Choose All sessions to see it.\"",
+  )
+  assert string.contains(
+    draw(sample(), off_filtered),
+    "aria-label=\"Open now, 9 lines, off. It shows only for all sessions\"",
+  )
+}
+
+pub fn why_nothing_can_be_marked_is_a_line_of_its_own_below_the_controls_test() {
+  let page = page_of(j.one_session([j.head_json("s-1", [])], []))
+  let html = draw(page, insights.initial())
+  let assert Ok(#(controls, below)) =
+    string.split_once(html, "class=\"insights-why\"")
+
+  assert string.contains(controls, "Mark all caught up")
+  assert string.contains(controls, "aria-describedby=\"insights-markall-why\"")
+  assert string.contains(
+    below,
+    "No session can be marked caught up. Nothing new.",
+  )
+  assert !string.contains(draw(sample(), insights.initial()), "insights-why")
+}
+
+pub fn with_no_sessions_the_words_say_none_are_listed_test() {
+  let html = draw(page_of(fixture.context_of([])), insights.initial())
+
+  assert string.contains(
+    html,
+    "No sessions are listed, so none can be marked caught up.",
+  )
+}
+
+pub fn each_open_now_show_all_says_how_many_lines_it_holds_test() {
+  let html = draw(sample(), step(insights.initial(), insights.NowToggled))
+
+  assert count_of(html, "insights-showall-count\">5<") == 1
 }
 
 // --- the keys -----------------------------------------------------------------
@@ -535,7 +884,7 @@ pub fn a_filter_hides_the_strip_but_not_the_count_test() {
   assert !string.contains(html, "insights-strip")
   assert string.contains(html, "insights-count\">9<")
   assert filtered.now == insights.NowOn
-  assert string.contains(html, "16 new since you last caught up")
+  assert string.contains(html, "21 new since you last caught up")
 }
 
 pub fn turning_it_off_hides_nothing_that_needs_the_reader_test() {

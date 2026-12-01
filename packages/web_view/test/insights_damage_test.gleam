@@ -186,6 +186,14 @@ pub fn the_first_of_two_heads_is_the_one_used_test() {
   let assert [session] = plan.cards
 
   assert session.head == option.Some(session_head(heads))
+  assert rule.count_words(session.facts) == "New count not known"
+  assert rule.confirmation(plan).marks == []
+
+  // A repeated head with no row has cards that are not loaded.
+  let words = list.map(session.notes, rule.reason_words)
+
+  assert list.contains(words, "Some cards could not be read")
+  assert list.contains(words, "Its cards are not loaded")
 }
 
 fn session_head(heads: List(json.JsonValue)) -> insights_feed.Head {
@@ -541,6 +549,7 @@ pub fn people_without_a_principal_share_one_group_test() {
     j.card_json("c1", [
       #("group", j.s("people")),
       #("source", j.s("claim")),
+      #("age", j.s("new")),
       #("by", stranger()),
     ])
   let assert [row] =

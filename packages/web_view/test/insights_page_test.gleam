@@ -289,6 +289,17 @@ pub fn a_mark_that_came_from_the_daemon_is_cleared_by_pressing_it_test() {
         mark: None,
       )),
     )
+
+  // A second press before the answer sends nothing.
+  let #(again, second) =
+    insights.update(
+      sample(),
+      state,
+      insights.CardMarked(key, insights_feed.Useful),
+    )
+
+  assert again == state
+  assert second == None
 }
 
 // --- keyed lists ------------------------------------------------------------------
@@ -993,4 +1004,106 @@ pub fn the_open_problems_not_shown_count_a_head_when_the_row_is_missing_test() {
 
   // s-index's cards are not drawn, so its head says two open rows are left out.
   assert rule.strip(plan).left_out == 2
+}
+
+// --- versions 4 and 5 ---------------------------------------------------------
+
+pub fn a_people_groups_key_is_its_place_and_never_a_principal_test() {
+  let keys = keys_of(insights.view(sample(), insights.initial()))
+
+  // s-review has the reader's group and two people of one name.
+  assert list.contains(keys, "group/people/0")
+  assert list.contains(keys, "group/people/1")
+  assert list.contains(keys, "group/people/2")
+  assert !list.any(keys, fn(key) { string.contains(key, "p-") })
+  assert !list.any(keys, fn(key) { string.contains(key, "from/") })
+  assert siblings_are_unique(insights.view(sample(), insights.initial()))
+}
+
+pub fn the_phone_menu_sends_a_key_checked_against_the_pages_sessions_test() {
+  let html = draw(sample(), insights.initial())
+  let plan = sample().plan
+
+  assert string.contains(html, "value=\"all\"")
+  assert string.contains(html, "value=\"session/s-index\"")
+  assert !string.contains(html, "value=\"0\"")
+  assert insights.menu_choice(plan, "all") == Some(insights.AllSessions)
+  assert insights.menu_choice(plan, "session/s-index")
+    == Some(insights.OneSession("s-index"))
+  assert insights.menu_choice(plan, "session/s-docs")
+    == Some(insights.OneSession("s-docs"))
+
+  // A value that is not there, or the old position, names nothing.
+  assert insights.menu_choice(plan, "session/s-gone") == None
+  assert insights.menu_choice(plan, "2") == None
+  assert insights.menu_choice(plan, "") == None
+  assert insights.menu_choice(plan, "session/") == None
+}
+
+pub fn a_filter_for_a_session_the_page_does_not_have_changes_nothing_test() {
+  let #(state, event) =
+    insights.update(
+      sample(),
+      insights.initial(),
+      insights.FilterChosen(insights.OneSession("s-gone")),
+    )
+
+  assert state == insights.initial()
+  assert event == None
+}
+
+pub fn choosing_in_the_phone_menu_filters_to_that_session_test() {
+  let model =
+    simulated(sample())
+    |> simulate.event(
+      on: query.element(query.id("insights-filter-menu")),
+      name: "change",
+      data: [
+        #("target", gjson.object([#("value", gjson.string("session/s-index"))])),
+      ],
+    )
+    |> simulate.model
+
+  assert model.filter == insights.OneSession("s-index")
+}
+
+pub fn a_name_of_only_spaces_is_no_name_test() {
+  let blank =
+    author(insights_feed.FromOther, insights_feed.PersonRole, Some("   "))
+
+  assert rule.author_words(blank) == "Another person wrote"
+}
+
+pub fn a_group_of_a_person_whose_name_is_only_spaces_is_another_persons_test() {
+  let card =
+    j.card_json("c1", [
+      #("group", j.s("people")),
+      #("source", j.s("claim")),
+      #("age", j.s("new")),
+      #(
+        "by",
+        j.o([
+          #("from", j.s("other")),
+          #("role", j.s("person")),
+          #("principal", j.s("p-x")),
+          #("name", j.s("   ")),
+          #("same", json.Null),
+        ]),
+      ),
+    ])
+  let assert [row] = j.rows_of([j.row_json("s-1", "current", [card], [])])
+  let layout = rule.layout(row)
+
+  assert list.map(layout.blocks, fn(block) { block.title })
+    == ["From another person's messages"]
+}
+
+pub fn new_comes_after_the_kind_and_before_summary_test() {
+  let html =
+    draw(single(j.card_json("c1", [#("age", j.s("new"))])), insights.initial())
+  let assert Ok(#(_, after_kind)) = string.split_once(html, "insights-kind")
+  let assert Ok(#(between, _)) =
+    string.split_once(after_kind, "insights-summary")
+
+  assert string.contains(between, "insights-new")
 }

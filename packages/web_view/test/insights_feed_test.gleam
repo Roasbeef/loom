@@ -255,7 +255,7 @@ pub fn an_unknown_newer_is_at_least_and_a_stopped_head_keeps_its_word_test() {
 
 pub fn text_is_untrusted_and_unchanged_test() {
   let context = fixture.context()
-  let assert [_, _, _, parser] = context.rows
+  let assert [_, _, _, _, parser] = context.rows
   let assert [hostile, ..] = parser.cards
 
   assert session_brief.untrusted_text(hostile.text)
@@ -368,6 +368,35 @@ pub fn a_row_that_lost_a_card_still_has_its_head_new_count_test() {
   assert heads.unread == 1
   let assert [head] = heads.heads
   assert head.new_cards == Some(4)
+}
+
+pub fn a_missing_or_wrong_type_status_is_kept_as_not_read_test() {
+  let heads = [
+    o([#("session", s("s-1"))]),
+    o([#("session", s("s-1")), #("status", i(3))]),
+  ]
+  let assert Ok(read) = insights_feed.decode_heads(o([#("heads", a(heads))]))
+
+  assert read.unread == 0
+  assert list.map(read.heads, fn(head) { head.status })
+    == [insights_feed.NotRead, insights_feed.NotRead]
+
+  // A row is kept the same way, and has no cards.
+  let row = fn(status) {
+    o(
+      list.append(status, [
+        #("session", s("s-1")),
+        #("view", s("v")),
+        #("cards", a([card_json([])])),
+        #("left", a([])),
+      ]),
+    )
+  }
+  let rows = rows_of([row([]), row([#("status", i(3))])])
+
+  assert rows.unread == 0
+  assert list.map(rows.rows, fn(row) { #(row.status, row.cards) })
+    == [#(insights_feed.NotRead, []), #(insights_feed.NotRead, [])]
 }
 
 pub fn a_row_with_a_mark_to_keeps_it_whole_test() {

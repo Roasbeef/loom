@@ -4,9 +4,11 @@
 //// caught up" includes. Every case is stated from the contract and the sample,
 //// never from the code under test.
 
+import core/json
 import gleam/list
 import gleam/option.{None, Some}
 import insights_fixture as fixture
+import insights_json as j
 import session_view/insight/card
 import web_view/insights_feed.{type Head}
 import web_view/insights_rule as rule
@@ -760,7 +762,8 @@ pub fn a_row_that_lost_a_card_cannot_be_marked_test() {
     }),
     #("s-gateway", "Some cards could not be read"),
   )
-  assert list.length(confirmation.marks) == 3
+  assert list.map(confirmation.marks, fn(marking) { marking.session })
+    == ["s-index", "s-review", "s-budget", "s-parser"]
 }
 
 pub fn a_row_with_no_mark_to_cannot_be_marked_test() {
@@ -812,4 +815,202 @@ pub fn a_session_whose_cards_are_not_loaded_yet_is_loading_test() {
 
   assert review.reading == rule.Loading
   assert plan.unloaded == 1
+}
+
+// --- versions 4 and 5 ------------------------------------------------------
+
+fn words_of(session: rule.Session) -> List(String) {
+  list.map(session.notes, rule.reason_words)
+}
+
+pub fn a_repeated_head_with_no_row_has_its_own_card_and_cards_test() {
+  let heads = [j.head_json("s-1", []), j.head_json("s-1", [])]
+  let plan = rule.plan(j.one_session(heads, []))
+  let assert [session] = plan.cards
+
+  assert plan.others == []
+  assert session.facts.cards == rule.HasCards
+  assert rule.count_words(session.facts) == "New count not known"
+  assert words_of(session)
+    == ["Some cards could not be read", "Its cards are not loaded"]
+
+  // It has a mark, so it is never in the line of sessions with no mark.
+  assert plan.not_counted == 0
+  assert rule.confirmation(plan).marks == []
+}
+
+pub fn a_repeated_head_that_is_not_read_still_has_its_own_card_test() {
+  let not_read = j.head_json("s-1", [#("status", j.s("not_read"))])
+  let plan = rule.plan(j.one_session([not_read, not_read], []))
+  let assert [session] = plan.cards
+  let words = words_of(session)
+
+  assert list.contains(words, "Not read yet")
+  assert list.contains(words, "Some cards could not be read")
+  assert plan.others == []
+}
+
+pub fn a_repeated_heads_place_in_the_order_uses_the_first_heads_values_test() {
+  let waits = j.head_json("s-1", [#("may_wait", j.s("yes"))])
+  let plan = rule.plan(j.one_session([waits, j.head_json("s-1", [])], []))
+  let assert [session] = plan.cards
+
+  assert session.class == rule.MayWait
+}
+
+pub fn others_with_a_row_count_the_larger_open_number_test() {
+  let open = fn(id) {
+    j.card_json(id, [
+      #("group", j.s("results")),
+      #("kind", j.s("caveat")),
+      #("source", j.s("fact")),
+    ])
+  }
+  let plan =
+    rule.plan(
+      j.one_session([j.head_json("s-1", [])], [
+        j.row_json("s-1", "current", [open("a"), open("b")], []),
+      ]),
+    )
+
+  assert others(plan) == [#("s-1", rule.OpenProblems(2))]
+  assert rule.reason_words(rule.OpenProblems(2))
+    == "No new cards, 2 open problems"
+  assert rule.strip(plan).left_out == 2
+}
+
+pub fn a_row_that_may_have_left_out_a_new_card_is_never_nothing_new_test() {
+  let left =
+    j.o([
+      #("group", j.s("where")),
+      #("by", json.Null),
+      #("cards", j.i(4)),
+      #("open", j.i(0)),
+    ])
+  let row =
+    j.row_json("s-1", "current", [j.card_json("c1", [])], [
+      #("mark_to", json.Null),
+      #("left", j.a([left])),
+    ])
+  let plan =
+    rule.plan(
+      j.one_session([j.head_json("s-1", [#("new_cards", j.i(0))])], [row]),
+    )
+  let assert [session] = plan.cards
+
+  assert plan.others == []
+  assert session.class == rule.HasNew
+  assert rule.count_words(session.facts) == "New count not known"
+  assert plan.count_unknown == 1
+}
+
+pub fn a_row_that_kept_no_cards_and_left_some_out_has_cards_test() {
+  let left =
+    j.o([
+      #("group", j.s("where")),
+      #("by", json.Null),
+      #("cards", j.i(2)),
+      #("open", j.i(0)),
+    ])
+  let row = j.row_json("s-1", "current", [], [#("left", j.a([left]))])
+  let plan = rule.plan(j.one_session([j.head_json("s-1", [])], [row]))
+  let assert [other] = plan.others
+
+  assert other.facts.cards == rule.HasCards
+}
+
+pub fn every_waiting_card_is_an_open_problem_and_stays_out_of_the_fold_test() {
+  let cards = [
+    j.card_json("w1", [#("group", j.s("waiting"))]),
+    j.card_json("w2", [#("kind", j.s("waiting"))]),
+    j.card_json("w3", [#("source", j.s("quote")), #("quote", j.s("q3"))]),
+  ]
+  let plan =
+    rule.plan(
+      j.one_session([j.head_json("s-1", [])], [
+        j.row_json("s-1", "current", cards, []),
+      ]),
+    )
+  let assert [session] = plan.cards
+  let assert rule.Cards(row) = session.reading
+  let strip = rule.strip(plan)
+
+  assert list.all(row.cards, rule.is_open_problem)
+  assert rule.layout(row).before == []
+  assert list.map(strip.waiting, fn(line) { line.key.card })
+    == ["w1", "w2", "w3"]
+  assert strip.problems == []
+  assert rule.open_problems(session.facts) == 3
+
+  // A waiting line with no quote says its kind's words.
+  let assert [first, second, third] = strip.waiting
+
+  assert text_of(first.words) == "Status"
+  assert text_of(second.words) == "May be waiting"
+  assert text_of(third.words) == "q3"
+}
+
+pub fn a_card_that_is_a_gap_and_waiting_is_not_a_line_or_an_open_problem_test() {
+  let gap =
+    j.card_json("g1", [
+      #("kind", j.s("gap")),
+      #("source", j.s("gap")),
+      #("group", j.s("waiting")),
+    ])
+  let plan =
+    rule.plan(
+      j.needing(
+        j.one_session([j.head_json("s-1", [])], [
+          j.row_json("s-1", "current", [gap], []),
+        ]),
+      ),
+    )
+  let assert [session] = plan.cards
+  let assert rule.Cards(row) = session.reading
+  let assert [read] = row.cards
+  let strip = rule.strip(plan)
+
+  assert rule.is_gap(read)
+  assert rule.is_waiting(read)
+  assert !rule.is_open_problem(read)
+  assert strip.waiting == []
+  assert strip.problems == []
+  assert rule.open_problems(session.facts) == 0
+}
+
+pub fn a_session_that_is_not_read_adds_nothing_to_the_title_test() {
+  let read = insights_feed.Head(..fixture.calm("s-1"), new_cards: Some(2))
+  let unread =
+    insights_feed.Head(
+      ..fixture.calm("s-2"),
+      status: insights_feed.NotRead,
+      new_cards: Some(5),
+    )
+  let plan = rule.plan(fixture.context_of([read, unread]))
+
+  assert plan.title == rule.NewSince(2, 900)
+}
+
+pub fn an_own_card_with_no_row_and_no_cards_has_nothing_to_mark_yet_test() {
+  let head = insights_feed.Head(..fixture.calm("s-1"), newest_card_at: None)
+  let needs = rule.Needs(..fixture.quiet("s-1"), approvals: 1)
+  let confirmation = rule.confirmation(plan_of(head, needs))
+
+  assert list.map(confirmation.skipped, fn(skipped) {
+      #(skipped.session, skipped.reason)
+    })
+    == [#("s-1", "Nothing to mark yet")]
+}
+
+pub fn the_words_for_nothing_to_mark_list_each_reason_once_in_order_test() {
+  let off = insights_feed.Head(..fixture.calm("s-2"), status: insights_feed.Off)
+  let plan =
+    rule.plan(
+      fixture.context_of([fixture.calm("s-1"), off, fixture.calm("s-3")]),
+    )
+
+  assert rule.cannot_mark_words(plan)
+    == "No session can be marked caught up. Nothing new. Insights off."
+  assert rule.cannot_mark_words(rule.plan(fixture.context_of([])))
+    == "No sessions are listed, so none can be marked caught up."
 }
