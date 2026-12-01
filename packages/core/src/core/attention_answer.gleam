@@ -131,21 +131,94 @@ pub fn check(
 pub fn prompt_text(ask: Ask, values: List(#(String, Value))) -> String {
   let numbered =
     list.index_map(ask.questions, fn(question, index) {
-      // `check` answers one value per question, so every question finds its
-      // own; the missing arm is for a caller that skipped `check`.
-      let answer = case list.key_find(values, question.key) {
-        Ok(value) -> answer_words(value)
-        Error(Nil) -> "(no answer)"
-      }
-
       int.to_string(index + 1)
       <> ". "
       <> indented(question.prompt)
       <> "\n   "
-      <> indented(answer)
+      <> indented(answer_to(question, values))
     })
 
   answer_lead(ask.header.id) <> "\n\n" <> string.join(numbered, "\n\n")
+}
+
+/// The ask's questions alone, numbered as `prompt_text` numbers them, with a
+/// blank line between two. A reader that shows the questions and the answers
+/// apart pairs them by these numbers.
+///
+/// Only the line separators differ from the text the ask holds: each
+/// character Unicode (UAX 14) makes a mandatory break is a newline here, so a
+/// prompt cannot start a new numbered line on a client that draws one. See
+/// `answers_words` for the list. A client must keep the leading spaces of a
+/// line (in HTML, `white-space: pre-wrap`), because the indent is what
+/// separates a person's text from the numbers.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ask: "Retry?" and "Branch?", as ask-0123456789.
+/// assert attention_answer.question_words(ask) == "1. Retry?\n\n2. Branch?"
+/// ```
+pub fn question_words(ask: Ask) -> String {
+  ask.questions
+  |> list.index_map(fn(question, index) {
+    int.to_string(index + 1) <> ". " <> shown(question.prompt)
+  })
+  |> string.join("\n\n")
+}
+
+/// The answers alone, numbered as `question_words` numbers the questions, in
+/// the words `prompt_text` uses for each.
+///
+/// `check` accepts any text but NUL, so a person's text or an option's label
+/// can hold a character that a client draws as a line break. Unicode's
+/// mandatory breaks are BK (vertical tab U+000B, form feed U+000C, line
+/// separator U+2028, paragraph separator U+2029), CR, LF and NL (U+0085). Here
+/// each is a newline before the indent is added, so the later lines of the text
+/// stay indented under their number. The only text that differs from what the
+/// answer holds is these separators. `prompt_text` is not changed by this: it
+/// is the text the daemon delivered, and an answer is matched against it byte
+/// for byte. A client must keep the leading spaces of a line (in HTML,
+/// `white-space: pre-wrap`), because the indent is what separates a person's
+/// text from the numbers.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ask: "Retry?" and "Branch?"; answered Yes and "main".
+/// assert attention_answer.answers_words(ask, values) == "1. Yes\n\n2. \"main\""
+/// ```
+pub fn answers_words(ask: Ask, values: List(#(String, Value))) -> String {
+  ask.questions
+  |> list.index_map(fn(question, index) {
+    int.to_string(index + 1) <> ". " <> shown(answer_to(question, values))
+  })
+  |> string.join("\n\n")
+}
+
+/// Text for a reader that is shown the questions and answers apart: every
+/// mandatory line break of Unicode (UAX 14) is a newline, and then each later
+/// line is indented as `prompt_text` indents it. CR and LF are already
+/// `indented`'s; the other five are the ones a client may draw as a break and
+/// `indented` does not know. Only `question_words` and `answers_words` use it,
+/// since `prompt_text` must stay byte for byte what was delivered.
+fn shown(text: String) -> String {
+  text
+  |> string.replace("\u{0085}", "\n")
+  |> string.replace("\u{000B}", "\n")
+  |> string.replace("\u{000C}", "\n")
+  |> string.replace("\u{2028}", "\n")
+  |> string.replace("\u{2029}", "\n")
+  |> indented
+}
+
+/// The words for the value given to one question.
+fn answer_to(question: Question, values: List(#(String, Value))) -> String {
+  // `check` answers one value per question, so every question finds its own;
+  // the missing arm is for a caller that skipped `check`.
+  case list.key_find(values, question.key) {
+    Ok(value) -> answer_words(value)
+    Error(Nil) -> "(no answer)"
+  }
 }
 
 /// The line a prompt opens with, naming the ask it answers.

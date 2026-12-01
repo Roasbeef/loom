@@ -322,3 +322,118 @@ pub fn text_that_only_resembles_a_prompt_is_not_one_test() {
     "Please read:\nAnswer to your ask ask-3f9c01a2b4.",
   )
 }
+
+pub fn the_questions_and_the_answers_are_numbered_alike_test() {
+  let assert Ok(values) =
+    attention_answer.check(
+      ask(),
+      wire(list.key_set(good(), "q2", json.Null), [
+        #("q2", json.String("Use a branch.\nNot main.")),
+      ]),
+    )
+    as "a valid answer"
+
+  // The number ties an answer to its question, and a later line of an answer
+  // stays indented, so a line of the person's cannot read as the next number.
+  assert attention_answer.question_words(ask())
+    == "1. Retry?\n\n2. Branch?\n\n3. Files?\n\n4. Which?\n\n"
+    <> "5. Where?\n\n6. How many?\n\n7. Link?\n\n8. Say more"
+  assert attention_answer.answers_words(ask(), values)
+    == "1. Yes\n\n"
+    <> "2. Other (not one of the options): Use a branch.\n   Not main.\n\n"
+    <> "3. \"a\", \"c\"\n\n4. None of the options\n\n5. src/retry.gleam\n\n"
+    <> "6. -12.5\n\n7. https://example.com/x\n\n"
+    <> "8. A paragraph.\n   With two lines."
+}
+
+pub fn a_question_with_no_value_reads_no_answer_test() {
+  assert attention_answer.answers_words(ask(), [#("q1", attention.No)])
+    |> string.starts_with("1. No\n\n2. (no answer)")
+}
+
+/// The five characters, besides CR and LF, that Unicode makes a mandatory line
+/// break (UAX 14: BK is VT, FF, LS and PS; NL is NEL).
+fn breaks() -> List(String) {
+  ["\u{0085}", "\u{000B}", "\u{000C}", "\u{2028}", "\u{2029}"]
+}
+
+fn one_question(
+  prompt: String,
+  kind: attention.Kind,
+  labels: List(String),
+) -> attention.Ask {
+  Ask(
+    header: Header(
+      id: "ask-3f9c01a2b4",
+      created_at: 1_790_000_000_000,
+      routing: attention.ToOwner,
+      anchor: Anchor(operation: operation(), step_id: "s", source_index: 0),
+      strand: "main",
+      parents: [],
+    ),
+    why: None,
+    questions: [Question("q1", prompt, kind, options(labels))],
+    state: AskOpen,
+  )
+}
+
+pub fn a_break_in_an_other_answer_stays_indented_under_its_number_test() {
+  list.each(breaks(), fn(mark) {
+    let one = one_question("Q", Choice, ["a"])
+    let values = [#("q1", attention.Other("a" <> mark <> "1. fake"))]
+
+    assert attention_answer.answers_words(one, values)
+      == "1. Other (not one of the options): a\n   1. fake"
+  })
+}
+
+pub fn a_break_in_a_long_text_stays_indented_under_its_number_test() {
+  list.each(breaks(), fn(mark) {
+    let one = one_question("Q", Fill(attention.LongText), [])
+    let values = [#("q1", attention.Typed("a" <> mark <> "2. x"))]
+
+    assert attention_answer.answers_words(one, values) == "1. a\n   2. x"
+  })
+}
+
+pub fn a_break_in_a_label_stays_indented_under_its_number_test() {
+  list.each(breaks(), fn(mark) {
+    let label = "lab" <> mark <> "2. z"
+    let one = one_question("Q", Choice, [label])
+    let values = [#("q1", attention.Picked(label))]
+
+    assert attention_answer.answers_words(one, values) == "1. \"lab\n   2. z\""
+  })
+}
+
+pub fn a_break_in_a_question_stays_indented_under_its_number_test() {
+  list.each(breaks(), fn(mark) {
+    let one = one_question("Q" <> mark <> "2. Q", Confirm, [])
+
+    assert attention_answer.question_words(one) == "1. Q\n   2. Q"
+  })
+}
+
+pub fn a_prompt_with_these_breaks_is_what_it_was_byte_for_byte_test() {
+  let prompt = fn(mark: String) {
+    let one = one_question("Q", Choice, ["a"])
+    let values = [#("q1", attention.Other("a" <> mark <> "1. fake"))]
+
+    // The values are ones `check` accepts, so the prompt is a real delivery.
+    assert attention_answer.check(one, attention.answer_object(values))
+      == Ok(values)
+    attention_answer.prompt_text(one, values)
+  }
+
+  // Written by hand: the text is delivered as it is, with the character in it.
+  assert prompt("\u{0085}")
+    == "Answer to your ask ask-3f9c01a2b4.\n\n1. Q\n   Other (not one of the options): a\u{0085}1. fake"
+  assert prompt("\u{000B}")
+    == "Answer to your ask ask-3f9c01a2b4.\n\n1. Q\n   Other (not one of the options): a\u{000B}1. fake"
+  assert prompt("\u{000C}")
+    == "Answer to your ask ask-3f9c01a2b4.\n\n1. Q\n   Other (not one of the options): a\u{000C}1. fake"
+  assert prompt("\u{2028}")
+    == "Answer to your ask ask-3f9c01a2b4.\n\n1. Q\n   Other (not one of the options): a\u{2028}1. fake"
+  assert prompt("\u{2029}")
+    == "Answer to your ask ask-3f9c01a2b4.\n\n1. Q\n   Other (not one of the options): a\u{2029}1. fake"
+}
