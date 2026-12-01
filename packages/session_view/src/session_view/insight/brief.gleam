@@ -316,7 +316,8 @@ fn check_text(
   case
     words.decides_for_person(text, names),
     string.length(text) > insight.line_chars
-    || insight.bytes(text) > insight.line_bytes,
+    || insight.bytes(text) > insight.line_bytes
+    || insight.long_escapes(text),
     section == Open && !is_open
   {
     True, _, _ -> Error(Drops(..drops.none, person_decision: 1))

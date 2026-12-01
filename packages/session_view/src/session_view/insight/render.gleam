@@ -543,10 +543,21 @@ fn label_name(policy: mask.Policy, name: String) -> String {
     |> string.replace("]", ")")
     |> string.trim
 
-  // A name that is empty after cleaning reads as unnamed.
-  case clip(flat, 40, 0) {
+  // A name that is empty after cleaning reads as unnamed. The characters limit
+  // does not bound bytes, and the name is stored in claims and in withheld
+  // facts, so it is cut again to `insight.name_bytes`.
+  case within_bytes(clip(flat, 40, 0), insight.name_bytes) {
     "" -> "unnamed"
     shown -> shown
+  }
+}
+
+/// A text cut from the end, a character at a time, until it holds at most
+/// `limit` bytes.
+fn within_bytes(text: String, limit: Int) -> String {
+  case insight.bytes(text) <= limit {
+    True -> text
+    False -> within_bytes(string.drop_end(text, 1), limit)
   }
 }
 

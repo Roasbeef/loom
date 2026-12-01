@@ -26,10 +26,12 @@
 
 import core/json.{type JsonValue}
 import gleam/bit_array
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import session_view/insight
 import session_view/insight/brief.{type Brief, type Line}
 import session_view/insight/drops.{type Drops, Drops}
@@ -114,6 +116,167 @@ pub fn sized(cell: Cell, text: String) -> Result(String, Refusal) {
 /// Parses the text of a cell of this kind, after its size is checked.
 fn parse_cell(cell: Cell, text: String) -> Result(JsonValue, Refusal) {
   sized(cell, text) |> result.try(parse)
+}
+
+/// A cell ready to write: the key it belongs under and its text, which has been
+/// checked. Only `encode_part`, `encode_state`, `encode_brief` and
+/// `encode_spend` make one, and each makes it only when the text is within its
+/// kind's size and reads back as the value that was encoded, so no caller can
+/// write a cell that the reader would refuse.
+pub opaque type Encoded {
+  Encoded(key: String, text: String)
+}
+
+/// The key a cell is stored under.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // codec.key(an_encoded_fact) == "insight/fact/000007"
+/// ```
+pub fn key(cell: Encoded) -> String {
+  cell.key
+}
+
+/// The text of a checked cell.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // codec.text(an_encoded_spend) starts with `{"v":1`
+/// ```
+pub fn text(cell: Encoded) -> String {
+  cell.text
+}
+
+/// The key of the cell of fact `n`: six digits, so keys sort as numbers.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.fact_key(7) == "insight/fact/000007"
+/// ```
+pub fn fact_key(n: Int) -> String {
+  "insight/fact/" <> string.pad_start(int.to_string(n), to: 6, with: "0")
+}
+
+/// The key of the cell of claim `n`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.claim_key(12) == "insight/claim/000012"
+/// ```
+pub fn claim_key(n: Int) -> String {
+  "insight/claim/" <> string.pad_start(int.to_string(n), to: 6, with: "0")
+}
+
+/// What a part adds to the store: the facts and claims whose cells are fit to
+/// write, and a count of those refused.
+pub type Part {
+  Part(
+    facts: List(Encoded),
+    claims: List(Encoded),
+    /// `too_long` counts each fact or claim whose cell would be over its size or
+    /// would not read back. Every other counter is zero.
+    refused: Drops,
+  )
+}
+
+/// Encodes a part's facts and claims, each checked on its own. An item whose
+/// cell is over its size, or does not read back as the item, is left out and
+/// counted in `refused.too_long`, and no other item is affected. The limits of
+/// `validate` keep every valid item inside its cell
+/// (`insight.fact_cell_bytes`), so this refuses only what no valid item can be.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.encode_part([], []) == codec.Part([], [], drops.none)
+/// ```
+pub fn encode_part(facts: List(Fact), claims: List(Claim)) -> Part {
+  let facts =
+    list.map(facts, fn(one) {
+      sealed(
+        fact_key(one.n),
+        FactCell,
+        fact_to_string(one),
+        fact_of_string,
+        one,
+      )
+    })
+  let claims =
+    list.map(claims, fn(one) {
+      sealed(
+        claim_key(one.n),
+        ClaimCell,
+        claim_to_string(one),
+        claim_of_string,
+        one,
+      )
+    })
+
+  Part(
+    result.values(facts),
+    result.values(claims),
+    Drops(
+      ..drops.none,
+      too_long: list.length(list.filter(facts, result.is_error))
+        + list.length(list.filter(claims, result.is_error)),
+    ),
+  )
+}
+
+/// The state cell, checked, or why it cannot be written.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert result.map(codec.encode_state(progress.start()), codec.key) == Ok("insight/state")
+/// ```
+pub fn encode_state(one: Progress) -> Result(Encoded, Refusal) {
+  sealed(
+    "insight/state",
+    StateCell,
+    progress_to_string(one),
+    progress_of_string,
+    one,
+  )
+}
+
+/// The brief cell, checked, or why it cannot be written. A stored brief is
+/// never cut to fit: a brief the checks produced is within its cell, and
+/// anything else is refused whole.
+pub fn encode_brief(one: Brief) -> Result(Encoded, Refusal) {
+  sealed("insight/brief", BriefCell, brief_to_string(one), brief_of_string, one)
+}
+
+/// The spend cell, checked, or why it cannot be written.
+pub fn encode_spend(one: Spend) -> Result(Encoded, Refusal) {
+  sealed("insight/spend", SpendCell, spend_to_string(one), spend_of_string, one)
+}
+
+/// A cell, if its text is within its kind's size and reads back as `value`.
+fn sealed(
+  key: String,
+  cell: Cell,
+  text: String,
+  read: fn(String) -> Result(a, Refusal),
+  value: a,
+) -> Result(Encoded, Refusal) {
+  use _ <- result.try(sized(cell, text))
+  use back <- result.try(read(text))
+
+  // A cell that reads back as something else is refused as wrong.
+  case back == value {
+    True -> Ok(Encoded(key, text))
+    False -> Error(Wrong(key))
+  }
+}
+
+/// Whether a list holds more than `bound` items, read without walking all of it.
+fn length_over(items: List(a), bound: Int) -> Bool {
+  list.drop(items, bound) != []
 }
 
 /// A text that must be within `limit` bytes.
@@ -272,14 +435,26 @@ fn author_of_json(value: JsonValue) -> Result(fact.Author, Refusal) {
         "agent" -> Ok(fact.ByAgent)
         "subagent" -> Ok(fact.BySubagent)
         "person" -> {
-          use name <- result.try(text_at(fields, "name"))
-          use principal <- result.try(text_at(fields, "principal"))
+          use name <- result.try(
+            text_at(fields, "name")
+            |> result.try(within(_, insight.name_bytes, "name")),
+          )
+          use principal <- result.try(
+            text_at(fields, "principal")
+            |> result.try(within(_, insight.principal_bytes, "principal")),
+          )
 
           Ok(fact.ByPerson(name, principal))
         }
-        "tool" -> text_at(fields, "tool") |> result.map(fact.ByTool)
+        "tool" ->
+          text_at(fields, "tool")
+          |> result.try(within(_, insight.label_bytes, "tool"))
+          |> result.map(fact.ByTool)
         "attachment" -> Ok(fact.ByAttachment)
-        "other" -> text_at(fields, "words") |> result.map(fact.ByOther)
+        "other" ->
+          text_at(fields, "words")
+          |> result.try(within(_, insight.label_bytes, "words"))
+          |> result.map(fact.ByOther)
         _ -> Error(Wrong("withheld"))
       }
     }
@@ -315,7 +490,13 @@ fn link_to_json(link: fact.Link) -> JsonValue {
 /// Reads a fact's links. A link must point to an earlier fact.
 fn links_of_json(value: JsonValue, n: Int) -> Result(List(fact.Link), Refusal) {
   case value {
-    json.Array(items) ->
+    // A fact keeps at most `insight.links_most` links, so more is refused.
+    json.Array(items) -> {
+      use <- bool.guard(
+        length_over(items, insight.links_most),
+        Error(Wrong("links")),
+      )
+
       list.try_map(items, fn(item) {
         // A link is an object of a word and a number.
         case item {
@@ -335,6 +516,7 @@ fn links_of_json(value: JsonValue, n: Int) -> Result(List(fact.Link), Refusal) {
           _ -> Error(Wrong("links"))
         }
       })
+    }
     _ -> Error(Wrong("links"))
   }
 }
@@ -384,8 +566,13 @@ pub fn claim_of_json(value: JsonValue) -> Result(Claim, Refusal) {
     text_at(fields, "text")
     |> result.try(within(_, insight.quote_bytes, "text")),
   )
-  use principal <- result.try(text_at(fields, "principal"))
-  use name <- result.try(text_at(fields, "name"))
+  use principal <- result.try(
+    text_at(fields, "principal")
+    |> result.try(within(_, insight.principal_bytes, "principal")),
+  )
+  use name <- result.try(
+    text_at(fields, "name") |> result.try(within(_, insight.name_bytes, "name")),
+  )
   use message <- result.try(text_at(fields, "message"))
   use quote <- result.try(
     text_at(fields, "quote")

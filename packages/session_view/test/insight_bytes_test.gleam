@@ -274,13 +274,13 @@ pub fn a_cell_over_its_size_is_refused_before_it_is_parsed_test() {
 
   assert codec.fact_of_string(string.repeat(" ", 20_481))
     == Error(codec.TooLarge(20_481))
-  assert codec.claim_of_string(string.repeat(" ", 12_289))
-    == Error(codec.TooLarge(12_289))
+  assert codec.claim_of_string(string.repeat(" ", 14_337))
+    == Error(codec.TooLarge(14_337))
   assert codec.progress_of_string(big) == Error(codec.TooLarge(131_073))
   assert codec.spend_of_string(string.repeat(" ", 1025))
     == Error(codec.TooLarge(1025))
-  assert codec.brief_of_string(string.repeat(" ", 65_537))
-    == Error(codec.TooLarge(65_537))
+  assert codec.brief_of_string(string.repeat(" ", 131_073))
+    == Error(codec.TooLarge(131_073))
 
   // A cell at its size is parsed, and fails only if it is not a cell.
   assert codec.spend_of_string(string.repeat(" ", 1024))
@@ -292,8 +292,8 @@ pub fn the_writer_can_check_a_cell_before_it_writes_it_test() {
     == Ok(string.repeat("x", 131_072))
   assert codec.sized(codec.StateCell, string.repeat("x", 131_073))
     == Error(codec.TooLarge(131_073))
-  assert codec.cell_limit(codec.BriefCell) == 65_536
-  assert codec.cell_limit(codec.ClaimCell) == 12_288
+  assert codec.cell_limit(codec.BriefCell) == 131_072
+  assert codec.cell_limit(codec.ClaimCell) == 14_336
 }
 
 // A text of up to the limit in any mix of widths is read back as it was

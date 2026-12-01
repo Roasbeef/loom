@@ -48,6 +48,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/set.{type Set}
 import gleam/string
 import session_view/composer
+import session_view/insight
 import session_view/timeline
 import session_view/transcript_lines
 
@@ -58,7 +59,8 @@ pub opaque type Known {
 }
 
 /// The principals a daemon holds, from its set of them. The empty id is left
-/// out, so no code that reads a stored principal can match an empty one.
+/// out, so no code that reads a stored principal can match an empty one, and so
+/// is an id over `insight.principal_bytes`, which no stored cell could hold.
 ///
 /// ## Examples
 ///
@@ -70,7 +72,11 @@ pub opaque type Known {
 /// assert !record.is_known(record.known(set.from_list([""])), "")
 /// ```
 pub fn known(principals: Set(String)) -> Known {
-  Known(set.delete(principals, ""))
+  Known(
+    set.filter(principals, fn(one) {
+      one != "" && insight.bytes(one) <= insight.principal_bytes
+    }),
+  )
 }
 
 /// Nobody is known, as in a relayed session.

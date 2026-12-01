@@ -14,6 +14,7 @@
 //// `brief` and `prompt`, and are written and read by `codec`.
 
 import gleam/option.{type Option}
+import session_view/insight
 
 /// What a fact is about.
 pub type Kind {
@@ -274,6 +275,40 @@ pub fn must_stay_visible(kind: Kind) -> Bool {
   case kind {
     Blocker | Caveat -> True
     Decision | Milestone | Event | Progress -> False
+  }
+}
+
+/// An author whose stored words fit their byte limits (`insight.name_bytes`,
+/// `insight.principal_bytes`, `insight.label_bytes`), so a withheld fact's cell
+/// has a worst case. An author over a limit is named by what is left of it,
+/// which says only the kind of source.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert fact.bounded(fact.ByAgent) == fact.ByAgent
+/// ```
+pub fn bounded(author: Author) -> Author {
+  case author {
+    ByPerson(name:, principal:) ->
+      case
+        insight.bytes(name) <= insight.name_bytes
+        && insight.bytes(principal) <= insight.principal_bytes
+      {
+        True -> author
+        False -> ByOther("A person wrote")
+      }
+    ByTool(tool:) ->
+      case insight.bytes(tool) <= insight.label_bytes {
+        True -> author
+        False -> ByOther("A tool result says")
+      }
+    ByOther(words:) ->
+      case insight.bytes(words) <= insight.label_bytes {
+        True -> author
+        False -> ByOther("Another source says")
+      }
+    ByAgent | BySubagent | ByAttachment -> author
   }
 }
 

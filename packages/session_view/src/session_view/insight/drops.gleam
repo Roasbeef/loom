@@ -18,7 +18,8 @@ pub type Drops {
     bad_act: Int,
     /// Items with no text.
     empty_text: Int,
-    /// Items whose text, reason or quote was over its limit.
+    /// Items whose text, reason or quote was over its limit, or whose stored
+    /// cell would be over its size.
     too_long: Int,
     /// Items that cited no record of the part.
     no_cite: Int,
@@ -48,7 +49,8 @@ pub type Drops {
     line_unknown_fact: Int,
     /// Lines in "Open or untested" that cited no open fact.
     line_not_open: Int,
-    /// Lines over the length limit.
+    /// Lines over the length limit, or holding a control character that JSON
+    /// writes as six bytes (`insight.long_escapes`).
     line_too_long: Int,
     /// Lines that cited more than 12 facts.
     line_too_many_cites: Int,

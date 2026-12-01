@@ -39,6 +39,8 @@
 //// and a host draws it as a text node.
 
 import gleam/bit_array
+import gleam/list
+import gleam/string
 
 /// The characters at which a part closes at the next person's message.
 pub const part_soft_chars = 6000
@@ -98,18 +100,55 @@ pub const quote_bytes = 640
 /// The most bytes in one line of a brief.
 pub const line_bytes = 1600
 
-/// The most bytes a stored `insight/fact/<n>` cell may hold. Its three texts
-/// escape to at most six times their bytes, and 800 bytes cover the rest.
+/// The most bytes in the principal id of a person a cell names. A principal id
+/// longer than this is not known to the daemon (`record.known`), so no cell
+/// holds one.
+pub const principal_bytes = 128
+
+/// The most bytes in the name drawn for a person: 40 characters of 4 bytes.
+pub const name_bytes = 160
+
+/// The most bytes in the name of a tool or in the words of another author that
+/// a withheld fact stores.
+pub const label_bytes = 128
+
+/// The most bytes in an entry id. Entry ids are UUIDs of 36 bytes, so this is a
+/// margin, and the size check of the cell is what holds it.
+pub const entry_id_bytes = 64
+
+/// The most links one fact stores. A fact can link only to a fact its request
+/// showed, which is at most 75, and the same link twice says nothing more.
+pub const links_most = 12
+
+/// The most bytes a stored `insight/fact/<n>` cell may hold. Its text and `why`
+/// (1,280 bytes each) and its quote (640) escape to at most six times their
+/// bytes, 19,200 in all; four entry ids, twelve links and the fixed fields
+/// are under 1,100 more (`insight_cells_test` encodes the worst case and
+/// measures it).
 pub const fact_cell_bytes = 20_480
 
-/// The most bytes a stored `insight/claim/<n>` cell may hold.
-pub const claim_cell_bytes = 12_288
+/// The most bytes a stored `insight/claim/<n>` cell may hold. Its three texts
+/// (640 bytes each), principal (128), name (160) and two entry ids escape to at
+/// most six times their bytes, and the fixed fields add under 300
+/// (`insight_cells_test` measures the worst case).
+pub const claim_cell_bytes = 14_336
 
-/// The most bytes a stored `insight/state` cell may hold.
+/// The most bytes a stored `insight/state` cell may hold. Its worst case is
+/// 256 ends and gaps, 1,000 facts not rechecked and the counters, under
+/// 80,000 (`insight_cells_test` measures it).
 pub const state_cell_bytes = 131_072
 
-/// The most bytes a stored `insight/brief` cell may hold.
-pub const brief_cell_bytes = 65_536
+/// The most bytes a stored `insight/brief` cell may hold. The worst case is 32
+/// lines, each of at most 400 characters and 1,600 bytes. A line may hold no
+/// control character that JSON writes as six bytes, and a character that
+/// escapes (a quote or a backslash) is a grapheme of its own, so a line is at
+/// most 2,000 bytes written (400 characters of two bytes, and 1,200 bytes of
+/// marks). With twelve cites and their standings, 3,160 bytes a line, 384
+/// `since` pairs of 13 bytes, and a model name of 128 bytes that escape to 768,
+/// the worst brief is about 106,800 bytes
+/// (`insight_cells_test` encodes it and measures it). The cell is 131,072, the
+/// same as the state cell, so no brief a check produced is ever refused or cut.
+pub const brief_cell_bytes = 131_072
 
 /// The most bytes a stored `insight/spend` cell may hold.
 pub const spend_cell_bytes = 1024
@@ -123,6 +162,35 @@ pub const spend_cell_bytes = 1024
 /// ```
 pub fn bytes(text: String) -> Int {
   bit_array.byte_size(bit_array.from_string(text))
+}
+
+/// Whether a text holds a control character that JSON writes as six bytes
+/// (`\u001b`). The five that have a short escape (tab, line feed, form feed,
+/// carriage return and backspace) and every other character cost at most two
+/// bytes more than their own. A control of the first kind only lengthens what
+/// is stored, so a brief line that holds one is refused, which keeps the worst
+/// case of the brief cell at twice its text rather than six times.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insight.long_escapes("a\u{1b}b")
+/// ```
+///
+/// ```gleam
+/// assert !insight.long_escapes("a\tb \"quoted\"")
+/// ```
+pub fn long_escapes(text: String) -> Bool {
+  text
+  |> string.to_utf_codepoints
+  |> list.any(fn(point) {
+    let code = string.utf_codepoint_to_int(point)
+
+    // Backspace, tab, line feed, form feed and carriage return have short escapes.
+    let short = list.contains([0x08, 0x09, 0x0A, 0x0C, 0x0D], code)
+
+    code < 0x20 && !short
+  })
 }
 
 /// The tokens a session may spend on extraction before the owner adds more.
