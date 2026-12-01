@@ -2591,6 +2591,33 @@ pub fn delete_insight_copy(session_id session_id: String) {
   #(sql, [dev.ParamString(session_id)])
 }
 
+pub type InsightMarkOf {
+  InsightMarkOf(mark: String)
+}
+
+pub fn insight_mark_of(
+  session_id session_id: String,
+  principal_id principal_id: String,
+  card_id card_id: String,
+) {
+  let sql =
+    "SELECT mark FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ? AND card_id = ?"
+  #(
+    sql,
+    [
+      dev.ParamString(session_id),
+      dev.ParamString(principal_id),
+      dev.ParamString(card_id),
+    ],
+    insight_mark_of_decoder(),
+  )
+}
+
+pub fn insight_mark_of_decoder() -> decode.Decoder(InsightMarkOf) {
+  use mark <- decode.field(0, decode.string)
+  decode.success(InsightMarkOf(mark:))
+}
+
 pub type DomainById {
   DomainById(
     domain_id: String,
