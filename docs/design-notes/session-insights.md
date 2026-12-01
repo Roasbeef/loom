@@ -653,7 +653,10 @@ facts, and a card for each would bring back the noise. A card is one of:
   Empty groups are left out. Results come before the open lines and open
   rows in "Results and caveats", so a result and its limits are read together.
   Every other group keeps the brief's order, and claims and answers are newest
-  first. A claim and an agent's choice are always separate cards in separate
+  first. **Correction:** when two principals are drawn under one name, their
+  groups are told apart by a number, "(1 of 2)", never by an id shown as a
+  name. The name never decides who the reader is, and a withheld row's author is
+  a name for display that an app must never draw as "you". A claim and an agent's choice are always separate cards in separate
   groups.
 - **"May be waiting on you"** holds an open blocker or caveat whose text was
   withheld by the check in section 4.3. Caveats are included because section 4.2
@@ -665,13 +668,27 @@ facts, and a card for each would bring back the noise. A card is one of:
   they differ, or when that kind is blocker or caveat outside "Open or
   untested", it is the name of the line's section, as "Status", "Decision by the
   agent", "Result" or "Change". A line from "Open or untested" is "Blocker" when
-  it cites an open blocker, and "Caveat" otherwise. Nothing else is called a
+  it cites an open blocker, and "Caveat" while it cites any other open fact.
+  **Correction, from building `insight/card`:** a line there whose facts have
+  all closed since it was written is "Settled". It stays visible, and it is
+  neither called a blocker or a caveat nor counted as an open problem, so the
+  card and the state agree. Nothing else is called a
   blocker or a caveat, because the card would look open. A claim's kind is its
   act, as "Asked" or "Limited", and an answer's is "Answered". Neither says "You
   decided", because that would claim more than the quote shows. A gap says
   "Could not be read".
 - **A card's position** is the store sequence of the newest record its facts
-  cite, and its time is that record's time. A claim or answer uses its message.
+  cite, and its time is that record's time. **Correction, from the review of
+  `insight/card`:** a fact's position is the newest record among its own cites,
+  the cites of every fact on the lineage that links to it directly (whatever the
+  link's kind and basis, a settler that a later fact replaced included), and the
+  cites of every fact that has a `corrects` link to one of those. These are the
+  only facts that a fact's standing reads, and all of them count, not only the
+  latest, so while a lineage grows a position only stays or rises. A card whose
+  words changed because of a newer fact is new, since the fact that changed them
+  cites records newer than every earlier part. A line takes the newest position
+  among the facts it cites by the same rule. A claim or answer uses its
+  message.
   A gap's position is its last record, so it is new until
   a person marks past it. A count has no position and is never new.
 - **`covers_to` is what the cards cover:** the brief's own stored point (entry
@@ -682,7 +699,9 @@ facts, and a card for each would bring back the noise. A card is one of:
   the first brief, because all of its lines come from earlier records. Once
   there is a brief, a view can hold open rows, claims and answers from after it.
   The newer facts that no card shows are listed in a fold, "Newer, not in the
-  summary yet", with their number. They are not counted as new.
+  summary yet", with their number. They are not counted as new. **Correction:**
+  these are the facts whose number is above the brief's and that have no row;
+  with no brief, every fact that has no row.
 
 **New** means that a card's position is after the reader's mark. A mark is a
 store sequence for one principal and one session. With no mark, the app says
@@ -859,7 +878,10 @@ Only the last page has `mark_to`, and only when every new card at or below `cove
     rows fit a 60,000-byte reply. When a row does not fit, cards are left out in
     this order, oldest first within each: cards from before the mark, then newer
     cards, then open problems and gaps of any age, with "May be waiting on you"
-    last. With no mark, every card counts as newer. A card is never dropped for
+    last. With no mark, every card counts as newer. (**Correction, from building
+    `insight/fit`:** that sentence is about what to leave out and nothing else.
+    With no mark a card's age is "unmarked" and section 4.7 stands: no new count
+    is shown.) A card is never dropped for
     its own size. In every reply, each of its texts (its line, its quote, a
     proposal, an ask's questions together, its answers together) is clipped to
     1,600 encoded bytes, and the card says when it was. A card has at most three
@@ -1066,7 +1088,11 @@ across workspaces.
   and caveats. Each model-written list shows three lines and then "Show all".
   When some sessions' cards are not loaded, the strip says how many more open
   problems they have, from their heads. Loom's records are never cut. The lines
-  add nothing to any count. Each app remembers the choice for the person using
+  add nothing to any count. **Correction, from building `insight/open_now`:** a
+  line comes only from a card that was delivered in the reply, so it always
+  opens a card that is drawn, and the number of open items that were left out
+  of the reply is counted beside it. The lines from Loom's own records are the
+  apps', and the pure code has no place for them. Each app remembers the choice for the person using
   it: the web in local storage and the desktop in its app settings. Filtering to
   one session hides the strip. How busy the page is when the toggle is on can be
   changed after the owner has used it. **Turning it off never hides anything

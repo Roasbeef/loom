@@ -1117,6 +1117,60 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   cell carries `v: 1`, an unknown version is refused, and a decoder keeps the
   invariants validation set (one to four cites, no forward link).
 
+- `insight/assemble`, `insight/input`, `insight/mark`, `insight/card`,
+  `insight/fit` and `insight/open_now` are the cards of note 4.7 (slice 3's pure
+  part). **`assemble.assemble(Stored) -> Result(Input, List(Failure))` builds the
+  cards' input in one place from slice 1's own values**: the stored brief as
+  `brief.check` stored it (with the rows code added), `state.work_out`'s facts,
+  the claims, gaps, harness counts, the lineage's entry ids and stamps, and the
+  ask answers the daemon chose (the newest matching message of the list the claims
+  come from, built from the stored ask). The daemon chooses nothing else.
+  `assemble` keeps only the lines the model wrote (`brief.Model`), rebuilds a
+  `Row` from the current state for every open fact that no model line under
+  "Open or untested" cites, works out every position, every cited state and the
+  `newer` list, drops a card whose record is off the lineage (a rewind), and
+  fails the whole view with typed `Failure`s (`NoStamp`, `NoSuchFact`,
+  `EmptyPrincipal`, `Duplicate`) rather than leave a card out. A fact's position
+  is the newest record among its own cites, those of every fact on the lineage
+  that links to it directly (any rel or basis) and those of every fact with a
+  `corrects` link to one of those: the facts `state.work_out` reads for its
+  standing. All of them count, so a position only stays or rises while a lineage
+  grows, and a line takes the newest position of the facts it cites.
+  `Stored.facts` is every stored fact (`assemble` runs `state.work_out`), and a
+  fact number that a stored brief line cites and that was not given fails the
+  view with `NoSuchFact`, while one given and off the lineage is left out. `input` holds the types (`Position` has no
+  unknown case; `Principal` is never empty) and the list of what its types cannot
+  enforce. `mark.Mark(seq)` and `mark.covers` are the one place that compares a
+  mark with a position. `card.build(input, reader: Principal, mark)` returns
+  `Built(cards, covers, counts)`. `Card` is `Dated(position, age, content,
+  clipped)` or `Tally(count)`, which has no position or age. `Content` is
+  `LineCard` (kind `Blocker`, `Caveat` or, once its facts closed, `Settled`),
+  `OpenCard`, `WaitingCard` (no field for model text; its author is a name for
+  display that an app must never draw as "you"), `ClaimCard` (the whole stored
+  claim), `AnswerCard` and `GapCard`; `card.pressing` is the one definition of
+  what presses (an open problem or an unread stretch). A card's `Ref` and
+  `ref_key` are its stable identity for a reader's own mark. Principals decide
+  who a message is from (`Reader` or `Person(principal, name, same)`), a name is
+  only drawn, and two principals drawn under one name are numbered
+  (`Numbered(number, of)`, "(1 of 2)"). Names order by code point
+  (`card.compare_text`), so both targets agree. `Counts` come from the finished
+  cards in one pass: `open_problem_cards` (rows and open lines) and `open_rows`
+  (rows only, what the feed's heads call open rows) are different numbers, and
+  `NewCount` is `NotMarked` or `NewCards(n)`. `fit.fit(cards, measure, limits)`
+  takes the size function as an argument, clips each text by its encoded size
+  (ids and names are not clipped; their size is assumed short), and returns the
+  delivered and left-out cards and what was left out of each group. It does not
+  compute `mark_to`. `open_now.of_fitted(fitted)` builds the short lines from the
+  delivered cards (three of each list), with each list's total and how many were
+  left out; the lines from Loom's own records are the apps'. A later rule that
+  makes a line new by more than its position (protocol change 135's brief number)
+  changes `input.Cite` and `input.Written` (a field each), `mark.Mark` and
+  `mark.covers` (a second question), and `card.line_age`, and nothing else. Tests:
+  `insight_assemble_test` (facts through `state.work_out`, `brief.check`,
+  `assemble` and `card.build`), `insight_card_test`, `insight_card_property_test`
+  (with the independent oracle in `insight_card_support`), `insight_card_fit_test`
+  and `insight_card_scenario_test` (the 18 items of the owner's feed brief).
+
 Invariants worth keeping when this changes:
 
 - Only a `Person` label, from a human origin, can support a claim, and the quote
@@ -1128,6 +1182,21 @@ Invariants worth keeping when this changes:
   limit, so no dropped or cut line can hide one. Only a line under "Open or
   untested" counts as citing it.
 - Coverage is by part ends on the lineage and never by a sequence number.
+- A card is never dated by a guess: `Position` has no unknown case, and a
+  record with no stamp fails the whole view in `assemble`. A card is never left
+  out for it.
+- Only a line the model wrote is a line of the cards. The rows code added to a
+  stored brief are rebuilt from the current state, so no row can say "found
+  settled" about a fact that was reopened since.
+- Only an open problem is called a blocker or a caveat. A line in another
+  section that cites one is named by its section, and the open fact still has
+  its own row. A line under "Open or untested" whose facts all closed is
+  `Settled`, and counts as no open problem.
+- A card that says something new is new: a position is the newest record among
+  the fact, its direct linkers and the correctors of those.
+- A withheld open row has no model text, and a claim or answer card is the only
+  card that credits a person. A count has no position and is never new.
+- `fit` never drops a card for its own size and never decides `mark_to`.
 - `insight_support` is a test helper with no `_test` suffix. The Erlang-only
   suite is `insight_entry_test`.
 

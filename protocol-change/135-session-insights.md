@@ -419,10 +419,13 @@ out. Cards are not stored; the daemon builds them at read time (D6) from the
   clipped to 1,600 encoded bytes when written, with the names of the clipped
   fields listed. A clipped text is not an omitted item: opening the card loads
   the source.
-- **`pos`** is a store sequence: a line's is the newest record its cited facts
-  cite; an open row's is its fact's, **or the newer of its own and the fact that
-  reopened it** (`Reopened.corrected_by`, so a reopened blocker is new again);
-  a claim's and an answer's is their message's; a gap's is its `to_seq`.
+- **`pos`** is a store sequence: a line's is the newest of its cited facts'
+  positions; a fact's position, an open row's included, is the newest record among
+  its own cites, the cites of every fact on the lineage that links to it directly
+  (any rel or basis, a settler that a later fact replaced included), and the cites
+  of every fact that has a `corrects` link to one of those, so a reopened blocker
+  is new again and a position cannot move back while a lineage grows; a claim's
+  and an answer's is their message's; a gap's is its `to_seq`.
 - **`since`** (the brief's map and each model line's) is section 8's: the brief
   carries `since: [[fact, brief number], ...]` for every fact a **model** line cites
   (at most 384), the standing each line already stores (`Line.states`) is what is
@@ -1229,7 +1232,8 @@ final names may differ, so these are behaviours):
 | C6 | the open-now listing takes the delivered cards, not all cards |
 | C7 | the heads' count of new cards comes from the same two newness functions applied to the `cards` column, so the two cannot differ |
 
-`input.Row.place` already takes the newer position of a reopened problem.
+C5 and C6 are done on the cards branch. `input.Row.place` takes the position rule
+of section 6 for every open row, not only a reopened one.
 
 ## 12b. Pure recipient function [S2]
 
