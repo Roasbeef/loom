@@ -43,9 +43,8 @@
 //// tokens and a reservation over that ceiling are each refused with a typed
 //// reason, never clamped. An `Enforced` output over the ceiling is accepted,
 //// because only the smaller of it and the insights cap is used. `start_limits`
-//// refuses the same outputs, but an `Enforced` target never reads its output
-//// there, so `start_limits` can accept an output that `reserve` later refuses.
-//// The machine reserves before every request and so refuses it there.
+//// refuses an output below 1 for either dialect and one over the ceiling where
+//// no cap is sent, so it and `reserve` agree on which outputs are refused.
 ////
 //// ## When the budget can undercount
 ////
@@ -350,13 +349,22 @@ fn fit(
 /// The limits a session starts with. Where a cap is sent they are the budgets
 /// of `insight`. Where it is not, they are those plus twice the configured
 /// output, so that one reservation fits in each share, and a limit that would
-/// pass the ceiling is refused. An output below 1, or over the ceiling, is
-/// refused where it is used, which is the case only without a cap.
+/// pass the ceiling is refused. An output below 1 is refused for either dialect,
+/// as `reserve` refuses it, and so is one over the ceiling where no cap is sent.
+/// No output that `start_limits` accepts is one that `reserve` always refuses:
+/// without a cap the limits it makes are at most the ceiling, so a reservation
+/// of that output and an empty prompt fits in each share.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert spend.start_limits(spend.CapSent, 0) == Ok(spend.Limits(450_000, 150_000))
+/// assert spend.start_limits(spend.CapSent, 0)
+///   == Error(spend.ConfiguredOutputOutOfRange(0))
+/// ```
+///
+/// ```gleam
+/// assert spend.start_limits(spend.CapSent, 128_000)
+///   == Ok(spend.Limits(450_000, 150_000))
 /// ```
 ///
 /// ```gleam
@@ -367,20 +375,19 @@ pub fn start_limits(
   cap: Cap,
   configured_output: Int,
 ) -> Result(Limits, Refusal) {
-  // Where a cap is sent the budgets are the plain ones. Where it is not, one
-  // reservation of the configured output must fit in each share.
-  case cap {
-    CapSent ->
+  // The output is checked first, for either dialect, by the same function the
+  // reservation uses. Then where a cap is sent the budgets are the plain ones,
+  // and where it is not, one reservation of the configured output must fit in
+  // each share.
+  case output_of(cap, Extraction, configured_output), cap {
+    Error(why), _ -> Error(why)
+    Ok(_), CapSent ->
       Ok(Limits(insight.extract_budget_tokens, insight.brief_budget_tokens))
-    CapNotSent ->
-      case output_of(cap, Extraction, configured_output) {
-        Error(why) -> Error(why)
-        Ok(#(out, _, _)) ->
-          under_ceiling(Limits(
-            insight.extract_budget_tokens + 2 * out,
-            insight.brief_budget_tokens + 2 * out,
-          ))
-      }
+    Ok(#(out, _, _)), CapNotSent ->
+      under_ceiling(Limits(
+        insight.extract_budget_tokens + 2 * out,
+        insight.brief_budget_tokens + 2 * out,
+      ))
   }
 }
 

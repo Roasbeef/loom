@@ -1200,9 +1200,10 @@ Out-of-range numbers are refused with a typed reason and never clamped: a prompt
 below 0 or over 16,777,216 bytes, a configured maximum below 1, an estimate's
 maximum over the ceiling of 20,000,000, and an `R` over the ceiling. A maximum
 over the ceiling is fine for a dialect that sends a cap, because only the smaller
-number is used. The start limits (`start_limits`) read the maximum only for an
-estimate, so they can accept a maximum that a reservation later refuses; the
-reservation refuses it before any request. Usage is mapped by the client exactly:
+number is used. The start limits (`start_limits`) refuse the same maximums, a
+maximum below 1 for either dialect and one over the ceiling for an estimate, so
+no session starts under limits for a maximum that no reservation could use.
+Usage is mapped by the client exactly:
 `Complete` for complete evidence, `Unreported` only when there are no counts at
 all, and everything else, counts the provider did not mark complete and no provider
 evidence, as `Partial` with the counts it has, which is charged the larger of the

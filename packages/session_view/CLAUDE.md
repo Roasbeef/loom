@@ -1186,9 +1186,10 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   (`Rejected`), and `max(reported, reservation)` for any other failure.
   `recover(spent)` charges each reserved share in full at every machine start.
   `Basis` (`Enforced | Estimate`) says whether the reservation is an upper bound;
-  only an `Estimate` can undercount. `start_limits(cap, output)` adds twice the
-  configured output for an estimate, `grant` adds the standard amount and both
-  refuse past 20,000,000.
+  only an `Estimate` can undercount. `start_limits(cap, output)` refuses an output
+  below 1 for either dialect, as `reserve` does, and adds twice the configured
+  output for an estimate; `grant` adds the standard amount and both refuse past
+  20,000,000.
 - `insight/coverage`: `covered_through(records, ends)`, `unread` and
   `unread_parts`. Coverage is the list of entry ids where stored parts ended
   (`progress.End`, a gap ends its part too; ends and gaps share the bound of 256,

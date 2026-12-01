@@ -685,16 +685,12 @@ fn step(world: World, basis: spend.Basis, op: Op) -> World {
 
 // The code made a reservation that the numbers refuse.
 fn refused_but_made() -> World {
-  assert False as "a reservation was made that the numbers refuse"
-
-  World(progress.no_spend, False, #(0, 0), #(0, 0))
+  panic as "a reservation was made that the numbers refuse"
 }
 
 // The code refused a reservation that the numbers allow.
 fn made_but_refused() -> World {
-  assert False as "a reservation was refused that the numbers allow"
-
-  World(progress.no_spend, False, #(0, 0), #(0, 0))
+  panic as "a reservation was refused that the numbers allow"
 }
 
 fn send(
