@@ -1131,10 +1131,14 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   `newer` list, drops a card whose record is off the lineage (a rewind), and
   fails the whole view with typed `Failure`s (`NoStamp`, `NoSuchFact`,
   `EmptyPrincipal`, `Duplicate`) rather than leave a card out. A fact's position
-  is the newest record of its whole story: its cites and those of every fact that
-  links to it, and to those, so it only rises while a lineage grows (checked over
-  20,000 generated fact sets with no counterexample), and a line takes the newest
-  position of the facts it cites. `input` holds the types (`Position` has no
+  is the newest record among its own cites, those of every fact on the lineage
+  that links to it directly (any rel or basis) and those of every fact with a
+  `corrects` link to one of those: the facts `state.work_out` reads for its
+  standing. All of them count, so a position only stays or rises while a lineage
+  grows, and a line takes the newest position of the facts it cites.
+  `Stored.facts` is every stored fact (`assemble` runs `state.work_out`), and a
+  fact number that a stored brief line cites and that was not given fails the
+  view with `NoSuchFact`, while one given and off the lineage is left out. `input` holds the types (`Position` has no
   unknown case; `Principal` is never empty) and the list of what its types cannot
   enforce. `mark.Mark(seq)` and `mark.covers` are the one place that compares a
   mark with a position. `card.build(input, reader: Principal, mark)` returns
@@ -1188,8 +1192,8 @@ Invariants worth keeping when this changes:
   section that cites one is named by its section, and the open fact still has
   its own row. A line under "Open or untested" whose facts all closed is
   `Settled`, and counts as no open problem.
-- A card that says something new is new: a position is the newest record of the
-  fact's whole story.
+- A card that says something new is new: a position is the newest record among
+  the fact, its direct linkers and the correctors of those.
 - A withheld open row has no model text, and a claim or answer card is the only
   card that credits a person. A count has no position and is never new.
 - `fit` never drops a card for its own size and never decides `mark_to`.

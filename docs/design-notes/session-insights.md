@@ -679,13 +679,16 @@ facts, and a card for each would bring back the noise. A card is one of:
   "Could not be read".
 - **A card's position** is the store sequence of the newest record its facts
   cite, and its time is that record's time. **Correction, from the review of
-  `insight/card`:** a fact's facts are its whole story: its own records, the
-  records of every fact that links to it, and of every fact that links to those
-  (the fact that settled it, the fact that corrected the settler, and any later
-  link). Links only accumulate while a lineage grows, so a fact's position never
-  moves to an older record, and a card whose words changed because of a newer
-  fact is new. A line takes the newest position among the facts it cites by the
-  same rule. A claim or answer uses its message.
+  `insight/card`:** a fact's position is the newest record among its own cites,
+  the cites of every fact on the lineage that links to it directly (whatever the
+  link's kind and basis, a settler that a later fact replaced included), and the
+  cites of every fact that has a `corrects` link to one of those. These are the
+  only facts that a fact's standing reads, and all of them count, not only the
+  latest, so while a lineage grows a position only stays or rises. A card whose
+  words changed because of a newer fact is new, since the fact that changed them
+  cites records newer than every earlier part. A line takes the newest position
+  among the facts it cites by the same rule. A claim or answer uses its
+  message.
   A gap's position is its last record, so it is new until
   a person marks past it. A count has no position and is never new.
 - **`covers_to` is what the cards cover:** the brief's own stored point (entry
