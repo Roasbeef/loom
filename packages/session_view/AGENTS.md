@@ -992,6 +992,11 @@ JavaScript from `scripts/check.sh`, in a throwaway package under the ignored
 `make doc-check` or `make lint`), because the rest of this package's suite does
 not run there and gleeunit has no filter. With no JavaScript runtime it prints a
 `SKIP` line, which `.github/scripts/skip_census.sh` turns into a failure in CI.
+`insight_json_strings_test` lives in this suite for a reason: the cells are read
+back with `core/json`, whose own test package has no JavaScript gate, and it holds
+strings with 20,000 escapes of each kind on both targets, because the parser's
+string scan has to be one self-recursive function to run in constant stack on
+JavaScript. The worst fact is read back on both targets for the same reason.
 
 - `insight` holds the limits the submodules share (13,000 and 6,000 characters
   for a part, 60 and 15 facts shown, 320, 160 and 160 characters for fact text,
@@ -1077,7 +1082,10 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   counted (`secrets_skipped`, `skipped`) and not matched. More than 128
   distinct values (`TooManyValues`), a value over 4,096 bytes (`ValueTooLong`)
   and values over 16,384 bytes together (`ValuesTooLong`) are refused with a
-  number and never a value; text with no match is returned as it was.
+  number and never a value. The total is checked twice, over the values as given
+  and then over the patterns they are matched as, before any form is written: a
+  value with whitespace around it is two patterns (without it and as it is), so
+  it counts about twice; text with no match is returned as it was.
   **`mask.sending(hosts, home, values)` is the one function that makes the mask
   a request is built under**, a `mask.Sending`, and it returns `Error` when the
   values are refused, so there is no weaker mask to fall back on. `render.parts`,
@@ -1146,7 +1154,10 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
 - `insight/prompt`: `extraction(part, earlier, sending)` and `brief(facts, lines,
   sending)`, each taking the `mask.Sending` of a request. The brief request
   takes `Derived` facts only, so it has no slot for a claim or a person's
-  message, and it skips a fact whose words were withheld. The extraction request
+  message, and it skips a fact whose words were withheld. A withheld fact in the extraction
+  request names its author as "A person wrote" for every person, never by the
+  stored name, because after a move that name can be of someone this daemon does
+  not know. The extraction request
   carries `part_limit_rule`: save at most 60 facts and 30 claims, blockers and
   caveats first.
 - `insight/brief`: `check(answer, facts, names, at, records)` checks every
@@ -1156,7 +1167,9 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   hide one. `changed(line, facts)` is "changed
   since". `line_limit` is 11 plus one per 25 records, from 14 to 32. A line is
   also refused over 1,600 bytes or holding a control character that JSON writes
-  as six bytes (`line_too_long`; `insight.long_escapes`). A `Brief` holds `number`,
+  as six bytes (`line_too_long`; `insight.long_escapes`). The longest a line is
+  written is 2,399 bytes (399 CR LF pairs and a quote with marks), and the worst
+  brief is 119,558 bytes in a cell of 122,880. A `Brief` holds `number`,
   `model` (1 to 128 bytes) and `since`. `stamp(checked, previous, number,
   model)` sets them and is the one place `since` is computed (`since_map` is
   private): for each fact a line cites, the previous brief's value when a line
@@ -1186,9 +1199,10 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   (`Rejected`), and `max(reported, reservation)` for any other failure.
   `recover(spent)` charges each reserved share in full at every machine start.
   `Basis` (`Enforced | Estimate`) says whether the reservation is an upper bound;
-  only an `Estimate` can undercount. `start_limits(cap, output)` adds twice the
-  configured output for an estimate, `grant` adds the standard amount and both
-  refuse past 20,000,000.
+  only an `Estimate` can undercount. `start_limits(cap, output)` refuses an output
+  below 1 for either dialect, as `reserve` does, and adds twice the configured
+  output for an estimate; `grant` adds the standard amount and both refuse past
+  20,000,000.
 - `insight/coverage`: `covered_through(records, ends)`, `unread` and
   `unread_parts`. Coverage is the list of entry ids where stored parts ended
   (`progress.End`, a gap ends its part too; ends and gaps share the bound of 256,
