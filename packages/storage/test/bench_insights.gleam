@@ -39,6 +39,11 @@ const repeats = 12
 /// How long the contention run lasts, in milliseconds.
 const contention_ms = 3000
 
+/// The pause between the writer's copies. The machine writes a copy once for
+/// each part or brief, seconds apart, so a writer that never pauses would
+/// measure a case that does not happen.
+const write_gap_ms = 50
+
 pub fn main() -> Nil {
   let directory = "build/bench_insights_" <> int.to_string(microseconds())
   let assert Ok(Nil) = simplifile.create_directory_all(directory)
@@ -59,8 +64,7 @@ pub fn main() -> Nil {
     fn(size) { write_series(store, path, first.id, size.0, size.1) },
   )
 
-  contention(path, store, first.id, second.id, reader, 0)
-  contention(path, store, first.id, second.id, reader, 50)
+  contention(path, store, first.id, second.id, reader)
   read_heads(store, heads_sessions, reader)
   read_one_view(store, first.id)
   let assert Ok(Nil) = catalogue.close(store)
@@ -95,14 +99,14 @@ fn write_series(
   )
 }
 
-/// Presses on a second connection while the first writes 10 MiB copies.
+/// Presses on a second connection while the first writes 10 MiB copies with a
+/// pause between them.
 fn contention(
   path: String,
   store: catalogue.Catalogue,
   writer_session: String,
   press_session: String,
   reader: access.Principal,
-  gap_ms: Int,
 ) -> Nil {
   let assert insights.Written(_) =
     insights.write_copy(store, press_session, fx.copy(0, 0, 1_000_000, 1000))
@@ -111,17 +115,18 @@ fn contention(
   let _ =
     process.spawn_unlinked(fn() {
       let assert Ok(other) = catalogue.open(path)
-      let held = insights.held(reader, access.Owner, press_session)
-      let waits = press_until(other, held, deadline, 1, [])
+      let waits = press_until(other, press_session, reader.id, deadline, 1, [])
       let _ = catalogue.close(other)
       process.send(report, waits)
     })
 
   let view = string.repeat("0123456789abcdef", insights.view_limit / 16)
-  let writes = write_until(store, writer_session, view, deadline, gap_ms, 1, [])
+  let writes =
+    write_until(store, writer_session, view, deadline, write_gap_ms, 1, [])
   let assert Ok(waits) = process.receive(report, 30_000)
     as "the press connection reports"
-  let label = "contention (" <> int.to_string(gap_ms) <> " ms between writes), "
+  let label =
+    "contention (a write every " <> int.to_string(write_gap_ms) <> " ms), "
   io.println(label <> "10 MiB writes: " <> summary(writes))
   io.println(label <> "presses on another connection: " <> summary(waits))
 }
@@ -154,7 +159,8 @@ fn write_until(
 
 fn press_until(
   store: catalogue.Catalogue,
-  held: insights.Held,
+  session_id: String,
+  reader_id: String,
   deadline: Int,
   n: Int,
   samples: List(Int),
@@ -164,7 +170,8 @@ fn press_until(
     False -> {
       let press =
         insights.Press(
-          held:,
+          session_id:,
+          reader_id:,
           generation: 0,
           lineage: 0,
           seq: n,
@@ -176,7 +183,10 @@ fn press_until(
       let assert Ok([_]) = insights.press(store, [press])
       let elapsed = microseconds() - started
       process.sleep(2)
-      press_until(store, held, deadline, n + 1, [elapsed, ..samples])
+      press_until(store, session_id, reader_id, deadline, n + 1, [
+        elapsed,
+        ..samples
+      ])
     }
   }
 }
@@ -188,17 +198,17 @@ fn read_heads(
   reader: access.Principal,
 ) -> Nil {
   let cards = string.repeat("c", insights.cards_limit)
-  let helds =
+  let ids =
     list.map(sessions, fn(record) {
       let copy = insights.Copy(..fx.copy(0, 0, 5, 1), cards:)
       let assert insights.Written(_) =
         insights.write_copy(store, record.id, copy)
-      insights.held(reader, access.Owner, record.id)
+      record.id
     })
   let samples =
     list.map(upto(30), fn(_) {
       let started = microseconds()
-      let assert Ok(found) = insights.heads(store, helds)
+      let assert Ok(found) = insights.heads(store, ids, reader_id: reader.id)
       let elapsed = microseconds() - started
       let assert 24 = list.length(found)
       elapsed
@@ -207,16 +217,11 @@ fn read_heads(
 }
 
 fn read_one_view(store: catalogue.Catalogue, session_id: String) -> Nil {
-  let held =
-    insights.held(
-      access.Principal("bench-reader", "bench-reader", access.MemberPrincipal),
-      access.Owner,
-      session_id,
-    )
   let samples =
     list.map(upto(20), fn(_) {
       let started = microseconds()
-      let assert Ok(Some(_)) = insights.read_view(store, held)
+      let assert Ok(Some(_)) =
+        insights.read_view(store, session_id, reader_id: "bench-reader")
       microseconds() - started
     })
   io.println("one 10 MiB view read: " <> summary(samples))

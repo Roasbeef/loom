@@ -370,22 +370,24 @@ WHERE (excluded.generation, excluded.lineage) >= (catalogue_insight_copies.gener
 RETURNING revision;
 
 -- name: InsightCopyColumns :many
-SELECT generation, lineage, revision, status, covers_entry, covers_seq, covers_at, brief_no, newer_records, records_at, model, written_at, cards
+SELECT generation, lineage, revision, status, covers_entry, covers_seq, covers_at, brief_no, newer_records, records_at, model, written_at
 FROM catalogue_insight_copies WHERE session_id = ?;
 
+-- name: InsightCopyCards :many
+SELECT cards FROM catalogue_insight_copies WHERE session_id = ?;
+
 -- name: InsightCopyPress :many
-SELECT generation, lineage, revision, covers_seq, brief_no
+SELECT generation, lineage, revision, covers_seq, covers_at, brief_no
 FROM catalogue_insight_copies WHERE session_id = ?;
 
 -- name: InsightCopyView :many
-SELECT generation, lineage, revision, status, covers_entry, covers_seq, covers_at, brief_no, newer_records, records_at, model, written_at, view
-FROM catalogue_insight_copies WHERE session_id = ?;
+SELECT view FROM catalogue_insight_copies WHERE session_id = ?;
 
 -- name: InsightCaughtUpFor :many
 SELECT generation, lineage, seq, brief, at, pressed_at
 FROM catalogue_insight_caught_up WHERE session_id = ? AND principal_id = ?;
 
--- name: SetInsightCaughtUp :exec
+-- name: SetInsightCaughtUp :many
 INSERT INTO catalogue_insight_caught_up (session_id, principal_id, generation, lineage, seq, brief, at, pressed_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id, principal_id) DO UPDATE SET
@@ -399,15 +401,13 @@ WHERE (excluded.generation, excluded.lineage) > (catalogue_insight_caught_up.gen
    OR ((excluded.generation, excluded.lineage) = (catalogue_insight_caught_up.generation, catalogue_insight_caught_up.lineage)
        AND excluded.seq >= catalogue_insight_caught_up.seq
        AND excluded.brief >= catalogue_insight_caught_up.brief
-       AND (excluded.seq > catalogue_insight_caught_up.seq OR excluded.brief > catalogue_insight_caught_up.brief));
-
--- name: InsightChanges :many
-SELECT changes();
+       AND (excluded.seq > catalogue_insight_caught_up.seq OR excluded.brief > catalogue_insight_caught_up.brief))
+RETURNING seq;
 
 -- name: InsightMarksFor :many
 SELECT card_id, generation, mark, marked_at
 FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ?
-ORDER BY card_id LIMIT 2000;
+ORDER BY card_id LIMIT ?;
 
 -- name: InsightMarkCount :many
 SELECT COUNT(*) FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ?;

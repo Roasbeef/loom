@@ -58,11 +58,14 @@ const sequence_count = 60
 
 const sequence_length = 40
 
-const sequence_seed = 4417
+/// Fixed seeds, so the gate is the same gate on every machine. Several seeds
+/// draw several families of history for the cost of a few seconds.
+const sequence_seeds = [4417, 9051, 1303, 7742, 2861]
 
-/// Where a session is: here, given away, or taken in.
+/// Where a session is: here, in the middle of a move, given away, or taken in.
 pub type Custody {
   Here
+  Moving
   Away
   Back
 }
@@ -94,7 +97,8 @@ pub type Command {
   )
   ClearMark(slot: Int, reader: Int, generation: Int, lineage: Int, card: Int)
   Erase(slot: Int, generation: Int, lineage: Int)
-  MoveAway(slot: Int)
+  BeginMove(slot: Int)
+  FinishMove(slot: Int)
   ImportBack(slot: Int)
   AbortMove(slot: Int)
 
@@ -242,7 +246,10 @@ pub fn step(model: Model, command: Command) -> #(Answer, Model) {
     DeleteSession(slot:) ->
       case dict.get(model.registered, slot) {
         Error(Nil) -> #(Catalogued(Error(catalogue.Missing)), ticked)
-        Ok(Away) -> #(Catalogued(Error(catalogue.Conflict)), ticked)
+        Ok(Away) | Ok(Moving) -> #(
+          Catalogued(Error(catalogue.Conflict)),
+          ticked,
+        )
         Ok(Here) | Ok(Back) -> #(
           Catalogued(Ok(Nil)),
           Model(
@@ -273,7 +280,14 @@ pub fn step(model: Model, command: Command) -> #(Answer, Model) {
     Erase(slot:, generation:, lineage:) ->
       erase(ticked, slot, generation, lineage)
 
-    MoveAway(slot:) -> #(
+    // Beginning a move changes no row, and the session still takes writes.
+    BeginMove(slot:) -> #(
+      Catalogued(Ok(Nil)),
+      Model(..ticked, registered: dict.insert(model.registered, slot, Moving)),
+    )
+
+    // Finishing the move is what removes the rows.
+    FinishMove(slot:) -> #(
       Catalogued(Ok(Nil)),
       Model(
         ..wipe(ticked, slot),
@@ -289,7 +303,12 @@ pub fn step(model: Model, command: Command) -> #(Answer, Model) {
       ),
     )
 
-    AbortMove(slot: _) -> #(Catalogued(Ok(Nil)), ticked)
+    // An abort returns the session as resident and removes nothing.
+    AbortMove(slot:) -> #(
+      Catalogued(Ok(Nil)),
+      Model(..ticked, registered: dict.insert(model.registered, slot, Here)),
+    )
+
     Reopen -> #(Done, ticked)
   }
 }
@@ -408,9 +427,15 @@ fn press(
         )
         None -> capped
       }
-      let at = case old {
-        Some(mark) if mark.seq >= capped.0 -> mark.at
-        Some(_) | None -> 5000 + asked.0
+      // The model knows each record's time from what it was given: the copy's
+      // time for the record it covers (the fixtures make it 1000 plus the
+      // sequence), the reader's old time when the old sequence is kept, and
+      // otherwise the time the press carried for its own sequence (5000 plus
+      // it). A stored sequence is one of those three records.
+      let at = case seq == covers.0, old {
+        True, _ -> 1000 + covers.0
+        False, Some(mark) if mark.seq == seq -> mark.at
+        False, Some(_) | False, None -> 5000 + asked.0
       }
       let unchanged = case old {
         Some(mark) -> mark.seq == seq && mark.brief == brief
@@ -548,8 +573,13 @@ fn reader_of(sut: Sut, index: Int) -> access.Principal {
   found
 }
 
-fn held(sut: Sut, slot: Int, reader: Int) -> insights.Held {
-  insights.held(reader_of(sut, reader), access.Owner, session(slot))
+fn held(sut: Sut, slot: Int, reader: Int) -> fx.Who {
+  fx.Who(session(slot), reader_of(sut, reader).id)
+}
+
+/// A move's op, one for each session, since a session has one move at a time.
+fn move_op(slot: Int) -> String {
+  "move-" <> int.to_string(slot)
 }
 
 fn card(index: Int) -> String {
@@ -604,21 +634,13 @@ fn perform(sut: Sut, model: Model, command: Command) -> Answer {
     Press(slot:, reader:, generation:, lineage:, seq:, brief:) -> {
       let assert Ok([answer]) =
         insights.press(store, [
-          insights.Press(
-            held: held(sut, slot, reader),
-            generation:,
-            lineage:,
-            seq:,
-            brief:,
-            at: 5000 + seq,
-            pressed_at: 9000,
-          ),
+          fx.press_of(held(sut, slot, reader), generation, lineage, seq, brief),
         ])
       Pressed(answer)
     }
 
     PutMark(slot:, reader:, generation:, lineage:, card: index, kind:) ->
-      Marked(insights.mark(
+      Marked(fx.mark(
         store,
         held(sut, slot, reader),
         generation:,
@@ -628,7 +650,7 @@ fn perform(sut: Sut, model: Model, command: Command) -> Answer {
       ))
 
     ClearMark(slot:, reader:, generation:, lineage:, card: index) ->
-      Marked(insights.mark(
+      Marked(fx.mark(
         store,
         held(sut, slot, reader),
         generation:,
@@ -644,19 +666,22 @@ fn perform(sut: Sut, model: Model, command: Command) -> Answer {
         insights.Stub(generation, lineage, model.ticks),
       ))
 
-    MoveAway(slot:) -> {
-      let op = "move-" <> int.to_string(model.ticks)
-      let moved = {
-        use _ <- result.try(catalogue.begin_move(
+    BeginMove(slot:) ->
+      Catalogued(
+        catalogue.begin_move(
           store,
           session(slot),
-          op:,
+          op: move_op(slot),
           to: "peer",
-        ))
-        catalogue.finish_move(store, session(slot), op:)
-      }
-      Catalogued(result.replace(moved, Nil))
-    }
+        )
+        |> result.replace(Nil),
+      )
+
+    FinishMove(slot:) ->
+      Catalogued(
+        catalogue.finish_move(store, session(slot), op: move_op(slot))
+        |> result.replace(Nil),
+      )
 
     ImportBack(slot:) ->
       Catalogued(
@@ -669,19 +694,11 @@ fn perform(sut: Sut, model: Model, command: Command) -> Answer {
         |> result.replace(Nil),
       )
 
-    AbortMove(slot:) -> {
-      let op = "abort-" <> int.to_string(model.ticks)
-      let aborted = {
-        use _ <- result.try(catalogue.begin_move(
-          store,
-          session(slot),
-          op:,
-          to: "peer",
-        ))
-        catalogue.abort_move(store, session(slot), op:)
-      }
-      Catalogued(result.replace(aborted, Nil))
-    }
+    AbortMove(slot:) ->
+      Catalogued(
+        catalogue.abort_move(store, session(slot), op: move_op(slot))
+        |> result.replace(Nil),
+      )
 
     Reopen -> Done
   }
@@ -693,7 +710,8 @@ fn family(command: Command) -> String {
   case command {
     Register(..)
     | DeleteSession(..)
-    | MoveAway(..)
+    | BeginMove(..)
+    | FinishMove(..)
     | ImportBack(..)
     | AbortMove(..) -> "catalogue-answer"
     WriteCopy(..) | WriteBare(..) | WriteBigCards(..) -> "copy-answer"
@@ -796,7 +814,7 @@ fn audit_slot(
   use Nil <- result.try(case dict.get(model.registered, slot) {
     Error(Nil) | Ok(Away) ->
       agree("rows-left-behind", "rows of session " <> id, #(0, 0, 0), rows)
-    Ok(Here) | Ok(Back) -> Ok(Nil)
+    Ok(Here) | Ok(Moving) | Ok(Back) -> Ok(Nil)
   })
 
   case dict.get(model.copies, slot) {
@@ -822,7 +840,7 @@ fn audit_without_copy(
     "copy-state",
     "view of session " <> int.to_string(slot),
     Ok(False),
-    insights.read_view(sut.store, held(sut, slot, 0))
+    fx.view(sut.store, held(sut, slot, 0))
       |> result.map(option.is_some),
   ))
   Ok(dict.filter(seen, fn(key, _) { key.0 != slot }))
@@ -836,7 +854,7 @@ fn audit_with_copy(
   copy: Copy,
 ) -> Result(Dict(#(Int, Int), Mark), statem.Violation) {
   let label = "copy of session " <> int.to_string(slot)
-  let assert Ok(Some(read)) = insights.read_view(sut.store, held(sut, slot, 0))
+  let assert Ok(Some(read)) = fx.view(sut.store, held(sut, slot, 0))
     as "the model has a copy, so the catalogue must have one"
 
   use Nil <- result.try(
@@ -889,8 +907,7 @@ fn audit_reader(
   let label =
     "reader " <> int.to_string(reader) <> " of session " <> int.to_string(slot)
   let key = #(slot, reader)
-  let assert Ok(Some(mine)) =
-    insights.read_view(sut.store, held(sut, slot, reader))
+  let assert Ok(Some(mine)) = fx.view(sut.store, held(sut, slot, reader))
     as "the copy is there"
   let stored =
     option.map(mine.caught_up, fn(mark) {
@@ -903,7 +920,7 @@ fn audit_reader(
     dict.get(model.caught_up, key) |> option.from_result,
     stored,
   ))
-  let assert Ok(line_marks) = insights.marks(sut.store, held(sut, slot, reader))
+  let assert Ok(line_marks) = fx.marks(sut.store, held(sut, slot, reader))
     as "the marks read"
   use Nil <- result.try(agree(
     "line-marks-state",
@@ -1041,13 +1058,18 @@ fn command(model: Model) -> qcheck.Generator(Command) {
   // session each one is about, so these draws read the model for it.
   let away = slots_where(model, Away)
   let here = slots_where(model, Here)
+  let moving = slots_where(model, Moving)
   let moves =
     list.flatten([
       from_slots(away, 6, ImportBack),
       from_slots(away, 3, DeleteSession),
       from_slots(away, 3, fn(slot) { WriteCopy(slot, 0, 0, 1, 1) }),
       from_slots(away, 2, fn(slot) { Erase(slot, 1, 0) }),
-      from_slots(here, 3, MoveAway),
+      from_slots(here, 3, BeginMove),
+      from_slots(moving, 5, FinishMove),
+      from_slots(moving, 2, AbortMove),
+      from_slots(moving, 4, fn(slot) { WriteCopy(slot, 0, 0, 3, 1) }),
+      from_slots(moving, 2, DeleteSession),
     ])
 
   qcheck.from_weighted_generators(
@@ -1103,7 +1125,8 @@ fn command(model: Model) -> qcheck.Generator(Command) {
       ),
       #(3, qcheck.map3(slot(), point_part(), point_part(), Erase)),
       #(2, qcheck.map(slot(), DeleteSession)),
-      #(2, qcheck.map(slot(), MoveAway)),
+      #(2, qcheck.map(slot(), BeginMove)),
+      #(2, qcheck.map(slot(), FinishMove)),
       #(2, qcheck.map(slot(), ImportBack)),
       #(1, qcheck.map(slot(), AbortMove)),
       #(1, qcheck.return(Reopen)),
@@ -1163,15 +1186,20 @@ fn aim_mark(entry: #(Int, Int, Int)) -> qcheck.Generator(Command) {
 /// which is what the machine guarantees (A3 and A4).
 fn admit(model: Model, command: Command) -> statem.Admission {
   case command {
-    MoveAway(slot:) | AbortMove(slot:) ->
+    BeginMove(slot:) ->
       case dict.get(model.registered, slot) {
         Ok(Here) | Ok(Back) -> statem.Admit
-        Ok(Away) | Error(Nil) -> statem.Reject
+        Ok(Moving) | Ok(Away) | Error(Nil) -> statem.Reject
+      }
+    FinishMove(slot:) | AbortMove(slot:) ->
+      case dict.get(model.registered, slot) {
+        Ok(Moving) -> statem.Admit
+        Ok(Here) | Ok(Back) | Ok(Away) | Error(Nil) -> statem.Reject
       }
     ImportBack(slot:) ->
       case dict.get(model.registered, slot) {
         Ok(Away) -> statem.Admit
-        Ok(Here) | Ok(Back) | Error(Nil) -> statem.Reject
+        Ok(Here) | Ok(Moving) | Ok(Back) | Error(Nil) -> statem.Reject
       }
     WriteCopy(slot:, generation:, lineage:, seq:, brief:) ->
       admit_coverage(model, slot, generation, lineage, Some(#(seq, brief)))
@@ -1238,35 +1266,50 @@ fn insights_spec() -> statem.Spec(Model, Command, Sut) {
   )
 }
 
-fn insights_config() -> statem.Config {
-  statem.default_config(seed: sequence_seed)
+fn insights_config(seed: Int) -> statem.Config {
+  statem.default_config(seed:)
   |> statem.with_test_count(sequence_count)
   |> statem.with_max_commands(sequence_length)
 }
 
 pub fn the_insights_tables_follow_the_model_through_random_histories_test() {
-  case statem.check(insights_spec(), insights_config()) {
-    Ok(Nil) -> Nil
-    Error(failure) -> {
-      // The panic message is cut short in the runner's output, so the whole
-      // report goes to standard error first.
-      let report =
-        statem.report(failure, fn(command) { string.inspect(command) })
-      io.println_error(report)
-      panic as report
+  list.each(sequence_seeds, fn(seed) {
+    case statem.check(insights_spec(), insights_config(seed)) {
+      Ok(Nil) -> Nil
+      Error(failure) -> {
+        // The panic message is cut short in the runner's output, so the whole
+        // report goes to standard error first.
+        let report =
+          statem.report(failure, fn(command) { string.inspect(command) })
+        io.println_error(report)
+        panic as report
+      }
     }
-  }
+  })
 }
 
 type Seen {
   Seen(before: Model, command: Command, answer: Answer)
 }
 
+/// Whether a copy write was drawn for a session that was in the middle of a
+/// move, which still takes writes.
+fn custody_is_moving(model: Model, command: Command) -> Bool {
+  case command {
+    WriteCopy(slot:, ..) -> dict.get(model.registered, slot) == Ok(Moving)
+    _ -> False
+  }
+}
+
 fn drawn_commands() -> List(Seen) {
-  int.range(0, sequence_count, [], fn(runs, run) { [run, ..runs] })
-  |> list.flat_map(fn(run) {
+  let runs =
+    list.flat_map(sequence_seeds, fn(seed) {
+      int.range(0, sequence_count, [], fn(runs, run) { [#(seed, run), ..runs] })
+    })
+
+  list.flat_map(runs, fn(drawn) {
     let spec = insights_spec()
-    statem.commands(spec, insights_config(), run)
+    statem.commands(spec, insights_config(drawn.0), drawn.1)
     |> list.fold(#(spec.initial, []), fn(state, command) {
       let #(model, seen) = state
       let #(answer, next) = step(model, command)
@@ -1329,8 +1372,21 @@ pub fn the_generator_reaches_every_answer_the_model_specifies_test() {
   assert reached(fn(a) { a == Erased(insights.EraseMovedAway) })
   assert list.any(drawn, fn(seen) {
     case seen.command {
-      MoveAway(..) -> True
+      BeginMove(..) -> True
       _ -> False
+    }
+  })
+  assert list.any(drawn, fn(seen) {
+    case seen.command {
+      FinishMove(..) -> True
+      _ -> False
+    }
+  })
+  assert list.any(drawn, fn(seen) {
+    case seen.command, seen.answer {
+      WriteCopy(..), Copied(insights.Written(_)) ->
+        custody_is_moving(seen.before, seen.command)
+      _, _ -> False
     }
   })
   assert list.any(drawn, fn(seen) {

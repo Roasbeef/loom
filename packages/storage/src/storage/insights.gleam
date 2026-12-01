@@ -16,8 +16,9 @@
 //// `write_copy` → `press` → `mark` → `erase` → `heads` → `read_view`
 ////
 //// 1. `write_copy` stores a copy after the session's store has committed. A
-////    copy from an older `(generation, lineage)` is refused, and a copy over a
-////    size limit is stored as the too-large state by the same call.
+////    value the table would refuse is named and refused before any SQL, a copy
+////    from an older `(generation, lineage)` is refused, and a copy over a size
+////    limit is stored as the too-large state by the same call.
 //// 2. `press` records that a reader has seen everything up to the copy's
 ////    newest brief, capped at what the copy covers and never moving a mark
 ////    back.
@@ -25,22 +26,35 @@
 //// 4. `erase` is the cleanup after "Delete insights": a stub copy of the new
 ////    generation, with every reader's marks and caught-up marks removed.
 //// 5. `heads` reads the columns of up to 24 copies, `read_view` reads one raw
-////    view, `read_press_state` the narrow columns a press needs, and `marks`
-////    one reader's marks on one session.
+////    view, and `marks` one reader's marks on one session.
 ////
 //// Deleting a session, moving it away and importing it remove these rows in
 //// `storage/catalogue`, in the same transaction as the custody change.
 ////
-//// ## Who may call
+//// ## Where access is checked
 ////
-//// Every read, press and mark takes a `Held`, a value that names one reader
-//// and one session and can be built only from the `access.Authority` that
-//// `access.authorization` returned. The module decides nothing about access.
-//// The type exists so that the caller must have asked first: there is no
-//// function here that reads a session from a bare session id. A caller that
-//// filters its request to the sessions it holds before it builds any `Held`
-//// never reads what it may not. The copy writers (`write_copy`, `erase`) are
-//// the daemon's own and take a session id.
+//// Not here. Every read, press and mark takes a `session_id` and a `reader_id`
+//// and reads exactly that reader's rows, so one reader's marks cannot be
+//// returned for another. Whether the reader may see the session is decided by
+//// the caller, as for every other catalogue read (`access.authorization`, and
+//// the registry's `session_authority`), and it must be decided before the
+//// session is read: a caller filters its request down to the sessions the
+//// reader holds and only then calls `heads`, `read_view` or `marks`. A session
+//// the reader does not hold must never reach this module.
+////
+//// ## What the machine does with each write outcome
+////
+//// - `Written` and `CopyTooLarge`: nothing more.
+//// - `Stale`, `NoSuchSession`, `MovedAway`: the write is obsolete. The machine
+////   drops it and keeps only its latest copy for the session.
+//// - `Invalid`: the machine's own copy was malformed, which is a bug. The old
+////   row still stands and may say `current`, so the machine must write a copy
+////   with status `Failed`, no covers, `newer_records` 0, no model and empty
+////   cards and view, at the same `(generation, lineage)`. A row must never keep
+////   looking current after the machine knows its copy could not be stored.
+//// - `StorageError`: an I/O failure. The copy lags until the next write or the
+////   reconcile at open, which `written_at` and `records_at` make visible. This
+////   lag is accepted.
 ////
 //// ## Why concurrent writers are safe
 ////
@@ -63,7 +77,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-import storage/access
 import storage/catalogue.{type Catalogue}
 import storage/sql
 
@@ -80,6 +93,9 @@ pub const marks_limit = 2000
 /// The most sessions one `heads` read or one `press` batch takes.
 pub const batch_limit = 24
 
+/// The largest generation or lineage the table accepts.
+const point_ceiling = 2_147_483_647
+
 /// The machine's status for a session's insights. The copy stores it as text.
 pub type Status {
   Current
@@ -95,13 +111,38 @@ pub type Status {
   NotRead
 }
 
+/// A value the table's CHECK constraints would refuse, named so a caller can
+/// say which one. `validate` is the one rule for all of them.
+pub type Field {
+  /// A generation outside 0 to 2,147,483,647.
+  Generation
+
+  /// A lineage outside 0 to 2,147,483,647.
+  Lineage
+
+  /// A store sequence below 0.
+  Seq
+
+  /// A brief number below 1.
+  Brief
+
+  /// A count of newer records below 0.
+  NewerRecords
+
+  /// A model name that is empty or longer than 128 bytes.
+  Model
+
+  /// A card id that is empty or longer than 64 bytes.
+  CardId
+}
+
 /// The point a copy's brief covers: the newest record it read, when that
 /// record was made, and the brief's number.
 pub type Covers {
   Covers(
     /// The entry id of the record.
     entry: String,
-    /// The record's store sequence.
+    /// The record's store sequence, at least 0.
     seq: Int,
     /// The record's time, in Unix milliseconds.
     at: Int,
@@ -122,7 +163,7 @@ pub type Copy {
     status: Status,
     /// `None` when there is no brief or its entry is off the lineage.
     covers: Option(Covers),
-    /// Records after `covers` at the time of the write.
+    /// Records after `covers` at the time of the write, at least 0.
     newer_records: Int,
     /// When the records were counted, in Unix milliseconds.
     records_at: Int,
@@ -137,7 +178,7 @@ pub type Copy {
   )
 }
 
-/// Which limit a refused copy went over.
+/// Which limit a copy went over.
 pub type Oversize {
   /// `view` was longer than `view_limit`; the value is its byte length.
   ViewOver(bytes: Int)
@@ -146,17 +187,23 @@ pub type Oversize {
   CardsOver(bytes: Int)
 }
 
-/// What `write_copy` did, one value for each way it can end. The caller
-/// matches every case, so no result can be dropped by accident.
+/// What `write_copy` did, one value for each way it can end. A caller that
+/// matches with a `case` and no catch-all cannot leave one unhandled.
 pub type CopyOutcome {
   /// The copy replaced the row, or created it. `revision` is the stored
-  /// revision, the last part of the `view` token.
+  /// revision, the last part of the `view` token. A copy whose status is
+  /// `TooLarge` and whose sizes are within the limits is stored as the
+  /// too-large stub and also answers `Written`.
   Written(revision: Int)
 
-  /// The copy was over a limit. Nothing partial was stored. The row now has
-  /// status `too_large`, an empty view and no cards, at the revision given,
-  /// and the caller has nothing more to write.
+  /// The copy was over a size limit. Nothing partial was stored. The row now
+  /// has status `too_large`, an empty view and no cards, at the revision
+  /// given, and the caller has nothing more to write.
   CopyTooLarge(revision: Int, over: Oversize)
+
+  /// A value the table would refuse, named. Nothing was written and the old
+  /// row stands: the machine must follow the rule in the module header.
+  Invalid(field: Field)
 
   /// The stored row has a newer `(generation, lineage)`, so nothing changed.
   /// A late write after a deletion or a rewind ends here.
@@ -176,29 +223,30 @@ pub type CopyOutcome {
 
 /// Stores a copy, unless the stored row is from a newer point.
 ///
-/// The write is an `INSERT .. ON CONFLICT DO UPDATE .. WHERE` statement: the
-/// guard `(generation, lineage) >=` the stored pair is evaluated by SQLite in
-/// the same step that writes, so a late, duplicate or out-of-order write at an
-/// older point can never replace a newer copy or bring back a deleted one. The
-/// revision rises by one on each accepted write. The statement runs in one
-/// immediate transaction with a read of the session's custody, because a write
-/// that was queued before a move finished must not put a copy back for a
-/// session this catalogue gave away; that write answers `MovedAway`.
+/// Every value the table has a CHECK for is validated first (`validate`), so a
+/// bad value is refused as `Invalid` with its field and never reaches SQL, and
+/// nothing is changed or dropped silently. The write is then an `INSERT .. ON
+/// CONFLICT DO UPDATE .. WHERE` statement: the guard `(generation, lineage) >=`
+/// the stored pair is evaluated by SQLite in the same step that writes, so a
+/// late, duplicate or out-of-order write at an older point can never replace a
+/// newer copy or bring back a deleted one. The revision rises by one on each
+/// accepted write. The statement runs in one immediate transaction with a read
+/// of the session's custody, because a write that was queued before a move
+/// finished must not put a copy back for a session this catalogue gave away;
+/// that write answers `MovedAway`.
 ///
-/// A write at the same point as the stored row is accepted, because the
-/// machine is the only sender and the registry applies its writes in the order
-/// it sent them. Nothing here orders two writes at one point.
+/// Two writes at the same point are both accepted, and each adds one to the
+/// revision. The guard does not order them: one machine sends a session's
+/// copies, one at a time, and the registry applies them in the order it
+/// received them.
 ///
 /// The order a caller follows: write the session's store first, then call
 /// this. A copy over `view_limit` or `cards_limit`, or one whose status is
-/// `TooLarge`, is stored as the `too_large` state by this call, with no
-/// `covers`, no cards and an empty view, in the statement that would
-/// otherwise have replaced the row. The caller never writes the state
-/// separately, so there is no step between a failed oversize write and the
-/// old view staying on screen. `CopyTooLarge` reports it.
-///
-/// A failure leaves the copy behind and nothing else. The machine rewrites
-/// the copy when it next opens the session.
+/// `TooLarge`, is stored as the too-large state by this call, with no
+/// `covers`, no cards and an empty view, in the statement that would otherwise
+/// have replaced the row. The caller never writes the state separately, so
+/// there is no step between a failed oversize write and the old view staying
+/// on screen. Only an oversize copy answers `CopyTooLarge`.
 ///
 /// ## Examples
 ///
@@ -210,49 +258,71 @@ pub fn write_copy(
   session_id: String,
   copy: Copy,
 ) -> CopyOutcome {
-  let #(stored, over) = fit(copy)
+  // A value the table would refuse never reaches SQL.
+  case validate_copy(copy) {
+    Error(field) -> Invalid(field)
+    Ok(Nil) -> {
+      let #(stored, over) = fit(copy)
 
-  // The transaction answers an outcome, except that a registration that does
-  // not exist surfaces as `Missing` and any other failure as an error.
-  case
-    catalogue.atomic(catalogue, fn() {
-      write_if_served(catalogue, session_id, stored, over)
-    })
-  {
-    Ok(outcome) -> outcome
-    Error(catalogue.Missing) -> NoSuchSession
-    Error(error) -> StorageError(string.inspect(error))
+      // The transaction answers where the write landed, except that a
+      // registration that does not exist surfaces as `Missing`.
+      case
+        catalogue.atomic(catalogue, fn() { land(catalogue, session_id, stored) })
+      {
+        Ok(Landed(revision)) -> written(revision, over)
+        Ok(Older) -> Stale
+        Ok(Away) -> MovedAway
+        Error(catalogue.Missing) -> NoSuchSession
+        Error(error) -> StorageError(string.inspect(error))
+      }
+    }
   }
 }
 
-/// The write itself, after the custody check, inside the caller's immediate
-/// transaction. A session that has moved away takes no copy, and a registration
-/// that does not exist answers `Missing`.
-fn write_if_served(
+/// The outcome of a write that landed: oversize when a limit was passed.
+fn written(revision: Int, over: Option(Oversize)) -> CopyOutcome {
+  // Only an oversize copy is reported as too large.
+  case over {
+    Some(over) -> CopyTooLarge(revision:, over:)
+    None -> Written(revision:)
+  }
+}
+
+/// Where a guarded copy write went.
+type Landing {
+  /// The session has moved away, so nothing was written.
+  Away
+
+  /// The guard refused the write: the stored row has a newer point.
+  Older
+
+  /// The row was written at this revision.
+  Landed(revision: Int)
+}
+
+/// The custody check and the guarded upsert, which `write_copy` and `erase`
+/// share, inside the caller's immediate transaction. A registration that does
+/// not exist answers `Missing`.
+fn land(
   catalogue: Catalogue,
   session_id: String,
-  stored: Copy,
-  over: Option(Oversize),
-) -> Result(CopyOutcome, catalogue.Error) {
+  copy: Copy,
+) -> Result(Landing, catalogue.Error) {
   use custody <- result.try(catalogue.custody(catalogue, session_id))
 
   // A session that is moving still takes writes, since an abort returns it;
   // one that has moved takes none.
   case custody {
-    catalogue.Moved(..) -> Ok(MovedAway)
+    catalogue.Moved(..) -> Ok(Away)
     catalogue.Resident | catalogue.Moving(..) | catalogue.Imported(..) -> {
-      use rows <- result.try(upsert(catalogue, session_id, stored))
+      use rows <- result.try(upsert(catalogue, session_id, copy))
 
       // An accepted write answers its revision, and a write the guard refused
       // answers no row.
-      case rows, over {
-        [row], Some(over) -> Ok(CopyTooLarge(revision: row.revision, over:))
-        [row], None -> Ok(Written(revision: row.revision))
-
-        // The guard refused the write: the stored row has a newer point.
-        [], _ -> Ok(Stale)
-        [_, _, ..], _ ->
-          Error(catalogue.Invalid("one upsert returned two rows"))
+      case rows {
+        [row] -> Ok(Landed(revision: row.revision))
+        [] -> Ok(Older)
+        [_, _, ..] -> Error(catalogue.Invalid("one upsert returned two rows"))
       }
     }
   }
@@ -338,6 +408,68 @@ fn covers_columns(
   }
 }
 
+// ---------------------------------------------------------------------------
+// The one rule for values the table refuses
+// ---------------------------------------------------------------------------
+
+/// Checks one value against the table's own rule and names the field if it
+/// would be refused. Every caller that writes a value with a CHECK goes
+/// through here, so the rules cannot drift from the schema or from each other.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insights.validate(insights.Model, 129) == Error(insights.Model)
+/// assert insights.validate(insights.Model, 128) == Ok(Nil)
+/// ```
+pub fn validate(field: Field, value: Int) -> Result(Nil, Field) {
+  // The value is the number to judge: a generation, a lineage, a sequence, a
+  // brief number, a count, or a byte length for the two text fields.
+  let holds = case field {
+    Generation | Lineage -> value >= 0 && value <= point_ceiling
+    Seq | NewerRecords -> value >= 0
+    Brief -> value >= 1
+    Model -> value >= 1 && value <= 128
+    CardId -> value >= 1 && value <= 64
+  }
+
+  // The same field comes back, so the caller can say which one was refused.
+  case holds {
+    True -> Ok(Nil)
+    False -> Error(field)
+  }
+}
+
+/// Every value of a copy that has a CHECK, in the order of the columns.
+fn validate_copy(copy: Copy) -> Result(Nil, Field) {
+  use Nil <- result.try(validate_point(copy.generation, copy.lineage))
+  use Nil <- result.try(validate(NewerRecords, copy.newer_records))
+
+  // A brief's sequence and number are judged only when the copy has a brief.
+  use Nil <- result.try(case copy.covers {
+    Some(covers) -> {
+      use Nil <- result.try(validate(Seq, covers.seq))
+      validate(Brief, covers.brief)
+    }
+    None -> Ok(Nil)
+  })
+
+  // A model name is judged by its byte length, as the column is.
+  case copy.model {
+    Some(model) -> validate(Model, byte_size(model))
+    None -> Ok(Nil)
+  }
+}
+
+fn validate_point(generation: Int, lineage: Int) -> Result(Nil, Field) {
+  use Nil <- result.try(validate(Generation, generation))
+  validate(Lineage, lineage)
+}
+
+// ---------------------------------------------------------------------------
+// "Delete insights"
+// ---------------------------------------------------------------------------
+
 /// What "Delete insights" asks the catalogue to keep for the session: a copy
 /// of the new generation that says insights are off.
 pub type Stub {
@@ -361,6 +493,9 @@ pub type EraseOutcome {
   /// more activity; nothing was removed and no mark was touched.
   Superseded
 
+  /// The stub's generation or lineage is outside what the table accepts.
+  EraseInvalid(field: Field)
+
   /// No registration has this session id.
   EraseNoSuchSession
 
@@ -373,15 +508,16 @@ pub type EraseOutcome {
 
 /// The catalogue half of "Delete insights" (section 4).
 ///
-/// After the store commits, the registry calls this once. In one immediate
-/// transaction it writes a stub copy (status `off`, no cards, an empty view)
-/// of the new generation through the same guard as `write_copy`, and only if
-/// that write is accepted it removes every reader's caught-up mark and line
-/// marks for the session. A copy at a newer point means the cleanup was
-/// already done and the session has moved on, so a repeated call removes
-/// nothing that a reader made since. The caller runs it on every
-/// `insights.delete`, so a call that was lost to a crash is finished by the
-/// retry.
+/// After the store commits, the registry calls this once, and it replies to
+/// `insights.delete` only afterwards, so a later switch-on is handled after
+/// the cleanup. In one immediate transaction it writes a stub copy (status
+/// `off`, no cards, an empty view) of the new generation through the same
+/// guard and custody check as `write_copy`, and only if that write is accepted
+/// it removes every reader's caught-up mark and line marks for the session. A
+/// copy at a newer point means the cleanup was already done and the session
+/// has moved on, so a repeated call removes nothing that a reader made since.
+/// The caller runs it on every `insights.delete`, so a call that was lost to a
+/// crash is finished by the retry.
 ///
 /// ## Examples
 ///
@@ -393,110 +529,65 @@ pub fn erase(
   session_id: String,
   stub: Stub,
 ) -> EraseOutcome {
-  let off =
-    Copy(
-      generation: stub.generation,
-      lineage: stub.lineage,
-      status: Off,
-      covers: None,
-      newer_records: 0,
-      records_at: stub.at,
-      model: None,
-      written_at: stub.at,
-      cards: "",
-      view: "",
-    )
+  // A generation or lineage the table would refuse is named before any SQL.
+  case validate_point(stub.generation, stub.lineage) {
+    Error(field) -> EraseInvalid(field)
+    Ok(Nil) -> {
+      let off =
+        Copy(
+          generation: stub.generation,
+          lineage: stub.lineage,
+          status: Off,
+          covers: None,
+          newer_records: 0,
+          records_at: stub.at,
+          model: None,
+          written_at: stub.at,
+          cards: "",
+          view: "",
+        )
 
-  // As for `write_copy`: a missing registration surfaces as `Missing`.
-  case
-    catalogue.atomic(catalogue, fn() {
-      erase_in_transaction(catalogue, session_id, off)
-    })
-  {
-    Ok(outcome) -> outcome
-    Error(catalogue.Missing) -> EraseNoSuchSession
-    Error(error) -> EraseFailed(string.inspect(error))
-  }
-}
-
-/// The cleanup inside its transaction: the custody check, the stub through the
-/// copy's guard, and, only when the stub was accepted, the removal of every
-/// reader's marks. A stub the guard refused answers `Superseded` and removes
-/// nothing.
-fn erase_in_transaction(
-  catalogue: Catalogue,
-  session_id: String,
-  off: Copy,
-) -> Result(EraseOutcome, catalogue.Error) {
-  use custody <- result.try(catalogue.custody(catalogue, session_id))
-
-  // A session that has moved away has no insights here to erase.
-  case custody {
-    catalogue.Moved(..) -> Ok(EraseMovedAway)
-    catalogue.Resident | catalogue.Moving(..) | catalogue.Imported(..) -> {
-      use written <- result.try(upsert(catalogue, session_id, off))
-
-      // An accepted stub answers its revision and the marks go with it.
-      case written {
-        [row] -> {
-          use Nil <- result.try(catalogue.statement(
-            catalogue,
-            sql.delete_insight_marks(session_id),
-          ))
-          use Nil <- result.try(catalogue.statement(
-            catalogue,
-            sql.delete_insight_caught_up(session_id),
-          ))
-          Ok(Erased(revision: row.revision))
-        }
-        _ -> Ok(Superseded)
+      // As for `write_copy`: a missing registration surfaces as `Missing`.
+      case
+        catalogue.atomic(catalogue, fn() {
+          erase_in_transaction(catalogue, session_id, off)
+        })
+      {
+        Ok(outcome) -> outcome
+        Error(catalogue.Missing) -> EraseNoSuchSession
+        Error(error) -> EraseFailed(string.inspect(error))
       }
     }
   }
 }
 
-// ---------------------------------------------------------------------------
-// Who is reading
-// ---------------------------------------------------------------------------
-
-/// One reader's right to one session, as `access.authorization` found it.
-///
-/// There is no way to read, press or mark without one, and none to build one
-/// without an `access.Authority`, so the caller has to ask who may see the
-/// session before it asks for what is in it. The type does not say the
-/// authority was for this session and this principal: it records the pair the
-/// caller names, and the caller is responsible for naming the pair it asked
-/// about.
-pub opaque type Held {
-  Held(session_id: String, reader: String)
-}
-
-/// Builds a `Held` from the authority the access check returned.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // let assert Ok(authority) = access.authorization(store, reader.id, id)
-/// // insights.held(reader, authority, id)
-/// ```
-pub fn held(
-  reader: access.Principal,
-  authority: access.Authority,
+/// The cleanup inside its transaction: the stub through the copy's guard and
+/// custody check, and, only when the stub was accepted, the removal of every
+/// reader's marks.
+fn erase_in_transaction(
+  catalogue: Catalogue,
   session_id: String,
-) -> Held {
-  case authority {
-    access.Owner | access.Participant(_) -> Held(session_id:, reader: reader.id)
+  off: Copy,
+) -> Result(EraseOutcome, catalogue.Error) {
+  use landing <- result.try(land(catalogue, session_id, off))
+
+  // A stub the guard refused removes nothing, and a session that has moved
+  // away has no insights here to erase.
+  case landing {
+    Away -> Ok(EraseMovedAway)
+    Older -> Ok(Superseded)
+    Landed(revision:) -> {
+      use Nil <- result.try(catalogue.statement(
+        catalogue,
+        sql.delete_insight_marks(session_id),
+      ))
+      use Nil <- result.try(catalogue.statement(
+        catalogue,
+        sql.delete_insight_caught_up(session_id),
+      ))
+      Ok(Erased(revision:))
+    }
   }
-}
-
-/// The session a `Held` names.
-pub fn held_session(held: Held) -> String {
-  held.session_id
-}
-
-/// The reader a `Held` names.
-pub fn held_reader(held: Held) -> String {
-  held.reader
 }
 
 // ---------------------------------------------------------------------------
@@ -537,7 +628,9 @@ pub type CaughtUp {
     seq: Int,
     /// The newest brief number the reader has seen.
     brief: Int,
-    /// The time of the record at `seq`, in Unix milliseconds.
+    /// The time of the record at `seq`, in Unix milliseconds: the copy's own
+    /// time for it when `seq` was the copy's `covers.seq`, and otherwise the
+    /// time the reply the reader drew gave for that sequence. Never a clock.
     at: Int,
     /// When the reader pressed, in Unix milliseconds.
     pressed_at: Int,
@@ -567,95 +660,63 @@ pub type ViewRead {
   )
 }
 
-/// The few columns a press checks, read without the view or the cards.
-pub type PressState {
-  PressState(
-    generation: Int,
-    lineage: Int,
-    revision: Int,
-    covers_seq: Option(Int),
-    brief_no: Option(Int),
-  )
-}
-
 /// Reads the copy columns, and this reader's caught-up mark, for up to
 /// `batch_limit` sessions, in the order given. A session with no copy is left
 /// out, which the caller reads as `not_read`.
 ///
 /// The read is a keyed lookup of each session in one snapshot, so the rows and
 /// marks it returns belong to one catalogue state. It never reads a `view`.
-///
-/// The caller has already filtered the request by authority, and a `Held` is
-/// what proves it.
+/// The caller has already filtered `session_ids` to the sessions the reader
+/// holds (see the module header).
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // insights.heads(store, [held_a, held_b]) == Ok([head_a])
+/// // insights.heads(store, [a, b], reader_id: "alice") == Ok([head_a])
 /// ```
 pub fn heads(
   catalogue: Catalogue,
-  sessions: List(Held),
+  session_ids: List(String),
+  reader_id reader_id: String,
 ) -> Result(List(Head), ReadError) {
-  use Nil <- result.try(within_batch_limit(sessions))
-
-  catalogue.coherent(catalogue, fn() {
-    list.try_fold(sessions, [], fn(found, held) {
-      use head <- result.try(read_head(catalogue, held))
-
-      // A session with no copy is left out, which the caller reads as unread.
-      case head {
-        Some(head) -> Ok([head, ..found])
-        None -> Ok(found)
-      }
-    })
-  })
-  |> result.map(list.reverse)
-  |> result.map_error(read_failed)
-}
-
-/// Refuses a request that names more sessions than a batch takes, before any
-/// row is read.
-fn within_batch_limit(sessions: List(Held)) -> Result(Nil, ReadError) {
-  case list.drop(sessions, batch_limit) {
-    [] -> Ok(Nil)
+  // A batch is bounded before any row is read.
+  case list.drop(session_ids, batch_limit) {
     [_, ..] -> Error(TooManySessions(batch_limit))
+    [] ->
+      catalogue.coherent(catalogue, fn() {
+        list.try_fold(session_ids, [], fn(found, session_id) {
+          use head <- result.try(read_head(catalogue, session_id, reader_id))
+
+          // A session with no copy is left out, which the caller reads as
+          // unread.
+          case head {
+            Some(head) -> Ok([head, ..found])
+            None -> Ok(found)
+          }
+        })
+      })
+      |> result.map(list.reverse)
+      |> result.map_error(read_failed)
   }
 }
 
-/// One session's columns and this reader's mark, or nothing when the session
-/// has no copy.
+/// One session's columns, cards and this reader's mark, or nothing when the
+/// session has no copy.
 fn read_head(
   catalogue: Catalogue,
-  held: Held,
+  session_id: String,
+  reader_id: String,
 ) -> Result(Option(Head), catalogue.Error) {
-  use rows <- result.try(catalogue.query(
-    catalogue,
-    sql.insight_copy_columns(held.session_id),
-  ))
+  use found <- result.try(read_row(catalogue, session_id))
 
-  // The primary key allows at most one row, so a second is a damaged file.
-  case rows {
-    [] -> Ok(None)
-    [row] -> {
-      use shaped <- result.try(shape(
-        generation: row.generation,
-        lineage: row.lineage,
-        revision: row.revision,
-        status: row.status,
-        entry: row.covers_entry,
-        seq: row.covers_seq,
-        at: row.covers_at,
-        brief: row.brief_no,
-        newer_records: row.newer_records,
-        records_at: row.records_at,
-        model: row.model,
-        written_at: row.written_at,
-      ))
-      use caught_up <- result.try(read_caught_up(catalogue, held))
-      Ok(Some(Head(held.session_id, shaped, row.cards, caught_up)))
+  // No row means no copy, and the other columns are not read.
+  case found {
+    None -> Ok(None)
+    Some(row) -> {
+      use cards <- result.try(read_cards(catalogue, session_id))
+      use caught_up <- result.try(caught_up_of(catalogue, session_id, reader_id))
+      Ok(Some(Head(session_id:, row:, cards:, caught_up:)))
     }
-    [_, _, ..] -> Error(catalogue.Invalid("duplicate insight copy"))
   }
 }
 
@@ -664,101 +725,126 @@ fn read_head(
 ///
 /// The view is up to `view_limit` bytes, and the caller decodes it. The
 /// daemon's reads of up to eight sessions call this once for each and finish
-/// one row before reading the next, so only one view is in memory at a time.
-/// A page of one session's cards is built from a fresh call and checks the
-/// `revision` against the token it was given.
+/// one row before reading the next, so only one view is in memory at a time. A
+/// page of one session's cards is built from a fresh call and checks the
+/// `revision` against the token it was given. The caller has already decided
+/// that the reader may see the session (see the module header).
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // insights.read_view(store, held) == Ok(Some(view_read))
+/// // insights.read_view(store, id, reader_id: "alice") == Ok(Some(view_read))
 /// ```
 pub fn read_view(
   catalogue: Catalogue,
-  held: Held,
+  session_id: String,
+  reader_id reader_id: String,
 ) -> Result(Option(ViewRead), ReadError) {
   catalogue.coherent(catalogue, fn() {
-    use rows <- result.try(catalogue.query(
-      catalogue,
-      sql.insight_copy_view(held.session_id),
-    ))
+    use found <- result.try(read_row(catalogue, session_id))
 
-    // The primary key allows at most one row, so a second is a damaged file.
-    case rows {
-      [] -> Ok(None)
-      [row] -> {
-        use shaped <- result.try(shape(
-          generation: row.generation,
-          lineage: row.lineage,
-          revision: row.revision,
-          status: row.status,
-          entry: row.covers_entry,
-          seq: row.covers_seq,
-          at: row.covers_at,
-          brief: row.brief_no,
-          newer_records: row.newer_records,
-          records_at: row.records_at,
-          model: row.model,
-          written_at: row.written_at,
+    // No row means no copy, and the view is not read.
+    case found {
+      None -> Ok(None)
+      Some(row) -> {
+        use view <- result.try(read_view_text(catalogue, session_id))
+        use caught_up <- result.try(caught_up_of(
+          catalogue,
+          session_id,
+          reader_id,
         ))
-        use caught_up <- result.try(read_caught_up(catalogue, held))
-        Ok(Some(ViewRead(held.session_id, shaped, row.view, caught_up)))
+        Ok(Some(ViewRead(session_id:, row:, view:, caught_up:)))
       }
-      [_, _, ..] -> Error(catalogue.Invalid("duplicate insight copy"))
     }
   })
   |> result.map_error(read_failed)
 }
 
-/// Reads the point and brief of one session's copy: the narrow read a press
-/// or a mark checks, with no view and no cards. `None` means no copy.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // insights.read_press_state(store, held) == Ok(Some(state))
-/// ```
-pub fn read_press_state(
-  catalogue: Catalogue,
-  held: Held,
-) -> Result(Option(PressState), ReadError) {
-  press_state(catalogue, held.session_id)
-  |> result.map_error(read_failed)
-}
-
-/// The narrow copy read, shared by `read_press_state`, a press and a mark, so
-/// that each judges the same columns.
-fn press_state(
+/// The columns of a copy that are neither `cards` nor `view`, shared by every
+/// read of a copy so that each decodes them the same way.
+fn read_row(
   catalogue: Catalogue,
   session_id: String,
-) -> Result(Option(PressState), catalogue.Error) {
+) -> Result(Option(Row), catalogue.Error) {
   use rows <- result.try(catalogue.query(
     catalogue,
-    sql.insight_copy_press(session_id),
+    sql.insight_copy_columns(session_id),
   ))
 
   // The primary key allows at most one row, so a second is a damaged file.
   case rows {
     [] -> Ok(None)
-    [row] ->
-      Ok(
-        Some(PressState(
-          generation: row.generation,
-          lineage: row.lineage,
-          revision: row.revision,
-          covers_seq: row.covers_seq,
-          brief_no: row.brief_no,
-        )),
-      )
+    [row] -> result.map(shape(row), Some)
     [_, _, ..] -> Error(catalogue.Invalid("duplicate insight copy"))
   }
 }
 
-fn read_caught_up(
+/// The `cards` column of one copy.
+fn read_cards(
   catalogue: Catalogue,
-  held: Held,
-) -> Result(Option(CaughtUp), catalogue.Error) {
-  caught_up_of(catalogue, held.session_id, held.reader)
+  session_id: String,
+) -> Result(String, catalogue.Error) {
+  use rows <- result.try(catalogue.query(
+    catalogue,
+    sql.insight_copy_cards(session_id),
+  ))
+
+  // The row was read a moment ago in the same snapshot, so it is there.
+  case rows {
+    [row] -> Ok(row.cards)
+    [] | [_, _, ..] -> Error(catalogue.Invalid("insight cards are not one row"))
+  }
+}
+
+/// The `view` column of one copy.
+fn read_view_text(
+  catalogue: Catalogue,
+  session_id: String,
+) -> Result(String, catalogue.Error) {
+  use rows <- result.try(catalogue.query(
+    catalogue,
+    sql.insight_copy_view(session_id),
+  ))
+
+  // The row was read a moment ago in the same snapshot, so it is there.
+  case rows {
+    [row] -> Ok(row.view)
+    [] | [_, _, ..] -> Error(catalogue.Invalid("insight view is not one row"))
+  }
+}
+
+/// Builds a `Row` from the stored columns. A status that is not one of the
+/// eleven words, or a covers group that is only partly present, fails the
+/// read: the table's checks forbid both, so seeing one means the file was
+/// edited, and reading it as some other value would show a reader a state
+/// nobody wrote.
+fn shape(row: sql.InsightCopyColumns) -> Result(Row, catalogue.Error) {
+  use status <- result.try(
+    status_from_text(row.status)
+    |> result.replace_error(catalogue.Invalid("unknown insight status")),
+  )
+
+  // The four covers columns are all present or all absent.
+  use covers <- result.try(
+    case row.covers_entry, row.covers_seq, row.covers_at, row.brief_no {
+      Some(entry), Some(seq), Some(at), Some(brief) ->
+        Ok(Some(Covers(entry:, seq:, at:, brief:)))
+      None, None, None, None -> Ok(None)
+      _, _, _, _ -> Error(catalogue.Invalid("partial insight covers"))
+    },
+  )
+
+  Ok(Row(
+    generation: row.generation,
+    lineage: row.lineage,
+    revision: row.revision,
+    status:,
+    covers:,
+    newer_records: row.newer_records,
+    records_at: row.records_at,
+    model: row.model,
+    written_at: row.written_at,
+  ))
 }
 
 /// A reader's caught-up row for a session by its two-part key. The reader is
@@ -766,11 +852,11 @@ fn read_caught_up(
 fn caught_up_of(
   catalogue: Catalogue,
   session_id: String,
-  reader: String,
+  reader_id: String,
 ) -> Result(Option(CaughtUp), catalogue.Error) {
   use rows <- result.try(catalogue.query(
     catalogue,
-    sql.insight_caught_up_for(session_id, reader),
+    sql.insight_caught_up_for(session_id, reader_id),
   ))
 
   // The primary key allows at most one row, so a second is a damaged file.
@@ -789,50 +875,6 @@ fn caught_up_of(
       )
     [_, _, ..] -> Error(catalogue.Invalid("duplicate caught-up mark"))
   }
-}
-
-/// Builds a `Row` from stored columns. A status that is not one of the eleven
-/// words, or a covers group that is only partly present, fails the read: the
-/// table's checks forbid both, so seeing one means the file was edited, and
-/// reading it as some other value would show a reader a state nobody wrote.
-fn shape(
-  generation generation: Int,
-  lineage lineage: Int,
-  revision revision: Int,
-  status status: String,
-  entry entry: Option(String),
-  seq seq: Option(Int),
-  at at: Option(Int),
-  brief brief: Option(Int),
-  newer_records newer_records: Int,
-  records_at records_at: Int,
-  model model: Option(String),
-  written_at written_at: Int,
-) -> Result(Row, catalogue.Error) {
-  use status <- result.try(
-    status_from_text(status)
-    |> result.replace_error(catalogue.Invalid("unknown insight status")),
-  )
-
-  // The four covers columns are all present or all absent.
-  use covers <- result.try(case entry, seq, at, brief {
-    Some(entry), Some(seq), Some(at), Some(brief) ->
-      Ok(Some(Covers(entry:, seq:, at:, brief:)))
-    None, None, None, None -> Ok(None)
-    _, _, _, _ -> Error(catalogue.Invalid("partial insight covers"))
-  })
-
-  Ok(Row(
-    generation:,
-    lineage:,
-    revision:,
-    status:,
-    covers:,
-    newer_records:,
-    records_at:,
-    model:,
-    written_at:,
-  ))
 }
 
 /// The word the table stores for a status.
@@ -888,17 +930,18 @@ fn read_failed(error: catalogue.Error) -> ReadError {
 /// One reader's request to mark a session caught up.
 pub type Press {
   Press(
-    held: Held,
+    session_id: String,
+    reader_id: String,
     /// The `(generation, lineage)` of the view the cards on screen came from.
     generation: Int,
     lineage: Int,
     /// The `mark_to` of that reply: a store sequence and a brief number.
     seq: Int,
     brief: Int,
-    /// The time of the record at `seq`, from the same reply. It is stored with
-    /// the sequence it came with, so when the copy covers less than `seq` the
-    /// stored sequence is lower and this time is the request's, not the
-    /// record's.
+    /// The time of the record at `seq`, which the same reply gave
+    /// (`mark_to.at`, equal to its `covers_to.at`). It is a record's time and
+    /// never a clock reading. It is stored only when the stored sequence is
+    /// neither the copy's `covers.seq` nor the reader's old sequence.
     at: Int,
     /// When the press happened, in Unix milliseconds.
     pressed_at: Int,
@@ -929,8 +972,8 @@ pub type PressSkip {
   /// No copy has been written for the session.
   Unknown
 
-  /// The reader is not a principal of this catalogue.
-  NoSuchReader
+  /// A value of the press that the table would refuse.
+  BadPressValue(field: Field)
 }
 
 /// What one press in a batch did.
@@ -957,13 +1000,24 @@ pub type PressRefused {
 /// For one press the transaction reads the copy and the reader's stored mark,
 /// then writes. A press at another generation or lineage is `StaleView`; a
 /// copy with no brief is `NoBrief`; an unknown session is `Unknown`. The
-/// stored sequence is `max(old, min(request, covers))` and the stored brief
+/// stored sequence is `max(old, min(request, covers_seq))` and the stored brief
 /// `max(old, min(request, brief_no))`, where `old` counts only when it is at
 /// the same `(generation, lineage)`, and the guarded upsert refuses any value
 /// that would lower either. Reading the copy and writing the mark share one
 /// transaction, so a copy write cannot land between the cap and the store.
 /// Two presses that arrive together are applied one after the other and the
 /// outcome is the same in either order.
+///
+/// The stored time follows the stored sequence. When the sequence is the
+/// copy's `covers.seq`, the copy's own `covers.at` is stored, whatever the
+/// press or an older mark said, because the copy is the one place that knows
+/// the time of the record it covers. That rule comes first, so it also wins
+/// when the reader's old sequence is the same record. Otherwise, when the
+/// stored sequence is the old mark's, the old time is kept. Otherwise it is
+/// the press's `at`, the time the reply gave for that sequence.
+///
+/// The caller has already decided that the reader may see each session (see
+/// the module header).
 ///
 /// ## Examples
 ///
@@ -974,6 +1028,7 @@ pub fn press(
   catalogue: Catalogue,
   presses: List(Press),
 ) -> Result(List(PressResult), PressRefused) {
+  // A batch is bounded before any press runs.
   case list.drop(presses, batch_limit) {
     [_, ..] -> Error(TooManyPresses(batch_limit))
     [] -> Ok(list.map(presses, press_one(catalogue, _)))
@@ -983,27 +1038,65 @@ pub fn press(
 /// One press in its own immediate transaction, so a failure of this press
 /// leaves the others alone.
 fn press_one(catalogue: Catalogue, press: Press) -> PressResult {
-  // A transaction that failed on a constraint may have a reader that is not a
-  // principal, which `press_failure` checks.
-  case
-    catalogue.atomic(catalogue, fn() { press_in_transaction(catalogue, press) })
-  {
-    Ok(result) -> result
-    Error(catalogue.Database(reason)) -> press_failure(catalogue, press, reason)
-    Error(other) -> PressFailed(string.inspect(other))
+  // A value the table would refuse is named before any SQL.
+  case validate_press(press) {
+    Error(field) -> Skipped(BadPressValue(field))
+    Ok(Nil) ->
+      case
+        catalogue.atomic(catalogue, fn() {
+          press_in_transaction(catalogue, press)
+        })
+      {
+        Ok(result) -> result
+        Error(error) -> PressFailed(string.inspect(error))
+      }
   }
 }
 
-/// A press fails on the foreign key when its reader is not a principal, which
-/// the failure path confirms by asking for the principal.
-fn press_failure(
+fn validate_press(press: Press) -> Result(Nil, Field) {
+  use Nil <- result.try(validate_point(press.generation, press.lineage))
+  use Nil <- result.try(validate(Seq, press.seq))
+  validate(Brief, press.brief)
+}
+
+/// What a press and a mark read of the copy: its point and what it covers.
+type CopyPoint {
+  CopyPoint(generation: Int, lineage: Int, covers: Option(PointCovers))
+}
+
+/// The coverage a press caps at: the sequence, its time and the brief number.
+type PointCovers {
+  PointCovers(seq: Int, at: Int, brief: Int)
+}
+
+/// The narrow copy read shared by a press and a mark, so that both judge the
+/// same columns. `None` means no copy.
+fn copy_point(
   catalogue: Catalogue,
-  press: Press,
-  reason: String,
-) -> PressResult {
-  case access.get(catalogue, press.held.reader) {
-    Error(catalogue.Missing) -> Skipped(NoSuchReader)
-    Ok(_) | Error(_) -> PressFailed(reason)
+  session_id: String,
+) -> Result(Option(CopyPoint), catalogue.Error) {
+  use rows <- result.try(catalogue.query(
+    catalogue,
+    sql.insight_copy_press(session_id),
+  ))
+
+  // The primary key allows at most one row, so a second is a damaged file.
+  case rows {
+    [] -> Ok(None)
+    [row] -> {
+      // The three covers columns are all present or all absent.
+      use covers <- result.try(
+        case row.covers_seq, row.covers_at, row.brief_no {
+          Some(seq), Some(at), Some(brief) ->
+            Ok(Some(PointCovers(seq:, at:, brief:)))
+          None, None, None -> Ok(None)
+          _, _, _ -> Error(catalogue.Invalid("partial insight covers"))
+        },
+      )
+
+      Ok(Some(CopyPoint(row.generation, row.lineage, covers)))
+    }
+    [_, _, ..] -> Error(catalogue.Invalid("duplicate insight copy"))
   }
 }
 
@@ -1013,7 +1106,7 @@ fn press_in_transaction(
   catalogue: Catalogue,
   press: Press,
 ) -> Result(PressResult, catalogue.Error) {
-  use state <- result.try(press_state(catalogue, press.held.session_id))
+  use state <- result.try(copy_point(catalogue, press.session_id))
 
   // No copy, another point and no brief each store nothing, in that order.
   case state {
@@ -1021,9 +1114,9 @@ fn press_in_transaction(
     Some(state)
       if state.generation != press.generation || state.lineage != press.lineage
     -> Ok(Skipped(StaleView))
-    Some(PressState(covers_seq: Some(covers), brief_no: Some(brief_now), ..)) ->
-      store_press(catalogue, press, covers, brief_now)
-    Some(_) -> Ok(Skipped(NoBrief))
+    Some(CopyPoint(covers: Some(covers), ..)) ->
+      store_press(catalogue, press, covers)
+    Some(CopyPoint(covers: None, ..)) -> Ok(Skipped(NoBrief))
   }
 }
 
@@ -1032,21 +1125,24 @@ fn press_in_transaction(
 fn store_press(
   catalogue: Catalogue,
   press: Press,
-  covers_seq: Int,
-  brief_now: Int,
+  covers: PointCovers,
 ) -> Result(PressResult, catalogue.Error) {
-  let session_id = press.held.session_id
-  use old <- result.try(caught_up_of(catalogue, session_id, press.held.reader))
+  use old <- result.try(caught_up_of(
+    catalogue,
+    press.session_id,
+    press.reader_id,
+  ))
 
-  let capped_seq = int.min(press.seq, covers_seq)
-  let capped_brief = int.min(press.brief, brief_now)
-  let #(seq, brief, at) = raise(old, press, capped_seq, capped_brief)
+  let capped_seq = int.min(press.seq, covers.seq)
+  let capped_brief = int.min(press.brief, covers.brief)
+  let #(seq, brief) = raise(old, press, capped_seq, capped_brief)
+  let at = stored_at(old, press, covers, seq)
 
-  use Nil <- result.try(catalogue.statement(
+  use stored <- result.try(catalogue.query(
     catalogue,
     sql.set_insight_caught_up(
-      session_id:,
-      principal_id: press.held.reader,
+      session_id: press.session_id,
+      principal_id: press.reader_id,
       generation: press.generation,
       lineage: press.lineage,
       seq:,
@@ -1055,56 +1151,56 @@ fn store_press(
       pressed_at: press.pressed_at,
     ),
   ))
-  use changed <- result.try(rows_changed(catalogue))
 
-  // The guard in SQL refused the write when no row changed, which means the
+  // The guard in SQL refused the write when no row came back, which means the
   // stored mark already covers the request. Otherwise the answer says whether
   // the copy's cap lowered either number.
-  case changed, capped_seq < press.seq || capped_brief < press.brief {
-    0, _ -> Ok(Skipped(NoChange))
-    _, True -> Ok(Stored(seq:, brief:, at:, capping: Lowered))
-    _, False -> Ok(Stored(seq:, brief:, at:, capping: AsRequested))
+  case stored, capped_seq < press.seq || capped_brief < press.brief {
+    [], _ -> Ok(Skipped(NoChange))
+    [_], True -> Ok(Stored(seq:, brief:, at:, capping: Lowered))
+    [_], False -> Ok(Stored(seq:, brief:, at:, capping: AsRequested))
+    [_, _, ..], _ -> Error(catalogue.Invalid("one upsert returned two rows"))
   }
 }
 
 /// The values to store: the capped request, raised to the reader's old mark
 /// where that mark is at the same `(generation, lineage)`, so neither number
-/// goes down. `at` follows the sequence: it is the old mark's when that
-/// sequence was kept, and the request's otherwise.
+/// goes down.
 fn raise(
   old: Option(CaughtUp),
   press: Press,
   seq: Int,
   brief: Int,
-) -> #(Int, Int, Int) {
-  // Only an old mark at the same point counts, and it keeps its time when its
-  // sequence was kept.
+) -> #(Int, Int) {
+  // Only an old mark at the same point counts.
   case old {
     Some(old)
       if old.generation == press.generation && old.lineage == press.lineage
-    -> {
-      // The old time stays with the old sequence when that sequence is kept.
-      let at = case old.seq >= seq {
-        True -> old.at
-        False -> press.at
-      }
-
-      #(int.max(old.seq, seq), int.max(old.brief, brief), at)
-    }
-    Some(_) | None -> #(seq, brief, press.at)
+    -> #(int.max(old.seq, seq), int.max(old.brief, brief))
+    Some(_) | None -> #(seq, brief)
   }
 }
 
-/// How many rows the last statement on this connection changed. It is read
-/// inside the press's transaction, so no other statement can come between.
-fn rows_changed(catalogue: Catalogue) -> Result(Int, catalogue.Error) {
-  use rows <- result.try(catalogue.query(catalogue, sql.insight_changes()))
-
-  // `changes()` always answers one row.
-  case rows {
-    [row] -> Ok(row.changes)
-    [] | [_, _, ..] ->
-      Error(catalogue.Invalid("changes() did not answer one row"))
+/// The time stored beside the stored sequence. The copy's own time wins when
+/// the sequence is the one it covers, because the copy is the one place that
+/// knows that record's time; the old time is kept when the old sequence was
+/// kept; and only otherwise is the time the reply gave for that sequence used.
+fn stored_at(
+  old: Option(CaughtUp),
+  press: Press,
+  covers: PointCovers,
+  seq: Int,
+) -> Int {
+  // The covered point is judged first, so it also wins over an old mark that
+  // sits at the same record.
+  case seq == covers.seq, old {
+    True, _ -> covers.at
+    False, Some(old)
+      if old.generation == press.generation
+      && old.lineage == press.lineage
+      && old.seq == seq
+    -> old.at
+    False, Some(_) | False, None -> press.at
   }
 }
 
@@ -1137,11 +1233,9 @@ pub type MarkRefusal {
   /// No copy has been written for the session.
   NoCopy
 
-  /// The card id is not 1 to 64 bytes.
-  BadCardId
-
-  /// The reader is not a principal of this catalogue.
-  UnknownReader
+  /// A value of the request that the table would refuse: the card id, or the
+  /// view's generation or lineage.
+  BadMarkValue(field: Field)
 }
 
 /// What `mark` did.
@@ -1162,35 +1256,39 @@ pub type MarkResult {
 
 /// Sets, replaces or clears one reader's mark on one card.
 ///
-/// `view` is the `(generation, lineage)` of the reply the card came from; it
-/// must be the copy's now, for a clear as well as a set, and the caller
-/// checks that a card it sets is in that view, because this module never
-/// parses one. A mark stores the view's generation. A reader who is at
-/// `marks_limit` marks and sets a card that has none loses their oldest mark
-/// (by `marked_at`, then card id) in the same transaction, so the count never
-/// passes the limit.
+/// `generation` and `lineage` are the point of the reply the card came from;
+/// it must be the copy's now, for a clear as well as a set, and the caller
+/// checks that a card it sets is in that view, because this module never parses
+/// one. A mark stores the view's generation. A reader who is at `marks_limit`
+/// marks and sets a card that has none loses their oldest mark (by
+/// `marked_at`, then card id) in the same transaction, so the count never
+/// passes the limit. The caller has already decided that the reader may see the
+/// session (see the module header).
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // insights.mark(store, held, 3, 5, insights.Put("b1.r2", insights.Useful), at)
+/// // insights.mark(store, id, "alice", 3, 5, insights.Put("b1.r2", insights.Useful), at)
 /// ```
 pub fn mark(
   catalogue: Catalogue,
-  held: Held,
+  session_id session_id: String,
+  reader_id reader_id: String,
   generation generation: Int,
   lineage lineage: Int,
   change change: MarkChange,
   marked_at marked_at: Int,
 ) -> MarkResult {
-  case valid_card(change) {
-    False -> Refused(BadCardId)
-    True ->
+  // A value the table would refuse is named before any SQL.
+  case validate_mark(generation, lineage, change) {
+    Error(field) -> Refused(BadMarkValue(field))
+    Ok(Nil) ->
       case
         catalogue.atomic(catalogue, fn() {
           mark_in_transaction(
             catalogue,
-            held,
+            session_id,
+            reader_id,
             generation,
             lineage,
             change,
@@ -1199,43 +1297,34 @@ pub fn mark(
         })
       {
         Ok(result) -> result
-        Error(catalogue.Database(reason)) ->
-          mark_failure(catalogue, held, reason)
-        Error(other) -> MarkFailed(string.inspect(other))
+        Error(error) -> MarkFailed(string.inspect(error))
       }
   }
 }
 
-/// Whether the card id fits the column's own bound of 1 to 64 bytes.
-fn valid_card(change: MarkChange) -> Bool {
-  let size = byte_size(change.card_id)
-  size >= 1 && size <= 64
-}
-
-/// A mark fails on the foreign key when its reader is not a principal, which
-/// the failure path confirms by asking for the principal.
-fn mark_failure(
-  catalogue: Catalogue,
-  held: Held,
-  reason: String,
-) -> MarkResult {
-  case access.get(catalogue, held.reader) {
-    Error(catalogue.Missing) -> Refused(UnknownReader)
-    Ok(_) | Error(_) -> MarkFailed(reason)
-  }
+/// The values of a mark request that have a CHECK: the view's point and the
+/// card id's byte length.
+fn validate_mark(
+  generation: Int,
+  lineage: Int,
+  change: MarkChange,
+) -> Result(Nil, Field) {
+  use Nil <- result.try(validate_point(generation, lineage))
+  validate(CardId, byte_size(change.card_id))
 }
 
 /// The decision of one mark: the copy must exist and be at the view's point,
 /// and then a clear removes the row and a put writes it.
 fn mark_in_transaction(
   catalogue: Catalogue,
-  held: Held,
+  session_id: String,
+  reader_id: String,
   generation: Int,
   lineage: Int,
   change: MarkChange,
   marked_at: Int,
 ) -> Result(MarkResult, catalogue.Error) {
-  use state <- result.try(press_state(catalogue, held.session_id))
+  use state <- result.try(copy_point(catalogue, session_id))
 
   // No copy and another point refuse both changes, in that order. A clear
   // needs nothing else, and a put goes on to make room.
@@ -1247,59 +1336,54 @@ fn mark_in_transaction(
     Some(_), Clear(card_id:) -> {
       use Nil <- result.try(catalogue.statement(
         catalogue,
-        sql.delete_insight_mark(held.session_id, held.reader, card_id),
+        sql.delete_insight_mark(session_id, reader_id, card_id),
       ))
       Ok(Cleared)
     }
-    Some(_), Put(card_id:, mark:) ->
-      put_mark(catalogue, held, generation, card_id, mark, marked_at)
+    Some(_), Put(card_id:, mark:) -> {
+      use evicted <- result.try(make_room(
+        catalogue,
+        session_id,
+        reader_id,
+        card_id,
+      ))
+      use Nil <- result.try(catalogue.statement(
+        catalogue,
+        sql.set_insight_mark(
+          session_id,
+          reader_id,
+          card_id,
+          generation,
+          mark_text(mark),
+          marked_at,
+        ),
+      ))
+      Ok(Marked(evicted:))
+    }
   }
 }
 
-/// Writes a mark, first removing the reader's oldest when this card is new to
-/// them and they hold `marks_limit` already.
-fn put_mark(
-  catalogue: Catalogue,
-  held: Held,
-  generation: Int,
-  card_id: String,
-  mark: Mark,
-  marked_at: Int,
-) -> Result(MarkResult, catalogue.Error) {
-  use evicted <- result.try(make_room(catalogue, held, card_id))
-  use Nil <- result.try(catalogue.statement(
-    catalogue,
-    sql.set_insight_mark(
-      held.session_id,
-      held.reader,
-      card_id,
-      generation,
-      mark_text(mark),
-      marked_at,
-    ),
-  ))
-  Ok(Marked(evicted:))
-}
-
-/// Removes the reader's oldest mark when a card that has none is about to
-/// take the reader past `marks_limit`, and answers the card removed, if any.
+/// Removes the reader's oldest mark when a card that has none is about to take
+/// the reader past `marks_limit`, and answers the card removed, if any.
 fn make_room(
   catalogue: Catalogue,
-  held: Held,
+  session_id: String,
+  reader_id: String,
   card_id: String,
 ) -> Result(Option(String), catalogue.Error) {
   use existing <- result.try(catalogue.query(
     catalogue,
-    sql.insight_mark_of(held.session_id, held.reader, card_id),
+    sql.insight_mark_of(session_id, reader_id, card_id),
   ))
   use counted <- result.try(catalogue.query(
     catalogue,
-    sql.insight_mark_count(held.session_id, held.reader),
+    sql.insight_mark_count(session_id, reader_id),
   ))
 
   // Only a new card can pass the limit; replacing a card's own mark cannot.
   case existing, counted {
-    [], [count] if count.count >= marks_limit -> evict_oldest(catalogue, held)
+    [], [count] if count.count >= marks_limit ->
+      evict_oldest(catalogue, session_id, reader_id)
     _, _ -> Ok(None)
   }
 }
@@ -1307,11 +1391,12 @@ fn make_room(
 /// Removes the reader's oldest mark by `marked_at`, then card id.
 fn evict_oldest(
   catalogue: Catalogue,
-  held: Held,
+  session_id: String,
+  reader_id: String,
 ) -> Result(Option(String), catalogue.Error) {
   use oldest <- result.try(catalogue.query(
     catalogue,
-    sql.insight_oldest_mark(held.session_id, held.reader),
+    sql.insight_oldest_mark(session_id, reader_id),
   ))
 
   // A reader at the limit always has an oldest mark.
@@ -1319,7 +1404,7 @@ fn evict_oldest(
     [row] -> {
       use Nil <- result.try(catalogue.statement(
         catalogue,
-        sql.delete_insight_mark(held.session_id, held.reader, row.card_id),
+        sql.delete_insight_mark(session_id, reader_id, row.card_id),
       ))
       Ok(Some(row.card_id))
     }
@@ -1349,20 +1434,22 @@ pub type LineMark {
 
 /// Reads this reader's marks on one session, by card id, at most
 /// `marks_limit`. Marks of an older generation are returned as stored; the
-/// caller applies only the ones at the copy's generation.
+/// caller applies only the ones at the copy's generation. The caller has
+/// already decided that the reader may see the session.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // insights.marks(store, held) == Ok([insights.LineMark("b1.r2", 3, insights.Useful, 9)])
+/// // insights.marks(store, id, reader_id: "alice") == Ok([insights.LineMark("b1.r2", 3, insights.Useful, 9)])
 /// ```
 pub fn marks(
   catalogue: Catalogue,
-  held: Held,
+  session_id: String,
+  reader_id reader_id: String,
 ) -> Result(List(LineMark), ReadError) {
   catalogue.query(
     catalogue,
-    sql.insight_marks_for(held.session_id, held.reader),
+    sql.insight_marks_for(session_id, reader_id, marks_limit),
   )
   |> result.try(fn(rows) { list.try_map(rows, line_mark) })
   |> result.map_error(read_failed)

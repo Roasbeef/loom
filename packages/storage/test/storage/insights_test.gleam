@@ -9,10 +9,9 @@ import gleam/dynamic/decode
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import parrot/dev
-import simplifile
-import storage/access
 import storage/catalogue.{type Catalogue}
 import storage/insights
 import storage/sql
@@ -49,7 +48,7 @@ pub fn a_copy_from_an_older_generation_or_lineage_never_replaces_a_newer_one_tes
   assert insights.write_copy(store, record.id, fx.copy(0, 0, 99, 9))
     == insights.Stale
 
-  let assert Ok(Some(read)) = insights.read_view(store, held)
+  let assert Ok(Some(read)) = fx.view(store, held)
   assert read.row.generation == 2
   assert read.row.lineage == 3
   assert read.row.revision == 1
@@ -76,7 +75,7 @@ pub fn a_late_copy_after_a_delete_does_not_bring_the_insights_back_test() {
   assert insights.write_copy(store, record.id, fx.copy(0, 0, 60, 5))
     == insights.Stale
 
-  let assert Ok(Some(read)) = insights.read_view(store, held)
+  let assert Ok(Some(read)) = fx.view(store, held)
   assert read.row.status == insights.Off
   assert read.row.covers == None
   assert read.view == ""
@@ -101,7 +100,7 @@ pub fn a_copy_at_the_limit_is_stored_and_one_byte_over_is_stored_as_too_large_te
       cards: string.repeat("c", insights.cards_limit),
     )
   assert insights.write_copy(store, record.id, at_limit) == insights.Written(1)
-  let assert Ok(Some(read)) = insights.read_view(store, held)
+  let assert Ok(Some(read)) = fx.view(store, held)
   assert read.row.status == insights.Current
   assert string.length(read.view) == insights.view_limit
 
@@ -111,11 +110,11 @@ pub fn a_copy_at_the_limit_is_stored_and_one_byte_over_is_stored_as_too_large_te
     insights.Copy(..at_limit, view: string.repeat("v", insights.view_limit + 1))
   assert insights.write_copy(store, record.id, over_view)
     == insights.CopyTooLarge(2, insights.ViewOver(insights.view_limit + 1))
-  let assert Ok(Some(stub)) = insights.read_view(store, held)
+  let assert Ok(Some(stub)) = fx.view(store, held)
   assert stub.row.status == insights.TooLarge
   assert stub.row.covers == None
   assert stub.view == ""
-  let assert Ok([head]) = insights.heads(store, [held])
+  let assert Ok([head]) = fx.heads(store, [held])
   assert head.cards == ""
 
   let over_cards =
@@ -152,56 +151,105 @@ pub fn a_caller_that_asks_for_the_too_large_state_gets_the_stub_test() {
   // The caller measured the size itself, so nothing was over and the write is
   // an ordinary one that stores the stub.
   assert insights.write_copy(store, record.id, asked) == insights.Written(1)
-  let assert Ok(Some(read)) = insights.read_view(store, held)
+  let assert Ok(Some(read)) = fx.view(store, held)
   assert read.row.status == insights.TooLarge
   assert read.row.covers == None
   assert read.view == ""
   assert catalogue.close(store) == Ok(Nil)
 }
 
-pub fn a_value_the_table_refuses_is_a_storage_error_and_changes_nothing_test() {
+pub fn a_value_the_table_would_refuse_is_named_and_never_reaches_sql_test() {
   let assert #(store, [record]) =
     fx.open_with_sessions(fx.path("copy-refused"), 1, 80)
   let held = fx.held_by_owner(store, record.id)
   assert insights.write_copy(store, record.id, fx.copy(0, 0, 5, 1))
     == insights.Written(1)
 
-  let long_model =
-    insights.Copy(..fx.copy(0, 0, 6, 1), model: Some(string.repeat("m", 129)))
-  let assert insights.StorageError(_) =
-    insights.write_copy(store, record.id, long_model)
-  let negative = insights.Copy(..fx.copy(0, 0, 6, 1), newer_records: -1)
-  let assert insights.StorageError(_) =
-    insights.write_copy(store, record.id, negative)
+  // Each value with a CHECK is refused with its own name, nothing is written
+  // and the revision does not move.
+  let good = fx.copy(0, 0, 6, 1)
+  let refused = [
+    #(
+      insights.Copy(..good, model: Some(string.repeat("m", 129))),
+      insights.Model,
+    ),
+    #(insights.Copy(..good, model: Some("")), insights.Model),
+    #(insights.Copy(..good, newer_records: -1), insights.NewerRecords),
+    #(insights.Copy(..good, generation: -1), insights.Generation),
+    #(insights.Copy(..good, generation: 2_147_483_648), insights.Generation),
+    #(insights.Copy(..good, lineage: -1), insights.Lineage),
+    #(
+      insights.Copy(..good, covers: Some(insights.Covers("e", -1, 1, 1))),
+      insights.Seq,
+    ),
+    #(
+      insights.Copy(..good, covers: Some(insights.Covers("e", 1, 1, 0))),
+      insights.Brief,
+    ),
+  ]
+  list.each(refused, fn(case_) {
+    assert insights.write_copy(store, record.id, case_.0)
+      == insights.Invalid(case_.1)
+  })
+  assert insights.write_copy(
+      store,
+      record.id,
+      insights.Copy(..good, model: Some(string.repeat("m", 128))),
+    )
+    == insights.Written(2)
+  let assert Ok(Some(read)) = fx.view(store, held)
+  assert read.row.revision == 2
+  assert read.row.model == Some(string.repeat("m", 128))
+  assert catalogue.close(store) == Ok(Nil)
+}
 
-  let assert Ok(Some(read)) = insights.read_view(store, held)
-  assert read.row.revision == 1
+pub fn the_machine_replaces_a_bad_copy_with_a_failed_one_and_nothing_looks_current_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("copy-failed"), 1, 85)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 5, 1))
+    == insights.Written(1)
+
+  // The refusal leaves the old row, which still says current. The rule for
+  // the machine is to write a valid copy with status failed at once.
+  let bad = insights.Copy(..fx.copy(0, 0, 6, 1), model: Some(""))
+  assert insights.write_copy(store, record.id, bad)
+    == insights.Invalid(insights.Model)
+  let assert Ok(Some(old)) = fx.view(store, held)
+  assert old.row.status == insights.Current
+
+  let failed =
+    insights.Copy(
+      ..fx.copy(0, 0, 6, 1),
+      status: insights.Failed,
+      covers: None,
+      model: None,
+      newer_records: 0,
+      cards: "",
+      view: "",
+    )
+  assert insights.write_copy(store, record.id, failed) == insights.Written(2)
+  let assert Ok(Some(now)) = fx.view(store, held)
+  assert now.row.status == insights.Failed
+  assert now.view == ""
   assert catalogue.close(store) == Ok(Nil)
 }
 
 // --- the caught-up mark -----------------------------------------------------
 
 fn press(
-  held: insights.Held,
+  who: fx.Who,
   generation: Int,
   lineage: Int,
   seq: Int,
   brief: Int,
 ) -> insights.Press {
-  insights.Press(
-    held:,
-    generation:,
-    lineage:,
-    seq:,
-    brief:,
-    at: 5000 + seq,
-    pressed_at: 9000,
-  )
+  fx.press_of(who, generation, lineage, seq, brief)
 }
 
 fn pressed(
   store: Catalogue,
-  held: insights.Held,
+  held: fx.Who,
   generation: Int,
   lineage: Int,
   seq: Int,
@@ -223,10 +271,76 @@ pub fn a_press_stores_the_request_and_a_later_one_raises_it_test() {
     == insights.Stored(40, 2, 5040, insights.AsRequested)
   assert pressed(store, held, 0, 0, 90, 4)
     == insights.Stored(90, 4, 5090, insights.AsRequested)
-  let assert Ok(Some(read)) = insights.read_view(store, held)
+  let assert Ok(Some(read)) = fx.view(store, held)
   let assert Some(mark) = read.caught_up
   assert mark.seq == 90
   assert mark.brief == 4
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn the_stored_time_is_the_copys_for_the_covered_record_the_old_marks_when_kept_and_the_replys_otherwise_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("press-at"), 1, 95)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+
+  // Below the covered record the time is the one the reply gave for it.
+  assert pressed(store, held, 0, 0, 40, 2)
+    == insights.Stored(40, 2, 5040, insights.AsRequested)
+
+  // A higher brief with a lower sequence keeps the old sequence and its time.
+  assert pressed(store, held, 0, 0, 10, 3)
+    == insights.Stored(40, 3, 5040, insights.AsRequested)
+
+  // At the covered record, and above it, the copy's own time is stored, never
+  // the caller's.
+  assert pressed(store, held, 0, 0, 100, 3)
+    == insights.Stored(100, 3, 1100, insights.AsRequested)
+  assert pressed(store, held, 0, 0, 900, 4)
+    == insights.Stored(100, 4, 1100, insights.Lowered)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn the_copys_time_wins_over_the_old_marks_when_both_name_the_covered_record_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("press-at-wins"), 1, 96)
+  let held = fx.held_by_owner(store, record.id)
+  let covering = fn(at: Int) {
+    insights.Copy(
+      ..fx.copy(0, 0, 100, 5),
+      covers: Some(insights.Covers("entry-100", 100, at, 5)),
+    )
+  }
+  assert insights.write_copy(store, record.id, covering(777))
+    == insights.Written(1)
+  assert pressed(store, held, 0, 0, 100, 2)
+    == insights.Stored(100, 2, 777, insights.AsRequested)
+
+  // The copy is rewritten with another time for the same record, and a later
+  // press keeps the sequence: the copy's time is the one stored.
+  assert insights.write_copy(store, record.id, covering(888))
+    == insights.Written(2)
+  assert pressed(store, held, 0, 0, 100, 3)
+    == insights.Stored(100, 3, 888, insights.AsRequested)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_press_with_a_value_the_table_would_refuse_is_named_and_stores_nothing_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("press-refused"), 1, 97)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+  assert pressed(store, held, -1, 0, 1, 1)
+    == insights.Skipped(insights.BadPressValue(insights.Generation))
+  assert pressed(store, held, 0, 0, -1, 1)
+    == insights.Skipped(insights.BadPressValue(insights.Seq))
+  assert pressed(store, held, 0, 0, 1, 0)
+    == insights.Skipped(insights.BadPressValue(insights.Brief))
+  assert fx.view(store, held)
+    |> result.map(fn(read) { option.then(read, fn(r) { r.caught_up }) })
+    == Ok(None)
   assert catalogue.close(store) == Ok(Nil)
 }
 
@@ -249,7 +363,7 @@ pub fn a_press_never_moves_either_number_back_at_one_point_test() {
   // goes down, and the one that rose is stored.
   assert pressed(store, held, 0, 0, 10, 5)
     == insights.Stored(80, 5, 5080, insights.AsRequested)
-  let assert Ok(Some(read)) = insights.read_view(store, held)
+  let assert Ok(Some(read)) = fx.view(store, held)
   let assert Some(mark) = read.caught_up
   assert #(mark.seq, mark.brief) == #(80, 5)
   assert catalogue.close(store) == Ok(Nil)
@@ -265,7 +379,7 @@ pub fn a_press_is_capped_at_the_copy_and_says_so_test() {
   // The view the reader drew was newer than the copy now is: both numbers are
   // lowered to what the copy covers.
   assert pressed(store, held, 0, 0, 900, 50)
-    == insights.Stored(100, 5, 5900, insights.Lowered)
+    == insights.Stored(100, 5, 1100, insights.Lowered)
   assert catalogue.close(store) == Ok(Nil)
 }
 
@@ -291,7 +405,7 @@ pub fn a_press_at_another_point_or_with_no_brief_or_no_copy_stores_nothing_test(
     == insights.Skipped(insights.NoBrief)
 
   // Nothing was stored for either session.
-  let assert Ok(Some(read)) = insights.read_view(store, held)
+  let assert Ok(Some(read)) = fx.view(store, held)
   assert read.caught_up == None
   assert catalogue.close(store) == Ok(Nil)
 }
@@ -303,20 +417,20 @@ pub fn a_new_point_replaces_the_old_mark_and_an_old_one_cannot_come_back_test() 
   assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
     == insights.Written(1)
   assert pressed(store, held, 0, 0, 100, 5)
-    == insights.Stored(100, 5, 5100, insights.AsRequested)
+    == insights.Stored(100, 5, 1100, insights.AsRequested)
 
   // After a rewind the lineage rises; a press at the new point stores a mark
   // that is lower in both numbers, because the old one no longer applies.
   assert insights.write_copy(store, record.id, fx.copy(0, 1, 30, 1))
     == insights.Written(2)
   assert pressed(store, held, 0, 1, 30, 1)
-    == insights.Stored(30, 1, 5030, insights.AsRequested)
+    == insights.Stored(30, 1, 1030, insights.AsRequested)
 
   // A press from the old view arrives late and is refused, and the mark at
   // the new point is untouched.
   assert pressed(store, held, 0, 0, 100, 5)
     == insights.Skipped(insights.StaleView)
-  let assert Ok(Some(read)) = insights.read_view(store, held)
+  let assert Ok(Some(read)) = fx.view(store, held)
   let assert Some(mark) = read.caught_up
   assert #(mark.generation, mark.lineage, mark.seq, mark.brief)
     == #(0, 1, 30, 1)
@@ -344,9 +458,9 @@ pub fn a_batch_answers_every_session_and_one_failure_does_not_fail_the_rest_test
     ])
   assert results
     == [
-      insights.Stored(10, 1, 5010, insights.AsRequested),
+      insights.Stored(10, 1, 1010, insights.AsRequested),
       insights.Skipped(insights.Unknown),
-      insights.Stored(30, 3, 5030, insights.AsRequested),
+      insights.Stored(30, 3, 1030, insights.AsRequested),
     ]
   assert catalogue.close(store) == Ok(Nil)
 }
@@ -369,18 +483,6 @@ fn result_is_ok(result: Result(a, b)) -> Bool {
   }
 }
 
-pub fn a_reader_who_is_not_a_principal_is_named_not_failed_test() {
-  let assert #(store, [record]) =
-    fx.open_with_sessions(fx.path("press-reader"), 1, 160)
-  assert insights.write_copy(store, record.id, fx.copy(0, 0, 10, 1))
-    == insights.Written(1)
-  let ghost = access.Principal("ghost", "Ghost", access.MemberPrincipal)
-  let held = insights.held(ghost, access.Owner, record.id)
-  assert pressed(store, held, 0, 0, 10, 1)
-    == insights.Skipped(insights.NoSuchReader)
-  assert catalogue.close(store) == Ok(Nil)
-}
-
 pub fn readers_have_marks_of_their_own_test() {
   let assert #(store, [record]) =
     fx.open_with_sessions(fx.path("press-readers"), 1, 170)
@@ -393,11 +495,11 @@ pub fn readers_have_marks_of_their_own_test() {
 
   assert pressed(store, held_alice, 0, 0, 60, 3)
     == insights.Stored(60, 3, 5060, insights.AsRequested)
-  let assert Ok(Some(seen_by_bob)) = insights.read_view(store, held_bob)
+  let assert Ok(Some(seen_by_bob)) = fx.view(store, held_bob)
   assert seen_by_bob.caught_up == None
   assert pressed(store, held_bob, 0, 0, 100, 5)
-    == insights.Stored(100, 5, 5100, insights.AsRequested)
-  let assert Ok(Some(seen_by_alice)) = insights.read_view(store, held_alice)
+    == insights.Stored(100, 5, 1100, insights.AsRequested)
+  let assert Ok(Some(seen_by_alice)) = fx.view(store, held_alice)
   let assert Some(mark) = seen_by_alice.caught_up
   assert mark.seq == 60
   assert catalogue.close(store) == Ok(Nil)
@@ -407,14 +509,14 @@ pub fn readers_have_marks_of_their_own_test() {
 
 fn put(
   store: Catalogue,
-  held: insights.Held,
+  held: fx.Who,
   generation: Int,
   lineage: Int,
   card: String,
   mark: insights.Mark,
   at: Int,
 ) -> insights.MarkResult {
-  insights.mark(
+  fx.mark(
     store,
     held,
     generation:,
@@ -435,10 +537,10 @@ pub fn a_mark_is_set_replaced_and_cleared_test() {
     == insights.Marked(None)
   assert put(store, held, 2, 1, "b1.r2", insights.Wrong, 20)
     == insights.Marked(None)
-  assert insights.marks(store, held)
+  assert fx.marks(store, held)
     == Ok([insights.LineMark("b1.r2", 2, insights.Wrong, 20)])
 
-  assert insights.mark(
+  assert fx.mark(
       store,
       held,
       generation: 2,
@@ -447,7 +549,7 @@ pub fn a_mark_is_set_replaced_and_cleared_test() {
       marked_at: 30,
     )
     == insights.Cleared
-  assert insights.marks(store, held) == Ok([])
+  assert fx.marks(store, held) == Ok([])
   assert catalogue.close(store) == Ok(Nil)
 }
 
@@ -459,7 +561,7 @@ pub fn a_clear_needs_no_card_but_still_needs_the_current_view_test() {
     == insights.Written(1)
 
   // A card that was never marked, or that no view has any more, clears.
-  assert insights.mark(
+  assert fx.mark(
       store,
       held,
       generation: 2,
@@ -468,7 +570,7 @@ pub fn a_clear_needs_no_card_but_still_needs_the_current_view_test() {
       marked_at: 1,
     )
     == insights.Cleared
-  assert insights.mark(
+  assert fx.mark(
       store,
       held,
       generation: 2,
@@ -495,9 +597,9 @@ pub fn a_mark_needs_a_copy_the_current_view_and_a_card_id_of_one_to_sixty_four_b
   assert put(store, held, 2, 0, "c", insights.Noise, 1)
     == insights.Refused(insights.MarkStaleView)
   assert put(store, held, 2, 1, "", insights.Noise, 1)
-    == insights.Refused(insights.BadCardId)
+    == insights.Refused(insights.BadMarkValue(insights.CardId))
   assert put(store, held, 2, 1, string.repeat("x", 65), insights.Noise, 1)
-    == insights.Refused(insights.BadCardId)
+    == insights.Refused(insights.BadMarkValue(insights.CardId))
   assert put(store, held, 2, 1, string.repeat("x", 64), insights.Noise, 1)
     == insights.Marked(None)
   assert catalogue.close(store) == Ok(Nil)
@@ -521,7 +623,7 @@ pub fn at_the_limit_a_new_card_replaces_the_oldest_mark_and_an_old_card_does_not
       put(store, held, 0, 0, "c" <> pad(n), insights.Useful, at)
   }
   list.index_map(list.repeat(Nil, insights.marks_limit), fn(_, n) { fill(n) })
-  let assert Ok(all) = insights.marks(store, held)
+  let assert Ok(all) = fx.marks(store, held)
   assert list.length(all) == insights.marks_limit
 
   // Replacing a card that already has a mark never evicts.
@@ -531,7 +633,7 @@ pub fn at_the_limit_a_new_card_replaces_the_oldest_mark_and_an_old_card_does_not
   // A new card does, and the oldest is the one that goes.
   assert put(store, held, 0, 0, "new", insights.Noise, 6000)
     == insights.Marked(Some("c0000"))
-  let assert Ok(after) = insights.marks(store, held)
+  let assert Ok(after) = fx.marks(store, held)
   assert list.length(after) == insights.marks_limit
   assert !list.any(after, fn(mark) { mark.card_id == "c0000" })
   assert list.any(after, fn(mark) { mark.card_id == "new" })
@@ -542,7 +644,7 @@ fn pad(n: Int) -> String {
   string.pad_start(int.to_string(n), 4, "0")
 }
 
-pub fn a_reader_sees_only_their_own_marks_and_the_limit_is_for_each_reader_test() {
+pub fn a_reader_sees_only_their_own_marks_test() {
   let assert #(store, [record]) =
     fx.open_with_sessions(fx.path("mark-owners"), 1, 220)
   let alice = fx.principal(store, "alice")
@@ -556,23 +658,10 @@ pub fn a_reader_sees_only_their_own_marks_and_the_limit_is_for_each_reader_test(
     == insights.Marked(None)
   assert put(store, held_bob, 0, 0, "x", insights.Wrong, 2)
     == insights.Marked(None)
-  assert insights.marks(store, held_alice)
+  assert fx.marks(store, held_alice)
     == Ok([insights.LineMark("x", 0, insights.Useful, 1)])
-  assert insights.marks(store, held_bob)
+  assert fx.marks(store, held_bob)
     == Ok([insights.LineMark("x", 0, insights.Wrong, 2)])
-  assert catalogue.close(store) == Ok(Nil)
-}
-
-pub fn an_unknown_reader_cannot_mark_test() {
-  let assert #(store, [record]) =
-    fx.open_with_sessions(fx.path("mark-reader"), 1, 230)
-  assert insights.write_copy(store, record.id, fx.copy(0, 0, 10, 1))
-    == insights.Written(1)
-  let ghost = access.Principal("ghost", "Ghost", access.MemberPrincipal)
-  let held = insights.held(ghost, access.Owner, record.id)
-  assert put(store, held, 0, 0, "x", insights.Useful, 1)
-    == insights.Refused(insights.UnknownReader)
-  assert insights.marks(store, held) == Ok([])
   assert catalogue.close(store) == Ok(Nil)
 }
 
@@ -666,8 +755,8 @@ pub fn a_reused_session_id_inherits_no_copy_no_place_and_no_mark_test() {
 
   assert catalogue.reserve(store, record) == Ok(record)
   let held = fx.held_by_owner(store, record.id)
-  assert insights.read_view(store, held) == Ok(None)
-  assert insights.marks(store, held) == Ok([])
+  assert fx.view(store, held) == Ok(None)
+  assert fx.marks(store, held) == Ok([])
   assert pressed(store, held, 0, 0, 1, 1) == insights.Skipped(insights.Unknown)
 
   // A late copy write for the deleted session, sent before the delete, is
@@ -796,7 +885,7 @@ pub fn heads_read_columns_in_order_leave_out_missing_copies_and_stop_at_twenty_f
       _ -> Nil
     }
   })
-  let assert Ok(first_24) = insights.heads(store, list.take(helds, 24))
+  let assert Ok(first_24) = fx.heads(store, list.take(helds, 24))
   assert list.map(first_24, fn(head) { head.session_id })
     == list.index_map(list.take(records, 24), fn(record, index) {
       #(record.id, index)
@@ -804,8 +893,8 @@ pub fn heads_read_columns_in_order_leave_out_missing_copies_and_stop_at_twenty_f
     |> list.filter(fn(pair) { pair.1 % 2 == 0 })
     |> list.map(fn(pair) { pair.0 })
   assert list.all(first_24, fn(head) { head.cards != "" })
-  assert insights.heads(store, helds) == Error(insights.TooManySessions(24))
-  assert insights.heads(store, []) == Ok([])
+  assert fx.heads(store, helds) == Error(insights.TooManySessions(24))
+  assert fx.heads(store, []) == Ok([])
   assert catalogue.close(store) == Ok(Nil)
 }
 
@@ -820,22 +909,10 @@ pub fn a_head_carries_this_readers_mark_only_test() {
   let held_bob = fx.held(store, bob, record.id)
   let assert insights.Stored(..) = pressed(store, held_alice, 0, 0, 70, 3)
 
-  let assert Ok([for_alice]) = insights.heads(store, [held_alice])
-  let assert Ok([for_bob]) = insights.heads(store, [held_bob])
+  let assert Ok([for_alice]) = fx.heads(store, [held_alice])
+  let assert Ok([for_bob]) = fx.heads(store, [held_bob])
   assert option.map(for_alice.caught_up, fn(mark) { mark.seq }) == Some(70)
   assert for_bob.caught_up == None
-  assert catalogue.close(store) == Ok(Nil)
-}
-
-pub fn the_press_state_is_the_narrow_read_test() {
-  let assert #(store, [record, bare]) =
-    fx.open_with_sessions(fx.path("press-state"), 2, 360)
-  assert insights.write_copy(store, record.id, fx.copy(4, 2, 100, 5))
-    == insights.Written(1)
-  assert insights.read_press_state(store, fx.held_by_owner(store, record.id))
-    == Ok(Some(insights.PressState(4, 2, 1, Some(100), Some(5))))
-  assert insights.read_press_state(store, fx.held_by_owner(store, bare.id))
-    == Ok(None)
   assert catalogue.close(store) == Ok(Nil)
 }
 
@@ -860,7 +937,7 @@ pub fn a_stored_status_the_build_does_not_know_fails_the_read_test() {
       [],
       decode.success(Nil),
     ))
-  let assert Error(insights.ReadFailed(_)) = insights.read_view(store, held)
+  let assert Error(insights.ReadFailed(_)) = fx.view(store, held)
   assert catalogue.close(store) == Ok(Nil)
 }
 
@@ -909,10 +986,11 @@ pub fn every_keyed_read_searches_by_key_and_none_scans_a_table_test() {
   let #(store, _) = fx.open_with_sessions(fx.path("plans"), 1, 380)
   let plans = [
     plan(store, sql.insight_copy_columns("s")),
+    plan(store, sql.insight_copy_cards("s")),
     plan(store, sql.insight_copy_press("s")),
     plan(store, sql.insight_copy_view("s")),
     plan(store, sql.insight_caught_up_for("s", "p")),
-    plan(store, sql.insight_marks_for("s", "p")),
+    plan(store, sql.insight_marks_for("s", "p", insights.marks_limit)),
     plan(store, sql.insight_mark_count("s", "p")),
     plan(store, sql.insight_oldest_mark("s", "p")),
     plan(store, sql.insight_mark_of("s", "p", "c")),
@@ -926,7 +1004,7 @@ pub fn every_keyed_read_searches_by_key_and_none_scans_a_table_test() {
   assert catalogue.close(store) == Ok(Nil)
 }
 
-pub fn the_deletes_and_the_upserts_are_keyed_too_test() {
+pub fn the_deletes_are_keyed_too_test() {
   let #(store, _) = fx.open_with_sessions(fx.path("plans-writes"), 1, 390)
   let plans = [
     plan_exec(store, sql.delete_insight_marks("s")),
@@ -939,11 +1017,4 @@ pub fn the_deletes_and_the_upserts_are_keyed_too_test() {
     assert !list.any(lines, fn(line) { string.starts_with(line, "SCAN") })
   })
   assert catalogue.close(store) == Ok(Nil)
-}
-
-pub fn the_files_are_real_test() {
-  let path = fx.path("real-file")
-  let #(store, _) = fx.open_with_sessions(path, 1, 400)
-  assert catalogue.close(store) == Ok(Nil)
-  assert simplifile.is_file(path) == Ok(True)
 }

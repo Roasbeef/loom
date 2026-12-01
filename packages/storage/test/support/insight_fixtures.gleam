@@ -101,24 +101,90 @@ pub fn owner(store: Catalogue) -> access.Principal {
   found
 }
 
-/// A `Held` for a reader and a session, built as a caller must build it: from
-/// the authority the access check answered.
+/// One reader of one session, which is what the insights reads take as two
+/// labelled ids. Tests build it with `held`, which first grants a member the
+/// session as a caller's access check would, so each test reads like the
+/// daemon's: ask about access, then read.
+pub type Who {
+  Who(session_id: String, reader_id: String)
+}
+
+/// A reader and a session the reader holds.
 pub fn held(
   store: Catalogue,
   reader: access.Principal,
   session_id: String,
-) -> insights.Held {
+) -> Who {
   // A member holds only the sessions it was granted; the owner needs none.
   let _granted = access.grant(store, reader.id, session_id, access.Observer)
-  let assert Ok(authority) = access.authorization(store, reader.id, session_id)
+  let assert Ok(_authority) = access.authorization(store, reader.id, session_id)
     as "the reader holds the session"
-  insights.held(reader, authority, session_id)
+  Who(session_id:, reader_id: reader.id)
 }
 
-/// A reader of an unrestricted kind for the sessions named: the owner holds
-/// every session, so tests that do not care about roles use it.
-pub fn held_by_owner(store: Catalogue, session_id: String) -> insights.Held {
+/// The owner, who holds every session, for tests that do not care about roles.
+pub fn held_by_owner(store: Catalogue, session_id: String) -> Who {
   held(store, owner(store), session_id)
+}
+
+/// `insights.read_view` for a reader of a session.
+pub fn view(store: Catalogue, who: Who) {
+  insights.read_view(store, who.session_id, reader_id: who.reader_id)
+}
+
+/// `insights.marks` for a reader of a session.
+pub fn marks(store: Catalogue, who: Who) {
+  insights.marks(store, who.session_id, reader_id: who.reader_id)
+}
+
+/// `insights.heads` for one reader over several sessions, which must share
+/// that reader.
+pub fn heads(store: Catalogue, whos: List(Who)) {
+  let reader_id = case whos {
+    [first, ..] -> first.reader_id
+    [] -> "owner"
+  }
+  insights.heads(store, list.map(whos, fn(who) { who.session_id }), reader_id:)
+}
+
+/// `insights.mark` for a reader of a session.
+pub fn mark(
+  store: Catalogue,
+  who: Who,
+  generation generation: Int,
+  lineage lineage: Int,
+  change change: insights.MarkChange,
+  marked_at marked_at: Int,
+) -> insights.MarkResult {
+  insights.mark(
+    store,
+    session_id: who.session_id,
+    reader_id: who.reader_id,
+    generation:,
+    lineage:,
+    change:,
+    marked_at:,
+  )
+}
+
+/// A press by a reader of a session, with `at` and the press time fixed.
+pub fn press_of(
+  who: Who,
+  generation: Int,
+  lineage: Int,
+  seq: Int,
+  brief: Int,
+) -> insights.Press {
+  insights.Press(
+    session_id: who.session_id,
+    reader_id: who.reader_id,
+    generation:,
+    lineage:,
+    seq:,
+    brief:,
+    at: 5000 + seq,
+    pressed_at: 9000,
+  )
 }
 
 /// A copy with a brief covering `seq` at brief number `brief`, at the point

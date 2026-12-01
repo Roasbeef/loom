@@ -83,12 +83,12 @@ pub fn copy_writes_presses_and_marks_on_separate_connections_stay_ordered_test()
   let assert Ok(store) = catalogue.open(path)
   let owner = fx.owner(store)
   let held = fx.held(store, owner, record.id)
-  let assert Ok(Some(read)) = insights.read_view(store, held)
+  let assert Ok(Some(read)) = fx.view(store, held)
   assert read.row.revision == writes + 1
   let assert Some(covers) = read.row.covers
   list.each([alice, bob], fn(reader) {
-    let held = insights.held(reader, access.Owner, record.id)
-    let assert Ok(Some(mine)) = insights.read_view(store, held)
+    let held = fx.Who(record.id, reader.id)
+    let assert Ok(Some(mine)) = fx.view(store, held)
     case mine.caught_up {
       Some(mark)
         if mark.generation == read.row.generation
@@ -110,6 +110,7 @@ fn is_written(outcome: insights.CopyOutcome) -> Bool {
     | insights.Stale
     | insights.NoSuchSession
     | insights.MovedAway
+    | insights.Invalid(_)
     | insights.StorageError(_) -> False
   }
 }
@@ -169,7 +170,7 @@ fn spawn_reader(
       process.send(starts, go)
       let assert Ok(Nil) = process.receive(go, 5000) as "the starting signal"
       let assert Ok(store) = catalogue.open(path)
-      let held = insights.held(reader, access.Owner, session_id)
+      let held = fx.Who(session_id, reader.id)
       let report = read_and_press(store, held, reader.id)
       let _ = catalogue.close(store)
       process.send(reports, report)
@@ -179,26 +180,39 @@ fn spawn_reader(
 
 fn read_and_press(
   store: catalogue.Catalogue,
-  held: insights.Held,
+  held: fx.Who,
   name: String,
 ) -> Report {
   let rounds_list = upto(rounds)
   let #(presses, marks, went_back, _) =
     list.fold(rounds_list, #([], [], 0, dict.new()), fn(state, round) {
       let #(presses, marks, went_back, last) = state
-      let assert Ok(Some(seen)) = insights.read_press_state(store, held)
+      let assert Ok(Some(seen)) = fx.view(store, held)
 
       // Ask for more than the copy covers, so the cap is what limits the mark.
-      let covers = option.unwrap(seen.covers_seq, 0)
-      let brief = option.unwrap(seen.brief_no, 1)
+      let covers = case seen.row.covers {
+        Some(covers) -> covers.seq
+        None -> 0
+      }
+      let brief = case seen.row.covers {
+        Some(covers) -> covers.brief
+        None -> 1
+      }
       let answer =
-        press(store, held, seen.generation, seen.lineage, covers + 5, brief + 1)
-      let marked =
-        insights.mark(
+        press(
           store,
           held,
-          generation: seen.generation,
-          lineage: seen.lineage,
+          seen.row.generation,
+          seen.row.lineage,
+          covers + 5,
+          brief + 1,
+        )
+      let marked =
+        fx.mark(
+          store,
+          held,
+          generation: seen.row.generation,
+          lineage: seen.row.lineage,
           change: insights.Put(
             "card-" <> int.to_string(round % 5),
             insights.Useful,
@@ -207,7 +221,7 @@ fn read_and_press(
         )
 
       // The reader's own view of its mark, which must not fall at one point.
-      let assert Ok(Some(after)) = insights.read_view(store, held)
+      let assert Ok(Some(after)) = fx.view(store, held)
       let #(next_last, back) = case after.caught_up {
         Some(mark) -> {
           let key = #(mark.generation, mark.lineage)
@@ -229,7 +243,7 @@ fn read_and_press(
 
 fn press(
   store: catalogue.Catalogue,
-  held: insights.Held,
+  held: fx.Who,
   generation: Int,
   lineage: Int,
   seq: Int,
@@ -238,7 +252,8 @@ fn press(
   let assert Ok([answer]) =
     insights.press(store, [
       insights.Press(
-        held:,
+        session_id: held.session_id,
+        reader_id: held.reader_id,
         generation:,
         lineage:,
         seq:,
@@ -275,7 +290,7 @@ fn collect(
   }
 }
 
-pub fn a_writer_that_never_advances_leaves_the_first_copy_alone_test() {
+pub fn two_connections_writing_one_point_each_add_a_revision_test() {
   // A control for the test above: two connections writing the same point in
   // turn each get a new revision, so the revision counts writes and not
   // callers.

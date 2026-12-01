@@ -1792,10 +1792,11 @@ pub fn import_in_transaction(
     Moved(op: held, ..) if held != op -> {
       use Nil <- result.try(statement(catalogue, sql.delete_session_move(id)))
 
-      // Nothing the session showed before it left may come back with it. A
-      // copy write that was already queued when the move finished could have
-      // landed after `finish_move` removed the rows; the receiving daemon
-      // rebuilds the copy when it opens the session.
+      // Nothing the session showed before it left may come back with it.
+      // `finish_move` removed the rows and the copy writers refuse a moved
+      // session, so none should exist; clearing them again means that a row
+      // that got in some other way is not inherited either. The receiving
+      // daemon rebuilds the copy when it opens the session.
       use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
 
       // The owner may have archived the stub while the session was away. The
