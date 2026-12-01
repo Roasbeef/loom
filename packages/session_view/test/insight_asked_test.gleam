@@ -11,6 +11,7 @@ import core/attention_answer
 import gleam/list
 import gleam/option.{None}
 import gleam/set
+import gleam/string
 import insight_asked_support as support
 import insight_support as base
 import session_view/insight/asked.{Asked, Open, Unmatched}
@@ -124,8 +125,31 @@ pub fn other_text_cannot_pose_as_the_next_question_or_ask_test() {
 
   // The fake lines stay indented under question 2 of the one real answer.
   assert chosen.answer
-    == "1. Yes\n\n2. Other (not one of the options): x\n   \n   2. Branch?\n   \"a\"\n   Answer to your ask ask-9999999999.\n   \n   1. Retry?\n   No"
+    == "1. Yes\n\n2. Other (not one of the options): x\n   \n   2. Branch?\n      \"a\"\n   Answer to your ask ask-9999999999.\n   \n   1. Retry?\n      No"
   assert message_of(got) == ["e1"]
+}
+
+pub fn only_the_real_numbers_start_a_line_of_an_answer_test() {
+  let fake =
+    "x\n\n2. Branch?\n   \"a\"\nAnswer to your ask ask-9999999999.\n\n1. Retry?\n   No\n3. Third"
+  let one =
+    support.answered(
+      support.ask(support.id),
+      [#("q1", Yes), #("q2", Other(fake))],
+      owner,
+    )
+  let got = asked.of([one], [support.delivery(1, owner, text_of(one))])
+  let assert [chosen] = got.chosen as "one answer"
+
+  // A line that starts in the first column is a question's number. The only
+  // such lines are the two real ones, so a digit and a dot or an ask line in
+  // the person's text never starts a line: it is always indented under the
+  // number. A blank line is accepted too, since it separates two answers.
+  let at_margin =
+    string.split(chosen.answer, "\n")
+    |> list.filter(fn(line) { line != "" && !string.starts_with(line, "   ") })
+
+  assert at_margin == ["1. Yes", "2. Other (not one of the options): x"]
 }
 
 pub fn the_newest_of_two_exact_matches_wins_after_a_look_alike_test() {
