@@ -219,8 +219,10 @@ pub fn generated_cards_follow_the_model_test() {
   })
 }
 
-// What the generated sessions contain, counted by one pass over the seeds the
-// property above is drawn from.
+// What the generated sessions contain, counted by one pass over fixed seeds. The
+// property above draws its integers from qcheck and this census uses the seeds of
+// `support.seeds`, so it shows what the generator reaches and not which cases the
+// property ran.
 type Census {
   Census(
     only_since: Int,

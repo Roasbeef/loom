@@ -1283,7 +1283,7 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   `brief.line_since`, set by `assemble`, and `input.Written.number` is the brief's
   number; a `Row` has neither, so a brief number cannot make an open row new.
   `card.build(input, reader: Principal, place)` returns
-  `Built(cards, covers, number, counts)`. `Card` is `Dated(position, age, content,
+  `Built(cards, covers, number, place, counts)`. `Card` is `Dated(position, age, content,
   clipped)` or `Tally(count)`, which has no position or age. `Content` is
   `LineCard` (kind `Blocker`, `Caveat` or, once its facts closed, `Settled`),
   `OpenCard`, `WaitingCard` (no field for model text; its author is a name for
@@ -1301,15 +1301,25 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   takes the size function as an argument, clips each text by its encoded size
   (ids and names are not clipped; their size is assumed short), and returns the
   delivered and left-out cards and what was left out of each group. It does not
-  compute `mark_to`. `card.mark_to(view, at_risk, delivered, page)` does, and is
-  a function beside `build`, never a field of `Built`: it takes the at-risk cards
-  and the references (`card.Ref`) of the cards delivered by the reply and the
-  earlier pages of the read, and a `card.Page` (`LastPage` or `EarlierPage`), and
-  gives `Some(#(seq, brief))` (the covered point `Built.covers` and the brief's
-  `Built.number`) or `None`. It is all or nothing: `None` unless the view has a
-  covered point, this is the last page and every at-risk card was delivered, so a
-  mark never goes past a card that was not delivered. It does not choose the
-  at-risk cards (the caller does) and the daemon adds `at`. For the feed's heads,
+  compute `mark_to`. `card.at_risk(view)` picks the cards that a press of the
+  view's `mark_to` must not pass unless they were delivered, in drawing order:
+  under a valid mark `(m, mb)` with the view's covered point `c` and number `b`,
+  a dated card with `m < pos <= c`, and a line also when `mb < since <= b`
+  whatever its position, each read from `card.basis_of`; a count never; and
+  nothing when the view has no covered point or no number. With no valid mark it
+  is every card of the view, counts included, as 135 says, decided in the one
+  private function `unmarked_at_risk`, because the owner has been asked whether a
+  count that was not sent, or a card above the cover, holds back the mark. It is
+  not a third rule for newness; it asks what a press must not pass.
+  `card.mark_to(view, delivered, page)` is a function beside `build`, never a
+  field of `Built`: it takes the references (`card.Ref`) of the cards delivered
+  by the reply and the earlier pages of the read, and a `card.Page` (`LastPage` or
+  `EarlierPage`), and gives `Some(#(seq, brief))` (the covered point
+  `Built.covers` and the brief's `Built.number`) or `None`. It is all or nothing:
+  `None` unless the view has a covered point, this is the last page and every card
+  of `at_risk(view)` was delivered, so a mark never goes past a card that was not
+  delivered. The caller cannot choose the at-risk cards, and the daemon adds
+  `at`. For the feed's heads,
   `card.basis_of(card)` gives the way a card is asked and `card.count_new(place,
   bases)` counts new cards over stored `Basis` values through the same `card.age`
   as `build`, so the heads and the cards cannot disagree. `open_now.of_fitted(fitted)` builds the short lines from the

@@ -56,12 +56,14 @@ pub fn items_generator() -> qcheck.Generator(List(Item)) {
   qcheck.generic_list(item_generator(), qcheck.bounded_int(0, 14))
 }
 
-/// A generator of marks: none, or a sequence from 0 to 200.
+/// A generator of places: none, a mark that a rewind reset (for the one value
+/// 201), or a sequence from 0 to 200.
 pub fn mark_generator() -> qcheck.Generator(Place) {
-  qcheck.map(qcheck.bounded_int(-1, 200), fn(n) {
-    case n < 0 {
-      True -> mark.NoMark
-      False -> mark.Marked(mark.Mark(n, 0))
+  qcheck.map(qcheck.bounded_int(-1, 201), fn(n) {
+    case n < 0, n > 200 {
+      True, _ -> mark.NoMark
+      False, True -> mark.Rewound
+      False, False -> mark.Marked(mark.Mark(n, 0))
     }
   })
 }
