@@ -1783,20 +1783,28 @@ Nothing here calls a model, reads a key or names a model or provider.
   `responses_request.gleam:150-162`). Each dialect has one way to authenticate
   and one request builder, so the answer holds for every way it is used.
 - `insight_budget` is the reservation (`prompt bytes + 1,024 + out`, where `out`
-  is the insights cap, 8,192 or 4,096, when a cap is sent and the entry's
-  `max_output_tokens` when not), the starting limits (`default`, or `default +
-  2C` when no cap is sent), `fits` and `requests_sent`. Nonsense (negative
-  bytes, a maximum under 1 or over 20,000,000, a reservation over the bound) is
+  is the smaller of the insights cap, 8,192 or 4,096, and the entry's own
+  `max_output_tokens` when a cap is sent, and the entry's maximum when not), the
+  starting limits (`default`, or `default + 2C` when no cap is sent) and
+  `fits`. `Reservation.send_limit` is the cap to put on the request (`None`
+  when the dialect sends none); the machine passes it to
+  `auxiliary.typed_gateway_summarizer` so the cap sent and the cap reserved are
+  one value. Nonsense (negative bytes, a maximum under 1, a maximum over
+  20,000,000 where an estimate multiplies it, a reservation over the bound) is
   refused with a typed `Refusal`.
 - `insight_recipient` is the structured identity (`of_entry`, `same`, `words`,
   `to_json`, `of_json`). It never holds the entry's name, the model or a key; it
   refuses a base URL with userinfo, a query or a fragment (the catalogue parser
-  only strips trailing slashes) with words that never repeat the URL. `uri.parse`
+  only strips trailing slashes) with words that never repeat the URL. The path
+  and host are kept as the adapter sends them (a repeated slash and a trailing
+  dot make different recipients; `insight_matrix_test` compares the real
+  request URL). `Kind` is the typed dialect, matched with no fallback; one
+  `check` function enforces the field rules for `of_entry` and `of_json`, and
+  `words` shows unsafe characters as `?` between fixed quotes. `uri.parse`
   returns an IPv6 host without brackets, so a colon marks one and brackets are
-  written back. Not covered by the recipient, as protocol-change/135 section 9
-  and the module doc say: the same key name with another account's value,
-  DNS and search domains (`host.` and `host` are one recipient), and an
-  aggregator that picks an upstream by model.
+  written back. Not covered by the recipient: the same key name with another
+  account's value, DNS answers, and an aggregator that picks an upstream by
+  model.
 - `auxiliary.bound_gateway_summarizer` is the one copy of the request, timeout
   and drain logic. It returns `Typed(failure, error: Option(ProviderError))`
   (`None` for a timeout and a lost proof). `gateway_summarizer` and
@@ -1807,18 +1815,22 @@ Nothing here calls a model, reads a key or names a model or provider.
   read through `stream.underlying_error`. `auxiliary_test` pins the old
   behaviour and `auxiliary_typed_test` the new.
 - `insight_failure.assess` gives class A, B or Terminal and the charge from the
-  typed error, the accounting and whether a stream had started;
+  typed error and the accounting (an HTTP status line is free when terminal or
+  try-later under 4xx; every other error may have been billed and is charged);
   `settled_charge` charges a settled request by its usage evidence (complete as
   reported, partial the larger of the figure and the reservation, unreported
   the reservation). `failed`, `succeeded` and `may_attempt` are the retry
   schedule over a `Health` value; every time is an argument. Advice is cut to
-  one day, a scheduled time more than a day ahead counts as due (a clock that
-  went back), and after seven days of failures every class tries once a day.
+  one day, a scheduled time more than a day and an hour ahead counts as due (a
+  clock that went back), a session open waits a minute after the last attempt,
+  and after seven separate days of failed attempts every class tries once a day.
 - `insight_route.resolve(catalogue, profile)` reads only the `summarize` chain
   (after a profile's role table) and answers a `Route` (identity pinned with
-  thinking off, dialect, cap, configured maximum, recipient) or a typed
-  `NoRoute`. The first configured entry is used; a first entry whose recipient
-  is refused is not skipped.
+  thinking off, cap, recipient; the entry's maximum is `resolved.max_output_tokens`)
+  or a typed `NoRoute`. The first configured entry is used; a first entry whose
+  recipient is refused is not skipped, and a Gemini model id that is not a plain
+  path segment is refused (`ModelIdChangesAddress`). The route and the gateway
+  that sends must be built from one `Catalog` value.
 - `insight_matrix_test` drives every dialect through its real adapter and a
   recording fake transport (Codex through its transport bridge).
 
