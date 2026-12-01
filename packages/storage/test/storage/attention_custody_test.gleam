@@ -1,0 +1,571 @@
+//// The attention row follows the session's custody (protocol-change/122,
+//// addendum).
+////
+//// A session's attention row is a cache of records this catalogue's daemon
+//// serves. Once a session has moved to another machine the row is stale on
+//// this one, and a write the registry had already queued must not bring it
+//// back. These tests state the rule by example, race two connections on one
+//// file, and check a generated history of writes, moves, cancels, imports and
+//// deletes against a separate model.
+////
+//// ## What must hold
+////
+//// 1. `finish_move` removes the row, and a repeat of the same finish is
+////    still `Ok` and still leaves no row.
+//// 2. A write for a `Moved` session answers `Ok(Nil)`, stores nothing and
+////    moves no revision.
+//// 3. A session that is `Moving`, `Resident` or `Imported` takes writes, and
+////    a cancelled move keeps its row.
+//// 4. An import, as a new session or as a return, starts with no row.
+//// 5. Another session's row is never touched.
+////
+//// ## Flow
+////
+//// The examples come first, then the two-connection tests, then the
+//// generated model: `spec` → `execute` → `step` → `audit`.
+
+import gleam/dict.{type Dict}
+import gleam/erlang/process
+import gleam/int
+import gleam/io
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/result
+import gleam/string
+import qcheck
+import statem
+import storage/catalogue.{type Catalogue}
+import support/insight_fixtures as fx
+
+fn summary(n: Int) -> catalogue.AttentionSummary {
+  catalogue.AttentionSummary(
+    pending_approvals: n,
+    open_asks: 0,
+    open_finds: 0,
+    oldest_open_at: None,
+    updated_at: n,
+  )
+}
+
+fn revision(store: Catalogue) -> Int {
+  let assert Ok(page) = catalogue.page(store, after: "")
+    as "the catalogue lists a page"
+  page.revision
+}
+
+pub fn a_finished_move_removes_the_row_and_a_repeat_finish_still_works_test() {
+  let assert #(store, [moved, other]) =
+    fx.open_with_sessions(fx.path("att-finish"), 2, 5100)
+  assert catalogue.record_attention(store, moved.id, summary(1)) == Ok(Nil)
+  assert catalogue.record_attention(store, other.id, summary(2)) == Ok(Nil)
+  let assert Ok(_) =
+    catalogue.begin_move(store, moved.id, op: "move-1", to: "desk")
+
+  // The row stays while the move is under way.
+  assert catalogue.attention(store, moved.id) == Ok(Some(summary(1)))
+  let assert Ok(catalogue.Moved(..)) =
+    catalogue.finish_move(store, moved.id, op: "move-1")
+  assert catalogue.attention(store, moved.id) == Ok(None)
+
+  // A repeat of the finish answers the stored custody and changes nothing,
+  // and the other session's row is never touched.
+  let after = revision(store)
+  let assert Ok(catalogue.Moved(..)) =
+    catalogue.finish_move(store, moved.id, op: "move-1")
+  assert catalogue.attention(store, moved.id) == Ok(None)
+  assert revision(store) == after
+  assert catalogue.attention(store, other.id) == Ok(Some(summary(2)))
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_late_write_after_the_move_finished_stores_nothing_test() {
+  let assert #(store, [moved, other]) =
+    fx.open_with_sessions(fx.path("att-late"), 2, 5200)
+  let assert Ok(_) =
+    catalogue.begin_move(store, moved.id, op: "move-1", to: "desk")
+  let assert Ok(_) = catalogue.finish_move(store, moved.id, op: "move-1")
+
+  // The write the registry had queued before the move finished is a no-op,
+  // is not an error and moves no revision.
+  let before = revision(store)
+  assert catalogue.record_attention(store, moved.id, summary(3)) == Ok(Nil)
+  assert catalogue.attention(store, moved.id) == Ok(None)
+  assert catalogue.attention_for(store, [moved.id, other.id]) == Ok([])
+  assert revision(store) == before
+
+  // A real database error is still an error: an unregistered session.
+  let assert Error(catalogue.Database(_)) =
+    catalogue.record_attention(store, "no-such-session", summary(1))
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_cancelled_move_keeps_the_row_and_a_moving_session_takes_writes_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("att-abort"), 1, 5300)
+  assert catalogue.record_attention(store, record.id, summary(1)) == Ok(Nil)
+  let assert Ok(_) =
+    catalogue.begin_move(store, record.id, op: "move-1", to: "desk")
+
+  // A write while the move can still be cancelled lands.
+  assert catalogue.record_attention(store, record.id, summary(2)) == Ok(Nil)
+  assert catalogue.attention(store, record.id) == Ok(Some(summary(2)))
+  let assert Ok(catalogue.Resident) =
+    catalogue.abort_move(store, record.id, op: "move-1")
+  assert catalogue.attention(store, record.id) == Ok(Some(summary(2)))
+  assert catalogue.record_attention(store, record.id, summary(3)) == Ok(Nil)
+  assert catalogue.attention(store, record.id) == Ok(Some(summary(3)))
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_write_while_moving_is_cleared_when_the_move_finishes_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("att-moving-finish"), 1, 5400)
+  let assert Ok(_) =
+    catalogue.begin_move(store, record.id, op: "move-1", to: "desk")
+  assert catalogue.record_attention(store, record.id, summary(4)) == Ok(Nil)
+  assert catalogue.attention(store, record.id) == Ok(Some(summary(4)))
+  let assert Ok(_) = catalogue.finish_move(store, record.id, op: "move-1")
+  assert catalogue.attention(store, record.id) == Ok(None)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn an_imported_session_starts_with_no_row_and_then_takes_writes_test() {
+  let assert #(store, [fresh, other]) =
+    fx.open_with_sessions(fx.path("att-import-new"), 2, 5500)
+
+  // A registration with a row from an earlier life here is imported as new.
+  assert catalogue.record_attention(store, fresh.id, summary(1)) == Ok(Nil)
+  assert catalogue.record_attention(store, other.id, summary(2)) == Ok(Nil)
+  let assert Ok(catalogue.Imported(..)) =
+    catalogue.import_session(store, fresh.id, op: "in-1", from: "desk")
+  assert catalogue.attention(store, fresh.id) == Ok(None)
+  assert catalogue.attention(store, other.id) == Ok(Some(summary(2)))
+
+  // A repeat of the same import keeps what was rebuilt since.
+  assert catalogue.record_attention(store, fresh.id, summary(3)) == Ok(Nil)
+  let assert Ok(catalogue.Imported(..)) =
+    catalogue.import_session(store, fresh.id, op: "in-1", from: "desk")
+  assert catalogue.attention(store, fresh.id) == Ok(Some(summary(3)))
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_session_that_comes_back_starts_with_no_row_and_then_takes_writes_test() {
+  let assert #(store, [record, other]) =
+    fx.open_with_sessions(fx.path("att-import-back"), 2, 5600)
+  assert catalogue.record_attention(store, other.id, summary(9)) == Ok(Nil)
+  let assert Ok(_) =
+    catalogue.begin_move(store, record.id, op: "move-1", to: "desk")
+  let assert Ok(_) = catalogue.finish_move(store, record.id, op: "move-1")
+  assert catalogue.record_attention(store, record.id, summary(5)) == Ok(Nil)
+  let assert Ok(catalogue.Imported(..)) =
+    catalogue.import_session(store, record.id, op: "back-1", from: "desk")
+  assert catalogue.attention(store, record.id) == Ok(None)
+  assert catalogue.record_attention(store, record.id, summary(6)) == Ok(Nil)
+  assert catalogue.attention(store, record.id) == Ok(Some(summary(6)))
+  assert catalogue.attention(store, other.id) == Ok(Some(summary(9)))
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn deleting_a_session_removes_its_row_and_no_other_test() {
+  let assert #(store, [gone, kept]) =
+    fx.open_with_sessions(fx.path("att-delete"), 2, 5700)
+  assert catalogue.record_attention(store, gone.id, summary(1)) == Ok(Nil)
+  assert catalogue.record_attention(store, kept.id, summary(2)) == Ok(Nil)
+  assert catalogue.delete(store, gone.id) == Ok(gone)
+  assert catalogue.attention(store, gone.id) == Ok(None)
+  assert catalogue.attention(store, kept.id) == Ok(Some(summary(2)))
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+// --- two connections on one file --------------------------------------------
+
+pub fn a_write_then_the_finish_on_another_connection_leaves_no_row_test() {
+  let path = fx.path("att-race-write-first")
+  let assert #(writer, [record]) = fx.open_with_sessions(path, 1, 5800)
+  let assert Ok(mover) = catalogue.open(path)
+  let assert Ok(_) =
+    catalogue.begin_move(mover, record.id, op: "move-1", to: "desk")
+  assert catalogue.record_attention(writer, record.id, summary(1)) == Ok(Nil)
+  let assert Ok(_) = catalogue.finish_move(mover, record.id, op: "move-1")
+  assert catalogue.attention(writer, record.id) == Ok(None)
+  assert catalogue.close(writer) == Ok(Nil)
+  assert catalogue.close(mover) == Ok(Nil)
+}
+
+pub fn the_finish_then_a_write_on_another_connection_leaves_no_row_test() {
+  let path = fx.path("att-race-finish-first")
+  let assert #(writer, [record]) = fx.open_with_sessions(path, 1, 5900)
+  let assert Ok(mover) = catalogue.open(path)
+  assert catalogue.record_attention(writer, record.id, summary(1)) == Ok(Nil)
+  let assert Ok(_) =
+    catalogue.begin_move(mover, record.id, op: "move-1", to: "desk")
+  let assert Ok(_) = catalogue.finish_move(mover, record.id, op: "move-1")
+
+  // The writer's connection holds no stale view of the custody.
+  assert catalogue.record_attention(writer, record.id, summary(2)) == Ok(Nil)
+  assert catalogue.attention(mover, record.id) == Ok(None)
+  assert catalogue.close(writer) == Ok(Nil)
+  assert catalogue.close(mover) == Ok(Nil)
+}
+
+pub fn a_writer_looping_while_another_connection_finishes_the_move_test() {
+  let path = fx.path("att-race-loop")
+  let assert #(setup, [record]) = fx.open_with_sessions(path, 1, 6000)
+  let assert Ok(_) =
+    catalogue.begin_move(setup, record.id, op: "move-1", to: "desk")
+  assert catalogue.close(setup) == Ok(Nil)
+
+  // The writer writes until it has done so a few hundred times, while the
+  // finish lands somewhere among them. Whichever write it was, the file ends
+  // with no row, and no write fails.
+  let done = process.new_subject()
+  let _ =
+    process.spawn_unlinked(fn() {
+      let assert Ok(store) = catalogue.open(path)
+      let results =
+        list.index_map(list.repeat(Nil, 300), fn(_, n) {
+          catalogue.record_attention(store, record.id, summary(n + 1))
+        })
+      let _ = catalogue.close(store)
+      process.send(done, results)
+    })
+  let assert Ok(mover) = catalogue.open(path)
+  let assert Ok(_) = catalogue.finish_move(mover, record.id, op: "move-1")
+  let assert Ok(results) = process.receive(done, 60_000) as "the writer reports"
+  assert list.all(results, fn(result) { result == Ok(Nil) })
+  assert catalogue.attention(mover, record.id) == Ok(None)
+  assert catalogue.close(mover) == Ok(Nil)
+}
+
+// --- a generated history against a model -------------------------------------
+
+const sequence_count = 60
+
+const sequence_length = 40
+
+/// Fixed seeds, so the gate is the same gate on every machine.
+const sequence_seeds = [3301, 8142, 5527]
+
+/// Where a session is, as the model sees it.
+type Where {
+  Here
+  Moving
+  Away
+  Back
+}
+
+/// One slot of the model: whether the registration exists, where the session
+/// is, how many ops it has used (each op name is new), and the row.
+type Slot {
+  Slot(registered: Bool, at: Where, ops: Int, row: Option(Int))
+}
+
+type Model {
+  Model(slots: Dict(Int, Slot))
+}
+
+type Command {
+  Register(slot: Int)
+  Write(slot: Int, n: Int)
+  BeginMove(slot: Int)
+  FinishMove(slot: Int)
+  AbortMove(slot: Int)
+  ImportNew(slot: Int)
+  ImportBack(slot: Int)
+  Delete(slot: Int)
+  Reopen
+}
+
+/// What a command answers, reduced to what the model can state.
+type Answer {
+  Accepted
+  Refused
+  Nothing
+}
+
+type Sut {
+  Sut(store: Catalogue, path: String)
+}
+
+fn slots() -> List(Int) {
+  [0, 1, 2]
+}
+
+fn empty() -> Model {
+  Model(
+    slots: dict.from_list(
+      list.map(slots(), fn(slot) {
+        #(slot, Slot(registered: False, at: Here, ops: 0, row: None))
+      }),
+    ),
+  )
+}
+
+fn slot_of(model: Model, slot: Int) -> Slot {
+  let assert Ok(found) = dict.get(model.slots, slot)
+  found
+}
+
+fn put(model: Model, slot: Int, value: Slot) -> Model {
+  Model(slots: dict.insert(model.slots, slot, value))
+}
+
+fn op_of(slot: Int, ops: Int) -> String {
+  "op" <> int.to_string(slot) <> "n" <> int.to_string(ops)
+}
+
+/// The model: the answer a command must give and the state it leaves.
+fn step(model: Model, command: Command) -> #(Answer, Model) {
+  case command {
+    Reopen -> #(Nothing, model)
+    Register(slot:) -> {
+      let held = slot_of(model, slot)
+      #(Nothing, put(model, slot, Slot(..held, registered: True)))
+    }
+    Write(slot:, n:) -> {
+      let held = slot_of(model, slot)
+      case held.registered, held.at {
+        False, _ -> #(Refused, model)
+        True, Away -> #(Accepted, model)
+        True, Here | True, Moving | True, Back -> #(
+          Accepted,
+          put(model, slot, Slot(..held, row: Some(n))),
+        )
+      }
+    }
+    BeginMove(slot:) -> {
+      let held = slot_of(model, slot)
+      case held.registered, held.at {
+        True, Here | True, Back -> #(
+          Accepted,
+          put(model, slot, Slot(..held, at: Moving, ops: held.ops + 1)),
+        )
+        _, _ -> #(Refused, model)
+      }
+    }
+    FinishMove(slot:) -> {
+      let held = slot_of(model, slot)
+      case held.at {
+        Moving -> #(
+          Accepted,
+          put(model, slot, Slot(..held, at: Away, row: None)),
+        )
+
+        // A repeat of the finish that moved it answers the stored custody.
+        Away -> #(Accepted, model)
+        Here | Back -> #(Refused, model)
+      }
+    }
+    AbortMove(slot:) -> {
+      let held = slot_of(model, slot)
+      case held.registered, held.at {
+        True, Moving -> #(Accepted, put(model, slot, Slot(..held, at: Here)))
+
+        // An abort of a session that is not moving answers `Resident`.
+        True, Here -> #(Accepted, model)
+        _, _ -> #(Refused, model)
+      }
+    }
+    ImportNew(slot:) | ImportBack(slot:) -> {
+      let held = slot_of(model, slot)
+      case held.registered, held.at {
+        True, Here | True, Away -> #(
+          Accepted,
+          put(model, slot, Slot(..held, at: Back, ops: held.ops + 1, row: None)),
+        )
+        _, _ -> #(Refused, model)
+      }
+    }
+    Delete(slot:) -> {
+      let held = slot_of(model, slot)
+      case held.registered, held.at {
+        True, Here | True, Back -> #(
+          Accepted,
+          put(
+            model,
+            slot,
+            Slot(registered: False, at: Here, ops: held.ops, row: None),
+          ),
+        )
+        True, Moving | True, Away -> #(Refused, model)
+        False, _ -> #(Refused, model)
+      }
+    }
+  }
+}
+
+fn registration(slot: Int) -> catalogue.Registration {
+  fx.registration(7000 + slot)
+}
+
+fn perform(sut: Sut, model: Model, command: Command) -> Answer {
+  let store = sut.store
+  let held = fn(slot) { slot_of(model, slot) }
+  let outcome = fn(result: Result(a, catalogue.Error)) {
+    case result {
+      Ok(_) -> Accepted
+      Error(_) -> Refused
+    }
+  }
+  case command {
+    Reopen -> Nothing
+    Register(slot:) -> {
+      let _ = catalogue.reserve(store, registration(slot))
+      Nothing
+    }
+    Write(slot:, n:) ->
+      outcome(catalogue.record_attention(
+        store,
+        registration(slot).id,
+        summary(n),
+      ))
+    BeginMove(slot:) ->
+      outcome(catalogue.begin_move(
+        store,
+        registration(slot).id,
+        op: op_of(slot, held(slot).ops + 1),
+        to: "desk",
+      ))
+    FinishMove(slot:) ->
+      outcome(catalogue.finish_move(
+        store,
+        registration(slot).id,
+        op: op_of(slot, held(slot).ops),
+      ))
+    AbortMove(slot:) ->
+      outcome(catalogue.abort_move(
+        store,
+        registration(slot).id,
+        op: op_of(slot, held(slot).ops),
+      ))
+    ImportNew(slot:) | ImportBack(slot:) ->
+      outcome(catalogue.import_session(
+        store,
+        registration(slot).id,
+        op: op_of(slot, held(slot).ops + 1),
+        from: "desk",
+      ))
+    Delete(slot:) -> outcome(catalogue.delete(store, registration(slot).id))
+  }
+}
+
+fn fail(tag: String, detail: String) -> Result(a, statem.Violation) {
+  Error(statem.Violation(tag:, detail:))
+}
+
+fn reopen(sut: Sut) -> Result(Sut, statem.Violation) {
+  case catalogue.close(sut.store), catalogue.open(sut.path) {
+    Ok(Nil), Ok(store) -> Ok(Sut(..sut, store:))
+    _, _ -> fail("reopen", "the catalogue did not close and open again")
+  }
+}
+
+fn execute(
+  sut: Sut,
+  model: Model,
+  command: Command,
+) -> Result(Sut, statem.Violation) {
+  let #(expected, after) = step(model, command)
+  use sut <- result.try(case command {
+    Reopen -> reopen(sut)
+    _ -> Ok(sut)
+  })
+  let observed = perform(sut, model, command)
+  case expected == observed {
+    True -> audit(sut, after)
+    False ->
+      fail(
+        "answer",
+        string.inspect(command)
+          <> ": expected "
+          <> string.inspect(expected)
+          <> " but the catalogue answered "
+          <> string.inspect(observed),
+      )
+  }
+}
+
+/// Every slot's row, read back, equals the model's, and a slot that was given
+/// away or is not registered has none. Both the single read and the keyed read
+/// are checked, since Home uses the second.
+fn audit(sut: Sut, model: Model) -> Result(Sut, statem.Violation) {
+  let ids = list.map(slots(), fn(slot) { registration(slot).id })
+  let expected =
+    list.filter_map(slots(), fn(slot) {
+      case slot_of(model, slot).row {
+        Some(n) -> Ok(#(registration(slot).id, summary(n)))
+        None -> Error(Nil)
+      }
+    })
+  case catalogue.attention_for(sut.store, ids) == Ok(expected) {
+    True -> Ok(sut)
+    False ->
+      fail(
+        "attention-rows",
+        "expected "
+          <> string.inspect(expected)
+          <> " but the catalogue holds "
+          <> string.inspect(catalogue.attention_for(sut.store, ids)),
+      )
+  }
+}
+
+fn slot_gen() -> qcheck.Generator(Int) {
+  qcheck.bounded_int(from: 0, to: 2)
+}
+
+fn command(_model: Model) -> qcheck.Generator(Command) {
+  qcheck.from_weighted_generators(#(5, qcheck.map(slot_gen(), Register)), [
+    #(12, qcheck.map2(slot_gen(), qcheck.bounded_int(from: 1, to: 50), Write)),
+    #(4, qcheck.map(slot_gen(), BeginMove)),
+    #(4, qcheck.map(slot_gen(), FinishMove)),
+    #(2, qcheck.map(slot_gen(), AbortMove)),
+    #(2, qcheck.map(slot_gen(), ImportNew)),
+    #(3, qcheck.map(slot_gen(), ImportBack)),
+    #(2, qcheck.map(slot_gen(), Delete)),
+    #(1, qcheck.return(Reopen)),
+  ])
+}
+
+fn spec() -> statem.Spec(Model, Command, Sut) {
+  statem.Spec(
+    initial: empty(),
+    command:,
+    precondition: fn(_model, _command) { statem.Admit },
+    next_model: fn(model, command) { step(model, command).1 },
+    new_sut: fn() {
+      let path = fx.path("att-model")
+      let assert Ok(store) = catalogue.open(path) as "the catalogue opens"
+      Sut(store:, path:)
+    },
+    execute:,
+    finish: fn(sut, model) {
+      use reopened <- result.try(reopen(sut))
+      let verdict = audit(reopened, model) |> result.map(fn(_) { Nil })
+      let _closed = catalogue.close(reopened.store)
+      verdict
+    },
+    teardown: fn(sut) {
+      let _closed = catalogue.close(sut.store)
+      Nil
+    },
+  )
+}
+
+pub fn attention_rows_follow_custody_through_random_histories_test() {
+  list.each(sequence_seeds, fn(seed) {
+    let config =
+      statem.default_config(seed:)
+      |> statem.with_test_count(sequence_count)
+      |> statem.with_max_commands(sequence_length)
+    case statem.check(spec(), config) {
+      Ok(Nil) -> Nil
+      Error(failure) -> {
+        let report =
+          statem.report(failure, fn(command) { string.inspect(command) })
+        io.println_error(report)
+        panic as report
+      }
+    }
+  })
+}
