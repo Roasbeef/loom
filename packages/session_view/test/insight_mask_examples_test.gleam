@@ -5,7 +5,7 @@ import gleam/list
 import gleam/string
 import session_view/insight/mask
 
-/// Pairs of an input and the exact output `mask.secrets` must give.
+/// Pairs of an input and the exact output `mask.text` must give, with the default policy.
 fn hidden() -> List(#(String, String)) {
   [
     #("password = \"hunter2\"", "password = \"[secret]\""),
@@ -49,7 +49,7 @@ fn kept() -> List(String) {
 pub fn every_listed_secret_is_hidden_test() {
   let wrong =
     list.filter_map(hidden(), fn(pair) {
-      let got = mask.secrets(pair.0)
+      let got = mask.text(mask.default, pair.0)
 
       case got == pair.1 {
         True -> Error(Nil)
@@ -63,7 +63,7 @@ pub fn every_listed_secret_is_hidden_test() {
 pub fn every_listed_ordinary_line_is_kept_test() {
   let wrong =
     list.filter_map(kept(), fn(line) {
-      let got = mask.secrets(line)
+      let got = mask.text(mask.default, line)
 
       case got == line {
         True -> Error(Nil)
@@ -75,46 +75,58 @@ pub fn every_listed_ordinary_line_is_kept_test() {
 }
 
 pub fn yaml_block_scalars_are_masked_test() {
-  assert mask.secrets("password: |\n  line one\n  line two\nnext: x\n")
+  assert mask.text(
+      mask.default,
+      "password: |\n  line one\n  line two\nnext: x\n",
+    )
     == "password: |\n  [secret]\nnext: x\n"
-  assert mask.secrets("password: >-\n  line one\n  line two\nnext: x\n")
+  assert mask.text(
+      mask.default,
+      "password: >-\n  line one\n  line two\nnext: x\n",
+    )
     == "password: >-\n  [secret]\nnext: x\n"
-  assert mask.secrets("a:\n  password:\n    deep\n  other: 1\n")
+  assert mask.text(mask.default, "a:\n  password:\n    deep\n  other: 1\n")
     == "a:\n  password:\n    [secret]\n  other: 1\n"
 }
 
 pub fn the_shell_directory_and_keys_that_are_not_credentials_survive_test() {
-  assert mask.secrets("PWD=/some/path") == "PWD=/some/path"
-  assert mask.secrets("PRIMARY_KEY=id") == "PRIMARY_KEY=id"
-  assert mask.secrets("FOREIGN_KEY: owner_id") == "FOREIGN_KEY: owner_id"
-  assert mask.secrets("map_key = x") == "map_key = x"
-  assert mask.secrets("ENCRYPTION_KEY=abc") == "ENCRYPTION_KEY=[secret]"
-  assert mask.secrets("SIGNING_KEY=abc") == "SIGNING_KEY=[secret]"
+  assert mask.text(mask.default, "PWD=/some/path") == "PWD=/some/path"
+  assert mask.text(mask.default, "PRIMARY_KEY=id") == "PRIMARY_KEY=id"
+  assert mask.text(mask.default, "FOREIGN_KEY: owner_id")
+    == "FOREIGN_KEY: owner_id"
+  assert mask.text(mask.default, "map_key = x") == "map_key = x"
+  assert mask.text(mask.default, "ENCRYPTION_KEY=abc")
+    == "ENCRYPTION_KEY=[secret]"
+  assert mask.text(mask.default, "SIGNING_KEY=abc") == "SIGNING_KEY=[secret]"
 }
 
 pub fn flags_take_values_only_where_they_should_test() {
-  assert mask.secrets("tool --no-password x") == "tool --no-password x"
-  assert mask.secrets("mysql -phunter2 db") == "mysql -p[secret] db"
-  assert mask.secrets("ls -phunter2") == "ls -phunter2"
-  assert mask.secrets("ls -u alice:x") == "ls -u [secret]"
-  assert mask.secrets("curl --user alice x") == "curl --user [secret] x"
-  assert mask.secrets("tool --password=hunter2 x")
+  assert mask.text(mask.default, "tool --no-password x")
+    == "tool --no-password x"
+  assert mask.text(mask.default, "mysql -phunter2 db") == "mysql -p[secret] db"
+  assert mask.text(mask.default, "ls -phunter2") == "ls -phunter2"
+  assert mask.text(mask.default, "ls -u alice:x") == "ls -u [secret]"
+  assert mask.text(mask.default, "curl --user alice x")
+    == "curl --user [secret] x"
+  assert mask.text(mask.default, "tool --password=hunter2 x")
     == "tool --password=[secret] x"
 }
 
 pub fn a_hard_value_that_is_a_declared_type_is_kept_test() {
-  assert mask.secrets("fn new(password: String, n: Int)")
+  assert mask.text(mask.default, "fn new(password: String, n: Int)")
     == "fn new(password: String, n: Int)"
-  assert mask.secrets("secret: fn(Int) -> Nil") == "secret: fn(Int) -> Nil"
+  assert mask.text(mask.default, "secret: fn(Int) -> Nil")
+    == "secret: fn(Int) -> Nil"
   // Any other word is masked: the list of types is short on purpose.
-  assert mask.secrets("password: Widget,") == "password: [secret],"
+  assert mask.text(mask.default, "password: Widget,") == "password: [secret],"
 }
 
 pub fn userinfo_ends_at_the_first_slash_test() {
-  assert mask.secrets("https://host.io/path@name")
+  assert mask.text(mask.default, "https://host.io/path@name")
     == "https://host.io/path@name"
-  assert mask.secrets("ssh://git@host.io/r") == "ssh://git@host.io/r"
-  assert mask.secrets(
+  assert mask.text(mask.default, "ssh://git@host.io/r") == "ssh://git@host.io/r"
+  assert mask.text(
+      mask.default,
       "https://Q9ZXQ9ZXQ9ZXQ9ZXQ9ZXQ9ZXQ9ZXQ9ZXQ9ZX1234@host.io/r",
     )
     == "https://[secret]@host.io/r"
