@@ -974,11 +974,15 @@ The [delivery reading guide](../../docs/architecture/delivery.md#reading-the-hel
 explains the relevant Gleam idioms and traces an older reply, a later notice,
 a queued mutation and a correlated automatic read refusal in both hosts.
 
-## Session insights (slice 1 of `docs/design-notes/session-insights.md`)
+## Session insights (slices 1 and 2 of `docs/design-notes/session-insights.md`)
 
 `session_view/insight` and its submodules are the pure part of session
 insights: records in, prompts out, model answers checked, facts and state worked
-out, brief lines checked. Nothing in them reads a clock, a store or a socket, or
+out, brief lines checked. Slice 2 added to them the changes that
+`protocol-change/135` section 12 lists as D1 to D9: the spend rules, the brief's
+number, model and `since` map, the shared bound for ends and gaps, the cap on
+what a part adds, the exact-value mask, the set of known principals and the byte
+limits. The daemon's machine (slice 2) calls these and stores what they return. Nothing in them reads a clock, a store or a socket, or
 starts a model request. The machine, the storage, the read, the pacing and the
 views are later slices. The modules hold no `@external`, as R6 requires, and
 their suites run on both targets except `insight_entry_test`, which mints entry
@@ -998,9 +1002,17 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   `Trigger`, `Unknown(Frame)`) and `Frame`. `routine_notices` lists how the
   notices that repeat standing configuration begin (`[loom] scheduled
   heartbeat`, `[loom] idle heartbeat:`, `[loom] triggered project rule`); a test
-  in `client` holds it to their producers. `lineage(entries, leaf)` walks parent
-  links from a leaf, so an abandoned branch is never read, and `of_entry` reduces
-  one entry. The author comes from the stored `Origin` and never from the text.
+  in `client` holds it to their producers. `lineage(entries, leaf, known)` walks
+  parent links from a leaf, so an abandoned branch is never read, and returns
+  `Lineage(records, walked, reach)`: the records, the id of every entry it
+  passed (including the kinds that make no record, which is what tells whether
+  a stored leaf is an ancestor), and `ReachedRoot` or `Cut` (a missing parent
+  or a loop). A `Cut` walk is not a lineage and the machine uses none of it.
+  `of_entry(entry, known)` reduces one entry. `known` is the set of principals
+  this daemon holds (`access_principals`): a human origin makes a `Human`
+  source only for a principal in it, and any other becomes
+  `Unknown(PlainFrame)`, so no claim can rest on it. A relayed session passes
+  an empty set. The author comes from the stored `Origin` and never from the text.
   The frame is read only for a message with no origin (memory and notes
   context, a `[loom] ` rule or heartbeat, an advisor frame, a job notice).
   Reasoning blocks and images do not exist in a `Record`.
@@ -1045,7 +1057,25 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   characters, masked as a text that ends there, with `cut_mark` standing for the
   rest) and a tail (from the first line that is neither blank nor indented, or
   none), and is joined with `omitted_marker_start` and a count of bytes. `Policy` is built from `default` with
-  `with_hosts` and `with_home`. It masks before the clip. Shapes left out are
+  `with_hosts`, `with_home` and `with_secrets`. It masks before the clip.
+  `with_secrets(policy, values)` adds the exact values the daemon holds
+  (`insight/exact`): `known_values` is the first step of `text` and of
+  `bounded`, before `at_home` and before any cut, so no shape rule has changed
+  a value before it is matched and no cut splits one. It removes each value
+  raw, JSON-escaped (with and without `\/`), percent-encoded (both hex cases,
+  space as `%20` or `+`) and as base64 (both alphabets, three alignments, the
+  fixed characters of each, and the padded and unpadded end), as one
+  Aho-Corasick automaton over bytes that is built once, so the work is linear
+  in the text. Matches that overlap are joined, so nested and overlapping
+  values leave nothing. A value under 8 bytes or of one repeated character is
+  counted (`secrets_skipped`) and not matched, more than 128 distinct values
+  are refused (`TooManyValues`), and text with no match is returned as it was.
+  `Policy.secrets` holds the automaton in a closure, so printing a policy shows
+  a function and never a value; nothing reports a value or a form. Not matched:
+  values split across lines or part of a longer secret, shell, hex and HTML
+  forms, non-ASCII written as `\u` escapes, a percent-encoding that leaves
+  `!'()*` bare, the one or two base64 characters that depend on bytes outside
+  the value, and a value that itself contains `[secret]`. Shapes left out are
   listed in section 4.1 of the design note, among them Docker's `ENV NAME value`
   (a space as separator, not masked) and `let secret = secrets.resolve(entries)`
   (a call whose value is masked). A tail can start inside a bracketed list whose
@@ -1104,18 +1134,51 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
 - `insight/brief`: `check(answer, facts, names, at, records)` checks every
   line, applies the line limit, then `open_rows` adds a row for each open
   blocker or caveat that no line cites. `changed(line, facts)` is "changed
-  since". `line_limit` is 11 plus one per 25 records, from 14 to 32.
+  since". `line_limit` is 11 plus one per 25 records, from 14 to 32. A line is
+  also refused over 1,600 bytes (`line_too_long`). A `Brief` holds `number`,
+  `model` (1 to 128 bytes) and `since`. `stamp(checked, previous, number,
+  model)` sets them and is the one place `since` is computed: for each fact a
+  model line cites, the previous brief's value when a model line of the brief
+  numbered `number - 1` cited it in the same standing (`Line.states`, compared
+  in full), else `number`. Code rows are not read on either side, a missing or
+  differently numbered previous brief makes every fact new, and more than 384
+  facts are refused (`TooManyFacts`, unreachable from `check`). `line_since`
+  is a model line's largest value, and none for a code row. The rule and its
+  induction are `protocol-change/135` section 8; `insight_since_test` keeps an
+  independent oracle and a model test of readers marking at any time.
+- `insight/spend`: the pure rules for the budget. `reserve` stores a
+  reservation in one share and refuses while any is held, when the amount is
+  empty, or when the share would pass its limit. `settle` replaces it with
+  `charge`: as reported for an answer with a whole report, at least the
+  reservation for a partial or no report, nothing for a request proven not
+  billed (`Rejected`), and `max(reported, reservation)` for any other failure.
+  `recover` charges the reservations a crashed machine left, each to its own
+  share, at every machine start. `Basis` (`Enforced | Estimate`) says whether
+  the reservation is an upper bound; only an `Estimate` can undercount.
+  `start_limits` adds twice the configured output for an estimate, `grant` adds
+  the standard amount and both refuse past 20,000,000.
 - `insight/coverage`: `covered_through(records, ends)`, `unread` and
   `unread_parts`. Coverage is the list of entry ids where stored parts ended
-  (`progress.End`, a gap ends its part too, at most 256, `add_end` refuses at the
-  bound), and on the current lineage it reaches the newest record that is a part
+  (`progress.End`, a gap ends its part too; ends and gaps share the bound of 256,
+  and `add_end` and `add_gap` refuse at it), and on the current lineage it reaches the newest record that is a part
   end. A rewind into a stored part reads its records again and can repeat a
   fact.
 - `insight/progress` (`Progress`, `End`, `Gap`, `Spend`) and `insight/codec`
   (`*_to_json`, `*_of_json`, `*_to_string`, `*_of_string` for fact, claim,
   progress, spend and brief) hold the stored cells. Every decoder is total, each
   cell carries `v: 1`, an unknown version is refused, and a decoder keeps the
-  invariants validation set (one to four cites, no forward link).
+  invariants validation set (one to four cites, no forward link). `Progress`
+  holds `briefs`, the count that gives the next brief its number
+  (`next_brief`, `with_brief`), and `Spend` a reservation for each share. No
+  released code wrote a cell, so slice 2 changed the v1 form in place and these
+  fields are required. A decoder refuses a text over its byte limit by field
+  (`TooLong`: fact text and reason 1,280, a quote 640, a claim's text, quote and
+  accepts quote 640, a line 1,600) and a cell over the size of its kind
+  (`TooLarge`: 20,480, 12,288, 131,072, 65,536 and 1,024) before it parses;
+  `sized` is the same check for a writer. A stored brief must be stamped: a
+  number, a model, and a `since` map that names exactly the facts its model
+  lines cite. `Drops` has `over_part_cap`: `validate.extract` keeps the first 60
+  facts and 30 claims that pass and counts the rest without reading them.
 
 - `insight/assemble`, `insight/input`, `insight/mark`, `insight/card`,
   `insight/fit` and `insight/open_now` are the cards of note 4.7 (slice 3's pure
@@ -1242,6 +1305,12 @@ Invariants worth keeping when this changes:
 - A withheld open row has no model text, and a claim or answer card is the only
   card that credits a person. A count has no position and is never new.
 - `fit` never drops a card for its own size and never decides `mark_to`.
+- A human origin is a person only for a principal in `known`, and `known` is
+  the daemon's own `access_principals` set, or empty for a relayed session.
+- `mask` runs the exact pass first and over the whole text, and nothing may
+  return or print a secret value; the policy reports counts.
+- A reservation is stored before a request is sent and is never made while one
+  is held; recovery runs before any request.
 - `insight_support` is a test helper with no `_test` suffix. The Erlang-only
   suite is `insight_entry_test`.
 

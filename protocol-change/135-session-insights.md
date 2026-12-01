@@ -1420,6 +1420,34 @@ final names may differ, so these are behaviours):
 C5 and C6 are done on the cards branch. `input.Row.place` takes the position rule
 of section 6 for every open row, not only a reopened one.
 
+**Corrections found while building D1 to D9** (branch `insights/s2-pure`; each is where the
+accepted text disagreed with itself or with the code, and the code follows the side named):
+
+1. *A 429 is charged nothing.* Section 2 says a provider status such as 429 "is charged `R`",
+   and section 9 (outcome A), decision 3 and test 5 say a non-terminal 4xx is charged 0. The
+   code follows section 9. `spend.charge` takes the outcome the machine classified
+   (`Answered`, `Rejected`, `Lost`); it does not read errors.
+2. *Sixteen forms are too few.* The 10c table lists raw, JSON-escaped, percent-encoded (both
+   hex cases, `+`) and base64 (both alphabets, padded or not, three alignments) and bounds
+   them at 16 for each value. Written out they are up to 25: raw 1, JSON 2 (the `\/` form and
+   the form Loom's own encoder writes, which differ), percent 4 (two hex cases, space as `%20`
+   or `+`), base64 18 (two alphabets, three alignments, and for each the characters the value
+   fixes, that run to the end unpadded and padded). The bound is a planning figure for time,
+   and the matcher is one automaton whose cost does not depend on it, so `exact` has no
+   forms limit; the limit that holds is 128 values. Measured times are in the commit.
+3. *The counterexample of section 8 is also caught by the standing rule.* In the sequence as
+   written, fact 41 is open in brief `N` and settled in brief `N+1`, so its standing differs
+   and it is new whether or not code rows count. The exclusion of code rows matters when the
+   standing is equal in both briefs; `insight_since_test` has both sequences and fails the
+   second if code rows count. The rule is unchanged.
+4. *"Keeps the first 60 facts and 30 claims" (D5)* is built as: the first 60 facts and 30
+   claims that pass validation; later items are counted in `over_part_cap` without being read,
+   and an item that fails does not use up the cap.
+5. *Base64 boundaries.* A base64 form is matched only where the value fixes the characters. The
+   one or two characters at an edge that depend on bytes outside the value are not removed, so
+   "no part of a value 3 characters long" holds as: no run of three characters that the value
+   alone fixes.
+
 ## 12b. Pure recipient function [S2]
 
 `client/insight_recipient` (client package, pure, no I/O): `of_entry(entry) ->
