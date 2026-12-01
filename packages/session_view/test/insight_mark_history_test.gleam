@@ -668,17 +668,37 @@ fn run(ops: List(#(Int, Int, Int, Int))) -> Tally {
   total
 }
 
+/// `count` steps drawn from one iterated stream that starts at `drawn`. Each
+/// step takes four successive numbers `x`, `y`, `z` and `w` of the stream, and
+/// `w` is the state the next step starts from. The code of a step is
+/// `code(x)`, and the other three values are `y`, `z` and `w` reduced to 0 to 50.
+/// The state is carried because the old form drew each step from
+/// `next(drawn * 1013 + i * 7919)`, which is an almost linear sequence of
+/// numbers, so each step all but decided the next.
+fn steps_from(
+  drawn: Int,
+  count: Int,
+  code: fn(Int) -> Int,
+) -> List(#(Int, Int, Int, Int)) {
+  let #(_, steps) =
+    list.fold(list.repeat(Nil, count), #(next(drawn), []), fn(drawing, _) {
+      let #(state, steps) = drawing
+      let x = next(state)
+      let y = next(x)
+      let z = next(y)
+      let w = next(z)
+
+      #(w, [#(code(x), y / 7 % 51, z / 7 % 51, w / 7 % 51), ..steps])
+    })
+
+  list.reverse(steps)
+}
+
 /// The history drawn from `seed`: 1 to 60 steps.
 fn ops_from(drawn: Int) -> List(#(Int, Int, Int, Int)) {
   let length = 1 + next(drawn) / 7 % 60
 
-  list.index_map(list.repeat(Nil, length), fn(_, i) {
-    let x = next(drawn * 1013 + i * 7919)
-    let y = next(x)
-    let z = next(y)
-
-    #(x / 7 % 40, y / 7 % 51, z / 7 % 51, next(z) / 7 % 51)
-  })
+  steps_from(drawn, length, fn(x) { x / 7 % 40 })
 }
 
 pub fn a_mark_never_hides_what_decision_six_calls_new_in_any_history_test() {
@@ -709,13 +729,7 @@ pub fn a_mark_never_hides_what_decision_six_calls_new_in_any_history_test() {
 /// | 22 | 35 | rewind |
 /// | 23 | 36 | lose the previous brief |
 fn ops_marking_from(drawn: Int) -> List(#(Int, Int, Int, Int)) {
-  list.index_map(list.repeat(Nil, 48), fn(_, i) {
-    let x = next(drawn * 1013 + i * 7919)
-    let y = next(x)
-    let z = next(y)
-
-    #(marking_code(x / 7 % 24), y / 7 % 51, z / 7 % 51, next(z) / 7 % 51)
-  })
+  steps_from(drawn, 48, fn(x) { marking_code(x / 7 % 24) })
 }
 
 /// The code of `apply` that a slot of the table of `ops_marking_from` stands for.
@@ -762,7 +776,8 @@ pub fn a_mark_never_hides_what_decision_six_calls_new_in_marking_histories_test(
 // reach a valid mark so rarely that it is the one to check marks, older views
 // and hidden lines with, and it holds the minimums for them. A reader is
 // unmarked after a rewind until the next press lands, so 500 unmarked checks is
-// small, and 30 refused presses is well below what is drawn.
+// small, and 30 refused presses is well below what is drawn. The steps come from
+// one iterated stream, so one step does not decide the next.
 pub fn the_generated_histories_reach_marks_rewinds_and_hidden_lines_test() {
   let total =
     list.fold(support.seeds(300), nothing(), fn(sum, drawn) {
@@ -800,8 +815,22 @@ pub fn the_generated_histories_reach_marks_rewinds_and_hidden_lines_test() {
 // - `new_unseen_only`: 2 steps in 24 change a standing with no record and a brief
 //   is written later, so more than 1,000 lines are new only because a fact was
 //   not sent.
-// - `older_applied`: about 600 applied presses come from slot B, some after slot
-//   A marked a newer brief, so about 75 are expected and 10 is small.
+// - `older_applied`: a press of slot B is applied from an older view when slot A
+//   marked a newer brief after the view in slot B was read. The slots out of 24
+//   are: write 3, read into A 4, read into B 2, full press of A 3, full press of
+//   B 2 and rewind 1. There are 14,400 x 2/24 = 1,200 reads into B, and about
+//   85% of them come after a brief has been written, which leaves about 1,020.
+//   Then these must happen, in this order. A write comes before another read
+//   into B or a rewind: 3/(3+3) = 0.5. Next a read into A comes first:
+//   4/(4+3) = 0.571. Next a full press of A comes first: 3/(3+3) = 0.5. Then on
+//   average 2/3 of a press of B happens before the next read into B or rewind.
+//   Multiplied together, that is 0.095. About 65% of these chains fit in the
+//   rest of the 48 steps, so about 1,020 x 0.095 x 0.65 = about 60 are expected.
+//   10 is a sixth of that, and it still fails if the generator stops reaching
+//   the case.
+//
+// The steps come from one iterated stream, so one step does not decide the
+// next.
 pub fn the_marking_histories_reach_older_views_and_hidden_lines_test() {
   let total =
     list.fold(support.seeds(300), nothing(), fn(sum, drawn) {
