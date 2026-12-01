@@ -54,6 +54,7 @@ import client/codex/network
 import client/jev_key
 import client/jev_meter
 import client/jev_settings
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
@@ -200,6 +201,28 @@ pub fn keyed_by(
   within_ms: Int,
 ) -> Client {
   Client(..from, key: fn() { jev_key.ask(holder, within_ms) })
+}
+
+/// The same client with `timeout_ms` as the bound on each request, for a
+/// feature that needs a different one from `[jev] timeout_ms`. The key, the
+/// meter and the clock are the client's own, so the use is counted with every
+/// other. A bound outside what `[jev]` allows is moved to the nearest one that
+/// it does, so a feature cannot ask for a wait the file would refuse.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev.bounded(client, 8000)
+/// ```
+pub fn bounded(from: Client, timeout_ms: Int) -> Client {
+  Client(
+    ..from,
+    timeout_ms: int.clamp(
+      timeout_ms,
+      min: jev_settings.min_timeout_ms,
+      max: jev_settings.max_timeout_ms,
+    ),
+  )
 }
 
 /// The same client reading time from `clock`, in milliseconds, for a test that

@@ -28,6 +28,15 @@
 ////    actor did not reply in time or is gone, which a reader draws as "no
 ////    count".
 ////
+//// ## Counts by feature
+////
+//// Every feature that uses the shared client adds to the same totals, so a
+//// count on the board is the daemon's use of Jev and not one feature's. When a
+//// second feature exists, the plan is a `by_feature` field of `Totals`: a
+//// dictionary from a feature's word to the same counts, filled from a `Sample`
+//// that carries the feature, and an additive `by_feature` object on the board.
+//// Until then the board counts include every feature.
+////
 //// The counts live in memory for the life of the daemon process and are not
 //// replayed. They answer "what has this daemon spent since it started", and the
 //// ledger stays the record of any single decision.

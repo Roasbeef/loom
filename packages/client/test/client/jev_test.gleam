@@ -387,3 +387,44 @@ pub fn a_keyless_use_is_counted_but_sends_nothing_test() {
   assert totals.without_key == 1
   assert totals.requests == 0
 }
+
+pub fn a_bounded_client_keeps_its_key_meter_and_clock_and_changes_the_bound_test() {
+  let assert Ok(meter) = jev_meter.start()
+  let seen = process.new_subject()
+  let fetch = fn(sent: http.HttpRequest, _limit, timeout) {
+    process.send(seen, #(list.key_find(sent.headers, "authorization"), timeout))
+    Ok(network.Response(200, clear_body))
+  }
+  let ticks = process.new_subject()
+  list.each([100, 140], fn(tick) { process.send(ticks, tick) })
+  let clock = fn() {
+    let assert Ok(now) = process.receive(ticks, 0) as "the scripted clock"
+    now
+  }
+  let base = client(fetch) |> transport.metered(meter) |> transport.timed(clock)
+  let patient = transport.bounded(base, 9000)
+  let assert Ok(_) = transport.evaluate(patient, request())
+
+  // The key and the bound are the client's and the feature's.
+  assert process.receive(seen, 0) == Ok(#(Ok("Bearer sekret"), 9000))
+
+  // The meter and the clock are the original's: the use is counted there, with
+  // the scripted time.
+  let assert Some(totals) = transport.totals(base, 1000)
+  assert totals.requests == 1
+  assert totals.elapsed_ms == 40
+}
+
+pub fn a_bound_outside_the_jev_table_is_moved_into_its_range_test() {
+  let seen = process.new_subject()
+  let fetch = fn(_sent, _limit, timeout) {
+    process.send(seen, timeout)
+    Ok(network.Response(200, clear_body))
+  }
+  let assert Ok(_) =
+    transport.evaluate(transport.bounded(client(fetch), 1), request())
+  assert process.receive(seen, 0) == Ok(jev_settings.min_timeout_ms)
+  let assert Ok(_) =
+    transport.evaluate(transport.bounded(client(fetch), 999_999), request())
+  assert process.receive(seen, 0) == Ok(jev_settings.max_timeout_ms)
+}
