@@ -301,13 +301,17 @@ fn host_ok(host: String) -> Bool {
   }
 }
 
-/// A path is empty or starts with a slash, and holds nothing that could end
-/// it early or mislead a reader.
+/// A path is empty or starts with a slash, and holds only the printable ASCII
+/// bytes 0x21 to 0x7E other than the double quote, the backslash, the number
+/// sign and the question mark. Nothing outside that set can end the path early,
+/// be percent-encoded differently by two readers or mislead a reader, so no
+/// list of look-alike characters is needed.
 fn path_ok(path: String) -> Bool {
   { path == "" || string.starts_with(path, "/") }
   && list.all(string.to_utf_codepoints(path), fn(point) {
-    !unsafe(point)
-    && !list.contains([32, 35, 63], string.utf_codepoint_to_int(point))
+    let value = string.utf_codepoint_to_int(point)
+
+    value >= 0x21 && value <= 0x7E && !list.contains([34, 92, 35, 63], value)
   })
 }
 
@@ -344,9 +348,13 @@ fn all_in(text: String, allowed: String) -> Bool {
   })
 }
 
-/// Whether a character could hide or reorder text on a screen: a control
-/// character, a line or paragraph separator, a zero-width or bidirectional
-/// mark, a byte-order mark, a double quote or a backslash.
+/// Whether a character could hide or reorder text on a screen, or pass for the
+/// double quote that ends a name in the words: a control character, a line or
+/// paragraph separator, a zero-width or bidirectional mark, a byte-order mark,
+/// a double quote or a backslash, and the characters that look like a double
+/// quote (the curly and reversed double quotes, the double and reversed double
+/// primes, the modifier letter double prime, the fullwidth quotation mark and
+/// the double prime quotation marks).
 fn unsafe(point: UtfCodepoint) -> Bool {
   let value = string.utf_codepoint_to_int(point)
   value < 32
@@ -358,6 +366,12 @@ fn unsafe(point: UtfCodepoint) -> Bool {
   || value == 0xFEFF
   || value == 34
   || value == 92
+  || { value >= 0x201C && value <= 0x201F }
+  || value == 0x2033
+  || value == 0x2036
+  || value == 0x02BA
+  || value == 0xFF02
+  || { value >= 0x301D && value <= 0x301F }
 }
 
 /// Whether two recipients are the same destination: every field equal. The
@@ -435,9 +449,12 @@ fn api(phrase: String, recipient: Recipient, named: String) -> String {
     None -> "using no named key"
   }
 
+  // The address is written whole. `check` has already held its host and path
+  // to plain ASCII with no quote, so nothing in it needs a question mark, and
+  // a cut would hide which address the text goes to.
   phrase
   <> " at "
-  <> shown(address(recipient))
+  <> address(recipient)
   <> ", "
   <> named
   <> ", "

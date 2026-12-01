@@ -355,6 +355,115 @@ pub fn a_long_model_is_cut_and_an_ordinary_one_is_kept_test() {
   )
 }
 
+pub fn a_long_address_is_written_whole_while_a_long_model_is_cut_test() {
+  // An address of more than 128 characters, which `words` must not cut.
+  let path = "/" <> string.repeat("p", 300)
+  let found = recipient("https://h.invalid" <> path)
+  let words = insight_recipient.words(found, string.repeat("m", 500))
+
+  assert insight_recipient.address(found) == "https://h.invalid" <> path
+  assert string.contains(
+    words,
+    " at " <> insight_recipient.address(found) <> ", model \"",
+  )
+  assert !string.contains(words, string.repeat("p", 300) <> "...")
+
+  // The model is still cut at 128 characters.
+  assert string.contains(words, string.repeat("m", 128) <> "...")
+  assert !string.contains(words, string.repeat("m", 129))
+}
+
+// The text `words` writes between the model's quotes for a model made of
+// `a`, the character with code `point`, and `b`.
+fn shown_model(point: Int) -> String {
+  let assert Ok(codepoint) = string.utf_codepoint(point)
+    as "the code point is a character"
+  let words =
+    insight_recipient.words(
+      recipient("https://h.invalid/v1"),
+      "a" <> string.from_utf_codepoints([codepoint]) <> "b",
+    )
+  let assert [_, rest] = string.split(words, "model \"")
+    as "the words name the model once"
+  let assert [shown, _] = string.split(rest, "\"")
+    as "the model ends at the next quote"
+  shown
+}
+
+pub fn look_alike_quotes_are_shown_as_question_marks_test() {
+  // The curly and reversed double quotes, the double and reversed double
+  // primes, the modifier letter double prime, the fullwidth quotation mark
+  // and the double prime quotation marks.
+  list.each(
+    [
+      0x201C,
+      0x201D,
+      0x201E,
+      0x201F,
+      0x2033,
+      0x2036,
+      0x02BA,
+      0xFF02,
+      0x301D,
+      0x301E,
+      0x301F,
+    ],
+    fn(point) {
+      assert shown_model(point) == "a?b"
+    },
+  )
+}
+
+pub fn characters_next_to_the_look_alikes_are_kept_test() {
+  // The neighbours that are not double quotes are not replaced: a single
+  // reversed quote, a prime, a reversed prime, a modifier letter prime, the
+  // fullwidth exclamation mark and the wave dash.
+  list.each([0x201B, 0x2032, 0x2035, 0x02B9, 0xFF01, 0x301C, 0x3020], fn(point) {
+    assert shown_model(point) != "a?b"
+  })
+}
+
+pub fn a_path_holds_only_printable_ascii_without_four_marks_test() {
+  let assert json.Object(fields) =
+    insight_recipient.to_json(recipient("https://h.invalid/v1"))
+  let with_path = fn(path) {
+    json.Object(
+      list.map(fields, fn(pair) {
+        case pair.0 {
+          "path" -> #("path", json.String(path))
+          _ -> pair
+        }
+      }),
+    )
+  }
+
+  // Every printable ASCII byte but the double quote, the backslash, the
+  // number sign and the question mark is accepted, space excluded.
+  let allowed = "/!$%&'()*+,-./:;<=>@[]^_`{|}~09azAZ"
+  assert result_is_ok(insight_recipient.of_json(with_path(allowed)))
+
+  // A space, the four marks, the controls and the bytes after 0x7E are not.
+  list.each(
+    [
+      "/a b",
+      "/a\"b",
+      "/a\\b",
+      "/a#b",
+      "/a?b",
+      "/a\u{0}b",
+      "/a\u{1F}b",
+      "/a\u{7F}b",
+      "/caf\u{E9}",
+      "/a\u{201C}b",
+      "/a\u{FF0F}b",
+      "/a\u{A0}b",
+    ],
+    fn(path) {
+      assert result_is_error(insight_recipient.of_json(with_path(path)))
+    },
+  )
+}
+
 pub fn a_stored_record_is_held_to_the_rules_of_an_entry_test() {
   let good = insight_recipient.to_json(recipient("https://h.invalid/v1"))
   let assert json.Object(fields) = good
@@ -435,6 +544,13 @@ pub fn the_reader_is_total_over_bad_records_test() {
       ),
     ),
   )
+}
+
+fn result_is_ok(value: Result(a, b)) -> Bool {
+  case value {
+    Ok(_) -> True
+    Error(_) -> False
+  }
 }
 
 fn result_is_error(value: Result(a, b)) -> Bool {
