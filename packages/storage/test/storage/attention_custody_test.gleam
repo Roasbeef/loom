@@ -380,6 +380,136 @@ pub fn a_writer_waiting_for_the_lock_reads_the_custody_after_it_test() {
   assert rows == 0
 }
 
+// --- a damaged move row ------------------------------------------------------
+
+/// How the damaged session's move row is broken. The table's CHECK keeps the
+/// state to the three words, so the damage is a peer outside the
+/// orchestrator-name grammar, which the table accepts (one to 64 bytes) and
+/// `decode_custody` refuses.
+type Damage {
+  /// The session is in a move when its row breaks.
+  DamagedMoving
+
+  /// The row says the session has moved when it breaks.
+  DamagedMoved
+}
+
+/// One catalogue with a session that serves here, one that moved away and one
+/// whose move row is damaged. Each of them has an attention row.
+type World {
+  World(store: Catalogue, resident: String, moved: String, damaged: String)
+}
+
+fn world(name: String, damage: Damage, seed: Int) -> World {
+  let path = fx.path(name)
+  let assert #(store, [resident, moved, damaged]) =
+    fx.open_with_sessions(path, 3, seed)
+  assert catalogue.record_attention(store, resident.id, summary(1)) == Ok(Nil)
+  let assert Ok(_) =
+    catalogue.begin_move(store, moved.id, op: "move-1", to: "desk")
+  let assert Ok(_) = catalogue.finish_move(store, moved.id, op: "move-1")
+  let assert Ok(_) =
+    catalogue.begin_move(store, damaged.id, op: "move-2", to: "desk")
+  assert catalogue.record_attention(store, damaged.id, summary(3)) == Ok(Nil)
+  case damage {
+    DamagedMoving -> Nil
+    DamagedMoved -> {
+      let assert Ok(_) = catalogue.finish_move(store, damaged.id, op: "move-2")
+      Nil
+    }
+  }
+
+  // Rows an older catalogue left for the sessions that moved, and then the
+  // damage, written on a connection of its own.
+  let assert Ok(raw) = sqlight.open(path) as "the damaging connection opens"
+  let stale = fn(id: String, n: Int) {
+    assert sqlight.exec(
+        "INSERT OR REPLACE INTO catalogue_session_attention VALUES ('"
+          <> id
+          <> "', "
+          <> int.to_string(n)
+          <> ", 0, 0, NULL, "
+          <> int.to_string(n)
+          <> ")",
+        on: raw,
+      )
+      == Ok(Nil)
+  }
+  stale(moved.id, 2)
+  stale(damaged.id, 3)
+  assert sqlight.exec(
+      "UPDATE catalogue_session_moves SET peer = 'Bad Peer' WHERE session_id = '"
+        <> damaged.id
+        <> "'",
+      on: raw,
+    )
+    == Ok(Nil)
+  assert sqlight.close(raw) == Ok(Nil)
+  assert stored(store, resident.id) == 1
+  assert stored(store, moved.id) == 1
+  assert stored(store, damaged.id) == 1
+  World(store:, resident: resident.id, moved: moved.id, damaged: damaged.id)
+}
+
+fn orders(a: String, b: String, c: String) -> List(List(String)) {
+  [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]
+}
+
+pub fn a_damaged_move_row_leaves_out_only_its_own_session_test() {
+  list.each([#(DamagedMoving, 6200), #(DamagedMoved, 6300)], fn(case_) {
+    let World(store:, resident:, moved:, damaged:) =
+      world("att-damaged", case_.0, case_.1)
+
+    // The session whose row is damaged might have moved, so its counts are
+    // never returned, and the one with a readable row still is, whichever
+    // place it is asked in.
+    list.each(orders(resident, moved, damaged), fn(ids) {
+      assert catalogue.attention_for(store, ids)
+        == Ok([#(resident, summary(1))])
+    })
+    assert catalogue.attention_for(store, [damaged]) == Ok([])
+    assert catalogue.close(store) == Ok(Nil)
+  })
+}
+
+pub fn the_single_read_still_fails_on_a_damaged_move_row_test() {
+  list.each([#(DamagedMoving, 6400), #(DamagedMoved, 6500)], fn(case_) {
+    let World(store:, resident:, moved:, damaged:) =
+      world("att-damaged-single", case_.0, case_.1)
+    let assert Error(catalogue.Invalid(_)) = catalogue.attention(store, damaged)
+    assert catalogue.attention(store, resident) == Ok(Some(summary(1)))
+    assert catalogue.attention(store, moved) == Ok(None)
+    assert catalogue.close(store) == Ok(Nil)
+  })
+}
+
+pub fn damaged_counts_still_fail_the_whole_read_test() {
+  let path = fx.path("att-damaged-counts")
+  let assert #(store, [broken, healthy]) = fx.open_with_sessions(path, 2, 6600)
+  assert catalogue.record_attention(store, broken.id, summary(1)) == Ok(Nil)
+  assert catalogue.record_attention(store, healthy.id, summary(2)) == Ok(Nil)
+
+  // The column takes text where it is declared an integer, and the CHECK that
+  // keeps a count from being negative lets it through.
+  let assert Ok(raw) = sqlight.open(path) as "the damaging connection opens"
+  assert sqlight.exec(
+      "UPDATE catalogue_session_attention SET open_asks = 'many' WHERE session_id = '"
+        <> broken.id
+        <> "'",
+      on: raw,
+    )
+    == Ok(Nil)
+  assert sqlight.close(raw) == Ok(Nil)
+
+  // Not a custody problem, so it is not left out: the read fails, in either
+  // order, with the error the single read gives.
+  let assert Error(error) = catalogue.attention(store, broken.id)
+  assert catalogue.attention(store, healthy.id) == Ok(Some(summary(2)))
+  assert catalogue.attention_for(store, [broken.id, healthy.id]) == Error(error)
+  assert catalogue.attention_for(store, [healthy.id, broken.id]) == Error(error)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
 // --- a generated history against a model -------------------------------------
 
 const sequence_count = 60
