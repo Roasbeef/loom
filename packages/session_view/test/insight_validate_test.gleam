@@ -9,6 +9,7 @@ import session_view/insight/answer
 import session_view/insight/drops.{Drops}
 import session_view/insight/fact
 import session_view/insight/record
+import session_view/insight/render
 import session_view/insight/validate
 
 const proposal =
@@ -423,4 +424,58 @@ pub fn fact_numbers_read_only_f_ids_test() {
   assert validate.fact_number("f12") == Ok(12)
   assert validate.fact_number("r12") == Error(Nil)
   assert validate.fact_number("f") == Error(Nil)
+}
+
+fn basis_of_tool(tool: String) -> fact.Basis {
+  // Built by hand, because the renderer keeps only some tools' results.
+  let one_record =
+    render.Rendered(
+      "r1",
+      "e1",
+      1,
+      support.base_ms,
+      render.ToolResult(tool, record.Succeeded),
+      "the tool printed: all 41 checks finished",
+      "",
+      None,
+    )
+  let part = render.Part(0, [one_record], 40, render.Trailing)
+  let item =
+    support.fact_item(
+      "milestone",
+      "checks finished",
+      ["r1"],
+      "all 41 checks finished",
+    )
+  let done = validate.extract(answer.Extract([item], [], 0), part, context())
+
+  case done.facts {
+    [one] -> one.basis
+    _ -> fact.FromClaim
+  }
+}
+
+// A program can return an agent's words, so code_mode is never evidence, and a
+// tool the harness does not know by name is a claim as well.
+pub fn only_the_built_in_allowlist_gives_a_result_basis_test() {
+  list.each(validate.evidence_tools(), fn(tool) {
+    assert basis_of_tool(tool) == fact.FromResult
+  })
+  list.each(
+    [
+      "code_mode", "cap", "blob", "mcp_search", "my_extension_tool", "ask",
+      "agent_wait", "Bash", "",
+    ],
+    fn(tool) {
+      assert basis_of_tool(tool) == fact.FromClaim
+    },
+  )
+}
+
+pub fn the_allowlist_is_exactly_the_documented_tools_test() {
+  assert validate.evidence_tools()
+    == [
+      "bash", "grep", "fs_read", "fs_edit", "fs_write", "job",
+      "working_directory",
+    ]
 }

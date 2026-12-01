@@ -344,10 +344,44 @@ fn basis_of(records: List(Rendered), quote: String) -> fact.Basis {
   }
 }
 
-/// Whether a tool's result can be evidence for a fact. The results of tools
-/// that carry an agent's or a person's words are not.
+/// The built-in tools whose result counts as evidence for a fact. The list is
+/// short on purpose, and every other name is a claim.
+///
+/// A tool is here only when the harness itself produces its output and that
+/// output cannot carry an agent's or a peer's words:
+///
+/// - `bash`: the command's own output and exit status. A command can print a
+///   file an agent wrote, so the quote is still checked, and this is a limit.
+/// - `grep`: matching lines from files, as `bash` can print them.
+/// - `fs_read`: file contents. An agent can have written the file, so this has
+///   the same limit as `bash`.
+/// - `fs_edit` and `fs_write`: the harness's own account of an edit or write.
+/// - `job`: a background command's status and output, as `bash`.
+/// - `working_directory`: the harness's own report of a directory.
+///
+/// Left out on purpose: `code_mode` and its `cap` calls, because a program can
+/// return any text, including an agent's words; `agent_*` and `ask`, which
+/// carry other agents' or a person's words; `blob`; and every extension and
+/// MCP tool. The stored result carries only the tool's name and not where the
+/// tool came from. `client/contributions.registry` refuses, at boot, an
+/// extension tool that takes the name of an active built-in, so a name here
+/// means the built-in, except where an operator has deactivated that built-in
+/// and an extension took the name. The record cannot tell those apart, and
+/// that residual case is accepted.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert list.contains(validate.evidence_tools(), "bash")
+/// assert !list.contains(validate.evidence_tools(), "code_mode")
+/// ```
+pub fn evidence_tools() -> List(String) {
+  ["bash", "grep", "fs_read", "fs_edit", "fs_write", "job", "working_directory"]
+}
+
+/// Whether a tool's result can be evidence for a fact.
 fn evidence_tool(tool: String) -> Bool {
-  tool != "ask" && !string.starts_with(tool, "agent_")
+  list.contains(evidence_tools(), tool)
 }
 
 /// Who wrote the record that holds the quote, for a fact that keeps only its
