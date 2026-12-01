@@ -495,6 +495,17 @@ fn person(
         agent,
         "",
       ))
+    sent.ReviewPrompt(rest:) ->
+      Some(Draft(
+        label,
+        "[the web's review prompt. The comments and notes below were typed by the person, but nothing stored tells them from the web's headings, so they are not claimable]\n"
+          <> clip(mask.text(policy, rest), 1800, 40)
+          <> extra,
+        "",
+        Exempt,
+        agent,
+        "",
+      ))
     sent.Words(words) ->
       case clip(mask.text(policy, words), 1800, 40), extra {
         "", "" -> None

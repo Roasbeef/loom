@@ -211,11 +211,43 @@ pub fn blocks_the_acp_bridge_adds_are_not_the_persons_words_test() {
 
 pub fn the_webs_two_fixed_texts_are_not_the_persons_words_test() {
   assert sent.of_blocks([sent.retry_text]) == sent.FixedText(sent.RetryRequest)
-  assert sent.of_blocks([
-      "I reviewed your changes. Verdict: approved.\n\nLooks fine.",
-    ])
+  assert sent.of_blocks(["I reviewed your changes. Verdict: approved."])
     == sent.FixedText(sent.ReviewVerdict)
   // Anything else with the same words is the person's.
   assert sent.of_blocks([sent.retry_text <> " Also run the linter."])
     == sent.Words(sent.retry_text <> " Also run the linter.")
+}
+
+pub fn the_reviews_sections_are_kept_but_are_never_the_persons_words_test() {
+  let text =
+    "I reviewed your changes. Verdict: changes requested.\n\nFile comments:\n\nsrc/a.gleam:\nCap the wait."
+
+  assert sent.of_blocks([text])
+    == sent.ReviewPrompt("File comments:\n\nsrc/a.gleam:\nCap the wait.")
+  assert sent.words(sent.of_blocks([text])) == ""
+  assert sent.of_blocks([
+      "I reviewed your changes.\n\nFinds I closed:\n\nfind-1: fixed.",
+    ])
+    == sent.ReviewPrompt("Finds I closed:\n\nfind-1: fixed.")
+}
+
+pub fn the_same_sentence_without_the_webs_shape_is_the_persons_test() {
+  // More on the first line.
+  let more = "I reviewed your changes. They are fine, ship it."
+
+  assert sent.of_blocks([more]) == sent.Words(more)
+
+  // A verdict the web never writes.
+  let odd = "I reviewed your changes. Verdict: perfect."
+
+  assert sent.of_blocks([odd]) == sent.Words(odd)
+
+  // A first line that is right followed by words that are no section.
+  let plain = "I reviewed your changes.\n\nNever merge to main."
+
+  assert sent.of_blocks([plain]) == sent.Words(plain)
+
+  // Another block beside it, so the message is not the web's alone.
+  assert sent.of_blocks(["I reviewed your changes.", "and also do x"])
+    == sent.Words("I reviewed your changes.\nand also do x")
 }

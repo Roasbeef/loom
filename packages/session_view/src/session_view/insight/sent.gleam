@@ -34,11 +34,26 @@
 //// apart from typed text: they arrive under the account that sent them. A
 //// queued answer to an ask whose first line was edited loses the one line that
 //// marks it, and nothing else stored marks it, so its question text can read
-//// as the person's. The cut can only remove words. A person who types the skill
+//// as the person's.
+////
+//// The web's review prompt is recognised only by its exact first line (alone,
+//// or with ` Verdict: ` and one of the three verdict words) followed by
+//// nothing or by a blank line and one of the two section headings. What follows
+//// is the owner's own comments and notes. It is kept visible (`ReviewPrompt`)
+//// and never claimable, because nothing stored separates those words from the
+//// web's headings. A person who types the exact first line, a blank line and a
+//// heading cannot be told from the web: their words are shown and are not
+//// claimable. What would separate them is a stored mark on the message, such as
+//// an origin for web-composed prompts, and nothing stores one. A person who
+//// types the same sentence with anything else around it keeps their words and
+//// their claim.
+////
+//// The cut can only remove words. A person who types the skill
 //// marker line loses the text after it, which is the safe error.
 
 import core/attention_answer
 import gleam/list
+import gleam/result
 import gleam/string
 
 /// The two fixed texts the web sends under a person's name. Neither is the
@@ -47,8 +62,8 @@ pub type Fixed {
   /// `thread_send.retry_prompt`.
   RetryRequest
 
-  /// The prompt `review_outbox_rule.compose` builds. Its typed comments are not
-  /// separable from its fixed wording by anything stored, so all of it goes.
+  /// The first line of the prompt `review_outbox_rule.compose` builds, alone:
+  /// no comment or closed find followed it.
   ReviewVerdict
 }
 
@@ -64,6 +79,13 @@ pub type Sent {
   /// A fixed text the web sent under the person's name. It holds no words of
   /// the person's.
   FixedText(Fixed)
+
+  /// The web's review prompt with something after its fixed first line: the
+  /// owner's file comments and notes on closed finds. They are shown, since
+  /// they are the person's, but nothing stored separates their words from the
+  /// web's headings, so they are never claimable. The text is what followed the
+  /// first line, with its leading blank line removed.
+  ReviewPrompt(rest: String)
 }
 
 /// The line that begins the skill document a skill command carries
@@ -78,6 +100,17 @@ pub const retry_text = "The last run of this strand failed. Please retry it."
 /// How the web's review prompt begins, as `web_view/review_outbox_rule.compose`
 /// writes it. A test in `web_view` fails if that wording changes.
 pub const review_opening = "I reviewed your changes."
+
+/// What follows `review_opening` and ` Verdict: ` in the first line, as
+/// `review_outbox_rule.verdict_words` writes them. A test in `web_view` holds
+/// them to it.
+pub const review_verdicts = [
+  "approved", "changes requested", "comments only, no decision",
+]
+
+/// The headings that open a section after the first line, as
+/// `review_outbox_rule.compose` writes them.
+pub const review_sections = ["File comments:", "Finds I closed:"]
 
 /// Reduces the stored text blocks of a human-origin message to what the person
 /// sent. Each block is reduced alone.
@@ -96,20 +129,68 @@ pub fn of_blocks(blocks: List(String)) -> Sent {
   let typed = list.filter(blocks, fn(block) { !attached_block(block) })
 
   let trimmed = list.map(typed, string.trim)
-  let review = list.any(trimmed, is_review)
 
-  // The retry text is the whole message, or it is not the web's. A review
-  // prompt is recognised by its opening, in any block.
-  case trimmed, review {
-    [one], _ if one == retry_text -> FixedText(RetryRequest)
-    _, True -> FixedText(ReviewVerdict)
-    _, False -> reduced(typed)
+  // The retry text and the review prompt are each the whole message, or they
+  // are not the web's. Anything else is the person's words.
+  case trimmed {
+    [one] if one == retry_text -> FixedText(RetryRequest)
+    [one] ->
+      case review_rest(one) {
+        Ok("") -> FixedText(ReviewVerdict)
+        Ok(rest) -> ReviewPrompt(rest)
+        Error(Nil) -> reduced(typed)
+      }
+    _ -> reduced(typed)
   }
 }
 
-/// Whether a block opens the web's review prompt.
-fn is_review(block: String) -> Bool {
-  string.starts_with(block, review_opening)
+/// What follows the web's review prompt's fixed first line, when the text has
+/// the web's shape: the exact first line, then nothing, or a blank line and a
+/// section heading. A person's text that starts with the same sentence but
+/// carries more on its first line, or anything but a heading after it, is not
+/// this shape. A person who types the heading too cannot be told from the web.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert sent.review_rest("I reviewed your changes. Verdict: approved.") == Ok("")
+/// ```
+///
+/// ```gleam
+/// assert sent.review_rest("I reviewed your changes. It is fine.") == Error(Nil)
+/// ```
+pub fn review_rest(text: String) -> Result(String, Nil) {
+  // The first line ends at the first blank line, and no blank line means that
+  // nothing follows it.
+  let #(first, section) = case string.split_once(text, "\n\n") {
+    Ok(pair) -> pair
+    Error(Nil) -> #(text, "")
+  }
+
+  let heading =
+    string.split(section, "\n")
+    |> list.first
+    |> result.unwrap("")
+
+  // The first line must be exact. After it come nothing, or a section that
+  // opens with one of the web's headings.
+  case
+    review_first_line(first),
+    section == "",
+    list.contains(review_sections, heading)
+  {
+    True, True, _ -> Ok("")
+    True, False, True -> Ok(section)
+    _, _, _ -> Error(Nil)
+  }
+}
+
+/// Whether a line is exactly the web's review prompt's first line.
+fn review_first_line(line: String) -> Bool {
+  line == review_opening
+  || list.any(review_verdicts, fn(verdict) {
+    line == review_opening <> " Verdict: " <> verdict <> "."
+  })
 }
 
 /// Reduces each typed block and joins the words.
@@ -120,7 +201,7 @@ fn reduced(typed: List(String)) -> Sent {
       case part {
         Words("") -> Error(Nil)
         Words(text) -> Ok(text)
-        AskAnswer | FixedText(..) -> Error(Nil)
+        AskAnswer | FixedText(..) | ReviewPrompt(..) -> Error(Nil)
       }
     })
   let answered = list.contains(parts, AskAnswer)
@@ -192,7 +273,7 @@ fn attached_block(block: String) -> Bool {
 pub fn words(part: Sent) -> String {
   case part {
     Words(text) -> text
-    AskAnswer | FixedText(..) -> ""
+    AskAnswer | FixedText(..) | ReviewPrompt(..) -> ""
   }
 }
 

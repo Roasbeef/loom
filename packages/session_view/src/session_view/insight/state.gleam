@@ -321,7 +321,9 @@ fn continues(blocks: List(String)) -> Bool {
   case sent.of_blocks(blocks) {
     sent.FixedText(sent.RetryRequest) -> True
     sent.Words(text) -> is_continue(text)
-    sent.AskAnswer | sent.FixedText(sent.ReviewVerdict) -> False
+    sent.AskAnswer
+    | sent.FixedText(sent.ReviewVerdict)
+    | sent.ReviewPrompt(..) -> False
   }
 }
 

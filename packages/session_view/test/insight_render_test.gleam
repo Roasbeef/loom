@@ -406,6 +406,24 @@ pub fn attached_material_renders_labelled_and_never_supports_a_claim_test() {
   assert string.contains(only.text, "Never merge to main.")
 }
 
+pub fn the_reviews_comments_are_shown_marked_and_never_claimable_test() {
+  let text =
+    "I reviewed your changes. Verdict: approved.\n\nFile comments:\n\nsrc/a.gleam:\nCap the wait."
+  let assert [only] = support.rendered([support.person(1, "Alice", text)])
+
+  assert only.claimable == ""
+  assert string.contains(only.text, "Cap the wait.")
+  assert string.contains(only.text, "not claimable")
+  assert !string.contains(only.text, "Verdict")
+}
+
+pub fn the_same_first_sentence_typed_by_a_person_keeps_their_words_test() {
+  let typed = "I reviewed your changes. Never merge to main."
+  let assert [only] = support.rendered([support.person(1, "Alice", typed)])
+
+  assert only.claimable == typed
+}
+
 pub fn a_fixed_web_text_renders_no_words_for_the_person_test() {
   let records = [
     support.person(
