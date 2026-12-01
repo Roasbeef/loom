@@ -569,6 +569,22 @@ pub fn a_value_with_a_newline_loses_one_more_character_of_its_base64_test() {
     == filler <> "[secret]go" <> filler
 }
 
+// The same, with bytes after the value, so that the end of the text does not
+// decide it. `abcdefghij\n` followed by `xyzw` is `YWJjZGVmZ2hpagp4eXp3`. With
+// the newline known, the `g` is fixed (two bits of the `j` and the four high bits
+// of the newline, which are zero) and the `p` is not (four bits of the newline
+// and two of the `x`), so the match ends after the `g` and `p4eXp3` stays. The
+// value without its newline fixes the `a` and not the `g`, so a matcher that held
+// only the trimmed value would leave `gp4eXp3`.
+pub fn a_value_with_a_newline_in_the_middle_of_base64_loses_the_g_too_test() {
+  let text = filler <> "YWJjZGVmZ2hpagp4eXp3" <> filler
+
+  assert mask.text(policy(["abcdefghij\n"]), text)
+    == filler <> "[secret]p4eXp3" <> filler
+  assert mask.text(policy(["abcdefghij"]), text)
+    == filler <> "[secret]gp4eXp3" <> filler
+}
+
 // A value of distinct characters, so no part of it repeats inside itself, and
 // the base64 text that holds it after `before` bytes and before `after` bytes.
 fn base64_case(
