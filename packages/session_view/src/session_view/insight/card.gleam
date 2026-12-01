@@ -34,11 +34,11 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/order.{type Order}
-import gleam/set
+import gleam/result
 import gleam/string
 import session_view/insight/brief.{type Covers, type Section}
 import session_view/insight/fact
-import session_view/insight/input.{type Input, type Position}
+import session_view/insight/input.{type Input, type Position, type Principal}
 import session_view/insight/mark.{type Mark}
 
 /// Whether a card is new, against the reader's mark.
@@ -53,14 +53,28 @@ pub type Age {
   Unmarked
 }
 
+/// How a person's drawn name is shared with other principals, so that two
+/// groups are never drawn under one title. The apps choose the words; `group_title`
+/// gives a default.
+pub type Same {
+  /// No other principal of the session is drawn under this name.
+  Distinct
+
+  /// `of` principals of the session are drawn under this name, the reader
+  /// among them if the reader has a message, and this is number `number` of
+  /// them in the order of their stored ids.
+  Numbered(number: Int, of: Int)
+}
+
 /// Who sent the message a card is about.
 pub type Sender {
   /// The reader.
   Reader
 
   /// Another person. The principal is who they are. The name is only the one
-  /// drawn: the name of their newest card.
-  Person(principal: String, name: String)
+  /// drawn, the name on their newest message, and it never means the reader:
+  /// whoever is the reader is `Reader`, whatever name they are drawn under.
+  Person(principal: String, name: String, same: Same)
 }
 
 /// The groups of a session's cards, in drawing order.
@@ -96,6 +110,11 @@ pub type Kind {
 
   /// Open. Only an open problem has this kind.
   Caveat
+
+  /// A line under "Open or untested" whose facts have all closed since it was
+  /// written. It stays visible, and it is not an open problem and counts as
+  /// none.
+  Settled
   Asked
   Chose
   Approved
@@ -171,7 +190,9 @@ pub type Content {
   )
 
   /// An open blocker or caveat whose words were withheld. It shows the quote and
-  /// who wrote the record, and holds no text a model wrote.
+  /// who wrote the record, and holds no text a model wrote. The author is a name
+  /// for display only: an app must never draw it as "you", and the same words
+  /// can be another person's.
   WaitingCard(
     fact: Int,
     problem: input.Problem,
@@ -221,14 +242,16 @@ pub type NewCount {
 pub type Counts {
   Counts(
     new: NewCount,
-    /// Cards that are an open problem: a line under "Open or untested", an open
-    /// row, and a waiting row.
-    open_problems: Int,
-    /// The waiting rows among them.
+    /// Cards that are an open blocker or caveat: the rows, the waiting rows
+    /// and the lines under "Open or untested" that still cite an open fact.
+    open_problem_cards: Int,
+    /// The rows among them, waiting rows included. This is what the feed's
+    /// heads call open rows, and it is not `open_problem_cards`.
+    open_rows: Int,
+    /// The waiting rows among the rows.
     waiting: Int,
     gaps: Int,
-    /// Facts newer than the brief that no card shows. A newer open fact has a
-    /// card, so it is not counted here.
+    /// Facts newer than the brief that no card shows (`Input.newer`).
     newer_facts: Int,
   )
 }
@@ -247,17 +270,20 @@ pub type Built {
 
 /// Builds the cards of one session for one reader. `reader` is the reader's
 /// principal, which decides who a claim or an answer is from, and `mark` is the
-/// reader's mark, if there is one.
+/// reader's mark, if there is one. A name never decides who the reader is.
 ///
 /// ## Examples
 ///
 /// ```gleam
 /// let empty = input.Input(None, [], [], [], [], state.Counts(0, 0), [])
-/// assert card.build(empty, "p1", None).cards == []
+/// let assert Ok(reader) = input.principal("p1")
+/// assert card.build(empty, reader, None).cards == []
 /// ```
-pub fn build(input: Input, reader: String, mark: Option(Mark)) -> Built {
+pub fn build(input: Input, reader: Principal, mark: Option(Mark)) -> Built {
   let names = newest_names(input)
-  let sender = fn(principal) { sender_of(principal, reader, names) }
+  let shared = same_table(names)
+  let reader_id = input_principal_id(reader)
+  let sender = fn(principal) { sender_of(principal, reader_id, names, shared) }
 
   // Lines exist only when a brief was written.
   let lines = case input.brief {
@@ -321,11 +347,18 @@ pub fn age_of(position: Position, reader: Option(Mark)) -> Age {
   }
 }
 
+/// The age of a line. It is its own function because a later rule may make a
+/// line new by more than its position, and then this is the one place that
+/// changes (see `docs/design-notes/session-insights.md`, section 4.7).
+fn line_age(line: input.Line, reader: Option(Mark)) -> Age {
+  age_of(line.place, reader)
+}
+
 /// A card for one line of the brief.
 fn line_card(brief: Int, line: input.Line, reader: Option(Mark)) -> Card {
   Dated(
     line.place,
-    age_of(line.place, reader),
+    line_age(line, reader),
     LineCard(
       line_kind(line.section, line.cites),
       brief,
@@ -340,49 +373,49 @@ fn line_card(brief: Int, line: input.Line, reader: Option(Mark)) -> Card {
 
 /// The kind of a line: the kind its cited facts share, or the name of its
 /// section when they differ or are unknown. Under "Open or untested" it is
-/// blocker when a cited fact is an open blocker, and caveat otherwise. A
-/// blocker or caveat outside that section takes its section's name, so
-/// nothing that is not open is called a blocker or a caveat.
+/// blocker when a cited fact is an open blocker, caveat when a cited fact is
+/// an open caveat, and settled when none is open any more. A blocker or caveat
+/// outside that section takes its section's name, so nothing that is not open
+/// is called a blocker or a caveat.
 fn line_kind(section: Section, cites: List(input.Cite)) -> Kind {
-  let named = section_kind(section)
-
-  // The kind the cited facts share, if they share one.
-  let shared = case cites {
-    [] -> None
-    [first, ..rest] ->
-      case list.all(rest, fn(one) { one.kind == first.kind }) {
-        True -> Some(first.kind)
-        False -> None
-      }
-  }
-
-  let opens_blocker =
-    list.any(cites, fn(one) {
-      one.kind == fact.Blocker && one.openness == input.StillOpen
-    })
-
-  // Only the open section may say blocker or caveat.
-  case section, shared, opens_blocker {
-    brief.Open, _, True -> Blocker
-    brief.Open, _, False -> Caveat
-    _, Some(fact.Decision), _ -> Decision
-    _, Some(fact.Milestone), _ -> Milestone
-    _, Some(fact.Event), _ -> Event
-    _, Some(fact.Progress), _ -> Progress
-
-    // A blocker or caveat outside "Open or untested", or mixed kinds.
-    _, Some(fact.Blocker), _ | _, Some(fact.Caveat), _ | _, None, _ -> named
+  // Each section names its own kind, and the open section reads the facts' state.
+  case section {
+    brief.Open -> open_kind(cites)
+    brief.Where -> shared_kind(cites, Status)
+    brief.Decisions -> shared_kind(cites, Decision)
+    brief.Results -> shared_kind(cites, Outcome)
+    brief.Changes -> shared_kind(cites, Change)
   }
 }
 
-/// The kind that names a brief section.
-fn section_kind(section: Section) -> Kind {
-  case section {
-    brief.Where -> Status
-    brief.Decisions -> Decision
-    brief.Results -> Outcome
-    brief.Open -> Caveat
-    brief.Changes -> Change
+/// The kind of a line under "Open or untested".
+fn open_kind(cites: List(input.Cite)) -> Kind {
+  let open = list.filter(cites, fn(one) { one.openness == input.StillOpen })
+
+  // A cited open blocker makes a blocker, and any other open fact a caveat.
+  case list.any(open, fn(one) { one.kind == fact.Blocker }), open {
+    True, _ -> Blocker
+    False, [_, ..] -> Caveat
+    False, [] -> Settled
+  }
+}
+
+/// The kind that the cited facts share, or `named` when they differ, are not
+/// known, or are blockers or caveats outside the open section.
+fn shared_kind(cites: List(input.Cite), named: Kind) -> Kind {
+  // The cited kinds decide only when they are all one kind.
+  case cites {
+    [] -> named
+    [first, ..rest] ->
+      case list.all(rest, fn(one) { one.kind == first.kind }), first.kind {
+        True, fact.Decision -> Decision
+        True, fact.Milestone -> Milestone
+        True, fact.Event -> Event
+        True, fact.Progress -> Progress
+
+        // Mixed kinds, or a blocker or caveat outside the open section.
+        True, fact.Blocker | True, fact.Caveat | False, _ -> named
+      }
   }
 }
 
@@ -465,41 +498,101 @@ fn newest_names(input: Input) -> Dict(String, #(Int, String)) {
   })
 }
 
-/// The greater of two strings.
+/// The greater of two strings, by code point.
 fn larger(a: String, b: String) -> String {
-  case string.compare(a, b) {
+  case compare_text(a, b) {
     order.Lt -> b
     order.Eq | order.Gt -> a
   }
 }
 
+/// Compares two strings by code point. This is the same answer on both targets,
+/// where the standard comparison is by bytes on one and by UTF-16 units on the
+/// other, so an order drawn from names does not depend on where it is built.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert card.compare_text("a", "b") == order.Lt
+/// ```
+pub fn compare_text(a: String, b: String) -> Order {
+  compare_points(string.to_utf_codepoints(a), string.to_utf_codepoints(b))
+}
+
+/// Compares two code point lists, the first difference deciding.
+fn compare_points(a: List(UtfCodepoint), b: List(UtfCodepoint)) -> Order {
+  // The shorter list is first when one is a prefix of the other.
+  case a, b {
+    [], [] -> order.Eq
+    [], [_, ..] -> order.Lt
+    [_, ..], [] -> order.Gt
+    [x, ..xs], [y, ..ys] ->
+      case
+        int.compare(
+          string.utf_codepoint_to_int(x),
+          string.utf_codepoint_to_int(y),
+        )
+      {
+        order.Eq -> compare_points(xs, ys)
+        other -> other
+      }
+  }
+}
+
+/// For each principal with a message, whether its drawn name is shared with
+/// another principal of the session, and which of them it is. The numbering
+/// follows the order of the stored ids, so it does not depend on the input.
+fn same_table(names: Dict(String, #(Int, String))) -> Dict(String, Same) {
+  let by_name =
+    list.fold(dict.to_list(names), dict.new(), fn(table, entry) {
+      let #(principal, #(_, name)) = entry
+
+      // The principals drawn under one name are listed together.
+      dict.upsert(table, name, fn(found) {
+        case found {
+          Some(known) -> [principal, ..known]
+          None -> [principal]
+        }
+      })
+    })
+
+  dict.fold(by_name, dict.new(), fn(table, _name, principals) {
+    let sorted = list.sort(principals, compare_text)
+    let total = list.length(sorted)
+
+    list.index_fold(sorted, table, fn(table, principal, index) {
+      // One principal under a name is distinct, and several are numbered.
+      let same = case total {
+        1 -> Distinct
+        _ -> Numbered(index + 1, total)
+      }
+
+      dict.insert(table, principal, same)
+    })
+  })
+}
+
 /// Who a principal is: the reader, or another person under their drawn name.
+/// Every principal here comes from the claims and answers that `names` was
+/// built from, so its name and its sharing are found.
 fn sender_of(
   principal: String,
   reader: String,
   names: Dict(String, #(Int, String)),
+  shared: Dict(String, Same),
 ) -> Sender {
-  // A principal with no message has no drawn name, so its id stands in.
-  let name = case dict.get(names, principal) {
-    Ok(#(_, found)) -> found
-    Error(Nil) -> principal
-  }
+  let drawn = result.map(dict.get(names, principal), fn(found) { found.1 })
+  let same = result.unwrap(dict.get(shared, principal), Distinct)
 
   // The principal decides who it is, and the name is drawn only.
   case principal == reader {
     True -> Reader
-    False -> Person(principal, name)
+    False -> Person(principal, result.unwrap(drawn, principal), same)
   }
 }
 
 /// The counts of a finished list of cards, in one pass.
 fn tally(cards: List(Card), input: Input, reader: Option(Mark)) -> Counts {
-  let shown = set.from_list(list.map(input.rows, fn(row) { row.fact }))
-  let newer =
-    input.newer
-    |> list.filter(fn(n) { !set.contains(shown, n) })
-    |> list.length
-
   // With no mark nothing is new and there is no count to give, and with one
   // the count starts at nothing and gathers the new cards.
   let start = case reader {
@@ -507,7 +600,11 @@ fn tally(cards: List(Card), input: Input, reader: Option(Mark)) -> Counts {
     Some(_) -> NewCards(0)
   }
 
-  list.fold(cards, Counts(start, 0, 0, 0, newer), add_card)
+  list.fold(
+    cards,
+    Counts(start, 0, 0, 0, 0, list.length(input.newer)),
+    add_card,
+  )
 }
 
 /// Adds one card to the counts.
@@ -525,15 +622,21 @@ fn add_card(counts: Counts, one: Card) -> Counts {
     Dated(content: WaitingCard(..), ..) ->
       Counts(
         ..counts,
-        open_problems: counts.open_problems + 1,
+        open_problem_cards: counts.open_problem_cards + 1,
+        open_rows: counts.open_rows + 1,
         waiting: counts.waiting + 1,
       )
     Dated(content: OpenCard(..), ..) ->
-      Counts(..counts, open_problems: counts.open_problems + 1)
-    Dated(content: LineCard(section: brief.Open, ..), ..) ->
-      Counts(..counts, open_problems: counts.open_problems + 1)
+      Counts(
+        ..counts,
+        open_problem_cards: counts.open_problem_cards + 1,
+        open_rows: counts.open_rows + 1,
+      )
+    Dated(content: LineCard(kind: Blocker, ..), ..)
+    | Dated(content: LineCard(kind: Caveat, ..), ..) ->
+      Counts(..counts, open_problem_cards: counts.open_problem_cards + 1)
 
-    // Lines of other sections, claims and answers count as nothing but new.
+    // Other lines, claims and answers count as nothing but new.
     Dated(content: LineCard(..), ..)
     | Dated(content: ClaimCard(..), ..)
     | Dated(content: AnswerCard(..), ..) -> counts
@@ -562,45 +665,35 @@ pub fn is_new(one: Card) -> Bool {
   }
 }
 
-/// Whether a card is an open problem or a gap: the cards that stay in their
-/// groups when they are no longer new, and that are left out of a short reply
-/// after everything else.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert !card.is_pressing(card.Tally(card.Count(card.FailedResponses, 3)))
-/// ```
-pub fn is_pressing(one: Card) -> Bool {
-  case one {
-    Dated(content: GapCard(..), ..)
-    | Dated(content: WaitingCard(..), ..)
-    | Dated(content: OpenCard(..), ..)
-    | Dated(content: LineCard(section: brief.Open, ..), ..) -> True
-    Dated(content: LineCard(..), ..)
-    | Dated(content: ClaimCard(..), ..)
-    | Dated(content: AnswerCard(..), ..)
-    | Tally(..) -> False
-  }
+/// What presses on a reader: an open blocker or caveat, or a stretch of records
+/// that could not be read. These cards stay in their groups when they are no
+/// longer new, and they leave a short reply last. This is the one place that
+/// says which cards they are.
+pub type Pressing {
+  OpenProblem
+  UnreadStretch
+  Calm
 }
 
-/// Whether a card is an open blocker or caveat (not a gap).
+/// What a card presses with.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert !card.is_problem(card.Tally(card.Count(card.FailedResponses, 3)))
+/// let count = card.Tally(card.Count(card.FailedResponses, 3))
+/// assert card.pressing(count) == card.Calm
 /// ```
-pub fn is_problem(one: Card) -> Bool {
+pub fn pressing(one: Card) -> Pressing {
   case one {
     Dated(content: WaitingCard(..), ..)
     | Dated(content: OpenCard(..), ..)
-    | Dated(content: LineCard(section: brief.Open, ..), ..) -> True
-    Dated(content: GapCard(..), ..)
-    | Dated(content: LineCard(..), ..)
+    | Dated(content: LineCard(kind: Blocker, ..), ..)
+    | Dated(content: LineCard(kind: Caveat, ..), ..) -> OpenProblem
+    Dated(content: GapCard(..), ..) -> UnreadStretch
+    Dated(content: LineCard(..), ..)
     | Dated(content: ClaimCard(..), ..)
     | Dated(content: AnswerCard(..), ..)
-    | Tally(..) -> False
+    | Tally(..) -> Calm
   }
 }
 
@@ -780,7 +873,7 @@ fn key_of(one: Card) -> Key {
 
   // Only other people's groups are ordered by who they are.
   let #(name, principal) = case group(one) {
-    FromMessages(Person(principal:, name:)) -> #(name, principal)
+    FromMessages(Person(principal:, name:, ..)) -> #(name, principal)
     _ -> #("", "")
   }
 
@@ -834,12 +927,12 @@ fn group_rank(group: Group) -> Int {
 /// Compares two keys field by field.
 fn compare_keys(a: Key, b: Key) -> Order {
   int.compare(a.rank, b.rank)
-  |> order.lazy_break_tie(fn() { string.compare(a.name, b.name) })
-  |> order.lazy_break_tie(fn() { string.compare(a.principal, b.principal) })
+  |> order.lazy_break_tie(fn() { compare_text(a.name, b.name) })
+  |> order.lazy_break_tie(fn() { compare_text(a.principal, b.principal) })
   |> order.lazy_break_tie(fn() { int.compare(a.sub, b.sub) })
   |> order.lazy_break_tie(fn() { int.compare(a.first, b.first) })
   |> order.lazy_break_tie(fn() { int.compare(a.second, b.second) })
-  |> order.lazy_break_tie(fn() { string.compare(a.tie, b.tie) })
+  |> order.lazy_break_tie(fn() { compare_text(a.tie, b.tie) })
 }
 
 /// The title of a group, as the note words it.
@@ -862,7 +955,16 @@ pub fn group_title(group: Group) -> String {
     AgentChoices -> "The agent's choices"
     CorrectionsAndChanges -> "Corrections and changes"
     FromMessages(Reader) -> "From your messages"
-    FromMessages(Person(name:, ..)) -> "From " <> name <> "'s messages"
+    FromMessages(Person(name:, same: Distinct, ..)) ->
+      "From " <> name <> "'s messages"
+    FromMessages(Person(name:, same: Numbered(number:, of:), ..)) ->
+      "From "
+      <> name
+      <> "'s messages ("
+      <> int.to_string(number)
+      <> " of "
+      <> int.to_string(of)
+      <> ")"
     CountedByLoom -> "Counted by Loom"
   }
 }
@@ -886,6 +988,7 @@ pub fn kind_words(kind: Kind) -> String {
     Progress -> "Progress"
     Blocker -> "Blocker"
     Caveat -> "Caveat"
+    Settled -> "Settled"
     Asked -> "Asked"
     Chose -> "Chose"
     Approved -> "Approved"
@@ -910,16 +1013,9 @@ pub fn kind_words(kind: Kind) -> String {
 pub fn settlement_words(settlement: input.Settlement) -> String {
   case settlement {
     input.Unsettled -> ""
-    input.AgentSaysSettled(by:) ->
-      "The agent says this is settled (f"
-      <> int.to_string(by)
-      <> "), which no tool result shows."
+    input.AgentSaysSettled(by:) -> brief.claimed_settled_words(by)
     input.SettlementCorrected(by:, corrected_by:) ->
-      "It was marked settled by f"
-      <> int.to_string(by)
-      <> ", and that was later corrected by f"
-      <> int.to_string(corrected_by)
-      <> "."
+      brief.corrected_settlement_words(by, corrected_by)
   }
 }
 
@@ -956,4 +1052,9 @@ pub fn gap_words(from_seq: Int, to_seq: Int) -> String {
   <> " to "
   <> int.to_string(to_seq)
   <> " could not be read."
+}
+
+/// The stored id of the reader.
+fn input_principal_id(reader: Principal) -> String {
+  input.principal_id(reader)
 }

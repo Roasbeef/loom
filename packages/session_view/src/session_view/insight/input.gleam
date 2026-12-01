@@ -1,51 +1,34 @@
 //// What the cards are built from: a typed, pure view of stored insights.
 ////
-//// The daemon builds an `Input` from stored data: the facts, claims and
-//// states of slice 1, the brief, the harness's counts and the stored ask
-//// records. Nothing in it comes from a model at card time, and the module
-//// reads no clock and no store. The types are shaped so that a state the cards
-//// cannot show cannot be written down: a card that cites a record always has
-//// that record's position, and a brief line cannot exist without a brief.
+//// These are the types of `card.build`'s input. They are built in one place,
+//// `assemble.assemble`, from slice 1's own values (the stored brief, the
+//// derived facts and their states, the claims, the gaps and the harness's
+//// counts). The daemon does not choose which lines become `Line`s, which open
+//// facts need a `Row`, any position, any cited state or the `newer` list: a
+//// wrong choice there is the daemon's wrong choice, so it is not left to the
+//// daemon. A hand-built `Input` is for tests.
 ////
-//// ## What the daemon must give
+//// The types leave out the states the cards cannot show. A card that cites a
+//// record always has that record's position, a brief line cannot exist
+//// without a brief, and a principal that is the reader is a `Principal`, which
+//// is never empty.
 ////
-//// - **A position for every record a card cites.** `Position` has no unknown
-////   case. `place_of` and `row_of` return an error for a card whose cited
-////   record has no stamp. The daemon repairs that, or leaves the card out and
-////   says so, before it builds an `Input`. A card with no position could look
-////   older than it is, so no `Input` can hold one.
-//// - **Ask answers already chosen.** An answer is the newest matching message
-////   of the same list of messages the claims come from: the human-origin
-////   messages on the lineage that begin with the ask's answer lead. This
-////   module never chooses between two messages. The question and answer words
-////   are built by code from the stored ask record, never from the message.
-//// - **Open rows that no line under "Open or untested" cites.** A line in
-////   another section does not count as citing one (note 4.5), so a fact that
-////   only such a line cites still has its row here.
-//// - **Only records on the current lineage.** A fact whose records are off the
-////   lineage takes no part (`state.work_out`).
-//// - **A complete view.** The saved copy leaves nothing out, so there is no
-////   "trimmed" input. A reply that has to fit a byte limit trims the finished
-////   cards in `fit`.
+//// ## What the types do not enforce
 ////
-//// ## Flow
+//// `assemble` establishes these and `insight_assemble_test` checks them:
 ////
-//// `stamps` → `place_of` → `row_of`, with `cite` and `gap_of` beside them
-////
-//// 1. `stamps` indexes the cited records by entry id.
-//// 2. `place_of` finds the position of a card as the newest record it cites.
-//// 3. `cite`, `row_of` and `gap_of` reduce slice 1's values to what a card
-////    needs.
+//// - `Line.index` is unique within its section, `Row.fact` and `claim.n` are
+////   unique, `Answer.ask` is unique and `Gap.to_seq` is unique. Otherwise two
+////   cards would share a reference and the order would depend on the input.
+//// - `Said.place` is the position of `claim.message`, and a claim's or an
+////   answer's principal is not empty.
+//// - Rows are exactly the open facts that no line written by the model under
+////   "Open or untested" cites.
+//// - `newer` has no duplicates (see `Input.newer`).
 
-import gleam/dict.{type Dict}
-import gleam/int
-import gleam/list
 import gleam/option.{type Option}
-import gleam/order
-import gleam/result
 import session_view/insight/brief.{type Covers, type Section}
 import session_view/insight/fact
-import session_view/insight/progress
 import session_view/insight/state
 
 /// Where a card sits in the session: the store sequence of the newest record
@@ -54,34 +37,10 @@ pub type Position {
   Position(seq: Int, at: Int)
 }
 
-/// One record a card cites, as the store holds it.
-pub type Stamp {
-  Stamp(
-    entry: String,
-    seq: Int,
-    at: Int,
-    /// Who wrote the record. The cards do not read it. It is here so that the
-    /// daemon's reads of a card's sources use the same table.
-    by: fact.Author,
-  )
-}
-
-/// Cited records that have no stamp. The list is empty when the card cites
-/// nothing at all.
-pub type Missing {
-  Missing(entries: List(String))
-}
-
-/// Why a derived fact has no row.
-pub type RowError {
-  /// The fact is not a blocker or caveat, or something closed it.
-  NotAnOpenProblem
-
-  /// A record it cites has no stamp.
-  Unplaced(Missing)
-
-  /// The fact that reopened it is not among the facts given.
-  NoSuchFact(n: Int)
+/// A principal's stored id, which is never empty. Only a principal decides who
+/// a message is from. A name is for drawing and never decides anything.
+pub opaque type Principal {
+  Principal(id: String)
 }
 
 /// Whether a fact is an open blocker or caveat.
@@ -102,7 +61,9 @@ pub type Currency {
   ChangedSince
 }
 
-/// One checked line of the model's brief.
+/// One checked line of the model's brief. Only a line the model wrote is a
+/// `Line`. The rows that code added to the stored brief are rebuilt from the
+/// current facts as `Row`s.
 pub type Line {
   Line(
     section: Section,
@@ -110,9 +71,9 @@ pub type Line {
     /// order by this number, so the order of the list does not matter.
     index: Int,
     text: String,
-    /// The facts the line cites, reduced. An empty list means that the facts
-    /// are not known, and the line is named by its section.
+    /// The facts the line cites that are on the lineage, as they stand now.
     cites: List(Cite),
+    /// The newest record any cited fact's story reaches (`assemble`).
     place: Position,
     currency: Currency,
   )
@@ -148,19 +109,20 @@ pub type Settlement {
   SettlementCorrected(by: Int, corrected_by: Int)
 }
 
-/// An open blocker or caveat that no line under "Open or untested" cites.
+/// An open blocker or caveat that no line under "Open or untested" stands in
+/// for.
 pub type Row {
   Row(
     /// The fact's number.
     fact: Int,
     problem: Problem,
     /// The model's words, or the author of a record whose words were withheld.
+    /// An author is a name for display, and an app must never draw it as "you".
     says: fact.Says,
     /// Words copied from a cited record.
     quote: String,
     settlement: Settlement,
-    /// The newest cited record. A reopened problem also takes the position of
-    /// the fact that reopened it, so it is new again.
+    /// The newest record the fact's story reaches (`assemble`).
     place: Position,
   )
 }
@@ -175,9 +137,9 @@ pub type Answer {
   Answer(
     /// The ask's id.
     ask: String,
-    /// The principal that answered. Principals decide, and the name is only
-    /// for display.
+    /// The principal that answered. It is never empty.
     principal: String,
+    /// The name drawn for the principal.
     name: String,
     /// The ask's questions, together.
     question: String,
@@ -208,183 +170,36 @@ pub type Input {
     answers: List(Answer),
     gaps: List(Gap),
     harness: state.Counts,
-    /// The numbers of the facts newer than the brief.
+    /// The numbers of the facts that no card shows and that came after the
+    /// brief, without duplicates. With a brief, a fact is in it when its number
+    /// is above the brief's `through` and it has no `Row`. With no brief, every
+    /// fact that has no `Row` is in it, since nothing has summarized any of
+    /// them yet.
     newer: List(Int),
   )
 }
 
-/// The cited records, by entry id.
+/// A principal from its stored id, or nothing for an empty id.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert input.stamps([]) == dict.new()
+/// assert input.principal("") == Error(Nil)
 /// ```
-pub fn stamps(found: List(Stamp)) -> Dict(String, Stamp) {
-  list.fold(found, dict.new(), fn(table, one) {
-    dict.insert(table, one.entry, one)
-  })
+pub fn principal(id: String) -> Result(Principal, Nil) {
+  case id {
+    "" -> Error(Nil)
+    _ -> Ok(Principal(id))
+  }
 }
 
-/// The position of a card that cites these records: the newest of them, by
-/// sequence, with that record's time. A record with no stamp makes the whole
-/// answer an error, because the newest cited record could be the missing one.
+/// The stored id of a principal.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert input.place_of(["e1"], dict.new()) == Error(input.Missing(["e1"]))
+/// assert input.principal("p1") |> result.map(input.principal_id) == Ok("p1")
 /// ```
-pub fn place_of(
-  cites: List(String),
-  table: Dict(String, Stamp),
-) -> Result(Position, Missing) {
-  let looked = list.map(cites, fn(entry) { #(entry, dict.get(table, entry)) })
-  let missing =
-    list.filter_map(looked, fn(one) {
-      case one.1 {
-        Error(Nil) -> Ok(one.0)
-        Ok(_) -> Error(Nil)
-      }
-    })
-  let stamped = list.filter_map(looked, fn(one) { one.1 })
-
-  // Nothing cited, or something missing, gives no position.
-  case missing, stamped {
-    [], [first, ..rest] ->
-      Ok(
-        list.fold(rest, Position(first.seq, first.at), fn(newest, one) {
-          newer(newest, Position(one.seq, one.at))
-        }),
-      )
-    _, _ -> Error(Missing(missing))
-  }
-}
-
-/// The later of two positions, by sequence. On a tie the first stands.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert input.newer(input.Position(1, 5), input.Position(2, 3)) == input.Position(2, 3)
-/// ```
-pub fn newer(a: Position, b: Position) -> Position {
-  case int.compare(a.seq, b.seq) {
-    order.Lt -> b
-    order.Eq | order.Gt -> a
-  }
-}
-
-/// What a line needs of a derived fact it cites.
-///
-/// ## Examples
-///
-/// ```gleam
-/// let fact = fact.Fact(1, fact.Blocker, fact.Withheld(fact.ByAgent), fact.FromClaim, ["e1"], "q", [], 0)
-/// assert input.cite(state.Derived(fact, state.Current)) == input.Cite(fact.Blocker, input.StillOpen)
-/// ```
-pub fn cite(derived: state.Derived) -> Cite {
-  // A fact is open when it is a live blocker or caveat.
-  let openness = case state.is_open(derived) {
-    True -> StillOpen
-    False -> NotOpen
-  }
-
-  Cite(derived.fact.kind, openness)
-}
-
-/// The row for one open blocker or caveat. `facts` holds every fact on the
-/// lineage by number, so a reopened row can take the position of the fact that
-/// reopened it and be new again.
-///
-/// ## Examples
-///
-/// ```gleam
-/// let fact = fact.Fact(1, fact.Milestone, fact.Withheld(fact.ByAgent), fact.FromClaim, ["e1"], "q", [], 0)
-/// let got = input.row_of(state.Derived(fact, state.Current), dict.new(), dict.new())
-/// assert got == Error(input.NotAnOpenProblem)
-/// ```
-pub fn row_of(
-  derived: state.Derived,
-  facts: Dict(Int, fact.Fact),
-  table: Dict(String, Stamp),
-) -> Result(Row, RowError) {
-  let one = derived.fact
-
-  // Only a blocker or a caveat can be an open problem.
-  let problem = case one.kind {
-    fact.Blocker -> Ok(OpenBlocker)
-    fact.Caveat -> Ok(OpenCaveat)
-    fact.Decision | fact.Milestone | fact.Event | fact.Progress -> Error(Nil)
-  }
-
-  // Closed facts and kinds that cannot be open have no row.
-  case problem, state.is_open(derived) {
-    Ok(which), True -> row_standing(derived, which, facts, table)
-    _, _ -> Error(NotAnOpenProblem)
-  }
-}
-
-/// Builds the row once the fact is known to be an open blocker or caveat.
-fn row_standing(
-  derived: state.Derived,
-  problem: Problem,
-  facts: Dict(Int, fact.Fact),
-  table: Dict(String, Stamp),
-) -> Result(Row, RowError) {
-  let one = derived.fact
-  let own = place_of(one.cites, table) |> result.map_error(Unplaced)
-
-  // The standing says what else the row must name, and whose position it takes.
-  use #(settlement, place) <- result.try(case derived.standing {
-    state.Reopened(by:, corrected_by:, ..) ->
-      reopened(own, by, corrected_by, facts, table)
-    state.ClaimedClosed(by:, ..) ->
-      result.map(own, fn(at) { #(AgentSaysSettled(by), at) })
-    state.Current | state.Closed(..) ->
-      result.map(own, fn(at) { #(Unsettled, at) })
-  })
-
-  Ok(Row(one.n, problem, one.says, one.quote, settlement, place))
-}
-
-/// A reopened row takes the newer of its own position and its corrector's.
-fn reopened(
-  own: Result(Position, RowError),
-  by: Int,
-  corrected_by: Int,
-  facts: Dict(Int, fact.Fact),
-  table: Dict(String, Stamp),
-) -> Result(#(Settlement, Position), RowError) {
-  use mine <- result.try(own)
-
-  // The fact that reopened it must be among the facts given.
-  use corrector <- result.try(case dict.get(facts, corrected_by) {
-    Ok(found) -> Ok(found)
-    Error(Nil) -> Error(NoSuchFact(corrected_by))
-  })
-
-  use theirs <- result.try(
-    place_of(corrector.cites, table) |> result.map_error(Unplaced),
-  )
-
-  Ok(#(SettlementCorrected(by, corrected_by), newer(mine, theirs)))
-}
-
-/// The position of a gap, from its last record. When that record has no stamp
-/// the gap's own sequence and the time of the failed second answer stand in:
-/// the sequence is exact, and the time is not earlier than the record's.
-///
-/// ## Examples
-///
-/// ```gleam
-/// let gap = progress.Gap(1, 9, "e9", 50)
-/// assert input.gap_of(gap, dict.new()) == input.Gap(1, 9, input.Position(9, 50))
-/// ```
-pub fn gap_of(gap: progress.Gap, table: Dict(String, Stamp)) -> Gap {
-  // The sequence comes from the gap and the time from the stamp when there is one.
-  case dict.get(table, gap.through) {
-    Ok(stamp) -> Gap(gap.from_seq, gap.to_seq, Position(stamp.seq, stamp.at))
-    Error(Nil) -> Gap(gap.from_seq, gap.to_seq, Position(gap.to_seq, gap.at))
-  }
+pub fn principal_id(one: Principal) -> String {
+  one.id
 }

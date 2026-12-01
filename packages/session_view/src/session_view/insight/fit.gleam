@@ -31,6 +31,14 @@
 //// card is then counted as left out: this module never delivers a card that
 //// does not fit.
 ////
+//// The clip covers the texts that are long: a line, a quote, a proposal, a
+//// question and an answer. It does not cover the ids and names (a principal's
+//// id, a drawn name, an ask's id, an entry id). The size of a card therefore
+//// rests on those being short, which slice 1 and the daemon's rules for a
+//// principal's id (at most 128 bytes) and a name keep true. A card that a large
+//// name made too big for the whole row is left out and counted, like any other,
+//// so nothing is hidden.
+////
 //// ## What this module does not decide
 ////
 //// `mark_to`, the point a reader's press may cover, belongs to the protocol
@@ -203,10 +211,10 @@ fn class_of(one: Card) -> Int {
     card.Tally(..) -> 0
     card.Dated(content: card.WaitingCard(..), ..) -> 3
     card.Dated(age:, ..) ->
-      case card.is_pressing(one), age {
-        True, _ -> 2
-        False, card.Before -> 0
-        False, card.New | False, card.Unmarked -> 1
+      case card.pressing(one), age {
+        card.OpenProblem, _ | card.UnreadStretch, _ -> 2
+        card.Calm, card.Before -> 0
+        card.Calm, card.New | card.Calm, card.Unmarked -> 1
       }
   }
 }
@@ -225,15 +233,15 @@ fn omitted(left_out: List(Card)) -> List(Omitted) {
     let here = card.group(one)
 
     // An open blocker or caveat is a problem.
-    let problems = case card.is_problem(one) {
-      True -> 1
-      False -> 0
+    let problems = case card.pressing(one) {
+      card.OpenProblem -> 1
+      card.UnreadStretch | card.Calm -> 0
     }
 
     // A gap is counted on its own, since it is not a problem.
-    let gaps = case one {
-      card.Dated(content: card.GapCard(..), ..) -> 1
-      card.Dated(..) | card.Tally(..) -> 0
+    let gaps = case card.pressing(one) {
+      card.UnreadStretch -> 1
+      card.OpenProblem | card.Calm -> 0
     }
 
     // A card of the same group as the last one joins its count.
