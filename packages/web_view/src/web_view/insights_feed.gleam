@@ -338,7 +338,7 @@ pub fn checked_id(words: String, most: Int) -> Result(String, Nil) {
     list.map(string.to_utf_codepoints(words), string.utf_codepoint_to_int)
 
   // An id is not empty, not too long and made only of safe characters.
-  case points != [] && list.length(points) <= most && list.all(points, safe) {
+  case points != [] && list.drop(points, most) == [] && list.all(points, safe) {
     True -> Ok(words)
     False -> Error(Nil)
   }

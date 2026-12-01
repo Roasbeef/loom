@@ -35,6 +35,12 @@
 //// caught up yet" and never 0, and a count that was missing or damaged says "New
 //// count not known". A session that insights do not cover is never "Nothing
 //// new".
+////
+//// Three small steps are named here because each is a rule of its own:
+//// `known_count` turns a count of zero into "not known" while a new card may be
+//// missing, `row_cards` says whether a row that kept no cards but left some out
+//// has cards, and `people_key` is the key of a group of people from its place
+//// among them.
 
 import gleam/bool
 import gleam/int
@@ -388,6 +394,7 @@ fn facts_of(context: Context, session: String) -> Facts {
     [_, _, ..] -> RepeatedHead
     [_] | [] -> OneHead
   }
+
   let unsent = unsent_of(row)
 
   Facts(
@@ -507,6 +514,8 @@ fn count_of(
 ) -> NewCount {
   use <- bool.guard(status == insights_feed.NotRead, Unmarked)
 
+  // Without a mark there is no count. With one, a repeated head or a missing head
+  // gives no known count, and a single head gives its own count or the row's.
   case mark, head, heads {
     None, _, _ -> Unmarked
     Some(_), _, RepeatedHead | Some(_), None, OneHead -> Uncounted
@@ -1561,7 +1570,15 @@ fn ordered_keys(present: List(GroupKey)) -> List(GroupKey) {
       list.filter(present, fn(key) {
         case key {
           KeyTheirs(_) -> True
-          _ -> False
+          KeyWaiting
+          | KeyWhere
+          | KeyResults
+          | KeyChoices
+          | KeyChanges
+          | KeyMine
+          | KeyUnknownPerson
+          | KeyCounted
+          | KeyOther -> False
         }
       }),
     )
@@ -1658,6 +1675,8 @@ pub fn group_keys(blocks: List(Block)) -> List(String) {
     list.fold(blocks, #(0, []), fn(state, block) {
       let #(people, kept) = state
 
+      // A group of people is keyed by its place among them, and any other group
+      // by its fixed word.
       case block.key {
         KeyMine | KeyTheirs(_) | KeyUnknownPerson -> #(people + 1, [
           people_key(people),
@@ -2032,6 +2051,7 @@ fn nothing_reason(facts: Facts, reason: Reason) -> Reason {
 /// assert rule.cannot_mark_words(rule.plan(empty_context)) == "No sessions are listed, so none can be marked caught up."
 /// ```
 pub fn cannot_mark_words(plan: Plan) -> String {
+  // With no session at all there are no reasons to list, and the line says so.
   case plan.cards, plan.others {
     [], [] -> "No sessions are listed, so none can be marked caught up."
     _, _ -> {

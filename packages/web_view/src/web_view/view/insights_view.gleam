@@ -9,7 +9,9 @@
 //// pure function of the page, that state and one message. It sends nothing: it
 //// returns a typed `Event` for what must leave the page, and nothing is stored
 //// here. The host answers each mark event once with `SaveAnswered`. The page has
-//// no control and no handler that sends that message.
+//// no control and no handler that sends that message. The tag at the start of
+//// one of Loom's own Open now lines is `record_tag`, in the colour of the same tag
+//// on a card.
 ////
 //// ## Flow
 ////
@@ -622,11 +624,15 @@ fn answered(
   key: rule.CardKey,
   answer: Answer,
 ) -> #(State, Option(Event)) {
+  // An answer for a card with no save waiting changes nothing. Any other answer
+  // removes that card's save.
   case controls_work(state, key) {
     True -> #(state, None)
     False -> {
       let marks = dict.delete(state.marks, key)
 
+      // A save that worked leaves the data's mark to be drawn. One that failed
+      // also leaves the words that say so, until the next press.
       case answer {
         Saved -> #(State(..state, marks:), None)
         Failed -> #(
@@ -883,6 +889,7 @@ pub type OpenNowWords {
 /// assert insights_view.open_now_words(insights_view.NowOff, insights_view.AllSessions, 9).visible == "Open now"
 /// ```
 pub fn open_now_words(now: Now, filter: Filter, lines: Int) -> OpenNowWords {
+  // One line is singular, and any other number is plural.
   let how_many = case lines {
     1 -> "Open now, 1 line"
     _ -> "Open now, " <> int.to_string(lines) <> " lines"
@@ -1115,6 +1122,8 @@ fn filter(plan: rule.Plan, state: State) -> Element(Message) {
 fn menu_decoder(plan: rule.Plan) -> decode.Decoder(Message) {
   use value <- decode.subfield(["target", "value"], decode.string)
 
+  // A value the page has a choice for becomes that choice, and any other is not
+  // an event.
   case menu_choice(plan, value) {
     Some(filter) -> decode.success(FilterChosen(filter))
     None -> decode.failure(NowToggled, "a menu value the page does not have")
