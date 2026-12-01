@@ -177,6 +177,9 @@ pub fn a_brief_covers_a_point_only_while_it_is_on_the_lineage_test() {
       open: [],
       changes: [],
       covers: None,
+      number: 1,
+      model: "m",
+      since: [],
     )
   let covered = brief.covering(one, brief.Covers("e9", 9, 5))
 

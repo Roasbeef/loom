@@ -25,6 +25,8 @@
 ////    the only code that looks inside a JSON value.
 
 import core/json.{type JsonValue}
+import gleam/bit_array
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -643,6 +645,16 @@ pub fn brief_to_json(one: Brief) -> JsonValue {
         ])
       None -> json.Null
     }),
+    #("number", json.Int(one.number)),
+    #("model", json.String(one.model)),
+    #(
+      "since",
+      json.Array(
+        list.map(one.since, fn(pair) {
+          json.Array([json.Int(pair.0), json.Int(pair.1)])
+        }),
+      ),
+    ),
   ])
 }
 
@@ -663,17 +675,57 @@ pub fn brief_of_json(value: JsonValue) -> Result(Brief, Refusal) {
   use open <- result.try(list_at(fields, "open", line_of_json))
   use changes <- result.try(list_at(fields, "changes", line_of_json))
   use covers <- result.try(covers_at(fields))
+  use number <- result.try(count_at(fields, "number"))
+  use model <- result.try(text_at(fields, "model"))
+  use since <- result.try(list_at(fields, "since", since_pair_of_json))
 
-  Ok(brief.Brief(
-    at:,
-    through:,
-    where:,
-    decisions:,
-    results:,
-    open:,
-    changes:,
-    covers:,
-  ))
+  let stored =
+    brief.Brief(
+      at:,
+      through:,
+      where:,
+      decisions:,
+      results:,
+      open:,
+      changes:,
+      covers:,
+      number:,
+      model:,
+      since:,
+    )
+
+  // A stored brief was stamped: it has a number, a model and a `since` map that
+  // names exactly the facts its model lines cite, each from a brief that exists.
+  case brief_is_stamped(stored) {
+    True -> Ok(stored)
+    False -> Error(Wrong("since"))
+  }
+}
+
+/// Reads one `[fact, brief number]` pair.
+fn since_pair_of_json(value: JsonValue) -> Result(#(Int, Int), Refusal) {
+  case value {
+    json.Array([json.Int(fact), json.Int(first)]) if fact >= 1 && first >= 1 ->
+      Ok(#(fact, first))
+    _ -> Error(Wrong("since"))
+  }
+}
+
+/// Whether a decoded brief holds what `brief.stamp` sets: a number of 1 or more,
+/// a model of 1 to 128 bytes, and a `since` map of at most 384 pairs, sorted and
+/// unique by fact, each value from 1 to the brief's number, whose facts are
+/// exactly those that model lines cite.
+fn brief_is_stamped(one: Brief) -> Bool {
+  let facts = list.map(one.since, fn(pair) { pair.0 })
+  let size = bit_array.byte_size(bit_array.from_string(one.model))
+
+  one.number >= 1
+  && size >= 1
+  && size <= insight.model_bytes_most
+  && list.length(one.since) <= insight.since_most
+  && facts == list.sort(list.unique(facts), int.compare)
+  && list.all(one.since, fn(pair) { pair.1 <= one.number })
+  && facts == brief.model_cites(one)
 }
 
 /// A brief as the text of its cell.

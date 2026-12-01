@@ -79,6 +79,9 @@ fn a_brief() -> brief.Brief {
     open: [row],
     changes: [],
     covers: Some(brief.Covers("e40", 40, 1_796_049_600_000)),
+    number: 3,
+    model: "glm-5.2",
+    since: [#(1, 2), #(2, 3)],
   )
 }
 
@@ -512,6 +515,9 @@ pub fn a_reopened_standing_round_trips_test() {
       open: [line],
       changes: [],
       covers: None,
+      number: 1,
+      model: "m",
+      since: [],
     )
 
   assert codec.brief_of_string(codec.brief_to_string(one)) == Ok(one)

@@ -115,3 +115,9 @@ pub const brief_output_cap = 4096
 
 /// The most tokens a limit may hold, however many grants the owner adds.
 pub const limit_ceiling = 20_000_000
+
+/// The most bytes in the name of the model that wrote a brief.
+pub const model_bytes_most = 128
+
+/// The most `since` pairs a brief stores: 12 facts a line cites, and 32 lines.
+pub const since_most = 384
