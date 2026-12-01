@@ -299,3 +299,51 @@ pub fn a_person_message_does_not_close_a_small_part_test() {
 pub fn no_lineage_gives_no_parts_test() {
   assert support.parts([]) == []
 }
+
+pub fn a_failed_report_or_notes_read_is_an_ordinary_failed_result_test() {
+  let line =
+    "The retry loop was reading the stale cursor after a rewind, again."
+  let records = [
+    support.result(1, "agent_wait", line),
+    support.error_result(2, "agent_wait", line),
+    support.error_result(3, "agent_notes", line),
+  ]
+  let rendered = support.rendered(records)
+
+  assert list.map(rendered, fn(one) { render.label_words(one.label) })
+    == [
+      "SUBAGENT REPORT",
+      "RESULT agent_wait ERROR",
+      "RESULT agent_notes ERROR",
+    ]
+  assert support.text_of(records, "e2") == line
+  assert support.text_of(records, "e3") == line
+}
+
+pub fn the_repeat_rule_touches_an_agents_prose_and_not_its_calls_test() {
+  let call =
+    record.Call(
+      "agent_note",
+      "",
+      "{\"note\":\"the retry loop was reading the stale cursor after a rewind\"}",
+    )
+  let prose = "The retry loop was reading the stale cursor after a rewind."
+  let records = [
+    support.calling(1, prose, [call]),
+    support.calling(2, prose, [call]),
+  ]
+  let second = support.text_of(records, "e2")
+
+  assert string.starts_with(second, "[repeated from record r1]\n")
+  assert string.contains(second, "CALL agent_note {\"note\":\"the retry loop")
+}
+
+pub fn a_failed_response_line_is_always_whole_test() {
+  let why =
+    "overloaded: the provider returned the same error message twice here"
+  let failure = fn(i) { support.at(i, record.Responded("", [], Some(why))) }
+  let records = [failure(1), failure(2)]
+
+  assert support.text_of(records, "e1") == support.text_of(records, "e2")
+  assert string.starts_with(support.text_of(records, "e2"), "RESPONSE FAILED ")
+}

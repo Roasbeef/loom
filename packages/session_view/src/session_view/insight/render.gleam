@@ -146,6 +146,9 @@ type Draft {
     claimable: String,
     repeats: Repeats,
     before: Option(Proposal),
+    // Lines shown after the text and never touched by the repeat rule: an
+    // agent's calls and a failed response.
+    kept: String,
   )
 }
 
@@ -329,9 +332,16 @@ fn finalize(
   part: Int,
 ) -> Rendered {
   // A record the repeat rule applies to is rewritten against what was seen before.
-  let text = case drafted.repeats {
+  let body = case drafted.repeats {
     Marked -> repeat.mark(drafted.text, fold.seen, part)
     Exempt -> drafted.text
+  }
+
+  // The kept lines follow the text, and either part may be empty.
+  let text = case body, drafted.kept {
+    _, "" -> body
+    "", kept -> kept
+    _, kept -> body <> "\n" <> kept
   }
 
   Rendered(
@@ -413,7 +423,7 @@ fn draft(
     record.Returned(tool:, text:, outcome:) ->
       returned(policy, tool, text, outcome)
     record.Compacted ->
-      Some(Draft(Harness, "context compacted", "", Exempt, None))
+      Some(Draft(Harness, "context compacted", "", Exempt, None, ""))
   }
 }
 
@@ -460,11 +470,12 @@ fn person(
         "",
         Exempt,
         agent,
+        "",
       ))
     sent.Words(words) ->
       case clip(mask.text(policy, words), 1800, 40) {
         "" -> None
-        shown -> Some(Draft(label, shown, shown, Exempt, agent))
+        shown -> Some(Draft(label, shown, shown, Exempt, agent, ""))
       }
   }
 }
@@ -498,7 +509,7 @@ fn plain(
 ) -> Option(Draft) {
   case clip(mask.text(policy, text), limit, 40) {
     "" -> None
-    shown -> Some(Draft(label, shown, "", repeats, None))
+    shown -> Some(Draft(label, shown, "", repeats, None, ""))
   }
 }
 
@@ -518,16 +529,15 @@ fn responded(
     None -> []
   }
 
-  // Prose comes first when there is any.
-  let all = case prose {
-    "" -> list.append(lines, failed)
-    _ -> [prose, ..list.append(lines, failed)]
-  }
+  // The repeat rule applies to the prose only. A call line or a failed
+  // response is always shown whole, because the same call twice is two calls.
+  let kept = list.append(lines, failed)
 
   // A response with no prose, no kept call and no failure is not rendered.
-  case all {
-    [] -> None
-    _ -> Some(Draft(Agent, string.join(all, "\n"), prose, Marked, None))
+  case prose, kept {
+    "", [] -> None
+    _, _ ->
+      Some(Draft(Agent, prose, prose, Marked, None, string.join(kept, "\n")))
   }
 }
 
@@ -603,10 +613,17 @@ fn returned(
 /// Labels a kept result. Sub-agent reports and saved notes are repeatable,
 /// because they quote what earlier records said. No other result is.
 fn result_draft(tool: String, outcome: record.Outcome, shown: String) -> Draft {
-  case tool {
-    "agent_wait" -> Draft(SubagentReport, shown, "", Marked, None)
-    "agent_notes" -> Draft(AgentNotes, shown, "", Marked, None)
-    _ -> Draft(ToolResult(tool, outcome), shown, "", Exempt, None)
+  case tool, outcome {
+    // A failed report or notes read is an ordinary failed tool result. It is
+    // never repeatable and keeps its ERROR mark.
+    _, record.Failed ->
+      Draft(ToolResult(tool, outcome), shown, "", Exempt, None, "")
+    "agent_wait", record.Succeeded ->
+      Draft(SubagentReport, shown, "", Marked, None, "")
+    "agent_notes", record.Succeeded ->
+      Draft(AgentNotes, shown, "", Marked, None, "")
+    _, record.Succeeded ->
+      Draft(ToolResult(tool, outcome), shown, "", Exempt, None, "")
   }
 }
 
