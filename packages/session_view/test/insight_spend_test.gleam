@@ -9,6 +9,7 @@
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 import qcheck
 import session_view/insight/codec
 import session_view/insight/progress.{type Spend, Spend}
@@ -497,13 +498,12 @@ const prompt_most = 16_777_216
 
 // One generated operation: the share, the size of the prompt, how the attempt
 // ends, how many tokens the provider really billed as a fraction of the
-// reservation in per mille, and the maximum output the target is configured
-// for. The prompt reaches the bound of 16 MiB from both sides, and the
-// configured output is below 1 (refused), below and above both caps, and
-// around the ceiling (refused for an estimate, accepted but capped for an
-// enforced one).
+// reservation in per mille, and `recover`, which is 0 for one in four operations:
+// after a crash such an operation asks for a reservation before the machine has
+// recovered, and must be refused as one already held. The prompt reaches the
+// bound of 16 MiB from both sides.
 type Op {
-  Op(share: Int, prompt: Int, ending: Int, per_mille: Int, configured: Int)
+  Op(share: Int, prompt: Int, ending: Int, per_mille: Int, recover: Int)
 }
 
 fn op_generator() -> qcheck.Generator(Op) {
@@ -517,16 +517,81 @@ fn op_generator() -> qcheck.Generator(Op) {
     }),
     qcheck.bounded_int(0, 7),
     qcheck.bounded_int(0, 1000),
-    qcheck.map(qcheck.bounded_int(-2, 20_020), fn(n) {
-      case n > 20_000 {
-        True -> ceiling + n - 20_010
-        False -> n
-      }
-    }),
-    fn(share, prompt, ending, per_mille, configured) {
-      Op(share, prompt, ending, per_mille, configured)
-    },
+    qcheck.bounded_int(0, 3),
+    Op,
   )
+}
+
+// A history: the maximum output the target is configured for, which is one
+// number for the session, and the operations on it. The configured output is
+// below 1 (refused), below and above both caps, and around the ceiling (refused
+// for an estimate, accepted but capped for an enforced one), and in two cases in
+// five it is 32,000, 64,000 or 128,000, which are the maximums of the models
+// that send no cap.
+type History {
+  History(configured: Int, ops: List(Op))
+}
+
+fn configured_generator() -> qcheck.Generator(Int) {
+  qcheck.from_weighted_generators(
+    #(
+      4,
+      qcheck.map(qcheck.bounded_int(-2, 20_020), fn(n) {
+        case n > 20_000 {
+          True -> ceiling + n - 20_010
+          False -> n
+        }
+      }),
+    ),
+    [
+      #(2, qcheck.constant(32_000)),
+      #(2, qcheck.constant(64_000)),
+      #(2, qcheck.constant(128_000)),
+    ],
+  )
+}
+
+fn history_generator() -> qcheck.Generator(History) {
+  qcheck.map2(
+    configured_generator(),
+    qcheck.generic_list(op_generator(), qcheck.bounded_int(0, 40)),
+    History,
+  )
+}
+
+// What a session of this basis starts with under this configured output, from
+// the design alone: the plain budgets, and for an estimate twice the configured
+// output more, refused for an output below 1, one over the ceiling where it is
+// used, and a limit that would pass the ceiling.
+fn starting(
+  basis: spend.Basis,
+  configured: Int,
+) -> Result(spend.Limits, spend.Refusal) {
+  let bad = configured < 1 || basis == spend.Estimate && configured > ceiling
+
+  case basis, bad {
+    _, True -> Error(spend.ConfiguredOutputOutOfRange(configured))
+    spend.Enforced, False -> Ok(spend.Limits(450_000, 150_000))
+    spend.Estimate, False ->
+      case 450_000 + 2 * configured > ceiling {
+        True -> Error(spend.AtCeiling)
+        False ->
+          Ok(spend.Limits(450_000 + 2 * configured, 150_000 + 2 * configured))
+      }
+  }
+}
+
+// The limits the model runs under: the starting limits, and for an output they
+// refuse, those of 128,000, so that the refusals of a request are still tested.
+fn limits_of(basis: spend.Basis, configured: Int) -> spend.Limits {
+  case starting(basis, configured) {
+    Ok(found) -> found
+    Error(_) ->
+      case starting(basis, 128_000) {
+        Ok(found) -> found
+        Error(_) -> spend.Limits(0, 0)
+      }
+  }
 }
 
 // What the design says a request with these numbers gets, worked out from the
@@ -546,36 +611,40 @@ fn cap_number(share: Int) -> Int {
   }
 }
 
-// The starting limit of a share, from the design: the plain budget, and for an
-// estimate twice the configured output of 128,000 more.
-fn limit_number(basis: spend.Basis, share: Int) -> Int {
-  case basis, share {
-    spend.Enforced, 0 -> 450_000
-    spend.Enforced, _ -> 150_000
-    spend.Estimate, 0 -> 450_000 + 2 * 128_000
-    spend.Estimate, _ -> 150_000 + 2 * 128_000
-  }
+// The limit of a share in a pair of limits.
+fn limit_in(limits: spend.Limits, share: Int) -> Int {
+  pick(#(limits.extract, limits.brief), share)
 }
 
-fn expected(world: World, basis: spend.Basis, op: Op) -> Expected {
+// What `reserve` must answer for this operation, in the order of the design: the
+// prompt's size, the configured output, a reservation past the ceiling, one
+// already held (a crash that is not yet recovered holds exactly one), and the
+// limit of the share.
+fn expected(
+  world: World,
+  basis: spend.Basis,
+  limits: spend.Limits,
+  configured: Int,
+  op: Op,
+) -> Expected {
   let output = case basis {
-    spend.Enforced -> int.min(cap_number(op.share), op.configured)
-    spend.Estimate -> op.configured
+    spend.Enforced -> int.min(cap_number(op.share), configured)
+    spend.Estimate -> configured
   }
   let tokens = op.prompt + framing + output
   let used = pick(#(world.spent.extract, world.spent.brief), op.share)
 
   case
     op.prompt < 0 || op.prompt > prompt_most,
-    op.configured < 1,
-    basis == spend.Estimate && op.configured > ceiling,
+    configured < 1 || basis == spend.Estimate && configured > ceiling,
     tokens > ceiling,
-    used + tokens > limit_number(basis, op.share)
+    world.crashed,
+    used + tokens > limit_in(limits, op.share)
   {
     True, _, _, _, _ -> Refused(spend.PromptBytesOutOfRange(op.prompt))
-    _, True, _, _, _ -> Refused(spend.ConfiguredOutputOutOfRange(op.configured))
-    _, _, True, _, _ -> Refused(spend.ConfiguredOutputOutOfRange(op.configured))
-    _, _, _, True, _ -> Refused(spend.ExceedsCeiling(tokens))
+    _, True, _, _, _ -> Refused(spend.ConfiguredOutputOutOfRange(configured))
+    _, _, True, _, _ -> Refused(spend.ExceedsCeiling(tokens))
+    _, _, _, True, _ -> Refused(spend.AlreadyReserved)
     _, _, _, _, True -> Refused(spend.OverLimit)
     _, _, _, _, False ->
       Accepted(tokens, case basis {
@@ -630,16 +699,26 @@ fn billed_for(basis: spend.Basis, reserved: Int, per_mille: Int) -> Int {
   top * per_mille / 1000
 }
 
-// The limits a session of this basis starts with, from the design's numbers
-// above. `start_limits` is checked against them in its own test, so the model
-// does not rely on it.
-fn limits_for(basis: spend.Basis) -> spend.Limits {
-  spend.Limits(limit_number(basis, 0), limit_number(basis, 1))
+// What one step did, for the census: the reservation made or refused (with the
+// share and the output it was for), how an attempt ended, and whether a
+// recovery came before the reservation that was made.
+type Event {
+  Reserved(share: Int, configured: Int, after_recovery: Bool)
+  Refusal(share: Int, why: spend.Refusal)
+  Ended(ending: Int)
 }
 
-fn step(world: World, basis: spend.Basis, op: Op) -> World {
-  // A restart after a crash recovers before anything is sent.
-  let start = case world.crashed {
+fn step(
+  world: World,
+  basis: spend.Basis,
+  limits: spend.Limits,
+  configured: Int,
+  op: Op,
+) -> #(World, List(Event)) {
+  // A restart after a crash recovers before anything is sent, except in the
+  // operations that ask before it has: those find the reservation still held.
+  let recovering = world.crashed && op.recover != 0
+  let start = case recovering {
     True -> World(..world, spent: spend.recover(world.spent), crashed: False)
     False -> world
   }
@@ -650,18 +729,18 @@ fn step(world: World, basis: spend.Basis, op: Op) -> World {
   let made =
     spend.reserve(
       start.spent,
-      limits_for(basis),
+      limits,
       share,
       cap_of(basis),
       op.prompt,
-      op.configured,
+      configured,
     )
 
-  case made, expected(start, basis, op) {
+  case made, expected(start, basis, limits, configured, op) {
     Error(why), Refused(wanted) -> {
       assert why == wanted as "the refusal is the one the numbers give"
 
-      start
+      #(start, [Refusal(op.share, why)])
     }
     Ok(held), Accepted(amount, wanted_send) -> {
       assert spend.tokens(held) == amount
@@ -676,7 +755,9 @@ fn step(world: World, basis: spend.Basis, op: Op) -> World {
           _ -> Spend(..start.spent, reserved_brief: amount)
         }
 
-      send(start, held, amount, op, basis)
+      let #(next, ended) = send(start, held, amount, op, basis)
+
+      #(next, [Reserved(op.share, configured, recovering), ..ended])
     }
     Ok(_), Refused(_) -> refused_but_made()
     Error(_), Accepted(_, _) -> made_but_refused()
@@ -684,12 +765,12 @@ fn step(world: World, basis: spend.Basis, op: Op) -> World {
 }
 
 // The code made a reservation that the numbers refuse.
-fn refused_but_made() -> World {
+fn refused_but_made() -> #(World, List(Event)) {
   panic as "a reservation was made that the numbers refuse"
 }
 
 // The code refused a reservation that the numbers allow.
-fn made_but_refused() -> World {
+fn made_but_refused() -> #(World, List(Event)) {
   panic as "a reservation was refused that the numbers allow"
 }
 
@@ -699,7 +780,7 @@ fn send(
   amount: Int,
   op: Op,
   basis: spend.Basis,
-) -> World {
+) -> #(World, List(Event)) {
   // The bill comes from the model's amount, never from `spend.tokens`.
   let actual = billed_for(basis, amount, op.per_mille)
 
@@ -744,7 +825,10 @@ fn send(
   }
 
   case crashed {
-    True -> World(spent: stored, crashed: True, billed: ledger, excess: excess)
+    True -> #(
+      World(spent: stored, crashed: True, billed: ledger, excess: excess),
+      [Ended(op.ending)],
+    )
     False -> {
       // The spend that was stored holds this reservation, so settling it is
       // always accepted. A refusal here is a failure of the test, not a turn
@@ -752,7 +836,9 @@ fn send(
       let assert Ok(settled) = spend.settle(stored, made, attempt)
         as "the stored spend holds the reservation, so it settles"
 
-      World(spent: settled, crashed: False, billed: ledger, excess: excess)
+      #(World(spent: settled, crashed: False, billed: ledger, excess: excess), [
+        Ended(op.ending),
+      ])
     }
   }
 }
@@ -764,13 +850,57 @@ fn held_total(spent: Spend, share: Int) -> Int {
   }
 }
 
-fn run(ops: List(Op), basis: spend.Basis) -> Nil {
-  let _ =
+// The starting limits of the history's session, checked against the design: the
+// same limits, or the refusal the numbers give, and, where they are refused with
+// an output out of range, the same refusal `reserve` gives for that output.
+fn check_starting(basis: spend.Basis, configured: Int) -> Nil {
+  let cap = cap_of(basis)
+
+  assert spend.start_limits(cap, configured) == starting(basis, configured)
+    as "start_limits is what the design says"
+
+  case starting(basis, configured) {
+    Ok(found) -> {
+      // Whatever limits are accepted, a request with no prompt fits in each
+      // share under them.
+      list.each([spend.Extraction, spend.Briefs], fn(share) {
+        assert case
+          spend.reserve(progress.no_spend, found, share, cap, 0, configured)
+        {
+          Ok(_) -> True
+          Error(_) -> False
+        }
+          as "limits that start_limits accepts can hold one request"
+      })
+    }
+    Error(spend.ConfiguredOutputOutOfRange(bad)) -> {
+      assert spend.reserve(
+          progress.no_spend,
+          limits_of(basis, 128_000),
+          spend.Extraction,
+          cap,
+          0,
+          configured,
+        )
+        == Error(spend.ConfiguredOutputOutOfRange(bad))
+        as "reserve refuses the outputs start_limits refuses as out of range"
+    }
+    Error(_) -> Nil
+  }
+}
+
+// Runs a history and answers what happened, step by step.
+fn run(history: History, basis: spend.Basis) -> List(Event) {
+  check_starting(basis, history.configured)
+
+  let limits = limits_of(basis, history.configured)
+  let #(_, events) =
     list.fold(
-      ops,
-      World(progress.no_spend, False, #(0, 0), #(0, 0)),
-      fn(world, op) {
-        let next = step(world, basis, op)
+      history.ops,
+      #(World(progress.no_spend, False, #(0, 0), #(0, 0)), []),
+      fn(so_far, op) {
+        let #(world, seen) = so_far
+        let #(next, events) = step(world, basis, limits, history.configured, op)
 
         // The other share never moves for an attempt in this one.
         let other = 1 - op.share
@@ -789,37 +919,180 @@ fn run(ops: List(Op), basis: spend.Basis) -> Nil {
             >= pick(next.billed, share)
         })
 
-        next
+        #(next, list.append(seen, events))
       },
     )
 
-  Nil
+  events
+}
+
+fn config_for(extra: Int) -> qcheck.Config {
+  qcheck.default_config()
+  |> qcheck.with_test_count(400)
+  |> qcheck.with_seed(qcheck.seed(seed + extra))
 }
 
 pub fn the_budget_is_never_undercounted_where_a_cap_is_enforced_test() {
-  let config =
-    qcheck.default_config()
-    |> qcheck.with_test_count(400)
-    |> qcheck.with_seed(qcheck.seed(seed))
+  qcheck.run(config_for(0), history_generator(), fn(history) {
+    let _ = run(history, spend.Enforced)
 
-  qcheck.run(
-    config,
-    qcheck.generic_list(op_generator(), qcheck.bounded_int(0, 40)),
-    fn(ops) { run(ops, spend.Enforced) },
-  )
+    Nil
+  })
 }
 
 pub fn an_estimate_undercounts_only_by_what_exceeded_its_reservation_test() {
-  let config =
-    qcheck.default_config()
-    |> qcheck.with_test_count(400)
-    |> qcheck.with_seed(qcheck.seed(seed + 1))
+  qcheck.run(config_for(1), history_generator(), fn(history) {
+    let _ = run(history, spend.Estimate)
 
-  qcheck.run(
-    config,
-    qcheck.generic_list(op_generator(), qcheck.bounded_int(0, 40)),
-    fn(ops) { run(ops, spend.Estimate) },
+    Nil
+  })
+}
+
+// ---------------------------------------------------------------------------
+// The census: what the histories above reach
+// ---------------------------------------------------------------------------
+
+// A model test that never reaches a case proves nothing about it, so these
+// count, over the same generator, seeds and number of histories, what the model
+// ran through: an over-limit refusal and a reservation in each share, every kind
+// of ending, a reservation made after a crash and its recovery, each reason a
+// reservation is refused, and, for an estimate, 32,000, 64,000 and 128,000. Each
+// count must be above zero.
+type Census {
+  Census(
+    over_limit: #(Int, Int),
+    reserved: #(Int, Int),
+    endings: List(Int),
+    after_recovery: Int,
+    reasons: List(Int),
+    estimates: List(Int),
+    both_shares: Int,
   )
+}
+
+// The integers from 0 up to `count`, not including it.
+fn kinds(count: Int) -> List(Int) {
+  list.index_map(list.repeat(Nil, count), fn(_, i) { i })
+}
+
+// The reasons a reservation is refused, in the order the census lists them.
+fn reason_index(why: spend.Refusal) -> Int {
+  case why {
+    spend.PromptBytesOutOfRange(_) -> 0
+    spend.ConfiguredOutputOutOfRange(_) -> 1
+    spend.ExceedsCeiling(_) -> 2
+    spend.AlreadyReserved -> 3
+    spend.OverLimit -> 4
+    spend.NotHeld | spend.AtCeiling -> 5
+  }
+}
+
+fn counted(histories: List(History), basis: spend.Basis) -> Census {
+  let seen =
+    list.map(histories, fn(history) {
+      #(history.configured, run(history, basis))
+    })
+  let events = list.flat_map(seen, fn(one) { one.1 })
+  let count = fn(keep: fn(Event) -> Bool) {
+    list.length(list.filter(events, keep))
+  }
+  let reserved_in = fn(share) {
+    count(fn(event) {
+      case event {
+        Reserved(s, _, _) -> s == share
+        _ -> False
+      }
+    })
+  }
+  let over_in = fn(share) {
+    count(fn(event) {
+      case event {
+        Refusal(s, spend.OverLimit) -> s == share
+        _ -> False
+      }
+    })
+  }
+  let histories_where = fn(keep: fn(List(Event)) -> Bool) {
+    list.length(list.filter(seen, fn(one) { keep(one.1) }))
+  }
+  let reserved_at = fn(configured) {
+    histories_where(fn(run_of) {
+      list.any(run_of, fn(event) {
+        case event {
+          Reserved(_, c, _) -> c == configured
+          _ -> False
+        }
+      })
+    })
+  }
+
+  Census(
+    over_limit: #(over_in(0), over_in(1)),
+    reserved: #(reserved_in(0), reserved_in(1)),
+    endings: list.map(kinds(8), fn(kind) {
+      count(fn(event) { event == Ended(kind) })
+    }),
+    after_recovery: count(fn(event) {
+      case event {
+        Reserved(_, _, after) -> after
+        _ -> False
+      }
+    }),
+    reasons: list.map(kinds(5), fn(reason) {
+      count(fn(event) {
+        case event {
+          Refusal(_, why) -> reason_index(why) == reason
+          _ -> False
+        }
+      })
+    }),
+    estimates: [reserved_at(32_000), reserved_at(64_000), reserved_at(128_000)],
+    both_shares: histories_where(fn(run_of) {
+      list.any(run_of, fn(event) {
+        case event {
+          Reserved(0, _, _) -> True
+          _ -> False
+        }
+      })
+      && list.any(run_of, fn(event) {
+        case event {
+          Reserved(1, _, _) -> True
+          _ -> False
+        }
+      })
+    }),
+  )
+}
+
+fn census_of(basis: spend.Basis, extra: Int) -> Census {
+  let #(histories, _) =
+    qcheck.generate(history_generator(), 400, qcheck.seed(seed + extra))
+
+  counted(histories, basis)
+}
+
+fn reached(census: Census) -> Bool {
+  census.over_limit.0 > 0
+  && census.over_limit.1 > 0
+  && census.reserved.0 > 0
+  && census.reserved.1 > 0
+  && list.all(census.endings, fn(n) { n > 0 })
+  && census.after_recovery > 0
+  && list.all(census.reasons, fn(n) { n > 0 })
+  && census.both_shares > 0
+}
+
+pub fn the_enforced_histories_reach_every_case_test() {
+  let census = census_of(spend.Enforced, 0)
+
+  assert reached(census) as string.inspect(census)
+}
+
+pub fn the_estimate_histories_reach_every_case_test() {
+  let census = census_of(spend.Estimate, 1)
+
+  assert reached(census) as string.inspect(census)
+  assert list.all(census.estimates, fn(n) { n > 0 }) as string.inspect(census)
 }
 
 // A share is only sent under a reservation: with any spend that holds one,
