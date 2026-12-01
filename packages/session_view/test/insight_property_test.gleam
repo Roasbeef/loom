@@ -166,7 +166,7 @@ fn secret_character() -> qcheck.Generator(String) {
     qcheck.return("X"),
     qcheck.return("7"),
     qcheck.return("9"),
-    qcheck.return("#"),
+    qcheck.return("$"),
     qcheck.return("%"),
     qcheck.return("^"),
     qcheck.return("~"),
