@@ -29,6 +29,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/order
 import gleam/string
+import session_view/insight
 import session_view/insight/fact
 import session_view/insight/mask
 import session_view/insight/render.{type Part}
@@ -122,6 +123,8 @@ pub fn extraction(
 
   extraction_instructions
   <> "\n"
+  <> part_limit_rule()
+  <> "\n"
   <> evidence_rule
   <> "\n"
   <> shared_rules
@@ -151,6 +154,24 @@ fn earlier_line(one: Derived, policy: mask.Sending) -> String {
       <> mask.text(mask.policy_of(policy), one.fact.quote)
       <> "\""
   }
+}
+
+/// The rule that tells the model how much one part may add. Validation keeps the
+/// first 60 facts and 30 claims of an answer and counts the rest unread, so the
+/// model is told the limit and which to write first. Its numbers are the limits
+/// themselves, so the sentence and the check cannot differ.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // "- Save at most 60 facts and 30 claims from this part. ..."
+/// ```
+pub fn part_limit_rule() -> String {
+  "- Save at most "
+  <> int.to_string(insight.part_facts_most)
+  <> " facts and "
+  <> int.to_string(insight.part_claims_most)
+  <> " claims from this part. If there are more, write the blockers and caveats first, because anything after the limit is dropped unread."
 }
 
 /// The brief request. Only facts whose words were kept are shown, with their

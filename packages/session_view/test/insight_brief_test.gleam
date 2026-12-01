@@ -6,6 +6,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import insight_support as support
+import session_view/insight
 import session_view/insight/answer.{LineItem}
 import session_view/insight/brief
 import session_view/insight/fact.{type Fact}
@@ -299,6 +300,27 @@ pub fn the_extraction_request_carries_earlier_facts_and_the_records_test() {
   assert string.contains(
     text,
     "a saved note can be older than the record that carries it",
+  )
+}
+
+// The model is told how much a part may add, in the limits' own numbers, and
+// which to write first, because validation keeps the first 60 facts and 30
+// claims and counts the rest unread.
+pub fn the_extraction_request_states_the_limit_of_a_part_test() {
+  let part = render.Part(0, [], 0, render.Trailing)
+  let text = prompt.extraction(part, [], support.sending())
+
+  assert string.contains(
+    text,
+    "- Save at most 60 facts and 30 claims from this part. If there are more, write the blockers and caveats first, because anything after the limit is dropped unread.",
+  )
+  // The sentence's numbers are the limits that validation holds.
+  assert insight.part_facts_most == 60
+  assert insight.part_claims_most == 30
+  // The brief request is not told it.
+  assert !string.contains(
+    prompt.brief([], 14, support.sending()),
+    "Save at most",
   )
 }
 
