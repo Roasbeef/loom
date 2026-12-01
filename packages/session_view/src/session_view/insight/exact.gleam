@@ -179,11 +179,11 @@ fn matching(distinct: List(String)) -> Result(Exact, Refusal) {
 /// command's output loses one trailing newline (`client/secrets`), so a value
 /// still has whitespace around it only when the command printed two newlines or
 /// a space, or the value is an environment variable's that has it. There are
-/// three reasons the untrimmed pattern stays, and each is a test in
-/// `insight_exact_test`:
+/// three reasons the untrimmed pattern stays. The first two are tested in
+/// `insight_exact_test` and the third in `insight_exact_limits_test`:
 ///
-/// - Whitespace at the start. In base64 a space before `abcdefghij` shares its
-///   first character with the `a`: ` abcdefghij` is `IGFiY2RlZmdoaWo`, and the
+/// - Whitespace at the start. In base64 a space before `abcdefghij` shares the
+///   second character with the `a`: ` abcdefghij` is `IGFiY2RlZmdoaWo`, and the
 ///   `G` is two bits of the space and four of the `a`. The trimmed pattern leaves
 ///   `IG` (`a_space_before_a_value_is_removed_with_the_untrimmed_pattern_test`).
 /// - A space at the end, with text after it. `abcdefghij xyz` is

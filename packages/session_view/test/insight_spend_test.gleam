@@ -949,10 +949,13 @@ pub fn an_estimate_undercounts_only_by_what_exceeded_its_reservation_test() {
   })
 }
 
-// The same operations on a configured output that is refused: in equal parts
-// from -2 up to 0, which is below 1, and from nine below the ceiling to ten
-// above it, which an estimate refuses as over the ceiling or as past it. The
-// first generator draws such an output about once in a thousand histories.
+// The same operations, with a configured output drawn in equal parts from -2 to
+// 0 and from nine below the ceiling to ten above it. Both bases refuse an output
+// below 1. An estimate refuses one above the ceiling as out of range, and one
+// from nine below the ceiling up to it because the prompt and framing take the
+// reservation over the ceiling. Where a cap is sent, an output near the ceiling
+// is not refused for its size. The first generator draws an output from these
+// two ranges about once in 2,200 histories.
 fn refused_history_generator() -> qcheck.Generator(History) {
   qcheck.map2(
     qcheck.from_weighted_generators(#(1, qcheck.bounded_int(-2, 0)), [

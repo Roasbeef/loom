@@ -565,8 +565,8 @@ pub fn a_newline_has_zero_high_bits_so_the_trimmed_end_form_removes_the_g_too_te
     == filler <> "[secret]p4eXp3" <> filler
 }
 
-// A space at the start of a value is two bits and four bits of the characters
-// around it in base64, and the trimmed value cannot remove them. ` abcdefghij`
+// A space at the start of a value shares a base64 character with the value's
+// first letter, and the trimmed value cannot remove it. ` abcdefghij`
 // is `IGFiY2RlZmdoaWo`: the `G` is the low two bits of the space and the high
 // four bits of the `a`. The value with its space removes all of it, and the
 // trimmed value alone leaves `IG`.
