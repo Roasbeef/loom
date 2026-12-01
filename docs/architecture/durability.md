@@ -395,9 +395,18 @@ and decoding in the reader, outside the registry's turn. Its rules:
   session id inherits nothing and a failed move removes nothing. "Delete
   insights" calls `insights.erase`, which writes the `off` stub of the new
   generation and removes every reader's marks together.
-- Every read takes a `Held`, which is built from the `access.Authority` the
-  access check returned. The module decides no access itself; the type makes the
-  caller ask who may see a session before it reads one.
+- A value the table would refuse (a model name outside 1 to 128 bytes, a
+  generation outside 0 to 2,147,483,647, a negative sequence, a card id outside
+  1 to 64 bytes) is named and refused before any SQL, so a bad copy cannot leave
+  the old row looking current without the machine knowing. The machine answers
+  `Invalid` by writing a copy with status `failed`.
+- A caught-up mark stores the time of the record at its sequence: the copy's own
+  time when the sequence is the one the copy covers, the old mark's time when
+  its sequence is kept, and otherwise the time the reply gave. It is never a
+  clock reading.
+- Reads take a `session_id` and a `reader_id` and read exactly that reader's
+  rows. The module checks no access: the caller decides who may see a session,
+  as everywhere in the catalogue, and does it before it reads.
 
 ### The segmented branch index
 
