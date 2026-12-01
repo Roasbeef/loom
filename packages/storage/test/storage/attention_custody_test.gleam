@@ -794,7 +794,36 @@ fn slot_gen() -> qcheck.Generator(Int) {
   qcheck.bounded_int(from: 0, to: 2)
 }
 
-fn command(_model: Model) -> qcheck.Generator(Command) {
+// The first nine entries draw a slot and a command without looking at the
+// model, so a command the model refuses is as likely as one it accepts. Those
+// stay as they are, so refused commands are still generated. On their own they
+// almost never put one session through the history the rule is about (a saved
+// write, a move begun and finished, a write that arrives while the session is
+// away, an import back, and a saved write again), because each step needs the
+// one before it to have been drawn for the same slot and accepted. The entries
+// after them look at what the model says each slot is ready for and add the
+// command that moves it one step along. They add to the draw and take nothing
+// from it.
+fn command(model: Model) -> qcheck.Generator(Command) {
+  let write = fn(slot) {
+    qcheck.map(qcheck.bounded_int(from: 1, to: 50), fn(n) { Write(slot, n) })
+  }
+  let next_steps =
+    list.flat_map(slots(), fn(slot) {
+      let held = slot_of(model, slot)
+      case held.registered, held.at, held.row {
+        False, _, _ -> [#(10, qcheck.return(Register(slot)))]
+        True, Here, None -> [#(10, write(slot))]
+        True, Here, Some(_) -> [#(10, qcheck.return(BeginMove(slot)))]
+        True, Moving, _ -> [#(10, qcheck.return(FinishMove(slot)))]
+        True, Away, _ -> [
+          #(10, write(slot)),
+          #(6, qcheck.return(ImportBack(slot))),
+        ]
+        True, Back, None -> [#(10, write(slot))]
+        True, Back, Some(_) -> [#(3, qcheck.return(Delete(slot)))]
+      }
+    })
   qcheck.from_weighted_generators(#(5, qcheck.map(slot_gen(), Register)), [
     #(12, qcheck.map2(slot_gen(), qcheck.bounded_int(from: 1, to: 50), Write)),
     #(4, qcheck.map(slot_gen(), BeginMove)),
@@ -804,6 +833,7 @@ fn command(_model: Model) -> qcheck.Generator(Command) {
     #(3, qcheck.map(slot_gen(), ImportBack)),
     #(2, qcheck.map(slot_gen(), Delete)),
     #(1, qcheck.return(Reopen)),
+    ..next_steps
   ])
 }
 
