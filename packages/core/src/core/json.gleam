@@ -888,6 +888,7 @@ fn parse_string_body(
         string_cursor(origin, input),
         "a closing \" before end of input",
       ))
+
     // Validate only the run. Its error cursor is built lazily so a valid
     // run does not allocate a record or an error-mapping callback. The run
     // stops at a quote, a backslash, a control byte or the end of the input,

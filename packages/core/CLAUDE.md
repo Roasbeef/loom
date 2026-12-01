@@ -189,7 +189,10 @@ wire boundary. WP-A, and the root of the dependency DAG — `core` depends on
   applies (protocol-change/117: the untrusted wire's `max_frame_values`).
   On the JavaScript target the parser takes a stack frame per array item,
   so a flat array of a few thousand items exhausts the stack there; the
-  tests stay below that.
+  tests stay below that. Measured at 20,000 on JavaScript: an array's items,
+  an object's members and `to_string` of one string holding that many escapes
+  (`escape_runs` continues inside a `use` callback) overflow; whitespace,
+  number digits and `to_string` of an array or object do not.
 - **A number holds at most `json.max_number_digits` (4,096) digits per run.**
   The integer part, the fraction and the exponent are each held to it, and
   `digit_run` stops counting one past it, so a longer run is refused without
