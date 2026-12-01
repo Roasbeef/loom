@@ -547,7 +547,7 @@ pub fn unmarked_cards_stay_in_their_groups_test() {
 
 pub fn the_reader_and_two_people_with_one_name_have_three_groups_test() {
   let layout = rule.layout(row_of("s-review"))
-  let people = list.drop(titles(layout), 3)
+  let people = list.drop(titles(layout), 2)
 
   assert people
     == [
@@ -783,7 +783,13 @@ pub fn a_row_with_no_mark_to_cannot_be_marked_test() {
 pub fn a_failed_read_is_skipped_with_its_reason_test() {
   let context = fixture.context()
   let confirmation =
-    rule.confirmation(rule.plan(rule.Context(..context, failed: ["s-review"])))
+    rule.confirmation(rule.plan(
+      rule.Context(
+        ..context,
+        rows: list.filter(context.rows, fn(row) { row.session != "s-review" }),
+        failed: ["s-review"],
+      ),
+    ))
   let reasons =
     list.map(confirmation.skipped, fn(skipped) {
       #(skipped.session, skipped.reason)
