@@ -19,7 +19,10 @@
 //// provider and no clock is named.
 
 import client/catalog.{type OutputCap, CapNotSent, CapSent}
+import gleam/bool
 import gleam/int
+import gleam/option.{type Option, None, Some}
+import gleam/result
 
 /// The two budgets a session's insights spend from.
 pub type Share {
@@ -48,6 +51,11 @@ pub type Reservation {
     out: Int,
     /// Whether the output allowance is enforced by the provider.
     basis: Basis,
+    /// The cap the request must carry: `Some(out)` for a dialect that sends
+    /// one and `None` for one that does not. The machine takes the number it
+    /// sends from here and the number it reserved from `tokens`, so the two
+    /// come from one value and cannot differ.
+    send_limit: Option(Int),
   )
 }
 
@@ -56,7 +64,8 @@ pub type Refusal {
   /// The prompt's byte count was negative or over `max_prompt_bytes`.
   PromptBytesOutOfRange(bytes: Int)
 
-  /// The configured maximum was under 1 or over `max_tokens`.
+  /// The configured maximum was under 1, or over `max_tokens` where it
+  /// enters the arithmetic.
   ConfiguredMaximumOutOfRange(tokens: Int)
 
   /// The reservation or limit would exceed `max_tokens`, so no share could
@@ -103,9 +112,13 @@ pub fn default_limit(share: Share) -> Int {
   }
 }
 
-/// The reservation for one request: `prompt_bytes + 1,024 + out`, where
-/// `out` is the insights cap when the dialect sends one and the entry's
-/// `configured_max` when it does not.
+/// The reservation for one request: `prompt_bytes + 1,024 + out`.
+///
+/// When the dialect sends a cap, `out` is the smaller of the insights cap and
+/// the entry's own maximum, so an entry that allows only 4,096 is not sent
+/// 8,192 and refused for good. That one number is the cap on the wire
+/// (`send_limit`) and the output part of the reservation. When the dialect
+/// sends none, `out` is the entry's configured maximum and nothing is sent.
 ///
 /// ## Examples
 ///
@@ -113,7 +126,7 @@ pub fn default_limit(share: Share) -> Int {
 /// let assert Ok(r) = insight_budget.reserve(42_000, catalog.CapSent,
 ///   insight_budget.Extract, configured_max: 128_000)
 /// assert r.tokens == 51_216
-/// assert r.basis == insight_budget.Enforced
+/// assert r.send_limit == option.Some(8192)
 /// ```
 pub fn reserve(
   prompt_bytes: Int,
@@ -121,49 +134,49 @@ pub fn reserve(
   share: Share,
   configured_max configured_max: Int,
 ) -> Result(Reservation, Refusal) {
-  case prompt_bytes < 0 || prompt_bytes > max_prompt_bytes {
-    True -> Error(PromptBytesOutOfRange(prompt_bytes))
-    False -> reserve_output(prompt_bytes, cap, share, configured_max)
-  }
+  use <- bool.guard(
+    when: prompt_bytes < 0 || prompt_bytes > max_prompt_bytes,
+    return: Error(PromptBytesOutOfRange(prompt_bytes)),
+  )
+  use out <- result.try(output_of(cap, share, configured_max))
+  let tokens = prompt_bytes + framing_bytes + out.0
+  use <- bool.guard(
+    when: tokens > max_tokens,
+    return: Error(ExceedsShareBound(tokens)),
+  )
+  Ok(Reservation(tokens:, out: out.0, basis: out.1, send_limit: out.2))
 }
 
-/// Adds the output allowance to a prompt size already known to be sane.
-///
-/// The configured maximum is checked for every dialect, even one that sends
-/// a cap and never reads it: a nonsensical value there is a bug upstream.
-fn reserve_output(
-  prompt_bytes: Int,
+/// The output allowance, its basis and the cap to send. A maximum under 1 is
+/// refused for every dialect, since the sent cap is a minimum over it; one
+/// over `max_tokens` only where it enters the arithmetic.
+fn output_of(
   cap: OutputCap,
   share: Share,
   configured_max: Int,
-) -> Result(Reservation, Refusal) {
-  // A maximum that is not a positive token count is refused first, so the
-  // arithmetic below only ever sees values inside the bounds.
-  case configured_max < 1 || configured_max > max_tokens {
-    True -> Error(ConfiguredMaximumOutOfRange(configured_max))
-    False -> {
-      // The cap decides whose number bounds the output: the insights cap
-      // when the provider is told to stop there, the entry's own otherwise.
-      let #(out, basis) = case cap {
-        CapSent -> #(output_cap_of(share), Enforced)
-        CapNotSent -> #(configured_max, Estimate)
-      }
-
-      let tokens = prompt_bytes + framing_bytes + out
-
-      // A reservation over the largest limit could never be sent.
-      case tokens > max_tokens {
-        True -> Error(ExceedsShareBound(tokens))
-        False -> Ok(Reservation(tokens:, out:, basis:))
-      }
+) -> Result(#(Int, Basis, Option(Int)), Refusal) {
+  // A maximum under 1 is refused first; then the dialect decides whose
+  // number bounds the output.
+  case cap, configured_max >= 1 {
+    _, False -> Error(ConfiguredMaximumOutOfRange(configured_max))
+    CapSent, True -> {
+      let out = int.min(output_cap_of(share), configured_max)
+      Ok(#(out, Enforced, Some(out)))
     }
+    CapNotSent, True ->
+      // Only an estimate multiplies the maximum, so only it is bounded above.
+      case configured_max > max_tokens {
+        True -> Error(ConfiguredMaximumOutOfRange(configured_max))
+        False -> Ok(#(configured_max, Estimate, None))
+      }
   }
 }
 
 /// The limit a share starts with: the default for a dialect that sends a
 /// cap, and the default plus twice the configured maximum for one that does
 /// not. Without that allowance a reservation larger than the whole share
-/// would send nothing.
+/// would send nothing. A dialect that sends a cap never reads the maximum,
+/// so it is not checked.
 ///
 /// ## Examples
 ///
@@ -176,21 +189,22 @@ pub fn starting_limit(
   share: Share,
   configured_max configured_max: Int,
 ) -> Result(Int, Refusal) {
-  // The maximum is checked as `reserve` checks it.
-  case configured_max < 1 || configured_max > max_tokens {
-    True -> Error(ConfiguredMaximumOutOfRange(configured_max))
-    False -> {
-      // Only a target with no wire cap needs room for its own output.
-      let limit = case cap {
-        CapSent -> default_limit(share)
-        CapNotSent -> default_limit(share) + 2 * configured_max
-      }
-
-      // A limit over the stored bound is refused rather than clamped.
-      case limit > max_tokens {
-        True -> Error(ExceedsShareBound(limit))
-        False -> Ok(limit)
-      }
+  // A sent cap bounds the output, so the default stands; an estimate needs
+  // room for its own output.
+  case cap {
+    CapSent -> Ok(default_limit(share))
+    CapNotSent -> {
+      use #(out, _basis, _send) <- result.try(output_of(
+        cap,
+        share,
+        configured_max,
+      ))
+      let limit = default_limit(share) + 2 * out
+      use <- bool.guard(
+        when: limit > max_tokens,
+        return: Error(ExceedsShareBound(limit)),
+      )
+      Ok(limit)
     }
   }
 }
@@ -209,25 +223,4 @@ pub fn fits(
   limit limit: Int,
 ) -> Bool {
   used >= 0 && reservation >= 0 && used + reservation <= limit
-}
-
-/// How many requests, each settling `each` tokens, a share sends before
-/// `fits` first refuses, with a fixed reservation. Zero when the first does
-/// not fit, or when `each` is not positive.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert insight_budget.requests_sent(each: 9000, reservation: 171_024,
-///   limit: 450_000) == 31
-/// ```
-pub fn requests_sent(
-  each each: Int,
-  reservation reservation: Int,
-  limit limit: Int,
-) -> Int {
-  case each < 1 || reservation < 0 || reservation > limit {
-    True -> 0
-    False -> 1 + int.max(0, { limit - reservation } / each)
-  }
 }

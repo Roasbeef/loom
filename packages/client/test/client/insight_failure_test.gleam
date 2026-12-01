@@ -7,7 +7,7 @@
 //// not recomputed from the same formula.
 
 import client/insight_failure.{
-  A, B, Failing, Healthy, Opened, Started, Terminal, Timer, TryAgain,
+  A, B, Failing, Healthy, Opened, Terminal, Timer, TryAgain,
 }
 import core/accounting
 import core/corruption.{CorruptionReport}
@@ -52,10 +52,8 @@ fn http(status: Int, kind: String) -> ProviderError {
 fn assess(
   error: ProviderError,
   report: accounting.RequestAccounting,
-  progress: insight_failure.Progress,
 ) -> #(insight_failure.Class, Int) {
-  let found =
-    insight_failure.assess(Some(error), report, progress, reservation:)
+  let found = insight_failure.assess(Some(error), report, reservation:)
   #(found.class, found.charge)
 }
 
@@ -112,47 +110,38 @@ pub fn a_local_refusal_is_class_a_and_free_test() {
   // `attempts == 0` wins over whatever the error says.
   list.each(every_error(), fn(error) {
     let found =
-      insight_failure.assess(
-        Some(error),
-        accounting.empty(),
-        Started,
-        reservation:,
-      )
+      insight_failure.assess(Some(error), accounting.empty(), reservation:)
     assert found == insight_failure.Assessment(class: A, charge: 0)
   })
 }
 
 pub fn status_lines_that_say_try_later_are_class_a_and_free_test() {
   let used = reported(1234)
-  assert assess(http(429, "rate_limit_error"), used, insight_failure.NotStarted)
-    == #(A, 0)
-  assert assess(http(408, ""), used, insight_failure.NotStarted) == #(A, 0)
+  assert assess(http(429, "rate_limit_error"), used) == #(A, 0)
+  assert assess(http(408, ""), used) == #(A, 0)
 
   // A transient error type under a 4xx status.
-  assert assess(http(400, "overloaded_error"), used, insight_failure.NotStarted)
-    == #(A, 0)
+  assert assess(http(400, "overloaded_error"), used) == #(A, 0)
 }
 
 pub fn a_5xx_may_have_been_billed_test() {
-  assert assess(http(503, "server_error"), reported(10), Started)
-    == #(B, reservation)
-  assert assess(http(500, ""), reported(10), Started) == #(B, reservation)
+  assert assess(http(503, "server_error"), reported(10)) == #(B, reservation)
+  assert assess(http(500, ""), reported(10)) == #(B, reservation)
 }
 
 pub fn usage_above_the_reservation_is_charged_as_reported_test() {
-  assert assess(http(503, "server_error"), reported(90_000), Started)
-    == #(B, 90_000)
+  assert assess(http(503, "server_error"), reported(90_000)) == #(B, 90_000)
 }
 
 pub fn a_missing_error_is_class_b_and_charges_the_larger_test() {
-  let none = insight_failure.assess(None, reported(5), Started, reservation:)
+  let none = insight_failure.assess(None, reported(5), reservation:)
   assert none == insight_failure.Assessment(class: B, charge: reservation)
 }
 
 pub fn transport_and_stream_failures_are_class_b_test() {
-  assert assess(stream.TransportFailed(reason: "closed"), reported(0), Started)
+  assert assess(stream.TransportFailed(reason: "closed"), reported(0))
     == #(B, reservation)
-  assert assess(stream.StreamDisconnected(context: "c"), reported(0), Started)
+  assert assess(stream.StreamDisconnected(context: "c"), reported(0))
     == #(B, reservation)
   assert assess(
       stream.StreamError(
@@ -161,76 +150,43 @@ pub fn transport_and_stream_failures_are_class_b_test() {
         retry_after_ms: None,
       ),
       reported(0),
-      Started,
     )
     == #(B, reservation)
   assert assess(
       stream.RecoverableStreamCorruption(report: corruption()),
       reported(0),
-      Started,
     )
     == #(B, reservation)
 }
 
 pub fn permanent_status_lines_are_terminal_and_free_test() {
   let used = reported(777)
-  assert assess(
-      http(401, "authentication_error"),
-      used,
-      insight_failure.NotStarted,
-    )
-    == #(Terminal, 0)
-  assert assess(
-      http(400, "invalid_request_error"),
-      used,
-      insight_failure.NotStarted,
-    )
-    == #(Terminal, 0)
-  assert assess(http(404, ""), used, insight_failure.NotStarted)
-    == #(Terminal, 0)
-  assert assess(
-      http(429, "insufficient_quota"),
-      used,
-      insight_failure.NotStarted,
-    )
-    == #(Terminal, 0)
+  assert assess(http(401, "authentication_error"), used) == #(Terminal, 0)
+  assert assess(http(400, "invalid_request_error"), used) == #(Terminal, 0)
+  assert assess(http(404, ""), used) == #(Terminal, 0)
+  assert assess(http(429, "insufficient_quota"), used) == #(Terminal, 0)
 }
 
 pub fn a_terminal_error_after_the_stream_started_is_charged_test() {
   let used = reported(10)
-  assert assess(stream.MalformedStream(report: corruption()), used, Started)
+  assert assess(stream.MalformedStream(report: corruption()), used)
     == #(Terminal, reservation)
-  assert assess(stream.UnmappedStopReason(raw: "x"), used, Started)
+  assert assess(stream.UnmappedStopReason(raw: "x"), used)
     == #(Terminal, reservation)
-  assert assess(stream.ProviderCancelled, used, Started)
-    == #(Terminal, reservation)
-  assert assess(
-      stream.MalformedStream(report: corruption()),
-      used,
-      insight_failure.NotStarted,
-    )
-    == #(Terminal, 0)
+  assert assess(stream.ProviderCancelled, used) == #(Terminal, reservation)
 }
 
 pub fn the_context_envelope_does_not_change_the_answer_test() {
   let inner = http(429, "rate_limit_error")
   let wrapped =
     stream.WithContext(inner, stream.FailureContext(observations: []))
-  assert assess(wrapped, reported(3), insight_failure.NotStarted)
-    == assess(inner, reported(3), insight_failure.NotStarted)
-  assert insight_failure.progress_of(wrapped) == insight_failure.NotStarted
+  assert assess(wrapped, reported(3)) == assess(inner, reported(3))
 }
 
 pub fn every_error_has_a_class_and_a_non_negative_charge_test() {
   list.each(every_error(), fn(error) {
     list.each([reported(0), reported(400_000)], fn(report) {
-      let found =
-        insight_failure.assess(
-          Some(error),
-          report,
-          insight_failure.progress_of(error),
-          reservation:,
-        )
+      let found = insight_failure.assess(Some(error), report, reservation:)
       assert found.charge >= 0
       case found.class {
         A -> {
@@ -261,7 +217,6 @@ pub fn a_charge_never_undercounts_its_class_test() {
         insight_failure.assess(
           Some(http(status, "")),
           reported(used),
-          insight_failure.NotStarted,
           reservation: reserved,
         )
 
@@ -482,8 +437,7 @@ pub fn a_success_resets_every_ladder_and_the_seven_day_count_test() {
   let again =
     insight_failure.failed(insight_failure.succeeded(), 9 * day, A, None)
   assert insight_failure.next_at(again) == Some(9 * day + 60 * second)
-  let assert Failing(failures: 1, since_ms:, ..) = again
-  assert since_ms == 9 * day
+  let assert Failing(failures: 1, days: 1, ..) = again
 }
 
 pub fn triggers_decide_who_may_start_an_attempt_test() {
@@ -565,4 +519,85 @@ pub fn a_settled_request_is_charged_by_what_the_evidence_vouches_for_test() {
   // Unreported: the reservation, never zero.
   assert insight_failure.settled_charge(settled_report(0, none), reservation:)
     == reservation
+}
+
+// --- the floor, the slack and separate days -----------------------------------------
+
+pub fn a_session_open_waits_a_minute_after_the_last_attempt_test() {
+  let at = 10 * hour
+  let health = insight_failure.failed(Healthy, at, Terminal, None)
+  assert !insight_failure.may_attempt(health, Opened, at)
+  assert !insight_failure.may_attempt(health, Opened, at + 30 * second)
+  assert insight_failure.may_attempt(health, Opened, at + 60 * second)
+
+  // Try again goes at once.
+  assert insight_failure.may_attempt(health, TryAgain, at)
+
+  // A clock that stepped far back does not hold an open out for good.
+  assert insight_failure.may_attempt(
+    health,
+    Opened,
+    at - insight_failure.clock_slack_ms - 1,
+  )
+}
+
+pub fn a_small_backward_step_at_the_one_day_step_does_not_hurry_an_attempt_test() {
+  // Seven separate days of failures put the next attempt a day away.
+  let health =
+    list.fold(steps(0, 6), Healthy, fn(health, d) {
+      insight_failure.failed(health, d * day, A, None)
+    })
+  let assert Failing(last_ms:, next_at_ms:, ..) = health
+  assert next_at_ms - last_ms == day
+
+  // The clock steps back five minutes: not due, so no attempt comes early.
+  assert !insight_failure.may_attempt(health, Timer, last_ms - 5 * 60 * second)
+
+  // At the scheduled time it is due.
+  assert insight_failure.may_attempt(health, Timer, next_at_ms)
+
+  // A step back of more than the slack counts as a clock fault and is due.
+  assert insight_failure.may_attempt(
+    health,
+    Timer,
+    last_ms - insight_failure.clock_slack_ms - second,
+  )
+}
+
+pub fn a_week_asleep_after_one_failure_is_not_seven_days_of_failure_test() {
+  let first = insight_failure.failed(Healthy, 0, A, None)
+  let woken = insight_failure.failed(first, 8 * day, A, None)
+
+  // Two failures on two days: still the five-minute rung of class A.
+  assert insight_failure.next_at(woken) == Some(8 * day + 300 * second)
+  let assert Failing(days: 2, ..) = woken
+}
+
+pub fn seven_separate_days_of_failure_slow_every_class_to_once_a_day_test() {
+  list.each([A, B, Terminal], fn(class) {
+    let six =
+      list.fold(steps(0, 5), Healthy, fn(health, d) {
+        insight_failure.failed(health, d * day, class, None)
+      })
+    let assert Failing(next_at_ms: before, last_ms: before_at, ..) = six
+    assert before - before_at < day
+
+    let seventh = insight_failure.failed(six, 6 * day, class, None)
+    let assert Failing(next_at_ms: after, ..) = seventh
+    assert after - 6 * day == day
+  })
+}
+
+pub fn failures_on_one_day_never_make_seven_days_test() {
+  let many =
+    list.fold(steps(1, 50), Healthy, fn(health, n) {
+      insight_failure.failed(health, 3 * day + n * 60 * second, A, None)
+    })
+  let assert Failing(days: 1, ..) = many
+}
+
+pub fn a_clock_going_back_never_counts_a_day_twice_test() {
+  let one = insight_failure.failed(Healthy, 5 * day, A, None)
+  let back = insight_failure.failed(one, 2 * day, A, None)
+  let assert Failing(days: 1, last_day: 5, ..) = back
 }

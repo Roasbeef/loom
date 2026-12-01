@@ -36,9 +36,9 @@ import weft/state_machine as sm
 
 const key_marker = "s2-requests-MATRIX-KEY-1"
 
-const registered_max = 31_111
-
-const cap_sent_by_insights = 8192
+// The entry's own maximum, odd and under the insights cap, so the cap on the
+// wire is the reserved number and a thinking budget of 8,192 cannot stand in.
+const registered_max = 5113
 
 // The prompt the insights machine would send; its byte count is the
 // reservation's input part.
@@ -80,6 +80,7 @@ type Reply {
 type Observed {
   Observed(
     result: Result(auxiliary.Answer, auxiliary.Typed),
+    url: String,
     body: String,
     reservation: Int,
   )
@@ -110,7 +111,7 @@ fn dialects() -> List(Dialect) {
 fn catalogue_text(dialect: Dialect) -> String {
   let common =
     "model_id = \"fixture-model\"\ncontext_window = 100000\n"
-    <> "max_output_tokens = 31111\n"
+    <> "max_output_tokens = 5113\n"
   let body = case dialect {
     Anthropic ->
       "dialect = \"anthropic\"\nbase_url = \"https://fixture-a.invalid\"\n"
@@ -364,10 +365,10 @@ fn first_events(text: String, count: Int) -> String {
 fn replay(
   dialect: Dialect,
   script: Script,
-  sent: process.Subject(String),
+  sent: process.Subject(#(String, String)),
 ) -> fn(http.HttpRequest, process.Subject(http.HttpEvent)) -> Nil {
   fn(request: http.HttpRequest, events: process.Subject(http.HttpEvent)) {
-    process.send(sent, request.body)
+    process.send(sent, #(request.url, request.body))
     case script {
       Answer(reply) -> {
         process.send(events, http.ResponseStatus(200, []))
@@ -419,14 +420,14 @@ fn without_end(dialect: Dialect) -> String {
   }
 }
 
-fn held(sent: process.Subject(String)) -> http.Transport {
+fn held(sent: process.Subject(#(String, String))) -> http.Transport {
   http.Transport(prepare_streaming: fn(request, events) {
     let assert Ok(owner) =
       sm.new(Nil, Nil)
       |> sm.on_event(fn(_, _, event) {
         case event {
           BeginHeld -> {
-            process.send(sent, request.body)
+            process.send(sent, #(request.url, request.body))
             process.send(events, http.ResponseStatus(200, []))
             sm.keep(Nil)
           }
@@ -457,6 +458,15 @@ fn drive(dialect: Dialect, script: Script) -> Observed {
     Silent -> held(sent)
     _ -> provider_test.transport(replay(dialect, script, sent))
   }
+
+  // The cap the request sends and the number reserved come from one value.
+  let assert Ok(reservation) =
+    insight_budget.reserve(
+      string.byte_size(prompt),
+      route.cap,
+      insight_budget.Extract,
+      configured_max: route.resolved.max_output_tokens,
+    )
   let typed =
     auxiliary.typed_gateway_summarizer(
       gateway_for(dialect, transport),
@@ -465,21 +475,14 @@ fn drive(dialect: Dialect, script: Script) -> Observed {
         Silent -> 150
         _ -> 5000
       },
-      max_output_tokens: Some(cap_sent_by_insights),
-    )
-  let assert Ok(reservation) =
-    insight_budget.reserve(
-      string.byte_size(prompt),
-      route.cap,
-      insight_budget.Extract,
-      configured_max: route.configured_max,
+      max_output_tokens: reservation.send_limit,
     )
   let result = typed.ask(prompt)
-  let body = case process.receive(sent, 1000) {
-    Ok(body) -> body
-    Error(Nil) -> ""
+  let #(url, body) = case process.receive(sent, 1000) {
+    Ok(wire) -> wire
+    Error(Nil) -> #("", "")
   }
-  Observed(result:, body:, reservation: reservation.tokens)
+  Observed(result:, url:, body:, reservation: reservation.tokens)
 }
 
 // --- helpers over an observation ---------------------------------------------------
@@ -495,14 +498,9 @@ fn answered(observed: Observed) -> auxiliary.Answer {
 
 fn assessed(observed: Observed) -> insight_failure.Assessment {
   let assert Error(failed) = observed.result as "the request failed (settled?)"
-  let progress = case failed.error {
-    Some(error) -> insight_failure.progress_of(error)
-    None -> insight_failure.Started
-  }
   insight_failure.assess(
     failed.error,
     failed.failure.accounting,
-    progress,
     reservation: observed.reservation,
   )
 }
@@ -516,9 +514,9 @@ fn each_dialect(check: fn(Dialect) -> Nil) -> Nil {
 pub fn the_request_carries_the_cap_exactly_when_the_catalogue_says_test() {
   each_dialect(fn(dialect) {
     let observed = drive(dialect, Answer(WithUsage))
-    let carried = string.contains(observed.body, "8192")
+    let carried = string.contains(observed.body, "5113")
     assert observed.body != "" as name(dialect)
-    assert !string.contains(observed.body, "31111")
+    assert !string.contains(observed.body, "8192")
     case catalog.output_cap(dialect) {
       CapSent -> {
         assert carried
@@ -540,12 +538,12 @@ pub fn the_reservation_uses_the_cap_or_the_entrys_maximum_test() {
         string.byte_size(prompt),
         route.cap,
         insight_budget.Extract,
-        configured_max: route.configured_max,
+        configured_max: route.resolved.max_output_tokens,
       )
     case route.cap {
       CapSent -> {
         assert reserved.basis == insight_budget.Enforced
-        assert reserved.out == 8192
+        assert reserved.out == registered_max
       }
       CapNotSent -> {
         assert reserved.basis == insight_budget.Estimate
@@ -759,13 +757,16 @@ pub fn each_dialects_recipient_and_words_are_its_own_test() {
   list.each(phrases, fn(pair) {
     let route = route_for(pair.0)
     assert string.starts_with(insight_route.words(route), pair.1)
-    assert string.contains(insight_route.words(route), "model fixture-model")
+    assert string.contains(
+      insight_route.words(route),
+      "model \"fixture-model\"",
+    )
     assert route.recipient.key_name == Some("KEY")
     assert route.recipient.profile == None
   })
   let codex = route_for(CodexSubscription(profile: "default"))
   assert insight_route.words(codex)
-    == "your ChatGPT subscription, profile default, model fixture-model"
+    == "your ChatGPT subscription, profile \"default\", model \"fixture-model\""
   assert codex.recipient.host == ""
 }
 
@@ -797,5 +798,100 @@ pub fn the_key_never_appears_in_a_failure_or_a_label_test() {
     let assert Error(failed) = observed.result
     assert !string.contains(failed.failure.reason, key_marker)
     assert !string.contains(auxiliary.error_label(failed.error), key_marker)
+  })
+}
+
+// --- the recipient is the address the adapter really sends to -----------------------
+
+fn default_base(dialect: Dialect) -> String {
+  case dialect {
+    Anthropic -> "https://fixture-a.invalid"
+    OpenAiCompatible -> "https://fixture-o.invalid/v1"
+    OpenAiResponses -> "https://fixture-r.invalid/v1"
+    Gemini -> "https://fixture-g.invalid/v1beta"
+    CodexSubscription(profile: _) -> ""
+  }
+}
+
+// The recipient of an entry written with `base`, and the URL the real adapter
+// puts on the request for it.
+fn sent_to(
+  dialect: Dialect,
+  base: String,
+) -> #(insight_recipient.Recipient, String) {
+  let text =
+    string.replace(catalogue_text(dialect), default_base(dialect), base)
+  let assert Ok(parsed) = catalog.parse(text)
+  let assert Ok(route) = insight_route.resolve(parsed, None)
+  let sent = process.new_subject()
+  let transport =
+    provider_test.transport(replay(dialect, Answer(WithUsage), sent))
+  let gateway =
+    catalog.gateway(
+      parsed,
+      transport:,
+      secrets: secret.from_list([#("KEY", key_marker)]),
+      clock: clock.fixed(1000),
+    )
+  let typed =
+    auxiliary.typed_gateway_summarizer(
+      gateway,
+      insight_route.target(route),
+      timeout_ms: 5000,
+      max_output_tokens: None,
+    )
+  let assert Ok(_answer) = typed.ask(prompt)
+  let assert Ok(#(url, _body)) = process.receive(sent, 1000)
+  #(route.recipient, url)
+}
+
+fn addressed() -> List(Dialect) {
+  [Anthropic, OpenAiCompatible, OpenAiResponses, Gemini]
+}
+
+pub fn the_request_url_starts_with_the_recipients_address_test() {
+  list.each(addressed(), fn(dialect) {
+    list.each(
+      [
+        "https://h.invalid/a/b",
+        "https://h.invalid:8443/a/b",
+        "http://h.invalid",
+      ],
+      fn(base) {
+        let #(recipient, url) = sent_to(dialect, base)
+        assert string.starts_with(url, insight_recipient.address(recipient))
+          as name(dialect)
+      },
+    )
+  })
+}
+
+pub fn a_repeated_slash_is_sent_and_so_is_a_different_recipient_test() {
+  list.each(addressed(), fn(dialect) {
+    let #(single, single_url) = sent_to(dialect, "https://h.invalid/a/b")
+    let #(double, double_url) = sent_to(dialect, "https://h.invalid/a//b")
+    assert single_url != double_url as name(dialect)
+    assert !insight_recipient.same(single, double)
+    assert string.starts_with(double_url, "https://h.invalid/a//b")
+  })
+}
+
+pub fn the_catalogue_strips_a_trailing_slash_before_anything_is_sent_test() {
+  list.each(addressed(), fn(dialect) {
+    let #(plain, plain_url) = sent_to(dialect, "https://h.invalid/v1")
+    let #(slashed, slashed_url) = sent_to(dialect, "https://h.invalid/v1/")
+    assert plain_url == slashed_url as name(dialect)
+    assert insight_recipient.same(plain, slashed)
+  })
+}
+
+pub fn a_trailing_dot_host_is_sent_as_written_and_is_another_recipient_test() {
+  list.each(addressed(), fn(dialect) {
+    let #(bare, bare_url) = sent_to(dialect, "https://h.invalid/v1")
+    let #(dotted, dotted_url) = sent_to(dialect, "https://h.invalid./v1")
+    assert string.starts_with(dotted_url, "https://h.invalid./v1")
+      as name(dialect)
+    assert bare_url != dotted_url
+    assert !insight_recipient.same(bare, dotted)
   })
 }

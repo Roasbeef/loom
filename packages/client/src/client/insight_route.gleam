@@ -29,6 +29,19 @@
 //// the owner approves one recipient and a silent move to another would send
 //// the text somewhere not approved.
 ////
+//// # The route and the gateway must come from one catalogue
+////
+//// `resolve` reads a `Catalog` value and answers an identity and a recipient.
+//// The gateway that sends is built from a `Catalog` too (`catalog.gateway`).
+//// If the two are built from different values (a configuration reloaded
+//// between them, or a profile applied to one and not the other) the request
+//// goes to an entry the owner did not approve. The caller must build both from
+//// the same value, once, and keep them together. Nothing here checks that.
+//// A type that made it impossible would have `resolve` return the pinned
+//// gateway with the route (one value owning both). It costs `resolve` taking
+//// the transport, secrets and clock, which are effects this module has none of
+//// today, so it is described and not built.
+////
 //// Nothing here sends anything, reads a key or names a model.
 
 import client/catalog.{type Catalog, type CatalogModel, type OutputCap}
@@ -36,20 +49,18 @@ import client/insight_recipient.{type Recipient}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import provider/model
 
 /// A usable route: the entry, as the machine will pin it.
 pub type Route {
   Route(
-    /// The identity to pin: the entry's own name and model, thinking off.
+    /// The identity to pin: the entry's own name and model, thinking off. Its
+    /// `max_output_tokens` is the entry's configured maximum, which
+    /// `insight_budget.reserve` takes.
     resolved: model.ResolvedModel,
-    /// The entry's dialect.
-    dialect: catalog.Dialect,
     /// Whether this dialect sends an output cap on the wire.
     cap: OutputCap,
-    /// The entry's configured `max_output_tokens`, the reservation's output
-    /// allowance when no cap is sent.
-    configured_max: Int,
     /// Who the request goes to.
     recipient: Recipient,
   )
@@ -69,6 +80,11 @@ pub type NoRoute {
   /// The first entry's address cannot be a recipient. The words are fixed
   /// and never repeat the address.
   RecipientRefused(reason: String)
+
+  /// The entry's model id is part of the request URL (the Gemini dialect puts
+  /// it in the path) and is not a plain path segment, so it could change the
+  /// address the recipient names.
+  ModelIdChangesAddress
 }
 
 /// Resolves the `summarize` route of a catalogue, for a session using
@@ -122,6 +138,7 @@ fn first_entry(
 
 /// The route an entry stands for.
 fn route_of(entry: CatalogModel) -> Result(Route, NoRoute) {
+  use Nil <- result.try(plain_model_id(entry))
   use recipient <- result.map(
     insight_recipient.of_entry(entry)
     |> result.map_error(RecipientRefused),
@@ -131,9 +148,7 @@ fn route_of(entry: CatalogModel) -> Result(Route, NoRoute) {
       ..catalog.resolved(entry),
       thinking: model.ThinkingOff,
     ),
-    dialect: entry.dialect,
     cap: catalog.output_cap(entry.dialect),
-    configured_max: entry.max_output_tokens,
     recipient:,
   )
 }
@@ -160,4 +175,37 @@ pub fn target(route: Route) -> model.RequestTarget {
 /// ```
 pub fn words(route: Route) -> String {
   insight_recipient.words(route.recipient, route.resolved.model_id)
+}
+
+/// Refuses a model id that can change the request URL. Only the Gemini
+/// adapter puts the model id in the URL (`gemini.gleam:196-199`, `base_url <>
+/// "/models/" <> model_id <> ":streamGenerateContent?alt=sse"`); the other
+/// adapters send it in the JSON body, where any text, a slash included, is
+/// harmless. A Gemini id must be a plain path segment: ASCII letters, digits,
+/// dot, hyphen and underscore, and neither `.` nor `..`.
+fn plain_model_id(entry: CatalogModel) -> Result(Nil, NoRoute) {
+  case entry.dialect {
+    catalog.Gemini ->
+      case plain_segment(entry.model_id) {
+        True -> Ok(Nil)
+        False -> Error(ModelIdChangesAddress)
+      }
+    catalog.Anthropic
+    | catalog.OpenAiCompatible
+    | catalog.OpenAiResponses
+    | catalog.CodexSubscription(profile: _) -> Ok(Nil)
+  }
+}
+
+/// A non-empty run of path-safe characters that is not a dot segment.
+fn plain_segment(id: String) -> Bool {
+  id != ""
+  && id != "."
+  && id != ".."
+  && list.all(string.to_graphemes(id), fn(char) {
+    string.contains(
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.",
+      char,
+    )
+  })
 }

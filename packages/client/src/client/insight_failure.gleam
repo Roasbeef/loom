@@ -4,12 +4,12 @@
 ////
 //// `assess` → `failed` → `may_attempt`; a success calls `succeeded`.
 ////
-//// 1. `assess` turns the typed error, the request's accounting and whether
-////    the stream had started into a `Class` and a token charge
+//// 1. `assess` turns the typed error and the request's accounting into a
+////    `Class` and a token charge
 ////    (protocol-change/135, section 9, "Failures: four outcomes").
 //// 2. `failed` records the failure in a `Health` value and fixes the time of
 ////    the next attempt from the failure's class, the number of failures in a
-////    row, the provider's advice and the time since the first failure.
+////    row, the provider's advice and the number of separate days that failed.
 //// 3. `may_attempt` says whether an attempt may start now, for the timer, for
 ////    a session being opened, or for the owner pressing Try again.
 //// 4. `succeeded` forgets everything: every ladder and the seven-day count
@@ -55,15 +55,6 @@ pub type Class {
   Terminal
 }
 
-/// Whether any of the response had begun to stream.
-pub type Progress {
-  /// Only a status line, or nothing, had arrived.
-  NotStarted
-
-  /// A stream had begun, so the provider may have generated output.
-  Started
-}
-
 /// The class of a failure and the tokens to charge for it.
 pub type Assessment {
   Assessment(
@@ -81,12 +72,19 @@ pub type Health {
 
   /// Requests have failed in a row.
   Failing(
-    /// When the first failure of the run happened.
-    since_ms: Int,
     /// How many failures in a row, at least 1.
     failures: Int,
+    /// On how many separate days (UTC days since the epoch) an attempt failed.
+    /// Seven of them make the long-failure cadence, so a machine asleep for a
+    /// week after one failure has not failed for seven days.
+    days: Int,
+    /// The day number of the latest counted failure; a clock that goes back
+    /// never counts a day twice.
+    last_day: Int,
     /// The class of the latest failure.
     class: Class,
+    /// When the latest failure happened.
+    last_ms: Int,
     /// When the next scheduled attempt may start.
     next_at_ms: Int,
   )
@@ -110,8 +108,13 @@ pub const minute_ms = 60_000
 /// The longest any computed delay may be: one day.
 pub const max_wait_ms = 86_400_000
 
-/// Seven days of failures in a row.
-pub const long_failure_ms = 604_800_000
+/// How many separate days of failed attempts make every class try only once a
+/// day.
+pub const long_failure_days = 7
+
+/// How far a clock may step back before a scheduled time counts as already
+/// due: one hour. A smaller step only delays the attempt.
+pub const clock_slack_ms = 3_600_000
 
 /// The latest time a caller may pass, so the arithmetic stays bounded.
 pub const max_time_ms = 9_007_199_254_740_991
@@ -128,18 +131,19 @@ const five_minutes_ms = 300_000
 ///
 /// `error` is `None` for a timeout or a lost drain proof, which have no
 /// provider error. `reservation` is the request's reservation in tokens. The
-/// rules, in order:
+/// error alone says whether a stream could have begun: an HTTP status line
+/// never carries one, and every other error comes after the request was sent.
+/// The rules, in order:
 ///
 /// 1. No attempt reached the provider (`accounting.attempts == 0`): class A,
 ///    charge 0.
 /// 2. No error: class B, charge `max(reported, reservation)`.
 /// 3. An HTTP status line the retry policy calls retryable: class A and
-///    charge 0 under 4xx, class B and the larger charge otherwise.
-/// 4. A retryable error of any other kind (the stream, the transport):
-///    class B and the larger charge.
-/// 5. Anything the retry policy calls terminal: class Terminal; charge 0 for
-///    a status line before any stream, the larger charge once a stream
-///    began.
+///    charge 0 under 4xx, class B and the larger charge otherwise. One it
+///    calls terminal is class Terminal and charge 0.
+/// 4. Every other error, which may have been billed, is charged the larger
+///    figure: class B when the retry policy calls it retryable, Terminal
+///    otherwise.
 ///
 /// ## Examples
 ///
@@ -150,7 +154,6 @@ const five_minutes_ms = 300_000
 pub fn assess(
   error: Option(ProviderError),
   report: accounting.RequestAccounting,
-  progress: Progress,
   reservation reservation: Int,
 ) -> Assessment {
   let larger = int.max(reported_tokens(report), int.max(reservation, 0))
@@ -158,34 +161,25 @@ pub fn assess(
   // A request that never reached the provider cannot have been billed.
   case accounting.attempts(report) == 0 {
     True -> Assessment(class: A, charge: 0)
-    False -> assess_error(error, progress, larger)
+    False -> assess_error(error, larger)
   }
 }
 
 /// Class and charge once the request is known to have reached the provider.
-fn assess_error(
-  error: Option(ProviderError),
-  progress: Progress,
-  larger: Int,
-) -> Assessment {
+fn assess_error(error: Option(ProviderError), larger: Int) -> Assessment {
   // A local timeout or lost proof has no error, and what the provider
   // billed is unknown.
   case error {
     None -> Assessment(class: B, charge: larger)
-    Some(found) ->
-      assess_provider(stream.underlying_error(found), progress, larger)
+    Some(found) -> assess_provider(stream.underlying_error(found), larger)
   }
 }
 
 /// Class and charge for one provider error, already unwrapped.
-fn assess_provider(
-  error: ProviderError,
-  progress: Progress,
-  larger: Int,
-) -> Assessment {
+fn assess_provider(error: ProviderError, larger: Int) -> Assessment {
   case error {
-    // A status line: retryable under 4xx is a try-again-later answer and
-    // bills nothing; retryable otherwise (5xx) may have billed.
+    // A status line: retryable under 4xx is a try-later answer and bills
+    // nothing; retryable otherwise (5xx) may have billed.
     stream.HttpError(status:, ..) ->
       case retry.classify(error), status >= 400 && status < 500 {
         retry.Terminal, _ -> Assessment(class: Terminal, charge: 0)
@@ -193,7 +187,8 @@ fn assess_provider(
         _, False -> Assessment(class: B, charge: larger)
       }
 
-    // Every other kind of error happens after the request was sent.
+    // Every other kind of error happens after the request was sent, so it
+    // may have been billed and is never charged 0.
     stream.WithContext(..)
     | stream.ProviderCancelled
     | stream.CancellationUnconfirmed
@@ -206,49 +201,12 @@ fn assess_provider(
     | stream.UnmappedStopReason(..)
     | stream.NoIdentity(..)
     | stream.UnknownProvider(..)
-    | stream.NoSecret(..) -> assess_after_send(error, progress, larger)
-  }
-}
-
-/// The non-status errors: retryable ones are class B, terminal ones are
-/// charged only when a stream had begun.
-fn assess_after_send(
-  error: ProviderError,
-  progress: Progress,
-  larger: Int,
-) -> Assessment {
-  case retry.classify(error), progress {
-    retry.Terminal, NotStarted -> Assessment(class: Terminal, charge: 0)
-    retry.Terminal, Started -> Assessment(class: Terminal, charge: larger)
-    _, _ -> Assessment(class: B, charge: larger)
-  }
-}
-
-/// Whether a stream could have begun, as far as the error shows: an HTTP
-/// status line never carries a stream, any other error does.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert insight_failure.progress_of(stream.TransportFailed("x"))
-///   == insight_failure.Started
-/// ```
-pub fn progress_of(error: ProviderError) -> Progress {
-  case stream.underlying_error(error) {
-    stream.HttpError(..) -> NotStarted
-    stream.WithContext(..)
-    | stream.ProviderCancelled
-    | stream.CancellationUnconfirmed
-    | stream.DrainProofLost
-    | stream.TransportFailed(..)
-    | stream.StreamError(..)
-    | stream.StreamDisconnected(..)
-    | stream.MalformedStream(..)
-    | stream.RecoverableStreamCorruption(..)
-    | stream.UnmappedStopReason(..)
-    | stream.NoIdentity(..)
-    | stream.UnknownProvider(..)
-    | stream.NoSecret(..) -> Started
+    | stream.NoSecret(..) ->
+      case retry.classify(error) {
+        retry.Terminal -> Assessment(class: Terminal, charge: larger)
+        retry.Retryable(..) | retry.RetryableWithin(..) ->
+          Assessment(class: B, charge: larger)
+      }
   }
 }
 
@@ -311,9 +269,8 @@ pub fn settled_charge(
       _,
       usage_evidence.Reported(usage_evidence.Complete, _),
     ) -> reported
-    usage_evidence.Remote(_, usage_evidence.Reported(usage_evidence.Partial, _)) ->
-      int.max(reported, reserved)
-    usage_evidence.Remote(_, usage_evidence.Unreported)
+    usage_evidence.Remote(_, usage_evidence.Reported(usage_evidence.Partial, _))
+    | usage_evidence.Remote(_, usage_evidence.Unreported)
     | usage_evidence.NoProvider -> int.max(reported, reserved)
   }
 }
@@ -338,16 +295,28 @@ pub fn failed(
   class: Class,
   retry_after_ms: Option(Int),
 ) -> Health {
-  let now = clamp(now_ms, 0, max_time_ms)
+  let now = int.clamp(now_ms, 0, max_time_ms)
+  let day = now / max_wait_ms
 
-  // The first failure of a run starts the seven-day count.
-  let #(since, failures) = case health {
-    Healthy -> #(now, 1)
-    Failing(since_ms:, failures:, ..) -> #(since_ms, failures + 1)
+  // A failure on a day not yet counted adds a day; going back adds none.
+  let #(failures, days, last_day) = case health {
+    Healthy -> #(1, 1, day)
+    Failing(failures: before, days: counted, last_day: seen, ..) ->
+      case day > seen {
+        True -> #(before + 1, counted + 1, day)
+        False -> #(before + 1, counted, seen)
+      }
   }
 
-  let delay = delay_ms(class, failures, elapsed(since, now), retry_after_ms)
-  Failing(since_ms: since, failures:, class:, next_at_ms: now + delay)
+  let delay = delay_ms(class, failures, days, retry_after_ms)
+  Failing(
+    failures:,
+    days:,
+    last_day:,
+    class:,
+    last_ms: now,
+    next_at_ms: now + delay,
+  )
 }
 
 /// The wait before the next attempt, in milliseconds, between one minute and
@@ -355,13 +324,13 @@ pub fn failed(
 fn delay_ms(
   class: Class,
   failures: Int,
-  elapsed_ms: Int,
+  days: Int,
   advice: Option(Int),
 ) -> Int {
-  let hint = clamp(option.unwrap(advice, 0), 0, max_wait_ms)
+  let hint = int.clamp(option.unwrap(advice, 0), 0, max_wait_ms)
 
-  // After seven days of failures in a row every class tries once a day.
-  case elapsed_ms >= long_failure_ms {
+  // After seven separate days of failures every class tries once a day.
+  case days >= long_failure_days {
     True -> max_wait_ms
     False ->
       case class {
@@ -381,7 +350,7 @@ fn ladder(failures: Int, steady_ms: Int) -> Int {
   }
 }
 
-/// Forgets every ladder and the seven-day count.
+/// Forgets every ladder and the count of failed days.
 ///
 /// ## Examples
 ///
@@ -395,9 +364,10 @@ pub fn succeeded() -> Health {
 /// Whether an attempt may start now.
 ///
 /// The timer is due at the scheduled time, or when that time is more than a
-/// day ahead (the clock moved back). A session being opened also starts a
-/// terminal failure's attempt, and Try again always starts one. A healthy
-/// state always may.
+/// day plus `clock_slack_ms` ahead (the clock moved back far). A session being
+/// opened also starts a terminal failure's attempt, but not within a minute of
+/// the last attempt. Try again always starts one at once. A healthy state
+/// always may.
 ///
 /// ## Examples
 ///
@@ -406,16 +376,17 @@ pub fn succeeded() -> Health {
 ///   insight_failure.Timer, 0)
 /// ```
 pub fn may_attempt(health: Health, trigger: Trigger, now_ms: Int) -> Bool {
-  let now = clamp(now_ms, 0, max_time_ms)
+  let now = int.clamp(now_ms, 0, max_time_ms)
 
-  // Only the timer is bound to the schedule; the two triggers a person
-  // causes start an attempt earlier.
+  // Only the timer is bound to the schedule alone; the two triggers a person
+  // causes start an attempt earlier, an open after a one-minute floor.
   case health, trigger {
     Healthy, _ -> True
     Failing(..), TryAgain -> True
-    Failing(class: Terminal, ..), Opened -> True
+    Failing(class: Terminal, last_ms:, ..), Opened ->
+      now - last_ms >= minute_ms || last_ms - now > clock_slack_ms
     Failing(next_at_ms:, ..), Opened | Failing(next_at_ms:, ..), Timer ->
-      now >= next_at_ms || next_at_ms - now > max_wait_ms
+      now >= next_at_ms || next_at_ms - now > max_wait_ms + clock_slack_ms
   }
 }
 
@@ -431,14 +402,4 @@ pub fn next_at(health: Health) -> Option(Int) {
     Healthy -> None
     Failing(next_at_ms:, ..) -> Some(next_at_ms)
   }
-}
-
-/// Elapsed time, never negative: a clock that went back counts as zero.
-fn elapsed(since: Int, now: Int) -> Int {
-  int.max(0, now - since)
-}
-
-/// `value` held to `low` through `high`.
-fn clamp(value: Int, low: Int, high: Int) -> Int {
-  int.min(high, int.max(low, value))
 }

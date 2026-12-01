@@ -18,20 +18,30 @@
 //// carries only the name of an environment variable, and nothing here reads
 //// the environment.
 ////
+//// # The address is kept as it is sent
+////
+//// The adapters send `base_url` followed by a fixed suffix, so the recipient
+//// keeps the host and the path as written, apart from what changes nothing
+//// on the wire: the scheme and host are lower-cased and the port defaults
+//// by scheme. A repeated slash and a trailing dot on the host are therefore
+//// kept: `/a//b` and `/a/b` are different requests, and `host.` (an absolute
+//// name) and `host` (which a search domain may extend) can resolve
+//// differently. Asking the owner again is always the safe error. The
+//// catalogue itself strips every trailing slash from `base_url`.
+////
 //// # What stays outside the recipient
 ////
-//// The recipient is what Loom was told, not what the network does. Section
-//// 12b of the proposal and the tests state each way the real destination can
-//// differ with the recipient unchanged: the same key name with another
-//// account's value, DNS answers and search domains, and the aggregator that
-//// picks an upstream by model. Redirects cannot move a request (the
+//// The recipient is what Loom was told, not what the network does: the same
+//// key name with another account's value, DNS answers, and an aggregator
+//// that picks an upstream by model. Redirects cannot move a request (the
 //// transport sets `autoredirect` false), the catalogue refuses per-model
 //// headers, and no environment variable overrides a base URL.
 ////
 //// Refusals are fixed words that never repeat the URL, because a URL with
-//// userinfo can carry a secret.
+//// userinfo can carry a secret. Every field is checked by one function, so a
+//// record read back from the store obeys the rules an entry does.
 
-import client/catalog.{type CatalogModel, CodexSubscription}
+import client/catalog.{type CatalogModel}
 import core/json.{type JsonValue}
 import gleam/bool
 import gleam/int
@@ -41,25 +51,45 @@ import gleam/result
 import gleam/string
 import gleam/uri
 
+/// The wire dialects, one constructor each. A new catalogue dialect fails to
+/// compile in `of_entry` until it is added here, and a stored dialect that is
+/// not one of these is refused rather than shown with a guessed phrase.
+pub type Kind {
+  /// The Anthropic Messages API.
+  Anthropic
+
+  /// An OpenAI-compatible chat-completions API.
+  OpenAi
+
+  /// The public OpenAI Responses API with an API key.
+  OpenAiResponses
+
+  /// The Gemini `generateContent` API.
+  Gemini
+
+  /// The ChatGPT subscription backend.
+  CodexSubscription
+}
+
 /// The structured identity of a destination.
 ///
-/// Constructor invariants: for a subscription dialect `scheme`, `host` and
-/// `path` are empty and `port` is 0; for every other dialect `scheme` is
-/// `http` or `https`, `host` is lower-case with no trailing dot, `port` is
-/// 1 to 65,535 and `path` is empty or begins with one slash and has no empty
-/// segment. No field holds a secret.
+/// Constructor invariants (`of_entry` and `of_json` enforce them with one
+/// function): for a subscription `scheme`, `host` and `path` are empty, `port`
+/// is 0, `key_name` is none and `profile` names the account; for every other
+/// dialect `scheme` is `http` or `https`, `host` is lower-case, `port` is 1 to
+/// 65,535, `path` is empty or begins with a slash, and `profile` is none. No
+/// field holds a secret, a control character or a bidirectional mark.
 pub type Recipient {
   Recipient(
-    /// `catalog.dialect_to_string` of the entry's dialect.
-    dialect: String,
+    /// The dialect.
+    dialect: Kind,
     /// `http` or `https`, or empty for a subscription entry.
     scheme: String,
     /// The lower-case host, an IPv6 host in brackets, or empty.
     host: String,
     /// The explicit port, or 443 for `https` and 80 for `http`; 0 for none.
     port: Int,
-    /// The path with repeated slashes collapsed and no trailing slash; its
-    /// case is kept.
+    /// The path as written; its case and slashes are kept.
     path: String,
     /// The name of the environment variable holding the key, never its value.
     key_name: Option(String),
@@ -68,29 +98,57 @@ pub type Recipient {
   )
 }
 
-/// The longest text any one field of a decoded recipient may hold.
+/// The longest text any one stored field may hold.
 pub const max_field_bytes = 1024
 
-/// The recipient an entry's endpoint stands for, or fixed words saying why
-/// it has none: a base URL with userinfo, a query or a fragment, one that is
-/// not an http or https address, or one whose host or port cannot be one.
+/// The wire name of a dialect, the same text `catalog.dialect_to_string`
+/// gives.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // of_entry(entry with base_url "https://Inference.Baseten.co./v1/")
-/// //   == Ok(Recipient("openai", "https", "inference.baseten.co", 443,
+/// assert insight_recipient.kind_to_string(insight_recipient.OpenAi) == "openai"
+/// ```
+pub fn kind_to_string(kind: Kind) -> String {
+  case kind {
+    Anthropic -> "anthropic"
+    OpenAi -> "openai"
+    OpenAiResponses -> "openai-responses"
+    Gemini -> "gemini"
+    CodexSubscription -> "codex-subscription"
+  }
+}
+
+/// The dialect a stored name stands for, or an error for any other name.
+fn kind_of_string(name: String) -> Result(Kind, String) {
+  case name {
+    "anthropic" -> Ok(Anthropic)
+    "openai" -> Ok(OpenAi)
+    "openai-responses" -> Ok(OpenAiResponses)
+    "gemini" -> Ok(Gemini)
+    "codex-subscription" -> Ok(CodexSubscription)
+    _ -> Error("the recipient's dialect is not one this version knows")
+  }
+}
+
+/// The recipient an entry's endpoint stands for, or fixed words saying why it
+/// has none: a base URL with userinfo, a query or a fragment, one that is not
+/// an http or https address, a host or port that cannot be one, or a key name
+/// or profile with characters that could mislead.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // of_entry(entry with base_url "https://Inference.Baseten.co/v1")
+/// //   == Ok(Recipient(OpenAi, "https", "inference.baseten.co", 443,
 /// //        "/v1", Some("BASETEN_API_KEY"), None))
 /// ```
 pub fn of_entry(entry: CatalogModel) -> Result(Recipient, String) {
-  let dialect = catalog.dialect_to_string(entry.dialect)
-
-  // A subscription entry has no address to name: Loom fixes its host, and
-  // the profile alone says whose account is used.
+  // The `case` names every catalogue dialect, so a new one must choose.
   case entry.dialect {
-    CodexSubscription(profile:) ->
-      Ok(Recipient(
-        dialect:,
+    catalog.CodexSubscription(profile:) ->
+      check(Recipient(
+        dialect: CodexSubscription,
         scheme: "",
         host: "",
         port: 0,
@@ -98,56 +156,33 @@ pub fn of_entry(entry: CatalogModel) -> Result(Recipient, String) {
         key_name: None,
         profile: Some(profile),
       ))
-    _ -> {
-      use address <- result.map(address_of(entry.base_url))
-      Recipient(
-        dialect:,
-        scheme: address.0,
-        host: address.1,
-        port: address.2,
-        path: address.3,
-        key_name: key_name_of(entry.api_key_env),
-        profile: None,
-      )
-    }
+    catalog.Anthropic -> network(Anthropic, entry)
+    catalog.OpenAiCompatible -> network(OpenAi, entry)
+    catalog.OpenAiResponses -> network(OpenAiResponses, entry)
+    catalog.Gemini -> network(Gemini, entry)
   }
 }
 
-/// An empty variable name is no name.
-fn key_name_of(name: String) -> Option(String) {
-  case name {
-    "" -> None
-    other -> Some(other)
-  }
-}
-
-/// Whether two recipients are the same destination: every field equal. The
-/// model is not a field, so it cannot make two recipients differ.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert insight_recipient.same(a, a)
-/// ```
-pub fn same(a: Recipient, b: Recipient) -> Bool {
-  a == b
-}
-
-// --- parsing the address ------------------------------------------------------
-
-/// Scheme, host, port and path of a base URL, normalized.
-fn address_of(
-  base_url: String,
-) -> Result(#(String, String, Int, String), String) {
+/// The recipient of an entry with an address.
+fn network(kind: Kind, entry: CatalogModel) -> Result(Recipient, String) {
   use parsed <- result.try(
-    uri.parse(base_url)
+    uri.parse(entry.base_url)
     |> result.replace_error("the base URL is not a URL"),
   )
   use Nil <- result.try(refuse_extras(parsed))
   use scheme <- result.try(scheme_of(parsed.scheme))
-  use host <- result.try(host_of(parsed.host))
-  use port <- result.try(port_of(parsed.port, scheme))
-  Ok(#(scheme, host, port, path_of(parsed.path)))
+  check(Recipient(
+    dialect: kind,
+    scheme:,
+    host: host_of(parsed.host),
+    port: option.lazy_unwrap(parsed.port, fn() { default_port(scheme) }),
+    path: parsed.path,
+    key_name: case entry.api_key_env {
+      "" -> None
+      name -> Some(name)
+    },
+    profile: None,
+  ))
 }
 
 /// Userinfo, a query and a fragment are refused: the first can hold a
@@ -170,158 +205,266 @@ fn scheme_of(scheme: Option(String)) -> Result(String, String) {
   }
 }
 
-/// The lower-case host with trailing dots removed. `uri.parse` hands an IPv6
-/// literal back without its brackets, so a colon in the host marks one, and
-/// it is written back in brackets. It is not compressed, so `[::1]` and
-/// `[0:0:0:0:0:0:0:1]` differ, which only asks the owner again.
-fn host_of(host: Option(String)) -> Result(String, String) {
+/// The port a scheme uses when none is written.
+fn default_port(scheme: String) -> Int {
+  case scheme {
+    "https" -> 443
+    _ -> 80
+  }
+}
+
+/// The lower-case host. `uri.parse` hands an IPv6 literal back without its
+/// brackets, so a colon in the host marks one, and it is written back in
+/// brackets. It is not compressed, so `[::1]` and `[0:0:0:0:0:0:0:1]` differ,
+/// which only asks the owner again.
+fn host_of(host: Option(String)) -> String {
   let lowered = host |> option.unwrap("") |> string.lowercase
 
-  // A host with a colon is an IPv6 literal; anything else is a name or IPv4.
+  // A colon marks an IPv6 literal, which is written back in brackets.
   case string.contains(lowered, ":") {
-    True -> ipv6(lowered)
-    False -> named(strip_dots(lowered))
+    True -> "[" <> lowered <> "]"
+    False -> lowered
   }
 }
 
-/// An IPv6 literal made only of hexadecimal characters, colons and dots,
-/// written in brackets. Zone identifiers and anything else are refused.
-fn ipv6(host: String) -> Result(String, String) {
-  let clean =
-    list.all(string.to_graphemes(host), fn(char) {
-      string.contains("0123456789abcdef:.", char)
-    })
+// --- the one set of rules ------------------------------------------------------
 
-  // Only a literal made of address characters is written back.
-  case clean {
-    True -> Ok("[" <> host <> "]")
-    False -> Error("the base URL has a host that cannot be named")
+/// Checks every field of a recipient. `of_entry` and `of_json` both end here,
+/// so a stored record obeys the rules an entry does.
+fn check(recipient: Recipient) -> Result(Recipient, String) {
+  // A subscription and an address-bearing dialect have different shapes.
+  case recipient.dialect {
+    CodexSubscription -> check_subscription(recipient)
+    Anthropic | OpenAi | OpenAiResponses | Gemini -> check_network(recipient)
   }
 }
 
-/// A DNS name or IPv4 address in ASCII letters, digits, hyphen, underscore
-/// and dots. A name outside that set (an internationalized host) is refused
-/// rather than guessed at.
-fn named(host: String) -> Result(String, String) {
-  let clean =
-    host != ""
-    && list.all(string.to_graphemes(host), fn(char) {
-      string.contains("abcdefghijklmnopqrstuvwxyz0123456789-_.", char)
-    })
+/// A subscription names an account and no address.
+fn check_subscription(recipient: Recipient) -> Result(Recipient, String) {
+  let empty =
+    recipient.scheme == ""
+    && recipient.host == ""
+    && recipient.port == 0
+    && recipient.path == ""
+    && recipient.key_name == None
+
+  // The profile is the whole identity of a subscription.
+  case empty, recipient.profile {
+    True, Some(profile) ->
+      case portable_profile(profile) {
+        True -> Ok(recipient)
+        False -> Error("the profile name is not a plain name")
+      }
+    _, _ -> Error("a subscription recipient names only a profile")
+  }
+}
+
+/// An address-bearing dialect names a scheme, host, port, path and key name.
+fn check_network(recipient: Recipient) -> Result(Recipient, String) {
+  let sound =
+    { recipient.scheme == "http" || recipient.scheme == "https" }
+    && host_ok(recipient.host)
+    && recipient.port >= 1
+    && recipient.port <= 65_535
+    && path_ok(recipient.path)
+    && recipient.profile == None
   use <- bool.guard(
-    when: !clean,
-    return: Error("the base URL has a host that cannot be named"),
+    when: !sound,
+    return: Error("the base URL is not an address that can be a recipient"),
   )
-  Ok(host)
-}
 
-/// Removes every trailing dot, so `example.com.` is `example.com`.
-fn strip_dots(host: String) -> String {
-  case string.ends_with(host, ".") {
-    True -> strip_dots(string.drop_end(host, 1))
-    False -> host
+  // A key name, when there is one, is a plain variable name.
+  case recipient.key_name {
+    None -> Ok(recipient)
+    Some(name) ->
+      case key_name_ok(name) {
+        True -> Ok(recipient)
+        False -> Error("the key name is not a plain variable name")
+      }
   }
 }
 
-/// The explicit port, or the scheme's default; port 0 and ports over 65,535
-/// are refused.
-fn port_of(port: Option(Int), scheme: String) -> Result(Int, String) {
-  // An explicit port wins; otherwise the scheme's own default applies.
-  let chosen = case port, scheme {
-    Some(explicit), _ -> explicit
-    None, "https" -> 443
-    None, _ -> 80
-  }
-
-  // A port outside the range of one cannot be connected to.
-  case chosen >= 1 && chosen <= 65_535 {
-    True -> Ok(chosen)
-    False -> Error("the base URL has a port outside 1 to 65535")
-  }
-}
-
-/// The path with empty segments dropped: repeated and trailing slashes go,
-/// case stays.
-fn path_of(path: String) -> String {
-  let segments =
-    string.split(path, "/")
-    |> list.filter(fn(segment) { segment != "" })
-
-  // No segment at all is the root, written as no path.
-  case segments {
-    [] -> ""
-    _ -> "/" <> string.join(segments, "/")
+/// An IPv6 literal in brackets, or a name or IPv4 address in lower-case ASCII
+/// letters, digits, hyphen, underscore and dots. A name outside that set (an
+/// internationalized host) is refused rather than guessed at.
+fn host_ok(host: String) -> Bool {
+  case string.starts_with(host, "[") && string.ends_with(host, "]") {
+    True ->
+      all_in(
+        host |> string.drop_start(1) |> string.drop_end(1),
+        "0123456789abcdef:.",
+      )
+    False ->
+      all_in(host, "abcdefghijklmnopqrstuvwxyz0123456789-_.")
+      && !string.starts_with(host, ".")
+      && !string.contains(host, "..")
   }
 }
 
-// --- words -------------------------------------------------------------------
+/// A path is empty or starts with a slash, and holds nothing that could end
+/// it early or mislead a reader.
+fn path_ok(path: String) -> Bool {
+  { path == "" || string.starts_with(path, "/") }
+  && list.all(string.to_utf_codepoints(path), fn(point) {
+    !unsafe(point)
+    && !list.contains([32, 35, 63], string.utf_codepoint_to_int(point))
+  })
+}
 
-/// The sentence the app shows, from fixed text and the recipient's fields,
-/// naming `model`. The model is shown but is not part of the recipient, and
-/// for an API endpoint the words warn that on some gateways it decides which
-/// company reads the text.
+/// An environment variable's name: ASCII letters, digits, underscore, hyphen
+/// and dot, 1 to 256 bytes.
+fn key_name_ok(name: String) -> Bool {
+  name != ""
+  && string.byte_size(name) <= 256
+  && all_in(
+    name,
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.",
+  )
+}
+
+/// A profile name as the catalogue accepts it: 1 to 64 ASCII letters, digits,
+/// underscores or hyphens, starting with a letter or digit.
+fn portable_profile(profile: String) -> Bool {
+  let alphanumeric =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+  string.byte_size(profile) <= 64
+  && case string.to_graphemes(profile) {
+    [first, ..rest] ->
+      string.contains(alphanumeric, first)
+      && list.all(rest, fn(char) { string.contains(alphanumeric <> "_-", char) })
+    [] -> False
+  }
+}
+
+/// Whether every character of `text` is in `allowed`, and `text` is not empty.
+fn all_in(text: String, allowed: String) -> Bool {
+  text != ""
+  && list.all(string.to_graphemes(text), fn(char) {
+    string.contains(allowed, char)
+  })
+}
+
+/// Whether a character could hide or reorder text on a screen: a control
+/// character, a line or paragraph separator, a zero-width or bidirectional
+/// mark, a byte-order mark, a double quote or a backslash.
+fn unsafe(point: UtfCodepoint) -> Bool {
+  let value = string.utf_codepoint_to_int(point)
+  value < 32
+  || { value >= 127 && value <= 159 }
+  || { value >= 0x200B && value <= 0x200F }
+  || { value >= 0x2028 && value <= 0x202E }
+  || { value >= 0x2066 && value <= 0x2069 }
+  || value == 0x061C
+  || value == 0xFEFF
+  || value == 34
+  || value == 92
+}
+
+/// Whether two recipients are the same destination: every field equal. The
+/// model is not a field, so it cannot make two recipients differ.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // words(r, "glm-5.2") == "OpenAI-compatible API at
-/// //   https://inference.baseten.co/v1, model glm-5.2, using the key named
-/// //   BASETEN_API_KEY. On some gateways the model decides which company
-/// //   reads the text."
+/// assert insight_recipient.same(a, a)
 /// ```
-pub fn words(recipient: Recipient, model: String) -> String {
-  case recipient.dialect, recipient.profile {
-    "codex-subscription", Some(profile) ->
-      "your ChatGPT subscription, profile " <> profile <> ", model " <> model
-    "codex-subscription", None ->
-      "your ChatGPT subscription, no profile named, model " <> model
-    dialect, _ ->
-      phrase_of(dialect)
-      <> " at "
-      <> url_of(recipient)
-      <> ", model "
-      <> model
-      <> ", "
-      <> key_words(recipient.key_name)
-      <> ". On some gateways the model decides which company reads the text."
-  }
+pub fn same(a: Recipient, b: Recipient) -> Bool {
+  a == b
 }
 
-/// The fixed phrase for each dialect; an unknown one reads as such.
-fn phrase_of(dialect: String) -> String {
-  case dialect {
-    "anthropic" -> "Anthropic API"
-    "openai" -> "OpenAI-compatible API"
-    "openai-responses" -> "OpenAI Responses API"
-    "gemini" -> "Gemini API"
-    _ -> "an unrecognised service"
-  }
-}
-
-/// `using the key named NAME`, or that none is named.
-fn key_words(name: Option(String)) -> String {
-  case name {
-    Some(name) -> "using the key named " <> name
-    None -> "using no named key"
-  }
-}
+// --- words -------------------------------------------------------------------
 
 /// The address as a URL, with the port shown only when it is not the
-/// scheme's default.
-fn url_of(recipient: Recipient) -> String {
-  // The port a reader assumes when none is written.
-  let default_port = case recipient.scheme {
-    "https" -> 443
-    _ -> 80
-  }
-
-  // Showing only a port that differs keeps the usual address short.
-  let port = case recipient.port == default_port {
+/// scheme's default. This is the text the adapter's request URL begins with
+/// when the entry's `base_url` was written in lower case with no default port.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // address(r) == "https://inference.baseten.co/v1"
+/// ```
+pub fn address(recipient: Recipient) -> String {
+  // A port is shown only when it is not the scheme's own.
+  let port = case recipient.port == default_port(recipient.scheme) {
     True -> ""
     False -> ":" <> int.to_string(recipient.port)
   }
 
   recipient.scheme <> "://" <> recipient.host <> port <> recipient.path
+}
+
+/// The sentence the app shows, naming `model`. Every name sits between
+/// double quotes and a double quote cannot occur inside one, so a name cannot
+/// pass for another part of the sentence. A model with a control, line,
+/// zero-width or bidirectional character, a quote or a backslash has that
+/// character shown as a question mark, and one over 128 characters is cut.
+/// The model is shown but is not part of the recipient, and for an API
+/// endpoint the words warn that on some gateways it decides which company
+/// reads the text.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // words(r, "glm-5.2") == "OpenAI-compatible API at
+/// //   https://inference.baseten.co/v1, model \"glm-5.2\", using the key named
+/// //   \"BASETEN_API_KEY\". On some gateways the model decides which company
+/// //   reads the text."
+/// ```
+pub fn words(recipient: Recipient, model: String) -> String {
+  let named = "model \"" <> shown(model) <> "\""
+
+  // One phrase for each dialect, chosen with no fallback.
+  case recipient.dialect {
+    CodexSubscription ->
+      "your ChatGPT subscription, profile \""
+      <> shown(option.unwrap(recipient.profile, ""))
+      <> "\", "
+      <> named
+    Anthropic -> api("Anthropic API", recipient, named)
+    OpenAi -> api("OpenAI-compatible API", recipient, named)
+    OpenAiResponses -> api("OpenAI Responses API", recipient, named)
+    Gemini -> api("Gemini API", recipient, named)
+  }
+}
+
+/// The sentence for an endpoint with an address.
+fn api(phrase: String, recipient: Recipient, named: String) -> String {
+  // The key is named, never valued.
+  let key = case recipient.key_name {
+    Some(name) -> "using the key named \"" <> shown(name) <> "\""
+    None -> "using no named key"
+  }
+
+  phrase
+  <> " at "
+  <> shown(address(recipient))
+  <> ", "
+  <> named
+  <> ", "
+  <> key
+  <> ". On some gateways the model decides which company reads the text."
+}
+
+/// Text made safe to show between quotes: each unsafe character becomes a
+/// question mark and the text is cut at 128 characters.
+fn shown(text: String) -> String {
+  let points = string.to_utf_codepoints(text)
+  let cleaned =
+    points
+    |> list.take(128)
+    |> list.map(fn(point) {
+      case unsafe(point) {
+        True -> "?"
+        False -> string.from_utf_codepoints([point])
+      }
+    })
+    |> string.concat
+
+  // A cut is marked so a reader knows the name goes on.
+  case list.length(points) > 128 {
+    True -> cleaned <> "..."
+    False -> cleaned
+  }
 }
 
 // --- the record in `control` ---------------------------------------------------
@@ -335,7 +478,7 @@ fn url_of(recipient: Recipient) -> String {
 /// ```
 pub fn to_json(recipient: Recipient) -> JsonValue {
   json.Object([
-    #("dialect", json.String(recipient.dialect)),
+    #("dialect", json.String(kind_to_string(recipient.dialect))),
     #("scheme", json.String(recipient.scheme)),
     #("host", json.String(recipient.host)),
     #("port", json.Int(recipient.port)),
@@ -353,9 +496,10 @@ fn optional(value: Option(String)) -> JsonValue {
   }
 }
 
-/// Reads a stored recipient. Total: a missing or mistyped field, a field
-/// over `max_field_bytes` or a port outside 0 to 65,535 is a refusal, and
-/// extra fields are ignored as the store's other readers ignore them.
+/// Reads a stored recipient. Total: a missing or mistyped field, a field over
+/// `max_field_bytes`, an unknown dialect, or any value `of_entry` would
+/// refuse is a refusal. Extra fields are ignored as the store's other readers
+/// ignore them.
 ///
 /// ## Examples
 ///
@@ -370,13 +514,22 @@ pub fn of_json(value: JsonValue) -> Result(Recipient, String) {
   })
 
   use dialect <- result.try(text_field(fields, "dialect"))
+  use kind <- result.try(kind_of_string(dialect))
   use scheme <- result.try(text_field(fields, "scheme"))
   use host <- result.try(text_field(fields, "host"))
   use port <- result.try(port_field(fields))
   use path <- result.try(text_field(fields, "path"))
   use key_name <- result.try(optional_field(fields, "key_name"))
   use profile <- result.try(optional_field(fields, "profile"))
-  Ok(Recipient(dialect:, scheme:, host:, port:, path:, key_name:, profile:))
+  check(Recipient(
+    dialect: kind,
+    scheme:,
+    host:,
+    port:,
+    path:,
+    key_name:,
+    profile:,
+  ))
 }
 
 /// A required string field within the size bound.

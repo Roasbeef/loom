@@ -72,7 +72,7 @@ fn refused(entry: CatalogModel) -> Bool {
 pub fn the_worked_example_of_section_nine_test() {
   assert recipient("https://inference.baseten.co/v1")
     == Recipient(
-      dialect: "openai",
+      dialect: insight_recipient.OpenAi,
       scheme: "https",
       host: "inference.baseten.co",
       port: 443,
@@ -88,11 +88,7 @@ pub fn spellings_of_one_address_are_one_recipient_test() {
     [
       "https://INFERENCE.Baseten.CO/v1",
       "HTTPS://inference.baseten.co/v1",
-      "https://inference.baseten.co./v1",
       "https://inference.baseten.co:443/v1",
-      "https://inference.baseten.co/v1/",
-      "https://inference.baseten.co//v1",
-      "https://inference.baseten.co/v1//",
     ],
     fn(spelled) {
       assert recipient(spelled) == canonical
@@ -124,7 +120,21 @@ pub fn path_case_is_kept_and_path_changes_differ_test() {
     recipient("https://h.invalid/v1beta"),
   )
   assert recipient("https://h.invalid").path == ""
-  assert recipient("https://h.invalid/").path == ""
+
+  // The path is kept as written: a slash is a different request.
+  assert recipient("https://h.invalid/").path == "/"
+  assert !insight_recipient.same(
+    recipient("https://h.invalid/v1"),
+    recipient("https://h.invalid/v1/"),
+  )
+  assert !insight_recipient.same(
+    recipient("https://h.invalid/a/b"),
+    recipient("https://h.invalid/a//b"),
+  )
+  assert !insight_recipient.same(
+    recipient("https://h.invalid/v1"),
+    recipient("https://h.invalid./v1"),
+  )
 }
 
 pub fn ipv6_hosts_keep_brackets_and_are_not_compressed_test() {
@@ -234,7 +244,7 @@ pub fn a_subscription_entry_has_a_profile_and_no_network_fields_test() {
   let assert Ok(found) = insight_recipient.of_entry(sub)
   assert found
     == Recipient(
-      dialect: "codex-subscription",
+      dialect: insight_recipient.CodexSubscription,
       scheme: "",
       host: "",
       port: 0,
@@ -286,8 +296,8 @@ pub fn words_name_the_model_the_key_name_and_the_gateway_warning_test() {
       "glm-5.2",
     )
   assert words
-    == "OpenAI-compatible API at https://inference.baseten.co/v1, model glm-5.2, "
-    <> "using the key named THE_KEY. On some gateways the model decides which "
+    == "OpenAI-compatible API at https://inference.baseten.co/v1, model \"glm-5.2\", "
+    <> "using the key named \"THE_KEY\". On some gateways the model decides which "
     <> "company reads the text."
 }
 
@@ -311,23 +321,72 @@ pub fn words_for_a_subscription_name_the_profile_and_model_test() {
       "",
     ))
   assert insight_recipient.words(found, "the-model")
-    == "your ChatGPT subscription, profile default, model the-model"
+    == "your ChatGPT subscription, profile \"default\", model \"the-model\""
 }
 
-pub fn words_are_total_over_a_stored_record_of_an_unknown_dialect_test() {
-  let odd =
-    Recipient(
-      dialect: "new-dialect",
-      scheme: "https",
-      host: "h",
-      port: 443,
-      path: "",
-      key_name: None,
-      profile: None,
+pub fn words_make_hostile_text_visible_and_quoted_test() {
+  let words =
+    insight_recipient.words(
+      recipient("https://h.invalid/v1"),
+      "evil\u{202E}name\nwith \"quote\" and \\ slash\u{0007}",
     )
-  assert string.starts_with(
-    insight_recipient.words(odd, "m"),
-    "an unrecognised service",
+
+  // Each unsafe character shows as a question mark; the name stays between
+  // the fixed quotes and cannot end them early.
+  assert string.contains(
+    words,
+    "model \"evil?name?with ?quote? and ? slash?\", using the key named",
+  )
+  assert !string.contains(words, "\u{202E}")
+  assert !string.contains(words, "\n")
+}
+
+pub fn a_long_model_is_cut_and_an_ordinary_one_is_kept_test() {
+  let long = string.repeat("m", 500)
+  let words = insight_recipient.words(recipient("https://h.invalid/v1"), long)
+  assert string.contains(words, string.repeat("m", 128) <> "...")
+  assert !string.contains(words, string.repeat("m", 129))
+  assert string.contains(
+    insight_recipient.words(
+      recipient("https://h.invalid/v1"),
+      "org/glm-5.2:free",
+    ),
+    "model \"org/glm-5.2:free\"",
+  )
+}
+
+pub fn a_stored_record_is_held_to_the_rules_of_an_entry_test() {
+  let good = insight_recipient.to_json(recipient("https://h.invalid/v1"))
+  let assert json.Object(fields) = good
+  let with = fn(name, value) {
+    json.Object(
+      list.map(fields, fn(pair) {
+        case pair.0 == name {
+          True -> #(name, value)
+          False -> pair
+        }
+      }),
+    )
+  }
+
+  // An unknown dialect, a bidi mark in a name, a bad scheme, a bad host and a
+  // profile on an address are all refused, as `of_entry` would.
+  list.each(
+    [
+      with("dialect", json.String("new-dialect")),
+      with("key_name", json.String("KEY\u{202E}X")),
+      with("key_name", json.String("KEY \"X\"")),
+      with("scheme", json.String("ftp")),
+      with("host", json.String("H.INVALID")),
+      with("host", json.String("a b")),
+      with("path", json.String("/a?b")),
+      with("path", json.String("v1")),
+      with("profile", json.String("default")),
+      with("port", json.Int(0)),
+    ],
+    fn(record) {
+      assert result_is_error(insight_recipient.of_json(record))
+    },
   )
 }
 
@@ -453,7 +512,7 @@ fn canonical(address: Address) -> String {
 fn respelled(address: Address) -> String {
   let host = case string.starts_with(address.host, "[") {
     True -> string.uppercase(address.host)
-    False -> string.uppercase(address.host) <> "."
+    False -> string.uppercase(address.host)
   }
   let port = case address.port == default_port(address.scheme) {
     True -> ""
@@ -463,8 +522,7 @@ fn respelled(address: Address) -> String {
   <> "://"
   <> host
   <> port
-  <> path_of(address.segments, "//")
-  <> "/"
+  <> path_of(address.segments, "/")
 }
 
 fn path_of(segments: List(String), separator: String) -> String {

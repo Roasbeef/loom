@@ -11,6 +11,7 @@ import client/insight_route.{
   NoConfiguredEntry, NoSummarizeRole, RecipientRefused, UnknownProfile,
 }
 import core/clock
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
@@ -59,7 +60,7 @@ pub fn the_first_entry_is_used_and_the_second_never_is_test() {
   assert route.resolved.model_id == "fixture-b"
   assert route.resolved.thinking == model.ThinkingOff
   assert route.cap == catalog.CapSent
-  assert route.configured_max == 100
+  assert route.resolved.max_output_tokens == 100
   assert route.recipient.host == "b.invalid"
   assert insight_route.target(route)
     == model.ForResolved(resolved: route.resolved)
@@ -119,9 +120,50 @@ pub fn a_subscription_entry_routes_without_a_cap_test() {
     <> "\n[roles]\nmain = [\"sub\"]\nsummarize = [\"sub\"]\n"
   let assert Ok(route) = route_of(text)
   assert route.cap == catalog.CapNotSent
-  assert route.configured_max == 32_000
+  assert route.resolved.max_output_tokens == 32_000
   assert route.recipient.profile == Some("default")
   assert route.recipient.host == ""
+}
+
+// --- model ids that can change the address -------------------------------------
+
+fn gemini_with(model_id: String) -> String {
+  "[models.g]\ndialect = \"gemini\"\napi_key_env = \"K\"\nmodel_id = \""
+  <> model_id
+  <> "\"\ncontext_window = 1000\nmax_output_tokens = 100\n"
+  <> "\n[roles]\nmain = [\"g\"]\nsummarize = [\"g\"]\n"
+}
+
+pub fn a_gemini_model_id_that_is_not_a_plain_path_segment_is_refused_test() {
+  list.each(
+    ["a/b", "a?b", "a#b", "a%2fb", ".", "..", "a b", "a:b", "x\\\\y"],
+    fn(id) {
+      assert route_of(gemini_with(id))
+        == Error(insight_route.ModelIdChangesAddress)
+        as id
+    },
+  )
+}
+
+pub fn an_ordinary_gemini_model_id_is_kept_test() {
+  list.each(["fixture-model", "fixture_2.5-flash", "a.b"], fn(id) {
+    let assert Ok(route) = route_of(gemini_with(id))
+    assert route.resolved.model_id == id
+  })
+}
+
+pub fn model_ids_that_travel_in_the_body_are_not_restricted_test() {
+  // The other adapters send the model id in the JSON body, where a slash or a
+  // colon cannot change the address; many OpenAI-compatible services use them.
+  let openai = fn(id) {
+    entry("o", "")
+    |> string.replace("fixture-o", id)
+    <> "\n[roles]\nmain = [\"o\"]\nsummarize = [\"o\"]\n"
+  }
+  list.each(["org/model:free", "a?b#c%d"], fn(id) {
+    let assert Ok(route) = route_of(openai(id))
+    assert route.resolved.model_id == id
+  })
 }
 
 // --- profiles ------------------------------------------------------------------
