@@ -227,3 +227,86 @@ pub fn a_quote_that_spans_the_clip_marker_is_refused_test() {
   assert done.claims == []
   assert fact.act_word(fact.Chose) == "chose"
 }
+
+/// Messages whose typed words are each unique, so a quote can be found in one
+/// message and in no other.
+fn unique_messages(who: List(Int)) -> List(Made) {
+  list.index_map(who, fn(one, index) {
+    let typed = "unique-" <> int.to_string(index) <> "-note about the cache"
+
+    Made("principal-" <> int.to_string(one % 3), typed, [typed], "")
+  })
+}
+
+/// Every claim that cites one message and quotes another's unique words, over
+/// every ordered pair of the part's messages. Returns the claims accepted
+/// between two messages of one principal, which is the control that the
+/// property does not pass by accepting nothing.
+fn cross_claims(messages: List(Made)) -> Int {
+  let records = lineage_of(messages)
+  let by_id = list.zip(list.map(records, fn(one) { one.id }), messages)
+  let context = validate.Context(1, 1, set.new(), [])
+
+  list.fold(support.parts(records), 0, fn(total, part) {
+    let people =
+      list.filter(part.records, fn(one) {
+        case one.label {
+          render.Person(..) -> True
+          _ -> False
+        }
+      })
+    let pairs =
+      list.flat_map(people, fn(cited) {
+        list.filter_map(people, fn(quoted) {
+          case cited.id == quoted.id {
+            True -> Error(Nil)
+            False -> Ok(#(cited, quoted))
+          }
+        })
+      })
+
+    list.fold(pairs, total, fn(sum, pair) {
+      let #(cited, quoted) = pair
+      let assert Ok(from) = list.key_find(by_id, cited.id)
+      let assert Ok(to) = list.key_find(by_id, quoted.id)
+      let item = support.claim_item("chose", "x", cited.rid, to.typed, None)
+      let done = validate.extract(answer.Extract([], [item], 0), part, context)
+
+      case from.principal == to.principal {
+        // The same person may be repaired to their other message, and the
+        // accepted claim names the message that holds the words.
+        True -> {
+          list.each(done.claims, fn(accepted) {
+            assert accepted.principal == from.principal
+            assert accepted.message == quoted.id
+          })
+          sum + list.length(done.claims)
+        }
+        // Another person's words are never accepted under this citation.
+        False -> {
+          assert done.claims == []
+          sum
+        }
+      }
+    })
+  })
+}
+
+pub fn words_found_only_in_another_persons_message_are_never_accepted_test() {
+  let config =
+    qcheck.default_config()
+    |> qcheck.with_test_count(300)
+    |> qcheck.with_seed(qcheck.seed(sweep_seed + 1))
+  let generator =
+    qcheck.generic_list(qcheck.bounded_int(0, 5), qcheck.bounded_int(2, 12))
+
+  qcheck.run(config, generator, fn(who) {
+    let _ = cross_claims(unique_messages(who))
+    Nil
+  })
+}
+
+// Without this, the property above could pass by accepting nothing.
+pub fn a_second_message_of_the_same_person_still_repairs_a_claim_test() {
+  assert cross_claims(unique_messages([0, 1, 0, 2, 0])) > 0
+}
