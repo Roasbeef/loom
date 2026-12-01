@@ -222,6 +222,11 @@ pub const claims_most = 400
 /// the reservation made before it is sent.
 pub const framing_bytes = 1024
 
+/// The most bytes a request's prompt may have in a reservation. Prompts are
+/// built from bounded parts and are far smaller, and the bound keeps the sum
+/// meaningful.
+pub const prompt_bytes_most = 16_777_216
+
 /// The output cap an extraction request sends where the provider enforces one.
 pub const extract_output_cap = 8192
 

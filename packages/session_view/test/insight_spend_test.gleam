@@ -1,6 +1,6 @@
-//// The spend rules: what may be reserved, how an attempt settles, what a crash
-//// leaves, and the model test that the budget is never undercounted where a
-//// cap is enforced.
+//// The spend rules: what may be reserved and sent, how an attempt settles, what
+//// a crash leaves, and the model test that the budget is never undercounted
+//// where a cap is enforced.
 ////
 //// The model test keeps its own ledger of what the provider billed, built from
 //// the generated attempts alone. It never calls a rule to learn what a charge
@@ -18,27 +18,201 @@ const seed = 20_261_201
 
 const limits = spend.Limits(450_000, 150_000)
 
-pub fn a_reservation_is_prompt_framing_and_output_test() {
-  assert spend.reservation(40_000, 8192) == 49_216
-  assert spend.reservation(-5, -5) == 1024
+const ceiling = 20_000_000
+
+/// A reservation that the test expects to be made.
+fn held(
+  spent: Spend,
+  share: spend.Share,
+  cap: spend.Cap,
+  prompt: Int,
+  output: Int,
+) -> spend.Reservation {
+  let assert Ok(made) = spend.reserve(spent, limits, share, cap, prompt, output)
+    as "a reservation the test expects to be made"
+
+  made
 }
 
-pub fn the_output_follows_the_basis_and_never_a_model_test() {
-  assert spend.output_of(spend.Enforced, spend.Extraction, 99) == 8192
-  assert spend.output_of(spend.Enforced, spend.Briefs, 99) == 4096
-  assert spend.output_of(spend.Estimate, spend.Extraction, 128_000) == 128_000
-  assert spend.output_of(spend.Estimate, spend.Briefs, 128_000) == 128_000
-  assert spend.can_undercount(spend.Estimate)
-  assert !spend.can_undercount(spend.Enforced)
+fn extraction(prompt: Int) -> spend.Reservation {
+  held(progress.no_spend, spend.Extraction, spend.CapSent, prompt, 128_000)
+}
+
+// ---------------------------------------------------------------------------
+// The reservation and the number sent
+// ---------------------------------------------------------------------------
+
+pub fn a_reservation_is_prompt_framing_and_output_and_says_what_to_send_test() {
+  let made = extraction(42_000)
+
+  assert spend.tokens(made) == 51_216
+  assert spend.send_limit(made) == Some(8192)
+  assert spend.basis(made) == spend.Enforced
+  assert spend.share(made) == spend.Extraction
+  assert spend.stored(made) == Spend(0, 0, 51_216, 0)
+
+  let brief =
+    held(progress.no_spend, spend.Briefs, spend.CapSent, 40_000, 128_000)
+
+  assert spend.tokens(brief) == 45_120
+  assert spend.send_limit(brief) == Some(4096)
+  assert spend.stored(brief) == Spend(0, 0, 0, 45_120)
+}
+
+// Where a cap is sent the output is the smaller of the insights cap and the
+// entry's own maximum, and that one number is both what is reserved and what is
+// sent. An entry that allows only 4,096 is not sent 8,192.
+pub fn the_cap_sent_is_the_smaller_of_the_insights_cap_and_the_entrys_own_test() {
+  let small =
+    held(progress.no_spend, spend.Extraction, spend.CapSent, 1000, 4096)
+
+  assert spend.send_limit(small) == Some(4096)
+  assert spend.tokens(small) == 1000 + 1024 + 4096
+
+  let tiny = held(progress.no_spend, spend.Briefs, spend.CapSent, 1000, 1)
+
+  assert spend.send_limit(tiny) == Some(1)
+  assert spend.tokens(tiny) == 1000 + 1024 + 1
+
+  // An entry that allows more than the insights cap is sent the cap.
+  let wide = held(progress.no_spend, spend.Briefs, spend.CapSent, 1000, 9000)
+
+  assert spend.send_limit(wide) == Some(4096)
+
+  // The number sent is the number reserved, for every maximum.
+  list.each([1, 100, 4095, 4096, 4097, 8192, 8193, 1_000_000], fn(maximum) {
+    let made =
+      held(progress.no_spend, spend.Extraction, spend.CapSent, 500, maximum)
+    let assert Some(sent) = spend.send_limit(made)
+
+    assert spend.tokens(made) == 500 + 1024 + sent
+  })
+}
+
+// Without a cap nothing is sent, and the entry's configured output is reserved.
+pub fn a_dialect_with_no_cap_reserves_the_configured_output_and_sends_none_test() {
+  let made =
+    held(progress.no_spend, spend.Briefs, spend.CapNotSent, 1000, 30_000)
+
+  assert spend.send_limit(made) == None
+  assert spend.basis(made) == spend.Estimate
+  assert spend.tokens(made) == 1000 + 1024 + 30_000
+}
+
+// An output that is never used is not refused: only the smaller number is used
+// for a dialect that sends a cap.
+pub fn a_maximum_above_the_ceiling_is_fine_where_only_the_cap_is_used_test() {
+  let made =
+    held(progress.no_spend, spend.Extraction, spend.CapSent, 1000, ceiling + 1)
+
+  assert spend.send_limit(made) == Some(8192)
+}
+
+pub fn a_bad_number_is_refused_with_its_reason_and_never_clamped_test() {
+  let try = fn(cap, prompt, output) {
+    spend.reserve(
+      progress.no_spend,
+      spend.Limits(ceiling, ceiling),
+      spend.Extraction,
+      cap,
+      prompt,
+      output,
+    )
+  }
+
+  // A prompt below 0 or above 16,777,216 bytes.
+  assert try(spend.CapSent, -1, 100) == Error(spend.PromptBytesOutOfRange(-1))
+  assert try(spend.CapSent, 16_777_217, 100)
+    == Error(spend.PromptBytesOutOfRange(16_777_217))
+  assert try(spend.CapSent, 0, 100) |> is_ok
+  assert try(spend.CapSent, 16_777_216, 100) |> is_ok
+
+  // A configured output below 1, for either kind of dialect.
+  assert try(spend.CapSent, 10, 0) == Error(spend.ConfiguredOutputOutOfRange(0))
+  assert try(spend.CapSent, 10, -3)
+    == Error(spend.ConfiguredOutputOutOfRange(-3))
+  assert try(spend.CapNotSent, 10, 0)
+    == Error(spend.ConfiguredOutputOutOfRange(0))
+
+  // An estimate's output over the ceiling.
+  assert try(spend.CapNotSent, 10, ceiling + 1)
+    == Error(spend.ConfiguredOutputOutOfRange(ceiling + 1))
+
+  // A reservation over the ceiling, though each number is in range.
+  assert try(spend.CapNotSent, 16_777_216, ceiling)
+    == Error(spend.ExceedsCeiling(16_777_216 + 1024 + ceiling))
+  assert try(spend.CapNotSent, 10, ceiling - 1034) |> is_ok
+  assert try(spend.CapNotSent, 11, ceiling - 1034)
+    == Error(spend.ExceedsCeiling(ceiling + 1))
+}
+
+fn is_ok(found: Result(a, b)) -> Bool {
+  case found {
+    Ok(_) -> True
+    Error(_) -> False
+  }
 }
 
 pub fn the_starting_limits_for_an_estimate_add_twice_the_output_test() {
-  assert spend.start_limits(spend.Enforced, 128_000)
+  assert spend.start_limits(spend.CapSent, 128_000)
     == Ok(spend.Limits(450_000, 150_000))
-  assert spend.start_limits(spend.Estimate, 128_000)
+  assert spend.start_limits(spend.CapNotSent, 128_000)
     == Ok(spend.Limits(706_000, 406_000))
-  assert spend.start_limits(spend.Estimate, 20_000_000)
-    == Error(spend.AtCeiling)
+  assert spend.start_limits(spend.CapNotSent, ceiling) == Error(spend.AtCeiling)
+  assert spend.start_limits(spend.CapNotSent, 0)
+    == Error(spend.ConfiguredOutputOutOfRange(0))
+  assert spend.start_limits(spend.CapNotSent, ceiling + 1)
+    == Error(spend.ConfiguredOutputOutOfRange(ceiling + 1))
+}
+
+// The starting limits never read an output that a cap makes irrelevant, so they
+// can accept one that a reservation refuses. The machine reserves before every
+// request, and refuses it there.
+pub fn the_start_limits_and_a_reservation_can_disagree_on_an_unused_output_test() {
+  assert spend.start_limits(spend.CapSent, 0) == Ok(limits)
+  assert spend.reserve(
+      progress.no_spend,
+      limits,
+      spend.Extraction,
+      spend.CapSent,
+      10,
+      0,
+    )
+    == Error(spend.ConfiguredOutputOutOfRange(0))
+}
+
+// With the starting limits of an estimate target, one reservation fits in each
+// share, and with the plain limits it would not.
+pub fn an_estimate_starts_with_room_for_one_request_in_each_share_test() {
+  let start =
+    spend.start_limits(spend.CapNotSent, 128_000)
+    |> result_or(limits)
+
+  assert spend.reserve(
+      progress.no_spend,
+      start,
+      spend.Briefs,
+      spend.CapNotSent,
+      48_000,
+      128_000,
+    )
+    |> is_ok
+  assert spend.reserve(
+      progress.no_spend,
+      limits,
+      spend.Briefs,
+      spend.CapNotSent,
+      48_000,
+      128_000,
+    )
+    == Error(spend.OverLimit)
+}
+
+fn result_or(found: Result(a, b), otherwise: a) -> a {
+  case found {
+    Ok(value) -> value
+    Error(_) -> otherwise
+  }
 }
 
 pub fn a_grant_adds_to_both_shares_and_stops_at_the_ceiling_test() {
@@ -49,99 +223,213 @@ pub fn a_grant_adds_to_both_shares_and_stops_at_the_ceiling_test() {
     == Ok(spend.Limits(20_000_000, 20_000_000))
 }
 
-pub fn a_reservation_goes_to_one_share_only_test() {
-  assert spend.reserve(progress.no_spend, spend.Extraction, limits, 10)
-    == Ok(Spend(0, 0, 10, 0))
-  assert spend.reserve(progress.no_spend, spend.Briefs, limits, 10)
-    == Ok(Spend(0, 0, 0, 10))
-}
+// ---------------------------------------------------------------------------
+// The fit check
+// ---------------------------------------------------------------------------
 
 pub fn nothing_is_reserved_while_something_is_reserved_test() {
-  let held = Spend(0, 0, 0, 10)
+  let one =
+    spend.reserve(
+      Spend(0, 0, 0, 10),
+      limits,
+      spend.Extraction,
+      spend.CapSent,
+      10,
+      100,
+    )
+  let two =
+    spend.reserve(
+      Spend(0, 0, 10, 0),
+      limits,
+      spend.Briefs,
+      spend.CapSent,
+      10,
+      100,
+    )
 
-  assert spend.reserve(held, spend.Extraction, limits, 1)
-    == Error(spend.AlreadyReserved)
-  assert spend.reserve(held, spend.Briefs, limits, 1)
-    == Error(spend.AlreadyReserved)
+  assert one == Error(spend.AlreadyReserved)
+  assert two == Error(spend.AlreadyReserved)
+  assert spend.holds_reservation(Spend(0, 0, 0, 10))
+  assert !spend.holds_reservation(Spend(5, 5, 0, 0))
 }
 
-pub fn an_empty_or_oversized_reservation_is_refused_test() {
-  assert spend.reserve(progress.no_spend, spend.Briefs, limits, 0)
-    == Error(spend.EmptyReservation)
-  assert spend.reserve(progress.no_spend, spend.Briefs, limits, 150_001)
-    == Error(spend.OverLimit)
-  assert spend.reserve(Spend(0, 100_000, 0, 0), spend.Briefs, limits, 50_001)
-    == Error(spend.OverLimit)
-  assert spend.reserve(Spend(0, 100_000, 0, 0), spend.Briefs, limits, 50_000)
-    == Ok(Spend(0, 100_000, 0, 50_000))
+pub fn a_reservation_over_the_limit_is_refused_and_one_at_it_is_not_test() {
+  // A brief of 150,000 tokens exactly fills the share: 1,000 + 1,024 + 4,096
+  // is 6,120 for the request, so used is 143,880.
+  let at_limit = Spend(0, 143_880, 0, 0)
+  let over = Spend(0, 143_881, 0, 0)
+  let try = fn(spent) {
+    spend.reserve(spent, limits, spend.Briefs, spend.CapSent, 1000, 128_000)
+  }
+
+  assert try(at_limit) |> is_ok
+  assert try(over) == Error(spend.OverLimit)
 }
 
 pub fn a_used_up_share_does_not_block_the_other_test() {
   let spent = Spend(450_000, 0, 0, 0)
 
-  assert spend.reserve(spent, spend.Extraction, limits, 1)
+  assert spend.reserve(
+      spent,
+      limits,
+      spend.Extraction,
+      spend.CapSent,
+      0,
+      128_000,
+    )
     == Error(spend.OverLimit)
-  assert spend.reserve(spent, spend.Briefs, limits, 1)
-    == Ok(Spend(450_000, 0, 0, 1))
-  assert spend.left(spent, spend.Extraction, limits) == None
-  assert spend.left(spent, spend.Briefs, limits) == Some(150_000)
+  assert spend.reserve(spent, limits, spend.Briefs, spend.CapSent, 0, 128_000)
+    |> is_ok
+}
+
+// ---------------------------------------------------------------------------
+// The charge
+// ---------------------------------------------------------------------------
+
+// The tokens reserved in the tests below: a prompt of 975 bytes, 1,024 of
+// framing and an output of 1.
+const reserved = 2000
+
+// A reservation of 2,000 tokens held in the extraction share, settled against
+// the same spend that stored it, and what the share has used afterwards.
+fn settled(attempt: spend.Attempt) -> Int {
+  let made = held(progress.no_spend, spend.Extraction, spend.CapSent, 975, 1)
+  let assert Ok(done) = spend.settle(spend.stored(made), made, attempt)
+    as "a reservation held by its own spend settles"
+
+  assert spend.tokens(made) == reserved
+
+  done.extract
 }
 
 pub fn the_charge_for_each_attempt_is_as_the_rules_say_test() {
   let usage = spend.Usage(10, 5, 2, 1, 0)
-  let big_total = spend.Usage(1, 1, 0, 0, 500)
+  let big_total = spend.Usage(1, 1, 0, 0, 5000)
 
   // Settled with a whole report: as reported, even above the reservation.
-  assert spend.charge(100, spend.Answered(spend.Complete(usage))) == 18
-  assert spend.charge(10, spend.Answered(spend.Complete(usage))) == 18
-  assert spend.charge(100, spend.Answered(spend.Complete(big_total))) == 500
+  assert settled(spend.Answered(spend.Complete(usage))) == 18
+  assert settled(spend.Answered(spend.Complete(big_total))) == 5000
+  assert settled(spend.Answered(spend.Complete(spend.Usage(0, 0, 0, 0, 7000))))
+    == 7000
 
   // Partial or no report: at least the reservation.
-  assert spend.charge(100, spend.Answered(spend.Partial(usage))) == 100
-  assert spend.charge(10, spend.Answered(spend.Partial(usage))) == 18
-  assert spend.charge(100, spend.Answered(spend.Unreported)) == 100
+  assert settled(spend.Answered(spend.Partial(usage))) == reserved
+  assert settled(spend.Answered(spend.Partial(big_total))) == 5000
+  assert settled(spend.Answered(spend.Unreported)) == reserved
 
   // A request proven not billed is free, any other failure is not.
-  assert spend.charge(100, spend.Rejected) == 0
-  assert spend.charge(100, spend.Lost(spend.Unreported)) == 100
-  assert spend.charge(100, spend.Lost(spend.Partial(usage))) == 100
-  assert spend.charge(10, spend.Lost(spend.Complete(usage))) == 18
+  assert settled(spend.Rejected) == 0
+  assert settled(spend.Lost(spend.Unreported)) == reserved
+  assert settled(spend.Lost(spend.Partial(usage))) == reserved
+  assert settled(spend.Lost(spend.Partial(big_total))) == 5000
+  assert settled(spend.Lost(spend.Complete(usage))) == reserved
+  assert settled(spend.Lost(spend.Complete(big_total))) == 5000
 }
+
+// A complete report of nothing is not believed: an answered request is never
+// free, so it is charged the reservation. A figure below zero counts as zero.
+pub fn a_complete_report_of_nothing_is_charged_the_reservation_test() {
+  let zero = spend.Usage(0, 0, 0, 0, 0)
+  let negative = spend.Usage(-5, -5, -5, -5, -5)
+  let mixed = spend.Usage(-100, 30, -1, 0, 0)
+
+  assert settled(spend.Answered(spend.Complete(zero))) == reserved
+  assert settled(spend.Answered(spend.Complete(negative))) == reserved
+  assert settled(spend.Lost(spend.Complete(zero))) == reserved
+  assert settled(spend.Lost(spend.Complete(negative))) == reserved
+
+  // A negative part is dropped, and the rest is added up.
+  assert settled(spend.Answered(spend.Complete(mixed))) == 30
+}
+
+// A usage that the provider did not mark as reported still carries its counts,
+// so it is charged the larger of them and the reservation. A report with no
+// provider evidence has zero counts and is charged the reservation.
+pub fn counts_that_were_not_marked_complete_are_never_lost_test() {
+  let counted = spend.Usage(4000, 100, 0, 0, 0)
+
+  assert settled(spend.Answered(spend.Partial(counted))) == 4100
+  assert settled(spend.Answered(spend.Partial(spend.Usage(0, 0, 0, 0, 0))))
+    == reserved
+  assert settled(spend.Answered(spend.Partial(spend.Usage(-1, -1, -1, -1, -1))))
+    == reserved
+}
+
+pub fn a_charge_is_never_negative_test() {
+  let config =
+    qcheck.default_config()
+    |> qcheck.with_test_count(300)
+    |> qcheck.with_seed(qcheck.seed(seed + 4))
+
+  qcheck.run(
+    config,
+    qcheck.tuple4(
+      qcheck.bounded_int(-1000, 1000),
+      qcheck.bounded_int(-1000, 1000),
+      qcheck.bounded_int(-1000, 1000),
+      qcheck.bounded_int(0, 5),
+    ),
+    fn(drawn) {
+      let usage = spend.Usage(drawn.0, drawn.1, drawn.2, drawn.0, drawn.1)
+      let attempt = case drawn.3 {
+        0 -> spend.Answered(spend.Complete(usage))
+        1 -> spend.Answered(spend.Partial(usage))
+        2 -> spend.Answered(spend.Unreported)
+        3 -> spend.Lost(spend.Complete(usage))
+        4 -> spend.Lost(spend.Partial(usage))
+        _ -> spend.Rejected
+      }
+
+      assert settled(attempt) >= 0
+      // Only a rejected request is free.
+      assert settled(attempt) > 0 || drawn.3 == 5
+    },
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Settling and recovery
+// ---------------------------------------------------------------------------
 
 pub fn settling_replaces_the_reservation_in_its_own_share_test() {
-  let held = Spend(1000, 2000, 300, 0)
+  let made =
+    held(Spend(1000, 2000, 0, 0), spend.Extraction, spend.CapSent, 0, 128_000)
+  let stored = spend.stored(made)
 
-  assert spend.settle(held, spend.Extraction, spend.Rejected)
+  assert stored == Spend(1000, 2000, 9216, 0)
+  assert spend.settle(stored, made, spend.Rejected)
     == Ok(Spend(1000, 2000, 0, 0))
-  assert spend.settle(held, spend.Extraction, spend.Answered(spend.Unreported))
-    == Ok(Spend(1300, 2000, 0, 0))
-  assert spend.settle(held, spend.Briefs, spend.Rejected)
-    == Error(spend.NothingReserved)
+  assert spend.settle(stored, made, spend.Answered(spend.Unreported))
+    == Ok(Spend(10_216, 2000, 0, 0))
 }
 
-pub fn recovery_charges_each_reservation_to_its_share_test() {
-  assert spend.recover(Spend(100, 50, 30, 0), spend.Seen(0, 0))
-    == Spend(130, 50, 0, 0)
-  assert spend.recover(Spend(100, 50, 0, 40), spend.Seen(0, 0))
-    == Spend(100, 90, 0, 0)
-  assert spend.recover(Spend(100, 50, 30, 40), spend.Seen(0, 0))
-    == Spend(130, 90, 0, 0)
+// A `Spend` that does not hold this reservation cannot settle it, so the share
+// and the amount cannot be paired with the wrong cell.
+pub fn a_spend_that_does_not_hold_the_reservation_cannot_settle_it_test() {
+  let made = held(progress.no_spend, spend.Briefs, spend.CapSent, 0, 128_000)
+
+  assert spend.settle(progress.no_spend, made, spend.Rejected)
+    == Error(spend.NotHeld)
+  assert spend.settle(Spend(0, 0, 5120, 0), made, spend.Rejected)
+    == Error(spend.NotHeld)
+  assert spend.settle(Spend(0, 0, 0, 5121), made, spend.Rejected)
+    == Error(spend.NotHeld)
+  assert spend.settle(Spend(0, 0, 0, 5120), made, spend.Rejected)
+    == Ok(Spend(0, 0, 0, 0))
 }
 
-pub fn recovery_charges_a_usage_row_when_it_is_larger_test() {
-  assert spend.recover(Spend(0, 0, 30, 0), spend.Seen(100, 100))
-    == Spend(100, 0, 0, 0)
-  assert spend.recover(Spend(0, 0, 30, 0), spend.Seen(5, 0))
-    == Spend(30, 0, 0, 0)
-  // A usage row with no reservation is a settled attempt, charged already.
-  assert spend.recover(Spend(7, 0, 0, 0), spend.Seen(100, 100))
-    == Spend(7, 0, 0, 0)
+pub fn recovery_charges_each_reservation_in_full_to_its_share_test() {
+  assert spend.recover(Spend(100, 50, 30, 0)) == Spend(130, 50, 0, 0)
+  assert spend.recover(Spend(100, 50, 0, 40)) == Spend(100, 90, 0, 0)
+  assert spend.recover(Spend(100, 50, 30, 40)) == Spend(130, 90, 0, 0)
+  // Nothing held, nothing charged.
+  assert spend.recover(Spend(7, 8, 0, 0)) == Spend(7, 8, 0, 0)
 }
 
 pub fn recovery_is_idempotent_test() {
-  let once = spend.recover(Spend(100, 50, 30, 40), spend.Seen(0, 0))
+  let once = spend.recover(Spend(100, 50, 30, 40))
 
-  assert spend.recover(once, spend.Seen(0, 0)) == once
+  assert spend.recover(once) == once
 }
 
 pub fn the_spend_cell_has_a_reservation_for_each_share_test() {
@@ -200,6 +488,13 @@ fn pick(pair: #(Int, Int), share: Int) -> Int {
   }
 }
 
+fn cap_of(basis: spend.Basis) -> spend.Cap {
+  case basis {
+    spend.Enforced -> spend.CapSent
+    spend.Estimate -> spend.CapNotSent
+  }
+}
+
 // What the provider bills for an attempt. Where a cap is enforced it is at
 // most the reservation. Where it is not, a real answer may run to twice that.
 fn billed_for(basis: spend.Basis, reserved: Int, per_mille: Int) -> Int {
@@ -211,43 +506,44 @@ fn billed_for(basis: spend.Basis, reserved: Int, per_mille: Int) -> Int {
   top * per_mille / 1000
 }
 
-fn step(world: World, basis: spend.Basis, op: Op) -> World {
-  // A restart after a crash recovers before anything is sent.
-  let start = case world.crashed {
-    True ->
-      World(
-        ..world,
-        spent: spend.recover(world.spent, spend.Seen(0, 0)),
-        crashed: False,
-      )
-    False -> world
-  }
-  let share = share_of(op.share)
-  let amount =
-    spend.reservation(op.prompt, spend.output_of(basis, share, 128_000))
-
-  // The reservation comes first, and nothing is sent without it.
-  case spend.reserve(start.spent, share, limits_for(basis), amount) {
-    Error(_) -> start
-    Ok(reserved) -> send(start, reserved, share, op, basis, amount)
-  }
-}
-
 fn limits_for(basis: spend.Basis) -> spend.Limits {
-  case spend.start_limits(basis, 128_000) {
+  case spend.start_limits(cap_of(basis), 128_000) {
     Ok(found) -> found
     Error(_) -> limits
   }
 }
 
+fn step(world: World, basis: spend.Basis, op: Op) -> World {
+  // A restart after a crash recovers before anything is sent.
+  let start = case world.crashed {
+    True -> World(..world, spent: spend.recover(world.spent), crashed: False)
+    False -> world
+  }
+  let share = share_of(op.share)
+
+  // The reservation comes first, and nothing is sent without it.
+  case
+    spend.reserve(
+      start.spent,
+      limits_for(basis),
+      share,
+      cap_of(basis),
+      op.prompt,
+      128_000,
+    )
+  {
+    Error(_) -> start
+    Ok(made) -> send(start, made, op, basis)
+  }
+}
+
 fn send(
   world: World,
-  reserved: Spend,
-  share: spend.Share,
+  made: spend.Reservation,
   op: Op,
   basis: spend.Basis,
-  amount: Int,
 ) -> World {
+  let amount = spend.tokens(made)
   let actual = billed_for(basis, amount, op.per_mille)
 
   // The usage the provider reports is a part of what it billed, or all of it.
@@ -264,7 +560,6 @@ fn send(
     5 -> #(actual, spend.Lost(spend.Partial(part)))
     _ -> #(actual, spend.Rejected)
   }
-  let sent = World(..world, spent: reserved)
   let crashed = op.ending >= 6
 
   // Endings 6 and 7 are a crash: the request was billed (6) or never sent (7),
@@ -279,15 +574,16 @@ fn send(
   // the gap is at most what the request used beyond its reservation.
   let over = int.max(billed - amount, 0)
   let excess = add_to(world.excess, op.share, over)
+  let stored = spend.stored(made)
 
   case crashed {
-    True ->
-      World(spent: reserved, crashed: True, billed: ledger, excess: excess)
+    True -> World(spent: stored, crashed: True, billed: ledger, excess: excess)
     False ->
-      case spend.settle(sent.spent, share, attempt) {
+      case spend.settle(stored, made, attempt) {
         Ok(settled) ->
           World(spent: settled, crashed: False, billed: ledger, excess: excess)
-        Error(_) -> World(..sent, billed: ledger, excess: excess)
+        Error(_) ->
+          World(..world, spent: stored, billed: ledger, excess: excess)
       }
   }
 }
@@ -391,14 +687,15 @@ pub fn nothing_is_sent_without_a_reservation_test() {
       qcheck.bounded_int(0, 100_000),
     ),
     fn(drawn) {
-      let held = Spend(drawn.0, drawn.1, drawn.2, drawn.3)
+      let spent = Spend(drawn.0, drawn.1, drawn.2, drawn.3)
+      let try = fn(share) {
+        spend.reserve(spent, limits, share, spend.CapSent, 0, 100)
+      }
 
       case drawn.2 > 0 || drawn.3 > 0 {
         True -> {
-          assert spend.reserve(held, spend.Extraction, limits, 1)
-            == Error(spend.AlreadyReserved)
-          assert spend.reserve(held, spend.Briefs, limits, 1)
-            == Error(spend.AlreadyReserved)
+          assert try(spend.Extraction) == Error(spend.AlreadyReserved)
+          assert try(spend.Briefs) == Error(spend.AlreadyReserved)
         }
         False -> Nil
       }

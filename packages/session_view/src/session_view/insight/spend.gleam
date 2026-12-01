@@ -1,14 +1,16 @@
-//// What a session may spend on insights, and the rules that change the
+//// What a session may spend on insights, and every rule that changes the
 //// numbers in its `Spend` cell.
 ////
 //// Every request the machine sends costs tokens that the provider bills, and
 //// the owner gave the session a limit for each of two shares: extraction and
-//// briefs. The rules here keep that limit honest across crashes. A request is
-//// sent only after a reservation of the most it can use was stored. The
-//// reservation is replaced by the usage that was reported, or by the whole
-//// reservation when nothing proves what was used. A reservation that a crash
-//// leaves behind is charged in full the next time the machine starts, before
-//// any request.
+//// briefs. The rules here keep that limit honest across crashes, and this module
+//// owns all of the arithmetic: the reservation, the output cap a request sends,
+//// the limits a session starts with and the grants that raise them, the check
+//// that a request fits, and the charge for an attempt that settled, failed or
+//// was lost. The client owns only what reads provider types: the class of an
+//// error, the turning of a request's usage into a `Report`, the retry schedule
+//// and the recipient. Those pass this module values it can read (`Cap`,
+//// `Attempt`, `Report`) and none of them is a number to add up.
 ////
 //// The functions are pure and take and return `Spend` values. The machine
 //// reads the cell, calls one of these, and writes the result in the commit that
@@ -17,14 +19,33 @@
 ////
 //// ## Flow
 ////
-//// `reservation` → `reserve` → (request) → `settle`, and `recover` at start
+//// `reserve` → (store `stored`) → (request with `send_limit`) → `settle`, and
+//// `recover` at start
 ////
-//// 1. `reservation` is the most one request can use: its prompt, the framing of
-////    the messages, and the output it may produce.
-//// 2. `reserve` stores that amount in one share, and refuses when any
-////    reservation is still held, or when the share would pass its limit.
-//// 3. `settle` replaces the reservation with the charge for the attempt.
-//// 4. `recover` charges what an earlier machine reserved and never settled.
+//// 1. `reserve` makes a `Reservation` or refuses. It is the only way to make
+////    one. It works out the reservation and the output the request may produce
+////    from the dialect's `Cap`, checks that the request fits under the limit,
+////    and builds both the `Spend` to store and the output cap to send, so the
+////    number reserved and the number sent come from one value.
+//// 2. The machine stores `stored(reservation)` before it sends, and sends with
+////    `send_limit(reservation)`. It has no other number to use for either.
+//// 3. `settle` replaces the reservation with the charge for the attempt. The
+////    share and the amount reserved come from the reservation, and `settle`
+////    refuses a `Spend` that does not hold that reservation.
+//// 4. `recover` charges what an earlier machine reserved and never settled, in
+////    full, for each share. It needs no reservation value, since a crash lost it
+////    and the `Spend` cell holds the amount.
+////
+//// ## The bounds, and what they refuse
+////
+//// A prompt of fewer than 0 or more than 16,777,216 bytes, a configured output
+//// of fewer than 1 tokens, an `Estimate` output over the ceiling of 20,000,000
+//// tokens and a reservation over that ceiling are each refused with a typed
+//// reason, never clamped. An `Enforced` output over the ceiling is accepted,
+//// because only the smaller of it and the insights cap is used. `start_limits`
+//// refuses the same outputs, but an `Enforced` target never reads its output
+//// there, so `start_limits` can accept an output that `reserve` later refuses.
+//// The machine reserves before every request and so refuses it there.
 ////
 //// ## When the budget can undercount
 ////
@@ -49,8 +70,18 @@ pub type Share {
   Briefs
 }
 
-/// Whether the dialect of the target sends an output cap that the provider
-/// enforces. The catalogue decides this for each dialect and never for a model.
+/// Whether the request's dialect sends an output cap. The catalogue decides this
+/// for each dialect and never for a model, and the client maps its own type to
+/// this one.
+pub type Cap {
+  /// The dialect sends an output cap, and the provider enforces it.
+  CapSent
+
+  /// The dialect sends none, so nothing stops a longer answer.
+  CapNotSent
+}
+
+/// Whether a reservation bounds the real bill or only estimates it.
 pub type Basis {
   /// A cap is sent, so one request cannot use more than its reservation.
   Enforced
@@ -65,7 +96,8 @@ pub type Limits {
   Limits(extract: Int, brief: Int)
 }
 
-/// The usage a provider reported for one attempt, in tokens.
+/// The usage a provider reported for one attempt, in tokens. A figure below
+/// zero counts as zero.
 pub type Usage {
   Usage(
     input: Int,
@@ -78,15 +110,19 @@ pub type Usage {
   )
 }
 
-/// What an attempt reported about its usage.
+/// What an attempt reported about its usage. The client maps what it holds
+/// exactly: `Complete` only when the evidence says the usage is complete,
+/// `Unreported` only when there are no counts at all, and everything else, usage
+/// that a provider gave without saying it is complete and usage with no provider
+/// evidence, as `Partial` with the counts it has, so that no count is lost.
 pub type Report {
   /// The provider reported its usage whole.
   Complete(Usage)
 
-  /// Some of the usage was reported, so the rest may be missing.
+  /// Counts exist but are not marked complete, so the rest may be missing.
   Partial(Usage)
 
-  /// Nothing was reported.
+  /// There are no counts at all.
   Unreported
 }
 
@@ -106,7 +142,7 @@ pub type Attempt {
   Lost(Report)
 }
 
-/// Why a reservation or a settlement was refused.
+/// Why a reservation, a settlement or a limit was refused.
 pub type Refusal {
   /// A reservation is already held. One request runs at a time in a session,
   /// so nothing may be reserved until the last one is settled or recovered.
@@ -116,93 +152,236 @@ pub type Refusal {
   /// The machine sends nothing and the status is `budget`.
   OverLimit
 
-  /// The amount is not a positive number of tokens.
-  EmptyReservation
+  /// The `Spend` does not hold this reservation, so it cannot be settled.
+  NotHeld
 
-  /// There is no reservation to settle in this share.
-  NothingReserved
+  /// The prompt's byte count was below 0 or over `insight.prompt_bytes_most`.
+  PromptBytesOutOfRange(bytes: Int)
+
+  /// The configured output was below 1, or over the ceiling where it is used.
+  ConfiguredOutputOutOfRange(tokens: Int)
+
+  /// The reservation would pass the ceiling, so no share could hold it.
+  ExceedsCeiling(tokens: Int)
 
   /// A limit would pass the ceiling.
   AtCeiling
 }
 
-/// The tokens one request can use at most: its prompt in bytes, the framing of
-/// the messages, and the output it may produce. A token covers at least one
-/// byte of input, and no request carries images or tools, so the first part is
-/// an upper bound.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert spend.reservation(40_000, 8192) == 49_216
-/// ```
-pub fn reservation(prompt_bytes: Int, output: Int) -> Int {
-  int.max(prompt_bytes, 0) + insight.framing_bytes + int.max(output, 0)
+/// A reservation, and the one value of the output cap a request sends. Only
+/// `reserve` makes one, so what is stored and what is sent cannot differ.
+pub opaque type Reservation {
+  Reservation(
+    share: Share,
+    tokens: Int,
+    basis: Basis,
+    send_limit: Option(Int),
+    stored: Spend,
+  )
 }
 
-/// The output a request may produce, for the reservation. Where a cap is sent
-/// and enforced it is the cap that insights sends. Where none is, it is the
-/// output the catalogue entry is configured for.
+/// The share a reservation is made in.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert spend.output_of(spend.Enforced, spend.Briefs, 128_000) == 4096
+/// // spend.share(a_brief_reservation) == spend.Briefs
 /// ```
+pub fn share(held: Reservation) -> Share {
+  held.share
+}
+
+/// The tokens reserved: the prompt, the framing of the messages and the output.
+///
+/// ## Examples
 ///
 /// ```gleam
-/// assert spend.output_of(spend.Estimate, spend.Briefs, 128_000) == 128_000
+/// // spend.tokens(a_reservation_of_a_40_000_byte_prompt) == 49_216
 /// ```
-pub fn output_of(basis: Basis, share: Share, configured: Int) -> Int {
-  case basis, share {
-    Estimate, _ -> int.max(configured, 0)
-    Enforced, Extraction -> insight.extract_output_cap
-    Enforced, Briefs -> insight.brief_output_cap
+pub fn tokens(held: Reservation) -> Int {
+  held.tokens
+}
+
+/// Whether the reservation bounds the bill.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // spend.basis(a_reservation_where_no_cap_is_sent) == spend.Estimate
+/// ```
+pub fn basis(held: Reservation) -> Basis {
+  held.basis
+}
+
+/// The output cap the request must carry, and the output part of the reserved
+/// tokens: `Some(n)` where the dialect sends a cap and `None` where it does not.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // spend.send_limit(an_extraction_reservation_with_a_cap) == Some(8192)
+/// ```
+pub fn send_limit(held: Reservation) -> Option(Int) {
+  held.send_limit
+}
+
+/// The `Spend` to store before the request is sent: the spend it was made from
+/// with this reservation held in its share.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // spend.stored(reservation).reserved_brief == spend.tokens(reservation)
+/// ```
+pub fn stored(held: Reservation) -> Spend {
+  held.stored
+}
+
+/// Makes a reservation for one request, or refuses. It is the only way to make
+/// one: a request cannot be sent under a reservation that was not stored, and
+/// nothing can be reserved while an earlier reservation is held.
+///
+/// The reservation is the prompt's bytes (a token covers at least one byte, and
+/// no request carries images or tools, so this is an upper bound), 1,024 for the
+/// framing of the messages and the output. Where the dialect sends a cap the
+/// output is the smaller of the share's insights cap and the entry's own
+/// maximum, and that one number is the cap on the wire. Where it sends none the
+/// output is the entry's maximum and nothing is sent.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let limits = spend.Limits(450_000, 150_000)
+/// let assert Ok(held) =
+///   spend.reserve(progress.no_spend, limits, spend.Extraction, spend.CapSent, 42_000, 128_000)
+/// assert spend.tokens(held) == 51_216
+/// assert spend.send_limit(held) == option.Some(8192)
+/// ```
+pub fn reserve(
+  spent: Spend,
+  limits: Limits,
+  share: Share,
+  cap: Cap,
+  prompt_bytes: Int,
+  configured_output: Int,
+) -> Result(Reservation, Refusal) {
+  // The numbers are checked before anything is stored, and each refusal names
+  // the number that was wrong.
+  case prompt_bytes < 0 || prompt_bytes > insight.prompt_bytes_most {
+    True -> Error(PromptBytesOutOfRange(prompt_bytes))
+    False ->
+      case output_of(cap, share, configured_output) {
+        Error(why) -> Error(why)
+        Ok(#(out, basis, send_limit)) ->
+          fit(
+            spent,
+            limits,
+            share,
+            prompt_bytes + insight.framing_bytes + out,
+            basis,
+            send_limit,
+          )
+      }
   }
 }
 
-/// Whether a crash or a lost attempt can leave the budget short of what the
-/// provider billed.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert spend.can_undercount(spend.Estimate)
-/// ```
-pub fn can_undercount(basis: Basis) -> Bool {
-  case basis {
-    Enforced -> False
-    Estimate -> True
+/// The output of a request, the basis of its reservation and the cap to send. A
+/// configured output below 1 is refused for every dialect, since the sent cap is
+/// a minimum over it, and one over the ceiling only where it enters the sum.
+fn output_of(
+  cap: Cap,
+  share: Share,
+  configured: Int,
+) -> Result(#(Int, Basis, Option(Int)), Refusal) {
+  // A maximum under 1 is refused first. Then the dialect decides whose number
+  // bounds the output: the smaller of the two caps, or the configured maximum.
+  case cap, configured >= 1 {
+    _, False -> Error(ConfiguredOutputOutOfRange(configured))
+    CapSent, True -> {
+      let out = int.min(cap_of(share), configured)
+
+      Ok(#(out, Enforced, Some(out)))
+    }
+    CapNotSent, True ->
+      case configured > insight.limit_ceiling {
+        True -> Error(ConfiguredOutputOutOfRange(configured))
+        False -> Ok(#(configured, Estimate, None))
+      }
   }
 }
 
-/// The limits a session starts with. Where a cap is enforced they are the
-/// budgets of `insight`. Where it is not, they are those plus twice the
-/// configured output, so that one reservation fits in each share, and a limit
-/// that would pass the ceiling is refused.
+/// The output cap insights sends for a share, where a dialect sends one.
+fn cap_of(share: Share) -> Int {
+  case share {
+    Extraction -> insight.extract_output_cap
+    Briefs -> insight.brief_output_cap
+  }
+}
+
+/// Holds `tokens` in one share, if no reservation is held and the share has room.
+fn fit(
+  spent: Spend,
+  limits: Limits,
+  share: Share,
+  tokens: Int,
+  basis: Basis,
+  send_limit: Option(Int),
+) -> Result(Reservation, Refusal) {
+  // The refusals come in the order a person would fix them: the ceiling, a held
+  // reservation, then the limit.
+  case
+    tokens > insight.limit_ceiling,
+    holds_reservation(spent),
+    used(spent, share) + tokens > limit_of(limits, share)
+  {
+    True, _, _ -> Error(ExceedsCeiling(tokens))
+    _, True, _ -> Error(AlreadyReserved)
+    _, _, True -> Error(OverLimit)
+    False, False, False ->
+      Ok(
+        Reservation(share, tokens, basis, send_limit, case share {
+          Extraction -> Spend(..spent, reserved_extract: tokens)
+          Briefs -> Spend(..spent, reserved_brief: tokens)
+        }),
+      )
+  }
+}
+
+/// The limits a session starts with. Where a cap is sent they are the budgets
+/// of `insight`. Where it is not, they are those plus twice the configured
+/// output, so that one reservation fits in each share, and a limit that would
+/// pass the ceiling is refused. An output below 1, or over the ceiling, is
+/// refused where it is used, which is the case only without a cap.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert spend.start_limits(spend.Enforced, 0) == Ok(spend.Limits(450_000, 150_000))
+/// assert spend.start_limits(spend.CapSent, 0) == Ok(spend.Limits(450_000, 150_000))
 /// ```
 ///
 /// ```gleam
-/// assert spend.start_limits(spend.Estimate, 128_000)
+/// assert spend.start_limits(spend.CapNotSent, 128_000)
 ///   == Ok(spend.Limits(706_000, 406_000))
 /// ```
-pub fn start_limits(basis: Basis, configured: Int) -> Result(Limits, Refusal) {
-  // Where a cap is enforced the budgets are the plain ones. Where it is not,
-  // one reservation of the configured output must fit in each share.
-  let extra = case basis {
-    Enforced -> 0
-    Estimate -> 2 * int.max(configured, 0)
+pub fn start_limits(
+  cap: Cap,
+  configured_output: Int,
+) -> Result(Limits, Refusal) {
+  // Where a cap is sent the budgets are the plain ones. Where it is not, one
+  // reservation of the configured output must fit in each share.
+  case cap {
+    CapSent ->
+      Ok(Limits(insight.extract_budget_tokens, insight.brief_budget_tokens))
+    CapNotSent ->
+      case output_of(cap, Extraction, configured_output) {
+        Error(why) -> Error(why)
+        Ok(#(out, _, _)) ->
+          under_ceiling(Limits(
+            insight.extract_budget_tokens + 2 * out,
+            insight.brief_budget_tokens + 2 * out,
+          ))
+      }
   }
-
-  under_ceiling(Limits(
-    insight.extract_budget_tokens + extra,
-    insight.brief_budget_tokens + extra,
-  ))
 }
 
 /// The limits after the owner adds the standard grant to both shares, or a
@@ -233,13 +412,7 @@ fn under_ceiling(limits: Limits) -> Result(Limits, Refusal) {
 }
 
 /// What a share has used.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert spend.used(progress.Spend(5, 7, 0, 0), spend.Briefs) == 7
-/// ```
-pub fn used(spent: Spend, share: Share) -> Int {
+fn used(spent: Spend, share: Share) -> Int {
   case share {
     Extraction -> spent.extract
     Briefs -> spent.brief
@@ -247,13 +420,7 @@ pub fn used(spent: Spend, share: Share) -> Int {
 }
 
 /// What a share has reserved for the request in flight.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert spend.reserved(progress.Spend(5, 7, 9, 0), spend.Extraction) == 9
-/// ```
-pub fn reserved(spent: Spend, share: Share) -> Int {
+fn reserved(spent: Spend, share: Share) -> Int {
   case share {
     Extraction -> spent.reserved_extract
     Briefs -> spent.reserved_brief
@@ -261,13 +428,7 @@ pub fn reserved(spent: Spend, share: Share) -> Int {
 }
 
 /// The limit of a share.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert spend.limit_of(spend.Limits(5, 6), spend.Briefs) == 6
-/// ```
-pub fn limit_of(limits: Limits, share: Share) -> Int {
+fn limit_of(limits: Limits, share: Share) -> Int {
   case share {
     Extraction -> limits.extract
     Briefs -> limits.brief
@@ -285,171 +446,88 @@ pub fn holds_reservation(spent: Spend) -> Bool {
   spent.reserved_extract > 0 || spent.reserved_brief > 0
 }
 
-/// Stores a reservation in one share, or refuses. This is the only way to make
-/// one, so a request cannot be sent under a reservation that was not stored,
-/// and nothing can be reserved while an earlier reservation is held.
-///
-/// ## Examples
-///
-/// ```gleam
-/// let limits = spend.Limits(450_000, 150_000)
-/// assert spend.reserve(progress.no_spend, spend.Briefs, limits, 50_000)
-///   == Ok(progress.Spend(0, 0, 0, 50_000))
-/// ```
-pub fn reserve(
-  spent: Spend,
-  share: Share,
-  limits: Limits,
-  amount: Int,
-) -> Result(Spend, Refusal) {
-  // The refusals come in the order a person would fix them: a held reservation
-  // first, then an empty amount, then the limit.
-  case
-    holds_reservation(spent),
-    amount < 1,
-    used(spent, share) + amount > limit_of(limits, share)
-  {
-    True, _, _ -> Error(AlreadyReserved)
-    _, True, _ -> Error(EmptyReservation)
-    _, _, True -> Error(OverLimit)
-    False, False, False ->
-      Ok(case share {
-        Extraction -> Spend(..spent, reserved_extract: amount)
-        Briefs -> Spend(..spent, reserved_brief: amount)
-      })
-  }
-}
-
 /// The tokens a usage report bills: the provider's total, or the sum of its
 /// parts when that is larger. A reasoning figure is a part of the output and is
-/// never added again.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert spend.tokens(spend.Usage(10, 5, 2, 1, 0)) == 18
-/// ```
-///
-/// ```gleam
-/// assert spend.tokens(spend.Usage(10, 5, 0, 0, 40)) == 40
-/// ```
-pub fn tokens(usage: Usage) -> Int {
+/// never added again, and a figure below zero counts as zero.
+fn billed(usage: Usage) -> Int {
   int.max(
-    usage.total,
-    usage.input + usage.output + usage.cache_read + usage.cache_write,
+    int.max(usage.total, 0),
+    int.max(usage.input, 0)
+      + int.max(usage.output, 0)
+      + int.max(usage.cache_read, 0)
+      + int.max(usage.cache_write, 0),
   )
 }
 
-/// What an attempt is charged, given the reservation made for it. An answer is
-/// charged as it reported, even above the reservation. An answer that reported
-/// nothing is charged the reservation, and one that reported part of its usage
-/// at least that. A request that is proven not to have been billed is charged
-/// nothing, and any other failure is charged the larger of what it reported and
-/// the reservation, because nothing shows it was free.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert spend.charge(100, spend.Rejected) == 0
-/// ```
-///
-/// ```gleam
-/// assert spend.charge(100, spend.Answered(spend.Unreported)) == 100
-/// ```
-pub fn charge(reserved: Int, attempt: Attempt) -> Int {
+/// What an attempt is charged, given the tokens reserved for it, and never
+/// below zero. A complete report is charged as reported, even above the
+/// reservation, but a complete report of nothing is not believed: no request
+/// that was answered cost nothing, so it is charged the reservation. An answer
+/// with partial or no counts is charged at least the reservation. A request that
+/// is proven not to have been billed is charged nothing, and any other failure
+/// is charged the larger of what it reported and the reservation, because
+/// nothing shows it was free.
+fn charge(held: Int, attempt: Attempt) -> Int {
   case attempt {
     Rejected -> 0
-    Answered(Complete(usage)) -> tokens(usage)
+    Answered(Complete(usage)) ->
+      case billed(usage) {
+        0 -> held
+        reported -> reported
+      }
     Answered(Partial(usage)) | Lost(Partial(usage)) | Lost(Complete(usage)) ->
-      int.max(tokens(usage), reserved)
-    Answered(Unreported) | Lost(Unreported) -> reserved
+      int.max(billed(usage), held)
+    Answered(Unreported) | Lost(Unreported) -> held
   }
 }
 
-/// Replaces the reservation of one share with the charge for its attempt, or
-/// refuses when nothing is reserved there.
+/// Replaces the reservation with the charge for its attempt. The share and the
+/// amount reserved are the reservation's, and the `Spend` must hold exactly that
+/// amount in that share, which is what the machine read back, or it is refused
+/// as `NotHeld` and nothing is changed.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// let held = progress.Spend(10, 0, 0, 50)
-/// assert spend.settle(held, spend.Briefs, spend.Rejected)
-///   == Ok(progress.Spend(10, 0, 0, 0))
+/// // With a brief reservation of 50 stored in Spend(10, 0, 0, 50):
+/// // spend.settle(stored, reservation, spend.Rejected) == Ok(progress.Spend(10, 0, 0, 0))
 /// ```
 pub fn settle(
   spent: Spend,
-  share: Share,
+  held: Reservation,
   attempt: Attempt,
 ) -> Result(Spend, Refusal) {
-  let held = reserved(spent, share)
+  // A share that does not hold this reservation has nothing to settle.
+  case reserved(spent, held.share) == held.tokens {
+    False -> Error(NotHeld)
+    True -> {
+      let amount = charge(held.tokens, attempt)
 
-  // A share with nothing reserved has no attempt to settle.
-  case held > 0 {
-    False -> Error(NothingReserved)
-    True -> Ok(charged(spent, share, charge(held, attempt)))
-  }
-}
-
-/// The spend with `amount` added to a share's use and its reservation cleared.
-fn charged(spent: Spend, share: Share, amount: Int) -> Spend {
-  case share {
-    Extraction ->
-      Spend(..spent, extract: spent.extract + amount, reserved_extract: 0)
-    Briefs -> Spend(..spent, brief: spent.brief + amount, reserved_brief: 0)
+      Ok(case held.share {
+        Extraction ->
+          Spend(..spent, extract: spent.extract + amount, reserved_extract: 0)
+        Briefs -> Spend(..spent, brief: spent.brief + amount, reserved_brief: 0)
+      })
+    }
   }
 }
 
 /// What a machine that starts charges for the reservations an earlier one left.
 /// The request may have been sent and may have been billed, and nothing shows
-/// otherwise, so each reservation is charged in full to its own share. A usage
-/// row that the lost attempt wrote is passed as `seen` and charged when it is
-/// larger. Run before any request.
+/// otherwise, so each reservation is charged in full to its own share. Run
+/// before any request.
 ///
 /// ## Examples
 ///
 /// ```gleam
 /// let left = progress.Spend(100, 50, 30, 0)
-/// assert spend.recover(left, spend.Seen(0, 0)) == progress.Spend(130, 50, 0, 0)
+/// assert spend.recover(left) == progress.Spend(130, 50, 0, 0)
 /// ```
-pub fn recover(spent: Spend, seen: Seen) -> Spend {
+pub fn recover(spent: Spend) -> Spend {
   Spend(
-    extract: spent.extract + recovered(spent.reserved_extract, seen.extract),
-    brief: spent.brief + recovered(spent.reserved_brief, seen.brief),
+    extract: spent.extract + spent.reserved_extract,
+    brief: spent.brief + spent.reserved_brief,
     reserved_extract: 0,
     reserved_brief: 0,
   )
-}
-
-/// The tokens of usage rows that lost attempts wrote before the crash, for
-/// each share, or zero where none was found.
-pub type Seen {
-  Seen(extract: Int, brief: Int)
-}
-
-/// The charge for one reservation that was never settled: nothing when none was
-/// held, and otherwise the larger of the reservation and what was seen.
-fn recovered(held: Int, seen: Int) -> Int {
-  case held > 0 {
-    True -> int.max(held, seen)
-    False -> 0
-  }
-}
-
-/// The reservation of an attempt, as the amount the status line can quote: the
-/// total the share may still send, or none when the limit is passed.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert spend.left(progress.Spend(100, 0, 0, 0), spend.Extraction, spend.Limits(150, 10))
-///   == Some(50)
-/// ```
-pub fn left(spent: Spend, share: Share, limits: Limits) -> Option(Int) {
-  let room = limit_of(limits, share) - used(spent, share)
-
-  // A share that is used up has nothing left to quote.
-  case room > 0 {
-    True -> Some(room)
-    False -> None
-  }
 }
