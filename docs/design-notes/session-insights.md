@@ -4,7 +4,10 @@ Status: accepted for building behind a development flag, 2026-11-30. The owner
 asked for this note, made the work a priority for the web view and the desktop
 app together, and asked for Jev to be included where it fits. The same day, the
 owner replaced its report layout with the feed in section 9 and asked for it to
-be built. This note has no code. The protocol change comes with slice 2. Section
+be built. This note has no code. The protocol change is proposed as
+[protocol-change/135](../../protocol-change/135-session-insights.md) (stored
+cells, catalogue version 25, the reads and commands, the mark rule, the budget
+and three privacy fixes), for slices 2 and 3. Section
 12 lists what is still the owner's to decide.
 
 It replaces three overlapping plans:
@@ -587,7 +590,7 @@ and section 11 removes it.)
   updates the state from links and the harness's counts. A brief line whose
   facts' state has changed since it was written is marked "changed since".
 - **One request at a time per session, and two per daemon.** Extraction comes
-  before briefs. A failed request backs off.
+  before briefs. A failed request backs off. **Correction (2026-12-01, 135, section 9):** a rejected request (429 and other 4xx, or a local refusal) is charged nothing and retries after 1, 5, then 30 minutes; a server or connection failure after the request started is charged as spent and retries after 1 minute, 5 minutes, then every 6 hours; a terminal error stops with a clear status; after 7 days of failures the machine stops until the owner cycles the switch. Recovery of an unsettled reservation runs whenever the machine starts, not only at session open.
 
 Version 2 without Jev used 173,000 input tokens for a one-day session with 792
 rendered records, and 244,000 for a two-week session with 926. Output was 11,000
@@ -596,16 +599,23 @@ and 16,000 tokens. Each wrote its brief once. A brief can cost up to about
 than the trial, because it also extracts short last parts and rewrites briefs.
 
 **One budget covers every attempt.** It counts input and output tokens,
-including the second request for bad JSON, retries along the role's chain, and
+including the second request for bad JSON, the machine's own retries, and
 "Catch up now". Before each attempt, the machine reserves the most it can use:
 its input, plus its output cap. The reservation goes in the session's own store
-first, so a crash cannot reset it, and a crash at any point can only overcount.
+first, so a crash cannot reset it. **Correction (2026-12-01, 135, section 9):** a crash can only overcount where the request sends an output cap that the provider enforces. A Codex subscription request sends none (`internal/responses_request.gleam:162`), so its reservation uses the catalogue entry's configured `max_output_tokens`, which is an estimate, and a crash can undercount if a real answer was longer. The status says the budget is an estimate for such a target, which is allowed.
 Afterwards it is replaced by the reported usage, or kept if none was reported. A
 request that would not fit is not sent. The request must run one attempt at a
 time and report each one, because a chain the machine cannot see cannot be
-bounded. Slice 2 has to show that the gateway allows it, or else pin one entry
-as `blocksummary.route` does. Each request also writes its usage row with
-`auxiliary.record_request`, under `insight_extract` or `insight_brief`.
+bounded. **Correction (2026-12-01,
+[135](../../protocol-change/135-session-insights.md), section 10):** the code
+shows that the gateway does not allow it through a role. `ForRole` walks the
+chain inside the gateway and returns one terminal event with the combined
+accounting (`provider/gateway.gleam`, `attempt` and `continue_terminal`), and a
+chain's length is not visible to the caller. So slice 2 pins one entry
+(`ForResolved`) as `blocksummary.route` does, and the later entries of the
+`summarize` chain are never used for insights. Each request also writes its usage
+row with `auxiliary.record_request`, under `insight_extract` or
+`insight_brief`.
 
 A session starts with 600,000 tokens: 450,000 for extraction and 150,000 for
 briefs. These are first values for slice 2 to replace. At about 12,000 input
@@ -682,17 +692,25 @@ store sequence for one principal and one session. With no mark, the app says
   a card or letting time pass does not.
 - **A press can cover only what was delivered.** A reply carries `mark_to`,
   equal to its `covers_to`, only when it holds every new card for that session.
+  (135, section 9, states the rule exactly: every new card at or below
+  `covers_to`, and a copy whose trim removed nothing new. It is weaker than this
+  sentence and as safe, and a proof is given there.)
   It is absent when there is no brief, or when a new card was left out to fit a
   row, left out of the catalogue's copy, or is on a page not read yet. This is
   the one rule that decides whether a session can be marked, and the apps work
   out nothing else. A press sends the `mark_to` from the same reply as the cards
   on screen, never one from a later refresh. The daemon stores the lower of that
   value and the current `covers_to`, and never moves a mark back. A card that
-  arrived after the page was drawn therefore stays new. A card built from older
-  records can enter a later brief without being new, because its position is
-  what decides.
-- **After a rewind,** cards from records off the lineage go. Records written
-  after the rewind get higher sequences, so they are still new.
+  arrived after the page was drawn therefore stays new. **Correction (135, section 8):** a brief line built from older
+  records can enter a rewritten brief without being new, which would hide a card
+  that was never sent. Each brief has a number, and each fact it cites has `since`, the number of the brief where its unbroken run in consecutive briefs began (a fact cited by any line of the previous brief keeps its `since`; any other gets the new number). A mark stores the brief number it covers. A line is new when its newest cited record is above the mark's sequence, or when any fact it cites has a `since` above the mark's brief number. A reworded line about facts the reader already saw is not new. The reply's `mark_to` is the pair of the covered sequence and brief number.
+- **After a rewind,** cards from records off the lineage go. **Correction (135,
+  section 3):** a mark applies only to the lineage it was made on. A counter
+  beside the generation moves when the leaf goes to an entry that is not a
+  descendant of the last one, and a mark made at another counter does not apply.
+  Without it, a return to an older branch could hide cards the reader was never
+  sent, because sequences are comparable across branches. After a rewind every
+  reader sees "Not caught up yet" until the next press.
 - **A mark changes no state.** An open problem stays open, and a card that is no
   longer new moves to the fold "Before you last caught up". Open problems stay
   in their groups.
@@ -703,9 +721,9 @@ store sequence for one principal and one session. With no mark, the app says
 |---|---|---|
 | Facts and claims: `insight/fact/<n>`, `insight/claim/<n>`, with `<n>` zero-padded | the session's store, reserved cells | They go with the session and its history. Register keys sort as strings. |
 | Part ends and gaps: `insight/state` | the session's store | One batch (`edit_reserved_facts`) writes a part's facts, its claims and its end, so a crash cannot store half a part or skip one. |
-| Spend: `insight/spend` | the session's store | It is written before each attempt, in its own commit. The spend, the part and the usage row are three commits. A crash between them can repeat a request, which the spend already counts. It cannot store a part twice. |
+| Spend: `insight/spend` | the session's store | It is written before each attempt, in its own commit. **Correction (2026-12-01, 135, section 2):** the commits are the reservation, the usage row, and then one batch that stores the part and settles the spend together, so a part is never stored with its reservation left over. A crash between them can repeat a request, which the spend already counts: at the next machine start an unsettled reservation is charged in full. It cannot store a part twice. |
 | The current brief: `insight/brief` | the session's store | It names the last fact it was written from, which gives its age. |
-| A copy for saved sessions, at most 64 KB | the catalogue, a new table | The daemon never opens a saved session to answer a read ([122](../../protocol-change/122-attention-catalogue-summary.md)). The owner's main need is to read sessions that are not running. |
+| A copy for saved sessions, complete, at most 10 MiB (typically 80 KB; 135, section 6) | the catalogue, a new table | The daemon never opens a saved session to answer a read ([122](../../protocol-change/122-attention-catalogue-summary.md)). The owner's main need is to read sessions that are not running. |
 | Line marks (Useful, Noise, Wrong): principal, session, line, mark | the catalogue, a new table | They are evidence about the output and not part of the session's record. |
 | Caught-up marks: principal, session, store sequence, time pressed | the catalogue, a new table | Both apps share them, and each person has their own. |
 
@@ -717,10 +735,12 @@ store sequence for one principal and one session. With no mark, the app says
 - **The copy holds** the brief, the claims and their quotes, the open facts, the
   harness's counts, coverage and status, with each record's sequence and time
   that a card needs. Each brief line also has its kind and position, because the
-  facts it cites may not be in the copy. When these do not fit, the oldest
-  claims go first, then the oldest open facts. The copy says how many are left
-  out, and the position of the newest one. When that is after the reader's mark,
-  or there is no mark, the copy does not hold every new card. Settled facts and
+  facts it cites may not be in the copy. **Correction (135, section 6):** the
+  copy is complete and is never trimmed: a trimmed copy could never be marked.
+  Its worst case is 8.4 MB (1,000 open rows, 400 claims, 232 answers, each text
+  clipped to 1,600 bytes), a typical long session is about 80 KB, and the hard
+  limit is 10 MiB; past it the row says "too large: open the session" and sends
+  no cards. Settled facts and
   older facts need the session to be open, and the tab says so. The copy is
   written with each brief, when coverage or a check changes, and when a session
   opens. Like 122's summary, it is written after the store commits, so it can be
@@ -737,8 +757,10 @@ store sequence for one principal and one session. With no mark, the app says
   hide everything rebuilt later. Spend is kept, so deleting does not reset the
   budget. **Deleting a session** deletes its copy and marks, one statement per
   table, beside the others in the delete path. The cells go with its store.
-  **Moving one** carries the cells. The copy is rebuilt on the new host, but the
-  line and caught-up marks do not travel, and the protocol change says so. **A
+  **Delete insights** is one transaction in the store (135, section 4) and works with the
+  development flag off. **Moving one** carries the cells. The copy is rebuilt on the new host,
+  but the line and caught-up marks do not travel, and the source daemon deletes its copy and
+  marks when the move finishes (`finish_move`). The new daemon asks for approval again. **A
   fork command** makes a strand in the same session, so it needs no rule until
   strands other than `main` are covered.
 
@@ -747,8 +769,11 @@ store sequence for one principal and one session. With no mark, the app says
 `sessions.insights` takes a session and returns the view, with an optional fact
 cursor for older facts. It needs a new protocol change and a new catalogue
 version. It takes the next free number of each when it lands:
-[setup-wizard.md](setup-wizard.md) also proposes protocol change 135. It
-returns:
+[setup-wizard.md](setup-wizard.md) also proposes protocol change 135.
+[protocol-change/135](../../protocol-change/135-session-insights.md) is the
+proposal, and it fixes the exact wire shapes, limits and refusals; where it
+differs from the sketch below, it wins. Its section 14 lists every difference.
+The read returns:
 
 ```json
 {"insights": {
@@ -787,7 +812,7 @@ view comes in pages: `next` continues it, and `view` names the version that
 every page comes from. When that version has changed, the daemon refuses the
 next page, and the app starts again. Cards come first, in drawing order, each
 page with the facts, claims and answers its cards name. Then come older facts.
-Only the page that holds the last new card has `mark_to`.
+Only the last page has `mark_to`, and only when every new card at or below `covers_to` (by position, and by `since` for a brief line) was delivered (135, section 8).
 
 - **Every string from a model, a tool or a person is untrusted.** The decoder
   wraps it in `Untrusted`, as `sessions.timeline` does. Both apps draw it as
@@ -887,11 +912,14 @@ Only the page that holds the last new card has `mark_to`.
 - **A route can have its own fallback chain.** Using the role (`ForRole`) lets a
   retry move to another model in the `summarize` chain, which the owner chose
   for that role. Pinning the first one (`ForResolved`), as `blocksummary` does,
-  would not. Section 4.6 says which one slice 2 picks. The tab names the model
-  that wrote the brief.
+  would not. **Correction (2026-12-01, 135, section 10):** slice 2 pins the first
+  entry, because `ForRole` gives the caller no way to bound the walk. The tab
+  names the model that wrote the brief.
 - **Each session can be turned off** from its tab, by the owner, before anything
-  from it is sent. Turning it off stops new requests and keeps what is stored
-  until the owner presses "Delete insights". A session started with a security
+  from it is sent. **While the development flag exists, every session starts
+  off** and the owner turns it on (135, "Decisions accepted by the owner", item 2). **The approval names the recipient** (dialect, host, port, path, the name of the key variable and the Codex profile; not the catalogue entry's name, the model or any secret); a different recipient, or any arrival of the session on a daemon, needs a new press (135, section 9).
+  Turning it off stops new requests and keeps what is stored until the owner
+  presses "Delete insights", which also turns it off. A session started with a security
   profile has no special rule in this design. Section 12 asks whether one
   should.
 - **To TypeSafe, only when the owner sets `[insights] jev = true`:** one claim,
@@ -1092,7 +1120,7 @@ quotes and "Open in transcript". Anyone who may read the view can mark a card.
 The owner's marks are the labels for section 8. They change no card, order or
 count.
 
-When there is nothing to show, the tab says why: off, no `summarize` route,
+When there is nothing to show, the tab says why: off, no `summarize` route, a recipient that needs approval again (135, section 9), "too large to show" (the owner can delete the insights or read the transcript; opening the session does not help), a rewind that reset the reader's mark ("Not caught up yet: this session was rewound"),
 nothing read yet, catching up (with a count), the limit reached, failed (with
 the part it could not read), or an old session that was never read, with a
 button to catch up. "Catch up now", here and in the header menu, arrives with
@@ -1128,6 +1156,8 @@ are at least 44 px.
 
 The test has to run before insights are on by default, because sections 4.2 and
 4.5 change the version that was scored.
+
+**The trial's models are evidence of that trial only.** Its results do not show how another model will do. This test is run with the configured `summarize` model, and has to be run again for a different model before any claim is made about that model (135, section 9: nothing in the design names a model).
 
 **Sessions.** At least six sessions that neither the pipeline nor its author has
 used. The owner picks them, and confirms that each may be sent to its providers.
