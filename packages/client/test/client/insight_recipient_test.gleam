@@ -385,7 +385,7 @@ fn shown_model(point: Int) -> String {
     )
   let assert [_, rest] = string.split(words, "model \"")
     as "the words name the model once"
-  let assert [shown, _] = string.split(rest, "\"")
+  let assert [shown, ..] = string.split(rest, "\"")
     as "the model ends at the next quote"
   shown
 }
@@ -417,9 +417,12 @@ pub fn look_alike_quotes_are_shown_as_question_marks_test() {
 pub fn characters_next_to_the_look_alikes_are_kept_test() {
   // The neighbours that are not double quotes are not replaced: a single
   // reversed quote, a prime, a reversed prime, a modifier letter prime, the
-  // fullwidth exclamation mark and the wave dash.
+  // fullwidth exclamation mark and the wave dash. Each is shown as written.
   list.each([0x201B, 0x2032, 0x2035, 0x02B9, 0xFF01, 0x301C, 0x3020], fn(point) {
-    assert shown_model(point) != "a?b"
+    let assert Ok(codepoint) = string.utf_codepoint(point)
+      as "the code point is a character"
+    assert shown_model(point)
+      == "a" <> string.from_utf_codepoints([codepoint]) <> "b"
   })
 }
 
