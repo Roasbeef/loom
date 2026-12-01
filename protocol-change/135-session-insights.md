@@ -268,7 +268,10 @@ fails the removal. A session in `Moving` or `Moved` custody is refused first.
 at their caps are about 24 MB, inside it; typical 1 to 2 MB). The copy row and
 marks do not. **Copies left behind:** `catalogue.finish_move` (1560) deletes the
 session's copy, caught-up and line marks in its transaction, so the source
-daemon stops showing insights for a session it gave away. The receiving daemon
+daemon stops showing insights for a session it gave away, and an import (new
+here, or returning after a move away) clears them too, so a session that comes
+back inherits nothing. A copy write for a session whose custody is `Moved` is
+refused (section 5). The receiving daemon
 rebuilds the copy at open, applies its own flag, its own `summarize` route, and
 asks for a new approval (section 9).
 
@@ -288,20 +291,23 @@ CREATE TABLE catalogue_insight_copies(
   generation INTEGER NOT NULL CHECK(generation >= 0 AND generation <= 2147483647),
   lineage INTEGER NOT NULL CHECK(lineage >= 0 AND lineage <= 2147483647),
   revision INTEGER NOT NULL CHECK(revision >= 1),
+  nonce TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))) CHECK(length(nonce) = 32),
   status TEXT NOT NULL CHECK(status IN ('current', 'behind', 'working', 'off',
     'no_route', 'consent', 'budget', 'limit', 'failed', 'too_large', 'not_read')),
   covers_entry TEXT, covers_seq INTEGER CHECK(covers_seq IS NULL OR covers_seq >= 0),
   covers_at INTEGER,
   brief_no INTEGER CHECK(brief_no IS NULL OR brief_no >= 1),
-  CHECK((covers_entry IS NULL) = (covers_seq IS NULL)
-    AND (covers_seq IS NULL) = (covers_at IS NULL)
-    AND (covers_seq IS NULL) = (brief_no IS NULL)),
   newer_records INTEGER NOT NULL CHECK(newer_records >= 0),
   records_at INTEGER NOT NULL,
   model TEXT CHECK(model IS NULL OR length(CAST(model AS BLOB)) BETWEEN 1 AND 128),
   written_at INTEGER NOT NULL,
   cards TEXT NOT NULL CHECK(length(CAST(cards AS BLOB)) <= 98304),
-  view TEXT NOT NULL CHECK(length(CAST(view AS BLOB)) <= 10485760)
+  view TEXT NOT NULL CHECK(length(CAST(view AS BLOB)) <= 10485760),
+  -- SQLite accepts a table constraint only after the last column, so this check
+  -- sits here and not beside the columns it constrains.
+  CHECK((covers_entry IS NULL) = (covers_seq IS NULL)
+    AND (covers_seq IS NULL) = (covers_at IS NULL)
+    AND (covers_seq IS NULL) = (brief_no IS NULL))
 );
 CREATE TABLE catalogue_insight_caught_up(
   session_id TEXT NOT NULL REFERENCES catalogue_sessions(session_id),
@@ -328,7 +334,8 @@ CREATE TABLE catalogue_insight_marks(
 | Column | Meaning |
 |---|---|
 | `generation`, `lineage` | the cell's values when the row was written |
-| `revision` | 1 on insert, +1 on each accepted update; the last part of the `view` token `<generation>.<lineage>.<revision>` |
+| `revision` | 1 on insert, +1 on each accepted update; it restarts after a row is removed, so the `view` token also carries the `nonce` |
+| `nonce` | 32 hex digits made when the row is inserted (`DEFAULT (lower(hex(randomblob(16))))`) and never changed by an update; the last part of the `view` token `<generation>.<lineage>.<revision>.<nonce>` |
 | `status` | the machine's status (section 7); `off` also stands for deleted |
 | `covers_*`, `brief_no` | the brief's own stored point and its number; all null together when there is no brief or its entry is off the lineage |
 | `newer_records`, `records_at` | records after `covers_seq` at the last write, and when counted |
@@ -351,7 +358,10 @@ ON CONFLICT(session_id) DO UPDATE SET generation = excluded.generation,
   records_at = excluded.records_at, model = excluded.model,
   written_at = excluded.written_at, cards = excluded.cards, view = excluded.view
 WHERE (excluded.generation, excluded.lineage) >=
-      (catalogue_insight_copies.generation, catalogue_insight_copies.lineage);
+      (catalogue_insight_copies.generation, catalogue_insight_copies.lineage)
+RETURNING revision;
+-- RETURNING answers the stored revision, and no row when the guard refused the
+-- write, which is how the caller tells a written copy from a stale one.
 
 -- set_insight_caught_up: never moves a mark back within a (generation, lineage).
 INSERT INTO catalogue_insight_caught_up(session_id, principal_id, generation, lineage,
@@ -362,27 +372,84 @@ ON CONFLICT(session_id, principal_id) DO UPDATE SET generation = excluded.genera
 WHERE (excluded.generation, excluded.lineage) > (generation, lineage)
    OR ((excluded.generation, excluded.lineage) = (generation, lineage)
        AND excluded.seq >= seq AND excluded.brief >= brief
-       AND (excluded.seq > seq OR excluded.brief > brief));
+       AND (excluded.seq > seq OR excluded.brief > brief))
+RETURNING seq;
+-- No row back means the guard refused the write: the stored mark already covers
+-- the request (`no_change`).
 
 -- set_insight_mark replaces the same reader's mark on the same card;
 -- delete_insight_mark removes it (the mark "clear").
 ```
 
-and keyed reads `insight_copy_columns` (every column except `view`, for heads),
-`insight_copy_press` (only `generation`, `lineage`, `revision`, `covers_seq`,
-`brief_no`, for a press), `insight_copy_view` (one `view`; the registry returns
-the raw text and the caller decodes it, as [122](122-attention-catalogue-summary.md)'s
-reads do), `insight_caught_up_for`, `insight_marks_for`
-(at most 2,000 rows), and `delete_insight_copy`, `delete_insight_caught_up`,
+and keyed reads `insight_copy_columns` (every column except `cards` and `view`),
+`insight_copy_cards` (one `cards`; a head is the two reads), `insight_copy_press`
+(only `generation`, `lineage`, `revision`, `covers_seq`, `covers_at`, `brief_no`,
+for a press), `insight_copy_view` (one `view`; the registry returns the raw text
+and the caller decodes it, as [122](122-attention-catalogue-summary.md)'s reads
+do), `insight_caught_up_for`, `insight_marks_for` (its limit, 2,000, is a
+parameter), and `delete_insight_copy`, `delete_insight_caught_up`,
 `delete_insight_marks` (each by session). Delete order in `catalogue.delete`:
-marks, caught-up, copy; the same three in `finish_move`.
+marks, caught-up, copy; the same three in `finish_move`, and in an import,
+whether the session is new here or returns after a move away (a repeat of the
+same import changes nothing, since the rebuilt copy may already exist, and
+`abort_move` removes nothing). `finish_move` and import clear the rows
+unconditionally, and the registry's copy writes and `insights.delete` cleanup
+(`insights.erase`) read the session's custody in their own transaction and
+answer `moved_away` for a session whose custody is `Moved`, so a write that
+was queued before the move finished cannot put a row back for a session this
+daemon gave away. A session that is only `Moving` still takes writes, because
+an abort returns it.
+
+**Caught-up `at`.** The stored `at` is the time of the record at the stored
+`seq`, never a clock reading. When the stored `seq` is the copy's `covers_seq`
+it is the copy's own `covers_at`, which also wins over an older mark at the same
+record, when the row changes, because the copy is the one place that knows that
+record's time (a press that changes nothing writes nothing). When the stored
+`seq` is the reader's old `seq` (the press only raised the brief), the old `at`
+stays. Otherwise the press's `at` is used, which is the `at` of the `mark_to` the
+reader's reply carried (section 7): the daemon puts the time of record `seq` in
+`mark_to`, and the reader sends `mark_to` back whole. The reader can forge it, so
+the stored value is the lesser of the press's `at` and the copy's `covers_at`:
+a mark is never labelled later than the newest covered record. `pressed_at` is
+the clock reading.
 
 **Who writes.** The machine writes the copy after each **P**, **B**, **C** and at
 open, through a fire-and-forget registry command `RecordInsightCopy` that
 carries the already-encoded `view` and `cards` (encoding and decoding happen in
 the machine and the reader, never in the registry's turn; the registry runs one
 upsert). The stub row is written by the delete command; marks and caught-up rows
-by the registry from the two commands of section 7.
+by the registry from the two commands of section 7. Rules for the writers:
+
+- **What the machine knows.** `RecordInsightCopy` is fire-and-forget, so the
+  machine gets no reply and cannot wait for a write to be applied before it
+  sends the next. It sends its copies in the order it made them, and the
+  registry applies them in the order it receives them from that one sender. The
+  machine knows what it sent and when. It cannot know whether a copy was written,
+  was older than the row, was refused or failed, so it does nothing in answer to
+  one: the next copy it sends supersedes the last, and the open's reconcile
+  rewrites the copy whatever was lost. The machine is stopped before a session
+  is deleted or begins to move, so it sends nothing across those events; a write
+  that was already in the registry's mailbox is the case the custody refusal
+  above covers. The rule that one write is outstanding at a time cannot be kept
+  with a fire-and-forget command, and is not a rule.
+- **What the registry does.** It validates every value that has a CHECK, and
+  every integer that must fit SQLite's, before it writes. A value it would
+  refuse is named (`invalid`, with the field), never changed or dropped, and the
+  bad copy is not stored. For any bad value except the generation or lineage,
+  the same call replaces the row with a valid copy of status `failed` at the
+  same `(generation, lineage)`: no covers, no model, `newer_records` 0, empty
+  cards and view, the copy's own times (0 for a time that does not fit 64 bits),
+  through the same custody check and guard, in one transaction, so there is no
+  second write for anyone to make and the old row cannot go on looking current.
+  `invalid` also says what became of that copy (written, older, moved away, no
+  such session, failed) for the log. For a bad generation or lineage there is no
+  point to write at, so nothing is written and the log is the only trace. A copy
+  over the size limits is not invalid: it is stored as `too_large`. An I/O error
+  is accepted lag: the copy is behind until the next write or the open's
+  reconcile, which `written_at` and `records_at` show.
+- The registry logs the outcome of every copy write except `written` and
+  `too_large` (`stale`, `no_such_session`, `moved_away`, `invalid` and a
+  storage error), so a refused or lost write is never silent.
 
 **When the copy is behind.** It is written after the store commits, so it lags
 (`written_at`, `records_at` tell by how much). Open reconciles as
@@ -391,6 +458,77 @@ cells and rewrites the row whether or not it differs; an open that cannot read
 its cells keeps the old row and opens. Reads never repair. The
 `(generation, lineage)` guard is what keeps a late write after a deletion or a
 rewind from replacing a newer row.
+
+**The view token never repeats.** `revision` is 1 on insert, so a row that was
+removed (the session was deleted and imported again, or moved away and taken
+back) and written again counts from 1 at the same `(generation, lineage)`, and
+`<generation>.<lineage>.<revision>` alone can name two different copies. A rule
+for the read ("the cursor's card exists") would not stop that: a reader could be
+served pages of two copies, and the mark of the last page, which is capped at the
+copy but not at what was sent, could then cover cards that were never delivered
+(this corrects an earlier sentence here that said a repeated token could not
+mark an unsent card as read; it could). So each copy row has a `nonce`, 16
+random bytes in hex made by the column's default when the row is inserted and
+never changed by an update. The view token is
+`<generation>.<lineage>.<revision>.<nonce>`; a page request is valid only if all
+four parts equal the stored row's, else `stale_view`, so a page of one copy can
+never continue another. A removed and rewritten row has a new nonce (the chance
+of equal nonces for one session is 2^-128). A counter in a row that is never
+removed would be exact, but needs a fourth table, an extra statement for every
+write and revision numbers that are no longer small.
+
+**The exact token.** `<generation>.<lineage>.<revision>.<nonce>`: three decimal
+numbers and then the nonce, separated by single dots. Each number is written
+with digits only, no sign, no leading zero and no space; `0` itself is allowed
+where its column allows it (`generation` and `lineage`, not `revision`, which
+starts at 1). `generation` and `lineage` are at most 2147483647 (10 digits each);
+`revision` is at most 9223372036854775807 (19 digits, the largest integer
+SQLite holds; a revision of that size would need 2^63 accepted writes). The
+nonce is exactly 32 lower-case hex digits (`0-9a-f`). Anything else is
+`bad_request`, before any lookup. The longest token is therefore
+10 + 1 + 10 + 1 + 19 + 1 + 32 = **74 bytes**. Each piece protects one thing:
+`generation` and `lineage` keep a late write from an older point from standing
+in for a newer one (the guard of section 4); `revision` tells a page that the
+row changed since the read began, so the app does not splice two versions of
+the same copy; the `nonce` tells a row that was removed and written again from
+the one the reader saw, when the other three parts are equal.
+
+**The page cursor.** The `next` of a cards page is `<token>:<card id>`: the
+token of the read it belongs to, a colon and the id of the last card sent. A
+card id is at most 64 bytes (the column's limit), so the longest cursor is
+74 + 1 + 64 = **139 bytes**, and `after` is accepted up to 139 bytes (the 128
+this proposal first said would refuse a cursor the daemon itself made). A cursor
+whose token is not the stored row's in all four parts is `stale_view`; one that
+is not of this form is `bad_request`. The facts cursor is a number and is
+shorter.
+
+**The press and the mark check the nonce too.** A press and a mark of a line
+carry the nonce of the view they were made from, and the registry judges it in
+the same transaction as the point: the stored copy must have the same
+`generation`, `lineage` and `nonce`, else the press is skipped as `stale_view`
+and the mark is refused as `stale_view`. This is the same check for both, in
+one function, since a card id and a sequence repeat across copies and a mark
+made for a row that was removed and written again would otherwise land on a
+different copy. The `revision` is not compared, because an older view of the
+same row is still that row, and a press is capped at the copy anyway (section
+8). A nonce that is not 32 lower-case hex digits is a value the table would
+refuse, named as `nonce`. The clear of a mark takes the same check.
+
+**A restored catalogue file.** If the catalogue file is restored from a backup,
+a row can come back with an older `nonce` and `revision` than the daemon last
+served. The file cannot be replaced under a running daemon, so a restore means a
+daemon start, and the daemon's `epoch` is new at each start: it is 32 random
+bytes made when the registry starts (`start_registry` in
+`packages/client/src/client/daemon/root.gleam`, `random_hex`) and compared by
+`epoch` in `packages/client/src/client/daemon/server.gleam` on every command, so
+every request a reader made before the start is `stale_epoch` and the reader
+reads again. A view from before the restore that is sent again with the new
+epoch is judged like any other: if its nonce is not the restored row's it is
+`stale_view`. The remaining limit is a view of a row that the backup also held
+(same point, same nonce, a newer revision before the backup): it is accepted,
+since the revision is not compared, and the press it carries is capped at the
+copy. Nothing in the file tells the daemon that the row went back in time, so the
+reader may see the older copy and a mark that is older than its view.
 
 ## 6. What the copy holds [S2 projection, S3 cards]
 
@@ -573,13 +711,14 @@ failed too_large`) and `at_least` otherwise.
  "section":"cards","after":"<cursor>"}}
 ```
 
-`section` is `"cards"` (default) or `"facts"`; `after` is at most 128 bytes, the
-`next` of the previous reply of the same section.
+`section` is `"cards"` (default) or `"facts"`; `after` is at most 139 bytes (a
+token of 74 bytes, a colon and a card id of 64; section 5), the `next` of the
+previous reply of the same section.
 
 `"cards"` is served from the copy for every session. Reply:
 
 ```json
-{"insights":{"session":"<id>","view":"3.5.41","status":"behind","model":"baseten/glm-5.2",
+{"insights":{"session":"<id>","view":"3.5.41.n","status":"behind","model":"baseten/glm-5.2",
  "recipient":{"dialect":"openai","host":"inference.baseten.co","port":443,"path":"/v1",
               "key_name":"BASETEN_API_KEY","profile":null,"model":"glm-5.2",
               "words":"…","approved":"yes"},
@@ -588,7 +727,7 @@ failed too_large`) and `at_least` otherwise.
  "budget":{"extract_used":120000,"extract_limit":514000,"brief_used":30000,"brief_limit":214000,"basis":"estimate"},
  "harness":{"failed_responses":69,"continues_after_failure":11},
  "caught_up":{"seq":7204,"at":1789990000000},
- "mark_to":{"seq":7312,"brief":12},
+ "mark_to":{"seq":7312,"brief":12,"at":1790000000000},
  "cards":[{"id":"b1790000000000.r2","group":"results","kind":"milestone","seq":7290,"at":1789999000000,
            "age":"new","source":"brief","text":"…","quote":null,"by":null,"refs":["f41"],
            "changed":"no","my_mark":"useful","clipped":[]}],
@@ -597,12 +736,12 @@ failed too_large`) and `at_least` otherwise.
 
 | Field | Meaning |
 |---|---|
-| `view` | `<generation>.<lineage>.<revision>`; every page of one read has the same one |
+| `view` | `<generation>.<lineage>.<revision>.<nonce>` (the examples below abbreviate the nonce as `n`); every page of one read has the same one, and a page is valid only against a row whose token is the same in all four parts |
 | `recipient` | the fields of section 9, the model, `words` (fixed text naming the model too), and whether the stored approval is for it (`approved`: `yes`, `no`, `none`); no secret |
 | `budget.basis` | `estimate` for a target that cannot be sent an output cap (section 9) |
 | `caught_up` | this reader's mark at the copy's `(generation, lineage)`, else null |
 | `mark_reset` | `"rewind"` when the reader has a stored mark of this generation whose lineage differs from the copy's, so the app can say why it is "Not caught up yet"; else absent |
-| `mark_to` | present only when section 8's rule holds; echoed by the press |
+| `mark_to` | present only when section 8's rule holds: the covered `seq`, the brief number, and `at`, the time of the record at `seq` (the same value as `covers_to.at` of this reply). The press sends it back whole |
 | `cards[].age` | `new`, `before` or `unmarked` (no valid mark: no count is shown) |
 | `cards[].my_mark` | the reader's own line mark or null |
 | `refs` | at most 4 facts, claims, answers for each card (`refs_more` says more) |
@@ -674,21 +813,35 @@ record is gone), `not_resident` (saved: the app shows the stored quotes),
 
 ### `insights.caught_up` [S3]
 
-`{"marks":[{"session","mark_to":{"seq":7312,"brief":12},"view":"3.5.41"}, …],"epoch"}`,
+`{"marks":[{"session","mark_to":{"seq":7312,"brief":12,"at":1790000000000},"view":"3.5.41.n"}, …],"epoch"}`,
 1 to 24 distinct sessions. Reply
 `{"caught_up":{"stored":[{"session","seq","brief","at","limited":"no"}],
 "skipped":[{"session","reason":"stale_view"}]}}`. Reasons: `stale_view` (the
-view's `(generation, lineage)` is not the copy's now), `no_brief` (no `covers_to`
-now), `no_change`, `unknown`. A session not held is in neither list. The stored
+view's `generation`, `lineage` and `nonce` are not the copy's now; its revision
+may be older), `no_brief` (no `covers_to`
+now), `no_change`, `unknown`, `bad_value` (a value the table would refuse, with
+the field named in a `field` member; decoding refuses a negative `seq`, a brief
+number below 1 and a generation or lineage out of range as `bad_request` first,
+so this is a guard that a well-formed request cannot reach, as
+`metadata_too_large` is). A session not held is in neither list. The stored
 values are `seq = max(old, min(mark_to.seq, covers_now))` and
 `brief = max(old, min(mark_to.brief, brief_now))`; `limited` is `yes` when
-lowered. The statement refuses a lower value in SQL. One failure never fails
-the rest. Any reader, own mark only.
+lowered. The stored `at` follows the caught-up `at` rule of section 5: the
+copy's `covers_at` when the stored `seq` is `covers_seq`, otherwise the old
+mark's `at` if its `seq` is kept, otherwise the lesser of `mark_to.at` and the
+copy's `covers_at`. The reader sends back
+exactly the `mark_to` it was given and nothing else about time. The statement
+refuses a lower value in SQL. A value the table would refuse (a negative `seq`,
+a brief number below 1) is `bad_request` at decode and, if it reaches the
+registry, a skip that names it. One failure never fails the rest. Any reader,
+own mark only.
 
 ### `insights.mark` [S3]
 
 `{"session","card","mark","view","epoch"}`. Any reader. `view` must carry the
-copy's current `(generation, lineage)`, else `stale_view`. `clear` needs no
+copy's current `generation`, `lineage` and `nonce` (the revision may be older),
+else `stale_view`; a `view` that is not of the exact form of section 5 is
+`bad_request`. `clear` needs no
 existing card (grammar only), so a stale mark can always be removed. Any other
 mark needs the card in the current view (`not_found`). At 2,000 marks on a session
 the reader's oldest mark (by `marked_at`) is replaced. Reply
@@ -770,7 +923,8 @@ card; the reader presses at `(c, N)`. (4) Brief `N+1` has a model line citing on
 not be new, though `f41`'s text was never sent. A test builds exactly this
 sequence and fails without the rule.
 
-**Rule.** A reply `R` carries `mark_to = {seq: c(V), brief: b(V)}` iff (1) `c(V)` is
+**Rule.** A reply `R` carries `mark_to = {seq: c(V), brief: b(V), at: t(V)}`, where
+`t(V)` is `covers.at` (the time of the record at `c(V)`), iff (1) `c(V)` is
 defined, (2) every at-risk card is among the cards delivered by `R` and the earlier
 pages of the same read (same `view`), (3) `R` is the last page, and (4) no card of
 the view was left out. If any record a card cites has no stamp the **whole view**
@@ -779,18 +933,29 @@ record this view cites could not be placed". The copy is complete, so `K(V)` is 
 card of the view.
 
 **Press and SQL.** A press sends `mark_to` and `view` of the reply the cards on screen
-came from. The registry skips with `stale_view` unless `view`'s `(generation,
-lineage)` equals the copy's, with `no_brief` if `c_now` is undefined, and otherwise
+came from. The registry skips with `stale_view` unless `view`'s `generation`,
+`lineage` and `nonce` equal the copy's (the revision is not compared), with `no_brief` if `c_now` is undefined, and otherwise
 stores `seq = max(old, min(mark_to.seq, c_now))` and `brief = max(old,
 min(mark_to.brief, b_now))`; the SQL refuses to lower either within one `(generation,
-lineage)`. **Two limits, stated plainly:** the daemon cannot know that an app drew
+lineage)`. The stored `at` is the copy's `covers_at` when the stored `seq` is
+`c_now`, the old `at` when the old `seq` is kept, and the lesser of `mark_to.at`
+and `covers_at` otherwise (the
+rule of section 5). **Two limits, stated plainly:** the daemon cannot know that an app drew
 what it sent, and a reader can mark only up to the current `covers` and brief number
 of the same generation and lineage, so a forged press at most marks the newest data
 as read, for that reader alone. The registry keeps no memory of past views.
 
 **Assumptions.** A1 one machine per session sends every copy write, so the registry
 receives them in order and `b_now >= B` for every view a reader holds, which makes
-`min(B, b_now) = B`. A2 the machine checks the leaf and bumps `lineage` before any
+`min(B, b_now) = B`. The machine is not the only sender: the `insights.delete`
+cleanup (`insights.erase`) is a second one, and the machine and the cleanup are
+two processes, so the registry cannot rely on their send order. The ordering rule
+is that the registry runs the cleanup before it replies to `insights.delete`, and
+handles a later `insights.switch` on only after that reply; the machine writes
+nothing for the old generation after the delete committed (**D** removes the
+`state` its **P** expects), and a copy write of the old generation that is still
+in the mailbox is refused by the `(generation, lineage)` guard, because the stub
+the cleanup wrote has the newer generation. A2 the machine checks the leaf and bumps `lineage` before any
 copy write (section 3), and never when the walk is cut short. A3 along one lineage a
 descendant's store sequence is higher than its ancestor's. A4 brief numbers come from
 `state.briefs`, stored in the same transaction as the brief. A5 a fact takes part only

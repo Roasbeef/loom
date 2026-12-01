@@ -358,6 +358,66 @@ immediate transactions. A contention test holds an independent write
 reservation and verifies that metadata reads still succeed while a
 mutation reports `Busy`.
 
+### The insights copy in the catalogue (version 25)
+
+Catalogue version 25 (`protocol-change/135`) adds three tables beside the
+registrations: `catalogue_insight_copies` (one row for each session: the
+derived projection a reader's app draws, its point `(generation, lineage)`,
+its `revision` and its status), `catalogue_insight_caught_up` (one row for each
+reader and session: how far that reader has seen) and `catalogue_insight_marks`
+(a reader's mark on one card). All three name `catalogue_sessions`, and the
+last two name `access_principals`. The copy is derived data written after the
+session's store commits, so it can lag but is never the only record.
+
+`storage/insights` is their typed surface. It treats `view` and `cards` as
+opaque encoded text and never parses them, so encoding stays in the machine
+and decoding in the reader, outside the registry's turn. Its rules:
+
+- A copy write is one guarded upsert in an immediate transaction with a read
+  of the session's custody. SQLite evaluates the guard `(generation, lineage)
+  >=` the stored pair in the statement that writes, so a late write at an older
+  point cannot replace a newer copy or bring back a deleted one. A write for
+  a session that has moved away is refused (`MovedAway`). A copy over 10 MiB, or
+  with `cards` over 96 KiB, is stored by the same call as the `too_large`
+  state with no view and no cards, never in part. Two writes at one point are
+  not ordered by the guard; the machine's single sender and the registry's one
+  mailbox order them.
+- A press reads the copy and the reader's mark and writes the mark in one
+  immediate transaction. It caps the sequence and the brief number at the
+  stored copy's, keeps the larger of the old and new values at one point, and
+  is refused at another point or for another row of the copy (the press carries
+  the view's nonce, compared with the generation and lineage; the revision is
+  not compared; a line mark is judged the same way), so two devices pressing together, or a press
+  racing a copy write, apply one after the other and cannot raise a mark above
+  the copy it was capped at.
+- A reader holds at most 2,000 line marks on a session. A new card past that
+  replaces the reader's oldest mark in the same transaction.
+- Deleting a session, finishing a move and importing a session remove all three
+  tables' rows for it in the transaction that changes the custody, so a reused
+  session id inherits nothing and a failed move removes nothing. "Delete
+  insights" calls `insights.erase`, which writes the `off` stub of the new
+  generation and removes every reader's marks together.
+- A value the table would refuse (a model name outside 1 to 128 bytes, a
+  generation outside 0 to 2,147,483,647, a negative sequence, a card id outside
+  1 to 64 bytes, an integer that does not fit 64 bits) is named and refused
+  before any SQL. The copy write is fire-and-forget, so the machine cannot be
+  the one to replace a bad copy: for a bad value other than the generation or
+  lineage, the same call writes a valid copy of status `failed` at the same
+  point, through the same guard and custody check, in one transaction, so the
+  old row cannot go on looking current. A bad generation or lineage has no point
+  to write at and is only logged.
+- Each copy row has a nonce made when it is inserted. The view token is
+  `generation.lineage.revision.nonce`, so a row that is removed (a deleted
+  session, or one moved away and back) and written again cannot be mistaken for
+  the copy a reader held a page of, though its numbers repeat.
+- A caught-up mark stores the time of the record at its sequence: the copy's own
+  time when the sequence is the one the copy covers, the old mark's time when
+  its sequence is kept, and otherwise the time the reply gave, but no later than
+  the copy's time for its newest covered record. It is never a clock reading.
+- Reads take a `session_id` and a `reader_id` and read exactly that reader's
+  rows. The module checks no access: the caller decides who may see a session,
+  as everywhere in the catalogue, and does it before it reads.
+
 ### The segmented branch index
 
 Walking parent pointers is fine in memory but costs one SQL query per
@@ -669,6 +729,7 @@ sync under the bumped generation.
 | `storage/sqlite_policy.gleam` | Shared tuning defaults and typed per-database overrides, split around ownership admission. |
 | `storage/catalogue.gleam` | Daemon registrations, defaults and membership-filtered metadata pages. |
 | `storage/access.gleam` | Stable principals, credential digests and session membership. |
+| `storage/insights.gleam` | The catalogue's insights copy, caught-up marks and line marks (version 25). |
 | `storage/internal/branch.gleam` | The shared stop/filter/cursor/limit pipeline. |
 | `storage/internal/register_query.gleam` | The bounded exact-key SQL statement and bindings shared by the actor and query-plan test. |
 | `session/repo.gleam` | Session-level administration: fork, the precise rewrite for both backends, and the erasure transforms. |

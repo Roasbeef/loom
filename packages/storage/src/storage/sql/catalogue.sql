@@ -347,3 +347,94 @@ ON CONFLICT(session_id) DO UPDATE SET
 
 -- name: DeleteSessionAttention :exec
 DELETE FROM catalogue_session_attention WHERE session_id = ?;
+
+-- name: SetInsightCopy :many
+INSERT INTO catalogue_insight_copies (session_id, generation, lineage, revision, status, covers_entry, covers_seq, covers_at, brief_no, newer_records, records_at, model, written_at, cards, view)
+VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(session_id) DO UPDATE SET
+  generation = excluded.generation,
+  lineage = excluded.lineage,
+  revision = catalogue_insight_copies.revision + 1,
+  status = excluded.status,
+  covers_entry = excluded.covers_entry,
+  covers_seq = excluded.covers_seq,
+  covers_at = excluded.covers_at,
+  brief_no = excluded.brief_no,
+  newer_records = excluded.newer_records,
+  records_at = excluded.records_at,
+  model = excluded.model,
+  written_at = excluded.written_at,
+  cards = excluded.cards,
+  view = excluded.view
+WHERE (excluded.generation, excluded.lineage) >= (catalogue_insight_copies.generation, catalogue_insight_copies.lineage)
+RETURNING revision;
+
+-- name: InsightCopyColumns :many
+SELECT generation, lineage, revision, nonce, status, covers_entry, covers_seq, covers_at, brief_no, newer_records, records_at, model, written_at
+FROM catalogue_insight_copies WHERE session_id = ?;
+
+-- name: InsightCopyCards :many
+SELECT cards FROM catalogue_insight_copies WHERE session_id = ?;
+
+-- name: InsightCopyPress :many
+SELECT generation, lineage, revision, nonce, covers_seq, covers_at, brief_no
+FROM catalogue_insight_copies WHERE session_id = ?;
+
+-- name: InsightCopyView :many
+SELECT view FROM catalogue_insight_copies WHERE session_id = ?;
+
+-- name: InsightCaughtUpFor :many
+SELECT generation, lineage, seq, brief, at, pressed_at
+FROM catalogue_insight_caught_up WHERE session_id = ? AND principal_id = ?;
+
+-- name: SetInsightCaughtUp :many
+INSERT INTO catalogue_insight_caught_up (session_id, principal_id, generation, lineage, seq, brief, at, pressed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(session_id, principal_id) DO UPDATE SET
+  generation = excluded.generation,
+  lineage = excluded.lineage,
+  seq = excluded.seq,
+  brief = excluded.brief,
+  at = excluded.at,
+  pressed_at = excluded.pressed_at
+WHERE (excluded.generation, excluded.lineage) > (catalogue_insight_caught_up.generation, catalogue_insight_caught_up.lineage)
+   OR ((excluded.generation, excluded.lineage) = (catalogue_insight_caught_up.generation, catalogue_insight_caught_up.lineage)
+       AND excluded.seq >= catalogue_insight_caught_up.seq
+       AND excluded.brief >= catalogue_insight_caught_up.brief
+       AND (excluded.seq > catalogue_insight_caught_up.seq OR excluded.brief > catalogue_insight_caught_up.brief))
+RETURNING seq;
+
+-- name: InsightMarksFor :many
+SELECT card_id, generation, mark, marked_at
+FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ?
+ORDER BY card_id LIMIT ?;
+
+-- name: InsightMarkCount :many
+SELECT COUNT(*) FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ?;
+
+-- name: InsightOldestMark :many
+SELECT card_id FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ?
+ORDER BY marked_at, card_id LIMIT 1;
+
+-- name: SetInsightMark :exec
+INSERT INTO catalogue_insight_marks (session_id, principal_id, card_id, generation, mark, marked_at)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(session_id, principal_id, card_id) DO UPDATE SET
+  generation = excluded.generation,
+  mark = excluded.mark,
+  marked_at = excluded.marked_at;
+
+-- name: DeleteInsightMark :exec
+DELETE FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ? AND card_id = ?;
+
+-- name: DeleteInsightMarks :exec
+DELETE FROM catalogue_insight_marks WHERE session_id = ?;
+
+-- name: DeleteInsightCaughtUp :exec
+DELETE FROM catalogue_insight_caught_up WHERE session_id = ?;
+
+-- name: DeleteInsightCopy :exec
+DELETE FROM catalogue_insight_copies WHERE session_id = ?;
+
+-- name: InsightMarkOf :many
+SELECT mark FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ? AND card_id = ?;

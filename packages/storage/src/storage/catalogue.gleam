@@ -79,6 +79,7 @@ import storage/catalogue_credential_kinds_schema
 import storage/catalogue_delegates_schema
 import storage/catalogue_deletions_schema
 import storage/catalogue_executors_schema
+import storage/catalogue_insights_schema
 import storage/catalogue_logins_schema
 import storage/catalogue_models_schema
 import storage/catalogue_moves_schema
@@ -313,7 +314,7 @@ fn initialize_schema(connection: sqlight.Connection) -> Result(Nil, Error) {
 /// raise this fails `migrations_end_at_the_current_version_test` rather than
 /// leaving a catalogue that claims a version whose migration never ran.
 @internal
-pub const current_version = 24
+pub const current_version = 25
 
 /// The migration schemas in version order, each applied to a catalogue that
 /// lacks its version.
@@ -343,6 +344,7 @@ pub fn migrations() -> List(#(Int, String)) {
     #(22, catalogue_session_attention_schema.schema),
     #(23, catalogue_passkeys_schema.schema),
     #(24, catalogue_worktrees_schema.schema),
+    #(25, catalogue_insights_schema.schema),
   ]
 }
 
@@ -1572,6 +1574,11 @@ pub fn finish_move(
           catalogue,
           sql.finish_session_move(id, op),
         ))
+
+        // The copy and the marks describe a session this catalogue served.
+        // Once it has given the session away they would keep showing insights
+        // that the receiving daemon now owns and rebuilds.
+        use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
         use Nil <- result.try(statement(
           catalogue,
           sql.increment_catalogue_revision(),
@@ -1776,6 +1783,7 @@ pub fn import_in_transaction(
   // Validate state transitions when importing an incoming session.
   case current {
     Resident -> {
+      use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
       use Nil <- result.try(insert_move(catalogue, id, op, from, "imported"))
       Ok(Imported(op:, from:))
     }
@@ -1783,6 +1791,13 @@ pub fn import_in_transaction(
       Ok(current)
     Moved(op: held, ..) if held != op -> {
       use Nil <- result.try(statement(catalogue, sql.delete_session_move(id)))
+
+      // Nothing the session showed before it left may come back with it.
+      // `finish_move` removed the rows and the copy writers refuse a moved
+      // session, so none should exist; clearing them again means that a row
+      // that got in some other way is not inherited either. The receiving
+      // daemon rebuilds the copy when it opens the session.
+      use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
 
       // The owner may have archived the stub while the session was away. The
       // session is back and serves here again, so it must not return hidden.
@@ -3100,6 +3115,11 @@ pub fn delete(catalogue: Catalogue, id: String) -> Result(Registration, Error) {
     // The attention summary (version 22) names the registration too, and a
     // later session that reuses the identity must not inherit its counts.
     use Nil <- result.try(statement(catalogue, sql.delete_session_attention(id)))
+
+    // The insights copy and every reader's marks (version 25) name the
+    // registration, so they leave before it, and a later session that reuses
+    // the identity inherits no insights, place or mark.
+    use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
     use Nil <- result.try(statement(catalogue, sql.delete_registration(id)))
 
     // The revision moves so an open listing page is refused rather than
@@ -4523,6 +4543,30 @@ pub fn attention_for(
     }
   })
   |> result.map(list.reverse)
+}
+
+/// Removes a session's insights rows: every reader's line marks, every
+/// reader's caught-up mark, and the saved copy, in that order.
+///
+/// The three tables name the registration, so the order is the
+/// dependants-first one the rest of `delete` follows. Deleting rows that are
+/// absent is not an error, which is what lets `import_in_transaction` call it
+/// for a session that has none. It must run inside the caller's immediate
+/// transaction.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // catalogue.atomic(store, fn() { catalogue.delete_insights_in_transaction(store, id) })
+/// ```
+@internal
+pub fn delete_insights_in_transaction(
+  catalogue: Catalogue,
+  id: String,
+) -> Result(Nil, Error) {
+  use Nil <- result.try(statement(catalogue, sql.delete_insight_marks(id)))
+  use Nil <- result.try(statement(catalogue, sql.delete_insight_caught_up(id)))
+  statement(catalogue, sql.delete_insight_copy(id))
 }
 
 fn execute(connection: sqlight.Connection, sql: String) -> Result(Nil, Error) {
