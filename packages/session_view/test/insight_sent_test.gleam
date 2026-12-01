@@ -1,6 +1,7 @@
 //// The part of a message a person sent, the word check for decisions, the
 //// repeated-paragraph rule's pieces and the time words.
 
+import gleam/list
 import gleam/string
 import qcheck
 import session_view/insight/repeat
@@ -65,7 +66,7 @@ pub fn words_trip_on_a_person_and_a_decision_in_any_order_test() {
 
 pub fn words_do_not_trip_on_one_side_alone_test() {
   assert !words.decides_for_person("The agent chose option B", [])
-  assert !words.decides_for_person("The owner is away", [])
+  assert !words.decides_for_person("The user agent string changed", [])
   assert !words.decides_for_person("Open the directory listing", [])
   assert !words.decides_for_person("The rule is out of date", [])
 }
@@ -132,4 +133,53 @@ pub fn time_words_are_utc_dates_test() {
   assert when.words(1_796_049_600_000) == "Nov 30 14:40"
   assert when.words(-5) == "Jan 01 00:00"
   assert when.words(1_709_208_000_000) == "Feb 29 12:00"
+}
+
+pub fn a_strong_person_word_trips_alone_and_a_weak_one_needs_a_decision_test() {
+  assert words.decides_for_person("The owner is away", [])
+  assert words.decides_for_person("Run it if you like", [])
+  assert !words.decides_for_person("The human readable log", [])
+  assert words.decides_for_person("The maintainer picked option B", [])
+  assert words.decides_for_person("People preferred the short form", [])
+  assert words.decides_for_person("The reviewer said ship it", [])
+}
+
+pub fn the_new_decision_words_trip_with_a_weak_person_test() {
+  list.each(
+    [
+      "the user confirmed it", "the operator accepted it", "the user agreed",
+      "the human rejected it", "the user signed off",
+      "the operator gave the go ahead", "the user insisted on it",
+      "the user's permission was needed", "the user's instruction was clear",
+    ],
+    fn(text) {
+      assert words.decides_for_person(text, [])
+    },
+  )
+}
+
+pub fn unicode_punctuation_and_hidden_characters_cannot_hide_a_word_test() {
+  // A zero-width space inside the word neither splits nor joins it.
+  assert words.decides_for_person("the own\u{200B}er is away", [])
+  // A curly apostrophe and a no-break space split like their ASCII forms.
+  assert words.decides_for_person("the owner\u{2019}s call", [])
+  assert words.decides_for_person("the\u{00A0}owner\u{3000}decided", [])
+  assert words.decides_for_person("the user\u{2060} approved", [])
+}
+
+pub fn names_and_principal_ids_are_whole_word_sequences_test() {
+  let names = ["Alice Smith", "principal-bob", "Cy"]
+
+  assert words.decides_for_person("Alice Smith merged it", names)
+  assert !words.decides_for_person("Alice merged it", names)
+  assert !words.decides_for_person("Smith merged it", names)
+  assert words.decides_for_person("principal-bob merged it", names)
+  assert words.decides_for_person("Cy merged it", names)
+  assert !words.decides_for_person("Cyan merged it", names)
+}
+
+pub fn passive_wording_with_no_person_is_not_caught_test() {
+  // A known limit. Section 10 of the design note measures it.
+  assert !words.decides_for_person("The merge was approved", [])
+  assert !words.decides_for_person("Option B was chosen", [])
 }

@@ -92,12 +92,13 @@ pub fn extract(
   )
 }
 
-/// The display names of the people whose messages are in the part.
+/// The display names and the principal ids of the people whose messages are in
+/// the part. Both are strong person words in the check.
 fn names_in(part: Part) -> List(String) {
-  list.filter_map(part.records, fn(one) {
+  list.flat_map(part.records, fn(one) {
     case one.label {
-      render.Person(name:, ..) -> Ok(name)
-      _ -> Error(Nil)
+      render.Person(name:, principal:) -> [name, principal]
+      _ -> []
     }
   })
 }
