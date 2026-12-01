@@ -4,9 +4,11 @@
 ////
 //// The worst case uses `\u{1}`, a control character that JSON writes as six
 //// bytes, in every text that may hold one. A brief line may not (it is refused
-//// by `insight.long_escapes`), so a brief is measured with the quote character
-//// instead, which is written as two bytes.
+//// by `insight.long_escapes`), so a brief is measured with the worst line that
+//// may be stored: carriage return and line feed pairs and a quote, which JSON
+//// writes as two bytes for each byte.
 
+import core/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
@@ -139,23 +141,48 @@ pub fn the_largest_state_fits_its_cell_test() {
 // U+0301, a combining mark of two bytes that adds no grapheme.
 const mark = "́"
 
-// The longest a line's text can be once written: 400 graphemes, which is the
-// character limit, holding 1,600 bytes, which is the byte limit, with as many
-// quote characters as that allows. Each quote is one grapheme with marks after
-// it, so 200 of them carry two marks and 200 carry one, and each quote is
-// written as two bytes. No grapheme can carry a control character, so the
-// quotes are the worst a line may hold (`insight.long_escapes` refuses the
-// controls that would be six bytes each).
+// U+20D0, a combining mark of three bytes that adds no grapheme.
+const wide_mark = "⃐"
+
+// The longest a line's text can be once written, and the proof that nothing is
+// longer.
+//
+// A line is at most 400 graphemes and at most 1,600 bytes
+// (`insight.long_escapes` refuses the controls that JSON writes as six bytes).
+// The bytes that JSON writes as two are the quote, the backslash and the
+// controls `\b`, `\f`, `\n`, `\r` and `\t`, all of one byte. So the written
+// size is the 1,600 bytes plus one for each such byte, and the question is how
+// many of them 400 graphemes can hold in 1,600 bytes. Every grapheme of
+// one such byte is a quote or a backslash followed by marks of at least two
+// bytes, or a control alone, and a control ends its grapheme, since a mark
+// cannot follow one. The one exception is a CR followed by a LF, which is one
+// grapheme of two such bytes (`\r\n`, four bytes written). A grapheme holds at
+// most two such bytes and only the pair does, and the pair holds no mark. So
+// with `p` pairs and `q` other graphemes of one such byte, p + q <= 400 and the
+// extra is 2p + q, which is largest at p = 399, q = 1, when the 399 pairs hold
+// 798 bytes and one quote grapheme holds marks up to the 1,600: written
+// 1,600 + 798 + 1 = 2,399. p = 400 holds only 800 bytes and writes 1,600. This
+// is that case: 399 pairs, then a quote with one three-byte mark and 399 of two
+// bytes (1 + 3 + 798 = 802 bytes, and 798 + 802 = 1,600).
 fn worst_text() -> String {
-  string.repeat("\"" <> mark <> mark, 200) <> string.repeat("\"" <> mark, 200)
+  string.repeat("\r\n", 399) <> "\"" <> wide_mark <> string.repeat(mark, 399)
 }
 
+// The bytes the text takes once JSON writes it, without the quotes around it.
+fn written_size(text: String) -> Int {
+  size_of(json.to_string(json.String(text))) - 2
+}
+
+// The count of graphemes is the standard library's on each target, and the two
+// must agree that a CR LF pair is one grapheme and a quote with its marks is
+// one, or the limit would mean different things on the two.
 pub fn the_worst_line_text_holds_the_most_the_limits_allow_test() {
   let text = worst_text()
 
   assert string.length(text) == insight.line_chars
   assert size_of(text) == insight.line_bytes
   assert !insight.long_escapes(text)
+  assert written_size(text) == 2399
 }
 
 // A line cites twelve facts, each stored with the longest standing.
@@ -231,7 +258,7 @@ pub fn the_limit_of_the_brief_cell_is_the_worst_case_rounded_up_test() {
     empty + insight.brief_lines_most * line + insight.since_most * pair
 
   assert bound <= insight.brief_cell_bytes
-  assert insight.brief_cell_bytes - bound < 30_000
+  assert insight.brief_cell_bytes - bound < 10_000
 }
 
 pub fn the_state_and_spend_cells_are_checked_before_they_are_written_test() {
