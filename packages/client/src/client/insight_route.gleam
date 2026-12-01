@@ -57,7 +57,7 @@ pub type Route {
   Route(
     /// The identity to pin: the entry's own name and model, thinking off. Its
     /// `max_output_tokens` is the entry's configured maximum, which
-    /// `insight_budget.reserve` takes.
+    /// `insight_send.reserve` takes.
     resolved: model.ResolvedModel,
     /// Whether this dialect sends an output cap on the wire.
     cap: OutputCap,

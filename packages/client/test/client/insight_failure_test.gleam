@@ -18,10 +18,46 @@ import gleam/list
 import gleam/option.{None, Some}
 import provider/stream.{type ProviderError}
 import qcheck
+import session_view/insight/progress
+import session_view/insight/spend
 
 const seed = 20_261_203
 
+// The tokens a reservation of a 42,000-byte extraction prompt holds, which
+// `spend` works out and which the cases below settle against.
 const reservation = 51_216
+
+// A reservation of `reservation` tokens, made by `spend` and no one else.
+fn held() -> spend.Reservation {
+  let limits = spend.Limits(450_000, 150_000)
+  let assert Ok(made) =
+    spend.reserve(
+      progress.no_spend,
+      limits,
+      spend.Extraction,
+      spend.CapSent,
+      42_000,
+      128_000,
+    )
+    as "a reservation the test expects to be made"
+  assert spend.tokens(made) == reservation
+  made
+}
+
+// What an attempt is charged to the extraction share, which is `spend`'s
+// answer and not this module's.
+fn charged(attempt: spend.Attempt) -> Int {
+  let made = held()
+  let assert Ok(done) = spend.settle(spend.stored(made), made, attempt)
+    as "a reservation held by its own spend settles"
+  done.extract
+}
+
+// The attempt a request that failed after `tokens` of unmarked input reports:
+// counts with no provider evidence are partial and are never dropped.
+fn lost(tokens: Int) -> spend.Attempt {
+  spend.Lost(spend.Partial(spend.Usage(tokens, 0, 0, 0, tokens)))
+}
 
 fn config() -> qcheck.Config {
   qcheck.default_config()
@@ -52,9 +88,9 @@ fn http(status: Int, kind: String) -> ProviderError {
 fn assess(
   error: ProviderError,
   report: accounting.RequestAccounting,
-) -> #(insight_failure.Class, Int) {
-  let found = insight_failure.assess(Some(error), report, reservation:)
-  #(found.class, found.charge)
+) -> #(insight_failure.Class, spend.Attempt) {
+  let found = insight_failure.assess(Some(error), report)
+  #(found.class, found.attempt)
 }
 
 fn corruption() -> corruption.CorruptionReport {
@@ -109,40 +145,49 @@ fn every_error() -> List(ProviderError) {
 pub fn a_local_refusal_is_class_a_and_free_test() {
   // `attempts == 0` wins over whatever the error says.
   list.each(every_error(), fn(error) {
-    let found =
-      insight_failure.assess(Some(error), accounting.empty(), reservation:)
-    assert found == insight_failure.Assessment(class: A, charge: 0)
+    let found = insight_failure.assess(Some(error), accounting.empty())
+    assert found
+      == insight_failure.Assessment(class: A, attempt: spend.Rejected)
   })
 }
 
 pub fn status_lines_that_say_try_later_are_class_a_and_free_test() {
   let used = reported(1234)
-  assert assess(http(429, "rate_limit_error"), used) == #(A, 0)
-  assert assess(http(408, ""), used) == #(A, 0)
+  assert assess(http(429, "rate_limit_error"), used) == #(A, spend.Rejected)
+  assert assess(http(408, ""), used) == #(A, spend.Rejected)
 
   // A transient error type under a 4xx status.
-  assert assess(http(400, "overloaded_error"), used) == #(A, 0)
+  assert assess(http(400, "overloaded_error"), used) == #(A, spend.Rejected)
+
+  // Nothing is charged for a request that is proven not billed.
+  assert charged(spend.Rejected) == 0
 }
 
 pub fn a_5xx_may_have_been_billed_test() {
-  assert assess(http(503, "server_error"), reported(10)) == #(B, reservation)
-  assert assess(http(500, ""), reported(10)) == #(B, reservation)
+  assert assess(http(503, "server_error"), reported(10)) == #(B, lost(10))
+  assert assess(http(500, ""), reported(10)) == #(B, lost(10))
+
+  // Settled against a reservation it costs the reservation.
+  assert charged(lost(10)) == reservation
 }
 
 pub fn usage_above_the_reservation_is_charged_as_reported_test() {
-  assert assess(http(503, "server_error"), reported(90_000)) == #(B, 90_000)
+  assert assess(http(503, "server_error"), reported(90_000))
+    == #(B, lost(90_000))
+  assert charged(lost(90_000)) == 90_000
 }
 
 pub fn a_missing_error_is_class_b_and_charges_the_larger_test() {
-  let none = insight_failure.assess(None, reported(5), reservation:)
-  assert none == insight_failure.Assessment(class: B, charge: reservation)
+  let none = insight_failure.assess(None, reported(5))
+  assert none == insight_failure.Assessment(class: B, attempt: lost(5))
+  assert charged(none.attempt) == reservation
 }
 
 pub fn transport_and_stream_failures_are_class_b_test() {
   assert assess(stream.TransportFailed(reason: "closed"), reported(0))
-    == #(B, reservation)
+    == #(B, lost(0))
   assert assess(stream.StreamDisconnected(context: "c"), reported(0))
-    == #(B, reservation)
+    == #(B, lost(0))
   assert assess(
       stream.StreamError(
         api_error_type: "rate_limit_error",
@@ -151,29 +196,34 @@ pub fn transport_and_stream_failures_are_class_b_test() {
       ),
       reported(0),
     )
-    == #(B, reservation)
+    == #(B, lost(0))
   assert assess(
       stream.RecoverableStreamCorruption(report: corruption()),
       reported(0),
     )
-    == #(B, reservation)
+    == #(B, lost(0))
+  assert charged(lost(0)) == reservation
 }
 
 pub fn permanent_status_lines_are_terminal_and_free_test() {
   let used = reported(777)
-  assert assess(http(401, "authentication_error"), used) == #(Terminal, 0)
-  assert assess(http(400, "invalid_request_error"), used) == #(Terminal, 0)
-  assert assess(http(404, ""), used) == #(Terminal, 0)
-  assert assess(http(429, "insufficient_quota"), used) == #(Terminal, 0)
+  assert assess(http(401, "authentication_error"), used)
+    == #(Terminal, spend.Rejected)
+  assert assess(http(400, "invalid_request_error"), used)
+    == #(Terminal, spend.Rejected)
+  assert assess(http(404, ""), used) == #(Terminal, spend.Rejected)
+  assert assess(http(429, "insufficient_quota"), used)
+    == #(Terminal, spend.Rejected)
 }
 
 pub fn a_terminal_error_after_the_stream_started_is_charged_test() {
   let used = reported(10)
   assert assess(stream.MalformedStream(report: corruption()), used)
-    == #(Terminal, reservation)
+    == #(Terminal, lost(10))
   assert assess(stream.UnmappedStopReason(raw: "x"), used)
-    == #(Terminal, reservation)
-  assert assess(stream.ProviderCancelled, used) == #(Terminal, reservation)
+    == #(Terminal, lost(10))
+  assert assess(stream.ProviderCancelled, used) == #(Terminal, lost(10))
+  assert charged(lost(10)) == reservation
 }
 
 pub fn the_context_envelope_does_not_change_the_answer_test() {
@@ -186,17 +236,22 @@ pub fn the_context_envelope_does_not_change_the_answer_test() {
 pub fn every_error_has_a_class_and_a_non_negative_charge_test() {
   list.each(every_error(), fn(error) {
     list.each([reported(0), reported(400_000)], fn(report) {
-      let found = insight_failure.assess(Some(error), report, reservation:)
-      assert found.charge >= 0
+      let found = insight_failure.assess(Some(error), report)
+
+      // Settled against a reservation, class A is free, class B is never
+      // below the reservation, and a terminal failure is one or the other.
+      let charge = charged(found.attempt)
+      assert charge >= 0
       case found.class {
         A -> {
-          assert found.charge == 0
+          assert found.attempt == spend.Rejected
+          assert charge == 0
         }
         B -> {
-          assert found.charge >= reservation
+          assert charge >= reservation
         }
         Terminal -> {
-          assert found.charge == 0 || found.charge >= reservation
+          assert charge == 0 || charge >= reservation
         }
       }
     })
@@ -206,29 +261,28 @@ pub fn every_error_has_a_class_and_a_non_negative_charge_test() {
 pub fn a_charge_never_undercounts_its_class_test() {
   qcheck.run(
     config(),
-    qcheck.tuple3(
-      qcheck.bounded_int(0, 2_000_000),
+    qcheck.tuple2(
       qcheck.bounded_int(0, 2_000_000),
       qcheck.bounded_int(400, 599),
     ),
     fn(drawn) {
-      let #(used, reserved, status) = drawn
-      let found =
-        insight_failure.assess(
-          Some(http(status, "")),
-          reported(used),
-          reservation: reserved,
-        )
+      let #(used, status) = drawn
+      let found = insight_failure.assess(Some(http(status, "")), reported(used))
 
-      // A charged failure is at least both numbers; a free one is exactly 0.
-      case found.charge {
-        0 -> {
+      // A failure that may have been billed carries what arrived and is
+      // charged the larger of it and the reservation; a free one is
+      // `Rejected` and never class B.
+      case found.attempt {
+        spend.Rejected -> {
           assert found.class != B
+          assert charged(found.attempt) == 0
         }
-        charged -> {
-          assert charged >= used
-          assert charged >= reserved
-          assert charged == int.max(used, reserved)
+        spend.Lost(_) -> {
+          assert found.attempt == lost(used)
+          assert charged(found.attempt) == int.max(used, reservation)
+        }
+        spend.Answered(_) -> {
+          panic as "a failure is never an answer"
         }
       }
     },
@@ -491,34 +545,115 @@ pub fn a_settled_request_is_charged_by_what_the_evidence_vouches_for_test() {
   let none = usage_evidence.unknown(usage_evidence.Api)
 
   // Complete: as reported, even under the reservation (the cap bounds it).
-  assert insight_failure.settled_charge(
-      settled_report(103, complete),
-      reservation:,
-    )
-    == 103
+  assert insight_failure.settled(settled_report(103, complete))
+    == spend.Answered(spend.Complete(spend.Usage(103, 0, 0, 0, 103)))
+  assert charged(insight_failure.settled(settled_report(103, complete))) == 103
 
   // Complete and above the reservation: as reported.
-  assert insight_failure.settled_charge(
-      settled_report(90_000, complete),
-      reservation:,
-    )
+  assert charged(insight_failure.settled(settled_report(90_000, complete)))
     == 90_000
 
-  // Partial: the larger of the two.
-  assert insight_failure.settled_charge(
-      settled_report(103, partial),
-      reservation:,
-    )
+  // Partial: the counts are kept, and the charge is the larger of the two.
+  assert insight_failure.settled(settled_report(103, partial))
+    == spend.Answered(spend.Partial(spend.Usage(103, 0, 0, 0, 103)))
+  assert charged(insight_failure.settled(settled_report(103, partial)))
     == reservation
-  assert insight_failure.settled_charge(
-      settled_report(90_000, partial),
-      reservation:,
-    )
+  assert charged(insight_failure.settled(settled_report(90_000, partial)))
     == 90_000
 
-  // Unreported: the reservation, never zero.
-  assert insight_failure.settled_charge(settled_report(0, none), reservation:)
+  // Unreported with every count zero: the reservation, never zero.
+  assert insight_failure.settled(settled_report(0, none))
+    == spend.Answered(spend.Unreported)
+  assert charged(insight_failure.settled(settled_report(0, none)))
     == reservation
+}
+
+// The accounting of one attempt with exactly the counts given.
+fn counted(
+  input input: Int,
+  output output: Int,
+  cache_read cache_read: Int,
+  cache_write cache_write: Int,
+  total total: Int,
+  evidence evidence: usage_evidence.Evidence,
+) -> accounting.RequestAccounting {
+  accounting.from_usage(
+    message.Usage(
+      ..accounting.zero_usage(),
+      input:,
+      output:,
+      cache_read:,
+      cache_write:,
+      total_tokens: total,
+      evidence:,
+    ),
+  )
+}
+
+pub fn the_evidence_maps_to_a_spend_report_exactly_test() {
+  let complete = usage_evidence.reported(usage_evidence.Api)
+  let partial = usage_evidence.partial(usage_evidence.Api)
+  let none = usage_evidence.unknown(usage_evidence.Api)
+  let local = usage_evidence.none()
+  let zero = spend.Usage(0, 0, 0, 0, 0)
+
+  // Complete only for evidence that says the usage is complete, even for zero.
+  assert insight_failure.settled(counted(0, 0, 0, 0, 0, complete))
+    == spend.Answered(spend.Complete(zero))
+  assert insight_failure.settled(counted(1, 2, 3, 4, 10, complete))
+    == spend.Answered(spend.Complete(spend.Usage(1, 2, 3, 4, 10)))
+
+  // Unreported only where the evidence is unreported and every count is zero.
+  assert insight_failure.settled(counted(0, 0, 0, 0, 0, none))
+    == spend.Answered(spend.Unreported)
+
+  // Any one count beside unreported evidence is kept as a partial report.
+  assert insight_failure.settled(counted(5, 0, 0, 0, 0, none))
+    == spend.Answered(spend.Partial(spend.Usage(5, 0, 0, 0, 0)))
+  assert insight_failure.settled(counted(0, 5, 0, 0, 0, none))
+    == spend.Answered(spend.Partial(spend.Usage(0, 5, 0, 0, 0)))
+  assert insight_failure.settled(counted(0, 0, 5, 0, 0, none))
+    == spend.Answered(spend.Partial(spend.Usage(0, 0, 5, 0, 0)))
+  assert insight_failure.settled(counted(0, 0, 0, 5, 0, none))
+    == spend.Answered(spend.Partial(spend.Usage(0, 0, 0, 5, 0)))
+  assert insight_failure.settled(counted(0, 0, 0, 0, 5, none))
+    == spend.Answered(spend.Partial(spend.Usage(0, 0, 0, 0, 5)))
+
+  // Partial evidence is partial, with zero counts too.
+  assert insight_failure.settled(counted(7, 0, 0, 0, 7, partial))
+    == spend.Answered(spend.Partial(spend.Usage(7, 0, 0, 0, 7)))
+  assert insight_failure.settled(counted(0, 0, 0, 0, 0, partial))
+    == spend.Answered(spend.Partial(zero))
+
+  // No provider evidence is partial and never unreported, even at zero.
+  assert insight_failure.settled(counted(0, 0, 0, 0, 0, local))
+    == spend.Answered(spend.Partial(zero))
+  assert insight_failure.settled(counted(9, 0, 0, 0, 9, local))
+    == spend.Answered(spend.Partial(spend.Usage(9, 0, 0, 0, 9)))
+}
+
+pub fn a_failure_carries_the_same_report_mapping_test() {
+  let none = usage_evidence.unknown(usage_evidence.Api)
+  let complete = usage_evidence.reported(usage_evidence.Api)
+
+  // A server failure with nothing reported is lost with an unreported report.
+  assert assess(http(503, ""), counted(0, 0, 0, 0, 0, none))
+    == #(B, spend.Lost(spend.Unreported))
+
+  // With a count beside that evidence the count is kept.
+  assert assess(http(503, ""), counted(4, 0, 0, 0, 0, none))
+    == #(B, spend.Lost(spend.Partial(spend.Usage(4, 0, 0, 0, 0))))
+
+  // Complete usage on a failure is still lost, with a complete report.
+  assert assess(http(503, ""), counted(4, 1, 0, 0, 5, complete))
+    == #(B, spend.Lost(spend.Complete(spend.Usage(4, 1, 0, 0, 5))))
+
+  // No error but an attempt: lost, with whatever arrived.
+  assert insight_failure.assess(None, counted(0, 0, 0, 0, 0, none))
+    == insight_failure.Assessment(
+      class: B,
+      attempt: spend.Lost(spend.Unreported),
+    )
 }
 
 // --- the floor, the slack and separate days -----------------------------------------
@@ -542,9 +677,10 @@ pub fn a_session_open_waits_a_minute_after_the_last_attempt_test() {
 }
 
 pub fn a_small_backward_step_at_the_one_day_step_does_not_hurry_an_attempt_test() {
-  // Seven separate days of failures put the next attempt a day away.
+  // A week of failures, with the last on the seventh full day after the
+  // first, puts the next attempt a day away.
   let health =
-    list.fold(steps(0, 6), Healthy, fn(health, d) {
+    list.fold(steps(0, 7), Healthy, fn(health, d) {
       insight_failure.failed(health, d * day, A, None)
     })
   let assert Failing(last_ms:, next_at_ms:, ..) = health
@@ -582,9 +718,10 @@ pub fn seven_separate_days_of_failure_slow_every_class_to_once_a_day_test() {
     let assert Failing(next_at_ms: before, last_ms: before_at, ..) = six
     assert before - before_at < day
 
-    let seventh = insight_failure.failed(six, 6 * day, class, None)
+    // The seventh day of failures comes seven full days after the first.
+    let seventh = insight_failure.failed(six, 7 * day, class, None)
     let assert Failing(next_at_ms: after, ..) = seventh
-    assert after - 6 * day == day
+    assert after - 7 * day == day
   })
 }
 
@@ -600,4 +737,122 @@ pub fn a_clock_going_back_never_counts_a_day_twice_test() {
   let one = insight_failure.failed(Healthy, 5 * day, A, None)
   let back = insight_failure.failed(one, 2 * day, A, None)
   let assert Failing(days: 1, last_day: 5, ..) = back
+}
+
+// --- a week of failures: seven full days and seven separate days ---------------------
+
+// How long the next attempt is put off after the failure at `now`.
+fn wait_after(health: insight_failure.Health, now: Int) -> Int {
+  let assert Some(at) = insight_failure.next_at(health)
+  at - now
+}
+
+// A run of failures that starts at 23:59 UTC on day 5, so its first minute
+// is on one UTC day and the rest is on the next. Failures follow at 00:01 on
+// each of the next six days, which makes seven separate days of failures
+// before seven full days have passed.
+pub fn the_daily_pace_never_starts_before_seven_full_days_test() {
+  let first = 5 * day + 23 * hour + 59 * 60 * second
+  let begun = insight_failure.failed(Healthy, first, A, None)
+  let assert Failing(since_ms:, ..) = begun
+  assert since_ms == first
+
+  list.each([A, B, Terminal], fn(class) {
+    let run =
+      list.fold(
+        steps(1, 6),
+        insight_failure.failed(Healthy, first, class, None),
+        fn(health, n) {
+          insight_failure.failed(
+            health,
+            5 * day + n * day + 60 * second,
+            class,
+            None,
+          )
+        },
+      )
+    let at = 5 * day + 6 * day + 60 * second
+    let assert Failing(days: 7, since_ms: since, ..) = run
+    assert since == first
+
+    // Seven separate days have failed, but only five days and two minutes
+    // have passed since the first failure.
+    assert at - first < 7 * day
+    assert wait_after(run, at) < day
+
+    // One millisecond short of seven full days is still not daily, and seven
+    // full days is.
+    let early = insight_failure.failed(run, first + 7 * day - 1, class, None)
+    assert wait_after(early, first + 7 * day - 1) < day
+    let seven = insight_failure.failed(early, first + 7 * day, class, None)
+    assert wait_after(seven, first + 7 * day) == day
+  })
+}
+
+pub fn a_machine_that_slept_for_a_week_is_not_on_the_daily_pace_test() {
+  list.each([A, B, Terminal], fn(class) {
+    // One failure, a week asleep, then two on the same day: seven full days
+    // have passed, but attempts failed on two separate days only.
+    let first = insight_failure.failed(Healthy, 0, class, None)
+    let woken = insight_failure.failed(first, 7 * day + hour, class, None)
+    let again = insight_failure.failed(woken, 7 * day + 2 * hour, class, None)
+    let assert Failing(days: 2, since_ms: 0, ..) = again
+    assert wait_after(woken, 7 * day + hour) < day
+    assert wait_after(again, 7 * day + 2 * hour) < day
+
+    // Six more days of failures bring the count to seven.
+    let six_more =
+      list.fold(steps(1, 5), again, fn(health, n) {
+        insight_failure.failed(health, 7 * day + n * day + hour, class, None)
+      })
+    let assert Failing(days: 7, ..) = six_more
+    let next =
+      insight_failure.failed(six_more, 12 * day + 2 * hour, class, None)
+    assert wait_after(next, 12 * day + 2 * hour) == day
+  })
+}
+
+pub fn a_success_clears_the_first_failure_and_the_days_test() {
+  // A run that has reached the daily pace.
+  let long =
+    list.fold(steps(0, 7), Healthy, fn(health, d) {
+      insight_failure.failed(health, d * day, A, None)
+    })
+  assert wait_after(long, 7 * day) == day
+
+  // After a success the next failure starts a new run: its own first
+  // failure, one day, and the ladder's first rung.
+  let fresh =
+    insight_failure.failed(insight_failure.succeeded(), 8 * day, A, None)
+  let assert Failing(failures: 1, since_ms:, days: 1, ..) = fresh
+  assert since_ms == 8 * day
+  assert wait_after(fresh, 8 * day) == insight_failure.minute_ms
+
+  // Seven full days later, with only two days of failures, it is still not
+  // daily.
+  let later = insight_failure.failed(fresh, 15 * day, A, None)
+  let assert Failing(days: 2, ..) = later
+  assert wait_after(later, 15 * day) < day
+}
+
+pub fn a_clock_set_back_delays_the_daily_pace_and_never_hurries_it_test() {
+  // Eight days of failures from day 10 reach the daily pace.
+  let long =
+    list.fold(steps(10, 17), Healthy, fn(health, d) {
+      insight_failure.failed(health, d * day, A, None)
+    })
+  assert wait_after(long, 17 * day) == day
+
+  // The clock is set back to day 5. The first failure of the run is still
+  // day 10, so no full days have passed and the pace is not daily, and the
+  // day is not counted twice.
+  let back = insight_failure.failed(long, 5 * day, A, None)
+  let assert Failing(since_ms:, days: 8, last_day: 17, ..) = back
+  assert since_ms == 10 * day
+  assert wait_after(back, 5 * day) < day
+
+  // Back on day 18 the run is eight full days old and the day counts once.
+  let forward = insight_failure.failed(back, 18 * day, A, None)
+  let assert Failing(days: 9, ..) = forward
+  assert wait_after(forward, 18 * day) == day
 }

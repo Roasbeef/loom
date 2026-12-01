@@ -16,21 +16,25 @@ import client/catalog.{
   type Dialect, Anthropic, CapNotSent, CapSent, CodexSubscription, Gemini,
   OpenAiCompatible, OpenAiResponses,
 }
-import client/insight_budget
 import client/insight_failure.{A, B, Terminal}
 import client/insight_recipient
 import client/insight_route
+import client/insight_send
 import core/accounting
 import core/clock
 import core/message
+import core/usage_evidence
 import gleam/bit_array
 import gleam/erlang/process
+import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import provider/gateway as provider_gateway
 import provider/http
 import provider/secret
+import session_view/insight/progress
+import session_view/insight/spend
 import support/provider as provider_test
 import weft/state_machine as sm
 
@@ -82,7 +86,7 @@ type Observed {
     result: Result(auxiliary.Answer, auxiliary.Typed),
     url: String,
     body: String,
-    reservation: Int,
+    reservation: spend.Reservation,
   )
 }
 
@@ -109,9 +113,16 @@ fn dialects() -> List(Dialect) {
 // --- the catalogue and the gateway ------------------------------------------------
 
 fn catalogue_text(dialect: Dialect) -> String {
+  catalogue_with(dialect, registered_max)
+}
+
+// The catalogue with an entry whose own maximum output is `maximum`.
+fn catalogue_with(dialect: Dialect, maximum: Int) -> String {
   let common =
     "model_id = \"fixture-model\"\ncontext_window = 100000\n"
-    <> "max_output_tokens = 5113\n"
+    <> "max_output_tokens = "
+    <> int.to_string(maximum)
+    <> "\n"
   let body = case dialect {
     Anthropic ->
       "dialect = \"anthropic\"\nbase_url = \"https://fixture-a.invalid\"\n"
@@ -138,16 +149,21 @@ fn catalogue_text(dialect: Dialect) -> String {
 }
 
 fn route_for(dialect: Dialect) -> insight_route.Route {
-  let assert Ok(parsed) = catalog.parse(catalogue_text(dialect))
+  route_with(dialect, registered_max)
+}
+
+fn route_with(dialect: Dialect, maximum: Int) -> insight_route.Route {
+  let assert Ok(parsed) = catalog.parse(catalogue_with(dialect, maximum))
   let assert Ok(route) = insight_route.resolve(parsed, None)
   route
 }
 
-fn gateway_for(
+fn gateway_with(
   dialect: Dialect,
+  maximum: Int,
   transport: http.Transport,
 ) -> provider_gateway.Gateway {
-  let assert Ok(parsed) = catalog.parse(catalogue_text(dialect))
+  let assert Ok(parsed) = catalog.parse(catalogue_with(dialect, maximum))
   let gateway =
     catalog.gateway(
       parsed,
@@ -451,38 +467,54 @@ fn held(sent: process.Subject(#(String, String))) -> http.Transport {
   })
 }
 
+// The limits a session starts with where a cap is sent, which every reservation
+// below fits under.
+const limits = spend.Limits(450_000, 150_000)
+
+// The reservation `insight_send` makes for the prompt on `route`, under the
+// extraction share and nothing held.
+fn reserved_for(route: insight_route.Route) -> spend.Reservation {
+  let assert Ok(reservation) =
+    insight_send.reserve(
+      progress.no_spend,
+      limits,
+      spend.Extraction,
+      route,
+      string.byte_size(prompt),
+    )
+  reservation
+}
+
 fn drive(dialect: Dialect, script: Script) -> Observed {
+  drive_with(dialect, script, registered_max)
+}
+
+fn drive_with(dialect: Dialect, script: Script, maximum: Int) -> Observed {
   let sent = process.new_subject()
-  let route = route_for(dialect)
+  let route = route_with(dialect, maximum)
   let transport = case script {
     Silent -> held(sent)
     _ -> provider_test.transport(replay(dialect, script, sent))
   }
 
   // The cap the request sends and the number reserved come from one value.
-  let assert Ok(reservation) =
-    insight_budget.reserve(
-      string.byte_size(prompt),
-      route.cap,
-      insight_budget.Extract,
-      configured_max: route.resolved.max_output_tokens,
-    )
-  let typed =
-    auxiliary.typed_gateway_summarizer(
-      gateway_for(dialect, transport),
-      insight_route.target(route),
+  let reservation = reserved_for(route)
+  let result =
+    insight_send.send(
+      gateway_with(dialect, maximum, transport),
+      route,
+      reservation,
       timeout_ms: case script {
         Silent -> 150
         _ -> 5000
       },
-      max_output_tokens: reservation.send_limit,
+      prompt:,
     )
-  let result = typed.ask(prompt)
   let #(url, body) = case process.receive(sent, 1000) {
     Ok(wire) -> wire
     Error(Nil) -> #("", "")
   }
-  Observed(result:, url:, body:, reservation: reservation.tokens)
+  Observed(result:, url:, body:, reservation:)
 }
 
 // --- helpers over an observation ---------------------------------------------------
@@ -498,11 +530,25 @@ fn answered(observed: Observed) -> auxiliary.Answer {
 
 fn assessed(observed: Observed) -> insight_failure.Assessment {
   let assert Error(failed) = observed.result as "the request failed (settled?)"
-  insight_failure.assess(
-    failed.error,
-    failed.failure.accounting,
-    reservation: observed.reservation,
-  )
+  insight_failure.assess(failed.error, failed.failure.accounting)
+}
+
+// What the extraction share is charged when the request ended as `attempt`,
+// which `spend` works out from the reservation the request was sent under.
+fn charged(observed: Observed, attempt: spend.Attempt) -> Int {
+  charged_under(observed.reservation, attempt)
+}
+
+// The same, for a reservation made on its own.
+fn charged_under(held: spend.Reservation, attempt: spend.Attempt) -> Int {
+  let assert Ok(done) = spend.settle(spend.stored(held), held, attempt)
+    as "the reservation is held by the spend that stored it"
+  done.extract
+}
+
+// The tokens the request was reserved for.
+fn tokens_of(observed: Observed) -> Int {
+  spend.tokens(observed.reservation)
 }
 
 fn each_dialect(check: fn(Dialect) -> Nil) -> Nil {
@@ -512,6 +558,23 @@ fn each_dialect(check: fn(Dialect) -> Nil) -> Nil {
 // --- (a) the cap on the wire ----------------------------------------------------------
 
 pub fn the_request_carries_the_cap_exactly_when_the_catalogue_says_test() {
+  // An entry whose own maximum is above the insights cap is sent the cap and
+  // never its own maximum.
+  each_dialect(fn(dialect) {
+    let observed = drive_with(dialect, Answer(WithUsage), 31_111)
+    assert observed.body != "" as name(dialect)
+    assert !string.contains(observed.body, "31111") as name(dialect)
+    case catalog.output_cap(dialect) {
+      CapSent -> {
+        assert string.contains(observed.body, "8192") as name(dialect)
+      }
+      CapNotSent -> {
+        assert !string.contains(observed.body, "8192") as name(dialect)
+      }
+    }
+  })
+
+  // An entry whose maximum is below the cap is sent its own, smaller number.
   each_dialect(fn(dialect) {
     let observed = drive(dialect, Answer(WithUsage))
     let carried = string.contains(observed.body, "5113")
@@ -528,26 +591,122 @@ pub fn the_request_carries_the_cap_exactly_when_the_catalogue_says_test() {
   })
 }
 
+// The reservation `insight_send` makes on `route` in `share`.
+fn reserved_in(
+  route: insight_route.Route,
+  share: spend.Share,
+) -> spend.Reservation {
+  let assert Ok(reservation) =
+    insight_send.reserve(
+      progress.no_spend,
+      limits,
+      share,
+      route,
+      string.byte_size(prompt),
+    )
+  reservation
+}
+
+// The request body for `route` sent under `held`, through the one function
+// that sends an insights request.
+fn body_sent_under(
+  dialect: Dialect,
+  maximum: Int,
+  route: insight_route.Route,
+  held: spend.Reservation,
+) -> String {
+  let sent = process.new_subject()
+  let transport =
+    provider_test.transport(replay(dialect, Answer(WithUsage), sent))
+  let assert Ok(_) =
+    insight_send.send(
+      gateway_with(dialect, maximum, transport),
+      route,
+      held,
+      timeout_ms: 5000,
+      prompt:,
+    )
+  let assert Ok(#(_url, body)) = process.receive(sent, 1000)
+  body
+}
+
+pub fn the_body_carries_exactly_the_reservations_send_limit_test() {
+  // Entry maximums above, at and below each share's cap, with numbers that
+  // appear nowhere else in a body.
+  let cases = [
+    #(spend.Extraction, 31_111, 8192),
+    #(spend.Extraction, 7001, 7001),
+    #(spend.Extraction, 3001, 3001),
+    #(spend.Briefs, 31_111, 4096),
+    #(spend.Briefs, 3001, 3001),
+    #(spend.Briefs, 2501, 2501),
+  ]
+
+  each_dialect(fn(dialect) {
+    list.each(cases, fn(row) {
+      let #(share, maximum, expected) = row
+      let route = route_with(dialect, maximum)
+      let held = reserved_in(route, share)
+      let body = body_sent_under(dialect, maximum, route, held)
+
+      case spend.send_limit(held) {
+        Some(sent) -> {
+          // The reservation holds the smaller number and the body carries it.
+          assert catalog.output_cap(dialect) == CapSent as name(dialect)
+          assert sent == expected as name(dialect)
+          assert string.contains(body, int.to_string(sent)) as name(dialect)
+          assert maximum == expected
+            || !string.contains(body, int.to_string(maximum))
+            as name(dialect)
+        }
+        None -> {
+          // A dialect with no cap sends no number: neither the share's cap
+          // nor the entry's maximum is in the body.
+          assert catalog.output_cap(dialect) == CapNotSent as name(dialect)
+          assert !string.contains(body, int.to_string(maximum)) as name(dialect)
+          assert expected == 4096
+            || !string.contains(body, int.to_string(expected))
+            as name(dialect)
+        }
+      }
+    })
+  })
+}
+
+pub fn an_estimate_reserves_the_maximum_and_sends_no_cap_test() {
+  let route = route_with(CodexSubscription(profile: "default"), 31_111)
+  let held = reserved_in(route, spend.Extraction)
+
+  // The reservation holds the entry's whole maximum, as an estimate, and the
+  // body carries no number for it.
+  assert spend.tokens(held) == string.byte_size(prompt) + 1024 + 31_111
+  assert spend.basis(held) == spend.Estimate
+  assert spend.send_limit(held) == None
+  let body =
+    body_sent_under(CodexSubscription(profile: "default"), 31_111, route, held)
+  assert !string.contains(body, "31111")
+  assert !string.contains(body, "8192")
+}
+
 // --- (b) the reservation and its basis --------------------------------------------------
 
 pub fn the_reservation_uses_the_cap_or_the_entrys_maximum_test() {
   each_dialect(fn(dialect) {
     let route = route_for(dialect)
-    let assert Ok(reserved) =
-      insight_budget.reserve(
-        string.byte_size(prompt),
-        route.cap,
-        insight_budget.Extract,
-        configured_max: route.resolved.max_output_tokens,
-      )
+    let reserved = reserved_for(route)
+
+    // The output part is the entry's maximum either way, since it is below
+    // the cap; only where a cap is sent is it the number on the wire.
+    assert spend.tokens(reserved)
+      == string.byte_size(prompt) + 1024 + registered_max
     case route.cap {
       CapSent -> {
-        assert reserved.basis == insight_budget.Enforced
-        assert reserved.out == registered_max
+        assert spend.basis(reserved) == spend.Enforced
+        assert spend.send_limit(reserved) == Some(registered_max)
       }
       CapNotSent -> {
-        assert reserved.basis == insight_budget.Estimate
-        assert reserved.out == registered_max
+        assert spend.basis(reserved) == spend.Estimate
+        assert spend.send_limit(reserved) == None
       }
     }
   })
@@ -563,12 +722,9 @@ pub fn a_reply_with_usage_is_charged_as_reported_test() {
     assert answer.text != ""
       || dialect == OpenAiResponses
       || dialect == CodexSubscription(profile: "default")
-    assert insight_failure.settled_charge(
-        answer.accounting,
-        reservation: observed.reservation,
-      )
-      == 103
-      as name(dialect)
+    let attempt = insight_failure.settled(answer.accounting)
+    let assert spend.Answered(spend.Complete(_)) = attempt
+    assert charged(observed, attempt) == 103 as name(dialect)
   })
 }
 
@@ -576,11 +732,9 @@ pub fn a_reply_with_no_usage_is_charged_the_reservation_test() {
   each_dialect(fn(dialect) {
     let observed = drive(dialect, Answer(NoUsage))
     let answer = answered(observed)
-    assert insight_failure.settled_charge(
-        answer.accounting,
-        reservation: observed.reservation,
-      )
-      == observed.reservation
+    let attempt = insight_failure.settled(answer.accounting)
+    let assert spend.Answered(_) = attempt
+    assert charged(observed, attempt) == tokens_of(observed)
   })
 }
 
@@ -592,10 +746,7 @@ pub fn malformed_usage_is_never_charged_below_what_the_evidence_vouches_test() {
         // Settled: the charge is the reservation unless the adapter marks
         // the figure complete, and a complete figure is never negative.
         let charge =
-          insight_failure.settled_charge(
-            answer.accounting,
-            reservation: observed.reservation,
-          )
+          charged(observed, insight_failure.settled(answer.accounting))
         assert charge >= 0
         let usage = accounting.total(answer.accounting)
         assert usage.input >= 0
@@ -604,7 +755,7 @@ pub fn malformed_usage_is_never_charged_below_what_the_evidence_vouches_test() {
       Error(_) -> {
         // A refused reply is a failure the class table already covers.
         let found = assessed(observed)
-        assert found.charge >= 0
+        assert charged(observed, found.attempt) >= 0
       }
     }
   })
@@ -617,12 +768,9 @@ pub fn usage_without_cache_detail_is_charged_the_larger_test() {
   list.each([Anthropic, OpenAiCompatible], fn(dialect) {
     let observed = drive(dialect, Answer(PartialUsage))
     let answer = answered(observed)
-    assert insight_failure.settled_charge(
-        answer.accounting,
-        reservation: observed.reservation,
-      )
-      == observed.reservation
-      as name(dialect)
+    let attempt = insight_failure.settled(answer.accounting)
+    let assert spend.Answered(spend.Partial(_)) = attempt
+    assert charged(observed, attempt) == tokens_of(observed) as name(dialect)
   })
 }
 
@@ -640,11 +788,18 @@ pub fn the_charge_is_the_larger_of_the_total_and_the_buckets_test() {
       reasoning: Some(2),
       total_tokens: 3,
     )
-  assert insight_failure.settled_charge(
-      accounting.from_usage(usage),
-      reservation: 0,
+  assert insight_failure.settled(accounting.from_usage(usage))
+    == spend.Answered(spend.Partial(spend.Usage(1, 2, 0, 0, 3)))
+
+  // Marked complete, the same counts are charged as 3, never 5.
+  let complete =
+    message.Usage(
+      ..usage,
+      evidence: usage_evidence.reported(usage_evidence.Api),
     )
-    == 3
+  let attempt = insight_failure.settled(accounting.from_usage(complete))
+  assert attempt == spend.Answered(spend.Complete(spend.Usage(1, 2, 0, 0, 3)))
+  assert charged_under(reserved_for(route_for(Anthropic)), attempt) == 3
 }
 
 pub fn a_reasoning_figure_is_not_charged_twice_through_the_adapters_test() {
@@ -653,12 +808,9 @@ pub fn a_reasoning_figure_is_not_charged_twice_through_the_adapters_test() {
     let answer = answered(observed)
     let usage = accounting.total(answer.accounting)
     assert usage.reasoning == Some(2) as name(dialect)
-    assert insight_failure.settled_charge(
-        answer.accounting,
-        reservation: observed.reservation,
-      )
-      == 103
-      as name(dialect)
+    let attempt = insight_failure.settled(answer.accounting)
+    let assert spend.Answered(spend.Complete(_)) = attempt
+    assert charged(observed, attempt) == 103 as name(dialect)
   })
 }
 
@@ -669,12 +821,9 @@ pub fn a_cut_short_answer_reports_length_and_keeps_its_usage_test() {
     let observed = drive(dialect, Answer(CutShort))
     let answer = answered(observed)
     assert answer.stop_reason == message.Length
-    assert insight_failure.settled_charge(
-        answer.accounting,
-        reservation: observed.reservation,
-      )
-      == 103
-      as name(dialect)
+    let attempt = insight_failure.settled(answer.accounting)
+    let assert spend.Answered(spend.Complete(_)) = attempt
+    assert charged(observed, attempt) == 103 as name(dialect)
   })
 }
 
@@ -690,33 +839,35 @@ fn expect(dialect: Dialect, script: Script, class: insight_failure.Class) {
 pub fn status_lines_that_say_try_later_are_class_a_and_free_test() {
   each_dialect(fn(dialect) {
     let too_many = expect(dialect, Refuse(429, "rate_limit_error"), A)
-    assert too_many.charge == 0
+    assert too_many.attempt == spend.Rejected
     let timed = expect(dialect, Refuse(408, "timeout_error"), A)
-    assert timed.charge == 0
+    assert timed.attempt == spend.Rejected
   })
 }
 
 pub fn permanent_status_lines_are_terminal_and_free_test() {
   each_dialect(fn(dialect) {
     let bad = expect(dialect, Refuse(400, "invalid_request_error"), Terminal)
-    assert bad.charge == 0
+    assert bad.attempt == spend.Rejected
     let denied = expect(dialect, Refuse(401, "authentication_error"), Terminal)
-    assert denied.charge == 0
+    assert denied.attempt == spend.Rejected
   })
 }
 
 pub fn a_5xx_is_class_b_and_charged_the_larger_test() {
   each_dialect(fn(dialect) {
-    let down = expect(dialect, Refuse(503, "server_error"), B)
-    assert down.charge
-      == drive(dialect, Refuse(503, "server_error")).reservation
+    let observed = drive(dialect, Refuse(503, "server_error"))
+    let down = assessed(observed)
+    assert down.class == B as name(dialect)
+    let assert spend.Lost(_) = down.attempt
+    assert charged(observed, down.attempt) == tokens_of(observed)
   })
 }
 
 pub fn a_local_refusal_is_class_a_and_free_test() {
   each_dialect(fn(dialect) {
     let refused = expect(dialect, LocalRefusal, A)
-    assert refused.charge == 0
+    assert refused.attempt == spend.Rejected
   })
 }
 
@@ -729,7 +880,8 @@ pub fn disconnects_are_class_b_and_charged_the_larger_test() {
         Error(_) -> assessed(observed)
       }
       assert found.class == B as name(dialect)
-      assert found.charge >= observed.reservation
+      let assert spend.Lost(_) = found.attempt
+      assert charged(observed, found.attempt) >= tokens_of(observed)
     })
   })
 }
@@ -741,7 +893,8 @@ pub fn a_timeout_is_class_b_with_no_provider_error_test() {
     assert failed.error == None as name(dialect)
     let found = assessed(observed)
     assert found.class == B
-    assert found.charge == observed.reservation
+    let assert spend.Lost(_) = found.attempt
+    assert charged(observed, found.attempt) == tokens_of(observed)
   })
 }
 
@@ -833,14 +986,14 @@ fn sent_to(
       secrets: secret.from_list([#("KEY", key_marker)]),
       clock: clock.fixed(1000),
     )
-  let typed =
-    auxiliary.typed_gateway_summarizer(
+  let assert Ok(_answer) =
+    insight_send.send(
       gateway,
-      insight_route.target(route),
+      route,
+      reserved_for(route),
       timeout_ms: 5000,
-      max_output_tokens: None,
+      prompt:,
     )
-  let assert Ok(_answer) = typed.ask(prompt)
   let assert Ok(#(url, _body)) = process.receive(sent, 1000)
   #(route.recipient, url)
 }
