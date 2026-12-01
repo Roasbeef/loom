@@ -16,6 +16,9 @@
 //// 2. `secrets` splits the text into credential-alphabet tokens and gaps and
 ////    masks tokens that look like credentials, or that follow a credential
 ////    word such as `password=`.
+////    Once a credential's value starts, all of it is masked to its own end
+////    (see `secrets`), whatever its length or punctuation. The userinfo of a
+////    URL is masked before the email rule runs.
 //// 3. `addresses` masks email addresses, private IPv4 addresses and private
 ////    host names in a second pass over address-shaped tokens.
 ////
@@ -66,12 +69,6 @@ const credential_prefixes = [
   "AIza", "ya29",
 ]
 
-// Words that name a credential. The token after one of them is the value.
-const credential_words = [
-  "api_key", "api-key", "apikey", "secret", "token", "password", "passwd",
-  "passphrase",
-]
-
 /// Masks every sensitive shape in `text`.
 ///
 /// ## Examples
@@ -114,7 +111,7 @@ pub fn without_keys(text: String) -> String {
   case string.split_once(text, "-----BEGIN ") {
     Error(Nil) -> text
     Ok(#(before, after)) ->
-      case string.contains(string.slice(after, 0, 40), "PRIVATE KEY-----") {
+      case string.contains(string.slice(after, 0, 60), "PRIVATE KEY") {
         False -> before <> "-----BEGIN " <> without_keys(after)
         True -> before <> secret_marker <> without_keys(after_block(after))
       }
@@ -133,54 +130,10 @@ fn after_block(after_begin: String) -> String {
   }
 }
 
-// What the secret scanner is waiting for after a credential word.
-type Seeking {
-  Idle
-  AwaitingSeparator
-  AwaitingValue
-}
-
 // A piece of text: a run of credential characters, or one other grapheme.
 type Piece {
   Token(String)
   Gap(String)
-}
-
-/// Masks credential-shaped tokens and the value that follows a credential
-/// word.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert mask.secrets("password=hunter2hunter2") == "password=[secret]"
-/// ```
-///
-/// ```gleam
-/// let commit = "0123456789abcdef0123456789abcdef01234567"
-/// assert mask.secrets(commit) == commit
-/// ```
-pub fn secrets(text: String) -> String {
-  text
-  |> string.to_graphemes
-  |> pieces([], [])
-  |> scan(Idle, [])
-  |> string.concat
-}
-
-/// Splits graphemes into alternating tokens and one-grapheme gaps.
-fn pieces(
-  graphemes: List(String),
-  current: List(String),
-  done: List(Piece),
-) -> List(Piece) {
-  case graphemes {
-    [] -> list.reverse(flush(current, done))
-    [grapheme, ..rest] ->
-      case token_character(grapheme) {
-        True -> pieces(rest, [grapheme, ..current], done)
-        False -> pieces(rest, [], [Gap(grapheme), ..flush(current, done)])
-      }
-  }
 }
 
 /// Closes the token being collected.
@@ -209,67 +162,475 @@ fn token_character(grapheme: String) -> Bool {
   }
 }
 
-/// Walks the pieces, carrying whether a credential word was just seen.
-fn scan(
-  pieces: List(Piece),
-  seeking: Seeking,
-  kept: List(String),
-) -> List(String) {
-  // A gap passes through and moves the wait for a value. A token is decided on its own.
-  case pieces {
-    [] -> list.reverse(kept)
+// What a word that names a credential is, which decides how its value ends and
+// whether a number alone can be a value.
+type Kind {
+  // A password: any value is masked, a number included.
+  Password
 
-    [Gap(grapheme), ..rest] ->
-      scan(rest, after_gap(seeking, grapheme), [grapheme, ..kept])
+  // A token: a number alone, as in `max_tokens=4096`, is not a credential.
+  TokenWord
 
-    [Token(word), ..rest] -> {
-      let #(shown, next) = read_token(word, seeking)
+  // A header whose whole value is credential material, whatever its scheme.
+  Header
 
-      scan(rest, next, [shown, ..kept])
+  // Any other credential word, such as a secret or an API key.
+  Other
+
+  // The scheme word `Bearer`, whose value follows a space.
+  Bearer
+}
+
+// How a value is quoted, and so how it ends.
+type Quoting {
+  // One or more backslashes and a quote, in text that is itself JSON-escaped,
+  // however deeply. It ends at the same backslashes and quote.
+  EscapedQuote(String)
+
+  // A plain quote character. It ends at the same character, unescaped.
+  PlainQuote(String)
+
+  // No quote. It ends at white space or a shell separator.
+  Unquoted
+}
+
+/// Masks credential-shaped tokens, and every value that follows a credential
+/// word, to the end of that value.
+///
+/// A value starts after a credential word and its separator: `password=`,
+/// `"token": "`, `--password `, `Bearer `. Once it has started, all of it is
+/// masked, whatever its length or punctuation. A quoted value ends at its own
+/// closing quote, escaped when the opening quote was. An unquoted value ends at
+/// white space, at the end of the line, or at `;`, `&&`, `||` or `|`. A header
+/// such as `Authorization` or `Cookie` is masked to the end of its line, or to
+/// the quote that closes it. The userinfo of a URL is masked first. A number
+/// alone after a `token` word is kept, so `max_tokens=4096` survives, and a
+/// number after a password word is masked.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert mask.secrets("password=hunter2hunter2") == "password=[secret]"
+/// ```
+///
+/// ```gleam
+/// assert mask.secrets("max_tokens=4096") == "max_tokens=4096"
+/// ```
+///
+/// ```gleam
+/// let commit = "0123456789abcdef0123456789abcdef01234567"
+/// assert mask.secrets(commit) == commit
+/// ```
+pub fn secrets(text: String) -> String {
+  text
+  |> userinfo
+  |> string.to_graphemes
+  |> scan([])
+  |> string.concat
+}
+
+/// Masks the user and password of a URL, between `://` and `@`. The username
+/// may be empty.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert mask.userinfo("git clone https://bob:pw@host.io/r") == "git clone https://[secret]@host.io/r"
+/// ```
+pub fn userinfo(text: String) -> String {
+  // A URL with no `://` has no userinfo.
+  case string.split_once(text, "://") {
+    Error(Nil) -> text
+    Ok(#(before, after)) -> {
+      let graphemes = string.to_graphemes(after)
+      let head = list.take_while(graphemes, fn(g) { !userinfo_stop(g) })
+      let tail = list.drop(graphemes, list.length(head))
+
+      // Everything before the last `@` of the head is userinfo when it holds a
+      // colon. A password can hold `/`, `?` and `#`, so those do not end it. A
+      // URL with no `user:password@` is left alone.
+      case before_last_at(head, [], []) {
+        Ok(#(info, rest)) ->
+          case list.contains(info, ":") {
+            True ->
+              before
+              <> "://"
+              <> secret_marker
+              <> "@"
+              <> userinfo(string.concat(list.append(rest, tail)))
+            False -> before <> "://" <> userinfo(after)
+          }
+        Error(Nil) -> before <> "://" <> userinfo(after)
+      }
     }
   }
 }
 
-/// What a gap does to the wait for a credential's value: spaces and quotes
-/// pass, a colon or an equals sign opens the value, anything else ends it.
-fn after_gap(seeking: Seeking, grapheme: String) -> Seeking {
-  case seeking, grapheme {
-    Idle, _ -> Idle
-    AwaitingSeparator, ":" | AwaitingSeparator, "=" -> AwaitingValue
-    AwaitingValue, ":" | AwaitingValue, "=" -> AwaitingValue
-    _, " " | _, "\"" | _, "'" | _, "\t" -> seeking
-    _, _ -> Idle
+/// Splits a head at its last `@`, into what stands before it and what follows.
+fn before_last_at(
+  chars: List(String),
+  current: List(String),
+  found: List(#(List(String), List(String))),
+) -> Result(#(List(String), List(String)), Nil) {
+  case chars {
+    [] ->
+      case found {
+        [last, ..] -> Ok(last)
+        [] -> Error(Nil)
+      }
+    ["@", ..rest] ->
+      before_last_at(rest, ["@", ..current], [
+        #(list.reverse(current), rest),
+        ..found
+      ])
+    [first, ..rest] -> before_last_at(rest, [first, ..current], found)
   }
 }
 
-/// Decides one token: the masked or kept text, and the wait that follows.
-fn read_token(word: String, seeking: Seeking) -> #(String, Seeking) {
-  // A value is wanted only right after a credential word and its separator.
-  let value_wanted = case seeking {
-    AwaitingValue -> string.length(word) >= 12
-    AwaitingSeparator | Idle -> False
-  }
+/// A grapheme that ends the part of a URL where userinfo could be.
+fn userinfo_stop(grapheme: String) -> Bool {
+  list.contains(["\"", "'", " ", "\n", "\t", "\\", "<"], grapheme)
+}
 
-  // A value that was wanted, or a token that looks like a credential, is masked.
-  case value_wanted || secret_shaped(word) {
-    True -> #(secret_marker, Idle)
-    False -> #(word, waiting_after(word))
+/// Walks the graphemes, copying them and masking credential values. `out` holds
+/// what has been emitted, newest first.
+fn scan(chars: List(String), out: List(String)) -> List(String) {
+  case chars {
+    [] -> list.reverse(out)
+    [first, ..rest] ->
+      case token_character(first) {
+        False -> scan(rest, [first, ..out])
+        True -> {
+          let #(word, after) = take_token(chars, [])
+          let #(shown, remaining) = read_word(word, after)
+
+          scan(remaining, [shown, ..out])
+        }
+      }
   }
 }
 
-/// A credential word starts a wait for its value. `bearer` takes its value
-/// after a space and no separator.
-fn waiting_after(word: String) -> Seeking {
+/// Takes the run of token characters at the head of the list.
+fn take_token(
+  chars: List(String),
+  taken: List(String),
+) -> #(String, List(String)) {
+  case chars {
+    [first, ..rest] ->
+      case token_character(first) {
+        True -> take_token(rest, [first, ..taken])
+        False -> #(string.concat(list.reverse(taken)), chars)
+      }
+    [] -> #(string.concat(list.reverse(taken)), [])
+  }
+}
+
+/// Decides one word: a credential word takes its value with it, any other word
+/// is masked only if it is credential-shaped by itself.
+fn read_word(word: String, after: List(String)) -> #(String, List(String)) {
   let lower = string.lowercase(word)
 
-  // Bearer takes its value after a space and needs no separator.
-  case lower == "bearer" {
-    True -> AwaitingValue
-    False ->
-      case list.any(credential_words, string.contains(lower, _)) {
-        True -> AwaitingSeparator
-        False -> Idle
+  // A credential word takes its value with it. Any other word is judged alone.
+  case kind_of(lower), flag_word(lower) {
+    Some(kind), is_flag -> masked_value(word, kind, after, is_flag)
+    None, True -> masked_value(word, Other, after, True)
+    None, False ->
+      case secret_shaped(word) {
+        True -> #(secret_marker, after)
+        False -> #(word, after)
       }
+  }
+}
+
+/// Whether a word is a flag that is followed by a credential: `-u` and
+/// `--user` take `user:password`.
+fn flag_word(lower: String) -> Bool {
+  lower == "-u"
+  || lower == "--user"
+  || { string.starts_with(lower, "--") && kind_of(lower) != None }
+}
+
+/// What a word that names a credential is, or nothing.
+fn kind_of(lower: String) -> Option(Kind) {
+  let has = fn(part) { string.contains(lower, part) }
+
+  // The scheme word `Bearer` is its own kind, and every other word is read by what it contains.
+  case lower == "bearer" {
+    True -> Some(Bearer)
+    False -> kind_by_contents(has)
+  }
+}
+
+/// The kind a credential word has, from the parts it contains.
+fn kind_by_contents(has: fn(String) -> Bool) -> Option(Kind) {
+  case
+    has("authorization") || has("cookie"),
+    has("password") || has("passwd") || has("passphrase"),
+    has("secret")
+    || has("api_key")
+    || has("api-key")
+    || has("apikey")
+    || has("private_key")
+    || has("access_key")
+    || has("credential"),
+    has("token")
+  {
+    True, _, _, _ -> Some(Header)
+    _, True, _, _ -> Some(Password)
+    _, _, True, _ -> Some(Other)
+    _, _, _, True -> Some(TokenWord)
+    _, _, _, _ -> None
+  }
+}
+
+/// Finds the value that follows a credential word and masks it. When there is
+/// no value, the word is left as it is.
+fn masked_value(
+  word: String,
+  kind: Kind,
+  after: List(String),
+  flag: Bool,
+) -> #(String, List(String)) {
+  // No separator, or no value after it, leaves the word as it was.
+  case opening(kind, after, flag) {
+    Error(Nil) -> #(word, after)
+    Ok(#(gap, quoting, rest)) -> {
+      let #(value, closing, remaining) = read_value(quoting, kind, rest)
+      let is_number =
+        value != "" && string.to_graphemes(value) |> list.all(digit)
+
+      // A number alone after a token word is not a credential. An empty value
+      // has nothing to mask.
+      case value == "" || { is_number && kind == TokenWord } {
+        True -> #(word, after)
+        False -> #(
+          word <> gap <> quote_text(quoting) <> secret_marker <> closing,
+          remaining,
+        )
+      }
+    }
+  }
+}
+
+/// Whether a grapheme is a decimal digit.
+fn digit(grapheme: String) -> Bool {
+  string.contains("0123456789", grapheme) && grapheme != ""
+}
+
+/// The opening quote of a value, as written.
+fn quote_text(quoting: Quoting) -> String {
+  case quoting {
+    EscapedQuote(opening) -> opening
+    PlainQuote(q) -> q
+    Unquoted -> ""
+  }
+}
+
+/// The separator between a credential word and its value, how the value is
+/// quoted, and what follows. A flag takes a space or `=`. `Bearer` takes a
+/// space. Anything else takes `:` or `=`, after the closing quote of a JSON key
+/// and any spaces, and `:` also takes spaces after it.
+fn opening(
+  kind: Kind,
+  after: List(String),
+  flag: Bool,
+) -> Result(#(String, Quoting, List(String)), Nil) {
+  let #(skipped, rest) = skip_while(after, key_tail)
+
+  // Each kind of word has its own way of opening a value.
+  case kind, flag, rest {
+    Bearer, _, _ -> bare_after(skip_spaces(after))
+    _, True, ["=", ..more] -> quoted_after("=", more)
+    _, True, _ -> quoted_after_spaces(after)
+    _, False, [":", ..more] -> {
+      let #(spaces, more) = skip_while(more, space)
+
+      quoted_after(string.concat(skipped) <> ":" <> string.concat(spaces), more)
+    }
+    _, False, ["=", ..more] -> quoted_after(string.concat(skipped) <> "=", more)
+    _, False, _ -> Error(Nil)
+  }
+}
+
+/// What may stand between a key and its separator: the key's closing quote,
+/// escaped or not, and spaces.
+fn key_tail(grapheme: String) -> Bool {
+  grapheme == "\"" || grapheme == "'" || grapheme == "\\" || space(grapheme)
+}
+
+/// Whether a grapheme is a space or a tab.
+fn space(grapheme: String) -> Bool {
+  grapheme == " " || grapheme == "\t"
+}
+
+/// Splits off the leading graphemes that satisfy `keep`.
+fn skip_while(
+  chars: List(String),
+  keep: fn(String) -> Bool,
+) -> #(List(String), List(String)) {
+  let skipped = list.take_while(chars, keep)
+
+  #(skipped, list.drop(chars, list.length(skipped)))
+}
+
+/// Drops leading spaces and tabs.
+fn skip_spaces(chars: List(String)) -> #(String, List(String)) {
+  let #(spaces, rest) = skip_while(chars, space)
+
+  #(string.concat(spaces), rest)
+}
+
+/// A value that follows spaces only, as `Bearer` and a flag take it.
+fn bare_after(
+  spaced: #(String, List(String)),
+) -> Result(#(String, Quoting, List(String)), Nil) {
+  case spaced {
+    #("", _) -> Error(Nil)
+    #(gap, rest) -> quoted_after(gap, rest)
+  }
+}
+
+/// A flag's value after at least one space.
+fn quoted_after_spaces(
+  after: List(String),
+) -> Result(#(String, Quoting, List(String)), Nil) {
+  bare_after(skip_spaces(after))
+}
+
+/// Reads how the value that starts here is quoted.
+fn quoted_after(
+  gap: String,
+  rest: List(String),
+) -> Result(#(String, Quoting, List(String)), Nil) {
+  let slashes = list.take_while(rest, fn(g) { g == "\\" })
+  let after_slashes = list.drop(rest, list.length(slashes))
+
+  // A value is escaped-quoted, plain-quoted, or unquoted.
+  case slashes, after_slashes {
+    [_, ..], ["\"", ..more] ->
+      Ok(#(gap, EscapedQuote(string.concat(slashes) <> "\""), more))
+    _, _ -> plain_quoted_after(gap, rest)
+  }
+}
+
+/// A value that starts with a plain quote, or with none.
+fn plain_quoted_after(
+  gap: String,
+  rest: List(String),
+) -> Result(#(String, Quoting, List(String)), Nil) {
+  case rest {
+    ["\"", ..more] -> Ok(#(gap, PlainQuote("\""), more))
+    ["'", ..more] -> Ok(#(gap, PlainQuote("'"), more))
+    _ -> Ok(#(gap, Unquoted, rest))
+  }
+}
+
+/// Reads a value to its end. Returns the value, the closing quote as written,
+/// and the rest of the text.
+fn read_value(
+  quoting: Quoting,
+  kind: Kind,
+  rest: List(String),
+) -> #(String, String, List(String)) {
+  // Each quoting has its own end.
+  case quoting {
+    EscapedQuote(opening) ->
+      until_escaped_quote(string.to_graphemes(opening), rest, [])
+    PlainQuote(q) -> until_quote(q, rest, [])
+    Unquoted -> {
+      let #(taken, remaining) = bare_value(kind, rest, [])
+
+      #(taken, "", remaining)
+    }
+  }
+}
+
+/// A value inside escaped quotes, to the next occurrence of the same
+/// backslashes and quote. A text with no closing quote is masked to its end.
+fn until_escaped_quote(
+  closing: List(String),
+  chars: List(String),
+  taken: List(String),
+) -> #(String, String, List(String)) {
+  case chars {
+    [] -> #(string.concat(list.reverse(taken)), "", [])
+    [first, ..rest] ->
+      case starts_with(chars, closing) {
+        True -> #(
+          string.concat(list.reverse(taken)),
+          string.concat(closing),
+          list.drop(chars, list.length(closing)),
+        )
+        False -> until_escaped_quote(closing, rest, [first, ..taken])
+      }
+  }
+}
+
+/// Whether `chars` begins with all of `prefix`.
+fn starts_with(chars: List(String), prefix: List(String)) -> Bool {
+  case chars, prefix {
+    _, [] -> True
+    [c, ..more], [p, ..rest] -> c == p && starts_with(more, rest)
+    [], _ -> False
+  }
+}
+
+/// A value inside plain quotes, to the same quote unescaped. A backslash takes
+/// the grapheme after it, so an escaped quote does not end the value.
+fn until_quote(
+  quote: String,
+  chars: List(String),
+  taken: List(String),
+) -> #(String, String, List(String)) {
+  case chars {
+    [] -> #(string.concat(list.reverse(taken)), "", [])
+    ["\\", escaped, ..rest] ->
+      until_quote(quote, rest, [escaped, "\\", ..taken])
+    [first, ..rest] if first == quote -> #(
+      string.concat(list.reverse(taken)),
+      quote,
+      rest,
+    )
+    [first, ..rest] -> until_quote(quote, rest, [first, ..taken])
+  }
+}
+
+/// An unquoted value. It ends at white space or a shell separator, or at a
+/// quote or an escaped line break. A header ends only at a quote or the end of
+/// its line, because its value holds spaces.
+fn bare_value(
+  kind: Kind,
+  chars: List(String),
+  taken: List(String),
+) -> #(String, List(String)) {
+  case chars {
+    [] -> #(string.concat(list.reverse(taken)), [])
+    ["\\", next, ..]
+      if next == "\"" || next == "'" || next == "n" || next == "r" || next == "t"
+    -> #(string.concat(list.reverse(taken)), chars)
+    [first, ..rest] ->
+      case value_ends(kind, first) {
+        True -> #(string.concat(list.reverse(taken)), chars)
+        False -> bare_value(kind, rest, [first, ..taken])
+      }
+  }
+}
+
+/// Whether a grapheme ends an unquoted value of this kind.
+fn value_ends(kind: Kind, grapheme: String) -> Bool {
+  let line_end = string.trim(grapheme) == "" && !space(grapheme)
+  let quote = grapheme == "\"" || grapheme == "'" || grapheme == "`"
+
+  // A header holds spaces, so it ends only at its line or a quote.
+  case kind {
+    Header -> line_end || quote
+    Password | TokenWord | Other | Bearer ->
+      line_end
+      || quote
+      || space(grapheme)
+      || grapheme == ";"
+      || grapheme == "|"
+      || grapheme == "&"
   }
 }
 
@@ -303,7 +664,7 @@ fn long_credential_run(word: String, size: Int) -> Bool {
   size >= credential_run
   && digits_in(word) >= 2
   && !is_uuid(word)
-  && !{ size == 40 && all_hex(word) }
+  && !{ { size == 40 || size == 64 } && all_hex(word) }
 }
 
 /// How many decimal digits a token holds.
@@ -419,9 +780,20 @@ fn is_email(name: String) -> Bool {
   case string.split(name, "@") {
     [local, domain] ->
       local != ""
+      && local != "git"
       && string.contains(domain, ".")
       && !string.starts_with(domain, ".")
+      && has_name_suffix(domain)
     _ -> False
+  }
+}
+
+/// Whether the last label of a domain is not a number, so `pkg@1.2.3`, a
+/// package at a version, is not an address.
+fn has_name_suffix(domain: String) -> Bool {
+  case list.last(string.split(domain, ".")) {
+    Ok(label) -> int.parse(label) == Error(Nil)
+    Error(Nil) -> False
   }
 }
 
