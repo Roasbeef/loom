@@ -39,6 +39,31 @@ pub fn the_values_together_are_held_to_16384_bytes_test() {
   assert exact.build(of(5)) == Error(exact.ValuesTooLong(5 * 4096))
 }
 
+// The automaton is built from what is matched, and a value with whitespace
+// around it is matched twice: without the whitespace and as it is. The total
+// that bounds the work counts both, so 128 values of 63 bytes with a space on
+// each side are 128 patterns of 63 and 128 of 65, which is 16,384 bytes and is
+// accepted, and one more byte in one value is 16,386 and is refused before the
+// automaton is built. The bytes of the values as given are only 8,320 in both.
+pub fn the_trimmed_copies_count_towards_the_total_test() {
+  let padded = fn(core) { " " <> core <> " " }
+  let at_the_limit =
+    list.map(support.upto(128), fn(i) { padded(value_of(63, i)) })
+  let over =
+    list.map(support.upto(128), fn(i) {
+      case i {
+        1 -> padded(value_of(64, i))
+        _ -> padded(value_of(63, i))
+      }
+    })
+
+  assert case exact.build(at_the_limit) {
+    Ok(_) -> True
+    Error(_) -> False
+  }
+  assert exact.build(over) == Error(exact.ValuesTooLong(16_386))
+}
+
 // The same value twice is one value, and counts once towards the total.
 pub fn a_repeated_value_counts_once_in_the_total_test() {
   let one = value_of(4096, 1)
