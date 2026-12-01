@@ -435,3 +435,6 @@ DELETE FROM catalogue_insight_caught_up WHERE session_id = ?;
 
 -- name: DeleteInsightCopy :exec
 DELETE FROM catalogue_insight_copies WHERE session_id = ?;
+
+-- name: InsightMarkOf :many
+SELECT mark FROM catalogue_insight_marks WHERE session_id = ? AND principal_id = ? AND card_id = ?;
