@@ -80,8 +80,8 @@
    input 08483e59e71b60cb59a24090cd6272eada6abd44330db5f766d24938ab3f98ee  packages/web_view/src/web_view/home.gleam
    input 4d9b80a99c6bfbc7b8dd091cf90a6b1dbb4d14c6ce2ab9681f9c67214a085301  packages/web_view/src/web_view/image.gleam
    input 203539cd9d172823f5d42117ab6bccccfc88be4c712f2b52f52f243e4a5271b4  packages/web_view/src/web_view/inbox_rule.gleam
-   input 09b839dab25e5f60117771bb4384d7b38637be1002142960771c37e23808e033  packages/web_view/src/web_view/insights_feed.gleam
-   input 377ef6b5c94fd4c75e4acf25f58df2244cf89cb654c6475241f03bb3519c119f  packages/web_view/src/web_view/insights_rule.gleam
+   input 08d4e26433cf2af03e35fd7fc50a064018c331cc80deb5aaa24c4af61f5a1305  packages/web_view/src/web_view/insights_feed.gleam
+   input 17eaec7c214d1c40e5be08c9f7929a0e24a7871b9dbbcac59aad5064c8b74394  packages/web_view/src/web_view/insights_rule.gleam
    input cc4574be3f7777bc3a1663aebe0aec8b0eb699e6b4eccf33d7dbc2a564e6d43b  packages/web_view/src/web_view/invites.gleam
    input aa80277bc8213837b2b7ab022fe9e731d1218da1c9a5bc02a4ab3b58b1598a7d  packages/web_view/src/web_view/item_pane.gleam
    input e2f46c9b47af2adc01d463ad028befc8d2fc472ab6e4e8aa8ee5a9aeedbfbc04  packages/web_view/src/web_view/landing_rule.gleam
@@ -154,7 +154,7 @@
    input 2de9cdcbaaf498b004b9727922f10a99435b94076ef4a4ade0cf299ef42f4e30  packages/web_view/src/web_view/view/home_table.gleam
    input 3b72995022cb6a85d74f9112b8e4eb0f559313840432f57edba2ca9a021b49d9  packages/web_view/src/web_view/view/inbox.gleam
    input 2f64aa28cc0bd18aa3304c420194446a69aa8c43bb55129acc8d55a33338357b  packages/web_view/src/web_view/view/inbox_parts.gleam
-   input 3d73db3d9e698a4430061f1ad347e6361e48aa1c6a12fc4119e29a1cef7afb3c  packages/web_view/src/web_view/view/insights_view.gleam
+   input dab30a9e547588e27481090236a1be3c7868098c683acf03bf09aa120e6942dc  packages/web_view/src/web_view/view/insights_view.gleam
    input 58283a5a24d10264fb0d34573b07d0cf45929a512b618bd2b67a88cbc5702dc6  packages/web_view/src/web_view/view/lane.gleam
    input 92af290ed5f2503a15be0e312e1683d8f88bc50e59efa8ade852aaf7f57a05b7  packages/web_view/src/web_view/view/lifted.gleam
    input 4b10e4c21bd96b0ce9bee6f689c1d76303db6c4485ff6592c56401b6219f16ab  packages/web_view/src/web_view/view/live.gleam
