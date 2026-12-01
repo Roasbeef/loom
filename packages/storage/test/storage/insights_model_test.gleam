@@ -11,7 +11,11 @@
 //// ## The properties
 ////
 //// Besides agreeing with the model after every step, `audit` reads the files
-//// back and checks five properties that do not depend on the model's rules:
+//// back and checks properties that do not depend on the model's rules. The
+//// model does not say what time a caught-up mark is labelled with; three more
+//// properties (`time-after-covered`, `time-of-covered`, `time-before-record`,
+//// see `check_times`) judge it, and an answer's time must equal the row's
+//// (`time-reported`). One press in four carries a forged time. The first five:
 ////
 //// 1. `mark-went-back`: at one `(generation, lineage)` a reader's stored
 ////    sequence and brief number never fall between two reads.
@@ -84,6 +88,8 @@ pub type Command {
   /// a model of 129 bytes, negative newer records, a negative sequence, a brief
   /// number of 0, a time too big for SQLite, a bad generation, a bad lineage.
   WriteBad(slot: Int, generation: Int, lineage: Int, field: Int)
+  /// A press; `skew` 0 gives the time of the record at `seq`, and 1 forges a
+  /// time long after anything the copy covers.
   Press(
     slot: Int,
     reader: Int,
@@ -91,6 +97,7 @@ pub type Command {
     lineage: Int,
     seq: Int,
     brief: Int,
+    skew: Int,
   )
   PutMark(
     slot: Int,
@@ -125,7 +132,7 @@ pub type Copy {
 
 /// A reader's stored caught-up mark: its point, sequence and brief number.
 pub type Mark {
-  Mark(generation: Int, lineage: Int, seq: Int, brief: Int, at: Int)
+  Mark(generation: Int, lineage: Int, seq: Int, brief: Int)
 }
 
 /// The expected catalogue.
@@ -276,7 +283,7 @@ pub fn step(model: Model, command: Command) -> #(Answer, Model) {
     WriteBad(slot:, generation:, lineage:, field:) ->
       write_bad(ticked, slot, generation, lineage, field % 8)
 
-    Press(slot:, reader:, generation:, lineage:, seq:, brief:) ->
+    Press(slot:, reader:, generation:, lineage:, seq:, brief:, skew: _) ->
       press(ticked, slot, reader, #(generation, lineage), #(seq, brief))
 
     PutMark(slot:, reader:, generation:, lineage:, card:, kind:) ->
@@ -476,16 +483,10 @@ fn press(
         )
         None -> capped
       }
-      // The model knows each record's time from what it was given: the copy's
-      // time for the record it covers (the fixtures make it 1000 plus the
-      // sequence), the reader's old time when the old sequence is kept, and
-      // otherwise the time the press carried for its own sequence (5000 plus
-      // it). A stored sequence is one of those three records.
-      let at = case seq == covers.0, old {
-        True, _ -> 1000 + covers.0
-        False, Some(mark) if mark.seq == seq -> mark.at
-        False, Some(_) | False, None -> 5000 + asked.0
-      }
+      // The model does not work the stored time out. It answers every time as
+      // 0, and `audit` checks the time against properties that hold whatever
+      // rule chose it (see `check_times`).
+      let at = 0
       let unchanged = case old {
         Some(mark) -> mark.seq == seq && mark.brief == brief
         None -> False
@@ -504,7 +505,7 @@ fn press(
             caught_up: dict.insert(
               model.caught_up,
               #(slot, reader),
-              Mark(point.0, point.1, seq, brief, at),
+              Mark(point.0, point.1, seq, brief),
             ),
           ),
         )
@@ -704,11 +705,11 @@ fn perform(sut: Sut, model: Model, command: Command) -> Answer {
         bad_copy(generation, lineage, field % 8),
       ))
 
-    Press(slot:, reader:, generation:, lineage:, seq:, brief:) -> {
-      let assert Ok([answer]) =
-        insights.press(store, [
-          fx.press_of(held(sut, slot, reader), generation, lineage, seq, brief),
-        ])
+    Press(slot:, reader:, generation:, lineage:, seq:, brief:, skew:) -> {
+      let who = held(sut, slot, reader)
+      let honest = fx.press_of(who, generation, lineage, seq, brief)
+      let sent = insights.Press(..honest, at: honest.at + skew * 90_000)
+      let assert Ok([answer]) = insights.press(store, [sent])
       Pressed(answer)
     }
 
@@ -819,13 +820,47 @@ fn execute(
     Reopen -> Done
     _ -> perform(sut, model, command)
   }
+  // The model answers every time as 0, so the answer is compared without it,
+  // and the time the answer reported is checked against the row it was stored
+  // in. The properties on the time itself are in `check_times`.
+  let #(observed, reported) = without_stored_time(observed)
   use Nil <- result.try(agree(
     family(command),
     string.inspect(command),
     expected,
     observed,
   ))
+  use Nil <- result.try(case command, reported {
+    Press(slot:, reader:, ..), Some(at) -> {
+      let stored = case fx.view(sut.store, held(sut, slot, reader)) {
+        Ok(Some(read)) -> read.caught_up
+        Ok(None) | Error(_) -> None
+      }
+
+      // The answer must say what the row now holds.
+      case stored {
+        Some(mark) if mark.at == at -> Ok(Nil)
+        _ ->
+          fail("time-reported", "a press answered a time the row does not hold")
+      }
+    }
+    _, _ -> Ok(Nil)
+  })
   audit(sut, after)
+}
+
+/// An answer with a stored time replaced by 0, and the time it carried.
+fn without_stored_time(answer: Answer) -> #(Answer, Option(Int)) {
+  case answer {
+    Pressed(insights.Stored(seq:, brief:, at:, capping:)) -> #(
+      Pressed(insights.Stored(seq:, brief:, at: 0, capping:)),
+      Some(at),
+    )
+    Pressed(_) | Copied(_) | Marked(_) | Erased(_) | Catalogued(_) | Done -> #(
+      answer,
+      None,
+    )
+  }
 }
 
 // --- reading everything back ------------------------------------------------
@@ -985,8 +1020,9 @@ fn audit_reader(
     as "the copy is there"
   let stored =
     option.map(mine.caught_up, fn(mark) {
-      Mark(mark.generation, mark.lineage, mark.seq, mark.brief, mark.at)
+      Mark(mark.generation, mark.lineage, mark.seq, mark.brief)
     })
+  use Nil <- result.try(check_times(read, mine.caught_up, label))
 
   use Nil <- result.try(agree(
     "caught-up-state",
@@ -1016,6 +1052,43 @@ fn audit_reader(
     Some(mark) -> dict.insert(seen, key, mark)
     None -> dict.delete(seen, key)
   })
+}
+
+/// The properties of a stored time, which hold whatever rule chose it. A record
+/// at store sequence `n` has time 1000 plus `n` in these fixtures, and a forged
+/// press time is far later than any record's.
+///
+/// - `time-after-covered`: a mark at the copy's point is never labelled later
+///   than the copy's newest covered record.
+/// - `time-of-covered`: a mark whose sequence is the copy's covered sequence is
+///   labelled with the copy's time for it.
+/// - `time-before-record`: a label is never earlier than the time of the record
+///   at its own sequence, so nothing is labelled as older than it is.
+fn check_times(
+  read: insights.ViewRead,
+  stored: Option(insights.CaughtUp),
+  label: String,
+) -> Result(Nil, statem.Violation) {
+  case stored, read.row.covers {
+    Some(mark), Some(covers)
+      if mark.generation == read.row.generation
+      && mark.lineage == read.row.lineage
+    ->
+      case
+        mark.at <= covers.at,
+        mark.seq != covers.seq || mark.at == covers.at,
+        mark.at >= 1000 + mark.seq
+      {
+        True, True, True -> Ok(Nil)
+        False, _, _ ->
+          fail("time-after-covered", label <> ": " <> string.inspect(mark))
+        True, False, _ ->
+          fail("time-of-covered", label <> ": " <> string.inspect(mark))
+        True, True, False ->
+          fail("time-before-record", label <> ": " <> string.inspect(mark))
+      }
+    _, _ -> Ok(Nil)
+  }
 }
 
 fn check_mark_properties(
@@ -1174,14 +1247,19 @@ fn command(model: Model) -> qcheck.Generator(Command) {
       ),
       #(
         4,
-        qcheck.map6(
-          slot(),
-          reader(),
-          point_part(),
-          point_part(),
-          seq(),
-          brief(),
-          Press,
+        qcheck.map2(
+          qcheck.tuple6(
+            slot(),
+            reader(),
+            point_part(),
+            point_part(),
+            seq(),
+            brief(),
+          ),
+          skew(),
+          fn(six, skew) {
+            Press(six.0, six.1, six.2, six.3, six.4, six.5, skew)
+          },
         ),
       ),
       #(
@@ -1245,9 +1323,16 @@ fn from_slots(
 }
 
 fn aim_press(entry: #(Int, Int, Int)) -> qcheck.Generator(Command) {
-  qcheck.map3(reader(), seq(), brief(), fn(r, s, b) {
-    Press(entry.0, r, entry.1, entry.2, s, b)
+  qcheck.map4(reader(), seq(), brief(), skew(), fn(r, s, b, k) {
+    Press(entry.0, r, entry.1, entry.2, s, b, k)
   })
+}
+
+/// One press in four carries a forged time.
+fn skew() -> qcheck.Generator(Int) {
+  qcheck.from_weighted_generators(#(3, qcheck.return(0)), [
+    #(1, qcheck.return(1)),
+  ])
 }
 
 fn aim_mark(entry: #(Int, Int, Int)) -> qcheck.Generator(Command) {

@@ -747,8 +747,11 @@ pub type CaughtUp {
     /// The newest brief number the reader has seen.
     brief: Int,
     /// The time of the record at `seq`, in Unix milliseconds: the copy's own
-    /// time for it when `seq` was the copy's `covers.seq`, and otherwise the
-    /// time the reply the reader drew gave for that sequence. Never a clock.
+    /// time for it when `seq` was the copy's `covers.seq`, the old mark's time
+    /// when its sequence was kept, and otherwise the time the reply the reader
+    /// drew gave for that sequence, but no later than the copy's `covers.at`
+    /// at the time. Never a clock, and never later than the newest record the
+    /// copy covered.
     at: Int,
     /// When the reader pressed, in Unix milliseconds.
     pressed_at: Int,
@@ -1059,8 +1062,10 @@ pub type Press {
     brief: Int,
     /// The time of the record at `seq`, which the same reply gave
     /// (`mark_to.at`, equal to its `covers_to.at`). It is a record's time and
-    /// never a clock reading. It is stored only when the stored sequence is
-    /// neither the copy's `covers.seq` nor the reader's old sequence.
+    /// never a clock reading. It is used only when the stored sequence is
+    /// neither the copy's `covers.seq` nor the reader's old sequence, and then
+    /// the lesser of it and the copy's `covers.at` is stored, so it can never
+    /// label a mark later than the newest covered record.
     at: Int,
     /// When the press happened, in Unix milliseconds.
     pressed_at: Int,
@@ -1133,7 +1138,8 @@ pub type PressRefused {
 /// the time of the record it covers. That rule comes first, so it also wins
 /// when the reader's old sequence is the same record. Otherwise, when the
 /// stored sequence is the old mark's, the old time is kept. Otherwise it is
-/// the press's `at`, the time the reply gave for that sequence.
+/// the press's `at`, the time the reply gave for that sequence, but never later
+/// than the copy's `covers.at`: the lesser of the two is stored.
 ///
 /// The caller has already decided that the reader may see each session (see
 /// the module header).
@@ -1302,18 +1308,23 @@ fn raise(
   }
 }
 
-/// The time stored beside the stored sequence. The copy's own time wins when
-/// the sequence is the one it covers, because the copy is the one place that
-/// knows that record's time; the old time is kept when the old sequence was
-/// kept; and only otherwise is the time the reply gave for that sequence used.
+/// The time stored beside the stored sequence. The copy's own time is used
+/// when the sequence is the one it covers, because the copy is the one place
+/// that knows that record's time; the old time is kept when the old sequence
+/// was kept; and only otherwise is the time the reply gave for that sequence
+/// used, and then no later than the newest covered record's, so a forged later
+/// time cannot make a mark claim a record newer than the copy has. The stored
+/// time is therefore never later than `covers.at`, whatever the press sent.
 fn stored_at(
   old: Option(CaughtUp),
   press: Press,
   covers: PointCovers,
   seq: Int,
 ) -> Int {
-  // The covered point is judged first, so it also wins over an old mark that
-  // sits at the same record.
+  // The covered point is judged first, so when the row changes it also wins
+  // over an old mark that sits at the same record. A press that changes
+  // nothing writes no row, so an old time that differs stays until a press
+  // does change the row.
   case seq == covers.seq, old {
     True, _ -> covers.at
     False, Some(old)
@@ -1321,7 +1332,7 @@ fn stored_at(
       && old.lineage == press.lineage
       && old.seq == seq
     -> old.at
-    False, Some(_) | False, None -> press.at
+    False, Some(_) | False, None -> int.min(press.at, covers.at)
   }
 }
 

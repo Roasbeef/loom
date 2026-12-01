@@ -344,9 +344,9 @@ pub fn a_press_stores_the_request_and_a_later_one_raises_it_test() {
     == insights.Written(1)
 
   assert pressed(store, held, 0, 0, 40, 2)
-    == insights.Stored(40, 2, 5040, insights.AsRequested)
+    == insights.Stored(40, 2, 1040, insights.AsRequested)
   assert pressed(store, held, 0, 0, 90, 4)
-    == insights.Stored(90, 4, 5090, insights.AsRequested)
+    == insights.Stored(90, 4, 1090, insights.AsRequested)
   let assert Ok(Some(read)) = fx.view(store, held)
   let assert Some(mark) = read.caught_up
   assert mark.seq == 90
@@ -363,11 +363,11 @@ pub fn the_stored_time_is_the_copys_for_the_covered_record_the_old_marks_when_ke
 
   // Below the covered record the time is the one the reply gave for it.
   assert pressed(store, held, 0, 0, 40, 2)
-    == insights.Stored(40, 2, 5040, insights.AsRequested)
+    == insights.Stored(40, 2, 1040, insights.AsRequested)
 
   // A higher brief with a lower sequence keeps the old sequence and its time.
   assert pressed(store, held, 0, 0, 10, 3)
-    == insights.Stored(40, 3, 5040, insights.AsRequested)
+    == insights.Stored(40, 3, 1040, insights.AsRequested)
 
   // At the covered record, and above it, the copy's own time is stored, never
   // the caller's.
@@ -375,6 +375,26 @@ pub fn the_stored_time_is_the_copys_for_the_covered_record_the_old_marks_when_ke
     == insights.Stored(100, 3, 1100, insights.AsRequested)
   assert pressed(store, held, 0, 0, 900, 4)
     == insights.Stored(100, 4, 1100, insights.Lowered)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_forged_later_time_is_stored_as_no_later_than_the_newest_covered_record_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("press-forged-at"), 1, 94)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+
+  // A press below the covered record whose reply time is far in the future:
+  // the stored time is the copy's `covers_at` and never the forged one.
+  let forged = insights.Press(..fx.press_of(held, 0, 0, 40, 2), at: 9_999_999)
+  assert insights.press(store, [forged])
+    == Ok([insights.Stored(40, 2, 1100, insights.AsRequested)])
+
+  // An honest time below the covered record's is kept as it was given.
+  let honest = fx.press_of(held, 0, 0, 60, 3)
+  assert insights.press(store, [honest])
+    == Ok([insights.Stored(60, 3, 1060, insights.AsRequested)])
   assert catalogue.close(store) == Ok(Nil)
 }
 
@@ -427,7 +447,7 @@ pub fn a_press_never_moves_either_number_back_at_one_point_test() {
   assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
     == insights.Written(1)
   assert pressed(store, held, 0, 0, 80, 4)
-    == insights.Stored(80, 4, 5080, insights.AsRequested)
+    == insights.Stored(80, 4, 1080, insights.AsRequested)
 
   // A lower sequence and a lower brief change nothing.
   assert pressed(store, held, 0, 0, 50, 2)
@@ -438,7 +458,7 @@ pub fn a_press_never_moves_either_number_back_at_one_point_test() {
   // A higher brief with a lower sequence keeps the sequence: neither number
   // goes down, and the one that rose is stored.
   assert pressed(store, held, 0, 0, 10, 5)
-    == insights.Stored(80, 5, 5080, insights.AsRequested)
+    == insights.Stored(80, 5, 1080, insights.AsRequested)
   let assert Ok(Some(read)) = fx.view(store, held)
   let assert Some(mark) = read.caught_up
   assert #(mark.seq, mark.brief) == #(80, 5)
@@ -570,7 +590,7 @@ pub fn readers_have_marks_of_their_own_test() {
   let held_bob = fx.held(store, bob, record.id)
 
   assert pressed(store, held_alice, 0, 0, 60, 3)
-    == insights.Stored(60, 3, 5060, insights.AsRequested)
+    == insights.Stored(60, 3, 1060, insights.AsRequested)
   let assert Ok(Some(seen_by_bob)) = fx.view(store, held_bob)
   assert seen_by_bob.caught_up == None
   assert pressed(store, held_bob, 0, 0, 100, 5)

@@ -182,7 +182,10 @@ pub fn press_of(
     lineage:,
     seq:,
     brief:,
-    at: 5000 + seq,
+    // The honest time of the record at `seq`: the same convention `copy` uses
+    // for the record it covers, so a press below the covered point gives an
+    // earlier time than the copy's.
+    at: 1000 + seq,
     pressed_at: 9000,
   )
 }
