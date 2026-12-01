@@ -188,6 +188,8 @@ fn matching(distinct: List(String)) -> Result(Exact, Refusal) {
 fn candidates(value: String) -> List(String) {
   let trimmed = string.trim(value)
 
+  // A value of only whitespace has no pattern, and any other is matched as the
+  // patterns that are long and varied enough.
   case trimmed == "" {
     True -> []
     False -> list.unique([trimmed, value]) |> list.filter(matchable)
