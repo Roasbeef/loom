@@ -1,0 +1,849 @@
+//// The JSON form of every cell insights stores: fact, claim, state, spend and
+//// brief.
+////
+//// A cell is read long after it was written, by a build that may be newer
+//// than the one that wrote it, and from a store the model's output once
+//// passed through. So every decoder is total: any JSON value is either a
+//// cell or a typed `Refusal`, and none panics. Each cell carries a version.
+//// An unknown version is refused, never read as the nearest one, so a newer
+//// writer cannot be misread by an older reader.
+////
+//// A decoder also keeps the invariants that `validate` established, so a
+//// cell edited by hand cannot make a fact cite nothing, cite more than four
+//// records, or link forward. Counters added in a later build read as zero in
+//// an older cell.
+////
+//// ## Flow
+////
+//// `*_to_json` / `*_of_json` for each cell, `*_to_string` / `*_of_string`
+//// around them, and small field readers (`text_at`, `count_at`, …) at the
+//// bottom.
+
+import core/json.{type JsonValue}
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/result
+import session_view/insight
+import session_view/insight/brief.{type Brief, type Line}
+import session_view/insight/drops.{type Drops, Drops}
+import session_view/insight/fact.{type Claim, type Fact}
+import session_view/insight/progress.{type Progress, type Spend}
+import session_view/insight/state.{type Counts, type Standing}
+
+/// The version every cell is written with.
+pub const version = 1
+
+/// Why a cell was not read.
+pub type Refusal {
+  /// The text was not JSON.
+  Unreadable
+
+  /// The value was not an object.
+  NotAnObject
+
+  /// A field was missing.
+  Missing(field: String)
+
+  /// A field had the wrong type or an impossible value.
+  Wrong(field: String)
+
+  /// The cell was written by a version this build does not read.
+  UnknownVersion(found: Int)
+}
+
+// ---------------------------------------------------------------------------
+// Fact
+// ---------------------------------------------------------------------------
+
+/// A fact as JSON.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // codec.fact_of_json(codec.fact_to_json(one)) == Ok(one)
+/// ```
+pub fn fact_to_json(one: Fact) -> JsonValue {
+  json.Object([
+    #("v", json.Int(version)),
+    #("n", json.Int(one.n)),
+    #("kind", json.String(fact.kind_word(one.kind))),
+    #("says", says_to_json(one.says)),
+    #("basis", json.String(basis_word(one.basis))),
+    #("cites", strings(one.cites)),
+    #("quote", json.String(one.quote)),
+    #("links", json.Array(list.map(one.links, link_to_json))),
+    #("at", json.Int(one.at)),
+  ])
+}
+
+/// Reads a fact. Total.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.fact_of_json(json.Null) == Error(codec.NotAnObject)
+/// ```
+pub fn fact_of_json(value: JsonValue) -> Result(Fact, Refusal) {
+  use fields <- result.try(versioned(value))
+  use n <- result.try(count_at(fields, "n"))
+  use kind_text <- result.try(text_at(fields, "kind"))
+  use kind <- result.try(
+    fact.kind_of_word(kind_text) |> result.replace_error(Wrong("kind")),
+  )
+  use says <- result.try(member(fields, "says") |> result.try(says_of_json))
+  use basis_text <- result.try(text_at(fields, "basis"))
+  use basis <- result.try(basis_of_word(basis_text))
+  use cites <- result.try(strings_at(fields, "cites"))
+  use quote <- result.try(text_at(fields, "quote"))
+  use links <- result.try(
+    member(fields, "links") |> result.try(links_of_json(_, n)),
+  )
+  use at <- result.try(count_at(fields, "at"))
+
+  case n >= 1 && cites != [] && list.length(cites) <= insight.cites_most {
+    True -> Ok(fact.Fact(n:, kind:, says:, basis:, cites:, quote:, links:, at:))
+    False -> Error(Wrong("n or cites"))
+  }
+}
+
+/// A fact as the text of its cell.
+pub fn fact_to_string(one: Fact) -> String {
+  json.to_string(fact_to_json(one))
+}
+
+/// Reads a fact from the text of its cell. Total.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.fact_of_string("not json") == Error(codec.Unreadable)
+/// ```
+pub fn fact_of_string(text: String) -> Result(Fact, Refusal) {
+  parse(text) |> result.try(fact_of_json)
+}
+
+/// The words of a fact, or the author of its quote when they were withheld.
+fn says_to_json(says: fact.Says) -> JsonValue {
+  case says {
+    fact.Says(text:, why:) ->
+      json.Object([#("text", json.String(text)), #("why", optional_text(why))])
+    fact.Withheld(author:) ->
+      json.Object([#("withheld", author_to_json(author))])
+  }
+}
+
+/// Reads a fact's words.
+fn says_of_json(value: JsonValue) -> Result(fact.Says, Refusal) {
+  case value {
+    json.Object(fields) ->
+      case list.key_find(fields, "withheld") {
+        Ok(author) -> author_of_json(author) |> result.map(fact.Withheld)
+        Error(Nil) -> {
+          use text <- result.try(text_at(fields, "text"))
+          use why <- result.try(optional_text_at(fields, "why"))
+
+          Ok(fact.Says(text, why))
+        }
+      }
+    _ -> Error(Wrong("says"))
+  }
+}
+
+/// An author as JSON.
+fn author_to_json(author: fact.Author) -> JsonValue {
+  case author {
+    fact.ByAgent -> json.Object([#("kind", json.String("agent"))])
+    fact.BySubagent -> json.Object([#("kind", json.String("subagent"))])
+    fact.ByPerson(name:) ->
+      json.Object([
+        #("kind", json.String("person")),
+        #("name", json.String(name)),
+      ])
+    fact.ByTool(tool:) ->
+      json.Object([#("kind", json.String("tool")), #("tool", json.String(tool))])
+    fact.ByOther(words:) ->
+      json.Object([
+        #("kind", json.String("other")),
+        #("words", json.String(words)),
+      ])
+  }
+}
+
+/// Reads an author.
+fn author_of_json(value: JsonValue) -> Result(fact.Author, Refusal) {
+  case value {
+    json.Object(fields) -> {
+      use kind <- result.try(text_at(fields, "kind"))
+
+      case kind {
+        "agent" -> Ok(fact.ByAgent)
+        "subagent" -> Ok(fact.BySubagent)
+        "person" -> text_at(fields, "name") |> result.map(fact.ByPerson)
+        "tool" -> text_at(fields, "tool") |> result.map(fact.ByTool)
+        "other" -> text_at(fields, "words") |> result.map(fact.ByOther)
+        _ -> Error(Wrong("withheld"))
+      }
+    }
+    _ -> Error(Wrong("withheld"))
+  }
+}
+
+/// A basis word.
+fn basis_word(basis: fact.Basis) -> String {
+  case basis {
+    fact.FromResult -> "result"
+    fact.FromClaim -> "claim"
+  }
+}
+
+/// The basis a word names.
+fn basis_of_word(word: String) -> Result(fact.Basis, Refusal) {
+  case word {
+    "result" -> Ok(fact.FromResult)
+    "claim" -> Ok(fact.FromClaim)
+    _ -> Error(Wrong("basis"))
+  }
+}
+
+/// A link as JSON.
+fn link_to_json(link: fact.Link) -> JsonValue {
+  json.Object([
+    #("rel", json.String(fact.rel_word(link.rel))),
+    #("to", json.Int(link.to)),
+  ])
+}
+
+/// Reads a fact's links. A link must point to an earlier fact.
+fn links_of_json(value: JsonValue, n: Int) -> Result(List(fact.Link), Refusal) {
+  case value {
+    json.Array(items) ->
+      list.try_map(items, fn(item) {
+        case item {
+          json.Object(fields) -> {
+            use word <- result.try(text_at(fields, "rel"))
+            use rel <- result.try(
+              fact.rel_of_word(word) |> result.replace_error(Wrong("rel")),
+            )
+            use to <- result.try(count_at(fields, "to"))
+
+            case to >= 1 && to < n {
+              True -> Ok(fact.Link(rel, to))
+              False -> Error(Wrong("links"))
+            }
+          }
+          _ -> Error(Wrong("links"))
+        }
+      })
+    _ -> Error(Wrong("links"))
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Claim
+// ---------------------------------------------------------------------------
+
+/// A claim as JSON.
+pub fn claim_to_json(one: Claim) -> JsonValue {
+  json.Object([
+    #("v", json.Int(version)),
+    #("n", json.Int(one.n)),
+    #("act", json.String(fact.act_word(one.act))),
+    #("text", json.String(one.text)),
+    #("principal", json.String(one.principal)),
+    #("name", json.String(one.name)),
+    #("message", json.String(one.message)),
+    #("quote", json.String(one.quote)),
+    #("accepts", case one.accepts {
+      Some(fact.Accepts(entry:, quote:)) ->
+        json.Object([
+          #("entry", json.String(entry)),
+          #("quote", json.String(quote)),
+        ])
+      None -> json.Null
+    }),
+    #("at", json.Int(one.at)),
+  ])
+}
+
+/// Reads a claim. Total.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.claim_of_json(json.Int(1)) == Error(codec.NotAnObject)
+/// ```
+pub fn claim_of_json(value: JsonValue) -> Result(Claim, Refusal) {
+  use fields <- result.try(versioned(value))
+  use n <- result.try(count_at(fields, "n"))
+  use act_text <- result.try(text_at(fields, "act"))
+  use act <- result.try(
+    fact.act_of_word(act_text) |> result.replace_error(Wrong("act")),
+  )
+  use text <- result.try(text_at(fields, "text"))
+  use principal <- result.try(text_at(fields, "principal"))
+  use name <- result.try(text_at(fields, "name"))
+  use message <- result.try(text_at(fields, "message"))
+  use quote <- result.try(text_at(fields, "quote"))
+  use accepts <- result.try(accepts_at(fields))
+  use at <- result.try(count_at(fields, "at"))
+
+  case n >= 1 {
+    True ->
+      Ok(fact.Claim(
+        n:,
+        act:,
+        text:,
+        principal:,
+        name:,
+        message:,
+        quote:,
+        accepts:,
+        at:,
+      ))
+    False -> Error(Wrong("n"))
+  }
+}
+
+/// A claim as the text of its cell.
+pub fn claim_to_string(one: Claim) -> String {
+  json.to_string(claim_to_json(one))
+}
+
+/// Reads a claim from the text of its cell. Total.
+pub fn claim_of_string(text: String) -> Result(Claim, Refusal) {
+  parse(text) |> result.try(claim_of_json)
+}
+
+/// Reads the optional `accepts` object.
+fn accepts_at(
+  fields: List(#(String, JsonValue)),
+) -> Result(Option(fact.Accepts), Refusal) {
+  case list.key_find(fields, "accepts") {
+    Ok(json.Object(inner)) -> {
+      use entry <- result.try(text_at(inner, "entry"))
+      use quote <- result.try(text_at(inner, "quote"))
+
+      Ok(Some(fact.Accepts(entry, quote)))
+    }
+    Ok(json.Null) | Error(Nil) -> Ok(None)
+    Ok(_) -> Error(Wrong("accepts"))
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Progress and spend
+// ---------------------------------------------------------------------------
+
+/// The state cell as JSON.
+pub fn progress_to_json(one: Progress) -> JsonValue {
+  json.Object([
+    #("v", json.Int(version)),
+    #("cursor", case one.cursor {
+      Some(progress.Cursor(seq:, through:, at:)) ->
+        json.Object([
+          #("seq", json.Int(seq)),
+          #("through", json.String(through)),
+          #("at", json.Int(at)),
+        ])
+      None -> json.Null
+    }),
+    #("gaps", json.Array(list.map(one.gaps, gap_to_json))),
+    #("unseen", json.Array(list.map(one.unseen, unseen_to_json))),
+    #("drops", drops_to_json(one.drops)),
+    #("harness", counts_to_json(one.harness)),
+  ])
+}
+
+/// Reads the state cell. Total.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.progress_of_json(json.Array([])) == Error(codec.NotAnObject)
+/// ```
+pub fn progress_of_json(value: JsonValue) -> Result(Progress, Refusal) {
+  use fields <- result.try(versioned(value))
+  use cursor <- result.try(cursor_at(fields))
+  use gaps <- result.try(list_at(fields, "gaps", gap_of_json))
+  use unseen <- result.try(list_at(fields, "unseen", unseen_of_json))
+  use counted <- result.try(
+    member(fields, "drops") |> result.try(drops_of_json),
+  )
+  use harness <- result.try(
+    member(fields, "harness") |> result.try(counts_of_json),
+  )
+
+  Ok(progress.Progress(cursor:, gaps:, unseen:, drops: counted, harness:))
+}
+
+/// The state cell as text.
+pub fn progress_to_string(one: Progress) -> String {
+  json.to_string(progress_to_json(one))
+}
+
+/// Reads the state cell from text. Total.
+pub fn progress_of_string(text: String) -> Result(Progress, Refusal) {
+  parse(text) |> result.try(progress_of_json)
+}
+
+/// Reads the cursor, which may be null.
+fn cursor_at(
+  fields: List(#(String, JsonValue)),
+) -> Result(Option(progress.Cursor), Refusal) {
+  case list.key_find(fields, "cursor") {
+    Ok(json.Object(inner)) -> {
+      use seq <- result.try(count_at(inner, "seq"))
+      use through <- result.try(text_at(inner, "through"))
+      use at <- result.try(count_at(inner, "at"))
+
+      Ok(Some(progress.Cursor(seq, through, at)))
+    }
+    Ok(json.Null) -> Ok(None)
+    Ok(_) -> Error(Wrong("cursor"))
+    Error(Nil) -> Error(Missing("cursor"))
+  }
+}
+
+/// A gap as JSON.
+fn gap_to_json(gap: progress.Gap) -> JsonValue {
+  json.Object([
+    #("from", json.Int(gap.from_seq)),
+    #("to", json.Int(gap.to_seq)),
+    #("at", json.Int(gap.at)),
+  ])
+}
+
+/// Reads a gap.
+fn gap_of_json(value: JsonValue) -> Result(progress.Gap, Refusal) {
+  use fields <- result.try(object(value))
+  use from <- result.try(count_at(fields, "from"))
+  use to <- result.try(count_at(fields, "to"))
+  use at <- result.try(count_at(fields, "at"))
+
+  Ok(progress.Gap(from, to, at))
+}
+
+/// A not-rechecked entry as JSON.
+fn unseen_to_json(one: state.Unseen) -> JsonValue {
+  json.Object([#("fact", json.Int(one.fact)), #("since", json.Int(one.since))])
+}
+
+/// Reads a not-rechecked entry.
+fn unseen_of_json(value: JsonValue) -> Result(state.Unseen, Refusal) {
+  use fields <- result.try(object(value))
+  use fact <- result.try(count_at(fields, "fact"))
+  use since <- result.try(count_at(fields, "since"))
+
+  Ok(state.Unseen(fact, since))
+}
+
+/// The harness's counts as JSON.
+fn counts_to_json(counts: Counts) -> JsonValue {
+  json.Object([
+    #("failed", json.Int(counts.failed_responses)),
+    #("continues", json.Int(counts.continues_after_failure)),
+  ])
+}
+
+/// Reads the harness's counts.
+fn counts_of_json(value: JsonValue) -> Result(Counts, Refusal) {
+  use fields <- result.try(object(value))
+  use failed <- result.try(count_at(fields, "failed"))
+  use continues <- result.try(count_at(fields, "continues"))
+
+  Ok(state.Counts(failed, continues))
+}
+
+/// The drop counters as JSON, one key for each reason.
+fn drops_to_json(counted: Drops) -> JsonValue {
+  json.Object([
+    #("malformed", json.Int(counted.malformed)),
+    #("bad_kind", json.Int(counted.bad_kind)),
+    #("bad_act", json.Int(counted.bad_act)),
+    #("empty_text", json.Int(counted.empty_text)),
+    #("too_long", json.Int(counted.too_long)),
+    #("no_cite", json.Int(counted.no_cite)),
+    #("not_a_person", json.Int(counted.not_a_person)),
+    #("quote_short", json.Int(counted.quote_short)),
+    #("quote_unmatched", json.Int(counted.quote_unmatched)),
+    #("accepts_unmatched", json.Int(counted.accepts_unmatched)),
+    #("person_decision", json.Int(counted.person_decision)),
+    #("withheld", json.Int(counted.withheld)),
+    #("links_dropped", json.Int(counted.links_dropped)),
+    #("repaired", json.Int(counted.repaired)),
+    #("line_no_cite", json.Int(counted.line_no_cite)),
+    #("line_unknown_fact", json.Int(counted.line_unknown_fact)),
+    #("line_not_open", json.Int(counted.line_not_open)),
+    #("line_too_long", json.Int(counted.line_too_long)),
+    #("line_cut", json.Int(counted.line_cut)),
+  ])
+}
+
+/// Reads the drop counters. A counter this build knows and the cell lacks is
+/// zero, so a cell written before a reason was added still reads.
+fn drops_of_json(value: JsonValue) -> Result(Drops, Refusal) {
+  use fields <- result.try(object(value))
+  use malformed <- result.try(counter_at(fields, "malformed"))
+  use bad_kind <- result.try(counter_at(fields, "bad_kind"))
+  use bad_act <- result.try(counter_at(fields, "bad_act"))
+  use empty_text <- result.try(counter_at(fields, "empty_text"))
+  use too_long <- result.try(counter_at(fields, "too_long"))
+  use no_cite <- result.try(counter_at(fields, "no_cite"))
+  use not_a_person <- result.try(counter_at(fields, "not_a_person"))
+  use quote_short <- result.try(counter_at(fields, "quote_short"))
+  use quote_unmatched <- result.try(counter_at(fields, "quote_unmatched"))
+  use accepts_unmatched <- result.try(counter_at(fields, "accepts_unmatched"))
+  use person_decision <- result.try(counter_at(fields, "person_decision"))
+  use withheld <- result.try(counter_at(fields, "withheld"))
+  use links_dropped <- result.try(counter_at(fields, "links_dropped"))
+  use repaired <- result.try(counter_at(fields, "repaired"))
+  use line_no_cite <- result.try(counter_at(fields, "line_no_cite"))
+  use line_unknown_fact <- result.try(counter_at(fields, "line_unknown_fact"))
+  use line_not_open <- result.try(counter_at(fields, "line_not_open"))
+  use line_too_long <- result.try(counter_at(fields, "line_too_long"))
+  use line_cut <- result.try(counter_at(fields, "line_cut"))
+
+  Ok(Drops(
+    malformed:,
+    bad_kind:,
+    bad_act:,
+    empty_text:,
+    too_long:,
+    no_cite:,
+    not_a_person:,
+    quote_short:,
+    quote_unmatched:,
+    accepts_unmatched:,
+    person_decision:,
+    withheld:,
+    links_dropped:,
+    repaired:,
+    line_no_cite:,
+    line_unknown_fact:,
+    line_not_open:,
+    line_too_long:,
+    line_cut:,
+  ))
+}
+
+/// A counter that may be absent, which reads as zero.
+fn counter_at(
+  fields: List(#(String, JsonValue)),
+  key: String,
+) -> Result(Int, Refusal) {
+  case list.key_find(fields, key) {
+    Error(Nil) -> Ok(0)
+    Ok(json.Int(n)) if n >= 0 -> Ok(n)
+    Ok(_) -> Error(Wrong(key))
+  }
+}
+
+/// The spend cell as JSON.
+pub fn spend_to_json(one: Spend) -> JsonValue {
+  json.Object([
+    #("v", json.Int(version)),
+    #("extract", json.Int(one.extract)),
+    #("brief", json.Int(one.brief)),
+    #("reserved", json.Int(one.reserved)),
+  ])
+}
+
+/// Reads the spend cell. Total.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.spend_of_json(json.Null) == Error(codec.NotAnObject)
+/// ```
+pub fn spend_of_json(value: JsonValue) -> Result(Spend, Refusal) {
+  use fields <- result.try(versioned(value))
+  use extract <- result.try(count_at(fields, "extract"))
+  use brief <- result.try(count_at(fields, "brief"))
+  use reserved <- result.try(count_at(fields, "reserved"))
+
+  Ok(progress.Spend(extract, brief, reserved))
+}
+
+/// The spend cell as text.
+pub fn spend_to_string(one: Spend) -> String {
+  json.to_string(spend_to_json(one))
+}
+
+/// Reads the spend cell from text. Total.
+pub fn spend_of_string(text: String) -> Result(Spend, Refusal) {
+  parse(text) |> result.try(spend_of_json)
+}
+
+// ---------------------------------------------------------------------------
+// Brief
+// ---------------------------------------------------------------------------
+
+/// A brief as JSON.
+pub fn brief_to_json(one: Brief) -> JsonValue {
+  json.Object([
+    #("v", json.Int(version)),
+    #("at", json.Int(one.at)),
+    #("through", json.Int(one.through)),
+    #("where", lines_to_json(one.where)),
+    #("decisions", lines_to_json(one.decisions)),
+    #("results", lines_to_json(one.results)),
+    #("open", lines_to_json(one.open)),
+    #("changes", lines_to_json(one.changes)),
+  ])
+}
+
+/// Reads a brief. Total.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.brief_of_json(json.String("x")) == Error(codec.NotAnObject)
+/// ```
+pub fn brief_of_json(value: JsonValue) -> Result(Brief, Refusal) {
+  use fields <- result.try(versioned(value))
+  use at <- result.try(count_at(fields, "at"))
+  use through <- result.try(count_at(fields, "through"))
+  use where <- result.try(list_at(fields, "where", line_of_json))
+  use decisions <- result.try(list_at(fields, "decisions", line_of_json))
+  use results <- result.try(list_at(fields, "results", line_of_json))
+  use open <- result.try(list_at(fields, "open", line_of_json))
+  use changes <- result.try(list_at(fields, "changes", line_of_json))
+
+  Ok(brief.Brief(at:, through:, where:, decisions:, results:, open:, changes:))
+}
+
+/// A brief as the text of its cell.
+pub fn brief_to_string(one: Brief) -> String {
+  json.to_string(brief_to_json(one))
+}
+
+/// Reads a brief from the text of its cell. Total.
+pub fn brief_of_string(text: String) -> Result(Brief, Refusal) {
+  parse(text) |> result.try(brief_of_json)
+}
+
+/// A list of lines as JSON.
+fn lines_to_json(lines: List(Line)) -> JsonValue {
+  json.Array(list.map(lines, line_to_json))
+}
+
+/// A line as JSON.
+fn line_to_json(line: Line) -> JsonValue {
+  json.Object([
+    #("text", json.String(line.text)),
+    #("cites", json.Array(list.map(line.cites, json.Int))),
+    #(
+      "from",
+      json.String(case line.from {
+        brief.Model -> "model"
+        brief.Code -> "code"
+      }),
+    ),
+    #(
+      "states",
+      json.Array(
+        list.map(line.states, fn(one) {
+          json.Object([
+            #("fact", json.Int(one.0)),
+            #("standing", standing_to_json(one.1)),
+          ])
+        }),
+      ),
+    ),
+  ])
+}
+
+/// Reads a line. It must cite at least one fact.
+fn line_of_json(value: JsonValue) -> Result(Line, Refusal) {
+  use fields <- result.try(object(value))
+  use text <- result.try(text_at(fields, "text"))
+  use cites <- result.try(list_at(fields, "cites", int_of_json))
+  use from_word <- result.try(text_at(fields, "from"))
+  use states <- result.try(list_at(fields, "states", state_of_json))
+
+  case from_word, cites {
+    _, [] -> Error(Wrong("cites"))
+    "model", _ -> Ok(brief.Line(text, cites, brief.Model, states))
+    "code", _ -> Ok(brief.Line(text, cites, brief.Code, states))
+    _, _ -> Error(Wrong("from"))
+  }
+}
+
+/// A fact's standing at the time a line was written, as JSON.
+fn state_of_json(value: JsonValue) -> Result(#(Int, Standing), Refusal) {
+  use fields <- result.try(object(value))
+  use n <- result.try(count_at(fields, "fact"))
+  use standing <- result.try(
+    member(fields, "standing") |> result.try(standing_of_json),
+  )
+
+  Ok(#(n, standing))
+}
+
+/// A standing as JSON.
+fn standing_to_json(standing: Standing) -> JsonValue {
+  case standing {
+    state.Current -> json.Object([#("k", json.String("current"))])
+    state.Closed(rel:, by:) -> closing("closed", rel, by)
+    state.ClaimedClosed(rel:, by:) -> closing("claimed", rel, by)
+  }
+}
+
+/// A closing standing as JSON.
+fn closing(kind: String, rel: fact.Rel, by: Int) -> JsonValue {
+  json.Object([
+    #("k", json.String(kind)),
+    #("rel", json.String(fact.rel_word(rel))),
+    #("by", json.Int(by)),
+  ])
+}
+
+/// Reads a standing.
+fn standing_of_json(value: JsonValue) -> Result(Standing, Refusal) {
+  use fields <- result.try(object(value))
+  use kind <- result.try(text_at(fields, "k"))
+
+  case kind {
+    "current" -> Ok(state.Current)
+    "closed" ->
+      closing_of(fields) |> result.map(fn(c) { state.Closed(c.0, c.1) })
+    "claimed" ->
+      closing_of(fields) |> result.map(fn(c) { state.ClaimedClosed(c.0, c.1) })
+    _ -> Error(Wrong("standing"))
+  }
+}
+
+/// Reads the link word and the closing fact of a standing.
+fn closing_of(
+  fields: List(#(String, JsonValue)),
+) -> Result(#(fact.Rel, Int), Refusal) {
+  use word <- result.try(text_at(fields, "rel"))
+  use rel <- result.try(
+    fact.rel_of_word(word) |> result.replace_error(Wrong("rel")),
+  )
+  use by <- result.try(count_at(fields, "by"))
+
+  Ok(#(rel, by))
+}
+
+// ---------------------------------------------------------------------------
+// Field readers
+// ---------------------------------------------------------------------------
+
+/// Parses a cell's text.
+fn parse(text: String) -> Result(JsonValue, Refusal) {
+  json.parse(text) |> result.replace_error(Unreadable)
+}
+
+/// The fields of an object.
+fn object(value: JsonValue) -> Result(List(#(String, JsonValue)), Refusal) {
+  case value {
+    json.Object(fields) -> Ok(fields)
+    _ -> Error(NotAnObject)
+  }
+}
+
+/// The fields of an object whose version this build reads.
+fn versioned(value: JsonValue) -> Result(List(#(String, JsonValue)), Refusal) {
+  use fields <- result.try(object(value))
+  use found <- result.try(count_at(fields, "v"))
+
+  case found == version {
+    True -> Ok(fields)
+    False -> Error(UnknownVersion(found))
+  }
+}
+
+/// A member that must be present.
+fn member(
+  fields: List(#(String, JsonValue)),
+  key: String,
+) -> Result(JsonValue, Refusal) {
+  list.key_find(fields, key) |> result.replace_error(Missing(key))
+}
+
+/// A string member.
+fn text_at(
+  fields: List(#(String, JsonValue)),
+  key: String,
+) -> Result(String, Refusal) {
+  use found <- result.try(member(fields, key))
+
+  case found {
+    json.String(text) -> Ok(text)
+    _ -> Error(Wrong(key))
+  }
+}
+
+/// A non-negative integer member.
+fn count_at(
+  fields: List(#(String, JsonValue)),
+  key: String,
+) -> Result(Int, Refusal) {
+  use found <- result.try(member(fields, key))
+
+  case found {
+    json.Int(n) if n >= 0 -> Ok(n)
+    _ -> Error(Wrong(key))
+  }
+}
+
+/// A list of strings.
+fn strings_at(
+  fields: List(#(String, JsonValue)),
+  key: String,
+) -> Result(List(String), Refusal) {
+  list_at(fields, key, fn(item) {
+    case item {
+      json.String(text) -> Ok(text)
+      _ -> Error(Wrong(key))
+    }
+  })
+}
+
+/// A list member read item by item.
+fn list_at(
+  fields: List(#(String, JsonValue)),
+  key: String,
+  read: fn(JsonValue) -> Result(a, Refusal),
+) -> Result(List(a), Refusal) {
+  use found <- result.try(member(fields, key))
+
+  case found {
+    json.Array(items) -> list.try_map(items, read)
+    _ -> Error(Wrong(key))
+  }
+}
+
+/// A non-negative integer.
+fn int_of_json(value: JsonValue) -> Result(Int, Refusal) {
+  case value {
+    json.Int(n) if n >= 0 -> Ok(n)
+    _ -> Error(Wrong("number"))
+  }
+}
+
+/// A string member that may be null.
+fn optional_text_at(
+  fields: List(#(String, JsonValue)),
+  key: String,
+) -> Result(Option(String), Refusal) {
+  case list.key_find(fields, key) {
+    Ok(json.String(text)) -> Ok(Some(text))
+    Ok(json.Null) | Error(Nil) -> Ok(None)
+    Ok(_) -> Error(Wrong(key))
+  }
+}
+
+/// A list of strings as JSON.
+fn strings(items: List(String)) -> JsonValue {
+  json.Array(list.map(items, json.String))
+}
+
+/// An optional string as JSON.
+fn optional_text(text: Option(String)) -> JsonValue {
+  case text {
+    Some(value) -> json.String(value)
+    None -> json.Null
+  }
+}
