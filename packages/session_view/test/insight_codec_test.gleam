@@ -104,6 +104,7 @@ pub fn every_author_round_trips_test() {
       fact.BySubagent,
       fact.ByPerson("Eve"),
       fact.ByTool("bash"),
+      fact.ByAttachment,
       fact.ByOther("HARNESS wrote"),
     ],
     fn(author) {

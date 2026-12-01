@@ -517,3 +517,57 @@ pub fn the_allowlist_is_exactly_the_documented_tools_test() {
       "working_directory",
     ]
 }
+
+fn withheld_from(blocks: List(String), quote: String) -> fact.Says {
+  let message =
+    support.at(1, record.Said(record.Human("principal-Alice", "Alice"), blocks))
+  let item =
+    support.fact_item(
+      "blocker",
+      "Blocked pending the owner's approval to merge",
+      ["r1"],
+      quote,
+    )
+  let done =
+    validate.extract(
+      answer.Extract([item], [], 0),
+      support.one_part([message]),
+      context(),
+    )
+  let assert [one] = done.facts
+
+  one.says
+}
+
+pub fn a_withheld_blocker_quoted_from_an_attachment_has_that_author_test() {
+  let attached = "Attached file:///a.txt:\n\nThe release needs CI green first."
+
+  assert withheld_from(
+      ["do the first part", attached],
+      "The release needs CI green first.",
+    )
+    == fact.Withheld(fact.ByAttachment)
+}
+
+pub fn words_in_both_the_message_and_its_attachment_are_the_persons_test() {
+  let attached = "Attached file:///a.txt:\n\nThe release needs CI green first."
+
+  assert withheld_from(
+      ["The release needs CI green first.", attached],
+      "The release needs CI green first.",
+    )
+    == fact.Withheld(fact.ByPerson("Alice"))
+}
+
+pub fn words_only_in_what_the_person_typed_are_the_persons_test() {
+  assert withheld_from(
+      ["hold the release until CI is green", "Attached file:///a.txt:\n\nnotes"],
+      "hold the release until CI is green",
+    )
+    == fact.Withheld(fact.ByPerson("Alice"))
+}
+
+pub fn an_attachment_author_is_worded_for_a_row_test() {
+  assert fact.author_words(fact.ByAttachment)
+    == "Material attached to a message says"
+}

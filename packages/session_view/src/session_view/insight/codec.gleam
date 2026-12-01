@@ -167,6 +167,7 @@ fn author_to_json(author: fact.Author) -> JsonValue {
       ])
     fact.ByTool(tool:) ->
       json.Object([#("kind", json.String("tool")), #("tool", json.String(tool))])
+    fact.ByAttachment -> json.Object([#("kind", json.String("attachment"))])
     fact.ByOther(words:) ->
       json.Object([
         #("kind", json.String("other")),
@@ -188,6 +189,7 @@ fn author_of_json(value: JsonValue) -> Result(fact.Author, Refusal) {
         "subagent" -> Ok(fact.BySubagent)
         "person" -> text_at(fields, "name") |> result.map(fact.ByPerson)
         "tool" -> text_at(fields, "tool") |> result.map(fact.ByTool)
+        "attachment" -> Ok(fact.ByAttachment)
         "other" -> text_at(fields, "words") |> result.map(fact.ByOther)
         _ -> Error(Wrong("withheld"))
       }

@@ -78,6 +78,10 @@ pub type Author {
   /// A tool result.
   ByTool(tool: String)
 
+  /// Material that came attached to a person's message, such as a file the
+  /// editor included. The person did not write it.
+  ByAttachment
+
   /// Any other label, in words.
   ByOther(words: String)
 }
@@ -284,6 +288,7 @@ pub fn author_words(author: Author) -> String {
     ByPerson(name:) -> name <> " wrote"
     BySubagent -> "A sub-agent wrote"
     ByTool(tool:) -> "The " <> tool <> " result says"
+    ByAttachment -> "Material attached to a message says"
     ByOther(words:) -> words
   }
 }

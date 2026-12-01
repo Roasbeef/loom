@@ -394,15 +394,37 @@ fn evidence_tool(tool: String) -> Bool {
 }
 
 /// Who wrote the record that holds the quote, for a fact that keeps only its
-/// quote. The first cited record that holds it decides.
+/// quote. The words a record's author wrote (`claimable`) are searched first,
+/// so a quote that is in both a person's message and the material attached to
+/// it is the person's. A quote found only in the rendered text of a person's
+/// message came from an attachment. Any other record falls back to its label.
 fn author_of(records: List(Rendered), quote: String) -> fact.Author {
-  case list.find(records, fn(one) { words.contains_quote(one.text, quote) }) {
+  // The author's own words decide first, then the rest of what was rendered.
+  case
+    list.find(records, fn(one) { words.contains_quote(one.claimable, quote) })
+  {
     Ok(one) -> author_of_label(one.label)
     Error(Nil) ->
-      case records {
-        [first, ..] -> author_of_label(first.label)
-        [] -> fact.ByOther("An unknown record says")
+      case
+        list.find(records, fn(one) { words.contains_quote(one.text, quote) })
+      {
+        Ok(one) -> author_of_rendered(one.label)
+        Error(Nil) ->
+          case records {
+            [first, ..] -> author_of_label(first.label)
+            [] -> fact.ByOther("An unknown record says")
+          }
       }
+  }
+}
+
+/// The author of words found only in a record's rendered text and not in what
+/// its author wrote: a person's message carried them as attached material, and
+/// any other record is its own author.
+fn author_of_rendered(label: render.Label) -> fact.Author {
+  case label {
+    render.Person(..) -> fact.ByAttachment
+    other -> author_of_label(other)
   }
 }
 
