@@ -23,7 +23,12 @@ fn source(
   origin: option.Option(message.Origin),
   held: List(String),
 ) -> record.Source {
-  record.source_of(origin, sent(origin), "hello there", set.from_list(held))
+  record.source_of(
+    origin,
+    sent(origin),
+    "hello there",
+    record.known(set.from_list(held)),
+  )
 }
 
 pub fn a_held_principal_is_a_person_test() {
@@ -35,6 +40,12 @@ pub fn a_principal_the_daemon_does_not_hold_is_an_unknown_author_test() {
   assert source(Some(message.Origin("p-2", "Mallory")), ["p-1"])
     == record.Unknown(record.PlainFrame)
   assert source(Some(message.Origin("p-1", "Alice")), [])
+    == record.Unknown(record.PlainFrame)
+}
+
+// The empty id is never known, even when the set the daemon passed holds it.
+pub fn an_empty_principal_is_never_a_person_test() {
+  assert source(Some(message.Origin("", "Nobody")), [""])
     == record.Unknown(record.PlainFrame)
 }
 
@@ -71,7 +82,12 @@ pub fn no_text_supports_a_claim_unless_its_principal_is_held_test() {
         support.at(
           i + 1,
           record.Said(
-            record.source_of(origin, sent(origin), text, set.from_list(held)),
+            record.source_of(
+              origin,
+              sent(origin),
+              text,
+              record.known(set.from_list(held)),
+            ),
             [text],
           ),
         )

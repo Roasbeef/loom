@@ -453,7 +453,7 @@ fn author_of_rendered(label: render.Label) -> fact.Author {
 /// The words for who wrote a record, from its label.
 fn author_of_label(label: render.Label) -> fact.Author {
   case label {
-    render.Person(name:, ..) -> fact.ByPerson(name)
+    render.Person(name:, principal:) -> fact.ByPerson(name, principal)
     render.Agent -> fact.ByAgent
     render.SubagentReport | render.AgentNotes -> fact.BySubagent
     render.ToolResult(tool:, ..) -> fact.ByTool(tool)

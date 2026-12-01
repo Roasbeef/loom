@@ -25,10 +25,18 @@
 //// A stored origin names a principal, and a principal is a person only to the
 //// daemon that holds it. An origin that came from another daemon, or through a
 //// relay that stores every remote author under the local owner, names someone
-//// this daemon cannot vouch for. So the caller passes the set of principals it
-//// knows, and a human origin outside the set is an unknown author. A relayed
-//// session passes the empty set. Nothing else makes a `Human` source, and only
-//// a `Human` source can support a claim about a person.
+//// this daemon cannot vouch for. So the caller builds one `Known` value from
+//// the principals it holds (`known`), and a human origin outside it is an
+//// unknown author. A relayed session passes `no_one`. Nothing else makes a
+//// `Human` source, and only a `Human` source can support a claim about a
+//// person.
+////
+//// The same `Known` value goes to `lineage` when claims are made and to
+//// `assemble.Stored` when cards are built. A claim or an answer stored while a
+//// session lived on another daemon travels with the session, so the daemon that
+//// shows it must ask again who it knows. The empty id is never known, whatever
+//// the set held, and `Known` is a type of its own so that it cannot be swapped
+//// for the set of lineage entry ids, which is also a `Set(String)`.
 
 import core/entry.{type Entry}
 import core/ids
@@ -42,6 +50,50 @@ import gleam/string
 import session_view/composer
 import session_view/timeline
 import session_view/transcript_lines
+
+/// The principals this daemon holds, which are the only ones it may call a
+/// person. The empty id is never in it.
+pub opaque type Known {
+  Known(principals: Set(String))
+}
+
+/// The principals a daemon holds, from its set of them. The empty id is left
+/// out, so no code that reads a stored principal can match an empty one.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert record.is_known(record.known(set.from_list(["p-1"])), "p-1")
+/// ```
+///
+/// ```gleam
+/// assert !record.is_known(record.known(set.from_list([""])), "")
+/// ```
+pub fn known(principals: Set(String)) -> Known {
+  Known(set.delete(principals, ""))
+}
+
+/// Nobody is known, as in a relayed session.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !record.is_known(record.no_one(), "p-1")
+/// ```
+pub fn no_one() -> Known {
+  Known(set.new())
+}
+
+/// Whether the daemon holds this principal.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !record.is_known(record.no_one(), "")
+/// ```
+pub fn is_known(on: Known, principal: String) -> Bool {
+  set.contains(on.principals, principal)
+}
 
 /// Who wrote a user-role message, from the stored `Origin`.
 pub type Source {
@@ -160,19 +212,15 @@ pub type Lineage {
 /// walked through and makes no record. A parent missing from `entries`, or a
 /// loop, ends the walk and the result says `Cut`. `known` is the set of
 /// principals this daemon holds: a human origin outside it is an unknown
-/// author, and an empty set makes every human origin unknown.
+/// author, and `no_one` makes every human origin unknown.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert record.lineage([], "missing", set.new())
+/// assert record.lineage([], "missing", record.no_one())
 ///   == record.Lineage([], [], record.Cut)
 /// ```
-pub fn lineage(
-  entries: List(Entry),
-  leaf: String,
-  known: Set(String),
-) -> Lineage {
+pub fn lineage(entries: List(Entry), leaf: String, known: Known) -> Lineage {
   let by_id =
     list.fold(entries, dict.new(), fn(table, one) {
       dict.insert(table, ids.entry_id_to_string(one.id), one)
@@ -185,7 +233,7 @@ pub fn lineage(
 fn walk(
   by_id: Dict(String, Entry),
   at: Option(String),
-  known: Set(String),
+  known: Known,
   seen: Set(String),
   found: Lineage,
 ) -> Lineage {
@@ -220,9 +268,9 @@ fn walk(
 /// ## Examples
 ///
 /// ```gleam
-/// // record.of_entry(a_compaction_entry, set.new()) -> Some(Record(.., Compacted))
+/// // record.of_entry(a_compaction_entry, record.no_one()) -> Some(Record(.., Compacted))
 /// ```
-pub fn of_entry(one: Entry, known: Set(String)) -> Option(Record) {
+pub fn of_entry(one: Entry, known: Known) -> Option(Record) {
   let parent = option.map(one.parent, ids.entry_id_to_string)
   let make = fn(body) {
     Some(Record(ids.entry_id_to_string(one.id), parent, one.seq, one.ts, body))
@@ -241,7 +289,7 @@ pub fn of_entry(one: Entry, known: Set(String)) -> Option(Record) {
 }
 
 /// The body of one message. Custom messages have none.
-fn body_of(sent: AgentMessage, known: Set(String)) -> Option(Body) {
+fn body_of(sent: AgentMessage, known: Known) -> Option(Body) {
   // A custom message has no body.
   case sent {
     message.UserMessage(content:, origin:, ..) -> {
@@ -292,11 +340,11 @@ pub fn source_of(
   origin: Option(Origin),
   sent: AgentMessage,
   text: String,
-  known: Set(String),
+  known: Known,
 ) -> Source {
   case origin {
     Some(message.Origin(principal:, name:)) ->
-      case set.contains(known, principal) {
+      case is_known(known, principal) {
         True -> Human(principal, name)
         False -> Unknown(PlainFrame)
       }

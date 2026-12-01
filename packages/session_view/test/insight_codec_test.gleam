@@ -30,7 +30,7 @@ fn a_fact() -> fact.Fact {
 }
 
 fn a_withheld_fact() -> fact.Fact {
-  fact.Fact(..a_fact(), says: fact.Withheld(fact.ByPerson("Alice")))
+  fact.Fact(..a_fact(), says: fact.Withheld(fact.ByPerson("Alice", "p-1")))
 }
 
 fn a_claim() -> fact.Claim {
@@ -108,7 +108,7 @@ pub fn every_author_round_trips_test() {
     [
       fact.ByAgent,
       fact.BySubagent,
-      fact.ByPerson("Eve"),
+      fact.ByPerson("Eve", "p-9"),
       fact.ByTool("bash"),
       fact.ByAttachment,
       fact.ByOther("HARNESS wrote"),

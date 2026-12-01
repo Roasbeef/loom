@@ -25,8 +25,8 @@ fn name(seq: Int) -> String {
 }
 
 // The principals the tests' daemon holds.
-fn known() -> set.Set(String) {
-  set.from_list(["p-1", "p"])
+fn known() -> record.Known {
+  record.known(set.from_list(["p-1", "p"]))
 }
 
 fn seqs(found: record.Lineage) -> List(Int) {
@@ -351,7 +351,7 @@ pub fn a_human_origin_is_a_person_only_when_the_daemon_holds_it_test() {
     ]
 
   // A relayed session passes no known people, and nobody is a person.
-  assert sources(set.new())
+  assert sources(record.no_one())
     == [
       record.Unknown(record.PlainFrame),
       record.Unknown(record.PlainFrame),

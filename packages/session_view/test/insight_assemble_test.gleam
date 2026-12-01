@@ -21,6 +21,7 @@ import session_view/insight/fact
 import session_view/insight/input
 import session_view/insight/mark
 import session_view/insight/progress
+import session_view/insight/record
 import session_view/insight/state
 
 const sweep_seed = 20_261_204
@@ -61,6 +62,12 @@ fn link(rel: fact.Rel, to: Int) -> fact.Link {
   fact.Link(rel, to)
 }
 
+/// The principals the tests' daemon holds: every one the generated sessions
+/// name, and the reader.
+fn held() -> record.Known {
+  record.known(set.from_list(["p0", "p1", "p2", "p3", "p4"]))
+}
+
 /// What slice 1 stores and derives, with nothing but facts.
 fn stored(facts: List(fact.Fact)) -> assemble.Stored {
   assemble.Stored(
@@ -72,6 +79,7 @@ fn stored(facts: List(fact.Fact)) -> assemble.Stored {
     state.Counts(0, 0),
     lineage(),
     stamps(),
+    held(),
   )
 }
 
@@ -113,7 +121,7 @@ pub fn code_written_lines_are_not_lines_test() {
     fact_at(2, fact.Caveat, fact.FromClaim, 11, []),
     fact.Fact(
       ..fact_at(3, fact.Caveat, fact.FromClaim, 12, []),
-      says: fact.Withheld(fact.ByPerson("Alice")),
+      says: fact.Withheld(fact.ByPerson("Alice", "p1")),
     ),
   ]
   let derived = state.work_out(facts, lineage())
@@ -143,7 +151,7 @@ pub fn code_written_lines_are_not_lines_test() {
       ..
     ] -> {
       assert quote == "quote number 3"
-      assert author == fact.ByPerson("Alice")
+      assert author == fact.ByPerson("Alice", "p1")
       assert problem == input.OpenCaveat
     }
     _ -> {
@@ -349,8 +357,8 @@ pub fn a_missing_stamp_fails_the_whole_view_test() {
     ])
 }
 
-// Records off the lineage take their cards with them, and an empty principal or
-// a repeated reference is refused where it enters.
+// Records off the lineage take their cards with them, an empty principal is
+// never known, and a repeated reference is refused where it enters.
 pub fn off_lineage_empty_and_repeated_items_test() {
   let claim =
     fact.Claim(1, fact.Asked, "t", "p1", "Amy", "e5", "quote", None, 1)
@@ -387,11 +395,11 @@ pub fn off_lineage_empty_and_repeated_items_test() {
       gaps: [gap, gap],
     )
 
+  // An empty principal is never known, so it leaves its card out and fails
+  // nothing (`insight_known_test` covers who is shown).
   assert assemble.assemble(bad)
     == Error([
-      assemble.EmptyPrincipal(assemble.ForClaim(3)),
       assemble.Duplicate(assemble.ForClaim(1)),
-      assemble.EmptyPrincipal(assemble.ForAnswer("ask-2")),
       assemble.Duplicate(assemble.ForAnswer("ask-1")),
       assemble.Duplicate(assemble.ForGap(5)),
     ])
@@ -543,7 +551,7 @@ pub fn every_corrector_counts_not_only_the_latest_test() {
 
 /// A stored brief with lines written by hand.
 fn brief_of(where: List(brief.Line), open: List(brief.Line)) -> brief.Brief {
-  brief.Brief(777, 0, where, [], [], open, [], None)
+  brief.Brief(777, 0, where, [], [], open, [], None, 0, "", [])
 }
 
 fn stored_line(cites: List(Int), from: brief.From) -> brief.Line {

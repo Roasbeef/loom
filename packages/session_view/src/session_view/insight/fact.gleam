@@ -69,8 +69,10 @@ pub type Author {
   /// The agent's own response.
   ByAgent
 
-  /// A person, by the display name that was rendered.
-  ByPerson(name: String)
+  /// A person, by the display name that was rendered and the principal that
+  /// wrote it. The principal lets a daemon that moved the session in tell
+  /// whether it knows the person before it draws the name.
+  ByPerson(name: String, principal: String)
 
   /// A sub-agent's report or notes.
   BySubagent
@@ -275,6 +277,11 @@ pub fn must_stay_visible(kind: Kind) -> Bool {
   }
 }
 
+/// How a quote is introduced when its author was a person this daemon does not
+/// hold, so their stored name is not drawn.
+pub const unknown_sender_words =
+  "A message from a sender this daemon does not know says"
+
 /// How a quote's author is introduced in a row that shows only the quote.
 ///
 /// ## Examples
@@ -285,7 +292,7 @@ pub fn must_stay_visible(kind: Kind) -> Bool {
 pub fn author_words(author: Author) -> String {
   case author {
     ByAgent -> "The agent wrote"
-    ByPerson(name:) -> name <> " wrote"
+    ByPerson(name:, ..) -> name <> " wrote"
     BySubagent -> "A sub-agent wrote"
     ByTool(tool:) -> "The " <> tool <> " result says"
     ByAttachment -> "Material attached to a message says"

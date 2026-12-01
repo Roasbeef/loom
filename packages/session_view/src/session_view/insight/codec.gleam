@@ -243,10 +243,11 @@ fn author_to_json(author: fact.Author) -> JsonValue {
   case author {
     fact.ByAgent -> json.Object([#("kind", json.String("agent"))])
     fact.BySubagent -> json.Object([#("kind", json.String("subagent"))])
-    fact.ByPerson(name:) ->
+    fact.ByPerson(name:, principal:) ->
       json.Object([
         #("kind", json.String("person")),
         #("name", json.String(name)),
+        #("principal", json.String(principal)),
       ])
     fact.ByTool(tool:) ->
       json.Object([#("kind", json.String("tool")), #("tool", json.String(tool))])
@@ -270,7 +271,12 @@ fn author_of_json(value: JsonValue) -> Result(fact.Author, Refusal) {
       case kind {
         "agent" -> Ok(fact.ByAgent)
         "subagent" -> Ok(fact.BySubagent)
-        "person" -> text_at(fields, "name") |> result.map(fact.ByPerson)
+        "person" -> {
+          use name <- result.try(text_at(fields, "name"))
+          use principal <- result.try(text_at(fields, "principal"))
+
+          Ok(fact.ByPerson(name, principal))
+        }
         "tool" -> text_at(fields, "tool") |> result.map(fact.ByTool)
         "attachment" -> Ok(fact.ByAttachment)
         "other" -> text_at(fields, "words") |> result.map(fact.ByOther)
