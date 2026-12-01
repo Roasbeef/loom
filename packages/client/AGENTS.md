@@ -1771,6 +1771,90 @@ names (`loom_ui`/`loom_login` or `__Secure-loom_ui`/`__Secure-loom_login`,
   final. `ui_relay_test` holds an acknowledgement after a real prompt commits
   and proves a fresh relay does not duplicate it or send the queued prompt.
 
+## Session insights: the request side (protocol-change/135, slice 2)
+
+Pure pieces and one typed seam, used by the insights machine when it is built.
+Nothing here calls a model, reads a key or names a model or provider.
+
+- `catalog.output_cap(dialect)` is `CapSent` or `CapNotSent` from a `case` over
+  every `Dialect` with no wildcard. Only `CodexSubscription` is `CapNotSent`
+  (`responses_request.gleam:162`, `Subscription -> []`); the other four send the
+  limit (`anthropic.gleam:202-218`, `openai.gleam:138-159`, `gemini.gleam:155-159`,
+  `responses_request.gleam:150-162`). Each dialect has one way to authenticate
+  and one request builder, so the answer holds for every way it is used.
+- The budget arithmetic is not in this package. `session_view/insight/spend`
+  owns the reservation (`prompt bytes + 1,024 + out`, where `out` is the smaller
+  of the insights cap, 8,192 or 4,096, and the entry's own `max_output_tokens`
+  when a cap is sent, and the entry's maximum when not), the starting limits,
+  the fit check and the charge for an attempt; the client keeps only what reads
+  provider types. `insight_send.cap_of` turns `catalog.OutputCap` into the
+  `spend.Cap` it reads, `insight_send.reserve` takes a `Route` and the prompt
+  and reserves under the route's dialect, the entry's maximum and the prompt's
+  own byte size, and answers an opaque `Held` that keeps the route, the prompt
+  and the `spend.Reservation` together. `insight_send.reservation(held)` gives
+  the reservation back for the machine to store and settle. `insight_send.send`
+  is the one caller of `auxiliary.typed_gateway_summarizer` for insights: it
+  takes the gateway, the `Held` and a timeout, and reads the route, the prompt
+  and `spend.send_limit` of the reservation from the `Held` alone, so the bytes
+  and the cap that were reserved for are the bytes and the cap that are sent and
+  no caller can choose others. The gateway is not part of a `Held`, so the
+  route and the gateway must still be built from one catalogue value (see
+  `insight_route`). `insight_send_test` and `insight_matrix_test` check the
+  number and the prompt in the body over every dialect; `insight_spend_test` in
+  `session_view` checks the arithmetic.
+- `insight_recipient` is the structured identity (`of_entry`, `same`, `words`,
+  `to_json`, `of_json`). It never holds the entry's name, the model or a key; it
+  refuses a base URL with userinfo, a query or a fragment (the catalogue parser
+  only strips trailing slashes) with words that never repeat the URL. The path
+  and host are kept as the adapter sends them (a repeated slash and a trailing
+  dot make different recipients; `insight_matrix_test` compares the real
+  request URL). `Kind` is the typed dialect, matched with no fallback; one
+  `check` function enforces the field rules for `of_entry` and `of_json`: a path
+  holds only the bytes 0x21 to 0x7E other than the double quote, backslash,
+  number sign and question mark. `words` writes the address whole with `address`
+  and shows unsafe characters (including the characters that look like a double
+  quote) as `?` between fixed quotes, and only the model is cut, at 128
+  characters. `uri.parse`
+  returns an IPv6 host without brackets, so a colon marks one and brackets are
+  written back. Not covered by the recipient: the same key name with another
+  account's value, DNS answers, and an aggregator that picks an upstream by
+  model.
+- `auxiliary.bound_gateway_summarizer` is the one copy of the request, timeout
+  and drain logic. It returns `Typed(failure, error: Option(ProviderError))`
+  (`None` for a timeout and a lost proof). `gateway_summarizer` and
+  `capped_gateway_summarizer` wrap it with `untyped`, so `blocksummary`, `glance`,
+  `btw` and the reflection caller are unchanged. `error_label` is the only form of
+  the error a log may carry (kind, status, a permanent error type or `other`,
+  retry advice, never the message). The gateway wraps errors in `WithContext`;
+  read through `stream.underlying_error`. `auxiliary_test` pins the old
+  behaviour and `auxiliary_typed_test` the new.
+- `insight_failure.assess` gives class A, B or Terminal and a `spend.Attempt`
+  from the typed error and the accounting: `Rejected` for `attempts == 0`, an
+  HTTP status line the retry policy calls terminal and a retryable 4xx, and
+  `Lost(report)` for every other failure, including no error with an attempt.
+  `settled` gives `Answered(report)` for a reply. The report is `Complete(usage)`
+  only for `Reported(Complete)` evidence, `Unreported` only when the evidence is
+  unreported and every count is zero, and `Partial(usage)` for everything else,
+  `NoProvider` included. The charge is `spend.settle`'s. `failed`, `succeeded`
+  and `may_attempt` are the retry schedule over a `Health` value; every time is
+  an argument. `Failing` holds `failures`, `since_ms` (the first failure of the
+  run), `days`, `last_day`, `class`, `last_ms` and `next_at_ms`. Advice is cut to
+  one day, a scheduled time more than a day and an hour ahead counts as due (a
+  clock that went back), a session open waits a minute after the last attempt,
+  and every class tries once a day only when both seven full days have passed
+  since `since_ms` and attempts have failed on seven separate UTC days. A success
+  returns `Healthy`, which clears every field, and a clock set back delays the
+  daily pace and never brings it forward.
+- `insight_route.resolve(catalogue, profile)` reads only the `summarize` chain
+  (after a profile's role table) and answers a `Route` (identity pinned with
+  thinking off, cap, recipient; the entry's maximum is `resolved.max_output_tokens`)
+  or a typed `NoRoute`. The first configured entry is used; a first entry whose
+  recipient is refused is not skipped, and a Gemini model id that is not a plain
+  path segment is refused (`ModelIdChangesAddress`). The route and the gateway
+  that sends must be built from one `Catalog` value.
+- `insight_matrix_test` drives every dialect through its real adapter and a
+  recording fake transport (Codex through its transport bridge).
+
 ## Purpose
 
 The single daemon and ClientGateway: one listener manages independently

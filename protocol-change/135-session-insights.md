@@ -1122,10 +1122,10 @@ makes exactly one attempt (24, 1974) and leaves retry to the caller
 (`retry.gleam:31`). So **the machine pins the first entry** (`ForResolved`,
 thinking off, no tools, the output cap below, through the capped summarizer as
 `blocksummary.route` does, `blocksummary.gleam:332`). Later entries of the owner's
-`summarize` chain are never used for insights.
+`summarize` chain are never used for insights. The route is `client/insight_route.resolve(catalogue, profile)`; it and the gateway that sends must be built from one `Catalog` value. A Gemini model id is refused (`ModelIdChangesAddress`) unless it is a plain path segment (ASCII letters, digits, dot, hyphen, underscore, not `.` or `..`), because the Gemini adapter puts it in the request path; other dialects send it in the body and are not restricted.
 
 **Consent goes with the recipient.** The recipient is a structure, built by one
-pure function (`client/insight_recipient.of_entry(entry) -> Recipient`, with
+pure function (`client/insight_recipient.of_entry(entry) -> Result(Recipient, String)`, with
 `same` and `words`, no I/O) from the catalogue entry the resolved `summarize`
 target names (`resolved.provider` is the entry's own name, `catalog.gleam:3460,
 3539`). **The entry's name, the model and every secret are not part of it.**
@@ -1133,8 +1133,8 @@ target names (`resolved.provider` is the entry's own name, `catalog.gleam:3460,
 | Field | Value |
 |---|---|
 | `dialect` | `catalog.dialect_to_string(entry.dialect)`, e.g. `anthropic`, `openai`, `openai-responses`, `gemini`, `codex-subscription` |
-| `scheme`, `host`, `port` | from `entry.base_url` (`uri.parse`): scheme and host lowercased, a trailing dot on the host removed, an IPv6 host kept in brackets and lowercased (not compressed: `[0:0:0:0:0:0:0:1]` and `[::1]` differ, which only asks again), `port` the explicit one or 443 for `https` and 80 for `http`. Empty for a subscription entry |
-| `path` | the URL path with repeated slashes collapsed and any trailing slash removed, **case kept**. Included because a proxy or gateway can serve different providers on different paths of one host, so host and port alone could send to a provider the owner did not approve; the cost is one extra press when a path changes (for example `/v1` to `/v1beta`). A `base_url` with userinfo, a query or a fragment is refused as `no_route`. (Not verified that the catalogue already refuses them.) |
+| `scheme`, `host`, `port` | from `entry.base_url` (`uri.parse`): scheme and host lowercased (a trailing dot is kept: `host.` is an absolute name and `host` may be extended by a search domain, so they can resolve differently and are two recipients), an IPv6 host kept in brackets and lowercased (not compressed: `[0:0:0:0:0:0:0:1]` and `[::1]` differ, which only asks again), `port` the explicit one or 443 for `https` and 80 for `http`. Empty for a subscription entry |
+| `path` | the URL path exactly as the adapter sends it, **case kept**. The catalogue already strips trailing slashes from `base_url`; a repeated slash is kept, because `/a//b` and `/a/b` are different requests and so different recipients (asking again is always the safe error). Included because a proxy or gateway can serve different providers on different paths of one host, so host and port alone could send to a provider the owner did not approve; the cost is one extra press when a path changes (for example `/v1` to `/v1beta`). A `base_url` with userinfo, a query or a fragment is refused as `no_route`. (Not verified that the catalogue already refuses them.) |
 | `key_name` | the **name** `entry.api_key_env`, never its value; `None` when empty. A switch from a personal key to a work key on one host therefore asks again |
 | `profile` | for a Codex entry, `CodexSubscriptionProvider.profile`, which stands for one account (`codex/credentials.gleam:260`, `account_mismatch`); else `None` |
 
@@ -1173,13 +1173,13 @@ because **R** re-reads `control`.
 **The reservation, and when it is an upper bound.**
 `R = prompt_bytes + 1,024 + out`: the UTF-8 bytes of the request text, 1,024 for
 message framing, and `out`. A token covers at least one byte of input, there are
-no images or tools, so the input part is an upper bound. **`out` is the cap the
+no images or tools, so the input part is an upper bound. A prose profile on the gateway can add up to 65,536 bytes to a request, so the reservation is not a bound there, and the background machine must use a gateway with no prose profiles or count those bytes. **`out` is the cap the
 request sends when the provider enforces one**: Anthropic (`max_tokens`,
 `adapter/anthropic.gleam:202-218`), OpenAI-compatible
 (`max_completion_tokens`, `openai.gleam:138-159`), Gemini
 (`maxOutputTokens`, `gemini.gleam:155-159`) and the Responses API with an API key
 (`internal/responses_request.gleam:150-162`) send it; the insights caps are 8,192
-(extraction) and 4,096 (brief), first values. **The Responses subscription mode
+(extraction) and 4,096 (brief), first values. **The cap sent is the smaller of that and the entry's own `max_output_tokens`**, so an entry that allows 4,096 is not sent 8,192 and refused for good; `session_view/insight/spend.reserve` returns one opaque `Reservation` whose `send_limit` is the number to put on the request and whose `tokens` count the same number, and `client/insight_send.send` is the only insights caller of the summarizer and takes that number from the reservation, so the cap sent and the cap reserved come from one value. A server may ignore `max_completion_tokens` (some OpenAI-compatible servers read only `max_tokens`); there the cap is not enforced and the reservation can undercount; not verified for any particular server. **The Responses subscription mode
 sends no cap** (`responses_request.gleam:162`, `Subscription -> []`), so for a
 Codex target `out` is the catalogue entry's configured `max_output_tokens`
 (`catalog.gleam:870`, required and positive). Nothing enforces that number at
@@ -1254,7 +1254,7 @@ R <= limit`. Let `C` be the configured `max_output_tokens`.
 | Target, `C` | `R` extract / brief | Limits | Requests sent before the share is used (extract / brief) |
 |---|---|---|---|
 | estimate, `C` = 128,000, default limits | 171k / 177k | 450k / 150k | 31 / **0** (R exceeds the whole brief share) |
-| estimate, `C` = 128,000, **start = default + 2C** | 171k / 177k | 706k / 406k | 59 / 16 |
+| estimate, `C` = 128,000, **start = default + 2C** | 171k / 177k | 706k / 406k | 60 / 17 |
 
 A reservation larger than a whole share would send nothing, so **for an
 estimate target the starting limits are the default plus 2C** (`C` read when the
@@ -1265,30 +1265,32 @@ the limits in the header with "estimate".
 
 **Failures: four outcomes.** The machine classifies the typed error of the attempt
 (`retry.classify`, `provider/retry.gleam:76-100`). **A success resets every ladder
-and the 7-day count.**
+and both counts of a week of failures.**
 
 | Outcome | Which | Charge | Retry |
 |---|---|---|---|
 | A | `accounting.attempts == 0` (`stream.gleam:1357`, a local refusal `1516`), or an `HttpError` with a non-terminal 4xx status (408, 429, a transient type) | **0** | `max(retry_after_ms, 60 s)`, then `max(.., 300 s)`, then every 1,800 s |
-| B | an `HttpError` 5xx, `TransportFailed` after the request started, `StreamDisconnected`, a timeout (no `ProviderError`) | `max(reported, R)` | 60 s, 300 s, then every 6 hours |
-| T terminal | `classify == Terminal` (permanent labels, a 4xx other than 408 and 429, overflow, cancellation) | 0 for a status line before any stream; `max(reported, R)` for an error after the stream started | **every 6 hours, at each session open, and at once when the owner presses "Try again"** (or turns the switch off and on); status `failed` with fixed words by label, for example "the provider refused the key" |
-| Settled | any response | as reported (a `Length` answer is a gap) | per the answer |
+| B | an `HttpError` 5xx, any `TransportFailed` (a failed connection is charged too), `StreamDisconnected`, a timeout (no `ProviderError`) | `max(reported, R)` | 60 s, 300 s, then every 6 hours |
+| T terminal | `classify == Terminal` (permanent labels, a 4xx other than 408 and 429, overflow, cancellation) | 0 for a status line before any stream; `max(reported, R)` for an error after the request was sent | **every 6 hours, at each session open, and at once when the owner presses "Try again"** (or turns the switch off and on); status `failed` with fixed words by label, for example "the provider refused the key" |
+| Settled | any response | complete usage as reported, a complete report of nothing the reservation; anything else the larger of reported and `R` (a `Length` answer is a gap) | per the answer |
 
-**After 7 days of consecutive failures every outcome tries once a day.** The machine
-never stops for good, so an expired login that the owner fixes recovers at the next
+**After a week of failures every outcome tries once a day.** A run of failures counts as a week when both are true: at least seven full days have passed since the first failure of the run, and attempts have failed on at least seven separate UTC days. The first means the slower pace never starts early. The second means a machine that was asleep or off for most of the week does not qualify. A success ends the run and clears both counts. A clock set back delays the slower pace and never brings it forward, and no day is counted twice. A session open starts a terminal failure's attempt at most once a minute (the owner's "Try again" goes at once). A scheduled time more than a day plus one hour ahead counts as due (the clock moved back); a smaller step back only delays the attempt. Retry advice is cut to one day and a negative or missing value is ignored.
+The machine never stops for good, so an expired login that the owner fixes recovers at the next
 attempt without cycling any switch. **"A 4xx bills nothing" is an assumption about
 providers**, not something the code proves (an `HttpError` is a status line before
 any stream); where a provider bills a rejected request the budget undercounts by
 that amount (a stated limit). One request at a time for a session, two for the
 daemon.
 
+**Usage evidence.** Usage is *complete* only when the adapter has the cache fields it needs (Anthropic: both cache counts; OpenAI-compatible: `prompt_tokens_details.cached_tokens`; Responses: `input_tokens_details.cached_tokens` (cache-write is not required); Gemini: `cachedContentTokenCount`). A server that omits them gets partial evidence and is charged the larger of reported and `R`, which costs requests: with the enforced caps (`R` 51k, 9,000 settled each, limit 450k) about 8 requests are sent instead of 45. A failed connection (`TransportFailed`) is charged `max(reported, R)` even if no byte was sent, because httpc cannot say it was not.
+
 **Most a permanent fault can spend** (one session, one pending request, billed
 failure every attempt; A and a 4xx terminal cost 0; a session open or "Try again"
 adds one attempt and is bounded by the owner). Attempts a day: B 5 on day 1, then 4
-(every 6 hours), then 1 a day after 7 days; T 4 (plus opens), then 1. The limit caps
+(every 6 hours), then 1 a day after a week of failures; T 4 (plus opens), then 1. The limit caps
 the total, because `R` must fit before a send:
 
-| Target (`R` extract / brief) | Day 1 | Days 2 to 7 | After day 7 | Limit |
+| Target (`R` extract / brief) | Day 1 | Days 2 to 7 | After a week | Limit |
 |---|---|---|---|---|
 | cap enforced (51k / 53k) | 255k / 150k | 204k / 150k | 51k / 53k | 450k / 150k |
 | Codex `C` = 32,000 (75k / 81k) | 375k / 214k | 300k / 214k | 75k / 81k | 514k / 214k |
@@ -1565,7 +1567,7 @@ Result(Recipient, String)` (an error for a base URL with userinfo, a query or a
 fragment), `same(a, b)` (structural, the model not included), `words(r, model) ->
 String` (names the model) and the JSON codec used by `control`. Tests: case,
 trailing dot, default port, explicit equal to default, IPv6 brackets and case,
-repeated and trailing slashes, path case kept; two entries with one host, path and
+a repeated slash and a trailing dot kept as sent (different recipients), path case kept, a name with a control or bidirectional character refused, `words` quoting every name and writing the address whole (only the model is cut, at 128 characters), the characters that look like a double quote shown as question marks, a path of printable ASCII bytes only without the double quote, backslash, number sign and question mark; two entries with one host, path and
 key name are equal; a different port, path, key name, dialect or profile differs;
 the entry name never appears; the key's value never appears (a sentinel environment
 value is searched for in every output); a Codex entry has a profile and no network
@@ -1619,7 +1621,7 @@ fixed seed; `statem` for models.
    dropped stream and a timeout, refuses locally (`attempts == 0`) and reports more
    than reserved: Settled is charged as reported; outcome A (`attempts == 0`, any
    non-terminal 4xx) is charged 0; B is charged `max(reported, R)`; T with a status
-   line is charged 0 and after the stream started `max(reported, R)`, with
+   line is charged 0 and after the request was sent `max(reported, R)`, with
    `failed` and fixed words by label. Fails if a 429 is charged or a
    5xx is free.
 6. **Cap and estimate.** Targets whose request carries a cap reserve with the
@@ -1629,11 +1631,12 @@ fixed seed; `statem` for models.
    under the defaults. Fails if a subscription target is excluded or uses the
    insights cap.
 7. **Failure schedule** (virtual clock). A retries at `max(retry_after, 60 s)`, 300 s,
-   then every 1,800 s (49 attempts a day at most); B at 60 s, 300 s, then every 6
-   hours (5, then 4 a day); T every 6 hours, at each session open and at once on
-   "Try again" or a switch cycle, with status `failed` and its words; after 7 days
-   of consecutive failures every outcome tries once a day; **a success resets every
-   ladder and the 7-day count**; an expired key that the owner fixes recovers at the
+   then every 1,800 s (49 retries after the first failure in the first 24 hours, 50 attempts counting the one that began the run); B at 60 s, 300 s, then every 6
+   hours (5 retries on day 1, then 4 a day); T every 6 hours, at each session open and at once on
+   "Try again" or a switch cycle, with status `failed` and its words; after a week
+   of failures (seven full days since the first, and seven separate failed UTC days) every
+   outcome tries once a day; **a success resets every
+   ladder and both counts**; an expired key that the owner fixes recovers at the
    next attempt with no switch cycled. For a permanent billed failure the day's
    charge equals the table of section 9 and never passes the share. A short outage
    (one hour of 429s) leaves insights running with nothing charged. No retry starts

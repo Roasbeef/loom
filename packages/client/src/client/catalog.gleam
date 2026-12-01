@@ -223,6 +223,16 @@ pub type Dialect {
   Gemini
 }
 
+/// Whether a dialect's requests carry the caller's output limit on the wire.
+pub type OutputCap {
+  /// The adapter sends the limit, so the provider stops generating at it.
+  CapSent
+
+  /// The adapter sends no limit, so the answer's length is the model's
+  /// choice and only an estimate can bound it.
+  CapNotSent
+}
+
 /// One named catalogue entry: everything needed to register the model's
 /// endpoint and to resolve it as a dispatch identity.
 ///
@@ -3406,6 +3416,46 @@ pub fn dialect_to_string(dialect: Dialect) -> String {
     OpenAiResponses -> "openai-responses"
     CodexSubscription(profile: _) -> "codex-subscription"
     Gemini -> "gemini"
+  }
+}
+
+/// Whether a dialect's request carries the output limit the caller asks for.
+///
+/// This is a property of the wire adapter, never of a model: it says whether
+/// the provider is told to stop at `max_output_tokens`, so whether the number
+/// bounds what the provider can bill for the answer. The `case` names every
+/// dialect with no wildcard, so adding a dialect does not compile until
+/// someone reads that dialect's adapter and decides.
+///
+/// Each dialect has exactly one way to authenticate and one way to build its
+/// request, so the answer holds for every way it can be used. Evidence, read
+/// from the adapters:
+///
+/// - `Anthropic`: `max_tokens`, `provider/adapter/anthropic.gleam:202-218`.
+/// - `OpenAiCompatible`: `max_completion_tokens`,
+///   `provider/adapter/openai.gleam:138-159`.
+/// - `Gemini`: `maxOutputTokens`, `provider/adapter/gemini.gleam:155-159`.
+/// - `OpenAiResponses` builds its body in `PublicApi` mode, which sends
+///   `max_output_tokens`
+///   (`provider/internal/responses_request.gleam:84,150-162`).
+/// - `CodexSubscription` builds its body in `Subscription` mode, whose option
+///   list is empty (`responses_request.gleam:122,162`), so nothing is sent.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert catalog.output_cap(catalog.Anthropic) == catalog.CapSent
+/// assert catalog.output_cap(catalog.CodexSubscription(profile: "default"))
+///   == catalog.CapNotSent
+/// ```
+///
+pub fn output_cap(dialect: Dialect) -> OutputCap {
+  case dialect {
+    Anthropic -> CapSent
+    OpenAiCompatible -> CapSent
+    OpenAiResponses -> CapSent
+    Gemini -> CapSent
+    CodexSubscription(profile: _) -> CapNotSent
   }
 }
 
