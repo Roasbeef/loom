@@ -983,8 +983,11 @@ starts a model request. The machine, the storage, the read, the pacing and the
 views are later slices. The modules hold no `@external`, as R6 requires, and
 their suites run on both targets except `insight_entry_test`, which mints entry
 ids. `scripts/session_view_insight_js.sh` runs every other `insight_*` suite on
-JavaScript from `scripts/check.sh`, in a throwaway package, because the rest of
-this package's suite does not run there and gleeunit has no filter.
+JavaScript from `scripts/check.sh`, in a throwaway package under the ignored
+`build/` directory (removed on exit, interrupt and termination, and not read by
+`make doc-check` or `make lint`), because the rest of this package's suite does
+not run there and gleeunit has no filter. With no JavaScript runtime it prints a
+`SKIP` line, which `.github/scripts/skip_census.sh` turns into a failure in CI.
 
 - `insight` holds the limits the submodules share (13,000 and 6,000 characters
   for a part, 60 and 15 facts shown, 320, 160 and 160 characters for fact text,
@@ -992,7 +995,10 @@ this package's suite does not run there and gleeunit has no filter.
 - `insight/record`: `Record(id, parent, seq, ts, body)`, `Body` (`Said(source,
   blocks)`, which keeps the stored text blocks apart,
   `Responded`, `Returned`, `Compacted`), `Source` (`Human`, `Peer`, `Strand`,
-  `Trigger`, `Unknown(Frame)`) and `Frame`. `lineage(entries, leaf)` walks parent
+  `Trigger`, `Unknown(Frame)`) and `Frame`. `routine_notices` lists how the
+  notices that repeat standing configuration begin (`[loom] scheduled
+  heartbeat`, `[loom] idle heartbeat:`, `[loom] triggered project rule`); a test
+  in `client` holds it to their producers. `lineage(entries, leaf)` walks parent
   links from a leaf, so an abandoned branch is never read, and `of_entry` reduces
   one entry. The author comes from the stored `Origin` and never from the text.
   The frame is read only for a message with no origin (memory and notes
@@ -1004,20 +1010,31 @@ this package's suite does not run there and gleeunit has no filter.
   and the results are joined. An answer to an ask has no words, a skill command
   keeps only the lines before the first `Skill instructions from ` line, the
   ACP bridge's `Attached` and `Referenced resource` blocks are set aside
-  (`attached`), and the web's retry text and review prompt are recognised by
-  their stored wording (`web_view/test/insight_stored_text_test` holds the
-  constants to the web's). Render and the claim check both call it. A queued
+  (`attached`), and the web's retry text is recognised by its stored wording. The
+  web's review prompt is recognised only by its exact first line (`review_rest`:
+  alone, or with ` Verdict: ` and a verdict word) followed by nothing or a blank
+  line and a section heading. What follows is `ReviewPrompt(rest)`: rendered,
+  marked, never claimable. `web_view/test/insight_stored_text_test` holds the
+  constants to the web's. Render and the claim check both call it. A queued
   ask answer whose first line was edited is a known gap.
-- `insight/mask`: `text(policy, s)` masks vendor-prefixed keys, URL userinfo,
-  every credential value to its own end (a quoted value to its closing quote,
-  escaped or not; an unquoted one to white space, the line end or `;`, `&&`,
-  `||`, `|`; `Authorization`, `Proxy-Authorization` and cookies to the line
-  end; `--password X`, `-u`, `--user`, `Bearer X`; environment names ending in
-  a credential word; escaped JSON keys), any private-key block including PGP,
-  32-character runs with digits (not a UUID, not a 40- or 64-hex digest),
-  emails (not `git@` or `pkg@1.2.3`), private IPv4 ranges, private suffixes and
-  the host labels the `Policy` names (never hard-coded). A number alone after a
-  `token` word is kept. It masks before the clip.
+- `insight/mask`: `text(policy, s)` masks vendor-prefixed keys, URL userinfo
+  (one linear pass, ending at the first `/`, `?` or `#`), every credential value
+  to its own end, any private-key block including PGP, 32-character runs with
+  digits (not a UUID, not a 40- or 64-hex digest unless a hard word precedes
+  it), emails (not `git@` or `pkg@1.2.3`), private IPv4 ranges, private suffixes
+  and the host labels the `Policy` names (never hard-coded). A word is *hard*
+  (`password`, `api_key`, `encryption_key`, `signing_key` and the rest of
+  `hard_parts`; `PRIMARY_KEY`, `FOREIGN_KEY` and `map_key` are not), *soft*
+  (`token`, `auth`: a number or an identifier is kept), a header
+  (`Authorization`, `Proxy-Authorization`, cookies: to the line end) or the
+  `Bearer` scheme. A quoted value ends at its closing quote on the line, escaped
+  or not. A key at the start of a line takes an unquoted value to white space; on
+  a shell line it also ends at `;`, `&` and `|`. Flags (`--password X`, `-u`,
+  `--user`, `-pSECRET`; never `--no-`), a key with its value on the next deeper
+  line and `|` or `>` block scalars are handled. A hard value that is a declared
+  type is kept. It masks before the clip. Shapes left out are listed in section
+  4.1 of the design note. Tests: `insight_mask_examples_test` (the listed
+  inputs with exact outputs), `insight_mask_generated_test`, `insight_mask_test`.
 - `insight/render`: `parts(records, covered, policy)` returns `Part`s of
   `Rendered` records with request-local ids (`r1`, restarting in each part), the
   `Label` from the origin, clipped and masked text, `claimable` (the sent part
@@ -1034,15 +1051,18 @@ this package's suite does not run there and gleeunit has no filter.
   applies to another tool result or to a person's message. The seen set is exact
   text and is rebuilt from the lineage.
 - `insight/fact`: `Fact`, `Claim`, `Kind`, `Basis`, `Rel`, `Link`, `Says`
-  (`Says(text, why)` or `Withheld(author)`), `Author`, `Act`, `Accepts`.
+  (`Says(text, why)` or `Withheld(author)`), `Author` (`ByAgent`, `ByPerson`,
+  `BySubagent`, `ByTool`, `ByAttachment`, `ByOther`), `Act`, `Accepts`.
 - `insight/answer`: the model's answers, kept as strings, never stored:
   `parse_extract`, `parse_brief`, `extract_of_json`, `brief_of_json`. They are
   total, skip and count malformed items, and refuse an answer of the wrong
   shape.
 - `insight/validate`: `extract(answer, part, context)` gives `Validated(facts,
-  claims, drops)`. It enforces the section 4.3 rules and sets the basis from
+  claims, drops)`. A withheld fact's author is found in the words the record's
+  author wrote first, then in the rest of the rendered text (a person's message
+  holding the quote only there means `ByAttachment`). It enforces the section 4.3 rules and sets the basis from
   the records: `result` only for the `evidence_tools` allowlist (`bash`, `grep`,
-  `fs_read`, `fs_edit`, `fs_write`, `job`, `working_directory`; not `code_mode`
+  `fs_read`, `fs_edit`, `fs_write`, `job_poll`, `working_directory`; not `code_mode`
   or any extension tool). A claim's repair stays within one principal. `cited` is the citation repair. `drops.Drops` has one counter for
   each reason.
 - `insight/state`: `work_out(facts, lineage)` gives `Derived(fact, Standing)`

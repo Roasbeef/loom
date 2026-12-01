@@ -188,10 +188,19 @@ inside that request, the time, and a label for who wrote it.
     attached material, but never support a claim. The web sends two fixed texts
     under a person's name: `thread_send.retry_prompt`, which counts as a
     "continue" after a failed response, and the prompt that
-    `review_outbox_rule.compose` builds, which is dropped whole because nothing
-    stored separates a typed comment from its fixed wording. `session_view`
-    holds their wording as constants, and a test in `web_view` fails when
-    either changes. **Known gap:** a queued answer to an ask whose first line
+    `review_outbox_rule.compose` builds. The review prompt is recognised only by
+    its exact first line, alone or with ` Verdict: ` and one of the three verdict
+    words, followed by nothing or by a blank line and one of the two section
+    headings. What follows the first line is the owner's own file comments and
+    notes on closed finds. It is shown, marked as not claimable, and never
+    supports a claim, because nothing stored separates those words from the
+    web's headings. The same sentence with other words around it is the
+    person's, and keeps its claim. A person who types the exact first line, a
+    blank line and a heading cannot be told from the web; their words stay
+    visible and unclaimable, and telling them apart needs a stored mark on the
+    message, which nothing stores. `session_view` holds the wording as
+    constants, and a test in `web_view` composes every staged shape and fails
+    when either side changes. **Known gap:** a queued answer to an ask whose first line
     was edited (the gateway returns the queued text for editing) loses the one
     line that marks it as an answer, and nothing else stored marks it, so the
     agent's question can read as the person's. Closing it needs a stored mark
@@ -202,7 +211,11 @@ inside that request, the time, and a label for who wrote it.
     stored tells them apart. Rows therefore say "From your message" with the
     quote, and not "you typed".
 - **Reasoning is never rendered.** Injected memory notes, skill text, file
-  contents and heartbeats are left out. The agent's answers, its own notes, its
+  contents and the routine notices that repeat standing configuration are left
+  out. Those are the texts that begin `[loom] scheduled heartbeat`, `[loom] idle
+  heartbeat:` and `[loom] triggered project rule`
+  (`record.routine_notices`; a test in `client` builds each producer's notice
+  and holds it to the list). Any other `[loom] ` text is kept as harness text. The agent's answers, its own notes, its
   todo changes, its asks, sub-agent reports and advisor messages are kept nearly
   whole. Tool results are clipped, and errors less so.
 - **Repeated text is marked as old, in some records only.** The rule applies to
@@ -224,7 +237,25 @@ inside that request, the time, and a label for who wrote it.
   also says that a note can be older than the record that carries it.
 - **Secret-shaped strings, email addresses and private host names are masked**
   before the prompt is built. Masking reduces the exposure and does not remove
-  it. Section 7 says what still leaves the machine.
+  it. Section 7 says what still leaves the machine. A word that names a
+  credential takes its value with it, and where the value ends depends on where
+  the word stands. A *hard* word (password, passwd, passphrase, secret,
+  `api_key`, `access_key`, `private_key`, `client_secret`, `encryption_key`,
+  `signing_key` and the like) always masks its value unless the value is a
+  declared type; `PRIMARY_KEY`, `FOREIGN_KEY` and `map_key` are not credentials.
+  A *soft* word (token, auth) keeps a number or an identifier. A quoted value
+  ends at its closing quote on the same line, escaped or not. On a line that
+  starts with the key, as in an environment file, an unquoted value runs to
+  white space. Elsewhere on a shell line it also ends at `;`, `&` and `|`. An
+  `Authorization`, `Proxy-Authorization` or cookie header masks to the line end.
+  `--password X`, `-u`, `--user`, `-pSECRET` for the MySQL clients and `Bearer
+  X` are read by flag rules, and a `--no-` flag takes no value. URL userinfo
+  ends at the first `/`, `?` or `#`. A key whose value is on the next, deeper
+  line, and a `|` or `>` block scalar, are masked as a block. Every pass is
+  linear in the text. **Shapes left out:** a URL password that holds `/`, `?` or
+  `#`, which ends the userinfo; `-p VALUE` with a space; a lower-case `pwd` is
+  masked and an upper-case `PWD` is not; a quoted value past 8,192 characters is
+  masked to that limit only.
 
 A part holds at most 13,000 characters and closes early at a person's message
 once it holds 6,000. These are the trial's values.
@@ -286,10 +317,17 @@ Code applies these rules, and nothing that fails one is stored:
   dropped and counted;
 - an `accepts` quote is in the nearest agent message before the claim's message;
 - **no model-written text says what a person decided.** The check trips on text
-  with a person word. A *strong* word trips it alone: owner, you and its forms,
+  with a person word. A *strong* word trips it alone: owner (unless a technical
+  word such as lock, file or process stands right beside it, which makes it weak),
+  you and its forms,
   the name of every principal in the session (matched as a whole word sequence,
   so one common word of a longer name does not trip it, and a one-word name
-  needs two characters), and every principal id. A *weak* word (user, human,
+  needs two characters), and every principal id. The daemon lets whoever makes
+  a principal choose any ASCII identifier of 1 to 128 bytes, and a display name
+  is free text, so either can be an ordinary word. Both match only as a whole
+  word sequence ("alice" does not match "malice"), and a name or id that is a
+  common word still trips wherever the word appears, which is a known
+  over-catch. A *weak* word (user, human,
   operator, person, people, maintainer, reviewer) trips it only beside a
   decision word. The decision words cover asked, wanted, told, chose, decided,
   approved, authorized, allowed, required, limited, ruled out, directed,
@@ -407,7 +445,11 @@ Code checks every line and leaves out, and counts, any line that fails:
   caveat that no remaining line **in "Open or untested"** cites is then listed
   by code there. A citation in another section does not count, because "found
   and fixed" under "What changed" may rest only on the agent's word. The row is
-  in its own words or, when its text was withheld, by its quote. The line limit
+  in its own words or, when its text was withheld, by its quote and its author.
+  The author is found in the words the record's author wrote first, so a quote
+  that is in both a person's message and a file attached to it is the person's;
+  a quote found only in the attached material is "Material attached to a
+  message says". The line limit
   does not apply to these rows, so neither a dropped nor a cut line can hide an
   open problem.
 
