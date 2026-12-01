@@ -36,6 +36,7 @@ import session_view/insight
 import session_view/insight/answer.{type ClaimItem, type FactItem}
 import session_view/insight/drops.{type Drops, Drops}
 import session_view/insight/fact.{type Claim, type Fact}
+import session_view/insight/mask
 import session_view/insight/render.{type Part, type Rendered}
 import session_view/insight/words
 
@@ -490,7 +491,8 @@ fn claim_words_ok(item: ClaimItem) -> Result(Nil, Drops) {
   // A quote that holds the clip marker spans a cut, so part of it was never
   // typed by anyone.
   use <- bool.guard(
-    string.contains(item.quote, render.clip_marker),
+    string.contains(item.quote, render.clip_marker)
+      || string.contains(item.quote, mask.omitted_marker_start),
     Error(Drops(..drops.none, quote_unmatched: 1)),
   )
 

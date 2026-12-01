@@ -166,6 +166,20 @@ type Fold {
   )
 }
 
+/// Masks a text and clips it. A long text is cut before it is masked, so the
+/// work does not grow with its size, and the clip then keeps what it would
+/// have kept. See `mask.bounded` for why no secret shows because of the cut.
+fn masked_clip(
+  policy: mask.Policy,
+  text: String,
+  limit: Int,
+  tail: Int,
+) -> String {
+  let end = limit * tail / 100
+
+  clip(mask.bounded(policy, text, limit - end, end), limit, tail)
+}
+
 /// Renders a lineage into parts. Records with a sequence at or below
 /// `covered` are not returned, but they still feed the repeated-paragraph set
 /// and the agent message a later person's message follows.
@@ -472,7 +486,7 @@ fn person(
     [] -> ""
     found ->
       "\n[attached material, not the person's words]\n"
-      <> clip(mask.text(policy, string.join(found, "\n")), 900, 40)
+      <> masked_clip(policy, string.join(found, "\n"), 900, 40)
   }
 
   // Each kind of sent part has its own words, and none but typed words claim.
@@ -499,7 +513,7 @@ fn person(
       Some(Draft(
         label,
         "[the web's review prompt. The comments and notes below were typed by the person, but nothing stored tells them from the web's headings, so they are not claimable]\n"
-          <> clip(mask.text(policy, rest), 1800, 40)
+          <> masked_clip(policy, rest, 1800, 40)
           <> extra,
         "",
         Exempt,
@@ -507,7 +521,7 @@ fn person(
         "",
       ))
     sent.Words(words) ->
-      case clip(mask.text(policy, words), 1800, 40), extra {
+      case masked_clip(policy, words, 1800, 40), extra {
         "", "" -> None
         shown, _ -> Some(Draft(label, shown <> extra, shown, Exempt, agent, ""))
       }
@@ -541,7 +555,7 @@ fn plain(
   limit: Int,
   repeats: Repeats,
 ) -> Option(Draft) {
-  case clip(mask.text(policy, text), limit, 40) {
+  case masked_clip(policy, text, limit, 40) {
     "" -> None
     shown -> Some(Draft(label, shown, "", repeats, None, ""))
   }
@@ -554,12 +568,12 @@ fn responded(
   calls: List(record.Call),
   failure: Option(String),
 ) -> Option(Draft) {
-  let prose = clip(mask.text(policy, text), 1800, 40)
+  let prose = masked_clip(policy, text, 1800, 40)
   let lines = list.filter_map(calls, fn(call) { call_line(policy, call) })
 
   // A failed response is shown with the provider's reason.
   let failed = case failure {
-    Some(why) -> ["RESPONSE FAILED " <> clip(mask.text(policy, why), 300, 40)]
+    Some(why) -> ["RESPONSE FAILED " <> masked_clip(policy, why, 300, 40)]
     None -> []
   }
 
@@ -579,12 +593,7 @@ fn responded(
 fn call_line(policy: mask.Policy, call: record.Call) -> Result(String, Nil) {
   case call.name {
     "fs_edit" | "fs_write" ->
-      Ok(
-        "CALL "
-        <> call.name
-        <> " "
-        <> clip(mask.text(policy, call.path), 200, 40),
-      )
+      Ok("CALL " <> call.name <> " " <> masked_clip(policy, call.path, 200, 40))
     name ->
       case call_limit(name) {
         Some(limit) ->
@@ -592,7 +601,7 @@ fn call_line(policy: mask.Policy, call: record.Call) -> Result(String, Nil) {
             "CALL "
             <> name
             <> " "
-            <> clip(mask.text(policy, call.arguments), limit, 40),
+            <> masked_clip(policy, call.arguments, limit, 40),
           )
         None -> Error(Nil)
       }
@@ -633,7 +642,7 @@ fn returned(
   case limit {
     0 -> None
     _ -> {
-      let shown = clip(mask.text(policy, text), limit, 60)
+      let shown = masked_clip(policy, text, limit, 60)
 
       // A result that is empty after clipping is not rendered.
       case shown {
