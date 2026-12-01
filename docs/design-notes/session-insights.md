@@ -300,6 +300,9 @@ inside that request, the time, and a label for who wrote it.
   - A mnemonic that is not on its own line, not labelled, or not 12, 15, 18, 21
     or 24 lowercase words; a seed list that holds a blank line; a hyphenated or
     capitalised phrase.
+  - Docker's `ENV NAME value`, where a space is the separator, is not masked.
+  - `let secret = secrets.resolve(entries)` has its value masked although it is
+    only a call: a hard word's value is masked whatever it looks like.
   - A key that is split across a name: `pass` and `word` in different tokens.
   - Anything that Loom holds and could name exactly (its own secrets). Slice 2
     will remove their exact values, and `mask.Policy` is built with

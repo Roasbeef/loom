@@ -1045,7 +1045,9 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   the rest) and a tail (from the first line that is not indented), and is joined
   with `omitted_marker_start` and a count. `Policy` is built from `default` with
   `with_hosts` and `with_home`. It masks before the clip. Shapes left out are
-  listed in section 4.1 of the design note. Tests: `insight_mask_examples_test`,
+  listed in section 4.1 of the design note, among them Docker's `ENV NAME value`
+  (a space as separator, not masked) and `let secret = secrets.resolve(entries)`
+  (a call whose value is masked). `rpcpass` is a hard word. Tests: `insight_mask_examples_test`,
   `insight_mask_classes_test` (through `mask.text`), `insight_mask_generated_test`,
   `insight_mask_bounded_test` (every shape at every line around both cuts) and
   `insight_mask_test`.
