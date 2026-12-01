@@ -45,8 +45,9 @@ never mentioned the timeline. **Keep this section until insights ship.**
 - **The main risk** is crediting a person with something they did not decide.
   A human origin is not enough: Loom adds the skill document to a skill command
   and the agent's question to an ask answer. Claims use only the part the
-  person sent, answers are built from stored records, and no other text in the
-  view may say what a person decided.
+  person sent, answers are built from stored records, and no other
+  model-written text may say what a person decided. A check that would hide a
+  blocker shows the record's own words instead.
 - **Jev** checks one claim against one message. It is opt-in, runs in shadow
   first, and can only add a "check this" mark. It does not choose what to reread
   or close anything.

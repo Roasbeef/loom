@@ -118,8 +118,9 @@ the owner.
 2. **A claim about a person is its own record.** It says one thing that one
    person asked for, chose, approved, limited, ruled out or corrected. It names
    the message and quotes words that the person sent, not words the harness
-   added. Answers to asks are built by code from the stored answer. No other
-   text in the view may say what a person decided.
+   added. Answers to asks are built by code from the stored answer. No other model-written
+   text may say what a person decided. A record's own words may, shown as a
+   quote with who wrote it.
 3. **Code checks what code can check:** that the cited records exist, that the
    quote is in the cited record, who sent a message, how many responses failed,
    and exit codes. No model writes a count.
@@ -168,7 +169,9 @@ inside that request, the time, and a label for who wrote it.
   - *An answer to an ask* holds the agent's question and the label of the chosen
     option (`core/attention_answer`). It gives the model no text that can
     support a claim. Code makes its row from the stored ask record: the
-    question, the answer, and who answered. Without that record there is no row.
+    question, the answer, and who answered. There is no row without that record,
+    or when the answer message is not on the current lineage. The record belongs
+    to the whole session, so a rewind does not remove it.
   - *A skill command* is stored as the command, its arguments and the whole
     skill document (`host/skill`, `expand`). Only the text before the first
     "Skill instructions from" line counts. The cut can only remove words. Someone
@@ -182,14 +185,20 @@ inside that request, the time, and a label for who wrote it.
   contents and heartbeats are left out. The agent's answers, its own notes, its
   todo changes, its asks, sub-agent reports and advisor messages are kept nearly
   whole. Tool results are clipped, and errors less so.
-- **Repeated text is marked as old.** A paragraph or list item of 40 characters
-  or more that also appears in an earlier record on the lineage is replaced by
-  "[repeated from record N]" with that record's id, or by its time when it is
-  in an earlier part. The comparison uses the masked text with its whitespace
-  normalized. In the trial, a sub-agent's old note came back in a later report
-  and made a fixed fault look open. Todo lists and asks repeat text in the same
-  way. A copy whose words were changed is not caught, so the prompt also says
-  that a note can be older than the record that carries it.
+- **Repeated text is marked as old, in some records only.** The rule applies to
+  an agent's own text, its notes, sub-agent reports and messages with no origin.
+  There, a paragraph or list item of 40 characters or more that also appears in
+  an earlier record of those kinds on the lineage is replaced by "[repeated from
+  record N]", or by that record's time when it is in an earlier part. The
+  comparison uses the masked text with its whitespace normalized. Sub-agent
+  reports and notes arrive as tool results, so the rule knows them by the tool
+  that returned them. **It never applies to any other tool result**, where the
+  same error after a claimed fix is a new failure, **or to the part of a message
+  that a person sent**. Code rebuilds the set of earlier paragraphs, as hashes,
+  by walking the lineage when the session opens, and does not store it. In the
+  trial, a sub-agent's old note came back in a later report and made a fixed
+  fault look open. A copy whose words were changed is not caught, so the prompt
+  also says that a note can be older than the record that carries it.
 - **Secret-shaped strings, email addresses and private host names are masked**
   before the prompt is built. Masking reduces the exposure and does not remove
   it. Section 7 says what still leaves the machine.
@@ -246,13 +255,32 @@ Code applies these rules, and nothing that fails one is stored:
   section 4.1 keeps. The daemon records which principal sent it, and the model
   does not choose;
 - an `accepts` quote is in the nearest agent message before the claim's message;
-- **no fact says what a person decided.** Code drops a fact that has both a word
-  for a person (owner, user, human, operator, you, or a principal's name in the
-  session) and a decision word (asked, wanted, told, chose, decided, approved,
-  authorized, allowed, required, limited, ruled out, directed, and their other
-  forms). The check is strict and not complete. It also drops some harmless
-  lines, such as "the page the user requested". Section 10 counts both kinds of
-  error;
+- **no model-written text says what a person decided.** The check trips on text
+  with both a word for a person (owner, user, human, operator, you, or a
+  principal's name in the session) and a decision word (asked, wanted, told,
+  chose, decided, approved, approval, authorized, allowed, required, limited,
+  ruled out, directed, and their other forms). It covers a fact's text and its
+  `why`. It is broad on purpose, because a narrower word order would miss "the
+  merge was approved by the owner". What happens next depends on the kind of
+  fact:
+  - *A blocker or caveat is kept, but its text and `why` are not.* Otherwise
+    "blocked pending the owner's approval" would disappear, and an agent that
+    asked in plain text is not in "Needs you" either. Code shows the fact's
+    quote under "Open or untested", labelled with who wrote the cited record, as
+    in "The agent wrote: …". These facts keep their links and states, but a
+    brief request never includes them.
+  - *Any other fact is dropped and counted.* A person's decision belongs in a
+    claim.
+
+  On the trial's version 2 facts, a similar list tripped on 23 of 240. Most were
+  owner decisions, which now belong in claims. About five were not, and those
+  included blockers. It also tripped on 13 of 69 brief lines, which the check
+  would leave out. Those lines are the reason section 10 compares coverage with
+  version 2. It also catches harmless text, such as "the page the user
+  requested". Section 10 counts both kinds of error;
+- a fact's `basis` is `result` only when it cites a tool result that is not a
+  sub-agent's report or note, and its quote is in that result. Otherwise code
+  changes the basis to `claim`, whatever the model said;
 - a link points to a fact that the request showed, and cannot point forward.
 
 All quotes are compared with the masked and clipped text that the request
@@ -315,8 +343,12 @@ Code checks every line and leaves out, and counts, any line that fails:
 
 - it cites at least one stored fact, and every id exists;
 - a line in "Open or untested" cites at least one fact that is still open;
-- it passes the check on what a person decided (section 4.3), so it cannot say
-  what a person wanted, chose or approved **even when it cites a source**.
+- it passes the check on what a person decided (section 4.3). A line that trips
+  the check is left out **even when it cites a source**. Any open blocker or
+  caveat that no remaining line cites is then listed by code under "Open or
+  untested", in its own words or, when its text was withheld, by its quote. The
+  line limit does not apply to these rows, so neither a dropped nor a cut line
+  can hide an open problem.
 
 "You decided" is built by code from the claims and the stored ask answers,
 newest first, with no limit a model can set. Whether a person has to act comes
@@ -344,9 +376,10 @@ and section 11 removes it.)
 
 - **Extraction** runs when a part is full. It also runs on a shorter last part,
   once the session has been idle for 60 seconds with at least 1,500 characters
-  waiting. Each request carries about 3,500 tokens of instructions and earlier
-  facts whatever its size, so many small parts cost far more than a few full
-  ones. The writer's commit hints can be lost, so a settled operation and a
+  waiting. In the trial each request carried about 3,500 tokens of instructions
+  and up to 45 earlier facts whatever its size. This design shows up to 75,
+  which can add about 3,000 tokens, so many small parts cost far more than a few
+  full ones. The writer's commit hints can be lost, so a settled operation and a
   session open both compare the stored cursor with the leaf.
 - **After a rewind**, the cursor moves back to the newest covered record that is
   still on the lineage. Facts off the lineage stay stored and still count
@@ -474,7 +507,8 @@ returns:
   are shown, and opening its transcript asks the person to open the session, as
   it does now.
 - The read spends its own small allowance and never a model request. "Catch up
-  now" is a separate owner command with its own limit.
+  now" is a separate owner command. It spends the session's one budget (section
+  4.6).
 
 ## 7. What leaves the machine
 
@@ -685,9 +719,10 @@ versions run once each.
 3. it gives at least 60% of the reasons the references give. Version 2 gave 40%;
 4. **it says nothing false about what a person decided, in any of its three
    runs.** A person checks every claim, every ask-answer row, and every fact and
-   line that has a word for a person, whether the strict check kept it or
-   dropped it. The report gives how many the check dropped that were harmless,
-   and how many it should have dropped but kept;
+   line that has a word for a person, whether the strict check kept it, withheld
+   its text or dropped it. They also check that every open blocker and caveat is
+   shown. The report gives how many the check dropped that were harmless, and
+   how many it should have dropped but kept;
 5. in the median run, at most 2% of the checked lines are false or overstated,
    none says that something finished, passed or was approved when it was not,
    and every end state is right. A person checks a random half of the lines, and
@@ -724,9 +759,12 @@ the other does not.
    total; masking runs before the prompt is built. Its fixtures include the
    confident errors from the trial, a skill command whose document forbids
    something, and an ask answer whose question does. None of their harness text
-   may support a claim. With the owner's approval, this slice also removes
-   `client/insight/*`, its tests and `insight_slice0`, which only insight triage
-   used.
+   may support a claim. Other fixtures cover a blocker waiting for approval,
+   which must stay visible without the model's words; the same error again after
+   a claimed fix, which must stay whole; and a person who pastes the agent's
+   proposal back, whose message must stay whole. With the owner's approval, this
+   slice also removes `client/insight/*`, its tests and `insight_slice0`, which
+   only insight triage used.
 2. **The daemon.** The machine, storage, limits, backfill and deletion, off
    unless a development flag is set. *Done when:* the protocol change is
    accepted; the budget holds across a kill at every step, counting a repeated
