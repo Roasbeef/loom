@@ -213,18 +213,25 @@ fn check_line(
   let numbers = list.map(item.facts, validate.fact_number)
   let cited = list.filter_map(numbers, fn(one) { one }) |> list.unique
   let all_read = list.all(numbers, result.is_ok)
+  let too_many = length_over(cited, insight.line_cites_most)
 
   // Each check refuses with its own reason, so the counts say which rule fired.
-  case text, cited, all_read {
-    "", _, _ -> Error(Drops(..drops.none, empty_text: 1))
-    _, [], True -> Error(Drops(..drops.none, line_no_cite: 1))
-    _, _, False -> Error(Drops(..drops.none, line_unknown_fact: 1))
-    _, _, True ->
+  case text, cited, all_read, too_many {
+    "", _, _, _ -> Error(Drops(..drops.none, empty_text: 1))
+    _, [], True, _ -> Error(Drops(..drops.none, line_no_cite: 1))
+    _, _, True, True -> Error(Drops(..drops.none, line_too_many_cites: 1))
+    _, _, False, _ -> Error(Drops(..drops.none, line_unknown_fact: 1))
+    _, _, True, False ->
       case list.try_map(cited, restatable(_, index)) {
         Error(Nil) -> Error(Drops(..drops.none, line_unknown_fact: 1))
         Ok(found) -> check_text(section, text, found, names)
       }
   }
+}
+
+/// Whether a list holds more than `bound` items, read without walking all of it.
+fn length_over(items: List(a), bound: Int) -> Bool {
+  list.drop(items, bound) != []
 }
 
 /// A cited fact that exists and whose words were kept.
@@ -349,10 +356,10 @@ fn without_last(brief: Brief, section: Section) -> Brief {
 /// // With one open blocker and no lines, `open_rows` adds one row citing it.
 /// ```
 pub fn open_rows(brief: Brief, facts: List(Derived)) -> Brief {
-  let cited =
-    [brief.where, brief.decisions, brief.results, brief.open, brief.changes]
-    |> list.flatten
-    |> list.flat_map(fn(line) { line.cites })
+  // Only a line under "Open or untested" counts. A line that says "found and
+  // fixed" under "What changed" may rest on the agent's word alone, so it does
+  // not take the place of the open row.
+  let cited = list.flat_map(brief.open, fn(line) { line.cites })
   let rows =
     facts
     |> list.filter(state.is_open)

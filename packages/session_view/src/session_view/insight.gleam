@@ -73,6 +73,9 @@ pub const repeat_least_chars = 40
 /// is told 280. The check allows a margin so a slightly long line is not lost.
 pub const line_chars = 400
 
+/// The most facts one brief line cites.
+pub const line_cites_most = 12
+
 /// The fewest lines a brief may have, for a short session.
 pub const brief_lines_least = 14
 

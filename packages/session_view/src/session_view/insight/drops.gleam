@@ -50,6 +50,8 @@ pub type Drops {
     line_not_open: Int,
     /// Lines over the length limit.
     line_too_long: Int,
+    /// Lines that cited more than 12 facts.
+    line_too_many_cites: Int,
     /// Lines cut to fit the line limit.
     line_cut: Int,
   )
@@ -76,6 +78,7 @@ pub const none =
     line_unknown_fact: 0,
     line_not_open: 0,
     line_too_long: 0,
+    line_too_many_cites: 0,
     line_cut: 0,
   )
 
@@ -107,6 +110,7 @@ pub fn merge(a: Drops, b: Drops) -> Drops {
     line_unknown_fact: a.line_unknown_fact + b.line_unknown_fact,
     line_not_open: a.line_not_open + b.line_not_open,
     line_too_long: a.line_too_long + b.line_too_long,
+    line_too_many_cites: a.line_too_many_cites + b.line_too_many_cites,
     line_cut: a.line_cut + b.line_cut,
   )
 }
@@ -135,5 +139,6 @@ pub fn lost(counts: Drops) -> Int {
   + counts.line_unknown_fact
   + counts.line_not_open
   + counts.line_too_long
+  + counts.line_too_many_cites
   + counts.line_cut
 }

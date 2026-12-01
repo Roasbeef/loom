@@ -399,3 +399,51 @@ pub fn a_reopened_fact_is_worded_for_the_model_test() {
     "open again: f2 had settled it, and f3 corrected that",
   )
 }
+
+pub fn a_citation_outside_open_or_untested_does_not_replace_the_row_test() {
+  let facts = [current(blocker(1))]
+  let model =
+    answer.Brief(
+      [],
+      [],
+      [],
+      [],
+      [LineItem("found and fixed, says the agent", ["f1"])],
+      0,
+    )
+  let done = check(facts, model)
+
+  // The changes line stays, and the blocker still gets its own open row.
+  assert list.map(done.brief.changes, fn(line) { line.cites }) == [[1]]
+  assert list.map(done.brief.open, fn(line) { line.from }) == [brief.Code]
+}
+
+pub fn a_cut_open_line_gives_its_fact_a_row_test() {
+  let caveat = support.stored(30, fact.Caveat, fact.FromResult, ["e1"], [])
+  let facts = [current(milestone(1)), current(caveat)]
+  let many =
+    list.map(support.upto(40), fn(i) {
+      LineItem("r" <> int.to_string(i), ["f1"])
+    })
+  let model =
+    answer.Brief([], [], many, [LineItem("the caveat", ["f30"])], [], 0)
+  let done = brief.check(model, facts, [], 0, 0)
+
+  // However many model lines survive, the caveat is cited in the open list.
+  assert list.any(done.brief.open, fn(line) { list.contains(line.cites, 30) })
+}
+
+pub fn a_line_cites_one_to_twelve_facts_test() {
+  let facts = list.map(support.upto(13), fn(n) { current(milestone(n)) })
+  let ids = fn(count) {
+    list.map(support.upto(count), fn(n) { "f" <> int.to_string(n) })
+  }
+  let done =
+    check(
+      facts,
+      given([LineItem("twelve", ids(12)), LineItem("thirteen", ids(13))], []),
+    )
+
+  assert list.map(done.brief.where, fn(line) { line.text }) == ["twelve"]
+  assert done.drops.line_too_many_cites == 1
+}

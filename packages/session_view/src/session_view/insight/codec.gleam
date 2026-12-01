@@ -488,6 +488,7 @@ fn drops_to_json(counted: Drops) -> JsonValue {
     #("line_unknown_fact", json.Int(counted.line_unknown_fact)),
     #("line_not_open", json.Int(counted.line_not_open)),
     #("line_too_long", json.Int(counted.line_too_long)),
+    #("line_too_many_cites", json.Int(counted.line_too_many_cites)),
     #("line_cut", json.Int(counted.line_cut)),
   ])
 }
@@ -514,6 +515,10 @@ fn drops_of_json(value: JsonValue) -> Result(Drops, Refusal) {
   use line_unknown_fact <- result.try(counter_at(fields, "line_unknown_fact"))
   use line_not_open <- result.try(counter_at(fields, "line_not_open"))
   use line_too_long <- result.try(counter_at(fields, "line_too_long"))
+  use line_too_many_cites <- result.try(counter_at(
+    fields,
+    "line_too_many_cites",
+  ))
   use line_cut <- result.try(counter_at(fields, "line_cut"))
 
   Ok(Drops(
@@ -535,6 +540,7 @@ fn drops_of_json(value: JsonValue) -> Result(Drops, Refusal) {
     line_unknown_fact:,
     line_not_open:,
     line_too_long:,
+    line_too_many_cites:,
     line_cut:,
   ))
 }
