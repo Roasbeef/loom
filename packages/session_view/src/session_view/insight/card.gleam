@@ -20,14 +20,28 @@
 //// `build` → `line_card` / `row_card` / `claim_card` / `answer_card` → `tally`
 ////
 //// 1. `build` makes each card from its stored item, with its age from the
-////    reader's mark (`age_of`), and names every sender once.
+////    reader's place (`age`), and names every sender once.
 //// 2. It sorts them into the drawing order of note 4.7 by one key (`key_of`),
 ////    which reads the card and never the order of the input.
 //// 3. `tally` counts the finished cards, so a count and the cards it counts
 ////    cannot disagree.
-//// 4. The wording that both apps share follows the types: `group_title`,
+//// 4. `basis_of` and `count_new` give the feed's heads the same count from
+////    stored cards, through the same `age`, so the heads and the cards cannot
+////    disagree about which cards are new.
+//// 5. `mark_to` says what a press may mark, from the at-risk cards and the ones
+////    delivered. It is a function beside `build` and never a field of `Built`.
+//// 6. The wording that both apps share follows the types: `group_title`,
 ////    `kind_words`, `settlement_words`, `count_words`, `gap_words` and
 ////    `ref_key`.
+////
+//// ## The reader's place
+////
+//// A reader has no mark, has a mark a rewind reset, or has a valid mark
+//// (`mark.Place`). Only a valid mark makes a card new or old. A card is asked in
+//// one of two ways, by its position alone (an open row, a claim, an answer, a
+//// gap) or by its position and its `since` (a line the model wrote), and
+//// `mark.is_new_by_position` and `mark.is_new_line` are the only functions that
+//// ask. `age` is the one place that maps a place and a way of asking to an age.
 
 import gleam/dict.{type Dict}
 import gleam/int
@@ -35,22 +49,36 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/order.{type Order}
 import gleam/result
+import gleam/set
 import gleam/string
 import session_view/insight/brief.{type Covers, type Section}
 import session_view/insight/fact
 import session_view/insight/input.{type Input, type Position, type Principal}
-import session_view/insight/mark.{type Mark}
+import session_view/insight/mark.{type Place}
 
 /// Whether a card is new, against the reader's mark.
 pub type Age {
-  /// Its position is above the mark.
+  /// The reader's mark is valid and the card is beyond it (`mark.is_new_line`
+  /// for a line, `mark.is_new_by_position` for every other card).
   New
 
-  /// Its position is at or below the mark.
+  /// The reader's mark is valid and the card is not beyond it.
   Before
 
-  /// The reader has no mark, so nothing is new or old.
+  /// The reader has no valid mark, because they have none or a rewind reset it,
+  /// so nothing is new or old.
   Unmarked
+}
+
+/// What a card's age is asked of, and so which of the two newness questions of
+/// `mark` it is. Both the cards that `build` makes and the heads' stored cards
+/// give one of these, so a card's age is worked out in one place.
+pub type Basis {
+  /// A claim, an answer, a gap or an open row: its position alone decides.
+  OnlyPosition(seq: Int)
+
+  /// A line the model wrote: its position and its `since` decide.
+  PositionAndSince(seq: Int, since: Int)
 }
 
 /// How a person's drawn name is shared with other principals, so that two
@@ -177,6 +205,9 @@ pub type Content {
     index: Int,
     text: String,
     currency: input.Currency,
+    /// The line's `since` (`input.Line.since`), kept so that the daemon can
+    /// store it in the heads' column beside the position.
+    since: Int,
   )
 
   /// An open blocker or caveat in the model's words, with the quote.
@@ -229,8 +260,8 @@ pub type Card {
 
 /// How many new cards there are, or that nobody knows.
 pub type NewCount {
-  /// The reader has no mark, so there is no count, and zero would say that
-  /// they are caught up.
+  /// The reader has no valid mark (none, or one a rewind reset), so there is no
+  /// count, and zero would say that they are caught up.
   NotMarked
 
   /// The cards whose age is `New`.
@@ -264,22 +295,26 @@ pub type Built {
     /// What the brief covers, or nothing before the first brief, or when its
     /// record is off the lineage.
     covers: Option(Covers),
+    /// The number of the brief, or nothing before the first brief. With
+    /// `covers` it is what a press may mark (`mark_to`).
+    number: Option(Int),
     counts: Counts,
   )
 }
 
 /// Builds the cards of one session for one reader. `reader` is the reader's
-/// principal, which decides who a claim or an answer is from, and `mark` is the
-/// reader's mark, if there is one. A name never decides who the reader is.
+/// principal, which decides who a claim or an answer is from, and `place` is
+/// where the reader stands: no mark, a mark a rewind reset, or a valid mark. A
+/// name never decides who the reader is.
 ///
 /// ## Examples
 ///
 /// ```gleam
 /// let empty = input.Input(None, [], [], [], [], state.Counts(0, 0), [])
 /// let assert Ok(reader) = input.principal("p1")
-/// assert card.build(empty, reader, None).cards == []
+/// assert card.build(empty, reader, mark.NoMark).cards == []
 /// ```
-pub fn build(given: Input, reader: Principal, mark: Option(Mark)) -> Built {
+pub fn build(given: Input, reader: Principal, place: Place) -> Built {
   let names = newest_names(given)
   let shared = same_table(names)
   let reader_id = input.principal_id(reader)
@@ -287,20 +322,20 @@ pub fn build(given: Input, reader: Principal, mark: Option(Mark)) -> Built {
 
   // Lines exist only when a brief was written.
   let lines = case given.brief {
-    Some(written) -> list.map(written.lines, line_card(written.at, _, mark))
+    Some(written) -> list.map(written.lines, line_card(written.at, _, place))
     None -> []
   }
 
-  let rows = list.map(given.rows, row_card(_, mark))
+  let rows = list.map(given.rows, row_card(_, place))
   let said =
     list.map(given.claims, fn(one) {
-      claim_card(one, sender(one.claim.principal), mark)
+      claim_card(one, sender(one.claim.principal), place)
     })
   let answers =
     list.map(given.answers, fn(one) {
-      answer_card(one, sender(one.principal), mark)
+      answer_card(one, sender(one.principal), place)
     })
-  let gaps = list.map(given.gaps, gap_card(_, mark))
+  let gaps = list.map(given.gaps, gap_card(_, place))
 
   // Every kind of card goes into one list and is put in drawing order once.
   let cards =
@@ -313,7 +348,10 @@ pub fn build(given: Input, reader: Principal, mark: Option(Mark)) -> Built {
     None -> None
   }
 
-  Built(cards, covers, tally(cards, given, mark))
+  // The brief's number goes with its covered point to `mark_to`.
+  let number = option.map(given.brief, fn(written) { written.number })
+
+  Built(cards, covers, number, tally(cards, given, place))
 }
 
 /// The cards in drawing order. The key reads each card and nothing about where
@@ -325,40 +363,48 @@ fn in_order(cards: List(Card)) -> List(Card) {
   |> list.map(fn(pair) { pair.1 })
 }
 
-/// The age of a card at `position`.
+/// The age of a card whose newness is asked as `basis`, for a reader at `place`.
+/// This is the one place that turns the reader's three states into an age: a
+/// reader with no valid mark (none, or one a rewind reset) ages every card
+/// `Unmarked`, and a valid mark asks `mark.is_new_line` of a line and
+/// `mark.is_new_by_position` of any other card. The feed's heads call it too
+/// (`count_new`).
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert card.age_of(input.Position(5, 0), None) == card.Unmarked
+/// assert card.age(mark.NoMark, card.OnlyPosition(5)) == card.Unmarked
 /// ```
 ///
 /// ```gleam
-/// assert card.age_of(input.Position(6, 0), Some(mark.Mark(5))) == card.New
+/// let placed = mark.Marked(mark.Mark(5, 2))
+/// assert card.age(placed, card.OnlyPosition(6)) == card.New
 /// ```
-pub fn age_of(position: Position, reader: Option(Mark)) -> Age {
-  case reader {
-    None -> Unmarked
-    Some(one) ->
-      case mark.covers(one, position.seq) {
-        True -> Before
-        False -> New
+pub fn age(place: Place, basis: Basis) -> Age {
+  case place {
+    mark.NoMark | mark.Rewound -> Unmarked
+    mark.Marked(mark: held) -> {
+      let new = case basis {
+        OnlyPosition(seq:) -> mark.is_new_by_position(held, seq)
+        PositionAndSince(seq:, since:) -> mark.is_new_line(held, seq, since)
       }
+
+      case new {
+        True -> New
+        False -> Before
+      }
+    }
   }
 }
 
-/// The age of a line. It is its own function because a later rule may make a
-/// line new by more than its position, and then this is the one place that
-/// changes (see `docs/design-notes/session-insights.md`, section 4.7).
-fn line_age(line: input.Line, reader: Option(Mark)) -> Age {
-  age_of(line.place, reader)
-}
+/// A card for one line of the brief. A line is asked by its position and its
+/// `since`.
+fn line_card(brief: Int, line: input.Line, place: Place) -> Card {
+  let basis = PositionAndSince(line.place.seq, line.since)
 
-/// A card for one line of the brief.
-fn line_card(brief: Int, line: input.Line, reader: Option(Mark)) -> Card {
   Dated(
     line.place,
-    line_age(line, reader),
+    age(place, basis),
     LineCard(
       line_kind(line.section, line.cites),
       brief,
@@ -366,6 +412,7 @@ fn line_card(brief: Int, line: input.Line, reader: Option(Mark)) -> Card {
       line.index,
       line.text,
       line.currency,
+      line.since,
     ),
     [],
   )
@@ -420,7 +467,7 @@ fn shared_kind(cites: List(input.Cite), named: Kind) -> Kind {
 }
 
 /// A card for an open row: waiting when its words were withheld.
-fn row_card(row: input.Row, reader: Option(Mark)) -> Card {
+fn row_card(row: input.Row, place: Place) -> Card {
   // Withheld words leave a card with nothing a model wrote to show.
   let content = case row.says {
     fact.Says(text:, why:) ->
@@ -429,31 +476,39 @@ fn row_card(row: input.Row, reader: Option(Mark)) -> Card {
       WaitingCard(row.fact, row.problem, row.quote, author, row.settlement)
   }
 
-  Dated(row.place, age_of(row.place, reader), content, [])
+  Dated(row.place, by_position(place, row.place), content, [])
 }
 
 /// A card for a claim.
-fn claim_card(one: input.Said, sender: Sender, reader: Option(Mark)) -> Card {
-  Dated(one.place, age_of(one.place, reader), ClaimCard(sender, one.claim), [])
+fn claim_card(one: input.Said, sender: Sender, place: Place) -> Card {
+  Dated(
+    one.place,
+    by_position(place, one.place),
+    ClaimCard(sender, one.claim),
+    [],
+  )
 }
 
 /// A card for an answer.
-fn answer_card(
-  one: input.Answer,
-  sender: Sender,
-  reader: Option(Mark),
-) -> Card {
-  Dated(one.place, age_of(one.place, reader), AnswerCard(sender, one), [])
+fn answer_card(one: input.Answer, sender: Sender, place: Place) -> Card {
+  Dated(one.place, by_position(place, one.place), AnswerCard(sender, one), [])
 }
 
 /// A card for a gap.
-fn gap_card(one: input.Gap, reader: Option(Mark)) -> Card {
+fn gap_card(one: input.Gap, place: Place) -> Card {
   Dated(
     one.place,
-    age_of(one.place, reader),
+    by_position(place, one.place),
     GapCard(one.from_seq, one.to_seq),
     [],
   )
+}
+
+/// The age of a card that only its position decides: an open row, a claim, an
+/// answer or a gap. None of them has a `since`, so a new brief cannot make one
+/// new again.
+fn by_position(place: Place, position: Position) -> Age {
+  age(place, OnlyPosition(position.seq))
 }
 
 /// The counts the harness made. A count of nothing makes no card.
@@ -592,12 +647,12 @@ fn sender_of(
 }
 
 /// The counts of a finished list of cards, in one pass.
-fn tally(cards: List(Card), input: Input, reader: Option(Mark)) -> Counts {
-  // With no mark nothing is new and there is no count to give, and with one
-  // the count starts at nothing and gathers the new cards.
-  let start = case reader {
-    None -> NotMarked
-    Some(_) -> NewCards(0)
+fn tally(cards: List(Card), input: Input, place: Place) -> Counts {
+  // With no valid mark nothing is new and there is no count to give, and with
+  // one the count starts at nothing and gathers the new cards.
+  let start = case place {
+    mark.NoMark | mark.Rewound -> NotMarked
+    mark.Marked(..) -> NewCards(0)
   }
 
   list.fold(
@@ -662,6 +717,104 @@ pub fn is_new(one: Card) -> Bool {
   case one {
     Dated(age: New, ..) -> True
     Dated(age: Before, ..) | Dated(age: Unmarked, ..) | Tally(..) -> False
+  }
+}
+
+/// What a card's age is asked of, or nothing for a count, which has no position
+/// and is never new. A line gives its position and `since`, and every other
+/// card its position. The daemon stores these in the heads' `cards` column, and
+/// reads them back as `Basis` values for `count_new`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let count = card.Tally(card.Count(card.FailedResponses, 3))
+/// assert card.basis_of(count) == None
+/// ```
+pub fn basis_of(one: Card) -> Option(Basis) {
+  case one {
+    Tally(..) -> None
+    Dated(position:, content: LineCard(since:, ..), ..) ->
+      Some(PositionAndSince(position.seq, since))
+    Dated(position:, ..) -> Some(OnlyPosition(position.seq))
+  }
+}
+
+/// The number of new cards among stored cards, for the feed's heads. It asks
+/// each card's age through `age`, the function `build` uses, so the heads and
+/// the cards cannot disagree about which cards are new. A reader with no valid
+/// mark has no count, and zero would say that they are caught up.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert card.count_new(mark.NoMark, [card.OnlyPosition(9)]) == card.NotMarked
+/// ```
+///
+/// ```gleam
+/// let placed = mark.Marked(mark.Mark(5, 2))
+/// let stored = [card.OnlyPosition(5), card.PositionAndSince(5, 3)]
+/// assert card.count_new(placed, stored) == card.NewCards(1)
+/// ```
+pub fn count_new(place: Place, stored: List(Basis)) -> NewCount {
+  case place {
+    mark.NoMark | mark.Rewound -> NotMarked
+    mark.Marked(..) ->
+      NewCards(list.count(stored, fn(basis) { age(place, basis) == New }))
+  }
+}
+
+/// Whether a page of a read is the last one. A reply carries `mark_to` only on
+/// the last page (protocol-change/135, section 8, rule 3).
+pub type Page {
+  LastPage
+  EarlierPage
+}
+
+/// What a press of "Mark caught up" may mark, as the covered sequence and the
+/// brief number, or nothing. The daemon adds `at`, the time of the record at the
+/// sequence, from the lineage's stamps.
+///
+/// The pair is `(c(V), b(V))` of section 8: the point the brief covers and its
+/// number. It is given only when all of these hold, and the whole pair is
+/// withheld otherwise, so a mark never goes past a card that was not delivered:
+///
+/// 1. the view has a brief that covers a record on the lineage, so `c(V)` is
+///    defined;
+/// 2. every at-risk card is among the delivered ones, by its reference. The
+///    caller passes the at-risk cards, which are the ones a press would turn
+///    from new to not new, and the references of every card delivered by this
+///    reply and the earlier pages of the same read;
+/// 3. this is the last page.
+///
+/// Rule 4 of section 8, that no card of the view was left out, is about the
+/// copy, which is complete, so a built view always holds it. A view that cannot
+/// be built fails whole in `assemble` and never reaches this function.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let nothing = card.Built([], None, None, card.Counts(card.NotMarked, 0, 0, 0, 0, 0))
+/// assert card.mark_to(nothing, [], [], card.LastPage) == None
+/// ```
+pub fn mark_to(
+  view: Built,
+  at_risk: List(Card),
+  delivered: List(Ref),
+  page: Page,
+) -> Option(#(Int, Int)) {
+  let sent = set.from_list(delivered)
+  let all_sent = list.all(at_risk, fn(one) { set.contains(sent, ref(one)) })
+
+  // Each rule withholds the whole pair, and the last page comes first because
+  // an earlier page cannot know what the later ones deliver.
+  case page, all_sent {
+    EarlierPage, True | EarlierPage, False | LastPage, False -> None
+    LastPage, True ->
+      case view.covers, view.number {
+        Some(covers), Some(number) -> Some(#(covers.seq, number))
+        None, _ | _, None -> None
+      }
   }
 }
 

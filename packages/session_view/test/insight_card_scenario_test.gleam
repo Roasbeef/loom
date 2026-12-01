@@ -55,7 +55,7 @@ fn model_line(
   cites: List(input.Cite),
   at: input.Position,
 ) -> input.Line {
-  input.Line(section, index, text, cites, at, input.Current)
+  input.Line(section, index, text, cites, at, input.Current, 0)
 }
 
 fn alice_said(
@@ -89,7 +89,7 @@ fn session(
   harness: state.Counts,
 ) -> input.Input {
   input.Input(
-    brief: Some(input.Written(1, None, lines)),
+    brief: Some(input.Written(1, 1, None, lines)),
     rows:,
     claims:,
     answers: [],
@@ -187,7 +187,7 @@ fn gateway_retries() -> card.Built {
       state.Counts(0, 0),
     )
 
-  card.build(one, reader(), Some(mark.Mark(150)))
+  card.build(one, reader(), mark.Marked(mark.Mark(150, 0)))
 }
 
 // gateway-retries: five cards are new, and the two open caveats are in the
@@ -272,7 +272,7 @@ fn btc_review() -> card.Built {
       state.Counts(0, 0),
     )
 
-  card.build(one, reader(), Some(mark.Mark(40)))
+  card.build(one, reader(), mark.Marked(mark.Mark(40, 0)))
 }
 
 // btc-review: four cards are new. Alice's request and the agent's choice are
@@ -322,7 +322,7 @@ fn index_repair() -> card.Built {
       state.Counts(12, 3),
     )
 
-  card.build(one, reader(), Some(mark.Mark(35)))
+  card.build(one, reader(), mark.Marked(mark.Mark(35, 0)))
 }
 
 // index-repair: the withheld blocker is the one new card, drawn first as "May
@@ -375,7 +375,7 @@ fn docs_pass() -> card.Built {
       state.Counts(0, 0),
     )
 
-  card.build(one, reader(), Some(mark.Mark(40)))
+  card.build(one, reader(), mark.Marked(mark.Mark(40, 0)))
 }
 
 // docs-pass: nothing is new, and the settled blocker is not called a blocker.
@@ -399,7 +399,7 @@ pub fn playground_has_no_cards_test() {
     card.build(
       input.Input(None, [], [], [], [], state.Counts(0, 0), []),
       reader(),
-      None,
+      mark.NoMark,
     )
 
   assert none.cards == []

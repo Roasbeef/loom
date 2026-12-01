@@ -40,6 +40,10 @@
 ////   brief line cites and the caller did not give. A card is never left out for
 ////   either.
 //// - `newer` is the facts newer than the brief that no card shows.
+//// - A line carries its `since`, which is `brief.line_since` over every fact the
+////   stored line cites, and the brief's number. A row carries neither: it is
+////   built from the facts, so only the position can make it new
+////   (protocol-change/135, section 8).
 ////
 //// ## What the caller must give
 ////
@@ -348,9 +352,9 @@ fn cite(derived: Derived) -> input.Cite {
   input.Cite(derived.fact.kind, openness)
 }
 
-/// A stored line with its section and its place in the section.
+/// A stored line with its section, its place in the section and its `since`.
 type Entry {
-  Entry(section: Section, index: Int, line: brief.Line)
+  Entry(section: Section, index: Int, line: brief.Line, since: Int)
 }
 
 /// The lines of a stored brief, as lines of the cards. Every line is checked: a
@@ -374,6 +378,7 @@ fn written_of(
       #(
         Some(input.Written(
           one.at,
+          one.number,
           brief.covers_to(one, stored.lineage),
           option.values(lines),
         )),
@@ -383,7 +388,9 @@ fn written_of(
   }
 }
 
-/// Every line of the stored brief with its section and its place in it.
+/// Every line of the stored brief with its section, its place in it and its
+/// `since`. `brief.line_since` is the only function that works the value out, so
+/// no line is made new by any other rule.
 fn entries_of(one: Brief) -> List(Entry) {
   [
     #(brief.Where, one.where),
@@ -394,7 +401,7 @@ fn entries_of(one: Brief) -> List(Entry) {
   ]
   |> list.flat_map(fn(section) {
     list.index_map(section.1, fn(line, position) {
-      Entry(section.0, position + 1, line)
+      Entry(section.0, position + 1, line, brief.line_since(one, line))
     })
   })
 }
@@ -426,6 +433,7 @@ fn line_of(entry: Entry, index: Index) -> Result(Option(input.Line), Failure) {
           list.map(present, cite),
           place,
           currency(entry.line, index),
+          entry.since,
         )),
       )
     }

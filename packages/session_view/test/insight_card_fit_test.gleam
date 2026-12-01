@@ -263,7 +263,7 @@ pub fn ties_and_counts_leave_in_a_fixed_order_test() {
     card.Dated(
       support.at(5),
       card.Unmarked,
-      card.LineCard(card.Status, 1, brief.Where, index, "x", input.Current),
+      card.LineCard(card.Status, 1, brief.Where, index, "x", input.Current, 0),
       [],
     )
   }

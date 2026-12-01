@@ -29,11 +29,11 @@ fn line(
   cites: List(input.Cite),
   seq: Int,
 ) -> input.Line {
-  input.Line(section, index, "text", cites, support.at(seq), input.Current)
+  input.Line(section, index, "text", cites, support.at(seq), input.Current, 0)
 }
 
 fn with_lines(lines: List(input.Line)) -> input.Input {
-  input.Input(..nothing(), brief: Some(input.Written(9, None, lines)))
+  input.Input(..nothing(), brief: Some(input.Written(9, 1, None, lines)))
 }
 
 fn kinds(built: card.Built) -> List(card.Kind) {
@@ -71,7 +71,7 @@ pub fn a_line_is_named_by_its_facts_or_its_section_test() {
         line(brief.Open, 3, [input.Cite(fact.Blocker, input.NotOpen)], 9),
       ]),
       support.reader(),
-      None,
+      mark.NoMark,
     )
 
   assert kinds(built)
@@ -100,7 +100,7 @@ pub fn a_settled_open_line_is_not_an_open_problem_test() {
         line(brief.Open, 1, [input.Cite(fact.Caveat, input.NotOpen)], 3),
       ]),
       support.reader(),
-      Some(mark.Mark(0)),
+      mark.Marked(mark.Mark(0, 0)),
     )
   let strip =
     open_now.of_fitted(fit.fit(
@@ -149,7 +149,7 @@ pub fn a_claim_and_an_agents_choice_are_separate_cards_test() {
         said(1, "p0", "Alice"),
       ]),
       support.reader(),
-      None,
+      mark.NoMark,
     )
 
   assert list.map(built.cards, card.group)
@@ -168,7 +168,7 @@ pub fn principals_decide_who_a_message_is_from_test() {
         said(3, "p8", "you"),
       ]),
       support.reader(),
-      None,
+      mark.NoMark,
     )
 
   assert list.map(built.cards, card.group)
@@ -190,7 +190,7 @@ pub fn the_same_name_gets_numbered_titles_test() {
         said(3, "p3", "Bea"),
       ]),
       support.reader(),
-      None,
+      mark.NoMark,
     )
   let titles =
     list.map(built.cards, card.group)
@@ -213,7 +213,7 @@ pub fn a_name_is_the_newest_name_test() {
     card.build(
       input.Input(..nothing(), claims: [late, early]),
       support.reader(),
-      None,
+      mark.NoMark,
     )
 
   assert list.map(built.cards, card.group)
@@ -238,10 +238,11 @@ pub fn text_compares_by_code_point_test() {
 pub fn no_mark_is_not_a_zero_count_test() {
   let one = input.Input(..nothing(), gaps: [input.Gap(1, 5, support.at(5))])
 
-  assert card.build(one, support.reader(), None).counts.new == card.NotMarked
-  assert card.build(one, support.reader(), Some(mark.Mark(5))).counts.new
+  assert card.build(one, support.reader(), mark.NoMark).counts.new
+    == card.NotMarked
+  assert card.build(one, support.reader(), mark.Marked(mark.Mark(5, 0))).counts.new
     == card.NewCards(0)
-  assert card.build(one, support.reader(), Some(mark.Mark(4))).counts.new
+  assert card.build(one, support.reader(), mark.Marked(mark.Mark(4, 0))).counts.new
     == card.NewCards(1)
 }
 
@@ -263,7 +264,7 @@ pub fn open_problems_stay_in_their_groups_when_not_new_test() {
         input.Gap(1, 2, support.at(2)),
       ]),
       support.reader(),
-      Some(mark.Mark(50)),
+      mark.Marked(mark.Mark(50, 0)),
     )
 
   assert list.map(built.cards, card.group)
@@ -277,7 +278,7 @@ pub fn open_problems_stay_in_their_groups_when_not_new_test() {
 // brief that wrote it.
 pub fn a_cards_identity_does_not_depend_on_other_cards_test() {
   let one = line(brief.Results, 2, [], 4)
-  let alone = card.build(with_lines([one]), support.reader(), None)
+  let alone = card.build(with_lines([one]), support.reader(), mark.NoMark)
   let crowded =
     card.build(
       with_lines([
@@ -286,7 +287,7 @@ pub fn a_cards_identity_does_not_depend_on_other_cards_test() {
         line(brief.Where, 1, [], 2),
       ]),
       support.reader(),
-      None,
+      mark.NoMark,
     )
   let find = fn(built: card.Built) {
     list.find(built.cards, fn(c) {
@@ -311,9 +312,9 @@ pub fn a_count_has_no_position_and_zero_makes_no_card_test() {
     card.build(
       input.Input(..nothing(), harness: state.Counts(12, 3)),
       support.reader(),
-      Some(mark.Mark(0)),
+      mark.Marked(mark.Mark(0, 0)),
     )
-  let none = card.build(nothing(), support.reader(), None)
+  let none = card.build(nothing(), support.reader(), mark.NoMark)
 
   assert list.map(some.cards, card.position) == [None, None]
   assert list.map(some.cards, card.is_new) == [False, False]
@@ -360,7 +361,7 @@ pub fn a_session_at_the_stored_limits_builds_test() {
       )
     })
   let one = input.Input(..nothing(), rows:, claims:)
-  let built = card.build(one, support.reader(), Some(mark.Mark(500)))
+  let built = card.build(one, support.reader(), mark.Marked(mark.Mark(500, 0)))
   let fitted =
     fit.fit(
       built.cards,

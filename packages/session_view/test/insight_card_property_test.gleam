@@ -5,7 +5,6 @@
 
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
 import gleam/string
 import insight_card_support as support
 import qcheck
@@ -101,11 +100,15 @@ pub fn age_follows_the_mark_test() {
           card.Tally(..), _ -> {
             assert !card.is_new(one)
           }
-          card.Dated(age:, position:, ..), None -> {
+          card.Dated(age:, position:, ..), mark.NoMark -> {
             assert age == card.Unmarked
             assert position.seq == want
           }
-          card.Dated(age:, position:, ..), Some(placed) -> {
+          card.Dated(age:, position:, ..), mark.Rewound -> {
+            assert age == card.Unmarked
+            assert position.seq == want
+          }
+          card.Dated(age:, position:, ..), mark.Marked(placed) -> {
             assert position.seq == want
             assert age
               == case want > placed.seq {
@@ -143,8 +146,8 @@ pub fn counts_equal_the_cards_they_count_test() {
 
       assert built.counts.new
         == case reader_mark {
-          None -> card.NotMarked
-          Some(placed) ->
+          mark.NoMark | mark.Rewound -> card.NotMarked
+          mark.Marked(placed) ->
             card.NewCards(list.count(dated, fn(e) { e.seq > placed.seq }))
         }
       assert built.counts.open_problem_cards == lines + rows
@@ -405,7 +408,8 @@ pub fn mark_boundary_test() {
     qcheck.tuple2(qcheck.bounded_int(0, 50), qcheck.bounded_int(0, 50)),
     fn(drawn) {
       let #(seq, at_mark) = drawn
-      let age = card.age_of(support.at(seq), Some(mark.Mark(at_mark)))
+      let age =
+        card.age(mark.Marked(mark.Mark(at_mark, 0)), card.OnlyPosition(seq))
 
       assert age
         == case seq > at_mark {

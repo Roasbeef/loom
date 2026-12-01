@@ -8,13 +8,13 @@
 
 import gleam/int
 import gleam/list
-import gleam/option.{type Option, None, Some}
+import gleam/option.{None, Some}
 import gleam/string
 import qcheck
 import session_view/insight/brief
 import session_view/insight/fact
 import session_view/insight/input.{type Input}
-import session_view/insight/mark.{type Mark}
+import session_view/insight/mark.{type Place}
 import session_view/insight/state
 
 /// The reader's principal id in generated sessions.
@@ -57,11 +57,11 @@ pub fn items_generator() -> qcheck.Generator(List(Item)) {
 }
 
 /// A generator of marks: none, or a sequence from 0 to 200.
-pub fn mark_generator() -> qcheck.Generator(Option(Mark)) {
+pub fn mark_generator() -> qcheck.Generator(Place) {
   qcheck.map(qcheck.bounded_int(-1, 200), fn(n) {
     case n < 0 {
-      True -> None
-      False -> Some(mark.Mark(n))
+      True -> mark.NoMark
+      False -> mark.Marked(mark.Mark(n, 0))
     }
   })
 }
@@ -140,7 +140,7 @@ pub fn input_of(items: List(Item)) -> Input {
       }
     })
   let brief = case has_brief(items) {
-    True -> Some(input.Written(brief_at, None, lines))
+    True -> Some(input.Written(brief_at, 1, None, lines))
     False -> None
   }
 
@@ -163,6 +163,7 @@ fn line(i: Int, item: Item) -> input.Line {
     cites_of(item),
     at(seq_of(i, item)),
     input.Current,
+    0,
   )
 }
 

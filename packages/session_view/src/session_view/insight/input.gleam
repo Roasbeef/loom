@@ -76,6 +76,13 @@ pub type Line {
     /// The newest of the cited facts' positions (`assemble.fact_place`).
     place: Position,
     currency: Currency,
+    /// The largest `since` among the facts the line cites, from
+    /// `brief.line_since`. It is above a reader's marked brief number exactly
+    /// when the line uses a fact the marked brief did not cite, one that left
+    /// and came back, or one whose standing changed. Only a line the model wrote
+    /// has one: a `Row` is built from the facts, cites no line, and has no field
+    /// for it, so no open row can be made new by a brief number.
+    since: Int,
   )
 }
 
@@ -85,6 +92,10 @@ pub type Written {
     /// When it was written, in Unix milliseconds. It names the brief, so a mark
     /// on a line stays with the brief that was marked.
     at: Int,
+    /// The brief's number (`Brief.number`), which the daemon stores with the
+    /// brief and which a reader's mark names. Every line's `since` is at most
+    /// this number.
+    number: Int,
     /// The point it covers, or nothing when that record is off the lineage.
     covers: Option(Covers),
     lines: List(Line),
@@ -110,7 +121,8 @@ pub type Settlement {
 }
 
 /// An open blocker or caveat that no line under "Open or untested" stands in
-/// for.
+/// for. It is built from the facts and cites no line, so it has no `since` and
+/// no brief number, and it is new by its position alone (`mark.is_new_by_position`).
 pub type Row {
   Row(
     /// The fact's number.
