@@ -10,17 +10,29 @@
 ////
 //// ## Flow
 ////
-//// `text` → `without_keys` → `secrets` → `addresses`
+//// `text` → `without_keys` → `without_banners` → `line_rules` → `secrets` →
+//// `addresses`, and `bounded` for a long text
 ////
-//// 1. `without_keys` replaces a whole PEM private-key block.
-//// 2. `secrets` splits the text into credential-alphabet tokens and gaps and
+//// 1. `without_keys` replaces a whole PEM private-key block, and
+////    `without_banners` the lines between a `BEGIN ... SEED` banner and its
+////    `END`. Both read the whole text, so no cut can start between the lines.
+//// 2. `line_rules` reads line by line: the lines after a seed label until a
+////    blank line, a netrc password, and a line of twelve to twenty-four short
+////    lowercase words.
+//// 3. `secrets` splits the text into credential-alphabet tokens and gaps and
 ////    masks tokens that look like credentials, or that follow a credential
-////    word such as `password=`.
-////    Once a credential's value starts, all of it is masked to its own end
-////    (see `secrets`), whatever its length or punctuation. The userinfo of a
-////    URL is masked before the email rule runs.
-//// 3. `addresses` masks email addresses, private IPv4 addresses and private
+////    word such as `password=`. Once a credential's value starts, all of it is
+////    masked to its own end, whatever its length or punctuation. The userinfo
+////    of a URL is masked first. A table, an element, a registry login, a
+////    sentence such as "the password is x" and a pointer
+////    name that ends in "_env" each have their own reading.
+//// 4. `addresses` masks email addresses, private IPv4 addresses and private
 ////    host names in a second pass over address-shaped tokens.
+//// 5. `bounded` does steps 1 and 2 on the whole text, then cuts it to a head
+////    and a tail and does steps 3 and 4 on each. A text of up to 96 KiB is not
+////    cut. The head ends at a line boundary and is masked as a text that ends
+////    at the cut, so a quote whose closing mark was cut away is masked; the tail
+////    starts at a line that is not indented.
 ////
 //// The module is pure and portable. It is a conservative copy of the idea in
 //// `telemetry/field.scrub_text`, which is not portable and does not mask
@@ -29,6 +41,7 @@
 //// facts the pipeline exists to keep. A 40-character hexadecimal token is a
 //// git commit and is kept for the same reason.
 
+import gleam/bit_array
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -48,6 +61,31 @@ pub type Policy {
 
 /// A policy that masks only the built-in shapes.
 pub const default = Policy(hosts: [], home: None)
+
+/// A policy that also masks the given private host labels. Callers build a
+/// policy from `default` with these functions and never with the constructor,
+/// so a field added to `Policy` later (the exact values of secrets that are
+/// known, say) breaks none of them.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert mask.with_hosts(mask.default, ["gilgamesh"]).hosts == ["gilgamesh"]
+/// ```
+pub fn with_hosts(policy: Policy, hosts: List(String)) -> Policy {
+  Policy(..policy, hosts:)
+}
+
+/// A policy that also replaces the given home directory with `~`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert mask.with_home(mask.default, "/Users/me").home == Some("/Users/me")
+/// ```
+pub fn with_home(policy: Policy, home: String) -> Policy {
+  Policy(..policy, home: Some(home))
+}
 
 /// The replacement for a secret-shaped string.
 pub const secret_marker = "[secret]"
@@ -86,6 +124,22 @@ pub fn text(policy: Policy, text: String) -> String {
   text
   |> at_home(policy.home)
   |> without_keys
+  |> without_banners
+  |> finish(policy)
+}
+
+/// The passes that read a text line by line and token by token, after the
+/// whole-text passes that replace key blocks and seed banners.
+fn finish(text: String, policy: Policy) -> String {
+  text
+  |> line_rules
+  |> tokens_pass(policy)
+}
+
+/// The passes that read one segment at a time: credential words and values, and
+/// then addresses.
+fn tokens_pass(text: String, policy: Policy) -> String {
+  text
   |> secrets
   |> addresses(policy.hosts)
 }
@@ -201,6 +255,11 @@ type Class {
 
   // The scheme word `Bearer`.
   Scheme
+
+  // A hard or soft word that ends in `_env`, `_file`, `_name`, `_path` or
+  // `_var`. It says where a secret is kept and does not hold it, so its value
+  // is kept unless it is secret-shaped itself.
+  Pointer
 }
 
 // Where an unquoted value stops.
@@ -217,6 +276,12 @@ type Ends {
 
 // The state a line starts in.
 const line_start = Ctx(Leading, 0, Expecting)
+
+// The grapheme that `bounded` puts after a head it cut, which stands for the
+// text that was left out. A quoted value that reaches it is masked, because its
+// closing quote may be past the cut. It never shows: it is removed from the
+// output, or masked with the value that reached it.
+const cut_mark = "\u{1}"
 
 /// The longest stretch of a line searched for a closing quote. A longer one is
 /// masked to the limit, which keeps the scan linear.
@@ -373,8 +438,28 @@ fn scan(chars: List(String), out: List(String), ctx: Ctx) -> List(String) {
 
           scan(remaining, [shown, ..out], after_word(word, after, ctx))
         }
-        False -> scan(rest, [first, ..out], after_glyph(first, ctx))
+        False -> glyph(first, rest, out, ctx)
       }
+  }
+}
+
+/// A grapheme that is not part of a word: copied, unless it opens an element
+/// that a credential word names.
+fn glyph(
+  first: String,
+  rest: List(String),
+  out: List(String),
+  ctx: Ctx,
+) -> List(String) {
+  // Only `<` can open an element.
+  case first {
+    "<" ->
+      case element_of(rest) {
+        Some(#(shown, remaining)) ->
+          scan(remaining, [shown, ..out], Ctx(Later, ctx.indent, ctx.program))
+        None -> scan(rest, [first, ..out], after_glyph(first, ctx))
+      }
+    _ -> scan(rest, [first, ..out], after_glyph(first, ctx))
   }
 }
 
@@ -399,6 +484,7 @@ fn after_word(word: String, after: List(String), ctx: Ctx) -> Ctx {
   case ctx.place, word, after {
     Leading, "-", [" ", ..] -> ctx
     Leading, "export", [" ", ..] -> ctx
+    _, "login", _ -> Ctx(Later, ctx.indent, logging_in(ctx.program))
     _, _, _ ->
       Ctx(Later, ctx.indent, case ctx.program {
         Expecting -> Running(string.lowercase(word))
@@ -449,6 +535,26 @@ fn read_word(
 
 /// How a word that names a credential reads, or nothing.
 fn class_of(word: String, lower: String) -> Option(Class) {
+  // A name that points at where a secret is kept does not hold one.
+  case base_class(word, lower), is_pointer_name(lower) {
+    Some(Hard), True | Some(Soft), True -> Some(Pointer)
+    found, _ -> found
+  }
+}
+
+// Name endings that say a word points at a secret and is not one.
+const pointer_endings = [
+  "_env", "_name", "_file", "_path", "_var", "-env", "-name", "-file", "-path",
+  "-var",
+]
+
+/// Whether a name ends the way a pointer to a secret does.
+fn is_pointer_name(lower: String) -> Bool {
+  list.any(pointer_endings, string.ends_with(lower, _))
+}
+
+/// The class a word has before its ending is read.
+fn base_class(word: String, lower: String) -> Option(Class) {
   let has = fn(part) { string.contains(lower, part) }
 
   // The first class that fits wins, strongest first.
@@ -484,7 +590,7 @@ fn flag_value(
   after: List(String),
   ctx: Ctx,
 ) -> Option(#(String, List(String))) {
-  case string.starts_with(lower, "-"), string.starts_with(lower, "--no-") {
+  case string.starts_with(lower, "-"), takes_no_value(lower) {
     False, _ -> None
     True, True -> Some(#(word, after))
     True, False ->
@@ -500,8 +606,45 @@ fn flag_value(
   }
 }
 
-/// `-pSECRET`, attached, for the clients that take a password that way.
+/// `-pSECRET`, attached, for the clients that take a password that way, and
+/// `-p SECRET` for `sshpass` and a registry `login`.
 fn short_flag(
+  lower: String,
+  after: List(String),
+  ctx: Ctx,
+) -> Option(#(String, List(String))) {
+  // A bare `-p` takes the next word only for the commands that mean a password.
+  case lower, takes_spaced_password(ctx.program) {
+    "-p", True -> spaced_password(after)
+    _, _ -> attached_password(lower, after, ctx)
+  }
+}
+
+/// The value after a `-p` that stands apart from it.
+fn spaced_password(after: List(String)) -> Option(#(String, List(String))) {
+  // The value follows spaces, or an `=`, and may be quoted.
+  case flag_start(after) {
+    None -> None
+    Some(#(gap, rest)) ->
+      case take_value(rest, Shell) {
+        Some(value) -> Some(#("-p" <> gap <> masked(value), value.remaining))
+        None -> None
+      }
+  }
+}
+
+/// Whether `-p` is a password for the command being read: `sshpass`, and a
+/// registry client's `login`.
+fn takes_spaced_password(program: Program) -> Bool {
+  case program {
+    Running("sshpass") -> True
+    Running(name) -> string.ends_with(name, " login")
+    Expecting -> False
+  }
+}
+
+/// `-pSECRET`, attached.
+fn attached_password(
   lower: String,
   after: List(String),
   ctx: Ctx,
@@ -616,12 +759,13 @@ fn keyed(
   // A scheme word takes its own rule, and the other classes look for a separator.
   case class {
     Scheme -> bearer(word, after)
-    Hard | Soft | Header -> {
+    Hard | Soft | Header | Pointer -> {
       let #(skipped, rest) = skip_while(after, key_tail)
 
-      // Without a separator the word is not a key and stays as it was.
+      // Without a separator the word is a key only in a sentence that says what
+      // it is, and otherwise it stays as it was.
       case separator(rest) {
-        None -> #(word, after)
+        None -> without_separator(word, class, after)
         Some(#(sep, more)) ->
           valued(
             word,
@@ -634,6 +778,20 @@ fn keyed(
           )
       }
     }
+  }
+}
+
+/// A credential word with no separator after it: a hard word may still stand in
+/// a sentence such as `the password is hunter2`.
+fn without_separator(
+  word: String,
+  class: Class,
+  after: List(String),
+) -> #(String, List(String)) {
+  // Only a hard word reads a sentence.
+  case class {
+    Hard -> prose(word, after)
+    Soft | Header | Scheme | Pointer -> #(word, after)
   }
 }
 
@@ -652,13 +810,20 @@ fn bearer(word: String, after: List(String)) -> #(String, List(String)) {
 /// What may stand between a key and its separator: the key's closing quote,
 /// escaped or not, and spaces.
 fn key_tail(grapheme: String) -> Bool {
-  grapheme == "\"" || grapheme == "'" || grapheme == "\\" || space(grapheme)
+  grapheme == "\""
+  || grapheme == "'"
+  || grapheme == "\\"
+  || grapheme == "]"
+  || space(grapheme)
 }
 
 /// The separator that opens a value: `:=`, `=>`, `=` or `:`. A `::` is a path.
 fn separator(rest: List(String)) -> Option(#(String, List(String))) {
   case rest {
     [":", ":", ..] -> None
+
+    // `==` and `=~` compare, and never open a value.
+    ["=", "=", ..] | ["=", "~", ..] -> None
     [":", "=", ..more] -> Some(#(":=", more))
     ["=", ">", ..more] -> Some(#("=>", more))
     ["=", ..more] -> Some(#("=", more))
@@ -742,15 +907,47 @@ fn plain(
     _, Later -> Shell
   }
 
+  // A table, object or list after a hard key keeps its shape and masks its
+  // strings. Any other value is read as a value.
+  case class, rest {
+    Hard, ["{", ..] | Hard, ["[", ..] -> structured(word, gap, rest)
+    _, _ -> plain_value(word, class, gap, rest, after, ends)
+  }
+}
+
+/// A scalar value after a credential word.
+fn plain_value(
+  word: String,
+  class: Class,
+  gap: String,
+  rest: List(String),
+  after: List(String),
+  ends: Ends,
+) -> #(String, List(String)) {
   // No value, or a value that is code, leaves the text as it was.
   case take_value(rest, ends) {
     None -> #(word, after)
     Some(value) ->
-      case keeps(class, value) {
+      case keeps(class, value) || declares_type(word, value) {
         True -> #(word, after)
         False -> #(word <> gap <> masked(value), value.remaining)
       }
   }
+}
+
+/// Whether a capitalized name is given a type name, as in `type Password =
+/// String`: a word that is written as a type and not as a variable.
+fn declares_type(word: String, value: Value) -> Bool {
+  // A word written with a capital that is not all capitals is written as a type.
+  let capitalized = case string.first(word) {
+    Ok(first) -> first != string.lowercase(first)
+    Error(Nil) -> False
+  }
+
+  capitalized
+  && word != string.uppercase(word)
+  && value.open == ""
+  && list.contains(type_names, value.text)
 }
 
 /// Whether a value is not a credential and stays as it is.
@@ -765,6 +962,7 @@ fn keeps(class: Class, value: Value) -> Bool {
         Hard -> !quoted && is_declared_type(value)
         Soft -> is_number(value.text) || is_code(value.text)
         Header | Scheme -> False
+        Pointer -> !secret_shaped(value.text)
       }
   }
 }
@@ -992,11 +1190,14 @@ fn until_quote(
         False -> until_quote(quote, rest, [escaped, "\\", ..taken], budget - 1)
       }
     [first, ..rest], _ ->
-      // The quote closes it, a line end means it never closed on this line.
-      case first == quote, line_end(first) {
-        True, _ -> Ok(#(string.concat(list.reverse(taken)), rest))
-        _, True -> Error(Nil)
-        _, _ -> until_quote(quote, rest, [first, ..taken], budget - 1)
+      // The quote closes it, a line end means it never closed on this line,
+      // and the end of a cut text is read as the end of the quote, since its
+      // closing quote may be in the part that was cut away.
+      case first == quote, line_end(first), first == cut_mark {
+        True, _, _ -> Ok(#(string.concat(list.reverse(taken)), rest))
+        _, True, _ -> Error(Nil)
+        _, _, True -> Ok(#(string.concat(list.reverse(taken)), chars))
+        _, _, _ -> until_quote(quote, rest, [first, ..taken], budget - 1)
       }
   }
 }
@@ -1013,15 +1214,17 @@ fn until_sequence(
     _, 0 -> Ok(#(string.concat(list.reverse(taken)), chars))
     [], _ -> Error(Nil)
     [first, ..rest], _ ->
-      // The closing sequence ends it, a line end means it never closed.
-      case starts_with(chars, closing), line_end(first) {
-        True, _ ->
+      // The closing sequence ends it, a line end means it never closed, and
+      // the end of a cut text is read as the end of the value.
+      case starts_with(chars, closing), line_end(first), first == cut_mark {
+        True, _, _ ->
           Ok(#(
             string.concat(list.reverse(taken)),
             list.drop(chars, list.length(closing)),
           ))
-        _, True -> Error(Nil)
-        _, _ -> until_sequence(closing, rest, [first, ..taken], budget - 1)
+        _, True, _ -> Error(Nil)
+        _, _, True -> Ok(#(string.concat(list.reverse(taken)), chars))
+        _, _, _ -> until_sequence(closing, rest, [first, ..taken], budget - 1)
       }
   }
 }
@@ -1309,4 +1512,785 @@ fn private_address(labels: List(String)) -> Bool {
       }
     _ -> False
   }
+}
+
+// ---------------------------------------------------------------------------
+// Registry logins, sentences, tables and elements
+// ---------------------------------------------------------------------------
+
+// Clients whose `login` reads `-p` as a password.
+const login_clients = ["docker", "podman", "helm", "oras", "buildah", "skopeo"]
+
+/// The program after the word `login`. A registry client that logs in reads a
+/// bare `-p` as a password, while `mkdir -p` and a port flag are not.
+fn logging_in(program: Program) -> Program {
+  case program {
+    Running(name) ->
+      case list.contains(login_clients, name) {
+        True -> Running(name <> " login")
+        False -> program
+      }
+    Expecting -> Running("login")
+  }
+}
+
+/// Whether a flag takes no value: `--no-...`, and `--password-stdin`, which
+/// reads the password from the input and leaves the next word alone.
+fn takes_no_value(lower: String) -> Bool {
+  string.starts_with(lower, "--no-") || string.ends_with(lower, "-stdin")
+}
+
+/// A hard word in a sentence: `the password is hunter2`. A few introducing
+/// words (`is`, `was`, `of`, `set to`, `changed to`, `is now`) lead to one
+/// token, which is masked when it holds a digit or a symbol or is quoted.
+/// `the password is wrong` is prose and stays.
+fn prose(word: String, after: List(String)) -> #(String, List(String)) {
+  let #(lead, rest) = lead_words(after, "", 0)
+
+  // Nothing introduced a value.
+  case lead {
+    "" -> #(word, after)
+    _ -> prose_value(word, lead, rest, after)
+  }
+}
+
+// The words that introduce the value in a sentence about a credential.
+const lead_list = [
+  "is", "was", "of", "set", "changed", "to", "now", "reset", "updated",
+]
+
+/// Up to three introducing words, each after a space, with the spaces between
+/// them, and the text that follows the last.
+fn lead_words(
+  chars: List(String),
+  taken: String,
+  count: Int,
+) -> #(String, List(String)) {
+  let #(spaces, rest) = skip_while(chars, space)
+  let #(next, more) = take_token(rest, [])
+  let leads = list.contains(lead_list, string.lowercase(next))
+
+  // A lead word needs a space before it, and at most three are read.
+  case spaces, leads && count < 3 {
+    [], _ | _, False -> #(taken, chars)
+    _, True ->
+      lead_words(more, taken <> string.concat(spaces) <> next, count + 1)
+  }
+}
+
+/// The one token of a sentence that follows its introducing words.
+fn prose_value(
+  word: String,
+  head: String,
+  rest: List(String),
+  after: List(String),
+) -> #(String, List(String)) {
+  let #(spaces, chars) = skip_while(rest, space)
+
+  // A quoted value is a value. Any other token is cut at white space, and the
+  // punctuation that ends the sentence stays outside it.
+  case spaces, chars {
+    [], _ | _, [] -> #(word, after)
+    _, ["\"", ..] | _, ["'", ..] ->
+      case take_value(chars, WhiteSpace) {
+        Some(value) -> #(
+          word <> head <> string.concat(spaces) <> masked(value),
+          value.remaining,
+        )
+        None -> #(word, after)
+      }
+    _, _ -> {
+      let #(token, remaining) = take_nonspace(chars)
+      let #(core, suffix) = peel_sentence_end(token)
+
+      // A token with a digit or a symbol is a value, and any other word is prose.
+      case worth_masking(core) {
+        True -> #(
+          word <> head <> string.concat(spaces) <> secret_marker <> suffix,
+          remaining,
+        )
+        False -> #(word, after)
+      }
+    }
+  }
+}
+
+/// The run of graphemes up to the next space or line end.
+fn take_nonspace(chars: List(String)) -> #(String, List(String)) {
+  let taken = list.take_while(chars, fn(g) { !space(g) && !line_end(g) })
+
+  #(string.concat(taken), list.drop(chars, list.length(taken)))
+}
+
+/// Splits the punctuation that ends a sentence off a token.
+fn peel_sentence_end(token: String) -> #(String, String) {
+  let ends = [".", ",", ";", ":", "!", "?", ")", "]", "}"]
+  let reversed = string.to_graphemes(token) |> list.reverse
+  let suffix = list.take_while(reversed, list.contains(ends, _))
+  let core = list.drop(reversed, list.length(suffix))
+
+  #(string.concat(list.reverse(core)), string.concat(list.reverse(suffix)))
+}
+
+/// Whether a token of a sentence is a value and not a word: it holds a digit
+/// or a symbol.
+fn worth_masking(token: String) -> Bool {
+  let graphemes = string.to_graphemes(token)
+
+  token != ""
+  && list.any(graphemes, fn(g) {
+    digit(g) || !{ letter(g) || g == "-" || g == "_" || g == "'" }
+  })
+}
+
+/// A table, object or list that follows a hard key. Its strings are masked and
+/// its shape is kept, so `{ value = "x" }` becomes `{ value = "[secret]" }`.
+fn structured(
+  word: String,
+  gap: String,
+  rest: List(String),
+) -> #(String, List(String)) {
+  let #(taken, remaining) =
+    take_structure(rest, 0, [], quote_search_limit, None)
+
+  #(word <> gap <> string.concat(mask_strings(taken)), remaining)
+}
+
+/// Takes a bracketed value to its closing bracket, reading quotes so that a
+/// bracket inside a string does not count. A value that never closes is taken
+/// to the search limit.
+fn take_structure(
+  chars: List(String),
+  depth: Int,
+  taken: List(String),
+  budget: Int,
+  quote: Option(String),
+) -> #(List(String), List(String)) {
+  // The walk ends with the text or the search limit, and otherwise reads one grapheme.
+  case chars, budget {
+    [], _ -> #(list.reverse(taken), [])
+    _, 0 -> #(list.reverse(taken), chars)
+    [first, ..rest], _ -> {
+      let taken = [first, ..taken]
+
+      // Inside a string only an escape and the closing quote count. Outside,
+      // brackets change the depth, and the last one closing it ends the value.
+      case quote, first {
+        Some(_), "\\" ->
+          case rest {
+            [escaped, ..more] ->
+              take_structure(more, depth, [escaped, ..taken], budget - 1, quote)
+            [] -> #(list.reverse(taken), [])
+          }
+        Some(open), _ if first == open ->
+          take_structure(rest, depth, taken, budget - 1, None)
+        Some(_), _ -> take_structure(rest, depth, taken, budget - 1, quote)
+        None, "\"" | None, "'" ->
+          take_structure(rest, depth, taken, budget - 1, Some(first))
+        None, "{" | None, "[" ->
+          take_structure(rest, depth + 1, taken, budget - 1, None)
+        None, "}" | None, "]" ->
+          case depth <= 1 {
+            True -> #(list.reverse(taken), rest)
+            False -> take_structure(rest, depth - 1, taken, budget - 1, None)
+          }
+        None, _ -> take_structure(rest, depth, taken, budget - 1, None)
+      }
+    }
+  }
+}
+
+// Which strings of a structure are masked.
+type Inside {
+  // Every string value that holds a letter or digit.
+  EveryString
+
+  // Only a string that is secret-shaped: the structure holds a `command`, whose
+  // strings name a program and its arguments.
+  SecretShapedOnly
+}
+
+/// Masks the string values of a structure.
+fn mask_strings(chars: List(String)) -> List(String) {
+  // A structure that holds a `command` names a program, so its strings are kept unless they are secret-shaped.
+  let inside = case string.contains(string.concat(chars), "command") {
+    True -> SecretShapedOnly
+    False -> EveryString
+  }
+
+  strings(chars, [], inside)
+}
+
+/// Copies a structure, masking each string value and keeping each key.
+fn strings(
+  chars: List(String),
+  out: List(String),
+  inside: Inside,
+) -> List(String) {
+  // The walk ends with the text, a quote opens a string, and any other grapheme is copied.
+  case chars {
+    [] -> list.reverse(out)
+    [quote, ..rest] if quote == "\"" || quote == "'" -> {
+      let #(content, closing, after) = string_body(quote, rest, [])
+
+      // A key stays as it is, and any other string is masked as its structure says.
+      let shown = case is_key(after) {
+        True -> content
+        False -> shown_string(content, inside)
+      }
+
+      strings(after, [closing, shown, quote, ..out], inside)
+    }
+    [first, ..rest] -> strings(rest, [first, ..out], inside)
+  }
+}
+
+/// The text of a string, its closing quote (empty when it never closed) and
+/// what follows.
+fn string_body(
+  quote: String,
+  chars: List(String),
+  taken: List(String),
+) -> #(String, String, List(String)) {
+  case chars {
+    [] -> #(string.concat(list.reverse(taken)), "", [])
+    ["\\", escaped, ..rest] ->
+      string_body(quote, rest, [escaped, "\\", ..taken])
+    [first, ..rest] ->
+      // The same quote closes the string.
+      case first == quote {
+        True -> #(string.concat(list.reverse(taken)), quote, rest)
+        False -> string_body(quote, rest, [first, ..taken])
+      }
+  }
+}
+
+/// Whether the string just read is a key: a `:` or `=` follows it.
+fn is_key(after: List(String)) -> Bool {
+  case skip_while(after, space).1 {
+    [":", ..] | ["=", ..] -> True
+    _ -> False
+  }
+}
+
+/// What a string value shows.
+fn shown_string(content: String, inside: Inside) -> String {
+  // Which strings are masked depends on whether the structure holds a command.
+  let hide = case inside {
+    EveryString -> has_alphanumeric(content)
+    SecretShapedOnly -> secret_shaped(content)
+  }
+
+  // A string that is masked is replaced by the marker.
+  case hide {
+    True -> secret_marker
+    False -> content
+  }
+}
+
+/// An element such as `<password>hunter2</password>`, named by a hard word. The
+/// tag stays and its text is masked. `chars` starts after the `<`.
+fn element_of(chars: List(String)) -> Option(#(String, List(String))) {
+  let #(name, after) = take_token(chars, [])
+
+  // The name must be a hard word and the tag must close with `>`.
+  case name, after {
+    "", _ -> None
+    _, [">", ..inside] ->
+      case class_of(name, string.lowercase(name)) {
+        Some(Hard) -> {
+          let #(content, remaining) =
+            until_markup(inside, [], quote_search_limit)
+
+          // Text with no letter or digit holds no secret, and other text is masked.
+          case has_alphanumeric(content) {
+            True -> Some(#("<" <> name <> ">" <> secret_marker, remaining))
+            False -> None
+          }
+        }
+        _ -> None
+      }
+    _, _ -> None
+  }
+}
+
+/// The text up to the next `<` or the end of the line.
+fn until_markup(
+  chars: List(String),
+  taken: List(String),
+  budget: Int,
+) -> #(String, List(String)) {
+  case chars, budget {
+    _, 0 -> #(string.concat(list.reverse(taken)), chars)
+    [], _ -> #(string.concat(list.reverse(taken)), [])
+    [first, ..rest], _ ->
+      // Markup or a line end ends the text.
+      case first == "<" || line_end(first) {
+        True -> #(string.concat(list.reverse(taken)), chars)
+        False -> until_markup(rest, [first, ..taken], budget - 1)
+      }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Seed phrases and netrc entries, read a line at a time
+// ---------------------------------------------------------------------------
+
+// Whether the lines that follow a seed label are being masked.
+type SeedState {
+  SeedOff
+  SeedList
+}
+
+// Whether the line is inside a netrc entry that began with `machine`.
+type Entry {
+  NoEntry
+  InEntry
+}
+
+// What the line walk remembers.
+type Rules {
+  Rules(seed: SeedState, entry: Entry)
+}
+
+// The labels that name a wallet seed.
+const seed_labels = [
+  "seed phrase", "seed words", "mnemonic", "recovery phrase", "cipher seed",
+  "aezeed", "backup phrase", "wallet seed",
+]
+
+// How a line stands to a seed label.
+type Label {
+  // A label, a separator and words: the words are masked and the lines that
+  // follow it are masked until a blank line.
+  Valued(prefix: String)
+
+  // A label with nothing after it, or only a separator: the lines that follow
+  // are masked.
+  Heading
+
+  // A label whose value is a single number, as in `mnemonic: 42`.
+  Counted
+
+  // No label.
+  NoLabel
+}
+
+/// Masks wallet seeds and netrc passwords, which are found by their lines and
+/// not by their words: the lines after a seed label until a blank line, the
+/// word after `password` in a netrc entry, and a line that is only twelve,
+/// fifteen, eighteen, twenty-one or twenty-four short lowercase words.
+fn line_rules(text: String) -> String {
+  let walked =
+    text
+    |> string.split("\n")
+    |> list.map_fold(Rules(SeedOff, NoEntry), line_step)
+
+  string.join(walked.1, "\n")
+}
+
+/// One line of the walk.
+fn line_step(rules: Rules, line: String) -> #(Rules, String) {
+  let blank = string.trim(line) == ""
+
+  // A blank line ends a seed list and a netrc entry. A list masks its lines.
+  case rules.seed, blank {
+    _, True -> #(Rules(SeedOff, NoEntry), line)
+    SeedList, False -> #(rules, secret_marker)
+    SeedOff, False -> read_line(rules, line)
+  }
+}
+
+/// A line outside a seed list: a label, a netrc word, a bare list of words or
+/// ordinary text.
+fn read_line(rules: Rules, line: String) -> #(Rules, String) {
+  // A label starts a list. Any other line may be a netrc entry or a bare list.
+  case seed_label(line) {
+    Valued(prefix:) -> #(
+      Rules(..rules, seed: SeedList),
+      prefix <> " " <> secret_marker,
+    )
+    Heading -> #(Rules(..rules, seed: SeedList), line)
+    Counted -> #(rules, line)
+    NoLabel -> {
+      let #(entry, noted) = netrc(rules.entry, line)
+
+      // A line that is only a seed phrase is masked whole.
+      case seed_run(noted) {
+        True -> #(Rules(..rules, entry:), secret_marker)
+        False -> #(Rules(..rules, entry:), noted)
+      }
+    }
+  }
+}
+
+/// How a line stands to the seed labels.
+fn seed_label(line: String) -> Label {
+  let lower = string.lowercase(line)
+
+  // The first label that fits decides, and a line with none is not a seed line.
+  case list.find_map(seed_labels, labelled(line, lower, _)) {
+    Ok(found) -> found
+    Error(Nil) -> NoLabel
+  }
+}
+
+/// How a line stands to one label.
+fn labelled(line: String, lower: String, label: String) -> Result(Label, Nil) {
+  // A label is found by its lower-case form in the line.
+  case string.split_once(lower, label) {
+    Error(Nil) -> Error(Nil)
+    Ok(#(before, _)) -> {
+      let end = string.length(before) + string.length(label)
+      let trimmed = string.trim_start(string.drop_start(line, end))
+
+      // Nothing after the label is a heading, a `:` or `=` opens a value, and
+      // any other word means the label is only part of a sentence.
+      case string.first(trimmed) {
+        Error(Nil) -> Ok(Heading)
+        Ok(separator) if separator == ":" || separator == "=" -> {
+          let value = string.trim(string.drop_start(trimmed, 1))
+
+          Ok(value_label(line, trimmed, value))
+        }
+        Ok(_) -> Error(Nil)
+      }
+    }
+  }
+}
+
+/// The label of a line whose label is followed by a separator and `value`.
+fn value_label(line: String, trimmed: String, value: String) -> Label {
+  // No value is a heading, a single number is not a seed, and anything else is
+  // masked from the separator on.
+  case value == "", is_number(value) {
+    True, _ -> Heading
+    _, True -> Counted
+    _, _ ->
+      Valued(prefix: string.slice(
+        line,
+        0,
+        string.length(line) - string.length(trimmed) + 1,
+      ))
+  }
+}
+
+// Whether the next word of a netrc line is the password.
+type Pending {
+  Nothing
+  MaskNext
+}
+
+// What the netrc walk over one line carries.
+type NetrcFold {
+  NetrcFold(entry: Entry, pending: Pending, out: List(String))
+}
+
+/// Masks the word after `password` in a netrc entry: a line that holds
+/// `machine` before it, or a line of an entry that an earlier line began.
+fn netrc(entry: Entry, line: String) -> #(Entry, String) {
+  let words = string.split(line, " ")
+
+  // A line with none of the netrc words is left as it is.
+  case list.any(words, fn(word) { word == "machine" || word == "password" }) {
+    False -> #(entry, line)
+    True -> {
+      let done =
+        list.fold(
+          words,
+          NetrcFold(entry:, pending: Nothing, out: []),
+          netrc_word,
+        )
+
+      #(done.entry, string.join(list.reverse(done.out), " "))
+    }
+  }
+}
+
+/// One word of a netrc line.
+fn netrc_word(fold: NetrcFold, word: String) -> NetrcFold {
+  // The word after `password` is masked. `machine` opens an entry, and
+  // `password` inside one marks the next word.
+  case fold.pending, word, fold.entry {
+    MaskNext, "", _ -> NetrcFold(..fold, out: [word, ..fold.out])
+    MaskNext, _, _ ->
+      NetrcFold(..fold, pending: Nothing, out: [secret_marker, ..fold.out])
+    Nothing, "machine", _ ->
+      NetrcFold(..fold, entry: InEntry, out: [word, ..fold.out])
+    Nothing, "password", InEntry ->
+      NetrcFold(..fold, pending: MaskNext, out: [word, ..fold.out])
+    Nothing, _, _ -> NetrcFold(..fold, out: [word, ..fold.out])
+  }
+}
+
+/// Whether a line is only twelve, fifteen, eighteen, twenty-one or twenty-four
+/// lowercase words of three to eight letters, with nothing else but list
+/// numbers. That is the shape of a BIP-39 phrase, and it is also the shape of
+/// a line of lowercase prose with no capital and no punctuation.
+fn seed_run(line: String) -> Bool {
+  let tokens =
+    string.split(string.trim(line), " ")
+    |> list.filter(fn(token) { token != "" })
+  let words = list.filter(tokens, fn(token) { !list_number(token) })
+
+  string.length(line) <= 400
+  && list.contains([12, 15, 18, 21, 24], list.length(words))
+  && list.all(words, seed_word)
+  && list.length(tokens) - list.length(words) <= list.length(words)
+}
+
+/// A list number such as `7.`, `7)` or `07:`.
+fn list_number(token: String) -> Bool {
+  // A list number may end in a dot, a parenthesis or a colon.
+  let bare = case string.last(token) {
+    Ok(".") | Ok(")") | Ok(":") -> string.drop_end(token, 1)
+    _ -> token
+  }
+
+  is_number(bare) && string.length(bare) <= 3
+}
+
+/// A word of three to eight lowercase ASCII letters.
+fn seed_word(word: String) -> Bool {
+  let size = string.length(word)
+
+  size >= 3
+  && size <= 8
+  && list.all(string.to_graphemes(word), fn(g) {
+    string.contains("abcdefghijklmnopqrstuvwxyz", g)
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Seed banners, and the bounded form for long texts
+// ---------------------------------------------------------------------------
+
+// Whether the lines of a seed banner are being masked.
+type Banner {
+  BannerOff
+  BannerOn
+}
+
+/// Masks every line between a `BEGIN ... SEED` banner and its `END ... SEED`
+/// banner, the form `lncli create` prints a cipher seed in. It reads the whole
+/// text, like `without_keys`, so that a cut cannot start between the banners.
+fn without_banners(text: String) -> String {
+  // Most texts hold no banner.
+  case string.contains(text, "BEGIN") && string.contains(text, "SEED") {
+    False -> text
+    True -> {
+      let walked =
+        text
+        |> string.split("\n")
+        |> list.map_fold(BannerOff, banner_line)
+
+      string.join(walked.1, "\n")
+    }
+  }
+}
+
+/// One line of the banner walk.
+fn banner_line(state: Banner, line: String) -> #(Banner, String) {
+  let banner = string.contains(line, "SEED") && string.contains(line, "---")
+  let begins = banner && string.contains(line, "BEGIN")
+  let ends = banner && string.contains(line, "END")
+
+  // A banner line opens or closes the masked stretch, and a line between them
+  // is masked.
+  case state, begins, ends {
+    BannerOn, _, True -> #(BannerOff, line)
+    BannerOn, _, False -> #(BannerOn, secret_marker)
+    BannerOff, True, _ -> #(BannerOn, line)
+    BannerOff, False, _ -> #(BannerOff, line)
+  }
+}
+
+/// The sizes the bounded form works with.
+pub type Bounds {
+  Bounds(
+    /// A text of at most this many bytes is masked whole.
+    whole_bytes: Int,
+    /// How much more than the shown part of the head and the tail is masked.
+    margin: Int,
+  )
+}
+
+/// The bounds `bounded` uses: texts to 96 KiB are masked whole, and a longer
+/// one is masked as a head and a tail with 16 KiB beyond what is shown.
+pub const default_bounds = Bounds(whole_bytes: 98_304, margin: 16_384)
+
+/// Where the cut of a long text starts. Nothing a reader sees starts with a
+/// quote that was closed in the part that is left out, because the text is
+/// masked as a text that ends where the cut does.
+pub const omitted_marker_start = "[… "
+
+/// Masks a long text without reading all of it, for a request that will show
+/// only `head_chars` of its start and `tail_chars` of its end. A text that is
+/// not long is masked whole, as `text` does. A long text is cut at a line
+/// boundary for its head and at a blank line for its tail, each masked on its
+/// own, and a marker says how much was left out. Whole-text passes (key blocks
+/// and seed banners) run before the cut, so no part of one can start a segment.
+/// A value whose closing quote lies beyond the cut is masked to the cut.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert mask.bounded(mask.default, "key sk-abcdefghijklmnopqrstuvwx ok", 10, 10)
+///   == "key [secret] ok"
+/// ```
+pub fn bounded(
+  policy: Policy,
+  whole: String,
+  head_chars: Int,
+  tail_chars: Int,
+) -> String {
+  bounded_with(policy, whole, head_chars, tail_chars, default_bounds)
+}
+
+/// `bounded` with its sizes given, so a test can use small ones.
+pub fn bounded_with(
+  policy: Policy,
+  whole: String,
+  head_chars: Int,
+  tail_chars: Int,
+  bounds: Bounds,
+) -> String {
+  // A short text is masked whole. A long one has the passes that need the whole
+  // text run first, and is cut only if it is still long.
+  case byte_size(whole) <= bounds.whole_bytes {
+    True -> text(policy, whole)
+    False -> {
+      let prepared =
+        whole
+        |> at_home(policy.home)
+        |> without_keys
+        |> without_banners
+        |> line_rules
+      let head_bytes = head_chars + bounds.margin
+      let tail_bytes = tail_chars + bounds.margin
+
+      // A text short enough to read whole is masked whole, and a longer one is cut.
+      case
+        byte_size(prepared) <= bounds.whole_bytes
+        || head_bytes + tail_bytes >= byte_size(prepared)
+      {
+        True -> tokens_pass(prepared, policy)
+        False -> cut_and_mask(policy, prepared, head_bytes, tail_bytes)
+      }
+    }
+  }
+}
+
+/// The size of a text in bytes.
+fn byte_size(text: String) -> Int {
+  bit_array.byte_size(bit_array.from_string(text))
+}
+
+/// A head cut short, masked as a text that ends at the cut.
+fn finish_head(head: String, policy: Policy) -> String {
+  let masked = tokens_pass(head <> cut_mark, policy)
+
+  // The mark is dropped from the end of the output, if it is still there.
+  case string.ends_with(masked, cut_mark) {
+    True -> string.drop_end(masked, 1)
+    False -> masked
+  }
+}
+
+/// Masks the head and the tail of a prepared text and joins them with a marker.
+fn cut_and_mask(
+  policy: Policy,
+  prepared: String,
+  head_bytes: Int,
+  tail_bytes: Int,
+) -> String {
+  let bits = bit_array.from_string(prepared)
+  let size = bit_array.byte_size(bits)
+  let head = head_segment(prefix_of(bits, head_bytes, 4))
+  let tail = tail_segment(suffix_of(bits, size, tail_bytes, 4))
+  let omitted = size - byte_size(head) - byte_size(tail)
+  let marker =
+    "\n"
+    <> omitted_marker_start
+    <> int.to_string(omitted)
+    <> " characters left out …]\n"
+
+  // With no tail that starts a paragraph, only the head is kept.
+  case tail {
+    "" -> finish_head(head, policy) <> marker
+    _ -> finish_head(head, policy) <> marker <> tokens_pass(tail, policy)
+  }
+}
+
+/// The first `count` bytes as text, shortened until they end on a character.
+fn prefix_of(bits: BitArray, count: Int, tries: Int) -> String {
+  case bit_array.slice(bits, 0, count), tries {
+    Ok(part), _ ->
+      case bit_array.to_string(part) {
+        Ok(found) -> found
+        Error(Nil) -> prefix_of(bits, count - 1, tries - 1)
+      }
+    Error(Nil), _ -> ""
+  }
+}
+
+/// The last `count` bytes as text, shortened until they start on a character.
+fn suffix_of(bits: BitArray, size: Int, count: Int, tries: Int) -> String {
+  case bit_array.slice(bits, size - count, count), tries {
+    Ok(part), _ ->
+      case bit_array.to_string(part) {
+        Ok(found) -> found
+        Error(Nil) -> suffix_of(bits, size, count - 1, tries - 1)
+      }
+    Error(Nil), _ -> ""
+  }
+}
+
+/// A head cut at the last line boundary, or at the last space when its last
+/// line is long or it has one line. The part after the boundary is dropped, so
+/// no word and no line is cut in two.
+fn head_segment(head: String) -> String {
+  let lines = string.split(head, "\n")
+
+  // The last line is partial. It is dropped when it is short and there are
+  // lines before it.
+  case list.reverse(lines) {
+    [partial, ..earlier] ->
+      case earlier == [] || string.length(partial) >= 4096 {
+        False -> string.join(list.reverse(earlier), "\n")
+        True -> without_last_word(head)
+      }
+    [] -> ""
+  }
+}
+
+/// The text without its last space-separated word, when it has more than one.
+fn without_last_word(text: String) -> String {
+  case list.reverse(string.split(text, " ")) {
+    [_, ..earlier] if earlier != [] -> string.join(list.reverse(earlier), " ")
+    _ -> text
+  }
+}
+
+/// A tail that starts at the first line that is not blank and not indented, or
+/// nothing. The first line of the segment is partial and never starts it. The
+/// seed lists and netrc entries were masked before the cut, and a block scalar
+/// or a value on a deeper line is indented, so none of them continues into the
+/// tail.
+fn tail_segment(tail: String) -> String {
+  case string.split(tail, "\n") {
+    [_, ..lines] ->
+      case list.drop_while(lines, indented_or_blank) {
+        [] -> ""
+        found -> string.join(found, "\n")
+      }
+    [] -> ""
+  }
+}
+
+/// Whether a line is blank or starts with a space or a tab.
+fn indented_or_blank(line: String) -> Bool {
+  string.trim(line) == ""
+  || string.starts_with(line, " ")
+  || string.starts_with(line, "\t")
 }

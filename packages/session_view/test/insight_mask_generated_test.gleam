@@ -150,6 +150,42 @@ pub fn no_part_of_a_secret_survives_any_separator_quote_or_line_shape_test() {
   })
 }
 
+/// Shapes of the classes read through the whole text pass. `SECRET` is where the
+/// generated secret goes.
+const class_shapes = [
+  "<password>SECRET</password>", "os.environ[\"DB_PASSWORD\"] = \"SECRET\"",
+  "os.environ['DB_PASSWORD']='SECRET'", "JEV_API_KEY = { value = \"SECRET\" }",
+  "{\"password\": {\"a\": \"SECRET\", \"n\": 5}}",
+  "{\"password\": [\"SECRET\", \"other\"]}", "sshpass -p 'SECRET' ssh host",
+  "sshpass -p SECRET ssh host", "docker login -u bob -p SECRET reg.test",
+  "podman login -p 'SECRET' reg.test", "helm registry login -p SECRET r.io",
+  "machine h.test login bob password SECRET",
+  "machine h.test\n  login bob\n  password SECRET\n  account x",
+  "seed phrase: SECRET", "Mnemonic:\nSECRET\nSECRET\n\nafter",
+  "The password is 7SECRET.", "the password was changed to 7SECRET",
+  "---------------BEGIN LND CIPHER SEED---------------\nSECRET\n---------------END LND CIPHER SEED---------------",
+  "-----BEGIN PGP PRIVATE KEY BLOCK-----\nSECRET\n-----END PGP PRIVATE KEY BLOCK-----",
+]
+
+pub fn no_part_of_a_secret_survives_any_new_class_through_the_whole_pass_test() {
+  let config =
+    qcheck.default_config()
+    |> qcheck.with_test_count(1500)
+    |> qcheck.with_seed(qcheck.seed(sweep_seed + 2))
+  let generator = qcheck.tuple2(qcheck.bounded_int(0, 100), secret(False, True))
+
+  qcheck.run(config, generator, fn(drawn) {
+    let #(which, value) = drawn
+    let shape = pick(class_shapes, which)
+    let text = string.replace(shape, "SECRET", value)
+    let got = mask.text(mask.default, text)
+
+    list.each(windows(value), fn(window) {
+      assert !string.contains(got, window)
+    })
+  })
+}
+
 const words = [
   "alpha", "beta", "total", "count", "lexer", "parser", "next", "value", "index",
   "limit", "cursor", "buffer",

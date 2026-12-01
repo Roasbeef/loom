@@ -3,7 +3,6 @@
 
 import core/json
 import gleam/list
-import gleam/option.{Some}
 import gleam/string
 import qcheck
 import session_view/insight/mask
@@ -167,7 +166,10 @@ pub fn private_addresses_and_names_are_masked_test() {
 }
 
 pub fn policy_names_and_home_are_masked_test() {
-  let policy = mask.Policy(hosts: ["Gilgamesh"], home: Some("/Users/someone"))
+  let policy =
+    mask.default
+    |> mask.with_hosts(["Gilgamesh"])
+    |> mask.with_home("/Users/someone")
 
   assert mask.text(policy, "on gilgamesh.local and gilgamesh")
     == "on [host] and [host]"
