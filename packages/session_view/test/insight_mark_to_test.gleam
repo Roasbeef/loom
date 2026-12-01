@@ -189,6 +189,25 @@ pub fn a_view_of_an_older_brief_leaves_the_line_out_test() {
   assert list.map(card.at_risk(built), card.ref) == [card.ClaimRef(2)]
 }
 
+// No stored brief can hold a `since` above its own number, because
+// `brief.stamp` and the codec never allow one. The test keeps the code to the
+// upper bound `since <= b` in the formula of 135 all the same.
+pub fn a_since_above_the_views_number_is_not_at_risk_test() {
+  let built =
+    card.build(
+      support.input_of(
+        [support.Spec(support.LineKind, 5, 3)],
+        Some(2),
+        Some(20),
+      ),
+      support.reader(),
+      mark.Marked(mark.Mark(10, 1)),
+    )
+
+  assert card.at_risk(built) == []
+  assert card.mark_to(built, [], card.LastPage) == Some(#(20, 2))
+}
+
 // With no valid mark, protocol-change/135 as written makes every card at risk,
 // a count included. This is waiting for the owner, who has been asked whether a
 // count that was not sent should hold back the mark.

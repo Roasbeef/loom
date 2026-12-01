@@ -850,3 +850,28 @@ pub fn the_marking_histories_reach_older_views_and_hidden_lines_test() {
     )
     == #(True, True, True, True, True, True, True, True, True)
 }
+
+// Two devices. The first reads brief 1 into slot B. A record and a second brief
+// follow, the second device reads brief 2 into slot A and presses it, so the
+// mark is (11, 2). Then the first device presses slot B, which holds the older
+// view: that press is applied, adds nothing, and the newer mark stays.
+pub fn a_press_from_an_older_view_keeps_the_newer_mark_test() {
+  let steps = [
+    #(16, 0, 0, 0),
+    #(41, 0, 0, 0),
+    #(0, 1, 0, 1),
+    #(16, 0, 0, 0),
+    #(24, 0, 0, 0),
+    #(40, 0, 0, 0),
+    #(42, 0, 0, 0),
+  ]
+  let last =
+    list.fold(steps, start(), fn(world, step) {
+      let #(moved, _) = apply(world, step)
+
+      moved
+    })
+
+  assert run(steps) == Tally(7, 5, 0, 2, 0, 0, 2, 0, 0, 1)
+  assert last.place == mark.Marked(mark.Mark(11, 2))
+}
