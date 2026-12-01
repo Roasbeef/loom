@@ -1082,10 +1082,15 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   counted (`secrets_skipped`, `skipped`) and not matched. More than 128
   distinct values (`TooManyValues`), a value over 4,096 bytes (`ValueTooLong`)
   and values over 16,384 bytes together (`ValuesTooLong`) are refused with a
-  number and never a value. The total is checked twice, over the values as given
-  and then over the patterns they are matched as, before any form is written: a
-  value with whitespace around it is two patterns (without it and as it is), so
-  it counts about twice; text with no match is returned as it was.
+  number and never a value. The one total is over the distinct patterns the
+  values are matched as, checked before any form is written: a value with
+  whitespace around it is two patterns (without it and as it is, both kept
+  because the trimmed one alone leaves bits of the value at the end of a base64
+  text), a value and the same value with a newline share the trimmed one, and a
+  value that is not matched (too short, one repeated character, only whitespace)
+  has none and counts nothing. A `[secrets]` command's output loses one trailing
+  newline, so its value is normally one pattern. Text with no match is returned
+  as it was.
   **`mask.sending(hosts, home, values)` is the one function that makes the mask
   a request is built under**, a `mask.Sending`, and it returns `Error` when the
   values are refused, so there is no weaker mask to fall back on. `render.parts`,

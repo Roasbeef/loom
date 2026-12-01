@@ -12,9 +12,11 @@
 ////
 //// `build` → `forms` → `automaton` → `masked`
 ////
-//// 1. `build` refuses more than the bound on values, a value or all the values
-////    past their bounds in bytes, drops the values too short to match and counts
-////    them, and matches each value as it is and without the whitespace around it.
+//// 1. `build` refuses more than the bound on values and a value past its size,
+////    then the distinct patterns past their total in bytes. It drops the values
+////    that cannot match (too short, one repeated character, or only whitespace)
+////    and counts them, and matches each other value as it is and without the
+////    whitespace around it, a pattern shared by two values counting once.
 //// 2. `forms` lists the byte strings each value takes: raw, JSON-escaped,
 ////    percent-encoded and base64 at each of the three alignments, up to 25 of
 ////    them (raw 1, JSON 2, percent 4, base64 18).
@@ -67,9 +69,13 @@ pub const values_most = 128
 /// value of this size takes about 40 times its bytes in forms.
 pub const value_bytes_most = 4096
 
-/// The most bytes all the patterns may have together, and all the values. A
-/// pattern is what a value is matched as: a value with whitespace around it is
-/// two, without the whitespace and as it is, and so counts about twice. The
+/// The most bytes all the distinct patterns may have together. A pattern is what
+/// a value is matched as: a value with whitespace around it is two, without the
+/// whitespace and as it is, and a value and the same value with a newline share
+/// the trimmed one, which counts once. A `[secrets]` command's output loses one
+/// trailing newline before it gets here, so its value is one pattern unless two
+/// newlines or other whitespace remain, and the value of an environment variable
+/// is read as it is. A value that is not matched has no pattern. The
 /// automaton holds about 40 times as many bytes as the patterns (see `forms`),
 /// so this is what bounds the time and the memory of `build`, whatever the number
 /// of values. Measured again once the patterns were counted, with random values

@@ -1486,8 +1486,8 @@ For each value `v`:
 | Minimum length | a value under 8 UTF-8 bytes, or one repeated character, is not matched and is only counted (a number, never the value), so a one-character value cannot mask everything |
 | Forms | up to 25 for each value: raw (1); JSON-escaped (2: the form Loom's own encoder writes, and the one that writes `/` as `\/`); percent-encoded (4: both hex cases, a space as `%20` or as `+`); base64 (18: standard and URL-safe, **at each of the three byte alignments**, and for each the characters the value alone fixes, the same run to the end of the encoded text unpadded, and padded). Shell escaping, hex, HTML entities and others are **not** matched. Percent-encoding escapes every byte except letters, digits and `-._~`, so a value written with `/`, `+`, `=`, `:` or `@` left bare, as a URL path or query may, is **not** matched in that form. At a base64 edge, the characters that are partly the bytes outside the value are not removed: each edge leaves at most four bits of the value, eight in all, and never the whole of a character |
 | Whole values only | only a value that appears whole is matched. A value split across lines, or a password inside a longer secret such as a URL, is not matched (a limit); a non-secret value in `[tools] env` is masked everywhere it appears |
-| Whitespace | a value is matched without the whitespace around it, and as it is when that differs (a command's output usually ends in a newline that the secret does not) |
-| Bounds | at most 128 distinct values; a value of at most **4,096** bytes; **16,384** bytes for all the values together and also for all the patterns they are matched as (a value with whitespace around it is two patterns, without the whitespace and as it is, so it counts about twice; the patterns are counted before any form is written); over a text of at most 96 KiB (`default_bounds`, `mask.gleam:2129`). A count, a value or a total over its bound is a refusal that sends nothing (status `failed`, "too many configured secrets", "a configured secret is too long"), and the refusal carries a number and never a value. The matcher is one automaton whose size is about 40 times the bytes of the patterns, so the total bounds it: measured again with the patterns counted, with random values at the limit on Erlang (128 values of 63 bytes with a space on each side, 128 of 128 bytes, or 4 of 4,096) a build takes 0.20 to 0.26 s and leaves at most 39 MiB of heap in the building process (heap held when it returned, garbage included); earlier measurements, not repeated, were 0.6 to 0.75 s and about 64 MiB on Node; at 32 KiB it was 1.2 s and 111 MiB, and 128 values of 4,096 bytes would have been about 1.8 GB. 128 values of 64 bytes take 0.1 s and 18 MiB |
+| Whitespace | a value is matched without the whitespace around it, and as it is when that differs. A `[secrets]` command's output loses one trailing newline (`client/secrets.without_trailing_newline`: one `\n` or one `\r\n`), so a value has whitespace around it only when the output ended in two newlines, or has a space or a tab at either end, or is an environment variable's value that does. Both patterns are kept, because the trimmed one alone leaves the bits of the value that sit in the whitespace's characters at the end of base64 text (the value `abcdefghij` and a newline ends `...pago` in base64, padded `ago=`; the trimmed value's patterns end `...pag`, so a matcher with only that leaves the `o`). A value of only whitespace is not matched, and is counted as skipped |
+| Bounds | at most 128 distinct values; a value of at most **4,096** bytes; **16,384** bytes for all the distinct patterns the values are matched as (a value with whitespace around it is two patterns, and a value and the same value with a newline share the trimmed one, which counts once; a value that is not matched has no pattern and counts nothing; this is the one total, `ValuesTooLong` carries its bytes, and it is checked before any form is written or any automaton is built, after the count and the size of each value, which read one pass of the input; 128 values of 4,096 bytes are refused in 5 to 20 ms and under 1 MiB of heap on Erlang); over a text of at most 96 KiB (`default_bounds`, `mask.gleam:2129`). A count, a value or a total over its bound is a refusal that sends nothing (status `failed`, "too many configured secrets", "a configured secret is too long"), and the refusal carries a number and never a value. The matcher is one automaton whose size is about 40 times the bytes of the patterns, so the total bounds it: measured again with the patterns counted, with random values at the limit on Erlang (128 values of 63 bytes with a space on each side, 128 of 128 bytes, or 4 of 4,096) a build takes 0.20 to 0.26 s and leaves at most 39 MiB of heap in the building process (heap held when it returned, garbage included); earlier measurements, not repeated, were 0.6 to 0.75 s and about 64 MiB on Node; at 32 KiB it was 1.2 s and 111 MiB, and 128 values of 4,096 bytes would have been about 1.8 GB. 128 values of 64 bytes take 0.1 s and 18 MiB |
 | Replacement | `[secret]` |
 
 **One function builds the mask.** `mask.sending(hosts, home, values)` returns a
@@ -1550,7 +1550,7 @@ final names may differ, so these are behaviours):
 | C1 | a mark holds a sequence and a brief number, and "is this card new" is asked two ways: by position alone for open rows, claims, answers and gaps, and by position and `since` for a model line |
 | C2 | the input of a line carries the largest `since` among its cited facts and the brief's number; an open problem's row is built from the facts and has none |
 | C3 | the reader is one of three states (no mark, mark reset by a rewind, a valid mark); a reset mark ages every card `unmarked` |
-| C4 | **`mark_to` is not a field of the built cards.** It is one pure function beside the builder: it takes the at-risk cards, the ids of the cards delivered and whether this is the last page, and answers the pair of covered sequence and brief number, or nothing |
+| C4 | **`mark_to` is not a field of the built cards.** It is one pure function beside the builder: it takes the at-risk cards, the ids of the cards delivered and whether this is the last page, and answers the pair of covered sequence and brief number, or nothing; the reply's `mark_to` is that pair with `at`, the time of the record at the sequence (the reply's `covers_to.at`), which the daemon adds from the lineage's stamps (section 7) |
 | C5 | one pure function builds the cards' input from slice 1's values (the daemon does not assemble it by hand). A record with no stamp fails the **whole** view: no cards and no `mark_to` |
 | C6 | the open-now listing takes the delivered cards, not all cards |
 | C7 | the heads' count of new cards comes from the same two newness functions applied to the `cards` column, so the two cannot differ |
@@ -1859,9 +1859,12 @@ accepted eight:
   the distribution cookie and key; only whole values match; a value shorter than 8
   bytes is not matched.
 - Limits on the secret values the daemon holds (section 10c): **4,096 bytes for each
-  value and 16,384 bytes for all of them**, the second counted over the patterns the
-  values are matched as, so a value with whitespace around it (a command's output
-  usually ends in a newline) counts about twice. Past either limit, or past 128
+  value and 16,384 bytes for all of them**, the second counted over the distinct
+  patterns the values are matched as. A `[secrets]` command's output loses one
+  trailing newline, so those values do not normally count twice: a value counts
+  twice only when it still has whitespace around it after that (two newlines, a
+  space or a tab at either end), and a value and the same value with a newline
+  share a pattern that counts once. Past either limit, or past 128
   distinct values, insights **send nothing for every session that uses that
   configuration until the configuration changes**: the status is `failed` and says
   why, with a number and never a value. The values come from the daemon's
@@ -1870,10 +1873,17 @@ accepted eight:
   several subkeys can be several kilobytes; not measured here), a kubeconfig whose
   certificates and keys are held inline, and several PEM private keys. Measured with
   OpenSSL here: an RSA-2048 key in PKCS#8 PEM is 1,704 bytes, an RSA-4096 key 3,272
-  and an Ed25519 key 119. Three RSA-4096 keys, each with the newline its command
-  ends in, are 3 x (3,271 + 3,272) = 19,629 bytes of patterns and are refused; five
-  RSA-2048 keys with their newlines are 17,035 and are refused. One RSA-4096 key is
-  within the 4,096 of a value. A value in `[tools] env` counts like a secret even when
+  and an Ed25519 key 119. A command that prints a key and its one newline gives a
+  value of 3,271 bytes with no whitespace around it, one pattern: three RSA-4096 keys
+  are 3 x 3,271 = 9,813 bytes and are accepted, five are 16,355 and are accepted, six
+  are 19,626 and are refused (`ValuesTooLong(19_626)`). Ten RSA-2048 keys are
+  10 x 1,703 = 17,030 and are refused, and nine are 15,327 and are not. A command that
+  prints a blank line after the key gives a value that ends in a newline, two
+  patterns of 3,271 and 3,272 bytes, 6,543 for each key: three keys are 19,629 and are
+  refused, two are 13,086 and are not. One RSA-4096 key is within the 4,096 of a
+  value. A value in `[tools] env` is looked up by name through the same store, from
+  the daemon's environment or a `[secrets]` command, and is used as it is, so it has
+  whitespace around it only if the variable does; it counts like a secret even when
   it is not one (a path, a name, a flag), because its name is in the list of names
   to look up (section 10c), so a long ordinary setting there can cause the refusal.
 - The output cap sent in a request is the smaller of the two caps: the insights cap
