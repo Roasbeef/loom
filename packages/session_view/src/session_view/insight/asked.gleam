@@ -70,7 +70,12 @@
 //// ## What the caller must do
 ////
 //// - Pass the records of the same lineage claims are made from: design note
-////   135's D8, `lineage(entries, leaf, known).records`.
+////   135's D8, `lineage(entries, leaf, known).records`, with the same
+////   `record.Known` that goes to `assemble.Stored`. A human origin outside it is
+////   an unknown author in the walk and so matches nothing here, and `assemble`
+////   leaves out an answer whose principal is not in its `known` even when this
+////   module chose it, so a different set cannot show a person the daemon does
+////   not hold. `insight_entry_test` runs the whole path.
 //// - Never call this when that walk was cut short (a missing parent or a loop):
 ////   a missing answer there would be a missing record, and `unmatched` would
 ////   claim to know otherwise.

@@ -652,7 +652,9 @@ out. Cards are not stored; the daemon builds them at read time (D6) from the
   pre-wrap`). "Newest" chooses between messages that match what the record
   holds: when two people answer at once the row shows what the record says, not
   necessarily the last prompt the agent read. The caller passes D8's
-  `lineage(entries, leaf, known).records`, never calls this when the walk is cut
+  `lineage(entries, leaf, known).records`, with the same `known` it gives
+  `assemble.Stored` (10b: `assemble` leaves out an answer whose principal is not
+  in it, even one that `asked.of` chose), never calls this when the walk is cut
   short, passes no human origins for a relayed session, and never falls back to
   the stored answer. **Limit:** a later change to `prompt_text` or `check` stops
   older answers matching; they go missing and are counted.
