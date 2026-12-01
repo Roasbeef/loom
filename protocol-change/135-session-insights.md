@@ -1272,11 +1272,10 @@ and both counts of a week of failures.**
 | A | `accounting.attempts == 0` (`stream.gleam:1357`, a local refusal `1516`), or an `HttpError` with a non-terminal 4xx status (408, 429, a transient type) | **0** | `max(retry_after_ms, 60 s)`, then `max(.., 300 s)`, then every 1,800 s |
 | B | an `HttpError` 5xx, any `TransportFailed` (a failed connection is charged too), `StreamDisconnected`, a timeout (no `ProviderError`) | `max(reported, R)` | 60 s, 300 s, then every 6 hours |
 | T terminal | `classify == Terminal` (permanent labels, a 4xx other than 408 and 429, overflow, cancellation) | 0 for a status line before any stream; `max(reported, R)` for an error after the request was sent | **every 6 hours, at each session open, and at once when the owner presses "Try again"** (or turns the switch off and on); status `failed` with fixed words by label, for example "the provider refused the key" |
-| Settled | any response | complete usage as reported; anything else the larger of reported and `R` (a `Length` answer is a gap) | per the answer |
+| Settled | any response | complete usage as reported, a complete report of nothing the reservation; anything else the larger of reported and `R` (a `Length` answer is a gap) | per the answer |
 
 **After a week of failures every outcome tries once a day.** A run of failures counts as a week when both are true: at least seven full days have passed since the first failure of the run, and attempts have failed on at least seven separate UTC days. The first means the slower pace never starts early. The second means a machine that was asleep or off for most of the week does not qualify. A success ends the run and clears both counts. A clock set back delays the slower pace and never brings it forward, and no day is counted twice. A session open starts a terminal failure's attempt at most once a minute (the owner's "Try again" goes at once). A scheduled time more than a day plus one hour ahead counts as due (the clock moved back); a smaller step back only delays the attempt. Retry advice is cut to one day and a negative or missing value is ignored.
- The machine
-never stops for good, so an expired login that the owner fixes recovers at the next
+The machine never stops for good, so an expired login that the owner fixes recovers at the next
 attempt without cycling any switch. **"A 4xx bills nothing" is an assumption about
 providers**, not something the code proves (an `HttpError` is a status line before
 any stream); where a provider bills a rejected request the budget undercounts by
