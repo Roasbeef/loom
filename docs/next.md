@@ -33,9 +33,12 @@ and the desktop app together. This work was lost once. It was split between
 insight triage, the session timeline and the Jev tracker (#1420), and this file
 never mentioned the timeline. **Keep this section until insights ship.**
 
-- **Design:** `design-notes/session-insights.md`, with a mockup of both apps.
-  Status: proposal. It replaces insight triage, the timeline's model-written
-  titles, and item 5 of #1420. Nothing in the product is built yet.
+- **Design:** `design-notes/session-insights.md`, with the mockup the owner
+  chose on 2026-11-30: a feed grouped by session, with cards in rows, plus an
+  Insights tab for each session. Open now is a toggle that is off by default.
+  **The owner said to build it now,** behind a development flag. It replaces
+  insight triage, the timeline's model-written titles, and item 5 of #1420.
+  Nothing in the product is built on `main` yet.
 - **Why this shape:** a trial on 2026-11-30. On two sessions kept out of its
   tuning, saved facts that are never edited plus a final brief fully covered 15
   of 23 must-know facts. The earlier version, at a similar length, covered 7. It
@@ -54,7 +57,8 @@ never mentioned the timeline. **Keep this section until insights ship.**
 
 **Next, in order.** Build slice 1 (pure code) and slice 0 (port the trial, then
 test it) side by side. Then build the daemon (slice 2, with its protocol
-change), and the Insights tab on both apps together (slice 3). The shared Jev
+change), and then the Insights tab and the feed on both apps together (slice
+3). The shared Jev
 client (`jev/shared-client`, #1420 items 1 to 4) has to land before slice 4, and
 its review can start at any time. Section 12 lists what the owner decides.
 
