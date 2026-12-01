@@ -300,7 +300,8 @@ pub fn the_board_names_who_decided_and_why_jev_left_a_trigger_test() {
   let counts = json.to_string(shown.jev)
   assert string.contains(counts, "\"requests\":1")
   assert string.contains(counts, "\"answered\":1")
-  assert !string.contains(counts, "\"input_tokens\":0")
+  assert string.contains(counts, "\"input_tokens\":100")
+  assert string.contains(counts, "\"output_tokens\":5")
 
   // A trigger the router decided after Jev failed says why Jev left it.
   let slow = rig("board-down", Down, [])

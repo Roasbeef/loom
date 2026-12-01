@@ -31,10 +31,13 @@
 //// and `evaluate` reports each use to it: how it ended, how long it took and
 //// the tokens the service billed. Counting is a send to another process and
 //// never waits, and a client with no meter, as in a test, counts nothing.
+//// A request that is in flight when the task that sent it is killed ends with
+//// the task and is not counted, since the count is made when the exchange
+//// returns.
 ////
 //// ## Where the key goes
 ////
-//// The key is a header value built inside `evaluate` and nowhere else. It is
+//// The key is a header value built inside `send` and nowhere else. It is
 //// not in a log line, an error, a ledger record or the `Client`'s printed
 //// form, and the origin it is sent to is `jevelin.origin`, fixed in code. The
 //// fetch is `client/codex/network`'s, which adopts the request into a managed
