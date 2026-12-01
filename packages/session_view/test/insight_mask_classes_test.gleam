@@ -175,6 +175,63 @@ pub fn a_seed_list_ends_at_a_blank_line_test() {
     == "seed words: [secret]\n[secret]\n\nnote: c3"
 }
 
+pub fn a_hex_digest_is_kept_unless_a_hard_word_names_it_test() {
+  let digest = string.repeat("0123456789abcdef", 4)
+  let commit = "0123456789abcdef0123456789abcdef01234567"
+
+  assert mask.text(mask.default, "sha256 " <> digest) == "sha256 " <> digest
+  assert mask.text(mask.default, "commit " <> commit) == "commit " <> commit
+  assert mask.text(mask.default, "secret=" <> digest) == "secret=[secret]"
+}
+
+pub fn a_private_key_block_is_masked_whatever_its_label_test() {
+  let body = "\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n"
+
+  list.each(
+    [
+      "RSA PRIVATE KEY",
+      "EC PRIVATE KEY",
+      "PRIVATE KEY",
+      "PGP PRIVATE KEY BLOCK",
+    ],
+    fn(label) {
+      let block =
+        "-----BEGIN "
+        <> label
+        <> "-----"
+        <> body
+        <> "-----END "
+        <> label
+        <> "-----"
+
+      assert mask.text(mask.default, "before " <> block <> " after")
+        == "before [secret] after"
+    },
+  )
+}
+
+pub fn a_value_in_quotes_is_masked_to_its_end_or_to_the_search_limit_test() {
+  let within = "password=\"" <> string.repeat("ab ", 1000) <> "\" tail"
+  let beyond = "password=\"" <> string.repeat("a b ", 3000) <> "\" tail"
+
+  // Up to the limit the whole value is masked, and past it the first 8,192
+  // characters are masked and the rest of a long line is left.
+  assert mask.text(mask.default, within) == "password=\"[secret]\" tail"
+  assert string.starts_with(
+    mask.text(mask.default, beyond),
+    "password=\"[secret]\"",
+  )
+  assert string.length(mask.text(mask.default, beyond)) < 5000
+}
+
+pub fn a_user_flag_masks_what_curl_and_its_kin_take_as_a_login_test() {
+  assert mask.text(mask.default, "curl -u alice:hunter2 https://x.test")
+    == "curl -u [secret] https://x.test"
+  assert mask.text(mask.default, "wget --user alice:hunter2 u")
+    == "wget --user [secret] u"
+  assert mask.text(mask.default, "ls -u alice") == "ls -u alice"
+}
+
 pub fn a_netrc_password_needs_a_machine_before_it_test() {
   assert mask.text(mask.default, "login bob password hunter2xyz")
     == "login bob password hunter2xyz"
