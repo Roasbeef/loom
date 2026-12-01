@@ -9,12 +9,15 @@ import client/secrets
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 import jevelin
 import project/jev
 import project/model
 import project/state
 import provider/http
+import telemetry/level
 import telemetry/log
+import telemetry/record
 
 // A reply that answers the one question `request` asks.
 const clear_body =
@@ -128,22 +131,65 @@ fn counting(
 pub fn a_secrets_command_is_the_key_when_the_environment_has_none_test() {
   let wired = seams(printing("from-vault\n"), no_environment, counting_none())
   assert jev_boot.resolve_key(settings(), vault(), wired)
-    == #(Some("from-vault"), None)
+    == #(Some(#("from-vault", jev_boot.FromSecrets)), None)
 }
 
 pub fn a_secrets_value_wins_over_the_environment_test() {
   let wired =
     seams(printing("from-vault\n"), fn(_) { Ok("from-env") }, counting_none())
   assert jev_boot.resolve_key(settings(), vault(), wired)
-    == #(Some("from-vault"), None)
+    == #(Some(#("from-vault", jev_boot.FromSecrets)), None)
 }
 
 pub fn a_failed_command_is_reported_and_the_environment_answers_test() {
   let failing = fn(_argv, _ms) { Ok(secrets.Capture(1, "")) }
   let wired = seams(failing, fn(_) { Ok("from-env") }, counting_none())
   let #(key, failure) = jev_boot.resolve_key(settings(), vault(), wired)
-  assert key == Some("from-env")
+  assert key == Some(#("from-env", jev_boot.FromEnvironment))
   assert failure == Some(secrets.Failure("JEV_API_KEY", "the command exited 1"))
+}
+
+pub fn a_command_that_prints_only_whitespace_is_a_failed_secret_test() {
+  let wired = seams(printing("  \n"), fn(_) { Ok("from-env") }, counting_none())
+  let #(key, failure) = jev_boot.resolve_key(settings(), vault(), wired)
+  assert failure
+    == Some(secrets.Failure(
+      "JEV_API_KEY",
+      "the command printed only whitespace",
+    ))
+
+  // The environment then answers, as it does for any failed entry.
+  assert key == Some(#("from-env", jev_boot.FromEnvironment))
+  let silent = seams(printing("  \n"), no_environment, counting_none())
+  assert jev_boot.resolve_key(settings(), vault(), silent) == #(None, failure)
+}
+
+pub fn the_log_says_where_the_key_came_from_once_and_never_what_it_is_test() {
+  let inbox = process.new_subject()
+  let logger = log.new(sink: log.to_subject(inbox), threshold: level.Debug)
+  let sent = process.new_subject()
+  let wired =
+    seams(
+      printing("sekret-value\n"),
+      no_environment,
+      counting(sent, 200, clear_body),
+    )
+  let #(client, report) =
+    jev_boot.boot(settings(), Ok(vault()), routed(), wired, logger)
+  jev_boot.log_report(logger, settings(), report)
+
+  // A later use finds the key already resolved and says nothing more.
+  let _ = transport.evaluate(client, evaluation())
+  let lines = drain(inbox, [])
+  assert list.map(lines, fn(line) { line.event }) == ["jev.key_resolved"]
+  assert !string.contains(string.inspect(lines), "sekret-value")
+}
+
+fn drain(inbox: process.Subject(record.Record), seen: List(record.Record)) {
+  case process.receive(inbox, 0) {
+    Ok(line) -> drain(inbox, [line, ..seen])
+    Error(Nil) -> list.reverse(seen)
+  }
 }
 
 pub fn only_the_entry_the_settings_name_is_run_test() {

@@ -242,7 +242,7 @@ fn found(
       []
     }
   }
-  let #(key, failure) = resolve_key(settings, rows, seams)
+  let #(found, failure) = resolve_key(settings, rows, seams)
 
   // The failed command is named, with its exit status and never its output.
   case failure {
@@ -253,7 +253,26 @@ fn found(
       ])
     None -> Nil
   }
-  option.map(key, fn(secret) { fn() { secret } })
+
+  // Where the key came from is said once, when it is resolved, and never what
+  // it is.
+  case found {
+    Some(#(secret, source)) -> {
+      log.info(logger, "jev.key_resolved", [
+        field.text(key: "source", value: source_word(source)),
+      ])
+      Some(fn() { secret })
+    }
+    None -> None
+  }
+}
+
+/// A key's source as a log word.
+fn source_word(source: Source) -> String {
+  case source {
+    FromSecrets -> "secrets"
+    FromEnvironment -> "environment"
+  }
 }
 
 /// A client with a meter, or the client as it is when the meter will not start.
@@ -264,19 +283,39 @@ fn counted(client: transport.Client) -> transport.Client {
   }
 }
 
-/// The key the settings name and the failure of its `[secrets]` command, if
-/// any. A resolved value wins over the environment.
+/// Where a resolved key came from. It is a fact for the log, and the key is
+/// never part of it.
+pub type Source {
+  /// The output of the `[secrets]` command for the variable.
+  FromSecrets
+
+  /// The daemon's own environment.
+  FromEnvironment
+}
+
+/// The key the settings name, where it came from, and the failure of its
+/// `[secrets]` command, if any. A value the command printed wins over the
+/// environment.
+///
+/// A command that fails, prints nothing, or prints only whitespace has not
+/// produced a credential. It is reported as a failure, and the environment then
+/// answers, which is what `secrets.store` does for a session when
+/// `secrets.resolve` records a failure: the entry is absent from the resolved
+/// pairs and the base store answers. `secrets.resolve` already refuses empty
+/// output. It does not refuse whitespace, which a session would hold as the
+/// credential, so this refuses it here for Jev and a model's key is unchanged.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // jev_boot.resolve_key(settings, entries, seams) == #(Some("k"), None)
+/// // jev_boot.resolve_key(settings, entries, seams)
+/// //   == #(Some(#("k", jev_boot.FromSecrets)), None)
 /// ```
 pub fn resolve_key(
   settings: jev_settings.Settings,
   entries: List(secrets.Entry),
   seams: Seams,
-) -> #(Option(String), Option(secrets.Failure)) {
+) -> #(Option(#(String, Source)), Option(secrets.Failure)) {
   let named =
     list.filter(entries, fn(entry) { entry.name == settings.api_key_env })
   let #(resolved, failures) =
@@ -286,18 +325,25 @@ pub fn resolve_key(
       within: secrets.default_timeout_ms,
     )
 
-  // A name the table resolved answers first, and the environment answers for
-  // every other, which is the layering `secrets.store` gives a session.
-  let lookup = fn(name) {
-    case list.key_find(resolved, name) {
-      Ok(value) -> Ok(value)
-      Error(Nil) -> seams.getenv(name)
-    }
+  // A value that is only whitespace is a failed secret and not a key.
+  let #(blank, printed) =
+    list.partition(resolved, fn(pair) { string.trim(pair.1) == "" })
+  let blanks =
+    list.map(blank, fn(pair) {
+      secrets.Failure(pair.0, "the command printed only whitespace")
+    })
+  let failure = list.first(list.append(failures, blanks)) |> option.from_result
+
+  // What the command printed answers first, and the environment answers when
+  // it printed nothing usable.
+  case list.key_find(printed, settings.api_key_env) {
+    Ok(value) -> #(Some(#(string.trim(value), FromSecrets)), failure)
+    Error(Nil) -> #(
+      transport.key_from(settings, seams.getenv)
+        |> option.map(fn(value) { #(value, FromEnvironment) }),
+      failure,
+    )
   }
-  #(
-    transport.key_from(settings, lookup),
-    list.first(failures) |> option.from_result,
-  )
 }
 
 /// A key's presence as a report word.
