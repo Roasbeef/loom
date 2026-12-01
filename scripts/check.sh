@@ -135,6 +135,9 @@ for pkg in "${targets[@]}"; do
     # the gate holds them to it (scripts/portable_js_test.sh says why).
     case "$pkg" in
     gepa | evalstat | project | json_codec) bash ../../scripts/portable_js_test.sh "$pkg" ;;
+    # session_view's other suites do not run on JavaScript yet, so only its
+    # insight suites do (scripts/session_view_insight_js.sh says why).
+    session_view) bash ../../scripts/session_view_insight_js.sh ;;
     esac
   )
   # This fixture checks the work removed by leaf memoisation and the provider

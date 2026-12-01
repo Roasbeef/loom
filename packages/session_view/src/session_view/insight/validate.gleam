@@ -26,6 +26,7 @@
 //// themselves: a pasted announcement under a person's account matches too.
 //// So every claim keeps its quote beside it.
 
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -456,6 +457,14 @@ fn valid_claim(item: ClaimItem, number: Int, part: Part) -> Verdict(Claim) {
 
 /// Checks the length of a claim's words.
 fn claim_words_ok(item: ClaimItem) -> Result(Nil, Drops) {
+  // A quote that holds the clip marker spans a cut, so part of it was never
+  // typed by anyone.
+  use <- bool.guard(
+    string.contains(item.quote, render.clip_marker),
+    Error(Drops(..drops.none, quote_unmatched: 1)),
+  )
+
+  // A claim needs words, and its words and quote must fit their limits.
   case string.trim(item.text) {
     "" -> Error(Drops(..drops.none, empty_text: 1))
     text ->

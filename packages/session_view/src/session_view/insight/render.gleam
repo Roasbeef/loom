@@ -669,6 +669,10 @@ fn result_limit(tool: String) -> Option(Int) {
 // Clipping
 // ---------------------------------------------------------------------------
 
+/// What a clip puts where it cut a text. It is the harness's mark and not any
+/// author's words, so a quote that holds it is refused.
+pub const clip_marker = " […] "
+
 /// Clips a text to about `limit` characters, keeping its start and its end.
 /// Runs of blank lines collapse first. `tail` is the percentage of the limit
 /// kept from the end, where an error or a conclusion usually is.
@@ -697,7 +701,7 @@ pub fn clip(text: String, limit: Int, tail: Int) -> String {
         0 -> string.slice(flat, 0, limit) <> " […]"
         _ ->
           string.slice(flat, 0, limit - end)
-          <> " […] "
+          <> clip_marker
           <> string.slice(flat, size - end, end)
       }
     }
