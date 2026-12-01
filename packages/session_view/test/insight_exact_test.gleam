@@ -488,7 +488,14 @@ pub fn no_fixed_character_of_a_base64_form_survives_test() {
 // drawn at random: the three alignments, the four numbers of bytes after the
 // value, padded and unpadded, both alphabets, and values from 8 to 13 bytes,
 // which is each remainder of 3 twice. That is 3 x 4 x 2 x 2 x 6 = 288 cases, and
-// each is checked against every form the oracle writes.
+// each is checked against every form the oracle writes, `forms(value)`, and
+// against the run its own alignment fixes. One exception, stated here and made
+// in the code: when the text is padded and bytes follow the value, a base64
+// form that ends in padding shares its `=` with the padding of the text, which
+// is not part of the secret, so the trailing `=` of the base64 forms is removed
+// before the check in those cases only. The raw, JSON and percent forms are
+// never changed. At least one case in the URL alphabet holds a `-` or `_`, so
+// that alphabet's own characters are among those checked.
 pub fn no_fixed_character_of_a_base64_form_survives_in_any_combination_test() {
   let cases =
     list.flat_map(span(8, 13), fn(size) {
@@ -505,32 +512,86 @@ pub fn no_fixed_character_of_a_base64_form_survives_in_any_combination_test() {
 
   assert list.length(cases) == 288
 
+  assert list.any(cases, fn(one) {
+    let #(size, before, after, padded, url) = one
+
+    url
+    && {
+      let text = base64_case(size, before, after, padded, url).1
+
+      string.contains(text, "-") || string.contains(text, "_")
+    }
+  })
+    as "a URL-alphabet case writes one of the characters only that alphabet has"
+
   list.each(cases, fn(one) {
     let #(size, before, after, padded, url) = one
-    // A value of distinct characters, so no part of it repeats inside itself.
-    let value = value_from(list.map(span(1, size), fn(i) { i * 5 + size }))
+    let #(value, text) = base64_case(size, before, after, padded, url)
     let on = policy([value])
-    let pad = fn(byte, n) { bit_array.concat(list.repeat(<<byte>>, n)) }
-    let whole =
-      bit_array.concat([
-        pad(0xF0, before),
-        bit_array.from_string(value),
-        pad(0x80, after),
-      ])
-    let text = case url {
-      False -> bit_array.base64_encode(whole, padded)
-      True -> bit_array.base64_url_encode(whole, padded)
-    }
     let output = output_of(on, filler, text, filler)
+    let encoded = base64_forms(value)
 
-    // The characters this alignment and ending fix. The other alignments' runs
-    // are not checked here: a run that ends in the padding shares its last
-    // characters (`A==`) with any text that ends in padding.
+    list.each(forms(value), fn(piece) {
+      let shared_padding = padded && after > 0 && list.contains(encoded, piece)
+      let checked = case shared_padding {
+        True -> without_padding(piece)
+        False -> piece
+      }
+
+      assert !leaks(output, checked)
+    })
+
+    // The run this alignment and ending fix, which is also one of the forms.
     let fixed = fixed_run(value, before, after, url)
 
     assert string.length(fixed) >= 8
     assert !leaks(output, fixed)
   })
+}
+
+// A value of distinct characters, so no part of it repeats inside itself, and
+// the base64 text that holds it after `before` bytes and before `after` bytes.
+fn base64_case(
+  size: Int,
+  before: Int,
+  after: Int,
+  padded: Bool,
+  url: Bool,
+) -> #(String, String) {
+  let value = value_from(list.map(span(1, size), fn(i) { i * 5 + size }))
+  let pad = fn(byte, n) { bit_array.concat(list.repeat(<<byte>>, n)) }
+  let whole =
+    bit_array.concat([
+      pad(0xF0, before),
+      bit_array.from_string(value),
+      pad(0x80, after),
+    ])
+  let text = case url {
+    False -> bit_array.base64_encode(whole, padded)
+    True -> bit_array.base64_url_encode(whole, padded)
+  }
+
+  #(value, text)
+}
+
+// The base64 forms among `forms(value)`: the run each alignment, ending and
+// alphabet fixes.
+fn base64_forms(value: String) -> List(String) {
+  list.flat_map(span(0, 2), fn(before) {
+    list.flat_map(span(0, 3), fn(after) {
+      [
+        fixed_run(value, before, after, False),
+        fixed_run(value, before, after, True),
+      ]
+    })
+  })
+}
+
+fn without_padding(form: String) -> String {
+  case string.ends_with(form, "=") {
+    True -> without_padding(string.drop_end(form, 1))
+    False -> form
+  }
 }
 
 // Values that overlap or contain one another, in any order, in any list order.
