@@ -665,12 +665,13 @@ pub fn the_body_carries_exactly_the_reservations_send_limit_test() {
 }
 
 pub fn the_prompt_on_the_wire_is_the_prompt_that_was_reserved_test() {
-  // The prompt is plain text that JSON writes as it is, so the body holds it
-  // whole where the adapter sent it.
+  // The prompt is plain text that JSON writes as it is. The quotes around it
+  // show that it is a whole JSON string, so nothing was added before or after
+  // it.
   each_dialect(fn(dialect) {
     let route = route_for(dialect)
     let body = body_sent_under(dialect, registered_max, reserved_for(route))
-    assert string.contains(body, prompt) as name(dialect)
+    assert string.contains(body, "\"" <> prompt <> "\"") as name(dialect)
   })
 }
 
