@@ -144,8 +144,7 @@ pub fn no_other_reason_says_nothing_new_test() {
 }
 
 pub fn a_session_whose_needs_were_not_checked_never_says_nothing_new_test() {
-  let needs =
-    rule.Needs(..fixture.quiet("s-1"), check: rule.NotChecked)
+  let needs = rule.Needs(..fixture.quiet("s-1"), check: rule.NotChecked)
   let plan = plan_of(fixture.calm("s-1"), needs)
 
   assert others(plan) == [#("s-1", rule.NeedsNotChecked)]
@@ -166,18 +165,15 @@ pub fn open_rows_or_gaps_keep_a_session_from_saying_nothing_new_test() {
 
 pub fn a_session_that_needs_the_reader_keeps_its_card_test() {
   let asking =
-    rule.Needs(
-      ..fixture.quiet("s-1"),
-      asks: [
-        rule.Ask(
-          id: "a1",
-          at: 1,
-          head: session_brief.untrusted("Which?"),
-          options: [],
-          recommended: None,
-        ),
-      ],
-    )
+    rule.Needs(..fixture.quiet("s-1"), asks: [
+      rule.Ask(
+        id: "a1",
+        at: 1,
+        head: session_brief.untrusted("Which?"),
+        options: [],
+        recommended: None,
+      ),
+    ])
   let approving = rule.Needs(..fixture.quiet("s-1"), approvals: 1)
   let stuck = rule.Needs(..fixture.quiet("s-1"), stuck: 1)
   let off = insights_feed.Head(..fixture.calm("s-1"), status: insights_feed.Off)
@@ -194,7 +190,8 @@ pub fn a_session_that_needs_the_reader_keeps_its_card_test() {
 
 pub fn a_stopped_session_may_wait_or_new_cards_each_earn_a_card_test() {
   let stopped = rule.Needs(..fixture.quiet("s-1"), run: rule.Stopped)
-  let waits = insights_feed.Head(..fixture.calm("s-1"), may_wait: insights_feed.WaitYes)
+  let waits =
+    insights_feed.Head(..fixture.calm("s-1"), may_wait: insights_feed.WaitYes)
   let fresh = insights_feed.Head(..fixture.calm("s-1"), new_cards: Some(2))
 
   let assert [stopped_card] = plan_of(fixture.calm("s-1"), stopped).cards
@@ -241,8 +238,16 @@ pub fn a_session_with_no_head_is_not_read_yet_test() {
 fn varied() -> List(Head) {
   let base = fixture.calm
   [
-    insights_feed.Head(..base("s-a"), new_cards: Some(1), newest_card_at: Some(10)),
-    insights_feed.Head(..base("s-b"), new_cards: Some(1), newest_card_at: Some(10)),
+    insights_feed.Head(
+      ..base("s-a"),
+      new_cards: Some(1),
+      newest_card_at: Some(10),
+    ),
+    insights_feed.Head(
+      ..base("s-b"),
+      new_cards: Some(1),
+      newest_card_at: Some(10),
+    ),
     insights_feed.Head(..base("s-c"), new_cards: Some(4), newest_card_at: None),
     insights_feed.Head(
       ..base("s-d"),
@@ -275,9 +280,22 @@ pub fn the_order_does_not_depend_on_the_order_of_the_sessions_test() {
 pub fn each_class_comes_before_the_next_whatever_the_time_test() {
   let base = fixture.calm
   let heads = [
-    insights_feed.Head(..base("s-rest"), mark: None, new_cards: None, newest_card_at: Some(900)),
-    insights_feed.Head(..base("s-new"), new_cards: Some(1), newest_card_at: Some(800)),
-    insights_feed.Head(..base("s-wait"), may_wait: insights_feed.WaitYes, newest_card_at: Some(700)),
+    insights_feed.Head(
+      ..base("s-rest"),
+      mark: None,
+      new_cards: None,
+      newest_card_at: Some(900),
+    ),
+    insights_feed.Head(
+      ..base("s-new"),
+      new_cards: Some(1),
+      newest_card_at: Some(800),
+    ),
+    insights_feed.Head(
+      ..base("s-wait"),
+      may_wait: insights_feed.WaitYes,
+      newest_card_at: Some(700),
+    ),
     insights_feed.Head(..base("s-stop"), newest_card_at: Some(600)),
     insights_feed.Head(..base("s-need"), newest_card_at: Some(500)),
   ]
@@ -291,8 +309,7 @@ pub fn each_class_comes_before_the_next_whatever_the_time_test() {
   ]
   let plan = rule.plan(fixture.with_needs(context, needs))
 
-  assert names(plan.cards)
-    == ["s-need", "s-stop", "s-wait", "s-new", "s-rest"]
+  assert names(plan.cards) == ["s-need", "s-stop", "s-wait", "s-new", "s-rest"]
 }
 
 pub fn the_other_sessions_are_in_id_order_test() {
@@ -313,7 +330,12 @@ pub fn the_other_sessions_are_in_id_order_test() {
 pub fn a_repeated_session_is_listed_once_test() {
   let context = fixture.context_of([fixture.calm("s-1")])
   let plan =
-    rule.plan(rule.Context(..context, sessions: list.append(context.sessions, context.sessions)))
+    rule.plan(
+      rule.Context(
+        ..context,
+        sessions: list.append(context.sessions, context.sessions),
+      ),
+    )
 
   assert list.length(plan.others) == 1
 }
@@ -333,14 +355,20 @@ pub fn the_title_names_one_time_when_every_mark_has_it_test() {
 }
 
 pub fn two_mark_times_make_the_general_title_test() {
-  let late = insights_feed.Head(..fixture.calm("s-2"), mark: Some(insights_feed.Mark(10, 1, 901)), new_cards: Some(1))
+  let late =
+    insights_feed.Head(
+      ..fixture.calm("s-2"),
+      mark: Some(insights_feed.Mark(10, 1, 901)),
+      new_cards: Some(1),
+    )
   let plan = rule.plan(fixture.context_of([fixture.calm("s-1"), late]))
 
   assert plan.title == rule.NewSinceLast(1)
 }
 
 pub fn a_covered_session_without_a_mark_makes_the_general_title_and_is_not_counted_test() {
-  let bare = insights_feed.Head(..fixture.calm("s-2"), mark: None, new_cards: None)
+  let bare =
+    insights_feed.Head(..fixture.calm("s-2"), mark: None, new_cards: None)
   let plan = rule.plan(fixture.context_of([fixture.calm("s-1"), bare]))
 
   assert plan.title == rule.NewSinceLast(0)
@@ -386,7 +414,8 @@ pub fn a_head_with_a_mark_says_its_count_test() {
   let head = insights_feed.Head(..fixture.calm("s-1"), new_cards: Some(8))
 
   assert rule.new_words(head) == "8 new"
-  assert rule.new_words(insights_feed.Head(..head, new_cards: Some(0))) == "0 new"
+  assert rule.new_words(insights_feed.Head(..head, new_cards: Some(0)))
+    == "0 new"
 }
 
 pub fn a_time_is_written_in_utc_with_its_weekday_test() {
@@ -421,13 +450,18 @@ pub fn at_least_counts_say_at_least_test() {
 pub fn the_value_that_was_sent_is_followed_for_a_stopped_status_test() {
   // The note and 135 may disagree about which value goes with a stopped
   // status, so the line follows the one that arrived.
-  let stopped = insights_feed.Head(..newer(insights_feed.AtLeast, 3), status: insights_feed.Failed)
+  let stopped =
+    insights_feed.Head(
+      ..newer(insights_feed.AtLeast, 3),
+      status: insights_feed.Failed,
+    )
 
   assert rule.newer_words(stopped) == Some("at least 3 newer records")
 }
 
 pub fn the_covers_line_names_the_time_when_there_is_one_test() {
-  assert rule.covers_words(fixture.calm("s-1")) == Some("Covers up to Thu 00:00 UTC")
+  assert rule.covers_words(fixture.calm("s-1"))
+    == Some("Covers up to Thu 00:00 UTC")
   assert rule.covers_words(
       insights_feed.Head(..fixture.calm("s-1"), covers_to: None),
     )
@@ -491,11 +525,9 @@ pub fn an_open_problem_from_before_the_mark_stays_in_its_group_test() {
 
 pub fn a_group_with_only_left_out_cards_is_still_drawn_test() {
   let row =
-    insights_feed.Row(
-      ..row_of("s-index"),
-      cards: [],
-      left: [insights_feed.Left(insights_feed.InChoices, None, 2, 1)],
-    )
+    insights_feed.Row(..row_of("s-index"), cards: [], left: [
+      insights_feed.Left(insights_feed.InChoices, None, 2, 1),
+    ])
   let layout = rule.layout(row)
   let assert [block] = layout.blocks
 
@@ -543,7 +575,10 @@ pub fn a_name_never_makes_a_group_the_readers_test() {
       }
     })
   let layout = rule.layout(insights_feed.Row(..row, cards:))
-  let people = list.filter(layout.blocks, fn(block) { block.key != rule.KeyResults && block.key != rule.KeyChoices })
+  let people =
+    list.filter(layout.blocks, fn(block) {
+      block.key != rule.KeyResults && block.key != rule.KeyChoices
+    })
 
   assert list.all(people, fn(block) { block.title != "From your messages" })
 }
@@ -565,7 +600,9 @@ pub fn an_open_problem_is_a_fact_a_quote_a_blocker_or_a_caveat_test() {
       clipped: [],
     )
   let with_source = fn(source) { insights_feed.Card(..plain, source:) }
-  let with_kind = fn(kind) { insights_feed.Card(..plain, kind: insights_feed.Known(kind)) }
+  let with_kind = fn(kind) {
+    insights_feed.Card(..plain, kind: insights_feed.Known(kind))
+  }
 
   assert !rule.is_open_problem(plain)
   assert rule.is_open_problem(with_source(insights_feed.FromFact))
@@ -637,8 +674,7 @@ pub fn a_waiting_line_says_the_quote_and_never_the_model_text_test() {
         }
       }),
     )
-  let plan =
-    rule.plan(rule.Context(..context, rows: [gateway, fed]))
+  let plan = rule.plan(rule.Context(..context, rows: [gateway, fed]))
   let strip = rule.strip(plan)
   let assert [line] = strip.waiting
 
@@ -647,7 +683,9 @@ pub fn a_waiting_line_says_the_quote_and_never_the_model_text_test() {
 }
 
 pub fn a_line_is_cut_to_the_shared_length_test() {
-  let long = list.repeat("word", 80) |> list.fold("", fn(all, word) { all <> word <> " " })
+  let long =
+    list.repeat("word", 80)
+    |> list.fold("", fn(all, word) { all <> word <> " " })
   let context = fixture.context()
   let assert [gateway, ..rest] = context.rows
   let long_cards =
@@ -658,10 +696,17 @@ pub fn a_line_is_cut_to_the_shared_length_test() {
       }
     })
   let plan =
-    rule.plan(rule.Context(..context, rows: [insights_feed.Row(..gateway, cards: long_cards), ..rest]))
+    rule.plan(
+      rule.Context(..context, rows: [
+        insights_feed.Row(..gateway, cards: long_cards),
+        ..rest
+      ]),
+    )
   let strip = rule.strip(plan)
   let assert Ok(line) =
-    list.find(strip.problems, fn(line) { line.key == rule.CardKey("s-gateway", "f60") })
+    list.find(strip.problems, fn(line) {
+      line.key == rule.CardKey("s-gateway", "f60")
+    })
 
   assert text_of(line.words) != long
 }
@@ -681,7 +726,9 @@ pub fn the_confirmation_includes_every_complete_row_with_a_mark_to_test() {
 pub fn the_confirmation_lists_each_skipped_session_with_its_reason_test() {
   let confirmation = rule.confirmation(rule.plan(fixture.context()))
 
-  assert list.map(confirmation.skipped, fn(skipped) { #(skipped.session, skipped.reason) })
+  assert list.map(confirmation.skipped, fn(skipped) {
+      #(skipped.session, skipped.reason)
+    })
     == [
       #("s-hidden", "Insights off"),
       #("s-docs", "Cards were not loaded"),
@@ -704,9 +751,13 @@ pub fn a_row_that_lost_a_card_cannot_be_marked_test() {
   let confirmation =
     rule.confirmation(rule.plan(rule.Context(..context, rows:)))
 
-  assert !list.any(confirmation.marks, fn(marking) { marking.session == "s-gateway" })
+  assert !list.any(confirmation.marks, fn(marking) {
+    marking.session == "s-gateway"
+  })
   assert list.contains(
-    list.map(confirmation.skipped, fn(skipped) { #(skipped.session, skipped.reason) }),
+    list.map(confirmation.skipped, fn(skipped) {
+      #(skipped.session, skipped.reason)
+    }),
     #("s-gateway", "Some cards could not be read"),
   )
   assert list.length(confirmation.marks) == 3
@@ -724,7 +775,9 @@ pub fn a_row_with_no_mark_to_cannot_be_marked_test() {
   let confirmation =
     rule.confirmation(rule.plan(rule.Context(..context, rows:)))
 
-  assert !list.any(confirmation.marks, fn(marking) { marking.session == "s-parser" })
+  assert !list.any(confirmation.marks, fn(marking) {
+    marking.session == "s-parser"
+  })
 }
 
 pub fn a_failed_read_is_skipped_with_its_reason_test() {
@@ -732,7 +785,9 @@ pub fn a_failed_read_is_skipped_with_its_reason_test() {
   let confirmation =
     rule.confirmation(rule.plan(rule.Context(..context, failed: ["s-review"])))
   let reasons =
-    list.map(confirmation.skipped, fn(skipped) { #(skipped.session, skipped.reason) })
+    list.map(confirmation.skipped, fn(skipped) {
+      #(skipped.session, skipped.reason)
+    })
 
   assert list.contains(reasons, #("s-review", "The cards could not be read"))
 }
@@ -740,7 +795,12 @@ pub fn a_failed_read_is_skipped_with_its_reason_test() {
 pub fn a_session_whose_cards_are_not_loaded_yet_is_loading_test() {
   let context = fixture.context()
   let plan =
-    rule.plan(rule.Context(..context, rows: list.filter(context.rows, fn(row) { row.session != "s-review" })))
+    rule.plan(
+      rule.Context(
+        ..context,
+        rows: list.filter(context.rows, fn(row) { row.session != "s-review" }),
+      ),
+    )
   let assert Ok(review) =
     list.find(plan.cards, fn(session) { session.known.session == "s-review" })
 

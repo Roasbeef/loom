@@ -44,14 +44,12 @@ fn card_json(changes: List(#(String, JsonValue))) -> JsonValue {
     #("my_mark", json.Null),
     #("clipped", a([])),
   ]
-  o(
-    list.append(
-      changes,
-      list.filter(base, fn(pair) {
-        !list.any(changes, fn(change) { change.0 == pair.0 })
-      }),
-    ),
-  )
+  o(list.append(
+    changes,
+    list.filter(base, fn(pair) {
+      !list.any(changes, fn(change) { change.0 == pair.0 })
+    }),
+  ))
 }
 
 fn row_json(
@@ -82,7 +80,8 @@ fn only_row(value: JsonValue) -> Row {
 }
 
 fn card_of(changes: List(#(String, JsonValue))) -> Card {
-  let assert [card] = only_row(row_json([card_json(changes)], [], "current")).cards
+  let assert [card] =
+    only_row(row_json([card_json(changes)], [], "current")).cards
   card
 }
 
@@ -109,8 +108,7 @@ pub fn a_reply_that_is_not_the_shape_is_an_error_test() {
 }
 
 pub fn an_unknown_status_is_not_read_and_has_no_cards_test() {
-  let row =
-    only_row(row_json([card_json([])], [], "a-later-status"))
+  let row = only_row(row_json([card_json([])], [], "a-later-status"))
 
   assert row.status == insights_feed.NotRead
   assert row.cards == []
@@ -137,7 +135,8 @@ pub fn every_known_status_is_read_test() {
 }
 
 pub fn an_unknown_group_is_other_test() {
-  assert card_of([#("group", s("a-later-group"))]).group == insights_feed.InOther
+  assert card_of([#("group", s("a-later-group"))]).group
+    == insights_feed.InOther
   assert card_of([#("group", s("people"))]).group == insights_feed.InPeople
 }
 
@@ -261,17 +260,15 @@ pub fn an_answer_keeps_its_leading_spaces_test() {
 
 pub fn a_damaged_card_is_skipped_and_its_neighbours_kept_test() {
   let row =
-    only_row(
-      row_json(
-        [
-          card_json([#("id", s("first"))]),
-          card_json([#("text", i(4))]),
-          card_json([#("id", s("last"))]),
-        ],
-        [],
-        "current",
-      ),
-    )
+    only_row(row_json(
+      [
+        card_json([#("id", s("first"))]),
+        card_json([#("text", i(4))]),
+        card_json([#("id", s("last"))]),
+      ],
+      [],
+      "current",
+    ))
 
   assert list.map(row.cards, fn(card) { card.id }) == ["first", "last"]
   assert row.completeness == insights_feed.Incomplete
@@ -286,7 +283,13 @@ pub fn a_card_without_an_id_is_damaged_test() {
 }
 
 pub fn a_damaged_left_entry_makes_the_row_incomplete_and_keeps_the_others_test() {
-  let good = o([#("group", s("results")), #("principal", json.Null), #("cards", i(2)), #("open", i(1))])
+  let good =
+    o([
+      #("group", s("results")),
+      #("principal", json.Null),
+      #("cards", i(2)),
+      #("open", i(1)),
+    ])
   let bad = o([#("group", s("results")), #("cards", s("two"))])
   let row = only_row(row_json([card_json([])], [bad, good, bad], "current"))
 
