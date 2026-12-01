@@ -62,9 +62,8 @@ pub type Currency {
   ChangedSince
 }
 
-/// One checked line of the model's brief. Only a line the model wrote is a
-/// `Line`. The rows that code added to the stored brief are rebuilt from the
-/// current facts as `Row`s.
+/// One checked line of the model's brief. The open problems no line stands in
+/// for are built from the current facts as `Row`s.
 pub type Line {
   Line(
     section: Section,

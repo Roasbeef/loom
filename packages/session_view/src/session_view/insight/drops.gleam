@@ -18,7 +18,8 @@ pub type Drops {
     bad_act: Int,
     /// Items with no text.
     empty_text: Int,
-    /// Items whose text, reason or quote was over its limit.
+    /// Items whose text, reason or quote was over its limit, or whose stored
+    /// cell would be over its size.
     too_long: Int,
     /// Items that cited no record of the part.
     no_cite: Int,
@@ -48,12 +49,15 @@ pub type Drops {
     line_unknown_fact: Int,
     /// Lines in "Open or untested" that cited no open fact.
     line_not_open: Int,
-    /// Lines over the length limit.
+    /// Lines over the length limit, or holding a control character that JSON
+    /// writes as six bytes (`insight.long_escapes`).
     line_too_long: Int,
     /// Lines that cited more than 12 facts.
     line_too_many_cites: Int,
     /// Lines cut to fit the line limit.
     line_cut: Int,
+    /// Facts and claims past the most one part may add, which are not read.
+    over_part_cap: Int,
   )
 }
 
@@ -80,6 +84,7 @@ pub const none =
     line_too_long: 0,
     line_too_many_cites: 0,
     line_cut: 0,
+    over_part_cap: 0,
   )
 
 /// The sum of two counts, reason by reason.
@@ -112,6 +117,7 @@ pub fn merge(a: Drops, b: Drops) -> Drops {
     line_too_long: a.line_too_long + b.line_too_long,
     line_too_many_cites: a.line_too_many_cites + b.line_too_many_cites,
     line_cut: a.line_cut + b.line_cut,
+    over_part_cap: a.over_part_cap + b.over_part_cap,
   )
 }
 
@@ -141,4 +147,5 @@ pub fn lost(counts: Drops) -> Int {
   + counts.line_too_long
   + counts.line_too_many_cites
   + counts.line_cut
+  + counts.over_part_cap
 }

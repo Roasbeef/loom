@@ -3,6 +3,8 @@
 //// the way. This suite mints entry ids, which `core/ids` does not do on the
 //// JavaScript target, so it is the one insight suite that is Erlang-only.
 
+import core/attention
+import core/attention_answer
 import core/clock
 import core/entry.{type Entry}
 import core/ids
@@ -11,8 +13,14 @@ import core/message
 import core/usage_evidence
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/set
+import insight_asked_support as asked_support
 import session_view/composer
+import session_view/insight/asked
+import session_view/insight/assemble
+import session_view/insight/input
 import session_view/insight/record
+import session_view/insight/state
 import session_view/transcript_lines
 
 fn id(seq: Int) -> ids.EntryId {
@@ -21,6 +29,15 @@ fn id(seq: Int) -> ids.EntryId {
 
 fn name(seq: Int) -> String {
   ids.entry_id_to_string(id(seq))
+}
+
+// The principals the tests' daemon holds.
+fn known() -> record.Known {
+  record.known(set.from_list(["p-1", "p"]))
+}
+
+fn seqs(found: record.Lineage) -> List(Int) {
+  list.map(found.records, fn(r) { r.seq })
 }
 
 fn usage() -> message.Usage {
@@ -87,9 +104,107 @@ fn answered(
 
 fn one(entries: List(Entry), seq: Int) -> Option(record.Record) {
   case list.find(entries, fn(e) { e.seq == seq }) {
-    Ok(found) -> record.of_entry(found)
+    Ok(found) -> record.of_entry(found, known())
     Error(Nil) -> None
   }
+}
+
+// ---------------------------------------------------------------------------
+// An answer, from the stored ask to the cards
+// ---------------------------------------------------------------------------
+
+// The whole path the daemon takes: the stored ask and the entries, then
+// `record.lineage`, `asked.of` and `assemble`. `lineage_known` is what the walk
+// is given and `cards_known` what `assemble.Stored` is given, so a test can
+// give them different sets and see that the cards still leave out a person the
+// daemon does not hold.
+fn answer_flow(
+  by: String,
+  lineage_known: record.Known,
+  cards_known: record.Known,
+) -> #(asked.Asked, List(input.Answer)) {
+  let values = [#("q1", attention.Yes), #("q2", attention.Picked("b"))]
+  let ask =
+    asked_support.answered(asked_support.ask(asked_support.id), values, by)
+  let text = attention_answer.prompt_text(ask, values)
+  let entries = [
+    said(1, None, "start", None),
+    said(2, Some(1), text, Some(message.Origin(by, "Amy"))),
+  ]
+  let walked = record.lineage(entries, name(2), lineage_known)
+
+  assert walked.reach == record.ReachedRoot
+
+  let found = asked.of([ask], walked.records, strand: asked_support.main)
+  let stored =
+    assemble.Stored(
+      None,
+      [],
+      [],
+      found.chosen,
+      [],
+      state.Counts(0, 0),
+      set.from_list(walked.walked),
+      list.map(walked.records, fn(r) { assemble.Stamp(r.id, r.seq, r.ts) }),
+      cards_known,
+    )
+  let assert Ok(given) = assemble.assemble(stored)
+    as "an answer from a principal this daemon does not hold is no failure"
+
+  #(found, given.answers)
+}
+
+fn holds(principals: List(String)) -> record.Known {
+  record.known(set.from_list(principals))
+}
+
+pub fn an_answer_from_a_known_sender_reaches_the_cards_test() {
+  let #(found, answers) = answer_flow("p-1", holds(["p-1"]), holds(["p-1"]))
+
+  assert list.length(found.chosen) == 1
+  assert list.map(answers, fn(a) { a.principal }) == ["p-1"]
+}
+
+pub fn an_answer_from_an_unknown_sender_never_reaches_the_cards_test() {
+  // The daemon holds nobody that answered: the walk makes the message an unknown
+  // author's, so `asked.of` finds no delivery and counts the ask as unmatched.
+  let #(found, answers) = answer_flow("p-2", holds(["p-1"]), holds(["p-1"]))
+
+  assert found.chosen == []
+  assert found.unmatched == asked.Unmatched(1)
+  assert answers == []
+}
+
+// The first daemon's owner answered, and the session moved here. This daemon
+// does not hold that owner, so no row credits them, whatever the walk was given.
+pub fn a_moved_session_shows_no_answer_from_the_first_daemons_owner_test() {
+  let held_here = holds(["p-1"])
+  let walked_properly = answer_flow("owner-first", held_here, held_here)
+
+  assert walked_properly.0.chosen == []
+  assert walked_properly.1 == []
+
+  // A caller that walked with a wider set than it gave `assemble` is caught by
+  // `assemble`: `asked.of` chose the answer, and the cards leave it out.
+  let mismatched = answer_flow("owner-first", holds(["owner-first"]), held_here)
+
+  assert list.length(mismatched.0.chosen) == 1
+  assert mismatched.1 == []
+}
+
+// A relayed session passes nobody: no answer is a person's, in the walk or in
+// the cards.
+pub fn a_relayed_session_shows_no_answer_test() {
+  let relayed = answer_flow("p-1", record.no_one(), record.no_one())
+
+  assert relayed.0.chosen == []
+  assert relayed.0.unmatched == asked.Unmatched(1)
+  assert relayed.1 == []
+
+  let mismatched = answer_flow("p-1", holds(["p-1"]), record.no_one())
+
+  assert list.length(mismatched.0.chosen) == 1
+  assert mismatched.1 == []
 }
 
 pub fn the_lineage_follows_parent_links_and_skips_an_abandoned_branch_test() {
@@ -100,7 +215,7 @@ pub fn the_lineage_follows_parent_links_and_skips_an_abandoned_branch_test() {
     said(4, Some(1), "kept", None),
     said(5, Some(4), "leaf", None),
   ]
-  let records = record.lineage(entries, name(5))
+  let records = record.lineage(entries, name(5), known()).records
 
   assert list.map(records, fn(r) { r.seq }) == [1, 4, 5]
   assert list.map(records, fn(r) { r.id }) == [name(1), name(4), name(5)]
@@ -113,16 +228,16 @@ pub fn a_rewind_changes_the_lineage_without_changing_the_entries_test() {
     said(3, Some(2), "c", None),
   ]
 
-  assert list.map(record.lineage(entries, name(3)), fn(r) { r.seq })
-    == [1, 2, 3]
-  assert list.map(record.lineage(entries, name(2)), fn(r) { r.seq }) == [1, 2]
+  assert seqs(record.lineage(entries, name(3), known())) == [1, 2, 3]
+  assert seqs(record.lineage(entries, name(2), known())) == [1, 2]
 }
 
 pub fn a_missing_parent_or_leaf_ends_the_walk_test() {
   let entries = [said(2, Some(1), "orphan", None)]
 
-  assert list.map(record.lineage(entries, name(2)), fn(r) { r.seq }) == [2]
-  assert record.lineage(entries, name(9)) == []
+  assert seqs(record.lineage(entries, name(2), known())) == [2]
+  assert record.lineage(entries, name(9), known())
+    == record.Lineage([], [], record.Cut)
 }
 
 pub fn kinds_insights_ignore_are_walked_through_test() {
@@ -142,7 +257,7 @@ pub fn kinds_insights_ignore_are_walked_through_test() {
     said(4, Some(3), "b", None),
   ]
 
-  assert list.map(record.lineage(entries, name(4)), fn(r) { r.seq }) == [1, 4]
+  assert seqs(record.lineage(entries, name(4), known())) == [1, 4]
 }
 
 pub fn the_origin_decides_the_source_test() {
@@ -283,4 +398,68 @@ pub fn a_tool_result_keeps_its_tool_and_outcome_test() {
     ))
   assert one(entries, 2)
     == Some(record.Record(name(2), None, 2, 2000, record.Compacted))
+}
+
+pub fn the_walk_names_every_entry_it_passed_and_says_it_reached_the_root_test() {
+  let entries = [
+    said(1, None, "a", None),
+    entry.CustomEntry(id(2), Some(id(1)), 2, 2000, "x", None),
+    said(3, Some(2), "b", None),
+    said(9, Some(3), "off the lineage", None),
+  ]
+  let found = record.lineage(entries, name(3), known())
+
+  // The skipped entry is walked, and the entry after the leaf is not.
+  assert found.walked == [name(1), name(2), name(3)]
+  assert seqs(found) == [1, 3]
+  assert found.reach == record.ReachedRoot
+}
+
+pub fn a_missing_parent_or_a_loop_is_a_cut_walk_test() {
+  let orphan = record.lineage([said(2, Some(1), "o", None)], name(2), known())
+
+  assert orphan.reach == record.Cut
+  assert orphan.walked == [name(2)]
+
+  let loop =
+    record.lineage(
+      [said(1, Some(2), "a", None), said(2, Some(1), "b", None)],
+      name(1),
+      known(),
+    )
+
+  assert loop.reach == record.Cut
+  assert list.length(loop.walked) == 2
+}
+
+pub fn a_human_origin_is_a_person_only_when_the_daemon_holds_it_test() {
+  let entries = [
+    said(1, None, "mine", Some(message.Origin("p-1", "Alice"))),
+    said(2, Some(1), "theirs", Some(message.Origin("far", "Mallory"))),
+    said(3, Some(2), "again", Some(message.Origin("p-1", "Alice"))),
+  ]
+  let sources = fn(held) {
+    record.lineage(entries, name(3), held).records
+    |> list.filter_map(fn(r) {
+      case r.body {
+        record.Said(source:, ..) -> Ok(source)
+        _ -> Error(Nil)
+      }
+    })
+  }
+
+  assert sources(known())
+    == [
+      record.Human("p-1", "Alice"),
+      record.Unknown(record.PlainFrame),
+      record.Human("p-1", "Alice"),
+    ]
+
+  // A relayed session passes no known people, and nobody is a person.
+  assert sources(record.no_one())
+    == [
+      record.Unknown(record.PlainFrame),
+      record.Unknown(record.PlainFrame),
+      record.Unknown(record.PlainFrame),
+    ]
 }

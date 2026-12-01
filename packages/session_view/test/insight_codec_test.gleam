@@ -30,7 +30,7 @@ fn a_fact() -> fact.Fact {
 }
 
 fn a_withheld_fact() -> fact.Fact {
-  fact.Fact(..a_fact(), says: fact.Withheld(fact.ByPerson("Alice")))
+  fact.Fact(..a_fact(), says: fact.Withheld(fact.ByPerson("Alice", "p-1")))
 }
 
 fn a_claim() -> fact.Claim {
@@ -57,17 +57,17 @@ fn a_progress() -> progress.Progress {
     unseen: [state.Unseen(2, 1_796_049_650_000)],
     drops: drops.Drops(..drops.none, withheld: 2, quote_unmatched: 9),
     harness: state.Counts(69, 11),
+    briefs: 3,
   )
 }
 
 fn a_brief() -> brief.Brief {
   let line =
-    brief.Line("done", [1, 2], brief.Model, [
+    brief.Line("done", [1, 2], [
       #(1, state.Current),
       #(2, state.ClaimedClosed(fact.Resolves, 3)),
     ])
-  let row =
-    brief.Line("open", [4], brief.Code, [#(4, state.Closed(fact.Replaces, 6))])
+  let row = brief.Line("open", [4], [#(4, state.Closed(fact.Replaces, 6))])
 
   brief.Brief(
     at: 1_796_049_600_000,
@@ -78,6 +78,9 @@ fn a_brief() -> brief.Brief {
     open: [row],
     changes: [],
     covers: Some(brief.Covers("e40", 40, 1_796_049_600_000)),
+    number: 3,
+    model: "glm-5.2",
+    since: [#(1, 2), #(2, 3), #(4, 3)],
   )
 }
 
@@ -91,8 +94,10 @@ pub fn every_cell_round_trips_test() {
     == Ok(a_progress())
   assert codec.progress_of_string(codec.progress_to_string(progress.start()))
     == Ok(progress.start())
-  assert codec.spend_of_string(codec.spend_to_string(progress.Spend(7, 8, 9)))
-    == Ok(progress.Spend(7, 8, 9))
+  assert codec.spend_of_string(
+      codec.spend_to_string(progress.Spend(7, 8, 9, 10)),
+    )
+    == Ok(progress.Spend(7, 8, 9, 10))
   assert codec.brief_of_string(codec.brief_to_string(a_brief()))
     == Ok(a_brief())
 }
@@ -102,7 +107,7 @@ pub fn every_author_round_trips_test() {
     [
       fact.ByAgent,
       fact.BySubagent,
-      fact.ByPerson("Eve"),
+      fact.ByPerson("Eve", "p-9"),
       fact.ByTool("bash"),
       fact.ByAttachment,
       fact.ByOther("HARNESS wrote"),
@@ -162,7 +167,7 @@ pub fn a_decoder_keeps_the_invariants_validation_set_test() {
 }
 
 pub fn a_negative_count_is_refused_test() {
-  let value = codec.spend_to_json(progress.Spend(1, 2, 3))
+  let value = codec.spend_to_json(progress.Spend(1, 2, 3, 4))
 
   assert codec.spend_of_json(replace(value, "extract", json.Int(-1)))
     == Error(codec.Wrong("extract"))
@@ -334,7 +339,7 @@ pub fn a_valid_cell_with_one_field_replaced_is_still_read_totally_test() {
       5 ->
         assert_stable(
           codec.spend_of_json(replace(
-            codec.spend_to_json(progress.Spend(1, 2, 3)),
+            codec.spend_to_json(progress.Spend(1, 2, 3, 4)),
             key,
             value,
           )),
@@ -496,7 +501,7 @@ fn unique_keys(
 
 pub fn a_reopened_standing_round_trips_test() {
   let line =
-    brief.Line("x", [1, 2, 3], brief.Code, [
+    brief.Line("x", [1, 2, 3], [
       #(1, state.Reopened(fact.Corrects, 2, 3)),
     ])
   let one =
@@ -509,6 +514,9 @@ pub fn a_reopened_standing_round_trips_test() {
       open: [line],
       changes: [],
       covers: None,
+      number: 1,
+      model: "m",
+      since: [#(1, 1), #(2, 1), #(3, 1)],
     )
 
   assert codec.brief_of_string(codec.brief_to_string(one)) == Ok(one)
@@ -530,7 +538,7 @@ pub fn generated_cells_round_trip_with_negative_times_and_wide_text_test() {
 
   qcheck.run(config, generator, fn(drawn) {
     let #(at, text, n) = drawn
-    let long = string.repeat("é字🙂", 107)
+    let long = string.repeat("é字🙂", 70)
     let one =
       fact.Fact(
         n: n + 1,
@@ -547,8 +555,8 @@ pub fn generated_cells_round_trip_with_negative_times_and_wide_text_test() {
         n: n,
         act: fact.Chose,
         text: long,
-        principal: text,
-        name: long,
+        principal: string.slice(text, 0, 10),
+        name: string.repeat("é字🙂", 17),
         message: "e2",
         quote: text,
         accepts: None,

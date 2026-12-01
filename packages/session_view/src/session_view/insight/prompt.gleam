@@ -29,6 +29,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/order
 import gleam/string
+import session_view/insight
 import session_view/insight/fact
 import session_view/insight/mask
 import session_view/insight/render.{type Part}
@@ -103,13 +104,14 @@ const brief_shape =
 ///
 /// ```gleam
 /// let part = render.Part(0, [], 0, render.Trailing)
-/// let text = prompt.extraction(part, [], mask.default)
+/// let assert Ok(on) = mask.sending([], None, [])
+/// let text = prompt.extraction(part, [], on)
 /// assert string.contains(text, "<records>")
 /// ```
 pub fn extraction(
   part: Part,
   earlier: List(Derived),
-  policy: mask.Policy,
+  policy: mask.Sending,
 ) -> String {
   // With no earlier facts the section says so, so the model does not look for any.
   let facts = case earlier {
@@ -120,6 +122,8 @@ pub fn extraction(
   let records = string.join(list.map(part.records, render.line), "\n")
 
   extraction_instructions
+  <> "\n"
+  <> part_limit_rule()
   <> "\n"
   <> evidence_rule
   <> "\n"
@@ -135,8 +139,11 @@ pub fn extraction(
 
 /// A fact as the extraction request shows it. A fact whose words were
 /// withheld shows its quote and who wrote it, so the model can still link to it
-/// but cannot copy the words that tripped the check.
-fn earlier_line(one: Derived, policy: mask.Policy) -> String {
+/// but cannot copy the words that tripped the check. A person is never named:
+/// the stored name is whatever the daemon that stored the fact knew, and after a
+/// session moves it can be the name of someone this daemon does not know, and
+/// nothing here checks. The quote already says what was written.
+fn earlier_line(one: Derived, policy: mask.Sending) -> String {
   case one.fact.says {
     fact.Says(..) -> fact_line(one, policy)
     fact.Withheld(author:) ->
@@ -145,11 +152,36 @@ fn earlier_line(one: Derived, policy: mask.Policy) -> String {
       <> " ["
       <> fact.kind_word(one.fact.kind)
       <> "] "
-      <> fact.author_words(author)
+      <> case author {
+        fact.ByPerson(..) -> "A person wrote"
+        fact.ByAgent
+        | fact.BySubagent
+        | fact.ByTool(..)
+        | fact.ByAttachment
+        | fact.ByOther(..) -> fact.author_words(author)
+      }
       <> ": \""
-      <> mask.text(policy, one.fact.quote)
+      <> mask.text(mask.policy_of(policy), one.fact.quote)
       <> "\""
   }
+}
+
+/// The rule that tells the model how much one part may add. Validation keeps the
+/// first 60 facts and 30 claims of an answer and counts the rest unread, so the
+/// model is told the limit and which to write first. Its numbers are the limits
+/// themselves, so the sentence and the check cannot differ.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // "- Save at most 60 facts and 30 claims from this part. ..."
+/// ```
+pub fn part_limit_rule() -> String {
+  "- Save at most "
+  <> int.to_string(insight.part_facts_most)
+  <> " facts and "
+  <> int.to_string(insight.part_claims_most)
+  <> " claims from this part. If there are more, write the blockers and caveats first, because anything after the limit is dropped unread."
 }
 
 /// The brief request. Only facts whose words were kept are shown, with their
@@ -159,10 +191,11 @@ fn earlier_line(one: Derived, policy: mask.Policy) -> String {
 /// ## Examples
 ///
 /// ```gleam
-/// let text = prompt.brief([], 14, mask.default)
+/// let assert Ok(on) = mask.sending([], None, [])
+/// let text = prompt.brief([], 14, on)
 /// assert string.contains(text, "at most 14 lines")
 /// ```
-pub fn brief(facts: List(Derived), lines: Int, policy: mask.Policy) -> String {
+pub fn brief(facts: List(Derived), lines: Int, policy: mask.Sending) -> String {
   let shown =
     facts
     |> list.filter(fn(one) {
@@ -198,7 +231,7 @@ pub fn brief(facts: List(Derived), lines: Int, policy: mask.Policy) -> String {
 /// ```gleam
 /// // f4 [caveat, basis: claim, current, Nov 30 14:20] Not run on CI. Why: none
 /// ```
-pub fn fact_line(one: Derived, policy: mask.Policy) -> String {
+pub fn fact_line(one: Derived, policy: mask.Sending) -> String {
   let fact = one.fact
   let head =
     "f"
@@ -217,9 +250,9 @@ pub fn fact_line(one: Derived, policy: mask.Policy) -> String {
   case fact.says {
     fact.Says(text:, why:) ->
       head
-      <> mask.text(policy, text)
+      <> mask.text(mask.policy_of(policy), text)
       <> case why {
-        Some(reason) -> " Why: " <> mask.text(policy, reason)
+        Some(reason) -> " Why: " <> mask.text(mask.policy_of(policy), reason)
         None -> ""
       }
     fact.Withheld(..) -> head <> "(words withheld)"

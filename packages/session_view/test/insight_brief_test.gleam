@@ -4,13 +4,12 @@
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
-import gleam/set
 import gleam/string
 import insight_support as support
+import session_view/insight
 import session_view/insight/answer.{LineItem}
 import session_view/insight/brief
 import session_view/insight/fact.{type Fact}
-import session_view/insight/mask
 import session_view/insight/prompt
 import session_view/insight/record
 import session_view/insight/render
@@ -161,17 +160,17 @@ pub fn the_line_limit_grows_with_the_session_and_is_capped_test() {
   assert brief.line_limit(1_000_000) == 32
 }
 
-pub fn an_open_blocker_that_no_line_cites_gets_a_row_test() {
+// A stored brief holds only the model's lines. The row for an open blocker that
+// no line cites is built by `assemble` from the current facts
+// (`insight_assemble_test`), so the brief stores none.
+pub fn an_open_blocker_that_no_line_cites_stores_no_row_test() {
   let facts = [current(blocker(1))]
   let done = check(facts, given([], []))
-  let assert [row] = done.brief.open
 
-  assert row.text == "fact 1"
-  assert row.cites == [1]
-  assert row.from == brief.Code
+  assert done.brief.open == []
 }
 
-pub fn a_dropped_line_cannot_hide_an_open_blocker_test() {
+pub fn a_dropped_line_stores_nothing_in_its_place_test() {
   let facts = [current(blocker(1))]
   let done =
     check(
@@ -180,10 +179,10 @@ pub fn a_dropped_line_cannot_hide_an_open_blocker_test() {
     )
 
   assert done.drops.person_decision == 1
-  assert list.map(done.brief.open, fn(line) { line.cites }) == [[1]]
+  assert done.brief.open == []
 }
 
-pub fn a_cut_line_cannot_hide_an_open_caveat_test() {
+pub fn a_cut_never_empties_the_open_list_test() {
   let caveat = support.stored(30, fact.Caveat, fact.FromResult, ["e1"], [])
   let facts = [current(milestone(1)), current(caveat)]
   let many =
@@ -194,45 +193,15 @@ pub fn a_cut_line_cannot_hide_an_open_caveat_test() {
     answer.Brief([], [], many, [LineItem("the caveat", ["f30"])], [], 0)
   let done = brief.check(model, facts, [], 0, 0)
 
-  // The model's lines are cut to the limit, and the caveat's own line is
-  // either kept or replaced by a code row. It is never absent.
-  let cited =
-    list.flat_map([done.brief.results, done.brief.open], fn(lines) {
-      list.flat_map(lines, fn(line) { line.cites })
-    })
+  // The results are cut to the limit, and a list of one line is never emptied,
+  // so the caveat's own line stays.
+  let cited = list.flat_map(done.brief.open, fn(line) { line.cites })
 
-  assert list.contains(cited, 30)
-}
-
-pub fn a_withheld_blocker_is_listed_by_its_quote_and_author_test() {
-  let withheld =
-    fact.Fact(
-      ..blocker(1),
-      says: fact.Withheld(fact.ByAgent),
-      quote: "I need sign-off before merging",
-    )
-  let done = check([current(withheld)], given([], []))
-  let assert [row] = done.brief.open
-
-  assert row.text == "The agent wrote: \"I need sign-off before merging\""
-}
-
-pub fn a_blocker_only_an_agent_says_is_settled_stays_open_and_says_so_test() {
-  let open = blocker(1)
-  let claim =
-    support.stored(2, fact.Event, fact.FromClaim, ["e1"], [
-      fact.Link(fact.Resolves, 1),
-    ])
-  let facts = state.work_out([open, claim], set.from_list(["e1"]))
-  let done = check(facts, given([], []))
-  let assert [row] = done.brief.open
-
-  assert string.contains(row.text, "The agent says this is settled (f2)")
-  assert row.cites == [1, 2]
+  assert cited == [30]
 }
 
 pub fn a_line_changed_since_it_was_written_is_marked_test() {
-  let line = brief.Line("x", [1], brief.Model, [#(1, state.Current)])
+  let line = brief.Line("x", [1], [#(1, state.Current)])
   let now_closed = support.derived(blocker(1), state.Closed(fact.Resolves, 2))
 
   assert !brief.changed(line, [current(blocker(1))])
@@ -260,7 +229,7 @@ pub fn the_brief_request_holds_facts_and_states_and_nothing_else_test() {
     support.derived(blocker(2), state.Closed(fact.Resolves, 3)),
     support.derived(blocker(4), state.ClaimedClosed(fact.Resolves, 5)),
   ]
-  let text = prompt.brief(facts, 14, mask.default)
+  let text = prompt.brief(facts, 14, support.sending())
 
   assert string.contains(text, "f1 [milestone, basis: result, current,")
   assert string.contains(text, "settled by f3")
@@ -279,7 +248,11 @@ pub fn a_withheld_fact_is_not_in_the_brief_request_test() {
       quote: "I need sign-off before merging",
     )
   let text =
-    prompt.brief([current(withheld), current(milestone(2))], 14, mask.default)
+    prompt.brief(
+      [current(withheld), current(milestone(2))],
+      14,
+      support.sending(),
+    )
 
   assert !string.contains(text, "sign-off")
   assert !string.contains(text, "f1 [")
@@ -300,7 +273,7 @@ pub fn the_brief_request_has_no_slot_for_a_person_s_words_test() {
       ..milestone(1),
       says: fact.Says("The agent fixed the retry loop.", None),
     )
-  let text = prompt.brief([current(fact_from_todo)], 14, mask.default)
+  let text = prompt.brief([current(fact_from_todo)], 14, support.sending())
 
   assert list.length(records) == 2
   assert !string.contains(text, "please fix the retry loop")
@@ -314,7 +287,7 @@ pub fn the_extraction_request_carries_earlier_facts_and_the_records_test() {
   ]
   let part = support.one_part(records)
   let earlier = [current(blocker(7))]
-  let text = prompt.extraction(part, earlier, mask.default)
+  let text = prompt.extraction(part, earlier, support.sending())
 
   assert string.contains(
     text,
@@ -330,11 +303,32 @@ pub fn the_extraction_request_carries_earlier_facts_and_the_records_test() {
   )
 }
 
+// The model is told how much a part may add, in the limits' own numbers, and
+// which to write first, because validation keeps the first 60 facts and 30
+// claims and counts the rest unread.
+pub fn the_extraction_request_states_the_limit_of_a_part_test() {
+  let part = render.Part(0, [], 0, render.Trailing)
+  let text = prompt.extraction(part, [], support.sending())
+
+  assert string.contains(
+    text,
+    "- Save at most 60 facts and 30 claims from this part. If there are more, write the blockers and caveats first, because anything after the limit is dropped unread.",
+  )
+  // The sentence's numbers are the limits that validation holds.
+  assert insight.part_facts_most == 60
+  assert insight.part_claims_most == 30
+  // The brief request is not told it.
+  assert !string.contains(
+    prompt.brief([], 14, support.sending()),
+    "Save at most",
+  )
+}
+
 pub fn the_extraction_request_with_no_earlier_facts_says_none_test() {
   let part = render.Part(0, [], 0, render.Trailing)
 
   assert string.contains(
-    prompt.extraction(part, [], mask.default),
+    prompt.extraction(part, [], support.sending()),
     "<earlier_facts>\nnone\n",
   )
 }
@@ -347,12 +341,53 @@ pub fn a_withheld_fact_reaches_extraction_only_as_its_quote_test() {
       quote: "I need sign-off before merging",
     )
   let part = render.Part(0, [], 0, render.Trailing)
-  let text = prompt.extraction(part, [current(withheld)], mask.default)
+  let text = prompt.extraction(part, [current(withheld)], support.sending())
 
   assert string.contains(
     text,
     "f7 [blocker] The agent wrote: \"I need sign-off before merging\"",
   )
+}
+
+// A withheld fact stores its author, and after a session moves here the stored
+// name can be that of a person this daemon does not know. A name must not go to
+// a provider on the strength of a stored cell, so a person is written as "A
+// person" and the other authors are written as they were.
+pub fn a_withheld_persons_name_never_reaches_a_request_test() {
+  let part = render.Part(0, [], 0, render.Trailing)
+  let withheld = fn(n, author) {
+    fact.Fact(
+      ..blocker(n),
+      says: fact.Withheld(author),
+      quote: "I need sign-off before merging",
+    )
+  }
+  let text =
+    prompt.extraction(
+      part,
+      [
+        current(withheld(7, fact.ByPerson("Mallory Stranger", "owner-9f3a"))),
+        current(withheld(8, fact.ByTool("bash"))),
+        current(withheld(9, fact.BySubagent)),
+        current(withheld(10, fact.ByAttachment)),
+        current(withheld(11, fact.ByOther("An article says"))),
+      ],
+      support.sending(),
+    )
+
+  assert string.contains(
+    text,
+    "f7 [blocker] A person wrote: \"I need sign-off before merging\"",
+  )
+  assert !string.contains(text, "Mallory")
+  assert !string.contains(text, "owner-9f3a")
+  assert string.contains(text, "f8 [blocker] The bash result says: ")
+  assert string.contains(text, "f9 [blocker] A sub-agent wrote: ")
+  assert string.contains(
+    text,
+    "f10 [blocker] Material attached to a message says: ",
+  )
+  assert string.contains(text, "f11 [blocker] An article says: ")
 }
 
 pub fn a_secret_in_a_fact_is_masked_in_both_requests_test() {
@@ -365,25 +400,26 @@ pub fn a_secret_in_a_fact_is_masked_in_both_requests_test() {
       ),
     )
   let part = render.Part(0, [], 0, render.Trailing)
-  let extraction = prompt.extraction(part, [current(leaky)], mask.default)
-  let writing = prompt.brief([current(leaky)], 14, mask.default)
+  let extraction = prompt.extraction(part, [current(leaky)], support.sending())
+  let writing = prompt.brief([current(leaky)], 14, support.sending())
 
   assert !string.contains(extraction, "sk-abcdefghij")
   assert !string.contains(writing, "sk-abcdefghij")
   assert !string.contains(writing, "ghp_abcdefghij")
 }
 
-pub fn a_blocker_whose_settler_was_corrected_says_so_and_never_claims_no_result_test() {
-  let facts = [
-    support.derived(blocker(1), state.Reopened(fact.Resolves, 2, 3)),
-  ]
-  let done = check(facts, given([], []))
-  let assert [row] = done.brief.open
+// The cards word a row's settlement with these two sentences. A settler that
+// was corrected never says "which no tool result shows", because it may have
+// had one.
+pub fn the_settlement_sentences_are_worded_exactly_test() {
+  assert brief.claimed_settled_words(2)
+    == "The agent says this is settled (f2), which no tool result shows."
 
-  assert string.contains(row.text, "marked settled by f2")
-  assert string.contains(row.text, "later corrected by f3")
-  assert !string.contains(row.text, "no tool result shows")
-  assert row.cites == [1, 2, 3]
+  let corrected = brief.corrected_settlement_words(2, 3)
+
+  assert corrected
+    == "It was marked settled by f2, and that was later corrected by f3."
+  assert !string.contains(corrected, "no tool result shows")
 }
 
 pub fn a_reopened_fact_is_worded_for_the_model_test() {
@@ -391,7 +427,7 @@ pub fn a_reopened_fact_is_worded_for_the_model_test() {
     prompt.brief(
       [support.derived(milestone(1), state.Reopened(fact.Resolves, 2, 3))],
       14,
-      mask.default,
+      support.sending(),
     )
 
   assert string.contains(
@@ -400,7 +436,7 @@ pub fn a_reopened_fact_is_worded_for_the_model_test() {
   )
 }
 
-pub fn a_citation_outside_open_or_untested_does_not_replace_the_row_test() {
+pub fn a_citation_outside_open_or_untested_is_no_open_line_test() {
   let facts = [current(blocker(1))]
   let model =
     answer.Brief(
@@ -413,24 +449,10 @@ pub fn a_citation_outside_open_or_untested_does_not_replace_the_row_test() {
     )
   let done = check(facts, model)
 
-  // The changes line stays, and the blocker still gets its own open row.
+  // The changes line stays and is no line under "Open or untested", so the
+  // blocker is shown by a row that `assemble` builds.
   assert list.map(done.brief.changes, fn(line) { line.cites }) == [[1]]
-  assert list.map(done.brief.open, fn(line) { line.from }) == [brief.Code]
-}
-
-pub fn a_cut_open_line_gives_its_fact_a_row_test() {
-  let caveat = support.stored(30, fact.Caveat, fact.FromResult, ["e1"], [])
-  let facts = [current(milestone(1)), current(caveat)]
-  let many =
-    list.map(support.upto(40), fn(i) {
-      LineItem("r" <> int.to_string(i), ["f1"])
-    })
-  let model =
-    answer.Brief([], [], many, [LineItem("the caveat", ["f30"])], [], 0)
-  let done = brief.check(model, facts, [], 0, 0)
-
-  // However many model lines survive, the caveat is cited in the open list.
-  assert list.any(done.brief.open, fn(line) { list.contains(line.cites, 30) })
+  assert done.brief.open == []
 }
 
 pub fn a_line_cites_one_to_twelve_facts_test() {

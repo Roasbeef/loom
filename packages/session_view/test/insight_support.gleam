@@ -76,9 +76,17 @@ pub fn error_result(i: Int, tool: String, text: String) -> Record {
   at(i, record.Returned(tool, text, record.Failed))
 }
 
+/// The mask of a request that holds no secret values: the shape rules only.
+pub fn sending() -> mask.Sending {
+  let assert Ok(on) = mask.sending([], None, [])
+    as "no values are never refused"
+
+  on
+}
+
 /// Renders records into parts with the default mask.
 pub fn parts(records: List(Record)) -> List(render.Part) {
-  render.parts(records, None, mask.default)
+  render.parts(records, None, sending())
 }
 
 /// All rendered records of all parts.

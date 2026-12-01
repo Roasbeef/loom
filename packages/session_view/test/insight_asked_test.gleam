@@ -503,6 +503,7 @@ pub fn the_answer_reaches_a_card_with_its_position_test() {
       state.Counts(0, 0),
       set.from_list(["e1", "e2"]),
       [assemble.Stamp("e1", 1, 1000), assemble.Stamp("e2", 2, 2000)],
+      record.known(set.from_list([owner])),
     )
   let assert Ok(built) = assemble.assemble(stored) as "the view builds"
 

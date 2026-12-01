@@ -10,7 +10,6 @@ import gleam/string
 import insight_support as support
 import qcheck
 import session_view/insight/fact
-import session_view/insight/mask
 import session_view/insight/prompt
 import session_view/insight/record.{type Record}
 import session_view/insight/state
@@ -93,8 +92,8 @@ pub fn no_masked_secret_reaches_a_built_prompt_test() {
     let records = list.append(lineage_of(steps), [leaky(place, text)])
     let part = support.one_part(records)
     let leaking = leak_into(text)
-    let extraction = prompt.extraction(part, [leaking], mask.default)
-    let writing = prompt.brief([leaking], 14, mask.default)
+    let extraction = prompt.extraction(part, [leaking], support.sending())
+    let writing = prompt.brief([leaking], 14, support.sending())
 
     list.each(windows(secret), fn(window) {
       assert !string.contains(extraction, window)

@@ -13,11 +13,30 @@
 //// `lineage` → `of_entry` → `source_of` / `frame_of`
 ////
 //// 1. `lineage` walks parent links from a leaf over the entries a host holds,
-////    so records on an abandoned branch are never read.
+////    so records on an abandoned branch are never read. It returns the ids it
+////    walked and whether it reached the root.
 //// 2. `of_entry` reduces one entry to a `Record`, or to nothing for a kind
 ////    insights ignore.
 //// 3. `source_of` maps the stored origin to a `Source`, and `frame_of` marks
 ////    the harness's own frames among messages that have no origin.
+////
+//// ## Who is a person
+////
+//// A stored origin names a principal, and a principal is a person only to the
+//// daemon that holds it. An origin that came from another daemon, or through a
+//// relay that stores every remote author under the local owner, names someone
+//// this daemon cannot vouch for. So the caller builds one `Known` value from
+//// the principals it holds (`known`), and a human origin outside it is an
+//// unknown author. A relayed session passes `no_one`. Nothing else makes a
+//// `Human` source, and only a `Human` source can support a claim about a
+//// person.
+////
+//// The same `Known` value goes to `lineage` when claims are made and to
+//// `assemble.Stored` when cards are built. A claim or an answer stored while a
+//// session lived on another daemon travels with the session, so the daemon that
+//// shows it must ask again who it knows. The empty id is never known, whatever
+//// the set held, and `Known` is a type of its own so that it cannot be swapped
+//// for the set of lineage entry ids, which is also a `Set(String)`.
 
 import core/entry.{type Entry}
 import core/ids
@@ -29,8 +48,58 @@ import gleam/option.{type Option, None, Some}
 import gleam/set.{type Set}
 import gleam/string
 import session_view/composer
+import session_view/insight
 import session_view/timeline
 import session_view/transcript_lines
+
+/// The principals this daemon holds, which are the only ones it may call a
+/// person. The empty id is never in it.
+pub opaque type Known {
+  Known(principals: Set(String))
+}
+
+/// The principals a daemon holds, from its set of them. The empty id is left
+/// out, so no code that reads a stored principal can match an empty one, and so
+/// is an id over `insight.principal_bytes`, which no stored cell could hold.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert record.is_known(record.known(set.from_list(["p-1"])), "p-1")
+/// ```
+///
+/// ```gleam
+/// assert !record.is_known(record.known(set.from_list([""])), "")
+/// ```
+pub fn known(principals: Set(String)) -> Known {
+  Known(
+    set.filter(principals, fn(one) {
+      one != "" && insight.bytes(one) <= insight.principal_bytes
+    }),
+  )
+}
+
+/// Nobody is known, as in a relayed session.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !record.is_known(record.no_one(), "p-1")
+/// ```
+pub fn no_one() -> Known {
+  Known(set.new())
+}
+
+/// Whether the daemon holds this principal.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !record.is_known(record.no_one(), "")
+/// ```
+pub fn is_known(on: Known, principal: String) -> Bool {
+  set.contains(on.principals, principal)
+}
 
 /// Who wrote a user-role message, from the stored `Origin`.
 pub type Source {
@@ -121,47 +190,80 @@ pub type Record {
   )
 }
 
-/// Walks `leaf`'s ancestry over `entries` and returns its records, oldest
-/// first. An entry kind insights ignore is walked through and omitted. A
-/// parent missing from `entries`, or a loop, ends the walk.
+/// Whether a walk reached the first entry of the session.
+pub type Reach {
+  /// The walk ended at an entry with no parent.
+  ReachedRoot
+
+  /// The walk ended at a parent the entries do not hold, or at an entry it had
+  /// already walked. What it read is not a whole lineage.
+  Cut
+}
+
+/// What a walk of the lineage found.
+pub type Lineage {
+  Lineage(
+    /// The records of the lineage, oldest first.
+    records: List(Record),
+    /// The id of every entry the walk passed, oldest first, including the kinds
+    /// that make no record. This is what tells whether a stored leaf is an
+    /// ancestor of the present one.
+    walked: List(String),
+    /// Whether the walk reached the root. A lineage that did not is not used.
+    reach: Reach,
+  )
+}
+
+/// Walks `leaf`'s ancestry over `entries`. An entry kind insights ignore is
+/// walked through and makes no record. A parent missing from `entries`, or a
+/// loop, ends the walk and the result says `Cut`. `known` is the set of
+/// principals this daemon holds: a human origin outside it is an unknown
+/// author, and `no_one` makes every human origin unknown.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert record.lineage([], "missing") == []
+/// assert record.lineage([], "missing", record.no_one())
+///   == record.Lineage([], [], record.Cut)
 /// ```
-pub fn lineage(entries: List(Entry), leaf: String) -> List(Record) {
+pub fn lineage(entries: List(Entry), leaf: String, known: Known) -> Lineage {
   let by_id =
     list.fold(entries, dict.new(), fn(table, one) {
       dict.insert(table, ids.entry_id_to_string(one.id), one)
     })
 
-  walk(by_id, Some(leaf), set.new(), [])
+  walk(by_id, Some(leaf), known, set.new(), Lineage([], [], Cut))
 }
 
 /// Follows parent links, prepending so the result is oldest first.
 fn walk(
   by_id: Dict(String, Entry),
   at: Option(String),
+  known: Known,
   seen: Set(String),
-  records: List(Record),
-) -> List(Record) {
+  found: Lineage,
+) -> Lineage {
   case at {
-    None -> records
+    None -> Lineage(..found, reach: ReachedRoot)
     Some(id) ->
       case set.contains(seen, id), dict.get(by_id, id) {
         False, Ok(one) -> {
           let parent = option.map(one.parent, ids.entry_id_to_string)
 
           // A record kind insights ignore is walked through and not returned.
-          let records = case of_entry(one) {
-            Some(found) -> [found, ..records]
-            None -> records
+          let records = case of_entry(one, known) {
+            Some(made) -> [made, ..found.records]
+            None -> found.records
           }
 
-          walk(by_id, parent, set.insert(seen, id), records)
+          let next =
+            Lineage(..found, records: records, walked: [id, ..found.walked])
+
+          walk(by_id, parent, known, set.insert(seen, id), next)
         }
-        _, _ -> records
+
+        // A missing parent or a loop leaves the walk cut short.
+        _, _ -> Lineage(..found, reach: Cut)
       }
   }
 }
@@ -172,9 +274,9 @@ fn walk(
 /// ## Examples
 ///
 /// ```gleam
-/// // record.of_entry(a_compaction_entry) -> Some(Record(.., Compacted))
+/// // record.of_entry(a_compaction_entry, record.no_one()) -> Some(Record(.., Compacted))
 /// ```
-pub fn of_entry(one: Entry) -> Option(Record) {
+pub fn of_entry(one: Entry, known: Known) -> Option(Record) {
   let parent = option.map(one.parent, ids.entry_id_to_string)
   let make = fn(body) {
     Some(Record(ids.entry_id_to_string(one.id), parent, one.seq, one.ts, body))
@@ -183,7 +285,7 @@ pub fn of_entry(one: Entry) -> Option(Record) {
   // Only conversation messages and compactions carry anything to read.
   case one {
     entry.MessageEntry(message: sent, ..) ->
-      case body_of(sent) {
+      case body_of(sent, known) {
         Some(body) -> make(body)
         None -> None
       }
@@ -193,13 +295,16 @@ pub fn of_entry(one: Entry) -> Option(Record) {
 }
 
 /// The body of one message. Custom messages have none.
-fn body_of(sent: AgentMessage) -> Option(Body) {
+fn body_of(sent: AgentMessage, known: Known) -> Option(Body) {
   // A custom message has no body.
   case sent {
     message.UserMessage(content:, origin:, ..) -> {
       let blocks = user_blocks(content)
 
-      Some(Said(source_of(origin, sent, string.join(blocks, "\n")), blocks))
+      Some(Said(
+        source_of(origin, sent, string.join(blocks, "\n"), known),
+        blocks,
+      ))
     }
 
     message.AssistantMessage(content:, stop_reason:, error_message:, ..) ->
@@ -227,21 +332,28 @@ fn body_of(sent: AgentMessage) -> Option(Body) {
   }
 }
 
-/// The author of a user-role message. Only the stored origin decides this.
+/// The author of a user-role message. Only the stored origin decides this, and
+/// a human origin counts only for a principal in `known`.
 ///
 /// ## Examples
 ///
 /// ```gleam
 /// // A message with no origin is `Unknown(PlainFrame)` unless it is one of the
-/// // harness's own frames.
+/// // harness's own frames. A human origin whose principal is not in `known` is
+/// // `Unknown(PlainFrame)` too.
 /// ```
 pub fn source_of(
   origin: Option(Origin),
   sent: AgentMessage,
   text: String,
+  known: Known,
 ) -> Source {
   case origin {
-    Some(message.Origin(principal:, name:)) -> Human(principal, name)
+    Some(message.Origin(principal:, name:)) ->
+      case is_known(known, principal) {
+        True -> Human(principal, name)
+        False -> Unknown(PlainFrame)
+      }
     Some(message.PeerOrigin(session:, strand:)) -> Peer(session, strand)
     Some(message.StrandOrigin(strand:)) -> Strand(strand)
     Some(message.TriggerOrigin(source:, actor:, ..)) -> Trigger(source, actor)

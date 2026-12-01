@@ -556,7 +556,7 @@ pub fn words_in_both_the_message_and_its_attachment_are_the_persons_test() {
       ["The release needs CI green first.", attached],
       "The release needs CI green first.",
     )
-    == fact.Withheld(fact.ByPerson("Alice"))
+    == fact.Withheld(fact.ByPerson("Alice", "principal-Alice"))
 }
 
 pub fn words_only_in_what_the_person_typed_are_the_persons_test() {
@@ -564,7 +564,7 @@ pub fn words_only_in_what_the_person_typed_are_the_persons_test() {
       ["hold the release until CI is green", "Attached file:///a.txt:\n\nnotes"],
       "hold the release until CI is green",
     )
-    == fact.Withheld(fact.ByPerson("Alice"))
+    == fact.Withheld(fact.ByPerson("Alice", "principal-Alice"))
 }
 
 pub fn an_attachment_author_is_worded_for_a_row_test() {

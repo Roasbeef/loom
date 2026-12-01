@@ -1,18 +1,18 @@
 //// Building the cards' input from slice 1's own values, in one place.
 ////
-//// The daemon hands this module what slice 1 stores: the stored brief with the
-//// rows that code added to it, every stored fact, the claims, the gaps, the
+//// The daemon hands this module what slice 1 stores: the stored brief, which
+//// holds only lines the model wrote, every stored fact, the claims, the gaps, the
 //// harness's counts, the lineage's records and the ask answers it chose. The
 //// states of the facts are worked out here (`state.work_out`), so a caller
 //// cannot pass the states of another lineage or a shortened list. Everything
 //// else the cards need is worked out here too, so that a wrong choice cannot be
 //// made elsewhere:
 ////
-//// - Only lines the model wrote become `Line`s. The rows that `brief.check`
-////   added to the stored brief (`brief.Code`) are dropped, and a `Row` is
-////   rebuilt from the current state for every open blocker or caveat that no
-////   model line under "Open or untested" cites. A frozen row can never say
-////   "found settled" about a fact that was reopened since.
+//// - A stored brief holds only lines the model wrote, and a `Row` is built from
+////   the current state for every open blocker or caveat that no line under
+////   "Open or untested" cites. Every open problem is shown, including one that
+////   a line the limit cut used to cite, and no stored row can say "found
+////   settled" about a fact that was reopened since.
 //// - A fact's position is the newest record among its own cites, the cites of
 ////   every fact on the lineage that links to it directly (whatever the link's
 ////   kind and basis, and including a settler that a later fact replaced), and
@@ -52,6 +52,14 @@
 //// - `answers` holds one chosen answer for each ask, which `asked.of` makes
 ////   from the stored asks and the list the claims come from. This module
 ////   never chooses between two messages.
+//// - `known` is the `record.Known` value that `record.lineage` was given. A
+////   session that moved here carries the claims and answers that another
+////   daemon stored, and this daemon cannot say who those principals are. A
+////   claim or an answer whose principal is not in `known` is left out, with no
+////   failure, and so is the name of a withheld quote's author whose principal
+////   is not in it. The empty principal is never known. Two daemons that gave one
+////   custom id to different people cannot be told apart, and that is a stated
+////   limit (protocol-change/135, section 10b).
 ////
 //// ## Flow
 ////
@@ -76,6 +84,7 @@ import session_view/insight/brief.{type Brief, type Section}
 import session_view/insight/fact
 import session_view/insight/input.{type Input, type Position}
 import session_view/insight/progress
+import session_view/insight/record.{type Known}
 import session_view/insight/state.{type Derived}
 
 /// A record on the lineage, as the store holds it.
@@ -99,7 +108,7 @@ pub type Chosen {
 /// Slice 1's values and the lineage.
 pub type Stored {
   Stored(
-    /// As stored, with the rows that code added to it.
+    /// As stored: the model's checked lines only.
     brief: Option(Brief),
     /// Every stored fact, the ones off the lineage included.
     facts: List(fact.Fact),
@@ -110,6 +119,13 @@ pub type Stored {
     /// The entry ids of the whole current lineage.
     lineage: Set(String),
     stamps: List(Stamp),
+    /// The principals this daemon holds, the same value that
+    /// `record.lineage` was given, or `record.no_one()` for a relayed session.
+    /// A claim, an answer or a withheld author whose principal is not in it is
+    /// left out of the cards, with no failure: a session that moved here
+    /// carries the claims the first daemon stored, and this daemon cannot say
+    /// who those people are.
+    known: Known,
   )
 }
 
@@ -132,9 +148,6 @@ pub type Failure {
 
   /// A stored brief line cites a fact that the caller did not give.
   NoSuchFact(subject: Subject, n: Int)
-
-  /// A principal is empty.
-  EmptyPrincipal(subject: Subject)
 
   /// Two items would have one reference.
   Duplicate(subject: Subject)
@@ -162,7 +175,8 @@ type Index {
 /// ## Examples
 ///
 /// ```gleam
-/// let stored = assemble.Stored(None, [], [], [], [], state.Counts(0, 0), set.new(), [])
+/// let stored =
+///   assemble.Stored(None, [], [], [], [], state.Counts(0, 0), set.new(), [], record.no_one())
 /// assert assemble.assemble(stored) == Ok(input.Input(None, [], [], [], [], state.Counts(0, 0), []))
 /// ```
 pub fn assemble(stored: Stored) -> Result(Input, List(Failure)) {
@@ -339,9 +353,8 @@ type Entry {
   Entry(section: Section, index: Int, line: brief.Line)
 }
 
-/// The model's lines of a stored brief, as lines of the cards. Every line of
-/// the stored brief is checked, the rows code added included: a fact number it
-/// cites that the caller did not give fails the view.
+/// The lines of a stored brief, as lines of the cards. Every line is checked: a
+/// fact number it cites that the caller did not give fails the view.
 fn written_of(
   stored: Stored,
   index: Index,
@@ -355,7 +368,6 @@ fn written_of(
         list.flat_map(entries, fn(entry) { unknown_cites(entry, index) })
       let #(lines, failures) =
         entries
-        |> list.filter(fn(entry) { entry.line.from == brief.Model })
         |> list.map(fn(entry) { line_of(entry, index) })
         |> split
 
@@ -371,8 +383,7 @@ fn written_of(
   }
 }
 
-/// Every line of the stored brief with its section and its place in it. The
-/// lines the model wrote keep their places because code rows are added last.
+/// Every line of the stored brief with its section and its place in it.
 fn entries_of(one: Brief) -> List(Entry) {
   [
     #(brief.Where, one.where),
@@ -459,7 +470,9 @@ fn rows_of(stored: Stored, index: Index) -> #(List(input.Row), List(Failure)) {
   |> list.filter_map(fn(one) {
     row_parts(one) |> result.map(fn(parts) { #(one, parts) })
   })
-  |> list.map(fn(pair) { row_of(pair.0, pair.1.0, pair.1.1, index) })
+  |> list.map(fn(pair) {
+    row_of(pair.0, pair.1.0, pair.1.1, index, stored.known)
+  })
   |> split
 }
 
@@ -470,7 +483,6 @@ fn covered_by_lines(stored: Option(Brief)) -> Set(Int) {
     None -> set.new()
     Some(one) ->
       one.open
-      |> list.filter(fn(line) { line.from == brief.Model })
       |> list.flat_map(fn(line) { line.cites })
       |> set.from_list
   }
@@ -504,17 +516,33 @@ fn row_of(
   problem: input.Problem,
   settlement: input.Settlement,
   index: Index,
+  known: Known,
 ) -> Result(input.Row, Failure) {
   use place <- result.try(fact_place(ForRow(one.fact.n), one, index))
 
   Ok(input.Row(
     one.fact.n,
     problem,
-    one.fact.says,
+    credited(one.fact.says, known),
     one.fact.quote,
     settlement,
     place,
   ))
+}
+
+/// A fact's words, with the author of a withheld quote credited only when this
+/// daemon holds that person. A person it does not hold is named by what is
+/// known of them, a message from a sender this daemon does not know, and the
+/// stored name is not drawn.
+fn credited(says: fact.Says, known: Known) -> fact.Says {
+  case says {
+    fact.Withheld(fact.ByPerson(principal:, ..)) ->
+      case record.is_known(known, principal) {
+        True -> says
+        False -> fact.Withheld(fact.ByOther(fact.unknown_sender_words))
+      }
+    fact.Withheld(..) | fact.Says(..) -> says
+  }
 }
 
 /// The claims, each with the position of its message.
@@ -541,12 +569,14 @@ fn claim_of(
 ) -> Result(Option(input.Said), Failure) {
   let subject = ForClaim(claim.n)
 
-  // An empty principal is refused where it enters, and a message that is off
-  // the lineage takes its claim with it.
-  case claim.principal, set.contains(stored.lineage, claim.message) {
-    "", _ -> Error(EmptyPrincipal(subject))
-    _, False -> Ok(None)
-    _, True ->
+  // A principal this daemon does not hold is not a person here, and a message
+  // that is off the lineage takes its claim with it. Neither is a failure.
+  case
+    record.is_known(stored.known, claim.principal),
+    set.contains(stored.lineage, claim.message)
+  {
+    False, _ | _, False -> Ok(None)
+    True, True ->
       place_of(subject, [claim.message], index)
       |> result.map(fn(place) { Some(input.Said(claim, place)) })
   }
@@ -576,12 +606,14 @@ fn answer_of(
 ) -> Result(Option(input.Answer), Failure) {
   let subject = ForAnswer(one.ask)
 
-  // As for a claim, an empty principal is refused and an off-lineage message
-  // takes its answer with it.
-  case one.principal, set.contains(stored.lineage, one.message) {
-    "", _ -> Error(EmptyPrincipal(subject))
-    _, False -> Ok(None)
-    _, True ->
+  // As for a claim, an unknown principal and an off-lineage message each leave
+  // the answer out.
+  case
+    record.is_known(stored.known, one.principal),
+    set.contains(stored.lineage, one.message)
+  {
+    False, _ | _, False -> Ok(None)
+    True, True ->
       place_of(subject, [one.message], index)
       |> result.map(fn(place) {
         Some(input.Answer(

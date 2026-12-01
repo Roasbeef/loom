@@ -10,9 +10,14 @@
 ////
 //// ## Flow
 ////
-//// `text` → `without_keys` → `without_banners` → `line_rules` → `secrets` →
-//// `addresses`, and `bounded` for a long text
+//// `text` → `known_values` → `without_keys` → `without_banners` →
+//// `line_rules` → `secrets` → `addresses`, and `bounded` for a long text
 ////
+//// 0. `known_values` runs first, on the text as it was stored, and removes the
+////    exact values the policy holds (the exact-value matcher). No shape rule has touched the
+////    text yet, so none can have broken a value before it is matched, and in
+////    `bounded` it runs over the whole text before the cut, so no value is
+////    split by a cut.
 //// 1. `without_keys` replaces a whole PEM private-key block, and
 ////    `without_banners` the lines between a `BEGIN ... SEED` banner and its
 ////    `END`. Both read the whole text, so no cut can start between the lines.
@@ -45,7 +50,9 @@ import gleam/bit_array
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
+import session_view/insight/exact.{type Exact}
 
 /// What to mask beyond the built-in shapes.
 pub type Policy {
@@ -56,11 +63,14 @@ pub type Policy {
     hosts: List(String),
     /// A home directory path that is replaced by `~`.
     home: Option(String),
+    /// The exact values of secrets the daemon holds, which are removed in every
+    /// form first. Printing it shows a function and never a value.
+    secrets: Option(Exact),
   )
 }
 
 /// A policy that masks only the built-in shapes.
-pub const default = Policy(hosts: [], home: None)
+pub const default = Policy(hosts: [], home: None, secrets: None)
 
 /// A policy that also masks the given private host labels. Callers build a
 /// policy from `default` with these functions and never with the constructor,
@@ -85,6 +95,99 @@ pub fn with_hosts(policy: Policy, hosts: List(String)) -> Policy {
 /// ```
 pub fn with_home(policy: Policy, home: String) -> Policy {
   Policy(..policy, home: Some(home))
+}
+
+/// A policy that also removes the exact values given, in the forms `exact`
+/// lists, or a refusal when there are more than `exact.values_most`. A value
+/// that is too short is counted (`secrets_skipped`) and not matched.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let assert Ok(policy) = mask.with_secrets(mask.default, ["correct horse battery"])
+/// assert mask.text(policy, "pw correct horse battery ok") == "pw [secret] ok"
+/// ```
+pub fn with_secrets(
+  policy: Policy,
+  values: List(String),
+) -> Result(Policy, exact.Refusal) {
+  exact.build(values)
+  |> result.map(fn(found) { Policy(..policy, secrets: Some(found)) })
+}
+
+/// The mask a request to a model is built under. It is the only thing `render`,
+/// `coverage` and `prompt` accept, and only `sending` makes one, so a request
+/// cannot be built under the bare shape rules (`default`) by mistake, and a
+/// refusal to build the secret values leaves the caller with no mask at all and
+/// not with a weaker one.
+pub opaque type Sending {
+  Sending(policy: Policy)
+}
+
+/// Makes the mask for a request: the owner's private host labels, the home
+/// directory to replace, and the exact values of the secrets the daemon holds.
+/// It is the one function the machine calls to build a mask, and it returns
+/// `Error` when the values are refused (`exact.Refusal`), which the machine
+/// reports as a failure and sends nothing. A caller with no secrets passes
+/// `[]`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let assert Ok(on) = mask.sending([], option.None, ["correct horse battery"])
+/// assert mask.text(mask.policy_of(on), "pw correct horse battery ok") == "pw [secret] ok"
+/// ```
+pub fn sending(
+  hosts: List(String),
+  home: Option(String),
+  values: List(String),
+) -> Result(Sending, exact.Refusal) {
+  with_secrets(Policy(..default, hosts:, home:), values)
+  |> result.map(Sending)
+}
+
+/// How many of the secret values given to `sending` are not matched, for being
+/// too short or one repeated character, so the machine can tell the owner that
+/// they are less safe than they may think. A count and never a value. How many
+/// places a request had masked is not counted: it would need a second result
+/// from every pass.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let assert Ok(on) = mask.sending([], None, ["short"])
+/// assert mask.skipped(on) == 1
+/// ```
+pub fn skipped(on: Sending) -> Int {
+  secrets_skipped(on.policy)
+}
+
+/// The shape rules and exact values of a mask for a request, to hand to `text`
+/// and `bounded`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let assert Ok(on) = mask.sending([], option.None, [])
+/// assert mask.text(mask.policy_of(on), "mail a.b@example.com now") == "mail [email] now"
+/// ```
+pub fn policy_of(on: Sending) -> Policy {
+  on.policy
+}
+
+/// How many of the policy's secret values are not matched, for being too short
+/// or one repeated character. A count and never a value.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert mask.secrets_skipped(mask.default) == 0
+/// ```
+pub fn secrets_skipped(policy: Policy) -> Int {
+  case policy.secrets {
+    Some(found) -> exact.skipped(found)
+    None -> 0
+  }
 }
 
 /// The replacement for a secret-shaped string.
@@ -122,6 +225,7 @@ const credential_prefixes = [
 /// ```
 pub fn text(policy: Policy, text: String) -> String {
   text
+  |> known_values(policy.secrets)
   |> at_home(policy.home)
   |> without_keys
   |> without_banners
@@ -142,6 +246,14 @@ fn tokens_pass(text: String, policy: Policy) -> String {
   text
   |> secrets
   |> addresses(policy.hosts)
+}
+
+/// Replaces every exact secret value the policy holds, in every form.
+fn known_values(text: String, secrets: Option(Exact)) -> String {
+  case secrets {
+    Some(found) -> exact.masked(found, text, secret_marker)
+    None -> text
+  }
 }
 
 /// Replaces the home directory with `~`.
@@ -2175,6 +2287,7 @@ pub fn bounded_with(
     False -> {
       let prepared =
         whole
+        |> known_values(policy.secrets)
         |> at_home(policy.home)
         |> without_keys
         |> without_banners

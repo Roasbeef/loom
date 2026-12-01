@@ -25,9 +25,13 @@
 ////    the only code that looks inside a JSON value.
 
 import core/json.{type JsonValue}
+import gleam/bit_array
+import gleam/bool
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import session_view/insight
 import session_view/insight/brief.{type Brief, type Line}
 import session_view/insight/drops.{type Drops, Drops}
@@ -54,6 +58,233 @@ pub type Refusal {
 
   /// The cell was written by a version this build does not read.
   UnknownVersion(found: Int)
+
+  /// A text in the cell is over its byte limit. The cell is refused whole and
+  /// never cut, because a cut fact is a different fact.
+  TooLong(field: String)
+
+  /// The text of the cell is over the size its kind may have, so it is not
+  /// parsed.
+  TooLarge(bytes: Int)
+}
+
+/// The kinds of cell, each with a size it may not pass.
+pub type Cell {
+  FactCell
+  ClaimCell
+  StateCell
+  BriefCell
+  SpendCell
+}
+
+/// The most bytes a cell of this kind may hold, as written to the store.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.cell_limit(codec.FactCell) == 20_480
+/// ```
+pub fn cell_limit(cell: Cell) -> Int {
+  case cell {
+    FactCell -> insight.fact_cell_bytes
+    ClaimCell -> insight.claim_cell_bytes
+    StateCell -> insight.state_cell_bytes
+    BriefCell -> insight.brief_cell_bytes
+    SpendCell -> insight.spend_cell_bytes
+  }
+}
+
+/// The text of a cell if it is within its kind's size, and `TooLarge` if not.
+/// A writer calls this on what `*_to_string` made and never writes a refusal,
+/// and every `*_of_string` calls it before it parses.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.sized(codec.SpendCell, "{}") == Ok("{}")
+/// ```
+pub fn sized(cell: Cell, text: String) -> Result(String, Refusal) {
+  let size = insight.bytes(text)
+
+  // A cell over its size is refused with the size it had.
+  case size > cell_limit(cell) {
+    True -> Error(TooLarge(size))
+    False -> Ok(text)
+  }
+}
+
+/// Parses the text of a cell of this kind, after its size is checked.
+fn parse_cell(cell: Cell, text: String) -> Result(JsonValue, Refusal) {
+  sized(cell, text) |> result.try(parse)
+}
+
+/// A cell ready to write: the key it belongs under and its text, which has been
+/// checked. Only `encode_part`, `encode_state`, `encode_brief` and
+/// `encode_spend` make one, and each makes it only when the text is within its
+/// kind's size and reads back as the value that was encoded, so no caller can
+/// write a cell that the reader would refuse.
+pub opaque type Encoded {
+  Encoded(key: String, text: String)
+}
+
+/// The key a cell is stored under.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // codec.key(an_encoded_fact) == "insight/fact/000007"
+/// ```
+pub fn key(cell: Encoded) -> String {
+  cell.key
+}
+
+/// The text of a checked cell.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // codec.text(an_encoded_spend) starts with `{"v":1`
+/// ```
+pub fn text(cell: Encoded) -> String {
+  cell.text
+}
+
+/// The key of the cell of fact `n`: six digits, so keys sort as numbers.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.fact_key(7) == "insight/fact/000007"
+/// ```
+pub fn fact_key(n: Int) -> String {
+  "insight/fact/" <> string.pad_start(int.to_string(n), to: 6, with: "0")
+}
+
+/// The key of the cell of claim `n`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.claim_key(12) == "insight/claim/000012"
+/// ```
+pub fn claim_key(n: Int) -> String {
+  "insight/claim/" <> string.pad_start(int.to_string(n), to: 6, with: "0")
+}
+
+/// What a part adds to the store: the facts and claims whose cells are fit to
+/// write, and a count of those refused.
+pub type Part {
+  Part(
+    facts: List(Encoded),
+    claims: List(Encoded),
+    /// `too_long` counts each fact or claim whose cell would be over its size or
+    /// would not read back. Every other counter is zero.
+    refused: Drops,
+  )
+}
+
+/// Encodes a part's facts and claims, each checked on its own. An item whose
+/// cell is over its size, or does not read back as the item, is left out and
+/// counted in `refused.too_long`, and no other item is affected. The limits of
+/// `validate` keep every valid item inside its cell
+/// (`insight.fact_cell_bytes`), so this refuses only what no valid item can be.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.encode_part([], []) == codec.Part([], [], drops.none)
+/// ```
+pub fn encode_part(facts: List(Fact), claims: List(Claim)) -> Part {
+  let facts =
+    list.map(facts, fn(one) {
+      sealed(
+        fact_key(one.n),
+        FactCell,
+        fact_to_string(one),
+        fact_of_string,
+        one,
+      )
+    })
+  let claims =
+    list.map(claims, fn(one) {
+      sealed(
+        claim_key(one.n),
+        ClaimCell,
+        claim_to_string(one),
+        claim_of_string,
+        one,
+      )
+    })
+
+  Part(
+    result.values(facts),
+    result.values(claims),
+    Drops(
+      ..drops.none,
+      too_long: list.length(list.filter(facts, result.is_error))
+        + list.length(list.filter(claims, result.is_error)),
+    ),
+  )
+}
+
+/// The state cell, checked, or why it cannot be written.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert result.map(codec.encode_state(progress.start()), codec.key) == Ok("insight/state")
+/// ```
+pub fn encode_state(one: Progress) -> Result(Encoded, Refusal) {
+  sealed(
+    "insight/state",
+    StateCell,
+    progress_to_string(one),
+    progress_of_string,
+    one,
+  )
+}
+
+/// The brief cell, checked, or why it cannot be written. A stored brief is
+/// never cut to fit: a brief the checks produced is within its cell, and
+/// anything else is refused whole.
+pub fn encode_brief(one: Brief) -> Result(Encoded, Refusal) {
+  sealed("insight/brief", BriefCell, brief_to_string(one), brief_of_string, one)
+}
+
+/// The spend cell, checked, or why it cannot be written.
+pub fn encode_spend(one: Spend) -> Result(Encoded, Refusal) {
+  sealed("insight/spend", SpendCell, spend_to_string(one), spend_of_string, one)
+}
+
+/// A cell, if its text is within its kind's size and reads back as `value`.
+fn sealed(
+  key: String,
+  cell: Cell,
+  text: String,
+  read: fn(String) -> Result(a, Refusal),
+  value: a,
+) -> Result(Encoded, Refusal) {
+  use _ <- result.try(sized(cell, text))
+  use back <- result.try(read(text))
+
+  // A cell that reads back as something else is refused as wrong.
+  case back == value {
+    True -> Ok(Encoded(key, text))
+    False -> Error(Wrong(key))
+  }
+}
+
+/// Whether a list holds more than `bound` items, read without walking all of it.
+fn length_over(items: List(a), bound: Int) -> Bool {
+  list.drop(items, bound) != []
+}
+
+/// A text that must be within `limit` bytes.
+fn within(text: String, limit: Int, field: String) -> Result(String, Refusal) {
+  case insight.bytes(text) > limit {
+    True -> Error(TooLong(field))
+    False -> Ok(text)
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -99,7 +330,10 @@ pub fn fact_of_json(value: JsonValue) -> Result(Fact, Refusal) {
   use basis_text <- result.try(text_at(fields, "basis"))
   use basis <- result.try(basis_of_word(basis_text))
   use cites <- result.try(strings_at(fields, "cites"))
-  use quote <- result.try(text_at(fields, "quote"))
+  use quote <- result.try(
+    text_at(fields, "quote")
+    |> result.try(within(_, insight.quote_bytes, "quote")),
+  )
   use links <- result.try(
     member(fields, "links") |> result.try(links_of_json(_, n)),
   )
@@ -125,7 +359,7 @@ pub fn fact_to_string(one: Fact) -> String {
 /// assert codec.fact_of_string("not json") == Error(codec.Unreadable)
 /// ```
 pub fn fact_of_string(text: String) -> Result(Fact, Refusal) {
-  parse(text) |> result.try(fact_of_json)
+  parse_cell(FactCell, text) |> result.try(fact_of_json)
 }
 
 /// The words of a fact, or the author of its quote when they were withheld.
@@ -142,15 +376,27 @@ fn says_to_json(says: fact.Says) -> JsonValue {
 fn says_of_json(value: JsonValue) -> Result(fact.Says, Refusal) {
   case value {
     json.Object(fields) ->
+      // A withheld fact has an author and no words. Any other has its words,
+      // each read with its byte limit.
       case list.key_find(fields, "withheld") {
         Ok(author) -> author_of_json(author) |> result.map(fact.Withheld)
+
         Error(Nil) -> {
-          use text <- result.try(text_at(fields, "text"))
+          use text <- result.try(
+            text_at(fields, "text")
+            |> result.try(within(_, insight.fact_bytes, "text")),
+          )
           use why <- result.try(optional_text_at(fields, "why"))
+          use _ <- result.try(within(
+            option.unwrap(why, ""),
+            insight.fact_bytes,
+            "why",
+          ))
 
           Ok(fact.Says(text, why))
         }
       }
+
     _ -> Error(Wrong("says"))
   }
 }
@@ -160,10 +406,11 @@ fn author_to_json(author: fact.Author) -> JsonValue {
   case author {
     fact.ByAgent -> json.Object([#("kind", json.String("agent"))])
     fact.BySubagent -> json.Object([#("kind", json.String("subagent"))])
-    fact.ByPerson(name:) ->
+    fact.ByPerson(name:, principal:) ->
       json.Object([
         #("kind", json.String("person")),
         #("name", json.String(name)),
+        #("principal", json.String(principal)),
       ])
     fact.ByTool(tool:) ->
       json.Object([#("kind", json.String("tool")), #("tool", json.String(tool))])
@@ -187,10 +434,27 @@ fn author_of_json(value: JsonValue) -> Result(fact.Author, Refusal) {
       case kind {
         "agent" -> Ok(fact.ByAgent)
         "subagent" -> Ok(fact.BySubagent)
-        "person" -> text_at(fields, "name") |> result.map(fact.ByPerson)
-        "tool" -> text_at(fields, "tool") |> result.map(fact.ByTool)
+        "person" -> {
+          use name <- result.try(
+            text_at(fields, "name")
+            |> result.try(within(_, insight.name_bytes, "name")),
+          )
+          use principal <- result.try(
+            text_at(fields, "principal")
+            |> result.try(within(_, insight.principal_bytes, "principal")),
+          )
+
+          Ok(fact.ByPerson(name, principal))
+        }
+        "tool" ->
+          text_at(fields, "tool")
+          |> result.try(within(_, insight.label_bytes, "tool"))
+          |> result.map(fact.ByTool)
         "attachment" -> Ok(fact.ByAttachment)
-        "other" -> text_at(fields, "words") |> result.map(fact.ByOther)
+        "other" ->
+          text_at(fields, "words")
+          |> result.try(within(_, insight.label_bytes, "words"))
+          |> result.map(fact.ByOther)
         _ -> Error(Wrong("withheld"))
       }
     }
@@ -226,7 +490,13 @@ fn link_to_json(link: fact.Link) -> JsonValue {
 /// Reads a fact's links. A link must point to an earlier fact.
 fn links_of_json(value: JsonValue, n: Int) -> Result(List(fact.Link), Refusal) {
   case value {
-    json.Array(items) ->
+    // A fact keeps at most `insight.links_most` links, so more is refused.
+    json.Array(items) -> {
+      use <- bool.guard(
+        length_over(items, insight.links_most),
+        Error(Wrong("links")),
+      )
+
       list.try_map(items, fn(item) {
         // A link is an object of a word and a number.
         case item {
@@ -246,6 +516,7 @@ fn links_of_json(value: JsonValue, n: Int) -> Result(List(fact.Link), Refusal) {
           _ -> Error(Wrong("links"))
         }
       })
+    }
     _ -> Error(Wrong("links"))
   }
 }
@@ -291,11 +562,22 @@ pub fn claim_of_json(value: JsonValue) -> Result(Claim, Refusal) {
   use act <- result.try(
     fact.act_of_word(act_text) |> result.replace_error(Wrong("act")),
   )
-  use text <- result.try(text_at(fields, "text"))
-  use principal <- result.try(text_at(fields, "principal"))
-  use name <- result.try(text_at(fields, "name"))
+  use text <- result.try(
+    text_at(fields, "text")
+    |> result.try(within(_, insight.quote_bytes, "text")),
+  )
+  use principal <- result.try(
+    text_at(fields, "principal")
+    |> result.try(within(_, insight.principal_bytes, "principal")),
+  )
+  use name <- result.try(
+    text_at(fields, "name") |> result.try(within(_, insight.name_bytes, "name")),
+  )
   use message <- result.try(text_at(fields, "message"))
-  use quote <- result.try(text_at(fields, "quote"))
+  use quote <- result.try(
+    text_at(fields, "quote")
+    |> result.try(within(_, insight.quote_bytes, "quote")),
+  )
   use accepts <- result.try(accepts_at(fields))
   use at <- result.try(time_at(fields, "at"))
 
@@ -324,7 +606,7 @@ pub fn claim_to_string(one: Claim) -> String {
 
 /// Reads a claim from the text of its cell. Total.
 pub fn claim_of_string(text: String) -> Result(Claim, Refusal) {
-  parse(text) |> result.try(claim_of_json)
+  parse_cell(ClaimCell, text) |> result.try(claim_of_json)
 }
 
 /// Reads the optional `accepts` object.
@@ -335,7 +617,10 @@ fn accepts_at(
   case list.key_find(fields, "accepts") {
     Ok(json.Object(inner)) -> {
       use entry <- result.try(text_at(inner, "entry"))
-      use quote <- result.try(text_at(inner, "quote"))
+      use quote <- result.try(
+        text_at(inner, "quote")
+        |> result.try(within(_, insight.quote_bytes, "accepts")),
+      )
 
       Ok(Some(fact.Accepts(entry, quote)))
     }
@@ -357,6 +642,7 @@ pub fn progress_to_json(one: Progress) -> JsonValue {
     #("unseen", json.Array(list.map(one.unseen, unseen_to_json))),
     #("drops", drops_to_json(one.drops)),
     #("harness", counts_to_json(one.harness)),
+    #("briefs", json.Int(one.briefs)),
   ])
 }
 
@@ -379,7 +665,21 @@ pub fn progress_of_json(value: JsonValue) -> Result(Progress, Refusal) {
     member(fields, "harness") |> result.try(counts_of_json),
   )
 
-  Ok(progress.Progress(ends:, gaps:, unseen:, drops: counted, harness:))
+  use briefs <- result.try(count_at(fields, "briefs"))
+
+  // Ends and gaps share one bound, since a gap also ends its part.
+  case list.length(ends) + list.length(gaps) > insight.ends_most {
+    True -> Error(Wrong("ends"))
+    False ->
+      Ok(progress.Progress(
+        ends:,
+        gaps:,
+        unseen:,
+        drops: counted,
+        harness:,
+        briefs:,
+      ))
+  }
 }
 
 /// The state cell as text.
@@ -389,7 +689,7 @@ pub fn progress_to_string(one: Progress) -> String {
 
 /// Reads the state cell from text. Total.
 pub fn progress_of_string(text: String) -> Result(Progress, Refusal) {
-  parse(text) |> result.try(progress_of_json)
+  parse_cell(StateCell, text) |> result.try(progress_of_json)
 }
 
 /// A part's end as JSON.
@@ -499,6 +799,7 @@ fn drops_to_json(counted: Drops) -> JsonValue {
     #("line_too_long", json.Int(counted.line_too_long)),
     #("line_too_many_cites", json.Int(counted.line_too_many_cites)),
     #("line_cut", json.Int(counted.line_cut)),
+    #("over_part_cap", json.Int(counted.over_part_cap)),
   ])
 }
 
@@ -529,6 +830,7 @@ fn drops_of_json(value: JsonValue) -> Result(Drops, Refusal) {
     "line_too_many_cites",
   ))
   use line_cut <- result.try(counter_at(fields, "line_cut"))
+  use over_part_cap <- result.try(counter_at(fields, "over_part_cap"))
 
   Ok(Drops(
     malformed:,
@@ -551,6 +853,7 @@ fn drops_of_json(value: JsonValue) -> Result(Drops, Refusal) {
     line_too_long:,
     line_too_many_cites:,
     line_cut:,
+    over_part_cap:,
   ))
 }
 
@@ -572,7 +875,8 @@ pub fn spend_to_json(one: Spend) -> JsonValue {
     #("v", json.Int(version)),
     #("extract", json.Int(one.extract)),
     #("brief", json.Int(one.brief)),
-    #("reserved", json.Int(one.reserved)),
+    #("reserved_extract", json.Int(one.reserved_extract)),
+    #("reserved_brief", json.Int(one.reserved_brief)),
   ])
 }
 
@@ -587,9 +891,10 @@ pub fn spend_of_json(value: JsonValue) -> Result(Spend, Refusal) {
   use fields <- result.try(versioned(value))
   use extract <- result.try(count_at(fields, "extract"))
   use brief <- result.try(count_at(fields, "brief"))
-  use reserved <- result.try(count_at(fields, "reserved"))
+  use reserved_extract <- result.try(count_at(fields, "reserved_extract"))
+  use reserved_brief <- result.try(count_at(fields, "reserved_brief"))
 
-  Ok(progress.Spend(extract, brief, reserved))
+  Ok(progress.Spend(extract, brief, reserved_extract, reserved_brief))
 }
 
 /// The spend cell as text.
@@ -599,7 +904,7 @@ pub fn spend_to_string(one: Spend) -> String {
 
 /// Reads the spend cell from text. Total.
 pub fn spend_of_string(text: String) -> Result(Spend, Refusal) {
-  parse(text) |> result.try(spend_of_json)
+  parse_cell(SpendCell, text) |> result.try(spend_of_json)
 }
 
 // ---------------------------------------------------------------------------
@@ -626,6 +931,16 @@ pub fn brief_to_json(one: Brief) -> JsonValue {
         ])
       None -> json.Null
     }),
+    #("number", json.Int(one.number)),
+    #("model", json.String(one.model)),
+    #(
+      "since",
+      json.Array(
+        list.map(one.since, fn(pair) {
+          json.Array([json.Int(pair.0), json.Int(pair.1)])
+        }),
+      ),
+    ),
   ])
 }
 
@@ -646,17 +961,57 @@ pub fn brief_of_json(value: JsonValue) -> Result(Brief, Refusal) {
   use open <- result.try(list_at(fields, "open", line_of_json))
   use changes <- result.try(list_at(fields, "changes", line_of_json))
   use covers <- result.try(covers_at(fields))
+  use number <- result.try(count_at(fields, "number"))
+  use model <- result.try(text_at(fields, "model"))
+  use since <- result.try(list_at(fields, "since", since_pair_of_json))
 
-  Ok(brief.Brief(
-    at:,
-    through:,
-    where:,
-    decisions:,
-    results:,
-    open:,
-    changes:,
-    covers:,
-  ))
+  let stored =
+    brief.Brief(
+      at:,
+      through:,
+      where:,
+      decisions:,
+      results:,
+      open:,
+      changes:,
+      covers:,
+      number:,
+      model:,
+      since:,
+    )
+
+  // A stored brief was stamped: it has a number, a model and a `since` map that
+  // names exactly the facts its model lines cite, each from a brief that exists.
+  case brief_is_stamped(stored) {
+    True -> Ok(stored)
+    False -> Error(Wrong("since"))
+  }
+}
+
+/// Reads one `[fact, brief number]` pair.
+fn since_pair_of_json(value: JsonValue) -> Result(#(Int, Int), Refusal) {
+  case value {
+    json.Array([json.Int(fact), json.Int(first)]) if fact >= 1 && first >= 1 ->
+      Ok(#(fact, first))
+    _ -> Error(Wrong("since"))
+  }
+}
+
+/// Whether a decoded brief holds what `brief.stamp` sets: a number of 1 or more,
+/// a model of 1 to 128 bytes, and a `since` map of at most 384 pairs, sorted and
+/// unique by fact, each value from 1 to the brief's number, whose facts are
+/// exactly those that its lines cite.
+fn brief_is_stamped(one: Brief) -> Bool {
+  let facts = list.map(one.since, fn(pair) { pair.0 })
+  let size = bit_array.byte_size(bit_array.from_string(one.model))
+
+  one.number >= 1
+  && size >= 1
+  && size <= insight.model_bytes_most
+  && list.length(one.since) <= insight.since_most
+  && facts == list.sort(list.unique(facts), int.compare)
+  && list.all(one.since, fn(pair) { pair.1 <= one.number })
+  && facts == brief.model_cites(one)
 }
 
 /// A brief as the text of its cell.
@@ -666,7 +1021,7 @@ pub fn brief_to_string(one: Brief) -> String {
 
 /// Reads a brief from the text of its cell. Total.
 pub fn brief_of_string(text: String) -> Result(Brief, Refusal) {
-  parse(text) |> result.try(brief_of_json)
+  parse_cell(BriefCell, text) |> result.try(brief_of_json)
 }
 
 /// Reads the point a brief covers, which may be null or absent.
@@ -698,13 +1053,6 @@ fn line_to_json(line: Line) -> JsonValue {
     #("text", json.String(line.text)),
     #("cites", json.Array(list.map(line.cites, json.Int))),
     #(
-      "from",
-      json.String(case line.from {
-        brief.Model -> "model"
-        brief.Code -> "code"
-      }),
-    ),
-    #(
       "states",
       json.Array(
         list.map(line.states, fn(one) {
@@ -721,17 +1069,16 @@ fn line_to_json(line: Line) -> JsonValue {
 /// Reads a line. It must cite at least one fact.
 fn line_of_json(value: JsonValue) -> Result(Line, Refusal) {
   use fields <- result.try(object(value))
-  use text <- result.try(text_at(fields, "text"))
+  use text <- result.try(
+    text_at(fields, "text") |> result.try(within(_, insight.line_bytes, "line")),
+  )
   use cites <- result.try(list_at(fields, "cites", int_of_json))
-  use from_word <- result.try(text_at(fields, "from"))
   use states <- result.try(list_at(fields, "states", state_of_json))
 
-  // A line cites at least one fact, and its source is one of two words.
-  case from_word, cites {
-    _, [] -> Error(Wrong("cites"))
-    "model", _ -> Ok(brief.Line(text, cites, brief.Model, states))
-    "code", _ -> Ok(brief.Line(text, cites, brief.Code, states))
-    _, _ -> Error(Wrong("from"))
+  // A line cites at least one fact.
+  case cites {
+    [] -> Error(Wrong("cites"))
+    [_, ..] -> Ok(brief.Line(text, cites, states))
   }
 }
 

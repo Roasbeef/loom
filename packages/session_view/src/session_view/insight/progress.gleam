@@ -15,14 +15,19 @@
 //// The list of ends and the gaps are one cell so that one batch can write a
 //// part's facts, its claims and its end together, and a crash cannot store
 //// half a part or skip one. The spend is its own cell, written before each
-//// model request, so a crash can only make it overcount. These are plain data.
-//// The machine that decides when to read, and writes the cells, is not here.
+//// model request, so a crash can only make it overcount. Ends and gaps share
+//// one bound, because a gap also ends its part and both feed coverage. The
+//// count of briefs is in the same cell as the ends, so a brief's number is
+//// stored in the transaction that stores the brief and is never used twice.
+//// These are plain data. The machine that decides when to read, and writes the
+//// cells, is not here.
 ////
 //// ## Who builds and reads these
 ////
 //// `Progress` is read and replaced as a whole by the machine and written by
-//// `codec`. `add_end` is the one way to extend the list, and it refuses at the
-//// bound instead of dropping an end. `Spend` is replaced on its own.
+//// `codec`. `add_end` and `add_gap` are the only ways to extend the two lists,
+//// and each refuses at the shared bound instead of dropping an entry. `Spend`
+//// is replaced on its own.
 
 import gleam/list
 import session_view/insight
@@ -60,8 +65,8 @@ pub type Gap {
 /// The cell `insight/state`.
 pub type Progress {
   Progress(
-    /// The ends of the stored parts, oldest first, at most
-    /// `insight.ends_most`. Never shortened.
+    /// The ends of the stored parts, oldest first. With `gaps` there are at
+    /// most `insight.ends_most` of them together. Never shortened.
     ends: List(End),
     gaps: List(Gap),
     /// Live facts the extraction request no longer shows.
@@ -70,26 +75,38 @@ pub type Progress {
     drops: Drops,
     /// The harness's own counts of failed responses.
     harness: Counts,
+    /// How many briefs this session has stored. The next brief takes the number
+    /// after this one, and the count rises in the same transaction that stores
+    /// the brief, so a number is never repeated. A deletion removes this cell,
+    /// and the count starts again at zero under a new generation.
+    briefs: Int,
   )
 }
 
-/// Tokens spent, and the amount reserved for the request in flight.
+/// Tokens spent, and the amount reserved for the request in flight. Each of
+/// the two shares has its own use and its own reservation, so what a crash
+/// leaves reserved is charged to the share that sent the request. The rules
+/// that change these numbers are in `session_view/insight/spend`.
 pub type Spend {
   Spend(
     /// Tokens used by extraction requests, counting every attempt.
     extract: Int,
     /// Tokens used by brief requests, counting every attempt.
     brief: Int,
-    /// Tokens reserved before a request, until its usage replaces them.
-    reserved: Int,
+    /// Tokens reserved before an extraction request, until its usage replaces
+    /// them. Zero when none is in flight.
+    reserved_extract: Int,
+    /// Tokens reserved before a brief request, until its usage replaces them.
+    /// Zero when none is in flight.
+    reserved_brief: Int,
   )
 }
 
 /// Why a part's end was not added.
 pub type Refusal {
-  /// The list holds `insight.ends_most` ends. Extraction stops here, and the
-  /// view says so. An end is never dropped to make room, because a dropped
-  /// end would send already-read records to the model again.
+  /// The ends and gaps together hold `insight.ends_most` entries. Extraction
+  /// stops here, and the view says so. An end is never dropped to make room,
+  /// because a dropped end would send already-read records to the model again.
   EndsFull
 }
 
@@ -101,13 +118,15 @@ pub fn start() -> Progress {
     unseen: [],
     drops: drops.none,
     harness: state.Counts(0, 0),
+    briefs: 0,
   )
 }
 
 /// A session that has spent nothing.
-pub const no_spend = Spend(extract: 0, brief: 0, reserved: 0)
+pub const no_spend =
+  Spend(extract: 0, brief: 0, reserved_extract: 0, reserved_brief: 0)
 
-/// Adds the end of a stored part, or says the list is full.
+/// Adds the end of a stored part, or says the ends and gaps are full.
 ///
 /// ## Examples
 ///
@@ -116,10 +135,60 @@ pub const no_spend = Spend(extract: 0, brief: 0, reserved: 0)
 /// assert added == Ok(progress.Progress(..progress.start(), ends: [progress.End("e9", 9, 0)]))
 /// ```
 pub fn add_end(one: Progress, end: End) -> Result(Progress, Refusal) {
-  case list.length(one.ends) >= insight.ends_most {
+  case parts_stored(one) >= insight.ends_most {
     True -> Error(EndsFull)
     False -> Ok(Progress(..one, ends: list.append(one.ends, [end])))
   }
+}
+
+/// Adds a part that could not be read, or says the ends and gaps are full. A
+/// gap ends its part, so it shares the bound with the ends.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let gap = progress.Gap(1, 3, "e3", 0)
+/// assert progress.add_gap(progress.start(), gap)
+///   == Ok(progress.Progress(..progress.start(), gaps: [gap]))
+/// ```
+pub fn add_gap(one: Progress, gap: Gap) -> Result(Progress, Refusal) {
+  case parts_stored(one) >= insight.ends_most {
+    True -> Error(EndsFull)
+    False -> Ok(Progress(..one, gaps: list.append(one.gaps, [gap])))
+  }
+}
+
+/// How many parts are stored, those read and those that could not be.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert progress.parts_stored(progress.start()) == 0
+/// ```
+pub fn parts_stored(one: Progress) -> Int {
+  list.length(one.ends) + list.length(one.gaps)
+}
+
+/// The number the next brief takes.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert progress.next_brief(progress.start()) == 1
+/// ```
+pub fn next_brief(one: Progress) -> Int {
+  one.briefs + 1
+}
+
+/// The state after a brief was stored, with the count raised by one.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert progress.with_brief(progress.start()).briefs == 1
+/// ```
+pub fn with_brief(one: Progress) -> Progress {
+  Progress(..one, briefs: one.briefs + 1)
 }
 
 /// Every end that counts toward coverage: the stored parts' ends and the ends

@@ -60,7 +60,10 @@ pub type Validated {
   Validated(facts: List(Fact), claims: List(Claim), drops: Drops)
 }
 
-/// Validates an extraction answer against its part.
+/// Validates an extraction answer against its part. A part adds at most
+/// `insight.part_facts_most` facts and `insight.part_claims_most` claims: the
+/// first items that pass are kept, and each later item is counted in
+/// `over_part_cap` without being read.
 ///
 /// ## Examples
 ///
@@ -78,19 +81,37 @@ pub fn extract(
   let names = list.append(context.names, names_in(part))
   let context = Context(..context, names:)
   let start = Validated([], [], Drops(..drops.none, malformed: given.malformed))
+
+  // A part adds at most 60 facts and 30 claims. Items are read in the order the
+  // model wrote them and the first ones that pass are kept. Once the part is
+  // full the rest are counted and not read, so the cap also bounds the work.
   let after_facts =
     list.fold(given.facts, start, fn(done, item) {
-      add_fact(done, item, part, context)
+      case list.length(done.facts) >= insight.part_facts_most {
+        True -> over_part_cap(done)
+        False -> add_fact(done, item, part, context)
+      }
     })
   let after_claims =
     list.fold(given.claims, after_facts, fn(done, item) {
-      add_claim(done, item, part, context)
+      case list.length(done.claims) >= insight.part_claims_most {
+        True -> over_part_cap(done)
+        False -> add_claim(done, item, part, context)
+      }
     })
 
   Validated(
     list.reverse(after_claims.facts),
     list.reverse(after_claims.claims),
     after_claims.drops,
+  )
+}
+
+/// The result with one more item counted as past the part's cap.
+fn over_part_cap(done: Validated) -> Validated {
+  Validated(
+    ..done,
+    drops: drops.merge(done.drops, Drops(..drops.none, over_part_cap: 1)),
   )
 }
 
@@ -160,24 +181,24 @@ fn valid_fact(
 
 /// Checks the length of a fact's words and quote.
 fn words_ok(item: FactItem) -> Result(Nil, Drops) {
-  // A missing reason has no length.
-  let why_chars = case item.why {
-    Some(why) -> string.length(why)
-    None -> 0
-  }
+  let why = option.unwrap(item.why, "")
+  let text = string.trim(item.text)
+
+  // The character limits count graphemes and the byte limits count bytes, and
+  // either one makes a text too long.
+  let over =
+    string.length(text) > insight.fact_chars
+    || string.length(why) > insight.fact_chars
+    || string.length(item.quote) > insight.quote_chars
+    || insight.bytes(text) > insight.fact_bytes
+    || insight.bytes(why) > insight.fact_bytes
+    || insight.bytes(item.quote) > insight.quote_bytes
 
   // A fact must have words, and its words, reason and quote must fit.
-  case string.trim(item.text) {
-    "" -> Error(Drops(..drops.none, empty_text: 1))
-    text ->
-      case
-        string.length(text) > insight.fact_chars
-        || why_chars > insight.fact_chars
-        || string.length(item.quote) > insight.quote_chars
-      {
-        True -> Error(Drops(..drops.none, too_long: 1))
-        False -> Ok(Nil)
-      }
+  case text, over {
+    "", _ -> Error(Drops(..drops.none, empty_text: 1))
+    _, True -> Error(Drops(..drops.none, too_long: 1))
+    _, False -> Ok(Nil)
   }
 }
 
@@ -244,15 +265,15 @@ fn links_of(
       }
     })
 
-  #(list.filter_map(read, fn(one) { one }), list.count(read, is_error))
-}
+  // The same link twice says nothing more, and a fact keeps at most
+  // `insight.links_most` of them, so the cell has a worst case. What is left
+  // out is counted with the links that pointed nowhere.
+  let kept =
+    list.filter_map(read, fn(one) { one })
+    |> list.unique
+    |> list.take(insight.links_most)
 
-/// Whether a result is an error.
-fn is_error(found: Result(a, b)) -> Bool {
-  case found {
-    Ok(_) -> False
-    Error(_) -> True
-  }
+  #(kept, list.length(items) - list.length(kept))
 }
 
 /// The number in a fact id such as `f12`.
@@ -429,15 +450,16 @@ fn author_of_rendered(label: render.Label) -> fact.Author {
   }
 }
 
-/// The words for who wrote a record, from its label.
+/// The words for who wrote a record, from its label, held to the byte limits of
+/// a stored author.
 fn author_of_label(label: render.Label) -> fact.Author {
-  case label {
-    render.Person(name:, ..) -> fact.ByPerson(name)
+  fact.bounded(case label {
+    render.Person(name:, principal:) -> fact.ByPerson(name, principal)
     render.Agent -> fact.ByAgent
     render.SubagentReport | render.AgentNotes -> fact.BySubagent
     render.ToolResult(tool:, ..) -> fact.ByTool(tool)
     other -> fact.ByOther(render.label_words(other) <> " wrote")
-  }
+  })
 }
 
 /// The time of the newest cited record.
@@ -503,6 +525,8 @@ fn claim_words_ok(item: ClaimItem) -> Result(Nil, Drops) {
       case
         string.length(text) > insight.claim_chars
         || string.length(item.quote) > insight.quote_chars
+        || insight.bytes(text) > insight.quote_bytes
+        || insight.bytes(item.quote) > insight.quote_bytes
       {
         True -> Error(Drops(..drops.none, too_long: 1))
         False -> Ok(Nil)
@@ -521,9 +545,10 @@ fn claim_from(
   case person_message(message, item.quote, part) {
     Error(reason) -> Refused(reason)
     Ok(#(found, name, principal, repaired)) ->
-      case accepts_of(item.accepts, found) {
-        Error(reason) -> Refused(reason)
-        Ok(accepts) ->
+      case accepts_of(item.accepts, found), person_fits(name, principal) {
+        Error(reason), _ -> Refused(reason)
+        _, False -> Refused(Drops(..drops.none, too_long: 1))
+        Ok(accepts), True ->
           Accepted(
             fact.Claim(
               n: number,
@@ -540,6 +565,14 @@ fn claim_from(
           )
       }
   }
+}
+
+/// Whether a person's name and principal fit what a claim cell stores. A name
+/// is cut to fit where it is drawn, and a principal over the limit is never
+/// known, so this refuses only a value that could not come from the daemon.
+fn person_fits(name: String, principal: String) -> Bool {
+  insight.bytes(name) <= insight.name_bytes
+  && insight.bytes(principal) <= insight.principal_bytes
 }
 
 /// The person's message whose sent part holds the quote, with the person's
@@ -625,9 +658,17 @@ fn accepts_of(
   quote: Option(String),
   message: Rendered,
 ) -> Result(Option(fact.Accepts), Drops) {
+  // A claim that accepted nothing has nothing to check.
   case quote {
     None -> Ok(None)
-    Some(words_quoted) ->
+    Some(words_quoted) -> {
+      // A quote past the byte limit is too long, whatever it matches.
+      use <- bool.guard(
+        insight.bytes(words_quoted) > insight.quote_bytes,
+        Error(Drops(..drops.none, too_long: 1)),
+      )
+
+      // The quote must be in the agent message the renderer attached.
       case message.before {
         Some(render.Proposal(id:, text:)) ->
           case
@@ -646,5 +687,6 @@ fn accepts_of(
           }
         None -> Error(Drops(..drops.none, accepts_unmatched: 1))
       }
+    }
   }
 }
