@@ -1117,6 +1117,39 @@ not run there and gleeunit has no filter. With no JavaScript runtime it prints a
   cell carries `v: 1`, an unknown version is refused, and a decoder keeps the
   invariants validation set (one to four cites, no forward link).
 
+- `insight/input`, `insight/mark`, `insight/card`, `insight/fit` and
+  `insight/open_now` are the cards of note 4.7 (slice 3's pure part). `input`
+  is the typed view the daemon builds from stored data: `Input(brief, rows,
+  claims, answers, gaps, harness, newer)`. `Position(seq, at)` has no unknown
+  case, so a card that cites a record always has its position: `place_of`
+  returns the newest cited record or `Missing(entries)`, and `row_of` gives a
+  reopened blocker or caveat the newer of its own position and its corrector's.
+  The daemon must give answers already chosen (the newest matching message of
+  the list the claims come from), only the open rows that no line under "Open or
+  untested" cites, and nothing off the lineage. `mark.Mark(seq)` and
+  `mark.covers` are the one place that compares a mark with a position, so a
+  later lineage rule changes only that module. `card.build(input, reader,
+  mark)` returns `Built(cards, covers, counts)`. `Card` is `Dated(position,
+  age, content, clipped)` or `Tally(count)`, which has no position or age.
+  `Content` is `LineCard`, `OpenCard`, `WaitingCard` (a withheld open row: no
+  field for model text), `ClaimCard` (the whole stored claim, so its quote and
+  principal), `AnswerCard` and `GapCard`; group and kind come from the content
+  (`card.group`, `card.kind`). A card's `Ref` is its stable identity and
+  `ref_key` its string, so the apps join a reader's Useful, Noise or Wrong mark
+  by it. Principals decide who a message is from (`Reader` or `Person`), and a
+  name is only drawn. `Counts` come from the finished cards in one pass, and
+  `NewCount` is `NotMarked` or `NewCards(n)`, never zero for "no mark". The
+  shared words are `group_title`, `kind_words`, `settlement_words`,
+  `count_words` and `gap_words`. `fit.fit(cards, measure, limits)` takes the
+  size function as an argument, clips each text by its encoded size, and
+  returns the delivered and left-out cards with what was left out of each group
+  and how many were open problems. It does not compute `mark_to`. `open_now`
+  builds the short lines, three of each model-written list with its total, and
+  leaves `OpenNow(loom)` a typed place for the apps' lines. Tests:
+  `insight_card_test`, `insight_card_property_test` (with the independent
+  oracle in `insight_card_support`), `insight_card_fit_test` and
+  `insight_card_scenario_test` (the 18 items of the owner's feed brief).
+
 Invariants worth keeping when this changes:
 
 - Only a `Person` label, from a human origin, can support a claim, and the quote
@@ -1128,6 +1161,14 @@ Invariants worth keeping when this changes:
   limit, so no dropped or cut line can hide one. Only a line under "Open or
   untested" counts as citing it.
 - Coverage is by part ends on the lineage and never by a sequence number.
+- A card is never dated by a guess: `Position` has no unknown case, and a
+  record with no stamp is an error before an `Input` exists.
+- Only an open problem is called a blocker or a caveat. A line in another
+  section that cites one is named by its section, and the open fact still has
+  its own row.
+- A withheld open row has no model text, and a claim or answer card is the only
+  card that credits a person. A count has no position and is never new.
+- `fit` never drops a card for its own size and never decides `mark_to`.
 - `insight_support` is a test helper with no `_test` suffix. The Erlang-only
   suite is `insight_entry_test`.
 
