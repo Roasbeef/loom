@@ -300,8 +300,8 @@ fn count_one(counts: Counts, after: After, one: Record) -> #(Counts, After) {
       AfterFailure,
     )
     record.Responded(failure: None, ..) -> #(counts, Calm)
-    record.Said(source: record.Human(..), text:) ->
-      case after, is_continue(text) {
+    record.Said(source: record.Human(..), blocks:) ->
+      case after, continues(blocks) {
         AfterFailure, True -> #(
           Counts(
             ..counts,
@@ -312,6 +312,16 @@ fn count_one(counts: Counts, after: After, one: Record) -> #(Counts, After) {
         _, _ -> #(counts, Calm)
       }
     record.Said(..) | record.Returned(..) | record.Compacted -> #(counts, after)
+  }
+}
+
+/// Whether a person's message is a request to continue: the web's retry text,
+/// which it sends under the person's name, or a bare continue word.
+fn continues(blocks: List(String)) -> Bool {
+  case sent.of_blocks(blocks) {
+    sent.FixedText(sent.RetryRequest) -> True
+    sent.Words(text) -> is_continue(text)
+    sent.AskAnswer | sent.FixedText(sent.ReviewVerdict) -> False
   }
 }
 

@@ -154,7 +154,7 @@ pub fn no_accepted_claim_lacks_a_human_origin_and_a_matching_quote_test() {
 
       // The quote is inside the part the person sent, computed here from the
       // raw text with the same reduction.
-      let assert record.Said(_, text) = source.body
+      let assert record.Said(_, [text]) = source.body
       let kept = mask.text(mask.default, sent.words(sent.of_text(text)))
 
       assert words.contains_quote(kept, accepted.quote)
@@ -289,7 +289,7 @@ pub fn rendered_person_text_is_the_sent_part_test() {
         case one.label {
           render.Person(..) -> {
             let assert Ok(source) = list.find(records, fn(r) { r.id == one.id })
-            let assert record.Said(_, text) = source.body
+            let assert record.Said(_, [text]) = source.body
 
             assert one.claimable
               == mask.text(mask.default, sent.words(sent.of_text(text)))

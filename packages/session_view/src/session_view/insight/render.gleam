@@ -417,7 +417,7 @@ fn draft(
   agent: Option(Proposal),
 ) -> Option(Draft) {
   case one.body {
-    record.Said(source:, text:) -> said(policy, source, text, agent)
+    record.Said(source:, blocks:) -> said(policy, source, blocks, agent)
     record.Responded(text:, calls:, failure:) ->
       responded(policy, text, calls, failure)
     record.Returned(tool:, text:, outcome:) ->
@@ -431,12 +431,16 @@ fn draft(
 fn said(
   policy: mask.Policy,
   source: record.Source,
-  text: String,
+  blocks: List(String),
   agent: Option(Proposal),
 ) -> Option(Draft) {
+  let text = string.join(blocks, "\n")
+
+  // Only a human origin is reduced to the part the person sent. Every other
+  // source is kept as text under its own label.
   case source {
     record.Human(name:, principal:) ->
-      person(policy, name, principal, text, agent)
+      person(policy, name, principal, blocks, agent)
     record.Peer(..) -> plain(policy, PeerSession, text, 900, Exempt)
     record.Strand(..) -> plain(policy, OtherStrand, text, 900, Exempt)
     record.Trigger(..) -> plain(policy, OutsideTrigger, text, 900, Exempt)
@@ -450,32 +454,51 @@ fn said(
   }
 }
 
-/// A person's message: only the part the person sent is shown, and it is never
-/// subject to the repeat rule. An answer to an ask shows no text.
+/// A person's message: only the part the person sent is claimable, and it is
+/// never subject to the repeat rule. An answer to an ask and a fixed text the
+/// web sent show no words. Blocks an editor attached are shown after the typed
+/// words as attached material, which can never support a claim.
 fn person(
   policy: mask.Policy,
   name: String,
   principal: String,
-  text: String,
+  blocks: List(String),
   agent: Option(Proposal),
 ) -> Option(Draft) {
   let label = Person(label_name(policy, name), principal)
 
-  // An answer to an ask shows no text, and anything else shows the part the person sent.
-  case sent.of_text(text) {
+  // Attached blocks follow the typed words, marked as not the person's.
+  let extra = case sent.attached(blocks) {
+    [] -> ""
+    found ->
+      "\n[attached material, not the person's words]\n"
+      <> clip(mask.text(policy, string.join(found, "\n")), 900, 40)
+  }
+
+  // Each kind of sent part has its own words, and none but typed words claim.
+  case sent.of_blocks(blocks) {
     sent.AskAnswer ->
       Some(Draft(
         label,
-        "[answered an agent question. The harness keeps the answer.]",
+        "[answered an agent question. The harness keeps the answer.]" <> extra,
+        "",
+        Exempt,
+        agent,
+        "",
+      ))
+    sent.FixedText(_) ->
+      Some(Draft(
+        label,
+        "[a fixed message the web sent for the person]" <> extra,
         "",
         Exempt,
         agent,
         "",
       ))
     sent.Words(words) ->
-      case clip(mask.text(policy, words), 1800, 40) {
-        "" -> None
-        shown -> Some(Draft(label, shown, shown, Exempt, agent, ""))
+      case clip(mask.text(policy, words), 1800, 40), extra {
+        "", "" -> None
+        shown, _ -> Some(Draft(label, shown <> extra, shown, Exempt, agent, ""))
       }
   }
 }

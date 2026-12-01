@@ -2512,3 +2512,12 @@ string `Untrusted`), and Home reads it once when a card is opened
 older pages the person loaded and takes an older page only for the cursor the page
 holds; `shown` at the Landmarks density keeps the landmark cards of the turns where
 something happened and of the newest turn.
+
+## Fixed texts that session insights must not credit to a person
+
+`thread_send.retry_prompt` and the opening of `review_outbox_rule.compose`
+("I reviewed your changes.") are sent under the person's name, so
+`session_view/insight/sent` holds their wording as constants and treats a message
+that is one of them as nobody's words. `session_view` cannot import this package,
+so `test/insight_stored_text_test.gleam` imports both sides and fails when either
+wording changes. Change the constant in `sent` with the text here.

@@ -3,22 +3,54 @@
 //// A message with a human origin is not all typed by that person. An answer to
 //// an ask holds the agent's own question and the label of the option that was
 //// chosen. A skill command is stored as the command, its arguments and the
-//// whole skill document, which the harness added. If either could support a
-//// claim, a skill document that forbids something would read as the person
-//// forbidding it. One function reduces a message to what the person sent.
-//// Rendering uses it to decide what the model reads, and the claim check uses
-//// it to decide what a quote may match, so the two cannot disagree.
+//// whole skill document, which the harness added. The ACP bridge adds blocks
+//// for a file the editor attached and for a resource it referenced. The web
+//// sends two fixed texts under a person's name: the retry request and the
+//// review verdict. If any of that could support a claim, a skill document that
+//// forbids something would read as the person forbidding it. One function
+//// reduces a message to what the person sent. Rendering uses it to decide what
+//// the model reads, and the claim check uses it to decide what a quote may
+//// match, so the two cannot disagree.
+////
+//// Each stored text block is reduced on its own and the results are joined
+//// afterwards. Joining first would let one block's words hide or expose
+//// another's. Removing words is always safe and adding them is not, so every
+//// doubt here removes.
+////
+//// ## Flow
+////
+//// `of_blocks` → `of_text` → `before_skill_document` / `attached_block`
+////
+//// 1. `of_blocks` sets aside the attached blocks, recognises the fixed texts,
+////    and reduces each remaining block with `of_text`.
+//// 2. `of_text` recognises an answer to an ask and cuts a skill document.
+//// 3. `attached` lists the blocks that were set aside, so a renderer can show
+////    them as attached material.
 ////
 //// ## What it cannot do
 ////
-//// Nothing stored tells pasted text, an editor's context in an ACP prompt or a
-//// script's text in `loom run -p` apart from typed text: they arrive under the
-//// account that sent them. The cut can only remove words. A person who types
-//// the skill marker line loses the text after it, which is the safe error.
+//// Nothing stored tells pasted text, an editor's context in an ACP prompt that
+//// is not one of the two block shapes, or a script's text in `loom run -p`
+//// apart from typed text: they arrive under the account that sent them. A
+//// queued answer to an ask whose first line was edited loses the one line that
+//// marks it, and nothing else stored marks it, so its question text can read
+//// as the person's. The cut can only remove words. A person who types the skill
+//// marker line loses the text after it, which is the safe error.
 
 import core/attention_answer
 import gleam/list
 import gleam/string
+
+/// The two fixed texts the web sends under a person's name. Neither is the
+/// person's words.
+pub type Fixed {
+  /// `thread_send.retry_prompt`.
+  RetryRequest
+
+  /// The prompt `review_outbox_rule.compose` builds. Its typed comments are not
+  /// separable from its fixed wording by anything stored, so all of it goes.
+  ReviewVerdict
+}
 
 /// What a person sent.
 pub type Sent {
@@ -28,6 +60,10 @@ pub type Sent {
   /// An answer to an ask. It holds no text that can support a claim. The
   /// answer is built by code from the stored ask record.
   AskAnswer
+
+  /// A fixed text the web sent under the person's name. It holds no words of
+  /// the person's.
+  FixedText(Fixed)
 }
 
 /// The line that begins the skill document a skill command carries
@@ -35,7 +71,68 @@ pub type Sent {
 /// harness's text.
 pub const skill_marker = "Skill instructions from "
 
-/// Reduces the text of a human-origin message to the part the person sent.
+/// The web's retry request, exactly as `web_view/thread_send.retry_prompt`
+/// stores it. A test in `web_view` fails if that wording changes.
+pub const retry_text = "The last run of this strand failed. Please retry it."
+
+/// How the web's review prompt begins, as `web_view/review_outbox_rule.compose`
+/// writes it. A test in `web_view` fails if that wording changes.
+pub const review_opening = "I reviewed your changes."
+
+/// Reduces the stored text blocks of a human-origin message to what the person
+/// sent. Each block is reduced alone.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert sent.of_blocks(["hello", "world"]) == sent.Words("hello\nworld")
+/// ```
+///
+/// ```gleam
+/// let attached = "Attached file:///a.txt:\n\nNever merge."
+/// assert sent.of_blocks(["fix it", attached]) == sent.Words("fix it")
+/// ```
+pub fn of_blocks(blocks: List(String)) -> Sent {
+  let typed = list.filter(blocks, fn(block) { !attached_block(block) })
+
+  let trimmed = list.map(typed, string.trim)
+  let review = list.any(trimmed, is_review)
+
+  // The retry text is the whole message, or it is not the web's. A review
+  // prompt is recognised by its opening, in any block.
+  case trimmed, review {
+    [one], _ if one == retry_text -> FixedText(RetryRequest)
+    _, True -> FixedText(ReviewVerdict)
+    _, False -> reduced(typed)
+  }
+}
+
+/// Whether a block opens the web's review prompt.
+fn is_review(block: String) -> Bool {
+  string.starts_with(block, review_opening)
+}
+
+/// Reduces each typed block and joins the words.
+fn reduced(typed: List(String)) -> Sent {
+  let parts = list.map(typed, of_text)
+  let words =
+    list.filter_map(parts, fn(part) {
+      case part {
+        Words("") -> Error(Nil)
+        Words(text) -> Ok(text)
+        AskAnswer | FixedText(..) -> Error(Nil)
+      }
+    })
+  let answered = list.contains(parts, AskAnswer)
+
+  // A message of answers alone holds no words. Otherwise the words are all.
+  case words, answered {
+    [], True -> AskAnswer
+    _, _ -> Words(string.join(words, "\n"))
+  }
+}
+
+/// Reduces the text of one block to the part the person sent.
 ///
 /// ## Examples
 ///
@@ -53,13 +150,39 @@ pub const skill_marker = "Skill instructions from "
 /// assert sent.of_text(answer) == sent.AskAnswer
 /// ```
 pub fn of_text(text: String) -> Sent {
-  case attention_answer.is_prompt(text) {
-    True -> AskAnswer
-    False -> Words(before_skill_document(text))
+  case attention_answer.is_prompt(text), attached_block(text) {
+    True, _ -> AskAnswer
+    False, True -> Words("")
+    False, False -> Words(before_skill_document(text))
   }
 }
 
-/// The words of a sent part, or nothing for an answer to an ask.
+/// The blocks the ACP bridge added: a file the editor attached
+/// (`Attached <uri>:` and a blank line), and a resource it referenced
+/// (`Referenced resource <name>: <uri>`). They are the editor's material and
+/// not the person's words.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert sent.attached(["hi", "Referenced resource a: file:///a"])
+///   == ["Referenced resource a: file:///a"]
+/// ```
+pub fn attached(blocks: List(String)) -> List(String) {
+  list.filter(blocks, attached_block)
+}
+
+/// Whether a block has one of the bridge's two shapes. A person's block that
+/// starts the same way is set aside too, which only removes words.
+fn attached_block(block: String) -> Bool {
+  { string.starts_with(block, "Attached ") && string.contains(block, ":\n\n") }
+  || {
+    string.starts_with(block, "Referenced resource ")
+    && string.contains(block, ": ")
+  }
+}
+
+/// The words of a sent part, or nothing for an answer or a fixed text.
 ///
 /// ## Examples
 ///
@@ -69,7 +192,7 @@ pub fn of_text(text: String) -> Sent {
 pub fn words(part: Sent) -> String {
   case part {
     Words(text) -> text
-    AskAnswer -> ""
+    AskAnswer | FixedText(..) -> ""
   }
 }
 

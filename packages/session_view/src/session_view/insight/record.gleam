@@ -90,9 +90,10 @@ pub type Call {
 
 /// What a record holds.
 pub type Body {
-  /// A user-role message and the part of the stored origin that names its
-  /// author.
-  Said(source: Source, text: String)
+  /// A user-role message: who wrote it, and its stored text blocks one by
+  /// one. The blocks are kept apart because what a person sent is decided for
+  /// each block, never for their join.
+  Said(source: Source, blocks: List(String))
 
   /// An assistant response: its text blocks joined, its calls, and the
   /// provider's error text when the response stopped with an error.
@@ -196,9 +197,9 @@ fn body_of(sent: AgentMessage) -> Option(Body) {
   // A custom message has no body.
   case sent {
     message.UserMessage(content:, origin:, ..) -> {
-      let text = user_text(content)
+      let blocks = user_blocks(content)
 
-      Some(Said(source_of(origin, sent, text), text))
+      Some(Said(source_of(origin, sent, string.join(blocks, "\n")), blocks))
     }
 
     message.AssistantMessage(content:, stop_reason:, error_message:, ..) ->
@@ -287,15 +288,14 @@ pub fn frame_of_text(text: String) -> Frame {
   }
 }
 
-/// A user message's text blocks, joined by newlines. Images are not read.
-fn user_text(content: List(message.UserBlock)) -> String {
+/// A user message's text blocks, each alone. Images are not read.
+fn user_blocks(content: List(message.UserBlock)) -> List(String) {
   list.filter_map(content, fn(block) {
     case block {
       message.UserText(text:, ..) -> Ok(text)
       message.UserImage(..) -> Error(Nil)
     }
   })
-  |> string.join("\n")
 }
 
 /// An assistant response's text blocks, joined. Reasoning is never read.

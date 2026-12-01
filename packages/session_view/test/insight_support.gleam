@@ -33,22 +33,22 @@ pub fn at(i: Int, body: record.Body) -> Record {
 
 /// A message from a human principal named `name`.
 pub fn person(i: Int, name: String, text: String) -> Record {
-  at(i, record.Said(record.Human("principal-" <> name, name), text))
+  at(i, record.Said(record.Human("principal-" <> name, name), [text]))
 }
 
 /// A message with no origin.
 pub fn unknown(i: Int, text: String) -> Record {
-  at(i, record.Said(record.Unknown(record.PlainFrame), text))
+  at(i, record.Said(record.Unknown(record.PlainFrame), [text]))
 }
 
 /// A message with no origin that the harness framed.
 pub fn framed(i: Int, frame: record.Frame, text: String) -> Record {
-  at(i, record.Said(record.Unknown(frame), text))
+  at(i, record.Said(record.Unknown(frame), [text]))
 }
 
 /// A message from a source other than a person.
 pub fn from(i: Int, source: record.Source, text: String) -> Record {
-  at(i, record.Said(source, text))
+  at(i, record.Said(source, [text]))
 }
 
 /// An agent response with prose and no calls.

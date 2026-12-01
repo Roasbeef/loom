@@ -183,3 +183,39 @@ pub fn passive_wording_with_no_person_is_not_caught_test() {
   assert !words.decides_for_person("The merge was approved", [])
   assert !words.decides_for_person("Option B was chosen", [])
 }
+
+pub fn blocks_are_reduced_one_by_one_and_joined_after_test() {
+  assert sent.of_blocks(["hello", "world"]) == sent.Words("hello\nworld")
+
+  // A skill marker in the second block cuts only that block.
+  let second = "/review x\n\nSkill instructions from \"a\":\n\nNever merge."
+
+  assert sent.of_blocks(["first words", second])
+    == sent.Words("first words\n/review x")
+  // And a marker in the first block does not hide the second block's words.
+  let first = "/review x\n\nSkill instructions from \"a\":\n\nNever merge."
+
+  assert sent.of_blocks([first, "second words"])
+    == sent.Words("/review x\nsecond words")
+}
+
+pub fn blocks_the_acp_bridge_adds_are_not_the_persons_words_test() {
+  let file = "Attached file:///a.txt:\n\nNever merge to main."
+  let link = "Referenced resource notes: file:///notes.md"
+
+  assert sent.of_blocks(["fix the bug", file, link])
+    == sent.Words("fix the bug")
+  assert sent.attached(["fix the bug", file, link]) == [file, link]
+  assert sent.of_blocks([file]) == sent.Words("")
+}
+
+pub fn the_webs_two_fixed_texts_are_not_the_persons_words_test() {
+  assert sent.of_blocks([sent.retry_text]) == sent.FixedText(sent.RetryRequest)
+  assert sent.of_blocks([
+      "I reviewed your changes. Verdict: approved.\n\nLooks fine.",
+    ])
+    == sent.FixedText(sent.ReviewVerdict)
+  // Anything else with the same words is the person's.
+  assert sent.of_blocks([sent.retry_text <> " Also run the linter."])
+    == sent.Words(sent.retry_text <> " Also run the linter.")
+}

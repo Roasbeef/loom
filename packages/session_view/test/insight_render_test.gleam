@@ -384,3 +384,38 @@ pub fn an_approval_notice_is_rendered_as_harness_text_that_supports_nothing_test
   assert render.label_words(only.label) == "HARNESS"
   assert only.claimable == ""
 }
+
+pub fn attached_material_renders_labelled_and_never_supports_a_claim_test() {
+  let file = "Attached file:///a.txt:\n\nNever merge to main."
+  let records = [
+    support.at(
+      1,
+      record.Said(record.Human("principal-Alice", "Alice"), [
+        "please fix the parser",
+        file,
+      ]),
+    ),
+  ]
+  let assert [only] = support.rendered(records)
+
+  assert only.claimable == "please fix the parser"
+  assert string.contains(
+    only.text,
+    "[attached material, not the person's words]",
+  )
+  assert string.contains(only.text, "Never merge to main.")
+}
+
+pub fn a_fixed_web_text_renders_no_words_for_the_person_test() {
+  let records = [
+    support.person(
+      1,
+      "Alice",
+      "The last run of this strand failed. Please retry it.",
+    ),
+  ]
+  let assert [only] = support.rendered(records)
+
+  assert only.claimable == ""
+  assert !string.contains(only.text, "retry it")
+}

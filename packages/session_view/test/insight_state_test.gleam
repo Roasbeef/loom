@@ -6,6 +6,7 @@ import gleam/set
 import insight_support as support
 import qcheck
 import session_view/insight/fact.{type Fact}
+import session_view/insight/sent
 import session_view/insight/state
 
 const sweep_seed = 20_261_132
@@ -562,4 +563,15 @@ pub fn reopening_is_order_free_and_follows_the_correction_rule_test() {
       }
     })
   })
+}
+
+pub fn the_webs_retry_text_counts_as_a_continue_after_a_failure_test() {
+  let records = [
+    support.failed(1),
+    support.person(2, "Alice", sent.retry_text),
+    support.failed(3),
+    support.person(4, "Alice", "I reviewed your changes. Verdict: approved."),
+  ]
+
+  assert state.counts(records) == state.Counts(2, 1)
 }
