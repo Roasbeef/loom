@@ -232,6 +232,28 @@ pub fn a_user_flag_masks_what_curl_and_its_kin_take_as_a_login_test() {
   assert mask.text(mask.default, "ls -u alice") == "ls -u alice"
 }
 
+pub fn an_lnd_rpc_password_is_a_hard_word_test() {
+  assert mask.text(mask.default, "bitcoind.rpcpass=hunter2xyz")
+    == "bitcoind.rpcpass=[secret]"
+  assert mask.text(mask.default, "lnd --bitcoind.rpcpass=hunter2xyz --x")
+    == "lnd --bitcoind.rpcpass=[secret] --x"
+  assert mask.text(mask.default, "rpcpass = hunter2xyz") == "rpcpass = [secret]"
+  assert mask.text(mask.default, "rpcpass=\"hunter2xyz\"")
+    == "rpcpass=\"[secret]\""
+}
+
+pub fn identifiers_that_hold_rpcpass_are_not_values_test() {
+  list.each(
+    [
+      "rpcpass_test.go passed", "ok rpcpass_test 0.2s", "fn rpcpass_check(x)",
+      "RpcPassTest", "see rpcpass docs",
+    ],
+    fn(line) {
+      assert mask.text(mask.default, line) == line
+    },
+  )
+}
+
 pub fn a_netrc_password_needs_a_machine_before_it_test() {
   assert mask.text(mask.default, "login bob password hunter2xyz")
     == "login bob password hunter2xyz"

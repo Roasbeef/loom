@@ -292,7 +292,7 @@ const hard_parts = [
   "password", "passwd", "passphrase", "secret", "api_key", "api-key", "apikey",
   "access_key", "access-key", "private_key", "private-key", "secret_key",
   "client_secret", "credential", "encryption_key", "signing_key", "auth_key",
-  "session_key", "master_key",
+  "session_key", "master_key", "rpcpass",
 ]
 
 // Type names that a declaration such as `password: String,` puts where a value
