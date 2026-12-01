@@ -175,7 +175,14 @@ and that it reads back as the value. A fact or claim that fails is left out and
 counted (`too_long`) and the others of the part are still written. A brief or a
 state that fails is refused whole: its status is `failed`. The limits above keep
 every valid value inside its cell, so this refuses only what no valid value can
-be. Extraction stops before a request when facts are at 940 or claims at 370
+be. This matters because a fact left out of a part would leave a gap in the fact
+numbers and could leave a link, in a later fact of the same part, pointing at a
+fact that was never written. It cannot happen for an item that passed
+validation: a text is held to its byte limit, an entry id is a UUID of 36 bytes
+(the worst-case test allows 64), a fact has at most 12 links and every cell
+holds a valid value and reads it back (the worst fact, with words, is 19,934 of
+20,480 bytes, on both targets). A refusal here would mean a limit above is wrong,
+and it is counted so that it shows. Extraction stops before a request when facts are at 940 or claims at 370
 (status `limit`). Nothing is evicted, because a removed fact can change
 another's state.
 
@@ -960,7 +967,7 @@ Each cited fact `f` has `since(f)` and a `standing(f)`, and a line's
 undefined with no brief or when its entry is off the lineage. A reader's mark is
 `(m, mb)`, a sequence and a brief number, stored with `(generation, lineage)`; it is
 *valid* when those equal the copy's. A card is **new** iff the mark is valid and `pos
-> m`, or (for a model line) `since(L) > mb`. With no valid mark a card is
+> m`, or (for a line) `since(L) > mb`. With no valid mark a card is
 `unmarked`: not new, not counted. The *at-risk set* of a reply is the cards that
 pressing `mark_to = (c(V), b(V))` would turn from new to not new: `m < pos <= c(V)`
 or `mb < since(L) <= b(V)`; with no valid mark, every card.
@@ -1035,29 +1042,29 @@ every page of a read before its button is enabled and sends the `mark_to` and `v
 of that reply. A8 one registry turn applies each press.
 
 **Invariant.** For one reader at one `(generation, lineage)`, let `Seen` be the facts
-cited by the model lines the reader was delivered, each with the standing shown. After
-any stored mark `(m, mb)`, every fact cited by a model line of brief `mb` is in `Seen`
+cited by the lines the reader was delivered, each with the standing shown. After
+any stored mark `(m, mb)`, every fact cited by a line of brief `mb` is in `Seen`
 with the standing it has in brief `mb`.
 
 **Proof by induction on the presses at one `(generation, lineage)`.**
 *Base (no stored mark).* The reply `R` of view `V`, brief `B`, carried `mark_to`. With no
-valid mark the at-risk set is every card, so every model line of `B` was delivered. The
+valid mark the at-risk set is every card, so every line of `B` was delivered. The
 press stores `mb = B`.
 *Step (stored `(m, mb)`).* The press comes from a reply `R` of brief `B`; the mark in `R`
 was `(m_R, b_R)` with `m_R <= m`, `b_R <= mb` (stored values never fall).
 - *`B < mb`:* the stored brief stays `mb`; the sequence may rise to `min(c(V), c_now)`,
   and every card with `pos` in `(m, c(V)]` was at risk in `R` (its lower end `m_R <= m`)
   and delivered.
-- *`B >= mb`:* take a fact `f` cited by a model line of `B`, with `s = since_B(f)`. If
+- *`B >= mb`:* take a fact `f` cited by a line of `B`, with `s = since_B(f)`. If
   `s > mb`, every line of `V` citing `f` has `since >= s > mb >= b_R` and `<= B`, so it
   was at risk in `R` and delivered. If `s <= mb`, `f` was cited with one standing by a
-  model line of every brief from `s` to `B`, including `mb`, so by the invariant it is in
+  line of every brief from `s` to `B`, including `mb`, so by the invariant it is in
   `Seen` with that standing. Both cases give the invariant for `(m', B)`.
 
-So a model line that cites only facts of the marked brief, in the standing they had
+So a line that cites only facts of the marked brief, in the standing they had
 there, with every cited record at or below `m`, is not new; any other is.
 
-**Cards that are not model lines** (open rows, claims, answers, gaps): no card at or
+**Cards that are not lines** (open rows, claims, answers, gaps): no card at or
 below `m` can be created later at one counter, because extraction only moves forward on
 a lineage and `m <= c(V)`; a reopened problem takes the newer position and is new again;
 a rewind raises `lineage`, which is the base case again.
@@ -1851,6 +1858,32 @@ accepted eight:
   OAuth tokens, the owner token, the browser key, the websocket token, cap tokens,
   the distribution cookie and key; only whole values match; a value shorter than 8
   bytes is not matched.
+- Limits on the secret values the daemon holds (section 10c): **4,096 bytes for each
+  value and 16,384 bytes for all of them**, the second counted over the patterns the
+  values are matched as, so a value with whitespace around it (a command's output
+  usually ends in a newline) counts about twice. Past either limit, or past 128
+  distinct values, insights **send nothing for every session that uses that
+  configuration until the configuration changes**: the status is `failed` and says
+  why, with a number and never a value. The values come from the daemon's
+  configuration and not from a session, so the refusal is the same for every session.
+  Ordinary configurations that can pass them: a large PGP private key (a block with
+  several subkeys can be several kilobytes; not measured here), a kubeconfig whose
+  certificates and keys are held inline, and several PEM private keys. Measured with
+  OpenSSL here: an RSA-2048 key in PKCS#8 PEM is 1,704 bytes, an RSA-4096 key 3,272
+  and an Ed25519 key 119. Three RSA-4096 keys, each with the newline its command
+  ends in, are 3 x (3,271 + 3,272) = 19,629 bytes of patterns and are refused; five
+  RSA-2048 keys with their newlines are 17,035 and are refused. One RSA-4096 key is
+  within the 4,096 of a value. A value in `[tools] env` counts like a secret even when
+  it is not one (a path, a name, a flag), because its name is in the list of names
+  to look up (section 10c), so a long ordinary setting there can cause the refusal.
+- The output cap sent in a request is the smaller of the two caps: the insights cap
+  (8,192 for extraction and 4,096 for the brief) and the output maximum of the
+  `summarize` entry. Where the dialect sends no cap, the budget reserves the entry's
+  maximum as an estimate (decision 1).
+- The words for a sender this daemon does not know: a card that quotes such a person
+  says "A message from a sender this daemon does not know says", and a request that
+  carries a withheld fact of any person says "A person wrote", never a stored name
+  (section 10b).
 - A session whose history is incomplete (a missing parent) shows `failed` and sends
   nothing until it is whole (section 3); a view that cites a record with no stamp
   shows no cards (section 8).
