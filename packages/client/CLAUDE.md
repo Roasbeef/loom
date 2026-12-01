@@ -11782,7 +11782,10 @@ ordinary top-level worker session per ticket assignment
   `[jev] timeout_ms`'s range, keeping the key, meter and clock. `jev_boot.boot` runs once from
   `main.prepare_startup` and sends nothing: it starts the `client/jev_meter` actor and the
   `client/jev_key` holder and builds the metered client, which asks the holder for the key at each
-  use. The holder runs the resolver once, at the first ask: the `[secrets]` entry named by
+  use (`broker/internal/call.try_call`, so a dead holder answers no key at once). The holder runs
+  the resolver once, at the first ask, in a weft task under a deadline so a crashing resolver is
+  "no key" and cannot end the holder, which is linked to the daemon, and the answer is kept until
+  restart: the `[secrets]` entry named by
   `[jev] api_key_env`, then the environment, with a command that fails, prints nothing or prints
   only whitespace a warned failed secret (`secrets.store` likewise falls back to the environment
   for a failure, and unlike it Jev refuses whitespace). `jev_boot.demand_of` says whether a feature

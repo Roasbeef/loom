@@ -734,9 +734,13 @@ The key is looked up once, the way a model's or an MCP server's key is looked up
 [`[secrets]`](#secrets) entry named like `api_key_env` runs its host command (bounded to 10
 seconds) and its output is the key, and the daemon's environment answers when there is no
 such entry or the command did not produce a key. A `[secrets]` value wins over the
-environment, and only the entry `api_key_env` names is run. A command that fails, prints
-nothing or prints only whitespace is one warned line (`jev.secret_unresolved`), and the
-environment then answers, as it does for a session. When the key is found one line says
+environment, and only the entry `api_key_env` names is run. A command that fails or prints
+nothing is one warned line (`jev.secret_unresolved`), and the environment then answers, as
+it does for a session. A command that prints only whitespace is treated the same way for
+Jev, but not for a session: a session keeps whitespace-only output as the credential, and
+Jev refuses it. The lookup happens once and its answer is kept until the daemon restarts,
+including "no key": if a password manager was locked when the lookup ran, unlock it and
+restart the daemon to have the key read again. When the key is found one line says
 where it came from, `secrets` or `environment` (`jev.key_resolved`), and never the key.
 A `[secrets]` table that does not parse is one warned line (`jev.secrets_table_invalid`)
 and no entry, so the environment answers; it does not stop a daemon that does not use Jev
