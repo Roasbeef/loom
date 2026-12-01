@@ -982,12 +982,15 @@ out, brief lines checked. Nothing in them reads a clock, a store or a socket, or
 starts a model request. The machine, the storage, the read, the pacing and the
 views are later slices. The modules hold no `@external`, as R6 requires, and
 their suites run on both targets except `insight_entry_test`, which mints entry
-ids.
+ids. `scripts/session_view_insight_js.sh` runs every other `insight_*` suite on
+JavaScript from `scripts/check.sh`, in a throwaway package, because the rest of
+this package's suite does not run there and gleeunit has no filter.
 
 - `insight` holds the limits the submodules share (13,000 and 6,000 characters
   for a part, 60 and 15 facts shown, 320, 160 and 160 characters for fact text,
   claim text and quote, the line limits, the budgets).
-- `insight/record`: `Record(id, parent, seq, ts, body)`, `Body` (`Said`,
+- `insight/record`: `Record(id, parent, seq, ts, body)`, `Body` (`Said(source,
+  blocks)`, which keeps the stored text blocks apart,
   `Responded`, `Returned`, `Compacted`), `Source` (`Human`, `Peer`, `Strand`,
   `Trigger`, `Unknown(Frame)`) and `Frame`. `lineage(entries, leaf)` walks parent
   links from a leaf, so an abandoned branch is never read, and `of_entry` reduces
@@ -995,21 +998,33 @@ ids.
   The frame is read only for a message with no origin (memory and notes
   context, a `[loom] ` rule or heartbeat, an advisor frame, a job notice).
   Reasoning blocks and images do not exist in a `Record`.
-- `insight/sent`: `of_text(text)` is the one function that reduces a
-  human-origin message to `Words(part the person sent)` or `AskAnswer`. An
-  answer to an ask (`attention_answer.is_prompt`) has no words. A skill command
-  keeps only the lines before the first `Skill instructions from ` line. Render
-  and the claim check both call it.
-- `insight/mask`: `text(policy, s)` masks vendor-prefixed keys, a value after a
-  credential word, PEM blocks, 32-character runs with digits (not a UUID, not a
-  40-character git commit), emails, private IPv4 ranges, private suffixes and
-  the host labels the `Policy` names (never hard-coded). It masks before the
-  clip.
+- `insight/sent`: `of_blocks(blocks)` is the one function that reduces a
+  human-origin message to `Words(part the person sent)`, `AskAnswer` or
+  `FixedText(RetryRequest | ReviewVerdict)`. Each block is reduced on its own
+  and the results are joined. An answer to an ask has no words, a skill command
+  keeps only the lines before the first `Skill instructions from ` line, the
+  ACP bridge's `Attached` and `Referenced resource` blocks are set aside
+  (`attached`), and the web's retry text and review prompt are recognised by
+  their stored wording (`web_view/test/insight_stored_text_test` holds the
+  constants to the web's). Render and the claim check both call it. A queued
+  ask answer whose first line was edited is a known gap.
+- `insight/mask`: `text(policy, s)` masks vendor-prefixed keys, URL userinfo,
+  every credential value to its own end (a quoted value to its closing quote,
+  escaped or not; an unquoted one to white space, the line end or `;`, `&&`,
+  `||`, `|`; `Authorization`, `Proxy-Authorization` and cookies to the line
+  end; `--password X`, `-u`, `--user`, `Bearer X`; environment names ending in
+  a credential word; escaped JSON keys), any private-key block including PGP,
+  32-character runs with digits (not a UUID, not a 40- or 64-hex digest),
+  emails (not `git@` or `pkg@1.2.3`), private IPv4 ranges, private suffixes and
+  the host labels the `Policy` names (never hard-coded). A number alone after a
+  `token` word is kept. It masks before the clip.
 - `insight/render`: `parts(records, covered, policy)` returns `Part`s of
   `Rendered` records with request-local ids (`r1`, restarting in each part), the
   `Label` from the origin, clipped and masked text, `claimable` (the sent part
-  of a person's message, or the agent's prose) and `before` (the nearest agent
-  prose before a person's message, with its entry id). A part closes before a
+  of a person's message, or the agent's prose; attached blocks render after it,
+  marked, and are never claimable) and `before` (the nearest agent
+  prose before a person's message, with its entry id). A covered record that
+  nothing later needs is not drafted. A part closes before a
   record that would pass 13,000 characters, and before a person's message once
   it holds 6,000. `line`, `label_words` and `clip` are the pieces a request
   uses.
@@ -1026,11 +1041,15 @@ ids.
   shape.
 - `insight/validate`: `extract(answer, part, context)` gives `Validated(facts,
   claims, drops)`. It enforces the section 4.3 rules and sets the basis from
-  the records. `cited` is the citation repair. `drops.Drops` has one counter for
+  the records: `result` only for the `evidence_tools` allowlist (`bash`, `grep`,
+  `fs_read`, `fs_edit`, `fs_write`, `job`, `working_directory`; not `code_mode`
+  or any extension tool). A claim's repair stays within one principal. `cited` is the citation repair. `drops.Drops` has one counter for
   each reason.
 - `insight/state`: `work_out(facts, lineage)` gives `Derived(fact, Standing)`
-  with `Current`, `Closed(rel, by)` and `ClaimedClosed(rel, by)`. A link closes a
-  blocker or caveat only when the newer fact's basis is a tool result.
+  with `Current`, `Closed(rel, by)`, `ClaimedClosed(rel, by)` and
+  `Reopened(rel, by, corrected_by)`. A link closes a blocker or caveat only when
+  the newer fact's basis is a tool result, and a blocker whose settler any fact
+  on the lineage `corrects` is `Reopened`.
   `shown_for_request` picks the newest 60 open blockers and caveats and the
   newest 15 other live facts, `not_rechecked` keeps "not rechecked since", and
   `counts(records)` counts failed responses and a bare "continue" straight after
@@ -1042,7 +1061,13 @@ ids.
   line, applies the line limit, then `open_rows` adds a row for each open
   blocker or caveat that no line cites. `changed(line, facts)` is "changed
   since". `line_limit` is 11 plus one per 25 records, from 14 to 32.
-- `insight/progress` (`Progress`, `Cursor`, `Gap`, `Spend`) and `insight/codec`
+- `insight/coverage`: `covered_through(records, ends)`, `unread` and
+  `unread_parts`. Coverage is the list of entry ids where stored parts ended
+  (`progress.End`, a gap ends its part too, at most 256, `add_end` refuses at the
+  bound), and on the current lineage it reaches the newest record that is a part
+  end. A rewind into a stored part reads its records again and can repeat a
+  fact.
+- `insight/progress` (`Progress`, `End`, `Gap`, `Spend`) and `insight/codec`
   (`*_to_json`, `*_of_json`, `*_to_string`, `*_of_string` for fact, claim,
   progress, spend and brief) hold the stored cells. Every decoder is total, each
   cell carries `v: 1`, an unknown version is refused, and a decoder keeps the
@@ -1056,7 +1081,9 @@ Invariants worth keeping when this changes:
   It is never dropped, and a brief request never carries it.
 - A claim-based link never closes a blocker or caveat.
 - A brief row for an open blocker or caveat is added by code after the line
-  limit, so no dropped or cut line can hide one.
+  limit, so no dropped or cut line can hide one. Only a line under "Open or
+  untested" counts as citing it.
+- Coverage is by part ends on the lineage and never by a sequence number.
 - `insight_support` is a test helper with no `_test` suffix. The Erlang-only
   suite is `insight_entry_test`.
 
