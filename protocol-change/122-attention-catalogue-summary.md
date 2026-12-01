@@ -428,8 +428,9 @@ One test holds a writer at the write lock while a second connection finishes the
 move, which is the test that fails if the custody is read before the lock. A
 census over the same generated runs counts each kind of command and looks for
 the history of a write, a move, a late write while away, an import back and a
-saved write; at the time of writing it does not reach it, and the census test fails for
-that reason. Further tests build a catalogue with a session whose move row is
+saved write. The first generator did not reach it, so part of the draws now
+looks at what the model says each slot is ready for, and the census finds the
+history. Further tests build a catalogue with a session whose move row is
 damaged and check `attention_for`. No test checks that rule through the
 registry. `client/test/client/daemon_manager_test` checks through the registry that a
 moved session shows no saved attention and that a late report does not restore
