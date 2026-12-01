@@ -1,11 +1,14 @@
 //// A JSON string with very many escapes parses in constant stack on both
 //// targets.
 ////
-//// The insight cells are stored as JSON and read back with `core/json`, on
-//// the Erlang daemon and in a JavaScript client alike, so the parser's string
-//// scan has to hold on both. These tests live here rather than in core
-//// because core's own suite has no JavaScript gate, while this package's
-//// insight suites run on both targets (`scripts/session_view_insight_js.sh`).
+//// The insight cells are stored as JSON and read back with `core/json` by the
+//// daemon, which runs on Erlang. No JavaScript client reads a cell. The tests
+//// run on both targets anyway: `core/json` is a portable package that has to
+//// behave the same on both, and the insight codec built on it is checked on
+//// both by this package's suites (`scripts/session_view_insight_js.sh`). They
+//// live here rather than in core because core's own test package has no
+//// JavaScript gate, and only a suite that runs on JavaScript can show a
+//// stack overflow there.
 ////
 //// The point of the cases is stack depth. Gleam turns only a function's direct
 //// calls to itself into a loop on JavaScript, so a string scan that reaches
