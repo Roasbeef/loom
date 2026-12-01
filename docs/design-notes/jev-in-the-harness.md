@@ -98,3 +98,19 @@ Each has the same shape of risk: Jev's output is a closed set, so a wrong answer
 ## 6. Recommendation
 
 After routing, do the insight triage weight first, then the advisor feed screen in shadow mode, then failure-taxonomy labelling. All three have labels available or already planned, and none can take an action on a wrong answer. Each is its own design and its own review, and none is started by this note.
+
+## Addendum, 2026-11-30: insights
+
+[session-insights.md](session-insights.md) replaces candidate 1, insight triage
+weight, and the recommendation to do it first. Its trial found two things.
+
+- **Choosing what to reread and repairing a summary did not earn their place.**
+  The two extra facts in that version could not be traced to Jev, and one line
+  resting only on facts from its reread was misleading. One request scored an
+  unsupported "cleared" at 0.90.
+- **Checking one claim against one message looks useful.** On 28 claims written
+  and labelled by the author, 16 true ones scored at least 0.74 and 12 false
+  ones at most 0.55. On longer lines that joined two claims it did not work. The
+  set is small and was made by the author, and few of its false claims are the
+  harder kind, a limit added to a real request. The design runs the check in
+  shadow first.

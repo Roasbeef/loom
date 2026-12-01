@@ -193,8 +193,10 @@ you · 3 insights").
    - labels, a live verdict and `auto` per rule;
    - inferred work published only by a person;
    - the attention budget (acted-on against dismissed);
-   - a cheap model that labels the rows the classifier lifts, proposed in
-     [`../insight-triage.md`](../insight-triage.md) (not a commitment);
+   - a cheap model that labels the rows the classifier lifts. The proposal,
+     [`../insight-triage.md`](../insight-triage.md), was replaced on 2026-11-30 by
+     [`../session-insights.md`](../session-insights.md), which extracts cited
+     facts instead;
    - `project/project-settings`' proposals, such as a `check` proposed from
      the repository.
 
@@ -506,5 +508,5 @@ stopped, and pressing it started a new worker.
 - On the terminal, each attached client reconnects every 4 s to read asks even
   when none is open, `ask_control` does not repaint on a session mismatch, and
   the Asks job is not cancelled at quit.
-- The native client's slices 3 to 5 and the insight triage proposal are tracked
-  in `docs/next.md`.
+- The native client's slices 3 to 5 are tracked in `docs/next.md`, and so are
+  session insights, which replaced insight triage.

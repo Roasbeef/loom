@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Session insights</title>
+<!--
+  A sketch for docs/design-notes/session-insights.md, section 9. Static: the
+  session, names, quotes and numbers are invented. Sources open with <details>,
+  so there is no script, and the buttons and marks do nothing. Section titles,
+  the header, the quote labels, the "Check this" mark and the counts are the
+  page's own words. Lines, quotes and record text are model, agent or person
+  text, drawn as text nodes. No accent bars and no shadows: a tinted background
+  and a hairline border. Light and dark follow the system setting.
+-->
+<style>
+:root{--bg:#f6f5f1;--sunk:#efede7;--raised:#fff;--fg:#1d1c1a;--quiet:#63615a;--divider:#dedbd3;--accent:#3c3489;--accent-bg:#efedfe;--warn:#7a4300;--warn-bg:#fbefdc;--win:#ececec;--winfg:#222;--winq:#606064;--winline:#d3d3d6;--winraised:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--sunk:#1b1b19;--raised:#222220;--fg:#ecebe6;--quiet:#aaa89f;--divider:#34332f;--accent:#cecbf6;--accent-bg:#2a2650;--warn:#f0c078;--warn-bg:#3b2d17;--win:#1f2022;--winfg:#eee;--winq:#a9a9ae;--winline:#38393d;--winraised:#2a2b2e}}
+*{box-sizing:border-box}
+a{color:inherit}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{display:grid;grid-template-columns:minmax(0,430px) minmax(0,470px);gap:32px;justify-content:center;align-items:start;padding:24px 16px 60px}
+main>div{min-width:0}
+.phonebox{grid-column:1/-1;max-width:390px;width:100%;margin:0 auto}
+@media (max-width:980px){main{grid-template-columns:minmax(0,470px)}}
+.cap{font-size:12px;color:var(--quiet);margin:0 0 8px}
+.panel,.win{border:1px solid var(--divider);border-radius:10px;overflow:hidden;background:var(--raised)}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;padding:8px 10px;border-bottom:1px solid var(--divider)}
+.tabs span{font-size:12.5px;padding:3px 8px;border-radius:6px;color:var(--quiet)}
+.tabs .on{background:var(--sunk);color:var(--fg);font-weight:600}
+.rail{padding:10px 14px;border-bottom:1px solid var(--divider);background:var(--sunk)}
+.body{padding:12px 14px 16px}
+.fresh{display:flex;gap:8px;justify-content:space-between;align-items:center;font-size:12px;color:var(--quiet)}
+.q{color:var(--quiet);font-size:12.5px}
+button{font:inherit;font-size:12.5px;color:inherit;background:transparent;border:1px solid var(--divider);border-radius:6px;padding:2px 8px;cursor:pointer}
+button:focus-visible,summary:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+h2{font-size:12.5px;font-weight:600;margin:18px 0 6px;display:flex;gap:6px;align-items:center}
+h2 .n{color:var(--quiet);font-weight:400}
+h2 button{margin-left:auto;font-weight:400}
+.row{border:1px solid var(--divider);border-radius:8px;padding:8px 10px;margin:6px 0;background:var(--bg)}
+.row p{margin:0;overflow-wrap:anywhere}
+.where .row{background:var(--sunk)}
+blockquote{margin:6px 0 0;padding:6px 8px;border:1px solid var(--divider);border-radius:6px;background:var(--raised);font-size:13px;color:var(--quiet);overflow-wrap:anywhere}
+blockquote b{color:var(--fg);font-weight:600}
+.check{display:inline-block;margin-top:6px;font-size:12px;color:var(--warn);background:var(--warn-bg);border-radius:6px;padding:1px 7px}
+.why{color:var(--quiet);font-size:13px;margin-top:3px!important}
+.act{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;margin-top:6px}
+.act details{flex:1 1 100%;order:2}
+.marks{display:flex;gap:4px}
+.marks button{border-color:transparent;color:var(--quiet);padding:1px 6px}
+.marks button[aria-pressed=true]{border-color:currentColor;color:var(--fg)}
+summary{cursor:pointer;font-size:12.5px;color:var(--quiet)}
+.src{margin:6px 0 0;padding:0;list-style:none;font-size:12.5px}
+.src li{border-top:1px solid var(--divider);padding:6px 0}
+.src code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+.fold{margin-top:14px}
+.win{background:var(--win);color:var(--winfg);--quiet:var(--winq);--divider:var(--winline);--bg:var(--winraised);--raised:var(--winraised);--sunk:var(--winraised);--fg:var(--winfg)}
+.title{display:flex;align-items:center;gap:8px;padding:9px 12px;font-weight:600}
+.dots i{display:inline-block;width:11px;height:11px;border-radius:50%;background:var(--winline);margin-right:5px}
+.seg{display:flex;margin:2px 12px 8px;border:1px solid var(--winline);border-radius:7px;overflow:hidden}
+.seg span{flex:1;text-align:center;font-size:12px;padding:3px 2px}
+.seg .on{background:var(--winraised);font-weight:600}
+.win .row{border-width:0 0 1px;border-radius:0;background:transparent;padding:8px 0;margin:0}
+.win .where .row{background:transparent}
+.win h2{margin-top:16px}
+.phone{border:1px solid var(--divider);border-radius:18px;overflow:hidden;background:var(--raised)}
+.phone button{min-height:44px;min-width:44px}
+.phone summary{padding:11px 0}
+</style>
+</head>
+<body>
+<main>
+
+<div>
+<p class="cap">Web: the session's panel, with Insights open</p>
+<aside class="panel" aria-label="Web session panel">
+  <div class="rail"><b>Needs you · 1</b> <span class="q">pinned until answered</span><div class="q">Ask · Which retry limit should the gateway use?</div></div>
+  <div class="tabs"><span class="on">Insights</span><span>Strands</span><span>Changes</span><span>Session</span><span>Trace</span><span>Notes</span><span>Evolution</span></div>
+  <div class="body">
+    <div class="fresh"><span>Covers up to 14:20 · 14 newer records<br>Written by the summarize model, gpt-6-luna</span><button aria-label="Insights menu">Menu</button></div>
+
+    <div class="where">
+      <h2>Where it stands</h2>
+      <div class="row"><p>The gateway retry fix is on an open pull request. Hosted CI passed on the head before the last rebase. It has not run on the current head.</p></div>
+      <div class="row"><p>The retry limit is still undecided.</p></div>
+    </div>
+    <p class="q"><a href="#">1 item needs you, shown above the tabs</a></p>
+
+    <h2>Since you last looked <span class="n">3</span><button>Mark caught up</button></h2>
+    <div class="row"><p>Caveat: the timeout path has only a scripted test. It has not run against a live provider.</p></div>
+    <div class="row"><p>You answered that the public interface should stay.</p></div>
+    <div class="row"><p>The earlier "no race" finding was withdrawn. A second caller could see a closed socket.</p></div>
+
+        <h2>You decided <span class="n">3</span></h2>
+    <div class="row"><p>You answered an ask.</p><blockquote><b>Question:</b> "Keep the public interface?"<br><b>Answer:</b> "Yes"</blockquote></div>
+    <div class="row">
+      <p>You asked the agent to fix the retry bug from start to finish.</p>
+      <blockquote><b>From your message:</b> "ok yeah let's fix this, taking it all the way"</blockquote>
+      <div class="act"><button>Open message</button><span class="marks" role="group" aria-label="Mark this line"><button aria-pressed="true">Useful</button><button aria-pressed="false">Noise</button><button aria-pressed="false">Wrong</button></span></div>
+    </div>
+    <div class="row">
+      <p>You limited the change to the gateway.</p>
+      <blockquote><b>From your message:</b> "do 1 and 2"<br><b>The agent had proposed:</b> "1. Wait for the advised delay. 2. Add a retry test."</blockquote>
+      <span class="check">Check this: the message may not say this</span>
+      <div class="act"><button>Open message</button><span class="marks" role="group" aria-label="Mark this line"><button aria-pressed="false">Useful</button><button aria-pressed="false">Noise</button><button aria-pressed="false">Wrong</button></span></div>
+    </div>
+
+    <h2>The agent decided <span class="n">1</span></h2>
+    <div class="row">
+      <p>It kept raw error labels and added a separate namespaced label.</p>
+      <p class="why">Reason: callers already match the raw labels.</p>
+      <div class="act"><details><summary>2 sources</summary><ul class="src"><li><b>Agent</b> · 11:42<br><code>"keep the raw code, add a namespaced label beside it"</code><br><button>Open in transcript</button></li><li><b>Result</b> · 11:47<br><code>391 passed, 0 failed</code><br><button>Open in transcript</button></li></ul></details></div>
+    </div>
+
+    <h2>Results <span class="n">1</span></h2>
+    <div class="row"><p>All 391 provider tests passed at <code>92e4df8</code>, before the rebase.</p></div>
+
+    <h2>Open or untested <span class="n">2</span></h2>
+    <div class="row"><p>The retry path has not been tested against a live provider.</p></div>
+    <div class="row"><p>One CI failure also happens on main. Its cause is unknown.</p></div>
+
+    <h2>What changed <span class="n">1</span></h2>
+    <div class="row"><p>The reviewer first reported no race, then confirmed one when two callers close at once. The fix includes a test.</p></div>
+
+    <h2>Counted by Loom</h2>
+    <div class="row"><p>69 model responses failed. You had to say "continue" after 11 of them.</p></div>
+
+    <details class="fold"><summary>Settled (6)</summary></details>
+    <details class="fold"><summary>All saved facts (114)</summary></details>
+  </div>
+</aside>
+</div>
+
+<div>
+<p class="cap">Desktop: the same result in the session's inspector, with native controls</p>
+<section class="win" aria-label="Desktop session inspector">
+  <div class="title"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>gateway retries</div>
+  <div class="seg"><span class="on">Insights</span><span>Changes</span><span>Strands</span><span>Programs</span><span>Session</span></div>
+  <div class="body">
+    <div class="fresh"><span>Covers up to 14:20 · 14 newer records<br>Written by the summarize model, gpt-6-luna</span><button aria-label="Insights menu">Menu</button></div>
+    <div class="where">
+      <h2>Where it stands</h2>
+      <div class="row"><p>The gateway retry fix is on an open pull request. Hosted CI passed on the head before the last rebase. It has not run on the current head.</p></div>
+      <div class="row"><p>The retry limit is still undecided.</p></div>
+    </div>
+        <p class="q"><a href="#">1 item needs you, shown below the tabs</a></p>
+    <h2>Since you last looked <span class="n">3</span><button>Mark Caught Up</button></h2>
+    <div class="row"><p>Caveat: the timeout path has only a scripted test. It has not run against a live provider.</p></div>
+    <div class="row"><p>You answered that the public interface should stay.</p></div>
+    <div class="row"><p>The earlier "no race" finding was withdrawn. A second caller could see a closed socket.</p></div>
+        <h2>You decided <span class="n">3</span></h2>
+    <div class="row"><p>You answered an ask.</p><blockquote><b>Question:</b> "Keep the public interface?"<br><b>Answer:</b> "Yes"</blockquote></div>
+    <div class="row"><p>You asked the agent to fix the retry bug from start to finish.</p><blockquote><b>From your message:</b> "ok yeah let's fix this, taking it all the way"</blockquote></div>
+    <div class="row"><p>You limited the change to the gateway.</p><blockquote><b>From your message:</b> "do 1 and 2"<br><b>The agent had proposed:</b> "1. Wait for the advised delay. 2. Add a retry test."</blockquote><span class="check">Check this: the message may not say this</span></div>
+    <details class="fold" open><summary>The agent decided (1)</summary><div class="row"><p>It kept raw error labels and added a separate namespaced label.</p><p class="why">Reason: callers already match the raw labels.</p></div></details>
+    <details class="fold"><summary>Results (1)</summary></details>
+    <details class="fold" open><summary>Open or untested (2)</summary><div class="row"><p>The retry path has not been tested against a live provider.</p></div><div class="row"><p>One CI failure also happens on main. Its cause is unknown.</p></div></details>
+    <details class="fold"><summary>What changed (1)</summary></details>
+    <details class="fold" open><summary>Counted by Loom</summary><div class="row"><p>69 model responses failed. You had to say "continue" after 11 of them.</p></div></details>
+    <details class="fold"><summary>Settled (6)</summary></details>
+        <details class="fold"><summary>All saved facts (114)</summary></details>
+  </div>
+  <div class="rail"><b>Needs you · 1</b><div class="q">Ask · Which retry limit should the gateway use?</div></div>
+</section>
+
+<p class="cap" style="margin-top:28px">Both apps: what the tab says when there are no insights</p>
+<section class="panel" aria-label="Empty states"><div class="body">
+  <div class="row"><p><b>No summary model is set.</b></p><p class="q">Route <code>summarize</code> to a model to use Insights. Loom won't send this session to another model instead.</p></div>
+  <div class="row"><p><b>Insights are off for this session.</b></p><p class="q">Nothing from this session is sent for insights.</p><div class="act"><button>Turn on</button></div></div>
+  <div class="row"><p><b>This older session hasn't been read.</b></p><p class="q">Catching up would send about 170,000 tokens to gpt-6-luna.</p><div class="act"><button>Catch up now</button></div></div>
+  <div class="row"><p><b>Where it stood on Nov 13, 18:20</b></p><p class="q">This session reached its limit, so 212 newer records are not covered. Continuing could send about 90,000 more tokens to gpt-6-luna.</p><div class="act"><button>Continue</button></div></div>
+    <div class="row"><p><b>You decided</b></p><p class="q">No message in this session can be used to show what you decided. Requests sent through a project reach it as outside messages.</p></div>
+  <div class="row"><p><b>Part of this session couldn't be read.</b></p><p class="q">10:05 to 10:20 is missing from these insights.</p><div class="act"><button>Try again</button></div></div>
+</div></section>
+</div>
+
+<div class="phonebox">
+<p class="cap">Web on a phone: Insights opens as a full-height sheet, with the rail's bar above the dock</p>
+<section class="phone" aria-label="Phone">
+    <div class="tabs"><b>Insights</b><button style="margin-left:auto">Close</button></div>
+  <div class="body">
+    <div class="fresh"><span>Covers up to 14:20 · 14 newer records</span><button aria-label="Insights menu">Menu</button></div>
+    <div class="where"><h2>Where it stands</h2><div class="row"><p>The gateway retry fix is on an open pull request. Hosted CI has not run on the current head.</p></div></div>
+    <h2>Since you last looked <span class="n">3</span><button>Mark caught up</button></h2>
+    <div class="row"><p>Caveat: the timeout path has only a scripted test.</p></div>
+        <h2>You decided <span class="n">3</span></h2>
+    <div class="row"><p>You limited the change to the gateway.</p><blockquote><b>From your message:</b> "do 1 and 2"</blockquote><span class="check">Check this: the message may not say this</span><details><summary>Sources</summary><ul class="src"><li><b>You</b> · 10:12<br><button>Open in transcript</button></li></ul></details></div>
+        <details class="fold"><summary>Open or untested (2)</summary></details>
+  </div>
+  <div class="rail"><b>1 needs you</b> · <span class="q">3 finds and failures</span></div>
+</section>
+</div>
+
+</main>
+</body>
+</html>
