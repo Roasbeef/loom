@@ -4,10 +4,10 @@
 //// oracle that closes the links by a plain fixed point and reads each fact from
 //// the generated spec, and does not call the code under test.
 
-import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/set
 import gleam/string
 import insight_card_support as support
@@ -65,7 +65,7 @@ fn link(rel: fact.Rel, to: Int) -> fact.Link {
 fn stored(facts: List(fact.Fact)) -> assemble.Stored {
   assemble.Stored(
     None,
-    state.work_out(facts, lineage()),
+    facts,
     [],
     [],
     [],
@@ -315,7 +315,8 @@ pub fn a_lines_cites_are_read_from_the_facts_as_they_stand_test() {
   }
 
   // After a rewind none of the line's facts is on the lineage, so it goes.
-  let rewound = assemble.Stored(..stored([]), brief: Some(written))
+  let rewound =
+    assemble.Stored(..stored(facts), brief: Some(written), lineage: set.new())
 
   assert case input_of(rewound).brief {
     Some(w) -> w.lines == []
@@ -413,7 +414,7 @@ pub fn newer_is_the_facts_above_the_brief_with_no_card_test() {
     == [3, 5]
   assert input_of(stored(facts)).newer == [1, 2, 3, 5]
   assert assemble.assemble(
-      assemble.Stored(..stored([]), facts: list.append(derived, derived)),
+      assemble.Stored(..stored(facts), facts: list.append(facts, facts)),
     )
     |> is_error
 }
@@ -423,6 +424,179 @@ fn is_error(found: Result(a, b)) -> Bool {
     Ok(_) -> False
     Error(_) -> True
   }
+}
+
+// ------------------------------------------------------- the position rule
+
+/// A fact of no importance, to fill a numbering.
+fn filler(n: Int) -> fact.Fact {
+  fact_at(n, fact.Milestone, fact.FromClaim, n, [])
+}
+
+/// The position of the row of fact `n`, or nothing.
+fn row_seq(got: input.Input, n: Int) -> Result(Int, Nil) {
+  list.find(got.rows, fn(row) { row.fact == n })
+  |> result.map(fn(row) { row.place.seq })
+}
+
+// In a chain of `replaces` links f1 <- f2 <- f3 ... <- f9, f1 gets f2's
+// position, and extending the chain beyond f2 does not change it. A `corrects`
+// link to f2 does, and it reopens f1, which is new again.
+pub fn a_chain_of_replaces_stops_at_the_first_link_test() {
+  let first = fact_at(1, fact.Blocker, fact.FromClaim, 10, [])
+  let chain =
+    list.map(between(2, 9), fn(n) {
+      fact_at(n, fact.Milestone, fact.FromClaim, 10 + 10 * n, [
+        link(fact.Replaces, n - 1),
+      ])
+    })
+  let two = input_of(stored([first, ..list.take(chain, 1)]))
+  let nine = input_of(stored([first, ..chain]))
+
+  assert row_seq(two, 1) == Ok(30)
+  assert row_seq(nine, 1) == Ok(30)
+
+  let corrector =
+    fact_at(10, fact.Event, fact.FromClaim, 150, [
+      link(fact.Corrects, 2),
+    ])
+  let reopened = input_of(stored([first, ..list.append(chain, [corrector])]))
+  let built = card.build(reopened, reader(), Some(mark.Mark(100)))
+
+  assert row_seq(reopened, 1) == Ok(150)
+  assert list.map(reopened.rows, fn(row) { row.settlement })
+    == [input.SettlementCorrected(2, 10)]
+  assert list.map(built.cards, card.is_new) == [True]
+}
+
+// A fact that replaces eleven others is a direct linker of each. A later link to
+// that fact moves none of the eleven: it is a link to a linker, and only a
+// `corrects` link to one is read.
+pub fn a_link_to_a_linker_moves_nothing_test() {
+  let blockers =
+    list.map(between(10, 20), fn(n) {
+      fact_at(n, fact.Blocker, fact.FromClaim, n, [])
+    })
+  let replacer =
+    fact_at(
+      50,
+      fact.Milestone,
+      fact.FromClaim,
+      200,
+      list.map(between(10, 20), fn(n) { link(fact.Replaces, n) }),
+    )
+  let later =
+    fact_at(60, fact.Milestone, fact.FromResult, 300, [link(fact.Resolves, 50)])
+  let base = list.map(between(1, 9), filler)
+  let middle = list.map(between(21, 49), filler)
+  let without = list.flatten([base, blockers, middle, [replacer]])
+  let with = list.append(without, [later])
+  let before = input_of(stored(without))
+  let after = input_of(stored(with))
+
+  assert list.map(between(10, 20), row_seq(before, _))
+    == list.map(between(10, 20), fn(_) { Ok(200) })
+  assert list.map(between(10, 20), row_seq(after, _))
+    == list.map(between(10, 20), fn(_) { Ok(200) })
+}
+
+// A corrector still reopens a blocker and makes it new: the blocker was settled
+// by a tool result, so it had no row, and the correction of its settler is a
+// fact the reader has not seen.
+pub fn a_corrector_reopens_a_blocker_and_makes_it_new_test() {
+  let blocker = fact_at(1, fact.Blocker, fact.FromClaim, 40, [])
+  let settler =
+    fact_at(2, fact.Milestone, fact.FromResult, 60, [link(fact.Resolves, 1)])
+  let corrector =
+    fact_at(3, fact.Event, fact.FromClaim, 200, [link(fact.Corrects, 2)])
+  let before = input_of(stored([blocker, settler]))
+  let after = input_of(stored([blocker, settler, corrector]))
+  let built = card.build(after, reader(), Some(mark.Mark(100)))
+
+  assert before.rows == []
+  assert row_seq(after, 1) == Ok(200)
+  assert list.map(built.cards, card.is_new) == [True]
+}
+
+// ------------------------------------------------- cites and missing facts
+
+/// A stored brief with lines written by hand.
+fn brief_of(where: List(brief.Line), open: List(brief.Line)) -> brief.Brief {
+  brief.Brief(777, 0, where, [], [], open, [], None)
+}
+
+fn stored_line(cites: List(Int), from: brief.From) -> brief.Line {
+  brief.Line("a line", cites, from, [])
+}
+
+// A fact number that a stored line cites and the caller did not give fails the
+// view, whether the line is the model's or a row that code added, and a line
+// with no fact left on the lineage is checked before it is dropped.
+pub fn a_cite_that_was_not_given_fails_the_view_test() {
+  let facts = [fact_at(1, fact.Blocker, fact.FromClaim, 10, [])]
+  let one =
+    assemble.Stored(
+      ..stored(facts),
+      brief: Some(
+        brief_of(
+          [stored_line([1, 9], brief.Model), stored_line([7], brief.Model)],
+          [stored_line([8], brief.Code)],
+        ),
+      ),
+    )
+
+  assert assemble.assemble(one)
+    == Error([
+      assemble.NoSuchFact(assemble.ForLine(brief.Where, 1), 9),
+      assemble.NoSuchFact(assemble.ForLine(brief.Where, 2), 7),
+      assemble.NoSuchFact(assemble.ForLine(brief.Open, 1), 8),
+    ])
+}
+
+// A fact that was given and is off the lineage is left out, and that is no
+// failure, because it is normal after a rewind. A line that cites it and a fact
+// on the lineage keeps only the one on the lineage, and a line that cites only
+// facts off the lineage goes.
+pub fn a_cite_off_the_lineage_is_left_out_test() {
+  let facts = [
+    fact_at(1, fact.Blocker, fact.FromClaim, 10, []),
+    fact_at(2, fact.Blocker, fact.FromClaim, 500, []),
+  ]
+  let one =
+    assemble.Stored(
+      ..stored(facts),
+      brief: Some(
+        brief_of(
+          [stored_line([1, 2], brief.Model), stored_line([2], brief.Model)],
+          [],
+        ),
+      ),
+    )
+  let got = input_of(one)
+
+  assert case got.brief {
+    Some(written) ->
+      list.map(written.lines, fn(l) { #(l.index, l.cites) })
+      == [#(1, [input.Cite(fact.Blocker, input.StillOpen)])]
+    None -> False
+  }
+}
+
+// A line that cites a fact on the lineage, a fact off it and a fact never given
+// fails for the one never given and nothing else.
+pub fn a_partly_present_line_names_only_the_missing_fact_test() {
+  let facts = [
+    fact_at(1, fact.Blocker, fact.FromClaim, 10, []),
+    fact_at(2, fact.Blocker, fact.FromClaim, 500, []),
+  ]
+  let one =
+    assemble.Stored(
+      ..stored(facts),
+      brief: Some(brief_of([stored_line([1, 2, 9], brief.Model)], [])),
+    )
+
+  assert assemble.assemble(one)
+    == Error([assemble.NoSuchFact(assemble.ForLine(brief.Where, 1), 9)])
 }
 
 // ----------------------------------------------------------------- generated
@@ -439,7 +613,7 @@ fn spec_generator() -> qcheck.Generator(Spec) {
     qcheck.bounded_int(0, 30),
     qcheck.bounded_int(0, 3),
     qcheck.bounded_int(0, 2),
-    qcheck.bounded_int(0, 30),
+    qcheck.bounded_int(0, 89),
     Spec,
   )
 }
@@ -448,124 +622,288 @@ fn specs_generator() -> qcheck.Generator(List(Spec)) {
   qcheck.generic_list(spec_generator(), qcheck.bounded_int(1, 14))
 }
 
-/// The facts of a spec list. Fact `n` links to earlier facts only.
-fn facts_of(specs: List(Spec)) -> List(fact.Fact) {
-  list.index_map(specs, fn(spec, index) {
-    let n = index + 1
-    let kind = case spec.kind {
-      0 | 1 -> fact.Blocker
-      2 -> fact.Caveat
-      3 -> fact.Milestone
-      4 -> fact.Event
-      _ -> fact.Decision
-    }
-    let basis = case spec.basis {
-      0 -> fact.FromResult
-      _ -> fact.FromClaim
-    }
-    let rel = case spec.rel {
-      0 -> fact.Resolves
-      1 -> fact.Replaces
-      _ -> fact.Corrects
-    }
-    let links = case n > 1, spec.rel {
-      True, 3 -> []
-      True, _ -> [
-        link(rel, 1 + spec.target % { n - 1 }),
-        link(fact.Resolves, 1 + spec.second % { n - 1 }),
-      ]
-      False, _ -> []
-    }
-    let one = fact_at(n, kind, basis, spec.seq, links)
-
-    // A fact of every fifth kind has its words withheld.
-    case spec.kind == 1 {
-      True -> fact.Fact(..one, says: fact.Withheld(fact.ByAgent))
-      False -> one
-    }
-  })
-}
-
-/// The position of a fact's story, by a plain fixed point: start from the fact,
-/// and keep adding the facts that link to one already in, until nothing is added.
-fn oracle_story(facts: List(fact.Fact), n: Int) -> Int {
-  let members = grow(facts, [n])
-  let seqs =
-    list.filter(facts, fn(one) { list.contains(members, one.n) })
-    |> list.flat_map(fn(one) { one.cites })
-    |> list.map(fn(id) {
-      case int.parse(string.drop_start(id, 1)) {
-        Ok(seq) -> seq
-        Error(Nil) -> 0
-      }
-    })
-
-  list.fold(seqs, 0, int.max)
-}
-
-fn grow(facts: List(fact.Fact), members: List(Int)) -> List(Int) {
-  let more =
-    list.filter(facts, fn(one) {
-      !list.contains(members, one.n)
-      && list.any(one.links, fn(l) {
-        l.to < one.n && list.contains(members, l.to)
-      })
-    })
-
-  case more {
-    [] -> members
-    [_, ..] ->
-      grow(facts, list.append(list.map(more, fn(one) { one.n }), members))
+/// The relation a number names.
+fn rel_of(n: Int) -> fact.Rel {
+  case n % 3 {
+    0 -> fact.Resolves
+    1 -> fact.Replaces
+    _ -> fact.Corrects
   }
 }
 
-// Each row's position is the oracle's story position, and while the lineage only
-// grows, a fact's position never moves to an older one, whatever later links
-// arrive. This is the property of the review's second sequence over random
-// facts, links of every kind and basis, and withheld words.
-pub fn a_positions_never_move_back_as_the_lineage_grows_test() {
-  qcheck.run(config(1), specs_generator(), fn(specs) {
-    let facts = facts_of(specs)
-    let prefixes =
-      list.map(base.upto(list.length(facts)), fn(k) { list.take(facts, k) })
-    let seen =
-      list.map(prefixes, fn(prefix) {
-        let got = input_of(stored(prefix))
+/// The fact that a spec makes when it is number `n`. A fact links to earlier
+/// facts only, with a link of any kind, and any basis.
+fn fact_of(spec: Spec, n: Int) -> fact.Fact {
+  let kind = case spec.kind {
+    0 | 1 -> fact.Blocker
+    2 -> fact.Caveat
+    3 -> fact.Milestone
+    4 -> fact.Event
+    _ -> fact.Decision
+  }
+  let basis = case spec.basis {
+    0 -> fact.FromResult
+    _ -> fact.FromClaim
+  }
+  let links = case n > 1, spec.rel {
+    True, 3 -> []
+    True, _ -> [
+      link(rel_of(spec.rel), 1 + spec.target % { n - 1 }),
+      link(rel_of(spec.second / 30), 1 + spec.second % 30 % { n - 1 }),
+    ]
+    False, _ -> []
+  }
+  let one = fact_at(n, kind, basis, spec.seq, links)
 
-        list.map(got.rows, fn(row) { #(row.fact, row.place.seq) })
-      })
+  // A fact of one kind has its words withheld.
+  case spec.kind == 1 {
+    True -> fact.Fact(..one, says: fact.Withheld(fact.ByAgent))
+    False -> one
+  }
+}
 
-    // Every row has the oracle's position.
-    list.each(list.zip(prefixes, seen), fn(pair) {
-      list.each(pair.1, fn(row) {
-        assert row.1 == oracle_story(pair.0, row.0)
+fn facts_of(specs: List(Spec)) -> List(fact.Fact) {
+  list.index_map(specs, fn(spec, index) { fact_of(spec, index + 1) })
+}
+
+/// The sequence of the record an entry id names.
+fn seq_of_entry(id: String) -> Int {
+  case int.parse(string.drop_start(id, 1)) {
+    Ok(seq) -> seq
+    Error(Nil) -> 0
+  }
+}
+
+/// The position of fact `n` by the rule, written out from the facts alone: the
+/// newest record among its own cites, the cites of each fact with a link to it,
+/// and the cites of each fact with a `corrects` link to one of those.
+fn oracle_position(facts: List(fact.Fact), n: Int) -> Int {
+  let own = list.filter(facts, fn(one) { one.n == n })
+  let direct =
+    list.filter(facts, fn(one) {
+      list.any(one.links, fn(l) { l.to == n && l.to < one.n })
+    })
+  let direct_numbers = list.map(direct, fn(one) { one.n })
+  let correctors =
+    list.filter(facts, fn(one) {
+      list.any(one.links, fn(l) {
+        l.rel == fact.Corrects
+        && l.to < one.n
+        && list.contains(direct_numbers, l.to)
       })
     })
 
-    // A fact's position in a later prefix is not older than in an earlier one.
-    list.each(list.index_map(seen, fn(rows, i) { #(i, rows) }), fn(early) {
-      list.each(list.drop(seen, early.0 + 1), fn(late) {
-        list.each(early.1, fn(row) {
-          case list.key_find(late, row.0) {
-            Ok(seq) -> {
-              assert seq >= row.1
-            }
-            Error(Nil) -> Nil
+  list.flatten([own, direct, correctors])
+  |> list.flat_map(fn(one) { one.cites })
+  |> list.map(seq_of_entry)
+  |> list.fold(0, int.max)
+}
+
+/// The lines of a brief written when `known` facts existed. Each cites a few of
+/// them, in three sections.
+fn brief_at(facts: List(fact.Fact), picks: List(Int)) -> brief.Brief {
+  let derived = state.work_out(facts, lineage())
+  let cited =
+    list.map(picks, fn(pick) {
+      "f" <> int.to_string(1 + pick % list.length(facts))
+    })
+    |> list.unique
+  let item = line_of(cited, "A line.")
+
+  brief.check(
+    answer.Brief([item], [], [item], [item], [], 0),
+    derived,
+    [],
+    777,
+    100,
+  ).brief
+}
+
+// Each row and each line has the position of the oracle's rule, and while the
+// lineage only grows a position never moves to an older one, whatever later
+// links of any kind and basis arrive. Lines are held to the same rule as rows.
+pub fn positions_follow_the_rule_and_never_move_back_test() {
+  qcheck.run(
+    config(1),
+    qcheck.tuple2(
+      specs_generator(),
+      qcheck.generic_list(qcheck.bounded_int(0, 40), qcheck.bounded_int(1, 4)),
+    ),
+    fn(drawn) {
+      let #(specs, picks) = drawn
+      let facts = facts_of(specs)
+      let known = int.max(1, list.length(facts) / 2)
+      let written = brief_at(list.take(facts, known), picks)
+      let prefixes =
+        list.map(between(known, list.length(facts)), fn(k) {
+          list.take(facts, k)
+        })
+      let views =
+        list.map(prefixes, fn(prefix) {
+          let one = assemble.Stored(..stored(prefix), brief: Some(written))
+          let got = input_of(one)
+          let lines = case got.brief {
+            Some(w) -> list.map(w.lines, fn(l) { #(#(l.section, l.index), l) })
+            None -> []
           }
+
+          #(prefix, got, lines)
+        })
+
+      // Every row and line has the oracle's position.
+      list.each(views, fn(view) {
+        let #(prefix, got, lines) = view
+
+        list.each(got.rows, fn(row) {
+          assert row.place.seq == oracle_position(prefix, row.fact)
+        })
+        list.each(lines, fn(pair) {
+          let #(_, l) = pair
+          let want =
+            list.fold(
+              list.filter(written_cites(written, l), fn(n) {
+                n <= list.length(prefix)
+              }),
+              0,
+              fn(best, n) { int.max(best, oracle_position(prefix, n)) },
+            )
+
+          assert l.place.seq == want
         })
       })
-    })
-  })
+
+      // A position in a later prefix is not older than in an earlier one.
+      list.each(list.index_map(views, fn(view, i) { #(i, view) }), fn(early) {
+        list.each(list.drop(views, early.0 + 1), fn(late) {
+          list.each(early.1.1.rows, fn(row) {
+            case list.find({ late }.1.rows, fn(r) { r.fact == row.fact }) {
+              Ok(found) -> {
+                assert found.place.seq >= row.place.seq
+              }
+              Error(Nil) -> Nil
+            }
+          })
+          list.each(early.1.2, fn(pair) {
+            case list.key_find({ late }.2, pair.0) {
+              Ok(found) -> {
+                assert found.place.seq >= { pair.1 }.place.seq
+              }
+              Error(Nil) -> Nil
+            }
+          })
+        })
+      })
+    },
+  )
+}
+
+/// The fact numbers that the stored line of an assembled line cites.
+fn written_cites(written: brief.Brief, one: input.Line) -> List(Int) {
+  let lines = case one.section {
+    brief.Where -> written.where
+    brief.Decisions -> written.decisions
+    brief.Results -> written.results
+    brief.Open -> written.open
+    brief.Changes -> written.changes
+  }
+
+  case list.drop(lines, one.index - 1) {
+    [found, ..] -> found.cites
+    [] -> []
+  }
+}
+
+// When a fact is appended whose cites are all newer than every earlier record,
+// any row or line whose settlement, kind or currency changes gets a higher
+// position. The expected result is read from the cards built before and after,
+// not from the index.
+pub fn a_changed_card_gets_a_higher_position_test() {
+  qcheck.run(
+    config(2),
+    qcheck.tuple3(
+      specs_generator(),
+      qcheck.generic_list(qcheck.bounded_int(0, 40), qcheck.bounded_int(1, 4)),
+      qcheck.tuple4(
+        qcheck.bounded_int(301, 400),
+        qcheck.bounded_int(0, 40),
+        qcheck.bounded_int(0, 2),
+        qcheck.bounded_int(0, 1),
+      ),
+    ),
+    fn(drawn) {
+      let #(specs, picks, extra) = drawn
+      let #(seq, target, rel, basis) = extra
+      let facts = facts_of(specs)
+      let n = list.length(facts) + 1
+      let appended =
+        fact_at(
+          n,
+          fact.Event,
+          case basis {
+            0 -> fact.FromResult
+            _ -> fact.FromClaim
+          },
+          seq,
+          [link(rel_of(rel), 1 + target % { n - 1 })],
+        )
+      let written = brief_at(facts, picks)
+      let before =
+        assemble.Stored(..stored(facts), brief: Some(written))
+        |> input_of
+        |> card.build(reader(), Some(mark.Mark(0)))
+      let after =
+        assemble.Stored(
+          ..stored(list.append(facts, [appended])),
+          brief: Some(written),
+        )
+        |> input_of
+        |> card.build(reader(), Some(mark.Mark(0)))
+
+      list.each(before.cards, fn(old) {
+        case list.find(after.cards, fn(c) { card.ref(c) == card.ref(old) }) {
+          Ok(new) ->
+            case changed(old, new) {
+              True -> {
+                assert seq_of_card(new) > seq_of_card(old)
+              }
+              False -> Nil
+            }
+          Error(Nil) -> Nil
+        }
+      })
+    },
+  )
+}
+
+/// Whether a card's settlement, kind or currency differs between two builds.
+fn changed(old: card.Card, new: card.Card) -> Bool {
+  case old, new {
+    card.Dated(content: card.OpenCard(settlement: a, ..), ..),
+      card.Dated(content: card.OpenCard(settlement: b, ..), ..)
+    | card.Dated(content: card.WaitingCard(settlement: a, ..), ..),
+      card.Dated(content: card.WaitingCard(settlement: b, ..), ..)
+    -> a != b
+    card.Dated(content: card.LineCard(kind: k1, currency: c1, ..), ..),
+      card.Dated(content: card.LineCard(kind: k2, currency: c2, ..), ..)
+    -> k1 != k2 || c1 != c2
+    _, _ -> False
+  }
+}
+
+fn seq_of_card(one: card.Card) -> Int {
+  case card.position(one) {
+    Some(found) -> found.seq
+    None -> 0
+  }
 }
 
 // Facts, links, withheld words and briefs written by `brief.check` go through
-// `state.work_out`, `assemble` and `card.build`. Every open fact is covered
-// exactly once, by a row or by a model line under "Open or untested", and never
-// by a code-written line. The group, the kind, the settlement words, the author
-// and the position of each card are the oracle's.
+// `assemble` and `card.build`. Every open fact is covered exactly once, by a row
+// or by a model line under "Open or untested", and never by a code-written line.
+// The kind, the settlement and the group of each card are the oracle's.
 pub fn every_open_fact_is_covered_exactly_once_test() {
   qcheck.run(
-    config(2),
+    config(3),
     qcheck.tuple3(
       specs_generator(),
       qcheck.generic_list(qcheck.bounded_int(0, 40), qcheck.bounded_int(0, 4)),
@@ -665,11 +1003,11 @@ pub fn every_open_fact_is_covered_exactly_once_test() {
   )
 }
 
-// Facts, a reader's mark and cards: a card whose story holds a record above the
-// mark is new, whatever its own records say.
-pub fn a_row_is_new_when_its_story_passes_the_mark_test() {
+// A card is new when the newest record of its fact's position is above the mark,
+// whatever its own records say.
+pub fn a_row_is_new_when_its_position_passes_the_mark_test() {
   qcheck.run(
-    config(3),
+    config(4),
     qcheck.tuple2(specs_generator(), qcheck.bounded_int(0, 300)),
     fn(drawn) {
       let #(specs, at_mark) = drawn
@@ -684,17 +1022,13 @@ pub fn a_row_is_new_when_its_story_passes_the_mark_test() {
           })
 
         assert list.map(found, card.is_new)
-          == [oracle_story(facts, row.fact) > at_mark]
+          == [oracle_position(facts, row.fact) > at_mark]
       })
     },
   )
 }
 
-// `dict` is used to keep the import honest across targets.
-pub fn the_stamp_table_has_every_record_test() {
-  let table =
-    list.fold(stamps(), dict.new(), fn(t, s) { dict.insert(t, s.entry, s.seq) })
-
-  assert dict.get(table, "e150") == Ok(150)
-  assert dict.size(table) == 400
+/// The numbers from `from` to `to`, both included.
+fn between(from: Int, to: Int) -> List(Int) {
+  list.map(base.upto(to - from + 1), fn(i) { from + i - 1 })
 }
