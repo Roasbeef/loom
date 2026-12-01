@@ -14,8 +14,25 @@
 //// the first question, keeps what it found and answers every question after
 //// from memory. A second caller that asks while the resolver runs waits in the
 //// mailbox and gets the same answer, so the command is not run twice. The
-//// resolver runs in the holder and not in the asker, so the project actor, which
-//// never asks, is never held by it.
+//// resolver runs for the holder and not for the asker, so the project actor,
+//// which never asks, is never held by it.
+////
+//// ## A lookup that finds no key is kept
+////
+//// The answer is kept whatever it is. A lookup that found no key, for example
+//// because a password manager was locked when it ran, stays "no key" until the
+//// daemon restarts: nothing asks the command again, so a person who unlocks the
+//// manager later restarts the daemon to have the key read. A caller that gave up
+//// waiting does not change this, since the holder finishes the lookup and keeps
+//// its answer for the next caller.
+////
+//// ## A resolver that crashes
+////
+//// The holder is linked to the process that started it, and the daemon does not
+//// trap exits, so a crash in the holder would end the daemon. The resolver, and
+//// any log line it writes, therefore run in a `weft` task under a deadline. A
+//// resolver that crashes or overruns is the answer "no key", which is kept like
+//// any other, and the holder is not touched.
 ////
 //// ## Where the key goes
 ////
@@ -29,13 +46,15 @@
 ////
 //// 1. `start` runs the holder with a resolver and nothing resolved.
 //// 2. `handle` answers each question inside the holder. The first one runs the
-////    resolver and keeps what it found.
+////    resolver in a task and keeps what it found.
 //// 3. `ask` sends a question and waits up to a bound for the answer. A question
-////    that is not answered in time is answered "no key" for that caller only,
-////    and the holder goes on.
+////    that is not answered in time, or whose holder is gone, is answered "no
+////    key" for that caller only.
 
-import gleam/erlang/process.{type Subject}
+import broker/internal/call
+import gleam/erlang/process.{type Pid, type Subject}
 import gleam/option.{type Option, None}
+import weft
 import weft/actor
 
 /// The key behind a function, so it does not print.
@@ -44,7 +63,7 @@ pub type Key =
 
 /// What the holder holds: a resolver that has not run, or what it found.
 type State {
-  Unread(resolve: fn() -> Key)
+  Unread(resolve: fn() -> Key, within_ms: Int)
   Read(key: Key)
 }
 
@@ -59,16 +78,19 @@ pub opaque type Holder {
   Holder(subject: Subject(Message))
 }
 
-/// Starts a holder that has not resolved anything. `resolve` runs inside the
-/// holder, at most once, at the first `ask`.
+/// Starts a holder that has not resolved anything. `resolve` runs once, in a
+/// task, at the first `ask`, and is given `within_ms` to finish.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // let assert Ok(holder) = jev_key.start(fn() { Some(fn() { "k" }) })
+/// // let assert Ok(holder) = jev_key.start(fn() { Some(fn() { "k" }) }, 11_000)
 /// ```
-pub fn start(resolve: fn() -> Key) -> Result(Holder, actor.StartError) {
-  actor.new(Unread(resolve))
+pub fn start(
+  resolve: fn() -> Key,
+  within within_ms: Int,
+) -> Result(Holder, actor.StartError) {
+  actor.new(Unread(resolve, within_ms))
   |> actor.on_message(handle)
   |> actor.start
   |> result_of
@@ -84,6 +106,18 @@ fn result_of(
   }
 }
 
+/// The process that holds the key, for a test that watches or ends it. Nothing
+/// in the daemon calls this.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev_key.owner(holder) -> Ok(pid)
+/// ```
+pub fn owner(holder: Holder) -> Result(Pid, Nil) {
+  process.subject_owner(holder.subject)
+}
+
 /// Answers one question, resolving first when nothing has been resolved.
 fn handle(state: State, message: Message) -> actor.Next(State, Message) {
   let Ask(reply:) = message
@@ -91,7 +125,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
   // The first question runs the resolver, and the answer it gives is the answer
   // to every question after it, a missing key included.
   let resolved = case state {
-    Unread(resolve:) -> resolve()
+    Unread(resolve:, within_ms:) -> resolved_by(resolve, within_ms)
     Read(key:) -> key
   }
 
@@ -99,9 +133,26 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
   actor.continue(Read(resolved))
 }
 
+/// What the resolver answers when it runs in a task of its own. A resolver that
+/// crashes, or does not finish inside `within_ms`, answers "no key".
+fn resolved_by(resolve: fn() -> Key, within_ms: Int) -> Key {
+  let outcomes =
+    weft.new([fn() -> Result(Key, Nil) { Ok(resolve()) }])
+    |> weft.deadline(within_ms)
+    |> weft.start
+
+  // Only a task that finished has an answer. A crash, a cancel or an overrun
+  // is the same to a caller: there is no key to use.
+  case outcomes {
+    [weft.Completed(_, key)] -> key
+    _ -> None
+  }
+}
+
 /// The key, resolving it first if no caller has asked before. It is `None` when
-/// there is no key, and also when the holder did not answer within `within_ms`,
-/// which a caller treats as no key for this use.
+/// there is no key, and also when the holder did not answer within `within_ms`
+/// or is gone, which a caller treats as no key for this use. A gone holder
+/// answers at once, since the call monitors it.
 ///
 /// ## Examples
 ///
@@ -109,12 +160,8 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
 /// // jev_key.ask(holder, 12_000) -> Some(reveal)
 /// ```
 pub fn ask(holder: Holder, within_ms: Int) -> Key {
-  let reply = process.new_subject()
-  process.send(holder.subject, Ask(reply:))
-
-  // A reply is the answer, and silence is no key for this caller.
-  case process.receive(reply, within_ms) {
+  case call.try_call(holder.subject, waiting: within_ms, sending: Ask) {
     Ok(key) -> key
-    Error(Nil) -> None
+    Error(_) -> None
   }
 }

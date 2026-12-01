@@ -27,7 +27,10 @@
 //// failed command is one warned line and the environment is tried, because a
 //// signed-out vault must not stop a daemon that has the key exported.
 ////
-//// The key is resolved by `client/jev_key`, once, at the first use. When a
+//// The key is resolved by `client/jev_key`, once, at the first use, and the
+//// answer is kept until the daemon restarts, "no key" included: a password
+//// manager that was locked when the lookup ran is read again only after a
+//// restart. When a
 //// feature is wanted that use is startup. When none is, the key is not read
 //// until a caller needs it, as `projects.verdict` with `router` `jev` does on a
 //// daemon that routes with the model, and that caller waits for the one
@@ -175,7 +178,11 @@ pub fn boot(
 ) -> #(transport.Client, Report) {
   let demand = demand_of(projects)
   let base = seams.client(settings.timeout_ms)
-  let held = jev_key.start(fn() { found(settings, entries, seams, logger) })
+  let held =
+    jev_key.start(
+      fn() { found(settings, entries, seams, logger) },
+      within: lookup_bound_ms,
+    )
 
   // A holder that did not start leaves the client without a key.
   let keyed = case held {
@@ -185,9 +192,7 @@ pub fn boot(
 
   // A feature that uses Jev resolves the key now, and nothing else does.
   let key = case demand, held {
-    Wanted(_), Ok(holder) ->
-      jev_key.ask(holder, key_wait_ms)
-      |> option.map(fn(reveal) { reveal() })
+    Wanted(_), Ok(holder) -> jev_key.ask(holder, key_wait_ms)
     _, _ -> None
   }
 
@@ -211,6 +216,10 @@ pub fn boot(
 /// How long a use waits for the key's holder: the longest a `[secrets]` command
 /// may run, and two seconds to answer.
 const key_wait_ms = 12_000
+
+/// How long the lookup itself may run: the longest a `[secrets]` command may
+/// run, and one second more.
+const lookup_bound_ms = 11_000
 
 /// The features that use Jev under these project settings.
 ///
@@ -351,7 +360,7 @@ pub fn resolve_key(
 }
 
 /// A key's presence as a report word.
-fn key_state(demand: Demand, key: Option(String)) -> KeyState {
+fn key_state(demand: Demand, key: jev_key.Key) -> KeyState {
   case demand, key {
     Idle, _ -> KeyUnread
     Wanted(_), Some(_) -> KeyHeld

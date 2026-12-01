@@ -212,11 +212,10 @@ fn counting_none() -> transport.Fetch {
 }
 
 pub fn nothing_is_sent_at_startup_whatever_is_on_test() {
-  let ran = process.new_subject()
   let sent = process.new_subject()
   let wired =
     seams(
-      recording(ran, "from-vault"),
+      printing("from-vault"),
       fn(_) { Ok("from-env") },
       counting(sent, 200, clear_body),
     )
