@@ -279,41 +279,41 @@ pub type Built {
 /// let assert Ok(reader) = input.principal("p1")
 /// assert card.build(empty, reader, None).cards == []
 /// ```
-pub fn build(input: Input, reader: Principal, mark: Option(Mark)) -> Built {
-  let names = newest_names(input)
+pub fn build(given: Input, reader: Principal, mark: Option(Mark)) -> Built {
+  let names = newest_names(given)
   let shared = same_table(names)
-  let reader_id = input_principal_id(reader)
+  let reader_id = input.principal_id(reader)
   let sender = fn(principal) { sender_of(principal, reader_id, names, shared) }
 
   // Lines exist only when a brief was written.
-  let lines = case input.brief {
+  let lines = case given.brief {
     Some(written) -> list.map(written.lines, line_card(written.at, _, mark))
     None -> []
   }
 
-  let rows = list.map(input.rows, row_card(_, mark))
+  let rows = list.map(given.rows, row_card(_, mark))
   let said =
-    list.map(input.claims, fn(one) {
+    list.map(given.claims, fn(one) {
       claim_card(one, sender(one.claim.principal), mark)
     })
   let answers =
-    list.map(input.answers, fn(one) {
+    list.map(given.answers, fn(one) {
       answer_card(one, sender(one.principal), mark)
     })
-  let gaps = list.map(input.gaps, gap_card(_, mark))
+  let gaps = list.map(given.gaps, gap_card(_, mark))
 
   // Every kind of card goes into one list and is put in drawing order once.
   let cards =
-    list.flatten([lines, rows, said, answers, gaps, harness_cards(input)])
+    list.flatten([lines, rows, said, answers, gaps, harness_cards(given)])
     |> in_order
 
   // The covered point is the brief's own, and nothing without a brief.
-  let covers = case input.brief {
+  let covers = case given.brief {
     Some(written) -> written.covers
     None -> None
   }
 
-  Built(cards, covers, tally(cards, input, mark))
+  Built(cards, covers, tally(cards, given, mark))
 }
 
 /// The cards in drawing order. The key reads each card and nothing about where
@@ -1052,9 +1052,4 @@ pub fn gap_words(from_seq: Int, to_seq: Int) -> String {
   <> " to "
   <> int.to_string(to_seq)
   <> " could not be read."
-}
-
-/// The stored id of the reader.
-fn input_principal_id(reader: Principal) -> String {
-  input.principal_id(reader)
 }

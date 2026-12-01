@@ -17,9 +17,10 @@
 ////
 //// `assemble` establishes these and `insight_assemble_test` checks them:
 ////
-//// - `Line.index` is unique within its section, `Row.fact` and `claim.n` are
-////   unique, `Answer.ask` is unique and `Gap.to_seq` is unique. Otherwise two
-////   cards would share a reference and the order would depend on the input.
+//// - `Row.fact` and `claim.n` are unique, `Answer.ask` is unique and
+////   `Gap.to_seq` is unique. Otherwise two cards would share a reference and the
+////   order would depend on the input. (`Line.index` is the line's place in its
+////   section, so it is unique by construction.)
 //// - `Said.place` is the position of `claim.message`, and a claim's or an
 ////   answer's principal is not empty.
 //// - Rows are exactly the open facts that no line written by the model under
@@ -73,7 +74,7 @@ pub type Line {
     text: String,
     /// The facts the line cites that are on the lineage, as they stand now.
     cites: List(Cite),
-    /// The newest record any cited fact's story reaches (`assemble`).
+    /// The newest of the cited facts' positions (`assemble.fact_place`).
     place: Position,
     currency: Currency,
   )
@@ -122,7 +123,9 @@ pub type Row {
     /// Words copied from a cited record.
     quote: String,
     settlement: Settlement,
-    /// The newest record the fact's story reaches (`assemble`).
+    /// The fact's position (`assemble.fact_place`): the newest record among its
+    /// own cites, those of the facts that link to it and those of their
+    /// correctors.
     place: Position,
   )
 }
