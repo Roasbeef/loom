@@ -50,8 +50,8 @@
 //// - `stamps` holds a stamp for every record on the lineage that a card can
 ////   cite, and `lineage` holds the entry ids of the whole lineage.
 //// - `answers` holds one chosen answer for each ask, which `asked.of` makes
-////   from the stored asks and the list the claims come from. This module never chooses
-////   between two messages.
+////   from the stored asks and the list the claims come from. This module
+////   never chooses between two messages.
 ////
 //// ## Flow
 ////

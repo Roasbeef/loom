@@ -4,16 +4,37 @@
 //// An answer reaches the agent as one user message that the daemon built from
 //// the stored ask (`attention_door.deliver_then_settle`): a single text block,
 //// `attention_answer.prompt_text(ask, values)`, sent under the answering
-//// principal's origin. The daemon then stores the same values and that
-//// principal (`by`) in the ask record. This module finds the message on the
-//// current lineage that is exactly that delivery, so the card can say who
-//// answered and point at the record. A row credits a person with the answer,
-//// so a message that is merely like an answer must never get one.
+//// principal's origin to the strand that asked. The daemon then stores the same
+//// values and that principal (`by`) in the ask record. This module finds the
+//// message on the current lineage that is exactly that delivery, so the card
+//// can say who answered and point at the record. A row credits a person with
+//// the answer, so a message that is merely like an answer must never get one.
+////
+//// ## Which asks count
+////
+//// Insights read the lineage of one strand, and `of` is told which (`strand:`).
+//// An ask counts only when its `header.strand` is that strand and its routing
+//// is `ToOwner`. Any other ask gives no row and is in neither count:
+////
+//// - A sub-agent's ask was answered to the sub-agent's strand, so its answer is
+////   not in this lineage and could only ever read as missing.
+//// - A `ToStrand` ask is for another strand and no person answers it, so it
+////   could only ever read as open.
+////
+//// Answers on other strands are not covered until insights read those strands.
+//// Nothing here counts them, and a count of zero for them means "not read".
+////
+//// An ask id that more than one ask carries, on any strand, is ambiguous. The
+//// ambiguity is looked for in every ask given, relevant or not, so a sub-agent's
+//// ask that reuses a relevant ask's id still stops that ask being credited. A
+//// relevant answered ask whose id is shared gives no row and is counted
+//// unmatched once. A relevant open ask whose id is shared is counted open once.
 ////
 //// ## What a genuine answer is
 ////
 //// A record is the answer to an answered ask when all of these hold:
 ////
+//// - the ask's id has the shape of an ask id (`attention.is_ask_id`);
 //// - it is a user message with a human origin, and the origin's principal
 ////   equals the stored answer's `by` (never a display name, never empty);
 //// - its stored text blocks are exactly one block. Delivery sends one text
@@ -24,13 +45,14 @@
 ////   `Record` at all, so none can be told apart from a bare answer. An extra
 ////   block is therefore refused, and the stored answer is never credited for
 ////   words it did not carry;
-//// - `sent.of_blocks` reads the message as an answer with no words of the
-////   person's own, which also holds the ask id to the shape ids have;
 //// - the block equals `prompt_text(ask, values)` for the stored values, byte
 ////   for byte.
 ////
 //// The newest such record wins. A person can answer an ask twice (the door
-//// settles the later answer), and the later message is the standing one.
+//// settles the later answer), and the later message is the standing one. That
+//// is a choice between messages that match what the record holds. When two
+//// people answer at the same moment, the row shows what the record says, which
+//// is not necessarily the last prompt the agent read.
 ////
 //// ## What is refused
 ////
@@ -45,6 +67,17 @@
 //// refused, and a value the prompt would word as "(no answer)" never reaches a
 //// row. No row falls back to the stored answer without its message.
 ////
+//// ## What the caller must do
+////
+//// - Pass the records of the same lineage claims are made from: design note
+////   135's D8, `lineage(entries, leaf, known).records`.
+//// - Never call this when that walk was cut short (a missing parent or a loop):
+////   a missing answer there would be a missing record, and `unmatched` would
+////   claim to know otherwise.
+//// - For a relayed session pass no human origins (D8 makes none), so nothing
+////   matches and every answered ask is unmatched.
+//// - Never fall back to showing the stored answer without its message.
+////
 //// ## The limit
 ////
 //// The comparison is against what `prompt_text` and `check` say today. If
@@ -56,12 +89,12 @@
 ////
 //// `of` → `outcome` → `answered` → `delivery_of`
 ////
-//// 1. `of` finds the ask ids that more than one record uses, sorts the matched
-////    answers by ask id so the result does not depend on the order the asks
-////    arrive in, and counts.
+//// 1. `of` keeps the asks of this strand routed to the owner, finds the ask ids
+////    that more than one ask carries, sorts the matched answers by ask id so
+////    the result does not depend on the order the asks arrive in, and counts.
 //// 2. `outcome` sets an open ask aside, and sends an answered one to `answered`.
-//// 3. `answered` checks the stored values and builds the exact text. It takes
-////    the newest record that `delivery_of` accepts.
+//// 3. `answered` checks the id and the stored values and builds the exact
+////    text. It takes the newest record that `delivery_of` accepts.
 
 import core/attention.{type Ask, Answered, AskOpen}
 import core/attention_answer
@@ -72,7 +105,6 @@ import gleam/set.{type Set}
 import gleam/string
 import session_view/insight/assemble.{type Chosen, Chosen}
 import session_view/insight/record.{type Record}
-import session_view/insight/sent
 
 /// How many asks are still waiting for an answer.
 pub type Open {
@@ -101,22 +133,31 @@ type Outcome {
   Missing
 }
 
-/// Chooses the answer message of each answered ask from `records`, the current
-/// lineage oldest first and the same list that claims are made from.
+/// Chooses the answer message of each answered ask of `strand` from `records`,
+/// the current lineage oldest first and the same list that claims are made
+/// from. An ask of another strand, or routed to a strand, is in no count.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert asked.of([], []) == asked.Asked([], asked.Open(0), asked.Unmatched(0))
+/// assert asked.of([], [], strand: "main")
+///   == asked.Asked([], asked.Open(0), asked.Unmatched(0))
 /// ```
-pub fn of(asks: List(Ask), records: List(Record)) -> Asked {
+pub fn of(
+  asks: List(Ask),
+  records: List(Record),
+  strand strand: String,
+) -> Asked {
   let shared = shared_ids(asks)
   let newest_first = list.reverse(records)
-  let outcomes = list.map(asks, outcome(_, shared, newest_first))
+  let outcomes =
+    asks
+    |> list.filter(counts(_, strand))
+    |> list.map(outcome(_, shared, newest_first))
 
-  // Only a matched ask is ordered. Its id passed `sent.of_blocks`, which holds
-  // an ask id to `ask-` and ten lower-case hexadecimal digits, so every id
-  // compared here is ASCII and `string.compare` orders it the same on both
+  // Only a matched ask is ordered. Its id passed `attention.is_ask_id`, which
+  // holds an ask id to `ask-` and ten lower-case hexadecimal digits, so every
+  // id compared here is ASCII and `string.compare` orders it the same on both
   // targets. An unmatched ask's id, which may be anything a caller built, takes
   // no part.
   Asked(
@@ -132,7 +173,13 @@ pub fn of(asks: List(Ask), records: List(Record)) -> Asked {
   )
 }
 
-/// The ids that more than one of the asks carries.
+/// Whether an ask is one this lineage can answer: it was asked on `strand` and
+/// is for the owner.
+fn counts(ask: Ask, strand: String) -> Bool {
+  ask.header.strand == strand && ask.header.routing == attention.ToOwner
+}
+
+/// The ids that more than one of the asks carries, on any strand.
 fn shared_ids(asks: List(Ask)) -> Set(String) {
   let #(_, twice) =
     list.fold(asks, #(set.new(), set.new()), fn(seen, ask) {
@@ -167,13 +214,20 @@ fn outcome(
   }
 }
 
-/// The chosen answer of an answered ask, or nothing when the stored values
-/// cannot be checked or no record is the delivery.
+/// The chosen answer of an answered ask, or nothing when its id or stored
+/// values cannot be checked or no record is the delivery.
 fn answered(
   ask: Ask,
   answer: attention.Answer,
   newest_first: List(Record),
 ) -> Result(Chosen, Nil) {
+  // The id names a cell and opens the prompt's first line, so it must have the
+  // shape of an ask id; `sent` reads only a first line and cannot prove it.
+  use <- bool.guard(
+    when: !attention.is_ask_id(ask.header.id),
+    return: Error(Nil),
+  )
+
   // The stored values must be ones `check` would have admitted, one for each
   // question and no more, so the prompt below is the one that was delivered.
   use values <- result.try(
@@ -212,13 +266,9 @@ fn delivery_of(
 ) -> Result(#(String, String, String), Nil) {
   case one.body {
     record.Said(source: record.Human(principal:, name:), blocks:) ->
-      case
-        principal != "" && principal == by,
-        blocks == [text],
-        sent.of_blocks(blocks) == sent.AskAnswer
-      {
-        True, True, True -> Ok(#(one.id, principal, name))
-        _, _, _ -> Error(Nil)
+      case principal != "" && principal == by, blocks == [text] {
+        True, True -> Ok(#(one.id, principal, name))
+        True, False | False, True | False, False -> Error(Nil)
       }
 
     record.Said(..)

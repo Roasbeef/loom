@@ -8,7 +8,6 @@ import core/attention.{
 }
 import core/clock
 import core/ids
-import gleam/list
 import gleam/option.{None}
 import insight_support as base
 import session_view/insight/record.{type Record}
@@ -74,7 +73,15 @@ pub fn delivery(i: Int, by: String, text: String) -> Record {
   said(i, by, "Amy", [text])
 }
 
-/// The ids of a list of records, in order.
-pub fn ids_of(records: List(Record)) -> List(String) {
-  list.map(records, fn(one) { one.id })
+/// The strand every ask here is made on, and the lineage that is read.
+pub const main = "main"
+
+/// The same ask, made by another strand.
+pub fn on(one: Ask, strand: String) -> Ask {
+  Ask(..one, header: Header(..one.header, strand:))
+}
+
+/// The same ask, routed to a strand and not to the owner.
+pub fn routed(one: Ask, name: String) -> Ask {
+  Ask(..one, header: Header(..one.header, routing: attention.ToStrand(name:)))
 }
