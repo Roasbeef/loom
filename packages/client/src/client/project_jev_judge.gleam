@@ -104,6 +104,23 @@ pub fn judge(setup: Setup, current: State) -> Judge {
   )
 }
 
+/// The ledger's reason for a transport failure. The shared client reports what
+/// went wrong with the exchange, and routing keeps it in its own words, which
+/// also hold the reasons a decision can be left to the router.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_jev_judge.why_of(transport.Unavailable) == jev.Unavailable
+/// ```
+pub fn why_of(failure: transport.Failure) -> jev.Why {
+  case failure {
+    transport.NoKey -> jev.NoKey
+    transport.Unavailable -> jev.Unavailable
+    transport.Invalid -> jev.Invalid
+  }
+}
+
 /// One trial: a request for the trigger under this rotation, and what its
 /// answer comes to.
 fn decide(
@@ -129,7 +146,8 @@ fn decide(
     Error(_) -> asked(Trial(jev_verdict.Failed(jev.Invalid), shape, None, None))
     Ok(request) ->
       case transport.evaluate(setup.setting.client, request) {
-        Error(why) -> asked(Trial(jev_verdict.Failed(why), shape, None, None))
+        Error(failure) ->
+          asked(Trial(jev_verdict.Failed(why_of(failure)), shape, None, None))
         Ok(evaluation) ->
           settle(setup, bars, frame, index, custody, shape, evaluation)
       }

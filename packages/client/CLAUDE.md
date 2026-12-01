@@ -11771,12 +11771,38 @@ ordinary top-level worker session per ticket assignment
   `[project]` is `client/project_settings` (`max_workers`, `token_ceiling`,
   `check`, `setup`, `protected_paths`, `publish`, `queue_limit`, `attention_limit`, and the
   tables `source` and `rule`, read by `client/project_sources`, and `router`,
-  `jev_min_probability` and the `agent` catalogue, with `[jev]` read by `client/jev_settings`).
-- The Jev pass (protocol-change/106, "the Jev pass in the daemon") is `client/jev`, the one
-  transport to the service (`key_from`, `client`, `evaluate`, `pass`), and a section of
-  `project_host`. `jev.evaluate` adds the bearer key at the boundary and maps every failure to a
-  `project/jev.Why`; `jev.pass` runs a batch one request at a time under a 45 s bound and stops
-  asking at the first `Unavailable`. With `Policy.router` `JevRouter`, `project_host.offer`
+  `jev_min_probability` and the `agent` catalogue). `[jev]` is not part of it: `client/jev_settings`
+  reads it as the daemon's table into `main.Config.jev` (`main.Jev`, the settings and the shared
+  client).
+- Jev is a shared client (protocol-change/106, "Jev is the daemon's, and it is counted").
+  `client/jev` is the one transport to the service (`key_from`, `client`, `keyed_by`, `bounded`,
+  `evaluate`, `pass`) and knows nothing of routing: its failure type is `jev.Failure` (`NoKey`,
+  `Unavailable`, `Invalid`), and `project_jev_judge.why_of` converts it to the ledger's
+  `project/jev.Why`. `jev.bounded` is the same client with another per-request bound, clamped to
+  `[jev] timeout_ms`'s range, keeping the key, meter and clock. `jev_boot.boot` runs once from
+  `main.prepare_startup` and sends nothing: it starts the `client/jev_meter` actor and the
+  `client/jev_key` holder and builds the metered client, which asks the holder for the key at each
+  use (`broker/internal/call.try_call`, so a dead holder answers no key at once). The holder runs
+  the resolver once, at the first ask, in a weft task under a deadline so a crashing resolver is
+  "no key" and cannot end the holder, which is linked to the daemon, and the answer is kept until
+  restart: the `[secrets]` entry named by
+  `[jev] api_key_env`, then the environment, with a command that fails, prints nothing or prints
+  only whitespace a warned failed secret (`secrets.store` likewise falls back to the environment
+  for a failure, and unlike it Jev refuses whitespace). `jev_boot.demand_of` says whether a feature
+  uses Jev (`Idle` or `Wanted([ProjectRouting])`); only `Wanted` asks for the key at startup, so a
+  daemon with `router = "model"` runs no `[secrets]` command and sends nothing, and a later
+  `projects.verdict` with router `jev` resolves it then. A `[secrets]` table that does not parse
+  reaches `boot` as `Error` and is a warned line, never a refusal to start (only a session open
+  read it before). No model-list request exists. `jev_meter` counts requests, latency, tokens and
+  outcomes from `jev.evaluate` (a request in flight when its task is killed is not counted) and the
+  triggers `project_host.fell_back` leaves to the router by reason; `jev.totals` reads it through
+  `broker/internal/call.try_call`, so a dead meter ends a read at once, and `Board.jev` carries it
+  on page zero of `projects.board` (`null` when unmetered or unanswered). Counts include every
+  feature until a `by_feature` field exists.
+- The Jev pass (protocol-change/106, "the Jev pass in the daemon") is a section of
+  `project_host` over `client/jev`. `jev.evaluate` adds the bearer key at the boundary and
+  reports every failure as a `jev.Failure`; `jev.pass` runs a batch one request at a time under a
+  45 s bound and stops asking at the first `Unavailable`. With `Policy.router` `JevRouter`, `project_host.offer`
   builds each first-offer candidate's request, runs the pass in a task with `offered_at_ms` set to
   0, commits `AgentChosen` then the routing (or `RoutedIgnore`) per candidate, writes
   `JevFallback` records for what it leaves, and makes the offer row due so its next run hands

@@ -29,7 +29,6 @@
 //// refused instead of accepted and ignored, so a file that sets one fails at
 //// startup and not silently.
 
-import client/jev_settings
 import client/project_sources.{type Sources}
 import gleam/dict.{type Dict}
 import gleam/list
@@ -109,8 +108,6 @@ pub type Settings {
     jev_min_probability: Int,
     /// The agents Jev may choose among for new work, at most `max_agents`.
     agents: List(Agent),
-    /// How the daemon reaches the Jev service (`[jev]`).
-    jev: jev_settings.Settings,
   )
 }
 
@@ -133,7 +130,6 @@ pub const defaults =
     router: ModelRouter,
     jev_min_probability: 80,
     agents: [],
-    jev: jev_settings.defaults,
   )
 
 /// Validates the `[project]` table of a parsed configuration document.
@@ -151,17 +147,6 @@ pub fn from_document(
     Ok(tom.Table(fields)) -> from_fields(fields, names_in(document))
     Ok(_) -> Error("project must be a [project] table")
   }
-  |> result.try(with_jev(_, document))
-}
-
-/// Adds the `[jev]` table, which every daemon reads whether or not it has a
-/// `[project]` table, since the table names the service and not the project.
-fn with_jev(
-  settings: Settings,
-  document: Dict(String, tom.Toml),
-) -> Result(Settings, String) {
-  use jev <- result.map(jev_settings.from_document(document))
-  Settings(..settings, jev:)
 }
 
 /// The `[profiles]` and `[models]` names of a document, which the agent
@@ -240,7 +225,6 @@ fn from_fields(
     router:,
     jev_min_probability:,
     agents:,
-    jev: jev_settings.defaults,
   )
 }
 

@@ -28,7 +28,7 @@ The zero-config rule is that a new person gets a working baseline with no config
 | 6 | A project's setup and check afterward | `loom project set <key> <value>`; five keys are per project (`docs/configuration.md`, "Per-project settings"). | Only at creation. No page edits them later. | At creation, and in a settings panel (`ProjectControls.swift:88`). |
 | 7 | Publish with `gh auth` | `loom project set publish pull_request --publish-to <url>`, with `gh` logged in on the daemon's machine. The host looks for the gh executable on the search path (`client/project_publish.gleam:264`). | None. | The settings panel can write `publishTo` (`ProjectControls.swift:189`). Nothing checks the `gh` login. |
 | 8 | A GitHub source and rules | `[[project.source]]` and `[[project.rule]]`, read once at start. | None. | None. |
-| 9 | A Jev key | `[jev] api_key_env`, default `JEV_API_KEY`, resolved when the daemon starts. The table is in progress (`design-notes/project-jev-routing.md:100`) and is not yet in `docs/configuration.md`. | None. | None. |
+| 9 | A Jev key | `[jev] api_key_env`, default `JEV_API_KEY`, resolved when the daemon starts, through `[secrets]` and then the environment. The table is documented in `docs/configuration.md` under `[jev]`. | None. | None. |
 | 10 | Executors and machines | `[executors.<name>]`, `[pools.<name>]`, `loom vm up`, `loom executor ...`. | The Admin page lists machines (`web_view/view/admin_machines.gleam`). | A Machines entry, drawn only with more than one daemon (`RootView.swift:164`), and "Connect a Daemon" (`AddDaemonSheet`). |
 | 11 | Sharing and people | Invitations and claims; a session is private until made shareable. | Admin page: people, invitations, access roles (`web_view/view/sidebar.gleam:955`). | `PeopleSheet.swift`, and a Shareable toggle on a new session (`NewSessionSheet.swift:164`). |
 
@@ -95,7 +95,7 @@ Web first, then desktop. Each slice is one PR with captures from a live daemon s
 | **2. Entry and dismissal** | The rail entry's count, hiding when done or skipped, the palette command, skipped steps remembered. | A dismissal survives a reload and a failing `localStorage`. The entry's count equals the checklist's. |
 | **3. The project step** | The embedded New project flow with an editable proposal and the template outcome. | A fixture repository with a passing `check` ends "passed", and one with a failing `check` ends "failed" with the daemon's text. |
 | **4. GitHub** | Protocol change 135's `setup.github`, the `gh` step and `--publish-to`. | Publishing cannot be turned on while `gh` reports logged out. No reply holds a token. |
-| **5. Extras** | `setup.propose_config` through 092: the `summarize` role, and `[jev]` once its table lands. | The approval shows the exact diff. A text that does not load changes nothing. |
+| **5. Extras** | `setup.propose_config` through 092: the `summarize` role, and `[jev]`. | The approval shows the exact diff. A text that does not load changes nothing. |
 | **6. Desktop port** | The wizard in SwiftUI over the same commands, made to feel native in the pass the owner asked for after web parity. | The desktop checklist and the web's agree state by state on a shared daemon. |
 
 ## 7. What this does not settle

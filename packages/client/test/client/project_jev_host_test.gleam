@@ -14,6 +14,7 @@ import client/codex/network
 import client/daemon/project_host
 import client/internal/ffi_os
 import client/jev as transport
+import client/jev_meter
 import client/peer_mail
 import client/project_settings.{Agent, JevRouter}
 import core/json
@@ -103,6 +104,7 @@ fn rig(
   let assert Ok(Nil) = bootstrap.ensure_private_directory(directory)
     as "the scratch directory is made"
   let seen = process.new_subject()
+  let assert Ok(meter) = jev_meter.start() as "the meter starts"
   let fetch = fn(request: http.HttpRequest, _limit, _timeout) {
     process.send(seen, Fetching(authorization_of(request), request.body))
     let answered = case service {
@@ -139,7 +141,8 @@ fn rig(
           }),
         )
       },
-      jev: transport.client_with(Some("sekret"), 3000, fetch),
+      jev: transport.client_with(Some("sekret"), 3000, fetch)
+        |> transport.metered(meter),
     )
   Rig(
     config: project_host.Config(
@@ -292,6 +295,14 @@ pub fn the_board_names_who_decided_and_why_jev_left_a_trigger_test() {
   // to continue.
   assert string.contains(text, "\"probability\":9500")
 
+  // The board also carries what the daemon has asked of Jev: one request, one
+  // answer, and the tokens the service billed.
+  let counts = json.to_string(shown.jev)
+  assert string.contains(counts, "\"requests\":1")
+  assert string.contains(counts, "\"answered\":1")
+  assert string.contains(counts, "\"input_tokens\":100")
+  assert string.contains(counts, "\"output_tokens\":5")
+
   // A trigger the router decided after Jev failed says why Jev left it.
   let slow = rig("board-down", Down, [])
   let down =
@@ -307,6 +318,11 @@ pub fn the_board_names_who_decided_and_why_jev_left_a_trigger_test() {
   let later = json.to_string(json.Array(after.decisions))
   assert string.contains(later, "\"decider\":\"model\"")
   assert string.contains(later, "\"fallback\":\"unavailable\"")
+
+  // The failed request and the fallback it caused are both counted.
+  let failed = json.to_string(after.jev)
+  assert string.contains(failed, "\"unreachable\":1")
+  assert string.contains(failed, "\"fallbacks\":{\"unavailable\":1}")
 }
 
 pub fn an_unavailable_service_leaves_the_trigger_to_the_router_test() {

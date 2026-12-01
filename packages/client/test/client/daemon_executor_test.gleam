@@ -66,6 +66,7 @@ fn config(
       untrusted_config.none,
       None,
       [],
+      main.unbooted_jev(),
     ),
     state_root: state,
     session_defaults: arguments,

@@ -956,3 +956,18 @@ costs one git-cow copy once per build, which copies the bytes where the file sys
 **The decision.** An entry of `decisions` carries `ticket`, the id of the ticket the decision opened, joined or resumed (the fate's `Accepted`, `Attached` or `Resumed`), and null for any other decision. The id is the ticket's own, so the page looks the title up in the board it holds and draws that, as a text node. A daemon that predates the member sends none, and a client that does not read it ignores it. The reason of a Jev decline, already sent as `reason`, is drawn beside it.
 
 **What it costs.** The `ticket` member can name a ticket that is not among the first page of the board, which the page says in words. Nothing is stored that was not stored.
+
+## Addendum: Jev is the daemon's, and it is counted (2026-11-28)
+
+**Status**: PROPOSED, built with the first four items of the groundwork in [jev-usage.md](../docs/design-notes/jev-usage.md). **Affects**: the `projects.board` reply by one additive field, and where the daemon reads `[jev]`. No change to the file format, a ledger event, a host record, a worker's tools, the jail or a Part 1 interface.
+
+**The problem.** The Jev client belonged to project mode: its failure type was routing's, `[jev]` was read under the project settings, the key came only from the environment, and nothing counted what Jev cost or how often it failed.
+
+**The decision.**
+
+- `[jev]` is unchanged on disk and is read as a daemon table, not as part of `[project]`. `client/jev` has its own failure type (`NoKey`, `Unavailable`, `Invalid`), and routing converts it to the ledger's `Why` words, which are unchanged.
+- The key named by `api_key_env` is resolved once, through the `[secrets]` entry of that name and then the environment, and only when a feature uses Jev: at startup when `[project] router = "jev"`, and otherwise at the first use (`projects.verdict` with router `jev`). With no feature using Jev, startup runs no `[secrets]` command for the key and sends nothing. A command that fails, prints nothing or prints only whitespace is a warned failed secret and the environment answers, as for a session. The log says once where the key came from and never its value. A `[secrets]` table that does not parse is a warned line and no entry: main before this addendum did not refuse to start on it either, since only a session open (`serve.gleam`) and an executor's plane (`executor_plane.gleam`) read the table, so a malformed table cannot stop a daemon that does not use Jev.
+- The daemon does not read the model list. Every answer names the model that gave it, and the router pin follows that. An alias with an `auto` rule is still warned about at startup.
+- `projects.board`, on page zero, carries `jev`: `{requests, answered, unreachable, malformed, without_key, elapsed_ms, input_tokens, output_tokens, fallbacks}`, where `fallbacks` is an object of counts keyed by the ledger's reason word. It counts the daemon's use since it started, is held in memory and is `null` when the daemon's client is not metered, and also when the meter does not answer or is gone, which a board read learns at once and does not wait out. An older client ignores the field, and a newer client reading an older daemon finds none.
+
+**What it costs.** The counts are lost at a restart, and `token_ceiling` still does not count Jev's tokens. The one daemon-wide count appears on every project's board, and includes every feature until a `by_feature` field exists. A first use that has to run a `[secrets]` command waits for it, up to ten seconds, in the task that asked and never in the project actor.
