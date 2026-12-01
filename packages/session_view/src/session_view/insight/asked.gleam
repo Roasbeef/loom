@@ -65,6 +65,7 @@
 
 import core/attention.{type Ask, Answered, AskOpen}
 import core/attention_answer
+import gleam/bool
 import gleam/list
 import gleam/order
 import gleam/result
@@ -183,10 +184,13 @@ fn answered(
     attention_answer.check(ask, attention.answer_object(answer.values))
     |> result.replace_error(Nil),
   )
-  use Nil <- result.try(case list.length(values) == list.length(answer.values) {
-    True -> Ok(Nil)
-    False -> Error(Nil)
-  })
+
+  // A value stored twice passes `check`, which reads the first; it is refused
+  // here, because the stored record is then not one the daemon wrote.
+  use <- bool.guard(
+    when: list.length(values) != list.length(answer.values),
+    return: Error(Nil),
+  )
   let text = attention_answer.prompt_text(ask, values)
 
   use #(found, principal, name) <- result.map(
