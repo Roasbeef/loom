@@ -59,6 +59,7 @@ fn jev_router_with_auto_rule() -> project_settings.Settings {
       model.Auto,
       ["CI failure"],
       model.ApprovalsNotGranted,
+      [],
     )
   project_settings.Settings(
     ..project_settings.defaults,
