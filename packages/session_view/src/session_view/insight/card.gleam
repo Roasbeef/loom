@@ -381,14 +381,18 @@ fn in_order(cards: List(Card)) -> List(Card) {
 /// assert card.age(placed, card.OnlyPosition(6)) == card.New
 /// ```
 pub fn age(place: Place, basis: Basis) -> Age {
+  // Only a valid mark makes a card new or old, and both states without one age
+  // every card the same way.
   case place {
     mark.NoMark | mark.Rewound -> Unmarked
     mark.Marked(mark: held) -> {
+      // The way the card is asked picks which of the two functions decides.
       let new = case basis {
         OnlyPosition(seq:) -> mark.is_new_by_position(held, seq)
         PositionAndSince(seq:, since:) -> mark.is_new_line(held, seq, since)
       }
 
+      // The answer is the card's age.
       case new {
         True -> New
         False -> Before
