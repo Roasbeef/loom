@@ -438,28 +438,37 @@ fn scan(chars: List(String), out: List(String), ctx: Ctx) -> List(String) {
 
           scan(remaining, [shown, ..out], after_word(word, after, ctx))
         }
-        False -> glyph(first, rest, out, ctx)
+        False -> {
+          let #(shown, remaining, next) = glyph(first, rest, ctx)
+
+          scan(remaining, [shown, ..out], next)
+        }
       }
   }
 }
 
-/// A grapheme that is not part of a word: copied, unless it opens an element
-/// that a credential word names.
+/// A grapheme that is not part of a word: what it shows, what is left to read
+/// and where the scanner stands after it. It is copied, unless it opens an
+/// element that a credential word names. `scan` calls it and calls itself, and
+/// nothing else, because the JavaScript target removes the tail call of a
+/// function that calls itself only.
 fn glyph(
   first: String,
   rest: List(String),
-  out: List(String),
   ctx: Ctx,
-) -> List(String) {
+) -> #(String, List(String), Ctx) {
   // Only `<` can open an element.
   case first {
     "<" ->
       case element_of(rest) {
-        Some(#(shown, remaining)) ->
-          scan(remaining, [shown, ..out], Ctx(Later, ctx.indent, ctx.program))
-        None -> scan(rest, [first, ..out], after_glyph(first, ctx))
+        Some(#(shown, remaining)) -> #(
+          shown,
+          remaining,
+          Ctx(Later, ctx.indent, ctx.program),
+        )
+        None -> #(first, rest, after_glyph(first, ctx))
       }
-    _ -> scan(rest, [first, ..out], after_glyph(first, ctx))
+    _ -> #(first, rest, after_glyph(first, ctx))
   }
 }
 
