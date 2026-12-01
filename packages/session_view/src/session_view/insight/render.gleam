@@ -190,16 +190,17 @@ fn masked_clip(
 /// ## Examples
 ///
 /// ```gleam
-/// assert render.parts([], None, mask.default) == []
+/// let assert Ok(on) = mask.sending([], None, [])
+/// assert render.parts([], None, on) == []
 /// ```
 pub fn parts(
   records: List(Record),
   covered: Option(Int),
-  policy: mask.Policy,
+  policy: mask.Sending,
 ) -> List(Part) {
   let start =
     Fold(
-      policy:,
+      policy: mask.policy_of(policy),
       covered: option.unwrap(covered, -1),
       seen: repeat.none(),
       latest_agent: None,

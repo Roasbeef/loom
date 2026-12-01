@@ -77,12 +77,13 @@ pub fn unread(records: List(Record), stored: Progress) -> List(Record) {
 /// ## Examples
 ///
 /// ```gleam
-/// assert coverage.unread_parts([], progress.start(), mask.default) == []
+/// let assert Ok(on) = mask.sending([], None, [])
+/// assert coverage.unread_parts([], progress.start(), on) == []
 /// ```
 pub fn unread_parts(
   records: List(Record),
   stored: Progress,
-  policy: mask.Policy,
+  policy: mask.Sending,
 ) -> List(render.Part) {
   render.parts(
     records,

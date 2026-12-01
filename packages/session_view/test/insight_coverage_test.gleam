@@ -9,7 +9,6 @@ import insight_support as support
 import qcheck
 import session_view/insight/brief
 import session_view/insight/coverage
-import session_view/insight/mask
 import session_view/insight/progress
 import session_view/insight/record.{type Record}
 import session_view/insight/render
@@ -156,7 +155,7 @@ pub fn covered_records_that_nothing_needs_are_not_drafted_test() {
     support.agent(2, "an agent line"),
     support.person(3, "Alice", "now this"),
   ]
-  let parts = render.parts(records, Some(2), mask.default)
+  let parts = render.parts(records, Some(2), support.sending())
   let assert [part] = parts
 
   assert list.map(part.records, fn(one) { one.id }) == ["e3"]

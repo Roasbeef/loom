@@ -1,0 +1,116 @@
+//// The bounds of the exact matcher: how many values, how big each is and how
+//// big they are together, what a refusal says, how whitespace around a value is
+//// read, and that a mask for a request cannot be made without its values.
+
+import gleam/int
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/string
+import insight_support as support
+import session_view/insight/exact
+import session_view/insight/mask
+
+// A text of `n` bytes that is not one repeated character.
+fn value_of(n: Int, tag: Int) -> String {
+  let head = "v" <> int.to_string(tag) <> "-"
+
+  let whole = head <> string.repeat("ab", { n - string.length(head) } / 2 + 1)
+
+  string.slice(whole, 0, n)
+}
+
+pub fn a_value_of_4096_bytes_is_kept_and_one_more_byte_is_refused_test() {
+  assert case exact.build([value_of(4096, 1)]) {
+    Ok(_) -> True
+    Error(_) -> False
+  }
+  assert exact.build([value_of(4097, 1)]) == Error(exact.ValueTooLong(4097))
+}
+
+pub fn the_values_together_are_held_to_16384_bytes_test() {
+  let of = fn(count) {
+    list.map(support.upto(count), fn(i) { value_of(4096, i) })
+  }
+
+  assert case exact.build(of(4)) {
+    Ok(_) -> True
+    Error(_) -> False
+  }
+  assert exact.build(of(5)) == Error(exact.ValuesTooLong(5 * 4096))
+}
+
+// The same value twice is one value, and counts once towards the total.
+pub fn a_repeated_value_counts_once_in_the_total_test() {
+  let one = value_of(4096, 1)
+
+  assert case exact.build(list.repeat(one, 20)) {
+    Ok(_) -> True
+    Error(_) -> False
+  }
+}
+
+// A refusal carries a number and never a value.
+pub fn a_refusal_carries_only_a_number_test() {
+  let secret = "the-quick-brown-fox-" <> string.repeat("z", 5000)
+
+  assert !string.contains(string.inspect(exact.build([secret])), "quick")
+  assert string.inspect(exact.build([secret])) == "Error(ValueTooLong(5020))"
+}
+
+pub fn the_count_is_still_refused_first_test() {
+  let many = list.map(support.upto(129), fn(i) { value_of(20, i) })
+
+  assert exact.build(many) == Error(exact.TooManyValues(129))
+}
+
+// A command's output ends in a newline that the secret does not, so a value is
+// matched without the whitespace around it, and as it is.
+pub fn a_value_is_matched_without_the_whitespace_around_it_test() {
+  let assert Ok(on) = mask.sending([], None, ["  api-token-value-77\n"])
+  let on = mask.policy_of(on)
+
+  // Without the whitespace.
+  assert mask.text(on, "key api-token-value-77 end") == "key [secret] end"
+  // As it is, with all of the whitespace taken with it.
+  assert mask.text(on, "key   api-token-value-77\n end") == "key [secret] end"
+}
+
+pub fn a_value_that_is_long_enough_only_with_its_whitespace_is_matched_whole_test() {
+  // Seven bytes of letters and a newline: the trimmed value is too short and the
+  // value as it is is not.
+  let assert Ok(on) = mask.sending([], None, ["abcdefg\n"])
+  let policy = mask.policy_of(on)
+
+  assert mask.secrets_skipped(policy) == 0
+  assert mask.text(policy, "x abcdefg\ny") == "x [secret]y"
+  assert mask.text(policy, "x abcdefg y") == "x abcdefg y"
+}
+
+pub fn a_value_too_short_either_way_is_counted_test() {
+  let assert Ok(on) = mask.sending([], None, ["abc\n", "  a  ", "   "])
+
+  assert mask.skipped(on) == 3
+}
+
+// The mask for a request is made by one function, and a refusal leaves no mask.
+pub fn a_refused_value_leaves_no_mask_to_send_under_test() {
+  let too_big = value_of(4097, 1)
+
+  assert case mask.sending([], None, [too_big]) {
+    Ok(_) -> False
+    Error(exact.ValueTooLong(4097)) -> True
+    Error(_) -> False
+  }
+}
+
+pub fn the_mask_for_a_request_holds_the_hosts_and_the_home_test() {
+  let assert Ok(on) =
+    mask.sending(["gilgamesh"], Some("/Users/me"), ["a-long-enough-value"])
+  let policy = mask.policy_of(on)
+
+  assert mask.text(
+      policy,
+      "ssh gilgamesh.local at /Users/me/x a-long-enough-value",
+    )
+    == "ssh [host] at ~/x [secret]"
+}

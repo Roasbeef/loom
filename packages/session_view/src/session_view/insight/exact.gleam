@@ -12,10 +12,12 @@
 ////
 //// `build` → `forms` → `automaton` → `masked`
 ////
-//// 1. `build` drops the values too short to match, counts them, and refuses
-////    more than the bound on values.
+//// 1. `build` refuses more than the bound on values, a value or all the values
+////    past their bounds in bytes, drops the values too short to match and counts
+////    them, and matches each value as it is and without the whitespace around it.
 //// 2. `forms` lists the byte strings each value takes: raw, JSON-escaped,
-////    percent-encoded and base64 at each of the three alignments.
+////    percent-encoded and base64 at each of the three alignments, up to 25 of
+////    them (raw 1, JSON 2, percent 4, base64 18).
 //// 3. `automaton` folds every form into one Aho-Corasick automaton over bytes,
 ////    which finds the longest form ending at each byte of a text in one pass,
 ////    however many forms there are.
@@ -36,10 +38,17 @@
 //// lines, or only part of a longer secret, is not matched. Forms that are not
 //// listed are not matched: shell escaping, hexadecimal, HTML entities, a JSON
 //// string that writes non-ASCII as `\u` escapes, and a percent-encoding that
-//// leaves `!'()*` bare. At a base64 boundary the one or two characters that
-//// depend on bytes outside the value are not removed. A value that contains
-//// the marker text can be rebuilt from the marker and its neighbours, and is
-//// not protected against that.
+//// writes `/`, `+`, `=`, `:` or `@` bare, as a URL path or a query does (the
+//// encoder here escapes every byte except letters, digits and `-._~`, so a
+//// value written with those characters bare is not found in that form). At a
+//// base64 boundary the characters that depend on bytes outside the value are
+//// not removed. At the start they are the characters of the first group that
+//// are partly the bytes before the value, and at the end the one character
+//// that is partly the bytes after it. Each edge leaves at most four bits of the
+//// value, eight in all, and never the whole of a character (a character holds
+//// six bits, and every character that is wholly the value's is removed). A value that
+//// contains the marker text can be rebuilt from the marker and its neighbours,
+//// and is not protected against that.
 
 import gleam/bit_array
 import gleam/dict.{type Dict}
@@ -48,9 +57,25 @@ import gleam/list
 import gleam/order
 import gleam/set
 import gleam/string
+import session_view/insight
 
 /// The most distinct values one matcher holds.
 pub const values_most = 128
+
+/// The most bytes one value may have. A value is a key, a token or a password,
+/// and none is near this long. The bound is what keeps the automaton small: a
+/// value of this size takes about 40 times its bytes in forms.
+pub const value_bytes_most = 4096
+
+/// The most bytes all the values may have together. The automaton holds about
+/// 40 times as many bytes as the values (see `forms`), so this is what bounds the
+/// time and the memory of `build`, whatever the number of values. Measured with
+/// random values, at the limit (128 values of 128 bytes, or 4 of 4,096): building
+/// takes 0.3 to 0.45 s and about 50 MiB on Erlang, and 0.6 to 0.75 s and about
+/// 64 MiB on Node. 128 values of 64 bytes take 0.1 s and 18 MiB on Erlang. At 32
+/// KiB it was 1.2 s and 111 MiB, and with no total bound 128 values of 4 KiB
+/// would have been about 1.8 GB, which is why the total is bounded.
+pub const total_bytes_most = 16_384
 
 /// The fewest bytes a value may have to be matched.
 pub const shortest_bytes = 8
@@ -64,19 +89,25 @@ pub opaque type Exact {
     /// How many values were not matched for being too short or one repeated
     /// character.
     skipped: Int,
-    /// How many values are matched.
-    held: Int,
   )
 }
 
-/// Why a matcher was not built.
+/// Why a matcher was not built. Each carries a number and never a value. The
+/// caller sends nothing rather than send with some values unmasked.
 pub type Refusal {
-  /// More than `values_most` distinct values were given. The caller sends
-  /// nothing rather than send with some values unmasked.
+  /// More than `values_most` distinct values were given.
   TooManyValues(count: Int)
+
+  /// One value had more than `value_bytes_most` bytes.
+  ValueTooLong(bytes: Int)
+
+  /// The distinct values together had more than `total_bytes_most` bytes.
+  ValuesTooLong(bytes: Int)
 }
 
-/// Builds a matcher for the distinct values in `values`.
+/// Builds a matcher for the distinct values in `values`. A value is matched as
+/// it is, and also without the whitespace around it when that differs, since a
+/// command's output usually ends in a newline that the secret does not.
 ///
 /// ## Examples
 ///
@@ -86,20 +117,43 @@ pub type Refusal {
 /// ```
 pub fn build(values: List(String)) -> Result(Exact, Refusal) {
   let distinct = set.from_list(values) |> set.to_list
+  let sizes = list.map(distinct, insight.bytes)
+  let total = int.sum(sizes)
+  let longest = list.fold(sizes, 0, int.max)
 
-  // More values than the bound are refused whole.
-  case list.length(distinct) > values_most {
-    True -> Error(TooManyValues(list.length(distinct)))
-    False -> {
-      let usable = list.filter(distinct, matchable)
+  // A count, a value or a total past its bound is refused whole, and the refusal
+  // says how big it was and never what it held.
+  case list.length(distinct) > values_most, longest > value_bytes_most {
+    True, _ -> Error(TooManyValues(list.length(distinct)))
+    _, True -> Error(ValueTooLong(longest))
+    False, False ->
+      case total > total_bytes_most {
+        True -> Error(ValuesTooLong(total))
+        False -> {
+          let usable =
+            list.filter(distinct, fn(value) { candidates(value) != [] })
 
-      Ok(Exact(
-        scan: automaton(list.flat_map(usable, forms)),
-        skipped: list.length(distinct) - list.length(usable),
-        held: list.length(usable),
-      ))
-    }
+          Ok(Exact(
+            scan: automaton(
+              list.flat_map(usable, fn(value) {
+                list.flat_map(candidates(value), forms)
+              }),
+            ),
+            skipped: list.length(distinct) - list.length(usable),
+          ))
+        }
+      }
   }
+}
+
+/// What a value is matched as: the value without the whitespace around it, and
+/// the value as it is when that is different, each only if it is long and varied
+/// enough to match. A value of seven letters and a newline is matched as the
+/// seven letters only when the newline makes it eight, which the untrimmed form
+/// does.
+fn candidates(value: String) -> List(String) {
+  list.unique([string.trim(value), value])
+  |> list.filter(matchable)
 }
 
 /// How many values were counted and not matched.
@@ -112,18 +166,6 @@ pub fn build(values: List(String)) -> Result(Exact, Refusal) {
 /// ```
 pub fn skipped(found: Exact) -> Int {
   found.skipped
-}
-
-/// How many values are matched.
-///
-/// ## Examples
-///
-/// ```gleam
-/// let assert Ok(found) = exact.build(["short", "a value long enough"])
-/// assert exact.held(found) == 1
-/// ```
-pub fn held(found: Exact) -> Int {
-  found.held
 }
 
 /// A text with every stretch that holds a form of a value replaced by

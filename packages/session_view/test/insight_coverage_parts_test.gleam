@@ -13,7 +13,6 @@ import gleam/string
 import insight_support as support
 import qcheck
 import session_view/insight/coverage
-import session_view/insight/mask
 import session_view/insight/progress
 import session_view/insight/record.{type Record}
 import session_view/insight/render
@@ -115,7 +114,7 @@ fn read_parts(
   count: Int,
 ) -> #(progress.Progress, List(render.Part)) {
   let taken =
-    list.take(coverage.unread_parts(lineage, stored, mask.default), count)
+    list.take(coverage.unread_parts(lineage, stored, support.sending()), count)
 
   case end_of(lineage, taken) {
     Error(Nil) -> #(stored, [])
@@ -132,7 +131,7 @@ pub fn parts_of_a_lineage_with_empty_records_at_both_ends_and_between_test() {
   // so the lineage is more than one part.
   let nodes = tree(chain(12), [1, 6, 12])
   let lineage = lineage_to(nodes, 12)
-  let everything = render.parts(lineage, None, mask.default)
+  let everything = render.parts(lineage, None, support.sending())
 
   assert list.length(everything) > 1
   assert ids_of(everything)
@@ -141,7 +140,7 @@ pub fn parts_of_a_lineage_with_empty_records_at_both_ends_and_between_test() {
   // After the first part, exactly the rest is unread, and the trailing empty
   // record is not drafted again.
   let #(stored, first) = read_parts(progress.start(), lineage, 1)
-  let rest = coverage.unread_parts(lineage, stored, mask.default)
+  let rest = coverage.unread_parts(lineage, stored, support.sending())
 
   assert list.length(first) == 1
   assert list.append(ids_of(first), ids_of(rest)) == ids_of(everything)
@@ -149,7 +148,7 @@ pub fn parts_of_a_lineage_with_empty_records_at_both_ends_and_between_test() {
   // Reading every part leaves nothing to draft.
   let #(stored, _) = read_parts(stored, lineage, 100)
 
-  assert coverage.unread_parts(lineage, stored, mask.default) == []
+  assert coverage.unread_parts(lineage, stored, support.sending()) == []
 }
 
 // On one lineage, reading any number of parts at a time covers each record
@@ -171,13 +170,14 @@ pub fn reading_parts_in_turn_covers_every_record_once_test() {
     let #(length, empties, counts) = drawn
     let nodes = tree(chain(length), empties)
     let lineage = lineage_to(nodes, length)
-    let all = ids_of(render.parts(lineage, None, mask.default))
+    let all = ids_of(render.parts(lineage, None, support.sending()))
 
     list.fold(counts, #(progress.start(), []), fn(state, count) {
       let #(stored, read) = state
       let #(next, taken) = read_parts(stored, lineage, count)
       let read = list.append(read, ids_of(taken))
-      let unread = ids_of(coverage.unread_parts(lineage, next, mask.default))
+      let unread =
+        ids_of(coverage.unread_parts(lineage, next, support.sending()))
 
       assert list.append(read, unread) == all
 
@@ -216,8 +216,9 @@ pub fn navigation_through_parts_never_skips_a_record_test() {
       let #(stored, read) = state
       let #(leaf, count) = move
       let lineage = lineage_to(nodes, 1 + leaf % total)
-      let all = ids_of(render.parts(lineage, None, mask.default))
-      let unread = ids_of(coverage.unread_parts(lineage, stored, mask.default))
+      let all = ids_of(render.parts(lineage, None, support.sending()))
+      let unread =
+        ids_of(coverage.unread_parts(lineage, stored, support.sending()))
 
       // Nothing is skipped, and what is unread ends the rendered lineage.
       list.each(all, fn(id) {

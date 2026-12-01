@@ -115,6 +115,66 @@ pub fn with_secrets(
   |> result.map(fn(found) { Policy(..policy, secrets: Some(found)) })
 }
 
+/// The mask a request to a model is built under. It is the only thing `render`,
+/// `coverage` and `prompt` accept, and only `sending` makes one, so a request
+/// cannot be built under the bare shape rules (`default`) by mistake, and a
+/// refusal to build the secret values leaves the caller with no mask at all and
+/// not with a weaker one.
+pub opaque type Sending {
+  Sending(policy: Policy)
+}
+
+/// Makes the mask for a request: the owner's private host labels, the home
+/// directory to replace, and the exact values of the secrets the daemon holds.
+/// It is the one function the machine calls to build a mask, and it returns
+/// `Error` when the values are refused (`exact.Refusal`), which the machine
+/// reports as a failure and sends nothing. A caller with no secrets passes
+/// `[]`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let assert Ok(on) = mask.sending([], option.None, ["correct horse battery"])
+/// assert mask.text(mask.policy_of(on), "pw correct horse battery ok") == "pw [secret] ok"
+/// ```
+pub fn sending(
+  hosts: List(String),
+  home: Option(String),
+  values: List(String),
+) -> Result(Sending, exact.Refusal) {
+  with_secrets(Policy(..default, hosts:, home:), values)
+  |> result.map(Sending)
+}
+
+/// How many of the secret values given to `sending` are not matched, for being
+/// too short or one repeated character, so the machine can tell the owner that
+/// they are less safe than they may think. A count and never a value. How many
+/// places a request had masked is not counted: it would need a second result
+/// from every pass.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let assert Ok(on) = mask.sending([], None, ["short"])
+/// assert mask.skipped(on) == 1
+/// ```
+pub fn skipped(on: Sending) -> Int {
+  secrets_skipped(on.policy)
+}
+
+/// The shape rules and exact values of a mask for a request, to hand to `text`
+/// and `bounded`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let assert Ok(on) = mask.sending([], option.None, [])
+/// assert mask.text(mask.policy_of(on), "mail a.b@example.com now") == "mail [email] now"
+/// ```
+pub fn policy_of(on: Sending) -> Policy {
+  on.policy
+}
+
 /// How many of the policy's secret values are not matched, for being too short
 /// or one repeated character. A count and never a value.
 ///

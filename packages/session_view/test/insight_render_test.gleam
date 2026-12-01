@@ -6,7 +6,6 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import insight_support as support
-import session_view/insight/mask
 import session_view/insight/record
 import session_view/insight/render
 
@@ -234,7 +233,7 @@ pub fn a_covered_record_feeds_the_repeat_set_but_is_not_returned_test() {
     support.agent(1, long_paragraph),
     support.agent(2, "Later.\n\n" <> long_paragraph),
   ]
-  let parts = render.parts(records, Some(1), mask.default)
+  let parts = render.parts(records, Some(1), support.sending())
   let assert [part] = parts
   let assert [only] = part.records
 

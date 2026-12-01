@@ -11,7 +11,6 @@ import session_view/insight/answer
 import session_view/insight/assemble
 import session_view/insight/brief
 import session_view/insight/fact
-import session_view/insight/mask
 import session_view/insight/prompt
 import session_view/insight/record
 import session_view/insight/state
@@ -96,7 +95,7 @@ pub fn the_other_retries_limit_cannot_be_written_into_the_brief_test() {
     )
   let done = validate.extract(answer.Extract([item], [], 0), part, context())
   let derived = state.work_out(done.facts, set.from_list(["e3"]))
-  let request = prompt.brief(derived, 14, mask.default)
+  let request = prompt.brief(derived, 14, support.sending())
 
   // The request holds the agent's fact and no person's message and no todo.
   assert string.contains(request, "retry loop was fixed")
@@ -144,7 +143,11 @@ pub fn a_ci_claim_by_the_agent_is_a_claim_and_the_brief_request_says_so_test() {
   assert one.basis == fact.FromClaim
 
   let request =
-    prompt.brief(state.work_out([one], set.from_list(["e1"])), 14, mask.default)
+    prompt.brief(
+      state.work_out([one], set.from_list(["e1"])),
+      14,
+      support.sending(),
+    )
 
   assert string.contains(request, "basis: claim")
   assert string.contains(request, "Keep claims as claims")
@@ -259,7 +262,10 @@ pub fn a_blocker_waiting_for_approval_stays_visible_without_the_models_words_tes
   assert row.quote == "I cannot merge until it is reviewed"
 
   // And a brief request never carries it.
-  assert !string.contains(prompt.brief(derived, 14, mask.default), "reviewed")
+  assert !string.contains(
+    prompt.brief(derived, 14, support.sending()),
+    "reviewed",
+  )
 }
 
 // The same error again after a claimed fix is a new failure and stays whole.

@@ -103,13 +103,14 @@ const brief_shape =
 ///
 /// ```gleam
 /// let part = render.Part(0, [], 0, render.Trailing)
-/// let text = prompt.extraction(part, [], mask.default)
+/// let assert Ok(on) = mask.sending([], None, [])
+/// let text = prompt.extraction(part, [], on)
 /// assert string.contains(text, "<records>")
 /// ```
 pub fn extraction(
   part: Part,
   earlier: List(Derived),
-  policy: mask.Policy,
+  policy: mask.Sending,
 ) -> String {
   // With no earlier facts the section says so, so the model does not look for any.
   let facts = case earlier {
@@ -136,7 +137,7 @@ pub fn extraction(
 /// A fact as the extraction request shows it. A fact whose words were
 /// withheld shows its quote and who wrote it, so the model can still link to it
 /// but cannot copy the words that tripped the check.
-fn earlier_line(one: Derived, policy: mask.Policy) -> String {
+fn earlier_line(one: Derived, policy: mask.Sending) -> String {
   case one.fact.says {
     fact.Says(..) -> fact_line(one, policy)
     fact.Withheld(author:) ->
@@ -147,7 +148,7 @@ fn earlier_line(one: Derived, policy: mask.Policy) -> String {
       <> "] "
       <> fact.author_words(author)
       <> ": \""
-      <> mask.text(policy, one.fact.quote)
+      <> mask.text(mask.policy_of(policy), one.fact.quote)
       <> "\""
   }
 }
@@ -159,10 +160,11 @@ fn earlier_line(one: Derived, policy: mask.Policy) -> String {
 /// ## Examples
 ///
 /// ```gleam
-/// let text = prompt.brief([], 14, mask.default)
+/// let assert Ok(on) = mask.sending([], None, [])
+/// let text = prompt.brief([], 14, on)
 /// assert string.contains(text, "at most 14 lines")
 /// ```
-pub fn brief(facts: List(Derived), lines: Int, policy: mask.Policy) -> String {
+pub fn brief(facts: List(Derived), lines: Int, policy: mask.Sending) -> String {
   let shown =
     facts
     |> list.filter(fn(one) {
@@ -198,7 +200,7 @@ pub fn brief(facts: List(Derived), lines: Int, policy: mask.Policy) -> String {
 /// ```gleam
 /// // f4 [caveat, basis: claim, current, Nov 30 14:20] Not run on CI. Why: none
 /// ```
-pub fn fact_line(one: Derived, policy: mask.Policy) -> String {
+pub fn fact_line(one: Derived, policy: mask.Sending) -> String {
   let fact = one.fact
   let head =
     "f"
@@ -217,9 +219,9 @@ pub fn fact_line(one: Derived, policy: mask.Policy) -> String {
   case fact.says {
     fact.Says(text:, why:) ->
       head
-      <> mask.text(policy, text)
+      <> mask.text(mask.policy_of(policy), text)
       <> case why {
-        Some(reason) -> " Why: " <> mask.text(policy, reason)
+        Some(reason) -> " Why: " <> mask.text(mask.policy_of(policy), reason)
         None -> ""
       }
     fact.Withheld(..) -> head <> "(words withheld)"

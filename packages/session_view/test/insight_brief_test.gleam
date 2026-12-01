@@ -9,7 +9,6 @@ import insight_support as support
 import session_view/insight/answer.{LineItem}
 import session_view/insight/brief
 import session_view/insight/fact.{type Fact}
-import session_view/insight/mask
 import session_view/insight/prompt
 import session_view/insight/record
 import session_view/insight/render
@@ -229,7 +228,7 @@ pub fn the_brief_request_holds_facts_and_states_and_nothing_else_test() {
     support.derived(blocker(2), state.Closed(fact.Resolves, 3)),
     support.derived(blocker(4), state.ClaimedClosed(fact.Resolves, 5)),
   ]
-  let text = prompt.brief(facts, 14, mask.default)
+  let text = prompt.brief(facts, 14, support.sending())
 
   assert string.contains(text, "f1 [milestone, basis: result, current,")
   assert string.contains(text, "settled by f3")
@@ -248,7 +247,11 @@ pub fn a_withheld_fact_is_not_in_the_brief_request_test() {
       quote: "I need sign-off before merging",
     )
   let text =
-    prompt.brief([current(withheld), current(milestone(2))], 14, mask.default)
+    prompt.brief(
+      [current(withheld), current(milestone(2))],
+      14,
+      support.sending(),
+    )
 
   assert !string.contains(text, "sign-off")
   assert !string.contains(text, "f1 [")
@@ -269,7 +272,7 @@ pub fn the_brief_request_has_no_slot_for_a_person_s_words_test() {
       ..milestone(1),
       says: fact.Says("The agent fixed the retry loop.", None),
     )
-  let text = prompt.brief([current(fact_from_todo)], 14, mask.default)
+  let text = prompt.brief([current(fact_from_todo)], 14, support.sending())
 
   assert list.length(records) == 2
   assert !string.contains(text, "please fix the retry loop")
@@ -283,7 +286,7 @@ pub fn the_extraction_request_carries_earlier_facts_and_the_records_test() {
   ]
   let part = support.one_part(records)
   let earlier = [current(blocker(7))]
-  let text = prompt.extraction(part, earlier, mask.default)
+  let text = prompt.extraction(part, earlier, support.sending())
 
   assert string.contains(
     text,
@@ -303,7 +306,7 @@ pub fn the_extraction_request_with_no_earlier_facts_says_none_test() {
   let part = render.Part(0, [], 0, render.Trailing)
 
   assert string.contains(
-    prompt.extraction(part, [], mask.default),
+    prompt.extraction(part, [], support.sending()),
     "<earlier_facts>\nnone\n",
   )
 }
@@ -316,7 +319,7 @@ pub fn a_withheld_fact_reaches_extraction_only_as_its_quote_test() {
       quote: "I need sign-off before merging",
     )
   let part = render.Part(0, [], 0, render.Trailing)
-  let text = prompt.extraction(part, [current(withheld)], mask.default)
+  let text = prompt.extraction(part, [current(withheld)], support.sending())
 
   assert string.contains(
     text,
@@ -334,8 +337,8 @@ pub fn a_secret_in_a_fact_is_masked_in_both_requests_test() {
       ),
     )
   let part = render.Part(0, [], 0, render.Trailing)
-  let extraction = prompt.extraction(part, [current(leaky)], mask.default)
-  let writing = prompt.brief([current(leaky)], 14, mask.default)
+  let extraction = prompt.extraction(part, [current(leaky)], support.sending())
+  let writing = prompt.brief([current(leaky)], 14, support.sending())
 
   assert !string.contains(extraction, "sk-abcdefghij")
   assert !string.contains(writing, "sk-abcdefghij")
@@ -361,7 +364,7 @@ pub fn a_reopened_fact_is_worded_for_the_model_test() {
     prompt.brief(
       [support.derived(milestone(1), state.Reopened(fact.Resolves, 2, 3))],
       14,
-      mask.default,
+      support.sending(),
     )
 
   assert string.contains(
