@@ -1771,6 +1771,57 @@ names (`loom_ui`/`loom_login` or `__Secure-loom_ui`/`__Secure-loom_login`,
   final. `ui_relay_test` holds an acknowledgement after a real prompt commits
   and proves a fresh relay does not duplicate it or send the queued prompt.
 
+## Session insights: the request side (protocol-change/135, slice 2)
+
+Pure pieces and one typed seam, used by the insights machine when it is built.
+Nothing here calls a model, reads a key or names a model or provider.
+
+- `catalog.output_cap(dialect)` is `CapSent` or `CapNotSent` from a `case` over
+  every `Dialect` with no wildcard. Only `CodexSubscription` is `CapNotSent`
+  (`responses_request.gleam:162`, `Subscription -> []`); the other four send the
+  limit (`anthropic.gleam:202-218`, `openai.gleam:138-159`, `gemini.gleam:155-159`,
+  `responses_request.gleam:150-162`). Each dialect has one way to authenticate
+  and one request builder, so the answer holds for every way it is used.
+- `insight_budget` is the reservation (`prompt bytes + 1,024 + out`, where `out`
+  is the insights cap, 8,192 or 4,096, when a cap is sent and the entry's
+  `max_output_tokens` when not), the starting limits (`default`, or `default +
+  2C` when no cap is sent), `fits` and `requests_sent`. Nonsense (negative
+  bytes, a maximum under 1 or over 20,000,000, a reservation over the bound) is
+  refused with a typed `Refusal`.
+- `insight_recipient` is the structured identity (`of_entry`, `same`, `words`,
+  `to_json`, `of_json`). It never holds the entry's name, the model or a key; it
+  refuses a base URL with userinfo, a query or a fragment (the catalogue parser
+  only strips trailing slashes) with words that never repeat the URL. `uri.parse`
+  returns an IPv6 host without brackets, so a colon marks one and brackets are
+  written back. Not covered by the recipient, as protocol-change/135 section 9
+  and the module doc say: the same key name with another account's value,
+  DNS and search domains (`host.` and `host` are one recipient), and an
+  aggregator that picks an upstream by model.
+- `auxiliary.bound_gateway_summarizer` is the one copy of the request, timeout
+  and drain logic. It returns `Typed(failure, error: Option(ProviderError))`
+  (`None` for a timeout and a lost proof). `gateway_summarizer` and
+  `capped_gateway_summarizer` wrap it with `untyped`, so `blocksummary`, `glance`,
+  `btw` and the reflection caller are unchanged. `error_label` is the only form of
+  the error a log may carry (kind, status, a permanent error type or `other`,
+  retry advice, never the message). The gateway wraps errors in `WithContext`;
+  read through `stream.underlying_error`. `auxiliary_test` pins the old
+  behaviour and `auxiliary_typed_test` the new.
+- `insight_failure.assess` gives class A, B or Terminal and the charge from the
+  typed error, the accounting and whether a stream had started;
+  `settled_charge` charges a settled request by its usage evidence (complete as
+  reported, partial the larger of the figure and the reservation, unreported
+  the reservation). `failed`, `succeeded` and `may_attempt` are the retry
+  schedule over a `Health` value; every time is an argument. Advice is cut to
+  one day, a scheduled time more than a day ahead counts as due (a clock that
+  went back), and after seven days of failures every class tries once a day.
+- `insight_route.resolve(catalogue, profile)` reads only the `summarize` chain
+  (after a profile's role table) and answers a `Route` (identity pinned with
+  thinking off, dialect, cap, configured maximum, recipient) or a typed
+  `NoRoute`. The first configured entry is used; a first entry whose recipient
+  is refused is not skipped.
+- `insight_matrix_test` drives every dialect through its real adapter and a
+  recording fake transport (Codex through its transport bridge).
+
 ## Purpose
 
 The single daemon and ClientGateway: one listener manages independently
