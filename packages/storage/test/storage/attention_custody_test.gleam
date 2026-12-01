@@ -25,6 +25,7 @@
 //// generated model: `spec` → `execute` → `step` → `audit`.
 
 import gleam/dict.{type Dict}
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -32,6 +33,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import parrot/dev
 import qcheck
 import sqlight
 import statem
@@ -46,6 +48,19 @@ fn summary(n: Int) -> catalogue.AttentionSummary {
     oldest_open_at: None,
     updated_at: n,
   )
+}
+
+/// How many attention rows the table holds for `id`, read around
+/// `catalogue.attention`, which hides the row of a moved session.
+fn stored(store: Catalogue, id: String) -> Int {
+  let assert Ok([count]) =
+    catalogue.query(store, #(
+      "SELECT COUNT(*) FROM catalogue_session_attention WHERE session_id = ?",
+      [dev.ParamString(id)],
+      decode.at([0], decode.int),
+    ))
+    as "the table is counted"
+  count
 }
 
 fn revision(store: Catalogue) -> Int {
@@ -67,6 +82,7 @@ pub fn a_finished_move_removes_the_row_and_a_repeat_finish_still_works_test() {
   let assert Ok(catalogue.Moved(..)) =
     catalogue.finish_move(store, moved.id, op: "move-1")
   assert catalogue.attention(store, moved.id) == Ok(None)
+  assert stored(store, moved.id) == 0
 
   // A repeat of the finish answers the stored custody and changes nothing,
   // and the other session's row is never touched.
@@ -91,6 +107,7 @@ pub fn a_late_write_after_the_move_finished_stores_nothing_test() {
   let before = revision(store)
   assert catalogue.record_attention(store, moved.id, summary(3)) == Ok(Nil)
   assert catalogue.attention(store, moved.id) == Ok(None)
+  assert stored(store, moved.id) == 0
   assert catalogue.attention_for(store, [moved.id, other.id]) == Ok([])
   assert revision(store) == before
 
@@ -140,6 +157,7 @@ pub fn an_imported_session_starts_with_no_row_and_then_takes_writes_test() {
   let assert Ok(catalogue.Imported(..)) =
     catalogue.import_session(store, fresh.id, op: "in-1", from: "desk")
   assert catalogue.attention(store, fresh.id) == Ok(None)
+  assert stored(store, fresh.id) == 0
   assert catalogue.attention(store, other.id) == Ok(Some(summary(2)))
 
   // A repeat of the same import keeps what was rebuilt since.
@@ -161,6 +179,7 @@ pub fn a_session_that_comes_back_starts_with_no_row_and_then_takes_writes_test()
   let assert Ok(catalogue.Imported(..)) =
     catalogue.import_session(store, record.id, op: "back-1", from: "desk")
   assert catalogue.attention(store, record.id) == Ok(None)
+  assert stored(store, record.id) == 0
   assert catalogue.record_attention(store, record.id, summary(6)) == Ok(Nil)
   assert catalogue.attention(store, record.id) == Ok(Some(summary(6)))
   assert catalogue.attention(store, other.id) == Ok(Some(summary(9)))
@@ -205,9 +224,11 @@ pub fn a_row_a_moved_session_kept_from_before_the_fix_is_not_read_test() {
     == Ok([#(resident.id, summary(7))])
 
   // Coming back starts clean, with the stale row gone.
+  assert stored(store, moved.id) == 1
   let assert Ok(_) =
     catalogue.import_session(store, moved.id, op: "back-1", from: "desk")
   assert catalogue.attention(store, moved.id) == Ok(None)
+  assert stored(store, moved.id) == 0
   assert catalogue.close(store) == Ok(Nil)
 }
 
@@ -222,6 +243,7 @@ pub fn a_write_then_the_finish_on_another_connection_leaves_no_row_test() {
   assert catalogue.record_attention(writer, record.id, summary(1)) == Ok(Nil)
   let assert Ok(_) = catalogue.finish_move(mover, record.id, op: "move-1")
   assert catalogue.attention(writer, record.id) == Ok(None)
+  assert stored(writer, record.id) == 0
   assert catalogue.close(writer) == Ok(Nil)
   assert catalogue.close(mover) == Ok(Nil)
 }
@@ -238,6 +260,7 @@ pub fn the_finish_then_a_write_on_another_connection_leaves_no_row_test() {
   // The writer's connection holds no stale view of the custody.
   assert catalogue.record_attention(writer, record.id, summary(2)) == Ok(Nil)
   assert catalogue.attention(mover, record.id) == Ok(None)
+  assert stored(mover, record.id) == 0
   assert catalogue.close(writer) == Ok(Nil)
   assert catalogue.close(mover) == Ok(Nil)
 }
@@ -268,6 +291,7 @@ pub fn a_writer_looping_while_another_connection_finishes_the_move_test() {
   let assert Ok(results) = process.receive(done, 60_000) as "the writer reports"
   assert list.all(results, fn(result) { result == Ok(Nil) })
   assert catalogue.attention(mover, record.id) == Ok(None)
+  assert stored(mover, record.id) == 0
   assert catalogue.close(mover) == Ok(Nil)
 }
 
@@ -531,7 +555,13 @@ fn audit(sut: Sut, model: Model) -> Result(Sut, statem.Violation) {
         None -> Error(Nil)
       }
     })
-  case catalogue.attention_for(sut.store, ids) == Ok(expected) {
+  let rows_held =
+    list.map(ids, fn(id) { stored(sut.store, id) })
+    |> list.fold(0, int.add)
+  case
+    catalogue.attention_for(sut.store, ids) == Ok(expected)
+    && rows_held == list.length(expected)
+  {
     True -> Ok(sut)
     False ->
       fail(
