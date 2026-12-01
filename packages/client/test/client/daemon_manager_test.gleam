@@ -3175,6 +3175,14 @@ pub fn the_registry_records_an_attention_summary_without_opening_the_session_tes
   assert catalogue.close(store) == Ok(Nil)
 }
 
+/// How many attention rows the table holds for `id`, read around
+/// `manager.attention_for`, which hides the row of a moved session.
+fn attention_rows(store: catalogue.Catalogue, id: String) -> Int {
+  let assert Ok(rows) = catalogue.query(store, sql.session_attention(id))
+    as "the attention table is read"
+  list.length(rows)
+}
+
 pub fn a_moved_session_shows_no_saved_attention_and_a_late_report_cannot_restore_it_test() {
   // `manager.attention_for` is the read behind both the home page and the
   // control command `sessions.saved_attention`, which answer for any session
@@ -3182,6 +3190,10 @@ pub fn a_moved_session_shows_no_saved_attention_and_a_late_report_cannot_restore
   let assert Ok(store) = catalogue.open(":memory:") as "catalogue opens"
   let #(owner, _member) = owner_and_member(store)
   let remote = remote_saved(store, 931)
+
+  // The fixture writes to the catalogue before the registry starts, because
+  // one connection cannot be driven from two processes at once.
+  let resident = saved(store, 932)
   let registry = start(store, 1, fn(record, _) { Ok(record.id) })
   let summary =
     catalogue.AttentionSummary(
@@ -3192,6 +3204,9 @@ pub fn a_moved_session_shows_no_saved_attention_and_a_late_report_cannot_restore
       updated_at: 50,
     )
   manager.record_attention(registry, remote.id, summary)
+  let resident_summary =
+    catalogue.AttentionSummary(..summary, pending_approvals: 7, updated_at: 51)
+  manager.record_attention(registry, resident.id, resident_summary)
   let assert Ok(_) =
     manager.begin_move(
       registry,
@@ -3211,19 +3226,33 @@ pub fn a_moved_session_shows_no_saved_attention_and_a_late_report_cannot_restore
     == Ok([#(remote.id, moving)])
 
   // The finished move takes the row, and a report queued before it finished is
-  // handled after and stores nothing.
+  // handled after and stores nothing. The table is counted directly, because
+  // the read hides a moved session's row whether or not one is stored.
   assert manager.finish_move(registry, remote.id, op: op_a)
     == Ok(catalogue.Moved(op: op_a, to: "laptop"))
+  assert attention_rows(store, remote.id) == 0
   manager.record_attention(registry, remote.id, summary)
   assert manager.attention_for(registry, [remote.id]) == Ok([])
   assert catalogue.attention(store, remote.id) == Ok(option.None)
+
+  // The call above queued behind the report, so the registry has handled it by
+  // now, and it saved nothing. Another session's counts come back in the same
+  // request that leaves the moved one out.
+  assert attention_rows(store, remote.id) == 0
+  assert manager.attention_for(registry, [remote.id, resident.id])
+    == Ok([#(resident.id, resident_summary)])
+  assert manager.attention_for(registry, [resident.id, remote.id])
+    == Ok([#(resident.id, resident_summary)])
 
   // A row written before the move cleared rows is not shown either.
   let #(insert, params) =
     sql.set_session_attention(remote.id, 9, 0, 0, option.None, 9)
   let assert Ok(_) =
     catalogue.query(store, #(insert, params, decode.success(Nil)))
+  assert attention_rows(store, remote.id) == 1
   assert manager.attention_for(registry, [remote.id]) == Ok([])
+  assert manager.attention_for(registry, [remote.id, resident.id])
+    == Ok([#(resident.id, resident_summary)])
   stop(registry)
   assert catalogue.close(store) == Ok(Nil)
 }
