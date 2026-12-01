@@ -16,6 +16,7 @@ import client/insight_route
 import client/insight_send
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 import session_view/insight/progress
 import session_view/insight/spend
 
@@ -94,14 +95,15 @@ pub fn the_catalogue_cap_maps_to_the_one_spend_reads_test() {
 pub fn a_route_reserves_under_its_own_dialect_and_maximum_test() {
   list.each(dialects(), fn(dialect) {
     let route = route_for(dialect, "5113")
-    let assert Ok(held) =
+    let assert Ok(kept) =
       insight_send.reserve(
         progress.no_spend,
         limits,
         spend.Extraction,
         route,
-        100,
+        string.repeat("p", 100),
       )
+    let held = insight_send.reservation(kept)
 
     // The output part is the entry's own maximum, which is below the cap.
     assert spend.tokens(held) == 100 + 1024 + 5113
@@ -116,6 +118,35 @@ pub fn a_route_reserves_under_its_own_dialect_and_maximum_test() {
       }
     }
   })
+}
+
+pub fn a_reservation_counts_the_bytes_of_the_prompt_not_its_characters_test() {
+  // Fifty characters of two bytes each: 50 characters and 100 bytes.
+  let text = string.repeat("é", 50)
+  assert string.length(text) == 50
+  assert string.byte_size(text) == 100
+
+  let route = route_for(Anthropic, "5113")
+  let assert Ok(kept) =
+    insight_send.reserve(
+      progress.no_spend,
+      limits,
+      spend.Extraction,
+      route,
+      text,
+    )
+  let assert Ok(by_bytes) =
+    spend.reserve(
+      progress.no_spend,
+      limits,
+      spend.Extraction,
+      spend.CapSent,
+      100,
+      5113,
+    )
+
+  assert insight_send.reservation(kept) == by_bytes
+  assert spend.tokens(insight_send.reservation(kept)) == 100 + 1024 + 5113
 }
 
 pub fn a_sent_cap_ignores_a_maximum_the_code_never_uses_test() {

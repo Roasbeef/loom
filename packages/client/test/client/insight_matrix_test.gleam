@@ -473,16 +473,16 @@ const limits = spend.Limits(450_000, 150_000)
 
 // The reservation `insight_send` makes for the prompt on `route`, under the
 // extraction share and nothing held.
-fn reserved_for(route: insight_route.Route) -> spend.Reservation {
-  let assert Ok(reservation) =
+fn reserved_for(route: insight_route.Route) -> insight_send.Held {
+  let assert Ok(held) =
     insight_send.reserve(
       progress.no_spend,
       limits,
       spend.Extraction,
       route,
-      string.byte_size(prompt),
+      prompt,
     )
-  reservation
+  held
 }
 
 fn drive(dialect: Dialect, script: Script) -> Observed {
@@ -498,17 +498,16 @@ fn drive_with(dialect: Dialect, script: Script, maximum: Int) -> Observed {
   }
 
   // The cap the request sends and the number reserved come from one value.
-  let reservation = reserved_for(route)
+  let held = reserved_for(route)
+  let reservation = insight_send.reservation(held)
   let result =
     insight_send.send(
       gateway_with(dialect, maximum, transport),
-      route,
-      reservation,
+      held,
       timeout_ms: case script {
         Silent -> 150
         _ -> 5000
       },
-      prompt:,
     )
   let #(url, body) = case process.receive(sent, 1000) {
     Ok(wire) -> wire
@@ -595,25 +594,18 @@ pub fn the_request_carries_the_cap_exactly_when_the_catalogue_says_test() {
 fn reserved_in(
   route: insight_route.Route,
   share: spend.Share,
-) -> spend.Reservation {
-  let assert Ok(reservation) =
-    insight_send.reserve(
-      progress.no_spend,
-      limits,
-      share,
-      route,
-      string.byte_size(prompt),
-    )
-  reservation
+) -> insight_send.Held {
+  let assert Ok(held) =
+    insight_send.reserve(progress.no_spend, limits, share, route, prompt)
+  held
 }
 
-// The request body for `route` sent under `held`, through the one function
-// that sends an insights request.
+// The request body for the route and prompt `held` was made for, through the
+// one function that sends an insights request.
 fn body_sent_under(
   dialect: Dialect,
   maximum: Int,
-  route: insight_route.Route,
-  held: spend.Reservation,
+  held: insight_send.Held,
 ) -> String {
   let sent = process.new_subject()
   let transport =
@@ -621,10 +613,8 @@ fn body_sent_under(
   let assert Ok(_) =
     insight_send.send(
       gateway_with(dialect, maximum, transport),
-      route,
       held,
       timeout_ms: 5000,
-      prompt:,
     )
   let assert Ok(#(_url, body)) = process.receive(sent, 1000)
   body
@@ -646,8 +636,9 @@ pub fn the_body_carries_exactly_the_reservations_send_limit_test() {
     list.each(cases, fn(row) {
       let #(share, maximum, expected) = row
       let route = route_with(dialect, maximum)
-      let held = reserved_in(route, share)
-      let body = body_sent_under(dialect, maximum, route, held)
+      let kept = reserved_in(route, share)
+      let held = insight_send.reservation(kept)
+      let body = body_sent_under(dialect, maximum, kept)
 
       case spend.send_limit(held) {
         Some(sent) -> {
@@ -673,9 +664,20 @@ pub fn the_body_carries_exactly_the_reservations_send_limit_test() {
   })
 }
 
+pub fn the_prompt_on_the_wire_is_the_prompt_that_was_reserved_test() {
+  // The prompt is plain text that JSON writes as it is, so the body holds it
+  // whole where the adapter sent it.
+  each_dialect(fn(dialect) {
+    let route = route_for(dialect)
+    let body = body_sent_under(dialect, registered_max, reserved_for(route))
+    assert string.contains(body, prompt) as name(dialect)
+  })
+}
+
 pub fn an_estimate_reserves_the_maximum_and_sends_no_cap_test() {
   let route = route_with(CodexSubscription(profile: "default"), 31_111)
-  let held = reserved_in(route, spend.Extraction)
+  let kept = reserved_in(route, spend.Extraction)
+  let held = insight_send.reservation(kept)
 
   // The reservation holds the entry's whole maximum, as an estimate, and the
   // body carries no number for it.
@@ -683,7 +685,7 @@ pub fn an_estimate_reserves_the_maximum_and_sends_no_cap_test() {
   assert spend.basis(held) == spend.Estimate
   assert spend.send_limit(held) == None
   let body =
-    body_sent_under(CodexSubscription(profile: "default"), 31_111, route, held)
+    body_sent_under(CodexSubscription(profile: "default"), 31_111, kept)
   assert !string.contains(body, "31111")
   assert !string.contains(body, "8192")
 }
@@ -693,7 +695,7 @@ pub fn an_estimate_reserves_the_maximum_and_sends_no_cap_test() {
 pub fn the_reservation_uses_the_cap_or_the_entrys_maximum_test() {
   each_dialect(fn(dialect) {
     let route = route_for(dialect)
-    let reserved = reserved_for(route)
+    let reserved = insight_send.reservation(reserved_for(route))
 
     // The output part is the entry's maximum either way, since it is below
     // the cap; only where a cap is sent is it the number on the wire.
@@ -799,7 +801,11 @@ pub fn the_charge_is_the_larger_of_the_total_and_the_buckets_test() {
     )
   let attempt = insight_failure.settled(accounting.from_usage(complete))
   assert attempt == spend.Answered(spend.Complete(spend.Usage(1, 2, 0, 0, 3)))
-  assert charged_under(reserved_for(route_for(Anthropic)), attempt) == 3
+  assert charged_under(
+      insight_send.reservation(reserved_for(route_for(Anthropic))),
+      attempt,
+    )
+    == 3
 }
 
 pub fn a_reasoning_figure_is_not_charged_twice_through_the_adapters_test() {
@@ -987,13 +993,7 @@ fn sent_to(
       clock: clock.fixed(1000),
     )
   let assert Ok(_answer) =
-    insight_send.send(
-      gateway,
-      route,
-      reserved_for(route),
-      timeout_ms: 5000,
-      prompt:,
-    )
+    insight_send.send(gateway, reserved_for(route), timeout_ms: 5000)
   let assert Ok(#(url, _body)) = process.receive(sent, 1000)
   #(route.recipient, url)
 }
