@@ -99,6 +99,16 @@ pub type Health {
   )
 }
 
+/// Whether a run of failures has lasted a week, by the two tests of
+/// `week_of_failures`.
+type Week {
+  /// Seven full days have passed and seven separate days have failed.
+  LongRun
+
+  /// Either test is not met yet.
+  ShortRun
+}
+
 /// What asks to start an attempt.
 pub type Trigger {
   /// The scheduled time passing.
@@ -368,16 +378,6 @@ fn week_of_failures(now: Int, since_ms: Int, days: Int) -> Week {
     True -> LongRun
     False -> ShortRun
   }
-}
-
-/// Whether a run of failures has lasted a week, by the two tests of
-/// `week_of_failures`.
-type Week {
-  /// Seven full days have passed and seven separate days have failed.
-  LongRun
-
-  /// Either test is not met yet.
-  ShortRun
 }
 
 /// The wait before the next attempt, in milliseconds, between one minute and
