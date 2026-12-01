@@ -4518,33 +4518,56 @@ pub fn attention(
   catalogue: Catalogue,
   id: String,
 ) -> Result(Option(AttentionSummary), Error) {
+  use found <- result.try(stored_attention(catalogue, id))
+
+  // `finish_move` removes the row and `record_attention` refuses a moved
+  // session, so a row for one can only be left from before they did. It
+  // describes records this catalogue's daemon no longer serves, so it reads as
+  // absent. A damaged move row fails the read, as it does for `custody`.
+  case found {
+    None -> Ok(None)
+    Some(#(summary, custody_read)) -> {
+      use current <- result.map(custody_read)
+      case current {
+        Moved(..) -> None
+        Resident | Moving(..) | Imported(..) -> Some(summary)
+      }
+    }
+  }
+}
+
+/// Reads the attention row for `id` and, only when there is one, the custody of
+/// the session, and returns the custody read apart from the row read.
+///
+/// The two reads fail differently. A row that cannot be read (a database error,
+/// counts the decoder refuses, a duplicate) fails the call. A custody read that
+/// fails is handed back inside the answer, so `attention` can fail on it and
+/// `attention_for` can tell a damaged move row from every other failure by
+/// where the error came from and not by what it says. Both cost the one
+/// statement for the row and, when it exists, the one for the move row.
+fn stored_attention(
+  catalogue: Catalogue,
+  id: String,
+) -> Result(Option(#(AttentionSummary, Result(Custody, Error))), Error) {
   use rows <- result.try(query(catalogue, sql.session_attention(id)))
 
   // No row is a summary never made. One row is the answer, and a second would
   // mean the primary key failed.
   case rows {
     [] -> Ok(None)
-    [row] -> {
-      use current <- result.try(stored_custody(catalogue, id))
-
-      // `finish_move` removes the row and `record_attention` refuses a moved
-      // session, so a row for one can only be left from before they did. It
-      // describes records this catalogue's daemon no longer serves, so it
-      // reads as absent.
-      case current {
-        Moved(..) -> Ok(None)
-        Resident | Moving(..) | Imported(..) ->
-          Ok(
-            Some(AttentionSummary(
-              pending_approvals: row.pending_approvals,
-              open_asks: row.open_asks,
-              open_finds: row.open_finds,
-              oldest_open_at: row.oldest_open_at,
-              updated_at: row.updated_at,
-            )),
-          )
-      }
-    }
+    [row] ->
+      Ok(
+        Some(#(
+          AttentionSummary(
+            pending_approvals: row.pending_approvals,
+            open_asks: row.open_asks,
+            open_finds: row.open_finds,
+            oldest_open_at: row.oldest_open_at,
+            updated_at: row.updated_at,
+          ),
+          stored_custody(catalogue, id),
+        )),
+      )
     [_, _, ..] -> Error(Invalid("duplicate session attention"))
   }
 }
@@ -4556,6 +4579,12 @@ pub fn attention(
 /// identities. A member's caller filters `ids` to the sessions the member
 /// holds before this runs, so the read never widens what it may learn.
 ///
+/// A session that has moved away is left out, as `attention` reads it as
+/// having no row. So is a session whose move row breaks its grammar, because it
+/// might have moved, and the rest of the page is still answered, as Home's
+/// custody list does. `attention` for that session still fails. Any other
+/// failure, a database error or counts that do not decode, fails the whole call.
+///
 /// ## Examples
 ///
 /// ```gleam
@@ -4566,13 +4595,26 @@ pub fn attention_for(
   ids: List(String),
 ) -> Result(List(#(String, AttentionSummary)), Error) {
   list.try_fold(ids, [], fn(found, id) {
-    use row <- result.try(attention(catalogue, id))
+    use row <- result.try(stored_attention(catalogue, id))
 
     // A session with a row is kept, and one without is left out rather than
     // given zeros, so absence stays distinct from "nothing was open".
     case row {
-      Some(summary) -> Ok([#(id, summary), ..found])
       None -> Ok(found)
+      Some(#(summary, custody_read)) ->
+        case custody_read {
+          Ok(Resident) | Ok(Moving(..)) | Ok(Imported(..)) ->
+            Ok([#(id, summary), ..found])
+          Ok(Moved(..)) -> Ok(found)
+
+          // A move row that breaks its grammar leaves its session out and
+          // nothing more, as `custodies` does for Home's list: the session
+          // might have moved, so its counts are not shown, and the others on
+          // the page are. Only this custody read is excused. A failed row
+          // read above, and any other failure of this one, still fails.
+          Error(Invalid(_)) -> Ok(found)
+          Error(error) -> Error(error)
+        }
     }
   })
   |> result.map(list.reverse)
