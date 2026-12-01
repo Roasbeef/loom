@@ -120,17 +120,19 @@ the owner.
 2. **A claim about a person is its own record.** It says one thing that one
    person asked for, chose, approved, limited, ruled out or corrected. It names
    the message and quotes words that the person sent, not words the harness
-   added. Answers to asks are built by code from the stored answer. No other model-written
-   text may say what a person decided. A record's own words may, shown as a
-   quote with who wrote it.
+   added. Answers to asks are built by code from the stored answer. No other
+   model-written text may say what a person decided. A record's own words may,
+   shown as a quote with who wrote it.
 3. **Code checks what code can check:** that the cited records exist, that the
    quote is in the cited record, who sent a message, how many responses failed,
    and exit codes. No model writes a count.
 4. **A brief is a view of the facts.** Every line cites them. The brief request
-   gets no messages from people and no claims. Code builds "You decided".
+   gets no messages from people and no claims. Code builds the cards for what
+   people said.
 5. **Both apps read the same stored result.** The daemon makes it once. Neither
    app runs a model or works out state for itself.
-6. **`summarize` only, with no fallback.** Reading a page never starts a request.
+6. **`summarize` only, with no fallback.** Reading a page never starts a
+   request.
 7. **Jev checks claims about people, and can do nothing else in the first
    version.** It can add a "check this" mark. It cannot write, remove, hide,
    reorder or close anything. The view is complete without it.
@@ -176,8 +178,8 @@ inside that request, the time, and a label for who wrote it.
     to the whole session, so a rewind does not remove it.
   - *A skill command* is stored as the command, its arguments and the whole
     skill document (`host/skill`, `expand`). Only the text before the first
-    "Skill instructions from" line counts. The cut can only remove words. Someone
-    who types that line loses the text after it.
+    "Skill instructions from" line counts. The cut can only remove words.
+    Someone who types that line loses the text after it.
   - *Anything else* counts in full, and that has limits. Text pasted into a
     message, an editor's context in an ACP prompt, and a script's text in `loom
     run -p` or Harbor all arrive under the account that sent them. Nothing
@@ -311,13 +313,13 @@ Two kinds of fact need care:
 
 - **Links are model output.** A wrong `resolves` could hide a live problem, so a
   link moves a blocker or caveat to "Settled" only when the newer fact's basis
-  is `result`. When it is `claim`, the row stays under "Open or untested" and
-  says "The agent says this is settled", with the newer fact beside it. Settled
-  rows keep both facts and their sources, one press away. `replaces` and
-  `corrects` have the same effect on state. The view words them differently.
-  For a blocker or caveat, both follow the same basis rule.
-  Nothing in this design closes an approval, an ask or a stuck strand. Those are
-  registers, and they close when a person or the harness closes them.
+  is `result`. When it is `claim`, the fact stays open and its row says "The
+  agent says this is settled", with the newer fact beside it. Settled rows keep
+  both facts and their sources, one press away. `replaces` and `corrects` have
+  the same effect on state. The view words them differently. For a blocker or
+  caveat, both follow the same basis rule. Nothing in this design closes an
+  approval, an ask or a stuck strand. Those are registers, and they close when a
+  person or the harness closes them.
 - **The harness counts failed responses.** It counts the assistant messages on
   the lineage that stopped with an error, and the times a person sent only
   "continue" or a like word straight after one. In the trial these counts
@@ -347,12 +349,14 @@ Code checks every line and leaves out, and counts, any line that fails:
 - a line in "Open or untested" cites at least one fact that is still open;
 - it passes the check on what a person decided (section 4.3). A line that trips
   the check is left out **even when it cites a source**. Any open blocker or
-  caveat that no remaining line cites is then listed by code under "Open or
-  untested", in its own words or, when its text was withheld, by its quote. The
-  line limit does not apply to these rows, so neither a dropped nor a cut line
-  can hide an open problem.
+  caveat that no remaining line **in "Open or untested"** cites is then listed
+  by code there. A citation in another section does not count, because "found
+  and fixed" under "What changed" may rest only on the agent's word. The row is
+  in its own words or, when its text was withheld, by its quote. The line limit
+  does not apply to these rows, so neither a dropped nor a cut line can hide an
+  open problem.
 
-"You decided" is built by code from the claims and the stored ask answers,
+What a person said is built by code from the claims and the stored ask answers,
 newest first, with no limit a model can set. Whether a person has to act comes
 from the registers, in "Needs you", and not from a line.
 
@@ -387,11 +391,12 @@ and section 11 removes it.)
   still on the lineage. Facts off the lineage stay stored and still count
   towards the limits in section 5.
 - **The brief** is rewritten when the session has been idle for 60 seconds and
-  has new facts, at most once every 30 minutes. A session that keeps running
-  also gets a new brief once the last one is at least 60 minutes old and there
-  are at least 10 newer facts. Its first brief needs 10 facts and 60 minutes
-  since the first fact was saved. Without this rule, a session that runs for
-  hours would have no brief when it is most needed. Between briefs, code still
+  has new facts. A session that keeps running also gets one when it has at least
+  10 newer facts and it is 60 minutes since the last brief, or since the first
+  fact when there is none. Without this rule, a session that runs for hours
+  would have no brief when it is most needed. Any two briefs are at least 30
+  minutes apart. Section 4.5 sets no cap on how many facts a brief request
+  carries, so slice 2 has to set one and measure it. Between briefs, code still
   updates the state from links and the harness's counts. A brief line whose
   facts' state has changed since it was written is marked "changed since".
 - **One request at a time per session, and two per daemon.** Extraction comes
@@ -416,13 +421,16 @@ as `blocksummary.route` does. Each request also writes its usage row with
 `auxiliary.record_request`, under `insight_extract` or `insight_brief`.
 
 A session starts with 600,000 tokens: 450,000 for extraction and 150,000 for
-briefs. These are first values for slice 2 to replace. When the extraction
-budget runs out, the view must not present old state as current:
+briefs. These are first values for slice 2 to replace. At about 12,000 input
+tokens each, and an output cap on top, the briefs' share covers about ten hours
+of continuous running. When **either** share runs out, the status is `budget`,
+and the view must not present old state as current:
 
 - "Where it stands" is renamed "Where it stood on" with the date it covers, and
   the header says how many newer records it does not cover;
 - the owner can add another 600,000 tokens from that header, with the estimate
-  shown first. Extraction then continues from where it stopped, in order. It
+  shown first. It is split in the same
+  proportions. Extraction then continues from where it stopped, in order. It
   does not skip ahead, because a fact cannot settle one that was never read.
 
 ### 4.7 Cards, and what is new
@@ -436,31 +444,44 @@ facts, and a card for each would bring back the noise. A card is one of:
 | Card | Built from | Group |
 |---|---|---|
 | A brief line | a line of section 4.5 and the facts it cites | "Where it stands", "Results and caveats", "The agent's choices" or "Corrections and changes" |
-| An open row | an open blocker or caveat that no line cites (section 4.5) | "Results and caveats", or "May be waiting on you" (below) |
+| An open row | an open blocker or caveat that no line in "Open or untested" cites (section 4.5) | "Results and caveats", or "May be waiting on you" (below) |
 | A claim or an ask answer | section 4.2, or the stored ask record | "From your messages", or "From <name>'s messages" when another person sent it |
+| A gap | a part that could not be read (section 4.3) | "Counted by Loom" |
 | A count | section 4.4 | "Counted by Loom" |
 
-- **Groups** are drawn in that order, except that "May be waiting on you" comes
-  first. Empty groups are left out. Results come before the open lines and open
+- **Groups are drawn in this order:** "May be waiting on you", "Where it
+  stands", "Results and caveats", "The agent's choices", "Corrections and
+  changes", "From your messages" (then other people's), and "Counted by Loom".
+  Empty groups are left out. Results come before the open lines and open
   rows in "Results and caveats", so a result and its limits are read together.
   Every other group keeps the brief's order, and claims and answers are newest
   first. A claim and an agent's choice are always separate cards in separate
   groups.
-- **"May be waiting on you"** holds an open blocker whose text was withheld by
-  the check in section 4.3. The card shows only the record's quote, labelled
-  with who wrote it. That check finds words about a person's decision. It does
-  not prove that anything is waiting, so the label says "may". Only a register
-  may say "Needs you".
+- **"May be waiting on you"** holds an open blocker or caveat whose text was
+  withheld by the check in section 4.3. Caveats are included because section 4.2
+  saves a question left for a person as one. The card shows only the record's
+  quote, labelled with who wrote it. That check finds words about a person's
+  decision. It does not prove that anything is waiting, so the label says "may".
+  Only a register may say "Needs you".
 - **A card's kind** is the kind its cited facts share, such as "Milestone". When
-  they differ, it is the name of the line's section, as "Status", "Decision by
-  the agent", "Result" or "Change". A line from "Open or untested" is "Blocker"
-  when it cites an open blocker, and "Caveat" otherwise. Outside that section
-  nothing is called a blocker or a caveat, because the card would look open.
+  they differ, or when that kind is blocker or caveat outside "Open or
+  untested", it is the name of the line's section, as "Status", "Decision by the
+  agent", "Result" or "Change". A line from "Open or untested" is "Blocker" when
+  it cites an open blocker, and "Caveat" otherwise. Nothing else is called a
+  blocker or a caveat, because the card would look open. A claim's kind is its
+  act, as "Asked" or "Limited", and an answer's is "Answered". Neither says "You
+  decided", because that would claim more than the quote shows. A gap says
+  "Could not be read".
 - **A card's position** is the store sequence of the newest record its facts
   cite, and its time is that record's time. A claim or answer uses its message.
-  A count has no position and is never new.
+  A gap's position is its last record, so it is new until
+  a person marks past it. A count has no position and is never new.
 - **`covers_to` is what the cards cover:** the point that the current brief was
-  written from, or the cursor when there is no brief yet. A view can therefore
+  written from. With no brief yet, `covers_to` is absent, and the open rows,
+  claims, answers and gaps are drawn as cards above a fold of the saved facts
+  grouped by kind. A mark cannot be made, and the view says so. Otherwise it
+  would hide the first brief, because all of its lines come from earlier
+  records. Once there is a brief, a view can
   hold open rows, claims and answers from after it. The newer facts that no card
   shows are listed in a fold, "Newer, not in the summary yet", with their
   number. They are not counted as new.
@@ -472,10 +493,11 @@ store sequence for one principal and one session. With no mark, the app says
 - **Only a press of "Mark caught up" moves a mark.** Opening the view, pressing
   a card or letting time pass does not.
 - **A press sends the `covers_to` that the page showed for each session.** The
-  daemon stores the lower of that value and the current `covers_to`, and never
-  moves a mark back. A card that arrived after the page was drawn therefore
-  stays new. A card built from older records can enter a later brief without
-  being new, because its position is what decides.
+  value comes from the same reply as the cards on screen, and not from a later
+  refresh. The daemon stores the lower of that value and the current
+  `covers_to`, and never moves a mark back. A card that arrived after the page
+  was drawn therefore stays new. A card built from older records can enter a
+  later brief without being new, because its position is what decides.
 - **After a rewind,** cards from records off the lineage go. Records written
   after the rewind get higher sequences, so they are still new.
 - **A mark changes no state.** An open problem stays open, and a card that is no
@@ -497,10 +519,12 @@ store sequence for one principal and one session. With no mark, the app says
 - `insight/` joins `reserved_fact_key` in `runtime/api`. The model's fact tools
   can neither read nor write it. Nothing in it is ever sent to the session's
   agents or to another session, so what the model wrote cannot return as an
-  instruction. It is not under `client/`, so transcript captures do not carry it.
-- **The copy holds** the brief, the claims and their quotes, the open facts,
-  the harness's counts, coverage and status, with each record's sequence and
-  time that a card needs. When these do not fit, the oldest
+  instruction. It is not under `client/`, so transcript captures do not carry
+  it.
+- **The copy holds** the brief, the claims and their quotes, the open facts, the
+  harness's counts, coverage and status, with each record's sequence and time
+  that a card needs. Each brief line also has its kind and position, because the
+  facts it cites may not be in the copy. When these do not fit, the oldest
   claims go first, then the oldest open facts. The copy says how many are left
   out. Settled facts and older facts need the session to be open, and the tab
   says so. The copy is written with each brief, when coverage or a check
@@ -590,17 +614,25 @@ with the brief that was marked.
   - `sessions.insight_heads` takes up to 24 sessions. Each row has the status,
     `covers_to`, how many records are newer, the reader's mark, the number of
     new cards, the newest card's time, the number of open rows, and whether
-    there is a "May be waiting on you" card. A session with no copy is returned
-    as `not_read`, and one that is turned off as `off`, so neither looks like
-    "nothing happened". The count of newer records is from the last time the
-    copy was written, so it is sent with that time.
-  - `sessions.insight_cards` takes up to eight sessions. A row holds its cards
-    in drawing order, with their quotes, claims and checks, and is at most 7,000
-    encoded bytes. Eight rows fit a 60,000-byte reply. When a row does not fit,
-    cards from before the mark are left out first, oldest first. Then come new
-    cards in this order: changes, agent decisions, status, results, claims and
-    answers, and open rows last. A card is never cut in the middle. Each group
-    says how many were left out, and the session's own tab has them all.
+    there is a "May be waiting on you" card, and the number of gaps. A session
+    with no copy is returned as `not_read`, and one that is turned off as `off`,
+    so neither looks like "nothing happened". The count of newer records is from
+    the last time the copy was written, so it is sent with that time. When
+    extraction has stopped it can no longer grow, so the apps then say "at
+    least".
+  - `sessions.insight_cards` takes up to eight sessions. A row holds its own
+    `covers_to` and its cards in drawing order, and is at most 7,000 encoded
+    bytes. Claims, answers and cards shown as a quote carry their quotes. A
+    brief line does not, because opening it loads its sources. Eight rows fit a
+    60,000-byte reply. When a row does not fit, cards are left out in this
+    order, oldest first within each: cards from before the mark, then newer
+    cards, then open problems and gaps of any age, with "May be waiting on you"
+    last. With no mark, every card counts as newer. A card is never cut in the
+    middle, and a stored quote is at most 160 characters. An ask's question and
+    its answer are each clipped to 400 characters in a row, and the card says
+    so. Any one card therefore fits. Each group says how many cards were left
+    out, and how many of those were open problems. "Show all" reads that
+    session's full view with `sessions.insights` and draws the rest in place.
   - The copy is written after its store commits, so it can be behind (section
     5). It is also written when a person turns insights off or deletes them, so
     the feed cannot keep showing them.
@@ -612,7 +644,19 @@ with the brief that was marked.
 - **What needs a person is not in these reads.** The apps get approvals, asks
   and stuck strands, and whether a session is running or stopped, from
   `sessions.activity` and `sessions.attention`. For saved sessions, they use the
-  counts from 122. They match them by session id.
+  counts from 122. They match them by session id. They read all of these for
+  every listed session, in batches of 24, **before** they order the page, so a
+  session past the first eight that needs a person still comes first. These
+  reads have limits that the cards must show:
+  - an ask has a short head and a number of questions. For a running session,
+    the apps read its options with `attention.read` once its session card is
+    loaded. Until then, for a saved session, or when that read fails, they show
+    only the head, or the saved count, and the link;
+  - a failed run has no cause and no time;
+  - 122 does not cover stuck strands or failed runs, so a saved session cannot
+    show them;
+  - a saved session with no row from 122, or a running one whose row is
+    `unknown`, says "Needs not checked". It is never shown as needing nothing.
 - The reads spend their own small allowance and never a model request. "Catch up
   now" is a separate owner command. It spends the session's one budget (section
   4.6).
@@ -690,7 +734,7 @@ because the alias moves.
   limit or failing, `check` says so and the row has no mark. Nothing waits for
   it.
 
-### 8.2 Rank what is new since you last looked (slice 6, an experiment)
+### 8.2 Rank new cards (slice 6, an experiment)
 
 New cards keep the order of section 4.7. Jev could order them within a group,
 with one Noul per card. Its reranking cookbook has the same shape.
@@ -725,8 +769,13 @@ branch.
 owner chose. Its sessions and records are invented. `?view=` takes `web-feed`,
 `web-session`, `desktop-feed`, `desktop-session` or `phone`. `&theme=` takes
 `dark` or `light`, and `&open=1` turns Open now on. Where the mockup and this
-note differ, the note wins. The mockup leaves out "Where it stands" and the fold
-of newer facts, and says "Mark all caught up".
+note differ, the note wins. The mockup differs in these ways:
+
+- it leaves out "Where it stands" and the fold of newer facts, has one "last
+  caught up" time for every session, and says "Corrections";
+- it draws "From your messages" before the corrections, and calls every claim
+  "You decided" and a settled fact "Blocker, settled";
+- it shows why a run stopped and when. Today's reads have neither (section 6).
 
 The owner reviewed three Sonnet designs, grouped by session, by kind and by
 time. A council picked the one grouped by time, but one of the reasons it gave
@@ -751,10 +800,11 @@ across workspaces.
   `covers_to` time, how many newer records it does not cover, and its new count.
   Then come its pending approvals, open asks and stuck strands, its last run if
   it failed, and the groups of section 4.7. Cards from before the mark are in
-  the fold "Before you last caught up".
-- **"Needs you" and "Stopped" are Loom's records.** "Stopped" uses only the
-  run's stored outcome. When that does not name a cause, it says "The last run
-  failed" and gives no reason. Neither is written by a model. Decisions and
+  the fold "Before you last caught up", except for open problems, which stay in
+  their groups.
+- **"Needs you" and "Stopped" are Loom's records.** "Stopped" means that the
+  last run failed, and says only "The last run failed". No cause is stored in a
+  form that the read returns. Neither is written by a model. Decisions and
   answers are made where they are made today, and the feed links there. It has
   no control that decides.
 - **A card opens in place** and shows its sources, "Open in transcript" (when
@@ -765,25 +815,30 @@ across workspaces.
   sessions" goes back. It is a row of buttons on a wide web page, and a menu on
   the desktop and the phone. It includes sessions with nothing new.
 - **Other sessions** share one row at the end: those with nothing new and
-  nothing that needs the reader, those whose insights are off, and those never
-  read. Each says which it is and opens in place. A session that insights do not
-  cover is never shown as "nothing new", unless it needs the reader. It then
-  gets its own card, with that and the reason it has no insights.
+  nothing that needs the reader, those whose insights are off, those never read,
+  and those whose needs could not be checked. Each says which it is and opens in
+  place. A session that insights do not cover is never shown as "nothing new",
+  unless it needs the reader. It then gets its own card, with that and the
+  reason it has no insights.
 - **Open now is a toggle, and it is off by default at every width.** The button
   shows how many lines it has. When it is on, a strip above the cards has one
   short line for each open item, and pressing a line opens its full card. It has
   separate lists for Loom's records, "May be waiting on you", and open blockers
   and caveats. Each model-written list shows three lines and then "Show all".
-  Loom's records are never cut. The lines add nothing to any count. Each app
-  remembers the choice for the person using it: the web in local storage and the
-  desktop in its app settings. Filtering to one session hides the strip. How
-  busy the page is when the toggle is on can be changed after the owner has
-  used it. **Turning it off never hides anything that needs the reader.** Their
-  cards are first whether it is on or off.
+  When some sessions' cards are not loaded, the strip says how many more open
+  problems they have, from their heads. Loom's records are never cut. The lines
+  add nothing to any count. Each app remembers the choice for the person using
+  it: the web in local storage and the desktop in its app settings. Filtering to
+  one session hides the strip. How busy the page is when the toggle is on can be
+  changed after the owner has used it. **Turning it off never hides anything
+  that needs the reader.** Their cards are first whether it is on or off.
 - **"Mark all caught up"** explains what it covers before it is confirmed, and
   lists each session's point. It covers every session in the feed, including
-  those that a filter hides. It skips any whose cards have not been read yet,
-  and says so. The last time the reader pressed it is always shown.
+  those that a filter hides. It skips a session and says why when its cards have
+  not been read yet, when its row left out any new cards that have not been
+  shown since, or when it has no brief. Each session card shows its own last
+  time. The page shows one time only when every session has the same one.
+  Otherwise it says "New since you last caught up".
 - **The page loads heads first,** then cards for the first eight sessions. It
   loads more in groups of eight as the reader scrolls, and says how many
   sessions are left. A reply that arrives late updates its own session card and
@@ -1009,8 +1064,8 @@ that is off by default.
 - **Decisions made outside a session's own human messages.** Text typed in a
   project's request composer reaches a worker as a trigger, and an owner's
   relayed mail has no human origin. Neither can support a claim. Many
-  project-mode workers will therefore have little or nothing under "You
-  decided", and the section says why.
+  project-mode workers will therefore have little or nothing under
+  "From your messages", and the group says why.
 - Approvals given in the app are registers. The view does not turn them into
   claims, and the rail still lists pending ones.
 - Relayed sessions on another orchestrator. Their insights stay where the
