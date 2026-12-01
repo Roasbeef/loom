@@ -335,10 +335,16 @@ fn press(world: World, slot: Option(View), mask: Int) -> #(World, Event) {
           0,
         )
       let specs_by = fn(one: card.Card) { list.key_find(table, card.ref(one)) }
+
+      // A view with no brief has no covered point, so no press can mark it.
+      let target = case held.given.brief {
+        Some(_) -> Some(#(c, held.number))
+        None -> None
+      }
       let risky =
         list.filter(built.cards, fn(one) {
           case specs_by(one) {
-            Ok(spec) -> support.model_at_risk(held.place, spec, c, held.number)
+            Ok(spec) -> support.model_at_risk(held.place, spec, target)
             Error(Nil) -> False
           }
         })
@@ -347,16 +353,9 @@ fn press(world: World, slot: Option(View), mask: Int) -> #(World, Event) {
         |> list.filter(fn(pair) { support.delivered(mask, pair.0) })
         |> list.map(fn(pair) { card.ref({ pair.1 }) })
 
-      // The code picks the at-risk cards itself, and they are the model's. A view
-      // with no brief has no covered point, so no press can mark it and nothing
-      // is at risk.
-      let model_refs = case held.given.brief {
-        Some(_) -> set.from_list(list.map(risky, card.ref))
-        None -> set.new()
-      }
-
+      // The code picks the at-risk cards itself, and they are the model's.
       assert set.from_list(list.map(card.at_risk(built), card.ref))
-        == model_refs
+        == set.from_list(list.map(risky, card.ref))
 
       case card.mark_to(built, sent, card.LastPage) {
         None -> #(world, Refused)

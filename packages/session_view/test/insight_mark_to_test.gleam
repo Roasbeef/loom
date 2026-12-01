@@ -243,16 +243,15 @@ fn check(one: support.Case) -> Verdict {
   let built = card.build(given, support.reader(), one.place)
   let indexed = list.index_map(one.specs, fn(spec, i) { #(i, spec) })
 
-  // The view's pair, when it is defined. An undefined one still gets an at-risk
-  // set, from zeros, so that the answer cannot depend on it being empty.
+  // The view's pair, when it is defined. The model says nothing is at risk for a
+  // view with no pair.
   let target = case one.number, one.covers {
     Some(b), Some(c) -> Some(#(c, b))
     Some(_), None | None, Some(_) | None, None -> None
   }
-  let #(c, b) = option.unwrap(target, #(0, 0))
   let risky =
     list.filter(indexed, fn(pair) {
-      support.model_at_risk(one.place, pair.1, c, b)
+      support.model_at_risk(one.place, pair.1, target)
     })
   let sent =
     list.filter(indexed, fn(pair) { support.delivered(one.mask, pair.0) })
@@ -277,15 +276,9 @@ fn check(one: support.Case) -> Verdict {
       one.page,
     )
 
-  // The code's at-risk set is the model's, and it is empty when the view has no
-  // covered point or no number, because no press can mark such a view.
-  let model_refs = case target {
-    Some(_) ->
-      set.from_list(
-        list.map(risky, fn(pair) { support.ref_of(pair.0, pair.1) }),
-      )
-    None -> set.new()
-  }
+  // The code's at-risk set is the model's.
+  let model_refs =
+    set.from_list(list.map(risky, fn(pair) { support.ref_of(pair.0, pair.1) }))
 
   assert set.from_list(list.map(card.at_risk(built), card.ref)) == model_refs
   assert got == want

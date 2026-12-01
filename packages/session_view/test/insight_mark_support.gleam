@@ -235,13 +235,24 @@ pub fn model_new(place: Place, spec: Spec) -> Bool {
   model_age(place, spec) == card.New
 }
 
-/// The at-risk set of a reply that covers `(c, b)`, as section 8 writes it.
-pub fn model_at_risk(place: Place, spec: Spec, c: Int, b: Int) -> Bool {
-  case place {
-    mark.NoMark | mark.Rewound -> True
-    mark.Marked(mark.Mark(seq, brief_number)) ->
-      { seq < spec.pos && spec.pos <= c }
-      || { is_line(spec) && brief_number < spec.since && spec.since <= b }
+/// Whether a card is in the at-risk set of a reply, as section 8 writes it.
+/// `target` is the pair `(c, b)` the reply covers, or nothing for a view with no
+/// covered point or no brief number, which no press can mark, so nothing is at
+/// risk.
+pub fn model_at_risk(
+  place: Place,
+  spec: Spec,
+  target: Option(#(Int, Int)),
+) -> Bool {
+  case target {
+    None -> False
+    Some(#(c, b)) ->
+      case place {
+        mark.NoMark | mark.Rewound -> True
+        mark.Marked(mark.Mark(seq, brief_number)) ->
+          { seq < spec.pos && spec.pos <= c }
+          || { is_line(spec) && brief_number < spec.since && spec.since <= b }
+      }
   }
 }
 
