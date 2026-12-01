@@ -91,8 +91,8 @@ pub fn every_cell_round_trips_test() {
     == Ok(a_progress())
   assert codec.progress_of_string(codec.progress_to_string(progress.start()))
     == Ok(progress.start())
-  assert codec.spend_of_string(codec.spend_to_string(progress.Spend(7, 8, 9)))
-    == Ok(progress.Spend(7, 8, 9))
+  assert codec.spend_of_string(codec.spend_to_string(progress.Spend(7, 8, 9, 10)))
+    == Ok(progress.Spend(7, 8, 9, 10))
   assert codec.brief_of_string(codec.brief_to_string(a_brief()))
     == Ok(a_brief())
 }
@@ -162,7 +162,7 @@ pub fn a_decoder_keeps_the_invariants_validation_set_test() {
 }
 
 pub fn a_negative_count_is_refused_test() {
-  let value = codec.spend_to_json(progress.Spend(1, 2, 3))
+  let value = codec.spend_to_json(progress.Spend(1, 2, 3, 4))
 
   assert codec.spend_of_json(replace(value, "extract", json.Int(-1)))
     == Error(codec.Wrong("extract"))
@@ -334,7 +334,7 @@ pub fn a_valid_cell_with_one_field_replaced_is_still_read_totally_test() {
       5 ->
         assert_stable(
           codec.spend_of_json(replace(
-            codec.spend_to_json(progress.Spend(1, 2, 3)),
+            codec.spend_to_json(progress.Spend(1, 2, 3, 4)),
             key,
             value,
           )),

@@ -572,7 +572,8 @@ pub fn spend_to_json(one: Spend) -> JsonValue {
     #("v", json.Int(version)),
     #("extract", json.Int(one.extract)),
     #("brief", json.Int(one.brief)),
-    #("reserved", json.Int(one.reserved)),
+    #("reserved_extract", json.Int(one.reserved_extract)),
+    #("reserved_brief", json.Int(one.reserved_brief)),
   ])
 }
 
@@ -587,9 +588,10 @@ pub fn spend_of_json(value: JsonValue) -> Result(Spend, Refusal) {
   use fields <- result.try(versioned(value))
   use extract <- result.try(count_at(fields, "extract"))
   use brief <- result.try(count_at(fields, "brief"))
-  use reserved <- result.try(count_at(fields, "reserved"))
+  use reserved_extract <- result.try(count_at(fields, "reserved_extract"))
+  use reserved_brief <- result.try(count_at(fields, "reserved_brief"))
 
-  Ok(progress.Spend(extract, brief, reserved))
+  Ok(progress.Spend(extract, brief, reserved_extract, reserved_brief))
 }
 
 /// The spend cell as text.

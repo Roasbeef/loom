@@ -102,3 +102,16 @@ pub const facts_most = 1000
 
 /// The most claims a session keeps, including those off the lineage.
 pub const claims_most = 400
+
+/// The bytes a request adds to its prompt for the framing of its messages, in
+/// the reservation made before it is sent.
+pub const framing_bytes = 1024
+
+/// The output cap an extraction request sends where the provider enforces one.
+pub const extract_output_cap = 8192
+
+/// The output cap a brief request sends where the provider enforces one.
+pub const brief_output_cap = 4096
+
+/// The most tokens a limit may hold, however many grants the owner adds.
+pub const limit_ceiling = 20_000_000

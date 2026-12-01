@@ -73,15 +73,22 @@ pub type Progress {
   )
 }
 
-/// Tokens spent, and the amount reserved for the request in flight.
+/// Tokens spent, and the amount reserved for the request in flight. Each of
+/// the two shares has its own use and its own reservation, so what a crash
+/// leaves reserved is charged to the share that sent the request. The rules
+/// that change these numbers are in `session_view/insight/spend`.
 pub type Spend {
   Spend(
     /// Tokens used by extraction requests, counting every attempt.
     extract: Int,
     /// Tokens used by brief requests, counting every attempt.
     brief: Int,
-    /// Tokens reserved before a request, until its usage replaces them.
-    reserved: Int,
+    /// Tokens reserved before an extraction request, until its usage replaces
+    /// them. Zero when none is in flight.
+    reserved_extract: Int,
+    /// Tokens reserved before a brief request, until its usage replaces them.
+    /// Zero when none is in flight.
+    reserved_brief: Int,
   )
 }
 
@@ -105,7 +112,8 @@ pub fn start() -> Progress {
 }
 
 /// A session that has spent nothing.
-pub const no_spend = Spend(extract: 0, brief: 0, reserved: 0)
+pub const no_spend =
+  Spend(extract: 0, brief: 0, reserved_extract: 0, reserved_brief: 0)
 
 /// Adds the end of a stored part, or says the list is full.
 ///
