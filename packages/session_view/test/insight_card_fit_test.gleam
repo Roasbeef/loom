@@ -78,7 +78,8 @@ fn class_of(one: Card) -> String {
     card.Dated(content: card.WaitingCard(..), ..) -> "3"
     card.Dated(content: card.GapCard(..), ..) -> "2"
     card.Dated(content: card.OpenCard(..), ..) -> "2"
-    card.Dated(content: card.LineCard(section: brief.Open, ..), ..) -> "2"
+    card.Dated(content: card.LineCard(kind: card.Blocker, ..), ..) -> "2"
+    card.Dated(content: card.LineCard(kind: card.Caveat, ..), ..) -> "2"
     card.Dated(age: card.Before, ..) -> "0"
     card.Dated(..) -> "1"
   }
@@ -136,7 +137,7 @@ pub fn cards_leave_in_the_order_of_the_note_test() {
     fn(drawn) {
       let #(items, reader_mark, limit) = drawn
       let built =
-        card.build(support.input_of(items), support.reader, reader_mark)
+        card.build(support.input_of(items), support.reader(), reader_mark)
       let got = fit.fit(built.cards, measure(), fit.Limits(limit, 100_000))
       let left = keys(got.left_out)
       let kept = keys(got.delivered)
@@ -163,7 +164,7 @@ pub fn what_is_left_out_is_counted_by_group_test() {
     fn(drawn) {
       let #(items, reader_mark, limit) = drawn
       let built =
-        card.build(support.input_of(items), support.reader, reader_mark)
+        card.build(support.input_of(items), support.reader(), reader_mark)
       let got = fit.fit(built.cards, measure(), fit.Limits(limit, 100_000))
       let order = keys(built.cards)
 
@@ -187,7 +188,8 @@ fn oracle_problem(one: Card) -> Bool {
   case one {
     card.Dated(content: card.WaitingCard(..), ..)
     | card.Dated(content: card.OpenCard(..), ..)
-    | card.Dated(content: card.LineCard(section: brief.Open, ..), ..) -> True
+    | card.Dated(content: card.LineCard(kind: card.Blocker, ..), ..)
+    | card.Dated(content: card.LineCard(kind: card.Caveat, ..), ..) -> True
     _ -> False
   }
 }
@@ -208,7 +210,7 @@ pub fn extreme_limits_test() {
     fn(drawn) {
       let #(items, reader_mark) = drawn
       let built =
-        card.build(support.input_of(items), support.reader, reader_mark)
+        card.build(support.input_of(items), support.reader(), reader_mark)
 
       list.each([0, 1, -5], fn(limit) {
         let got = fit.fit(built.cards, measure(), fit.Limits(limit, 100))
@@ -353,7 +355,7 @@ pub fn a_clipped_claim_keeps_its_quote_and_principal_test() {
     card.Dated(
       support.at(2),
       card.New,
-      card.ClaimCard(card.Person("p1", "Amy"), claim),
+      card.ClaimCard(card.Person("p1", "Amy", card.Distinct), claim),
       [],
     )
   let got = fit.clip_card(one, measure(), 20)
@@ -361,7 +363,7 @@ pub fn a_clipped_claim_keeps_its_quote_and_principal_test() {
   case got {
     card.Dated(content: card.ClaimCard(sender:, claim: shown), clipped:, ..) -> {
       assert clipped == [card.ClaimText, card.QuoteText, card.ProposalText]
-      assert sender == card.Person("p1", "Amy")
+      assert sender == card.Person("p1", "Amy", card.Distinct)
       assert shown.principal == "p1"
       assert string.starts_with(shown.quote, "qqqq")
       assert string.byte_size(shown.quote) <= 20
@@ -384,7 +386,7 @@ pub fn every_text_fits_its_limit_and_no_card_is_dropped_test() {
     fn(drawn) {
       let #(items, reader_mark, limit) = drawn
       let built =
-        card.build(support.input_of(items), support.reader, reader_mark)
+        card.build(support.input_of(items), support.reader(), reader_mark)
       let got = fit.fit(built.cards, measure(), fit.Limits(1_000_000, limit))
 
       assert list.length(got.delivered) == list.length(built.cards)

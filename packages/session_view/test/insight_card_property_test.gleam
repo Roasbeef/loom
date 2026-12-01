@@ -11,6 +11,7 @@ import insight_card_support as support
 import qcheck
 import session_view/insight/brief
 import session_view/insight/card.{type Card}
+import session_view/insight/fit
 import session_view/insight/mark
 import session_view/insight/open_now
 
@@ -26,6 +27,19 @@ fn keys(cards: List(Card)) -> List(String) {
   list.map(cards, fn(one) { card.ref_key(card.ref(one)) })
 }
 
+fn sized(_one: Card) -> Int {
+  10
+}
+
+/// Everything delivered: the reply a session would get with room to spare.
+fn everything(cards: List(Card)) -> fit.Fitted {
+  fit.fit(
+    cards,
+    fit.Measure(string.byte_size, sized),
+    fit.Limits(1_000_000, 1_000_000),
+  )
+}
+
 // The cards come in the oracle's order, and are exactly the oracle's cards.
 pub fn cards_are_the_expected_cards_in_order_test() {
   qcheck.run(
@@ -34,7 +48,7 @@ pub fn cards_are_the_expected_cards_in_order_test() {
     fn(drawn) {
       let #(items, reader_mark) = drawn
       let built =
-        card.build(support.input_of(items), support.reader, reader_mark)
+        card.build(support.input_of(items), support.reader(), reader_mark)
       let expected = list.map(support.expected(items), fn(one) { one.ref })
 
       assert keys(built.cards) == expected
@@ -55,9 +69,9 @@ pub fn order_does_not_depend_on_input_order_test() {
     fn(drawn) {
       let #(items, reader_mark, turn) = drawn
       let one = support.input_of(items)
-      let same = card.build(one, support.reader, reader_mark)
+      let same = card.build(one, support.reader(), reader_mark)
       let moved =
-        card.build(support.shuffled(one, turn), support.reader, reader_mark)
+        card.build(support.shuffled(one, turn), support.reader(), reader_mark)
 
       assert same == moved
     },
@@ -73,7 +87,7 @@ pub fn age_follows_the_mark_test() {
     fn(drawn) {
       let #(items, reader_mark) = drawn
       let built =
-        card.build(support.input_of(items), support.reader, reader_mark)
+        card.build(support.input_of(items), support.reader(), reader_mark)
       let expected = support.expected(items)
 
       list.each(built.cards, fn(one) {
@@ -106,7 +120,9 @@ pub fn age_follows_the_mark_test() {
 }
 
 // Each count equals the cards it counts, and with no mark there is no new
-// count at all.
+// count at all. A count of open rows and a count of open problem cards are
+// different numbers: a line under "Open or untested" is a problem card and no
+// row.
 pub fn counts_equal_the_cards_they_count_test() {
   qcheck.run(
     config(4),
@@ -114,13 +130,13 @@ pub fn counts_equal_the_cards_they_count_test() {
     fn(drawn) {
       let #(items, reader_mark) = drawn
       let built =
-        card.build(support.input_of(items), support.reader, reader_mark)
+        card.build(support.input_of(items), support.reader(), reader_mark)
       let dated =
         list.filter(support.expected(items), fn(e) {
           !string.starts_with(e.ref, "h:")
         })
       let lines = case support.has_brief(items) {
-        True -> list.count(items, fn(i) { i.kind == 0 && is_open_section(i) })
+        True -> list.count(items, fn(i) { i.kind == 0 && support.open_line(i) })
         False -> 0
       }
       let rows = list.count(items, fn(i) { i.kind == 1 })
@@ -131,7 +147,8 @@ pub fn counts_equal_the_cards_they_count_test() {
           Some(placed) ->
             card.NewCards(list.count(dated, fn(e) { e.seq > placed.seq }))
         }
-      assert built.counts.open_problems == lines + rows
+      assert built.counts.open_problem_cards == lines + rows
+      assert built.counts.open_rows == rows
       assert built.counts.waiting
         == list.count(items, fn(i) { i.kind == 1 && support.withheld(i) })
       assert built.counts.gaps == list.count(items, fn(i) { i.kind == 4 })
@@ -140,13 +157,10 @@ pub fn counts_equal_the_cards_they_count_test() {
   )
 }
 
-fn is_open_section(item: support.Item) -> Bool {
-  support.section_of(item) == brief.Open
-}
-
-// Every open row is one card, as a blocker, a caveat or a waiting row, and the
-// words blocker and caveat belong only to open cards: a line in another section
-// that cites an open blocker is not called one.
+// Every open row is one card, as a blocker, a caveat or a waiting row. A line
+// under "Open or untested" is a blocker or a caveat only while a fact it cites
+// is open, and is settled once none is. A line in another section that cites an
+// open blocker is not called one.
 pub fn open_problems_are_never_lost_or_made_to_look_settled_test() {
   qcheck.run(
     config(5),
@@ -154,10 +168,9 @@ pub fn open_problems_are_never_lost_or_made_to_look_settled_test() {
     fn(drawn) {
       let #(items, reader_mark) = drawn
       let built =
-        card.build(support.input_of(items), support.reader, reader_mark)
-      let indexed = list.index_map(items, fn(item, i) { #(i, item) })
+        card.build(support.input_of(items), support.reader(), reader_mark)
 
-      list.each(indexed, fn(pair) {
+      list.each(list.index_map(items, fn(item, i) { #(i, item) }), fn(pair) {
         let #(i, item) = pair
 
         case item.kind {
@@ -175,23 +188,32 @@ pub fn open_problems_are_never_lost_or_made_to_look_settled_test() {
                 False, _ -> [card.Caveat]
               }
           }
+          0 ->
+            case support.has_brief(items) {
+              True -> {
+                let found =
+                  list.filter(built.cards, fn(one) {
+                    card.ref(one)
+                    == card.LineRef(
+                      support.brief_at,
+                      support.section_of(item),
+                      i + 1,
+                    )
+                  })
+                let kind = list.map(found, card.kind)
+                let called =
+                  list.contains(kind, card.Blocker)
+                  || list.contains(kind, card.Caveat)
+
+                assert list.length(found) == 1
+                assert called == support.open_line(item)
+                assert list.contains(kind, card.Settled)
+                  == { support.section_of(item) == brief.Open && item.c < 2 }
+              }
+              False -> Nil
+            }
           _ -> Nil
         }
-      })
-
-      list.each(built.cards, fn(one) {
-        let called = case card.kind(one) {
-          card.Blocker | card.Caveat -> True
-          _ -> False
-        }
-        let open = case one {
-          card.Dated(content: card.OpenCard(..), ..) -> True
-          card.Dated(content: card.LineCard(section: brief.Open, ..), ..) ->
-            True
-          _ -> False
-        }
-
-        assert called == open
       })
     },
   )
@@ -206,7 +228,7 @@ pub fn only_claims_and_answers_credit_a_person_test() {
     fn(drawn) {
       let #(items, reader_mark) = drawn
       let built =
-        card.build(support.input_of(items), support.reader, reader_mark)
+        card.build(support.input_of(items), support.reader(), reader_mark)
 
       list.each(built.cards, fn(one) {
         let from_people = case card.group(one) {
@@ -233,6 +255,7 @@ pub fn only_claims_and_answers_credit_a_person_test() {
 
       let claims = list.count(items, fn(i) { i.kind == 2 })
       let answers = list.count(items, fn(i) { i.kind == 3 })
+
       assert list.count(built.cards, is_claim) == claims
       assert list.count(built.cards, is_answer) == answers
     },
@@ -255,43 +278,104 @@ fn is_answer(one: Card) -> Bool {
 
 fn sender_agrees(sender: card.Sender, principal: String) -> Bool {
   case sender {
-    card.Reader -> principal == support.reader
-    card.Person(principal: who, ..) -> who == principal && who != support.reader
+    card.Reader -> principal == support.reader_id
+    card.Person(principal: who, ..) ->
+      who == principal && who != support.reader_id
   }
 }
 
-// "Open now" lines point to cards that exist, show at most three of each list,
-// count them all, and put the newest first.
-pub fn open_now_lines_point_to_existing_cards_test() {
+// Two principals drawn under one name never get one title: each is numbered, and
+// the numbers are 1 to the count of principals that share the name. A name
+// never makes someone the reader.
+pub fn groups_with_one_name_are_told_apart_test() {
   qcheck.run(
     config(7),
     qcheck.tuple2(support.items_generator(), support.mark_generator()),
     fn(drawn) {
       let #(items, reader_mark) = drawn
       let built =
-        card.build(support.input_of(items), support.reader, reader_mark)
-      let strip = open_now.of_cards(built.cards)
-      let existing = keys(built.cards)
+        card.build(support.input_of(items), support.reader(), reader_mark)
+      let groups =
+        list.map(built.cards, card.group)
+        |> list.unique
+        |> list.filter(fn(g) {
+          case g {
+            card.FromMessages(card.Person(..)) -> True
+            _ -> False
+          }
+        })
+      let titles = list.map(groups, card.group_title)
+
+      assert list.length(list.unique(titles)) == list.length(titles)
+    },
+  )
+}
+
+// "Open now" lines point to delivered cards, show at most three of each list,
+// count every open item including the ones left out, and put the newest first.
+pub fn open_now_lines_point_to_delivered_cards_test() {
+  qcheck.run(
+    config(8),
+    qcheck.tuple3(
+      support.items_generator(),
+      support.mark_generator(),
+      qcheck.bounded_int(0, 400),
+    ),
+    fn(drawn) {
+      let #(items, reader_mark, limit) = drawn
+      let built =
+        card.build(support.input_of(items), support.reader(), reader_mark)
+      let got =
+        fit.fit(
+          built.cards,
+          fit.Measure(string.byte_size, sized),
+          fit.Limits(limit, 1000),
+        )
+      let strip = open_now.of_fitted(got)
+      let delivered = keys(got.delivered)
       let lines = list.append(strip.waiting.shown, strip.problems.shown)
 
       list.each(lines, fn(line) {
-        assert list.contains(existing, card.ref_key(line.ref))
+        assert list.contains(delivered, card.ref_key(line.ref))
       })
       assert list.length(strip.waiting.shown) <= 3
       assert list.length(strip.problems.shown) <= 3
-      assert strip.waiting.total
-        == list.count(items, fn(i) { i.kind == 1 && support.withheld(i) })
 
+      let waiting =
+        list.count(items, fn(i) { i.kind == 1 && support.withheld(i) })
       let open_lines = case support.has_brief(items) {
-        True -> list.count(items, fn(i) { i.kind == 0 && is_open_section(i) })
+        True -> list.count(items, fn(i) { i.kind == 0 && support.open_line(i) })
         False -> 0
       }
+      let others =
+        list.count(items, fn(i) { i.kind == 1 && !support.withheld(i) })
 
-      assert strip.problems.total
-        == open_lines
-        + list.count(items, fn(i) { i.kind == 1 && !support.withheld(i) })
+      assert strip.waiting.total == waiting
+      assert strip.problems.total == open_lines + others
+      assert strip.waiting.left_out + strip.problems.left_out
+        == list.count(got.left_out, fn(one) {
+          card.pressing(one) == card.OpenProblem
+        })
       assert strip.waiting.shown == newest_first(strip.waiting.shown, items)
       assert strip.problems.shown == newest_first(strip.problems.shown, items)
+    },
+  )
+}
+
+// With room for everything nothing is left out, and every open item is shown or
+// counted.
+pub fn nothing_is_left_out_with_room_test() {
+  qcheck.run(
+    config(9),
+    qcheck.tuple2(support.items_generator(), support.mark_generator()),
+    fn(drawn) {
+      let #(items, reader_mark) = drawn
+      let built =
+        card.build(support.input_of(items), support.reader(), reader_mark)
+      let strip = open_now.of_fitted(everything(built.cards))
+
+      assert strip.waiting.left_out == 0
+      assert strip.problems.left_out == 0
     },
   )
 }
@@ -317,7 +401,7 @@ fn newest_first(
 // from one card.
 pub fn mark_boundary_test() {
   qcheck.run(
-    config(8),
+    config(10),
     qcheck.tuple2(qcheck.bounded_int(0, 50), qcheck.bounded_int(0, 50)),
     fn(drawn) {
       let #(seq, at_mark) = drawn

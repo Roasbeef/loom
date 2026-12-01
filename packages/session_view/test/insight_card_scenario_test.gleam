@@ -9,9 +9,11 @@
 
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 import session_view/insight/brief
 import session_view/insight/card
 import session_view/insight/fact
+import session_view/insight/fit
 import session_view/insight/input
 import session_view/insight/mark
 import session_view/insight/open_now
@@ -20,6 +22,22 @@ import session_view/insight/state
 const monday = 1_796_000_000_000
 
 const alice = "principal-alice"
+
+/// Alice as the reader.
+fn reader() -> input.Principal {
+  let assert Ok(one) = input.principal(alice) as "Alice's id is not empty"
+
+  one
+}
+
+/// All of a session's cards delivered, as a reply with room to spare.
+fn delivered(built: card.Built) -> open_now.OpenNow {
+  open_now.of_fitted(fit.fit(
+    built.cards,
+    fit.Measure(string.byte_size, fn(_) { 10 }),
+    fit.Limits(1_000_000, 1_000_000),
+  ))
+}
 
 /// A time on Monday (day 0) or Tuesday (day 1).
 fn time(day: Int, hour: Int, minute: Int) -> Int {
@@ -169,7 +187,7 @@ fn gateway_retries() -> card.Built {
       state.Counts(0, 0),
     )
 
-  card.build(one, alice, Some(mark.Mark(150)))
+  card.build(one, reader(), Some(mark.Mark(150)))
 }
 
 // gateway-retries: five cards are new, and the two open caveats are in the
@@ -188,19 +206,18 @@ pub fn gateway_retries_cards_test() {
       #("From your messages", "Limited", "c2", card.New),
       #("From your messages", "Asked", "c1", card.Before),
     ]
-  assert built.counts == card.Counts(card.NewCards(5), 2, 0, 0, 0)
+  assert built.counts == card.Counts(card.NewCards(5), 2, 0, 0, 0, 0)
 }
 
 // Item 8, the open ask, is one of Loom's own records. It is no card, and the
 // strip has a place for the app to put it.
 pub fn gateway_retries_open_now_test() {
-  let strip = open_now.of_cards(gateway_retries().cards)
+  let strip = delivered(gateway_retries())
 
   assert list.map(strip.problems.shown, fn(line) { card.ref_key(line.ref) })
     == ["b1.o2", "b1.o1"]
   assert strip.problems.total == 2
-  assert strip.waiting == open_now.Listing([], 0)
-  assert strip.loom == []
+  assert strip.waiting == open_now.Listing([], 0, 0)
 }
 
 fn btc_review() -> card.Built {
@@ -255,7 +272,7 @@ fn btc_review() -> card.Built {
       state.Counts(0, 0),
     )
 
-  card.build(one, alice, Some(mark.Mark(40)))
+  card.build(one, reader(), Some(mark.Mark(40)))
 }
 
 // btc-review: four cards are new. Alice's request and the agent's choice are
@@ -271,7 +288,7 @@ pub fn btc_review_cards_test() {
       #("Corrections and changes", "Event", "b1.c1", card.Before),
       #("From your messages", "Asked", "c1", card.New),
     ]
-  assert built.counts == card.Counts(card.NewCards(4), 1, 0, 0, 0)
+  assert built.counts == card.Counts(card.NewCards(4), 1, 0, 0, 0, 0)
 }
 
 fn index_repair() -> card.Built {
@@ -305,7 +322,7 @@ fn index_repair() -> card.Built {
       state.Counts(12, 3),
     )
 
-  card.build(one, alice, Some(mark.Mark(35)))
+  card.build(one, reader(), Some(mark.Mark(35)))
 }
 
 // index-repair: the withheld blocker is the one new card, drawn first as "May
@@ -321,13 +338,13 @@ pub fn index_repair_cards_test() {
       #("Counted by Loom", "Counted", "h:failed", card.Unmarked),
       #("Counted by Loom", "Counted", "h:continues", card.Unmarked),
     ]
-  assert built.counts == card.Counts(card.NewCards(1), 1, 1, 0, 0)
+  assert built.counts == card.Counts(card.NewCards(1), 1, 1, 1, 0, 0)
 
-  let strip = open_now.of_cards(built.cards)
+  let strip = delivered(built)
 
   assert list.map(strip.waiting.shown, fn(line) { line.text })
     == ["blocked pending the owner's approval for the write grant"]
-  assert strip.problems == open_now.Listing([], 0)
+  assert strip.problems == open_now.Listing([], 0, 0)
 }
 
 fn docs_pass() -> card.Built {
@@ -358,7 +375,7 @@ fn docs_pass() -> card.Built {
       state.Counts(0, 0),
     )
 
-  card.build(one, alice, Some(mark.Mark(40)))
+  card.build(one, reader(), Some(mark.Mark(40)))
 }
 
 // docs-pass: nothing is new, and the settled blocker is not called a blocker.
@@ -371,7 +388,7 @@ pub fn docs_pass_cards_test() {
       #("Results and caveats", "Milestone", "b1.r1", card.Before),
       #("Corrections and changes", "Change", "b1.c1", card.Before),
     ]
-  assert built.counts == card.Counts(card.NewCards(0), 0, 0, 0, 0)
+  assert built.counts == card.Counts(card.NewCards(0), 0, 0, 0, 0, 0)
 }
 
 // playground has insights off, so it has no input at all. The status "off" is
@@ -381,7 +398,7 @@ pub fn playground_has_no_cards_test() {
   let none =
     card.build(
       input.Input(None, [], [], [], [], state.Counts(0, 0), []),
-      alice,
+      reader(),
       None,
     )
 

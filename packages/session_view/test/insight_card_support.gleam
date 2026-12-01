@@ -17,8 +17,23 @@ import session_view/insight/input.{type Input}
 import session_view/insight/mark.{type Mark}
 import session_view/insight/state
 
+/// The reader's principal id in generated sessions.
+pub const reader_id = "p0"
+
 /// The reader's principal in generated sessions.
-pub const reader = "p0"
+pub fn reader() -> input.Principal {
+  let assert Ok(one) = input.principal(reader_id)
+    as "the reader's id is not empty"
+
+  one
+}
+
+/// Whether a line item is under "Open or untested" and cites an open fact, so
+/// that its card is an open blocker or caveat. A line there whose facts are all
+/// closed is settled.
+pub fn open_line(item: Item) -> Bool {
+  section_of(item) == brief.Open && item.c >= 2
+}
 
 /// One generated item. `kind` picks what it is, and the other numbers vary it.
 pub type Item {
@@ -72,8 +87,7 @@ pub fn principal_of(item: Item) -> String {
 pub fn name_of(item: Item) -> String {
   let base = case item.c % 3 {
     0 -> "Zed"
-    1 -> "Amy"
-    _ -> "Bob"
+    _ -> "Amy"
   }
 
   case item.b % 2 {
@@ -241,21 +255,14 @@ fn gap(pair: #(Int, Item)) -> Result(input.Gap, Nil) {
   }
 }
 
-/// The facts newer than the brief: every row's fact, which has a card, and a
-/// fact with no card for each item whose `b` is 0.
+/// The facts newer than the brief that no card shows: one for each item whose
+/// `b` is 0. A fact with a row is not in the list, as `assemble` leaves it out.
 pub fn newer_of(indexed: List(#(Int, Item))) -> List(Int) {
-  list.flat_map(indexed, fn(pair) {
-    let #(i, item) = pair
-    let own = case item.kind {
-      1 -> [i + 1]
-      _ -> []
+  list.filter_map(indexed, fn(pair) {
+    case { pair.1 }.b {
+      0 -> Ok(1000 + pair.0)
+      _ -> Error(Nil)
     }
-    let loose = case item.b {
-      0 -> [1000 + i]
-      _ -> []
-    }
-
-    list.append(own, loose)
   })
 }
 
@@ -368,16 +375,18 @@ fn person_expected(
     Ok(name) -> name
     Error(Nil) -> ""
   }
-  let order = case principal == reader {
-    True -> "5|||" <> pad(999_999 - seq) <> "|" <> int.to_string(i)
+  // A space sorts before every character a name holds, so a name that is a
+  // prefix of another comes first, as it does by code point.
+  let order = case principal == reader_id {
+    True -> "5   " <> pad(999_999 - seq) <> " " <> int.to_string(i)
     False ->
-      "6|"
+      "6 "
       <> drawn
-      <> "|"
+      <> " "
       <> principal
-      <> "|"
+      <> " "
       <> pad(999_999 - seq)
-      <> "|"
+      <> " "
       <> int.to_string(i)
   }
 
