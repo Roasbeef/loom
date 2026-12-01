@@ -5,6 +5,10 @@ CREATE TABLE catalogue_insight_copies(
   generation INTEGER NOT NULL CHECK(generation >= 0 AND generation <= 2147483647),
   lineage INTEGER NOT NULL CHECK(lineage >= 0 AND lineage <= 2147483647),
   revision INTEGER NOT NULL CHECK(revision >= 1),
+  -- Made once, when the row is inserted, and never changed by an update. A row
+  -- that is removed and written again gets a new one, so a view token that
+  -- includes it never names two different copies.
+  nonce TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))) CHECK(length(nonce) = 32),
   status TEXT NOT NULL CHECK(status IN ('current', 'behind', 'working', 'off',
     'no_route', 'consent', 'budget', 'limit', 'failed', 'too_large', 'not_read')),
   covers_entry TEXT, covers_seq INTEGER CHECK(covers_seq IS NULL OR covers_seq >= 0),

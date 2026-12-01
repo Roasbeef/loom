@@ -736,6 +736,89 @@ pub fn a_superseded_delete_removes_no_mark_test() {
   assert catalogue.close(store) == Ok(Nil)
 }
 
+/// What a reader holds from a read to continue it later: the whole view token.
+fn token_of(read: insights.ViewRead) -> #(Int, Int, Int, String) {
+  #(read.row.generation, read.row.lineage, read.row.revision, read.row.nonce)
+}
+
+/// The rule for a page of a read: it may continue only a view whose token is
+/// the stored one in all four parts.
+fn page_may_continue(
+  held: #(Int, Int, Int, String),
+  now: insights.ViewRead,
+) -> Bool {
+  held == token_of(now)
+}
+
+pub fn an_update_keeps_the_nonce_and_the_nonce_is_32_hex_digits_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("nonce-update"), 1, 410)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 1, 1))
+    == insights.Written(1)
+  let assert Ok(Some(first)) = fx.view(store, held)
+  assert insights.write_copy(store, record.id, fx.copy(0, 1, 2, 1))
+    == insights.Written(2)
+  let assert Ok(Some(second)) = fx.view(store, held)
+
+  assert first.row.nonce == second.row.nonce
+  assert string.length(first.row.nonce) == 32
+  assert string.lowercase(first.row.nonce) == first.row.nonce
+  assert page_may_continue(token_of(first), first)
+  assert !page_may_continue(token_of(first), second)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_move_away_and_back_gives_a_rebuilt_copy_a_token_no_old_page_can_continue_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("nonce-move"), 1, 420)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+  let assert Ok(Some(before)) = fx.view(store, held)
+  let old_token = token_of(before)
+
+  let assert Ok(_) =
+    catalogue.begin_move(store, record.id, op: "move-1", to: "desk")
+  let assert Ok(_) = catalogue.finish_move(store, record.id, op: "move-1")
+  let assert Ok(_) =
+    catalogue.import_session(store, record.id, op: "move-2", from: "desk")
+
+  // The daemon rebuilds the copy at the same point, so the three numbers are
+  // what they were; only the nonce says it is another copy.
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+  let assert Ok(Some(after)) = fx.view(store, held)
+  let new_token = token_of(after)
+  assert #(old_token.0, old_token.1, old_token.2)
+    == #(new_token.0, new_token.1, new_token.2)
+  assert old_token.3 != new_token.3
+  assert !page_may_continue(old_token, after)
+  assert page_may_continue(new_token, after)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_delete_and_a_reimport_of_the_same_id_give_a_new_token_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("nonce-delete"), 1, 430)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+  let assert Ok(Some(before)) = fx.view(store, held)
+  let old_token = token_of(before)
+
+  assert catalogue.delete(store, record.id) == Ok(record)
+  assert catalogue.reserve(store, record) == Ok(record)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+  let assert Ok(Some(after)) = fx.view(store, held)
+
+  assert #(old_token.0, old_token.1, old_token.2)
+    == #(after.row.generation, after.row.lineage, after.row.revision)
+  assert !page_may_continue(old_token, after)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
 pub fn deleting_a_session_removes_every_insights_row_and_nothing_blocks_it_test() {
   let assert #(store, [record]) =
     fx.open_with_sessions(fx.path("delete-session"), 1, 260)

@@ -2228,6 +2228,7 @@ pub type InsightCopyColumns {
     generation: Int,
     lineage: Int,
     revision: Int,
+    nonce: String,
     status: String,
     covers_entry: Option(String),
     covers_seq: Option(Int),
@@ -2242,7 +2243,7 @@ pub type InsightCopyColumns {
 
 pub fn insight_copy_columns(session_id session_id: String) {
   let sql =
-    "SELECT generation, lineage, revision, status, covers_entry, covers_seq, covers_at, brief_no, newer_records, records_at, model, written_at
+    "SELECT generation, lineage, revision, nonce, status, covers_entry, covers_seq, covers_at, brief_no, newer_records, records_at, model, written_at
 FROM catalogue_insight_copies WHERE session_id = ?"
   #(sql, [dev.ParamString(session_id)], insight_copy_columns_decoder())
 }
@@ -2251,19 +2252,21 @@ pub fn insight_copy_columns_decoder() -> decode.Decoder(InsightCopyColumns) {
   use generation <- decode.field(0, decode.int)
   use lineage <- decode.field(1, decode.int)
   use revision <- decode.field(2, decode.int)
-  use status <- decode.field(3, decode.string)
-  use covers_entry <- decode.field(4, decode.optional(decode.string))
-  use covers_seq <- decode.field(5, decode.optional(decode.int))
-  use covers_at <- decode.field(6, decode.optional(decode.int))
-  use brief_no <- decode.field(7, decode.optional(decode.int))
-  use newer_records <- decode.field(8, decode.int)
-  use records_at <- decode.field(9, decode.int)
-  use model <- decode.field(10, decode.optional(decode.string))
-  use written_at <- decode.field(11, decode.int)
+  use nonce <- decode.field(3, decode.string)
+  use status <- decode.field(4, decode.string)
+  use covers_entry <- decode.field(5, decode.optional(decode.string))
+  use covers_seq <- decode.field(6, decode.optional(decode.int))
+  use covers_at <- decode.field(7, decode.optional(decode.int))
+  use brief_no <- decode.field(8, decode.optional(decode.int))
+  use newer_records <- decode.field(9, decode.int)
+  use records_at <- decode.field(10, decode.int)
+  use model <- decode.field(11, decode.optional(decode.string))
+  use written_at <- decode.field(12, decode.int)
   decode.success(InsightCopyColumns(
     generation:,
     lineage:,
     revision:,
+    nonce:,
     status:,
     covers_entry:,
     covers_seq:,

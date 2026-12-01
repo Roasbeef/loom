@@ -370,7 +370,7 @@ WHERE (excluded.generation, excluded.lineage) >= (catalogue_insight_copies.gener
 RETURNING revision;
 
 -- name: InsightCopyColumns :many
-SELECT generation, lineage, revision, status, covers_entry, covers_seq, covers_at, brief_no, newer_records, records_at, model, written_at
+SELECT generation, lineage, revision, nonce, status, covers_entry, covers_seq, covers_at, brief_no, newer_records, records_at, model, written_at
 FROM catalogue_insight_copies WHERE session_id = ?;
 
 -- name: InsightCopyCards :many

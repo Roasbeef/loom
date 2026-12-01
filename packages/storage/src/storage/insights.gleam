@@ -609,6 +609,13 @@ pub type Row {
     generation: Int,
     lineage: Int,
     revision: Int,
+    /// 32 hex digits made when the row was inserted and never changed by an
+    /// update. A row that is removed (a deleted session, or one moved away and
+    /// back) and written again gets a new one, so `generation.lineage.revision`
+    /// together with it names one copy only, where the three numbers alone can
+    /// repeat after a removal. A page of a read is valid only if the nonce it
+    /// was built from still equals the stored one.
+    nonce: String,
     status: Status,
     covers: Option(Covers),
     newer_records: Int,
@@ -838,6 +845,7 @@ fn shape(row: sql.InsightCopyColumns) -> Result(Row, catalogue.Error) {
     generation: row.generation,
     lineage: row.lineage,
     revision: row.revision,
+    nonce: row.nonce,
     status:,
     covers:,
     newer_records: row.newer_records,
