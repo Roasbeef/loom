@@ -2,7 +2,8 @@ import client/jev_meter.{Answered, Malformed, Sample, Unreachable, WithoutKey}
 import core/json
 import gleam/dict
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{None, Some}
+import host/bootstrap
 
 pub fn each_outcome_adds_to_its_own_count_and_to_the_requests_test() {
   let totals =
@@ -63,4 +64,20 @@ pub fn the_actor_holds_what_it_is_sent_test() {
   let assert Some(totals) = jev_meter.read(meter, 1000)
   assert totals.requests == 1
   assert jev_meter.fallbacks(totals) == [#("refused", 1)]
+}
+
+pub fn a_dead_meter_is_read_at_once_and_sending_to_it_is_harmless_test() {
+  let assert Ok(meter) = jev_meter.start()
+  jev_meter.stop(meter)
+
+  // The read has a minute to wait, and a dead meter cannot answer, so the call
+  // must come back on the monitor and not on the clock.
+  let before = bootstrap.monotonic_time_ms()
+  assert jev_meter.read(meter, 60_000) == None
+  assert bootstrap.monotonic_time_ms() - before < 5000
+
+  // A count sent to it is dropped and does not raise.
+  jev_meter.record(meter, Sample(Answered, 10, 5, 1))
+  jev_meter.fell_back(meter, "refused")
+  assert jev_meter.read(meter, 100) == None
 }

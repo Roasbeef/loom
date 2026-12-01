@@ -25,12 +25,14 @@
 //// 2. `record` and `fell_back` send it a message and return at once, so the
 ////    exchange never waits on the tally.
 //// 3. `read` asks for the totals under a bound and answers `None` when the
-////    actor did not reply in time, which a reader draws as "no count".
+////    actor did not reply in time or is gone, which a reader draws as "no
+////    count".
 ////
 //// The counts live in memory for the life of the daemon process and are not
 //// replayed. They answer "what has this daemon spent since it started", and the
 //// ledger stays the record of any single decision.
 
+import broker/internal/call
 import core/json.{type JsonValue}
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Subject}
@@ -104,6 +106,10 @@ pub type Message {
 
   /// Reply with the tally as it stands.
   Read(reply: Subject(Totals))
+
+  /// Stop counting. The daemon never sends this, and a test uses it to see how
+  /// a reader behaves when the meter is gone.
+  Stop
 }
 
 /// A tally with nothing counted.
@@ -256,6 +262,7 @@ fn handle(totals: Totals, message: Message) -> actor.Next(Totals, Message) {
       process.send(reply, totals)
       actor.continue(totals)
     }
+    Stop -> actor.stop()
   }
 }
 
@@ -281,9 +288,11 @@ pub fn fell_back(meter: Meter, reason: String) -> Nil {
   process.send(meter.subject, FellBack(reason:))
 }
 
-/// The tally, or `None` when the actor did not answer within `within_ms`. It
-/// does not exit the caller on a timeout, since a board read must survive a
-/// wedged meter.
+/// The tally, or `None` when the actor did not answer within `within_ms` or is
+/// gone. A dead meter answers at once, since the call monitors it, and a reply
+/// that arrives after the timeout is a single small term that the caller's
+/// mailbox may hold until it exits, which `broker/internal/call` documents. A
+/// board read survives a wedged or dead meter and is drawn without the count.
 ///
 /// ## Examples
 ///
@@ -291,12 +300,20 @@ pub fn fell_back(meter: Meter, reason: String) -> Nil {
 /// // jev_meter.read(meter, 200) -> Some(totals)
 /// ```
 pub fn read(meter: Meter, within_ms: Int) -> Option(Totals) {
-  let reply = process.new_subject()
-  process.send(meter.subject, Read(reply:))
-
-  // A reply is the count, and silence is no count.
-  case process.receive(reply, within_ms) {
+  case call.try_call(meter.subject, waiting: within_ms, sending: Read) {
     Ok(totals) -> Some(totals)
-    Error(Nil) -> None
+    Error(_) -> None
   }
+}
+
+/// Stops the meter. A reader after this gets `None`, and a sender's message is
+/// dropped.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev_meter.stop(meter)
+/// ```
+pub fn stop(meter: Meter) -> Nil {
+  process.send(meter.subject, Stop)
 }
