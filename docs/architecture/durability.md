@@ -385,7 +385,9 @@ and decoding in the reader, outside the registry's turn. Its rules:
 - A press reads the copy and the reader's mark and writes the mark in one
   immediate transaction. It caps the sequence and the brief number at the
   stored copy's, keeps the larger of the old and new values at one point, and
-  is refused at another point, so two devices pressing together, or a press
+  is refused at another point or for another row of the copy (the press carries
+  the view's nonce, compared with the generation and lineage; the revision is
+  not compared; a line mark is judged the same way), so two devices pressing together, or a press
   racing a copy write, apply one after the other and cannot raise a mark above
   the copy it was capped at.
 - A reader holds at most 2,000 line marks on a session. A new card past that

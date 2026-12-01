@@ -475,10 +475,60 @@ four parts equal the stored row's, else `stale_view`, so a page of one copy can
 never continue another. A removed and rewritten row has a new nonce (the chance
 of equal nonces for one session is 2^-128). A counter in a row that is never
 removed would be exact, but needs a fourth table, an extra statement for every
-write and revision numbers that are no longer small. The press does not depend
-on the token: it is judged by `(generation, lineage)` and capped at the copy
-(section 8), and the app draws every page of a read, all of the same token,
-before it enables the button (A7).
+write and revision numbers that are no longer small.
+
+**The exact token.** `<generation>.<lineage>.<revision>.<nonce>`: three decimal
+numbers and then the nonce, separated by single dots. Each number is written
+with digits only, no sign, no leading zero and no space; `0` itself is allowed
+where its column allows it (`generation` and `lineage`, not `revision`, which
+starts at 1). `generation` and `lineage` are at most 2147483647 (10 digits each);
+`revision` is at most 9223372036854775807 (19 digits, the largest integer
+SQLite holds; a revision of that size would need 2^63 accepted writes). The
+nonce is exactly 32 lower-case hex digits (`0-9a-f`). Anything else is
+`bad_request`, before any lookup. The longest token is therefore
+10 + 1 + 10 + 1 + 19 + 1 + 32 = **74 bytes**. Each piece protects one thing:
+`generation` and `lineage` keep a late write from an older point from standing
+in for a newer one (the guard of section 4); `revision` tells a page that the
+row changed since the read began, so the app does not splice two versions of
+the same copy; the `nonce` tells a row that was removed and written again from
+the one the reader saw, when the other three parts are equal.
+
+**The page cursor.** The `next` of a cards page is `<token>:<card id>`: the
+token of the read it belongs to, a colon and the id of the last card sent. A
+card id is at most 64 bytes (the column's limit), so the longest cursor is
+74 + 1 + 64 = **139 bytes**, and `after` is accepted up to 139 bytes (the 128
+this proposal first said would refuse a cursor the daemon itself made). A cursor
+whose token is not the stored row's in all four parts is `stale_view`; one that
+is not of this form is `bad_request`. The facts cursor is a number and is
+shorter.
+
+**The press and the mark check the nonce too.** A press and a mark of a line
+carry the nonce of the view they were made from, and the registry judges it in
+the same transaction as the point: the stored copy must have the same
+`generation`, `lineage` and `nonce`, else the press is skipped as `stale_view`
+and the mark is refused as `stale_view`. This is the same check for both, in
+one function, since a card id and a sequence repeat across copies and a mark
+made for a row that was removed and written again would otherwise land on a
+different copy. The `revision` is not compared, because an older view of the
+same row is still that row, and a press is capped at the copy anyway (section
+8). A nonce that is not 32 lower-case hex digits is a value the table would
+refuse, named as `nonce`. The clear of a mark takes the same check.
+
+**A restored catalogue file.** If the catalogue file is restored from a backup,
+a row can come back with an older `nonce` and `revision` than the daemon last
+served. The file cannot be replaced under a running daemon, so a restore means a
+daemon start, and the daemon's `epoch` is new at each start: it is 32 random
+bytes made when the registry starts (`start_registry` in
+`packages/client/src/client/daemon/root.gleam`, `random_hex`) and compared by
+`epoch` in `packages/client/src/client/daemon/server.gleam` on every command, so
+every request a reader made before the start is `stale_epoch` and the reader
+reads again. A view from before the restore that is sent again with the new
+epoch is judged like any other: if its nonce is not the restored row's it is
+`stale_view`. The remaining limit is a view of a row that the backup also held
+(same point, same nonce, a newer revision before the backup): it is accepted,
+since the revision is not compared, and the press it carries is capped at the
+copy. Nothing in the file tells the daemon that the row went back in time, so the
+reader may see the older copy and a mark that is older than its view.
 
 ## 6. What the copy holds [S2 projection, S3 cards]
 
@@ -661,8 +711,9 @@ failed too_large`) and `at_least` otherwise.
  "section":"cards","after":"<cursor>"}}
 ```
 
-`section` is `"cards"` (default) or `"facts"`; `after` is at most 128 bytes, the
-`next` of the previous reply of the same section.
+`section` is `"cards"` (default) or `"facts"`; `after` is at most 139 bytes (a
+token of 74 bytes, a colon and a card id of 64; section 5), the `next` of the
+previous reply of the same section.
 
 `"cards"` is served from the copy for every session. Reply:
 
@@ -766,7 +817,8 @@ record is gone), `not_resident` (saved: the app shows the stored quotes),
 1 to 24 distinct sessions. Reply
 `{"caught_up":{"stored":[{"session","seq","brief","at","limited":"no"}],
 "skipped":[{"session","reason":"stale_view"}]}}`. Reasons: `stale_view` (the
-view's `(generation, lineage)` is not the copy's now), `no_brief` (no `covers_to`
+view's `generation`, `lineage` and `nonce` are not the copy's now; its revision
+may be older), `no_brief` (no `covers_to`
 now), `no_change`, `unknown`, `bad_value` (a value the table would refuse, with
 the field named in a `field` member; decoding refuses a negative `seq`, a brief
 number below 1 and a generation or lineage out of range as `bad_request` first,
@@ -787,7 +839,9 @@ own mark only.
 ### `insights.mark` [S3]
 
 `{"session","card","mark","view","epoch"}`. Any reader. `view` must carry the
-copy's current `(generation, lineage)`, else `stale_view`. `clear` needs no
+copy's current `generation`, `lineage` and `nonce` (the revision may be older),
+else `stale_view`; a `view` that is not of the exact form of section 5 is
+`bad_request`. `clear` needs no
 existing card (grammar only), so a stale mark can always be removed. Any other
 mark needs the card in the current view (`not_found`). At 2,000 marks on a session
 the reader's oldest mark (by `marked_at`) is replaced. Reply
@@ -879,8 +933,8 @@ record this view cites could not be placed". The copy is complete, so `K(V)` is 
 card of the view.
 
 **Press and SQL.** A press sends `mark_to` and `view` of the reply the cards on screen
-came from. The registry skips with `stale_view` unless `view`'s `(generation,
-lineage)` equals the copy's, with `no_brief` if `c_now` is undefined, and otherwise
+came from. The registry skips with `stale_view` unless `view`'s `generation`,
+`lineage` and `nonce` equal the copy's (the revision is not compared), with `no_brief` if `c_now` is undefined, and otherwise
 stores `seq = max(old, min(mark_to.seq, c_now))` and `brief = max(old,
 min(mark_to.brief, b_now))`; the SQL refuses to lower either within one `(generation,
 lineage)`. The stored `at` is the copy's `covers_at` when the stored `seq` is
