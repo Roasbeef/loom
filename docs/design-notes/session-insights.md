@@ -223,10 +223,12 @@ lists.
 
 - a `kind`: `decision`, `milestone`, `blocker`, `event`, `progress` or `caveat`;
 - `text` of at most 320 characters, with its limits inside it;
-- an optional `why`, only when a record states the reason;
+- an optional `why` of at most 320 characters, only when a record states the
+  reason;
 - `basis`: `result` when a tool result shows it, or `claim` when an agent says
   it;
-- one to four cited records, and a quote copied from one of them;
+- one to four cited records, and a quote of 8 to 160 characters copied from one
+  of them;
 - links to earlier facts: `resolves`, `replaces` or `corrects`.
 
 A decision here is one the agent made. A fact may not say what a person asked
@@ -239,7 +241,8 @@ question left for a person. Missing caveats were version 1's main fault.
 - an `act`: `asked`, `chose`, `approved`, `limited`, `ruled_out` or `corrected`;
 - `text` of at most 160 characters, saying one thing and naming nothing the
   agent did;
-- the message it cites, and a quote copied from that message;
+- the message it cites, and a quote of at most 160 characters copied from that
+  message;
 - `accepts`, only when the message accepts something the agent proposed ("do 1
   and 2"). It quotes the proposal, which has to be in the nearest agent message
   before it on the lineage. The model does not choose which record.
@@ -270,9 +273,9 @@ Code applies these rules, and nothing that fails one is stored:
   - *A blocker or caveat is kept, but its text and `why` are not.* Otherwise
     "blocked pending the owner's approval" would disappear, and an agent that
     asked in plain text is not in "Needs you" either. Code shows the fact's
-    quote under "Open or untested", labelled with who wrote the cited record, as
-    in "The agent wrote: …". These facts keep their links and states, but a
-    brief request never includes them.
+    quote as an open row (section 4.5), labelled with who wrote the cited
+    record, as in "The agent wrote: …". These facts keep their links and states,
+    but a brief request never includes them.
   - *Any other fact is dropped and counted.* A person's decision belongs in a
     claim.
 
@@ -345,7 +348,8 @@ returns five lists of lines:
 
 Code checks every line and leaves out, and counts, any line that fails:
 
-- it cites at least one stored fact, and every id exists;
+- it has at most 400 characters and cites 1 to 12 stored facts, and every id
+  exists;
 - a line in "Open or untested" cites at least one fact that is still open;
 - it passes the check on what a person decided (section 4.3). A line that trips
   the check is left out **even when it cites a source**. Any open blocker or
@@ -427,7 +431,8 @@ of continuous running. When **either** share runs out, the status is `budget`,
 and the view must not present old state as current:
 
 - "Where it stands" is renamed "Where it stood on" with the date it covers, and
-  the header says how many newer records it does not cover;
+  the header says how many newer records it does not cover, and, when only the
+  briefs' share ran out, how many newer facts are not in the summary;
 - the owner can add another 600,000 tokens from that header, with the estimate
   shown first. It is split in the same
   proportions. Extraction then continues from where it stopped, in order. It
@@ -476,15 +481,14 @@ facts, and a card for each would bring back the noise. A card is one of:
   cite, and its time is that record's time. A claim or answer uses its message.
   A gap's position is its last record, so it is new until
   a person marks past it. A count has no position and is never new.
-- **`covers_to` is what the cards cover:** the point that the current brief was
-  written from. With no brief yet, `covers_to` is absent, and the open rows,
-  claims, answers and gaps are drawn as cards above a fold of the saved facts
-  grouped by kind. A mark cannot be made, and the view says so. Otherwise it
-  would hide the first brief, because all of its lines come from earlier
-  records. Once there is a brief, a view can
-  hold open rows, claims and answers from after it. The newer facts that no card
-  shows are listed in a fold, "Newer, not in the summary yet", with their
-  number. They are not counted as new.
+- **`covers_to` is what the cards cover:** the extraction cursor at the time the
+  current brief was written. With no brief yet, `covers_to` is absent, and the
+  open rows, claims, answers and gaps are drawn as cards above a fold of the
+  saved facts grouped by kind. No mark can be made yet. Otherwise it would hide
+  the first brief, because all of its lines come from earlier records. Once
+  there is a brief, a view can hold open rows, claims and answers from after it.
+  The newer facts that no card shows are listed in a fold, "Newer, not in the
+  summary yet", with their number. They are not counted as new.
 
 **New** means that a card's position is after the reader's mark. A mark is a
 store sequence for one principal and one session. With no mark, the app says
@@ -492,12 +496,17 @@ store sequence for one principal and one session. With no mark, the app says
 
 - **Only a press of "Mark caught up" moves a mark.** Opening the view, pressing
   a card or letting time pass does not.
-- **A press sends the `covers_to` that the page showed for each session.** The
-  value comes from the same reply as the cards on screen, and not from a later
-  refresh. The daemon stores the lower of that value and the current
-  `covers_to`, and never moves a mark back. A card that arrived after the page
-  was drawn therefore stays new. A card built from older records can enter a
-  later brief without being new, because its position is what decides.
+- **A press can cover only what was delivered.** A reply carries `mark_to`,
+  equal to its `covers_to`, only when it holds every new card for that session.
+  It is absent when there is no brief, or when a new card was left out to fit a
+  row, left out of the catalogue's copy, or is on a page not read yet. This is
+  the one rule that decides whether a session can be marked, and the apps work
+  out nothing else. A press sends the `mark_to` from the same reply as the cards
+  on screen, never one from a later refresh. The daemon stores the lower of that
+  value and the current `covers_to`, and never moves a mark back. A card that
+  arrived after the page was drawn therefore stays new. A card built from older
+  records can enter a later brief without being new, because its position is
+  what decides.
 - **After a rewind,** cards from records off the lineage go. Records written
   after the rewind get higher sequences, so they are still new.
 - **A mark changes no state.** An open problem stays open, and a card that is no
@@ -526,22 +535,27 @@ store sequence for one principal and one session. With no mark, the app says
   that a card needs. Each brief line also has its kind and position, because the
   facts it cites may not be in the copy. When these do not fit, the oldest
   claims go first, then the oldest open facts. The copy says how many are left
-  out. Settled facts and older facts need the session to be open, and the tab
-  says so. The copy is written with each brief, when coverage or a check
-  changes, and when a session opens. Like 122's summary, it is written after the
-  store commits, so it can be behind until the next write. It can always be
-  rebuilt, and the session's store is the record.
+  out, and the position of the newest one. When that is after the reader's mark,
+  or there is no mark, the copy does not hold every new card. Settled facts and
+  older facts need the session to be open, and the tab says so. The copy is
+  written with each brief, when coverage or a check changes, and when a session
+  opens. Like 122's summary, it is written after the store commits, so it can be
+  behind until the next write. It can always be rebuilt, and the session's store
+  is the record.
 - **Reading cells.** A session keeps at most 1,000 facts and 400 claims,
   including those off the lineage after a rewind. That is more than one metadata
   snapshot holds (1,024 cells), so code reads them in pages of at most 100
   (`KeyPage`). It cannot capture the whole prefix at once. At either limit
   extraction stops and says so. Nothing is evicted, because a removed fact could
   change another fact's state.
-- **Deleting a session** deletes its copy and marks, one statement per table,
-  beside the others in the delete path. The cells go with its store. **Moving
-  one** carries the cells. The copy is rebuilt on the new host, but the line
-  and caught-up marks do not travel, and the protocol change says so. **A fork
-  command** makes a strand in the same session, so it needs no rule until
+- **"Delete insights"** deletes the cells except `insight/spend`, and the copy,
+  everyone's caught-up marks and the line marks. Otherwise an old mark would
+  hide everything rebuilt later. Spend is kept, so deleting does not reset the
+  budget. **Deleting a session** deletes its copy and marks, one statement per
+  table, beside the others in the delete path. The cells go with its store.
+  **Moving one** carries the cells. The copy is rebuilt on the new host, but the
+  line and caught-up marks do not travel, and the protocol change says so. **A
+  fork command** makes a strand in the same session, so it needs no rule until
   strands other than `main` are covered.
 
 ## 6. The read
@@ -554,7 +568,7 @@ returns:
 
 ```json
 {"insights": {
-  "status": "current|behind|working|off|budget|failed",
+  "status": "current|behind|working|off|budget|failed|not_read",
   "covers_to": {"seq": 7312, "at": 1790000000000},
   "newer_records": 14,
   "brief": {"at": 1790000000000, "through": "f114", "where": [], "agent_decisions": [],
@@ -569,10 +583,12 @@ returns:
              "basis": "result", "cites": ["<entry id>"], "state": "settled_by:f52",
              "rechecked_through": "<entry id>"}],
   "harness": {"failed_responses": 69, "continues_after_failure": 11},
-  "gaps": [], "caught_up": {"seq": 7204, "at": 1789990000000}, "older": null,
+  "gaps": [], "mark_to": 7312, "view": "b12-4410", "next": null,
+  "caught_up": {"seq": 7204, "at": 1789990000000}, "older": null,
   "cards": [{"id": "b12.3", "group": "results_and_caveats", "kind": "milestone",
              "seq": 7290, "at": 1789999000000, "age": "new|before|unmarked",
-             "source": "brief|claim|answer|quote|harness", "text": "…",
+             "source": "brief|fact|claim|answer|quote|gap|harness",
+             "text": "…",
              "refs": ["f41"]}]}}
 ```
 
@@ -581,6 +597,13 @@ the facts, claim or answer in the same reply, so a quote or check is written
 once. Its `id` is the brief's number and the line's place in it, or the id of
 its fact, claim or ask. Line marks use that id, so a mark on a brief line stays
 with the brief that was marked.
+
+**A reply is at most 60,000 encoded bytes,** the limit that 120 uses. A longer
+view comes in pages: `next` continues it, and `view` names the version that
+every page comes from. When that version has changed, the daemon refuses the
+next page, and the app starts again. Cards come first, in drawing order, each
+page with the facts, claims and answers its cards name. Then come older facts.
+Only the page that holds the last new card has `mark_to`.
 
 - **Every string from a model, a tool or a person is untrusted.** The decoder
   wraps it in `Untrusted`, as `sessions.timeline` does. Both apps draw it as
@@ -621,26 +644,28 @@ with the brief that was marked.
     extraction has stopped it can no longer grow, so the apps then say "at
     least".
   - `sessions.insight_cards` takes up to eight sessions. A row holds its own
-    `covers_to` and its cards in drawing order, and is at most 7,000 encoded
-    bytes. Claims, answers and cards shown as a quote carry their quotes. A
-    brief line does not, because opening it loads its sources. Eight rows fit a
-    60,000-byte reply. When a row does not fit, cards are left out in this
-    order, oldest first within each: cards from before the mark, then newer
+    `covers_to` and `mark_to`, and its cards in drawing order, and is at most
+    7,000 encoded bytes. Claims, answers and cards shown as a quote carry their
+    quotes. A brief line does not, because opening it loads its sources. Eight
+    rows fit a 60,000-byte reply. When a row does not fit, cards are left out in
+    this order, oldest first within each: cards from before the mark, then newer
     cards, then open problems and gaps of any age, with "May be waiting on you"
-    last. With no mark, every card counts as newer. A card is never cut in the
-    middle, and a stored quote is at most 160 characters. An ask's question and
-    its answer are each clipped to 400 characters in a row, and the card says
-    so. Any one card therefore fits. Each group says how many cards were left
+    last. With no mark, every card counts as newer. A card is never dropped for
+    its own size. In every reply, each of its texts (its line, its quote, a
+    proposal, an ask's questions together, its answers together) is clipped to
+    1,600 encoded bytes, and the card says when it was. A card has at most three
+    such texts, so any one card fits. Each group says how many cards were left
     out, and how many of those were open problems. "Show all" reads that
-    session's full view with `sessions.insights` and draws the rest in place.
+    session's pages with `sessions.insights` and draws the rest in place. The
+    session can be marked once the page with `mark_to` has been drawn.
   - The copy is written after its store commits, so it can be behind (section
     5). It is also written when a person turns insights off or deletes them, so
     the feed cannot keep showing them.
-- **`insights.caught_up`** takes up to 24 pairs of a session and the `covers_to`
-  that the page showed. Any reader of a session may set their own mark in it,
-  and no one else's. An observer's mark is a fact about that person's reading,
-  so it is allowed. Nobody else is shown it. Each session is checked on its own,
-  and the reply lists the marks that were stored.
+- **`insights.caught_up`** takes up to 24 pairs of a session and the `mark_to`
+  from the cards on screen. Any reader of a session may set their own mark in
+  it, and no one else's. An observer's mark is a fact about that person's
+  reading, so it is allowed. Nobody else is shown it. Each session is checked on
+  its own, and the reply lists the marks that were stored.
 - **What needs a person is not in these reads.** The apps get approvals, asks
   and stuck strands, and whether a session is running or stopped, from
   `sessions.activity` and `sessions.attention`. For saved sessions, they use the
@@ -650,7 +675,8 @@ with the brief that was marked.
   reads have limits that the cards must show:
   - an ask has a short head and a number of questions. For a running session,
     the apps read its options with `attention.read` once its session card is
-    loaded. Until then, for a saved session, or when that read fails, they show
+    loaded, for the first three asks in each card and then for any ask that is
+    opened. Until then, for a saved session, or when that read fails, they show
     only the head, or the saved count, and the link;
   - a failed run has no cause and no time;
   - 122 does not cover stuck strands or failed runs, so a saved session cannot
@@ -816,10 +842,11 @@ across workspaces.
   the desktop and the phone. It includes sessions with nothing new.
 - **Other sessions** share one row at the end: those with nothing new and
   nothing that needs the reader, those whose insights are off, those never read,
-  and those whose needs could not be checked. Each says which it is and opens in
-  place. A session that insights do not cover is never shown as "nothing new",
-  unless it needs the reader. It then gets its own card, with that and the
-  reason it has no insights.
+  and those with nothing new whose needs could not be checked. A session with
+  new cards keeps its own card, which then says "Needs not checked". Each says
+  which it is and opens in place. A session that insights do not cover is never
+  shown as "nothing new", unless it needs the reader. It then gets its own card,
+  with that and the reason it has no insights.
 - **Open now is a toggle, and it is off by default at every width.** The button
   shows how many lines it has. When it is on, a strip above the cards has one
   short line for each open item, and pressing a line opens its full card. It has
@@ -834,11 +861,10 @@ across workspaces.
   that needs the reader.** Their cards are first whether it is on or off.
 - **"Mark all caught up"** explains what it covers before it is confirmed, and
   lists each session's point. It covers every session in the feed, including
-  those that a filter hides. It skips a session and says why when its cards have
-  not been read yet, when its row left out any new cards that have not been
-  shown since, or when it has no brief. Each session card shows its own last
-  time. The page shows one time only when every session has the same one.
-  Otherwise it says "New since you last caught up".
+  those that a filter hides. It covers only the sessions whose cards have been
+  drawn with a `mark_to`. It lists the others with the reason. Each session card
+  shows its own last time. The page shows one time only when every session has
+  the same one. Otherwise it says "New since you last caught up".
 - **The page loads heads first,** then cards for the first eight sessions. It
   loads more in groups of eight as the reader scrolls, and says how many
   sessions are left. A reply that arrives late updates its own session card and
