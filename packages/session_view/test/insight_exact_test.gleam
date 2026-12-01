@@ -444,6 +444,46 @@ pub fn no_form_of_a_value_survives_at_any_offset_test() {
   })
 }
 
+// The same, for a value inside base64 text at every alignment, and with the
+// text ending after it, padded or not.
+pub fn no_fixed_character_of_a_base64_form_survives_test() {
+  let config =
+    qcheck.default_config()
+    |> qcheck.with_test_count(300)
+    |> qcheck.with_seed(qcheck.seed(seed + 1))
+  let generator =
+    qcheck.tuple4(
+      qcheck.generic_list(qcheck.bounded_int(0, 200), qcheck.bounded_int(8, 40)),
+      qcheck.bounded_int(0, 2),
+      qcheck.bounded_int(0, 3),
+      qcheck.bounded_int(0, 1),
+    )
+
+  qcheck.run(config, generator, fn(drawn) {
+    let #(picks, before, after, url) = drawn
+    let value = value_from(picks)
+    let on = policy([value])
+    let pad = fn(byte, n) { bit_array.concat(list.repeat(<<byte>>, n)) }
+    let whole =
+      bit_array.concat([
+        pad(0xF0, before),
+        bit_array.from_string(value),
+        pad(0x80, after),
+      ])
+    let text = case url, after {
+      0, 0 -> bit_array.base64_encode(whole, True)
+      0, _ -> bit_array.base64_encode(whole, False)
+      _, 0 -> bit_array.base64_url_encode(whole, True)
+      _, _ -> bit_array.base64_url_encode(whole, False)
+    }
+    let output = output_of(on, filler, text, filler)
+
+    list.each(forms(value), fn(piece) {
+      assert !leaks(output, piece)
+    })
+  })
+}
+
 // The same, for a value inside base64 text, with every combination and none
 // drawn at random: the three alignments, the four numbers of bytes after the
 // value, padded and unpadded, both alphabets, and values from 8 to 13 bytes,
