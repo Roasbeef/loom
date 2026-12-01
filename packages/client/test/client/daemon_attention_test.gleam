@@ -31,6 +31,7 @@ import core/json.{type JsonValue}
 import core/register
 import core/tx
 import gleam/bit_array
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -44,6 +45,7 @@ import runtime/writer
 import session_view/operator as session_operator
 import storage/access
 import storage/catalogue
+import storage/sql
 import support/internal/ffi_ws
 import tools/agent
 import tools/attention as tool_attention
@@ -1634,6 +1636,96 @@ pub fn saved_counts_are_read_for_the_sessions_a_credential_holds_test() {
       )
       == json.Array([])
     let _ = ffi_ws.tcp_close(by_socket)
+    assert catalogue.close(store) == Ok(Nil)
+  })
+}
+
+pub fn a_moved_session_has_no_saved_counts_over_the_control_socket_test() {
+  with_rig(fn(registry, port, credential, epoch, rig, _principal) {
+    manager.record_attention(
+      registry,
+      rig.session,
+      catalogue.AttentionSummary(
+        pending_approvals: 0,
+        open_asks: 1,
+        open_finds: 0,
+        oldest_open_at: None,
+        updated_at: 50,
+      ),
+    )
+    let moving_summary =
+      catalogue.AttentionSummary(
+        pending_approvals: 1,
+        open_asks: 0,
+        open_finds: 2,
+        oldest_open_at: Some(30),
+        updated_at: 40,
+      )
+    manager.record_attention(registry, rig.saved, moving_summary)
+    let #(socket, _) = connect(port, credential, "/v2/control")
+    let _hello = frame(socket, within_ms: 1000)
+    let resident_row =
+      json.Object([
+        #("session_id", json.String(rig.session)),
+        #("pending_approvals", json.Int(0)),
+        #("open_asks", json.Int(1)),
+        #("open_finds", json.Int(0)),
+        #("updated_at", json.Int(50)),
+      ])
+    let saved_row =
+      json.Object([
+        #("session_id", json.String(rig.saved)),
+        #("pending_approvals", json.Int(1)),
+        #("open_asks", json.Int(0)),
+        #("open_finds", json.Int(2)),
+        #("oldest_open_at", json.Int(30)),
+        #("updated_at", json.Int(40)),
+      ])
+
+    // The owner holds both sessions, and both have counts to read.
+    assert body(
+        saved_request(socket, 1, [rig.session, rig.saved], epoch),
+        "saved",
+      )
+      == json.Array([resident_row, saved_row])
+
+    // The second session then moves away. The move goes through a connection
+    // of its own to the catalogue file, as the second test connection above
+    // does, and a row an older catalogue left behind is written after it.
+    let assert Ok(store) = catalogue.open(rig.state_root <> "/catalogue.db")
+      as "the catalogue opens"
+    let assert Ok(_) =
+      catalogue.begin_move(store, rig.saved, op: "move-1", to: "laptop")
+    let assert Ok(catalogue.Moved(..)) =
+      catalogue.finish_move(store, rig.saved, op: "move-1")
+    let #(insert, params) =
+      sql.set_session_attention(rig.saved, 9, 0, 0, None, 9)
+    let assert Ok(_) =
+      catalogue.query(store, #(insert, params, decode.success(Nil)))
+
+    // The owner still holds the tombstone, and its counts are not returned,
+    // however it is asked. The other session's still are.
+    assert body(
+        saved_request(socket, 2, [rig.session, rig.saved], epoch),
+        "saved",
+      )
+      == json.Array([resident_row])
+    assert body(
+        saved_request(socket, 3, [rig.saved, rig.session], epoch),
+        "saved",
+      )
+      == json.Array([resident_row])
+    assert body(saved_request(socket, 4, [rig.saved], epoch), "saved")
+      == json.Array([])
+
+    // A report the registry had queued before the move finished adds nothing.
+    manager.record_attention(registry, rig.saved, moving_summary)
+    assert body(
+        saved_request(socket, 5, [rig.session, rig.saved], epoch),
+        "saved",
+      )
+      == json.Array([resident_row])
+    let _ = ffi_ws.tcp_close(socket)
     assert catalogue.close(store) == Ok(Nil)
   })
 }

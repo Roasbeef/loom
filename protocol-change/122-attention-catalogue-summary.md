@@ -275,3 +275,168 @@ daemon.
 
 None are open. The owner accepted autonomous protocol changes for this build on
 2026-11-17.
+
+## Addendum, 2026-12-01: the row follows the session's custody
+
+### Problem
+
+The row is a cache of records that this catalogue's daemon serves. Three paths
+left it describing a session this machine does not serve.
+
+- `finish_move` deleted the session's insights when it gave the session away
+  and left its attention row. The machine that handed a session over kept
+  counts for it.
+- `record_attention` wrote whatever custody the session had. The registry
+  handles each report as a cast, so one it had queued before the move finished
+  could write the row again afterwards.
+- `import_in_transaction` deleted insights when a session arrived or came back
+  and kept an old row.
+
+`sessions.saved_attention` answers for every session the credential holds, and
+the owner holds a tombstone as it holds any session, so a control client that
+named a moved session's id read its old counts. The home page does not ask
+for one, because its listing leaves out moved sessions.
+
+### Decision
+
+The row's lifetime now follows custody, by the rule `storage/insights` already
+applies to the saved copy.
+
+- `finish_move` deletes the attention row in the transaction that writes
+  `Moved`. Both arms of `import_in_transaction` that delete insights (a session
+  arriving as new and one coming back) delete it too, so a session starts on a
+  machine with no counts left from an earlier life there. `abort_move` and a
+  repeated import of the same op remove nothing, so a cancelled move keeps its
+  row.
+- `record_attention` reads the custody inside the immediate transaction that
+  holds the write, and does nothing for `Moved`. A move therefore cannot finish
+  between the check and the write. `Resident`, `Moving` and `Imported` still
+  write: a move can be cancelled, so a moving session keeps its row current.
+- The answer is still `Ok(Nil)` when a write is refused for custody. The
+  registry ignores the result, and a typed outcome such as the insights
+  `MovedAway` would add a branch to a caller that can do nothing with it. A real
+  database error, including the foreign key refusing an unregistered session,
+  is still an error.
+- `attention` (and so `attention_for`) read a `Moved` session as having no row.
+  Catalogues written before this change can hold such rows, and `finish_move`
+  never runs again for a session that has already moved, so clearing on write
+  could not reach them. Hiding them on read costs one more statement for each
+  id that has a row and needs no schema version. The rows stay in the file
+  until the session is imported again, which clears them. They are not removed
+  by a delete, because `delete` refuses a `Moving` or `Moved` session with
+  `Conflict` (`catalogue.delete`, the custody read and the `case` that follows
+  it), so a moved session cannot be deleted. A one-time cleanup would need a
+  new catalogue version, which cannot be undone, so it was not made and is left
+  to the owner (below).
+- A move row that breaks its grammar fails `attention` for that session, as it
+  fails `custody`. `attention_for` leaves out only that session and answers the
+  rest of the page, as Home's custody list does, and never returns its counts,
+  because it might have moved. The two reads share one helper
+  (`stored_attention`) that returns the row read and the custody read apart, so
+  the two cases are told apart by which read failed and not by the error's text:
+  only an `Invalid` from the custody read is excused. A database error from
+  either read, or counts the decoder refuses, still fails the whole call. The
+  cost per session is unchanged: one statement for the row and, when there is a
+  row, one for the move row.
+- Both deletes (in `finish_move` and the imports) and the check on write stay,
+  although hiding on read already answers correctly. Without the deletes the old
+  rows would stay in the file after a move, and without the check on write a
+  late report could bring a row back after the delete.
+
+### What was considered
+
+A second filter on `home_saved_attention` would repeat the rule in the client.
+The catalogue read is the one both the home page and the control command use, so
+the rule sits there. A typed `record_attention` outcome was rejected for the
+reason above.
+
+A write from the old runtime that arrives after the session has moved away and
+come back would put stale counts on the returned session, because the custody
+is then `Imported` and `record_attention` writes. The reason one should not
+arrive is that every sender of `RecordAttention` belongs to the session's own
+runtime, and that runtime has stopped completely before the session is exported.
+An earlier version of this section argued from first-in, first-out delivery and
+from a move needing two network exchanges. That argument is withdrawn: Erlang
+orders signals only between one sender and one receiver, so two different
+senders to the registry have no order.
+
+What the code shows (paths under `packages/client/src/client`):
+
+- The only message is `manager.RecordAttention` (`daemon/manager.gleam:602`),
+  sent by `manager.record_attention` (`:1797-1803`) and handled at `:3781-3783`.
+  Its one caller is the closure `main.gleam:3764-3766`, handed to
+  `attention.reporter` (`attention.gleam:146-160`).
+- The report is called from: the attention tools (`attention.gleam:353`, through
+  `Wiring.report`, `serve.gleam:4197-4201`); the Agency actor
+  (`agency.gleam:715-721`, `peer_mail.handle_reporting`); the hub
+  (`gateway.gleam:2470`, `8194`, `8316`, `8720`); the escalate actor
+  (`escalate.gleam:910`, wired at `serve.gleam:4247`); and once at open
+  (`serve.gleam:5276`, in the builder).
+- The hub, Agency and escalate actor are children of `services_tree`
+  (`serve.gleam:5383-5410`, `5527`), which publishes itself as
+  `custody.Services` (`serve.gleam:5867`). The tool calls run under the runtime
+  and `tool_holder`, published as `custody.Runtime` (`serve.gleam:5221`) and
+  `custody.ToolConfig` (`serve.gleam:5155`). Custody stops the parts in the order
+  of `instance_owner.Part` (`instance_owner.gleam:30-67`), and a normal exit of
+  its owner proves that every published cleanup succeeded
+  (`instance_owner.gleam:13-14`).
+- `begin_move_now` commits `Moving` and calls `stop_slot`
+  (`manager.gleam:4922-4966`, `7367-7379`), which only cancels the host and marks
+  the slot `Closing`. `retired` deletes the slot only on that normal exit
+  (`manager.gleam:7603-7625`); any other exit leaves it `Blocked`. The mover's
+  `stopped` polls `manager.get` until the status is `Saved`, which means no slot,
+  and a blocked slot stalls the move (`session_mover.gleam:626-657`). Only after
+  that do `settled_children`, `closed` and `cut` (`sqlite.export_closed`) run
+  (`session_mover.gleam:519-530`, `679`, `792`, `902`).
+
+What the code does not show, and this document therefore assumes:
+
+- That the registry handles a report the old runtime sent before it handles the
+  owner's `Down`. A report sent by a runtime process before the drain finished
+  happens before the owner's exit, but the registry receives the two from
+  different senders, and Erlang does not order them. A report that lands before
+  `finish_move` is harmless, since the session is `Moving` and `finish_move`
+  deletes the row. The case that matters is a report handled after the session has
+  come back.
+- Which process runs a code-mode capability callback that reaches the attention
+  tools from a satellite after `Services` has stopped. The satellite is a jailed
+  helper, stopped after `Services` (`Helpers` ranks later), and code mode starts
+  unlinked processes (`packages/codemode/src/codemode/launch.gleam:294`, `319`,
+  `674`, `882`; `satellite.gleam:1556`). I could not show that one of them
+  cannot call the report once the runtime is gone.
+
+If a report did arrive late, the returned session would show the old counts until
+the next change to its records or the next time it is opened, which rewrites the
+row from the records (this document, the reconcile rule). A saved session that
+nobody opens would keep them. No fix is built, since neither step above has a
+known path.
+
+### Cost
+
+One statement more (the delete) for a finishing move or an import, one more
+(the custody read) for a read of an existing row, and one more for each write. The write's transaction is
+`BEGIN IMMEDIATE`, as every other catalogue write is. The schema, its version
+and the wire are unchanged.
+
+### Verification
+
+`storage/test/storage/attention_custody_test` states the rule by example, with
+two connections on one file in both orders and with a writer looping while
+another connection finishes the move, and against a model of generated
+histories of writes, moves, cancels, imports and deletes at three fixed seeds.
+One test holds a writer at the write lock while a second connection finishes the
+move, which is the test that fails if the custody is read before the lock. A
+census over the same generated runs counts each kind of command and looks for
+the history of a write, a move, a late write while away, an import back and a
+saved write. The first generator did not reach it, so part of the draws now
+looks at what the model says each slot is ready for, and the census finds the
+history. Further tests build a catalogue with a session whose move row is
+damaged and check `attention_for`. No test checks that rule through the
+registry. `client/test/client/daemon_manager_test` checks through the registry that a
+moved session shows no saved attention and that a late report does not restore
+it.
+
+### Decisions for the owner
+
+Whether to remove rows already left for moved sessions with a one-time cleanup
+in a new catalogue version. Until then they are stored and never shown.

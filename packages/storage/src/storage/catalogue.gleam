@@ -1575,10 +1575,11 @@ pub fn finish_move(
           sql.finish_session_move(id, op),
         ))
 
-        // The copy and the marks describe a session this catalogue served.
-        // Once it has given the session away they would keep showing insights
-        // that the receiving daemon now owns and rebuilds.
-        use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
+        // The copy, the marks and the attention row describe a session this
+        // catalogue served. Once it has given the session away they would keep
+        // showing insights and counts that the receiving daemon now owns and
+        // rebuilds, and `record_attention` refuses a late write from here on.
+        use Nil <- result.try(delete_served_rows_in_transaction(catalogue, id))
         use Nil <- result.try(statement(
           catalogue,
           sql.increment_catalogue_revision(),
@@ -1783,7 +1784,7 @@ pub fn import_in_transaction(
   // Validate state transitions when importing an incoming session.
   case current {
     Resident -> {
-      use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
+      use Nil <- result.try(delete_served_rows_in_transaction(catalogue, id))
       use Nil <- result.try(insert_move(catalogue, id, op, from, "imported"))
       Ok(Imported(op:, from:))
     }
@@ -1793,11 +1794,12 @@ pub fn import_in_transaction(
       use Nil <- result.try(statement(catalogue, sql.delete_session_move(id)))
 
       // Nothing the session showed before it left may come back with it.
-      // `finish_move` removed the rows and the copy writers refuse a moved
-      // session, so none should exist; clearing them again means that a row
-      // that got in some other way is not inherited either. The receiving
-      // daemon rebuilds the copy when it opens the session.
-      use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
+      // `finish_move` removed the rows and the copy and attention writers
+      // refuse a moved session, so none should exist; clearing them again
+      // means that a row that got in some other way is not inherited either.
+      // The receiving daemon rebuilds the copy and the counts when it opens
+      // the session.
+      use Nil <- result.try(delete_served_rows_in_transaction(catalogue, id))
 
       // The owner may have archived the stub while the session was away. The
       // session is back and serves here again, so it must not return hidden.
@@ -4460,6 +4462,13 @@ pub type AttentionSummary {
 /// constraints and surfaces as `Database`. An identity with no registration
 /// is refused by the foreign key.
 ///
+/// A session that has moved to another orchestrator takes no write: the call
+/// answers `Ok(Nil)` and stores nothing, because the row describes records
+/// this catalogue's daemon no longer serves, and the registry may have queued
+/// this write before the move finished. A session that is moving still takes
+/// writes, since an abort returns it. The custody is read in the same
+/// immediate transaction as the write, so a move cannot finish in between.
+///
 /// ## Examples
 ///
 /// ```gleam
@@ -4470,22 +4479,35 @@ pub fn record_attention(
   id: String,
   summary: AttentionSummary,
 ) -> Result(Nil, Error) {
-  statement(
-    catalogue,
-    sql.set_session_attention(
-      session_id: id,
-      pending_approvals: summary.pending_approvals,
-      open_asks: summary.open_asks,
-      open_finds: summary.open_finds,
-      oldest_open_at: summary.oldest_open_at,
-      updated_at: summary.updated_at,
-    ),
-  )
+  transaction(catalogue.connection, fn() {
+    use current <- result.try(stored_custody(catalogue, id))
+
+    // Only a session this catalogue gave away is refused. An identity with no
+    // registration reads as resident here and meets the foreign key below.
+    case current {
+      Moved(..) -> Ok(Nil)
+      Resident | Moving(..) | Imported(..) ->
+        statement(
+          catalogue,
+          sql.set_session_attention(
+            session_id: id,
+            pending_approvals: summary.pending_approvals,
+            open_asks: summary.open_asks,
+            open_finds: summary.open_finds,
+            oldest_open_at: summary.oldest_open_at,
+            updated_at: summary.updated_at,
+          ),
+        )
+    }
+  })
 }
 
 /// Reads the attention row for `id`, or `None` when the session's summary has
 /// never been made. A row of zeros is `Some`: it says the records were read
-/// and nothing was open, which absence does not.
+/// and nothing was open, which absence does not. A session that has moved to
+/// another orchestrator has no summary here, whatever an older catalogue left
+/// in its row. A move row that breaks its grammar fails the read, as it does
+/// for `custody`.
 ///
 /// ## Examples
 ///
@@ -4496,6 +4518,39 @@ pub fn attention(
   catalogue: Catalogue,
   id: String,
 ) -> Result(Option(AttentionSummary), Error) {
+  use found <- result.try(stored_attention(catalogue, id))
+
+  // `finish_move` removes the row and `record_attention` refuses a moved
+  // session, so a row for one can only be left from before they did. It
+  // describes records this catalogue's daemon no longer serves, so it reads as
+  // absent. A damaged move row fails the read, as it does for `custody`.
+  case found {
+    None -> Ok(None)
+    Some(#(summary, custody_read)) -> {
+      use current <- result.map(custody_read)
+
+      // Only a session this catalogue still serves shows its counts.
+      case current {
+        Moved(..) -> None
+        Resident | Moving(..) | Imported(..) -> Some(summary)
+      }
+    }
+  }
+}
+
+/// Reads the attention row for `id` and, only when there is one, the custody of
+/// the session, and returns the custody read apart from the row read.
+///
+/// The two reads fail differently. A row that cannot be read (a database error,
+/// counts the decoder refuses, a duplicate) fails the call. A custody read that
+/// fails is handed back inside the answer, so `attention` can fail on it and
+/// `attention_for` can tell a damaged move row from every other failure by
+/// where the error came from and not by what it says. Both cost the one
+/// statement for the row and, when it exists, the one for the move row.
+fn stored_attention(
+  catalogue: Catalogue,
+  id: String,
+) -> Result(Option(#(AttentionSummary, Result(Custody, Error))), Error) {
   use rows <- result.try(query(catalogue, sql.session_attention(id)))
 
   // No row is a summary never made. One row is the answer, and a second would
@@ -4504,12 +4559,15 @@ pub fn attention(
     [] -> Ok(None)
     [row] ->
       Ok(
-        Some(AttentionSummary(
-          pending_approvals: row.pending_approvals,
-          open_asks: row.open_asks,
-          open_finds: row.open_finds,
-          oldest_open_at: row.oldest_open_at,
-          updated_at: row.updated_at,
+        Some(#(
+          AttentionSummary(
+            pending_approvals: row.pending_approvals,
+            open_asks: row.open_asks,
+            open_finds: row.open_finds,
+            oldest_open_at: row.oldest_open_at,
+            updated_at: row.updated_at,
+          ),
+          stored_custody(catalogue, id),
         )),
       )
     [_, _, ..] -> Error(Invalid("duplicate session attention"))
@@ -4523,6 +4581,12 @@ pub fn attention(
 /// identities. A member's caller filters `ids` to the sessions the member
 /// holds before this runs, so the read never widens what it may learn.
 ///
+/// A session that has moved away is left out, as `attention` reads it as
+/// having no row. So is a session whose move row breaks its grammar, because it
+/// might have moved, and the rest of the page is still answered, as Home's
+/// custody list does. `attention` for that session still fails. Any other
+/// failure, a database error or counts that do not decode, fails the whole call.
+///
 /// ## Examples
 ///
 /// ```gleam
@@ -4533,16 +4597,40 @@ pub fn attention_for(
   ids: List(String),
 ) -> Result(List(#(String, AttentionSummary)), Error) {
   list.try_fold(ids, [], fn(found, id) {
-    use row <- result.try(attention(catalogue, id))
+    use row <- result.try(stored_attention(catalogue, id))
 
     // A session with a row is kept, and one without is left out rather than
     // given zeros, so absence stays distinct from "nothing was open".
     case row {
-      Some(summary) -> Ok([#(id, summary), ..found])
       None -> Ok(found)
+      Some(#(summary, custody_read)) ->
+        case custody_read {
+          Ok(Resident) | Ok(Moving(..)) | Ok(Imported(..)) ->
+            Ok([#(id, summary), ..found])
+          Ok(Moved(..)) -> Ok(found)
+
+          // A move row that breaks its grammar leaves its session out and
+          // nothing more, as `custodies` does for Home's list: the session
+          // might have moved, so its counts are not shown, and the others on
+          // the page are. Only this custody read is excused. A failed row
+          // read above, and any other failure of this one, still fails.
+          Error(Invalid(_)) -> Ok(found)
+          Error(error) -> Error(error)
+        }
     }
   })
   |> result.map(list.reverse)
+}
+
+/// Removes what a catalogue caches about a session it serves, other than its
+/// registration: the insights rows and the attention row. A move finishing and
+/// an import both start the session's served state from nothing.
+fn delete_served_rows_in_transaction(
+  catalogue: Catalogue,
+  id: String,
+) -> Result(Nil, Error) {
+  use Nil <- result.try(delete_insights_in_transaction(catalogue, id))
+  statement(catalogue, sql.delete_session_attention(id))
 }
 
 /// Removes a session's insights rows: every reader's line marks, every
