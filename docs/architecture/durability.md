@@ -397,13 +397,21 @@ and decoding in the reader, outside the registry's turn. Its rules:
   generation and removes every reader's marks together.
 - A value the table would refuse (a model name outside 1 to 128 bytes, a
   generation outside 0 to 2,147,483,647, a negative sequence, a card id outside
-  1 to 64 bytes) is named and refused before any SQL, so a bad copy cannot leave
-  the old row looking current without the machine knowing. The machine answers
-  `Invalid` by writing a copy with status `failed`.
+  1 to 64 bytes, an integer that does not fit 64 bits) is named and refused
+  before any SQL. The copy write is fire-and-forget, so the machine cannot be
+  the one to replace a bad copy: for a bad value other than the generation or
+  lineage, the same call writes a valid copy of status `failed` at the same
+  point, through the same guard and custody check, in one transaction, so the
+  old row cannot go on looking current. A bad generation or lineage has no point
+  to write at and is only logged.
+- Each copy row has a nonce made when it is inserted. The view token is
+  `generation.lineage.revision.nonce`, so a row that is removed (a deleted
+  session, or one moved away and back) and written again cannot be mistaken for
+  the copy a reader held a page of, though its numbers repeat.
 - A caught-up mark stores the time of the record at its sequence: the copy's own
   time when the sequence is the one the copy covers, the old mark's time when
-  its sequence is kept, and otherwise the time the reply gave. It is never a
-  clock reading.
+  its sequence is kept, and otherwise the time the reply gave, but no later than
+  the copy's time for its newest covered record. It is never a clock reading.
 - Reads take a `session_id` and a `reader_id` and read exactly that reader's
   rows. The module checks no access: the caller decides who may see a session,
   as everywhere in the catalogue, and does it before it reads.
