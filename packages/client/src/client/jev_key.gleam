@@ -25,12 +25,14 @@
 ////
 //// ## Flow
 ////
-//// `start` → `ask`
+//// `start` → `handle` → `ask`
 ////
 //// 1. `start` runs the holder with a resolver and nothing resolved.
-//// 2. `ask` sends a question and waits up to a bound for the answer. The first
-////    question runs the resolver. A question that is not answered in time is
-////    answered "no key" for that caller only, and the holder goes on.
+//// 2. `handle` answers each question inside the holder. The first one runs the
+////    resolver and keeps what it found.
+//// 3. `ask` sends a question and waits up to a bound for the answer. A question
+////    that is not answered in time is answered "no key" for that caller only,
+////    and the holder goes on.
 
 import gleam/erlang/process.{type Subject}
 import gleam/option.{type Option, None}
@@ -92,6 +94,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
     Unread(resolve:) -> resolve()
     Read(key:) -> key
   }
+
   process.send(reply, resolved)
   actor.continue(Read(resolved))
 }

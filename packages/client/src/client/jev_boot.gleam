@@ -176,6 +176,8 @@ pub fn boot(
   let demand = demand_of(projects)
   let base = seams.client(settings.timeout_ms)
   let held = jev_key.start(fn() { found(settings, entries, seams, logger) })
+
+  // A holder that did not start leaves the client without a key.
   let keyed = case held {
     Ok(holder) -> transport.keyed_by(base, holder, key_wait_ms)
     Error(_) -> base
@@ -188,6 +190,7 @@ pub fn boot(
       |> option.map(fn(reveal) { reveal() })
     _, _ -> None
   }
+
   let naming = naming_of(settings.model)
 
   #(
@@ -242,6 +245,7 @@ fn found(
       []
     }
   }
+
   let #(found, failure) = resolve_key(settings, rows, seams)
 
   // The failed command is named, with its exit status and never its output.
