@@ -408,9 +408,9 @@ pub fn marking_changes_the_pages_state_and_sends_nothing_test() {
     )
 
   assert event == None
-  assert state.marks
-    == insights.initial().marks
-    |> insights.with_mark(gateway_f60, Some(insights_feed.Noise))
+  assert insights.mark_of(state, gateway_f60, None) == Some(insights_feed.Noise)
+  assert state.open_card == None
+  assert state.confirm == insights.NotAsking
 }
 
 pub fn pressing_the_same_mark_again_clears_it_test() {
