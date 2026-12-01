@@ -1560,6 +1560,25 @@ final names may differ, so these are behaviours):
 C5 and C6 are done on the cards branch. `input.Row.place` takes the position rule
 of section 6 for every open row, not only a reopened one.
 
+C1 to C4 and C7 are built in `session_view/insight` and no daemon code uses them yet:
+
+- C1: `mark.Mark(seq, brief)`, and `mark.is_new_by_position` and `mark.is_new_line`,
+  the only two functions that ask whether a card is new. `card.age` is the one place
+  that turns a reader's state and a way of asking into an age.
+- C2: `input.Line.since` (from `brief.line_since`, set by `assemble`) and
+  `input.Written.number`. A `Row` has no field for either.
+- C3: `mark.Place` is `NoMark`, `Rewound` or `Marked(mark)`; the first two age every
+  card `unmarked` and give no count.
+- C4: `card.mark_to(view, at_risk, delivered, page)` with `card.Page`
+  (`LastPage` or `EarlierPage`) gives `Some(#(seq, brief))` or `None`. The caller
+  passes the at-risk cards and the references of the cards delivered, and the daemon
+  adds `at`. It is not a field of `card.Built`.
+- C7: `card.basis_of` gives the way a card is asked (`card.OnlyPosition`, or
+  `card.PositionAndSince` for a line), and `card.count_new` counts new cards from
+  those values through `card.age`, the function that `card.build` uses. The daemon
+  reads the `cards` column back as `card.Basis` values (kind `l` is a line) and calls
+  `card.count_new`.
+
 ## 12b. Pure recipient function [S2]
 
 `client/insight_recipient` (client package, pure, no I/O): `of_entry(entry) ->
