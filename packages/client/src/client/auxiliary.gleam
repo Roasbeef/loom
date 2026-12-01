@@ -4,14 +4,21 @@
 //// ## Flow
 ////
 //// `target` → `gateway_summarizer` or `capped_gateway_summarizer` →
-//// `bound_gateway_summarizer` → `record_request`
+//// `bound_gateway_summarizer` → `record_request`; a caller that needs the
+//// provider's typed error asks `typed_gateway_summarizer` and logs it
+//// through `error_label`.
 ////
 //// 1. `target` picks the identity a request dispatches to: the `Summarize`
 ////    role when the catalogue routes one, the resolved main entry otherwise.
 //// 2. `gateway_summarizer` and `capped_gateway_summarizer` turn that target
 ////    into a `Summarizer` through `bound_gateway_summarizer`, whose request
 ////    sends one prompt and awaits its terminal event.
-//// 3. A caller that kept the answer's accounting commits it with
+//// 3. `bound_gateway_summarizer` is the one copy of the request, timeout and
+////    drain logic. It returns the failure with the provider's typed error
+////    beside it (`Typed`); `gateway_summarizer` and
+////    `capped_gateway_summarizer` wrap it with `untyped`, which drops the
+////    error and keeps today's `Failure`, so no existing caller changes.
+//// 4. A caller that kept the answer's accounting commits it with
 ////    `record_request`, so the cost lands in the session ledger where the
 ////    session lives.
 ////
@@ -42,11 +49,13 @@ import core/tx.{InsertUsage, Tx}
 import core/usage_evidence
 import gleam/bool
 import gleam/erlang/process
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import provider/gateway as provider_gateway
+import provider/internal/error_code
 import provider/model.{type RequestTarget, ForResolved, ForRole}
 import provider/stream
 import session/session
@@ -77,6 +86,29 @@ pub type Failure {
     reason: String,
     /// All observations retained before the request failed.
     accounting: accounting.RequestAccounting,
+  )
+}
+
+/// A failure together with the provider's typed error, when there is one.
+///
+/// `error` is the terminal's `ProviderError`. It is `None` for a timeout and
+/// for a lost drain proof, which have none: the request was cut off locally,
+/// and what the provider billed is unknown.
+pub type Typed {
+  Typed(
+    /// The failure every caller already receives.
+    failure: Failure,
+    /// The provider's error, which carries provider text. It must never be
+    /// logged whole; `error_label` is the log form.
+    error: Option(stream.ProviderError),
+  )
+}
+
+/// The typed form of `Summarizer`: the same request, with `Typed` failures.
+pub type TypedSummarizer {
+  TypedSummarizer(
+    /// Dispatches one prompt and returns its answer or typed failure.
+    ask: fn(String) -> Result(Answer, Typed),
   )
 }
 
@@ -182,7 +214,7 @@ pub fn gateway_summarizer(
   target: RequestTarget,
   timeout_ms timeout_ms: Int,
 ) -> Summarizer {
-  bound_gateway_summarizer(gateway, target, timeout_ms, None)
+  untyped(bound_gateway_summarizer(gateway, target, timeout_ms, None))
 }
 
 /// `gateway_summarizer` with the answer capped at `max_output_tokens`, for
@@ -204,17 +236,61 @@ pub fn capped_gateway_summarizer(
   timeout_ms timeout_ms: Int,
   max_output_tokens max_output_tokens: Int,
 ) -> Summarizer {
-  bound_gateway_summarizer(gateway, target, timeout_ms, Some(max_output_tokens))
+  untyped(bound_gateway_summarizer(
+    gateway,
+    target,
+    timeout_ms,
+    Some(max_output_tokens),
+  ))
 }
 
-/// Builds a summarizer driven by a provider gateway with a timeout and token limit.
+/// The typed summarizer for a caller that classifies failures: one prompt
+/// becomes one provider request on `target`, answer capped at
+/// `max_output_tokens` when given, and a failure carries the provider's
+/// typed error. The timeout, drain and cancellation behaviour is the same
+/// code `gateway_summarizer` runs.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // auxiliary.typed_gateway_summarizer(gateway, target, timeout_ms: 30_000,
+/// //   max_output_tokens: option.Some(4096))
+/// ```
+///
+pub fn typed_gateway_summarizer(
+  gateway: provider_gateway.Gateway,
+  target: RequestTarget,
+  timeout_ms timeout_ms: Int,
+  max_output_tokens max_output_tokens: Option(Int),
+) -> TypedSummarizer {
+  bound_gateway_summarizer(gateway, target, timeout_ms, max_output_tokens)
+}
+
+/// Drops the typed error, leaving the `Failure` every existing caller reads.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // auxiliary.untyped(typed).ask("prompt") returns Error(Failure(..))
+/// ```
+///
+pub fn untyped(typed: TypedSummarizer) -> Summarizer {
+  let ask = typed.ask
+  Summarizer(ask: fn(prompt) {
+    ask(prompt)
+    |> result.map_error(fn(failed) { failed.failure })
+  })
+}
+
+/// Builds a summarizer driven by a provider gateway with a timeout and token
+/// limit. This is the only copy of the request, timeout and drain logic.
 fn bound_gateway_summarizer(
   gateway: provider_gateway.Gateway,
   target: RequestTarget,
   timeout_ms: Int,
   max_output_tokens: Option(Int),
-) -> Summarizer {
-  Summarizer(ask: fn(prompt) {
+) -> TypedSummarizer {
+  TypedSummarizer(ask: fn(prompt) {
     let stream.PreparedStream(handle:, begin:) =
       provider_gateway.prepare(
         gateway,
@@ -243,13 +319,13 @@ fn bound_gateway_summarizer(
         // private until the old provider subtree is gone.
         case stream.await_drain_forever(drain_witness) {
           stream.Drained ->
-            Error(Failure(
+            Error(untyped_failure(
               "the model did not answer inside the timeout",
               timeout_accounting(handle),
             ))
           stream.TimedOut | stream.ProofLost -> {
             process.kill(process.self())
-            Error(Failure(
+            Error(untyped_failure(
               "the provider owner exited without proving drain",
               unknown_accounting(),
             ))
@@ -258,11 +334,14 @@ fn bound_gateway_summarizer(
       }
       Ok(#(_deltas, stream.Failed(error:, accounting: report))) -> {
         stream.release_drain(drain_witness)
-        Error(Failure(stream.describe_error(error), report))
+        Error(Typed(
+          failure: Failure(stream.describe_error(error), report),
+          error: Some(error),
+        ))
       }
       Ok(#(_deltas, stream.Delta(..))) -> {
         stream.release_drain(drain_witness)
-        Error(Failure(
+        Error(untyped_failure(
           "the stream ended on a delta, which cannot happen",
           unknown_accounting(),
         ))
@@ -279,6 +358,81 @@ fn bound_gateway_summarizer(
       }
     }
   })
+}
+
+/// A failure the provider authored no error for.
+fn untyped_failure(
+  reason: String,
+  report: accounting.RequestAccounting,
+) -> Typed {
+  Typed(failure: Failure(reason, report), error: None)
+}
+
+/// The closed, log-safe description of a typed failure: a fixed kind, the
+/// HTTP status number, the provider's error type only when it is in the fixed
+/// vocabulary of `error_code` (otherwise `other`), and the retry advice.
+///
+/// It never contains the error's `message`, which is provider text that can
+/// reflect the request, and never a printed `ProviderError`. A request cut
+/// off locally (a timeout, a lost drain proof) has no error and is `local`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert auxiliary.error_label(option.None) == "kind=local"
+/// ```
+///
+pub fn error_label(error: Option(stream.ProviderError)) -> String {
+  case error {
+    None -> "kind=local"
+    Some(found) -> provider_label(found)
+  }
+}
+
+/// The label of one provider error, looking through its context envelope.
+fn provider_label(error: stream.ProviderError) -> String {
+  case error {
+    stream.WithContext(inner, _) -> provider_label(inner)
+    stream.HttpError(status:, api_error_type:, message: _, retry_after_ms:) ->
+      "kind=http status="
+      <> int.to_string(status)
+      <> " type="
+      <> closed_type(api_error_type)
+      <> " retry_after_ms="
+      <> advice(retry_after_ms)
+    stream.StreamError(api_error_type:, message: _, retry_after_ms:) ->
+      "kind=stream type="
+      <> closed_type(api_error_type)
+      <> " retry_after_ms="
+      <> advice(retry_after_ms)
+    stream.ProviderCancelled -> "kind=cancelled"
+    stream.CancellationUnconfirmed -> "kind=cancellation_unconfirmed"
+    stream.DrainProofLost -> "kind=drain_proof_lost"
+    stream.TransportFailed(reason: _) -> "kind=transport"
+    stream.StreamDisconnected(context: _) -> "kind=disconnected"
+    stream.MalformedStream(report: _) -> "kind=malformed"
+    stream.RecoverableStreamCorruption(report: _) -> "kind=recoverable"
+    stream.UnmappedStopReason(raw: _) -> "kind=unmapped_stop"
+    stream.NoIdentity(role: _) -> "kind=no_identity"
+    stream.UnknownProvider(provider: _) -> "kind=unknown_provider"
+    stream.NoSecret(provider: _, secret_name: _) -> "kind=no_secret"
+  }
+}
+
+/// An error type from the fixed vocabulary, or `other`.
+fn closed_type(code: String) -> String {
+  case error_code.is_permanent(code) {
+    True -> code
+    False -> "other"
+  }
+}
+
+/// Retry advice as a number of milliseconds, or `none`.
+fn advice(retry_after_ms: Option(Int)) -> String {
+  case retry_after_ms {
+    Some(ms) -> int.to_string(ms)
+    None -> "none"
+  }
 }
 
 /// Recovers request accounting from a terminal stream handle or defaults to unknown.
