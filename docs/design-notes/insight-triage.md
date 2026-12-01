@@ -1,6 +1,12 @@
 # Insight triage: a cheap model that labels what the inbox lifts
 
-Status: proposal, 2026-11-23. Not a commitment. Questions 1 to 7 in section 11
+Status: **replaced on 2026-11-30 by [session-insights.md](session-insights.md).**
+It was a proposal, and no product code was built from it. Slice 0's developer
+script exists, and the owner never marked its label sheet. The sheet's 240 rows
+are 152 failures and 88 sub-agent results, so no order of them can show a
+decision, a milestone or a caveat. The rest of this note is kept as a record.
+
+Original status: proposal, 2026-11-23. Not a commitment. Questions 1 to 7 in section 11
 have provisional answers from an advisor, which the owner may override; question
 8 is the owner's.
 

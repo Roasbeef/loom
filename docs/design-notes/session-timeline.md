@@ -1,6 +1,13 @@
 # Session timeline: milestones of a run, so the owner need not read the backlog
 
-Status: proposal, 2026-11-24, revised after a review. Not a commitment. It
+Status: slices 0 and 1 are built (sections 10 and 11). **On 2026-11-30
+[session-insights.md](session-insights.md) replaced slice 3 (the model-written
+titles and their table), slice 4's storage for them, and slice 7 (Jev).** The
+cards and their reads stay. Slices 2, 5 and 6 (the write-set split, the session
+page and Watch all, and the desktop port) are not built and stay open, without
+the titles. The note's other text is kept as a record.
+
+Original status: proposal, 2026-11-24, revised after a review. Not a commitment. It
 writes no code and no protocol change; section 5 outlines the one the build
 needs. The owner has ruled on three questions (section 9).
 

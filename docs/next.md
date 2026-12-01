@@ -26,6 +26,41 @@ and corruption faults. It records the measured latency and heap words,
 including the gap between a 114-fold query reduction and a 1.86-fold speedup
 for a complete 1,024-cell cut.
 
+## Session insights: the owner's priority (2026-11-30)
+
+The owner wants to catch up on a session without rereading it, in the web view
+and the desktop app together. This work was lost once. It was split between
+insight triage, the session timeline and the Jev tracker (#1420), and this file
+never mentioned the timeline. **Keep this section until insights ship.**
+
+- **Design:** `design-notes/session-insights.md`, with a mockup of both apps.
+  Status: proposal. It replaces insight triage, the timeline's model-written
+  titles, and item 5 of #1420. Nothing in the product is built yet.
+- **Why this shape:** a trial on 2026-11-30. On two sessions kept out of its
+  tuning, saved facts that are never edited plus a final brief fully covered 15
+  of 23 must-know facts. The earlier version, at a similar length, covered 7. It
+  is a small trial with a model judge that missed two misleading lines. Section
+  2 of the note has the limits, and section 10 has the test that must pass
+  before insights are on by default.
+- **The main risk** is crediting a person with an agent's choice. Each claim
+  about a person is its own record with the message's quote. Code checks the
+  origin and the quote, and the brief cannot reword it.
+- **Jev** checks one claim against one message. It is opt-in, runs in shadow
+  first, and can only add a "check this" mark. It does not choose what to reread
+  or close anything.
+
+**Next, in order.** Review and merge the shared Jev client (`jev/shared-client`,
+#1420 items 1 to 4). Build slice 1 (pure code) and slice 0 (port the trial, then
+test it) side by side. Then build the daemon (slice 2, with its protocol
+change), and the Insights tab on both apps together (slice 3). Section 12 lists
+what the owner decides.
+
+**A related bug.** loom-desktop's transcript can still go blank during a long
+live session. Its PR #11 did not fix that. A branch there,
+`fix/transcript-blank-tail`, is for reproducing it before any fix, and has not
+produced a result yet. Insights would not hide this bug: opening a source leads
+to the transcript.
+
 ## The web view and the desktop app: the 2026-11-24 batch
 
 This batch took items 1 to 3 and 6 of the November 23 list below, and step 1 of
@@ -102,7 +137,9 @@ both branches, at the Stop Session step; it is a timing flake in that scenario.
    `PATH`, `loom project retry setup` returning `not_found`.
 3. The fidelity pass against `design-notes/attention-inbox/final/mockup.html`,
    which is still the owner's first ask (below).
-4. Insight triage slice 0 needs about an hour of the owner's time.
+4. Session insights replaced insight triage on 2026-11-30. See the section
+   "Session insights: the owner's priority" below. Nobody needs to mark the
+   triage label sheet.
 
 **Found in this batch and not done.**
 
@@ -239,12 +276,8 @@ above records; items 4 and 5 carry over to its list.
      under full load and passed alone. Write the log to a file before a rerun.
 4. **Project mode usable from the web** (the project mode section below, and
    the 2026-11-21 plan on #1167).
-5. **Insight triage, slice 0.** `design-notes/insight-triage.md` proposes a
-   `triage` role: a cheap model that labels the rows the attention classifier
-   lifted with a weight and a reason, drawn as the model's opinion. Slice 0 is
-   an offline ordering test on 30 past sessions and needs about an hour of the
-   owner's time. It gates any triage code, and the note ends with eight
-   questions for the owner. Nothing is built.
+5. **Insight triage** was replaced on 2026-11-30 by session insights (the
+   section below). Nothing is owed here.
 
 **The fidelity pass is still the owner's first ask.** Their words: 100%
 fidelity to the mockups, and do not feel attached to the earlier versions. The
