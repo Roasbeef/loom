@@ -1788,14 +1788,20 @@ Nothing here calls a model, reads a key or names a model or provider.
   when a cap is sent, and the entry's maximum when not), the starting limits,
   the fit check and the charge for an attempt; the client keeps only what reads
   provider types. `insight_send.cap_of` turns `catalog.OutputCap` into the
-  `spend.Cap` it reads, `insight_send.reserve` reserves under a `Route`'s
-  dialect and the entry's maximum, and `insight_send.send` is the one caller of
-  `auxiliary.typed_gateway_summarizer` for insights: it takes the opaque
-  `spend.Reservation` and passes `spend.send_limit` of it as the request's cap,
-  so the cap sent and the cap reserved are one value and no caller can choose
-  another. `insight_send_test` and `insight_matrix_test` check the number in the
-  body over every dialect; `insight_spend_test` in `session_view` checks the
-  arithmetic.
+  `spend.Cap` it reads, `insight_send.reserve` takes a `Route` and the prompt
+  and reserves under the route's dialect, the entry's maximum and the prompt's
+  own byte size, and answers an opaque `Held` that keeps the route, the prompt
+  and the `spend.Reservation` together. `insight_send.reservation(held)` gives
+  the reservation back for the machine to store and settle. `insight_send.send`
+  is the one caller of `auxiliary.typed_gateway_summarizer` for insights: it
+  takes the gateway, the `Held` and a timeout, and reads the route, the prompt
+  and `spend.send_limit` of the reservation from the `Held` alone, so the bytes
+  and the cap that were reserved for are the bytes and the cap that are sent and
+  no caller can choose others. The gateway is not part of a `Held`, so the
+  route and the gateway must still be built from one catalogue value (see
+  `insight_route`). `insight_send_test` and `insight_matrix_test` check the
+  number and the prompt in the body over every dialect; `insight_spend_test` in
+  `session_view` checks the arithmetic.
 - `insight_recipient` is the structured identity (`of_entry`, `same`, `words`,
   `to_json`, `of_json`). It never holds the entry's name, the model or a key; it
   refuses a base URL with userinfo, a query or a fragment (the catalogue parser
