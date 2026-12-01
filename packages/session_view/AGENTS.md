@@ -1272,9 +1272,18 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   fact number that a stored brief line cites and that was not given fails the
   view with `NoSuchFact`, while one given and off the lineage is left out. `input` holds the types (`Position` has no
   unknown case; `Principal` is never empty) and the list of what its types cannot
-  enforce. `mark.Mark(seq)` and `mark.covers` are the one place that compares a
-  mark with a position. `card.build(input, reader: Principal, mark)` returns
-  `Built(cards, covers, counts)`. `Card` is `Dated(position, age, content,
+  enforce. `mark.Mark(seq, brief)` is a reader's mark, and `mark.Place` is the
+  reader's three states: `NoMark`, `Rewound` (a rewind reset the stored mark) and
+  `Marked(mark)`. `mark.is_new_by_position` (an open row, claim, answer or gap)
+  and `mark.is_new_line` (a line: position, or `since` above the mark's brief) are
+  the only two functions that ask whether a card is new, and `card.age(place,
+  basis)` is the one place that turns a place and a `card.Basis`
+  (`OnlyPosition(seq)` or `PositionAndSince(seq, since)`) into an age. A reader
+  with no valid mark has every card `Unmarked` and no count. `input.Line.since` is
+  `brief.line_since`, set by `assemble`, and `input.Written.number` is the brief's
+  number; a `Row` has neither, so a brief number cannot make an open row new.
+  `card.build(input, reader: Principal, place)` returns
+  `Built(cards, covers, number, counts)`. `Card` is `Dated(position, age, content,
   clipped)` or `Tally(count)`, which has no position or age. `Content` is
   `LineCard` (kind `Blocker`, `Caveat` or, once its facts closed, `Settled`),
   `OpenCard`, `WaitingCard` (no field for model text; its author is a name for
@@ -1292,16 +1301,29 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   takes the size function as an argument, clips each text by its encoded size
   (ids and names are not clipped; their size is assumed short), and returns the
   delivered and left-out cards and what was left out of each group. It does not
-  compute `mark_to`. `open_now.of_fitted(fitted)` builds the short lines from the
+  compute `mark_to`. `card.mark_to(view, at_risk, delivered, page)` does, and is
+  a function beside `build`, never a field of `Built`: it takes the at-risk cards
+  and the references (`card.Ref`) of the cards delivered by the reply and the
+  earlier pages of the read, and a `card.Page` (`LastPage` or `EarlierPage`), and
+  gives `Some(#(seq, brief))` (the covered point `Built.covers` and the brief's
+  `Built.number`) or `None`. It is all or nothing: `None` unless the view has a
+  covered point, this is the last page and every at-risk card was delivered, so a
+  mark never goes past a card that was not delivered. It does not choose the
+  at-risk cards (the caller does) and the daemon adds `at`. For the feed's heads,
+  `card.basis_of(card)` gives the way a card is asked and `card.count_new(place,
+  bases)` counts new cards over stored `Basis` values through the same `card.age`
+  as `build`, so the heads and the cards cannot disagree. `open_now.of_fitted(fitted)` builds the short lines from the
   delivered cards (three of each list), with each list's total and how many were
-  left out; the lines from Loom's own records are the apps'. A later rule that
-  makes a line new by more than its position (protocol change 135's brief number)
-  changes `input.Cite` and `input.Written` (a field each), `mark.Mark` and
-  `mark.covers` (a second question), and `card.line_age`, and nothing else. Tests:
+  left out; the lines from Loom's own records are the apps'. Tests:
   `insight_assemble_test` (facts through `state.work_out`, `brief.check`,
   `assemble` and `card.build`), `insight_card_test`, `insight_card_property_test`
   (with the independent oracle in `insight_card_support`), `insight_card_fit_test`
-  and `insight_card_scenario_test` (the 18 items of the owner's feed brief).
+  and `insight_card_scenario_test` (the 18 items of the owner's feed brief),
+  `insight_mark_test` (each reader state against each kind of card, and decision
+  6's four reasons and the reworded line through real briefs),
+  `insight_mark_to_test`, `insight_heads_count_test` and
+  `insight_mark_history_test` (histories of briefs, presses and rewinds), all
+  with the model and the seeded cases of `insight_mark_support`.
 
 - `insight/asked`: `of(asks, records, strand:) -> Asked(chosen, open, unmatched)`
   is the one place that decides which message answered an ask, and so who is
@@ -1373,6 +1395,10 @@ Invariants worth keeping when this changes:
 - A withheld open row has no model text, and a claim or answer card is the only
   card that credits a person. A count has no position and is never new.
 - `fit` never drops a card for its own size and never decides `mark_to`.
+- Newness is asked by `mark.is_new_by_position` and `mark.is_new_line` and
+  nowhere else, and the heads' count (`card.count_new`) and the cards (`card.age`)
+  both go through them. `mark_to` is withheld whole unless every at-risk card was
+  delivered on the last page of a view with a covered point.
 - A human origin is a person only for a principal in `known`, and `known` is
   the daemon's own `access_principals` set, or `no_one` for a relayed session.
   The same value goes to `record.lineage` and to `assemble.Stored`.
