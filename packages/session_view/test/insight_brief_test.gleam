@@ -349,6 +349,47 @@ pub fn a_withheld_fact_reaches_extraction_only_as_its_quote_test() {
   )
 }
 
+// A withheld fact stores its author, and after a session moves here the stored
+// name can be that of a person this daemon does not know. A name must not go to
+// a provider on the strength of a stored cell, so a person is written as "A
+// person" and the other authors are written as they were.
+pub fn a_withheld_persons_name_never_reaches_a_request_test() {
+  let part = render.Part(0, [], 0, render.Trailing)
+  let withheld = fn(n, author) {
+    fact.Fact(
+      ..blocker(n),
+      says: fact.Withheld(author),
+      quote: "I need sign-off before merging",
+    )
+  }
+  let text =
+    prompt.extraction(
+      part,
+      [
+        current(withheld(7, fact.ByPerson("Mallory Stranger", "owner-9f3a"))),
+        current(withheld(8, fact.ByTool("bash"))),
+        current(withheld(9, fact.BySubagent)),
+        current(withheld(10, fact.ByAttachment)),
+        current(withheld(11, fact.ByOther("An article says"))),
+      ],
+      support.sending(),
+    )
+
+  assert string.contains(
+    text,
+    "f7 [blocker] A person wrote: \"I need sign-off before merging\"",
+  )
+  assert !string.contains(text, "Mallory")
+  assert !string.contains(text, "owner-9f3a")
+  assert string.contains(text, "f8 [blocker] The bash result says: ")
+  assert string.contains(text, "f9 [blocker] A sub-agent wrote: ")
+  assert string.contains(
+    text,
+    "f10 [blocker] Material attached to a message says: ",
+  )
+  assert string.contains(text, "f11 [blocker] An article says: ")
+}
+
 pub fn a_secret_in_a_fact_is_masked_in_both_requests_test() {
   let leaky =
     fact.Fact(
