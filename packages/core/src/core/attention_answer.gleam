@@ -131,21 +131,59 @@ pub fn check(
 pub fn prompt_text(ask: Ask, values: List(#(String, Value))) -> String {
   let numbered =
     list.index_map(ask.questions, fn(question, index) {
-      // `check` answers one value per question, so every question finds its
-      // own; the missing arm is for a caller that skipped `check`.
-      let answer = case list.key_find(values, question.key) {
-        Ok(value) -> answer_words(value)
-        Error(Nil) -> "(no answer)"
-      }
-
       int.to_string(index + 1)
       <> ". "
       <> indented(question.prompt)
       <> "\n   "
-      <> indented(answer)
+      <> indented(answer_to(question, values))
     })
 
   answer_lead(ask.header.id) <> "\n\n" <> string.join(numbered, "\n\n")
+}
+
+/// The ask's questions alone, numbered as `prompt_text` numbers them, with a
+/// blank line between two. A reader that shows the questions and the answers
+/// apart pairs them by these numbers.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ask: "Retry?" and "Branch?", as ask-0123456789.
+/// assert attention_answer.question_words(ask) == "1. Retry?\n\n2. Branch?"
+/// ```
+pub fn question_words(ask: Ask) -> String {
+  ask.questions
+  |> list.index_map(fn(question, index) {
+    int.to_string(index + 1) <> ". " <> indented(question.prompt)
+  })
+  |> string.join("\n\n")
+}
+
+/// The answers alone, numbered as `question_words` numbers the questions, in
+/// the words `prompt_text` uses for each.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ask: "Retry?" and "Branch?"; answered Yes and "main".
+/// assert attention_answer.answers_words(ask, values) == "1. Yes\n\n2. \"main\""
+/// ```
+pub fn answers_words(ask: Ask, values: List(#(String, Value))) -> String {
+  ask.questions
+  |> list.index_map(fn(question, index) {
+    int.to_string(index + 1) <> ". " <> indented(answer_to(question, values))
+  })
+  |> string.join("\n\n")
+}
+
+/// The words for the value given to one question.
+fn answer_to(question: Question, values: List(#(String, Value))) -> String {
+  // `check` answers one value per question, so every question finds its own;
+  // the missing arm is for a caller that skipped `check`.
+  case list.key_find(values, question.key) {
+    Ok(value) -> answer_words(value)
+    Error(Nil) -> "(no answer)"
+  }
 }
 
 /// The line a prompt opens with, naming the ask it answers.

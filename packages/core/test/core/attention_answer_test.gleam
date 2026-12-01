@@ -322,3 +322,31 @@ pub fn text_that_only_resembles_a_prompt_is_not_one_test() {
     "Please read:\nAnswer to your ask ask-3f9c01a2b4.",
   )
 }
+
+pub fn the_questions_and_the_answers_are_numbered_alike_test() {
+  let assert Ok(values) =
+    attention_answer.check(
+      ask(),
+      wire(list.key_set(good(), "q2", json.Null), [
+        #("q2", json.String("Use a branch.\nNot main.")),
+      ]),
+    )
+    as "a valid answer"
+
+  // The number ties an answer to its question, and a later line of an answer
+  // stays indented, so a line of the person's cannot read as the next number.
+  assert attention_answer.question_words(ask())
+    == "1. Retry?\n\n2. Branch?\n\n3. Files?\n\n4. Which?\n\n"
+    <> "5. Where?\n\n6. How many?\n\n7. Link?\n\n8. Say more"
+  assert attention_answer.answers_words(ask(), values)
+    == "1. Yes\n\n"
+    <> "2. Other (not one of the options): Use a branch.\n   Not main.\n\n"
+    <> "3. \"a\", \"c\"\n\n4. None of the options\n\n5. src/retry.gleam\n\n"
+    <> "6. -12.5\n\n7. https://example.com/x\n\n"
+    <> "8. A paragraph.\n   With two lines."
+}
+
+pub fn a_question_with_no_value_reads_no_answer_test() {
+  assert attention_answer.answers_words(ask(), [#("q1", attention.No)])
+    |> string.starts_with("1. No\n\n2. (no answer)")
+}
