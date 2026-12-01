@@ -17,7 +17,7 @@
 ////
 //// 1. `write_copy` stores a copy after the session's store has committed. A
 ////    copy from an older `(generation, lineage)` is refused, and a copy over a
-////    size limit is stored as the `too_large` state by the same statement.
+////    size limit is stored as the too-large state by the same call.
 //// 2. `press` records that a reader has seen everything up to the copy's
 ////    newest brief, capped at what the copy covers and never moving a mark
 ////    back.
@@ -212,6 +212,8 @@ pub fn write_copy(
 ) -> CopyOutcome {
   let #(stored, over) = fit(copy)
 
+  // The transaction answers an outcome, except that a registration that does
+  // not exist surfaces as `Missing` and any other failure as an error.
   case
     catalogue.atomic(catalogue, fn() {
       write_if_served(catalogue, session_id, stored, over)
@@ -234,11 +236,15 @@ fn write_if_served(
 ) -> Result(CopyOutcome, catalogue.Error) {
   use custody <- result.try(catalogue.custody(catalogue, session_id))
 
+  // A session that is moving still takes writes, since an abort returns it;
+  // one that has moved takes none.
   case custody {
     catalogue.Moved(..) -> Ok(MovedAway)
     catalogue.Resident | catalogue.Moving(..) | catalogue.Imported(..) -> {
       use rows <- result.try(upsert(catalogue, session_id, stored))
 
+      // An accepted write answers its revision, and a write the guard refused
+      // answers no row.
       case rows, over {
         [row], Some(over) -> Ok(CopyTooLarge(revision: row.revision, over:))
         [row], None -> Ok(Written(revision: row.revision))
@@ -258,13 +264,25 @@ fn fit(copy: Copy) -> #(Copy, Option(Oversize)) {
   let view_bytes = byte_size(copy.view)
   let cards_bytes = byte_size(copy.cards)
 
+  // Either size over its limit stores the stub, and the view is named first
+  // when both are. Within the limits, a caller that asked for the too-large
+  // status stores the same stub with nothing over.
   case view_bytes > view_limit, cards_bytes > cards_limit {
     True, _ -> #(stub(copy), Some(ViewOver(view_bytes)))
     False, True -> #(stub(copy), Some(CardsOver(cards_bytes)))
     False, False ->
       case copy.status {
         TooLarge -> #(stub(copy), None)
-        _ -> #(copy, None)
+        Current
+        | Behind
+        | Working
+        | Off
+        | NoRoute
+        | Consent
+        | Budget
+        | Limit
+        | Failed
+        | NotRead -> #(copy, None)
       }
   }
 }
@@ -389,6 +407,7 @@ pub fn erase(
       view: "",
     )
 
+  // As for `write_copy`: a missing registration surfaces as `Missing`.
   case
     catalogue.atomic(catalogue, fn() {
       erase_in_transaction(catalogue, session_id, off)
@@ -400,6 +419,10 @@ pub fn erase(
   }
 }
 
+/// The cleanup inside its transaction: the custody check, the stub through the
+/// copy's guard, and, only when the stub was accepted, the removal of every
+/// reader's marks. A stub the guard refused answers `Superseded` and removes
+/// nothing.
 fn erase_in_transaction(
   catalogue: Catalogue,
   session_id: String,
@@ -407,11 +430,13 @@ fn erase_in_transaction(
 ) -> Result(EraseOutcome, catalogue.Error) {
   use custody <- result.try(catalogue.custody(catalogue, session_id))
 
+  // A session that has moved away has no insights here to erase.
   case custody {
     catalogue.Moved(..) -> Ok(EraseMovedAway)
     catalogue.Resident | catalogue.Moving(..) | catalogue.Imported(..) -> {
       use written <- result.try(upsert(catalogue, session_id, off))
 
+      // An accepted stub answers its revision and the marks go with it.
       case written {
         [row] -> {
           use Nil <- result.try(catalogue.statement(
@@ -577,6 +602,8 @@ pub fn heads(
   catalogue.coherent(catalogue, fn() {
     list.try_fold(sessions, [], fn(found, held) {
       use head <- result.try(read_head(catalogue, held))
+
+      // A session with no copy is left out, which the caller reads as unread.
       case head {
         Some(head) -> Ok([head, ..found])
         None -> Ok(found)
@@ -587,13 +614,17 @@ pub fn heads(
   |> result.map_error(read_failed)
 }
 
+/// Refuses a request that names more sessions than a batch takes, before any
+/// row is read.
 fn within_batch_limit(sessions: List(Held)) -> Result(Nil, ReadError) {
-  case list.length(sessions) > batch_limit {
-    True -> Error(TooManySessions(batch_limit))
-    False -> Ok(Nil)
+  case list.drop(sessions, batch_limit) {
+    [] -> Ok(Nil)
+    [_, ..] -> Error(TooManySessions(batch_limit))
   }
 }
 
+/// One session's columns and this reader's mark, or nothing when the session
+/// has no copy.
 fn read_head(
   catalogue: Catalogue,
   held: Held,
@@ -603,6 +634,7 @@ fn read_head(
     sql.insight_copy_columns(held.session_id),
   ))
 
+  // The primary key allows at most one row, so a second is a damaged file.
   case rows {
     [] -> Ok(None)
     [row] -> {
@@ -651,6 +683,7 @@ pub fn read_view(
       sql.insight_copy_view(held.session_id),
     ))
 
+    // The primary key allows at most one row, so a second is a damaged file.
     case rows {
       [] -> Ok(None)
       [row] -> {
@@ -693,6 +726,8 @@ pub fn read_press_state(
   |> result.map_error(read_failed)
 }
 
+/// The narrow copy read, shared by `read_press_state`, a press and a mark, so
+/// that each judges the same columns.
 fn press_state(
   catalogue: Catalogue,
   session_id: String,
@@ -702,6 +737,7 @@ fn press_state(
     sql.insight_copy_press(session_id),
   ))
 
+  // The primary key allows at most one row, so a second is a damaged file.
   case rows {
     [] -> Ok(None)
     [row] ->
@@ -725,6 +761,8 @@ fn read_caught_up(
   caught_up_of(catalogue, held.session_id, held.reader)
 }
 
+/// A reader's caught-up row for a session by its two-part key. The reader is
+/// always part of the key, so no other reader's mark can be returned.
 fn caught_up_of(
   catalogue: Catalogue,
   session_id: String,
@@ -735,6 +773,7 @@ fn caught_up_of(
     sql.insight_caught_up_for(session_id, reader),
   ))
 
+  // The primary key allows at most one row, so a second is a damaged file.
   case rows {
     [] -> Ok(None)
     [row] ->
@@ -774,6 +813,8 @@ fn shape(
     status_from_text(status)
     |> result.replace_error(catalogue.Invalid("unknown insight status")),
   )
+
+  // The four covers columns are all present or all absent.
   use covers <- result.try(case entry, seq, at, brief {
     Some(entry), Some(seq), Some(at), Some(brief) ->
       Ok(Some(Covers(entry:, seq:, at:, brief:)))
@@ -933,13 +974,17 @@ pub fn press(
   catalogue: Catalogue,
   presses: List(Press),
 ) -> Result(List(PressResult), PressRefused) {
-  case list.length(presses) > batch_limit {
-    True -> Error(TooManyPresses(batch_limit))
-    False -> Ok(list.map(presses, press_one(catalogue, _)))
+  case list.drop(presses, batch_limit) {
+    [_, ..] -> Error(TooManyPresses(batch_limit))
+    [] -> Ok(list.map(presses, press_one(catalogue, _)))
   }
 }
 
+/// One press in its own immediate transaction, so a failure of this press
+/// leaves the others alone.
 fn press_one(catalogue: Catalogue, press: Press) -> PressResult {
+  // A transaction that failed on a constraint may have a reader that is not a
+  // principal, which `press_failure` checks.
   case
     catalogue.atomic(catalogue, fn() { press_in_transaction(catalogue, press) })
   {
@@ -962,12 +1007,15 @@ fn press_failure(
   }
 }
 
+/// The decision of one press: the copy decides whether it is stale or has no
+/// brief, and only a current copy with a brief reaches `store_press`.
 fn press_in_transaction(
   catalogue: Catalogue,
   press: Press,
 ) -> Result(PressResult, catalogue.Error) {
   use state <- result.try(press_state(catalogue, press.held.session_id))
 
+  // No copy, another point and no brief each store nothing, in that order.
   case state {
     None -> Ok(Skipped(Unknown))
     Some(state)
@@ -1009,6 +1057,9 @@ fn store_press(
   ))
   use changed <- result.try(rows_changed(catalogue))
 
+  // The guard in SQL refused the write when no row changed, which means the
+  // stored mark already covers the request. Otherwise the answer says whether
+  // the copy's cap lowered either number.
   case changed, capped_seq < press.seq || capped_brief < press.brief {
     0, _ -> Ok(Skipped(NoChange))
     _, True -> Ok(Stored(seq:, brief:, at:, capping: Lowered))
@@ -1026,26 +1077,34 @@ fn raise(
   seq: Int,
   brief: Int,
 ) -> #(Int, Int, Int) {
+  // Only an old mark at the same point counts, and it keeps its time when its
+  // sequence was kept.
   case old {
     Some(old)
       if old.generation == press.generation && old.lineage == press.lineage
     -> {
+      // The old time stays with the old sequence when that sequence is kept.
       let at = case old.seq >= seq {
         True -> old.at
         False -> press.at
       }
+
       #(int.max(old.seq, seq), int.max(old.brief, brief), at)
     }
-    _ -> #(seq, brief, press.at)
+    Some(_) | None -> #(seq, brief, press.at)
   }
 }
 
+/// How many rows the last statement on this connection changed. It is read
+/// inside the press's transaction, so no other statement can come between.
 fn rows_changed(catalogue: Catalogue) -> Result(Int, catalogue.Error) {
   use rows <- result.try(catalogue.query(catalogue, sql.insight_changes()))
 
+  // `changes()` always answers one row.
   case rows {
     [row] -> Ok(row.changes)
-    _ -> Error(catalogue.Invalid("changes() did not answer one row"))
+    [] | [_, _, ..] ->
+      Error(catalogue.Invalid("changes() did not answer one row"))
   }
 }
 
@@ -1147,11 +1206,14 @@ pub fn mark(
   }
 }
 
+/// Whether the card id fits the column's own bound of 1 to 64 bytes.
 fn valid_card(change: MarkChange) -> Bool {
   let size = byte_size(change.card_id)
   size >= 1 && size <= 64
 }
 
+/// A mark fails on the foreign key when its reader is not a principal, which
+/// the failure path confirms by asking for the principal.
 fn mark_failure(
   catalogue: Catalogue,
   held: Held,
@@ -1163,6 +1225,8 @@ fn mark_failure(
   }
 }
 
+/// The decision of one mark: the copy must exist and be at the view's point,
+/// and then a clear removes the row and a put writes it.
 fn mark_in_transaction(
   catalogue: Catalogue,
   held: Held,
@@ -1173,6 +1237,8 @@ fn mark_in_transaction(
 ) -> Result(MarkResult, catalogue.Error) {
   use state <- result.try(press_state(catalogue, held.session_id))
 
+  // No copy and another point refuse both changes, in that order. A clear
+  // needs nothing else, and a put goes on to make room.
   case state, change {
     None, _ -> Ok(Refused(NoCopy))
     Some(state), _
@@ -1215,7 +1281,8 @@ fn put_mark(
   Ok(Marked(evicted:))
 }
 
-/// The card whose mark was removed to make room, if one had to be.
+/// Removes the reader's oldest mark when a card that has none is about to
+/// take the reader past `marks_limit`, and answers the card removed, if any.
 fn make_room(
   catalogue: Catalogue,
   held: Held,
@@ -1230,12 +1297,14 @@ fn make_room(
     sql.insight_mark_count(held.session_id, held.reader),
   ))
 
+  // Only a new card can pass the limit; replacing a card's own mark cannot.
   case existing, counted {
     [], [count] if count.count >= marks_limit -> evict_oldest(catalogue, held)
     _, _ -> Ok(None)
   }
 }
 
+/// Removes the reader's oldest mark by `marked_at`, then card id.
 fn evict_oldest(
   catalogue: Catalogue,
   held: Held,
@@ -1245,6 +1314,7 @@ fn evict_oldest(
     sql.insight_oldest_mark(held.session_id, held.reader),
   ))
 
+  // A reader at the limit always has an oldest mark.
   case oldest {
     [row] -> {
       use Nil <- result.try(catalogue.statement(
@@ -1257,6 +1327,7 @@ fn evict_oldest(
   }
 }
 
+/// The word the table stores for a mark.
 fn mark_text(mark: Mark) -> String {
   case mark {
     Useful -> "useful"
@@ -1297,6 +1368,8 @@ pub fn marks(
   |> result.map_error(read_failed)
 }
 
+/// A stored mark row as a typed mark. A word that is not one of the three fails
+/// the read and is never read as another mark.
 fn line_mark(row: sql.InsightMarksFor) -> Result(LineMark, catalogue.Error) {
   case row.mark {
     "useful" -> Ok(Useful)
