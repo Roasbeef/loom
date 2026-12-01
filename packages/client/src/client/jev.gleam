@@ -14,9 +14,12 @@
 ////
 //// `key_from` → `client` → `evaluate` → `pass`
 ////
-//// 1. `key_from` reads the key once, from the variable the file names, when
-////    the daemon starts. A rotated key needs a restart.
-//// 2. `client` pairs it with the per-request bound and the production fetch.
+//// 1. `key_from` reads the key from the variable the file names. The daemon
+////    reaches it through `client/jev_key`, which resolves it once, at the first
+////    use, so a daemon in which nothing uses Jev never reads it. A rotated key
+////    needs a restart.
+//// 2. `client` pairs a key with the per-request bound and the production fetch,
+////    and `keyed_by` takes the key from that holder instead.
 //// 3. `evaluate` sends one prepared request, counts the use and returns the
 ////    decoded answer or a `Failure`.
 //// 4. `pass` runs a batch's requests one after another, under one bound, and
@@ -49,6 +52,7 @@
 //// reason, not a loop.
 
 import client/codex/network
+import client/jev_key
 import client/jev_meter
 import client/jev_settings
 import gleam/list
@@ -90,12 +94,15 @@ pub type Failure {
 pub type Fetch =
   fn(http.HttpRequest, Int, Int) -> Result(network.Response, String)
 
-/// A key, a bound and a way to fetch. The key is held as a function that
-/// returns it, so printing a `Client`, or a process's state that holds one,
-/// shows a function and not the key. Only `evaluate` calls it.
+/// A way to find the key, a bound and a way to fetch. The key is found by a
+/// function and handed out as a function that returns it, so printing a
+/// `Client`, or a process's state that holds one, shows a function and not the
+/// key. Only `send` reveals it. A client built with a key answers from memory;
+/// one made by `keyed_by` asks the key's holder, which resolves it on the first
+/// use and not before.
 pub opaque type Client {
   Client(
-    key: Option(fn() -> String),
+    key: fn() -> jev_key.Key,
     timeout_ms: Int,
     fetch: Fetch,
     meter: Option(jev_meter.Meter),
@@ -158,7 +165,7 @@ pub fn client_with(
   fetch: Fetch,
 ) -> Client {
   Client(
-    key: hidden(key),
+    key: fn() { hidden(key) },
     timeout_ms:,
     fetch:,
     meter: None,
@@ -176,6 +183,24 @@ pub fn client_with(
 /// ```
 pub fn metered(from: Client, meter: jev_meter.Meter) -> Client {
   Client(..from, meter: Some(meter))
+}
+
+/// The same client with its key taken from `holder`, which resolves it at the
+/// first use and answers every later use the same. A use waits at most
+/// `within_ms` for the answer and says `NoKey` when none comes, so a key that
+/// is slow to resolve fails that use and no other.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev.keyed_by(jev.client(None, 3000), holder, 12_000)
+/// ```
+pub fn keyed_by(
+  from: Client,
+  holder: jev_key.Holder,
+  within_ms: Int,
+) -> Client {
+  Client(..from, key: fn() { jev_key.ask(holder, within_ms) })
 }
 
 /// The same client reading time from `clock`, in milliseconds, for a test that
@@ -218,7 +243,7 @@ pub fn fell_back(from: Client, reason: String) -> Nil {
 }
 
 /// The key behind a function, so it does not print.
-fn hidden(key: Option(String)) -> Option(fn() -> String) {
+fn hidden(key: Option(String)) -> jev_key.Key {
   option.map(key, fn(secret) { fn() { secret } })
 }
 
@@ -239,8 +264,11 @@ pub fn evaluate(
   from: Client,
   request: jevelin.Request(jevelin.Evaluation(a)),
 ) -> Result(jevelin.Evaluation(a), Failure) {
+  // The key is found before the clock starts, so the first use's latency does
+  // not include running a `[secrets]` command.
+  let key = from.key()
   let started = from.clock()
-  let outcome = call(from, request)
+  let outcome = call_with(from, key, request)
   count(from, outcome, from.clock() - started)
   outcome
 }
@@ -255,8 +283,17 @@ pub fn evaluate(
 /// // jev.call(client, jevelin.models()) -> Ok([jevelin.Model(..)])
 /// ```
 pub fn call(from: Client, request: jevelin.Request(a)) -> Result(a, Failure) {
+  call_with(from, from.key(), request)
+}
+
+/// Sends the request with the key already found, or says `NoKey`.
+fn call_with(
+  from: Client,
+  key: jev_key.Key,
+  request: jevelin.Request(a),
+) -> Result(a, Failure) {
   // A client with no key never builds the request.
-  case from.key {
+  case key {
     None -> Error(NoKey)
     Some(reveal) -> send(from, reveal(), request)
   }

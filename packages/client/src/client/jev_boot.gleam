@@ -1,10 +1,19 @@
-//// Jev at daemon startup: where the key comes from, and which model the
-//// settings name.
+//// Jev at daemon startup: whether anything uses it, where the key comes from
+//// and which model the settings name.
 ////
 //// The shared client (`client/jev`) is built once, here, so every caller reads
-//// one key and one meter. Two questions are settled at that moment and neither
-//// may stop the daemon from starting: whether there is a key, and what the
-//// model in `[jev]` is.
+//// one key and one meter. Startup does not contact the service, and does not
+//// run a `[secrets]` command for the key, unless a feature that uses Jev is
+//// turned on. Nothing that is turned off sends a request or prompts a person,
+//// whatever keys the daemon holds. No question settled here may stop the daemon
+//// from starting.
+////
+//// ## Whether anything uses Jev
+////
+//// `demand_of` answers with a `Demand`: `Idle`, or `Wanted` with the features
+//// that use it. Today the one feature is `ProjectRouting`, which is `[project]
+//// router = "jev"`. A feature that is added later adds a `Feature` here and
+//// nothing else in this module changes.
 ////
 //// ## The key
 ////
@@ -18,18 +27,29 @@
 //// failed command is one warned line and the environment is tried, because a
 //// signed-out vault must not stop a daemon that has the key exported.
 ////
+//// The key is resolved by `client/jev_key`, once, at the first use. When a
+//// feature is wanted that use is startup. When none is, the key is not read
+//// until a caller needs it, as `projects.verdict` with `router` `jev` does on a
+//// daemon that routes with the model, and that caller waits for the one
+//// resolution and not for startup. A `[secrets]` table that does not parse is a
+//// warned line and no `[secrets]` entry, so the environment still answers; the
+//// table is not a reason to refuse to start, since nothing else at startup reads
+//// it.
+////
 //// ## The model
 ////
-//// When a key is present the daemon reads `GET /v1/models` once, under the
-//// smaller of the settings' bound and `secrets.default_timeout_ms`, and reports
-//// the model `[jev] model` names. A version id such as `jev-1.14.0` is pinned
-//// and needs no resolution. An alias such as `jev-latest` moves with each Jev
-//// release. The catalogue does not say what an alias points at, so the report
-//// infers it: when exactly one version id in the catalogue shares the alias's
-//// release date, that is what the alias resolves to. When none or several do,
-//// the report says the resolution is unknown. The answer to a request names the
-//// model that actually answered, and the router pin follows that, so the
-//// boot-time line is a warning in advance and not a guarantee.
+//// When a feature is wanted and a key is present the daemon reads the model
+//// catalogue once, under the smaller of the settings' bound and
+//// `secrets.default_timeout_ms`, and reports the model `[jev] model` names. A
+//// version id such as `jev-1.14.0` is pinned and needs no resolution. An alias
+//// such as `jev-latest` moves with each Jev release. The catalogue does not say
+//// what an alias points at, so the report infers it: when exactly one version
+//// id in the catalogue shares the alias's release date, that is what the alias
+//// resolves to. When none or several do, the report says the resolution is
+//// unknown. The answer to a request names the model that actually answered, and
+//// the router pin follows that, so the boot-time line is a warning in advance
+//// and not a guarantee. When nothing uses Jev the report says the model was not
+//// checked because no feature uses Jev, which is not a failure.
 ////
 //// A router pin that names an alias demotes every `auto` rule to `observe` when
 //// Jev's release changes it, so a daemon that routes with Jev, holds an alias
@@ -37,16 +57,17 @@
 ////
 //// ## Flow
 ////
-//// `boot` → `resolve_key` → `survey` → `log_report`
+//// `boot` → `demand_of` → `jev_key.ask` → `survey` → `log_report`
 ////
-//// 1. `boot` starts the meter, builds the client and gathers the report.
-//// 2. `resolve_key` finds the key and the failure of its `[secrets]` command.
-//// 3. `survey`, when a key was found, reads the catalogue and says what it makes
-////    of the model.
+//// 1. `boot` starts the meter and the key's holder and builds the client.
+//// 2. `demand_of` says whether any feature uses Jev.
+//// 3. When one does, `jev_key.ask` resolves the key now, and `survey` reads the
+////    catalogue and says what it makes of the model.
 //// 4. `log_report` writes the report as log lines. No step can fail the start:
-////    every failure is a field of the report.
+////    every failure is a field of the report or a warned line.
 
 import client/jev as transport
+import client/jev_key
 import client/jev_meter
 import client/jev_settings
 import client/project_settings
@@ -89,8 +110,27 @@ pub fn production() -> Seams {
   )
 }
 
+/// A feature that sends requests to Jev.
+pub type Feature {
+  /// `[project] router = "jev"`: new triggers are decided by Jev first.
+  ProjectRouting
+}
+
+/// Whether any feature uses Jev. It is a type and not a flag so that the
+/// features are named in the report and a new one is added as a variant.
+pub type Demand {
+  /// No feature uses Jev, so startup sends nothing and reads no key.
+  Idle
+
+  /// These features use Jev.
+  Wanted(features: List(Feature))
+}
+
 /// Whether startup found a key. The key itself is never in a report.
 pub type KeyState {
+  /// The key was not read, because no feature uses Jev. A later use reads it.
+  KeyUnread
+
   /// A key was found, in a `[secrets]` command's output or in the environment.
   KeyHeld
 
@@ -109,6 +149,9 @@ pub type Naming {
 
 /// What startup learned about the model `[jev] model` names.
 pub type Model {
+  /// No request was made, because no feature uses Jev.
+  NotWanted
+
   /// No request was made, because there was no key.
   Unchecked
 
@@ -129,8 +172,8 @@ pub type Model {
 /// What startup found, for the log and for a test.
 pub type Report {
   Report(
-    /// The `[secrets]` command for the key that did not resolve, if one failed.
-    secret_failure: Option(secrets.Failure),
+    /// Which features use Jev.
+    demand: Demand,
     /// Whether a key was found.
     key: KeyState,
     /// The model named by the settings.
@@ -146,40 +189,109 @@ pub type Report {
   )
 }
 
-/// Resolves the key, starts the meter, builds the client and surveys the model.
-/// Nothing here can fail the start: a meter that does not start leaves the
-/// client uncounted, and an unreadable catalogue is a field of the report.
+/// Starts the meter and the key's holder, builds the client and, when a feature
+/// uses Jev, resolves the key and surveys the model. Nothing here can fail the
+/// start: a meter that does not start leaves the client uncounted, and an
+/// unreadable catalogue is a field of the report.
+///
+/// `entries` is the `[secrets]` table as parsed, or the reason it did not
+/// parse. It is read only when the key is, so a table that is wrong costs a
+/// daemon that uses no Jev nothing.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // let #(client, report) = jev_boot.boot(settings, entries, projects, jev_boot.production())
+/// // let #(client, report) = jev_boot.boot(settings, entries, projects, jev_boot.production(), logger)
 /// ```
 pub fn boot(
   settings: jev_settings.Settings,
-  entries: List(secrets.Entry),
+  entries: Result(List(secrets.Entry), String),
   projects: project_settings.Settings,
   seams: Seams,
+  logger: Logger,
 ) -> #(transport.Client, Report) {
-  let #(key, failure) = resolve_key(settings, entries, seams)
-  let client = counted(seams.client(key, settings.timeout_ms))
+  let demand = demand_of(projects)
+  let base = seams.client(None, settings.timeout_ms)
+  let held = jev_key.start(fn() { found(settings, entries, seams, logger) })
+  let keyed = case held {
+    Ok(holder) -> transport.keyed_by(base, holder, key_wait_ms)
+    Error(_) -> base
+  }
+
+  // A feature that uses Jev resolves the key now, and nothing else does.
+  let key = case demand, held {
+    Wanted(_), Ok(holder) ->
+      jev_key.ask(holder, key_wait_ms)
+      |> option.map(fn(reveal) { reveal() })
+    _, _ -> None
+  }
   let naming = naming_of(settings.model)
-  let survey = survey(settings, key, naming, seams)
 
   #(
-    client,
+    counted(keyed),
     Report(
-      secret_failure: failure,
-      key: key_state(key),
+      demand:,
+      key: key_state(demand, key),
       model: settings.model,
       naming:,
-      resolution: survey,
+      resolution: survey(settings, demand, key, naming, seams),
       routing: projects.router,
       auto_rules: list.count(projects.sources.rules, fn(rule) {
         rule.mode == model.Auto
       }),
     ),
   )
+}
+
+/// How long a use waits for the key's holder: the longest a `[secrets]` command
+/// may run, and two seconds to answer.
+const key_wait_ms = 12_000
+
+/// The features that use Jev under these project settings.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert jev_boot.demand_of(project_settings.defaults) == jev_boot.Idle
+/// ```
+pub fn demand_of(projects: project_settings.Settings) -> Demand {
+  case projects.router {
+    project_settings.JevRouter -> Wanted([ProjectRouting])
+    project_settings.ModelRouter -> Idle
+  }
+}
+
+/// The key as the holder keeps it: resolved from `[secrets]` and the
+/// environment, with a failed command or a table that did not parse a warned
+/// line. It runs at most once, in the holder.
+fn found(
+  settings: jev_settings.Settings,
+  entries: Result(List(secrets.Entry), String),
+  seams: Seams,
+  logger: Logger,
+) -> jev_key.Key {
+  // A table that did not parse gives no entry, and the environment answers.
+  let rows = case entries {
+    Ok(rows) -> rows
+    Error(reason) -> {
+      log.warn(logger, "jev.secrets_table_invalid", [
+        field.text(key: "reason", value: reason),
+      ])
+      []
+    }
+  }
+  let #(key, failure) = resolve_key(settings, rows, seams)
+
+  // The failed command is named, with its exit status and never its output.
+  case failure {
+    Some(failed) ->
+      log.warn(logger, "jev.secret_unresolved", [
+        field.ident(key: "name", value: failed.name),
+        field.text(key: "reason", value: failed.reason),
+      ])
+    None -> Nil
+  }
+  option.map(key, fn(secret) { fn() { secret } })
 }
 
 /// A client with a meter, or the client as it is when the meter will not start.
@@ -227,10 +339,11 @@ pub fn resolve_key(
 }
 
 /// A key's presence as a report word.
-fn key_state(key: Option(String)) -> KeyState {
-  case key {
-    Some(_) -> KeyHeld
-    None -> KeyAbsent
+fn key_state(demand: Demand, key: Option(String)) -> KeyState {
+  case demand, key {
+    Idle, _ -> KeyUnread
+    Wanted(_), Some(_) -> KeyHeld
+    Wanted(_), None -> KeyAbsent
   }
 }
 
@@ -263,14 +376,16 @@ fn versioned(model: String) -> Bool {
 /// model.
 fn survey(
   settings: jev_settings.Settings,
+  demand: Demand,
   key: Option(String),
   naming: Naming,
   seams: Seams,
 ) -> Model {
-  // Without a key nothing is asked, so there is nothing to survey.
-  case key {
-    None -> Unchecked
-    Some(_) -> {
+  // With no feature, or no key, nothing is asked, so there is nothing to survey.
+  case demand, key {
+    Idle, _ -> NotWanted
+    Wanted(_), None -> Unchecked
+    Wanted(_), Some(_) -> {
       // The read is bounded by the secrets deadline so that a service that
       // accepts the connection and says nothing does not hold the start.
       let bound = int.min(settings.timeout_ms, secrets.default_timeout_ms)
@@ -332,17 +447,6 @@ pub fn log_report(
   settings: jev_settings.Settings,
   report: Report,
 ) -> Nil {
-  // A command that failed is the first line, since the key it did not give is
-  // why the lines after it read as they do.
-  case report.secret_failure {
-    Some(failure) ->
-      log.warn(logger, "jev.secret_unresolved", [
-        field.ident(key: "name", value: failure.name),
-        field.text(key: "reason", value: failure.reason),
-      ])
-    None -> Nil
-  }
-
   log_model(logger, report)
   log_alias_with_auto(logger, report)
   log_no_key(logger, settings, report)
@@ -351,6 +455,11 @@ pub fn log_report(
 /// The model line, or the reason there is none.
 fn log_model(logger: Logger, report: Report) -> Nil {
   case report.resolution {
+    NotWanted ->
+      log.info(logger, "jev.not_checked", [
+        field.text(key: "reason", value: "no feature uses Jev"),
+        field.text(key: "model", value: report.model),
+      ])
     Unchecked -> Nil
     Unreadable(failure:) ->
       log.warn(logger, "jev.models_unavailable", [

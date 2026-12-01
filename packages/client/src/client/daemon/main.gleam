@@ -3629,18 +3629,18 @@ pub fn prepare_startup(
     |> result.map_error(fn(reason) { configuration <> ": " <> reason }),
   )
 
-  // The shared Jev client is built once, here, so the key is resolved and the
-  // model surveyed a single time and every caller holds the same meter.
-  use secret_entries <- result.try(
-    secrets.from_document(document)
-    |> result.map_error(fn(reason) { configuration <> ": " <> reason }),
-  )
+  // The shared Jev client is built once, here, so that every caller holds the
+  // same key holder and meter. The key is read now only when a feature uses
+  // Jev. The `[secrets]` table is handed over as parsed or as the reason it did
+  // not, because nothing else at startup reads it, so a bad table must not stop
+  // a daemon that has no use for Jev.
   let #(jev_client, jev_report) =
     jev_boot.boot(
       config.jev.settings,
-      secret_entries,
+      secrets.from_document(document),
       project_numbers,
       jev_boot.production(),
+      logger,
     )
   jev_boot.log_report(logger, config.jev.settings, jev_report)
   let config =
