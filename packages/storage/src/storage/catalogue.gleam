@@ -4528,6 +4528,8 @@ pub fn attention(
     None -> Ok(None)
     Some(#(summary, custody_read)) -> {
       use current <- result.map(custody_read)
+
+      // Only a session this catalogue still serves shows its counts.
       case current {
         Moved(..) -> None
         Resident | Moving(..) | Imported(..) -> Some(summary)
