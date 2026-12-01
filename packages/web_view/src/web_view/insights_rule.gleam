@@ -103,10 +103,13 @@ pub type Reason {
   InsightsOff
   NotReadYet
   NeedsNotChecked
+
   /// Something is open or unread, but nothing is new.
   OpenItems
+
   /// Insights cover the session and no card has been made yet.
   NoCards
+
   /// Insights are on, but not showing cards.
   Unavailable(Status)
 }
@@ -115,10 +118,13 @@ pub type Reason {
 pub type Reading {
   /// The row of cards the daemon sent.
   Cards(row: Row)
+
   /// The row has not arrived yet.
   Loading
+
   /// The read of the row failed.
   ReadFailed
+
   /// Insights hold nothing to draw. The card is drawn for what needs the
   /// reader, with this reason.
   NoInsights(reason: Reason)
@@ -153,8 +159,11 @@ pub type Other {
 pub type Title {
   /// No session has a mark.
   NotCaughtUp
+
   /// Every mark has this time, and every session insights cover has a mark.
   NewSince(count: Int, at: Int)
+
+  /// The marks differ, or a session insights cover has none.
   NewSinceLast(count: Int)
 }
 
@@ -247,6 +256,7 @@ fn classified(context: Context, known: Known) -> Result(Session, Other) {
       list.find(context.rows, fn(row) { row.session == known.session }),
     )
 
+  // A session with a class has its own card, and any other is one of the others.
   case class_of(head, needs, row) {
     Some(class) ->
       Ok(Session(
@@ -263,6 +273,7 @@ fn classified(context: Context, known: Known) -> Result(Session, Other) {
 /// What the page knows of a session's needs. A session the page has no row for
 /// has not had its needs checked.
 fn needs_of(context: Context, session: String) -> Needs {
+  // With no row for the session, nothing is known about what it needs.
   case list.find(context.needs, fn(needs) { needs.session == session }) {
     Ok(needs) -> needs
     Error(Nil) ->
@@ -284,20 +295,26 @@ fn class_of(
   needs: Needs,
   row: Option(Row),
 ) -> Option(Class) {
+  // A head with a newest card, or a row with cards, says the session has cards.
   let has_cards = case head, row {
     Some(head), _ if head.newest_card_at != None -> True
     _, Some(row) -> row.cards != []
     _, _ -> False
   }
+
+  // A new count means something only beside a mark, and without one it is zero.
   let new_cards = case head {
     Some(insights_feed.Head(mark: Some(_), new_cards: Some(count), ..)) -> count
     _ -> 0
   }
+
+  // A session with no head has no mark to be missing.
   let unmarked = case head {
     Some(head) -> option.is_none(head.mark)
     None -> False
   }
 
+  // The first condition that holds is the class, in the contract's order.
   case
     needs_reader(needs),
     needs.run == Stopped,
@@ -334,20 +351,28 @@ fn reading_of(
   head: Option(Head),
   row: Option(Row),
 ) -> Reading {
+  // A session with no head has never been read.
   let status = case head {
     Some(head) -> head.status
     None -> insights_feed.NotRead
   }
 
+  // A held row wins, so a later failed read does not hide cards already read.
   case status, row {
     insights_feed.Off, _ -> NoInsights(InsightsOff)
     insights_feed.NotRead, None -> NoInsights(NotReadYet)
     _, Some(row) -> Cards(row)
-    _, None ->
-      case list.contains(context.failed, session) {
-        True -> ReadFailed
-        False -> Loading
-      }
+    _, None -> unloaded(context, session)
+  }
+}
+
+/// What a card holds when no row has arrived: the cards are loading, or the read
+/// of them failed.
+fn unloaded(context: Context, session: String) -> Reading {
+  // The page learns of a failed read from the list of sessions it names.
+  case list.contains(context.failed, session) {
+    True -> ReadFailed
+    False -> Loading
   }
 }
 
@@ -457,6 +482,7 @@ fn title_of(heads: List(Head)) -> Title {
   let unmarked =
     list.any(heads, fn(head) { covered(head) && option.is_none(head.mark) })
 
+  // One shared mark time names it, and anything else is the general title.
   case times, unmarked {
     [], _ -> NotCaughtUp
     [at], False -> NewSince(count, at)
@@ -503,6 +529,7 @@ pub fn utc_words(ms: Int) -> String {
   let seconds = int.max(0, ms) / 1000
   let days = seconds / 86_400
   let in_day = seconds % 86_400
+
   // The epoch was a Thursday, and Sunday is day zero of the week.
   let weekday = case { days + 4 } % 7 {
     0 -> "Sun"
@@ -551,11 +578,13 @@ pub fn covers_words(head: Head) -> Option(String) {
 /// // 14 records, exact: Some("14 newer records not covered")
 /// ```
 pub fn newer_words(head: Head) -> Option(String) {
+  // One record is singular, and any other count is plural.
   let records = case head.newer_records {
     1 -> "1 newer record"
     count -> int.to_string(count) <> " newer records"
   }
 
+  // The kind of count decides the words, and zero is a case of its own.
   case head.newer, head.newer_records {
     insights_feed.Exact, 0 -> Some("Covers everything")
     insights_feed.Exact, _ -> Some(records <> " not covered")
@@ -653,10 +682,14 @@ pub type GroupKey {
   KeyResults
   KeyChoices
   KeyChanges
+
   /// The reader's own messages.
   KeyMine
+
   /// Another person's messages, told apart by principal.
   KeyTheirs(principal: String)
+
+  /// What Loom counted: failed responses and unread stretches.
   KeyCounted
   KeyOther
 }
@@ -905,6 +938,8 @@ fn person_of(row: Row, principal: String) -> card.Sender {
       }
     })
 
+  // The first card of the principal names them, and a left-out entry alone
+  // does not, so such a group is titled by a plain word.
   case authors {
     [author, ..] ->
       card.Person(
@@ -930,11 +965,13 @@ fn person_of(row: Row, principal: String) -> card.Sender {
 /// assert rule.left_words(rule.LeftOut(2, 1)) == "2 cards were left out, 1 of them an open problem."
 /// ```
 pub fn left_words(left: LeftOut) -> String {
+  // One card is singular, and any other count is plural.
   let cards = case left.cards {
     1 -> "1 card was left out"
     count -> int.to_string(count) <> " cards were left out"
   }
 
+  // The open problems among them are said only when there are some.
   case left.open {
     0 -> cards <> "."
     1 -> cards <> ", 1 of them an open problem."
@@ -1061,11 +1098,14 @@ fn line_of(
       ),
     ))
   }
+
+  // A card that may be waiting says its quote and never the model's words.
   let quote = case card.quote {
     Some(quote) -> session_brief.untrusted_text(quote)
     None -> "The words were withheld"
   }
 
+  // A waiting card is a waiting line, and any other open problem a problem line.
   case is_waiting(card), is_open_problem(card) {
     True, _ -> make(Waiting, quote)
     False, True -> make(Problem, session_brief.untrusted_text(card.text))
@@ -1178,6 +1218,8 @@ fn marking_of(session: Session) -> Result(Marking, Skipped) {
     ))
   }
 
+  // Only a complete row with a point to mark to is marked. Any other reading is
+  // skipped, and its reason says why.
   case session.reading {
     NoInsights(reason) -> skip(reason_words(reason))
     Loading -> skip("Cards were not loaded")

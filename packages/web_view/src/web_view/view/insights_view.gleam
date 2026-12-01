@@ -12,14 +12,16 @@
 ////
 //// ## Flow
 ////
-//// `view` → `header` → `strip` → `cards` → `session` → `block` → `card_view`
+//// `view` → `header` → `strip_view` → `cards` → `session_card` → `block_view` →
+//// `card_view`
 ////
 //// 1. `header` is the title, the filter, the Open now button and "Mark all
-////    caught up". `strip` is Open now, drawn only when it is on and no filter
-////    is chosen.
-//// 2. `cards` draws a session's own card: its head line, what needs the reader
-////    (Loom's own records, as text and links), and the row's groups. `others`
-////    draws the one row of the sessions that have no card, each with its reason.
+////    caught up". `strip_view` is Open now, drawn only when it is on and no
+////    filter is chosen.
+//// 2. `cards` draws each session's own card through `session_card`: its head
+////    line, what needs the reader (Loom's own records, as text and links), and
+////    the row's groups through `block_view`. `others` draws the one row of the
+////    sessions that have no card, each with its reason.
 //// 3. `card_view` draws one card. Opening it shows its sources and the three
 ////    marks. Nothing here decides anything: an ask's options are plain text, and
 ////    the only controls that leave the page are the two links, "Open the ask"
@@ -402,6 +404,7 @@ fn header(plan: rule.Plan, state: State, lines: Int) -> Element(Message) {
 
 /// What was not counted and what is still loading, as one quiet line.
 fn counted_words(not_counted: Int, unloaded: Int) -> String {
+  // Nothing is said when every session was counted.
   let counted = case not_counted {
     0 -> ""
     1 -> "1 session was not counted because it has no mark. "
@@ -409,6 +412,8 @@ fn counted_words(not_counted: Int, unloaded: Int) -> String {
       int.to_string(count)
       <> " sessions were not counted because they have no mark. "
   }
+
+  // Nothing is said when every session has loaded.
   let loading = case unloaded {
     0 -> ""
     1 -> "1 session is still loading."
@@ -597,26 +602,17 @@ fn lines_list(
   shown: Shown,
   which: Which,
 ) -> List(Element(Message)) {
+  // An empty list draws no heading, so the strip has no empty section.
   case lines {
     [] -> []
     _ -> {
+      // The shared limit decides how many model-written lines show at first.
       let cut = case shown {
         FirstThree -> list.take(lines, open_now.shown_most)
         Every -> lines
       }
-      let more = case list.length(lines) > list.length(cut) {
-        True -> [
-          html.button(
-            [
-              attribute.class("insights-showall"),
-              attribute.type_("button"),
-              event.on_click(ListExpanded(which)),
-            ],
-            [html.text("Show all")],
-          ),
-        ]
-        False -> []
-      }
+
+      let more = show_all(lines, cut, which)
 
       [
         html.h3([], [html.text(title)]),
@@ -649,6 +645,29 @@ fn lines_list(
   }
 }
 
+/// The "Show all" button of a list that has more lines than it shows, and
+/// nothing for a list that shows them all.
+fn show_all(
+  lines: List(rule.Line),
+  cut: List(rule.Line),
+  which: Which,
+) -> List(Element(Message)) {
+  // The button is offered only while some line is still cut.
+  case list.length(lines) > list.length(cut) {
+    True -> [
+      html.button(
+        [
+          attribute.class("insights-showall"),
+          attribute.type_("button"),
+          event.on_click(ListExpanded(which)),
+        ],
+        [html.text("Show all")],
+      ),
+    ]
+    False -> []
+  }
+}
+
 /// How many open problems the replies left out.
 fn left_out_note(count: Int) -> List(Element(Message)) {
   case count {
@@ -674,6 +693,7 @@ fn left_out_note(count: Int) -> List(Element(Message)) {
 /// The confirmation: each session and the point it would be marked up to, and
 /// each skipped session with its reason. It never depends on the filter.
 fn confirmation(plan: rule.Plan, state: State) -> Element(Message) {
+  // The confirmation is drawn only while the reader has asked for it.
   case state.confirm {
     NotAsking -> element.none()
     Asking -> {
@@ -737,6 +757,7 @@ fn skipped_list(skipped: List(rule.Skipped)) -> Element(Message) {
 
 /// Confirm and Cancel. Confirm is drawn only when some session can be marked.
 fn confirm_buttons(found: rule.Confirmation) -> Element(Message) {
+  // With nothing to mark, the page says so and offers no button that sends.
   let confirm = case found.marks {
     [] -> html.p([], [html.text("No session can be marked now.")])
     marks ->
@@ -814,6 +835,7 @@ fn head_line(
   head: Option(insights_feed.Head),
   needs: Option(String),
 ) -> Element(Message) {
+  // A session with no head has nothing to say about what its cards cover.
   let words = case head {
     Some(head) ->
       list.filter_map(
@@ -829,12 +851,15 @@ fn head_line(
 
   html.p(
     [attribute.class("insights-lines")],
-    list.map(list.append(words, case needs {
+    list.map(
+      list.append(words, case needs {
         Some(words) -> [words]
         None -> []
-      }), fn(part) {
-      html.span([attribute.class("insights-fact")], [html.text(part)])
-    }),
+      }),
+      fn(part) {
+        html.span([attribute.class("insights-fact")], [html.text(part)])
+      },
+    ),
   )
 }
 
@@ -860,6 +885,8 @@ fn needs_view(session: rule.Session) -> Element(Message) {
       },
     ])
 
+  // A session that needs nothing draws no section, so nothing says it needs
+  // nothing.
   case pieces {
     [] -> element.none()
     _ ->
@@ -1015,6 +1042,7 @@ fn fold_view(
   row: Row,
   before: List(Card),
 ) -> Element(Message) {
+  // A row with nothing from before the mark has no fold.
   case before {
     [] -> element.none()
     _ -> {
@@ -1100,6 +1128,7 @@ fn keys(key: rule.CardKey) -> Attribute(Message) {
         },
       )
 
+    // A key that marks nothing is dropped, so the event is not sent at all.
     case key_message(key, press) {
       Some(message) -> decode.success(message)
       None -> decode.failure(NowToggled, "a key that marks nothing")
@@ -1177,6 +1206,7 @@ fn mark_words(mark: LineMark) -> String {
 /// The card's words, its quote and who wrote it. A card that may be waiting on
 /// the reader draws only its quote, never the model's text.
 fn card_body(one: Card) -> List(Element(Message)) {
+  // A waiting card has no words of its own to draw, only its quote.
   let words = case rule.is_waiting(one) {
     True -> []
     False -> [
@@ -1185,30 +1215,46 @@ fn card_body(one: Card) -> List(Element(Message)) {
       ]),
     ]
   }
+
+  // A line the model wrote from the brief says so, since it is a summary.
   let summary = case one.source {
     insights_feed.FromBrief -> [
       html.span([attribute.class("insights-summary")], [html.text("Summary")]),
     ]
-    _ -> []
+    insights_feed.FromFact
+    | insights_feed.FromClaim
+    | insights_feed.FromAnswer
+    | insights_feed.FromQuote
+    | insights_feed.FromGap
+    | insights_feed.FromHarness
+    | insights_feed.NoSource -> []
   }
 
   list.flatten([
     summary,
     words,
     quote_view(one),
-    case one.clipped {
-      [] -> []
-      _ -> [
-        html.p([attribute.class("insights-note")], [
-          html.text("Some of this text was clipped."),
-        ]),
-      ]
-    },
+    clipped_note(one),
   ])
+}
+
+/// A card that was cut to fit says so.
+fn clipped_note(one: Card) -> List(Element(Message)) {
+  // An empty list of clipped texts means the card is whole.
+  case one.clipped {
+    [] -> []
+    [_, ..] -> [
+      html.p([attribute.class("insights-note")], [
+        html.text("Some of this text was clipped."),
+      ]),
+    ]
+  }
 }
 
 /// The quote of a fact, claim, answer or quote card, with who wrote it.
 fn quote_view(one: Card) -> List(Element(Message)) {
+  // Only a fact, a claim, an answer or a quote carries words of a person or a
+  // record worth quoting.
   let quoted = case one.source {
     insights_feed.FromFact
     | insights_feed.FromClaim
@@ -1220,6 +1266,7 @@ fn quote_view(one: Card) -> List(Element(Message)) {
     | insights_feed.NoSource -> False
   }
 
+  // A quote is drawn only for such a card, and only when the card has one.
   case quoted, one.quote {
     True, Some(quote) -> [
       html.p([attribute.class("insights-quote")], [
@@ -1304,6 +1351,7 @@ fn sources_view(
 
 /// One cited record, with who wrote it and when.
 fn record_view(record: insights_feed.Record) -> Element(Message) {
+  // A record names its writer when it has a name, and its role when it has not.
   let who = case record.name {
     Some(name) -> session_brief.untrusted_text(name)
     None -> role_words(record.by)
@@ -1332,6 +1380,8 @@ fn marks_view(
   key: rule.CardKey,
   one: Card,
 ) -> List(Element(Message)) {
+  // A gap and a count are drawn by Loom and not read by a person, so they take
+  // no mark.
   case one.source, one.kind {
     insights_feed.FromGap, _
     | insights_feed.FromHarness, _
@@ -1378,6 +1428,7 @@ fn others(plan: rule.Plan, state: State) -> Element(Message) {
       shown(state.filter, other.known.session)
     })
 
+  // With no other session in view, the row and its heading are not drawn.
   case drawn {
     [] -> element.none()
     _ ->

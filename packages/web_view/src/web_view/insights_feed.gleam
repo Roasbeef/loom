@@ -10,11 +10,12 @@
 ////
 //// ## Flow
 ////
-//// `decode_heads` → `head`, and `decode_rows` → `row` → `card`, `left`,
+//// `decode_heads` → `head`, and `decode_rows` → `row` → `card_of`, `left`,
 //// and `decode_sources` → `record`
 ////
 //// 1. Each decoder reads one reply and keeps every item that reads. A damaged
-////    item is skipped and counted in `unread`, so its neighbours still draw.
+////    item is skipped and counted in the reply's unread field, so its
+////    neighbours still draw.
 //// 2. A row that lost a card or a left-out entry, or whose lists were not
 ////    lists, is marked `Incomplete`. It still draws what it has, and the page
 ////    never marks it caught up, because a press would cover a card that was
@@ -55,6 +56,7 @@ pub type Status {
   Limit
   Failed
   TooLarge
+
   /// Also what any status this page does not know becomes.
   NotRead
 }
@@ -62,6 +64,7 @@ pub type Status {
 /// Whether a count of newer records is exact or a lower bound.
 pub type Newer {
   Exact
+
   /// Also what any word this page does not know becomes.
   AtLeast
 }
@@ -117,6 +120,7 @@ pub type Group {
   InChanges
   InPeople
   InCounted
+
   /// Also what any group this page does not know becomes.
   InOther
 }
@@ -136,6 +140,7 @@ pub type Source {
   FromQuote
   FromGap
   FromHarness
+
   /// Also what any source this page does not know becomes: nothing to open.
   NoSource
 }
@@ -144,6 +149,7 @@ pub type Source {
 /// as "you".
 pub type Origin {
   FromReader
+
   /// Also what any word this page does not know becomes.
   FromOther
 }
@@ -156,6 +162,7 @@ pub type Role {
   ToolRole
   AttachmentRole
   HarnessRole
+
   /// Also what any role this page does not know becomes.
   UnknownRole
 }
@@ -213,6 +220,7 @@ pub type Left {
 /// Whether a row holds everything the daemon sent for it.
 pub type Completeness {
   Complete
+
   /// A card or an entry could not be read, or a list was missing.
   Incomplete
 }
@@ -378,10 +386,15 @@ fn row(fields: List(#(String, JsonValue))) -> Result(Row, Nil) {
   use status <- result.try(text(fields, "status"))
   use view <- result.map(text(fields, "view"))
   let status = status_of(status)
+
+  // A list that is missing or is not a list counts as one lost item, so the row
+  // is incomplete and cannot be marked caught up.
   let #(cards, lost_cards) = case array(fields, "cards") {
     Ok(raw) -> keep(raw, card_of)
     Error(Nil) -> #([], 1)
   }
+
+  // The left-out entries are read the same way, for the same reason.
   let #(left, lost_left) = case array(fields, "left") {
     Ok(raw) -> keep(raw, left)
     Error(Nil) -> #([], 1)
@@ -513,6 +526,7 @@ fn source_of(word: String) -> Source {
 /// The texts of a card that were cut, leaving out words this page does not
 /// know.
 fn clipped(fields: List(#(String, JsonValue))) -> List(card.Text) {
+  // A list that is missing or not a list says nothing was clipped.
   let words = case array(fields, "clipped") {
     Ok(raw) -> list.filter_map(raw, fn(value) { string(value) })
     Error(Nil) -> []
@@ -539,6 +553,7 @@ fn clipped(fields: List(#(String, JsonValue))) -> List(card.Text) {
 fn author_of(
   fields: List(#(String, JsonValue)),
 ) -> Result(Option(Author), Nil) {
+  // Null and a missing member are no author. Anything else must read whole.
   case list.key_find(fields, "by") {
     Error(Nil) | Ok(json.Null) -> Ok(None)
     Ok(value) -> {
