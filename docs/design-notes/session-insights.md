@@ -180,6 +180,22 @@ inside that request, the time, and a label for who wrote it.
     skill document (`host/skill`, `expand`). Only the text before the first
     "Skill instructions from" line counts. The cut can only remove words.
     Someone who types that line loses the text after it.
+  - *Blocks and fixed texts.* Each stored text block is reduced on its own, and
+    the results are joined afterwards. The two block shapes the ACP bridge adds
+    (`Attached <uri>:` and a blank line, and `Referenced resource <name>:
+    <uri>`, from `tui/acp/schema`) are the editor's material and not the
+    person's words. They still render, after the typed words and labelled as
+    attached material, but never support a claim. The web sends two fixed texts
+    under a person's name: `thread_send.retry_prompt`, which counts as a
+    "continue" after a failed response, and the prompt that
+    `review_outbox_rule.compose` builds, which is dropped whole because nothing
+    stored separates a typed comment from its fixed wording. `session_view`
+    holds their wording as constants, and a test in `web_view` fails when
+    either changes. **Known gap:** a queued answer to an ask whose first line
+    was edited (the gateway returns the queued text for editing) loses the one
+    line that marks it as an answer, and nothing else stored marks it, so the
+    agent's question can read as the person's. Closing it needs a stored mark
+    on the queued entry.
   - *Anything else* counts in full, and that has limits. Text pasted into a
     message, an editor's context in an ACP prompt, and a script's text in `loom
     run -p` or Harbor all arrive under the account that sent them. Nothing
@@ -196,7 +212,10 @@ inside that request, the time, and a label for who wrote it.
   record N]", or by that record's time when it is in an earlier part. The
   comparison uses the masked text with its whitespace normalized. Sub-agent
   reports and notes arrive as tool results, so the rule knows them by the tool
-  that returned them. **It never applies to any other tool result**, where the
+  that returned them. A failed `agent_wait` or `agent_notes` is an ordinary
+  failed result and is never repeatable. For an agent record the rule applies to
+  its prose only, and its call lines and failed-response lines are always shown
+  whole. **It never applies to any other tool result**, where the
   same error after a claimed fix is a new failure, **or to the part of a message
   that a person sent**. Code rebuilds the set of earlier paragraphs, as hashes,
   by walking the lineage when the session opens, and does not store it. In the
@@ -260,15 +279,28 @@ Code applies these rules, and nothing that fails one is stored:
   Otherwise the fact or claim is dropped and counted;
 - a claim's message has a human origin, and its quote is in the part that
   section 4.1 keeps. The daemon records which principal sent it, and the model
-  does not choose;
+  does not choose. A quote that holds the clip marker is refused, since part of
+  it was never typed. The one repair for a claim, when the quote is in no cited
+  message, moves it only to another message of the same principal, with the
+  minimum quote length checked against that message; otherwise the claim is
+  dropped and counted;
 - an `accepts` quote is in the nearest agent message before the claim's message;
 - **no model-written text says what a person decided.** The check trips on text
-  with both a word for a person (owner, user, human, operator, you, or a
-  principal's name in the session) and a decision word (asked, wanted, told,
-  chose, decided, approved, approval, authorized, allowed, required, limited,
-  ruled out, directed, and their other forms). It covers a fact's text and its
-  `why`. It is broad on purpose, because a narrower word order would miss "the
-  merge was approved by the owner". What happens next depends on the kind of
+  with a person word. A *strong* word trips it alone: owner, you and its forms,
+  the name of every principal in the session (matched as a whole word sequence,
+  so one common word of a longer name does not trip it, and a one-word name
+  needs two characters), and every principal id. A *weak* word (user, human,
+  operator, person, people, maintainer, reviewer) trips it only beside a
+  decision word. The decision words cover asked, wanted, told, chose, decided,
+  approved, authorized, allowed, required, limited, ruled out, directed,
+  requested, confirmed, accepted, agreed, rejected, picked, preferred, said,
+  signed off, instructed, granted, permitted, insisted, consent, go-ahead and
+  their other forms and nouns. Words are split on Unicode punctuation and space
+  blocks, and zero-width and other format characters are ignored, so they can
+  neither split nor join a word. It covers a fact's text and its `why`. It is
+  broad on purpose, because a narrower word order would miss "the merge was
+  approved by the owner". **Passive wording with no person in it ("the merge was
+  approved") is not caught.** Section 10 measures what that costs. What happens next depends on the kind of
   fact:
   - *A blocker or caveat is kept, but its text and `why` are not.* Otherwise
     "blocked pending the owner's approval" would disappear, and an agent that
@@ -285,9 +317,20 @@ Code applies these rules, and nothing that fails one is stored:
   would leave out. Those lines are the reason section 10 compares coverage with
   version 2. It also catches harmless text, such as "the page the user
   requested". Section 10 counts both kinds of error;
-- a fact's `basis` is `result` only when it cites a tool result that is not a
-  sub-agent's report or note, and its quote is in that result. Otherwise code
-  changes the basis to `claim`, whatever the model said;
+- a fact's `basis` is `result` only when it cites a tool result of a built-in
+  tool on a short allowlist, and its quote is in that result. Otherwise code
+  changes the basis to `claim`, whatever the model said. The allowlist is the
+  tools whose output the harness produces and that cannot carry an agent's or a
+  peer's words: `bash`, `grep`, `fs_read`, `fs_edit`, `fs_write`, `job` and
+  `working_directory`. `code_mode` is not on it, because a program can return
+  an agent's words, and neither is any extension, MCP, `agent_*`, `ask` or
+  `blob` tool. The stored result carries only a tool's name. The boot-time
+  registry refuses an extension that takes the name of an active built-in, so a
+  name on the list means the built-in, except where an operator deactivated that
+  built-in and an extension took its name, which the record cannot tell apart.
+  **Limit:** `bash`, `grep`, `fs_read` and `job` can print a file an agent wrote,
+  so a `result` basis shows that the words were in the output and not who wrote
+  them;
 - a link points to a fact that the request showed, and cannot point forward.
 
 All quotes are compared with the masked and clipped text that the request
@@ -320,7 +363,15 @@ Two kinds of fact need care:
   agent says this is settled", with the newer fact beside it. Settled rows keep
   both facts and their sources, one press away. `replaces` and `corrects` have
   the same effect on state. The view words them differently. For a blocker or
-  caveat, both follow the same basis rule. Nothing in this design closes an
+  caveat, both follow the same basis rule. **A corrected settlement reopens it.** When any
+  fact on the lineage, whatever its basis, `corrects` the fact that settled a
+  blocker or caveat, the blocker or caveat is open again, under its own
+  standing and words ("settled by f2, and that was later corrected by f3"),
+  never "which no tool result shows". Only `corrects` does this and not
+  `replaces`. A later correction of that correction does not close it again.
+  Only a new direct link to the blocker, from a fact nobody corrected, closes it
+  by the rule above. It is worked out from the links in one pass that does not
+  depend on the order facts arrive in. Nothing in this design closes an
   approval, an ask or a stuck strand. Those are registers, and they close when a
   person or the harness closes them.
 - **The harness counts failed responses.** It counts the assistant messages on
@@ -390,10 +441,19 @@ and section 11 removes it.)
   and up to 45 earlier facts whatever its size. This design shows up to 75,
   which can add about 3,000 tokens, so many small parts cost far more than a few
   full ones. The writer's commit hints can be lost, so a settled operation and a
-  session open both compare the stored cursor with the leaf.
-- **After a rewind**, the cursor moves back to the newest covered record that is
-  still on the lineage. Facts off the lineage stay stored and still count
-  towards the limits in section 5.
+  session open both compare the stored part ends with the lineage.
+- **Coverage is the ends of the stored parts, not one sequence number.**
+  Navigation can go to any existing entry, including one on an abandoned
+  branch, so "read up to sequence 900" would skip unread records. The cell holds
+  the entry ids where each stored part ended, and a part that could not be read
+  ends its part too. Parts are extracted in order along one lineage, so a part's
+  end covers it and every ancestor. On the current lineage, coverage reaches the
+  newest record that is the end of a stored part, and everything after it is
+  unread. Nothing is skipped. A rewind into the middle of a stored part reads at
+  most that part's records again, which can repeat a fact; there is no separate
+  rewind rule. The list is bounded (256 ends, from the token budget), and at the
+  bound extraction stops and says so, because an end is never dropped. Facts off
+  the lineage stay stored and still count towards the limits in section 5.
 - **The brief** is rewritten when the session has been idle for 60 seconds and
   has new facts. A session that keeps running also gets one when it has at least
   10 newer facts and it is 60 minutes since the last brief, or since the first
@@ -481,8 +541,9 @@ facts, and a card for each would bring back the noise. A card is one of:
   cite, and its time is that record's time. A claim or answer uses its message.
   A gap's position is its last record, so it is new until
   a person marks past it. A count has no position and is never new.
-- **`covers_to` is what the cards cover:** the extraction cursor at the time the
-  current brief was written. With no brief yet, `covers_to` is absent, and the
+- **`covers_to` is what the cards cover:** the brief's own stored point (entry
+  id, sequence and time) at the time it was written. If that entry is not on the
+  current lineage, `covers_to` is absent until the next brief. With no brief yet, `covers_to` is absent, and the
   open rows, claims, answers and gaps are drawn as cards above a fold of the
   saved facts grouped by kind. No mark can be made yet. Otherwise it would hide
   the first brief, because all of its lines come from earlier records. Once
@@ -518,7 +579,7 @@ store sequence for one principal and one session. With no mark, the app says
 | What | Where | Why |
 |---|---|---|
 | Facts and claims: `insight/fact/<n>`, `insight/claim/<n>`, with `<n>` zero-padded | the session's store, reserved cells | They go with the session and its history. Register keys sort as strings. |
-| Cursor and gaps: `insight/state` | the session's store | One batch (`edit_reserved_facts`) writes a part's facts, its claims and the cursor, so a crash cannot store half a part or skip one. |
+| Part ends and gaps: `insight/state` | the session's store | One batch (`edit_reserved_facts`) writes a part's facts, its claims and its end, so a crash cannot store half a part or skip one. |
 | Spend: `insight/spend` | the session's store | It is written before each attempt, in its own commit. The spend, the part and the usage row are three commits. A crash between them can repeat a request, which the spend already counts. It cannot store a part twice. |
 | The current brief: `insight/brief` | the session's store | It names the last fact it was written from, which gives its age. |
 | A copy for saved sessions, at most 64 KB | the catalogue, a new table | The daemon never opens a saved session to answer a read ([122](../../protocol-change/122-attention-catalogue-summary.md)). The owner's main need is to read sessions that are not running. |
@@ -981,7 +1042,10 @@ versions run once each.
    they had to open the transcript, and for what.
 
 A model judge may help to find errors. It does not decide 4, 5 or 6, because it
-missed both misleading lines in the trial. If test 4 or 5 fails, insights stay
+missed both misleading lines in the trial. Test 4 also counts the passive statements with no person in them ("the merge
+was approved") that the check cannot see, and the `result` facts whose quote was
+printed by `bash`, `grep`, `fs_read` or `job` from a file an agent wrote.
+If test 4 or 5 fails, insights stay
 off by default, and the failure goes in this note. No failure in about 100
 claims still allows a true error rate of about 3%, so passing does not prove
 that claims are always right. That is why each row always shows its quote.
