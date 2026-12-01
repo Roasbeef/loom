@@ -155,6 +155,31 @@ fn is_ok(found: Result(a, b)) -> Bool {
   }
 }
 
+// The numbers are checked before a held reservation. No generated history can
+// show this order: each has one configured output, so a history that is refused
+// for either number never holds a reservation.
+pub fn a_bad_number_is_refused_before_a_held_reservation_test() {
+  let held = Spend(..progress.no_spend, reserved_extract: reserved)
+  let try = fn(prompt, output) {
+    spend.reserve(
+      held,
+      spend.Limits(ceiling, ceiling),
+      spend.Extraction,
+      spend.CapNotSent,
+      prompt,
+      output,
+    )
+  }
+
+  // With numbers in range, the held reservation is the reason.
+  assert try(10, 100) == Error(spend.AlreadyReserved)
+
+  // Each number out of range is the reason instead.
+  assert try(16_777_216, 4_000_000)
+    == Error(spend.ExceedsCeiling(16_777_216 + 1024 + 4_000_000))
+  assert try(10, 0) == Error(spend.ConfiguredOutputOutOfRange(0))
+}
+
 pub fn the_starting_limits_for_an_estimate_add_twice_the_output_test() {
   assert spend.start_limits(spend.CapSent, 128_000)
     == Ok(spend.Limits(450_000, 150_000))
@@ -1161,7 +1186,7 @@ pub fn the_enforced_histories_reach_every_case_test() {
   // below the ceiling and the refusal has no input that gives it.
   assert insight.prompt_bytes_most
     + insight.framing_bytes
-    + insight.extract_output_cap
+    + int.max(insight.extract_output_cap, insight.brief_output_cap)
     < insight.limit_ceiling
     as "the largest enforced reservation is below the ceiling"
 }

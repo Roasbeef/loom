@@ -583,7 +583,7 @@ pub fn a_space_before_a_value_is_removed_with_the_untrimmed_pattern_test() {
 // `YWJjZGVmZ2hpaiB4eXo`: the `i` is the low two bits of the `j` and the high four
 // bits of the space. The value with its space removes through the `i`, and stops
 // before the `B` (the low four bits of the space and the high two of the `x`).
-// The trimmed value alone fixes only through the `h` and leaves `iB4eXo`.
+// The trimmed value alone fixes only through the `a` and leaves `iB4eXo`.
 pub fn a_space_after_a_value_is_removed_with_the_untrimmed_pattern_test() {
   let text = filler <> "YWJjZGVmZ2hpaiB4eXo" <> filler
 
