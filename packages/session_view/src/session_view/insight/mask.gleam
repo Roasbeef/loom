@@ -2133,13 +2133,17 @@ pub const default_bounds = Bounds(whole_bytes: 98_304, margin: 16_384)
 /// masked as a text that ends where the cut does.
 pub const omitted_marker_start = "[… "
 
-/// Masks a long text without reading all of it, for a request that will show
-/// only `head_chars` of its start and `tail_chars` of its end. A text that is
-/// not long is masked whole, as `text` does. A long text is cut at a line
-/// boundary for its head and at a blank line for its tail, each masked on its
-/// own, and a marker says how much was left out. Whole-text passes (key blocks
-/// and seed banners) run before the cut, so no part of one can start a segment.
-/// A value whose closing quote lies beyond the cut is masked to the cut.
+/// Masks a long text by cutting it first, for a request that will show only
+/// `head_chars` of its start and `tail_chars` of its end. A text that is not
+/// long is masked whole, as `text` does. A long text first has the passes that
+/// span lines run over all of it (key blocks, seed banners, seed lists and netrc
+/// entries), and is then cut: the head at a line boundary (or at a space, or
+/// before the run of credential characters at its end, when it has no line
+/// break), the tail from the first line that is neither blank nor indented, or
+/// no tail at all when there is no such line. Each is masked on its own, and a
+/// marker says how many bytes were left out. A value whose closing quote lies
+/// beyond the cut is masked to the cut. Masking reduces what leaves the machine
+/// and does not guarantee it: section 4.1 of the design note lists the limits.
 ///
 /// ## Examples
 ///
@@ -2222,7 +2226,7 @@ fn cut_and_mask(
     "\n"
     <> omitted_marker_start
     <> int.to_string(omitted)
-    <> " characters left out …]\n"
+    <> " bytes left out …]\n"
 
   // With no tail that starts a paragraph, only the head is kept.
   case tail {
@@ -2256,8 +2260,9 @@ fn suffix_of(bits: BitArray, size: Int, count: Int, tries: Int) -> String {
 }
 
 /// A head cut at the last line boundary, or at the last space when its last
-/// line is long or it has one line. The part after the boundary is dropped, so
-/// no word and no line is cut in two.
+/// line is long or it has one line, or, when it has no space, before the run of
+/// credential characters at its end. The part after the boundary is dropped, so
+/// no word and no line is cut in two, and no run is cut short.
 fn head_segment(head: String) -> String {
   let lines = string.split(head, "\n")
 
@@ -2274,11 +2279,25 @@ fn head_segment(head: String) -> String {
 }
 
 /// The text without its last space-separated word, when it has more than one.
+/// A text with no space is cut inside a run, and the whole trailing run of
+/// credential characters is dropped, since a run cut short is not the run the
+/// full text would mask: `sk-` and fifteen characters of a longer key no longer
+/// look like a key.
 fn without_last_word(text: String) -> String {
   case list.reverse(string.split(text, " ")) {
     [_, ..earlier] if earlier != [] -> string.join(list.reverse(earlier), " ")
-    _ -> text
+    _ -> without_trailing_run(text)
   }
+}
+
+/// The text without the run of credential characters at its end.
+fn without_trailing_run(text: String) -> String {
+  text
+  |> string.to_graphemes
+  |> list.reverse
+  |> list.drop_while(token_character)
+  |> list.reverse
+  |> string.concat
 }
 
 /// A tail that starts at the first line that is not blank and not indented, or

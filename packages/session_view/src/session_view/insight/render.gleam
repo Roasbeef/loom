@@ -166,9 +166,12 @@ type Fold {
   )
 }
 
-/// Masks a text and clips it. A long text is cut before it is masked, so the
-/// work does not grow with its size, and the clip then keeps what it would
-/// have kept. See `mask.bounded` for why no secret shows because of the cut.
+/// Masks a text and clips it. A long text is cut to a head and a tail before the
+/// token pass, so that work does not grow with its size. The clip keeps the head
+/// and the tail it would have kept, except that a text with no safe place to
+/// start a tail shows only its head. This is a reduction of what leaves the
+/// machine and not a guarantee that no secret does: `mask.bounded` and section
+/// 4.1 of the design note say what is read and what is left out.
 fn masked_clip(
   policy: mask.Policy,
   text: String,

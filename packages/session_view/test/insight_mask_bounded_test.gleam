@@ -238,7 +238,105 @@ pub fn a_quote_inside_the_head_or_the_tail_of_a_cut_message_is_accepted_test() {
   assert accepted("ship it when checks are green") == 1
 }
 
+// A credential with no key: a vendor prefix and thirty letters. Cut below
+// sixteen characters it no longer looks like one, so the cut must not leave
+// part of it.
+const token = "sk-QZKWQZKWQZKWQZKWQZKWQZKWQZKWQZ"
+
+/// The whole numbers from `from` to `to`, both included.
+fn span(from: Int, to: Int) -> List(Int) {
+  list.map(support.upto(to - from + 1), fn(i) { from + i - 1 })
+}
+
+/// The head's size under the small bounds: 400 shown and 300 of margin.
+const head_bytes = 700
+
+fn shows_part_of_the_token(got: String) -> Bool {
+  list.any(windows(token), string.contains(got, _))
+}
+
+/// The filler with the token placed after `at` of its characters, set apart by
+/// characters that are not part of a run.
+fn with_token_at(filler: String, at: Int) -> String {
+  string.slice(filler, 0, at)
+  <> "/"
+  <> token
+  <> "/"
+  <> string.slice(filler, at, 4000)
+}
+
+pub fn a_complete_token_with_no_key_is_masked_so_the_sweeps_mean_something_test() {
+  assert mask.text(mask.default, "see /" <> token <> "/ here")
+    == "see /[secret]/ here"
+}
+
+pub fn a_head_cut_inside_a_token_on_one_unbroken_line_shows_no_part_of_it_test() {
+  // No space and no line break: the head is cut inside a run, and there is no
+  // tail. The token is at every offset from before the cut to after it.
+  let filler = string.repeat("alpha/beta/gamma/", 250)
+
+  list.each(span(head_bytes - 45, head_bytes + 10), fn(at) {
+    let got = cut(with_token_at(filler, at))
+
+    assert string.contains(got, mask.omitted_marker_start)
+    assert !shows_part_of_the_token(got)
+  })
+}
+
+pub fn the_same_with_multi_byte_characters_at_the_cut_test() {
+  let filler = string.repeat("añé€/", 800)
+
+  list.each(span(head_bytes - 45, head_bytes + 10), fn(at) {
+    assert !shows_part_of_the_token(cut(with_token_at(filler, at)))
+  })
+}
+
+pub fn the_same_with_a_run_of_nothing_but_credential_characters_test() {
+  // Not even a separator before the cut: the head is all one run, and the
+  // marker alone is shown.
+  let got = cut(string.repeat("a", 3000))
+
+  assert got == "\n[… 3000 bytes left out …]\n"
+}
+
+pub fn lines_ending_in_carriage_returns_and_a_token_near_the_cut_show_no_part_of_it_test() {
+  list.each(span(18, 38), fn(line) {
+    list.each(span(0, 9), fn(pad) {
+      let lines =
+        list.map(support.upto(120), fn(i) {
+          case i == line {
+            True -> string.repeat("a", pad) <> " /" <> token <> "/\r\n"
+            False -> "alpha beta gamma delta\r\n"
+          }
+        })
+
+      assert !shows_part_of_the_token(cut(string.concat(lines)))
+    })
+  })
+}
+
+pub fn an_indented_window_at_the_end_has_no_tail_and_shows_no_token_test() {
+  // The last lines are indented, so no tail can start in them.
+  list.each(span(100, 150), fn(at) {
+    let lines =
+      list.map(support.upto(150), fn(i) {
+        case i == at {
+          True -> "  see /" <> token <> "/\n"
+          False ->
+            case i > 95 {
+              True -> "  alpha beta gamma delta\n"
+              False -> "alpha beta gamma delta\n"
+            }
+        }
+      })
+    let got = cut(string.concat(lines))
+
+    assert string.ends_with(got, " bytes left out …]\n")
+    assert !shows_part_of_the_token(got)
+  })
+}
+
 pub fn a_quote_that_spans_the_cut_is_refused_test() {
   assert accepted("ordinary words here […] last words of the message") == 0
-  assert accepted("exactly as it is [… 120000 characters left out …] last") == 0
+  assert accepted("exactly as it is [… 120000 bytes left out …] last") == 0
 }
