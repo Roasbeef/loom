@@ -16,6 +16,7 @@ import core/agency_limits
 import core/clock
 import core/ids
 import core/json
+import gleam/dynamic/decode
 import gleam/erlang/process.{type Monitor}
 import gleam/int
 import gleam/list
@@ -3170,6 +3171,59 @@ pub fn the_registry_records_an_attention_summary_without_opening_the_session_tes
   manager.record_attention(registry, record.id, lowered)
   assert manager.attention_for(registry, [record.id])
     == Ok([#(record.id, lowered)])
+  stop(registry)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_moved_session_shows_no_saved_attention_and_a_late_report_cannot_restore_it_test() {
+  // `manager.attention_for` is the read behind both the home page and the
+  // control command `sessions.saved_attention`, which answer for any session
+  // the credential holds, a tombstone included.
+  let assert Ok(store) = catalogue.open(":memory:") as "catalogue opens"
+  let #(owner, _member) = owner_and_member(store)
+  let remote = remote_saved(store, 931)
+  let registry = start(store, 1, fn(record, _) { Ok(record.id) })
+  let summary =
+    catalogue.AttentionSummary(
+      pending_approvals: 2,
+      open_asks: 1,
+      open_finds: 0,
+      oldest_open_at: option.Some(40),
+      updated_at: 50,
+    )
+  manager.record_attention(registry, remote.id, summary)
+  let assert Ok(_) =
+    manager.begin_move(
+      registry,
+      owner,
+      "daemon-test",
+      remote.id,
+      to: "laptop",
+      op: op_a,
+    )
+
+  // While the move can still be cancelled the row is shown and takes reports.
+  assert manager.attention_for(registry, [remote.id])
+    == Ok([#(remote.id, summary)])
+  let moving = catalogue.AttentionSummary(..summary, pending_approvals: 3)
+  manager.record_attention(registry, remote.id, moving)
+  assert manager.attention_for(registry, [remote.id])
+    == Ok([#(remote.id, moving)])
+
+  // The finished move takes the row, and a report queued before it finished is
+  // handled after and stores nothing.
+  assert manager.finish_move(registry, remote.id, op: op_a)
+    == Ok(catalogue.Moved(op: op_a, to: "laptop"))
+  manager.record_attention(registry, remote.id, summary)
+  assert manager.attention_for(registry, [remote.id]) == Ok([])
+  assert catalogue.attention(store, remote.id) == Ok(option.None)
+
+  // A row written before the move cleared rows is not shown either.
+  let #(insert, params) =
+    sql.set_session_attention(remote.id, 9, 0, 0, option.None, 9)
+  let assert Ok(_) =
+    catalogue.query(store, #(insert, params, decode.success(Nil)))
+  assert manager.attention_for(registry, [remote.id]) == Ok([])
   stop(registry)
   assert catalogue.close(store) == Ok(Nil)
 }
