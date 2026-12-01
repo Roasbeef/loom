@@ -894,7 +894,15 @@ fn parse_string_body(
     // stops at a quote, a backslash, a control byte or the end of the input,
     // so continuing with what follows it reaches the arm above that answers
     // each of them, with the same offset the refusal always reported.
-    <<run:bytes-size(length), after:bits>> ->
+    //
+    // The arm matches only a run that is not empty, because it continues with
+    // `after`, and an empty run would continue with the input it started from
+    // and call itself on it for ever. No text can reach that case: the arms
+    // above answer a quote, a backslash, a control byte and the end of the
+    // input, and `clean_run` counts at least one byte for every other first
+    // byte. The guard makes that a property of this arm and not of its
+    // neighbours, and anything it does not match is refused by the arm below.
+    <<run:bytes-size(length), after:bits>> if length > 0 ->
       case decode_string_run(run, input, origin) {
         Ok(chunk) -> parse_string_body(after, origin, [chunk, ..chunks])
         Error(report) -> Error(report)
