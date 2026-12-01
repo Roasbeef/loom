@@ -314,13 +314,14 @@ pub fn a_failed_copy_obeys_the_same_guards_as_any_other_copy_test() {
 // --- the caught-up mark -----------------------------------------------------
 
 fn press(
+  store: Catalogue,
   who: fx.Who,
   generation: Int,
   lineage: Int,
   seq: Int,
   brief: Int,
 ) -> insights.Press {
-  fx.press_of(who, generation, lineage, seq, brief)
+  fx.press_of(store, who, generation, lineage, seq, brief)
 }
 
 fn pressed(
@@ -332,7 +333,7 @@ fn pressed(
   brief: Int,
 ) -> insights.PressResult {
   let assert Ok([only]) =
-    insights.press(store, [press(held, generation, lineage, seq, brief)])
+    insights.press(store, [press(store, held, generation, lineage, seq, brief)])
   only
 }
 
@@ -387,12 +388,13 @@ pub fn a_forged_later_time_is_stored_as_no_later_than_the_newest_covered_record_
 
   // A press below the covered record whose reply time is far in the future:
   // the stored time is the copy's `covers_at` and never the forged one.
-  let forged = insights.Press(..fx.press_of(held, 0, 0, 40, 2), at: 9_999_999)
+  let forged =
+    insights.Press(..fx.press_of(store, held, 0, 0, 40, 2), at: 9_999_999)
   assert insights.press(store, [forged])
     == Ok([insights.Stored(40, 2, 1100, insights.AsRequested)])
 
   // An honest time below the covered record's is kept as it was given.
-  let honest = fx.press_of(held, 0, 0, 60, 3)
+  let honest = fx.press_of(store, held, 0, 0, 60, 3)
   assert insights.press(store, [honest])
     == Ok([insights.Stored(60, 3, 1060, insights.AsRequested)])
   assert catalogue.close(store) == Ok(Nil)
@@ -548,9 +550,9 @@ pub fn a_batch_answers_every_session_and_one_failure_does_not_fail_the_rest_test
   // The middle session has no copy; the batch still stores the other two.
   let assert Ok(results) =
     insights.press(store, [
-      press(held_first, 0, 0, 10, 1),
-      press(held_second, 0, 0, 5, 1),
-      press(held_third, 0, 0, 30, 3),
+      press(store, held_first, 0, 0, 10, 1),
+      press(store, held_second, 0, 0, 5, 1),
+      press(store, held_third, 0, 0, 30, 3),
     ])
   assert results
     == [
@@ -565,9 +567,9 @@ pub fn a_batch_over_twenty_four_is_refused_whole_test() {
   let assert #(store, [record]) =
     fx.open_with_sessions(fx.path("press-toomany"), 1, 150)
   let held = fx.held_by_owner(store, record.id)
-  let many = list.repeat(press(held, 0, 0, 1, 1), 25)
+  let many = list.repeat(press(store, held, 0, 0, 1, 1), 25)
   assert insights.press(store, many) == Error(insights.TooManyPresses(24))
-  assert insights.press(store, list.repeat(press(held, 0, 0, 1, 1), 24))
+  assert insights.press(store, list.repeat(press(store, held, 0, 0, 1, 1), 24))
     |> result_is_ok
   assert catalogue.close(store) == Ok(Nil)
 }
@@ -912,6 +914,248 @@ pub fn a_delete_and_a_reimport_of_the_same_id_give_a_new_token_test() {
   assert #(old_token.0, old_token.1, old_token.2)
     == #(after.row.generation, after.row.lineage, after.row.revision)
   assert !page_may_continue(old_token, after)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+// --- a press and a mark apply only to the row the view came from -----------
+
+/// A press from a reader whose view carried `nonce`, for the copy's own point.
+fn press_with_nonce(
+  store: Catalogue,
+  held: fx.Who,
+  nonce: String,
+  seq: Int,
+  brief: Int,
+) -> insights.PressResult {
+  let sent =
+    insights.Press(..fx.press_of(store, held, 0, 0, seq, brief), nonce:)
+  let assert Ok([answer]) = insights.press(store, [sent])
+  answer
+}
+
+/// A put of one card by a reader whose view carried `nonce`.
+fn put_with_nonce(
+  store: Catalogue,
+  held: fx.Who,
+  nonce: String,
+  at: Int,
+) -> insights.MarkResult {
+  fx.mark_of_view(
+    store,
+    held,
+    generation: 0,
+    lineage: 0,
+    nonce:,
+    change: insights.Put("b1.r2", insights.Useful),
+    marked_at: at,
+  )
+}
+
+/// Both of a reader's answers for a view whose row is gone, and both for the
+/// row that took its place, so each test below asks the same two questions.
+fn assert_old_view_is_refused_and_new_one_is_not(
+  store: Catalogue,
+  held: fx.Who,
+  old_nonce: String,
+) -> Nil {
+  let assert Ok(Some(now)) = fx.view(store, held)
+  assert press_with_nonce(store, held, old_nonce, 50, 2)
+    == insights.Skipped(insights.StaleView)
+  assert put_with_nonce(store, held, old_nonce, 10)
+    == insights.Refused(insights.MarkStaleView)
+  assert fx.marks(store, held) == Ok([])
+  assert press_with_nonce(store, held, now.row.nonce, 50, 2)
+    == insights.Stored(50, 2, 1050, insights.AsRequested)
+  assert put_with_nonce(store, held, now.row.nonce, 10) == insights.Marked(None)
+}
+
+pub fn a_delete_and_a_reimport_of_the_same_id_refuse_a_press_and_a_mark_of_the_old_view_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("nonce-press-delete"), 1, 440)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+  let assert Ok(Some(before)) = fx.view(store, held)
+
+  assert catalogue.delete(store, record.id) == Ok(record)
+  assert catalogue.reserve(store, record) == Ok(record)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+
+  // Same id, generation, lineage and revision; only the nonce differs.
+  assert_old_view_is_refused_and_new_one_is_not(store, held, before.row.nonce)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_move_away_and_back_refuse_a_press_and_a_mark_of_the_old_view_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("nonce-press-move"), 1, 450)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+  let assert Ok(Some(before)) = fx.view(store, held)
+
+  let assert Ok(_) =
+    catalogue.begin_move(store, record.id, op: "move-1", to: "desk")
+  let assert Ok(_) = catalogue.finish_move(store, record.id, op: "move-1")
+  let assert Ok(_) =
+    catalogue.import_session(store, record.id, op: "move-2", from: "desk")
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+
+  assert_old_view_is_refused_and_new_one_is_not(store, held, before.row.nonce)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn an_older_revision_of_the_same_row_is_still_accepted_by_a_press_and_a_mark_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("nonce-press-older"), 1, 460)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+  let assert Ok(Some(first)) = fx.view(store, held)
+
+  // Two more writes at the same point: the reader's view is revision 1 and the
+  // row is at revision 3, with the same nonce.
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(2)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(3)
+  assert first.row.revision == 1
+
+  assert press_with_nonce(store, held, first.row.nonce, 50, 2)
+    == insights.Stored(50, 2, 1050, insights.AsRequested)
+  assert put_with_nonce(store, held, first.row.nonce, 10)
+    == insights.Marked(None)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_nonce_not_32_lower_case_hex_digits_is_named_and_stores_nothing_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("nonce-malformed"), 1, 470)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+  let assert Ok(Some(before)) = fx.view(store, held)
+  let good = before.row.nonce
+
+  let bad = [
+    "",
+    string.slice(good, 0, 31),
+    good <> "0",
+    string.slice(good, 0, 31) <> "g",
+    string.slice(good, 0, 31) <> " ",
+    string.slice(good, 0, 31) <> "é",
+  ]
+
+  // Upper-case hex digits are malformed too; this one has letters in it.
+  let upper = "ABCDEF0123456789ABCDEF0123456789"
+  list.each([upper, ..bad], fn(nonce) {
+    assert press_with_nonce(store, held, nonce, 50, 2)
+      == insights.Skipped(insights.BadPressValue(insights.Nonce))
+    assert put_with_nonce(store, held, nonce, 10)
+      == insights.Refused(insights.BadMarkValue(insights.Nonce))
+  })
+
+  assert fx.view(store, held) == Ok(Some(before))
+  assert fx.marks(store, held) == Ok([])
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+// --- numbers SQLite cannot hold ---------------------------------------------
+
+/// The first integer above SQLite's 64-bit range and the first one below it.
+const beyond_int64 = [9_223_372_036_854_775_808, -9_223_372_036_854_775_809]
+
+pub fn a_press_with_an_integer_beyond_64_bits_is_refused_and_stores_nothing_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("int64-press"), 1, 480)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+  assert pressed(store, held, 0, 0, 80, 4)
+    == insights.Stored(80, 4, 1080, insights.AsRequested)
+  let assert Ok(Some(before)) = fx.view(store, held)
+  let base = fx.press_of(store, held, 0, 0, 90, 5)
+
+  list.each(beyond_int64, fn(n) {
+    let cases = [
+      #(insights.Press(..base, generation: n), insights.Generation),
+      #(insights.Press(..base, lineage: n), insights.Lineage),
+      #(insights.Press(..base, seq: n), insights.Seq),
+      #(insights.Press(..base, brief: n), insights.Brief),
+      #(insights.Press(..base, at: n), insights.Time),
+      #(insights.Press(..base, pressed_at: n), insights.Time),
+    ]
+    list.each(cases, fn(one) {
+      assert insights.press(store, [one.0])
+        == Ok([insights.Skipped(insights.BadPressValue(one.1))])
+      assert fx.view(store, held) == Ok(Some(before))
+    })
+  })
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_mark_with_an_integer_beyond_64_bits_is_refused_and_changes_nothing_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("int64-mark"), 1, 490)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+  assert put(store, held, 0, 0, "b1.r2", insights.Useful, 10)
+    == insights.Marked(None)
+  let nonce = fx.nonce_of(store, held)
+  let change = insights.Put("b1.r2", insights.Wrong)
+  let marks_before = fx.marks(store, held)
+
+  list.each(beyond_int64, fn(n) {
+    let cases = [
+      #(#(n, 0, 20), insights.Generation),
+      #(#(0, n, 20), insights.Lineage),
+      #(#(0, 0, n), insights.Time),
+    ]
+    list.each(cases, fn(one) {
+      let #(#(generation, lineage, marked_at), field) = one
+      assert fx.mark_of_view(
+          store,
+          held,
+          generation:,
+          lineage:,
+          nonce:,
+          change:,
+          marked_at:,
+        )
+        == insights.Refused(insights.BadMarkValue(field))
+      assert fx.marks(store, held) == marks_before
+    })
+  })
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn an_erase_with_an_integer_beyond_64_bits_is_refused_and_removes_nothing_test() {
+  let assert #(store, [record]) =
+    fx.open_with_sessions(fx.path("int64-erase"), 1, 500)
+  let held = fx.held_by_owner(store, record.id)
+  assert insights.write_copy(store, record.id, fx.copy(0, 0, 100, 5))
+    == insights.Written(1)
+  assert put(store, held, 0, 0, "b1.r2", insights.Useful, 10)
+    == insights.Marked(None)
+  let assert Ok(Some(before)) = fx.view(store, held)
+  let marks_before = fx.marks(store, held)
+
+  list.each(beyond_int64, fn(n) {
+    let cases = [
+      #(insights.Stub(n, 0, 500), insights.Generation),
+      #(insights.Stub(1, n, 500), insights.Lineage),
+      #(insights.Stub(1, 0, n), insights.Time),
+    ]
+    list.each(cases, fn(one) {
+      assert insights.erase(store, record.id, one.0)
+        == insights.EraseInvalid(one.1)
+      assert fx.view(store, held) == Ok(Some(before))
+      assert fx.marks(store, held) == marks_before
+    })
+  })
   assert catalogue.close(store) == Ok(Nil)
 }
 

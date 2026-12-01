@@ -74,6 +74,13 @@ pub type Custody {
   Back
 }
 
+/// Which copy a reader's view came from: the row stored now, or a row that is
+/// not the stored one although it may share its point and revision.
+pub type View {
+  Current
+  Stale
+}
+
 /// A command names its session and reader by index into a pool of three and
 /// two, and its numbers by small draws, so a stale point, a lower mark and a
 /// repeated press are all common.
@@ -98,6 +105,7 @@ pub type Command {
     seq: Int,
     brief: Int,
     skew: Int,
+    view: View,
   )
   PutMark(
     slot: Int,
@@ -106,8 +114,16 @@ pub type Command {
     lineage: Int,
     card: Int,
     kind: Int,
+    view: View,
   )
-  ClearMark(slot: Int, reader: Int, generation: Int, lineage: Int, card: Int)
+  ClearMark(
+    slot: Int,
+    reader: Int,
+    generation: Int,
+    lineage: Int,
+    card: Int,
+    view: View,
+  )
   Erase(slot: Int, generation: Int, lineage: Int)
   BeginMove(slot: Int)
   FinishMove(slot: Int)
@@ -148,6 +164,10 @@ pub type Model {
     // The highest point an accepted write has had since the rows were last
     // removed, which property 4 compares with the stored copy.
     ceiling: Dict(Int, #(Int, Int)),
+    // The readers whose caught-up mark was, at some point, written by a press
+    // that carried a forged time. A reader not in it never sent one, so the
+    // mark's time must be exactly the time of its record (`time-honest`).
+    forged: Dict(#(Int, Int), Nil),
     ticks: Int,
   )
 }
@@ -206,6 +226,7 @@ fn empty() -> Model {
     marks: dict.new(),
     peak: dict.new(),
     ceiling: dict.new(),
+    forged: dict.new(),
     ticks: 1,
   )
 }
@@ -216,6 +237,7 @@ fn wipe(model: Model, slot: Int) -> Model {
     copies: dict.delete(model.copies, slot),
     caught_up: drop_slot(model.caught_up, slot),
     marks: drop_slot(model.marks, slot),
+    forged: drop_slot(model.forged, slot),
     peak: dict.delete(model.peak, slot),
     ceiling: dict.delete(model.ceiling, slot),
   )
@@ -283,14 +305,25 @@ pub fn step(model: Model, command: Command) -> #(Answer, Model) {
     WriteBad(slot:, generation:, lineage:, field:) ->
       write_bad(ticked, slot, generation, lineage, field % 8)
 
-    Press(slot:, reader:, generation:, lineage:, seq:, brief:, skew: _) ->
-      press(ticked, slot, reader, #(generation, lineage), #(seq, brief))
+    Press(slot:, reader:, generation:, lineage:, seq:, brief:, skew:, view:) ->
+      press(ticked, slot, reader, #(generation, lineage), #(seq, brief), #(
+        skew,
+        view,
+      ))
 
-    PutMark(slot:, reader:, generation:, lineage:, card:, kind:) ->
-      put_mark(ticked, slot, reader, #(generation, lineage), card, Some(kind))
+    PutMark(slot:, reader:, generation:, lineage:, card:, kind:, view:) ->
+      put_mark(
+        ticked,
+        slot,
+        reader,
+        #(generation, lineage),
+        card,
+        Some(kind),
+        view,
+      )
 
-    ClearMark(slot:, reader:, generation:, lineage:, card:) ->
-      put_mark(ticked, slot, reader, #(generation, lineage), card, None)
+    ClearMark(slot:, reader:, generation:, lineage:, card:, view:) ->
+      put_mark(ticked, slot, reader, #(generation, lineage), card, None, view)
 
     Erase(slot:, generation:, lineage:) ->
       erase(ticked, slot, generation, lineage)
@@ -456,13 +489,13 @@ fn press(
   reader: Int,
   point: #(Int, Int),
   asked: #(Int, Int),
+  sent: #(Int, View),
 ) -> #(Answer, Model) {
   case dict.get(model.copies, slot) {
     Error(Nil) -> #(Pressed(insights.Skipped(insights.Unknown)), model)
-    Ok(held) if held.generation != point.0 || held.lineage != point.1 -> #(
-      Pressed(insights.Skipped(insights.StaleView)),
-      model,
-    )
+    Ok(held)
+      if held.generation != point.0 || held.lineage != point.1 || sent.1 == Stale
+    -> #(Pressed(insights.Skipped(insights.StaleView)), model)
     Ok(Copy(covers: None, ..)) -> #(
       Pressed(insights.Skipped(insights.NoBrief)),
       model,
@@ -507,10 +540,30 @@ fn press(
               #(slot, reader),
               Mark(point.0, point.1, seq, brief),
             ),
+            forged: forged_after(model.forged, #(slot, reader), old, sent.0),
           ),
         )
       }
     }
+  }
+}
+
+/// Whether a reader's mark may now carry a forged time. A mark built on the
+/// reader's old one at the same point inherits what the old one had; a mark with
+/// no old one at the point is made by this press alone.
+fn forged_after(
+  forged: Dict(#(Int, Int), Nil),
+  key: #(Int, Int),
+  old: Option(Mark),
+  skew: Int,
+) -> Dict(#(Int, Int), Nil) {
+  let inherited = case old {
+    Some(_) -> dict.has_key(forged, key)
+    None -> False
+  }
+  case inherited || skew != 0 {
+    True -> dict.insert(forged, key, Nil)
+    False -> dict.delete(forged, key)
   }
 }
 
@@ -521,13 +574,13 @@ fn put_mark(
   point: #(Int, Int),
   card: Int,
   kind: Option(Int),
+  view: View,
 ) -> #(Answer, Model) {
   case dict.get(model.copies, slot) {
     Error(Nil) -> #(Marked(insights.Refused(insights.NoCopy)), model)
-    Ok(held) if held.generation != point.0 || held.lineage != point.1 -> #(
-      Marked(insights.Refused(insights.MarkStaleView)),
-      model,
-    )
+    Ok(held)
+      if held.generation != point.0 || held.lineage != point.1 || view == Stale
+    -> #(Marked(insights.Refused(insights.MarkStaleView)), model)
     Ok(_) -> {
       let mine =
         dict.get(model.marks, #(slot, reader)) |> result.unwrap(dict.new())
@@ -603,6 +656,7 @@ fn erase(
           ),
           caught_up: drop_slot(model.caught_up, slot),
           marks: drop_slot(model.marks, slot),
+          forged: drop_slot(model.forged, slot),
           peak: dict.insert(model.peak, slot, #(0, 0)),
           ceiling: dict.insert(model.ceiling, slot, ceiling),
         ),
@@ -612,6 +666,16 @@ fn erase(
 }
 
 // --- running a command on the catalogue -------------------------------------
+
+/// The nonce a command carries: the stored row's, or a well-formed one that no
+/// row has, standing for the nonce of a row that was removed and written again.
+/// The two tests of a reused id in `insights_test` use a real old nonce.
+fn nonce_in(view: View, current: String) -> String {
+  case view {
+    Current -> current
+    Stale -> fx.no_nonce
+  }
+}
 
 fn session(slot: Int) -> String {
   fx.registration(8000 + slot).id
@@ -705,33 +769,44 @@ fn perform(sut: Sut, model: Model, command: Command) -> Answer {
         bad_copy(generation, lineage, field % 8),
       ))
 
-    Press(slot:, reader:, generation:, lineage:, seq:, brief:, skew:) -> {
+    Press(slot:, reader:, generation:, lineage:, seq:, brief:, skew:, view:) -> {
       let who = held(sut, slot, reader)
-      let honest = fx.press_of(who, generation, lineage, seq, brief)
-      let sent = insights.Press(..honest, at: honest.at + skew * 90_000)
+      let honest = fx.press_of(store, who, generation, lineage, seq, brief)
+      let sent =
+        insights.Press(
+          ..honest,
+          nonce: nonce_in(view, honest.nonce),
+          at: honest.at + skew * 90_000,
+        )
       let assert Ok([answer]) = insights.press(store, [sent])
       Pressed(answer)
     }
 
-    PutMark(slot:, reader:, generation:, lineage:, card: index, kind:) ->
-      Marked(fx.mark(
+    PutMark(slot:, reader:, generation:, lineage:, card: index, kind:, view:) -> {
+      let who = held(sut, slot, reader)
+      Marked(fx.mark_of_view(
         store,
-        held(sut, slot, reader),
+        who,
         generation:,
         lineage:,
+        nonce: nonce_in(view, fx.nonce_of(store, who)),
         change: insights.Put(card(index), kind_of(kind)),
         marked_at: model.ticks,
       ))
+    }
 
-    ClearMark(slot:, reader:, generation:, lineage:, card: index) ->
-      Marked(fx.mark(
+    ClearMark(slot:, reader:, generation:, lineage:, card: index, view:) -> {
+      let who = held(sut, slot, reader)
+      Marked(fx.mark_of_view(
         store,
-        held(sut, slot, reader),
+        who,
         generation:,
         lineage:,
+        nonce: nonce_in(view, fx.nonce_of(store, who)),
         change: insights.Clear(card(index)),
         marked_at: model.ticks,
       ))
+    }
 
     Erase(slot:, generation:, lineage:) ->
       Erased(insights.erase(
@@ -1023,6 +1098,7 @@ fn audit_reader(
       Mark(mark.generation, mark.lineage, mark.seq, mark.brief)
     })
   use Nil <- result.try(check_times(read, mine.caught_up, label))
+  use Nil <- result.try(check_honest_time(model, key, mine.caught_up, label))
 
   use Nil <- result.try(agree(
     "caught-up-state",
@@ -1087,6 +1163,23 @@ fn check_times(
         True, True, False ->
           fail("time-before-record", label <> ": " <> string.inspect(mark))
       }
+    _, _ -> Ok(Nil)
+  }
+}
+
+/// `time-honest`: a reader who never sent a forged time, since their mark was
+/// last made from nothing, has exactly the time of the record at the mark's
+/// sequence. The checks above only bound a time; this one pins it for the
+/// readers that sent nothing to bound.
+fn check_honest_time(
+  model: Model,
+  key: #(Int, Int),
+  stored: Option(insights.CaughtUp),
+  label: String,
+) -> Result(Nil, statem.Violation) {
+  case stored, dict.has_key(model.forged, key) {
+    Some(mark), False if mark.at != 1000 + mark.seq ->
+      fail("time-honest", label <> ": " <> string.inspect(mark))
     _, _ -> Ok(Nil)
   }
 }
@@ -1247,7 +1340,7 @@ fn command(model: Model) -> qcheck.Generator(Command) {
       ),
       #(
         4,
-        qcheck.map2(
+        qcheck.map3(
           qcheck.tuple6(
             slot(),
             reader(),
@@ -1257,31 +1350,38 @@ fn command(model: Model) -> qcheck.Generator(Command) {
             brief(),
           ),
           skew(),
-          fn(six, skew) {
-            Press(six.0, six.1, six.2, six.3, six.4, six.5, skew)
+          view(),
+          fn(six, skew, view) {
+            Press(six.0, six.1, six.2, six.3, six.4, six.5, skew, view)
           },
         ),
       ),
       #(
         3,
+        qcheck.map2(
+          qcheck.tuple6(
+            slot(),
+            reader(),
+            point_part(),
+            point_part(),
+            card_index(),
+            qcheck.bounded_int(from: 0, to: 2),
+          ),
+          view(),
+          fn(six, view) {
+            PutMark(six.0, six.1, six.2, six.3, six.4, six.5, view)
+          },
+        ),
+      ),
+      #(
+        2,
         qcheck.map6(
           slot(),
           reader(),
           point_part(),
           point_part(),
           card_index(),
-          qcheck.bounded_int(from: 0, to: 2),
-          PutMark,
-        ),
-      ),
-      #(
-        2,
-        qcheck.map5(
-          slot(),
-          reader(),
-          point_part(),
-          point_part(),
-          card_index(),
+          view(),
           ClearMark,
         ),
       ),
@@ -1323,9 +1423,16 @@ fn from_slots(
 }
 
 fn aim_press(entry: #(Int, Int, Int)) -> qcheck.Generator(Command) {
-  qcheck.map4(reader(), seq(), brief(), skew(), fn(r, s, b, k) {
-    Press(entry.0, r, entry.1, entry.2, s, b, k)
+  qcheck.map5(reader(), seq(), brief(), skew(), view(), fn(r, s, b, k, v) {
+    Press(entry.0, r, entry.1, entry.2, s, b, k, v)
   })
+}
+
+/// One command in four carries the nonce of a row that is not the stored one.
+fn view() -> qcheck.Generator(View) {
+  qcheck.from_weighted_generators(#(3, qcheck.return(Current)), [
+    #(1, qcheck.return(Stale)),
+  ])
 }
 
 /// One press in four carries a forged time.
@@ -1336,14 +1443,15 @@ fn skew() -> qcheck.Generator(Int) {
 }
 
 fn aim_mark(entry: #(Int, Int, Int)) -> qcheck.Generator(Command) {
-  qcheck.map3(
+  qcheck.map4(
     reader(),
     card_index(),
     qcheck.bounded_int(from: 0, to: 3),
-    fn(r, c, k) {
+    view(),
+    fn(r, c, k, v) {
       case k {
-        3 -> ClearMark(entry.0, r, entry.1, entry.2, c)
-        _ -> PutMark(entry.0, r, entry.1, entry.2, c, k)
+        3 -> ClearMark(entry.0, r, entry.1, entry.2, c, v)
+        _ -> PutMark(entry.0, r, entry.1, entry.2, c, k, v)
       }
     },
   )
@@ -1471,6 +1579,19 @@ fn custody_is_moving(model: Model, command: Command) -> Bool {
   }
 }
 
+/// Whether the model's copy for a slot is at the point a command names.
+fn at_stored_point(
+  model: Model,
+  slot: Int,
+  generation: Int,
+  lineage: Int,
+) -> Bool {
+  case dict.get(model.copies, slot) {
+    Ok(held) -> held.generation == generation && held.lineage == lineage
+    Error(Nil) -> False
+  }
+}
+
 fn drawn_commands() -> List(Seen) {
   let runs =
     list.flat_map(sequence_seeds, fn(seed) {
@@ -1555,6 +1676,75 @@ pub fn the_generator_reaches_every_answer_the_model_specifies_test() {
   assert reached(fn(a) { a == Catalogued(Error(catalogue.Conflict)) })
   assert reached(fn(a) { a == Copied(insights.MovedAway) })
   assert reached(fn(a) { a == Erased(insights.EraseMovedAway) })
+
+  // A press or a mark at the stored point, sent with the nonce of another row,
+  // is what the nonce check refuses; the point alone would have let it in.
+  assert list.any(drawn, fn(seen) {
+    case seen.command, seen.answer {
+      Press(slot:, generation:, lineage:, view: Stale, ..),
+        Pressed(insights.Skipped(insights.StaleView))
+      -> at_stored_point(seen.before, slot, generation, lineage)
+      _, _ -> False
+    }
+  })
+  assert list.any(drawn, fn(seen) {
+    case seen.command, seen.answer {
+      PutMark(slot:, generation:, lineage:, view: Stale, ..),
+        Marked(insights.Refused(insights.MarkStaleView))
+      | ClearMark(slot:, generation:, lineage:, view: Stale, ..),
+        Marked(insights.Refused(insights.MarkStaleView))
+      -> at_stored_point(seen.before, slot, generation, lineage)
+      _, _ -> False
+    }
+  })
+
+  // The same press with the current nonce is accepted, so the refusal above is
+  // the nonce's and not a side effect of the generator's points.
+  assert list.any(drawn, fn(seen) {
+    case seen.command, seen.answer {
+      Press(slot:, generation:, lineage:, view: Current, ..),
+        Pressed(insights.Stored(..))
+      -> at_stored_point(seen.before, slot, generation, lineage)
+      _, _ -> False
+    }
+  })
+
+  // A press that keeps the time the reader's mark had: it stores a new brief
+  // number at the same point and the same sequence, so the old time stays.
+  assert list.any(drawn, fn(seen) {
+    case seen.command, seen.answer {
+      Press(slot:, reader:, generation:, lineage:, ..),
+        Pressed(insights.Stored(seq:, ..))
+      ->
+        case dict.get(seen.before.caught_up, #(slot, reader)) {
+          Ok(old) ->
+            old.generation == generation
+            && old.lineage == lineage
+            && old.seq == seq
+          Error(Nil) -> False
+        }
+      _, _ -> False
+    }
+  })
+
+  // A press with a forged time that is stored, and one that is not the covered
+  // record, so the forged time has something to be clamped to.
+  assert list.any(drawn, fn(seen) {
+    case seen.command, seen.answer {
+      Press(slot:, skew: 1, ..), Pressed(insights.Stored(seq:, ..)) ->
+        case dict.get(seen.before.copies, slot) {
+          Ok(Copy(covers: Some(covers), ..)) -> covers.0 != seq
+          _ -> False
+        }
+      _, _ -> False
+    }
+  })
+  assert list.any(drawn, fn(seen) {
+    case seen.command, seen.answer {
+      Press(skew: 0, view: Current, ..), Pressed(insights.Stored(..)) -> True
+      _, _ -> False
+    }
+  })
   assert list.any(drawn, fn(seen) {
     case seen.command {
       BeginMove(..) -> True

@@ -252,14 +252,8 @@ fn press(
   let assert Ok([answer]) =
     insights.press(store, [
       insights.Press(
-        session_id: held.session_id,
-        reader_id: held.reader_id,
-        generation:,
-        lineage:,
-        seq:,
-        brief:,
+        ..fx.press_of(store, held, generation, lineage, seq, brief),
         at: 7000,
-        pressed_at: 9000,
       ),
     ])
   answer

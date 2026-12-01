@@ -153,6 +153,9 @@ pub type Field {
   /// A card id that is empty or longer than 64 bytes.
   CardId
 
+  /// A view nonce that is not exactly 32 lower-case hex digits.
+  Nonce
+
   /// A time that does not fit SQLite's 64-bit integer. The table has no CHECK
   /// on a time, but a larger integer cannot be bound, so it is judged here.
   Time
@@ -535,6 +538,10 @@ pub fn validate(field: Field, value: Int) -> Result(Nil, Field) {
     Brief -> value >= 1 && fits
     Model -> value >= 1 && value <= 128
     CardId -> value >= 1 && value <= 64
+
+    // A nonce is judged by its text in `validate_nonce`; as a number it is its
+    // length, which must be 32.
+    Nonce -> value == 32
     Time -> fits
   }
 
@@ -568,6 +575,27 @@ fn validate_values(copy: Copy) -> Result(Nil, Field) {
   case copy.model {
     Some(model) -> validate(Model, byte_size(model))
     None -> Ok(Nil)
+  }
+}
+
+/// Checks a view nonce: exactly 32 lower-case hex digits, the form the column's
+/// default makes. A view token that carries anything else is refused, so a
+/// malformed nonce can never be compared with a stored one and match.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insights.validate_nonce(string.repeat("a", 32)) == Ok(Nil)
+/// assert insights.validate_nonce("A") == Error(insights.Nonce)
+/// ```
+pub fn validate_nonce(nonce: String) -> Result(Nil, Field) {
+  let digits = string.to_graphemes(nonce)
+  let is_digit = fn(digit) { string.contains("0123456789abcdef", digit) }
+
+  // The length is checked first, so a long text is not walked.
+  case byte_size(nonce) == 32 && list.all(digits, is_digit) {
+    True -> Ok(Nil)
+    False -> Error(Nonce)
   }
 }
 
@@ -1060,6 +1088,13 @@ pub type Press {
     /// The `(generation, lineage)` of the view the cards on screen came from.
     generation: Int,
     lineage: Int,
+    /// The nonce of the same view token. A press applies only to the row the
+    /// reader's view came from: a row that was removed and written again, or
+    /// a session id that came back from another file, has another nonce, and
+    /// the press is `StaleView` though its generation and lineage repeat. The
+    /// revision is not compared, because an older view of the same row is still
+    /// the row the cards came from.
+    nonce: String,
     /// The `mark_to` of that reply: a store sequence and a brief number.
     seq: Int,
     brief: Int,
@@ -1185,6 +1220,7 @@ fn press_one(catalogue: Catalogue, press: Press) -> PressResult {
 /// view's point, the sequence, the brief number and both times.
 fn validate_press(press: Press) -> Result(Nil, Field) {
   use Nil <- result.try(validate_point(press.generation, press.lineage))
+  use Nil <- result.try(validate_nonce(press.nonce))
   use Nil <- result.try(validate(Seq, press.seq))
   use Nil <- result.try(validate(Time, press.at))
   use Nil <- result.try(validate(Time, press.pressed_at))
@@ -1193,7 +1229,27 @@ fn validate_press(press: Press) -> Result(Nil, Field) {
 
 /// What a press and a mark read of the copy: its point and what it covers.
 type CopyPoint {
-  CopyPoint(generation: Int, lineage: Int, covers: Option(PointCovers))
+  CopyPoint(
+    generation: Int,
+    lineage: Int,
+    nonce: String,
+    covers: Option(PointCovers),
+  )
+}
+
+/// Whether the stored copy is the one a reader's view came from: the same
+/// generation, lineage and nonce. It is the one check a press and a mark share.
+/// The revision is not part of it, since an older view of the same row is still
+/// that row.
+fn is_view_of(
+  state: CopyPoint,
+  generation: Int,
+  lineage: Int,
+  nonce: String,
+) -> Bool {
+  state.generation == generation
+  && state.lineage == lineage
+  && state.nonce == nonce
 }
 
 /// The coverage a press caps at: the sequence, its time and the brief number.
@@ -1226,7 +1282,7 @@ fn copy_point(
         },
       )
 
-      Ok(Some(CopyPoint(row.generation, row.lineage, covers)))
+      Ok(Some(CopyPoint(row.generation, row.lineage, row.nonce, covers)))
     }
     [_, _, ..] -> Error(catalogue.Invalid("duplicate insight copy"))
   }
@@ -1240,15 +1296,19 @@ fn press_in_transaction(
 ) -> Result(PressResult, catalogue.Error) {
   use state <- result.try(copy_point(catalogue, press.session_id))
 
-  // No copy, another point and no brief each store nothing, in that order.
+  // No copy, another view of the session and no brief each store nothing, in
+  // that order. Another view is another point or another row.
   case state {
     None -> Ok(Skipped(Unknown))
-    Some(state)
-      if state.generation != press.generation || state.lineage != press.lineage
-    -> Ok(Skipped(StaleView))
-    Some(CopyPoint(covers: Some(covers), ..)) ->
-      store_press(catalogue, press, covers)
-    Some(CopyPoint(covers: None, ..)) -> Ok(Skipped(NoBrief))
+    Some(state) ->
+      case
+        is_view_of(state, press.generation, press.lineage, press.nonce),
+        state.covers
+      {
+        False, _ -> Ok(Skipped(StaleView))
+        True, Some(covers) -> store_press(catalogue, press, covers)
+        True, None -> Ok(Skipped(NoBrief))
+      }
   }
 }
 
@@ -1393,8 +1453,13 @@ pub type MarkResult {
 
 /// Sets, replaces or clears one reader's mark on one card.
 ///
-/// `generation` and `lineage` are the point of the reply the card came from;
-/// it must be the copy's now, for a clear as well as a set, and the caller
+/// `generation`, `lineage` and `nonce` are the view token of the reply the card
+/// came from (the revision is not needed). They must be the copy's now, for a
+/// clear as well as a set, else `MarkStaleView`: a card id of an old copy could
+/// otherwise land on a different card of a row that was removed and written
+/// again at the same point, since card ids are built from times and repeat
+/// across copies. The nonce must be 32 lower-case hex digits or the call is
+/// refused naming `Nonce`. The caller
 /// checks that a card it sets is in that view, because this module never parses
 /// one. A mark stores the view's generation. A reader who is at `marks_limit`
 /// marks and sets a card that has none loses their oldest mark (by
@@ -1413,11 +1478,12 @@ pub fn mark(
   reader_id reader_id: String,
   generation generation: Int,
   lineage lineage: Int,
+  nonce nonce: String,
   change change: MarkChange,
   marked_at marked_at: Int,
 ) -> MarkResult {
   // A value the table would refuse is named before any SQL.
-  case validate_mark(generation, lineage, change, marked_at) {
+  case validate_mark(generation, lineage, nonce, change, marked_at) {
     Error(field) -> Refused(BadMarkValue(field))
     Ok(Nil) ->
       case
@@ -1428,6 +1494,7 @@ pub fn mark(
             reader_id,
             generation,
             lineage,
+            nonce,
             change,
             marked_at,
           )
@@ -1444,10 +1511,12 @@ pub fn mark(
 fn validate_mark(
   generation: Int,
   lineage: Int,
+  nonce: String,
   change: MarkChange,
   marked_at: Int,
 ) -> Result(Nil, Field) {
   use Nil <- result.try(validate_point(generation, lineage))
+  use Nil <- result.try(validate_nonce(nonce))
   use Nil <- result.try(validate(Time, marked_at))
   validate(CardId, byte_size(change.card_id))
 }
@@ -1460,26 +1529,33 @@ fn mark_in_transaction(
   reader_id: String,
   generation: Int,
   lineage: Int,
+  nonce: String,
   change: MarkChange,
   marked_at: Int,
 ) -> Result(MarkResult, catalogue.Error) {
   use state <- result.try(copy_point(catalogue, session_id))
 
-  // No copy and another point refuse both changes, in that order. A clear
-  // needs nothing else, and a put goes on to make room.
-  case state, change {
-    None, _ -> Ok(Refused(NoCopy))
-    Some(state), _
-      if state.generation != generation || state.lineage != lineage
-    -> Ok(Refused(MarkStaleView))
-    Some(_), Clear(card_id:) -> {
+  // The view is current when the stored copy is the row it came from: the same
+  // point and the same nonce. With no copy there is nothing to be current.
+  let current = case state {
+    Some(state) -> is_view_of(state, generation, lineage, nonce)
+    None -> False
+  }
+
+  // No copy and another view of the session (another point, or another row
+  // whose nonce differs) refuse both changes, in that order. A clear needs
+  // nothing else, and a put goes on to make room.
+  case state, current, change {
+    None, _, _ -> Ok(Refused(NoCopy))
+    Some(_), False, _ -> Ok(Refused(MarkStaleView))
+    Some(_), True, Clear(card_id:) -> {
       use Nil <- result.try(catalogue.statement(
         catalogue,
         sql.delete_insight_mark(session_id, reader_id, card_id),
       ))
       Ok(Cleared)
     }
-    Some(_), Put(card_id:, mark:) -> {
+    Some(_), True, Put(card_id:, mark:) -> {
       use evicted <- result.try(make_room(
         catalogue,
         session_id,

@@ -147,12 +147,46 @@ pub fn heads(store: Catalogue, whos: List(Who)) {
   insights.heads(store, list.map(whos, fn(who) { who.session_id }), reader_id:)
 }
 
-/// `insights.mark` for a reader of a session.
+/// The nonce of the copy a session has now, which is what a reader who just
+/// read the view holds. A session with no copy has none, so a valid nonce that
+/// no row has stands in.
+pub fn nonce_of(store: Catalogue, who: Who) -> String {
+  case view(store, who) {
+    Ok(Some(read)) -> read.row.nonce
+    Ok(None) | Error(_) -> no_nonce
+  }
+}
+
+/// A well-formed nonce that no copy has.
+pub const no_nonce = "00000000000000000000000000000000"
+
+/// `insights.mark` for a reader of a session whose view is the copy's now.
 pub fn mark(
   store: Catalogue,
   who: Who,
   generation generation: Int,
   lineage lineage: Int,
+  change change: insights.MarkChange,
+  marked_at marked_at: Int,
+) -> insights.MarkResult {
+  mark_of_view(
+    store,
+    who,
+    generation:,
+    lineage:,
+    nonce: nonce_of(store, who),
+    change:,
+    marked_at:,
+  )
+}
+
+/// `insights.mark` for a reader whose view carries the nonce given.
+pub fn mark_of_view(
+  store: Catalogue,
+  who: Who,
+  generation generation: Int,
+  lineage lineage: Int,
+  nonce nonce: String,
   change change: insights.MarkChange,
   marked_at marked_at: Int,
 ) -> insights.MarkResult {
@@ -162,13 +196,16 @@ pub fn mark(
     reader_id: who.reader_id,
     generation:,
     lineage:,
+    nonce:,
     change:,
     marked_at:,
   )
 }
 
-/// A press by a reader of a session, with `at` and the press time fixed.
+/// A press by a reader of a session whose view is the copy's now, with `at`
+/// and the press time fixed.
 pub fn press_of(
+  store: Catalogue,
   who: Who,
   generation: Int,
   lineage: Int,
@@ -180,6 +217,7 @@ pub fn press_of(
     reader_id: who.reader_id,
     generation:,
     lineage:,
+    nonce: nonce_of(store, who),
     seq:,
     brief:,
     // The honest time of the record at `seq`: the same convention `copy` uses

@@ -2298,6 +2298,7 @@ pub type InsightCopyPress {
     generation: Int,
     lineage: Int,
     revision: Int,
+    nonce: String,
     covers_seq: Option(Int),
     covers_at: Option(Int),
     brief_no: Option(Int),
@@ -2306,7 +2307,7 @@ pub type InsightCopyPress {
 
 pub fn insight_copy_press(session_id session_id: String) {
   let sql =
-    "SELECT generation, lineage, revision, covers_seq, covers_at, brief_no
+    "SELECT generation, lineage, revision, nonce, covers_seq, covers_at, brief_no
 FROM catalogue_insight_copies WHERE session_id = ?"
   #(sql, [dev.ParamString(session_id)], insight_copy_press_decoder())
 }
@@ -2315,13 +2316,15 @@ pub fn insight_copy_press_decoder() -> decode.Decoder(InsightCopyPress) {
   use generation <- decode.field(0, decode.int)
   use lineage <- decode.field(1, decode.int)
   use revision <- decode.field(2, decode.int)
-  use covers_seq <- decode.field(3, decode.optional(decode.int))
-  use covers_at <- decode.field(4, decode.optional(decode.int))
-  use brief_no <- decode.field(5, decode.optional(decode.int))
+  use nonce <- decode.field(3, decode.string)
+  use covers_seq <- decode.field(4, decode.optional(decode.int))
+  use covers_at <- decode.field(5, decode.optional(decode.int))
+  use brief_no <- decode.field(6, decode.optional(decode.int))
   decode.success(InsightCopyPress(
     generation:,
     lineage:,
     revision:,
+    nonce:,
     covers_seq:,
     covers_at:,
     brief_no:,

@@ -174,6 +174,7 @@ fn press_until(
           reader_id:,
           generation: 0,
           lineage: 0,
+          nonce: fx.nonce_of(store, fx.Who(session_id:, reader_id:)),
           seq: n,
           brief: 1 + n,
           at: 1,

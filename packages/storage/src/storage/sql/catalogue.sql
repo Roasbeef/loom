@@ -377,7 +377,7 @@ FROM catalogue_insight_copies WHERE session_id = ?;
 SELECT cards FROM catalogue_insight_copies WHERE session_id = ?;
 
 -- name: InsightCopyPress :many
-SELECT generation, lineage, revision, covers_seq, covers_at, brief_no
+SELECT generation, lineage, revision, nonce, covers_seq, covers_at, brief_no
 FROM catalogue_insight_copies WHERE session_id = ?;
 
 -- name: InsightCopyView :many
