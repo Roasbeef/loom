@@ -23,8 +23,8 @@
 ////    first.
 //// 3. `open_rows` adds the rows that keep every open fact visible.
 //// 4. `stamp` gives the checked brief its number and model and works out its
-////    `since` map from the previous stored brief. `line_since` reads a line's
-////    value back from the map.
+////    map of first appearances from the previous stored brief. `line_since`
+////    reads a line's value back from the map.
 //// 5. `changed` tells a reader that a line's facts have moved on since the
 ////    line was written.
 ////
@@ -611,10 +611,12 @@ pub fn stamp(
   let size = bit_array.byte_size(bit_array.from_string(model))
 
   // The number and the model are checked before any work is done.
+  // The number and the model are refused before any work is done.
   case number < 1, size < 1 || size > insight.model_bytes_most {
     True, _ -> Error(BadNumber)
     _, True -> Error(BadModel)
     False, False -> {
+      // Only the brief numbered just before this one is its previous brief.
       let followed = case previous {
         Some(found) if found.number == number - 1 -> Some(found)
         _ -> None
@@ -653,14 +655,19 @@ pub fn since_map(
   number: Int,
 ) -> Result(List(#(Int, Int)), Refusal) {
   let standing_now = standings(now)
+
+  // With no previous brief nothing is carried, and every fact is new.
   let before = case previous {
     Some(found) -> standings(found)
     None -> dict.new()
   }
+
+  // The values the previous brief stored are the ones a run continues from.
   let carried = case previous {
     Some(found) -> dict.from_list(found.since)
     None -> dict.new()
   }
+
   let pairs =
     dict.to_list(standing_now)
     |> list.map(fn(entry) {
@@ -703,12 +710,14 @@ fn standings(one: Brief) -> Dict(Int, Standings) {
 
   list.fold(model_lines, dict.new(), fn(table, line) {
     list.fold(line.cites, table, fn(table, n) {
+      // A cite with no stored standing cannot be compared.
       let said = case list.key_find(line.states, n) {
         Ok(found) -> Agreed(found)
         Error(Nil) -> Unclear
       }
 
       dict.upsert(table, n, fn(earlier) {
+        // A second line must agree with the first, or the fact is unclear.
         case earlier {
           None -> said
           Some(before) if before == said -> said

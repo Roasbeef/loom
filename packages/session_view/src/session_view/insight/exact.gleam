@@ -13,7 +13,7 @@
 //// `build` → `forms` → `automaton` → `masked`
 ////
 //// 1. `build` drops the values too short to match, counts them, and refuses
-////    more than `values_most`.
+////    more than the bound on values.
 //// 2. `forms` lists the byte strings each value takes: raw, JSON-escaped,
 ////    percent-encoded and base64 at each of the three alignments.
 //// 3. `automaton` folds every form into one Aho-Corasick automaton over bytes,
@@ -212,6 +212,8 @@ fn json_form(value: String, slash: Slash) -> String {
   |> list.map(fn(point) {
     let n = string.utf_codepoint_to_int(point)
 
+    // A quote, a backslash, the controls and the slash have escapes. Any other
+    // character is written as it is.
     case n {
       0x22 -> "\\\""
       0x5C -> "\\\\"
@@ -236,6 +238,7 @@ fn json_form(value: String, slash: Slash) -> String {
 
 /// A slash as one of the two encoders writes it.
 fn escaped_slash(slash: Slash) -> String {
+  // One encoder writes `\/` and the other leaves the slash alone.
   case slash {
     EscapedSlash -> "\\/"
     PlainSlash -> "/"
@@ -247,6 +250,8 @@ fn escaped_slash(slash: Slash) -> String {
 fn percent_form(bytes: BitArray, digits: HexCase, space: SpaceWord) -> String {
   to_bytes(bytes)
   |> list.map(fn(n) {
+    // A space is the one byte with two spellings. Letters, digits and four
+    // marks stay as they are, and every other byte is a percent and two digits.
     case n {
       0x20 -> space_word(space)
       _ if n >= 0x30 && n <= 0x39 -> byte_text(n)
@@ -261,6 +266,7 @@ fn percent_form(bytes: BitArray, digits: HexCase, space: SpaceWord) -> String {
 
 /// A space as a URL writes it.
 fn space_word(space: SpaceWord) -> String {
+  // A URL path writes `%20` and a form writes `+`.
   case space {
     PercentSpace -> "%20"
     PlusSpace -> "+"
@@ -269,6 +275,7 @@ fn space_word(space: SpaceWord) -> String {
 
 /// A byte below 0x80 as text.
 fn byte_text(n: Int) -> String {
+  // Every byte passed here is below 0x80, so it is a character.
   case string.utf_codepoint(n) {
     Ok(point) -> string.from_utf_codepoints([point])
     Error(Nil) -> ""
@@ -279,6 +286,7 @@ fn byte_text(n: Int) -> String {
 fn hex_pair(n: Int, digits: HexCase) -> String {
   let pair = string.pad_start(int.to_base16(n), to: 2, with: "0")
 
+  // Both cases are in use.
   case digits {
     UpperHex -> pair
     LowerHex -> string.lowercase(pair)
@@ -292,6 +300,7 @@ fn to_bytes(bytes: BitArray) -> List(Int) {
 
 /// Reads a byte string one byte at a time, newest first, then turns it around.
 fn collect_bytes(bytes: BitArray, found: List(Int)) -> List(Int) {
+  // A byte at a time until the string is empty.
   case bytes {
     <<byte, rest:bytes>> -> collect_bytes(rest, [byte, ..found])
     _ -> list.reverse(found)
@@ -315,30 +324,50 @@ fn base64_forms(
   let zeros = before * 8
   let lead = bit_array.concat([<<0:size(zeros)>>, value])
   let total = bit_array.byte_size(lead)
-  let text = case alphabet {
-    Standard -> bit_array.base64_encode(lead, False)
-    UrlSafe -> bit_array.base64_url_encode(lead, False)
-  }
+
+  // The value is encoded after `before` bytes, which put it at an offset in its
+  // first group of three.
+  let text = encoded(lead, alphabet)
+  let length = string.length(text)
+
+  // The first character the value alone fixes: with one byte before it the
+  // first group holds two characters that depend on that byte, and with two
+  // bytes before it, three.
   let start = case before {
     0 -> 0
     1 -> 2
     _ -> 3
   }
+
+  // After the whole groups, a last group of one byte fixes one character and a
+  // last group of two bytes fixes two.
   let partial = total % 3
   let fixed_end = total / 3 * 4 + partial
-  let length = string.length(text)
-  let slice = fn(from, to) { string.slice(text, from, to - from) }
-  let padding = case partial {
+
+  [
+    string.slice(text, start, fixed_end - start),
+    string.slice(text, start, length - start),
+    string.slice(text, start, length - start) <> padding_of(partial),
+  ]
+}
+
+/// The bytes as unpadded base64 in one of the two alphabets.
+fn encoded(bytes: BitArray, alphabet: Alphabet) -> String {
+  // The two alphabets differ in the last two characters.
+  case alphabet {
+    Standard -> bit_array.base64_encode(bytes, False)
+    UrlSafe -> bit_array.base64_url_encode(bytes, False)
+  }
+}
+
+/// The `=` that pads a last group of this many bytes.
+fn padding_of(partial: Int) -> String {
+  // A group of one byte is padded by two and a group of two bytes by one.
+  case partial {
     1 -> "=="
     2 -> "="
     _ -> ""
   }
-
-  [
-    slice(start, fixed_end),
-    slice(start, length),
-    slice(start, length) <> padding,
-  ]
 }
 
 // ---------------------------------------------------------------------------
@@ -362,6 +391,7 @@ type Trie {
 /// Builds the automaton over `patterns` and returns a function that finds, for
 /// a text, the stretch of the longest form that ends at each byte.
 fn automaton(patterns: List(BitArray)) -> fn(BitArray) -> List(#(Int, Int)) {
+  // With no form there is nothing to build and nothing is found.
   case patterns {
     [] -> fn(_) { [] }
     _ -> {
@@ -385,31 +415,46 @@ fn insert(trie: Trie, pattern: BitArray) -> Trie {
 
 /// Follows or makes the path of a pattern, and marks where it ends.
 fn descend(trie: Trie, state: Int, rest: BitArray, length: Int) -> Trie {
+  // At the end of the pattern the state it reached marks a form of this length.
+  // Before that, each byte follows an existing edge or makes a new state.
   case rest {
-    <<byte, more:bytes>> ->
-      case dict.get(trie.next, state * 256 + byte) {
-        Ok(child) -> descend(trie, child, more, length + 1)
-        Error(Nil) -> {
-          let child = trie.states
-          let siblings = case dict.get(trie.children, state) {
-            Ok(found) -> found
-            Error(Nil) -> []
-          }
-          let grown =
-            Trie(
-              next: dict.insert(trie.next, state * 256 + byte, child),
-              children: dict.insert(trie.children, state, [
-                #(byte, child),
-                ..siblings
-              ]),
-              ends: trie.ends,
-              states: trie.states + 1,
-            )
+    <<byte, more:bytes>> -> {
+      let edge = state * 256 + byte
 
-          descend(grown, child, more, length + 1)
-        }
+      // An existing edge is followed, and a missing one is made.
+      case dict.get(trie.next, edge) {
+        Ok(child) -> descend(trie, child, more, length + 1)
+        Error(Nil) ->
+          descend(grown(trie, state, byte), trie.states, more, length + 1)
       }
+    }
+
     _ -> Trie(..trie, ends: dict.insert(trie.ends, state, length))
+  }
+}
+
+/// The trie with a new state, the next number, as the child of `state` by
+/// `byte`.
+fn grown(trie: Trie, state: Int, byte: Int) -> Trie {
+  let child = trie.states
+
+  Trie(
+    next: dict.insert(trie.next, state * 256 + byte, child),
+    children: dict.insert(trie.children, state, [
+      #(byte, child),
+      ..children_of(trie, state)
+    ]),
+    ends: trie.ends,
+    states: trie.states + 1,
+  )
+}
+
+/// The children of a state, or none.
+fn children_of(trie: Trie, state: Int) -> List(#(Int, Int)) {
+  // A state that was never given a child has no entry.
+  case dict.get(trie.children, state) {
+    Ok(found) -> found
+    Error(Nil) -> []
   }
 }
 
@@ -417,10 +462,7 @@ fn descend(trie: Trie, state: Int, rest: BitArray, length: Int) -> Trie {
 /// a suffix of the path to it. A state's link is the longest proper suffix of
 /// its path that is also a path in the trie, found breadth first.
 fn link(trie: Trie) -> #(Dict(Int, Int), Dict(Int, Int)) {
-  let first = case dict.get(trie.children, 0) {
-    Ok(found) -> found
-    Error(Nil) -> []
-  }
+  let first = children_of(trie, 0)
   let fail =
     list.fold(first, dict.new(), fn(table, c) { dict.insert(table, c.1, 0) })
   let longest =
@@ -433,6 +475,7 @@ fn link(trie: Trie) -> #(Dict(Int, Int), Dict(Int, Int)) {
 
 /// The length of the form that ends exactly at a state, or zero.
 fn own_length(trie: Trie, state: Int) -> Int {
+  // Most states are the end of no form.
   case dict.get(trie.ends, state) {
     Ok(found) -> found
     Error(Nil) -> 0
@@ -448,55 +491,68 @@ fn breadth(
   fail: Dict(Int, Int),
   longest: Dict(Int, Int),
 ) -> #(Dict(Int, Int), Dict(Int, Int)) {
-  case now {
-    [] ->
-      case later {
-        [] -> #(fail, longest)
-        _ -> breadth(trie, later, [], fail, longest)
-      }
-    [state, ..others] -> {
-      let kids = case dict.get(trie.children, state) {
-        Ok(found) -> found
-        Error(Nil) -> []
-      }
+  // The walk ends when a level is read and the next level is empty. A level
+  // that is read gives the states of the next.
+  case now, later {
+    [], [] -> #(fail, longest)
+    [], _ -> breadth(trie, later, [], fail, longest)
+    [state, ..others], _ -> {
       let #(fail, longest, later) =
-        list.fold(kids, #(fail, longest, later), fn(acc, kid) {
-          let #(byte, child) = kid
-          let target = failure_of(trie, fail, state, byte)
-          let inherited = case dict.get(longest, target) {
-            Ok(found) -> found
-            Error(Nil) -> 0
-          }
-
-          #(
-            dict.insert(acc.0, child, target),
-            dict.insert(
-              acc.1,
-              child,
-              int.max(own_length(trie, child), inherited),
-            ),
-            [child, ..acc.2],
-          )
-        })
+        list.fold(
+          children_of(trie, state),
+          #(fail, longest, later),
+          fn(acc, kid) { linked(trie, state, kid, acc) },
+        )
 
       breadth(trie, others, later, fail, longest)
     }
   }
 }
 
+/// Gives one child of `state` its failure link and its longest form.
+fn linked(
+  trie: Trie,
+  state: Int,
+  kid: #(Int, Int),
+  acc: #(Dict(Int, Int), Dict(Int, Int), List(Int)),
+) -> #(Dict(Int, Int), Dict(Int, Int), List(Int)) {
+  let #(byte, child) = kid
+  let target = failure_of(trie, acc.0, state, byte)
+  let inherited = longest_at(acc.1, target)
+
+  #(
+    dict.insert(acc.0, child, target),
+    dict.insert(acc.1, child, int.max(own_length(trie, child), inherited)),
+    [child, ..acc.2],
+  )
+}
+
+/// The length of the longest form that is a suffix of the path to a state.
+fn longest_at(longest: Dict(Int, Int), state: Int) -> Int {
+  // A state with no entry has no form as a suffix.
+  case dict.get(longest, state) {
+    Ok(found) -> found
+    Error(Nil) -> 0
+  }
+}
+
 /// The link of the child of `state` by `byte`: walk the links of `state` until
 /// a state with a child by `byte` is found, or the root.
 fn failure_of(trie: Trie, fail: Dict(Int, Int), state: Int, byte: Int) -> Int {
+  // A child of the root links back to the root. Any other child starts from the
+  // link of its parent.
   case state {
     0 -> 0
-    _ -> {
-      let up = case dict.get(fail, state) {
-        Ok(found) -> found
-        Error(Nil) -> 0
-      }
+    _ -> follow(trie.next, fail, link_of(fail, state), byte)
+  }
+}
 
-      follow(trie.next, fail, up, byte)
-    }
+/// The failure link of a state, or the root.
+fn link_of(fail: Dict(Int, Int), state: Int) -> Int {
+  // The children of the root are given links first, so none is missing.
+  case dict.get(fail, state) {
+    Ok(found) -> found
+    Error(Nil) -> 0
   }
 }
 
@@ -508,14 +564,12 @@ fn follow(
   state: Int,
   byte: Int,
 ) -> Int {
+  // A child by this byte is the next state. With none, the walk goes back along
+  // the links, and at the root it stays.
   case dict.get(next, state * 256 + byte), state {
     Ok(found), _ -> found
     Error(Nil), 0 -> 0
-    Error(Nil), _ ->
-      case dict.get(fail, state) {
-        Ok(up) -> follow(next, fail, up, byte)
-        Error(Nil) -> 0
-      }
+    Error(Nil), _ -> follow(next, fail, link_of(fail, state), byte)
   }
 }
 
@@ -532,20 +586,21 @@ fn scan_text(
   at: Int,
   found: List(#(Int, Int)),
 ) -> List(#(Int, Int)) {
+  // At the end of the text the stretches found are in the order they ended.
   case text {
     <<byte, more:bytes>> -> {
       let now = follow(next, fail, state, byte)
-      let size = case dict.get(longest, now) {
-        Ok(found) -> found
-        Error(Nil) -> 0
-      }
-      let found = case size > 0 {
+      let size = longest_at(longest, now)
+
+      // A form ends here when the longest one that is a suffix has a length.
+      let stretch = case size > 0 {
         True -> [#(at + 1 - size, at + 1), ..found]
         False -> found
       }
 
-      scan_text(more, next, fail, longest, now, at + 1, found)
+      scan_text(more, next, fail, longest, now, at + 1, stretch)
     }
+
     _ -> list.reverse(found)
   }
 }
@@ -560,27 +615,37 @@ fn scan_text(
 fn merge(stretches: List(#(Int, Int))) -> List(#(Int, Int)) {
   let ordered =
     list.sort(stretches, fn(a, b) {
+      // Earlier starts come first, and of two that start together the shorter.
       case int.compare(a.0, b.0) {
         order.Eq -> int.compare(a.1, b.1)
         other -> other
       }
     })
 
+  // With nothing found there is nothing to join. Otherwise each stretch either
+  // reaches into the open one, which grows, or starts a new one.
   case ordered {
     [] -> []
     [first, ..rest] -> {
-      let #(done, open) =
-        list.fold(rest, #([], first), fn(acc, stretch) {
-          let #(done, open) = acc
-
-          case stretch.0 < open.1 {
-            True -> #(done, #(open.0, int.max(open.1, stretch.1)))
-            False -> #([open, ..done], stretch)
-          }
-        })
+      let #(done, open) = list.fold(rest, #([], first), join_one)
 
       list.reverse([open, ..done])
     }
+  }
+}
+
+/// Adds one stretch to the open one, or closes the open one and starts a new
+/// one.
+fn join_one(
+  acc: #(List(#(Int, Int)), #(Int, Int)),
+  stretch: #(Int, Int),
+) -> #(List(#(Int, Int)), #(Int, Int)) {
+  let #(done, open) = acc
+
+  // A stretch that starts before the open one ends overlaps it.
+  case stretch.0 < open.1 {
+    True -> #(done, #(open.0, int.max(open.1, stretch.1)))
+    False -> #([open, ..done], stretch)
   }
 }
 
@@ -612,6 +677,7 @@ fn joined(
 
 /// The bytes from `from` up to `to`.
 fn slice_of(bits: BitArray, from: Int, to: Int) -> BitArray {
+  // The bounds come from the scan, so they are inside the text.
   case bit_array.slice(bits, from, to - from) {
     Ok(part) -> part
     Error(Nil) -> <<>>

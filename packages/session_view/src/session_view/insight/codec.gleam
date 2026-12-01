@@ -104,6 +104,7 @@ pub fn cell_limit(cell: Cell) -> Int {
 pub fn sized(cell: Cell, text: String) -> Result(String, Refusal) {
   let size = insight.bytes(text)
 
+  // A cell over its size is refused with the size it had.
   case size > cell_limit(cell) {
     True -> Error(TooLarge(size))
     False -> Ok(text)
@@ -212,22 +213,27 @@ fn says_to_json(says: fact.Says) -> JsonValue {
 fn says_of_json(value: JsonValue) -> Result(fact.Says, Refusal) {
   case value {
     json.Object(fields) ->
+      // A withheld fact has an author and no words. Any other has its words,
+      // each read with its byte limit.
       case list.key_find(fields, "withheld") {
         Ok(author) -> author_of_json(author) |> result.map(fact.Withheld)
+
         Error(Nil) -> {
           use text <- result.try(
             text_at(fields, "text")
             |> result.try(within(_, insight.fact_bytes, "text")),
           )
           use why <- result.try(optional_text_at(fields, "why"))
-          use _ <- result.try(case why {
-            Some(reason) -> within(reason, insight.fact_bytes, "why")
-            None -> Ok("")
-          })
+          use _ <- result.try(within(
+            option.unwrap(why, ""),
+            insight.fact_bytes,
+            "why",
+          ))
 
           Ok(fact.Says(text, why))
         }
       }
+
     _ -> Error(Wrong("says"))
   }
 }

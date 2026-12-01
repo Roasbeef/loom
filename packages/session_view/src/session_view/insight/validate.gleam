@@ -181,31 +181,24 @@ fn valid_fact(
 
 /// Checks the length of a fact's words and quote.
 fn words_ok(item: FactItem) -> Result(Nil, Drops) {
-  // A missing reason has no length.
-  let why_chars = case item.why {
-    Some(why) -> string.length(why)
-    None -> 0
-  }
-  let why_bytes = case item.why {
-    Some(why) -> insight.bytes(why)
-    None -> 0
-  }
+  let why = option.unwrap(item.why, "")
+  let text = string.trim(item.text)
+
+  // The character limits count graphemes and the byte limits count bytes, and
+  // either one makes a text too long.
+  let over =
+    string.length(text) > insight.fact_chars
+    || string.length(why) > insight.fact_chars
+    || string.length(item.quote) > insight.quote_chars
+    || insight.bytes(text) > insight.fact_bytes
+    || insight.bytes(why) > insight.fact_bytes
+    || insight.bytes(item.quote) > insight.quote_bytes
 
   // A fact must have words, and its words, reason and quote must fit.
-  case string.trim(item.text) {
-    "" -> Error(Drops(..drops.none, empty_text: 1))
-    text ->
-      case
-        string.length(text) > insight.fact_chars
-        || why_chars > insight.fact_chars
-        || string.length(item.quote) > insight.quote_chars
-        || insight.bytes(text) > insight.fact_bytes
-        || why_bytes > insight.fact_bytes
-        || insight.bytes(item.quote) > insight.quote_bytes
-      {
-        True -> Error(Drops(..drops.none, too_long: 1))
-        False -> Ok(Nil)
-      }
+  case text, over {
+    "", _ -> Error(Drops(..drops.none, empty_text: 1))
+    _, True -> Error(Drops(..drops.none, too_long: 1))
+    _, False -> Ok(Nil)
   }
 }
 
@@ -655,6 +648,7 @@ fn accepts_of(
   quote: Option(String),
   message: Rendered,
 ) -> Result(Option(fact.Accepts), Drops) {
+  // A claim that accepted nothing has nothing to check.
   case quote {
     None -> Ok(None)
     Some(words_quoted) -> {
@@ -664,6 +658,7 @@ fn accepts_of(
         Error(Drops(..drops.none, too_long: 1)),
       )
 
+      // The quote must be in the agent message the renderer attached.
       case message.before {
         Some(render.Proposal(id:, text:)) ->
           case

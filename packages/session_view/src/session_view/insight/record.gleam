@@ -201,6 +201,7 @@ fn walk(
             Some(made) -> [made, ..found.records]
             None -> found.records
           }
+
           let next =
             Lineage(..found, records: records, walked: [id, ..found.walked])
 

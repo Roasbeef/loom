@@ -14,7 +14,7 @@
 //// `line_rules` → `secrets` → `addresses`, and `bounded` for a long text
 ////
 //// 0. `known_values` runs first, on the text as it was stored, and removes the
-////    exact values the policy holds (`exact`). No shape rule has touched the
+////    exact values the policy holds (the exact-value matcher). No shape rule has touched the
 ////    text yet, so none can have broken a value before it is matched, and in
 ////    `bounded` it runs over the whole text before the cut, so no value is
 ////    split by a cut.

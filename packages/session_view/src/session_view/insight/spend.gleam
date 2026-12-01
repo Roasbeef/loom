@@ -192,6 +192,8 @@ pub fn can_undercount(basis: Basis) -> Bool {
 ///   == Ok(spend.Limits(706_000, 406_000))
 /// ```
 pub fn start_limits(basis: Basis, configured: Int) -> Result(Limits, Refusal) {
+  // Where a cap is enforced the budgets are the plain ones. Where it is not,
+  // one reservation of the configured output must fit in each share.
   let extra = case basis {
     Enforced -> 0
     Estimate -> 2 * int.max(configured, 0)
