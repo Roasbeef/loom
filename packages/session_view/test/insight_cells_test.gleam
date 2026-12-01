@@ -54,24 +54,10 @@ pub fn the_largest_fact_with_words_fits_its_cell_test() {
     ))
   let text = codec.fact_to_string(one)
 
+  assert codec.fact_of_string(text) == Ok(one)
   assert size_of(text) <= insight.fact_cell_bytes
   // The limit is not slack: the worst case uses most of it.
   assert size_of(text) > insight.fact_cell_bytes - 1500
-}
-
-// The worst fact has 3,200 escapes in one document, which the JavaScript
-// target's JSON parser cannot read: it takes a stack frame for each escape of
-// a string and runs out at about 3,000. The daemon that reads the cell runs on
-// Erlang, so the read back of this one value is checked there.
-@target(erlang)
-pub fn the_largest_fact_with_words_reads_back_test() {
-  let one =
-    worst_fact(fact.Says(
-      controls(insight.fact_bytes),
-      Some(controls(insight.fact_bytes)),
-    ))
-
-  assert codec.fact_of_string(codec.fact_to_string(one)) == Ok(one)
 }
 
 pub fn the_largest_withheld_fact_fits_its_cell_test() {
