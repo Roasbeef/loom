@@ -57,6 +57,7 @@ fn a_progress() -> progress.Progress {
     unseen: [state.Unseen(2, 1_796_049_650_000)],
     drops: drops.Drops(..drops.none, withheld: 2, quote_unmatched: 9),
     harness: state.Counts(69, 11),
+    briefs: 3,
   )
 }
 
@@ -91,7 +92,9 @@ pub fn every_cell_round_trips_test() {
     == Ok(a_progress())
   assert codec.progress_of_string(codec.progress_to_string(progress.start()))
     == Ok(progress.start())
-  assert codec.spend_of_string(codec.spend_to_string(progress.Spend(7, 8, 9, 10)))
+  assert codec.spend_of_string(
+      codec.spend_to_string(progress.Spend(7, 8, 9, 10)),
+    )
     == Ok(progress.Spend(7, 8, 9, 10))
   assert codec.brief_of_string(codec.brief_to_string(a_brief()))
     == Ok(a_brief())

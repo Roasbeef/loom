@@ -357,6 +357,7 @@ pub fn progress_to_json(one: Progress) -> JsonValue {
     #("unseen", json.Array(list.map(one.unseen, unseen_to_json))),
     #("drops", drops_to_json(one.drops)),
     #("harness", counts_to_json(one.harness)),
+    #("briefs", json.Int(one.briefs)),
   ])
 }
 
@@ -379,7 +380,21 @@ pub fn progress_of_json(value: JsonValue) -> Result(Progress, Refusal) {
     member(fields, "harness") |> result.try(counts_of_json),
   )
 
-  Ok(progress.Progress(ends:, gaps:, unseen:, drops: counted, harness:))
+  use briefs <- result.try(count_at(fields, "briefs"))
+
+  // Ends and gaps share one bound, since a gap also ends its part.
+  case list.length(ends) + list.length(gaps) > insight.ends_most {
+    True -> Error(Wrong("ends"))
+    False ->
+      Ok(progress.Progress(
+        ends:,
+        gaps:,
+        unseen:,
+        drops: counted,
+        harness:,
+        briefs:,
+      ))
+  }
 }
 
 /// The state cell as text.
