@@ -315,7 +315,7 @@ pub fn a_claim_whose_quote_is_not_in_the_message_is_refused_test() {
   assert done.drops.quote_unmatched == 1
 }
 
-pub fn a_claim_quote_in_another_persons_message_moves_to_that_message_test() {
+pub fn a_claim_quote_in_another_persons_message_is_dropped_not_moved_test() {
   let records = [
     support.person(1, "Alice", "start with the parser"),
     support.person(2, "Bo", "and then the lexer please"),
@@ -328,11 +328,49 @@ pub fn a_claim_quote_in_another_persons_message_moves_to_that_message_test() {
       support.one_part(records),
       context(),
     )
+
+  // Moving it would credit Alice with Bo's words.
+  assert done.claims == []
+  assert done.drops.quote_unmatched == 1
+}
+
+pub fn a_claim_quote_in_the_same_principals_other_message_moves_there_test() {
+  let records = [
+    support.person(1, "Alice", "start with the parser"),
+    support.person(2, "Alice", "and then the lexer please"),
+  ]
+  let item =
+    support.claim_item("asked", "lexer next", "r1", "and then the lexer", None)
+  let done =
+    validate.extract(
+      answer.Extract([], [item], 0),
+      support.one_part(records),
+      context(),
+    )
   let assert [one] = done.claims
 
-  assert one.name == "Bo"
   assert one.message == "e2"
   assert done.drops.repaired == 1
+}
+
+pub fn a_repaired_claim_is_held_to_the_holders_minimum_length_test() {
+  // The cited message is "hi", so by its length alone a 3-character quote passes. The
+  // holder is the whole message "ok yes" (6 characters), so only a quote of
+  // at least 6 characters is allowed there.
+  let records = [
+    support.person(1, "Alice", "hi"),
+    support.person(2, "Alice", "ok yes"),
+  ]
+  let short = support.claim_item("approved", "approved", "r1", "yes", None)
+  let done =
+    validate.extract(
+      answer.Extract([], [short], 0),
+      support.one_part(records),
+      context(),
+    )
+
+  assert done.claims == []
+  assert done.drops.quote_short == 1
 }
 
 pub fn accepts_must_quote_the_nearest_agent_message_before_the_claim_test() {

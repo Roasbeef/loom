@@ -515,40 +515,60 @@ fn person_message(
 ) -> Result(#(Rendered, Int), Drops) {
   // Only a person's message can hold a claim.
   case message.label {
-    render.Person(..) -> {
-      let least =
-        int.min(
-          insight.quote_least_chars,
-          string.length(words.normalize(message.claimable)),
-        )
-
-      // A quote shorter than the message allows is too short to prove anything.
-      case quote_length_ok(quote, int.max(least, 1)) {
-        False -> Error(Drops(..drops.none, quote_short: 1))
-        True ->
-          case words.contains_quote(message.claimable, quote) {
-            True -> Ok(#(message, 0))
-            False -> holder(quote, part)
+    render.Person(principal:, ..) ->
+      case words.contains_quote(message.claimable, quote) {
+        True -> long_enough(message, quote, 0)
+        False ->
+          case holder(quote, part, principal) {
+            Ok(only) -> long_enough(only, quote, 1)
+            Error(reason) -> Error(reason)
           }
       }
-    }
     _ -> Error(Drops(..drops.none, not_a_person: 1))
   }
 }
 
-/// The only person's message of the part that holds a quote.
-fn holder(quote: String, part: Part) -> Result(#(Rendered, Int), Drops) {
+/// Checks the quote against the minimum length for the message that holds it:
+/// 8 characters, or the whole of a shorter message. The minimum is read from
+/// the holder, because a repaired claim rests on the holder's words.
+fn long_enough(
+  holder: Rendered,
+  quote: String,
+  repaired: Int,
+) -> Result(#(Rendered, Int), Drops) {
+  let least =
+    int.min(
+      insight.quote_least_chars,
+      string.length(words.normalize(holder.claimable)),
+    )
+
+  // A quote shorter than the message allows is too short to prove anything.
+  case quote_length_ok(quote, int.max(least, 1)) {
+    True -> Ok(#(holder, repaired))
+    False -> Error(Drops(..drops.none, quote_short: 1))
+  }
+}
+
+/// The only message of the part, from the same principal as the cited one,
+/// that holds a quote. Another person's message never stands in, because that
+/// would credit one person with another's words.
+fn holder(
+  quote: String,
+  part: Part,
+  principal: String,
+) -> Result(Rendered, Drops) {
   let holders =
     list.filter(part.records, fn(one) {
       case one.label {
-        render.Person(..) -> words.contains_quote(one.claimable, quote)
+        render.Person(principal: who, ..) ->
+          who == principal && words.contains_quote(one.claimable, quote)
         _ -> False
       }
     })
 
   // Exactly one holder is a repair. None or several is no match.
   case holders {
-    [only] -> Ok(#(only, 1))
+    [only] -> Ok(only)
     _ -> Error(Drops(..drops.none, quote_unmatched: 1))
   }
 }
