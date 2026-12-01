@@ -860,9 +860,9 @@ across workspaces.
   changed after the owner has used it. **Turning it off never hides anything
   that needs the reader.** Their cards are first whether it is on or off.
 - **"Mark all caught up"** explains what it covers before it is confirmed, and
-  lists each session's point. It covers every session in the feed, including
-  those that a filter hides. It covers only the sessions whose cards have been
-  drawn with a `mark_to`. It lists the others with the reason. Each session card
+  lists each session's point. It covers every session whose cards have been
+  drawn with a `mark_to`, including those that a filter hides now. It lists the
+  other sessions with the reason it skips them. Each session card
   shows its own last time. The page shows one time only when every session has
   the same one. Otherwise it says "New since you last caught up".
 - **The page loads heads first,** then cards for the first eight sessions. It
