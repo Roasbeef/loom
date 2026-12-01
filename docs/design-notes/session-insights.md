@@ -1,9 +1,11 @@
 # Session insights: catch up on a session without rereading it
 
-Status: proposal, 2026-11-30. The owner asked for this note, made the work a
-priority for the web view and the desktop app together, and asked for Jev to be
-included where it fits. It writes no code and no protocol change. Section 12
-lists what is still the owner's to decide.
+Status: accepted for building behind a development flag, 2026-11-30. The owner
+asked for this note, made the work a priority for the web view and the desktop
+app together, and asked for Jev to be included where it fits. The same day, the
+owner replaced its report layout with the feed in section 9 and asked for it to
+be built. This note has no code. The protocol change comes with slice 2. Section
+12 lists what is still the owner's to decide.
 
 It replaces three overlapping plans:
 
@@ -385,7 +387,11 @@ and section 11 removes it.)
   still on the lineage. Facts off the lineage stay stored and still count
   towards the limits in section 5.
 - **The brief** is rewritten when the session has been idle for 60 seconds and
-  has new facts, at most once every 30 minutes. Between briefs, code still
+  has new facts, at most once every 30 minutes. A session that keeps running
+  also gets a new brief once the last one is at least 60 minutes old and there
+  are at least 10 newer facts. Its first brief needs 10 facts and 60 minutes
+  since the first fact was saved. Without this rule, a session that runs for
+  hours would have no brief when it is most needed. Between briefs, code still
   updates the state from links and the harness's counts. A brief line whose
   facts' state has changed since it was written is marked "changed since".
 - **One request at a time per session, and two per daemon.** Extraction comes
@@ -419,6 +425,63 @@ budget runs out, the view must not present old state as current:
   shown first. Extraction then continues from where it stopped, in order. It
   does not skip ahead, because a fact cannot settle one that was never read.
 
+### 4.7 Cards, and what is new
+
+Both apps draw cards. A pure function in `session_view/insight` builds them from
+the stored view, and the daemon sends them, so the apps cannot group or count
+differently. Cards are not stored. **A saved fact is not a card just because it
+exists.** In the trial, the brief scored well. A long session saves about 100
+facts, and a card for each would bring back the noise. A card is one of:
+
+| Card | Built from | Group |
+|---|---|---|
+| A brief line | a line of section 4.5 and the facts it cites | "Where it stands", "Results and caveats", "The agent's choices" or "Corrections and changes" |
+| An open row | an open blocker or caveat that no line cites (section 4.5) | "Results and caveats", or "May be waiting on you" (below) |
+| A claim or an ask answer | section 4.2, or the stored ask record | "From your messages", or "From <name>'s messages" when another person sent it |
+| A count | section 4.4 | "Counted by Loom" |
+
+- **Groups** are drawn in that order, except that "May be waiting on you" comes
+  first. Empty groups are left out. Results come before the open lines and open
+  rows in "Results and caveats", so a result and its limits are read together.
+  Every other group keeps the brief's order, and claims and answers are newest
+  first. A claim and an agent's choice are always separate cards in separate
+  groups.
+- **"May be waiting on you"** holds an open blocker whose text was withheld by
+  the check in section 4.3. The card shows only the record's quote, labelled
+  with who wrote it. That check finds words about a person's decision. It does
+  not prove that anything is waiting, so the label says "may". Only a register
+  may say "Needs you".
+- **A card's kind** is the kind its cited facts share, such as "Milestone". When
+  they differ, it is the name of the line's section, as "Status", "Decision by
+  the agent", "Result" or "Change". A line from "Open or untested" is "Blocker"
+  when it cites an open blocker, and "Caveat" otherwise. Outside that section
+  nothing is called a blocker or a caveat, because the card would look open.
+- **A card's position** is the store sequence of the newest record its facts
+  cite, and its time is that record's time. A claim or answer uses its message.
+  A count has no position and is never new.
+- **`covers_to` is what the cards cover:** the point that the current brief was
+  written from, or the cursor when there is no brief yet. A view can therefore
+  hold open rows, claims and answers from after it. The newer facts that no card
+  shows are listed in a fold, "Newer, not in the summary yet", with their
+  number. They are not counted as new.
+
+**New** means that a card's position is after the reader's mark. A mark is a
+store sequence for one principal and one session. With no mark, the app says
+"Not caught up yet" and shows no "new" count.
+
+- **Only a press of "Mark caught up" moves a mark.** Opening the view, pressing
+  a card or letting time pass does not.
+- **A press sends the `covers_to` that the page showed for each session.** The
+  daemon stores the lower of that value and the current `covers_to`, and never
+  moves a mark back. A card that arrived after the page was drawn therefore
+  stays new. A card built from older records can enter a later brief without
+  being new, because its position is what decides.
+- **After a rewind,** cards from records off the lineage go. Records written
+  after the rewind get higher sequences, so they are still new.
+- **A mark changes no state.** An open problem stays open, and a card that is no
+  longer new moves to the fold "Before you last caught up". Open problems stay
+  in their groups.
+
 ## 5. Where it is stored
 
 | What | Where | Why |
@@ -429,14 +492,15 @@ budget runs out, the view must not present old state as current:
 | The current brief: `insight/brief` | the session's store | It names the last fact it was written from, which gives its age. |
 | A copy for saved sessions, at most 64 KB | the catalogue, a new table | The daemon never opens a saved session to answer a read ([122](../../protocol-change/122-attention-catalogue-summary.md)). The owner's main need is to read sessions that are not running. |
 | Line marks (Useful, Noise, Wrong): principal, session, line, mark | the catalogue, a new table | They are evidence about the output and not part of the session's record. |
-| From slice 5, caught-up marks: principal, session, fact number | the catalogue, a new table | Both apps share them, and each person has their own. |
+| Caught-up marks: principal, session, store sequence, time pressed | the catalogue, a new table | Both apps share them, and each person has their own. |
 
 - `insight/` joins `reserved_fact_key` in `runtime/api`. The model's fact tools
   can neither read nor write it. Nothing in it is ever sent to the session's
   agents or to another session, so what the model wrote cannot return as an
   instruction. It is not under `client/`, so transcript captures do not carry it.
 - **The copy holds** the brief, the claims and their quotes, the open facts,
-  the harness's counts, coverage and status. When these do not fit, the oldest
+  the harness's counts, coverage and status, with each record's sequence and
+  time that a card needs. When these do not fit, the oldest
   claims go first, then the oldest open facts. The copy says how many are left
   out. Settled facts and older facts need the session to be open, and the tab
   says so. The copy is written with each brief, when coverage or a check
@@ -481,8 +545,18 @@ returns:
              "basis": "result", "cites": ["<entry id>"], "state": "settled_by:f52",
              "rechecked_through": "<entry id>"}],
   "harness": {"failed_responses": 69, "continues_after_failure": 11},
-  "gaps": [], "seen_through": "f88", "older": null}}
+  "gaps": [], "caught_up": {"seq": 7204, "at": 1789990000000}, "older": null,
+  "cards": [{"id": "b12.3", "group": "results_and_caveats", "kind": "milestone",
+             "seq": 7290, "at": 1789999000000, "age": "new|before|unmarked",
+             "source": "brief|claim|answer|quote|harness", "text": "…",
+             "refs": ["f41"]}]}}
 ```
+
+`cards` holds the groups of section 4.7 in drawing order. A card's `refs` name
+the facts, claim or answer in the same reply, so a quote or check is written
+once. Its `id` is the brief's number and the line's place in it, or the id of
+its fact, claim or ask. Line marks use that id, so a mark on a brief line stays
+with the brief that was marked.
 
 - **Every string from a model, a tool or a person is untrusted.** The decoder
   wraps it in `Untrusted`, as `sessions.timeline` does. Both apps draw it as
@@ -506,7 +580,40 @@ returns:
   a transcript around an entry id today. For a saved session, the stored quotes
   are shown, and opening its transcript asks the person to open the session, as
   it does now.
-- The read spends its own small allowance and never a model request. "Catch up
+- **The feed across sessions is two reads.** Both take canonical session ids and
+  the current epoch. Both follow the rules of `sessions.attention`
+  ([120](../../protocol-change/120-attention-feed.md)) for checking a request
+  and for who may read. A member gets only the sessions it holds, and a session
+  it does not hold is left out exactly as an unknown one is. **Both read only
+  the catalogue's copy,** for running and saved sessions alike. They never ask a
+  session's processes and never open a saved session.
+  - `sessions.insight_heads` takes up to 24 sessions. Each row has the status,
+    `covers_to`, how many records are newer, the reader's mark, the number of
+    new cards, the newest card's time, the number of open rows, and whether
+    there is a "May be waiting on you" card. A session with no copy is returned
+    as `not_read`, and one that is turned off as `off`, so neither looks like
+    "nothing happened". The count of newer records is from the last time the
+    copy was written, so it is sent with that time.
+  - `sessions.insight_cards` takes up to eight sessions. A row holds its cards
+    in drawing order, with their quotes, claims and checks, and is at most 7,000
+    encoded bytes. Eight rows fit a 60,000-byte reply. When a row does not fit,
+    cards from before the mark are left out first, oldest first. Then come new
+    cards in this order: changes, agent decisions, status, results, claims and
+    answers, and open rows last. A card is never cut in the middle. Each group
+    says how many were left out, and the session's own tab has them all.
+  - The copy is written after its store commits, so it can be behind (section
+    5). It is also written when a person turns insights off or deletes them, so
+    the feed cannot keep showing them.
+- **`insights.caught_up`** takes up to 24 pairs of a session and the `covers_to`
+  that the page showed. Any reader of a session may set their own mark in it,
+  and no one else's. An observer's mark is a fact about that person's reading,
+  so it is allowed. Nobody else is shown it. Each session is checked on its own,
+  and the reply lists the marks that were stored.
+- **What needs a person is not in these reads.** The apps get approvals, asks
+  and stuck strands, and whether a session is running or stopped, from
+  `sessions.activity` and `sessions.attention`. For saved sessions, they use the
+  counts from 122. They match them by session id.
+- The reads spend their own small allowance and never a model request. "Catch up
   now" is a separate owner command. It spends the session's one budget (section
   4.6).
 
@@ -585,13 +692,13 @@ because the alias moves.
 
 ### 8.2 Rank what is new since you last looked (slice 6, an experiment)
 
-"Since you last looked" lists new facts and claims, oldest first. Jev could
-order them with one Noul per item. Its reranking cookbook has the same shape.
+New cards keep the order of section 4.7. Jev could order them within a group,
+with one Noul per card. Its reranking cookbook has the same shape.
 The trial's first version ranked with Jev, and it was never compared at the same
 length with any other order, so whether this helps is unknown.
 
 The marks on the page are the labels. The experiment compares Jev's order with
-oldest first and newest first by how many of the top five the owner marks
+that order and newest first by how many of the top five the owner marks
 "Useful". It shows Jev's order only if it wins on sessions that were not used to
 set it up. Items that need a person stay first whatever Jev says.
 
@@ -614,9 +721,76 @@ branch.
 
 ## 9. What the owner sees
 
-[`session-insights/mockup.html`](session-insights/mockup.html) draws the web tab,
-the desktop tab and a phone, in light and dark. It is a static sketch, and its
-session is invented.
+[`session-insights/mockup.html`](session-insights/mockup.html) is the mockup the
+owner chose. Its sessions and records are invented. `?view=` takes `web-feed`,
+`web-session`, `desktop-feed`, `desktop-session` or `phone`. `&theme=` takes
+`dark` or `light`, and `&open=1` turns Open now on. Where the mockup and this
+note differ, the note wins. The mockup leaves out "Where it stands" and the fold
+of newer facts, and says "Mark all caught up".
+
+The owner reviewed three Sonnet designs, grouped by session, by kind and by
+time. A council picked the one grouped by time, but one of the reasons it gave
+did not match the page. The owner preferred the one grouped by session and asked
+for its session cards to form rows when there is room. The chosen design adds
+three things to that: results next to their caveats, a session filter, and one
+row for the other sessions.
+
+### 9.1 The feed across sessions
+
+**Insights becomes a page of its own:** a link in the web's main navigation and
+a row in the desktop's sidebar. It lists the sessions that the reader can see,
+across workspaces.
+
+- **Each session with something to show is a card, and the cards form rows.**
+  There are as many columns as fit, at least 340 px wide on the web and 300
+  points on the desktop. That is three at 1440 px and one on a phone. The order
+  runs across each row and then down. Sessions that need the reader come first,
+  then stopped sessions, then sessions with a "May be waiting on you" card, then
+  sessions with something new. Newer activity comes first within each of these.
+- **A session card** has the session's name, its workspace, its state, its
+  `covers_to` time, how many newer records it does not cover, and its new count.
+  Then come its pending approvals, open asks and stuck strands, its last run if
+  it failed, and the groups of section 4.7. Cards from before the mark are in
+  the fold "Before you last caught up".
+- **"Needs you" and "Stopped" are Loom's records.** "Stopped" uses only the
+  run's stored outcome. When that does not name a cause, it says "The last run
+  failed" and gives no reason. Neither is written by a model. Decisions and
+  answers are made where they are made today, and the feed links there. It has
+  no control that decides.
+- **A card opens in place** and shows its sources, "Open in transcript" (when
+  the app holds that row) and the marks Useful, Noise and Wrong. With a card
+  focused, U, N and W set the mark. Closed cards show a mark only once it is
+  set. One card is open at a time.
+- **The session filter** shows one session at a time, and choosing "All
+  sessions" goes back. It is a row of buttons on a wide web page, and a menu on
+  the desktop and the phone. It includes sessions with nothing new.
+- **Other sessions** share one row at the end: those with nothing new and
+  nothing that needs the reader, those whose insights are off, and those never
+  read. Each says which it is and opens in place. A session that insights do not
+  cover is never shown as "nothing new", unless it needs the reader. It then
+  gets its own card, with that and the reason it has no insights.
+- **Open now is a toggle, and it is off by default at every width.** The button
+  shows how many lines it has. When it is on, a strip above the cards has one
+  short line for each open item, and pressing a line opens its full card. It has
+  separate lists for Loom's records, "May be waiting on you", and open blockers
+  and caveats. Each model-written list shows three lines and then "Show all".
+  Loom's records are never cut. The lines add nothing to any count. Each app
+  remembers the choice for the person using it: the web in local storage and the
+  desktop in its app settings. Filtering to one session hides the strip. How
+  busy the page is when the toggle is on can be changed after the owner has
+  used it. **Turning it off never hides anything that needs the reader.** Their
+  cards are first whether it is on or off.
+- **"Mark all caught up"** explains what it covers before it is confirmed, and
+  lists each session's point. It covers every session in the feed, including
+  those that a filter hides. It skips any whose cards have not been read yet,
+  and says so. The last time the reader pressed it is always shown.
+- **The page loads heads first,** then cards for the first eight sessions. It
+  loads more in groups of eight as the reader scrolls, and says how many
+  sessions are left. A reply that arrives late updates its own session card and
+  does not reorder the page while a card is open. A session whose read failed
+  says so.
+
+### 9.2 One session
 
 **Insights is the first tab of the session's panel in both apps, and the one
 both open on until the person picks another.** On the web, the new pane is the
@@ -628,51 +802,43 @@ has used the app. Each app therefore moves to a new key, which resets the
 choice once. The first visit opens on Insights, and the next choice is kept.
 
 **On a phone, the web panel is at most 30% of the screen's height** and the rail
-is a bar above the dock. A brief does not fit in that, so slice 3 gives the
-Insights tab its own full-height sheet. The mockup draws that sheet. Below 980
-points, and on the Notes tab, the rail is not above the tabs.
+is a bar above the dock. The cards do not fit in that, so slice 3 gives the
+Insights tab its own full-height sheet. Below 980 points, and on the Notes tab,
+the rail is not above the tabs.
 
-From the top of the tab:
+The tab uses the feed's cards in one column and has no Open now strip. From the
+top:
 
-1. **Header.** How fresh it is ("Covers up to 14:20 · 14 newer records"), which
-   model wrote it, and a menu: catch up now, turn off for this session, delete
-   insights.
-2. **Where it stands**, at most three lines.
-3. **Needs you.** Pending approvals, open asks and stuck strands, read from the
-   registers and never from the model. Where the web draws its rail above the
-   tabs, the Insights tab shows only a count that leads there. On a narrow page
-   the count opens the sheet. On the desktop, the rows stay in the
-   rail below the tabs, as today, and the tab shows the count.
-4. **Since you last looked.** New facts and claims, with "Mark caught up". Only
-   that press moves the mark, so opening the tab does not lose the list. It is
-   left out on a first visit, and until slice 5.
-5. **You decided.** Answers to asks come first. Code builds each from the stored
-   question and answer. Then comes one row per claim, with "From your message"
-   and its exact words, and the proposal when the message accepted one. A row
-   for another person names them. Jev's mark goes here when it is on. When no
-   person's message in the session can support a claim, the section says so, so
-   an empty list does not read as "you decided nothing".
-6. **The agent decided**, with reasons.
-7. **Results**, then **Open or untested**, then **What changed**.
-8. **Counted by Loom**, for example "69 model responses failed. You had to say
-   'continue' after 11 of them." Code words it from the counts.
-9. **Settled** and **All saved facts**, folded.
+1. **Header.** How fresh it is ("Covers up to 14:06 · 14 newer records"), which
+   model wrote it, the new count, "Mark caught up to 14:06", and a menu: catch
+   up now, turn off for this session, delete insights.
+2. **What needs the reader,** from the registers and never from the model. Where
+   the web or the desktop already draws these rows in the rail next to the tab,
+   the tab shows only a count that leads there.
+3. **The groups of section 4.7,** with new cards and open problems first, and
+   the rest under "Before you last caught up". When no person's message can
+   support a claim, "From your messages" says so, so an empty group does not
+   read as "you decided nothing".
+4. **Newer, not in the summary yet**, **Settled** and **All saved facts**, all
+   folded. Settled rows keep both facts and their sources.
 
-A line opens its sources in place: each fact, then the records with their quotes
-and "Open in transcript". A quiet mark on each line (Useful, Noise or Wrong)
-records the reader's own judgement, and anyone who may read the view can mark
-it. The owner's marks are the labels for section 8. They change no line, order
-or count.
+Each card opens its sources in place: every fact, then its records with their
+quotes and "Open in transcript". Anyone who may read the view can mark a card.
+The owner's marks are the labels for section 8. They change no card, order or
+count.
 
 When there is nothing to show, the tab says why: off, no `summarize` route,
 nothing read yet, catching up (with a count), the limit reached, failed (with
 the part it could not read), or an old session that was never read, with a
-button to catch up.
+button to catch up. "Catch up now", here and in the header menu, arrives with
+slice 5.
 
-**Home and the inbox.** A review or update thread opens with "Where it stands"
-and "Since you last looked", above its timeline, when the session has insights.
-Otherwise it stays as it is. Each session row in Updates gets a count of new
-items. That count is not a need and never joins the need count.
+### 9.3 The inbox, names and style
+
+**Home and the inbox (slice 5).** A review or update thread opens with its
+"Where it stands" and new cards, above its timeline, when the session has
+insights. Otherwise it stays as it is. Each session row in Updates gets a count
+of new cards. That count is not a need and never joins the need count.
 
 **One name, one meaning.** The live rail's "Insights" group is renamed "Finds
 and failures" in both apps. "Activity" is not available: it already names
@@ -680,15 +846,18 @@ and failures" in both apps. "Activity" is not available: it already names
 The rename is in the display only, and nothing on the wire changes. It covers
 the group's title, the phone bar's "3 insights", and the tests and parity rows
 on both sides that quote them. The rail's rows and rules do not change. The
-timeline keeps its cards, and they are the detailed record below the brief. Its
-planned titles and their table are dropped, so there is one summarizing loop
-fewer.
+timeline keeps its cards, and they are the detailed record below the insights.
+Its planned titles and their table are dropped, so there is one summarizing
+loop fewer.
 
-**Style.** Both apps use their own controls: the web its tokens and panel, the
-desktop native sections and disclosure rows. Both use a tinted background and a
-hairline border, with no accent bar and no shadow. Every row and mark is
-reachable from the keyboard and labelled for a screen reader, and no state is
-shown by colour alone.
+**Style.** Both apps use their own controls: the web its tokens, page shell and
+panel, the desktop a native sidebar row, toolbar and disclosure rows. Both use a
+tinted background and a hairline border, with no accent bar and no shadow. A
+session card's columns follow the window's width, and a narrow window never
+scrolls sideways. Every card, mark and toggle is reachable from the keyboard and
+labelled for a screen reader. No state is shown by colour alone, and text meets
+WCAG AA in both themes, with every toggle on or off. Touch targets on a phone
+are at least 44 px.
 
 ## 10. How we will know it works
 
@@ -772,25 +941,29 @@ the other does not.
    `main` routed sends nothing; moving a session keeps its facts; a saved
    session's copy reads back after a daemon restart; the writer and the agent's
    turn are not delayed.
-3. **The Insights tab, on the web and the desktop.** The read, the two tabs,
-   sources that open in place, marks, the phone sheet, the new tab keys, the
-   states, the read of a line's sources, and the rename of the rail's group.
-   *Done when:* a drive of one real session shows the same lines, quotes and
-   states in both apps at 1440 and 390 points on the web and in the desktop app,
-   in light and dark, with captures in both pull requests; hostile text stays
-   inert in both; an observer sees the view and no owner controls; the owner
-   signs off on the captures.
+3. **Insights, on the web and the desktop.** The cards of section 4.7, the
+   reads of section 6, caught-up marks, line marks and sources that open in
+   place. On both apps: the one-session tab first, then the feed across
+   sessions, with its filter, its row of other sessions and the Open now toggle.
+   Also the phone sheet, the new tab keys, the states, and the rename of the
+   rail's group. *Done when:* a drive of several sessions, one saved and one
+   with insights off, shows the same cards, quotes, counts and states in both
+   apps, at 1440 and 390 points on the web and in the desktop app, in light and
+   dark, with captures in both pull requests; the Open now strip starts off and
+   its choice survives a reload; a caught-up mark made in one app appears in the
+   other and survives a restart, and a card that arrived after the page was
+   drawn stays new; hostile text stays inert in both; an observer sees the view
+   and no owner controls, and a member never sees a session it does not hold;
+   the owner signs off on the captures.
 4. **Jev's check of claims.** After the shared client lands: opt-in, shadow
    first, then the mark in both apps. *Done when:* section 8.1's comparison is
    in this note with the bar it chose; with Jev off, slow or failing the view is
    the same except for the missing mark; a test of the request shows that
    nothing is sent but the claim, the kept part of its message, and the nearest
    agent message before it.
-5. **Since you last looked, Home, and old sessions,** on both apps: the
-   caught-up mark, the inbox threads and counts, and "Catch up now" with the
-   size of the request shown first. *Done when:* a mark made in one app appears
-   in the other; a restart keeps it; an unread saved session can be caught up
-   within its limits, and cancelled.
+5. **Home and old sessions,** on both apps: the inbox threads and counts, and
+   "Catch up now" with the size of the request shown first. *Done when:* an
+   unread saved session can be caught up within its limits, and cancelled.
 6. **Ranking with Jev.** Section 8.2's experiment. *Done when:* it is measured
    and the result is in this note, whichever way it goes.
 
@@ -818,15 +991,16 @@ sessions only when the test passes and the owner agrees.
    developer script) in slice 1.
 
 Already settled by the owner: the summarizer is whichever model is configured;
-insights cover both the web and the desktop; this is a priority; and Jev is
-included where it fits.
+insights cover both the web and the desktop; this is a priority; Jev is included
+where it fits; the feed of section 9 is the layout; and Open now is a toggle
+that is off by default.
 
 ## 13. What is left out
 
 - Strands other than `main`. Sub-agent results reach `main` as messages, and
   those are read. Separate coverage needs the strand grant first.
-- A digest across sessions, and search over facts. The first design has to be
-  good for one session.
+- A digest of several sessions written by a model, and search over facts. The
+  feed puts each session's own cards side by side. No model reads across them.
 - Feeding insights to agents, memory or the advisor. A wrong insight would
   become an input to work.
 - Editing a fact. A person can mark a line wrong. A corrected record is a later

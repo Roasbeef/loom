@@ -1,196 +1,482 @@
 <!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Session insights</title>
-<!--
-  A sketch for docs/design-notes/session-insights.md, section 9. Static: the
-  session, names, quotes and numbers are invented. Sources open with <details>,
-  so there is no script, and the buttons and marks do nothing. Section titles,
-  the header, the quote labels, the "Check this" mark and the counts are the
-  page's own words. Lines, quotes and record text are model, agent or person
-  text, drawn as text nodes. No accent bars and no shadows: a tinted background
-  and a hairline border. Light and dark follow the system setting.
--->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Insights: by session</title>
 <style>
-:root{--bg:#f6f5f1;--sunk:#efede7;--raised:#fff;--fg:#1d1c1a;--quiet:#63615a;--divider:#dedbd3;--accent:#3c3489;--accent-bg:#efedfe;--warn:#7a4300;--warn-bg:#fbefdc;--win:#ececec;--winfg:#222;--winq:#606064;--winline:#d3d3d6;--winraised:#fff}
-@media (prefers-color-scheme:dark){:root{--bg:#161615;--sunk:#1b1b19;--raised:#222220;--fg:#ecebe6;--quiet:#aaa89f;--divider:#34332f;--accent:#cecbf6;--accent-bg:#2a2650;--warn:#f0c078;--warn-bg:#3b2d17;--win:#1f2022;--winfg:#eee;--winq:#a9a9ae;--winline:#38393d;--winraised:#2a2b2e}}
 *{box-sizing:border-box}
-a{color:inherit}
-body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-main{display:grid;grid-template-columns:minmax(0,430px) minmax(0,470px);gap:32px;justify-content:center;align-items:start;padding:24px 16px 60px}
-main>div{min-width:0}
-.phonebox{grid-column:1/-1;max-width:390px;width:100%;margin:0 auto}
-@media (max-width:980px){main{grid-template-columns:minmax(0,470px)}}
-.cap{font-size:12px;color:var(--quiet);margin:0 0 8px}
-.panel,.win{border:1px solid var(--divider);border-radius:10px;overflow:hidden;background:var(--raised)}
-.tabs{display:flex;flex-wrap:wrap;gap:4px;padding:8px 10px;border-bottom:1px solid var(--divider)}
-.tabs span{font-size:12.5px;padding:3px 8px;border-radius:6px;color:var(--quiet)}
-.tabs .on{background:var(--sunk);color:var(--fg);font-weight:600}
-.rail{padding:10px 14px;border-bottom:1px solid var(--divider);background:var(--sunk)}
-.body{padding:12px 14px 16px}
-.fresh{display:flex;gap:8px;justify-content:space-between;align-items:center;font-size:12px;color:var(--quiet)}
-.q{color:var(--quiet);font-size:12.5px}
-button{font:inherit;font-size:12.5px;color:inherit;background:transparent;border:1px solid var(--divider);border-radius:6px;padding:2px 8px;cursor:pointer}
-button:focus-visible,summary:focus-visible{outline:2px solid currentColor;outline-offset:2px}
-h2{font-size:12.5px;font-weight:600;margin:18px 0 6px;display:flex;gap:6px;align-items:center}
-h2 .n{color:var(--quiet);font-weight:400}
-h2 button{margin-left:auto;font-weight:400}
-.row{border:1px solid var(--divider);border-radius:8px;padding:8px 10px;margin:6px 0;background:var(--bg)}
-.row p{margin:0;overflow-wrap:anywhere}
-.where .row{background:var(--sunk)}
-blockquote{margin:6px 0 0;padding:6px 8px;border:1px solid var(--divider);border-radius:6px;background:var(--raised);font-size:13px;color:var(--quiet);overflow-wrap:anywhere}
-blockquote b{color:var(--fg);font-weight:600}
-.check{display:inline-block;margin-top:6px;font-size:12px;color:var(--warn);background:var(--warn-bg);border-radius:6px;padding:1px 7px}
-.why{color:var(--quiet);font-size:13px;margin-top:3px!important}
-.act{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;margin-top:6px}
-.act details{flex:1 1 100%;order:2}
-.marks{display:flex;gap:4px}
-.marks button{border-color:transparent;color:var(--quiet);padding:1px 6px}
-.marks button[aria-pressed=true]{border-color:currentColor;color:var(--fg)}
-summary{cursor:pointer;font-size:12.5px;color:var(--quiet)}
-.src{margin:6px 0 0;padding:0;list-style:none;font-size:12.5px}
-.src li{border-top:1px solid var(--divider);padding:6px 0}
-.src code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
-.fold{margin-top:14px}
-.win{background:var(--win);color:var(--winfg);--quiet:var(--winq);--divider:var(--winline);--bg:var(--winraised);--raised:var(--winraised);--sunk:var(--winraised);--fg:var(--winfg)}
-.title{display:flex;align-items:center;gap:8px;padding:9px 12px;font-weight:600}
-.dots i{display:inline-block;width:11px;height:11px;border-radius:50%;background:var(--winline);margin-right:5px}
-.seg{display:flex;margin:2px 12px 8px;border:1px solid var(--winline);border-radius:7px;overflow:hidden}
-.seg span{flex:1;text-align:center;font-size:12px;padding:3px 2px}
-.seg .on{background:var(--winraised);font-weight:600}
-.win .row{border-width:0 0 1px;border-radius:0;background:transparent;padding:8px 0;margin:0}
-.win .where .row{background:transparent}
-.win h2{margin-top:16px}
-.phone{border:1px solid var(--divider);border-radius:18px;overflow:hidden;background:var(--raised)}
-.phone button{min-height:44px;min-width:44px}
-.phone summary{padding:11px 0}
-</style>
-</head>
-<body>
-<main>
+:root{color-scheme:dark;
+ --color-bg: oklch(0.195 0.004 264); --color-bg-raised: oklch(0.227 0.006 271); --color-bg-sunk: oklch(0.164 0.004 264);
+ --color-bg-user: oklch(0.248 0.022 271); --color-fg: oklch(0.937 0.007 89); --color-fg-quiet: oklch(0.795 0.012 90);
+ --color-faint: oklch(0.503 0.010 92); --color-divider: oklch(0.297 0.008 264); --color-current: oklch(0.790 0.100 271);
+ --color-signal: oklch(0.774 0.135 65); --color-signal-text: oklch(0.790 0.135 65);
+ --color-danger: oklch(0.660 0.190 1); --color-danger-text: oklch(0.800 0.115 1);
+ --color-peer-text: oklch(0.800 0.095 294);
+ --color-on-primary: oklch(0.195 0.004 264);
+ --font-sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+ --font-mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){color-scheme:light;
+ --color-bg: oklch(0.970 0.004 91); --color-bg-raised: oklch(1 0 0); --color-bg-sunk: oklch(0.946 0.007 89);
+ --color-bg-user: oklch(0.952 0.014 271); --color-fg: oklch(0.227 0.004 85); --color-fg-quiet: oklch(0.529 0.013 85);
+ --color-faint: oklch(0.697 0.017 86); --color-divider: oklch(0.904 0.010 87); --color-current: oklch(0.526 0.199 268);
+ --color-signal: oklch(0.630 0.140 60); --color-signal-text: oklch(0.527 0.108 61);
+ --color-danger: oklch(0.588 0.201 5); --color-danger-text: oklch(0.525 0.180 5);
+ --color-peer-text: oklch(0.538 0.192 293);
+ --color-on-primary: oklch(1 0 0);
+}
+ :root:not([data-theme="dark"]) .desk{
+ --color-bg: #f4f4f5; --color-bg-raised: #ffffff; --color-bg-sunk: #ececee; --color-bg-user: #f1f1f4;
+ --color-fg: #1d1d1f; --color-fg-quiet: #5d5d63; --color-faint: #98989d; --color-divider: #dcdcdf;
+ --color-current: #0a5fd6; --color-signal: #c05a00; --color-signal-text: #a04800;
+ --color-danger: #d1281c; --color-danger-text: #b8231a; --color-peer-text: #6a3fc0; --color-on-primary: #ffffff;
+ --accent: #0a64d6; --dside: #e7e7ea; --dsel: rgba(0,0,0,.09);
+}}
+:root[data-theme="light"]{color-scheme:light;
+ --color-bg: oklch(0.970 0.004 91); --color-bg-raised: oklch(1 0 0); --color-bg-sunk: oklch(0.946 0.007 89);
+ --color-bg-user: oklch(0.952 0.014 271); --color-fg: oklch(0.227 0.004 85); --color-fg-quiet: oklch(0.529 0.013 85);
+ --color-faint: oklch(0.697 0.017 86); --color-divider: oklch(0.904 0.010 87); --color-current: oklch(0.526 0.199 268);
+ --color-signal: oklch(0.630 0.140 60); --color-signal-text: oklch(0.527 0.108 61);
+ --color-danger: oklch(0.588 0.201 5); --color-danger-text: oklch(0.525 0.180 5);
+ --color-peer-text: oklch(0.538 0.192 293);
+ --color-on-primary: oklch(1 0 0);
+}
+:root[data-theme="light"] .desk{
+ --color-bg: #f4f4f5; --color-bg-raised: #ffffff; --color-bg-sunk: #ececee; --color-bg-user: #f1f1f4;
+ --color-fg: #1d1d1f; --color-fg-quiet: #5d5d63; --color-faint: #98989d; --color-divider: #dcdcdf;
+ --color-current: #0a5fd6; --color-signal: #c05a00; --color-signal-text: #a04800;
+ --color-danger: #d1281c; --color-danger-text: #b8231a; --color-peer-text: #6a3fc0; --color-on-primary: #ffffff;
+ --accent: #0a64d6; --dside: #e7e7ea; --dsel: rgba(0,0,0,.09);
+}
+.desk{
+ --color-bg: #1e1e1e; --color-bg-raised: #2a2a2c; --color-bg-sunk: #242426; --color-bg-user: #303034;
+ --color-fg: #f5f5f7; --color-fg-quiet: #a9a9ae; --color-faint: #6e6e73; --color-divider: #3b3b3e;
+ --color-current: #5aa9ff; --color-signal: #ff9f0a; --color-signal-text: #ffb340;
+ --color-danger: #ff453a; --color-danger-text: #ff8d85; --color-peer-text: #c4a6ff; --color-on-primary: #ffffff;
+ --accent: #0a6cdc; --dside: #262628; --dsel: rgba(255,255,255,.12);
+ --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
+:root[data-theme="dark"] .desk{
+ --color-bg: #1e1e1e; --color-bg-raised: #2a2a2c; --color-bg-sunk: #242426; --color-bg-user: #303034;
+ --color-fg: #f5f5f7; --color-fg-quiet: #a9a9ae; --color-faint: #6e6e73; --color-divider: #3b3b3e;
+ --color-current: #5aa9ff; --color-signal: #ff9f0a; --color-signal-text: #ffb340;
+ --color-danger: #ff453a; --color-danger-text: #ff8d85; --color-peer-text: #c4a6ff; --color-on-primary: #ffffff;
+ --accent: #0a6cdc; --dside: #262628; --dsel: rgba(255,255,255,.12);
+}
+body{margin:0;background:var(--color-bg);color:var(--color-fg);font:14px/1.45 var(--font-sans);-webkit-font-smoothing:antialiased}
+.view{display:none}
+body[data-view="web-feed"] #v-web-feed,body[data-view="phone"] #v-web-feed,body[data-view="web-session"] #v-web-session,
+body[data-view="desktop-feed"] #v-desktop-feed,body[data-view="desktop-session"] #v-desktop-session{display:block}
+a{color:var(--color-current)}
+h1,h2,h3,h4,p,ul,ol{margin:0}
+ul,ol{padding:0;list-style:none}
+:focus-visible{outline:2px solid var(--color-current);outline-offset:2px}
+.q{color:var(--color-fg-quiet)}
+.btn{font:inherit;font-size:13px;min-height:32px;padding:0 12px;border:1px solid var(--color-divider);background:var(--color-bg-raised);
+ color:var(--color-fg);border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;gap:6px}
+.btn:hover{background:var(--color-bg-user)}
+.btn.primary{background:var(--color-fg);color:var(--color-on-primary);border-color:var(--color-fg)}
+.btn.primary:hover{opacity:.9;background:var(--color-fg)}
+.btn.quiet{background:transparent;color:var(--color-fg-quiet)}
+.btn[aria-pressed="true"]{background:var(--color-fg);color:var(--color-on-primary);border-color:var(--color-fg)}
+.btn[aria-pressed="true"]::before{content:"\2713"}
 
-<div>
-<p class="cap">Web: the session's panel, with Insights open</p>
-<aside class="panel" aria-label="Web session panel">
-  <div class="rail"><b>Needs you · 1</b> <span class="q">pinned until answered</span><div class="q">Ask · Which retry limit should the gateway use?</div></div>
-  <div class="tabs"><span class="on">Insights</span><span>Strands</span><span>Changes</span><span>Session</span><span>Trace</span><span>Notes</span><span>Evolution</span></div>
-  <div class="body">
-    <div class="fresh"><span>Covers up to 14:20 · 14 newer records<br>Written by the summarize model, gpt-6-luna</span><button aria-label="Insights menu">Menu</button></div>
+/* glyphs: shape plus a word, never colour alone */
+.glyph{flex:none;width:10px;height:10px;display:inline-block;margin-top:0}
+.g-run{border-radius:50%;background:var(--color-fg)}
+.g-idle{border-radius:50%;border:2px solid var(--color-fg-quiet)}
+.g-stop{background:var(--color-danger-text);border-radius:2px}
+.g-saved{border:2px solid var(--color-fg-quiet);transform:rotate(45deg) scale(.8);border-radius:2px}
+.g-off{border-radius:50%;border:2px dashed var(--color-fg-quiet)}
 
-    <div class="where">
-      <h2>Where it stands</h2>
-      <div class="row"><p>The gateway retry fix is on an open pull request. Hosted CI passed on the head before the last rebase. It has not run on the current head.</p></div>
-      <div class="row"><p>The retry limit is still undecided.</p></div>
-    </div>
-    <p class="q"><a href="#">1 item needs you, shown above the tabs</a></p>
+/* top bar and web shell */
+.web .top{height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;border-bottom:1px solid var(--color-divider);
+ position:sticky;top:0;z-index:20;background:var(--color-bg)}
+.topr{display:flex;align-items:center;gap:12px;font-size:12.5px}
+.layout{display:grid;grid-template-columns:232px minmax(0,1fr)}
+.side{border-right:1px solid var(--color-divider);padding:16px 12px;position:sticky;top:44px;height:calc(100vh - 44px);align-self:start;display:flex;flex-direction:column;gap:2px}
+.nav{display:flex;justify-content:space-between;align-items:center;padding:6px 10px;border-radius:8px;color:var(--color-fg);text-decoration:none;font-size:13.5px;min-height:32px}
+.nav.on{background:var(--color-bg-raised);border:1px solid var(--color-divider);padding:5px 9px}
+.nb{color:var(--color-fg-quiet);font-size:12px}
+.nh{margin:16px 10px 4px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--color-fg-quiet)}
+.main{padding:28px 40px 80px;display:grid;grid-template-columns:minmax(0,1fr) 288px;grid-template-areas:"head rail" "feed rail";column-gap:40px;grid-template-rows:auto 1fr;align-items:start}
+.fhead{grid-area:head;margin-bottom:18px}
+.feed{grid-area:feed;display:flex;flex-direction:column;gap:20px;min-width:0}
+.rail{grid-area:rail;position:sticky;top:68px;align-self:start}
+.eyebrow{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--color-fg-quiet);margin-bottom:6px}
+h1{font-size:26px;line-height:1.2;font-weight:620;letter-spacing:-.01em}
+.sub{margin-top:6px;color:var(--color-fg-quiet);font-size:14px;max-width:60ch}
 
-    <h2>Since you last looked <span class="n">3</span><button>Mark caught up</button></h2>
-    <div class="row"><p>Caveat: the timeout path has only a scripted test. It has not run against a live provider.</p></div>
-    <div class="row"><p>You answered that the public interface should stay.</p></div>
-    <div class="row"><p>The earlier "no race" finding was withdrawn. A second caller could see a closed socket.</p></div>
+/* catch-up index (rail) */
+.ledger{border:1px solid var(--color-divider);background:var(--color-bg-raised);border-radius:12px}
+.lh{padding:14px 16px 16px;border-bottom:1px solid var(--color-divider)}
+.lk{font-size:12px;color:var(--color-fg-quiet)}
+.lv{font-size:18px;font-weight:600;margin:0 0 10px}
+.lt{font-size:11.5px;letter-spacing:.05em;text-transform:uppercase;color:var(--color-fg-quiet);padding:12px 16px 4px;font-weight:600}
+.lrows a{display:grid;grid-template-columns:14px 1fr auto;column-gap:8px;padding:8px 16px;text-decoration:none;color:var(--color-fg);min-height:44px;align-content:center}
+.lrows a:hover{background:var(--color-bg-user)}
+.lrows li+li a{border-top:1px solid var(--color-divider)}
+.ln{font-family:var(--font-mono);font-size:13px;font-weight:600}
+.lc{font-size:13px;font-weight:600}
+.ls{grid-column:2/4;font-size:12px;color:var(--color-fg-quiet)}
+.lrows .glyph{align-self:center;margin-top:0}
+.fl{font-weight:600}
+.fl.need{color:var(--color-signal-text)}.fl.stop{color:var(--color-danger-text)}.fl.may{color:var(--color-fg)}
+.mc{position:relative}
+.mc>summary{list-style:none;width:100%}
+.mc>summary::-webkit-details-marker{display:none}
+.mc-body{margin-top:10px;font-size:12.5px;color:var(--color-fg-quiet);display:flex;flex-direction:column;gap:10px}
+.mc-body .btn{align-self:flex-start}
 
-        <h2>You decided <span class="n">3</span></h2>
-    <div class="row"><p>You answered an ask.</p><blockquote><b>Question:</b> "Keep the public interface?"<br><b>Answer:</b> "Yes"</blockquote></div>
-    <div class="row">
-      <p>You asked the agent to fix the retry bug from start to finish.</p>
-      <blockquote><b>From your message:</b> "ok yeah let's fix this, taking it all the way"</blockquote>
-      <div class="act"><button>Open message</button><span class="marks" role="group" aria-label="Mark this line"><button aria-pressed="true">Useful</button><button aria-pressed="false">Noise</button><button aria-pressed="false">Wrong</button></span></div>
-    </div>
-    <div class="row">
-      <p>You limited the change to the gateway.</p>
-      <blockquote><b>From your message:</b> "do 1 and 2"<br><b>The agent had proposed:</b> "1. Wait for the advised delay. 2. Add a retry test."</blockquote>
-      <span class="check">Check this: the message may not say this</span>
-      <div class="act"><button>Open message</button><span class="marks" role="group" aria-label="Mark this line"><button aria-pressed="false">Useful</button><button aria-pressed="false">Noise</button><button aria-pressed="false">Wrong</button></span></div>
-    </div>
+/* groups */
+.grp{border:1px solid var(--color-divider);border-radius:12px;background:var(--color-bg-raised);min-width:0;scroll-margin-top:60px}
+.gh{padding:14px 16px 12px;border-bottom:1px solid var(--color-divider)}
+.web .gh{position:sticky;top:44px;z-index:5;background:var(--color-bg-raised);border-radius:12px 12px 0 0}
+.gh1{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.gname{font-family:var(--font-mono);font-size:16px;font-weight:650;letter-spacing:-.01em}
+.ws{color:var(--color-fg-quiet);font-size:12.5px}
+.newc{margin-left:auto;font-size:12.5px;font-weight:650;border:1px solid var(--color-fg-quiet);border-radius:999px;padding:1px 10px}
+.newc.none{font-weight:500;border-color:var(--color-divider);color:var(--color-fg-quiet)}
+.gh2{margin-top:4px;font-size:12.5px;color:var(--color-fg-quiet);padding-left:20px}
+.gh2 .st{color:var(--color-fg)}
+.behind{color:var(--color-signal-text);font-weight:600}
+.no-new .gname{font-weight:600}
+.gfoot{display:flex;justify-content:space-between;align-items:center;padding:6px 8px 6px 16px;border-top:1px solid var(--color-divider);font-size:12px;color:var(--color-fg-quiet)}
+.quiet-note{padding:12px 16px;color:var(--color-fg-quiet);font-size:13px}
 
-    <h2>The agent decided <span class="n">1</span></h2>
-    <div class="row">
-      <p>It kept raw error labels and added a separate namespaced label.</p>
-      <p class="why">Reason: callers already match the raw labels.</p>
-      <div class="act"><details><summary>2 sources</summary><ul class="src"><li><b>Agent</b> · 11:42<br><code>"keep the raw code, add a namespaced label beside it"</code><br><button>Open in transcript</button></li><li><b>Result</b> · 11:47<br><code>391 passed, 0 failed</code><br><button>Open in transcript</button></li></ul></details></div>
-    </div>
+/* callouts: tinted background, thin border, no edge bar */
+.callout{padding:11px 16px 12px;border-bottom:1px solid var(--color-divider)}
+.callout.need{background:color-mix(in oklab,var(--color-signal) 13%,var(--color-bg-raised));border-bottom-color:color-mix(in oklab,var(--color-signal) 40%,var(--color-divider))}
+.callout.stop{background:color-mix(in oklab,var(--color-danger) 11%,var(--color-bg-raised));border-bottom-color:color-mix(in oklab,var(--color-danger) 40%,var(--color-divider))}
+.callout.off{background:var(--color-bg-sunk)}
+.callout.off .txt{font-weight:400;font-size:14px}
+.fold>summary>span:first-of-type{white-space:nowrap;flex:none}
+.callout .txt{font-size:15px;font-weight:600;margin-top:4px}
+.opts{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.opts li{border:1px solid var(--color-divider);background:var(--color-bg-raised);border-radius:999px;padding:2px 12px;font-size:13px}
+.opts em{font-style:normal;color:var(--color-fg-quiet);margin-left:4px;font-size:12px}
+.callout .more{margin-top:8px;font-size:12.5px;color:var(--color-fg-quiet)}
+.tag{font-size:11.5px;font-weight:700;border:1px solid currentColor;border-radius:5px;padding:0 6px;letter-spacing:.01em}
+.tag.need{color:var(--color-signal-text)}.tag.stop{color:var(--color-danger-text)}
+.tag.may{color:var(--color-fg);border-style:dashed}.tag.off{color:var(--color-fg-quiet)}.tag.chk{color:var(--color-signal-text)}
 
-    <h2>Results <span class="n">1</span></h2>
-    <div class="row"><p>All 391 provider tests passed at <code>92e4df8</code>, before the rebase.</p></div>
+/* items */
+.item{border-top:1px solid var(--color-divider)}
+.callout+.item,.gbody>.item:first-child{border-top:0}
+.item>summary{list-style:none;cursor:pointer;display:grid;grid-template-columns:minmax(0,1fr) 16px;gap:12px;padding:12px 16px;min-height:44px;align-items:start}
+.item>summary::-webkit-details-marker{display:none}
+.item>summary:hover{background:var(--color-bg-user)}
+.item>summary:focus-visible{outline-offset:-2px}
+.item[open]{background:color-mix(in oklab,var(--color-bg-raised) 55%,var(--color-bg-sunk))}
+.item[open]>summary:hover{background:transparent}
+.chev{width:8px;height:8px;border-right:2px solid var(--color-fg-quiet);border-bottom:2px solid var(--color-fg-quiet);transform:rotate(-45deg);margin-top:7px;flex:none;transition:transform .12s}
+[open]>summary>.chev{transform:rotate(45deg)}
+.meta{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;font-size:12px;color:var(--color-fg-quiet)}
+.meta .t{font-variant-numeric:tabular-nums}
+.kind{color:var(--color-fg);font-weight:600}
+.sess{font-family:var(--font-mono);font-size:11.5px}
+.src{border-left:1px solid var(--color-divider);padding-left:10px}
+.marked{font-weight:700;color:var(--color-fg)}
+.txt{font-size:14.5px;margin-top:3px}
+.more{font-size:13px;color:var(--color-fg-quiet);margin-top:3px}
+.say{margin-top:8px;padding:7px 10px;border:1px solid var(--color-divider);background:var(--color-bg-user);border-radius:8px;font-size:13px;max-width:62ch}
+.say-l{display:block;font-size:11.5px;font-weight:650;color:var(--color-fg-quiet);margin-bottom:1px}
+.say q{quotes:"\201C" "\201D"}
+.say.agent{border-style:dashed;background:transparent}
+.check{margin-top:6px;font-size:12.5px;color:var(--color-fg-quiet)}
+.ibody{padding:0 16px 14px;display:flex;flex-direction:column;gap:6px;max-width:66ch}
+.sh{font-size:11.5px;letter-spacing:.05em;text-transform:uppercase;color:var(--color-fg-quiet);margin-top:4px}
+.srcl{font-size:13px;color:var(--color-fg-quiet)}
+.fold{border-top:1px solid var(--color-divider)}
+.fold>summary{list-style:none;cursor:pointer;display:flex;gap:10px;align-items:center;padding:8px 16px;min-height:40px;font-size:13px;font-weight:600;color:var(--color-fg)}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary:hover{background:var(--color-bg-user)}
+.fold>summary:focus-visible{outline-offset:-2px}
+.fold>summary .chev{margin-top:0;transform:rotate(-45deg)}
+.fold[open]>summary .chev{transform:rotate(45deg)}
+.fsub{padding:8px 16px 6px;font-size:11.5px;letter-spacing:.05em;text-transform:uppercase;color:var(--color-fg-quiet);font-weight:600;border-top:1px solid var(--color-divider)}
+.fq{font-weight:400;color:var(--color-fg-quiet);font-size:12.5px}
+.fold.old>summary{color:var(--color-fg-quiet);font-weight:500}
+.fold-in{background:var(--color-bg-raised)}
 
-    <h2>Open or untested <span class="n">2</span></h2>
-    <div class="row"><p>The retry path has not been tested against a live provider.</p></div>
-    <div class="row"><p>One CI failure also happens on main. Its cause is unknown.</p></div>
+.chkw{margin-top:6px;font-size:12.5px;color:var(--color-fg-quiet)}
 
-    <h2>What changed <span class="n">1</span></h2>
-    <div class="row"><p>The reviewer first reported no race, then confirmed one when two callers close at once. The fix includes a test.</p></div>
+.cl{margin-left:auto;font-size:12.5px}
+.sq{padding:7px 10px;border:1px solid var(--color-divider);background:var(--color-bg-user);border-radius:8px;font-size:13px;display:flex;flex-direction:column;gap:1px}
+.sq.agent{border-style:dashed;background:transparent}
+.sq .who{font-size:11.5px;font-weight:650;color:var(--color-fg-quiet)}
+.acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px}
+.marks{display:inline-flex;gap:6px;margin-left:auto}
+/* session panel */
+.sph{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sp .gh2{margin-top:4px;padding-left:20px}
+.sphb{display:flex;align-items:center;gap:10px;margin:12px 0;flex-wrap:wrap}
+.sphb .btn{margin-left:auto}
+.sp .gbody{border:1px solid var(--color-divider);border-radius:12px;background:var(--color-bg-raised);overflow:hidden}
+.sp{padding:16px}
+.sess3{grid-template-columns:232px minmax(0,1fr) 420px}
+.trwrap{padding:24px 40px}
+.trh{font-size:12.5px;margin-bottom:16px}
+.tr{display:flex;flex-direction:column;gap:14px}
+.trl{font-size:11.5px;letter-spacing:.05em;text-transform:uppercase;color:var(--color-fg-quiet)}
+.bar{height:12px;border-radius:6px;background:var(--color-bg-sunk);border:1px solid var(--color-divider)}
+.panel{border-left:1px solid var(--color-divider);position:sticky;top:44px;height:calc(100vh - 44px);overflow:auto;background:var(--color-bg)}
+.tabs{display:flex;gap:2px;padding:0 12px;border-bottom:1px solid var(--color-divider);position:sticky;top:0;background:var(--color-bg);z-index:6}
+.tab{font:inherit;font-size:13px;background:none;border:0;border-bottom:2px solid transparent;color:var(--color-fg-quiet);padding:12px 8px 10px;cursor:pointer;min-height:44px}
+.tab.on{color:var(--color-fg);border-bottom-color:var(--color-fg);font-weight:600}
 
-    <h2>Counted by Loom</h2>
-    <div class="row"><p>69 model responses failed. You had to say "continue" after 11 of them.</p></div>
+/* desktop: a native macOS window */
+.desk{font-size:13px;line-height:1.4}
+.dwin{display:grid;grid-template-columns:240px minmax(0,1fr);height:100vh;overflow:hidden;background:var(--color-bg)}
+.dwin.d3{grid-template-columns:220px minmax(0,1fr) 380px}
+.dside{background:var(--dside);padding:14px 10px 12px;display:flex;flex-direction:column;gap:1px;border-right:1px solid var(--color-divider);overflow:hidden}
+.lights{display:flex;gap:8px;padding:2px 6px 16px;height:30px;align-items:flex-start}
+.lights i{width:12px;height:12px;border-radius:50%;display:block}
+.lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.srow{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:7px;color:var(--color-fg);text-decoration:none;min-height:28px;font-size:13px}
+.srow.on{background:var(--dsel)}
+.srow.top{font-size:13.5px}
+.srow .sn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srow:not(.top) .sn{font-size:12.5px;line-height:1.25}
+.srow:not(.top){padding:4px 8px}
+.sn2{display:block;font-size:11px;color:var(--color-fg-quiet);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badge{font-size:11.5px;color:var(--color-fg-quiet);font-variant-numeric:tabular-nums}
+.dsh{margin:16px 8px 4px;font-size:11px;font-weight:600;color:var(--color-fg-quiet)}
+.dsf{margin-top:auto;padding:8px;font-size:11.5px;color:var(--color-fg-quiet)}
+.ic{width:15px;height:15px;border:1.5px solid var(--accent);border-radius:4px;flex:none}
+.i-ins{border-radius:50%}.i-mc{border-radius:3px;border-style:dashed}.i-mach{border-radius:2px;height:12px;margin:1px 0}
+.dmain{display:flex;flex-direction:column;min-width:0;height:100vh;overflow:hidden}
+.tbar{height:52px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 16px 0 20px;border-bottom:1px solid var(--color-divider);background:var(--color-bg);gap:12px}
+.tbt{display:flex;flex-direction:column;line-height:1.2}
+.tt{font-weight:650;font-size:14px}.ts{font-size:11.5px;color:var(--color-fg-quiet)}
+.tbr{display:flex;align-items:center;gap:12px;font-size:12px}
+.lastc{white-space:nowrap}
+.seg{display:inline-flex;border:1px solid var(--color-divider);border-radius:7px;background:var(--color-bg-sunk);padding:2px;gap:2px}
+.seg button{font:inherit;font-size:12px;border:0;background:transparent;color:var(--color-fg);padding:3px 10px;border-radius:5px;cursor:pointer;min-height:24px}
+.seg button.on{background:var(--color-bg-raised);box-shadow:none;border:1px solid var(--color-divider);padding:2px 9px;font-weight:600}
+.seg.wide{display:flex}.seg.wide button{flex:1;padding:3px 4px}
+.segw{padding:10px 12px;border-bottom:1px solid var(--color-divider);flex:none}
+.dscroll{overflow:auto;flex:1;min-height:0}
+.dcol{max-width:820px;margin:0 auto;padding:20px 24px 60px}
+.desk .fhead{margin-bottom:16px}
+.desk h1{font-size:21px}
+.desk .sub{font-size:13px}
+.desk .feed{gap:18px}
+.desk .tbr .mc>summary{width:auto}
+.desk .tbr .mc-body{position:absolute;right:0;top:40px;width:340px;z-index:30;background:var(--color-bg-raised);border:1px solid var(--color-divider);border-radius:10px;padding:12px;margin:0}
+.desk .btn{border-radius:6px;min-height:26px;font-size:12.5px}
+.desk .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.desk .grp{border-radius:10px}
+.desk .grp>summary{list-style:none;cursor:pointer;display:block}
+.desk .grp>summary::-webkit-details-marker{display:none}
+.desk .grp>summary:focus-visible{outline-offset:-2px;border-radius:10px}
+.desk .gh{padding:10px 14px 9px;position:static}
+.desk .grp[open]>summary .gh{border-bottom:1px solid var(--color-divider)}
+.desk .grp:not([open])>summary .gh{border-bottom:0}
+.desk .gname{font-size:14px;font-family:var(--font-sans)}
+.desk .gh1::before{content:"";width:7px;height:7px;border-right:2px solid var(--color-fg-quiet);border-bottom:2px solid var(--color-fg-quiet);transform:rotate(-45deg);margin-right:2px}
+.desk .grp[open]>summary .gh1::before{transform:rotate(45deg) translate(-1px,-1px)}
+.desk .gh2{padding-left:26px;font-size:12px}
+.desk .item>summary{padding:9px 14px}
+.desk .txt{font-size:13.5px}
+.desk .callout{padding:11px 14px}
+.desk .callout .txt{font-size:14px}
+.desk .fold>summary{padding:8px 14px;min-height:36px}
+.desk .gfoot{padding:4px 6px 4px 14px}
+.desk .ibody{padding:0 14px 12px}
+.desk .newc{font-size:11.5px}
+.desk .sp{padding:12px}
+.desk .sp .gbody{border-radius:10px}
+.desk .tabs{display:none}
+.dinsp{border-left:1px solid var(--color-divider);display:flex;flex-direction:column;min-height:0;height:100vh;background:var(--color-bg)}
+.desk .trdesk{max-width:none}
+body.filter-new .grp.no-new{display:none}
 
-    <details class="fold"><summary>Settled (6)</summary></details>
-    <details class="fold"><summary>All saved facts (114)</summary></details>
-  </div>
-</aside>
-</div>
+/* narrow pages: the phone and any small window */
+@media (max-width:1100px){
+ .main{grid-template-columns:minmax(0,1fr);grid-template-areas:"head" "rail" "feed"}
+ .rail{position:static;margin-bottom:24px}
+}
+@media (max-width:760px){
+ .lh{display:grid;grid-template-columns:1fr auto;column-gap:12px;align-items:center;padding:10px 14px}
+ .lh .lk{grid-column:1}.lh .lv{grid-column:1;margin:0;font-size:16px}
+ .lh .mc{grid-column:2;grid-row:1/3}
+ .lh .mc>summary{width:auto;padding:0 16px}
+ .lh .mc-body{grid-column:1/3}
+ .lh{grid-template-rows:auto auto}
+ .web .top{height:52px}
+ .lt{padding-top:10px}
+ .marks{margin-left:0}
+ .lrows a{padding:6px 14px}
+ .layout{grid-template-columns:minmax(0,1fr)}
+ .side,.away,.you{display:none}
+ .main{padding:20px 16px 64px}
+ .web .gh{position:static}
+ h1{font-size:23px}
+ .btn{min-height:44px}
+ .web .top{padding:0 16px}
+ .gh2{padding-left:0}
+ .item>summary{padding:12px 14px}
+ .marks .btn,.mc-body .btn,.gfoot .btn{min-height:44px}
+ .fold>summary{min-height:48px}
+ .lrows a{min-height:48px}
+ .gfoot{flex-direction:column;align-items:flex-start;gap:4px;padding:8px 14px}
+ .newc{margin-left:0}
+}
 
-<div>
-<p class="cap">Desktop: the same result in the session's inspector, with native controls</p>
-<section class="win" aria-label="Desktop session inspector">
-  <div class="title"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>gateway retries</div>
-  <div class="seg"><span class="on">Insights</span><span>Changes</span><span>Strands</span><span>Programs</span><span>Session</span></div>
-  <div class="body">
-    <div class="fresh"><span>Covers up to 14:20 · 14 newer records<br>Written by the summarize model, gpt-6-luna</span><button aria-label="Insights menu">Menu</button></div>
-    <div class="where">
-      <h2>Where it stands</h2>
-      <div class="row"><p>The gateway retry fix is on an open pull request. Hosted CI passed on the head before the last rebase. It has not run on the current head.</p></div>
-      <div class="row"><p>The retry limit is still undecided.</p></div>
-    </div>
-        <p class="q"><a href="#">1 item needs you, shown below the tabs</a></p>
-    <h2>Since you last looked <span class="n">3</span><button>Mark Caught Up</button></h2>
-    <div class="row"><p>Caveat: the timeout path has only a scripted test. It has not run against a live provider.</p></div>
-    <div class="row"><p>You answered that the public interface should stay.</p></div>
-    <div class="row"><p>The earlier "no race" finding was withdrawn. A second caller could see a closed socket.</p></div>
-        <h2>You decided <span class="n">3</span></h2>
-    <div class="row"><p>You answered an ask.</p><blockquote><b>Question:</b> "Keep the public interface?"<br><b>Answer:</b> "Yes"</blockquote></div>
-    <div class="row"><p>You asked the agent to fix the retry bug from start to finish.</p><blockquote><b>From your message:</b> "ok yeah let's fix this, taking it all the way"</blockquote></div>
-    <div class="row"><p>You limited the change to the gateway.</p><blockquote><b>From your message:</b> "do 1 and 2"<br><b>The agent had proposed:</b> "1. Wait for the advised delay. 2. Add a retry test."</blockquote><span class="check">Check this: the message may not say this</span></div>
-    <details class="fold" open><summary>The agent decided (1)</summary><div class="row"><p>It kept raw error labels and added a separate namespaced label.</p><p class="why">Reason: callers already match the raw labels.</p></div></details>
-    <details class="fold"><summary>Results (1)</summary></details>
-    <details class="fold" open><summary>Open or untested (2)</summary><div class="row"><p>The retry path has not been tested against a live provider.</p></div><div class="row"><p>One CI failure also happens on main. Its cause is unknown.</p></div></details>
-    <details class="fold"><summary>What changed (1)</summary></details>
-    <details class="fold" open><summary>Counted by Loom</summary><div class="row"><p>69 model responses failed. You had to say "continue" after 11 of them.</p></div></details>
-    <details class="fold"><summary>Settled (6)</summary></details>
-        <details class="fold"><summary>All saved facts (114)</summary></details>
-  </div>
-  <div class="rail"><b>Needs you · 1</b><div class="q">Ask · Which retry limit should the gateway use?</div></div>
-</section>
+/* rows of session cards: as many columns as fit, one when narrow */
+.web .feed{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px;align-items:start}
+.desk .feed{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px;align-items:start}
+.desk .dcol{max-width:none}
+.desk .srow.on .badge{color:var(--color-fg)}
+.grp .gh1,.grp .meta{min-width:0}
+.grp .txt,.grp .say{overflow-wrap:anywhere}
+.grp .marks{margin-left:0}
+.src{border-left:0;padding-left:0}
+.fold>summary>span:nth-of-type(2){white-space:nowrap;flex:none}
+.fold>summary{flex-wrap:wrap}
+@media (max-width:760px){.web .callout .cl,.web .callout .more a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}}
+@media (min-width:761px){.rail .lt,.rail .lrows{display:none}
+ .rail .lh{border-bottom:0;display:grid;grid-template-columns:1fr auto;column-gap:12px;align-items:center;padding:10px 14px}
+ .rail .lk,.rail .lv{grid-column:1}.rail .lv{margin:0;font-size:16px}
+ .rail .mc{grid-column:2;grid-row:1/3}
+ .rail .mc-body{position:absolute;right:0;top:38px;width:340px;z-index:30;background:var(--color-bg-raised);border:1px solid var(--color-divider);border-radius:10px;padding:12px}}
+@media (min-width:1101px){
+ .main{grid-template-columns:minmax(0,1fr) 330px;grid-template-areas:"head rail" "feed feed";padding-top:20px}
+ .fhead{margin-bottom:14px}
+ .rail{position:relative;top:0;z-index:12}}
 
-<p class="cap" style="margin-top:28px">Both apps: what the tab says when there are no insights</p>
-<section class="panel" aria-label="Empty states"><div class="body">
-  <div class="row"><p><b>No summary model is set.</b></p><p class="q">Route <code>summarize</code> to a model to use Insights. Loom won't send this session to another model instead.</p></div>
-  <div class="row"><p><b>Insights are off for this session.</b></p><p class="q">Nothing from this session is sent for insights.</p><div class="act"><button>Turn on</button></div></div>
-  <div class="row"><p><b>This older session hasn't been read.</b></p><p class="q">Catching up would send about 170,000 tokens to gpt-6-luna.</p><div class="act"><button>Catch up now</button></div></div>
-  <div class="row"><p><b>Where it stood on Nov 13, 18:20</b></p><p class="q">This session reached its limit, so 212 newer records are not covered. Continuing could send about 90,000 more tokens to gpt-6-luna.</p><div class="act"><button>Continue</button></div></div>
-    <div class="row"><p><b>You decided</b></p><p class="q">No message in this session can be used to show what you decided. Requests sent through a project reach it as outside messages.</p></div>
-  <div class="row"><p><b>Part of this session couldn't be read.</b></p><p class="q">10:05 to 10:20 is missing from these insights.</p><div class="act"><button>Try again</button></div></div>
-</div></section>
-</div>
+@media (min-width:1101px){.main{grid-template-areas:"head rail" "open open" "pick pick" "feed feed"}}
+@media (max-width:1100px){.main{grid-template-areas:"head" "rail" "open" "pick" "feed"}}
+.main{grid-template-rows:none;align-content:start}
+.ontog[aria-pressed="true"] .q,.chips [aria-pressed="true"] .q{color:inherit}
+.main .lt,.main .lrows{display:none}
+.main .lh{border-bottom:0}
+.opennow{grid-area:open;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-bg-sunk);margin-bottom:16px;padding:10px 4px 6px}
+.opennow h2{font-size:14px;font-weight:650;padding:0 12px 6px}
+.opennow h2 .q{font-weight:400;font-size:12.5px;margin-left:6px}
+:root[data-theme="light"] .web :is(.opennow,.others){--color-fg-quiet:oklch(0.48 0.013 85)}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]) .web :is(.opennow,.others){--color-fg-quiet:oklch(0.48 0.013 85)}}
+.lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:4px 8px}
+.lane h3{font-size:12px;font-weight:600;color:var(--color-fg-quiet);padding:2px 12px}
+.jump{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:4px 12px;border-radius:8px;color:var(--color-fg);text-decoration:none;font-size:13.5px;line-height:1.35}
+.jump:hover{background:var(--color-bg-user)}
+.jump .js{display:block;font-size:12px;color:var(--color-fg-quiet)}
+.jump .jn{font-family:var(--font-mono);font-size:11.5px}
+.jump .tag{margin-right:4px}
+.jump .go{color:var(--color-current);font-size:12px}
+.pick{grid-area:pick;display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.pick h2{font-size:14px;font-weight:650;margin-right:4px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chips .btn{border-radius:999px;font-size:12.5px;min-height:30px}
+.sel{font:inherit;font-size:13px;color:var(--color-fg);background:var(--color-bg-raised);border:1px solid var(--color-divider);border-radius:6px;padding:3px 8px;min-height:26px}
+.web .sel{display:none}
+.gsub{font-size:12px;font-weight:600;color:var(--color-fg-quiet);padding:9px 16px 0;border-top:1px solid var(--color-divider)}
+.gsub+.item{border-top:0}
+.gsub+.item>summary{padding-top:6px}
+.gbody>.gsub:first-child{border-top:0}
+.desk .gsub{padding-left:14px}
+.feedw{grid-area:feed;min-width:0}
+.others{margin-top:16px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-bg-sunk);padding:8px 4px 4px}
+.others>h2{font-size:13px;font-weight:600;color:var(--color-fg-quiet);padding:0 12px 2px}
+.qrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));align-items:start}
+.qc>summary{list-style:none;cursor:pointer;display:grid;grid-template-columns:10px minmax(0,1fr) 16px;gap:10px;align-items:center;padding:8px 12px;min-height:44px;border-radius:8px}
+.qc>summary::-webkit-details-marker{display:none}
+.qc>summary:hover{background:var(--color-bg-user)}
+.qc>summary .chev{margin-top:0}
+.qc .gname{font-size:13.5px;display:inline}
+.qc .qst{font-size:12.5px;color:var(--color-fg-quiet);display:block}
+.qc .gbody{background:var(--color-bg-raised);border:1px solid var(--color-divider);border-radius:10px;margin:2px 8px 8px;overflow:hidden}
+.qc .gbody .gh2{padding:10px 16px;margin:0}
+[data-g].hit{outline:2px solid var(--color-current)}
+.callout:focus{outline:2px solid var(--color-current);outline-offset:-2px}
+body[data-only] .opennow{display:none}
+body[data-only] .others{margin-top:0}
+body[data-only] .feed{grid-template-columns:minmax(0,820px)}
+[hidden]{display:none!important}
+.desk .opennow,.desk .others{border-radius:10px}
+.desk .opennow{margin-bottom:14px}
+.desk .jump{font-size:12.5px;padding:3px 12px}
+.desk .fhead{margin-bottom:12px}
+.desk .dcol{padding-top:14px}
+@media (max-width:760px){
+ .opennow{margin-bottom:14px}
+ .jump{min-height:44px}
+ .web .sel{display:block;min-height:44px;flex:1;min-width:0;border-radius:8px;font-size:16px}
+ .chips{display:none}
+ .main .rail{margin-bottom:14px}}
 
-<div class="phonebox">
-<p class="cap">Web on a phone: Insights opens as a full-height sheet, with the rail's bar above the dock</p>
-<section class="phone" aria-label="Phone">
-    <div class="tabs"><b>Insights</b><button style="margin-left:auto">Close</button></div>
-  <div class="body">
-    <div class="fresh"><span>Covers up to 14:20 · 14 newer records</span><button aria-label="Insights menu">Menu</button></div>
-    <div class="where"><h2>Where it stands</h2><div class="row"><p>The gateway retry fix is on an open pull request. Hosted CI has not run on the current head.</p></div></div>
-    <h2>Since you last looked <span class="n">3</span><button>Mark caught up</button></h2>
-    <div class="row"><p>Caveat: the timeout path has only a scripted test.</p></div>
-        <h2>You decided <span class="n">3</span></h2>
-    <div class="row"><p>You limited the change to the gateway.</p><blockquote><b>From your message:</b> "do 1 and 2"</blockquote><span class="check">Check this: the message may not say this</span><details><summary>Sources</summary><ul class="src"><li><b>You</b> · 10:12<br><button>Open in transcript</button></li></ul></details></div>
-        <details class="fold"><summary>Open or untested (2)</summary></details>
-  </div>
-  <div class="rail"><b>1 needs you</b> · <span class="q">3 finds and failures</span></div>
-</section>
-</div>
+body:not([data-open-now]) .opennow{display:none}
+body[data-only] .ontog{display:none}
+.ontog{white-space:nowrap}
+.pick .ontog{margin-left:auto}
+.desk .srow.on .sn2{color:var(--color-fg)}
+.desk .btn[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+@media (max-width:760px){.pick .ontog{margin-left:0;width:100%}}
+</style></head>
+<body data-view="web-feed">
+<div class="view web" id="v-web-feed"><div class="top"><div class="crumb"><strong>Loom</strong><span class="q"> / Insights</span></div><div class="topr"><span class="q away">away since Mon 18:00 · now Tue 14:20</span><button type="button" class="btn" data-theme-toggle>Theme</button><span class="q you">you · owner</span></div></div><div class="layout"><nav class="side" aria-label="Main"><a class="nav" href="#inbox">Inbox</a><a class="nav" href="#sessions">Sessions</a><a class="nav on" href="#insights" aria-current="page">Insights<span class="nb">10</span></a><a class="nav" href="#projects">Projects</a><p class="nh">Workspaces</p><a class="nav" href="#loom">loom</a><a class="nav" href="#btcd">btcd</a><a class="nav" href="#aegis">aegis</a><a class="nav" href="#misc">misc</a></nav><main class="main"><header class="fhead"><h1 data-h1>10 new since Mon 18:00</h1><p class="sub" data-sub>In 3 of 5 sessions. 1 open ask for you, 1 stopped session.</p></header><aside class="rail" aria-label="Catch-up index"><div class="ledger"><div class="lh"><p class="lk">Last caught up</p><p class="lv">Mon 18:00</p><details class="mc"><summary class="btn primary">Mark all caught up</summary><div class="mc-body"><p>One press moves your place in each session to the point its Insights cover: gateway-retries to 14:06, index-repair to 13:50, btc-review to 12:20, and docs-pass to its saved copy. The 14 newer gateway-retries records stay new. playground has nothing to mark. Opening this page moves nothing.</p><button type="button" class="btn primary" data-confirm>Confirm, move my place</button></div></details></div><h2 class="lt">Sessions, most pressing first</h2><ol class="lrows"><li><a href="#web-feed-g-gateway-retries"><span class="glyph g-run" aria-hidden="true"></span><span class="ln">gateway-retries</span><span class="lc">5 new</span><span class="ls">Running · <span class="fl need">Needs you</span></span></a></li><li><a href="#web-feed-g-index-repair"><span class="glyph g-stop" aria-hidden="true"></span><span class="ln">index-repair</span><span class="lc">1 new</span><span class="ls">Stopped 13:52 · <span class="fl may">May be waiting on you</span></span></a></li><li><a href="#web-feed-g-btc-review"><span class="glyph g-idle" aria-hidden="true"></span><span class="ln">btc-review</span><span class="lc">4 new</span><span class="ls">Idle since 12:20</span></a></li><li><a href="#web-feed-g-docs-pass"><span class="glyph g-saved" aria-hidden="true"></span><span class="ln">docs-pass</span><span class="lc">–</span><span class="ls">Saved · Nothing new</span></a></li><li><a href="#web-feed-g-playground"><span class="glyph g-off" aria-hidden="true"></span><span class="ln">playground</span><span class="lc">–</span><span class="ls">Running · Insights off</span></a></li></ol></div></aside><section class="opennow" aria-labelledby="web-feed-open"><h2 id="web-feed-open">Open now<span class="q">Each line opens its card below</span></h2><div class="lanes"><div class="lane"><h3>From Loom’s records</h3><ul><li><a class="jump" href="#web-feed-i-ask" data-jump="web-feed-i-ask"><span>Which retry limit should the gateway use?<span class="js"><span class="tag need">Needs you</span><span class="jn">gateway-retries</span></span></span><span class="go" aria-hidden="true">Show</span></a></li><li><a class="jump" href="#web-feed-i-stop" data-jump="web-feed-i-stop"><span>Provider rate limit. It has not retried.<span class="js"><span class="tag stop">Stopped</span><span class="jn">index-repair</span></span></span><span class="go" aria-hidden="true">Show</span></a></li></ul></div><div class="lane"><h3>May be waiting on you, the agent wrote</h3><ul><li><a class="jump" href="#web-feed-i-15" data-jump="web-feed-i-15"><span>“blocked pending the owner&#x27;s approval for the write grant”<span class="js"><span class="jn">index-repair</span></span></span><span class="go" aria-hidden="true">Show</span></a></li></ul></div><div class="lane"><h3>Open caveats, from summaries</h3><ul><li><a class="jump" href="#web-feed-i-6" data-jump="web-feed-i-6"><span>Hosted CI has not run on the current head.<span class="js"><span class="jn">gateway-retries</span></span></span><span class="go" aria-hidden="true">Show</span></a></li><li><a class="jump" href="#web-feed-i-5" data-jump="web-feed-i-5"><span>Retry path not run against a live provider.<span class="js"><span class="jn">gateway-retries</span></span></span><span class="go" aria-hidden="true">Show</span></a></li><li><a class="jump" href="#web-feed-i-13" data-jump="web-feed-i-13"><span>#2557 and #2534: live scenarios not tested.<span class="js"><span class="jn">btc-review</span></span></span><span class="go" aria-hidden="true">Show</span></a></li></ul></div></div></section><div class="pick"><h2>By session</h2><div class="chips" role="group" aria-label="Show one session"><button type="button" class="btn" aria-pressed="true" data-only-btn="">All sessions</button><button type="button" class="btn" aria-pressed="false" data-only-btn="gateway-retries">gateway-retries <span class="q">5 new</span></button><button type="button" class="btn" aria-pressed="false" data-only-btn="index-repair">index-repair <span class="q">1 new</span></button><button type="button" class="btn" aria-pressed="false" data-only-btn="btc-review">btc-review <span class="q">4 new</span></button><button type="button" class="btn" aria-pressed="false" data-only-btn="docs-pass">docs-pass <span class="q">nothing new</span></button><button type="button" class="btn" aria-pressed="false" data-only-btn="playground">playground <span class="q">Insights off</span></button></div><select class="sel" aria-label="Show one session" data-only-sel><option value="">All sessions</option><option value="gateway-retries">gateway-retries, 5 new</option><option value="index-repair">index-repair, 1 new</option><option value="btc-review">btc-review, 4 new</option><option value="docs-pass">docs-pass, nothing new</option><option value="playground">playground, Insights off</option></select><button type="button" class="btn ontog" aria-pressed="false" data-open-now-btn>Open now <span class="q">6</span></button></div><div class="feedw"><div class="feed"><section class="grp has-new" data-g="gateway-retries" id="web-feed-g-gateway-retries" aria-labelledby="web-feed-h-gateway-retries"><div class="gh"><div class="gh1"><span class="glyph g-run" aria-hidden="true"></span><h2 class="gname" id="web-feed-h-gateway-retries">gateway-retries</h2><span class="newc">5 new</span></div><p class="gh2">workspace loom · <strong class="st">Running</strong> · Covers up to 14:06 · <span class="behind">14 newer records not covered</span></p></div><div class="gbody"><div class="callout need" id="web-feed-i-ask" tabindex="-1"><div class="meta"><span class="tag need">Needs you</span><span class="src">Loom’s records</span><span class="t">Waiting since Tue 13:40</span><span class="sess">gateway-retries</span><a class="cl" href="#ask">Open the ask</a></div><p class="txt">Which retry limit should the gateway use?</p><ul class="opts"><li>3</li><li>5</li><li>The provider’s advice <em>recommended</em></li></ul></div><h3 class="gsub">Results and caveats</h3><details class="item" name="open-web-feed" data-n="4" id="web-feed-i-4"><summary><div class="sum"><div class="meta"><span class="t">Tue 10:02</span><span class="kind">Milestone</span><span class="sess">gateway-retries</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Pull request #2041 opened with the retry fix. 391 provider tests passed at 92e4df8, before the rebase.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-web-feed" data-n="6" id="web-feed-i-6"><summary><div class="sum"><div class="meta"><span class="t">Tue 12:58</span><span class="kind">Caveat</span><span class="sess">gateway-retries</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Hosted CI passed on the head before the last rebase. It has not run on the current head.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-web-feed" data-n="5" id="web-feed-i-5"><summary><div class="sum"><div class="meta"><span class="t">Tue 11:15</span><span class="kind">Caveat</span><span class="sess">gateway-retries</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The retry path has only a scripted test. It has not run against a live provider.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><h3 class="gsub">From your messages</h3><details class="item claim" name="open-web-feed" data-n="7" id="web-feed-i-7"><summary><div class="sum"><div class="meta"><span class="t">Tue 13:30</span><span class="kind">You decided</span><span class="sess">gateway-retries</span><span class="marked" hidden></span></div><p class="txt">You limited the change to the gateway.</p><div class="say"><span class="say-l">From your message</span><q>do 1 and 2</q></div><p class="chkw"><span class="tag chk">Check this</span> The message may not say this.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><div class="sq"><span class="who">Alice, Tue 13:30</span><q>do 1 and 2</q></div><div class="sq agent"><span class="who">The agent had proposed</span><q>1. Wait for the advised delay. 2. Add a retry test.</q></div><p class="srcl">The mark above is a prompt to read the two quotes together. It is not a verdict, and it does not hide this item. Marked by Jev.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><h3 class="gsub">Corrections</h3><details class="item" name="open-web-feed" data-n="3" id="web-feed-i-3"><summary><div class="sum"><div class="meta"><span class="t">Tue 09:31</span><span class="kind">Event, a correction</span><span class="sess">gateway-retries</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The reviewer first reported no race, then confirmed one when two callers close at once. The fix has a test.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="fold old"><summary><span class="chev" aria-hidden="true"></span><span>Before you last caught up</span><span class="fq">2 items, Mon 11:42 and Mon 16:10</span></summary><div class="fold-in"><details class="item claim" name="open-web-feed" data-n="2" id="web-feed-i-2"><summary><div class="sum"><div class="meta"><span class="t">Mon 16:10</span><span class="kind">You decided</span><span class="sess">gateway-retries</span><span class="marked" hidden></span></div><p class="txt">You asked the agent to fix the retry bug from start to finish.</p><div class="say"><span class="say-l">From your message</span><q>ok yeah let&#x27;s fix this, taking it all the way</q></div></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><div class="sq"><span class="who">Alice, Mon 16:10</span><q>ok yeah let&#x27;s fix this, taking it all the way</q></div><p class="srcl">This is a claim about you, built from your own words. It is not something the agent chose.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-web-feed" data-n="1" id="web-feed-i-1"><summary><div class="sum"><div class="meta"><span class="t">Mon 11:42</span><span class="kind">Decision by the agent</span><span class="sess">gateway-retries</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Keep the raw error labels and add a separate namespaced label.</p><p class="more">Reason: callers already match the raw labels.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details></div></details></div></section><section class="grp has-new" data-g="index-repair" id="web-feed-g-index-repair" aria-labelledby="web-feed-h-index-repair"><div class="gh"><div class="gh1"><span class="glyph g-stop" aria-hidden="true"></span><h2 class="gname" id="web-feed-h-index-repair">index-repair</h2><span class="newc">1 new</span></div><p class="gh2">workspace loom · <strong class="st">Stopped 13:52</strong> · Covers up to 13:50</p></div><div class="gbody"><div class="callout stop" id="web-feed-i-stop" tabindex="-1"><div class="meta"><span class="tag stop">Stopped</span><span class="src">Loom’s records</span><span class="t">Tue 13:52</span><span class="sess">index-repair</span><a class="cl" href="#session">Open the session</a></div><p class="txt">Stopped on a provider rate limit. It has not retried.</p></div><details class="item" name="open-web-feed" data-n="15" id="web-feed-i-15" open><summary><div class="sum"><div class="meta"><span class="tag may">May be waiting on you</span><span class="t">Tue 13:20</span><span class="kind">Blocker, still open</span><span class="sess">index-repair</span><span class="src">The agent wrote</span><span class="marked" hidden></span></div><div class="say agent"><span class="say-l">The agent wrote</span><q>blocked pending the owner&#x27;s approval for the write grant</q></div></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><div class="sq agent"><span class="who">The agent, Tue 13:20</span><q>blocked pending the owner&#x27;s approval for the write grant</q></div><p class="srcl">The agent asked in plain text. This is not one of Loom’s approvals or asks, so there is nothing to approve here.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-web-feed" data-n="16" id="web-feed-i-16"><summary><div class="sum"><div class="meta"><span class="t">Session total</span><span class="kind">Counted by Loom</span><span class="sess">index-repair</span><span class="src">Loom&#x27;s records</span><span class="marked" hidden></span></div><p class="txt">12 model responses failed. You had to say “continue” after 3 of them.</p><p class="more">A total for this session. It has no time of its own.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Where this comes from</h4><p class="srcl">Loom counted these itself from the session’s records. No model wrote the numbers. The total covers the whole session.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="fold old"><summary><span class="chev" aria-hidden="true"></span><span>Before you last caught up</span><span class="fq">1 item, Mon 17:20</span></summary><div class="fold-in"><details class="item" name="open-web-feed" data-n="14" id="web-feed-i-14"><summary><div class="sum"><div class="meta"><span class="t">Mon 17:20</span><span class="kind">Progress</span><span class="sess">index-repair</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The repair finishes on the small store. The large store has not been tried.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details></div></details></div></section><section class="grp has-new" data-g="btc-review" id="web-feed-g-btc-review" aria-labelledby="web-feed-h-btc-review"><div class="gh"><div class="gh1"><span class="glyph g-idle" aria-hidden="true"></span><h2 class="gname" id="web-feed-h-btc-review">btc-review</h2><span class="newc">4 new</span></div><p class="gh2">workspace btcd · <strong class="st">Idle since Tue 12:20</strong> · Covers everything</p></div><div class="gbody"><h3 class="gsub">Results and caveats</h3><details class="item" name="open-web-feed" data-n="12" id="web-feed-i-12"><summary><div class="sum"><div class="meta"><span class="t">Tue 12:12</span><span class="kind">Milestone</span><span class="sess">btc-review</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">All 10 reviews posted and read back. Nothing was merged.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-web-feed" data-n="13" id="web-feed-i-13"><summary><div class="sum"><div class="meta"><span class="t">Tue 12:20</span><span class="kind">Caveat</span><span class="sess">btc-review</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">#2557 and #2534 were approved, but their live scenarios were not tested.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><h3 class="gsub">The agent’s choices</h3><details class="item" name="open-web-feed" data-n="11" id="web-feed-i-11"><summary><div class="sum"><div class="meta"><span class="t">Tue 12:04</span><span class="kind">Decision by the agent</span><span class="sess">btc-review</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Request changes on #2624, approve six others, and comment on three.</p><p class="more">No reason was saved.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><h3 class="gsub">From your messages</h3><details class="item claim" name="open-web-feed" data-n="10" id="web-feed-i-10"><summary><div class="sum"><div class="meta"><span class="t">Tue 11:50</span><span class="kind">You decided</span><span class="sess">btc-review</span><span class="marked" hidden></span></div><p class="txt">You asked the agent to post the reviews.</p><div class="say"><span class="say-l">From your message</span><q>go ahead and post the reviews with gh</q></div></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><div class="sq"><span class="who">Alice, Tue 11:50</span><q>go ahead and post the reviews with gh</q></div><p class="srcl">This is a claim about you, built from your own words. It is not something the agent chose.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="fold old"><summary><span class="chev" aria-hidden="true"></span><span>Before you last caught up</span><span class="fq">1 item, Mon 15:05</span></summary><div class="fold-in"><details class="item" name="open-web-feed" data-n="9" id="web-feed-i-9"><summary><div class="sum"><div class="meta"><span class="t">Mon 15:05</span><span class="kind">Event</span><span class="sess">btc-review</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The early finding on #2624 was narrowed. Only a later restart or index rebuild is affected, not the first start.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details></div></details></div></section></div><section class="others" aria-labelledby="web-feed-quiet"><h2 id="web-feed-quiet">Other sessions</h2><div class="qrow"><details class="qc" data-g="docs-pass"><summary><span class="glyph g-saved" aria-hidden="true"></span><span><h3 class="gname">docs-pass</h3><span class="qst">Saved, not running · Nothing new · 2 older items</span></span><span class="chev" aria-hidden="true"></span></summary><div class="gbody"><p class="gh2">workspace aegis · Covers everything, read from its saved copy. Nothing new since you last caught up on Mon 18:00.</p><details class="item" name="open-web-feed" data-n="18" id="web-feed-i-18"><summary><div class="sum"><div class="meta"><span class="t">Mon 14:52</span><span class="kind">Blocker, settled</span><span class="sess">docs-pass</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">A link check had failed.</p><p class="more">Settled Mon 16:20 by a passing tool result.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-web-feed" data-n="17" id="web-feed-i-17"><summary><div class="sum"><div class="meta"><span class="t">Mon 14:30</span><span class="kind">Milestone</span><span class="sess">docs-pass</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The threat model draft was finished. It is 18 pages and has not been reviewed.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details></div></details><details class="qc" data-g="playground"><summary><span class="glyph g-off" aria-hidden="true"></span><span><h3 class="gname">playground</h3><span class="qst">Running · Insights off, so nothing is saved</span></span><span class="chev" aria-hidden="true"></span></summary><div class="gbody"><div class="callout off"><div class="meta"><span class="tag off">Insights off</span><span class="src">Loom’s records</span><span class="sess">playground</span></div><p class="txt">Insights are off for this session, so nothing has been saved. The session is running. This list is empty because nothing is recorded, not because nothing happened.</p><p class="more"><a href="#session">Open the session</a></p></div></div></details></div></section></div></main></div></div><div class="view web" id="v-web-session"><div class="top"><div class="crumb"><strong>Loom</strong><span class="q"> / Insights</span></div><div class="topr"><span class="q away">away since Mon 18:00 · now Tue 14:20</span><button type="button" class="btn" data-theme-toggle>Theme</button><span class="q you">you · owner</span></div></div><div class="layout sess3"><nav class="side" aria-label="Main"><a class="nav" href="#inbox">Inbox</a><a class="nav" href="#sessions">Sessions</a><a class="nav on" href="#insights" aria-current="page">Insights<span class="nb">10</span></a><a class="nav" href="#projects">Projects</a><p class="nh">Workspaces</p><a class="nav" href="#loom">loom</a><a class="nav" href="#btcd">btcd</a><a class="nav" href="#aegis">aegis</a><a class="nav" href="#misc">misc</a></nav><main class="trwrap"><p class="q trh">loom · gateway-retries</p><section class="tr" aria-label="Transcript placeholder"><p class="trl">Transcript</p><div class="bar" style="width:62%"></div><div class="bar" style="width:88%"></div><div class="bar" style="width:74%"></div><div class="bar" style="width:40%"></div><div class="bar" style="width:91%"></div><div class="bar" style="width:55%"></div><div class="bar" style="width:70%"></div><div class="bar" style="width:33%"></div><div class="bar" style="width:84%"></div><div class="bar" style="width:60%"></div><div class="bar" style="width:77%"></div><div class="bar" style="width:45%"></div></section></main><aside class="panel" aria-label="Session panel"><div class="tabs" role="tablist" aria-label="Session panel"><button role="tab" aria-selected="true" class="tab on">Insights</button><button role="tab" aria-selected="false" class="tab">Strands</button><button role="tab" aria-selected="false" class="tab">Changes</button><button role="tab" aria-selected="false" class="tab">Trace</button><button role="tab" aria-selected="false" class="tab">Session</button></div><div class="pbody"><div class="sp"><div class="sph"><span class="glyph g-run" aria-hidden="true"></span><h2 class="gname">gateway-retries</h2><span class="ws">workspace loom</span></div><p class="gh2"><strong class="st">Running</strong> · Covers up to 14:06 · <span class="behind">14 newer records not covered</span></p><div class="sphb"><span class="newc">5 new</span><span class="q">since Mon 18:00</span><button type="button" class="btn quiet">Mark caught up to 14:06</button></div><div class="gbody"><div class="callout need"><div class="meta"><span class="tag need">Needs you</span><span class="src">Loom’s records</span><span class="t">Waiting since Tue 13:40</span><a class="cl" href="#ask">Open the ask</a></div><p class="txt">Which retry limit should the gateway use?</p><ul class="opts"><li>3</li><li>5</li><li>The provider’s advice <em>recommended</em></li></ul></div><h3 class="gsub">Results and caveats</h3><details class="item" name="open-web-session" data-n="4"><summary><div class="sum"><div class="meta"><span class="t">Tue 10:02</span><span class="kind">Milestone</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Pull request #2041 opened with the retry fix. 391 provider tests passed at 92e4df8, before the rebase.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-web-session" data-n="6"><summary><div class="sum"><div class="meta"><span class="t">Tue 12:58</span><span class="kind">Caveat</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Hosted CI passed on the head before the last rebase. It has not run on the current head.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-web-session" data-n="5"><summary><div class="sum"><div class="meta"><span class="t">Tue 11:15</span><span class="kind">Caveat</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The retry path has only a scripted test. It has not run against a live provider.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><h3 class="gsub">From your messages</h3><details class="item claim" name="open-web-session" data-n="7" open><summary><div class="sum"><div class="meta"><span class="t">Tue 13:30</span><span class="kind">You decided</span><span class="marked" hidden></span></div><p class="txt">You limited the change to the gateway.</p><div class="say"><span class="say-l">From your message</span><q>do 1 and 2</q></div><p class="chkw"><span class="tag chk">Check this</span> The message may not say this.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><div class="sq"><span class="who">Alice, Tue 13:30</span><q>do 1 and 2</q></div><div class="sq agent"><span class="who">The agent had proposed</span><q>1. Wait for the advised delay. 2. Add a retry test.</q></div><p class="srcl">The mark above is a prompt to read the two quotes together. It is not a verdict, and it does not hide this item. Marked by Jev.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><h3 class="gsub">Corrections</h3><details class="item" name="open-web-session" data-n="3"><summary><div class="sum"><div class="meta"><span class="t">Tue 09:31</span><span class="kind">Event, a correction</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The reviewer first reported no race, then confirmed one when two callers close at once. The fix has a test.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="fold old"><summary><span class="chev" aria-hidden="true"></span><span>Before you last caught up</span><span class="fq">2 items, Mon 11:42 and Mon 16:10</span></summary><div class="fold-in"><details class="item claim" name="open-web-session" data-n="2"><summary><div class="sum"><div class="meta"><span class="t">Mon 16:10</span><span class="kind">You decided</span><span class="marked" hidden></span></div><p class="txt">You asked the agent to fix the retry bug from start to finish.</p><div class="say"><span class="say-l">From your message</span><q>ok yeah let&#x27;s fix this, taking it all the way</q></div></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><div class="sq"><span class="who">Alice, Mon 16:10</span><q>ok yeah let&#x27;s fix this, taking it all the way</q></div><p class="srcl">This is a claim about you, built from your own words. It is not something the agent chose.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-web-session" data-n="1"><summary><div class="sum"><div class="meta"><span class="t">Mon 11:42</span><span class="kind">Decision by the agent</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Keep the raw error labels and add a separate namespaced label.</p><p class="more">Reason: callers already match the raw labels.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details></div></details></div></div></div></aside></div></div><div class="view desk" id="v-desktop-feed"><div class="dwin"><nav class="dside" aria-label="Sidebar"><div class="lights" aria-hidden="true"><i></i><i></i><i></i></div><a class="srow top" href="#"><span class="ic i-inbox" aria-hidden="true"></span><span class="sn">Inbox</span></a><a class="srow top on" href="#" aria-current="page"><span class="ic i-ins" aria-hidden="true"></span><span class="sn">Insights</span><span class="badge">10</span></a><a class="srow top" href="#"><span class="ic i-mc" aria-hidden="true"></span><span class="sn">Mission Control</span></a><a class="srow top" href="#"><span class="ic i-mach" aria-hidden="true"></span><span class="sn">Machines</span></a><p class="dsh">Sessions</p><a class="srow" href="#" ><span class="glyph g-run" aria-hidden="true"></span><span class="sn">gateway-retries<span class="sn2">Running · Needs you</span></span><span class="badge">5</span></a><a class="srow" href="#" ><span class="glyph g-stop" aria-hidden="true"></span><span class="sn">index-repair<span class="sn2">Stopped 13:52</span></span><span class="badge">1</span></a><a class="srow" href="#" ><span class="glyph g-idle" aria-hidden="true"></span><span class="sn">btc-review<span class="sn2">Idle since 12:20</span></span><span class="badge">4</span></a><a class="srow" href="#" ><span class="glyph g-saved" aria-hidden="true"></span><span class="sn">docs-pass<span class="sn2">Saved · nothing new</span></span></a><a class="srow" href="#" ><span class="glyph g-off" aria-hidden="true"></span><span class="sn">playground<span class="sn2">Running · Insights off</span></span></a><div class="dsf">5 sessions · 4 with Insights</div></nav><main class="dmain"><div class="tbar"><div class="tbt"><span class="tt">Insights</span><span class="ts">All sessions</span></div><div class="tbr"><select class="sel" aria-label="Show one session" data-only-sel><option value="">All sessions</option><option value="gateway-retries">gateway-retries, 5 new</option><option value="index-repair">index-repair, 1 new</option><option value="btc-review">btc-review, 4 new</option><option value="docs-pass">docs-pass, nothing new</option><option value="playground">playground, Insights off</option></select><button type="button" class="btn ontog" aria-pressed="false" data-open-now-btn>Open now <span class="q">6</span></button><span class="q lastc">Last caught up Mon 18:00</span><details class="mc"><summary class="btn primary">Mark all caught up</summary><div class="mc-body"><p>One press moves your place in each session to the point its Insights cover: gateway-retries to 14:06, index-repair to 13:50, btc-review to 12:20, and docs-pass to its saved copy. The 14 newer gateway-retries records stay new. playground has nothing to mark. Opening this page moves nothing.</p><button type="button" class="btn primary" data-confirm>Confirm, move my place</button></div></details></div></div><div class="dscroll"><div class="dcol"><header class="fhead"><h1 data-h1>10 new since Mon 18:00</h1><p class="sub" data-sub>In 3 of 5 sessions. 1 open ask for you, 1 stopped session.</p></header><section class="opennow" aria-labelledby="desktop-feed-open"><h2 id="desktop-feed-open">Open now<span class="q">Each line opens its card below</span></h2><div class="lanes"><div class="lane"><h3>From Loom’s records</h3><ul><li><a class="jump" href="#desktop-feed-i-ask" data-jump="desktop-feed-i-ask"><span>Which retry limit should the gateway use?<span class="js"><span class="tag need">Needs you</span><span class="jn">gateway-retries</span></span></span><span class="go" aria-hidden="true">Show</span></a></li><li><a class="jump" href="#desktop-feed-i-stop" data-jump="desktop-feed-i-stop"><span>Provider rate limit. It has not retried.<span class="js"><span class="tag stop">Stopped</span><span class="jn">index-repair</span></span></span><span class="go" aria-hidden="true">Show</span></a></li></ul></div><div class="lane"><h3>May be waiting on you, the agent wrote</h3><ul><li><a class="jump" href="#desktop-feed-i-15" data-jump="desktop-feed-i-15"><span>“blocked pending the owner&#x27;s approval for the write grant”<span class="js"><span class="jn">index-repair</span></span></span><span class="go" aria-hidden="true">Show</span></a></li></ul></div><div class="lane"><h3>Open caveats, from summaries</h3><ul><li><a class="jump" href="#desktop-feed-i-6" data-jump="desktop-feed-i-6"><span>Hosted CI has not run on the current head.<span class="js"><span class="jn">gateway-retries</span></span></span><span class="go" aria-hidden="true">Show</span></a></li><li><a class="jump" href="#desktop-feed-i-5" data-jump="desktop-feed-i-5"><span>Retry path not run against a live provider.<span class="js"><span class="jn">gateway-retries</span></span></span><span class="go" aria-hidden="true">Show</span></a></li><li><a class="jump" href="#desktop-feed-i-13" data-jump="desktop-feed-i-13"><span>#2557 and #2534: live scenarios not tested.<span class="js"><span class="jn">btc-review</span></span></span><span class="go" aria-hidden="true">Show</span></a></li></ul></div></div></section><div class="feedw"><div class="feed"><details class="grp has-new" data-g="gateway-retries" id="desktop-feed-g-gateway-retries" open><summary><div class="gh"><div class="gh1"><span class="glyph g-run" aria-hidden="true"></span><h2 class="gname">gateway-retries</h2><span class="newc">5 new</span></div><p class="gh2">workspace loom · <strong class="st">Running</strong> · Covers up to 14:06 · <span class="behind">14 newer records not covered</span></p></div></summary><div class="gbody"><div class="callout need" id="desktop-feed-i-ask" tabindex="-1"><div class="meta"><span class="tag need">Needs you</span><span class="src">Loom’s records</span><span class="t">Waiting since Tue 13:40</span><span class="sess">gateway-retries</span><a class="cl" href="#ask">Open the ask</a></div><p class="txt">Which retry limit should the gateway use?</p><ul class="opts"><li>3</li><li>5</li><li>The provider’s advice <em>recommended</em></li></ul></div><h3 class="gsub">Results and caveats</h3><details class="item" name="open-desktop-feed" data-n="4" id="desktop-feed-i-4"><summary><div class="sum"><div class="meta"><span class="t">Tue 10:02</span><span class="kind">Milestone</span><span class="sess">gateway-retries</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Pull request #2041 opened with the retry fix. 391 provider tests passed at 92e4df8, before the rebase.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-desktop-feed" data-n="6" id="desktop-feed-i-6"><summary><div class="sum"><div class="meta"><span class="t">Tue 12:58</span><span class="kind">Caveat</span><span class="sess">gateway-retries</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Hosted CI passed on the head before the last rebase. It has not run on the current head.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-desktop-feed" data-n="5" id="desktop-feed-i-5"><summary><div class="sum"><div class="meta"><span class="t">Tue 11:15</span><span class="kind">Caveat</span><span class="sess">gateway-retries</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The retry path has only a scripted test. It has not run against a live provider.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><h3 class="gsub">From your messages</h3><details class="item claim" name="open-desktop-feed" data-n="7" id="desktop-feed-i-7"><summary><div class="sum"><div class="meta"><span class="t">Tue 13:30</span><span class="kind">You decided</span><span class="sess">gateway-retries</span><span class="marked" hidden></span></div><p class="txt">You limited the change to the gateway.</p><div class="say"><span class="say-l">From your message</span><q>do 1 and 2</q></div><p class="chkw"><span class="tag chk">Check this</span> The message may not say this.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><div class="sq"><span class="who">Alice, Tue 13:30</span><q>do 1 and 2</q></div><div class="sq agent"><span class="who">The agent had proposed</span><q>1. Wait for the advised delay. 2. Add a retry test.</q></div><p class="srcl">The mark above is a prompt to read the two quotes together. It is not a verdict, and it does not hide this item. Marked by Jev.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><h3 class="gsub">Corrections</h3><details class="item" name="open-desktop-feed" data-n="3" id="desktop-feed-i-3"><summary><div class="sum"><div class="meta"><span class="t">Tue 09:31</span><span class="kind">Event, a correction</span><span class="sess">gateway-retries</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The reviewer first reported no race, then confirmed one when two callers close at once. The fix has a test.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="fold old"><summary><span class="chev" aria-hidden="true"></span><span>Before you last caught up</span><span class="fq">2 items, Mon 11:42 and Mon 16:10</span></summary><div class="fold-in"><details class="item claim" name="open-desktop-feed" data-n="2" id="desktop-feed-i-2"><summary><div class="sum"><div class="meta"><span class="t">Mon 16:10</span><span class="kind">You decided</span><span class="sess">gateway-retries</span><span class="marked" hidden></span></div><p class="txt">You asked the agent to fix the retry bug from start to finish.</p><div class="say"><span class="say-l">From your message</span><q>ok yeah let&#x27;s fix this, taking it all the way</q></div></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><div class="sq"><span class="who">Alice, Mon 16:10</span><q>ok yeah let&#x27;s fix this, taking it all the way</q></div><p class="srcl">This is a claim about you, built from your own words. It is not something the agent chose.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-desktop-feed" data-n="1" id="desktop-feed-i-1"><summary><div class="sum"><div class="meta"><span class="t">Mon 11:42</span><span class="kind">Decision by the agent</span><span class="sess">gateway-retries</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Keep the raw error labels and add a separate namespaced label.</p><p class="more">Reason: callers already match the raw labels.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details></div></details></div></details><details class="grp has-new" data-g="index-repair" id="desktop-feed-g-index-repair" open><summary><div class="gh"><div class="gh1"><span class="glyph g-stop" aria-hidden="true"></span><h2 class="gname">index-repair</h2><span class="newc">1 new</span></div><p class="gh2">workspace loom · <strong class="st">Stopped 13:52</strong> · Covers up to 13:50</p></div></summary><div class="gbody"><div class="callout stop" id="desktop-feed-i-stop" tabindex="-1"><div class="meta"><span class="tag stop">Stopped</span><span class="src">Loom’s records</span><span class="t">Tue 13:52</span><span class="sess">index-repair</span><a class="cl" href="#session">Open the session</a></div><p class="txt">Stopped on a provider rate limit. It has not retried.</p></div><details class="item" name="open-desktop-feed" data-n="15" id="desktop-feed-i-15" open><summary><div class="sum"><div class="meta"><span class="tag may">May be waiting on you</span><span class="t">Tue 13:20</span><span class="kind">Blocker, still open</span><span class="sess">index-repair</span><span class="src">The agent wrote</span><span class="marked" hidden></span></div><div class="say agent"><span class="say-l">The agent wrote</span><q>blocked pending the owner&#x27;s approval for the write grant</q></div></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><div class="sq agent"><span class="who">The agent, Tue 13:20</span><q>blocked pending the owner&#x27;s approval for the write grant</q></div><p class="srcl">The agent asked in plain text. This is not one of Loom’s approvals or asks, so there is nothing to approve here.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-desktop-feed" data-n="16" id="desktop-feed-i-16"><summary><div class="sum"><div class="meta"><span class="t">Session total</span><span class="kind">Counted by Loom</span><span class="sess">index-repair</span><span class="src">Loom&#x27;s records</span><span class="marked" hidden></span></div><p class="txt">12 model responses failed. You had to say “continue” after 3 of them.</p><p class="more">A total for this session. It has no time of its own.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Where this comes from</h4><p class="srcl">Loom counted these itself from the session’s records. No model wrote the numbers. The total covers the whole session.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="fold old"><summary><span class="chev" aria-hidden="true"></span><span>Before you last caught up</span><span class="fq">1 item, Mon 17:20</span></summary><div class="fold-in"><details class="item" name="open-desktop-feed" data-n="14" id="desktop-feed-i-14"><summary><div class="sum"><div class="meta"><span class="t">Mon 17:20</span><span class="kind">Progress</span><span class="sess">index-repair</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The repair finishes on the small store. The large store has not been tried.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details></div></details></div></details><details class="grp has-new" data-g="btc-review" id="desktop-feed-g-btc-review" open><summary><div class="gh"><div class="gh1"><span class="glyph g-idle" aria-hidden="true"></span><h2 class="gname">btc-review</h2><span class="newc">4 new</span></div><p class="gh2">workspace btcd · <strong class="st">Idle since Tue 12:20</strong> · Covers everything</p></div></summary><div class="gbody"><h3 class="gsub">Results and caveats</h3><details class="item" name="open-desktop-feed" data-n="12" id="desktop-feed-i-12"><summary><div class="sum"><div class="meta"><span class="t">Tue 12:12</span><span class="kind">Milestone</span><span class="sess">btc-review</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">All 10 reviews posted and read back. Nothing was merged.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-desktop-feed" data-n="13" id="desktop-feed-i-13"><summary><div class="sum"><div class="meta"><span class="t">Tue 12:20</span><span class="kind">Caveat</span><span class="sess">btc-review</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">#2557 and #2534 were approved, but their live scenarios were not tested.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><h3 class="gsub">The agent’s choices</h3><details class="item" name="open-desktop-feed" data-n="11" id="desktop-feed-i-11"><summary><div class="sum"><div class="meta"><span class="t">Tue 12:04</span><span class="kind">Decision by the agent</span><span class="sess">btc-review</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Request changes on #2624, approve six others, and comment on three.</p><p class="more">No reason was saved.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><h3 class="gsub">From your messages</h3><details class="item claim" name="open-desktop-feed" data-n="10" id="desktop-feed-i-10"><summary><div class="sum"><div class="meta"><span class="t">Tue 11:50</span><span class="kind">You decided</span><span class="sess">btc-review</span><span class="marked" hidden></span></div><p class="txt">You asked the agent to post the reviews.</p><div class="say"><span class="say-l">From your message</span><q>go ahead and post the reviews with gh</q></div></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><div class="sq"><span class="who">Alice, Tue 11:50</span><q>go ahead and post the reviews with gh</q></div><p class="srcl">This is a claim about you, built from your own words. It is not something the agent chose.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="fold old"><summary><span class="chev" aria-hidden="true"></span><span>Before you last caught up</span><span class="fq">1 item, Mon 15:05</span></summary><div class="fold-in"><details class="item" name="open-desktop-feed" data-n="9" id="desktop-feed-i-9"><summary><div class="sum"><div class="meta"><span class="t">Mon 15:05</span><span class="kind">Event</span><span class="sess">btc-review</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The early finding on #2624 was narrowed. Only a later restart or index rebuild is affected, not the first start.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details></div></details></div></details></div><section class="others" aria-labelledby="desktop-feed-quiet"><h2 id="desktop-feed-quiet">Other sessions</h2><div class="qrow"><details class="qc" data-g="docs-pass"><summary><span class="glyph g-saved" aria-hidden="true"></span><span><h3 class="gname">docs-pass</h3><span class="qst">Saved, not running · Nothing new · 2 older items</span></span><span class="chev" aria-hidden="true"></span></summary><div class="gbody"><p class="gh2">workspace aegis · Covers everything, read from its saved copy. Nothing new since you last caught up on Mon 18:00.</p><details class="item" name="open-desktop-feed" data-n="18" id="desktop-feed-i-18"><summary><div class="sum"><div class="meta"><span class="t">Mon 14:52</span><span class="kind">Blocker, settled</span><span class="sess">docs-pass</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">A link check had failed.</p><p class="more">Settled Mon 16:20 by a passing tool result.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-desktop-feed" data-n="17" id="desktop-feed-i-17"><summary><div class="sum"><div class="meta"><span class="t">Mon 14:30</span><span class="kind">Milestone</span><span class="sess">docs-pass</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The threat model draft was finished. It is 18 pages and has not been reviewed.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details></div></details><details class="qc" data-g="playground"><summary><span class="glyph g-off" aria-hidden="true"></span><span><h3 class="gname">playground</h3><span class="qst">Running · Insights off, so nothing is saved</span></span><span class="chev" aria-hidden="true"></span></summary><div class="gbody"><div class="callout off"><div class="meta"><span class="tag off">Insights off</span><span class="src">Loom’s records</span><span class="sess">playground</span></div><p class="txt">Insights are off for this session, so nothing has been saved. The session is running. This list is empty because nothing is recorded, not because nothing happened.</p><p class="more"><a href="#session">Open the session</a></p></div></div></details></div></section></div></div></div></main></div></div><div class="view desk" id="v-desktop-session"><div class="dwin d3"><nav class="dside" aria-label="Sidebar"><div class="lights" aria-hidden="true"><i></i><i></i><i></i></div><a class="srow top" href="#"><span class="ic i-inbox" aria-hidden="true"></span><span class="sn">Inbox</span></a><a class="srow top" href="#" ><span class="ic i-ins" aria-hidden="true"></span><span class="sn">Insights</span><span class="badge">10</span></a><a class="srow top" href="#"><span class="ic i-mc" aria-hidden="true"></span><span class="sn">Mission Control</span></a><a class="srow top" href="#"><span class="ic i-mach" aria-hidden="true"></span><span class="sn">Machines</span></a><p class="dsh">Sessions</p><a class="srow on" href="#" aria-current="page"><span class="glyph g-run" aria-hidden="true"></span><span class="sn">gateway-retries<span class="sn2">Running · Needs you</span></span><span class="badge">5</span></a><a class="srow" href="#" ><span class="glyph g-stop" aria-hidden="true"></span><span class="sn">index-repair<span class="sn2">Stopped 13:52</span></span><span class="badge">1</span></a><a class="srow" href="#" ><span class="glyph g-idle" aria-hidden="true"></span><span class="sn">btc-review<span class="sn2">Idle since 12:20</span></span><span class="badge">4</span></a><a class="srow" href="#" ><span class="glyph g-saved" aria-hidden="true"></span><span class="sn">docs-pass<span class="sn2">Saved · nothing new</span></span></a><a class="srow" href="#" ><span class="glyph g-off" aria-hidden="true"></span><span class="sn">playground<span class="sn2">Running · Insights off</span></span></a><div class="dsf">5 sessions · 4 with Insights</div></nav><main class="dmain"><div class="tbar"><div class="tbt"><span class="tt">gateway-retries</span><span class="ts">workspace loom · Running</span></div><div class="tbr"><span class="q lastc">Last caught up Mon 18:00</span></div></div><div class="dscroll"><div class="dcol trdesk"><section class="tr" aria-label="Transcript placeholder"><p class="trl">Transcript</p><div class="bar" style="width:62%"></div><div class="bar" style="width:88%"></div><div class="bar" style="width:74%"></div><div class="bar" style="width:40%"></div><div class="bar" style="width:91%"></div><div class="bar" style="width:55%"></div><div class="bar" style="width:70%"></div><div class="bar" style="width:33%"></div><div class="bar" style="width:84%"></div><div class="bar" style="width:60%"></div><div class="bar" style="width:77%"></div><div class="bar" style="width:45%"></div></section></div></div></main><aside class="dinsp" aria-label="Session inspector"><div class="segw"><div class="seg wide" role="tablist" aria-label="Session panel"><button role="tab" aria-selected="true" class="on">Insights</button><button role="tab" aria-selected="false">Strands</button><button role="tab" aria-selected="false">Changes</button><button role="tab" aria-selected="false">Trace</button><button role="tab" aria-selected="false">Session</button></div></div><div class="dscroll"><div class="sp"><div class="sph"><span class="glyph g-run" aria-hidden="true"></span><h2 class="gname">gateway-retries</h2><span class="ws">workspace loom</span></div><p class="gh2"><strong class="st">Running</strong> · Covers up to 14:06 · <span class="behind">14 newer records not covered</span></p><div class="sphb"><span class="newc">5 new</span><span class="q">since Mon 18:00</span><button type="button" class="btn quiet">Mark caught up to 14:06</button></div><div class="gbody"><div class="callout need"><div class="meta"><span class="tag need">Needs you</span><span class="src">Loom’s records</span><span class="t">Waiting since Tue 13:40</span><a class="cl" href="#ask">Open the ask</a></div><p class="txt">Which retry limit should the gateway use?</p><ul class="opts"><li>3</li><li>5</li><li>The provider’s advice <em>recommended</em></li></ul></div><h3 class="gsub">Results and caveats</h3><details class="item" name="open-desktop-session" data-n="4"><summary><div class="sum"><div class="meta"><span class="t">Tue 10:02</span><span class="kind">Milestone</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Pull request #2041 opened with the retry fix. 391 provider tests passed at 92e4df8, before the rebase.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-desktop-session" data-n="6"><summary><div class="sum"><div class="meta"><span class="t">Tue 12:58</span><span class="kind">Caveat</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Hosted CI passed on the head before the last rebase. It has not run on the current head.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-desktop-session" data-n="5"><summary><div class="sum"><div class="meta"><span class="t">Tue 11:15</span><span class="kind">Caveat</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The retry path has only a scripted test. It has not run against a live provider.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><h3 class="gsub">From your messages</h3><details class="item claim" name="open-desktop-session" data-n="7" open><summary><div class="sum"><div class="meta"><span class="t">Tue 13:30</span><span class="kind">You decided</span><span class="marked" hidden></span></div><p class="txt">You limited the change to the gateway.</p><div class="say"><span class="say-l">From your message</span><q>do 1 and 2</q></div><p class="chkw"><span class="tag chk">Check this</span> The message may not say this.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><div class="sq"><span class="who">Alice, Tue 13:30</span><q>do 1 and 2</q></div><div class="sq agent"><span class="who">The agent had proposed</span><q>1. Wait for the advised delay. 2. Add a retry test.</q></div><p class="srcl">The mark above is a prompt to read the two quotes together. It is not a verdict, and it does not hide this item. Marked by Jev.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><h3 class="gsub">Corrections</h3><details class="item" name="open-desktop-session" data-n="3"><summary><div class="sum"><div class="meta"><span class="t">Tue 09:31</span><span class="kind">Event, a correction</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">The reviewer first reported no race, then confirmed one when two callers close at once. The fix has a test.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="fold old"><summary><span class="chev" aria-hidden="true"></span><span>Before you last caught up</span><span class="fq">2 items, Mon 11:42 and Mon 16:10</span></summary><div class="fold-in"><details class="item claim" name="open-desktop-session" data-n="2"><summary><div class="sum"><div class="meta"><span class="t">Mon 16:10</span><span class="kind">You decided</span><span class="marked" hidden></span></div><p class="txt">You asked the agent to fix the retry bug from start to finish.</p><div class="say"><span class="say-l">From your message</span><q>ok yeah let&#x27;s fix this, taking it all the way</q></div></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><div class="sq"><span class="who">Alice, Mon 16:10</span><q>ok yeah let&#x27;s fix this, taking it all the way</q></div><p class="srcl">This is a claim about you, built from your own words. It is not something the agent chose.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details><details class="item" name="open-desktop-session" data-n="1"><summary><div class="sum"><div class="meta"><span class="t">Mon 11:42</span><span class="kind">Decision by the agent</span><span class="src">Summary</span><span class="marked" hidden></span></div><p class="txt">Keep the raw error labels and add a separate namespaced label.</p><p class="more">Reason: callers already match the raw labels.</p></div><span class="chev" aria-hidden="true"></span></summary><div class="ibody"><h4 class="sh">Sources</h4><p class="srcl">Source records are not in this mockup.</p><div class="acts"><a class="btn" href="#transcript">Open in transcript</a><span class="marks" role="group" aria-label="Mark this item"><button type="button" class="btn" aria-pressed="false" data-mark="Useful">Useful</button><button type="button" class="btn" aria-pressed="false" data-mark="Noise">Noise</button><button type="button" class="btn" aria-pressed="false" data-mark="Wrong">Wrong</button></span></div></div></details></div></details></div></div></div></aside></div></div>
+<script>
+(function(){
+ var q=new URLSearchParams(location.search),r=document.documentElement;
+ var v=q.get('view')||'web-feed';
+ document.body.setAttribute('data-view',v);
+ var t=q.get('theme'); if(t==='dark'||t==='light'){r.setAttribute('data-theme',t);}
+ document.title='Insights: by session';
+ document.addEventListener('click',function(e){
+  var b=e.target.closest('[data-theme-toggle]');
+  if(b){var cur=r.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');
+        r.setAttribute('data-theme',cur==='dark'?'light':'dark');return;}
+  var m=e.target.closest('[data-mark]');
+  if(m){setMark(m.closest('.item'),m.getAttribute('data-mark'));return;}
+  var c=e.target.closest('[data-confirm]');
+  if(c){c.textContent='Done. Your place moved.';c.disabled=true;}
+  var f=e.target.closest('[data-filter]');
+  if(f){document.body.classList.toggle('filter-new',f.getAttribute('data-filter')==='new');
+   document.querySelectorAll('[data-filter]').forEach(function(x){var on=x===f;x.classList.toggle('on',on);x.setAttribute('aria-pressed',on);});}
+ });
 
-</main>
-</body>
-</html>
+ // One session at a time. The global button keeps its "all" label either way.
+ var COUNT={'gateway-retries':'5 new since Mon 18:00','index-repair':'1 new since Mon 18:00','btc-review':'4 new since Mon 18:00','docs-pass':'Nothing new since Mon 18:00','playground':'Insights are off'};
+ var firstSub=document.querySelector('[data-sub]').textContent;
+ function only(name){
+  if(name){document.body.setAttribute('data-only',name);}else{document.body.removeAttribute('data-only');}
+  document.querySelectorAll('[data-g]').forEach(function(g){g.hidden=!!name&&g.getAttribute('data-g')!==name;
+   if(name&&!g.hidden&&g.tagName==='DETAILS'){g.open=true;}});
+  document.querySelectorAll('.others').forEach(function(s){s.hidden=!!name&&!s.querySelector('[data-g="'+name+'"]');});
+  document.querySelectorAll('[data-only-btn]').forEach(function(b){b.setAttribute('aria-pressed',b.getAttribute('data-only-btn')===name);});
+  document.querySelectorAll('[data-only-sel]').forEach(function(s){s.value=name;});
+  document.querySelectorAll('[data-h1]').forEach(function(h){h.textContent=name?COUNT[name]:'10 new since Mon 18:00';});
+  document.querySelectorAll('[data-sub]').forEach(function(p){p.textContent=name?'Showing '+name+' only. Choose All sessions to go back.':firstSub;});
+ }
+ document.addEventListener('change',function(e){if(e.target.matches('[data-only-sel]')){only(e.target.value);}});
+ document.addEventListener('click',function(e){
+  var b=e.target.closest('[data-only-btn]'); if(b){only(b.getAttribute('data-only-btn'));return;}
+  var j=e.target.closest('[data-jump]'); if(!j)return;
+  e.preventDefault();
+  var el=document.getElementById(j.getAttribute('data-jump'));
+  for(var p=el;p;p=p.parentElement){if(p.tagName==='DETAILS'){p.open=true;}}
+  el.scrollIntoView({block:'center'});
+  (el.querySelector('summary')||el).focus({preventScroll:true});
+ });
+
+ function openNow(on){
+  if(on){document.body.setAttribute('data-open-now','');}else{document.body.removeAttribute('data-open-now');}
+  document.querySelectorAll('[data-open-now-btn]').forEach(function(b){b.setAttribute('aria-pressed',on);});
+  try{localStorage.setItem('insights.open-now',on?'1':'0');}catch(err){}
+ }
+ var saved=null; try{saved=localStorage.getItem('insights.open-now');}catch(err){}
+ openNow(q.has('open')?q.get('open')==='1':saved==='1');
+ document.addEventListener('click',function(e){
+  if(e.target.closest('[data-open-now-btn]')){openNow(!document.body.hasAttribute('data-open-now'));}});
+ function setMark(item,val){
+  var cur=item.getAttribute('data-marked'); var next=(cur===val)?'':val;
+  item.setAttribute('data-marked',next);
+  item.querySelectorAll('[data-mark]').forEach(function(x){x.setAttribute('aria-pressed',x.getAttribute('data-mark')===next);});
+  var s=item.querySelector('.marked'); s.hidden=!next; s.textContent=next?('Marked '+next):'';
+ }
+ document.addEventListener('keydown',function(e){
+  if(e.ctrlKey||e.metaKey||e.altKey)return;
+  var s=e.target.closest&&e.target.closest('.item>summary'); if(!s)return;
+  var map={u:'Useful',n:'Noise',w:'Wrong'},k=map[e.key.toLowerCase()];
+  if(k){setMark(s.parentNode,k);e.preventDefault();}
+ });
+})();
+</script>
+</body></html>
