@@ -1782,16 +1782,20 @@ Nothing here calls a model, reads a key or names a model or provider.
   limit (`anthropic.gleam:202-218`, `openai.gleam:138-159`, `gemini.gleam:155-159`,
   `responses_request.gleam:150-162`). Each dialect has one way to authenticate
   and one request builder, so the answer holds for every way it is used.
-- `insight_budget` is the reservation (`prompt bytes + 1,024 + out`, where `out`
-  is the smaller of the insights cap, 8,192 or 4,096, and the entry's own
-  `max_output_tokens` when a cap is sent, and the entry's maximum when not), the
-  starting limits (`default`, or `default + 2C` when no cap is sent) and
-  `fits`. `Reservation.send_limit` is the cap to put on the request (`None`
-  when the dialect sends none); the machine passes it to
-  `auxiliary.typed_gateway_summarizer` so the cap sent and the cap reserved are
-  one value. Nonsense (negative bytes, a maximum under 1, a maximum over
-  20,000,000 where an estimate multiplies it, a reservation over the bound) is
-  refused with a typed `Refusal`.
+- The budget arithmetic is not in this package. `session_view/insight/spend`
+  owns the reservation (`prompt bytes + 1,024 + out`, where `out` is the smaller
+  of the insights cap, 8,192 or 4,096, and the entry's own `max_output_tokens`
+  when a cap is sent, and the entry's maximum when not), the starting limits,
+  the fit check and the charge for an attempt; the client keeps only what reads
+  provider types. `insight_send.cap_of` turns `catalog.OutputCap` into the
+  `spend.Cap` it reads, `insight_send.reserve` reserves under a `Route`'s
+  dialect and the entry's maximum, and `insight_send.send` is the one caller of
+  `auxiliary.typed_gateway_summarizer` for insights: it takes the opaque
+  `spend.Reservation` and passes `spend.send_limit` of it as the request's cap,
+  so the cap sent and the cap reserved are one value and no caller can choose
+  another. `insight_send_test` and `insight_matrix_test` check the number in the
+  body over every dialect; `insight_spend_test` in `session_view` checks the
+  arithmetic.
 - `insight_recipient` is the structured identity (`of_entry`, `same`, `words`,
   `to_json`, `of_json`). It never holds the entry's name, the model or a key; it
   refuses a base URL with userinfo, a query or a fragment (the catalogue parser
@@ -1799,8 +1803,12 @@ Nothing here calls a model, reads a key or names a model or provider.
   and host are kept as the adapter sends them (a repeated slash and a trailing
   dot make different recipients; `insight_matrix_test` compares the real
   request URL). `Kind` is the typed dialect, matched with no fallback; one
-  `check` function enforces the field rules for `of_entry` and `of_json`, and
-  `words` shows unsafe characters as `?` between fixed quotes. `uri.parse`
+  `check` function enforces the field rules for `of_entry` and `of_json`: a path
+  holds only the bytes 0x21 to 0x7E other than the double quote, backslash,
+  number sign and question mark. `words` writes the address whole with `address`
+  and shows unsafe characters (including the characters that look like a double
+  quote) as `?` between fixed quotes, and only the model is cut, at 128
+  characters. `uri.parse`
   returns an IPv6 host without brackets, so a colon marks one and brackets are
   written back. Not covered by the recipient: the same key name with another
   account's value, DNS answers, and an aggregator that picks an upstream by
@@ -1814,16 +1822,23 @@ Nothing here calls a model, reads a key or names a model or provider.
   retry advice, never the message). The gateway wraps errors in `WithContext`;
   read through `stream.underlying_error`. `auxiliary_test` pins the old
   behaviour and `auxiliary_typed_test` the new.
-- `insight_failure.assess` gives class A, B or Terminal and the charge from the
-  typed error and the accounting (an HTTP status line is free when terminal or
-  try-later under 4xx; every other error may have been billed and is charged);
-  `settled_charge` charges a settled request by its usage evidence (complete as
-  reported, partial the larger of the figure and the reservation, unreported
-  the reservation). `failed`, `succeeded` and `may_attempt` are the retry
-  schedule over a `Health` value; every time is an argument. Advice is cut to
+- `insight_failure.assess` gives class A, B or Terminal and a `spend.Attempt`
+  from the typed error and the accounting: `Rejected` for `attempts == 0`, an
+  HTTP status line the retry policy calls terminal and a retryable 4xx, and
+  `Lost(report)` for every other failure, including no error with an attempt.
+  `settled` gives `Answered(report)` for a reply. The report is `Complete(usage)`
+  only for `Reported(Complete)` evidence, `Unreported` only when the evidence is
+  unreported and every count is zero, and `Partial(usage)` for everything else,
+  `NoProvider` included. The charge is `spend.settle`'s. `failed`, `succeeded`
+  and `may_attempt` are the retry schedule over a `Health` value; every time is
+  an argument. `Failing` holds `failures`, `since_ms` (the first failure of the
+  run), `days`, `last_day`, `class`, `last_ms` and `next_at_ms`. Advice is cut to
   one day, a scheduled time more than a day and an hour ahead counts as due (a
   clock that went back), a session open waits a minute after the last attempt,
-  and after seven separate days of failed attempts every class tries once a day.
+  and every class tries once a day only when both seven full days have passed
+  since `since_ms` and attempts have failed on seven separate UTC days. A success
+  returns `Healthy`, which clears every field, and a clock set back delays the
+  daily pace and never brings it forward.
 - `insight_route.resolve(catalogue, profile)` reads only the `summarize` chain
   (after a profile's role table) and answers a `Route` (identity pinned with
   thinking off, cap, recipient; the entry's maximum is `resolved.max_output_tokens`)
