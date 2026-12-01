@@ -115,10 +115,6 @@ pub type Message {
 
   /// Reply with the tally as it stands.
   Read(reply: Subject(Totals))
-
-  /// Stop counting. The daemon never sends this, and a test uses it to see how
-  /// a reader behaves when the meter is gone.
-  Stop
 }
 
 /// A tally with nothing counted.
@@ -271,7 +267,6 @@ fn handle(totals: Totals, message: Message) -> actor.Next(Totals, Message) {
       process.send(reply, totals)
       actor.continue(totals)
     }
-    Stop -> actor.stop()
   }
 }
 
@@ -313,16 +308,4 @@ pub fn read(meter: Meter, within_ms: Int) -> Option(Totals) {
     Ok(totals) -> Some(totals)
     Error(_) -> None
   }
-}
-
-/// Stops the meter. A reader after this gets `None`, and a sender's message is
-/// dropped.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // jev_meter.stop(meter)
-/// ```
-pub fn stop(meter: Meter) -> Nil {
-  process.send(meter.subject, Stop)
 }
