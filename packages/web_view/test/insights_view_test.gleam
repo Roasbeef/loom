@@ -1073,3 +1073,53 @@ pub fn the_two_links_send_their_own_events_and_leave_the_page_alone_test() {
   assert session == Some(insights.SessionRequested("s-index"))
   assert state == insights.initial()
 }
+
+pub fn an_open_card_that_is_saving_says_saving_test() {
+  let open = insights.State(..insights.initial(), open_card: Some(gateway_f60))
+  let #(saving, _) =
+    insights.update(
+      sample(),
+      open,
+      insights.CardMarked(gateway_f60, insights_feed.Noise),
+    )
+  let html = draw(sample(), saving)
+
+  assert !string.contains(draw(sample(), open), "Saving…")
+  assert count_of(html, "<span aria-hidden=\"true\">Saving…</span>") == 1
+  assert count_of(
+      html,
+      "<span class=\"insights-sr\">The mark is being saved.</span>",
+    )
+    == 1
+  assert count_of(html, "aria-describedby=\"insights-saving\"") == 3
+}
+
+pub fn a_failed_answer_for_a_card_that_is_gone_says_nothing_later_test() {
+  let rows =
+    j.gateway_changed(fn(fields) {
+      let assert Ok(cards) = list.key_find(fields, "cards")
+      let kept =
+        list.filter(fixture.items(cards), fn(card) {
+          fixture.text(card, "id") != "f60"
+        })
+
+      j.with(fields, [#("cards", j.a(kept))])
+    })
+  let gone = page_of(j.sample_with_rows(rows))
+  let #(saving, _) =
+    insights.update(
+      sample(),
+      insights.initial(),
+      insights.CardMarked(gateway_f60, insights_feed.Noise),
+    )
+  let #(answered, event) =
+    insights.update(
+      gone,
+      saving,
+      insights.SaveAnswered(gateway_f60, insights.Failed),
+    )
+
+  assert event == None
+  assert answered == insights.initial()
+  assert !string.contains(draw(sample(), answered), "The mark was not saved.")
+}

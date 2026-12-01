@@ -415,6 +415,26 @@ pub fn a_card_keeps_its_key_when_another_is_inserted_above_it_test() {
   assert list.contains(second, "card/s-gateway/f60")
   assert list.contains(second, "card/s-gateway/zz1")
   assert !list.contains(first, "card/s-gateway/zz1")
+
+  let after = page_of(j.sample_with_rows(rows))
+  let #(marked, event) =
+    insights.update(
+      after,
+      insights.initial(),
+      insights.CardMarked(gateway_f60, insights_feed.Noise),
+    )
+
+  assert event
+    == Some(
+      insights.CardMarkChanged(insights.MarkChange(
+        session: "s-gateway",
+        card: "f60",
+        view: "1.1.5.sample",
+        mark: Some(insights_feed.Noise),
+      )),
+    )
+  assert marked.marks
+    == dict.from_list([#(gateway_f60, Some(insights_feed.Noise))])
 }
 
 pub fn a_mark_sent_for_a_card_that_is_gone_reaches_nothing_test() {
@@ -650,16 +670,15 @@ fn crowded() -> insights.Page {
 
 pub fn the_two_show_all_buttons_have_different_names_test() {
   let html = draw(crowded(), insights.start(insights.NowOn, now))
+  let waiting =
+    "Show all <span class=\"insights-showall-count\">4</span><span class=\"insights-sr\">, may be waiting on you</span>"
+  let problems =
+    "Show all <span class=\"insights-showall-count\">4</span><span class=\"insights-sr\">, open blockers and caveats</span>"
 
-  assert count_of(html, "Show all<span") == 2
-  assert string.contains(
-    html,
-    "Show all<span class=\"insights-sr\">, may be waiting on you</span>",
-  )
-  assert string.contains(
-    html,
-    "Show all<span class=\"insights-sr\">, open blockers and caveats</span>",
-  )
+  assert count_of(html, "class=\"insights-showall\"") == 2
+  assert count_of(html, waiting) == 1
+  assert count_of(html, problems) == 1
+  assert waiting != problems
 }
 
 // --- the confirmation --------------------------------------------------------------
@@ -726,7 +745,10 @@ pub fn the_button_is_disabled_and_says_why_when_nothing_can_be_marked_test() {
   let html = draw(page, insights.initial())
 
   assert string.contains(html, "disabled")
-  assert string.contains(html, "No session can be marked now.")
+  assert string.contains(
+    html,
+    "No session can be marked caught up. Nothing new.",
+  )
   assert step(page, insights.initial(), insights.MarkAllAsked)
     == insights.initial()
 }
@@ -877,7 +899,8 @@ pub fn a_record_shows_its_role_before_its_name_and_its_time_test() {
     )
   let html = draw(page, open)
 
-  assert string.contains(html, "A person You, Mon 18:00 UTC")
+  assert string.contains(html, "A person, You (another person), Mon 18:00 UTC")
+  assert !string.contains(html, "A person You,")
   assert !string.contains(html, ">You<")
 }
 
@@ -970,6 +993,12 @@ pub fn s_hidden_says_insights_off_and_neither_of_the_others_test() {
   assert string.contains(html, "Insights off")
   assert !string.contains(html, "Covers everything")
   assert !string.contains(html, "Not caught up yet")
+
+  assert count_of(draw(sample(), insights.initial()), "Not caught up yet") == 1
+  assert !string.contains(
+    draw(sample(), insights.initial()),
+    "Covers everything",
+  )
 }
 
 fn button_insides(html: String) -> List(String) {

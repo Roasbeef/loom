@@ -171,10 +171,15 @@ pub fn a_second_head_for_one_session_is_not_trusted_test() {
 pub fn a_second_head_never_says_nothing_new_test() {
   let heads = [j.head_json("s-1", []), j.head_json("s-1", [])]
   let plan = rule.plan(j.one_session(heads, []))
-  let assert [other] = plan.others
+  let assert [session] = plan.cards
+  let words = list.map(session.notes, rule.reason_words)
 
-  assert other.reason == rule.SomeUnread
-  assert rule.reason_words(other.reason) != "Nothing new"
+  assert plan.others == []
+  assert list.contains(session.notes, rule.SomeUnread)
+  assert list.contains(words, "Some cards could not be read")
+  assert !list.contains(words, "Nothing new")
+  assert rule.count_words(session.facts) == "New count not known"
+  assert rule.confirmation(plan).marks == []
 }
 
 pub fn the_first_of_two_heads_is_the_one_used_test() {
@@ -635,4 +640,27 @@ fn gap_json() -> json.JsonValue {
     #("source", j.s("gap")),
     #("age", j.s("before")),
   ])
+}
+
+pub fn a_person_named_you_is_told_apart_in_a_groups_title_test() {
+  let card =
+    j.card_json("c1", [
+      #("group", j.s("people")),
+      #("source", j.s("claim")),
+      #("age", j.s("new")),
+      #(
+        "by",
+        j.o([
+          #("from", j.s("other")),
+          #("role", j.s("person")),
+          #("principal", j.s("p-x")),
+          #("name", j.s(" you ")),
+          #("same", json.Null),
+        ]),
+      ),
+    ])
+  let assert [row] = j.rows_of([j.row_json("s-1", "current", [card], [])])
+
+  assert list.map(rule.layout(row).blocks, fn(block) { block.title })
+    == ["From you (another person)'s messages"]
 }
