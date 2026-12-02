@@ -109,6 +109,9 @@ import storage/access
 import storage/catalogue
 import storage/domain
 import storage/insights
+import telemetry/field
+import telemetry/level
+import telemetry/log
 import telemetry/owner
 import weft
 import weft/state_machine as sm
@@ -1041,6 +1044,7 @@ type Message(instance) {
   /// A copy of a session's insights, written after its store committed. There
   /// is no reply: the machine that sends it cannot act on an outcome, because
   /// the next copy supersedes this one and the reconcile at open rewrites it.
+  /// The registry logs the outcome.
   WriteInsightCopy(String, insights.Copy)
 
   /// The owner's request to hand a session to the orchestrator named, under the
@@ -3424,8 +3428,9 @@ pub fn insight_erase(
 ///
 /// The machine calls it after the session's store has committed. The write runs
 /// in the registry's turn, in the order the registry received it from that one
-/// sender. Its outcome is dropped: a refused or lost copy is superseded by the
-/// next one and rewritten by the reconcile at open, as for `record_attention`.
+/// sender. Its outcome is logged and not returned: a refused or lost copy is
+/// superseded by the next one and rewritten by the reconcile at open, so the
+/// machine has nothing to do with it (see `copy_note`).
 ///
 /// ## Examples
 ///
@@ -4250,7 +4255,7 @@ fn handle(
       sm.keep(book)
     }
     WriteInsightCopy(id, copy) -> {
-      let _written = insights.write_copy(book.catalogue, id, copy)
+      log_copy_outcome(id, copy, insights.write_copy(book.catalogue, id, copy))
       sm.keep(book)
     }
     BeginMove(caller, epoch, id, to, op, departure, reply) -> {
@@ -4952,6 +4957,138 @@ fn handle(
         }
         False -> sm.keep(book)
       }
+  }
+}
+
+/// What the registry says about the outcome of one copy write, if anything:
+/// the level, the event name and the fields. `Written` and `CopyTooLarge` are
+/// the ordinary ends of a write (the second is a stub the caller has nothing
+/// to add to), so they say nothing. A copy dropped for age or custody is
+/// information, and a copy refused or lost to storage is a fault, so that a
+/// refused write is never silent (protocol-change/135).
+///
+/// Every field is an identifier, a number or a closed label. The line never
+/// holds the copy's cards or view, its covers or model, the value that made
+/// the copy invalid, or the reason text of a storage error, since an error
+/// string is not known to leave a bound value out.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // copy_note("s1", copy, insights.Stale)
+/// //   == Some(#(level.Info, "daemon.insight_copy_dropped", fields))
+/// // copy_note("s1", copy, insights.Written(1)) == None
+/// ```
+@internal
+pub fn copy_note(
+  id: String,
+  copy: insights.Copy,
+  outcome: insights.CopyOutcome,
+) -> Option(#(level.Level, String, List(field.Field))) {
+  let point = [
+    field.ident("session", id),
+    field.count("generation", copy.generation),
+    field.count("lineage", copy.lineage),
+  ]
+
+  // The outcome decides whether the write was ordinary (no line), dropped
+  // (information) or refused (warning). No arm is a catch-all, so a new
+  // outcome must choose.
+  case outcome {
+    insights.Written(_) | insights.CopyTooLarge(..) -> None
+
+    insights.Stale -> Some(copy_dropped("stale", point))
+
+    insights.NoSuchSession -> Some(copy_dropped("no_such_session", point))
+
+    insights.MovedAway -> Some(copy_dropped("moved_away", point))
+
+    insights.StorageError(_) -> Some(copy_failed("storage_error", point))
+
+    insights.Invalid(field: bad, replacement:) ->
+      Some(copy_failed(
+        "invalid",
+        list.append(point, [
+          field.ident("field", insight_field_label(bad)),
+          ..replacement_fields(replacement)
+        ]),
+      ))
+  }
+}
+
+/// An informational line for a copy the registry refused for age or custody.
+fn copy_dropped(
+  outcome: String,
+  point: List(field.Field),
+) -> #(level.Level, String, List(field.Field)) {
+  #(level.Info, "daemon.insight_copy_dropped", [
+    field.ident("outcome", outcome),
+    ..point
+  ])
+}
+
+/// A warning line for a copy the registry could not store.
+fn copy_failed(
+  outcome: String,
+  point: List(field.Field),
+) -> #(level.Level, String, List(field.Field)) {
+  #(level.Warning, "daemon.insight_copy_failed", [
+    field.ident("outcome", outcome),
+    ..point
+  ])
+}
+
+/// The closed label of the value a copy was refused for. Never the value.
+fn insight_field_label(bad: insights.Field) -> String {
+  case bad {
+    insights.Generation -> "generation"
+    insights.Lineage -> "lineage"
+    insights.Seq -> "seq"
+    insights.Brief -> "brief"
+    insights.NewerRecords -> "newer_records"
+    insights.Model -> "model"
+    insights.CardId -> "card_id"
+    insights.Nonce -> "nonce"
+    insights.Time -> "time"
+  }
+}
+
+/// The fields that say what became of the `Failed` copy written in place of an
+/// invalid one. The reason text of a failed replacement is left out, and the
+/// revision appears only when the replacement was stored.
+fn replacement_fields(replacement: insights.Replacement) -> List(field.Field) {
+  case replacement {
+    insights.Replaced(revision:) -> [
+      field.ident("replacement", "replaced"),
+      field.count("revision", revision),
+    ]
+    insights.ReplacementStale -> [field.ident("replacement", "stale")]
+    insights.ReplacementNoSuchSession -> [
+      field.ident("replacement", "no_such_session"),
+    ]
+    insights.ReplacementMovedAway -> [
+      field.ident("replacement", "moved_away"),
+    ]
+    insights.ReplacementFailed(_) -> [field.ident("replacement", "failed")]
+    insights.NoPoint -> [field.ident("replacement", "no_point")]
+  }
+}
+
+/// Writes the line `copy_note` chose for a copy write, if it chose one. The
+/// logger is the daemon's ad hoc one, as in `shareable`, because no logger is
+/// threaded through the registry.
+fn log_copy_outcome(
+  id: String,
+  copy: insights.Copy,
+  outcome: insights.CopyOutcome,
+) -> Nil {
+  let logger = log.erlang(threshold: level.Info)
+
+  // A warning note goes out at warning level, any other at information.
+  case copy_note(id, copy, outcome) {
+    None -> Nil
+    Some(#(level.Warning, event, fields)) -> log.warn(logger, event, fields)
+    Some(#(_, event, fields)) -> log.info(logger, event, fields)
   }
 }
 
