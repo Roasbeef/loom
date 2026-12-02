@@ -1261,7 +1261,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:1970`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:1985`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -2268,6 +2268,52 @@ that text was written by a model or another session. The owner and a member at
 any role read, as `attention.read`; a session the credential does not hold is
 `not_found`, a saved session `not_resident`, and a credential past six reads in
 four seconds is `unavailable`.
+
+### 3.34a Session insights: the request shapes
+
+[Protocol 135](../protocol-change/135-session-insights.md), section 7, defines
+eight commands. This section is the shape of each request, as
+`client/daemon/protocol.decode_insight` reads it. **No daemon answers any of
+them yet:** `decode` does not call `decode_insight`, so a control socket that
+sends one of these names gets the same `bad_request` it gets for any unknown
+command until the daemon's door is added. The replies, the order of checks
+(decode, epoch, flag, authority, work) and the refusal codes are Protocol 135's.
+
+Every request carries the current `epoch` (1 to 256 bytes). A decode failure
+is `bad_request`: a missing member, a member of the wrong JSON type, a string
+over its bound, a value outside its table, a repeated id, or a name not in the
+table. Members the table does not name are ignored, as for every other command.
+
+| Command | Body | Bounds |
+|---|---|---|
+| `sessions.insight_heads` | `sessions`, `epoch` | 1 to 24 distinct canonical session ids |
+| `sessions.insight_cards` | `sessions`, `epoch` | 1 to 8 distinct canonical session ids |
+| `insights.source` | `session`, `id`, `epoch` | `id` is a fact, claim, answer or brief-line id |
+| `insights.mark` | `session`, `card`, `mark`, `view`, `epoch` | `mark` is `useful`, `noise`, `wrong` or `clear` |
+| `insights.caught_up` | `marks`, `epoch` | 1 to 24 entries, each `{session, mark_to, view}`, for distinct sessions |
+| `insights.switch` | `session`, `switch`, `epoch`, and `recipient` when `switch` is `on` | `switch` is `on` or `off` |
+| `insights.delete` | `session`, `confirm`, `epoch` | `confirm` is `delete_insights` |
+| `insights.budget` | `session`, `grant`, `epoch` | `grant` is `standard` |
+
+An id (`id`, `card`) is 1 to 64 bytes of ASCII letters, digits, `.`, `:` and
+`-`. A `session` is a canonical session id of at most 64 bytes. A `view` is
+`<generation>.<lineage>.<revision>.<nonce>`: three decimal numbers with digits
+only, no sign and no leading zero (`0` itself is allowed for `generation` and
+`lineage`), then 32 lower-case hexadecimal digits. `generation` and `lineage`
+are at most 2147483647 and `revision` is 1 to 9223372036854775807, so a token
+is at most 74 bytes. A `mark_to` is `{seq, brief, at}` with `seq` an integer of
+0 or more, `brief` an integer of 1 or more and `at` an integer, sent back as the
+read gave it. A negative `seq` or a `brief` below 1 is `bad_request` here, and
+never reaches the table. A `recipient` is the object of section 9 of Protocol
+135 and nothing else is read from it: `dialect`, `scheme`, `host`, `port`,
+`path`, `key_name` (text or null) and `profile` (text or null), each at most
+1,024 bytes, checked by `insight_recipient.of_json`. A request is refused whole;
+no list is truncated or deduplicated.
+
+```json
+{"v":2,"id":7,"cmd":"insights.mark","body":{"session":"0198c0de-0000-7000-8000-000000000001","card":"f41","mark":"useful","view":"3.5.41.0123456789abcdef0123456789abcdef","epoch":"ep-7f3a"}}
+{"v":2,"id":8,"cmd":"insights.caught_up","body":{"marks":[{"session":"0198c0de-0000-7000-8000-000000000001","mark_to":{"seq":7312,"brief":12,"at":1790000000000},"view":"3.5.41.0123456789abcdef0123456789abcdef"}],"epoch":"ep-7f3a"}}
+```
 
 ### 3.35 `sessions.review`
 
@@ -4997,7 +5043,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:779`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:794`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one
