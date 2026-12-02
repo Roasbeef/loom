@@ -1993,10 +1993,19 @@ fn page_ceiling(
   }
 }
 
+/// Reads a session id that is canonical: it parses and is spelled the way the
+/// daemon prints it (lower-case hexadecimal). The parser also reads upper-case,
+/// so without the second check one session could appear twice in a list under
+/// two spellings and pass the distinctness rule.
 fn canonical_id(text: String) -> Result(String, String) {
-  ids.parse_session_id(text)
-  |> result.replace(text)
-  |> result.replace_error("expected a canonical session id")
+  case ids.parse_session_id(text) {
+    Ok(id) ->
+      case ids.session_id_to_string(id) == text {
+        True -> Ok(text)
+        False -> Error("expected a canonical session id")
+      }
+    Error(_) -> Error("expected a canonical session id")
+  }
 }
 
 /// Decodes an opaque pagination cursor string from payload fields.
