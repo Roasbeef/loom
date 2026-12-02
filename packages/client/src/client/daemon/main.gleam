@@ -4885,11 +4885,15 @@ pub fn listen_moving(
   ))
 
   // The door counts the Insights reads in one process of its own, started with
-  // the listener and linked to it.
-  use door <- result.try(
-    insight_door.start(config.insights.development)
-    |> result.replace_error("the Insights door could not start"),
-  )
+  // the listener and linked to it. With the flag off nothing is counted, so no
+  // process is started.
+  use door <- result.try(case config.insights.development {
+    insights_settings.DevelopmentOff -> Ok(insight_door.off())
+    insights_settings.DevelopmentOn ->
+      insight_door.start(insights_settings.DevelopmentOn)
+      |> result.replace_error("the Insights door could not start")
+  })
+
   let routing =
     server.Config(
       worktree:,

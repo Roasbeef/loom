@@ -3687,7 +3687,6 @@ fn insight_heads(
       digest,
       principal,
       sessions,
-      bootstrap.system_time_ms(),
     )
     |> result.map_error(attention_refusal),
   )

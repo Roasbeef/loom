@@ -2341,8 +2341,11 @@ checks run in the order of Protocol 135: decode (`bad_request`), epoch
   several sockets of one credential share the count.
 - **Reply.** `{"heads":[...]}` in request order, one head for each held session
   that has a saved copy, in the shape of Protocol 135 section 7. A session with
-  no copy has no head, which the app reads as not read. So has a session whose
-  copy's `cards` column cannot be read, because a count from fewer entries than
+  no copy has no head, which the app reads as not read. A copy whose `cards`
+  column is empty, as the catalogue writes for `off`, `failed` and `too_large`,
+  has a head with that status and no cards: `new_cards` is null without a mark,
+  and `open_rows` and `gaps` are 0. A session whose
+  copy's `cards` column is not empty and cannot be read has none either, because a count from fewer entries than
   the copy has would say the reader is caught up. `new_cards` and `mark` are
   null unless the reader has a mark made on the copy's current generation and
   lineage. `newest_card_at` is the time of the newest card the copy holds.

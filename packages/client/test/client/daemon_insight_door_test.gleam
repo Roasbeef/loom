@@ -72,7 +72,8 @@ fn with_door(
   development: insights_settings.Development,
   check: fn(root.Ready(String), Int, String) -> Nil,
 ) -> Nil {
-  let assert Ok(door) = insight_door.start(development)
+  let assert Ok(door) =
+    insight_door.start_clocked(development, fn() { 1_000_000 })
     as "the door's counting process starts"
   daemon_server_test.fixture_insighting(
     limits.defaults,
@@ -258,11 +259,54 @@ pub fn with_the_flag_off_the_reads_answer_unavailable_in_135s_order_test() {
     let #(socket, _) = connect(port, credential, "/v2/control")
     let _hello = daemon_server_test.frame(socket, within_ms: 1000)
 
+    let view_token = "0.1.1." <> string.repeat("a", 32)
+
     // Every read, the two mark commands and the budget are `unavailable`.
     list.each(
       [
         #("sessions.insight_heads", request([seen], ready.epoch, [])),
         #("sessions.insight_cards", request([seen], ready.epoch, [])),
+        #(
+          "insights.mark",
+          json.Object([
+            #("session", json.String(seen)),
+            #("card", json.String("f1")),
+            #("mark", json.String("useful")),
+            #("view", json.String(view_token)),
+            #("epoch", json.String(ready.epoch)),
+          ]),
+        ),
+        #(
+          "insights.caught_up",
+          json.Object([
+            #(
+              "marks",
+              json.Array([
+                json.Object([
+                  #("session", json.String(seen)),
+                  #(
+                    "mark_to",
+                    json.Object([
+                      #("seq", json.Int(5)),
+                      #("brief", json.Int(1)),
+                      #("at", json.Int(1000)),
+                    ]),
+                  ),
+                  #("view", json.String(view_token)),
+                ]),
+              ]),
+            ),
+            #("epoch", json.String(ready.epoch)),
+          ]),
+        ),
+        #(
+          "insights.budget",
+          json.Object([
+            #("session", json.String(seen)),
+            #("grant", json.String("standard")),
+            #("epoch", json.String(ready.epoch)),
+          ]),
+        ),
         #(
           "insights.source",
           json.Object([
@@ -297,6 +341,18 @@ pub fn with_the_flag_off_the_reads_answer_unavailable_in_135s_order_test() {
         within_ms: 1000,
       )
     assert body(refused, "code") == json.String("bad_request")
+
+    // Decode comes before the epoch: a shape that is wrong is `bad_request`
+    // even when the epoch is stale too.
+    let both =
+      send(
+        socket,
+        2,
+        "sessions.insight_heads",
+        request(many, "previous-epoch", []),
+        within_ms: 1000,
+      )
+    assert body(both, "code") == json.String("bad_request")
     let stale = heads(socket, 3, [seen], "previous-epoch")
     assert body(stale, "code") == json.String("stale_epoch")
 
@@ -600,4 +656,46 @@ pub fn the_thirteenth_read_in_a_window_is_refused_for_that_credential_only_test(
 /// The integers from `first` to `last`, both included.
 fn counting(first: Int, last: Int) -> List(Int) {
   list.index_map(list.repeat(Nil, last - first + 1), fn(_, at) { first + at })
+}
+
+// --- the stubs the catalogue writes -----------------------------------------
+
+pub fn heads_carry_the_status_of_a_row_with_no_cards_test() {
+  with_door(insights_settings.DevelopmentOn, fn(ready, port, credential) {
+    let rows = [
+      #(make_session(ready, 861), insights.Off, "off", "exact"),
+      #(make_session(ready, 862), insights.Failed, "failed", "exact"),
+      #(make_session(ready, 863), insights.TooLarge, "too_large", "exact"),
+    ]
+    list.each(rows, fn(row) {
+      store(
+        ready,
+        row.0,
+        insights.Copy(..copy_at(1, ""), status: row.1, covers: None, view: ""),
+      )
+    })
+    let #(owner, _) = connect(port, credential, "/v2/control")
+    let _hello = daemon_server_test.frame(owner, within_ms: 1000)
+    let reply = heads(owner, 1, list.map(rows, fn(row) { row.0 }), ready.epoch)
+
+    // An empty column is no cards, so the status reaches the app. With no
+    // mark there is no count, and with no cards nothing is open, waiting or
+    // unreadable, so none of these rows says that the reader is caught up.
+    let assert [first, second, third] = the_members(reply)
+    list.each([first, second, third], fn(head) {
+      assert field(head, "new_cards") == json.Null
+      assert field(head, "mark") == json.Null
+      assert field(head, "covers_to") == json.Null
+      assert field(head, "open_rows") == json.Int(0)
+      assert field(head, "may_wait") == json.String("no")
+      assert field(head, "gaps") == json.Int(0)
+      assert field(head, "newest_card_at") == json.Null
+    })
+    assert field(first, "status") == json.String("off")
+    assert field(second, "status") == json.String("failed")
+    assert field(third, "status") == json.String("too_large")
+    assert field(third, "newer") == json.String("exact")
+    let _ = ffi_ws.tcp_close(owner)
+    Nil
+  })
 }
