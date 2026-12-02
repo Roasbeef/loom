@@ -5,6 +5,7 @@
 
 import broker/token
 import client/daemon/domain as domain_service
+import client/daemon/insight_door
 import client/daemon/limits
 import client/daemon/manager
 import client/daemon/root
@@ -200,6 +201,7 @@ fn fixture_serving(
       fn(request, attachment) { upgrade(daemon, request, attachment) },
       None,
       None,
+      insight_door.off(),
     )
   let ports = process.new_subject()
   let assert Ok(listener) =

@@ -23,8 +23,9 @@
 ////    accepts, with its own smaller bound.
 //// 3b. `decode_insight` reads the same envelope (`read_envelope`) and maps the
 ////    eight Insights commands of protocol-change/135 to an `InsightCommand`
-////    through `insight_fields`. `decode` does not call it, so none of them is
-////    reachable from a socket until the daemon's door is wired in.
+////    through `insight_fields`. `decode` does not call it: the Insights door
+////    does, for the frames `decode` refused, and `command_name` tells it which
+////    name a frame carries.
 //// 4. `event` encodes a reply or a push and refuses one past the outbound bound.
 
 import client/insight_recipient
@@ -2331,8 +2332,9 @@ pub type InsightRequest {
 
 /// Decodes one Insights control message with the envelope rules of `decode`.
 /// Every shape error, including an unknown command name, is a `bad_request`
-/// fault addressed to the request. It is not called by `decode`, so no socket
-/// reaches it until the daemon's door is wired in.
+/// fault addressed to the request. It is not called by `decode`: the daemon's
+/// door (`insight_door.route`) calls it, after `decode` has refused a frame, for
+/// the commands the flag lets it answer.
 ///
 /// ## Examples
 ///
@@ -2348,6 +2350,35 @@ pub fn decode_insight(text: String) -> Result(InsightRequest, Fault) {
     |> result.map_error(fn(reason) { Fault(Some(id), "bad_request", reason) }),
   )
   InsightRequest(id, command)
+}
+
+/// The command name of a control message whose envelope reads, or nothing when
+/// the envelope, the name or the body is not one `decode` could read. The
+/// daemon asks it before it decides whether a message is an Insights command,
+/// so that every message that is not one keeps the answer `decode` gave it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert protocol.command_name("{\"v\":2,\"id\":1,\"cmd\":\"status\",\"body\":{}}")
+///   == Some("status")
+/// ```
+pub fn command_name(text: String) -> Option(String) {
+  let named = {
+    use #(_, fields) <- result.try(
+      read_envelope(text) |> result.replace_error(Nil),
+    )
+    use name <- result.try(
+      text_field(fields, "cmd", 64) |> result.replace_error(Nil),
+    )
+    use body <- result.try(
+      required(fields, "body") |> result.replace_error(Nil),
+    )
+    use _ <- result.map(object(body) |> result.replace_error(Nil))
+    name
+  }
+
+  option.from_result(named)
 }
 
 /// Maps an Insights command name to its typed command.

@@ -569,7 +569,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:5541`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:5631`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1085,7 +1085,7 @@ While the daemon is draining, an existing control socket may still issue
 the read commands `status`, `sessions.list`, `sessions.get`,
 `sessions.default`, `operations.get`, `peers.inspect`, `sessions.activity`, `sessions.attention`, `sessions.saved_attention`, `attention.read`, `approval.read`, `session.brief`, `sessions.timeline`, `sessions.span`, `sessions.review`,
 `principals.list`, `principals.memberships`, and `ui.link`. Every mutating control command is refused. Source:
-`control_use` (`client/daemon/server.gleam:3516-1130`).
+`control_use` (`client/daemon/server.gleam:3523-1130`).
 
 That includes `sessions.delete`, which is a mutation like any other.
 
@@ -2273,11 +2273,11 @@ four seconds is `unavailable`.
 
 [Protocol 135](../protocol-change/135-session-insights.md), section 7, defines
 eight commands. This section is the shape of each request, as
-`client/daemon/protocol.decode_insight` reads it. **No daemon answers any of
-them yet:** `decode` does not call `decode_insight`, so a control socket that
-sends one of these names gets the same `bad_request` it gets for any unknown
-command until the daemon's door is added. The replies, the order of checks
-(decode, epoch, flag, authority, work) and the refusal codes are Protocol 135's.
+`client/daemon/protocol.decode_insight` reads it, and says which the daemon
+answers. `sessions.insight_heads` is the only one served, and only behind the
+development flag (below). Every other command here is an unknown command today,
+and the daemon answers it as one. The replies, the order of checks (decode,
+epoch, flag, authority, work) and the refusal codes are Protocol 135's.
 
 Every request carries the current `epoch` (1 to 256 bytes). A decode failure
 is `bad_request`: a missing member, a member of the wrong JSON type, a string
@@ -2314,6 +2314,38 @@ no list is truncated or deduplicated.
 {"v":2,"id":7,"cmd":"insights.mark","body":{"session":"0198c0de-0000-7000-8000-000000000001","card":"f41","mark":"useful","view":"3.5.41.0123456789abcdef0123456789abcdef","epoch":"ep-7f3a"}}
 {"v":2,"id":8,"cmd":"insights.caught_up","body":{"marks":[{"session":"0198c0de-0000-7000-8000-000000000001","mark_to":{"seq":7312,"brief":12,"at":1790000000000},"view":"3.5.41.0123456789abcdef0123456789abcdef"}],"epoch":"ep-7f3a"}}
 ```
+
+**`sessions.insight_heads` behind the flag.** The daemon answers it when
+`[insights] development = "on"` (default `"off"`, read once at startup). The
+checks run in the order of Protocol 135: decode (`bad_request`), epoch
+(`stale_epoch`), flag, authority, the work.
+
+- **Flag off.** `sessions.insight_heads`, `sessions.insight_cards`,
+  `insights.source`, `insights.mark`, `insights.caught_up` and
+  `insights.budget`, once they decode and carry the current epoch, answer
+  `unavailable` with "insights are not enabled on this daemon". Nothing is read
+  and the allowance is not spent. `insights.switch` and `insights.delete` are
+  not served yet and stay unknown commands.
+- **Flag on.** Only `sessions.insight_heads` is served. The other seven names
+  answer exactly as an unknown command, whatever the body holds.
+- **Authority.** The reader is the principal the registry finds for the
+  credential of the socket at the moment of the request. The body names no
+  reader, and a `reader`, `principal` or `credential` member in it is not read.
+  A session the credential does not hold is left out of the reply, which is the
+  reply for a session that does not exist. The owner holds every session, and a
+  member holds those it has a role on, at any role.
+- **Allowance.** One allowance for each credential: 12 reads in 4,000 ms, taken
+  before the registry is asked anything, whatever sessions the request names.
+  Past it the answer is `unavailable` with "Insights were read a moment ago; try
+  again shortly." Commands that are not the four reads are not counted, and
+  several sockets of one credential share the count.
+- **Reply.** `{"heads":[...]}` in request order, one head for each held session
+  that has a saved copy, in the shape of Protocol 135 section 7. A session with
+  no copy has no head, which the app reads as not read. So has a session whose
+  copy's `cards` column cannot be read, because a count from fewer entries than
+  the copy has would say the reader is caught up. `new_cards` and `mark` are
+  null unless the reader has a mark made on the copy's current generation and
+  lineage. `newest_card_at` is the time of the newest card the copy holds.
 
 ### 3.35 `sessions.review`
 

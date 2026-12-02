@@ -56,6 +56,7 @@ import client/catalog
 import client/catalogue_page
 import client/child_join
 import client/config_watch
+import client/daemon/insight_door
 import client/daemon/limits
 import client/daemon/listen_address
 import client/daemon/listener
@@ -4882,6 +4883,13 @@ pub fn listen_moving(
     config.session_defaults,
     "",
   ))
+
+  // The door counts the Insights reads in one process of its own, started with
+  // the listener and linked to it.
+  use door <- result.try(
+    insight_door.start(config.insights.development)
+    |> result.replace_error("the Insights door could not start"),
+  )
   let routing =
     server.Config(
       worktree:,
@@ -4912,6 +4920,7 @@ pub fn listen_moving(
       session_upgrade: upgrade,
       ui:,
       projects:,
+      insights: door,
     )
   let builder =
     mist.new(fn(request) { server.handle(routing, request) })
