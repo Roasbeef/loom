@@ -1259,6 +1259,23 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   field readers are the public ones of `insight/codec`. Tests:
   `insight_copy_test`.
 
+- `insight/reply`: the replies of the Insights reads as the JSON both apps
+  decode (protocol-change/135, section 7 and the addendum of 2026-12-01).
+  `heads_json` (at most 24 heads), `rows_json` (at most 8 rows) and
+  `source_json` (at most 5 records, texts cut at 1,600 bytes) refuse a longer
+  list with `TooMany`. `build_row(Given)` fits a session's built cards to
+  `row_bytes` (7,000) with `fit.fit`, counts what left each group in `left` (one
+  entry for each group and for each person in `people`, `open` being what
+  `card.pressing` calls `OpenProblem`), and asks `card.mark_to` for `mark_to`
+  from the cards delivered, so a press never passes a card that was not sent.
+  A card's `by` comes from `by_of` for a waiting row, a claim and an answer, and
+  from the caller's `Extras` for an open row, which names nobody. The byte
+  measure `fit` uses is the one `shown_json` writes (`measure`, `text_size`).
+  Tests: `insight_reply_test`, `insight_reply_property_test`, and
+  `web_view/test/insights_reply_test`, which reads every reply back through the
+  page's decoders and pins the golden files in `test/golden/` that the desktop
+  decodes.
+
 - `insight/assemble`, `insight/input`, `insight/mark`, `insight/card`,
   `insight/fit` and `insight/open_now` are the cards of note 4.7 (slice 3's pure
   part). **`assemble.assemble(Stored) -> Result(Input, List(Failure))` builds the
