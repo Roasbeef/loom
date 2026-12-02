@@ -6,6 +6,7 @@
 
 import client/daemon/main
 import client/executor_plane
+import client/insights_settings
 import client/internal/ffi_os
 import client/node_report.{ExecutorFacts, ScopeCounts}
 import client/owner_identity
@@ -67,6 +68,7 @@ fn config(
       None,
       [],
       main.unbooted_jev(),
+      insights_settings.defaults,
     ),
     state_root: state,
     session_defaults: arguments,

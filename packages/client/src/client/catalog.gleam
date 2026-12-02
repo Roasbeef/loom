@@ -617,7 +617,9 @@ pub fn parse_with_document(
   // file, so a file that set `[project]` was rejected before the table was
   // ever read. `executor_link` and `executor_listener` are
   // `client/untrusted_config`'s: the two ends of the link to an untrusted
-  // executor (protocol-change/109).
+  // executor (protocol-change/109). `insights` is `client/insights_settings`':
+  // whether the daemon is in development mode for the Insights feed
+  // (protocol-change/135).
   use Nil <- result.try(known_keys(
     dict.keys(document),
     [
@@ -625,7 +627,7 @@ pub fn parse_with_document(
       "tools", "jobs", "secrets", "workspace", "advisor", "daemon", "lsp",
       "profiles", "peers", "retry", "distribution", "executors", "pools",
       "workspaces", "orchestrators", "directory", "spawners", "project", "jev",
-      "executor_link", "executor_listener",
+      "insights", "executor_link", "executor_listener",
     ],
     "the top level",
   ))
