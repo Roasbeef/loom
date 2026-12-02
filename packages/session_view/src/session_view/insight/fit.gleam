@@ -294,6 +294,28 @@ pub fn clip_card(one: Card, measure: Measure, limit: Int) -> Card {
   }
 }
 
+/// A text clipped to `limit` encoded bytes, or nothing when it already fits.
+/// A cut text ends in the marker `fit` adds, and is the longest prefix of whole
+/// graphemes that fits with it. A record that a reply quotes uses this, since it
+/// is not part of a card.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let measure = fit.Measure(string.byte_size, fn(_) { 1 })
+/// assert fit.clip_words("short", measure, 10) == None
+/// ```
+pub fn clip_words(
+  text: String,
+  measure: Measure,
+  limit: Int,
+) -> Option(String) {
+  case clip_text(text, card.LineText, measure, limit) {
+    #(_, []) -> None
+    #(shown, [_, ..]) -> Some(shown)
+  }
+}
+
 /// Clips the texts of a card's content.
 fn clip_content(
   content: card.Content,
