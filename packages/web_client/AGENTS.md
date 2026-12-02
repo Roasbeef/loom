@@ -871,6 +871,24 @@ run with `make test-web_mermaid`; the parent lifecycle tests are
 `test/mermaid_test.gleam`; `scripts/web_mermaid_check.sh` drives the real
 seeded daemon's streaming, recovery, theme and frame-identity paths.
 
+## The transcript's columns
+
+Every row of the lane is a grid of three columns, written once as custom
+properties on `.transcript.lane` (`web_client.css`): the time gutter
+(`--tl-time`, 44px), a gap that holds the strand's dot (`--tl-dot`, 14px) and
+the body. The time and the dot sit on the first line's baseline whatever the
+row draws first (a label, a bubble's border, a tool line's box), so a time never
+rides above or below its row. A box (message bubble, fold or tool line, spawn
+and result line) keeps its border on the body's left edge; the words inside it,
+a reasoning row's chevron and a lifted row's caption start `--tl-inset` (12px,
+plus the border) further in, so a bubble's text, a tool line's chevron and the
+status word at the right of a tool line (`ok`, `failed`) end where the bubble's
+text ends. The reviewer band and the todo board in the dock use the stream's
+24px gutter (14px on a phone), and the composer's footer keeps a busy strand's
+hint on a line of its own where the form is under 860px, so Queue and Steer stay
+in one row against the right edge. The head is two lines at every width, the
+second beginning under the name with no separator before its first part.
+
 ## The Insights page's styles
 
 `web_client.css` ends with the `.insights-*` rules for `web_view/view/insights_view`.
