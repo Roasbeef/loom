@@ -5844,3 +5844,144 @@ words. `ticket_threads_test.publish_needs_one_confirm_click_test` and
 only after the confirm and only when listed, and an observer's page sends none.
 `ui_route_test.a_ticket_stop_and_retry_run_the_owner_check_before_the_actor_test`
 pins that a page that fails the owner check reaches no actor.
+
+## Addendum: the Insights pane's keys and menu (2026-12-01)
+
+**Status**: PROPOSED, in effect when the pull request that builds it merges. The
+owner accepted the rule on 2026-12-01 (owner question 5 of the Insights daemon
+plan: socket security for keys and a menu on every home).
+
+### The problem
+
+The Insights page (`view/insights_view`, protocol-change/135) marks a card from
+the keyboard and filters by session from a menu on a phone. Each needs an event
+the home's socket does not admit. No server-side handler takes a key today, and
+the one admitted `change` ignores the data of the event and is admitted for the
+owner's home beneath `home.table_path` alone. The page must also be drawn for a
+member's and an observer's home, because any reader keeps a mark of their own
+(135, section 8). So the page needs two event names read for the first time, at
+a place where no existing region is.
+
+### What was considered
+
+- **Admitting the events beneath `home.table_path`.** The page would draw in the
+  body of the centre, as every other pane does. Then every control the home draws
+  there, in every pane, would be a place a `keydown` or a `change` is admitted,
+  on every home. The rule would rest on the page never drawing a handler for
+  them elsewhere, and a test could not tell the page's region from the rest.
+  Rejected.
+- **Admitting the events for the whole home.** Rejected for the same reason, and
+  it admits them in the sidebar and the account panel.
+- **No keyboard.** The marks stay as three buttons per card. The design asks for
+  the keys, and a card of the Insights page is the one place where marking many
+  cards in a row is the work.
+- **A region of its own.** The page draws as the centre's fourth child, which no
+  other pane uses. The two hidden switch elements stay the last two children, so
+  no path that is admitted today moves. This is the decision.
+
+### The decision
+
+- **Where.** `home.insights_path`, `"0\t2\t3"`, is the centre's fourth child:
+  after the account panel (`signins_path`) and before the two hidden switch
+  elements. Only a home with `Start.insights` set draws anything there, and only
+  while the Insights page is the pane shown. The body at `table_path` is empty
+  then, so no control of another pane is beneath the path. Every other home and
+  every other pane draws an empty node at the path.
+- **What is admitted.** For a home with the capability, on every right it can
+  hold (the member's or observer's home, the owner's, and the owner's that may
+  open the admin page), the socket admits at a path beneath `insights_path` (the
+  separator included, so neither the region's own path nor a sibling that shares
+  its digits is):
+  - `click`, alone or in a batch, as it admits a click in the other regions;
+  - `keydown`, whose frame holds exactly `kind`, `path`, `name` and `event`, and
+    whose `event` holds exactly the seven properties the page asks the browser
+    for (`insights_view.key_fields`): `key` (a string of at most 32 bytes),
+    `shiftKey`, `ctrlKey`, `altKey`, `metaKey` and `repeat` (booleans), and
+    `target`, which holds exactly `tagName` (a string of at most 32 bytes);
+  - `change`, whose frame holds the same four members and whose `event` holds
+    exactly `target`, which holds exactly `value`, a string of at most 136 bytes
+    (`session/` and a session id of at most 128 characters).
+  
+  A frame with a member missing, extra or of another type, a value over its
+  bound, or any other event name at the path (`submit`, `input`, `focus`,
+  `keyup`) is dropped, whole, and so is a batch with one of them in it. A
+  batch carries at most one `keydown` and one `change`; a second of either drops
+  the batch. A person's key press and menu choice each make one event, and a
+  longer run in one frame is not a person.
+- **Nowhere else.** A home with no capability admits none of the three at the
+  path, whatever its rights. The session page's operator, observer and admin
+  sockets admit neither event anywhere. Everywhere outside `insights_path` the
+  home admits what it admitted before, and the owner's table `change` of the
+  ask's radios (the addendum of 2026-11-28) is unchanged.
+- **One value chooses the socket and the page.** `ui_socket.home_admission` picks
+  the check from the capabilities the page was handed, and `admit_home` gives the
+  same `Start.insights` to the component, so a home that draws the page and a
+  home whose socket admits its events cannot differ. No daemon builds the
+  capability in this change: it is `None` in every production home, so no
+  production home draws the page, has a handler at the path or admits an event
+  there. A later change that connects the daemon builds the capability and picks
+  the socket from it, and needs no new admission.
+- **What the handlers read.** `insights_view.key_decoder` can produce only a mark
+  on the card whose handler received the event, from `u`, `n` or `w` with no
+  modifier, no repeat and not typed into a field; every other key is dropped
+  before it reaches `update`. `menu_choice` accepts only the value of a choice the
+  page drew for the plan it holds, or nothing. Neither reads anything else.
+- **The host answers.** A mark is a `CardMarked` message and the daemon is asked
+  through the capability, once for each card at a time (`insights_host`: a second
+  press for a card with a save in flight changes nothing, and the page disables
+  that card's controls until the answer). A save ends with the daemon's reply,
+  the deadline of `insights_host.save_timeout_ms`, or a change of the row's
+  generation or lineage, and each ends it once.
+
+### What a forged frame can do
+
+A frame at a path where the page drew a handler can only ask for what the
+handler's own message says. A `keydown` carries no card: the handler closed over
+the card's key when the page was drawn, so the frame chooses among the cards that
+were drawn and nothing else. It can set or change that reader's own mark on one of
+them, with one of the three marks, and the same press from the keyboard does the
+same. A `change` can pick a filter the page drew, or nothing. A frame at a path
+with no handler is dropped by Lustre. No frame can name a session, a card, a view
+or a mark that the page did not draw, because none is read from it. A frame cannot
+mark for another reader: the daemon's closure judges the page's own principal when
+it runs, as every other closure the home is handed does.
+
+### What the socket already bounds, and what it does not
+
+A frame is at most 65,536 bytes for a home (`root.message_limit(Observer)`), a
+page is one of at most four that a principal holds for a session
+(`ending.max_pages`), and the page's session ends at its deadline. The socket
+applies no rate limit to frames, for any event, and this change adds none. A
+flood of admitted frames costs this reader's page one decode and at most one
+update and render each, and no one else's. The bounds that matter here are the
+new ones: the strict shape and the byte limits above, and one `keydown` and one
+`change` for a frame. Past those, a flood of presses at one card sends one save,
+because the host keeps one save for each card and the page ignores a press while
+it waits, and a press at another card sends one more. The daemon's own allowance
+for the mark's closure is part of the change that connects the daemon, and it is
+the place for a limit on how often one principal may save.
+
+### What it costs
+
+The first server-side handler for a key, and a region of the centre that no other
+pane may use. The test that pins the path is a layout test: it fails if the page
+moves, if a handler of any other kind comes to sit beneath the path, or if a
+`keydown` or a `change` is drawn anywhere else on the home. The batch rule is a
+second count in the decoder that is read by no other event. The strict shape of
+the key press is narrower than the page's own decoder, which accepts a missing or
+null flag, so a browser that omitted a flag would find its key dropped; every
+browser sends all seven properties for a `keydown`.
+
+### Verification
+
+`ui_socket_test` pins each admitted shape for the three home rights, the refusal
+of every event at a home without the capability, of the region's own path, a
+sibling and the other regions, of a missing, extra or mistyped member at every
+level, of a value one byte over each bound, of a repeated event in a batch, of
+every other event name at the path, and of the session page's three sockets.
+`insights_home_test` pins that the path is the centre's fourth child with the
+switch elements still last, that a home with no capability draws nothing there and
+ignores the page's messages, that every handler beneath the path is a click, a
+`keydown` or a `change`, that no `keydown` or `change` is drawn outside it on any
+pane, and that a mark reaches the capability once and is stored before the page is
+told the save is over.

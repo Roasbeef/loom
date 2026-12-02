@@ -632,7 +632,10 @@ keeps these rules, which `packages/web_client/CLAUDE.md` repeats:
   with `B` for the sidebar, with Alt too for the panel, and `Escape` for `All
   strands`, protocol-change/051, the addendum on the keyboard) and drops every
   key pressed inside the region of approval cards, whatever the key; no
-  intent decides, sends or focuses, and the server has no key handler. It
+  intent decides, sends or focuses, and the server has no key handler except
+  the Insights page's, which only a home with that capability admits, beneath
+  `home.insights_path` alone (protocol-change/051, the addendum on the
+  Insights pane). It
   never moves focus, and hears a click only on its own buttons and tabs and on a control
   whose own target carries a strand marker (the marker relay,
   protocol-change/051, the addendum of that name): it then presses the strand
