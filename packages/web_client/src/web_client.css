@@ -1584,7 +1584,7 @@
   .work-items{display:flex;flex-direction:column;gap:4px;padding:4px 0 6px 0;}
   .work.open{display:flex;flex-direction:column;gap:4px;}
   .step{min-width:0;}
-  .step.flat{padding:2px 0 2px 1.2em;color:var(--color-fg-quiet);font:13px/1.5 var(--font-sans);}
+  .step.flat{padding:2px 0 2px calc(var(--tl-inset,12px) + 1px + 1.2em);color:var(--color-fg-quiet);font:13px/1.5 var(--font-sans);}
   /* A tool call is one bordered line in the code face, as the final design
      draws it, with its outcome as a word at the right edge: `ok`, `failed` or
      `running`, in the colour of the outcome. The line is the call's host
@@ -1596,7 +1596,7 @@
   div.tool-line.flat{padding:4px var(--tl-inset,12px);border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);}
   :host(.tool-line) .expand-toggle{box-sizing:border-box;padding:4px var(--tl-inset,12px);border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg-quiet);font:inherit;}
   /* A reasoning row has no box; its chevron stands where a box's inner text starts. */
-  :host(.thought) .expand-toggle{padding-left:calc(var(--tl-inset,12px) + 1px);}
+  :host(.thought) .expand-toggle,:host(.memory) .expand-toggle{padding-left:calc(var(--tl-inset,12px) + 1px);}
   .tool-line .row-head{flex:1 1 auto;}
   .tool-line .row-head .mono,.tool-line .row-head .change{line-height:1.2;}
   .tool-line .row-head .glyph{display:none;}
@@ -2277,6 +2277,14 @@
   @container (max-width:860px){
     .composer-actions:has(button.queue) .hint{order:-1;flex:1 1 100%;}
   }
+  /* Where the hint stays beside the buttons, it is the one item that gives
+     way: it wraps inside its own width, so Queue and Steer are never pushed
+     onto a line of their own one at a time. */
+  @container (min-width:861px){
+    .composer-actions:has(button.queue){flex-wrap:nowrap;}
+    .composer-actions:has(button.queue) .hint{flex:1 1 0;min-width:0;}
+    .composer-actions:has(button.queue) button{flex:0 0 auto;}
+  }
   /* The attach element and the notice flow in the footer as its own
      children: their hosts draw no box, so the button, the chips and the
      notice are items of the footer row. The chips go first, on a row of
@@ -2907,7 +2915,10 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
     .chip-hit{grid-template-columns:minmax(0,1fr);padding:6px 12px;}
     .chip-hit .ring,.chip-hit .avatar,.chip-hit .chip-model:not([title]){display:none;}
     .chip-text{grid-template-columns:minmax(0,max-content) minmax(0,1fr);column-gap:10px;align-items:baseline;}
-    .chip-text .chip-status{justify-self:end;}
+    /* The status fills its column and is right-aligned in it, so every row's
+       label ends at one edge and a long one is cut with an ellipsis instead of
+       running left over the name. */
+    .chip-text .chip-status{justify-self:stretch;text-align:right;}
     .chip-text > .chip-seen{grid-column:1 / -1;}
     /* The head is one line, the dot and the name, the place, the state and the
        goal; the figures and the placement chips follow on a quiet line of their
