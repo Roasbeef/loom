@@ -280,7 +280,11 @@ fn length_over(items: List(a), bound: Int) -> Bool {
 }
 
 /// A text that must be within `limit` bytes.
-fn within(text: String, limit: Int, field: String) -> Result(String, Refusal) {
+pub fn within(
+  text: String,
+  limit: Int,
+  field: String,
+) -> Result(String, Refusal) {
   case insight.bytes(text) > limit {
     True -> Error(TooLong(field))
     False -> Ok(text)
@@ -402,7 +406,7 @@ fn says_of_json(value: JsonValue) -> Result(fact.Says, Refusal) {
 }
 
 /// An author as JSON.
-fn author_to_json(author: fact.Author) -> JsonValue {
+pub fn author_to_json(author: fact.Author) -> JsonValue {
   case author {
     fact.ByAgent -> json.Object([#("kind", json.String("agent"))])
     fact.BySubagent -> json.Object([#("kind", json.String("subagent"))])
@@ -424,7 +428,7 @@ fn author_to_json(author: fact.Author) -> JsonValue {
 }
 
 /// Reads an author.
-fn author_of_json(value: JsonValue) -> Result(fact.Author, Refusal) {
+pub fn author_of_json(value: JsonValue) -> Result(fact.Author, Refusal) {
   // An author is an object with a kind.
   case value {
     json.Object(fields) -> {
@@ -1158,12 +1162,12 @@ fn closing_of(
 // ---------------------------------------------------------------------------
 
 /// Parses a cell's text.
-fn parse(text: String) -> Result(JsonValue, Refusal) {
+pub fn parse(text: String) -> Result(JsonValue, Refusal) {
   json.parse(text) |> result.replace_error(Unreadable)
 }
 
 /// The fields of an object.
-fn object(value: JsonValue) -> Result(List(#(String, JsonValue)), Refusal) {
+pub fn object(value: JsonValue) -> Result(List(#(String, JsonValue)), Refusal) {
   case value {
     json.Object(fields) -> Ok(fields)
     _ -> Error(NotAnObject)
@@ -1171,7 +1175,9 @@ fn object(value: JsonValue) -> Result(List(#(String, JsonValue)), Refusal) {
 }
 
 /// The fields of an object whose version this build reads.
-fn versioned(value: JsonValue) -> Result(List(#(String, JsonValue)), Refusal) {
+pub fn versioned(
+  value: JsonValue,
+) -> Result(List(#(String, JsonValue)), Refusal) {
   use fields <- result.try(object(value))
   use found <- result.try(count_at(fields, "v"))
 
@@ -1183,7 +1189,7 @@ fn versioned(value: JsonValue) -> Result(List(#(String, JsonValue)), Refusal) {
 }
 
 /// A member that must be present.
-fn member(
+pub fn member(
   fields: List(#(String, JsonValue)),
   key: String,
 ) -> Result(JsonValue, Refusal) {
@@ -1191,7 +1197,7 @@ fn member(
 }
 
 /// A string member.
-fn text_at(
+pub fn text_at(
   fields: List(#(String, JsonValue)),
   key: String,
 ) -> Result(String, Refusal) {
@@ -1205,7 +1211,7 @@ fn text_at(
 }
 
 /// A non-negative integer member.
-fn count_at(
+pub fn count_at(
   fields: List(#(String, JsonValue)),
   key: String,
 ) -> Result(Int, Refusal) {
@@ -1220,7 +1226,7 @@ fn count_at(
 
 /// A time in Unix milliseconds. It may be negative, as a stored record's time
 /// can be, so that what `*_to_json` writes is always what `*_of_json` reads.
-fn time_at(
+pub fn time_at(
   fields: List(#(String, JsonValue)),
   key: String,
 ) -> Result(Int, Refusal) {
@@ -1247,7 +1253,7 @@ fn strings_at(
 }
 
 /// A list member read item by item.
-fn list_at(
+pub fn list_at(
   fields: List(#(String, JsonValue)),
   key: String,
   read: fn(JsonValue) -> Result(a, Refusal),
@@ -1262,7 +1268,7 @@ fn list_at(
 }
 
 /// A non-negative integer.
-fn int_of_json(value: JsonValue) -> Result(Int, Refusal) {
+pub fn int_of_json(value: JsonValue) -> Result(Int, Refusal) {
   case value {
     json.Int(n) if n >= 0 -> Ok(n)
     _ -> Error(Wrong("number"))
@@ -1270,7 +1276,7 @@ fn int_of_json(value: JsonValue) -> Result(Int, Refusal) {
 }
 
 /// A string member that may be null.
-fn optional_text_at(
+pub fn optional_text_at(
   fields: List(#(String, JsonValue)),
   key: String,
 ) -> Result(Option(String), Refusal) {
@@ -1287,7 +1293,7 @@ fn strings(items: List(String)) -> JsonValue {
 }
 
 /// An optional string as JSON.
-fn optional_text(text: Option(String)) -> JsonValue {
+pub fn optional_text(text: Option(String)) -> JsonValue {
   case text {
     Some(value) -> json.String(value)
     None -> json.Null
