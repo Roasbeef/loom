@@ -1947,3 +1947,174 @@ accepted eight:
 - The final names in the cards branch, which is being changed; the count of
   already-edited answers; open pull requests and unpushed branches for a second 135 or
   version 25.
+
+## Addendum, 2026-12-01: the shapes the Insights pages decode
+
+**Status**: PROPOSED 2026-12-01. It takes effect when this pull request
+merges. The owner accepted autonomous protocol changes for this work.
+**Affects**: the replies of `sessions.insights` and `sessions.insight_cards`
+(section 7): the `by` member of a card, the `left` member of a row and the
+list name `rows`, the `clipped` member of a card, and the table of kinds. All
+four are additive to what the sections above show. No catalogue table, cell or
+version changes, and no frozen type of spec Part 1 changes.
+**Builds on**: section 7 of this document. Its `cards` example shows `by` and
+`clipped` without saying what they hold, and its description of a
+`sessions.insight_cards` row says a row holds "for each group how many cards
+were left out and how many were open problems" without giving the shape.
+
+### Problem
+
+The web page (merged as #1440) and the desktop page (loom-desktop#27) were
+written before the daemon sends any of these shapes. Section 7 names the
+members but does not fix what they hold, so each page decoded a draft, and the
+drafts are the contract the two pages were built against. With a draft, a
+client cannot tell damage from a value it should accept, and the daemon has no
+text to build to when slice 3 writes it.
+
+One kind is in a worse position. `session_view/insight/card.gleam` defines
+`Settled` and gives it a word (`kind_words(Settled)` is "Settled"), but
+section 7's table of kinds does not list it. Both pages therefore draw a
+settled line as "Note", which the table reserves for a kind the client does
+not know.
+
+### What was considered
+
+For `by`, one alternative was a bare role word on the card, with a person's
+name found in a separate list. It was rejected because a card is drawn from
+one page of one reply, and a group of people needs the name, the principal and
+the number that tells two people of one name apart, none of which the page can
+get from anywhere else. A second alternative was to use the name as the
+identity of a person's group. It was rejected because two people can have one
+name, and a name must never decide whether a person is the reader.
+
+For `left`, the alternative was one count for the whole row. It was rejected
+because the page says how many cards were left out under the group that lost
+them, and in `people` a group is a person, so the count has to be per person.
+
+For `clipped`, the alternatives were one flag on the card, or one flag for each
+text. One flag does not say which text was cut, and a flag for each text adds
+eight members that are almost always false. A list of field names costs one
+member, is empty in the common case, and can name a new text without a change
+to the reply.
+
+For `settled`, the alternatives were to leave it unknown, so that the page
+draws "Note" and the line cannot be told from a line of a later kind, or to
+send it as one of the existing 19 kinds. The kind says that every fact the
+line cites has closed, which none of the 19 says, so the second would have
+sent a wrong word. A 20th kind is chosen, because the shared code already
+decides which lines are settled and the word "Settled" already exists.
+
+### Decision
+
+**1. `by` on a card.** A card's `by` says who wrote the quote under it. It is
+`null` or an object:
+
+```json
+{"from":"reader","role":"person","principal":"p-reader","name":"You","same":null}
+```
+
+| Member | Value |
+|---|---|
+| `from` | `reader` or `other`. Required. An unknown word is `other` |
+| `role` | `person`, `agent`, `subagent`, `tool`, `attachment` or `harness`. Required. An unknown word is drawn as "Another source" |
+| `principal` | an opaque text that tells people apart, or `null`. An empty text is no principal |
+| `name` | the name drawn for a person, or `null`. A name of only spaces is no name |
+| `same` | `{"number":N,"of":M}` when two or more people drawn under one name must be told apart ("1 of 2"), else `null` |
+
+A card is damaged when `by` is present, is not `null`, and is not an object
+with a text `from` and a text `role`. A `name`, `principal` or `same` that
+cannot be read is the same as `null`.
+
+Only `from: "reader"` is ever drawn as "you" or as the reader's group. A name
+or a role never is, and a person named "You" is drawn as "You (another
+person)". The principal is never drawn and is never an element key. A card
+whose `by` is `null` has the author "Another source".
+
+A card of group `people`, and an entry of `left` for that group, is put in a
+person's group by one rule. `from: "reader"` is the reader's group, "From your
+messages", whatever the name or the principal. Otherwise, when there is a
+principal, the group is the one for that principal. Otherwise (no principal,
+or `by` is `null`) it is the one group for every such person, "From another
+person's messages".
+
+**2. `left` on a row, and the name `rows`.** The reply of
+`sessions.insight_cards` is `{"rows":[ … ]}`, one row for each session held, in
+request order, as section 7 says. Each row has a member `left` that is a list,
+empty when nothing was left out. A row without the list is damaged. An entry
+is:
+
+```json
+{"group":"people","by":{"from":"other","role":"person","principal":"p-7","name":"Ana","same":null},"cards":3,"open":1}
+```
+
+| Member | Value |
+|---|---|
+| `group` | a group of section 7's table. An unknown word is "Other". Required |
+| `by` | `null`, or the object of rule 1. It names a person only when `group` is `people`. In every other group it is `null`, and a client ignores it if it is not |
+| `cards` | how many cards of that group (and that person) were left out. A whole number of at least 0 |
+| `open` | how many of them were open problems. A whole number of at least 0, never above `cards` |
+
+An open problem is what `card.pressing` calls `OpenProblem`: an open row, a
+blocker or caveat line, and any card of the waiting group. A gap is not one,
+and neither is a settled line (rule 4). An entry is damaged, and the row says
+so, when `group` is not a text, when `cards` or `open` is not a whole number of
+at least 0, when `open` is above `cards`, or when `by` is present and cannot be
+read under rule 1. A client adds up the entries that name one group and one
+person. The daemon sends at most one entry for each group that lost cards, and
+for each person in `people`.
+
+The page says "3 cards were left out, 1 of them an open problem." (or "2 of
+them open problems."), "3 cards were left out." when none was open, "1 card was
+left out." for one card, and "1 card was left out, and it is an open problem."
+for one open card. A group that has an entry but no card to draw is still
+drawn, so that the sentence has a place.
+
+**3. `clipped` on a card.** `clipped` is the list of names of the card's texts
+that were cut to 1,600 bytes (section 6): `line_text`, `open_text`,
+`open_why`, `quote_text`, `claim_text`, `proposal_text`, `question_text` or
+`answer_text`. It is `[]` when nothing was cut. A name that is not in this list
+still means a text was cut, and is treated like any name but `quote_text`. A
+`clipped` that is missing or is not a list means nothing was cut, and an item
+of the list that is not a text is skipped.
+
+For each card the page says, at most once each and in this order, "The quote
+was cut short." when `quote_text` is in the list and "The text was cut short."
+when any other name is. (The `clipped` of a record that `insights.source`
+returns is a different member. It is `no` or another word, and the page says
+"This record was cut short." for any word but `no`.)
+
+**4. The kind `settled`.** Section 7's table of kinds lists 19 words. This
+addendum adds a 20th, `settled`, which is none of the 19. The complete list is
+`status decision result change milestone blocker caveat event progress asked
+chose approved limited ruled_out corrected answered gap count waiting settled`.
+A card of this kind is a line of the brief's section "Open or untested" whose
+cited facts have all closed since the line was written (`card.line_kind`: a
+blocker when a cited fact is an open blocker, a caveat when another cited fact
+is open, and settled when none is open). The line stays visible. Its group is
+`results`, its `source` is `brief`, and its word is "Settled"
+(`card.kind_words`). It is not an open problem and counts as none, so it is not
+in the `open` of an entry of `left`. It is not in the `open_rows` of a head
+either, because that count is of the stored entries of kinds `o` and `w`, and a
+settled line is stored as `l`. When its `age` is `before`, it goes in the fold
+with the other cards that are not open problems.
+
+The word "Note" remains, and means only a kind that is not one of these 20.
+The row of the table in section 7 is read with `settled` added to its values.
+
+### What it costs
+
+The pages decode these shapes today as drafts, so the daemon and the pages
+agree only when slice 3 sends exactly this text. Three differences between
+today's code and this addendum are not fixed by it, and each needs a code
+change of its own. The web page's table of kinds maps `settled` to "Note", and
+`insights_damage_test` pins that. The desktop page's `readBy` does not treat an
+object without a `from` or a `role` as damage, where the web page does. And the
+desktop page keeps an empty `principal`, where the web page treats it as none.
+
+A client written from section 7 alone draws a settled line as "Note", and it
+does not read `by` or `left` at all. That is the reason this addendum is
+accepted before slice 3 sends the first card. `by` adds a name and a principal
+to a card, and the size proof in section 7 does not count them. This addendum
+sets no limit on either, so the proof has to be redone when slice 3 sets one.
+The 20th kind adds one word to every client's table. A client that does not
+have it draws "Note", which is wrong but harmless.
