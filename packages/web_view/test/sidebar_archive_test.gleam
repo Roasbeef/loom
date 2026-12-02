@@ -118,6 +118,7 @@ fn home_start(manage: Option(Ask)) -> home.Start {
     passkeys: None,
     visiting: None,
     orchestrators: None,
+    insights: None,
     executors: [],
     pools: [],
     machine: "box",

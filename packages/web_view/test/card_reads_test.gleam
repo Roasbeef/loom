@@ -128,6 +128,7 @@ fn start(clock: Subject(Int), calls: Calls, count: Int) -> home.Start {
     passkeys: None,
     visiting: None,
     orchestrators: None,
+    insights: None,
     executors: [],
     pools: [],
     machine: "box",

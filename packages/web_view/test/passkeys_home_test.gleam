@@ -107,6 +107,7 @@ fn start(held: Option(home.Passkeys)) -> home.Start {
     passkeys: held,
     visiting: None,
     orchestrators: None,
+    insights: None,
     executors: [],
     pools: [],
     machine: "box",

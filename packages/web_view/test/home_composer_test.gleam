@@ -138,6 +138,7 @@ fn owner(asked: Asked) -> home.Start {
     passkeys: None,
     visiting: None,
     orchestrators: None,
+    insights: None,
     executors: ["exec", "gpu"],
     pools: ["linux"],
     machine: "laptop",
