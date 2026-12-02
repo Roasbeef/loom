@@ -1,9 +1,10 @@
 //// The live rail's actions on a session's own page (protocol-change/051, the
-//// addendum "the live rail's actions"): "Retry the last step" on a stuck
-//// strand's card, and "File issue" and "Dismiss" on a find's card. An
-//// operator's page draws them and its presses send the daemon what the home's
-//// threads send. A page that may not act draws no button, and a message that
-//// reaches it sends nothing.
+//// addendum "the live rail's actions"): "Retry the last step" and "Dismiss" on
+//// a stuck strand's card. An operator's page draws them and its presses send
+//// the daemon what the home's threads send. A page that may not act draws no
+//// button, and a message that reaches it sends nothing. The rail no longer
+//// draws a find's card, so a find has no "File issue" or "Dismiss" there; the
+//// tests that pin the absence say so.
 
 import core/attention
 import core/clock
@@ -219,27 +220,30 @@ fn paths(handlers: List(String), event: String) -> List(String) {
   })
 }
 
-// An operator's page draws the three buttons in the rail, and the same three
-// in the phone's sheet.
-pub fn an_operators_rail_draws_retry_file_issue_and_dismiss_test() {
+// An operator's page draws the stuck strand's two buttons in the rail, and the
+// same two in the phone's sheet. The feed row also holds a find, which the rail
+// no longer draws, so its "File issue" and "Dismiss" are not on the page.
+pub fn an_operators_rail_draws_retry_and_dismiss_test() {
   let html = drawn(opened(start(process.new_subject(), True, Promptly)))
 
   assert count(html, "Retry the last step") == 2
-  assert count(html, "File issue") == 2
-  assert count(html, "Dismiss") == 4
+  assert count(html, "File issue") == 0
+  assert count(html, "Dismiss") == 2
+  assert !string.contains(html, "No backoff in retry.")
 }
 
 // The buttons are at the exact paths the socket's tests pin, and they are the
-// only handlers the rail gains: the find's insight press stays where it was.
+// only handlers the rail has: the find's insight press and its two close
+// buttons were at `rail_click` and `rail_close`, and no handler is there now.
 pub fn the_buttons_are_at_their_exact_paths_test() {
   let model = opened(start(process.new_subject(), True, Promptly))
   let clicks = paths(rail_handlers(operator_page.view(model)), "click")
 
-  assert list.length(clicks) == 5
-  assert list.count(clicks, component.rail_click) == 1
+  assert list.length(clicks) == 2
+  assert list.count(clicks, component.rail_click) == 0
   assert list.count(clicks, component.rail_retry) == 1
   assert list.count(clicks, component.rail_dismiss) == 1
-  assert list.count(clicks, component.rail_close) == 2
+  assert list.count(clicks, component.rail_close) == 0
 
   // No path is two things, so a socket that admitted one shape would not have
   // admitted another by accident.
@@ -376,7 +380,7 @@ pub fn only_one_action_is_out_at_a_time_test() {
 
   assert received(acted) == []
   assert count(drawn(other), "Retry the last step") == 0
-  assert count(drawn(other), "File issue") == 2
+  assert count(drawn(other), "File issue") == 0
 }
 
 // A page that may not act draws no button and sends nothing for a message that
@@ -391,9 +395,10 @@ pub fn a_page_that_may_not_act_draws_no_button_and_sends_nothing_test() {
   assert !string.contains(html, "Dismiss")
   assert !string.contains(html, "lift-acts")
 
+  // The rail has no handler at all: the find's insight press was the one it
+  // had, and is gone.
   let clicks = paths(rail_handlers(operator_page.view(model)), "click")
-  assert list.length(clicks) == 1
-  assert list.all(clicks, component.rail_click)
+  assert clicks == []
 
   let _ = second(model, component.RailRetried(strand))
   let _ =
@@ -402,24 +407,24 @@ pub fn a_page_that_may_not_act_draws_no_button_and_sends_nothing_test() {
 }
 
 // The observer's own view is the page without the capability, so its tree has
-// the one handler the rail always had.
-pub fn an_observers_view_has_only_the_insight_press_test() {
+// no handler beneath the rail: the insight press it once had is gone.
+pub fn an_observers_view_has_no_rail_handler_test() {
   let model = opened(start(process.new_subject(), False, Promptly))
   let html = element.to_string(component.view(model))
   let clicks = paths(rail_handlers(component.view(model)), "click")
 
   assert !string.contains(html, "Retry the last step")
   assert !string.contains(html, "File issue")
-  assert list.all(clicks, component.rail_click)
+  assert clicks == []
 }
 
-// The two buttons of a find's card are drawn after the card's own button, as
-// its last child, so the insight's press keeps the place it had.
+// The buttons of a stuck strand's card are drawn after the card's own button,
+// as its last child, so the jump keeps the place it had.
 pub fn the_actions_follow_the_cards_button_test() {
   let html = drawn(opened(start(process.new_subject(), True, Promptly)))
-  let assert Ok(#(_, card)) = string.split_once(html, "lift-find")
+  let assert Ok(#(_, card)) = string.split_once(html, "lift-stuck")
   let assert Ok(#(press, _)) = string.split_once(card, "lift-acts")
 
   assert string.contains(press, "lift-press")
-  assert !string.contains(press, "File issue")
+  assert !string.contains(press, "Retry the last step")
 }

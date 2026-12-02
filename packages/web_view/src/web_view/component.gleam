@@ -447,15 +447,13 @@ pub const evolution_path = "0\t3\t6"
 /// The Lustre event path of the live rail, "Lifted from this session": the
 /// Strands pane's fifth and last child, after the title, the strip, the strand
 /// detail and the advisor's commentary (`view/panel`), so that placing it
-/// there moved no path the socket admits. Most handlers beneath it are one
-/// insight's press, which asks the page to draw that insight folded, or whole
-/// again when it is already folded (`RailOpened`). That reads nothing and sends no command, so an observer's
-/// socket admits a `click` at exactly `rail_click`'s shape and nowhere else
-/// beneath the rail (`client/daemon/ui_socket.observer_accepts`,
-/// protocol-change/051, the addendum on the live rail). The others are an ask's
-/// form and the buttons of a stuck strand's or a find's card (`rail_submit`,
-/// `rail_retry` and `rail_close`), which send, and which only an operator's page
-/// draws and only an operator's or an owner's socket admits. The jump to a
+/// there moved no path the socket admits. The handlers beneath it are an
+/// ask's form and the buttons of a stuck strand's card (`rail_submit` and
+/// `rail_retry`), which send, and which only an operator's page draws and only
+/// an operator's or an owner's socket admits. The rail once drew a group of
+/// insights whose press folded them (`rail_click`) and whose finds had buttons
+/// (`rail_close`); that group is gone, and the two predicates stay only
+/// because `client/daemon/ui_socket` still names them. The jump to a
 /// transcript row is the browser's and fires no event. `lifted_test` fails if
 /// the view moves the rail.
 pub const rail_path = "0\t3\t0\t4"
@@ -1197,15 +1195,6 @@ type View(socket) {
     /// reads the whole text from the entry its block holds. A strand the
     /// reader leaves forgets them.
     said: List(String),
-    /// The keys of the rail's insights the reader has opened, the most
-    /// recently opened first and at most `open_insights`. An insight is drawn
-    /// whole until its key is here and folded to one line while it is, and a
-    /// press on a folded insight removes the key, for the life
-    /// of the strand on screen: a strand the reader leaves forgets them, as it
-    /// forgets `said`, because the keys name rows of that strand's lane. The
-    /// keys are `attention.Lifted.key` values, which are daemon identities;
-    /// nothing is stored in the browser.
-    opened: List(String),
     /// The `paging` of each strand the reader left, keyed by strand name,
     /// for the life of the page. `focus` parks the departing strand's here
     /// and restores the arriving strand's, so a strand whose older rows the
@@ -1494,15 +1483,6 @@ pub type Msg(socket) {
   /// messages).
   MessageToggled(key: String)
 
-  /// An insight on the live rail was pressed: draw it folded, or whole again
-  /// when it is already folded. The
-  /// insight is named by the key the view drew into the handler, never by
-  /// anything the browser sent, and a key that names no insight the rail holds
-  /// changes nothing. It changes only what this page draws and sends no
-  /// command, so an observer's page may carry it (protocol-change/051, the
-  /// addendum on the live rail). The jump to the row is the browser's alone.
-  RailOpened(key: String)
-
   /// The daemon's answer to the read of this session's feed row.
   RailRead(read: Result(attention_feed.Row, String))
 
@@ -1681,7 +1661,6 @@ pub fn new(start: Start(socket)) -> Model(socket) {
       notes: notes.new(),
       folds: [],
       said: [],
-      opened: [],
       parked_paging: dict.new(),
       strand_keys: dict.from_list([#(shared.active_strand, 1)]),
       earlier: Reached,
@@ -2004,8 +1983,6 @@ pub fn update(
     FoldToggled(fold:) -> folded_at(model, fold, at)
 
     MessageToggled(key:) -> #(messaged(model, key), effect.none())
-
-    RailOpened(key:) -> #(rail_opened(model, key), effect.none())
 
     // The feed row replaces the last one whole, so an answered ask leaves the
     // rail at the next read. The asks the page has no full record of are read.
@@ -7088,7 +7065,6 @@ fn focus_strand_at(
             floor: Unheld,
             folds: [],
             said: [],
-            opened: [],
             parked_paging: dict.delete(remembered, strand),
             refusal: None,
             outcome: "",
@@ -7473,10 +7449,6 @@ pub fn expanded(model: Model(socket)) -> List(String) {
   model.view.said
 }
 
-/// How many opened insights the page remembers. Each is a key the page drew,
-/// and the oldest-opened is forgotten first, which draws it whole again.
-pub const open_insights = 64
-
 /// The rows the live rail lifts from the page: the pending approvals first,
 /// then the lane's failures, results and peer messages newest first
 /// (`session_view/attention`). It reads the pieces the lane draws, so the rail
@@ -7589,33 +7561,27 @@ fn placement_time(model: Model(socket)) -> fn(String) -> Option(Int) {
   }
 }
 
-/// The rail's drawing inputs: what was lifted, which insights the reader has
-/// opened, the strand on screen, and how to name a session. `open` is the
-/// rail's handler for an insight, or `None` for the sheet, whose rows
-/// send nothing.
+/// The rail's drawing inputs: what was lifted, the strand on screen, and how
+/// to name a session.
 fn lifted_rail(
   model: Model(socket),
   lift: lifted_view.Lift,
-  open: option.Option(fn(String) -> message),
   observed: fn(Msg(socket)) -> message,
 ) -> lifted_view.Rail(message) {
   lifted_view.Rail(
     items: lift.items,
-    opened: model.view.opened,
     strand: model.shared.active_strand,
     dock: lift.dock,
     names: fn(id) { session_name(model, id) },
-    open:,
     under: fn(key) { rail_form(model, key, observed) },
     offer: fn(row) { rail_offer(model, row, observed) },
     status: model.view.watching.words,
   )
 }
 
-/// The live rail for the Strands pane: the rows `lift` holds, grouped as
-/// "Needs you" and "Insights", or nothing when there are none. An unopened
-/// insight's press is `RailOpened` wrapped by `observed`; the jump to its row
-/// is the browser's.
+/// The live rail for the Strands pane: the pinned rows `lift` holds, as the
+/// "Needs you" group, or nothing when there are none. The jump to a row is the
+/// browser's.
 ///
 /// ## Examples
 ///
@@ -7627,12 +7593,7 @@ pub fn rail(
   lift: lifted_view.Lift,
   observed: fn(Msg(socket)) -> message,
 ) -> Element(message) {
-  lifted_view.view(lifted_rail(
-    model,
-    lift,
-    Some(fn(key) { observed(RailOpened(key)) }),
-    observed,
-  ))
+  lifted_view.view(lifted_rail(model, lift, observed))
 }
 
 /// The phone's bar and sheet for the same rows, drawn last in the centre
@@ -7649,7 +7610,7 @@ pub fn sheet(
   lift: lifted_view.Lift,
   observed: fn(Msg(socket)) -> message,
 ) -> Element(message) {
-  lifted_view.sheet(lifted_rail(model, lift, None, observed))
+  lifted_view.sheet(lifted_rail(model, lift, observed))
 }
 
 /// The cards of the asks waiting on the owner, one for each open owner-routed
@@ -8340,33 +8301,6 @@ pub fn rail_submit(path: String) -> Bool {
   }
 }
 
-/// Toggles an insight between whole and folded: a first press adds the key to
-/// the opened set, which draws the insight folded, and a second press removes
-/// it, which draws the insight whole again. A key that names no insight the rail
-/// holds and a press on a page that is not following a session change nothing,
-/// as with a fold.
-fn rail_opened(model: Model(socket), key: String) -> Model(socket) {
-  let known =
-    lifted(model)
-    |> attention.insights
-    |> list.any(fn(row) { row.key == key })
-
-  // Only a followed session and a current insight change the set, and which way
-  // it changes is whether the key is already in it.
-  case model.view.status, known {
-    Connected, True -> {
-      // A key in the set is taken out, and one not in it is put first.
-      let opened = case list.contains(model.view.opened, key) {
-        True -> list.filter(model.view.opened, fn(each) { each != key })
-        False -> list.take([key, ..model.view.opened], open_insights)
-      }
-
-      Model(..model, view: View(..model.view, opened:))
-    }
-    Connected, False | Connecting, _ | Ended(_), _ -> model
-  }
-}
-
 /// Whether a Lustre event path is the button after a shortened message. The
 /// lane's rows are keyed, so a path names the lane's list (the second child of
 /// `<loom-follow>`, which is the lane's second child of the centre column), the
@@ -8396,17 +8330,12 @@ pub fn message_click(path: String) -> Bool {
   }
 }
 
-/// Whether a Lustre event path is an insight's press on the live rail. The
-/// rail is a section whose second child holds the groups, the "Insights" group
-/// is the groups' second child, its list is that section's second child, and
-/// each insight is one item of the list holding one button, so a press is at
-/// `rail_path`, then `1\t1\t1`, then the item's position, then `0`. The
-/// "Needs you" group draws no handler, and nothing else in the rail does, so no
-/// other path is a press. An observer's socket admits a `click` at exactly this
-/// shape and nowhere else beneath the rail
-/// (`client/daemon/ui_socket.observer_accepts`, protocol-change/051, the
-/// addendum on the live rail). `lifted_test` fails if the view moves the
-/// button, so the predicate and the view cannot drift apart.
+/// Whether a Lustre event path is where an insight's press used to be on the
+/// live rail. The rail no longer draws the "Insights" group, so no element is
+/// at this path and no handler is registered there. The predicate stays
+/// because `client/daemon/ui_socket.observer_accepts` still names it, and an
+/// observer's socket admits a `click` at exactly this shape. It admits an
+/// event the page can no longer produce, which a page cannot make use of.
 ///
 /// ## Examples
 ///
@@ -8473,13 +8402,12 @@ pub fn rail_dismiss(path: String) -> Bool {
   }
 }
 
-/// Whether a Lustre event path is a button that closes a find in the live rail:
-/// "File issue", the actions' first button, or "Dismiss", their second. A find
-/// is an insight, so its card is an item of the "Insights" group (the groups'
-/// second child), whose list is that group's second child, and the actions are
-/// the item's third child, so a click is at `rail_path`, then `1\t1\t1`, then
-/// the item's position, then `2`, then the button's place. The socket
-/// admissions are those of `rail_retry`.
+/// Whether a Lustre event path is where a button that closes a find used to be
+/// in the live rail: "File issue", the actions' first button, or "Dismiss",
+/// their second. A find is not a pinned row, so the rail no longer draws its
+/// card, and no element is at this path. The predicate stays because
+/// `client/daemon/ui_socket` still names it. The socket admissions are those of
+/// `rail_retry`.
 ///
 /// ## Examples
 ///

@@ -117,10 +117,11 @@ pub fn every_pane_is_drawn_in_a_fixed_order_on_both_pages_test() {
   // Notes is appended after the existing children on both pages, and the
   // Evolution pane after Notes on the operator's alone.
   assert in_order(panel_of(operator(quiet())), ["pane-notes", "pane-evolution"])
-  // The live rail adds a section and the one group it holds (the fixture
-  // lifts a peer message and a child's result, and no approval).
-  assert count(panel_of(operator(quiet())), "<section") == 9
-  assert count(panel_of(observer(quiet())), "<section") == 7
+  // The live rail draws only pinned rows, and the fixture lifts a peer
+  // message and a child's result, and no approval, so the rail draws no
+  // section here: it adds the section and its group only when a row is pinned.
+  assert count(panel_of(operator(quiet())), "<section") == 7
+  assert count(panel_of(observer(quiet())), "<section") == 5
   assert !string.contains(panel_of(observer(quiet())), "pane-evolution")
 }
 

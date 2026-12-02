@@ -7,14 +7,17 @@
 //// sends nothing to it: the rail is a second view of rows the transcript
 //// already shows, with a way to get from each one to its place in the stream.
 ////
-//// ## Two groups
+//// ## One group
 ////
 //// "Needs you" holds the pinned rows: an approval that has no decision yet, an
-//// open ask and a stuck strand. "Insights" holds the rest. Each group's title
-//// carries its count and a fixed gloss (`pinned until answered`, `fold once
-//// read`), and a note at the foot says how the rows are held. An empty group
-//// draws nothing, and a rail with no rows draws nothing at all, so a quiet
-//// session has no rail.
+//// open ask and a stuck strand. Its title carries its count and a fixed gloss
+//// (`pinned until answered`), and a note at the foot says how the rows are
+//// held. The rows the attention reading lifts that are not pinned (finds,
+//// failed calls and turns, sub-agent results and peer messages) are not drawn
+//// here: the reader cannot answer them, so a list of them only crowds the
+//// rail. They stay in `Item`s, because the stream tags its own rows from the
+//// same reading (`lane.Marks`). A rail with no pinned row draws nothing, so a
+//// quiet session has no rail.
 ////
 //// A row is a card: a chip with the kind's word, the strand or tool it came
 //// from, and a link to its place in the stream on the first line, then the
@@ -24,8 +27,7 @@
 //// approval's `raised_at`, an ask's or find's `created_at`, a stuck strand's
 //// `failed_at`. A row whose record carries none says the strand alone.
 ////
-//// A pinned row never folds, and its own button carries no handler. An approval is
-//// decided in the dock, above the composer, under the rules of
+//// A pinned row's own button carries no handler. An approval is decided in the dock, above the composer, under the rules of
 //// protocol-change/051 (Deny first, arming, no autofocus), and a second
 //// control here would be a second place those rules had to hold. The row says
 //// where the card is ("Decide in the dock ↓") and its press scrolls the dock
@@ -33,21 +35,13 @@
 //// there is no dock and no deciding, so the row says that the operator
 //// decides, and carries no jump.
 ////
-//// An insight is drawn whole until the reader presses it, and folded to one
-//// line afterwards. A second press draws it whole again, so a folded insight
-//// can be read once more. The opened keys are the server model's
-//// (`component.RailOpened`), which a press adds the key to or removes it from;
-//// nothing is stored in the browser and nothing records what the reader has
-//// seen. Every insight's press is a handler at the same path, whether the
-//// insight is whole or folded, and it asks the server to toggle a key the
-//// server drew into the handler.
-////
 //// ## Actions
 ////
 //// A page that may act on the session's records draws buttons under a card's
 //// own button, as the card's last child (protocol-change/051, the addendum on
 //// the live rail's actions). A stuck strand's card offers "Retry the last
-//// step", and a find's card offers "File issue" and "Dismiss". The buttons are
+//// step" and "Dismiss". A find's "File issue" and "Dismiss" are no longer
+//// drawn, since a find is not a pinned row. The buttons are
 //// not inside the card's button, since a button cannot hold a button, and the
 //// card's button and the ask's form keep the child positions the socket
 //// admits presses at. What a button sends is the page's choice (`Offer`): this
@@ -67,11 +61,10 @@
 ////
 //// Below 980px the strip is a row of cards, and there is no room for a rail
 //// in it. The stylesheet hides the rail there, and `sheet` draws a bar above
-//// the dock, "N need you · M insights" with "Lifted ▴" at its right, that
-//// opens the same rows as a sheet that rises from the bar over the transcript. It is a native `<details>`, so opening it costs
-//// the server nothing, and the sheet's rows carry no handler: it shows
-//// insights as the page's opened set says, and a jump closes it
-//// (`web_client/follow`).
+//// the dock, "N need you" with "Lifted ▴" at its right, that opens the same
+//// rows as a sheet that rises from the bar over the transcript. It is a native
+//// `<details>`, so opening it costs the server nothing, and the sheet's rows
+//// carry no handler. A jump closes it (`web_client/follow`).
 
 import core/entry
 import core/message
@@ -156,8 +149,6 @@ pub type Rail(message) {
   Rail(
     /// The rows, in the order `attention.lift` gave them.
     items: List(Item),
-    /// The keys of the insights the reader has opened.
-    opened: List(String),
     /// The strand on screen, named on a row that belongs to it.
     strand: String,
     /// Whether an approval is decided on this page.
@@ -165,10 +156,6 @@ pub type Rail(message) {
     /// The catalogue's name for a listed session, given its identity, or
     /// `None` for one the page does not list.
     names: fn(String) -> Option(String),
-    /// The message a press on an insight sends, given its key: it folds a
-    /// whole insight and unfolds a folded one. It is `None` for the sheet,
-    /// whose rows are not handlers.
-    open: Option(fn(String) -> message),
     /// What the page draws under a row, given its key: an open ask's form on a
     /// page that may answer, and nothing for every other row. The sheet draws
     /// the same, so the phone answers as the rail does.
@@ -506,15 +493,15 @@ pub fn piece_key(piece: turns.Piece) -> String {
   }
 }
 
-/// The rail for the Strands pane, or nothing when no row was lifted.
+/// The rail for the Strands pane, or nothing when no pinned row was lifted.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // lifted.view(lifted.Rail([], [], "main", lifted.InDock, None))
+/// // lifted.view(rail)
 /// ```
 pub fn view(rail: Rail(message)) -> Element(message) {
-  case rail.items, rail.status {
+  case pinned(rail.items), rail.status {
     [], "" -> element.none()
     [], status ->
       html.section(
@@ -561,15 +548,15 @@ fn answered(status: String) -> Element(message) {
 }
 
 /// The bar above the dock and the sheet it opens, for a phone, or nothing when
-/// no row was lifted. The stylesheet draws it only below 980px.
+/// no pinned row was lifted. The stylesheet draws it only below 980px.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // lifted.sheet(lifted.Rail([], [], "main", lifted.InDock, None))
+/// // lifted.sheet(rail)
 /// ```
 pub fn sheet(rail: Rail(message)) -> Element(message) {
-  case rail.items {
+  case pinned(rail.items) {
     [] -> element.none()
     items ->
       html.details(
@@ -577,99 +564,73 @@ pub fn sheet(rail: Rail(message)) -> Element(message) {
         [
           html.summary([attribute.class("lift-bar")], bar(items)),
           html.div([attribute.class("lift-sheet-body")], [
-            groups(Rail(..rail, open: None), items),
+            groups(rail, items),
           ]),
         ],
       )
   }
 }
 
-/// The words on the sheet's bar: how many rows need the owner and how many
-/// are insights, each part left out when it is zero, and an arrow that says the
-/// bar opens upward.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert lifted.count_words(2, 1) == "2 need you · 1 insight"
-/// assert lifted.count_words(0, 3) == "3 insights"
-/// ```
-pub fn count_words(needing: Int, insights: Int) -> String {
-  let need = plural(needing, "1 needs you", " need you")
-  let known = plural(insights, "1 insight", " insights")
-
-  string.join(list.append(need, known), " · ")
-}
-
-/// A count's words, or none for zero: the whole phrase for one, and the
-/// number joined to the plural phrase for any other count.
-fn plural(count: Int, one: String, many: String) -> List(String) {
-  // A zero part is left out of the bar rather than said.
-  case count {
-    0 -> []
-    1 -> [one]
-    n -> [int.to_string(n) <> many]
-  }
-}
-
-/// The sheet bar's children: the count of rows that need the owner, set apart
-/// so the stylesheet can colour it, the count of insights after it, and the
-/// word and arrow at the right that say the bar opens upward. Each count is
-/// left out when it is zero, as `count_words` leaves it. Two more children, the
-/// title and "Close ▾", are the bar's face once the sheet is open.
-fn bar(items: List(Item)) -> List(Element(message)) {
-  let #(pinned, rest) = split(items)
-  let need = plural(list.length(pinned), "1 needs you", " need you")
-  let known = plural(list.length(rest), "1 insight", " insights")
-
-  list.flatten([
-    list.map(need, fn(words) {
-      html.span([attribute.class("lift-bar-need")], [html.text(words)])
-    }),
-    list.map(known, fn(words) {
-      html.span([attribute.class("lift-bar-count")], [
-        html.text(case need {
-          [] -> words
-          [_, ..] -> "· " <> words
-        }),
-      ])
-    }),
-    [
-      html.span([attribute.class("lift-bar-more")], [html.text("Lifted ▴")]),
-
-      // The open face: while the sheet is open the bar is its header, and the
-      // stylesheet swaps these two in for the counts and "Lifted ▴".
-      html.span([attribute.class("lift-bar-title")], [
-        html.text("Lifted from this session"),
-      ]),
-      html.span([attribute.class("lift-bar-close")], [html.text("Close ▾")]),
-    ],
-  ])
-}
-
-/// The rows that need the owner, and the rest, each in their given order.
-fn split(items: List(Item)) -> #(List(Item), List(Item)) {
-  list.partition(items, fn(item) {
+/// The rows that need the owner, in their given order. The rail draws no
+/// other row.
+fn pinned(items: List(Item)) -> List(Item) {
+  list.filter(items, fn(item) {
     item.lifted.hold == attention.PinnedUntilAnswered
   })
 }
 
-/// The two groups, each drawn only when it holds a row, and the closing note
-/// that says how the rows are held.
-fn groups(rail: Rail(message), items: List(Item)) -> Element(message) {
-  let #(pinned, rest) = split(items)
+/// The words on the sheet's bar: how many rows need the owner, or nothing
+/// when none does.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert lifted.count_words(2) == "2 need you"
+/// assert lifted.count_words(1) == "1 needs you"
+/// assert lifted.count_words(0) == ""
+/// ```
+pub fn count_words(needing: Int) -> String {
+  // A zero count is left out of the bar rather than said.
+  case needing {
+    0 -> ""
+    1 -> "1 needs you"
+    n -> int.to_string(n) <> " need you"
+  }
+}
 
+/// The sheet bar's children: the count of rows that need the owner, set apart
+/// so the stylesheet can colour it, and the word and arrow at the right that
+/// say the bar opens upward. Two more children, the title and "Close ▾", are
+/// the bar's face once the sheet is open.
+fn bar(items: List(Item)) -> List(Element(message)) {
+  [
+    html.span([attribute.class("lift-bar-need")], [
+      html.text(count_words(list.length(items))),
+    ]),
+    html.span([attribute.class("lift-bar-more")], [html.text("Lifted ▴")]),
+
+    // The open face: while the sheet is open the bar is its header, and the
+    // stylesheet swaps these two in for the count and "Lifted ▴".
+    html.span([attribute.class("lift-bar-title")], [
+      html.text("Lifted from this session"),
+    ]),
+    html.span([attribute.class("lift-bar-close")], [html.text("Close ▾")]),
+  ]
+}
+
+/// The one group, drawn only when it holds a row, and the closing note that
+/// says how the rows are held. `items` are the pinned rows.
+fn groups(rail: Rail(message), items: List(Item)) -> Element(message) {
   html.div([attribute.class("lift-groups")], [
-    group("Needs you", "pinned until answered", "lift-needs", pinned, rail),
-    group("Insights", "fold once read", "lift-insights", rest, rail),
+    group("Needs you", "pinned until answered", "lift-needs", items, rail),
     note(items, rail.dock),
   ])
 }
 
-/// The note at the foot of the rail: what stays pinned and what folds. It
-/// says only what the page does for every row, and on a page with an approval
-/// in the rail it adds where that approval is decided. It is the groups'
-/// last sibling, so no group's position moves. A rail with no rows has none.
+/// The note at the foot of the rail: what stays pinned. On a page with an
+/// approval in the rail it adds where that approval is decided. It is the
+/// group's last sibling, so the group's position does not move. A rail with
+/// no rows has none.
 fn note(items: List(Item), dock: Dock) -> Element(message) {
   let approving =
     list.any(items, fn(item) {
@@ -685,21 +646,14 @@ fn note(items: List(Item), dock: Dock) -> Element(message) {
       }
     })
 
-  // Each rule is said only when a row it governs is in the rail, so a rail of
-  // finds does not promise that something stays pinned.
-  let #(pinned, rest) = split(items)
+  // The pinned rule is said only when a row is in the rail, and the approval
+  // rule only on a page that has the dock the approval is decided in.
   let rules =
     list.flatten([
-      case pinned {
+      case items {
         [] -> []
         [_, ..] -> [
           "Asks, approvals and stuck strands stay pinned here until they are answered.",
-        ]
-      },
-      case rest {
-        [] -> []
-        [_, ..] -> [
-          "Finds, failed calls and turns, sub-agent results and peer messages fold to one line once opened.",
         ]
       },
       case approving, dock {
@@ -745,18 +699,16 @@ fn group(
   }
 }
 
-/// One row: a card whose button jumps, and for an insight on a rail that has a
-/// handler, also asks the server to fold it or to draw it whole again. The card is
-/// the list item, so an ask's form, which cannot sit inside a button, is drawn
-/// inside the same border under the button.
+/// One row: a card whose button jumps. The card is the list item, so an ask's
+/// form, which cannot sit inside a button, is drawn inside the same border
+/// under the button.
 fn row(item: Item, rail: Rail(message)) -> Element(message) {
   let lifted = item.lifted
-  let folded = list.contains(rail.opened, lifted.key)
 
   html.li(
     [
       attribute.class("lift"),
-      attribute.class(state(lifted, folded)),
+      attribute.class("lift-pinned"),
       attribute.class(kind_class(lifted)),
     ],
     [
@@ -764,7 +716,6 @@ fn row(item: Item, rail: Rail(message)) -> Element(message) {
         list.flatten([
           [attribute.type_("button"), attribute.class("lift-press")],
           jump(item.target),
-          press(lifted, rail.open),
         ]),
         [
           html.span([attribute.class("lift-kind")], [
@@ -834,38 +785,12 @@ fn kind_class(row: Lifted) -> String {
   }
 }
 
-/// The class that says how a row is drawn: pinned, whole, or folded to a line.
-fn state(row: Lifted, folded: Bool) -> String {
-  // A pinned row never folds, whatever the opened set holds.
-  case row.hold, folded {
-    attention.PinnedUntilAnswered, _ -> "lift-pinned"
-    attention.FoldsOnceOpened, True -> "lift-folded"
-    attention.FoldsOnceOpened, False -> "lift-open"
-  }
-}
-
 /// The jump marker for a target, or none when the row has nowhere to go.
 fn jump(target: String) -> List(attribute.Attribute(message)) {
   // An empty target is an approval on a page with no dock.
   case target {
     "" -> []
     target -> [attribute.attribute(jump_attribute, target)]
-  }
-}
-
-/// The handler that toggles an insight: every insight on a rail that has one.
-/// A press on a whole insight asks the server to draw it folded, and a press on
-/// a folded one asks it to draw the insight whole again, so the reader can read
-/// a folded insight a second time. A pinned row draws none, and a sheet's rows
-/// have no handler to draw.
-fn press(
-  row: Lifted,
-  open: Option(fn(String) -> message),
-) -> List(attribute.Attribute(message)) {
-  // The press names the key the view drew, not anything the browser sends.
-  case row.hold, open {
-    attention.FoldsOnceOpened, Some(open) -> [event.on_click(open(row.key))]
-    attention.FoldsOnceOpened, None | attention.PinnedUntilAnswered, _ -> []
   }
 }
 
