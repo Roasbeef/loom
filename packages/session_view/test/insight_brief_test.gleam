@@ -4,6 +4,7 @@
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/set
 import gleam/string
 import insight_support as support
 import session_view/insight
@@ -468,4 +469,20 @@ pub fn a_line_cites_one_to_twelve_facts_test() {
 
   assert list.map(done.brief.where, fn(line) { line.text }) == ["twelve"]
   assert done.drops.line_too_many_cites == 1
+}
+
+// Only a line under "Open or untested" stands in for an open fact, whatever
+// the other sections cite.
+pub fn covered_is_what_the_open_section_cites_test() {
+  assert brief.covered([
+      #(brief.Where, [1, 2]),
+      #(brief.Open, [3, 4]),
+      #(brief.Changes, [5]),
+      #(brief.Open, [4, 6]),
+    ])
+    == set.from_list([3, 4, 6])
+
+  assert brief.covered([]) == set.new()
+  assert brief.covered([#(brief.Decisions, [1]), #(brief.Results, [2])])
+    == set.new()
 }

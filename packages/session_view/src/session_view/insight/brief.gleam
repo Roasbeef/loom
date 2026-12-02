@@ -640,6 +640,25 @@ pub fn line_since(one: Brief, line: Line) -> Int {
   })
 }
 
+/// The numbers of the facts that a model line under "Open or untested" cites,
+/// from every line as a section and the facts it cites. The cards build an open
+/// row for each open fact that is not in this set. Both the writer of a stored
+/// copy (`assemble`) and its reader (`insight/read`) call this one function, so
+/// the two cannot disagree about which open facts a line stands in for.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert brief.covered([#(brief.Where, [1]), #(brief.Open, [2, 3])])
+///   == set.from_list([2, 3])
+/// ```
+pub fn covered(lines: List(#(Section, List(Int)))) -> Set(Int) {
+  lines
+  |> list.filter(fn(line) { line.0 == Open })
+  |> list.flat_map(fn(line) { line.1 })
+  |> set.from_list
+}
+
 /// The facts the lines of a brief cite, each once, in order.
 ///
 /// ## Examples
