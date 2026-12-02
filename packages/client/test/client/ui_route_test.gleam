@@ -16,6 +16,7 @@ import broker/token
 import client/daemon/admin as access_admin
 import client/daemon/attention_door
 import client/daemon/domain as domain_service
+import client/daemon/insight_door
 import client/daemon/limits
 import client/daemon/manager
 import client/daemon/new_folder
@@ -273,6 +274,7 @@ fn fixture_lasting_with_root(
       generator: fn() { ids.generator(clock.fixed(1_700_000_000_000), 123) },
       session_upgrade: fn(_, _) { stub(501, "v2 adapter absent") },
       projects: None,
+      insights: insight_door.off(),
       ui: Some(server.Ui(
         sessions:,
         origins: [listed],

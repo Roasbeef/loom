@@ -4,6 +4,7 @@
 
 import broker/token
 import client/daemon/domain as domain_service
+import client/daemon/insight_door
 import client/daemon/limits
 import client/daemon/manager
 import client/daemon/peer_cli
@@ -336,6 +337,46 @@ pub fn fixture_answering(
   executors_reload: option.Option(server.ExecutorsReload),
   run,
 ) {
+  fixture_insighting(
+    connection_limits,
+    peer_endpoint,
+    worktree,
+    strand_send,
+    build,
+    asked,
+    movers,
+    reach,
+    ledger,
+    executors_reload,
+    insight_door.off(),
+    run,
+  )
+}
+
+/// `fixture_answering` with the Insights door of the test's choosing
+/// (protocol-change/135). The default of every other fixture is
+/// `insight_door.off()`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // fixture_insighting(limits.defaults, peer, worktree, send, build, stub, movers, reach, None, None, door, run)
+/// ```
+@internal
+pub fn fixture_insighting(
+  connection_limits: limits.Limits,
+  peer_endpoint,
+  worktree,
+  strand_send,
+  build,
+  asked: session_directory.Directory,
+  movers: session_movers.Control,
+  reach: deployment.Reach,
+  ledger: option.Option(ledger_control.Handle),
+  executors_reload: option.Option(server.ExecutorsReload),
+  insights: insight_door.Door,
+  run,
+) {
   let directory =
     "build/test_db/daemon-wire-"
     <> bit_array.base16_encode(token.production_entropy()(8))
@@ -390,6 +431,7 @@ pub fn fixture_answering(
       },
       ui: None,
       projects: None,
+      insights:,
     )
   let ports = process.new_subject()
   let assert Ok(listener) =
@@ -2351,6 +2393,7 @@ pub fn a_homes_activity_read_is_a_state_word_for_each_held_answer_test() {
           },
           ui: None,
           projects: None,
+          insights: insight_door.off(),
         )
       let digest_of = fn(token) {
         let assert Ok(digest) =

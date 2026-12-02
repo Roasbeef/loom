@@ -58,6 +58,7 @@
 import broker/token
 import client/daemon/attention_door
 import client/daemon/brief_door
+import client/daemon/insight_door
 import client/daemon/manager
 import client/daemon/profiles
 import client/daemon/project_book
@@ -212,6 +213,9 @@ pub type Config(instance) {
     /// Project mode's control, present once the daemon started its project
     /// table. `None` answers the `projects.*` commands `not_found`.
     projects: Option(project_start.Control),
+    /// The Insights feed's door: the development flag and the allowance of
+    /// reads (protocol-change/135). `insight_door.off()` serves nothing.
+    insights: insight_door.Door,
   )
 }
 
@@ -3505,7 +3509,10 @@ fn control(
 ) {
   // Decode the inbound control frame from its wire JSON representation.
   case protocol.decode(frame) {
-    Error(fault) -> #(refusal(fault), KeepServing)
+    Error(fault) -> #(
+      insight_or_refuse(config, state, digest, frame, fault),
+      KeepServing,
+    )
     Ok(request) -> {
       let outcome = {
         // Socket authentication is not a cached grant. Credential revocation
@@ -3617,6 +3624,86 @@ fn control(
         )
       }
     }
+  }
+}
+
+/// Answers a control message that `protocol.decode` refused. The Insights door
+/// takes the messages that are its own under the flag (`insight_door.route`),
+/// and every other message keeps the refusal `decode` gave it, so a daemon
+/// with the flag off answers every command it did not answer before exactly as
+/// it did.
+fn insight_or_refuse(
+  config: Config(instance),
+  state: root.Ready(instance),
+  digest,
+  frame: String,
+  fault: protocol.Fault,
+) -> Result(String, protocol.Fault) {
+  // The order of checks is 135's: decode, epoch, the flag, authority, the work.
+  case insight_door.route(config.insights, frame) {
+    insight_door.Unsupported -> refusal(fault)
+    insight_door.Malformed(fault: shape) -> refusal(shape)
+    insight_door.Disabled(id:, epoch: supplied) ->
+      insight_reply(id, {
+        use Nil <- result.try(
+          epoch(state, supplied) |> result.map_error(control_refusal),
+        )
+        Error(attention_refusal(insight_door.disabled()))
+      })
+    insight_door.ReadHeads(id:, sessions:, epoch: supplied) ->
+      insight_reply(
+        id,
+        insight_heads(config, state, digest, sessions, supplied, id),
+      )
+  }
+}
+
+/// Reads the heads for the credential of this socket. The reader is the
+/// principal the registry finds for the credential now, never a member of the
+/// request.
+fn insight_heads(
+  config: Config(instance),
+  state: root.Ready(instance),
+  digest,
+  sessions: List(String),
+  supplied: String,
+  id: Int,
+) -> Result(#(String, JsonValue), Refused) {
+  use current <- result.try(
+    root.control_state(config.daemon, root.ControlRead, within: 1000)
+    |> result.map_error(fn(_) { control_refusal("unavailable") }),
+  )
+  use principal <- result.try(
+    manager.authenticate(current.registry, digest)
+    |> result.map_error(fn(_) { control_refusal("unauthorized") }),
+  )
+  use Nil <- result.try(
+    epoch(state, supplied) |> result.map_error(control_refusal),
+  )
+  use body <- result.try(
+    insight_door.heads(
+      config.insights,
+      state.registry,
+      digest,
+      principal,
+      sessions,
+      bootstrap.system_time_ms(),
+    )
+    |> result.map_error(attention_refusal),
+  )
+
+  within_frame(id, "sessions.insight_heads", body)
+}
+
+/// Writes the reply or the refusal of an Insights read as a control frame.
+fn insight_reply(
+  id: Int,
+  outcome: Result(#(String, JsonValue), Refused),
+) -> Result(String, protocol.Fault) {
+  case outcome {
+    Ok(#(event, body)) -> protocol.event(Some(id), event, body)
+    Error(Refused(code:, message:, detail:)) ->
+      refusal_with(protocol.Fault(Some(id), code, message), detail)
   }
 }
 
