@@ -395,11 +395,21 @@ pub const table_path = "0\t2\t1"
 /// The Lustre event path of the Insights page on the home page: the centre's
 /// fourth child, after the account panel and before the hidden switch elements,
 /// which are always the last two. Only a home with `Start.insights` draws
-/// anything there, and nothing else is ever drawn at or beneath it. The socket
-/// admits a click, a `keydown` and a `change` beneath it for such a home and
-/// nowhere else (`ui_socket.home_accepts_with_insights`), and `insights_test`
-/// fails if the view moves the region or another handler comes to sit in it.
+/// anything there, and nothing else is ever drawn at or beneath it. The page is
+/// drawn through `element.map`, so the path of a handler inside it is not
+/// `insights_path` and a tab: Lustre ends the mapped node's own path and
+/// continues the subtree's with `"\r"` (`insights_prefix`), as the browser builds
+/// it. The socket admits a click, a `keydown` and a `change` beneath
+/// `insights_prefix` for a home that holds the capability and nowhere else
+/// (`ui_socket.home_accepts_with_insights`), and `insights_home_test` fails if
+/// the view moves the region, if another handler comes to sit in it, or if a
+/// handler's path is not one the runtime resolves.
 pub const insights_path = "0\t2\t3"
+
+/// What every path of a handler inside the Insights page begins with: the
+/// region's path and the separator Lustre puts at a `Map` node's boundary. A
+/// path that merely begins with the digits of `insights_path` does not.
+pub const insights_prefix = "0\t2\t3\r"
 
 /// The Lustre event path of the sign-ins region on the home page, which is the
 /// account panel the person's name in the bar opens: the centre

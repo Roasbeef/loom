@@ -558,9 +558,12 @@ fn reaches(reach: Reach, path: String) -> Bool {
   }
 }
 
-// Whether `path` is `region` or inside it.
+// Whether `path` is `region` or inside it. A path inside a mapped subtree
+// continues with the subtree's own separator (`\r`) and not a tab.
 fn beneath(path: String, region: String) -> Bool {
-  path == region || string.starts_with(path, region <> "\t")
+  path == region
+  || string.starts_with(path, region <> "\t")
+  || string.starts_with(path, region <> "\r")
 }
 
 /// Upgrades one checked page request to the component's socket.
@@ -1379,13 +1382,11 @@ pub fn upgrade_home(
     )
 
   // The Insights page (protocol-change/051, the addendum on the Insights pane).
-  // No daemon builds its capability yet, so no home draws the page. The socket
-  // is chosen from this one value, and `admit_home` hands the same value to the
-  // component, so a home that draws the page and a home whose socket admits its
-  // events cannot differ.
+  // No daemon builds its capability yet, so no home draws the page. `admit_home`
+  // chooses the socket's rule from this one value and starts the component with
+  // it, so a home that draws the page and a home whose socket admits its events
+  // cannot differ.
   let insighting: Option(insights_pane.Insights) = None
-
-  let admits = home_admission(rename, creating, administering, insighting)
 
   // The page's own sign-ins. Every home reads and ends its principal's logins,
   // whatever its ceiling, since they are the principal's own. Only a fresh home
@@ -1513,7 +1514,6 @@ pub fn upgrade_home(
           visiting,
           orchestrating,
           insighting,
-          admits,
           open,
           ceiling,
           signals,
@@ -3379,7 +3379,7 @@ fn home_event(
 fn insights_path(path: String, insights: InsightsRights) -> Bool {
   // This branch resolves whether the home holds the capability.
   case insights {
-    WithInsights -> string.starts_with(path, home.insights_path <> "\t")
+    WithInsights -> string.starts_with(path, home.insights_prefix)
     NoInsights -> False
   }
 }
@@ -3560,7 +3560,6 @@ fn admit_home(
   visiting: Option(home.Visit),
   orchestrating: Option(home.Orchestrators),
   insights: Option(insights_pane.Insights),
-  admits: fn(String) -> Bool,
   open: fn() -> Result(Int, Nil),
   ceiling: access.Role,
   signals: process.Subject(Signal),
@@ -3568,6 +3567,10 @@ fn admit_home(
 ) -> mist.Next(Phase, Signal) {
   let transferred = root.transfer(daemon, attachment.permit, within: 1000)
   process.send(settled, Nil)
+
+  // The socket's rule is chosen here from the same values the component is
+  // started with, so a home cannot draw a page its socket does not admit.
+  let admits = home_admission(rename, creating, administering, insights)
 
   // This branch resolves the input state before the operation continues.
   let start =

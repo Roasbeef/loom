@@ -24,6 +24,15 @@
 ////    `SaveAnswered`, because the page draws the stored mark as soon as the save
 ////    no longer hides it.
 ////
+//// ## Known gap
+////
+//// A late reply can be applied to a newer save of the same card. The host keeps
+//// one save for each card but does not say which change a reply answers, so a
+//// reply to an earlier save that arrives after the earlier save ended and a new
+//// one began is read as the answer to the new one. The fix changes
+//// `insights_host`'s `Save` to carry the change that was sent, or a sequence
+//// number the reply echoes, and belongs to a follow-up.
+////
 //// ## What the daemon is asked
 ////
 //// An `Action` is a request, never a result. Home passes each to the matching

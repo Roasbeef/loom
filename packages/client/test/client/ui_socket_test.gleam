@@ -592,6 +592,28 @@ pub fn a_member_operators_page_drops_the_invitation_click_test() {
   page.shutdown()
 }
 
+// An owner control's region is closed to a member operator's socket whether the
+// path continues with a tab or, inside a mapped subtree, with the subtree
+// separator. The owner's socket admits both.
+pub fn a_member_operators_socket_drops_a_mapped_owner_region_test() {
+  list.each(
+    [
+      component.invite_path,
+      component.invite_path <> "\t0",
+      component.invite_path <> "\r0\t1",
+      component.rename_path <> "\r0",
+      component.peers_path <> "\r0\t2",
+    ],
+    fn(path) {
+      assert !ui_socket.operator_accepts(click_on(path))
+      assert ui_socket.owner_accepts(click_on(path))
+    },
+  )
+
+  // A path that merely begins with the same digits is not the region.
+  assert ui_socket.operator_accepts(click_on(component.invite_path <> "0"))
+}
+
 // The session controls sit beneath their own path in the Session pane, which
 // is not the invitation's: a member operator's socket admits a click or a
 // submit there, and an observer's admits neither.
@@ -2584,8 +2606,12 @@ fn without_insights() -> List(fn(String) -> Bool) {
   ]
 }
 
+// A card's button as the browser sends its path: the region's own path, then the
+// subtree separator Lustre puts at the page's `Map` boundary (a carriage
+// return), then the path inside the page (`insights_socket_test` takes the same
+// shape from a drawn home).
 fn card() -> String {
-  home.insights_path <> "\t0\t2\t1\tcard/s-gateway/f60"
+  home.insights_path <> "\r0\t2\t1\tcard/s-gateway/f60"
 }
 
 // A home that holds the capability admits one key press and one menu choice
@@ -2614,6 +2640,8 @@ pub fn a_home_without_the_insights_page_drops_its_events_test() {
 pub fn the_insights_events_are_admitted_at_no_other_path_test() {
   let neighbours = [
     home.insights_path,
+    home.insights_path <> "\t0",
+    home.insights_path <> "\t0\t2\t1\tcard/s-gateway/f60",
     home.insights_path <> "0",
     "0\t2\t30\t1",
     "0\t2\t4\t1",

@@ -27,6 +27,9 @@ import web_view/view/insights_view as insights
 @external(erlang, "page_events_ffi", "deep_handlers")
 fn handlers(view: Element(message)) -> List(String)
 
+@external(erlang, "page_events_ffi", "resolves")
+fn resolves(view: Element(message), key: String) -> Bool
+
 const gateway_f60 = rule.CardKey("s-gateway", "f60")
 
 /// What the daemon was asked, in the order it was asked.
@@ -160,7 +163,7 @@ fn drawn(model: home.Model) -> String {
 }
 
 fn beneath(keys: List(String)) -> List(String) {
-  list.filter(keys, string.starts_with(_, home.insights_path <> "\t"))
+  list.filter(keys, string.starts_with(_, home.insights_prefix))
 }
 
 fn events(keys: List(String)) -> List(String) {
@@ -208,6 +211,11 @@ pub fn a_home_with_no_capability_draws_no_insights_page_and_ignores_it_test() {
   assert drawn(model) == before
   assert beneath(handlers(home.view(model))) == []
   assert next_asked(asked) == Error(Nil)
+
+  // The same check finds handlers on a home that holds the capability, so the
+  // empty answer above is a finding and not a blind spot.
+  let #(shown, _) = showing(home.OperatorCeiling)
+  assert beneath(handlers(home.view(shown))) != []
 }
 
 // With the capability the page opens, asks once for its data, draws it in the
@@ -236,15 +244,40 @@ pub fn a_key_or_a_menu_is_handled_only_beneath_the_insights_path_test() {
   let #(model, _) = showing(home.OperatorCeiling)
   let keys = handlers(home.view(model))
   let outside =
-    list.filter(keys, fn(key) {
-      !string.starts_with(key, home.insights_path <> "\t")
-    })
+    list.filter(keys, fn(key) { !string.starts_with(key, home.insights_prefix) })
   assert !list.contains(events(outside), "keydown")
   assert !list.contains(events(outside), "change")
+  assert beneath(keys) != []
 
-  // The page left, the region is empty and holds no handler.
+  // The page left, the region is empty and holds no handler, and the list pane
+  // that takes its place has no key or menu handler anywhere.
   let left = run(model, home.ShowingList)
-  assert beneath(handlers(home.view(left))) == []
+  let kept = handlers(home.view(left))
+  assert beneath(kept) == []
+  assert !list.contains(events(kept), "keydown")
+  assert !list.contains(events(kept), "change")
+}
+
+// The path of every handler in the page is one the runtime resolves. Lustre
+// ends a mapped node's own path and continues the subtree's with a carriage
+// return, and the server component looks a browser's path up by splitting on it
+// (`cache.handle`). A key in any other format finds no handler, so a path format
+// that the browser does not send fails here and not in a browser.
+pub fn every_handler_path_in_the_page_is_one_the_runtime_resolves_test() {
+  assert home.insights_prefix == home.insights_path <> "\r"
+  let #(model, _) = showing(home.OperatorCeiling)
+  let keys = beneath(handlers(home.view(model)))
+  assert keys != []
+  assert list.all(keys, fn(key) { resolves(home.view(model), key) })
+
+  // The old format, with a tab where the boundary is, resolves to nothing.
+  let tabbed =
+    list.map(keys, string.replace(
+      _,
+      home.insights_prefix,
+      home.insights_path <> "\t",
+    ))
+  assert list.all(tabbed, fn(key) { !resolves(home.view(model), key) })
 }
 
 // Every ceiling that holds the capability draws the page: an observer's home
@@ -288,8 +321,17 @@ pub fn a_mark_asks_the_daemon_once_and_the_page_draws_it_at_once_test() {
 // A reply for a page that has left the pane changes nothing: the page that
 // would draw it is gone, and the daemon has stored the mark either way.
 pub fn a_reply_after_the_page_was_left_changes_nothing_test() {
-  let #(model, _) = showing(home.OperatorCeiling)
-  let left = run(model, home.ShowingList)
+  let #(model, asked) = showing(home.OperatorCeiling)
+  let _ = next_asked(asked)
+
+  // A save is genuinely pending when the page is left.
+  let pressed =
+    run(
+      model,
+      home.InsightsPressed(insights.CardMarked(gateway_f60, feed.Noise)),
+    )
+  assert next_asked(asked) != Error(Nil)
+  let left = run(pressed, home.ShowingList)
   let after =
     run(
       left,
