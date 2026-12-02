@@ -1,0 +1,1034 @@
+{
+  "now": 1795530000000,
+  "sessions": [
+    {
+      "session": "s-gateway",
+      "name": "gateway-retries",
+      "workspace": "loom"
+    },
+    {
+      "session": "s-index",
+      "name": "index-repair",
+      "workspace": "loom"
+    },
+    {
+      "session": "s-review",
+      "name": "btc-review",
+      "workspace": "btcd"
+    },
+    {
+      "session": "s-budget",
+      "name": "import-tidy",
+      "workspace": "aegis"
+    },
+    {
+      "session": "s-parser",
+      "name": "parser-limits",
+      "workspace": "aegis"
+    },
+    {
+      "session": "s-docs",
+      "name": "docs-pass",
+      "workspace": "loom"
+    },
+    {
+      "session": "s-play",
+      "name": "playground",
+      "workspace": "misc"
+    },
+    {
+      "session": "s-saved",
+      "name": "old-import",
+      "workspace": "misc"
+    },
+    {
+      "session": "s-unread",
+      "name": "first-look",
+      "workspace": "misc"
+    },
+    {
+      "session": "s-hidden",
+      "name": "wallet-notes",
+      "workspace": "btcd"
+    }
+  ],
+  "needs": [
+    {
+      "session": "s-gateway",
+      "state": "running",
+      "state_at": null,
+      "needs": "checked",
+      "asks": [
+        {
+          "id": "ask-sample-02",
+          "at": 1795527600000,
+          "head": "Which retry limit should the gateway use?",
+          "options": [
+            "3",
+            "5",
+            "The provider's advice"
+          ],
+          "recommended": "The provider's advice"
+        }
+      ],
+      "approvals": 0,
+      "stuck": 0
+    },
+    {
+      "session": "s-index",
+      "state": "stopped",
+      "state_at": null,
+      "needs": "checked",
+      "asks": [],
+      "approvals": 0,
+      "stuck": 0
+    },
+    {
+      "session": "s-review",
+      "state": "idle",
+      "state_at": 1795522800000,
+      "needs": "not_checked",
+      "asks": [],
+      "approvals": 0,
+      "stuck": 0
+    },
+    {
+      "session": "s-budget",
+      "state": "idle",
+      "state_at": 1795509600000,
+      "needs": "checked",
+      "asks": [],
+      "approvals": 0,
+      "stuck": 0
+    },
+    {
+      "session": "s-parser",
+      "state": "idle",
+      "state_at": 1795512600000,
+      "needs": "checked",
+      "asks": [],
+      "approvals": 0,
+      "stuck": 0
+    },
+    {
+      "session": "s-docs",
+      "state": "saved",
+      "state_at": null,
+      "needs": "checked",
+      "asks": [],
+      "approvals": 0,
+      "stuck": 0
+    },
+    {
+      "session": "s-play",
+      "state": "running",
+      "state_at": null,
+      "needs": "checked",
+      "asks": [],
+      "approvals": 0,
+      "stuck": 0
+    },
+    {
+      "session": "s-saved",
+      "state": "saved",
+      "state_at": null,
+      "needs": "not_checked",
+      "asks": [],
+      "approvals": 0,
+      "stuck": 0
+    },
+    {
+      "session": "s-unread",
+      "state": "idle",
+      "state_at": 1795338000000,
+      "needs": "checked",
+      "asks": [],
+      "approvals": 0,
+      "stuck": 0
+    },
+    {
+      "session": "s-hidden",
+      "state": "running",
+      "state_at": null,
+      "needs": "checked",
+      "asks": [],
+      "approvals": 1,
+      "stuck": 0
+    }
+  ],
+  "heads": {
+    "heads": [
+      {
+        "session": "s-gateway",
+        "status": "behind",
+        "covers_to": {
+          "seq": 7312,
+          "at": 1795529160000
+        },
+        "newer_records": 14,
+        "newer": "at_least",
+        "records_at": 1795530000000,
+        "written_at": 1795530000000,
+        "mark": {
+          "seq": 7000,
+          "brief": 4,
+          "at": 1795456800000
+        },
+        "new_cards": 8,
+        "newest_card_at": 1795528860000,
+        "open_rows": 1,
+        "may_wait": "no",
+        "gaps": 0
+      },
+      {
+        "session": "s-index",
+        "status": "failed",
+        "covers_to": {
+          "seq": 2100,
+          "at": 1795528200000
+        },
+        "newer_records": 3,
+        "newer": "exact",
+        "records_at": 1795530000000,
+        "written_at": 1795530000000,
+        "mark": {
+          "seq": 2000,
+          "brief": 4,
+          "at": 1795456800000
+        },
+        "new_cards": 2,
+        "newest_card_at": 1795526400000,
+        "open_rows": 2,
+        "may_wait": "yes",
+        "gaps": 1
+      },
+      {
+        "session": "s-review",
+        "status": "current",
+        "covers_to": {
+          "seq": 990,
+          "at": 1795522800000
+        },
+        "newer_records": 0,
+        "newer": "at_least",
+        "records_at": 1795530000000,
+        "written_at": 1795530000000,
+        "mark": {
+          "seq": 800,
+          "brief": 4,
+          "at": 1795456800000
+        },
+        "new_cards": 6,
+        "newest_card_at": 1795522800000,
+        "open_rows": 0,
+        "may_wait": "no",
+        "gaps": 0
+      },
+      {
+        "session": "s-budget",
+        "status": "budget",
+        "covers_to": {
+          "seq": 450,
+          "at": 1795509600000
+        },
+        "newer_records": 25,
+        "newer": "exact",
+        "records_at": 1795530000000,
+        "written_at": 1795530000000,
+        "mark": {
+          "seq": 300,
+          "brief": 4,
+          "at": 1795456800000
+        },
+        "new_cards": 5,
+        "newest_card_at": 1795509000000,
+        "open_rows": 0,
+        "may_wait": "no",
+        "gaps": 0
+      },
+      {
+        "session": "s-parser",
+        "status": "current",
+        "covers_to": {
+          "seq": 640,
+          "at": 1795512600000
+        },
+        "newer_records": 0,
+        "newer": "at_least",
+        "records_at": 1795530000000,
+        "written_at": 1795530000000,
+        "mark": null,
+        "new_cards": null,
+        "newest_card_at": 1795512000000,
+        "open_rows": 1,
+        "may_wait": "no",
+        "gaps": 0
+      },
+      {
+        "session": "s-docs",
+        "status": "current",
+        "covers_to": {
+          "seq": 300,
+          "at": 1795435200000
+        },
+        "newer_records": 0,
+        "newer": "at_least",
+        "records_at": 1795530000000,
+        "written_at": 1795530000000,
+        "mark": {
+          "seq": 300,
+          "brief": 2,
+          "at": 1795456800000
+        },
+        "new_cards": 0,
+        "newest_card_at": 1795431600000,
+        "open_rows": 0,
+        "may_wait": "no",
+        "gaps": 0
+      },
+      {
+        "session": "s-play",
+        "status": "off",
+        "covers_to": null,
+        "newer_records": 0,
+        "newer": "exact",
+        "records_at": 1795530000000,
+        "written_at": 1795530000000,
+        "mark": null,
+        "new_cards": null,
+        "newest_card_at": null,
+        "open_rows": 0,
+        "may_wait": "no",
+        "gaps": 0
+      },
+      {
+        "session": "s-saved",
+        "status": "current",
+        "covers_to": {
+          "seq": 90,
+          "at": 1795161600000
+        },
+        "newer_records": 0,
+        "newer": "at_least",
+        "records_at": 1795530000000,
+        "written_at": 1795530000000,
+        "mark": {
+          "seq": 90,
+          "brief": 1,
+          "at": 1795456800000
+        },
+        "new_cards": 0,
+        "newest_card_at": 1795158000000,
+        "open_rows": 0,
+        "may_wait": "no",
+        "gaps": 0
+      },
+      {
+        "session": "s-unread",
+        "status": "not_read",
+        "covers_to": null,
+        "newer_records": 0,
+        "newer": "exact",
+        "records_at": 1795530000000,
+        "written_at": 1795530000000,
+        "mark": null,
+        "new_cards": null,
+        "newest_card_at": null,
+        "open_rows": 0,
+        "may_wait": "no",
+        "gaps": 0
+      },
+      {
+        "session": "s-hidden",
+        "status": "off",
+        "covers_to": null,
+        "newer_records": 0,
+        "newer": "exact",
+        "records_at": 1795530000000,
+        "written_at": 1795530000000,
+        "mark": null,
+        "new_cards": null,
+        "newest_card_at": null,
+        "open_rows": 0,
+        "may_wait": "no",
+        "gaps": 0
+      }
+    ]
+  },
+  "cards": {
+    "rows": [
+      {
+        "session": "s-gateway",
+        "status": "behind",
+        "view": "1.1.5.sample",
+        "covers_to": {
+          "seq": 7312,
+          "at": 1795529160000
+        },
+        "mark": {
+          "seq": 7000,
+          "brief": 4,
+          "at": 1795456800000
+        },
+        "mark_to": {
+          "seq": 7312,
+          "brief": 5,
+          "at": 1795529160000
+        },
+        "cards": [
+          {
+            "id": "b1795529160000.w0",
+            "group": "where",
+            "kind": "status",
+            "seq": 7310,
+            "at": 1795528860000,
+            "age": "new",
+            "source": "brief",
+            "text": "The retry fix is in review. The last step is a run against a live provider.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "b1795529160000.r0",
+            "group": "results",
+            "kind": "milestone",
+            "seq": 7050,
+            "at": 1795514520000,
+            "age": "new",
+            "source": "brief",
+            "text": "Pull request 2041 opened with the retry fix. 391 provider tests passed, before the rebase.",
+            "quote": null,
+            "by": null,
+            "refs": [
+              "f41"
+            ],
+            "changed": "no",
+            "my_mark": "useful",
+            "clipped": []
+          },
+          {
+            "id": "b1795529160000.o0",
+            "group": "results",
+            "kind": "caveat",
+            "seq": 7205,
+            "at": 1795525080000,
+            "age": "new",
+            "source": "brief",
+            "text": "Hosted CI passed on the head before the last rebase. It has not run on the current head.",
+            "quote": null,
+            "by": null,
+            "refs": [
+              "f52"
+            ],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "f60",
+            "group": "results",
+            "kind": "caveat",
+            "seq": 7120,
+            "at": 1795518900000,
+            "age": "new",
+            "source": "fact",
+            "text": "The retry path has only a scripted test. It has not run against a live provider.",
+            "quote": "the scripted provider returns 429 twice, then succeeds",
+            "by": {
+              "from": "other",
+              "role": "agent",
+              "principal": null,
+              "name": null,
+              "same": null
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "b1795529160000.d0",
+            "group": "choices",
+            "kind": "decision",
+            "seq": 7090,
+            "at": 1795516800000,
+            "age": "new",
+            "source": "brief",
+            "text": "Keep the backoff in the gateway, because the adapters do not share a clock.",
+            "quote": null,
+            "by": null,
+            "refs": [
+              "f44"
+            ],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "b1795529160000.c0",
+            "group": "changes",
+            "kind": "change",
+            "seq": 7140,
+            "at": 1795520400000,
+            "age": "new",
+            "source": "brief",
+            "text": "The earlier count of 388 tests was wrong. It left out the streaming tests.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "c7",
+            "group": "people",
+            "kind": "limited",
+            "seq": 7240,
+            "at": 1795527000000,
+            "age": "new",
+            "source": "claim",
+            "text": "You limited the change to the gateway.",
+            "quote": "do 1 and 2",
+            "by": {
+              "from": "reader",
+              "role": "person",
+              "principal": "p-reader",
+              "name": "You",
+              "same": null
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "a:ask-sample-01",
+            "group": "people",
+            "kind": "answered",
+            "seq": 7080,
+            "at": 1795515600000,
+            "age": "new",
+            "source": "answer",
+            "text": "1. Should the fix cover streaming replies too?\n   Yes",
+            "quote": null,
+            "by": {
+              "from": "reader",
+              "role": "person",
+              "principal": "p-reader",
+              "name": "You",
+              "same": null
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "b1795529160000.r1",
+            "group": "results",
+            "kind": "milestone",
+            "seq": 6800,
+            "at": 1795446300000,
+            "age": "before",
+            "source": "brief",
+            "text": "The failure was reproduced with a scripted 429 reply.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          }
+        ],
+        "left": []
+      },
+      {
+        "session": "s-index",
+        "status": "failed",
+        "view": "1.1.5.sample",
+        "covers_to": {
+          "seq": 2100,
+          "at": 1795528200000
+        },
+        "mark": {
+          "seq": 2000,
+          "brief": 4,
+          "at": 1795456800000
+        },
+        "mark_to": {
+          "seq": 2100,
+          "brief": 5,
+          "at": 1795528200000
+        },
+        "cards": [
+          {
+            "id": "f12",
+            "group": "waiting",
+            "kind": "waiting",
+            "seq": 2080,
+            "at": 1795526400000,
+            "age": "new",
+            "source": "quote",
+            "text": "",
+            "quote": "blocked pending the owner's approval for the write grant",
+            "by": {
+              "from": "other",
+              "role": "agent",
+              "principal": null,
+              "name": null,
+              "same": null
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "f13",
+            "group": "results",
+            "kind": "blocker",
+            "seq": 1950,
+            "at": 1795454400000,
+            "age": "before",
+            "source": "fact",
+            "text": "The index repair cannot finish without the write grant.",
+            "quote": "cannot write the rebuilt index",
+            "by": {
+              "from": "other",
+              "role": "agent",
+              "principal": null,
+              "name": null,
+              "same": null
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "g2050",
+            "group": "counted",
+            "kind": "gap",
+            "seq": 2050,
+            "at": 1795524600000,
+            "age": "new",
+            "source": "gap",
+            "text": "Records 2030 to 2050 could not be read.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "h:failed",
+            "group": "counted",
+            "kind": "count",
+            "seq": null,
+            "at": null,
+            "age": "unmarked",
+            "source": "harness",
+            "text": "12 model responses failed.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          }
+        ],
+        "left": [
+          {
+            "group": "results",
+            "by": null,
+            "cards": 3,
+            "open": 1
+          }
+        ]
+      },
+      {
+        "session": "s-review",
+        "status": "current",
+        "view": "1.1.5.sample",
+        "covers_to": {
+          "seq": 990,
+          "at": 1795522800000
+        },
+        "mark": {
+          "seq": 800,
+          "brief": 4,
+          "at": 1795456800000
+        },
+        "mark_to": {
+          "seq": 990,
+          "brief": 5,
+          "at": 1795522800000
+        },
+        "cards": [
+          {
+            "id": "b1795529160000.r0",
+            "group": "results",
+            "kind": "milestone",
+            "seq": 960,
+            "at": 1795522320000,
+            "age": "new",
+            "source": "brief",
+            "text": "All 10 reviews were posted and read back. Nothing was merged.",
+            "quote": null,
+            "by": null,
+            "refs": [
+              "f3"
+            ],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "b1795529160000.o0",
+            "group": "results",
+            "kind": "caveat",
+            "seq": 985,
+            "at": 1795522800000,
+            "age": "new",
+            "source": "brief",
+            "text": "Two pull requests were approved, but their live scenarios were not tested.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "b1795529160000.d0",
+            "group": "choices",
+            "kind": "decision",
+            "seq": 940,
+            "at": 1795521840000,
+            "age": "new",
+            "source": "brief",
+            "text": "Request changes on one pull request, approve six and comment on three.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "c2",
+            "group": "people",
+            "kind": "asked",
+            "seq": 930,
+            "at": 1795521000000,
+            "age": "new",
+            "source": "claim",
+            "text": "You asked the agent to post the reviews.",
+            "quote": "go ahead and post the reviews with gh",
+            "by": {
+              "from": "reader",
+              "role": "person",
+              "principal": "p-reader",
+              "name": "You",
+              "same": null
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "c3",
+            "group": "people",
+            "kind": "approved",
+            "seq": 935,
+            "at": 1795521300000,
+            "age": "new",
+            "source": "claim",
+            "text": "Alex approved the list of comments.",
+            "quote": "that list looks right",
+            "by": {
+              "from": "other",
+              "role": "person",
+              "principal": "p-alex-1",
+              "name": "Alex",
+              "same": {
+                "number": 1,
+                "of": 2
+              }
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "c4",
+            "group": "people",
+            "kind": "ruled_out",
+            "seq": 938,
+            "at": 1795521480000,
+            "age": "new",
+            "source": "claim",
+            "text": "Alex ruled out merging today.",
+            "quote": "no merges today please",
+            "by": {
+              "from": "other",
+              "role": "person",
+              "principal": "p-alex-2",
+              "name": "Alex",
+              "same": {
+                "number": 2,
+                "of": 2
+              }
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          }
+        ],
+        "left": []
+      },
+      {
+        "session": "s-budget",
+        "status": "budget",
+        "view": "1.1.5.sample",
+        "covers_to": {
+          "seq": 450,
+          "at": 1795509600000
+        },
+        "mark": {
+          "seq": 300,
+          "brief": 4,
+          "at": 1795456800000
+        },
+        "mark_to": {
+          "seq": 450,
+          "brief": 5,
+          "at": 1795509600000
+        },
+        "cards": [
+          {
+            "id": "b1795529160000.r0",
+            "group": "results",
+            "kind": "result",
+            "seq": 410,
+            "at": 1795507200000,
+            "age": "new",
+            "source": "brief",
+            "text": "The import handles every sample file.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "b1795529160000.r1",
+            "group": "results",
+            "kind": "event",
+            "seq": 420,
+            "at": 1795507800000,
+            "age": "new",
+            "source": "brief",
+            "text": "The nightly run was started by hand.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "b1795529160000.r2",
+            "group": "results",
+            "kind": "progress",
+            "seq": 430,
+            "at": 1795508400000,
+            "age": "new",
+            "source": "brief",
+            "text": "Four of six importers now use the shared parser.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "c8",
+            "group": "people",
+            "kind": "chose",
+            "seq": 440,
+            "at": 1795509000000,
+            "age": "new",
+            "source": "claim",
+            "text": "You chose the shared parser.",
+            "quote": "use the shared one",
+            "by": {
+              "from": "reader",
+              "role": "person",
+              "principal": "p-reader",
+              "name": "You",
+              "same": null
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "c9",
+            "group": "people",
+            "kind": "corrected",
+            "seq": 435,
+            "at": 1795508700000,
+            "age": "new",
+            "source": "claim",
+            "text": "You corrected the folder for the output.",
+            "quote": "no, put it in out, not build",
+            "by": {
+              "from": "reader",
+              "role": "person",
+              "principal": "p-reader",
+              "name": "You",
+              "same": null
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          }
+        ],
+        "left": [
+          {
+            "group": "people",
+            "by": {
+              "from": "reader",
+              "role": "person",
+              "principal": "p-reader",
+              "name": "You",
+              "same": null
+            },
+            "cards": 1,
+            "open": 0
+          }
+        ]
+      },
+      {
+        "session": "s-parser",
+        "status": "current",
+        "view": "1.1.5.sample",
+        "covers_to": {
+          "seq": 640,
+          "at": 1795512600000
+        },
+        "mark": null,
+        "mark_to": {
+          "seq": 640,
+          "brief": 2,
+          "at": 1795512600000
+        },
+        "cards": [
+          {
+            "id": "b1795529160000.r0",
+            "group": "results",
+            "kind": "milestone",
+            "seq": 600,
+            "at": 1795511400000,
+            "age": "unmarked",
+            "source": "brief",
+            "text": "<img src=x onerror=alert(1)> **This must be drawn as plain text**, [not a link](https://example.com).",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          },
+          {
+            "id": "f5",
+            "group": "results",
+            "kind": "caveat",
+            "seq": 610,
+            "at": 1795511700000,
+            "age": "unmarked",
+            "source": "fact",
+            "text": "A very long input was checked only up to its first part, and the rest of this sentence was",
+            "quote": "checked the first 4 MiB",
+            "by": {
+              "from": "other",
+              "role": "agent",
+              "principal": null,
+              "name": null,
+              "same": null
+            },
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": [
+              "open_text"
+            ]
+          },
+          {
+            "id": "x9",
+            "group": "a-later-group",
+            "kind": "a-later-kind",
+            "seq": 620,
+            "at": 1795512000000,
+            "age": "a-later-age",
+            "source": "a-later-source",
+            "text": "A card from a newer daemon.",
+            "quote": null,
+            "by": null,
+            "refs": [],
+            "changed": "no",
+            "my_mark": null,
+            "clipped": []
+          }
+        ],
+        "left": []
+      }
+    ]
+  },
+  "sources": [
+    {
+      "session": "s-gateway",
+      "id": "f60",
+      "records": [
+        {
+          "entry": "e-sample-1",
+          "seq": 7120,
+          "at": 1795518900000,
+          "by": "agent",
+          "name": null,
+          "text": "the scripted provider returns 429 twice, then succeeds",
+          "clipped": "no"
+        }
+      ]
+    },
+    {
+      "session": "s-index",
+      "id": "f12",
+      "records": [
+        {
+          "entry": "e-sample-2",
+          "seq": 2080,
+          "at": 1795526400000,
+          "by": "agent",
+          "name": null,
+          "text": "blocked pending the owner's approval for the write grant",
+          "clipped": "no"
+        }
+      ]
+    }
+  ]
+}
