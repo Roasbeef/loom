@@ -29,6 +29,8 @@ import statem
 import storage/access
 import storage/catalogue
 import storage/insights
+import telemetry/field
+import telemetry/level
 
 const alice = "alice"
 
@@ -540,4 +542,138 @@ pub fn generated_mark_sequences_follow_the_one_mark_rule_test() {
       panic as report
     }
   }
+}
+
+// --- the log line for a copy write -------------------------------------------
+
+/// A string that must never reach a log line: it fills the copy's cards, view
+/// and model, which are the fields a line is forbidden to carry.
+const sentinel = "SENTINEL-must-not-be-logged"
+
+/// A copy whose free-text parts all hold the sentinel.
+fn sentinel_copy() -> insights.Copy {
+  insights.Copy(..copy_at(3, 4, sentinel, sentinel), model: Some(sentinel))
+}
+
+/// Every key and value a note carries, rendered as one string. The test
+/// renders with `string.inspect`, which the daemon itself never does to a copy.
+fn rendered(note: #(level.Level, String, List(field.Field))) -> String {
+  string.inspect(note.2)
+}
+
+pub fn every_copy_outcome_maps_to_its_event_test() {
+  let copy = sentinel_copy()
+  let over = insights.ViewOver(9)
+  let dropped = Some(level.Info)
+  let failed = Some(level.Warning)
+
+  // The two ordinary ends of a write say nothing.
+  assert manager.copy_note("s", copy, insights.Written(1)) == None
+  assert manager.copy_note("s", copy, insights.CopyTooLarge(1, over)) == None
+
+  // A copy dropped for age or custody is an information line.
+  let events = [
+    #(insights.Stale, "stale"),
+    #(insights.NoSuchSession, "no_such_session"),
+    #(insights.MovedAway, "moved_away"),
+  ]
+  list.each(events, fn(pair) {
+    let assert Some(note) = manager.copy_note("s", copy, pair.0)
+      as "a dropped copy has a note"
+    assert Some(note.0) == dropped
+    assert note.1 == "daemon.insight_copy_dropped"
+    assert list.contains(note.2, field.ident("outcome", pair.1))
+    assert list.contains(note.2, field.ident("session", "s"))
+    assert list.contains(note.2, field.count("generation", 3))
+    assert list.contains(note.2, field.count("lineage", 4))
+  })
+
+  // A copy refused or lost is a warning, and a storage error carries no text.
+  let assert Some(storage) =
+    manager.copy_note("s", copy, insights.StorageError("bound: " <> sentinel))
+  assert Some(storage.0) == failed
+  assert storage.1 == "daemon.insight_copy_failed"
+  assert list.contains(storage.2, field.ident("outcome", "storage_error"))
+
+  let assert Some(invalid) =
+    manager.copy_note(
+      "s",
+      copy,
+      insights.Invalid(insights.Model, insights.Replaced(7)),
+    )
+  assert Some(invalid.0) == failed
+  assert invalid.1 == "daemon.insight_copy_failed"
+  assert list.contains(invalid.2, field.ident("outcome", "invalid"))
+  assert list.contains(invalid.2, field.ident("field", "model"))
+  assert list.contains(invalid.2, field.ident("replacement", "replaced"))
+  assert list.contains(invalid.2, field.count("revision", 7))
+}
+
+pub fn a_failed_replacement_names_no_revision_and_no_reason_test() {
+  let labels = [
+    #(insights.ReplacementStale, "stale"),
+    #(insights.ReplacementNoSuchSession, "no_such_session"),
+    #(insights.ReplacementMovedAway, "moved_away"),
+    #(insights.ReplacementFailed(sentinel), "failed"),
+    #(insights.NoPoint, "no_point"),
+  ]
+  list.each(labels, fn(pair) {
+    let assert Some(note) =
+      manager.copy_note(
+        "s",
+        sentinel_copy(),
+        insights.Invalid(insights.Nonce, pair.0),
+      )
+    assert list.contains(note.2, field.ident("replacement", pair.1))
+    assert !list.any(note.2, fn(f) { f.key == "revision" })
+    assert !string.contains(rendered(note), sentinel)
+  })
+}
+
+pub fn no_note_carries_the_copy_text_test() {
+  let copy = sentinel_copy()
+  let outcomes = [
+    insights.Written(1),
+    insights.CopyTooLarge(1, insights.CardsOver(9)),
+    insights.Stale,
+    insights.NoSuchSession,
+    insights.MovedAway,
+    insights.StorageError(sentinel),
+    insights.Invalid(insights.Model, insights.ReplacementFailed(sentinel)),
+    insights.Invalid(insights.CardId, insights.NoPoint),
+  ]
+  list.each(outcomes, fn(outcome) {
+    case manager.copy_note("s", copy, outcome) {
+      None -> Nil
+      Some(note) -> {
+        assert !string.contains(rendered(note), sentinel)
+      }
+    }
+  })
+
+  // A real invalid write, whose outcome the storage layer built, is clean too.
+  let assert Ok(store) = catalogue.open(":memory:") as "catalogue opens"
+  let record = saved(store, 9103)
+  let bad = insights.Copy(..sentinel_copy(), model: Some(""))
+  let outcome = insights.write_copy(store, record.id, bad)
+  let assert insights.Invalid(field: insights.Model, ..) = outcome
+    as "an empty model is refused"
+  let assert Some(note) = manager.copy_note(record.id, bad, outcome)
+    as "the refusal has a note"
+  assert !string.contains(rendered(note), sentinel)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_stale_copy_write_leaves_the_registry_answering_test() {
+  let assert Ok(store) = catalogue.open(":memory:") as "catalogue opens"
+  let record = saved(store, 9102)
+  let registry = start(store)
+  manager.write_insight_copy(registry, record.id, copy_at(0, 2, "new", "new"))
+
+  // The older copy is Stale, so the registry logs it and changes nothing.
+  manager.write_insight_copy(registry, record.id, copy_at(0, 1, "old", "old"))
+  assert process.is_alive(manager.pid(registry))
+  assert the_head(registry, record.id, alice).cards == "new"
+  stop(registry)
+  assert catalogue.close(store) == Ok(Nil)
 }
