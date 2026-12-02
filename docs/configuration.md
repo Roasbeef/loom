@@ -127,6 +127,7 @@ is not in this list is refused.
 | `peers` | table | Default peer links (from protocol-change 077). | [`[peers]`](#peers) |
 | `project` | table with arrays of `[[project.source]]`, `[[project.rule]]` and `[[project.agent]]` | Worker limits, finished-work policy, event sources and who routes a project (from protocol-change 106). | [`[project]`](#project) |
 | `jev` | table | How the daemon reaches the Jev service that can route project messages first (from protocol-change 106). | [`[jev]`](#jev) |
+| `insights` | table | Whether the daemon is in development mode for the Insights feed (from protocol-change 135). | [`[insights]`](#insights) |
 | `distribution` | table and array of `[[distribution.peers]]` | Trusted TLS Erlang distribution (from protocol-change 078). | [`[distribution]`](#distribution) |
 | `executors` | table of `[executors.<name>]` | Machines a session's workspace may be registered on (from protocol-change 078). | [`[executors.<name>]`](#executorsname) |
 | `executor_link` | table | This orchestrator's certificate for the link to untrusted executors (from protocol-change 109). | [`[executor_link]`](#executor_link) |
@@ -762,6 +763,24 @@ are in memory and restart with the daemon. The project board shows them
 | `api_key_env` | string | `JEV_API_KEY` | an environment variable name of at most 64 letters, digits and `_`, not starting with a digit | The variable, or `[secrets]` entry, the key is read from. A rotated key needs a daemon restart. |
 | `model` | string | `jev-latest` | at most 64 characters of letters, digits, `.`, `_` and `-` | The model or alias each request names. Jev moves `jev-latest` to each new release, which changes the model a verdict was measured under; a version id such as `jev-1.14.0` keeps it stable. |
 | `timeout_ms` | integer | `3000` | 500 to 30000 | The bound on one request. A whole pass over a batch is bounded to 45 seconds, and the first request that fails to answer ends it. |
+
+## `[insights]`
+
+(From protocol-change 135.) Optional, read once when the daemon starts. It has one key, which
+decides whether the Insights feed can be tried inside the real app. With `development = "on"`
+the daemon serves the feed's replies and the clients show the sample, so the feed can be
+exercised before it ships. With `"off"`, the default and what a file without the table means,
+none of that is reachable and the daemon behaves as it did before the feed existed.
+
+The value is checked when the file is read. Anything other than the two lower-case strings
+`"off"` and `"on"` stops the daemon at startup with `insights.development must be "off" or
+"on"`, so `"On"`, `""`, `true` or a number cannot leave the feature off while the operator
+believes it is on. An unknown key in the table is refused by name. A change needs a daemon
+restart.
+
+| Key | Type | Required, default | Allowed values | Meaning |
+| --- | --- | --- | --- | --- |
+| `development` | string | `"off"` | `"off"`, `"on"` | `"on"` serves the Insights feed's replies and shows the sample for trial. `"off"` makes none of it reachable. |
 
 ## `[distribution]`
 

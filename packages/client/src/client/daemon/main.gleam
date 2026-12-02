@@ -95,6 +95,7 @@ import client/executors
 import client/gateway
 import client/git_identity
 import client/host
+import client/insights_settings
 import client/install
 import client/internal/ffi_os
 import client/internal/ffi_tls_stream
@@ -306,6 +307,10 @@ pub type Config {
     /// How the daemon reaches the Jev service. It is the daemon's and not
     /// project mode's, so every caller of the shared client reads one value.
     jev: Jev,
+    /// The `[insights]` table, read once when the file is decoded. Its
+    /// `development` value says whether the daemon serves the Insights feed
+    /// for trial (protocol-change/135). It defaults to off.
+    insights: insights_settings.Settings,
   )
 }
 
@@ -740,6 +745,7 @@ pub fn parse(arguments: List(String)) -> Result(Config, String) {
       None,
       [],
       unbooted_jev(),
+      insights_settings.defaults,
     )
   use config <- result.try(parse_loop(arguments, initial))
 
@@ -4206,10 +4212,15 @@ fn decode_startup(
     jev_settings.from_document(document)
     |> result.map_error(fn(reason) { configuration <> ": " <> reason }),
   )
+  use insights <- result.try(
+    insights_settings.from_document(document)
+    |> result.map_error(fn(reason) { configuration <> ": " <> reason }),
+  )
   Ok(#(
     Config(
       ..config,
       jev: Jev(..config.jev, settings:),
+      insights:,
       view:,
       peer_policy:,
       executors:,

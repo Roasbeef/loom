@@ -97,7 +97,7 @@ sequenceDiagram
 The forwarded port exists before the daemon does, so the caller must not dial
 until it reads the marker. `loom-guest-executor` prints
 `LOOM-EXECUTOR-READY untrusted` only when the daemon has logged both
-`daemon.executor_serving` (`packages/client/src/client/daemon/main.gleam:1374`)
+`daemon.executor_serving` (`packages/client/src/client/daemon/main.gleam:1380`)
 and `daemon.untrusted_listener`. The listener starts after the executor host,
 so its line is the later of the two. On an Apple Silicon Mac the marker appears
 1.5 to 1.8 s after `loom-vm` starts.

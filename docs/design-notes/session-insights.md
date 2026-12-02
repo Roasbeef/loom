@@ -590,7 +590,7 @@ and section 11 removes it.)
   updates the state from links and the harness's counts. A brief line whose
   facts' state has changed since it was written is marked "changed since".
 - **One request at a time per session, and two per daemon.** Extraction comes
-  before briefs. A failed request backs off. **Correction (2026-12-01, 135, section 9):** a rejected request (429 and other 4xx, or a local refusal) is charged nothing and retries after 1, 5, then 30 minutes; a server or connection failure after the request started is charged as spent and retries after 1 minute, 5 minutes, then every 6 hours; a terminal error stops with a clear status; after 7 days of failures the machine stops until the owner cycles the switch. Recovery of an unsettled reservation runs whenever the machine starts, not only at session open.
+  before briefs. A failed request backs off. **Correction (2026-12-01, 135, section 9):** a rejected request (429 and other 4xx, or a local refusal) is charged nothing and retries after 1, 5, then 30 minutes; a server or connection failure after the request started is charged as spent and retries after 1 minute, 5 minutes, then every 6 hours; a terminal error shows a clear status and retries every 6 hours, at each session open and at once on "Try again"; the machine never stops for good (135, decision 3), and after a run of failures that has lasted seven full days and has failed on seven separate days it tries once a day. Recovery of an unsettled reservation runs whenever the machine starts, not only at session open.
 
 Version 2 without Jev used 173,000 input tokens for a one-day session with 792
 rendered records, and 244,000 for a two-week session with 926. Output was 11,000
