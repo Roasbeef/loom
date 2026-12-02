@@ -108,6 +108,7 @@ import simplifile
 import storage/access
 import storage/catalogue
 import storage/domain
+import storage/insights
 import telemetry/owner
 import weft
 import weft/state_machine as sm
@@ -186,6 +187,38 @@ pub type Error {
   /// (protocol-change/083): its deletion mark is written, and nothing opens it
   /// while the mark stands.
   SessionDeleting
+}
+
+/// Why a call about a session's insights (protocol-change/135) gave no answer
+/// from the catalogue. A write that the catalogue refused for its own reasons
+/// is not here: it is the typed answer of the call (`insights.MarkResult`,
+/// `insights.EraseOutcome`).
+pub type InsightsError {
+  /// The registry did not answer in time or has stopped.
+  InsightsUnavailable
+
+  /// A read named too many sessions, or SQLite or a stored row failed.
+  InsightsRead(error: insights.ReadError)
+
+  /// A batch of presses named more sessions than one batch takes.
+  InsightsPress(error: insights.PressRefused)
+}
+
+/// One reader's line mark, as `insights.mark` takes it. The caller has already
+/// decided that the reader may see the session, and has checked that a card it
+/// puts is in the view the token names.
+pub type InsightMark {
+  InsightMark(
+    session_id: String,
+    reader_id: String,
+    /// The view token's point and nonce, which must be the copy's now.
+    generation: Int,
+    lineage: Int,
+    nonce: String,
+    change: insights.MarkChange,
+    /// When the reader marked, in Unix milliseconds.
+    marked_at: Int,
+  )
 }
 
 /// Metadata plus the registry's current lifecycle observation.
@@ -962,6 +995,53 @@ type Message(instance) {
     List(String),
     Subject(Result(List(#(String, catalogue.AttentionSummary)), Error)),
   )
+
+  /// The saved copies of up to 24 sessions without their views, and one
+  /// reader's caught-up marks (protocol-change/135).
+  InsightHeads(
+    List(String),
+    String,
+    Subject(Result(List(insights.Head), InsightsError)),
+  )
+
+  /// One session's raw view and the reader's caught-up mark. The caller
+  /// decodes the text, so no parsing happens in the registry's turn.
+  InsightView(
+    String,
+    String,
+    Subject(Result(Option(insights.ViewRead), InsightsError)),
+  )
+
+  /// One reader's line marks on one session.
+  InsightMarks(
+    String,
+    String,
+    Subject(Result(List(insights.LineMark), InsightsError)),
+  )
+
+  /// A batch of caught-up presses, each in its own transaction.
+  InsightPress(
+    List(insights.Press),
+    Subject(Result(List(insights.PressResult), InsightsError)),
+  )
+
+  /// One line mark, set, replaced or cleared.
+  InsightMarkLine(
+    InsightMark,
+    Subject(Result(insights.MarkResult, InsightsError)),
+  )
+
+  /// The catalogue half of "Delete insights".
+  InsightErase(
+    String,
+    insights.Stub,
+    Subject(Result(insights.EraseOutcome, InsightsError)),
+  )
+
+  /// A copy of a session's insights, written after its store committed. There
+  /// is no reply: the machine that sends it cannot act on an outcome, because
+  /// the next copy supersedes this one and the reconcile at open rewrites it.
+  WriteInsightCopy(String, insights.Copy)
 
   /// The owner's request to hand a session to the orchestrator named, under the
   /// operation identity the caller minted: the caller, the epoch, the session,
@@ -3234,6 +3314,161 @@ pub fn attention_for(
   |> result.unwrap(Error(Unavailable))
 }
 
+/// Reads the saved copies of up to 24 sessions, without their views, with the
+/// reader's caught-up mark on each (protocol-change/135).
+///
+/// A session with no copy is left out, which the caller reads as not read. The
+/// registry runs the SQL and returns raw columns and the raw `cards` text; the
+/// caller decodes them. The caller has already dropped every session the reader
+/// does not hold: no check of access is made here.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // manager.insight_heads(registry, [session_id], reader_id: "alice") == Ok([])
+/// ```
+@internal
+pub fn insight_heads(
+  manager: Manager(instance),
+  ids: List(String),
+  reader_id reader_id: String,
+) -> Result(List(insights.Head), InsightsError) {
+  insight_call(manager, InsightHeads(ids, reader_id, _))
+}
+
+/// Reads one session's raw `view` text and the reader's caught-up mark, or
+/// `None` when no copy has been written.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // manager.insight_view(registry, session_id, reader_id: "alice") == Ok(None)
+/// ```
+@internal
+pub fn insight_view(
+  manager: Manager(instance),
+  id: String,
+  reader_id reader_id: String,
+) -> Result(Option(insights.ViewRead), InsightsError) {
+  insight_call(manager, InsightView(id, reader_id, _))
+}
+
+/// Reads one reader's line marks on one session. Marks of an older generation
+/// are returned as stored, and the caller applies only the current ones.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // manager.insight_marks(registry, session_id, reader_id: "alice") == Ok([])
+/// ```
+@internal
+pub fn insight_marks(
+  manager: Manager(instance),
+  id: String,
+  reader_id reader_id: String,
+) -> Result(List(insights.LineMark), InsightsError) {
+  insight_call(manager, InsightMarks(id, reader_id, _))
+}
+
+/// Applies a batch of caught-up presses and answers each, in the order given.
+/// A batch over 24 is `InsightsPress(TooManyPresses(24))`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // manager.insight_press(registry, []) == Ok([])
+/// ```
+@internal
+pub fn insight_press(
+  manager: Manager(instance),
+  presses: List(insights.Press),
+) -> Result(List(insights.PressResult), InsightsError) {
+  insight_call(manager, InsightPress(presses, _))
+}
+
+/// Sets, replaces or clears one reader's mark on one card. The catalogue
+/// refuses a view that is no longer the copy's, and answers with the reason.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // manager.insight_mark(registry, request) == Ok(insights.Cleared)
+/// ```
+@internal
+pub fn insight_mark(
+  manager: Manager(instance),
+  request: InsightMark,
+) -> Result(insights.MarkResult, InsightsError) {
+  insight_call(manager, InsightMarkLine(request, _))
+}
+
+/// Runs the catalogue half of "Delete insights": the stub of the new
+/// generation, and, only when the stub is accepted, the removal of every
+/// reader's marks. The caller replies to the delete after this answers.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // manager.insight_erase(registry, id, stub) == Ok(insights.Erased(2))
+/// ```
+@internal
+pub fn insight_erase(
+  manager: Manager(instance),
+  id: String,
+  stub: insights.Stub,
+) -> Result(insights.EraseOutcome, InsightsError) {
+  insight_call(manager, InsightErase(id, stub, _))
+}
+
+/// Writes a copy of a session's insights to the catalogue, without waiting.
+///
+/// The machine calls it after the session's store has committed. The write runs
+/// in the registry's turn, in the order the registry received it from that one
+/// sender. Its outcome is dropped: a refused or lost copy is superseded by the
+/// next one and rewritten by the reconcile at open, as for `record_attention`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // manager.write_insight_copy(registry, session_id, copy)
+/// ```
+@internal
+pub fn write_insight_copy(
+  manager: Manager(instance),
+  id: String,
+  copy: insights.Copy,
+) -> Nil {
+  process.send(manager.commands, WriteInsightCopy(id, copy))
+}
+
+/// One call about insights, with the same 5,000 ms wait as the other reads.
+fn insight_call(
+  manager: Manager(instance),
+  sending: fn(Subject(Result(reply, InsightsError))) -> Message(instance),
+) -> Result(reply, InsightsError) {
+  call.try_call(manager.commands, waiting: 5000, sending:)
+  |> result.replace_error(InsightsUnavailable)
+  |> result.flatten
+}
+
+/// Applies one mark request in the registry's turn. It is a function of its own
+/// so that the message handler stays one statement for each message.
+fn insight_marked(
+  store: catalogue.Catalogue,
+  request: InsightMark,
+) -> insights.MarkResult {
+  insights.mark(
+    store,
+    session_id: request.session_id,
+    reader_id: request.reader_id,
+    generation: request.generation,
+    lineage: request.lineage,
+    nonce: request.nonce,
+    change: request.change,
+    marked_at: request.marked_at,
+  )
+}
+
 /// Begins handing a session to the orchestrator `to` under the move `op`, as
 /// the owner, in one registry turn: the intent is committed and the session's
 /// slot is stopped together, so no runtime can open the store after the intent
@@ -3984,6 +4219,38 @@ fn handle(
         catalogue.attention_for(book.catalogue, ids)
           |> result.map_error(Catalogue),
       )
+      sm.keep(book)
+    }
+    InsightHeads(ids, reader, reply) -> {
+      let read = insights.heads(book.catalogue, ids, reader_id: reader)
+      process.send(reply, result.map_error(read, InsightsRead))
+      sm.keep(book)
+    }
+    InsightView(id, reader, reply) -> {
+      let read = insights.read_view(book.catalogue, id, reader_id: reader)
+      process.send(reply, result.map_error(read, InsightsRead))
+      sm.keep(book)
+    }
+    InsightMarks(id, reader, reply) -> {
+      let read = insights.marks(book.catalogue, id, reader_id: reader)
+      process.send(reply, result.map_error(read, InsightsRead))
+      sm.keep(book)
+    }
+    InsightPress(presses, reply) -> {
+      let done = insights.press(book.catalogue, presses)
+      process.send(reply, result.map_error(done, InsightsPress))
+      sm.keep(book)
+    }
+    InsightMarkLine(request, reply) -> {
+      process.send(reply, Ok(insight_marked(book.catalogue, request)))
+      sm.keep(book)
+    }
+    InsightErase(id, stub, reply) -> {
+      process.send(reply, Ok(insights.erase(book.catalogue, id, stub)))
+      sm.keep(book)
+    }
+    WriteInsightCopy(id, copy) -> {
+      let _written = insights.write_copy(book.catalogue, id, copy)
       sm.keep(book)
     }
     BeginMove(caller, epoch, id, to, op, departure, reply) -> {
