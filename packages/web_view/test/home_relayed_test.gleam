@@ -152,6 +152,7 @@ fn start(visiting: option.Option(home.Visit)) -> home.Start {
     passkeys: None,
     visiting:,
     orchestrators: None,
+    insights: None,
     executors: [],
     pools: [],
     machine: "laptop",

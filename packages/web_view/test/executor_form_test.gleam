@@ -97,6 +97,7 @@ fn page(
     passkeys: None,
     visiting: None,
     orchestrators: None,
+    insights: None,
     executors:,
     pools:,
     machine: "alpha",

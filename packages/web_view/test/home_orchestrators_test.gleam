@@ -190,6 +190,7 @@ fn owner(orchestrating: option.Option(home.Orchestrators)) -> home.Start {
     passkeys: None,
     visiting: None,
     orchestrators: orchestrating,
+    insights: None,
     executors: ["local-exec"],
     pools: [],
     machine: "laptop",

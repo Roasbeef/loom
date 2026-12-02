@@ -1,0 +1,371 @@
+//// The Insights page as Home holds it: the page's state, the host that answers
+//// each mark once, and the data the page draws from, in one value.
+////
+//// `view/insights_view` is the page and `insights_host` is the state of the
+//// marks being saved. Both are pure and neither knows Home. This module joins
+//// them so that Home keeps one `Pane` and needs three things from it: a view,
+//// a way to apply one message or reply, and the actions the daemon must carry
+//// out. Home performs no rule of the page, and the page's `SaveAnswered`
+//// message is sent only from here, after the host has answered.
+////
+//// ## Flow
+////
+//// `open` → `update` → `happened` → `run` → `settle`, with `heard`, `sourced`,
+//// `replied` and `ticked` for what arrives from the daemon and the clock
+////
+//// 1. `update` hands a message to the page. The page returns its next state and
+////    at most one typed event.
+//// 2. `happened` turns the event into actions. A mark goes to the host, which
+////    starts a save or refuses a second one for the card.
+//// 3. `run` carries out each host effect in order. A save becomes a `Save`
+////    action, a reply to nothing becomes a `Read`, and an answer goes to
+////    `settle`.
+//// 4. `settle` stores a kept mark in the data and only then sends the page its
+////    `SaveAnswered`, because the page draws the stored mark as soon as the save
+////    no longer hides it.
+////
+//// ## Known gap
+////
+//// A late reply can be applied to a newer save of the same card. The host keeps
+//// one save for each card but does not say which change a reply answers, so a
+//// reply to an earlier save that arrives after the earlier save ended and a new
+//// one began is read as the answer to the new one. The fix changes
+//// `insights_host`'s `Save` to carry the change that was sent, or a sequence
+//// number the reply echoes, and belongs to a follow-up.
+////
+//// ## What the daemon is asked
+////
+//// An `Action` is a request, never a result. Home passes each to the matching
+//// closure of `Insights` and later gives the answer back through `heard`,
+//// `sourced` or `replied`. A closure that never answers leaves the card's save
+//// to the host's deadline, and leaves a source read unanswered, which the page
+//// draws as no records.
+
+import gleam/dict.{type Dict}
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/set.{type Set}
+import lustre/element.{type Element}
+import web_view/insights_feed.{type Sources}
+import web_view/insights_host as host
+import web_view/insights_rule as rule
+import web_view/view/insights_view as insights
+
+/// What the daemon lets the Insights page ask for. Each function returns at
+/// once and answers from the daemon's own task, through the function it is
+/// given, so the page's runtime never waits on a read. A page that is given
+/// `None` draws no Insights page, admits none of its events and ignores its
+/// messages. The daemon judges the page and its principal again whenever one of
+/// these runs, whatever the page said.
+pub type Insights {
+  Insights(
+    /// Reads the heads, the rows and what needs the reader, and delivers them as
+    /// the context the page is planned from.
+    read: fn(fn(rule.Context) -> Nil) -> Nil,
+    /// Reads the records one card cites. `Error` is a read that failed.
+    source: fn(rule.CardKey, fn(Result(Sources, Nil)) -> Nil) -> Nil,
+    /// Stores one card's mark, or clears it, and delivers the daemon's reply.
+    mark: fn(insights.MarkChange, fn(host.Reply) -> Nil) -> Nil,
+    /// Marks every session in the list caught up, with the view of the row each
+    /// was offered with. `Error` is a refusal or a read that failed.
+    caught_up: fn(List(rule.Marking), fn(Result(Nil, Nil)) -> Nil) -> Nil,
+  )
+}
+
+/// The Insights page as Home holds it.
+pub type Pane {
+  Pane(
+    /// The page's own state: its filter, its open card and the marks being saved.
+    state: insights.State,
+    /// The saves in flight.
+    host: host.Host,
+    /// What the page is planned from. It is empty until the first read answers.
+    context: rule.Context,
+    /// The source records read for opened cards.
+    sources: Dict(rule.CardKey, Sources),
+    /// The cards whose records were asked for, so a card that stays open asks
+    /// once. A read that failed is not asked again until the page is opened anew.
+    asked: Set(rule.CardKey),
+  )
+}
+
+/// What Home must ask the daemon for, in order.
+pub type Action {
+  /// Read the context again.
+  Read
+
+  /// Read the records one card cites.
+  ReadSource(key: rule.CardKey)
+
+  /// Store one card's mark.
+  Save(change: insights.MarkChange)
+
+  /// Mark these sessions caught up.
+  MarkAll(marks: List(rule.Marking))
+
+  /// Take the reader to a session's own page. An ask's link and a session's link
+  /// both mean this, and the home already knows how to open a session.
+  OpenSession(session: String)
+}
+
+/// A page that has read nothing. `clock` is the time its times are read
+/// against, in milliseconds.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let pane = insights_pane.open(0)
+/// assert insights_host.pending(pane.host) == 0
+/// ```
+pub fn open(clock: Int) -> Pane {
+  Pane(
+    state: insights.start(insights.NowOff, clock),
+    host: host.new(),
+    context: rule.Context(
+      sessions: [],
+      needs: [],
+      heads: [],
+      rows: [],
+      failed: [],
+    ),
+    sources: dict.new(),
+    asked: set.new(),
+  )
+}
+
+/// What the page draws from: the plan of the context and the records read.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let page = insights_pane.page(insights_pane.open(0))
+/// assert page.plan.cards == []
+/// ```
+pub fn page(pane: Pane) -> insights.Page {
+  insights.Page(plan: rule.plan(pane.context), sources: pane.sources)
+}
+
+/// The page, drawn.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_pane.view(insights_pane.open(0))
+/// ```
+pub fn view(pane: Pane) -> Element(insights.Message) {
+  insights.view(page(pane), pane.state)
+}
+
+/// When the host needs the next `ticked`, in milliseconds on the caller's
+/// clock, or `None` when no save waits.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insights_pane.deadline(insights_pane.open(0)) == None
+/// ```
+pub fn deadline(pane: Pane) -> Option(Int) {
+  host.next_deadline(pane.host)
+}
+
+/// Applies one message of the page. A card that was opened asks for its records
+/// once, and a mark asks the host to start a save.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let #(_, actions) = insights_pane.update(pane, insights_view.NowToggled, 0)
+/// assert actions == []
+/// ```
+pub fn update(
+  pane: Pane,
+  message: insights.Message,
+  now: Int,
+) -> #(Pane, List(Action)) {
+  let #(state, event) = insights.update(page(pane), pane.state, message)
+  let pane = Pane(..pane, state:)
+
+  // An event leaves the page only when the message made one.
+  let #(pane, actions) = case event {
+    Some(event) -> happened(pane, event, now)
+    None -> #(pane, [])
+  }
+
+  // A card that is open and has no records asked for yet asks now.
+  let #(pane, wanted) = sourcing(pane)
+  #(pane, list.append(actions, wanted))
+}
+
+/// The open card's records are asked for once. Opening another card asks again,
+/// and reopening this one does not.
+fn sourcing(pane: Pane) -> #(Pane, List(Action)) {
+  // Only an open card whose records were not asked for asks for them.
+  case pane.state.open_card {
+    Some(key) ->
+      case set.contains(pane.asked, key) {
+        True -> #(pane, [])
+        False -> #(Pane(..pane, asked: set.insert(pane.asked, key)), [
+          ReadSource(key),
+        ])
+      }
+    None -> #(pane, [])
+  }
+}
+
+/// What an event of the page asks for. Open now's setting is the page's own for
+/// its life, so it asks for nothing.
+fn happened(
+  pane: Pane,
+  event: insights.Event,
+  now: Int,
+) -> #(Pane, List(Action)) {
+  case event {
+    insights.CardMarkChanged(change) ->
+      run(pane, host.update(pane.host, host.Pressed(change, now)))
+    insights.CaughtUp(marks) -> #(pane, [MarkAll(marks)])
+    insights.NowRemembered(_) -> #(pane, [])
+    insights.AskRequested(session) | insights.SessionRequested(session) -> #(
+      pane,
+      [OpenSession(session)],
+    )
+  }
+}
+
+/// New data arrived. The host drops every save whose row changed generation or
+/// lineage, and the page is planned from the new context from now on.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let #(pane, actions) = insights_pane.heard(pane, context, 0)
+/// assert actions == []
+/// ```
+pub fn heard(
+  pane: Pane,
+  context: rule.Context,
+  now: Int,
+) -> #(Pane, List(Action)) {
+  let views = list.map(context.rows, fn(row) { #(row.session, row.view) })
+  let pane = Pane(..pane, context:)
+  let #(next, actions) = run(pane, host.update(pane.host, host.Rows(views)))
+
+  // The page reads its times against the clock of the moment the data arrived.
+  #(Pane(..next, state: insights.State(..next.state, clock: now)), actions)
+}
+
+/// The records of a card arrived. A failed read leaves the card without them.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let pane = insights_pane.sourced(pane, Error(Nil))
+/// ```
+pub fn sourced(pane: Pane, read: Result(Sources, Nil)) -> Pane {
+  case read {
+    Ok(sources) ->
+      Pane(
+        ..pane,
+        sources: dict.insert(
+          pane.sources,
+          rule.CardKey(sources.session, sources.id),
+          sources,
+        ),
+      )
+    Error(Nil) -> pane
+  }
+}
+
+/// The daemon replied to the one save of a card.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let #(pane, actions) = insights_pane.replied(pane, key, host.Refused)
+/// ```
+pub fn replied(
+  pane: Pane,
+  key: rule.CardKey,
+  reply: host.Reply,
+) -> #(Pane, List(Action)) {
+  run(pane, host.update(pane.host, host.Replied(key, reply)))
+}
+
+/// The clock reached the host's deadline or passed it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let #(pane, actions) = insights_pane.ticked(pane, 20_000)
+/// ```
+pub fn ticked(pane: Pane, now: Int) -> #(Pane, List(Action)) {
+  run(pane, host.update(pane.host, host.Ticked(now)))
+}
+
+/// Carries out the host's effects in the order it gave them.
+fn run(
+  pane: Pane,
+  stepped: #(host.Host, List(host.Effect)),
+) -> #(Pane, List(Action)) {
+  let #(next, effects) = stepped
+
+  list.fold(effects, #(Pane(..pane, host: next), []), fn(so_far, effect) {
+    let #(pane, actions) = so_far
+
+    // Each effect is one thing the host asks for, and the actions keep its order.
+    case effect {
+      host.Send(change) -> #(pane, list.append(actions, [Save(change)]))
+      host.Reread(_) -> #(pane, list.append(actions, [Read]))
+      host.Answered(key, outcome) -> #(settle(pane, key, outcome), actions)
+    }
+  })
+}
+
+/// A save ended. A kept mark goes into the data first and the answer reaches
+/// the page after it, so the page draws the stored mark when the save stops
+/// hiding it. Any other ending only answers.
+fn settle(pane: Pane, key: rule.CardKey, outcome: host.Outcome) -> Pane {
+  // Only a kept mark changes the data.
+  let pane = case outcome {
+    host.Kept(_) -> stored(pane, key)
+    host.Refusal | host.TimedOut | host.Dropped -> pane
+  }
+
+  let #(state, _) =
+    insights.update(
+      page(pane),
+      pane.state,
+      insights.SaveAnswered(key, host.view_answer(outcome)),
+    )
+
+  Pane(..pane, state:)
+}
+
+/// Puts the mark the page pressed into its card in the data. The mark the host
+/// keeps in `Kept` is a position of the session and not a card's mark, so the
+/// card's mark is the one that was sent, which is the one the daemon stored.
+fn stored(pane: Pane, key: rule.CardKey) -> Pane {
+  // The mark that was sent is the one the page still holds for the card.
+  case dict.get(pane.state.marks, key) {
+    Ok(mark) -> {
+      let rows =
+        list.map(pane.context.rows, fn(row) {
+          case row.session == key.session {
+            True ->
+              insights_feed.Row(
+                ..row,
+                cards: list.map(row.cards, fn(card) {
+                  case card.id == key.card {
+                    True -> insights_feed.Card(..card, mark:)
+                    False -> card
+                  }
+                }),
+              )
+            False -> row
+          }
+        })
+
+      Pane(..pane, context: rule.Context(..pane.context, rows:))
+    }
+    Error(Nil) -> pane
+  }
+}
