@@ -646,7 +646,9 @@ fn group_of(word: String) -> Group {
   }
 }
 
-/// The kind a word names. An unknown word, "settled" included, is a note.
+/// The kind a word names. An unknown word is a note. "settled" is a kind of
+/// its own (protocol-change/135, addendum of 2026-12-01): a line whose facts
+/// have all closed, which is no open problem.
 fn kind_of(word: String) -> Kind {
   case word {
     "status" -> Known(card.Status)
@@ -656,6 +658,7 @@ fn kind_of(word: String) -> Kind {
     "milestone" -> Known(card.Milestone)
     "blocker" -> Known(card.Blocker)
     "caveat" -> Known(card.Caveat)
+    "settled" -> Known(card.Settled)
     "event" -> Known(card.Event)
     "progress" -> Known(card.Progress)
     "asked" -> Known(card.Asked)
