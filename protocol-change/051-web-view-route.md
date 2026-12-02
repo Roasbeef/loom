@@ -5889,9 +5889,13 @@ a place where no existing region is.
   every other pane draws an empty node at the path.
 - **What is admitted.** For a home with the capability, on every right it can
   hold (the member's or observer's home, the owner's, and the owner's that may
-  open the admin page), the socket admits at a path beneath `insights_path` (the
-  separator included, so neither the region's own path nor a sibling that shares
-  its digits is):
+  open the admin page), the socket admits at a path beneath
+  `home.insights_prefix`, which is `insights_path` and a carriage return. The
+  page is drawn through `element.map`, and Lustre ends a mapped node's own path
+  there and continues the subtree's path after `"\r"`; the browser builds the
+  path the same way, so a card's button arrives as `"0\t2\t3\r0\t2\t1\t..."`. The
+  region's own path, a sibling that shares its digits and a path with a tab where
+  the carriage return is are not beneath it:
   - `click`, alone or in a batch, as it admits a click in the other regions;
   - `keydown`, whose frame holds exactly `kind`, `path`, `name` and `event`, and
     whose `event` holds exactly the seven properties the page asks the browser
@@ -5957,16 +5961,18 @@ update and render each, and no one else's. The bounds that matter here are the
 new ones: the strict shape and the byte limits above, and one `keydown` and one
 `change` for a frame. Past those, a flood of presses at one card sends one save,
 because the host keeps one save for each card and the page ignores a press while
-it waits, and a press at another card sends one more. The daemon's own allowance
-for the mark's closure is part of the change that connects the daemon, and it is
-the place for a limit on how often one principal may save.
+it waits, and a press at another card sends one more. The change that connects the
+daemon owns a per-reader allowance, and it must cover all four closures of the
+capability (`mark`, `caught_up`, `read` and `source`) and not the mark alone,
+because each runs a daemon read or write for the reader who sent the frame.
 
 ### What it costs
 
 The first server-side handler for a key, and a region of the centre that no other
 pane may use. The test that pins the path is a layout test: it fails if the page
 moves, if a handler of any other kind comes to sit beneath the path, or if a
-`keydown` or a `change` is drawn anywhere else on the home. The batch rule is a
+`keydown` or a `change` is drawn anywhere else on the home while the page or the
+list pane shows. The batch rule is a
 second count in the decoder that is read by no other event. The strict shape of
 the key press is narrower than the page's own decoder, which accepts a missing or
 null flag, so a browser that omitted a flag would find its key dropped; every
@@ -5974,7 +5980,11 @@ browser sends all seven properties for a `keydown`.
 
 ### Verification
 
-`ui_socket_test` pins each admitted shape for the three home rights, the refusal
+`insights_socket_test` takes every handler of a home that is showing the page, at
+the path Lustre produces, builds the frame a browser would send, and asks the
+socket: it admits all of them for a home with the capability on every right and
+none for a home without it, so the path format of the socket and of Lustre cannot
+drift apart. `ui_socket_test` pins each admitted shape for the three home rights, the refusal
 of every event at a home without the capability, of the region's own path, a
 sibling and the other regions, of a missing, extra or mistyped member at every
 level, of a value one byte over each bound, of a repeated event in a batch, of
@@ -5982,6 +5992,8 @@ every other event name at the path, and of the session page's three sockets.
 `insights_home_test` pins that the path is the centre's fourth child with the
 switch elements still last, that a home with no capability draws nothing there and
 ignores the page's messages, that every handler beneath the path is a click, a
-`keydown` or a `change`, that no `keydown` or `change` is drawn outside it on any
-pane, and that a mark reaches the capability once and is stored before the page is
+`keydown` or a `change`, that no `keydown` or `change` is drawn outside it while
+the page or the list pane shows, that the path of every handler in the page is one
+the server component's own lookup (`cache.handle`) resolves and the old tab
+format is not, and that a mark reaches the capability once and is stored before the page is
 told the save is over.
