@@ -17,6 +17,7 @@
 
 import client/catalog
 import client/daemon/domain as domain_service
+import client/daemon/insight_door
 import client/daemon/limits
 import client/daemon/main
 import client/daemon/manager
@@ -609,6 +610,7 @@ fn boot(state: String, seen: Subject(Seen)) -> Daemon {
       },
       ui: None,
       projects: Some(control),
+      insights: insight_door.off(),
     )
   let ports = process.new_subject()
   let assert Ok(listener) =

@@ -846,8 +846,8 @@ fn unmarked_at_risk(_one: Card, _covers: Int) -> Bool {
 }
 
 /// What a press of "Mark caught up" may mark, as the covered sequence and the
-/// brief number, or nothing. The daemon adds `at`, the time of the record at the
-/// sequence, from the lineage's stamps.
+/// brief number, or nothing. The time of the record at the sequence is the
+/// brief's own `covers.at`, which `reply.build_row` pairs with the pair.
 ///
 /// The pair is `(c(V), b(V))` of section 8: the point the brief covers and its
 /// number. It is given only when all of these hold, and the whole pair is

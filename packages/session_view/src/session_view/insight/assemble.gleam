@@ -471,28 +471,64 @@ fn newest_place(
 fn rows_of(stored: Stored, index: Index) -> #(List(input.Row), List(Failure)) {
   let covered = covered_by_lines(stored.brief)
 
-  index.derived
-  |> list.filter(state.is_open)
-  |> list.filter(fn(one) { !set.contains(covered, one.fact.n) })
-  |> list.sort(fn(a, b) { int.compare(a.fact.n, b.fact.n) })
-  |> list.filter_map(fn(one) {
-    row_parts(one) |> result.map(fn(parts) { #(one, parts) })
-  })
-  |> list.map(fn(pair) {
-    row_of(pair.0, pair.1.0, pair.1.1, index, stored.known)
-  })
+  open_facts(index)
+  |> list.filter(fn(one) { !set.contains(covered, one.0.fact.n) })
+  |> list.map(fn(one) { row_of(one.0, one.1, one.2, index, stored.known) })
   |> split
 }
 
+/// The row of every open fact, covered by a line or not, in fact order. A
+/// stored copy keeps all of them (`insight/copy.Open`), and its reader drops
+/// the covered ones with the same rule as `assemble` (`brief.covered`). It is
+/// the writer's side of that copy, so the position of a covered fact is worked
+/// out here, once, by the same rule as a row's.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let stored =
+///   assemble.Stored(None, [], [], [], [], state.Counts(0, 0), set.new(), [], record.no_one())
+/// assert assemble.open_rows(stored) == Ok([])
+/// ```
+pub fn open_rows(stored: Stored) -> Result(List(input.Row), List(Failure)) {
+  let index = index(stored)
+  let #(rows, failures) =
+    open_facts(index)
+    |> list.map(fn(one) { row_of(one.0, one.1, one.2, index, stored.known) })
+    |> split
+
+  // Any failure fails every row, as it fails the whole view.
+  case failures {
+    [] -> Ok(rows)
+    [_, ..] -> Error(failures)
+  }
+}
+
+/// The open blockers and caveats on the lineage, by number, each with its
+/// problem and what its standing says of a settlement.
+fn open_facts(
+  index: Index,
+) -> List(#(Derived, input.Problem, input.Settlement)) {
+  index.derived
+  |> list.filter(state.is_open)
+  |> list.sort(fn(a, b) { int.compare(a.fact.n, b.fact.n) })
+  |> list.filter_map(fn(one) {
+    row_parts(one) |> result.map(fn(parts) { #(one, parts.0, parts.1) })
+  })
+}
+
 /// The numbers of the facts that a model line under "Open or untested" cites.
+/// `brief.covered` holds the rule, so the cards' reader applies the same one.
 fn covered_by_lines(stored: Option(Brief)) -> Set(Int) {
   // With no brief nothing is covered.
   case stored {
     None -> set.new()
     Some(one) ->
-      one.open
-      |> list.flat_map(fn(line) { line.cites })
-      |> set.from_list
+      [brief.Where, brief.Decisions, brief.Results, brief.Open, brief.Changes]
+      |> list.flat_map(fn(section) {
+        list.map(brief.lines(one, section), fn(line) { #(section, line.cites) })
+      })
+      |> brief.covered
   }
 }
 
