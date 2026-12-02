@@ -9,6 +9,7 @@
 
 import client/daemon/main
 import client/distribution_plan.{Executor, Orchestrator}
+import client/insights_settings
 import client/ledger_control.{Handle}
 import client/ledger_holdings
 import client/ledger_service
@@ -58,6 +59,7 @@ fn config(handle: ledger_control.Handle) -> main.Config {
       None,
       [],
       main.unbooted_jev(),
+      insights_settings.defaults,
     ),
     ledger: Some(handle),
   )
