@@ -2605,6 +2605,30 @@ screen reader says what it says. Its key handler (U, N, W) is on cards that take
 marks only, and `key_fields` is exactly what `key_decoder` reads through
 `server_component.include`; Return and Space are the head button's own.
 
+`insights_host` (pure, wired to nothing yet) holds the marks being saved for the page and
+answers each one exactly once. `Host` has at most one save for each card, with the
+`Epoch` (generation and lineage, the first two parts of the row's
+`<generation>.<lineage>.<revision>.<nonce>` view; a new revision is not a change) and a
+deadline of `save_timeout_ms` (10 s, a first value) after the press. `update(host, event)`
+takes `Pressed(change, now)`, `Replied(key, Stored(mark) | Refused)`, `Rows(views)` or
+`Ticked(now)` and returns the next host and the `Effect`s to carry out in order: `Send`,
+`Answered(key, Kept(mark) | Refusal | TimedOut | Dropped)` and `Reread(session)`. It reads
+no clock and owns no timer: the caller delivers `Ticked` at `next_deadline`. **Timeout:** a
+tick at or after a save's deadline answers `TimedOut`, which the page takes as `Failed`.
+**Drop on change:** new rows whose view for the save's session has another generation or
+lineage (or cannot be read) answer `Dropped` and remove the save; `view_answer` maps
+`Dropped` to the page's `Saved`, which removes the pending mark and says nothing, because
+a card of the same id in the new generation is another card (the contract: no failure is
+shown). A session with no row in the list keeps its saves. **Once:** an answer removes the
+save, so a late or repeated reply, a second tick or a repeated `Rows` finds none, moves
+nothing and gives only `Reread(session)` for a reply; a second press on a card with a save
+gives nothing; a press whose view cannot be read is answered `Refusal` at once and nothing
+is sent. For `Kept(mark)` the caller puts the mark into the page's data before it
+dispatches the answer. `insights_host_test` holds worked cases and a `statem` model (fixed
+seed) of press, reply, late reply, tick and a change of revision, generation, lineage or
+view, with the ledger promise "answers never exceed sends, and differ by one exactly while
+the card has a save".
+
 Nothing draws it yet. To connect it: the socket must admit `keydown` with those
 seven properties and `change` with `target.value` at the page's path (and
 protocol-change/051 must say so), the host must feed `start(now, clock)` the
