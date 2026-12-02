@@ -248,6 +248,7 @@ fn start_with(projects: option.Option(home.Projects)) -> home.Start {
     passkeys: None,
     visiting: None,
     orchestrators: None,
+    insights: None,
     executors: [],
     pools: [],
     machine: "box",

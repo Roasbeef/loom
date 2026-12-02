@@ -311,6 +311,10 @@ import web_view/ending.{type Ending}
 import web_view/folder_browse
 import web_view/get_started
 import web_view/inbox_rule
+import web_view/insights_feed
+import web_view/insights_host
+import web_view/insights_pane
+import web_view/insights_rule
 import web_view/item_pane
 import web_view/landing_rule
 import web_view/listing
@@ -354,6 +358,7 @@ import web_view/view/home_bar
 import web_view/view/home_table.{type Note}
 import web_view/view/inbox as inbox_view
 import web_view/view/inbox_parts
+import web_view/view/insights_view
 import web_view/view/new_session
 import web_view/view/notice
 import web_view/view/passkeys as passkeys_view
@@ -386,6 +391,25 @@ pub const sidebar_path = "0\t1"
 /// one running session's name, which asks the daemon for a ticket to open that
 /// session.
 pub const table_path = "0\t2\t1"
+
+/// The Lustre event path of the Insights page on the home page: the centre's
+/// fourth child, after the account panel and before the hidden switch elements,
+/// which are always the last two. Only a home with `Start.insights` draws
+/// anything there, and nothing else is ever drawn at or beneath it. The page is
+/// drawn through `element.map`, so the path of a handler inside it is not
+/// `insights_path` and a tab: Lustre ends the mapped node's own path and
+/// continues the subtree's with `"\r"` (`insights_prefix`), as the browser builds
+/// it. The socket admits a click, a `keydown` and a `change` beneath
+/// `insights_prefix` for a home that holds the capability and nowhere else
+/// (`ui_socket.home_accepts_with_insights`), and `insights_home_test` fails if
+/// the view moves the region, if another handler comes to sit in it, or if a
+/// handler's path is not one the runtime resolves.
+pub const insights_path = "0\t2\t3"
+
+/// What every path of a handler inside the Insights page begins with: the
+/// region's path and the separator Lustre puts at a `Map` node's boundary. A
+/// path that merely begins with the digits of `insights_path` does not.
+pub const insights_prefix = "0\t2\t3\r"
 
 /// The Lustre event path of the sign-ins region on the home page, which is the
 /// account panel the person's name in the bar opens: the centre
@@ -673,6 +697,14 @@ pub type Start {
     /// sessions. Every other page has `None`, draws neither and ignores their
     /// messages.
     orchestrators: Option(Orchestrators),
+    /// The Insights page (protocol-change/051, the addendum on the Insights
+    /// pane). It is `None` in every production home today, and then the centre
+    /// draws no Insights region, the socket admits none of its events and the
+    /// messages that would open it are ignored. A daemon that hands it a `Some`
+    /// must also admit the page's events with the matching rights
+    /// (`ui_socket.home_accepts_with_insights`), and each closure in it must
+    /// judge the page again when it runs.
+    insights: Option(insights_pane.Insights),
   )
 }
 
@@ -1159,6 +1191,10 @@ pub opaque type Model {
     /// runtime, and whether one is set.
     card_timer: Option(Subject(Nil)),
     card_rearm: Rearm,
+    /// The timer that delivers the Insights host's deadline
+    /// (`InsightsTicked`), made by the runtime, and whether one is set.
+    insights_timer: Option(Subject(Nil)),
+    insights_rearm: Rearm,
     /// Whether the reading pane shows the "Watch all" board of live cards.
     watch: inbox_view.Watch,
     /// The open item thread and what is staged in it.
@@ -1392,6 +1428,12 @@ pub type Pane {
   /// the pane holds the session's state: leaving the pane drops it, and the
   /// page then reads the orchestrator no more.
   Relayed(state: relayed_session.State)
+
+  /// The Insights page (`insights_pane`). Only a page with `Start.insights` is
+  /// ever in it. The page draws in its own region of the centre
+  /// (`insights_path`), and the body at `table_path` is empty while it shows, so
+  /// no control of another pane is beneath the path the socket admits a key at.
+  InsightsPage(pane: insights_pane.Pane)
 }
 
 /// Everything the component can be told. None is a browser's: each is sent by
@@ -2033,6 +2075,34 @@ pub type Msg {
   /// set the timer again while any card is on screen.
   CardTicked
 
+  /// The Insights page was asked for, by a control that a later pull request
+  /// draws. It is honoured only on a page with `Start.insights`: the page opens
+  /// empty and reads its data.
+  InsightsOpened
+
+  /// A message of the Insights page: one of its own handlers fired. The socket
+  /// admits a click, a `keydown` and a `change` only beneath `insights_path`,
+  /// and the page honours the message only while it is the pane shown.
+  InsightsPressed(message: insights_view.Message)
+
+  /// The daemon's reading of the Insights page's data arrived.
+  InsightsHeard(context: insights_rule.Context)
+
+  /// The records one card cites arrived, or the read failed.
+  InsightsSourced(read: Result(insights_feed.Sources, Nil))
+
+  /// The daemon replied to one card's mark. Only an effect sends it.
+  InsightsReplied(key: insights_rule.CardKey, reply: insights_host.Reply)
+
+  /// "Mark all caught up" was answered. Whatever it said, the data is read again.
+  InsightsCaughtUp(done: Result(Nil, Nil))
+
+  /// The runtime made the timer for the Insights host's deadline.
+  InsightsTimerReady(timer: Subject(Nil))
+
+  /// The Insights host's deadline timer fired.
+  InsightsTicked
+
   /// The reading pane's back control on a narrow screen: show the list. It
   /// closes the open thread's pane, so a thread's own state is dropped as a press
   /// on another thread drops it.
@@ -2166,6 +2236,8 @@ pub fn new(start: Start) -> Model {
     expanded: set.new(),
     card_timer: None,
     card_rearm: Unscheduled,
+    insights_timer: None,
+    insights_rearm: Unscheduled,
     watch: inbox_view.WatchOne,
     item: item_pane.closed(),
     item_presses: 0,
@@ -2255,6 +2327,7 @@ fn wire() -> Effect(Msg) {
   let side_timer = process.new_subject()
   let review_timer = process.new_subject()
   let card_timer = process.new_subject()
+  let insights_timer = process.new_subject()
 
   // Each subject is handed to `update`, which arms it when the page needs it.
   dispatch(TimerReady(timer))
@@ -2262,12 +2335,14 @@ fn wire() -> Effect(Msg) {
   dispatch(SideTimerReady(side_timer))
   dispatch(ReviewTimerReady(review_timer))
   dispatch(CardTimerReady(card_timer))
+  dispatch(InsightsTimerReady(insights_timer))
   process.new_selector()
   |> process.select_map(timer, fn(_) { Ticked })
   |> process.select_map(relay_timer, fn(_) { RelayTicked })
   |> process.select_map(side_timer, fn(_) { SideTicked })
   |> process.select_map(review_timer, fn(_) { ReviewTicked })
   |> process.select_map(card_timer, fn(_) { CardTicked })
+  |> process.select_map(insights_timer, fn(_) { InsightsTicked })
 }
 
 /// Applies one message.
@@ -2554,6 +2629,40 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           #(armed, effect.batch([reads, arm]))
         }
       }
+
+    // The Insights page opens empty and reads its data. A page with no
+    // capability, an ended one and one already showing the page change nothing.
+    InsightsOpened -> insights_opened(model)
+
+    // Each of these reaches the pane only while it is the pane shown and the
+    // capability is held, so a late reply never draws a page that was left.
+    InsightsPressed(message:) ->
+      insights_stepped(model, fn(pane, now) {
+        insights_pane.update(pane, message, now)
+      })
+    InsightsHeard(context:) ->
+      insights_stepped(model, fn(pane, now) {
+        insights_pane.heard(pane, context, now)
+      })
+    InsightsReplied(key:, reply:) ->
+      insights_stepped(model, fn(pane, _) {
+        insights_pane.replied(pane, key, reply)
+      })
+    InsightsSourced(read:) ->
+      insights_stepped(model, fn(pane, _) {
+        #(insights_pane.sourced(pane, read), [])
+      })
+    InsightsCaughtUp(done: _) ->
+      insights_stepped(model, fn(pane, _) { #(pane, [insights_pane.Read]) })
+    InsightsTimerReady(timer:) -> #(
+      Model(..model, insights_timer: Some(timer)),
+      effect.none(),
+    )
+    InsightsTicked ->
+      insights_stepped(
+        Model(..model, insights_rearm: Unscheduled),
+        fn(pane, now) { insights_pane.ticked(pane, now) },
+      )
 
     // The board is a view of the same cards; pressing the control again returns
     // to the thread the pane showed before.
@@ -3682,6 +3791,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
             Projected(_)
             | ProjectCreating(_)
             | GettingStarted
+            | InsightsPage(_)
             | NewSession
             | SessionList
             | Relayed(_) -> #(opened, reading)
@@ -3725,6 +3835,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         )
         ProjectCreating(_), _
         | GettingStarted, _
+        | InsightsPage(_), _
         | NewSession, _
         | SessionList, _
         | Relayed(_), _
@@ -3739,6 +3850,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         )
         ProjectCreating(_)
         | GettingStarted
+        | InsightsPage(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
@@ -3776,6 +3888,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         | ProjectCreating(_), Some(_), Ended(_)
         | ProjectCreating(_), None, _
         | GettingStarted, _, _
+        | InsightsPage(_), _, _
         | Projected(_), _, _
         | NewSession, _, _
         | SessionList, _, _
@@ -3798,10 +3911,12 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           ),
           effect.none(),
         )
-        Projected(_) | GettingStarted | NewSession | SessionList | Relayed(_) -> #(
-          model,
-          effect.none(),
-        )
+        Projected(_)
+        | GettingStarted
+        | NewSession
+        | SessionList
+        | Relayed(_)
+        | InsightsPage(_) -> #(model, effect.none())
       }
 
     // The owner pressed Create. The daemon is asked once: the step that waits
@@ -3814,6 +3929,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         | ProjectCreating(_), Some(_), Ended(_)
         | ProjectCreating(_), None, _
         | GettingStarted, _, _
+        | InsightsPage(_), _, _
         | Projected(_), _, _
         | NewSession, _, _
         | SessionList, _, _
@@ -3837,7 +3953,12 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
               )),
             ),
           )
-        Projected(_) | GettingStarted | NewSession | SessionList | Relayed(_) ->
+        Projected(_)
+        | GettingStarted
+        | NewSession
+        | SessionList
+        | Relayed(_)
+        | InsightsPage(_) ->
           // The owner left the page while the daemon worked, and a project it
           // made is still to be listed, so the boards are read all the same.
           case made {
@@ -3890,6 +4011,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         Projected(_)
         | ProjectCreating(_)
         | GettingStarted
+        | InsightsPage(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
@@ -3921,6 +4043,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         )
         ProjectCreating(_)
         | GettingStarted
+        | InsightsPage(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
@@ -3934,6 +4057,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         )
         ProjectCreating(_)
         | GettingStarted
+        | InsightsPage(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
@@ -3953,6 +4077,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         Projected(_)
         | ProjectCreating(_)
         | GettingStarted
+        | InsightsPage(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
@@ -3987,6 +4112,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         Projected(_)
         | ProjectCreating(_)
         | GettingStarted
+        | InsightsPage(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
@@ -4022,6 +4148,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         | Projected(_), None, _
         | ProjectCreating(_), _, _
         | GettingStarted, _, _
+        | InsightsPage(_), _, _
         | NewSession, _, _
         | SessionList, _, _
         | Relayed(_), _, _
@@ -4040,6 +4167,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         Projected(_)
         | ProjectCreating(_)
         | GettingStarted
+        | InsightsPage(_)
         | NewSession
         | SessionList
         | Relayed(_) -> #(model, effect.none())
@@ -5582,6 +5710,7 @@ fn relay_reading(
     | Some(_), ProjectCreating(_)
     | Some(_), Projected(_)
     | Some(_), GettingStarted
+    | Some(_), InsightsPage(_)
     | None, _
     -> #(model, effect.none())
   }
@@ -5617,7 +5746,8 @@ fn relay_heard(model: Model, read: relayed.Read) -> Model {
     | SessionList
     | ProjectCreating(_)
     | Projected(_)
-    | GettingStarted -> model
+    | GettingStarted
+    | InsightsPage(_) -> model
   }
 }
 
@@ -5681,7 +5811,8 @@ fn relay_after(
     | SessionList
     | ProjectCreating(_)
     | Projected(_)
-    | GettingStarted -> #(model, effect.none())
+    | GettingStarted
+    | InsightsPage(_) -> #(model, effect.none())
   }
 }
 
@@ -5988,7 +6119,10 @@ fn boards_heard(
             True -> reading_ticket_thread(model, opened.key)
             False -> #(model, effect.none())
           }
-        ProjectCreating(_), _ | GettingStarted, _ -> #(model, effect.none())
+        ProjectCreating(_), _ | GettingStarted, _ | InsightsPage(_), _ -> #(
+          model,
+          effect.none(),
+        )
         NewSession, None
         | SessionList, None
         | Relayed(_), None
@@ -6012,6 +6146,7 @@ fn off_project(model: Model) -> Model {
     Projected(_) -> Model(..model, ticket: None)
     ProjectCreating(_)
     | GettingStarted
+    | InsightsPage(_)
     | NewSession
     | SessionList
     | Relayed(_) -> model
@@ -6024,8 +6159,11 @@ fn off_project(model: Model) -> Model {
 /// leaving for the inbox closes them as their own way back does.
 fn inbox_pane(model: Model) -> Pane {
   case model.pane {
-    Relayed(_) | ProjectCreating(_) | Projected(_) | GettingStarted ->
-      resting_pane(model)
+    Relayed(_)
+    | ProjectCreating(_)
+    | Projected(_)
+    | GettingStarted
+    | InsightsPage(_) -> resting_pane(model)
     NewSession | SessionList -> model.pane
   }
 }
@@ -6051,6 +6189,7 @@ fn unread_settings_reading(model: Model) -> #(Model, Effect(Msg)) {
       }
     ProjectCreating(_)
     | GettingStarted
+    | InsightsPage(_)
     | NewSession
     | SessionList
     | Relayed(_) -> #(model, effect.none())
@@ -6102,6 +6241,7 @@ fn project_governing(
     | Projected(_), None, _
     | ProjectCreating(_), _, _
     | GettingStarted, _, _
+    | InsightsPage(_), _, _
     | NewSession, _, _
     | SessionList, _, _
     | Relayed(_), _, _
@@ -6179,6 +6319,7 @@ fn project_settings_sending(
     | Projected(_), None, _
     | ProjectCreating(_), _, _
     | GettingStarted, _, _
+    | InsightsPage(_), _, _
     | NewSession, _, _
     | SessionList, _, _
     | Relayed(_), _, _
@@ -6508,6 +6649,7 @@ pub fn view(model: Model) -> Element(Msg) {
         Projected(_), _ -> "Project"
         GettingStarted, _ -> "Get started"
         Relayed(_), _ -> "Session"
+        InsightsPage(_), _ -> "Insights"
       },
       who: home_bar.account(
         model.name,
@@ -6542,6 +6684,7 @@ pub fn view(model: Model) -> Element(Msg) {
         your_name.view(model.name, name_offer(model)),
         passkeys_view.view(passkey_offer(model)),
       ),
+      insights_region(model),
       switch.view(model.departure),
       switch.switcher(),
     ],
@@ -6552,6 +6695,18 @@ pub fn view(model: Model) -> Element(Msg) {
     "",
     list.length(listing.waiting(listing.entries(model.groups), model.activity)),
   )
+}
+
+/// The centre's fourth child, `insights_path`: the Insights page while it is the
+/// pane shown, and an empty node otherwise, so the two hidden switch elements
+/// keep the last two places whatever the page shows. A home with no capability
+/// never draws anything here.
+fn insights_region(model: Model) -> Element(Msg) {
+  case model.start.insights, model.pane {
+    Some(_), InsightsPage(pane) ->
+      element.map(insights_pane.view(pane), InsightsPressed)
+    Some(_), _ | None, _ -> element.none()
+  }
 }
 
 /// The centre's first child, which sits above the body: the strip that says the
@@ -6567,6 +6722,7 @@ fn centre_head(model: Model) -> Element(Msg) {
   case model.pane {
     NewSession
     | Relayed(_)
+    | InsightsPage(_)
     | ProjectCreating(_)
     | Projected(_)
     | GettingStarted -> element.none()
@@ -6980,6 +7136,7 @@ fn landed_inbox(model: Model) -> Bool {
     ProjectCreating(_), _
     | Projected(_), _
     | GettingStarted, _
+    | InsightsPage(_), _
     | Relayed(_), _
     | NewSession, Awaiting
     | SessionList, Awaiting
@@ -7066,6 +7223,118 @@ fn updates_threads(model: Model) -> List(inbox_rule.Thread) {
   case list.key_find(model_groups(model), inbox_rule.Updates) {
     Ok(found) -> found
     Error(Nil) -> []
+  }
+}
+
+/// Opens the Insights page for a connected page that holds the capability and
+/// is not showing it, and reads its data.
+fn insights_opened(model: Model) -> #(Model, Effect(Msg)) {
+  case model.start.insights, model.status, model.pane {
+    Some(_), Connected, InsightsPage(_) -> #(model, effect.none())
+    Some(_), Connected, _ ->
+      insights_effects(
+        Model(
+          ..model,
+          pane: InsightsPage(insights_pane.open(model.start.now())),
+          note: None,
+        ),
+        [insights_pane.Read],
+      )
+    Some(_), Connecting, _ | Some(_), Ended(_), _ | None, _, _ -> #(
+      model,
+      effect.none(),
+    )
+  }
+}
+
+/// Applies one change to the Insights page, if it is the pane shown, and carries
+/// out what the page asks of the daemon. The deadline timer is set again when a
+/// save waits.
+fn insights_stepped(
+  model: Model,
+  apply: fn(insights_pane.Pane, Int) ->
+    #(insights_pane.Pane, List(insights_pane.Action)),
+) -> #(Model, Effect(Msg)) {
+  // Only a connected page that holds the capability and shows the page applies
+  // the change, so a late answer never draws a page that was left.
+  case model.start.insights, model.status, model.pane {
+    Some(_), Connected, InsightsPage(pane) -> {
+      let #(next, actions) = apply(pane, model.start.now())
+
+      insights_effects(Model(..model, pane: InsightsPage(next)), actions)
+    }
+    Some(_), Connected, _
+    | Some(_), Connecting, _
+    | Some(_), Ended(_), _
+    | None, _, _
+    -> #(model, effect.none())
+  }
+}
+
+/// What each action of the Insights page does: a request to the daemon through
+/// the capability, answered by a message of this component, or the open of a
+/// session through the press every other control uses. The timer follows.
+fn insights_effects(
+  model: Model,
+  actions: List(insights_pane.Action),
+) -> #(Model, Effect(Msg)) {
+  let #(opened, effects) =
+    list.fold(actions, #(model, []), fn(so_far, action) {
+      let #(model, effects) = so_far
+      let #(next, effect) = insights_effect(model, action)
+
+      #(next, [effect, ..effects])
+    })
+  let #(armed, arm) = insights_arming(opened)
+
+  #(armed, effect.batch(list.reverse([arm, ..effects])))
+}
+
+/// One action of the Insights page.
+fn insights_effect(
+  model: Model,
+  action: insights_pane.Action,
+) -> #(Model, Effect(Msg)) {
+  case model.start.insights, action {
+    Some(held), insights_pane.Read -> #(model, {
+      use dispatch <- effect.from
+      held.read(fn(context) { dispatch(InsightsHeard(context)) })
+    })
+    Some(held), insights_pane.ReadSource(key:) -> #(model, {
+      use dispatch <- effect.from
+      held.source(key, fn(read) { dispatch(InsightsSourced(read)) })
+    })
+    Some(held), insights_pane.Save(change:) -> #(model, {
+      use dispatch <- effect.from
+      let key = insights_rule.CardKey(change.session, change.card)
+      held.mark(change, fn(reply) { dispatch(InsightsReplied(key, reply)) })
+    })
+    Some(held), insights_pane.MarkAll(marks:) -> #(model, {
+      use dispatch <- effect.from
+      held.caught_up(marks, fn(done) { dispatch(InsightsCaughtUp(done)) })
+    })
+    Some(_), insights_pane.OpenSession(session:) ->
+      update(model, Opening(session))
+    None, _ -> #(model, effect.none())
+  }
+}
+
+/// Sets the Insights timer, once, while a save waits for its answer. It fires at
+/// the host's earliest deadline, and `InsightsTicked` sets it again when saves
+/// remain.
+fn insights_arming(model: Model) -> #(Model, Effect(Msg)) {
+  case model.insights_timer, model.insights_rearm, model.pane {
+    Some(timer), Unscheduled, InsightsPage(pane) ->
+      case insights_pane.deadline(pane) {
+        Some(at) -> #(Model(..model, insights_rearm: Scheduled), {
+          use _ <- effect.from
+          let wait = int.max(at - model.start.now(), 0)
+          let _ = process.send_after(timer, wait, Nil)
+          Nil
+        })
+        None -> #(model, effect.none())
+      }
+    _, _, _ -> #(model, effect.none())
   }
 }
 
@@ -8770,6 +9039,7 @@ fn inbox_return(model: Model) -> Option(Msg) {
     | ProjectCreating(_), _, _
     | Projected(_), _, _
     | GettingStarted, _, _
+    | InsightsPage(_), _, _
     | Relayed(_), _, _
     -> None
   }
@@ -8872,6 +9142,10 @@ fn centre_pane(model: Model) -> Element(Msg) {
         back: ProjectCreationClosed,
       ))
     Relayed(state), _ -> relayed_view.view(state, relayed_presses())
+
+    // The page draws in its own region of the centre, so the body at
+    // `table_path` stays empty and holds no control beside it.
+    InsightsPage(_), _ -> element.none()
     NewSession, None | SessionList, _ ->
       home_table.view(
         model.groups,

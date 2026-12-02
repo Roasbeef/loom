@@ -94,6 +94,7 @@ fn start(read: fn() -> signins.Listing) -> home.Start {
     passkeys: None,
     visiting: None,
     orchestrators: None,
+    insights: None,
     executors: [],
     pools: [],
     machine: "box",

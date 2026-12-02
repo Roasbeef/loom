@@ -265,6 +265,7 @@ fn owner(asked: Subject(creations.Place), browsed: Subject(List(String))) {
     passkeys: None,
     visiting: None,
     orchestrators: None,
+    insights: None,
     executors: [],
     pools: [],
     machine: "laptop",

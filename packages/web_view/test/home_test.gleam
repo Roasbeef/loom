@@ -100,6 +100,7 @@ fn start_with(ceiling: home.Ceiling, read: fn() -> home.Listing) -> home.Start {
     passkeys: None,
     visiting: None,
     orchestrators: None,
+    insights: None,
     executors: [],
     pools: [],
     machine: "box",

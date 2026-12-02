@@ -432,6 +432,14 @@
   .stream-dot.stream-wait{background:var(--color-signal);}
   .stream-name{color:var(--color-fg);font-weight:600;font-size:13.5px;}
   .stream-sep::before{content:"\00b7\00a0";}
+  /* The head is two lines at every width: who and how it stands, then the
+     figures and the placement. The second line begins under the name, past the
+     dot's 8px and the 10px gap, and its first part has no separator, since a
+     separator joins two parts on one line. */
+  main.centre > .stream-head::after{content:"";order:1;flex:0 0 100%;height:0;}
+  main.centre > .stream-head .figures,main.centre > .stream-head > :last-child{order:2;}
+  main.centre > .stream-head .figures{margin-left:18px;}
+  main.centre > .stream-head .figures > .figure:first-child::before,main.centre > .stream-head .figures > details.ctx:first-child > summary::before{content:none;}
   /* A strand's hue as a mark (--hue: a dot, a bar, a border) and as words
      (--hue-text: a name or a heading), which is a darker colour in the light
      theme. */
@@ -1392,7 +1400,16 @@
   .lane-boundary{margin:0;color:var(--color-fg-quiet);font:12px/1.4 var(--font-sans);overflow-wrap:anywhere;}
   button.load-older{padding:4px 12px;border:1px solid var(--color-divider);border-radius:6px; background:var(--color-bg-raised);color:var(--color-fg);font:12px/1.4 var(--font-sans);cursor:pointer;}
   button.load-older:hover{border-color:var(--color-current);}
-  .transcript.lane{display:flex;flex-direction:column;min-width:0;flex:1 0 auto;}
+  /* The lane's columns, written once. A row is a grid of three columns: the
+     time gutter, a gap that holds the strand's dot, and the body. Every row's
+     body starts at the same edge, and the dot is centred in the gap on the
+     first line's baseline, so it never touches the box beside it. A box (the
+     message bubble, a fold or tool line) keeps its border on that edge; the
+     words inside a box, and the chevron of a row that has no box, start one
+     inset further in, so a bubble, a tool line and a reasoning row share one
+     inner edge, and the words at the right of a tool line stop where the
+     bubble's text stops. */
+  .transcript.lane{--tl-time:44px;--tl-dot:14px;--tl-inset:12px;display:flex;flex-direction:column;min-width:0;flex:1 0 auto;}
   /* The timeline (web_view/view/lane): one row per piece, a dot in the hue of
      the strand the piece belongs to on a thin line down the left edge. The
      dot is decoration; where the piece belongs to another strand the page
@@ -1406,26 +1423,27 @@
      the strand's hue in the 10px gap between the gutter and the row, centred on
      the time's line, so it never touches a five-figure time; it has no line to
      join it. */
-  .tl-row{position:relative;min-width:0;padding:5px 0 5px 54px;border-radius:8px;}
-  .tl-body{min-width:0;}
-  .tl-time{position:absolute;left:0;top:8px;width:44px;color:var(--color-fg-quiet);font:11.5px/1.45 var(--font-mono);}
+  .tl-row{position:relative;display:grid;grid-template-columns:var(--tl-time) var(--tl-dot) minmax(0,1fr);align-items:baseline;min-width:0;padding:5px 0;border-radius:8px;}
+  .tl-body{grid-column:3;grid-row:1;min-width:0;}
+  .tl-time{position:absolute;left:0;top:8px;width:var(--tl-time);color:var(--color-fg-quiet);font:11.5px/1.45 var(--font-mono);}
+  .tl-row > .tl-time{position:static;grid-column:1;grid-row:1;}
   /* A tool line inside the running turn's fold is one `.work-item`: the line and
      its own time, which sits in the same gutter as the rows' by stepping back
      the row's 54px padding. A call that waits on an approval nobody has decided
      says so at its right edge in place of `running`. */
   .work-item{position:relative;min-width:0;}
-  .work-item > .tl-time{left:-54px;top:5px;}
+  .work-item > .tl-time{left:calc(-1 * (var(--tl-time) + var(--tl-dot)));top:5px;}
   .work-item.approving .tool-line.pending .row-head::after{content:"needs approval";color:var(--color-signal-text);}
   /* The line under the live region: which request of the turn is generating and
      for how long, in the stream's quiet face. */
   .generating{margin:4px 0 0;color:var(--color-fg-quiet);font:12.5px/1.5 var(--font-sans);font-variant-numeric:tabular-nums;}
-  .dot{position:absolute;left:46px;top:13px;width:6px;height:6px;margin:0;box-sizing:border-box;border:0;border-radius:50%;background:var(--hue,var(--color-current));transition:box-shadow 120ms;}
+  .dot{position:relative;grid-column:2;grid-row:1;justify-self:center;top:-1px;width:6px;height:6px;margin:0;box-sizing:border-box;border:0;border-radius:50%;background:var(--hue,var(--color-current));transition:box-shadow 120ms;}
   .dot[data-loom-focus]{cursor:pointer;}
   .dot.pulse{animation:pulse 1.4s infinite;}
   .tl-row.by-person > .dot{display:none;}
   .dot[data-loom-focus]::after{content:"";position:absolute;inset:-6px;}
   .dot[data-loom-focus]:hover{box-shadow:0 0 0 3px color-mix(in srgb,var(--hue,var(--color-current)) 28%,transparent);}
-  .transcript.lane > .block.live{padding-left:54px;}
+  .transcript.lane > .block.live{padding-left:calc(var(--tl-time) + var(--tl-dot));}
   button.tag{margin:0;padding:0 5px;border:1px solid var(--hue,var(--color-fg-quiet));border-radius:4px;background:transparent;color:var(--hue-text,var(--color-fg));font:11px/1.5 var(--font-mono);cursor:pointer;transition:background-color 120ms;}
   button.tag:hover{background:color-mix(in srgb,var(--hue,var(--color-fg-quiet)) 10%,transparent);}
   /* The breadcrumb above the transcript while a strand other than main is in
@@ -1552,7 +1570,7 @@
      lane): its glyph is the stylesheet's, from the state the server renders, so
      the button holds only the words and every click lands on it. A divider with
      no number to open it by is plain words in the same column. */
-  .work-toggle{display:flex;align-items:baseline;width:100%;min-width:0;box-sizing:border-box;margin:0;padding:4px 10px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg-quiet);font:12px/1.2 var(--font-mono);text-align:left;overflow-wrap:anywhere;}
+  .work-toggle{display:flex;align-items:baseline;width:100%;min-width:0;box-sizing:border-box;margin:0;padding:4px var(--tl-inset,12px);border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg-quiet);font:12px/1.2 var(--font-mono);text-align:left;overflow-wrap:anywhere;}
   .work-toggle::after{margin-left:auto;padding-left:12px;white-space:nowrap;}
   .work-ok::after{content:"ok";color:var(--color-added-text);}
   .work-failed::after{content:"failed";color:var(--color-danger-text);}
@@ -1561,12 +1579,12 @@
   button.work-toggle::before{content:"▸";display:inline-block;width:1.2em;flex:0 0 auto;font-size:11px;}
   button.work-toggle[aria-expanded="true"]::before{content:"▾";}
   button.work-toggle:hover{color:var(--color-fg);}
-  span.work-toggle{padding-left:10px;}
+
   .work-hidden{margin:0;padding:2px 0;color:var(--color-fg-quiet);font:12px/1.5 var(--font-sans);}
   .work-items{display:flex;flex-direction:column;gap:4px;padding:4px 0 6px 0;}
   .work.open{display:flex;flex-direction:column;gap:4px;}
   .step{min-width:0;}
-  .step.flat{padding:2px 0 2px 1.2em;color:var(--color-fg-quiet);font:13px/1.5 var(--font-sans);}
+  .step.flat{padding:2px 0 2px calc(var(--tl-inset,12px) + 1px + 1.2em);color:var(--color-fg-quiet);font:13px/1.5 var(--font-sans);}
   /* A tool call is one bordered line in the code face, as the final design
      draws it, with its outcome as a word at the right edge: `ok`, `failed` or
      `running`, in the colour of the outcome. The line is the call's host
@@ -1575,8 +1593,10 @@
      root, and one without is a plain div. The glyph the call used to lead with
      is left out, since the word says the same. */
   loom-expand.tool-line,div.tool-line{font:12px/1.2 var(--font-mono);color:var(--color-fg-quiet);}
-  div.tool-line.flat{padding:4px 10px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);}
-  :host(.tool-line) .expand-toggle{box-sizing:border-box;padding:4px 10px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg-quiet);font:inherit;}
+  div.tool-line.flat{padding:4px var(--tl-inset,12px);border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);}
+  :host(.tool-line) .expand-toggle{box-sizing:border-box;padding:4px var(--tl-inset,12px);border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg-quiet);font:inherit;}
+  /* A reasoning row has no box; its chevron stands where a box's inner text starts. */
+  :host(.thought) .expand-toggle,:host(.memory) .expand-toggle{padding-left:calc(var(--tl-inset,12px) + 1px);}
   .tool-line .row-head{flex:1 1 auto;}
   .tool-line .row-head .mono,.tool-line .row-head .change{line-height:1.2;}
   .tool-line .row-head .glyph{display:none;}
@@ -1618,7 +1638,7 @@
   .row-body .line{padding-left:0;}
   /* A spawn and a result are lines of the timeline, not cards: who did what,
      and for a result the first line of the report, opened to the rest. */
-  .who.spawn,.result > .who{display:flex;align-items:baseline;gap:6px;min-width:0;box-sizing:border-box;margin:0;padding:4px 10px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg-quiet);font:12px/1.2 var(--font-mono);overflow-wrap:anywhere;}
+  .who.spawn,.result > .who{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;min-width:0;box-sizing:border-box;margin:0;padding:4px var(--tl-inset,12px);border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg-quiet);font:12px/1.2 var(--font-mono);overflow-wrap:anywhere;}
   .who.spawn::after,.result > .who::after{margin-left:auto;padding-left:12px;white-space:nowrap;}
   .spawn-started::after{content:"started";}
   .spawn-failed::after{content:"failed";color:var(--color-danger-text);}
@@ -1787,7 +1807,7 @@
      composer in the operator's dock and above the observer's bar. Its height
      is capped and it scrolls on its own, so a long phase cannot cover the
      transcript, which is the flexible item and shrinks instead. */
-  section.todo-panel{flex:0 0 auto;min-height:0;max-height:28vh;overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;margin:8px 0 0 0;padding:0 4px;background:none;border:0;border-radius:0;font:13px/1.5 var(--font-sans);overflow-wrap:anywhere;}
+  section.todo-panel{flex:0 0 auto;min-height:0;max-height:28vh;overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;margin:8px 0 0 0;padding:0 24px;background:none;border:0;border-radius:0;font:13px/1.5 var(--font-sans);overflow-wrap:anywhere;}
   footer.dock > section.todo-panel{margin:0 0 8px 0;}
   .todo-board p,.todo-reviewers p{margin:0;}
   .todo-head{display:flex;flex-wrap:wrap;gap:0 8px;align-items:baseline;}
@@ -2249,6 +2269,22 @@
   button.attachment-remove:hover{color:var(--color-danger-text);}
   .composer-actions{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;padding:12px 0 0 0;border-top:0;color:var(--color-fg-quiet);font-size:12px;}
   .composer-actions .hint{font-size:12.5px;}
+  .composer-actions .who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  form.composer{container-type:inline-size;}
+  /* A busy strand's hint (what Queue and Steer do) is a sentence. Where the
+     form is too narrow for it and the buttons on one line it takes a line of
+     its own above them, so Queue and Steer stay together on the form's right. */
+  @container (max-width:860px){
+    .composer-actions:has(button.queue) .hint{order:-1;flex:1 1 100%;}
+  }
+  /* Where the hint stays beside the buttons, it is the one item that gives
+     way: it wraps inside its own width, so Queue and Steer are never pushed
+     onto a line of their own one at a time. */
+  @container (min-width:861px){
+    .composer-actions:has(button.queue){flex-wrap:nowrap;}
+    .composer-actions:has(button.queue) .hint{flex:1 1 0;min-width:0;}
+    .composer-actions:has(button.queue) button{flex:0 0 auto;}
+  }
   /* The attach element and the notice flow in the footer as its own
      children: their hosts draw no box, so the button, the chips and the
      notice are items of the footer row. The chips go first, on a row of
@@ -2587,10 +2623,8 @@
   .lift-group-title .lift-gloss{font-weight:400;letter-spacing:0;text-transform:none;}
   .lift-needs .lift-group-title{color:var(--color-signal-text);}
   ul.lift-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;min-width:0;}
-  .lift-group + .lift-group .lift-group-title{margin-top:10px;}
   li.lift{min-width:0;padding:9px 12px;border:1px solid var(--color-divider);border-radius:10px;background:var(--color-bg-raised);}
   li.lift-pinned{border-color:color-mix(in srgb,var(--color-signal) 45%,var(--color-divider));}
-  li.lift-folded{background:transparent;}
   .lift-press{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:8px;align-items:baseline;width:100%;box-sizing:border-box;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:var(--color-fg-quiet);font:12px/1.45 var(--font-sans);text-align:left;cursor:pointer;}
   .lift-press:not([data-loom-jump]){cursor:default;}
   .lift-press:focus-visible{outline:2px solid var(--color-current);outline-offset:3px;}
@@ -2602,8 +2636,6 @@
   .lift-go{grid-column:1 / -1;margin-top:6px;color:var(--color-signal-text);font-weight:500;}
   .lift-dock{justify-self:start;padding:3px 9px;border:1px solid var(--color-current);border-radius:6px;color:var(--color-current);font:550 12px/1.4 var(--font-sans);}
   .lift-approval .lift-press[data-loom-jump]::after{content:none;}
-  .lift-folded .lift-kind,.lift-folded .lift-source{color:var(--color-fg-quiet);}
-  .lift-folded .lift-head{color:var(--color-fg-quiet);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
   .lift-note{margin:14px 4px 0 4px;color:var(--color-fg-quiet);font:12px/1.5 var(--font-sans);}
 
   /* A card's actions (view/lifted draws them as the card's last child): the
@@ -2700,10 +2732,8 @@
      tinted across the row only when it needs the owner, with the tint and the
      row's gutter running 8px past the stream's edge as the final design draws
      it. A row a jump lands on is marked for a moment (web_client/follow). */
-  .lift-tag{display:block;margin-top:2px;color:var(--color-fg-quiet);font:600 10.5px/1.4 var(--font-sans);}
-  .tl-row.needs-you{margin:0 -8px;padding-left:62px;padding-right:8px;background:color-mix(in srgb,var(--color-signal) 9%,transparent);}
-  .tl-row.needs-you > .tl-time{left:8px;}
-  .tl-row.needs-you > .dot{left:54px;}
+  .lift-tag{display:block;grid-column:3;grid-row:2;margin-top:2px;padding-left:calc(var(--tl-inset,12px) + 1px);color:var(--color-fg-quiet);font:600 10.5px/1.4 var(--font-sans);}
+  .tl-row.needs-you{margin:0 -8px;padding:5px 8px;background:color-mix(in srgb,var(--color-signal) 9%,transparent);}
   .tl-row.needs-you > .lift-tag{color:var(--color-signal-text);}
   .tl-row[data-loom-jumped]{background:color-mix(in srgb,var(--color-current) 14%,transparent);outline:1px solid color-mix(in srgb,var(--color-current) 60%,transparent);outline-offset:0;}
 
@@ -2735,7 +2765,7 @@
     main.centre:has(> details.lift-sheet[open]) > footer.dock{margin-top:44px;}
     details.lift-sheet[open]{position:absolute;left:0;right:0;bottom:0;z-index:6;display:flex;flex-direction:column;box-sizing:border-box;max-height:calc(100% - 12px);border-top:1px solid var(--color-divider);border-radius:14px 14px 0 0;background:var(--color-bg-sunk);}
     details.lift-sheet[open] > summary.lift-bar{flex:0 0 auto;border-top:0;background:transparent;padding:16px 16px 8px 16px;color:var(--color-fg);font:600 15px/1.4 var(--font-sans);}
-    details.lift-sheet[open] .lift-bar-need,details.lift-sheet[open] .lift-bar-count,details.lift-sheet[open] .lift-bar-more{display:none;}
+    details.lift-sheet[open] .lift-bar-need,details.lift-sheet[open] .lift-bar-more{display:none;}
     details.lift-sheet[open] .lift-bar-title{display:inline;}
     details.lift-sheet[open] .lift-bar-close{display:inline;margin-left:auto;color:var(--color-fg-quiet);font:400 14px/1.4 var(--font-sans);}
     details.lift-sheet[open] > .lift-sheet-body{position:static;flex:1 1 auto;min-height:0;max-height:none;overflow-y:auto;padding:4px 16px 20px 16px;border:0;border-radius:0;background:transparent;}
@@ -2744,8 +2774,15 @@
   /* The phone keeps the stream's gutter and narrows its margins to 14px. */
   @media (max-width:640px){
     main.centre > .stream-head{padding-left:14px;padding-right:14px;}
+    /* On a phone the placement takes the third line, under the figures, with no
+       separator before its first part. */
+    main.centre > .stream-head > :last-child{flex:0 0 calc(100% - 18px);margin-left:18px;}
+    main.centre > .stream-head > :last-child .placement-tag:first-child::before{content:none;}
+    main.centre > .stream-head > .stream-sep{flex:0 0 calc(100% - 18px);margin-left:18px;}
+    main.centre > .stream-head > .stream-sep::before{content:none;}
     loom-follow.follow > *{padding-left:14px;padding-right:14px;}
     section.approvals,section.ask-dock,section.controls,section.dock-goal{margin-left:14px;margin-right:14px;}
+    section.todo-panel{padding-left:14px;padding-right:14px;}
     main.centre > section.ask-dock{margin-left:auto;margin-right:auto;padding:0 14px;}
     section.ask-dock{max-height:40vh;}
     form.composer{padding-left:14px;padding-right:14px;}
@@ -2874,19 +2911,15 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
     .chip-hit{grid-template-columns:minmax(0,1fr);padding:6px 12px;}
     .chip-hit .ring,.chip-hit .avatar,.chip-hit .chip-model:not([title]){display:none;}
     .chip-text{grid-template-columns:minmax(0,max-content) minmax(0,1fr);column-gap:10px;align-items:baseline;}
-    .chip-text .chip-status{justify-self:end;}
+    /* The status fills its column and is right-aligned in it, so every row's
+       label ends at one edge and a long one is cut with an ellipsis instead of
+       running left over the name. */
+    .chip-text .chip-status{justify-self:stretch;text-align:right;}
     .chip-text > .chip-seen{grid-column:1 / -1;}
     /* The head is one line, the dot and the name, the place, the state and the
        goal; the figures and the placement chips follow on a quiet line of their
        own. */
-    main.centre > .stream-head::after{content:"";order:1;flex:0 0 100%;height:0;}
-    main.centre > .stream-head .figures,main.centre > .stream-head > :last-child{order:2;}
   }
-
-  /* An insight is one sentence in the final design's rail. A failed call's head
-     carries the call and what its result said, which can run to several lines,
-     so an insight's head stops at two; the stream row holds the whole text. */
-  li.lift:not(.lift-pinned) .lift-head{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;}
 
   /* An Updates session is a card, and the "Watch all" board is a grid of the same
      cards (view/update_card). The card is a tinted block with a hairline border,

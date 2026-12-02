@@ -227,6 +227,7 @@ import core/attention
 import core/ids
 import core/json as wire
 import gleam/bit_array
+import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/http/request.{type Request}
@@ -266,6 +267,7 @@ import web_view/ending
 import web_view/folder_browse
 import web_view/grants
 import web_view/home
+import web_view/insights_pane
 import web_view/invites
 import web_view/item_pane
 import web_view/machines
@@ -556,9 +558,12 @@ fn reaches(reach: Reach, path: String) -> Bool {
   }
 }
 
-// Whether `path` is `region` or inside it.
+// Whether `path` is `region` or inside it. A path inside a mapped subtree
+// continues with the subtree's own separator (`\r`) and not a tab.
 fn beneath(path: String, region: String) -> Bool {
-  path == region || string.starts_with(path, region <> "\t")
+  path == region
+  || string.starts_with(path, region <> "\t")
+  || string.starts_with(path, region <> "\r")
 }
 
 /// Upgrades one checked page request to the component's socket.
@@ -1376,12 +1381,12 @@ pub fn upgrade_home(
       fn(deliver) { admin_ticket_task(standing, tickets, open, deliver) },
     )
 
-  // This branch resolves rename creating administering before the operation continues.
-  let admits = case rename, creating, administering {
-    _, _, Some(_) -> home_admin_accepts
-    Some(_), _, None | None, Some(_), None -> home_owner_accepts
-    None, None, None -> home_accepts
-  }
+  // The Insights page (protocol-change/051, the addendum on the Insights pane).
+  // No daemon builds its capability yet, so no home draws the page. `admit_home`
+  // chooses the socket's rule from this one value and starts the component with
+  // it, so a home that draws the page and a home whose socket admits its events
+  // cannot differ.
+  let insighting: Option(insights_pane.Insights) = None
 
   // The page's own sign-ins. Every home reads and ends its principal's logins,
   // whatever its ceiling, since they are the principal's own. Only a fresh home
@@ -1508,13 +1513,45 @@ pub fn upgrade_home(
           administering,
           visiting,
           orchestrating,
-          admits,
+          insighting,
           open,
           ceiling,
           signals,
           settled,
         )
       })
+  }
+}
+
+/// The check a home's socket makes of each browser frame, from the capabilities
+/// the page was handed: the admin click when it may open the admin page, the
+/// owner's submits when it may rename or create, and the Insights page's events
+/// when it holds that capability. It takes each capability as a value it does
+/// not read, so the choice is the one place that pairs a capability with the
+/// event it makes possible.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let admits = ui_socket.home_admission(None, None, None, None)
+/// assert !admits("{\"kind\":1,\"name\":\"submit\"}")
+/// ```
+@internal
+pub fn home_admission(
+  rename: Option(a),
+  creating: Option(b),
+  administering: Option(c),
+  insights: Option(d),
+) -> fn(String) -> Bool {
+  // This branch resolves rename creating administering insights before the operation continues.
+  case rename, creating, administering, insights {
+    _, _, Some(_), None -> home_admin_accepts
+    Some(_), _, None, None | None, Some(_), None, None -> home_owner_accepts
+    None, None, None, None -> home_accepts
+    _, _, Some(_), Some(_) -> home_admin_accepts_with_insights
+    Some(_), _, None, Some(_) | None, Some(_), None, Some(_) ->
+      home_owner_accepts_with_insights
+    None, None, None, Some(_) -> home_accepts_with_insights
   }
 }
 
@@ -3142,11 +3179,7 @@ pub fn home_projects_capability(
 /// assert !ui_socket.home_accepts("{\"kind\":1,\"name\":\"submit\"}")
 /// ```
 pub fn home_accepts(frame: String) -> Bool {
-  // This branch resolves json parse frame home_event Browsing before the operation continues.
-  case json.parse(frame, home_event(Browsing)) {
-    Ok(accepted) -> accepted
-    Error(_) -> False
-  }
+  admitted(frame, Browsing, NoInsights)
 }
 
 /// The browser messages an owner's home page takes: what `home_accepts` takes,
@@ -3170,11 +3203,7 @@ pub fn home_accepts(frame: String) -> Bool {
 /// assert !ui_socket.home_owner_accepts("{\"kind\":1,\"name\":\"submit\",\"path\":\"0\\t1\\t0\"}")
 /// ```
 pub fn home_owner_accepts(frame: String) -> Bool {
-  // This branch resolves json parse frame home_event Submitting before the operation continues.
-  case json.parse(frame, home_event(Submitting)) {
-    Ok(accepted) -> accepted
-    Error(_) -> False
-  }
+  admitted(frame, Submitting, NoInsights)
 }
 
 /// The browser messages an owner's home page takes when it may open the admin
@@ -3192,11 +3221,46 @@ pub fn home_owner_accepts(frame: String) -> Bool {
 /// assert !ui_socket.home_accepts("{\"kind\":1,\"name\":\"click\",\"path\":\"0\\t0\\t5\"}")
 /// ```
 pub fn home_admin_accepts(frame: String) -> Bool {
-  // This branch resolves json parse frame home_event Administering before the operation continues.
-  case json.parse(frame, home_event(Administering)) {
-    Ok(accepted) -> accepted
-    Error(_) -> False
-  }
+  admitted(frame, Administering, NoInsights)
+}
+
+/// The browser messages a home page takes when it holds the Insights capability
+/// (protocol-change/051, the addendum on the Insights pane): what `home_accepts`
+/// takes, and a `click`, a `keydown` and a `change` beneath `home.insights_path`.
+/// It is chosen only for a home whose `Start.insights` is `Some`, so every other
+/// home drops all three at that path whatever a frame names.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !ui_socket.home_accepts_with_insights("{\"kind\":1,\"name\":\"submit\"}")
+/// ```
+pub fn home_accepts_with_insights(frame: String) -> Bool {
+  admitted(frame, Browsing, WithInsights)
+}
+
+/// What `home_owner_accepts` takes, and the Insights page's events as
+/// `home_accepts_with_insights` does.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !ui_socket.home_owner_accepts_with_insights("{\"kind\":1,\"name\":\"keydown\"}")
+/// ```
+pub fn home_owner_accepts_with_insights(frame: String) -> Bool {
+  admitted(frame, Submitting, WithInsights)
+}
+
+/// What `home_admin_accepts` takes, and the Insights page's events as
+/// `home_accepts_with_insights` does.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !ui_socket.home_admin_accepts_with_insights("{\"kind\":1,\"name\":\"change\"}")
+/// ```
+pub fn home_admin_accepts_with_insights(frame: String) -> Bool {
+  admitted(frame, Administering, WithInsights)
 }
 
 // What a home socket admits besides a click on a row: nothing, the owner's
@@ -3207,8 +3271,64 @@ type HomeRights {
   Administering
 }
 
+// Whether the home holds the Insights capability. It is a second axis beside
+// `HomeRights` because a member's and an observer's home draw the page too.
+type InsightsRights {
+  NoInsights
+  WithInsights
+}
+
+// Whether the socket lets one event through.
+type Admission {
+  Admitted
+  Refused
+}
+
+// What one frame costs in the Insights page's events. A frame is admitted only
+// when every event in it is, and a batch may carry at most one `keydown` and one
+// `change`, because a person's key press and menu choice each make one event and
+// a longer run is not a person.
+type Verdict {
+  Verdict(admission: Admission, keys: Int, menus: Int)
+}
+
+// The most keydown and change events one frame may carry.
+const insights_events_per_frame = 1
+
+// The longest a key's name or a tag's name may be, in bytes. The longest key name
+// the browser sends is under twenty, and no tag name is longer than this.
+const insights_name_bytes = 32
+
+// The longest a menu value may be: `session/` and a checked session id, which
+// has at most 128 characters.
+const insights_value_bytes = 136
+
+/// Reads a frame as a home admits it. A frame that is not JSON of a known kind is
+/// dropped, and so is one whose events are not all admitted or that carries more
+/// of the Insights page's key presses or menu choices than a person makes.
+fn admitted(
+  frame: String,
+  rights: HomeRights,
+  insights: InsightsRights,
+) -> Bool {
+  // This branch resolves the frame's parse before the operation continues.
+  case json.parse(frame, home_event(rights, insights)) {
+    Ok(Verdict(admission: Admitted, keys:, menus:)) ->
+      keys <= insights_events_per_frame && menus <= insights_events_per_frame
+    Ok(Verdict(admission: Refused, keys: _, menus: _)) | Error(_) -> False
+  }
+}
+
+/// One event of a kind that costs nothing in the Insights page's budget.
+fn plain(admission: Admission) -> decode.Decoder(Verdict) {
+  decode.success(Verdict(admission:, keys: 0, menus: 0))
+}
+
 /// Decodes home page user interaction events based on granted rights.
-fn home_event(rights: HomeRights) -> decode.Decoder(Bool) {
+fn home_event(
+  rights: HomeRights,
+  insights: InsightsRights,
+) -> decode.Decoder(Verdict) {
   use kind <- decode.field("kind", decode.int)
 
   // This branch resolves kind before the operation continues.
@@ -3217,43 +3337,172 @@ fn home_event(rights: HomeRights) -> decode.Decoder(Bool) {
       use name <- decode.field("name", decode.string)
       use path <- decode.field("path", decode.string)
 
-      // This branch resolves name rights before the operation continues.
-      decode.success(case name, rights {
-        "click", Administering -> home_row_path(path) || path == home.admin_path
-        "click", Submitting -> home_row_path(path)
-        "click", Browsing -> home_row_path(path)
-        "submit", Submitting | "submit", Administering ->
-          string.starts_with(path, home.table_path <> "\t") || named_path(path)
-        "submit", Browsing -> named_path(path)
-
-        // The composer's code picker narrows its rows as the owner types
-        // (`view/new_session`). The text only filters rows the page drew, and the
-        // handler exists only on the owner's page, so the other homes admit none.
-        "input", Submitting | "input", Administering ->
-          string.starts_with(path, home.table_path <> "\t")
-        "input", Browsing -> False
-
-        // An option radio of the inbox's ask form stages its option on its own
-        // press (protocol-change/051, the addendum on the answer form's
-        // `change`). The only handlers for the event are those radios, and
-        // each carries a message the server built, so the frame's data is
-        // never read. Only the owner's page draws them, and the other homes
-        // admit none.
-        "change", Submitting | "change", Administering ->
-          string.starts_with(path, home.table_path <> "\t")
-        "change", Browsing -> False
-        _, _ -> False
-      })
+      // The Insights page's own events are read apart from the rest, because
+      // they carry data the socket reads and must carry nothing else.
+      case insights_path(path, insights), name {
+        True, "keydown" -> key_event()
+        True, "change" -> menu_event()
+        True, "click" -> plain(Admitted)
+        True, _ | False, _ ->
+          case home_event_allowed(rights, name, path) {
+            True -> plain(Admitted)
+            False -> plain(Refused)
+          }
+      }
     }
     3 -> {
       use messages <- decode.field(
         "messages",
-        decode.list(decode.recursive(fn() { home_event(rights) })),
+        decode.list(decode.recursive(fn() { home_event(rights, insights) })),
       )
-      decode.success(messages != [] && list.all(messages, fn(ok) { ok }))
+
+      // A batch is admitted when it holds an event and every event is.
+      decode.success(Verdict(
+        admission: case
+          messages != []
+          && list.all(messages, fn(each) { each.admission == Admitted })
+        {
+          True -> Admitted
+          False -> Refused
+        },
+        keys: list.fold(messages, 0, fn(sum, each) { sum + each.keys }),
+        menus: list.fold(messages, 0, fn(sum, each) { sum + each.menus }),
+      ))
     }
-    _ -> decode.success(False)
+    _ -> plain(Refused)
   }
+}
+
+/// Whether a frame's path is beneath the Insights page's region, for a home that
+/// holds the capability. The region's own path is not beneath it, and neither is
+/// a sibling that shares its digits, so the prefix includes the separator.
+fn insights_path(path: String, insights: InsightsRights) -> Bool {
+  // This branch resolves whether the home holds the capability.
+  case insights {
+    WithInsights -> string.starts_with(path, home.insights_prefix)
+    NoInsights -> False
+  }
+}
+
+/// The event names and paths a home admits outside the Insights page, as the
+/// home's rights allow them.
+fn home_event_allowed(rights: HomeRights, name: String, path: String) -> Bool {
+  // This branch resolves the event's name and the home's rights.
+  case name, rights {
+    "click", Administering -> home_row_path(path) || path == home.admin_path
+    "click", Submitting -> home_row_path(path)
+    "click", Browsing -> home_row_path(path)
+    "submit", Submitting | "submit", Administering ->
+      string.starts_with(path, home.table_path <> "\t") || named_path(path)
+    "submit", Browsing -> named_path(path)
+
+    // The composer's code picker narrows its rows as the owner types
+    // (`view/new_session`). The text only filters rows the page drew, and the
+    // handler exists only on the owner's page, so the other homes admit none.
+    "input", Submitting | "input", Administering ->
+      string.starts_with(path, home.table_path <> "\t")
+    "input", Browsing -> False
+
+    // An option radio of the inbox's ask form stages its option on its own
+    // press (protocol-change/051, the addendum on the answer form's
+    // `change`). The only handlers for the event are those radios, and
+    // each carries a message the server built, so the frame's data is
+    // never read. Only the owner's page draws them, and the other homes
+    // admit none.
+    "change", Submitting | "change", Administering ->
+      string.starts_with(path, home.table_path <> "\t")
+    "change", Browsing -> False
+    _, _ -> False
+  }
+}
+
+/// A key press at the Insights page: the frame holds exactly `kind`, `path`,
+/// `name` and `event`, and `event` holds exactly the seven properties the page
+/// asks the browser for (`insights_view.key_fields`), each of its type, with
+/// `target` holding exactly `tagName`. A member that is missing, extra or of
+/// another type, or a name that is too long, is refused, so what the page's own
+/// decoder reads is all a frame can say.
+fn key_event() -> decode.Decoder(Verdict) {
+  use frame <- decode.then(object())
+  use event <- decode.field("event", object())
+  use target <- decode.subfield(["event", "target"], object())
+  use pressed <- decode.subfield(["event", "key"], decode.string)
+  use tag <- decode.subfield(["event", "target", "tagName"], decode.string)
+  use _ <- decode.subfield(["event", "shiftKey"], decode.bool)
+  use _ <- decode.subfield(["event", "ctrlKey"], decode.bool)
+  use _ <- decode.subfield(["event", "altKey"], decode.bool)
+  use _ <- decode.subfield(["event", "metaKey"], decode.bool)
+  use _ <- decode.subfield(["event", "repeat"], decode.bool)
+
+  // The members are exact and the two names are short.
+  let fits =
+    exactly(frame, frame_members)
+    && exactly(event, key_members)
+    && exactly(target, ["tagName"])
+    && string.byte_size(pressed) <= insights_name_bytes
+    && string.byte_size(tag) <= insights_name_bytes
+
+  decode.success(Verdict(
+    admission: case fits {
+      True -> Admitted
+      False -> Refused
+    },
+    keys: 1,
+    menus: 0,
+  ))
+}
+
+/// A menu choice at the Insights page: the frame holds exactly the four members,
+/// and `event` holds exactly `target`, which holds exactly `value`, a string of
+/// at most `insights_value_bytes`. The page decides whether the value names a
+/// choice it drew.
+fn menu_event() -> decode.Decoder(Verdict) {
+  use frame <- decode.then(object())
+  use event <- decode.field("event", object())
+  use target <- decode.subfield(["event", "target"], object())
+  use value <- decode.subfield(["event", "target", "value"], decode.string)
+
+  // The members are exact and the value is short.
+  let fits =
+    exactly(frame, frame_members)
+    && exactly(event, ["target"])
+    && exactly(target, ["value"])
+    && string.byte_size(value) <= insights_value_bytes
+
+  decode.success(Verdict(
+    admission: case fits {
+      True -> Admitted
+      False -> Refused
+    },
+    keys: 0,
+    menus: 1,
+  ))
+}
+
+// The members of every event frame the Insights page's keys and menu send.
+const frame_members = ["kind", "path", "name", "event"]
+
+// The members of a key press's `event`: `insights_view.key_fields` with
+// `target.tagName` as its `target`.
+const key_members = [
+  "key",
+  "shiftKey",
+  "ctrlKey",
+  "altKey",
+  "metaKey",
+  "repeat",
+  "target",
+]
+
+/// An object, read as the names of its members. The values are read apart.
+fn object() -> decode.Decoder(List(String)) {
+  decode.dict(decode.string, decode.dynamic)
+  |> decode.map(dict.keys)
+}
+
+/// Whether an object has exactly these member names, in any order.
+fn exactly(members: List(String), names: List(String)) -> Bool {
+  list.sort(members, string.compare) == list.sort(names, string.compare)
 }
 
 // The "Your name" form is beneath the account panel (`home.signins_path`), where
@@ -3310,7 +3559,7 @@ fn admit_home(
   administering: Option(fn(fn(sessions.Answer) -> Nil) -> Nil),
   visiting: Option(home.Visit),
   orchestrating: Option(home.Orchestrators),
-  admits: fn(String) -> Bool,
+  insights: Option(insights_pane.Insights),
   open: fn() -> Result(Int, Nil),
   ceiling: access.Role,
   signals: process.Subject(Signal),
@@ -3318,6 +3567,10 @@ fn admit_home(
 ) -> mist.Next(Phase, Signal) {
   let transferred = root.transfer(daemon, attachment.permit, within: 1000)
   process.send(settled, Nil)
+
+  // The socket's rule is chosen here from the same values the component is
+  // started with, so a home cannot draw a page its socket does not admit.
+  let admits = home_admission(rename, creating, administering, insights)
 
   // This branch resolves the input state before the operation continues.
   let start =
@@ -3370,6 +3623,7 @@ fn admit_home(
       passkeys: signing.passkeys,
       visiting:,
       orchestrators: orchestrating,
+      insights:,
     )
 
   // This branch resolves transferred before the operation continues.

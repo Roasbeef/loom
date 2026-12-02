@@ -592,6 +592,28 @@ pub fn a_member_operators_page_drops_the_invitation_click_test() {
   page.shutdown()
 }
 
+// An owner control's region is closed to a member operator's socket whether the
+// path continues with a tab or, inside a mapped subtree, with the subtree
+// separator. The owner's socket admits both.
+pub fn a_member_operators_socket_drops_a_mapped_owner_region_test() {
+  list.each(
+    [
+      component.invite_path,
+      component.invite_path <> "\t0",
+      component.invite_path <> "\r0\t1",
+      component.rename_path <> "\r0",
+      component.peers_path <> "\r0\t2",
+    ],
+    fn(path) {
+      assert !ui_socket.operator_accepts(click_on(path))
+      assert ui_socket.owner_accepts(click_on(path))
+    },
+  )
+
+  // A path that merely begins with the same digits is not the region.
+  assert ui_socket.operator_accepts(click_on(component.invite_path <> "0"))
+}
+
 // The session controls sit beneath their own path in the Session pane, which
 // is not the invitation's: a member operator's socket admits a click or a
 // submit there, and an observer's admits neither.
@@ -2531,4 +2553,325 @@ pub fn a_ticket_thread_needs_no_new_admission_test() {
     assert !ui_socket.home_accepts(submit_on(path))
     assert !ui_socket.home_owner_accepts(submit_on(path))
   })
+}
+
+// --- the Insights page (protocol-change/051, the addendum on the Insights pane) --
+
+fn insights_key_at(path: String, event: String) -> String {
+  "{\"kind\":1,\"path\":"
+  <> json.to_string(json.string(path))
+  <> ",\"name\":\"keydown\",\"event\":"
+  <> event
+  <> "}"
+}
+
+fn insights_menu_at(path: String, event: String) -> String {
+  "{\"kind\":1,\"path\":"
+  <> json.to_string(json.string(path))
+  <> ",\"name\":\"change\",\"event\":"
+  <> event
+  <> "}"
+}
+
+// The seven properties the page asks the browser for, as a browser sends them.
+fn key_event(pressed: String, tag: String) -> String {
+  "{\"key\":"
+  <> json.to_string(json.string(pressed))
+  <> ",\"shiftKey\":false,\"ctrlKey\":false,\"altKey\":false"
+  <> ",\"metaKey\":false,\"repeat\":false,\"target\":{\"tagName\":"
+  <> json.to_string(json.string(tag))
+  <> "}}"
+}
+
+fn menu_event(value: String) -> String {
+  "{\"target\":{\"value\":" <> json.to_string(json.string(value)) <> "}}"
+}
+
+// Every way a home can hold the capability: a member's or observer's home, the
+// owner's, and the owner's that may open the admin page.
+fn with_insights() -> List(fn(String) -> Bool) {
+  [
+    ui_socket.home_accepts_with_insights,
+    ui_socket.home_owner_accepts_with_insights,
+    ui_socket.home_admin_accepts_with_insights,
+  ]
+}
+
+// Every home that does not hold it.
+fn without_insights() -> List(fn(String) -> Bool) {
+  [
+    ui_socket.home_accepts,
+    ui_socket.home_owner_accepts,
+    ui_socket.home_admin_accepts,
+  ]
+}
+
+// A card's button as the browser sends its path: the region's own path, then the
+// subtree separator Lustre puts at the page's `Map` boundary (a carriage
+// return), then the path inside the page (`insights_socket_test` takes the same
+// shape from a drawn home).
+fn card() -> String {
+  home.insights_path <> "\r0\t2\t1\tcard/s-gateway/f60"
+}
+
+// A home that holds the capability admits one key press and one menu choice
+// beneath the Insights path, with the shapes the page sends, and a click there.
+// A member's and an observer's home admit them too, since any reader marks.
+pub fn a_home_that_holds_the_insights_page_admits_its_key_menu_and_click_test() {
+  list.each(with_insights(), fn(admits) {
+    assert admits(insights_key_at(card(), key_event("u", "BUTTON")))
+    assert admits(insights_menu_at(card(), menu_event("session/s-gateway")))
+    assert admits(click_on(card()))
+  })
+}
+
+// A home that does not hold it admits none of the three at the path, whatever the
+// rights of the home: its page draws nothing there.
+pub fn a_home_without_the_insights_page_drops_its_events_test() {
+  list.each(without_insights(), fn(admits) {
+    assert !admits(insights_key_at(card(), key_event("u", "BUTTON")))
+    assert !admits(insights_menu_at(card(), menu_event("all")))
+    assert !admits(click_on(card()))
+  })
+}
+
+// Only the Insights path: not its own root, not a sibling that shares its digits,
+// not the regions the home admits other things beneath, not the bar.
+pub fn the_insights_events_are_admitted_at_no_other_path_test() {
+  let neighbours = [
+    home.insights_path,
+    home.insights_path <> "\t0",
+    home.insights_path <> "\t0\t2\t1\tcard/s-gateway/f60",
+    home.insights_path <> "0",
+    "0\t2\t30\t1",
+    "0\t2\t4\t1",
+    home.table_path <> "\t0",
+    home.signins_path <> "\t0",
+    home.sidebar_path <> "\t1\t0",
+    home.admin_path,
+    "0\t0\t0",
+    "",
+  ]
+  list.each(with_insights(), fn(admits) {
+    list.each(neighbours, fn(path) {
+      assert !admits(insights_key_at(path, key_event("u", "BUTTON")))
+    })
+    list.each(
+      [home.insights_path, home.insights_path <> "0", "0\t2\t4\t1", ""],
+      fn(path) {
+        assert !admits(insights_menu_at(path, menu_event("all")))
+        assert !admits(click_on(path))
+      },
+    )
+  })
+
+  // The keyboard reaches the table's controls nowhere, as before.
+  assert !ui_socket.home_owner_accepts(insights_key_at(
+    home.table_path <> "\t0",
+    key_event("u", "BUTTON"),
+  ))
+}
+
+// The table's own change event, which carries no data, still works for the
+// owner's table and still does not work at the Insights path.
+pub fn the_tables_change_and_the_insights_change_do_not_overlap_test() {
+  let radio = home.table_path <> "\t1\t0\t2\t1\t0\t0"
+  assert ui_socket.home_owner_accepts_with_insights(change_on(radio))
+  assert !ui_socket.home_owner_accepts_with_insights(change_on(card()))
+  assert !ui_socket.home_accepts_with_insights(change_on(radio))
+}
+
+// A key press holds exactly the seven properties, each of its type. A missing
+// one, an extra one, one of another type and an extra member anywhere refuse the
+// frame.
+pub fn a_key_press_is_exactly_the_seven_properties_test() {
+  let tag = "\"target\":{\"tagName\":\"BUTTON\"}"
+  let flags = "\"shiftKey\":false,\"ctrlKey\":false,\"altKey\":false"
+  let meta = "\"metaKey\":false,\"repeat\":false"
+  let bad = [
+    // A missing property, each in turn.
+    "{\"shiftKey\":false,\"ctrlKey\":false,\"altKey\":false,\"metaKey\":false,\"repeat\":false,"
+      <> tag
+      <> "}",
+    "{\"key\":\"u\",\"ctrlKey\":false,\"altKey\":false,\"metaKey\":false,\"repeat\":false,"
+      <> tag
+      <> "}",
+    "{\"key\":\"u\"," <> flags <> "," <> meta <> "}",
+    "{\"key\":\"u\"," <> flags <> "," <> meta <> ",\"target\":{}}",
+    "{}",
+    // An extra property of the event, and of the target.
+    "{\"key\":\"u\","
+      <> flags
+      <> ","
+      <> meta
+      <> ",\"code\":\"KeyU\","
+      <> tag
+      <> "}",
+    "{\"key\":\"u\","
+      <> flags
+      <> ","
+      <> meta
+      <> ",\"target\":{\"tagName\":\"BUTTON\",\"id\":\"x\"}}",
+    // A property of another type, or null.
+    "{\"key\":7," <> flags <> "," <> meta <> "," <> tag <> "}",
+    "{\"key\":\"u\",\"shiftKey\":\"false\",\"ctrlKey\":false,\"altKey\":false,"
+      <> meta
+      <> ","
+      <> tag
+      <> "}",
+    "{\"key\":\"u\",\"shiftKey\":null,\"ctrlKey\":false,\"altKey\":false,"
+      <> meta
+      <> ","
+      <> tag
+      <> "}",
+    "{\"key\":\"u\"," <> flags <> "," <> meta <> ",\"target\":{\"tagName\":3}}",
+    "[]",
+    "null",
+  ]
+  list.each(with_insights(), fn(admits) {
+    list.each(bad, fn(event) {
+      assert !admits(insights_key_at(card(), event))
+    })
+
+    // An extra member of the frame itself, and no event at all.
+    assert !admits(
+      "{\"kind\":1,\"path\":"
+      <> json.to_string(json.string(card()))
+      <> ",\"name\":\"keydown\",\"extra\":1,\"event\":"
+      <> key_event("u", "BUTTON")
+      <> "}",
+    )
+    assert !admits(
+      "{\"kind\":1,\"path\":"
+      <> json.to_string(json.string(card()))
+      <> ",\"name\":\"keydown\"}",
+    )
+  })
+}
+
+// A menu choice holds exactly `target.value`, a string.
+pub fn a_menu_choice_is_exactly_the_targets_value_test() {
+  let bad = [
+    "{}",
+    "{\"target\":{}}",
+    "{\"target\":{\"value\":3}}",
+    "{\"target\":{\"value\":null}}",
+    "{\"target\":{\"value\":\"all\",\"selectedIndex\":1}}",
+    "{\"target\":{\"value\":\"all\"},\"type\":\"change\"}",
+    "{\"value\":\"all\"}",
+    "[]",
+  ]
+  list.each(with_insights(), fn(admits) {
+    list.each(bad, fn(event) {
+      assert !admits(insights_menu_at(card(), event))
+    })
+    assert !admits(
+      "{\"kind\":1,\"path\":"
+      <> json.to_string(json.string(card()))
+      <> ",\"name\":\"change\",\"extra\":0,\"event\":"
+      <> menu_event("all")
+      <> "}",
+    )
+    assert !admits(
+      "{\"kind\":1,\"path\":"
+      <> json.to_string(json.string(card()))
+      <> ",\"name\":\"change\"}",
+    )
+  })
+}
+
+// Values are bounded: a key's name and a tag's name at 32 bytes, a menu value at
+// 136, which is `session/` and a session id of 128 characters. One byte more is
+// refused, and the bound is in bytes, not characters.
+pub fn the_insights_values_are_bounded_test() {
+  let at_name = string.repeat("k", 32)
+  let at_value = "session/" <> string.repeat("s", 128)
+  list.each(with_insights(), fn(admits) {
+    assert admits(insights_key_at(card(), key_event(at_name, "BUTTON")))
+    assert admits(insights_key_at(card(), key_event("u", at_name)))
+    assert !admits(insights_key_at(card(), key_event(at_name <> "k", "BUTTON")))
+    assert !admits(insights_key_at(card(), key_event("u", at_name <> "k")))
+    assert !admits(insights_key_at(
+      card(),
+      key_event(string.repeat("é", 17), "B"),
+    ))
+    assert admits(insights_menu_at(card(), menu_event(at_value)))
+    assert !admits(insights_menu_at(card(), menu_event(at_value <> "s")))
+    assert !admits(insights_menu_at(
+      card(),
+      menu_event(string.repeat("x", 60_000)),
+    ))
+  })
+}
+
+// A frame carries at most one key press and one menu choice, however it is
+// batched. A key press and a menu choice together are one of each. Clicks are
+// not counted. A batch with an event the home does not admit is dropped whole.
+pub fn a_repeated_insights_event_is_dropped_test() {
+  let key = insights_key_at(card(), key_event("u", "BUTTON"))
+  let menu = insights_menu_at(card(), menu_event("all"))
+  let click = click_on(card())
+  let batch = fn(messages: List(String)) {
+    "{\"kind\":3,\"messages\":[" <> string.join(messages, ",") <> "]}"
+  }
+  list.each(with_insights(), fn(admits) {
+    assert admits(batch([key]))
+    assert admits(batch([key, menu]))
+    assert admits(batch([key, click, click]))
+    assert !admits(batch([key, key]))
+    assert !admits(batch([menu, menu]))
+    assert !admits(batch([key, click, menu, key]))
+    assert !admits(batch([batch([key]), key]))
+    assert !admits(
+      batch([key, insights_key_at("0\t2\t4", key_event("u", "B"))]),
+    )
+    assert !admits(batch([]))
+  })
+}
+
+// Other events at the path are not the page's: it draws no form and no field.
+pub fn the_insights_path_admits_no_other_event_test() {
+  list.each(with_insights(), fn(admits) {
+    list.each(
+      ["submit", "input", "focus", "keyup", "keypress", "blur"],
+      fn(name) {
+        assert !admits(
+          "{\"kind\":1,\"path\":"
+          <> json.to_string(json.string(card()))
+          <> ",\"name\":\""
+          <> name
+          <> "\",\"event\":"
+          <> key_event("u", "BUTTON")
+          <> "}",
+        )
+      },
+    )
+  })
+}
+
+// The session page's sockets admit neither event at those paths: they have no
+// Insights page, whatever the frame says.
+pub fn the_session_pages_sockets_do_not_admit_the_insights_events_test() {
+  let key = insights_key_at(card(), key_event("u", "BUTTON"))
+  let menu = insights_menu_at(card(), menu_event("all"))
+  assert !ui_socket.observer_accepts(key)
+  assert !ui_socket.observer_accepts(menu)
+  assert !ui_socket.operator_accepts(key)
+  assert !ui_socket.admin_accepts(key)
+  assert !ui_socket.admin_accepts(menu)
+}
+
+// The socket is chosen from the capability alone: a home with none admits none,
+// and a home with one admits the page's events at every right the home holds.
+pub fn the_admission_follows_the_capability_alone_test() {
+  let key = insights_key_at(card(), key_event("u", "BUTTON"))
+  let held = Some(Nil)
+  let none: option.Option(Nil) = None
+  assert !ui_socket.home_admission(none, none, none, none)(key)
+  assert !ui_socket.home_admission(held, none, none, none)(key)
+  assert !ui_socket.home_admission(none, none, held, none)(key)
+  assert ui_socket.home_admission(none, none, none, held)(key)
+  assert ui_socket.home_admission(held, none, none, held)(key)
+  assert ui_socket.home_admission(none, held, none, held)(key)
+  assert ui_socket.home_admission(none, none, held, held)(key)
 }

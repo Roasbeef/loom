@@ -425,6 +425,7 @@ fn silent(
     passkeys: None,
     visiting: None,
     orchestrators: None,
+    insights: None,
     executors: [],
     pools: [],
     machine: "laptop",
