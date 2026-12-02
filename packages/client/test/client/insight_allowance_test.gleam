@@ -133,3 +133,32 @@ pub fn readers_whose_window_ended_are_forgotten_before_live_ones_test() {
 fn counting(first: Int, last: Int) -> List(Int) {
   list.index_map(list.repeat(Nil, last - first + 1), fn(_, at) { first + at })
 }
+
+pub fn a_full_book_forgets_the_reader_idle_longest_test() {
+  // Every reader made one request between 3 and 99 ms, except two: r-1 made eleven at 1 ms and
+  // one at 200 ms, and r-2 made twelve at 2 ms.
+  let book =
+    list.fold(
+      counting(3, insight_allowance.readers_most),
+      insight_allowance.new(),
+      fn(book, n) {
+        insight_allowance.admit(book, "r-" <> int.to_string(n), 3 + n % 97).0
+      },
+    )
+  let #(book, _) = ask(book, "r-2", 2, 12)
+  let #(book, _) = ask(book, "r-1", 1, 11)
+  let #(book, touched) = insight_allowance.admit(book, "r-1", 200)
+  assert touched == Admitted
+  assert insight_allowance.size(book) == insight_allowance.readers_most
+
+  // The newcomer takes a place by forgetting r-2, whose newest request is the
+  // oldest. r-1, touched at 200 ms, is kept and is still limited.
+  let #(book, newcomer) = insight_allowance.admit(book, "newcomer", 300)
+  assert newcomer == Admitted
+  let #(book, kept) = insight_allowance.admit(book, "r-1", 300)
+  assert kept == Refused
+
+  // r-2 was forgotten, so it starts again.
+  let #(_, forgotten) = insight_allowance.admit(book, "r-2", 300)
+  assert forgotten == Admitted
+}

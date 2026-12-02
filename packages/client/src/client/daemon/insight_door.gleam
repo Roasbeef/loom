@@ -53,6 +53,7 @@ import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import host/bootstrap
 import session_view/insight/card
 import session_view/insight/copy
 import session_view/insight/mark
@@ -73,7 +74,11 @@ pub const unreadable_words = "Insights could not be read."
 /// What the daemon holds for the door: the flag, and the one process that
 /// counts reads.
 pub opaque type Door {
-  Door(development: Development, reserve: fn(String, Int) -> Verdict)
+  Door(
+    development: Development,
+    reserve: fn(String, Int) -> Verdict,
+    clock: fn() -> Int,
+  )
 }
 
 /// What the allowance said, as the door sees it.
@@ -105,7 +110,11 @@ pub type Route {
 /// let door = insight_door.off()
 /// ```
 pub fn off() -> Door {
-  Door(insights_settings.DevelopmentOff, fn(_, _) { insight_allowance.Admitted })
+  Door(
+    insights_settings.DevelopmentOff,
+    fn(_, _) { insight_allowance.Admitted },
+    bootstrap.system_time_ms,
+  )
 }
 
 /// Starts the process that counts reads and returns the door that spends from
@@ -117,12 +126,32 @@ pub fn off() -> Door {
 /// // let assert Ok(door) = insight_door.start(insights_settings.DevelopmentOn)
 /// ```
 pub fn start(development: Development) -> Result(Door, actor.StartError) {
+  start_clocked(development, bootstrap.system_time_ms)
+}
+
+/// `start` with the clock the allowance reads, in Unix milliseconds. A test
+/// passes a fixed one, so that a slow machine cannot move a request out of its
+/// window.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_door.start_clocked(insights_settings.DevelopmentOn, fn() { 0 })
+/// ```
+pub fn start_clocked(
+  development: Development,
+  clock: fn() -> Int,
+) -> Result(Door, actor.StartError) {
   actor.new(insight_allowance.new())
   |> actor.on_message(count)
   |> actor.start
   |> result.map(fn(running) {
     let counter = running.data
-    Door(development, fn(reader, now_ms) { reserve(counter, reader, now_ms) })
+    Door(
+      development,
+      fn(reader, now_ms) { reserve(counter, reader, now_ms) },
+      clock,
+    )
   })
 }
 
@@ -244,14 +273,14 @@ pub fn disabled() -> Refusal {
 /// Reads the heads of the named sessions as the reply object
 /// `{"heads": [...]}`, in request order.
 ///
-/// `now_ms` is the daemon's clock and is used only for the allowance. The
+/// The door's clock is used only for the allowance. The
 /// sessions are the request's, at most 24 and distinct (`protocol`), and the
 /// reader is the authenticated principal.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // insight_door.heads(door, registry, digest, principal, sessions, now_ms)
+/// // insight_door.heads(door, registry, digest, principal, sessions)
 /// ```
 pub fn heads(
   door: Door,
@@ -259,9 +288,8 @@ pub fn heads(
   digest: access.Digest,
   principal: access.Principal,
   sessions: List(String),
-  now_ms: Int,
 ) -> Result(JsonValue, Refusal) {
-  use Nil <- result.try(reserved(door, digest, now_ms))
+  use Nil <- result.try(reserved(door, digest))
   let kept = held(registry, digest, sessions)
 
   // No held session means no registry call: the reply is the empty list.
@@ -279,12 +307,8 @@ pub fn heads(
 
 /// Takes one of the credential's reads, or refuses with fixed words. The place
 /// is not given back.
-fn reserved(
-  door: Door,
-  digest: access.Digest,
-  now_ms: Int,
-) -> Result(Nil, Refusal) {
-  case door.reserve(access.fingerprint(digest), now_ms) {
+fn reserved(door: Door, digest: access.Digest) -> Result(Nil, Refusal) {
+  case door.reserve(access.fingerprint(digest), door.clock()) {
     insight_allowance.Admitted -> Ok(Nil)
     insight_allowance.Refused -> Error(Refusal("unavailable", busy_words))
   }
@@ -307,9 +331,10 @@ fn held(
 fn head_of(stored: insights.Head) -> Result(reply.Head, Nil) {
   let row = stored.row
 
-  use entries <- result.map(
-    copy.decode_cards(stored.cards) |> result.replace_error(Nil),
-  )
+  // The catalogue writes an empty `cards` for the stubs it makes itself (too
+  // large, failed, off). That is no cards, and the status says why. Text that
+  // is not empty and does not decode is damage, and the session has no head.
+  use entries <- result.map(entries_of(stored.cards))
 
   // A mark applies only to the generation and lineage it was made on; any
   // other is a mark the reader no longer has.
@@ -354,6 +379,14 @@ fn head_of(stored: insights.Head) -> Result(reply.Head, Nil) {
     },
     gaps: count_kinds(entries, [copy.GapEntry]),
   )
+}
+
+/// The entries of a stored `cards` column, where an empty column is no entries.
+fn entries_of(cards: String) -> Result(List(copy.Entry), Nil) {
+  case cards {
+    "" -> Ok([])
+    text -> copy.decode_cards(text) |> result.replace_error(Nil)
+  }
 }
 
 /// The place of a reader with no valid mark: one with a stored mark of another
