@@ -230,6 +230,10 @@ pub fn an_observer_ceiling_home_is_admitted_the_same_handlers_test() {
 // admitted by nothing, so the drift this test exists for is a failure.
 pub fn the_old_tab_format_is_admitted_at_no_right_test() {
   let keys = inside(handlers(home.view(showing(home.OperatorCeiling))))
+
+  // An empty page would pass the loop below without testing anything.
+  assert keys != []
+
   list.each(keys, fn(key) {
     let tabbed =
       string.replace(key, home.insights_prefix, home.insights_path <> "\t")
