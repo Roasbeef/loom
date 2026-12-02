@@ -398,7 +398,7 @@ pub fn every_kind_word_is_read_and_drawn_test() {
     #("gap", "Could not be read"),
     #("count", "Counted"),
     #("waiting", "May be waiting"),
-    #("settled", "Note"),
+    #("settled", "Settled"),
     #("a-later-kind", "Note"),
   ]
 
@@ -599,6 +599,52 @@ pub fn a_principal_is_opaque_and_names_its_own_group_test() {
     == "Sam"
   assert list.map(rule.layout(row).blocks, fn(block) { block.title })
     == ["From Sam's messages"]
+}
+
+// --- the settled kind ---------------------------------------------------------------
+
+fn settled_json(id: String, age: String) -> json.JsonValue {
+  j.card_json(id, [
+    #("group", j.s("results")),
+    #("kind", j.s("settled")),
+    #("age", j.s(age)),
+  ])
+}
+
+pub fn a_settled_card_is_in_results_and_is_no_open_problem_test() {
+  let assert [row] =
+    j.rows_of([j.row_json("s-1", "current", [settled_json("c1", "new")], [])])
+  let assert [read] = row.cards
+
+  assert read.kind == insights_feed.Known(card.Settled)
+  assert read.group == insights_feed.InResults
+  assert !rule.is_open_problem(read)
+  assert !rule.is_gap(read)
+
+  let plan =
+    rule.plan(
+      j.one_session([j.head_json("s-1", [])], [
+        j.row_json("s-1", "current", [settled_json("c1", "new")], []),
+      ]),
+    )
+  let strip = rule.strip(plan)
+
+  assert strip.problems == []
+  assert strip.waiting == []
+  assert list.all(plan.others, fn(other) {
+    rule.open_problems(other.facts) == 0
+  })
+}
+
+pub fn a_settled_card_from_before_the_mark_goes_in_the_fold_test() {
+  let assert [row] =
+    j.rows_of([
+      j.row_json("s-1", "current", [settled_json("c1", "before")], []),
+    ])
+  let layout = rule.layout(row)
+
+  assert list.map(layout.before, fn(card) { card.id }) == ["c1"]
+  assert layout.blocks == []
 }
 
 // --- gaps and counts ---------------------------------------------------------------
