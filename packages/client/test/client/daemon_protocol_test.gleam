@@ -1248,12 +1248,13 @@ fn without(
 }
 
 fn session_ids(count: Int) -> List(String) {
-  list.range(1, count)
-  |> list.map(fn(seed) {
+  // `int.range` stops before its upper bound, so the seeds are 1 to `count`.
+  int.range(from: 1, to: count + 1, with: [], run: fn(all, seed) {
     let #(id, _) =
       ids.mint_session(ids.generator(clock.fixed(at: 1), seed: seed))
-    ids.session_id_to_string(id)
+    [ids.session_id_to_string(id), ..all]
   })
+  |> list.reverse
 }
 
 fn strings(values: List(String)) -> json.JsonValue {
