@@ -1,0 +1,1 @@
+{"session":"s-gateway","id":"f60","records":[{"entry":"e-sample-1","seq":7120,"at":1795518900000,"by":"agent","name":null,"text":"the scripted provider returns 429 twice, then succeeds","clipped":"no"},{"entry":"e-sample-2","seq":7121,"at":1795518960000,"by":"person","name":"Alex","text":"do 1 and 2","clipped":"yes"}]}
