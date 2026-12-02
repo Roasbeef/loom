@@ -1175,6 +1175,645 @@ pub fn attention_answer_refuses_an_answer_that_is_not_an_object_test() {
   assert fault.code == "bad_request"
 }
 
+// --- Insights (protocol-change/135, section 7) -------------------------------
+
+fn nonce() -> String {
+  "0123456789abcdef0123456789abcdef"
+}
+
+fn view_text() -> String {
+  "3.5.41." <> nonce()
+}
+
+fn view() -> protocol.InsightView {
+  protocol.InsightView(3, 5, 41, nonce())
+}
+
+fn epoch_field() -> #(String, json.JsonValue) {
+  #("epoch", json.String("ep-1"))
+}
+
+fn recipient_json() -> json.JsonValue {
+  json.Object([
+    #("dialect", json.String("openai")),
+    #("scheme", json.String("https")),
+    #("host", json.String("inference.baseten.co")),
+    #("port", json.Int(443)),
+    #("path", json.String("/v1")),
+    #("key_name", json.String("BASETEN_API_KEY")),
+    #("profile", json.Null),
+  ])
+}
+
+fn mark_to_json() -> json.JsonValue {
+  json.Object([
+    #("seq", json.Int(7312)),
+    #("brief", json.Int(12)),
+    #("at", json.Int(1_790_000_000_000)),
+  ])
+}
+
+fn insight_decode(
+  command: String,
+  fields: List(#(String, json.JsonValue)),
+) -> Result(protocol.InsightRequest, protocol.Fault) {
+  protocol.decode_insight(envelope(9, command, fields))
+}
+
+/// Requires a typed `bad_request` refusal addressed to the request.
+fn assert_refused(
+  command: String,
+  fields: List(#(String, json.JsonValue)),
+) -> Nil {
+  let assert Error(fault) = insight_decode(command, fields)
+    as { command <> " accepted a damaged body" }
+  assert fault.code == "bad_request"
+  assert fault.reply_to == Some(9)
+}
+
+/// Replaces one member of a body, or adds it.
+fn with(
+  fields: List(#(String, json.JsonValue)),
+  key: String,
+  value: json.JsonValue,
+) -> List(#(String, json.JsonValue)) {
+  [#(key, value), ..list.filter(fields, fn(pair) { pair.0 != key })]
+}
+
+fn without(
+  fields: List(#(String, json.JsonValue)),
+  key: String,
+) -> List(#(String, json.JsonValue)) {
+  list.filter(fields, fn(pair) { pair.0 != key })
+}
+
+fn session_ids(count: Int) -> List(String) {
+  list.range(1, count)
+  |> list.map(fn(seed) {
+    let #(id, _) =
+      ids.mint_session(ids.generator(clock.fixed(at: 1), seed: seed))
+    ids.session_id_to_string(id)
+  })
+}
+
+fn strings(values: List(String)) -> json.JsonValue {
+  json.Array(list.map(values, json.String))
+}
+
+/// Values of every wrong JSON type for a text member.
+fn wrong_text_values() -> List(json.JsonValue) {
+  [
+    json.Null,
+    json.Int(1),
+    json.Bool(True),
+    json.Array([]),
+    json.Object([]),
+    json.String(""),
+  ]
+}
+
+pub fn insight_reads_decode_and_bound_their_session_lists_test() {
+  let cases = [
+    #("sessions.insight_heads", protocol.insight_heads_limit),
+    #("sessions.insight_cards", protocol.insight_cards_limit),
+  ]
+  list.each(cases, fn(case_) {
+    let #(command, limit) = case_
+    let body = fn(sessions) {
+      [#("sessions", strings(sessions)), epoch_field()]
+    }
+
+    // The largest list is accepted, in the order it was sent.
+    let full = session_ids(limit)
+    let assert Ok(protocol.InsightRequest(9, decoded)) =
+      insight_decode(command, body(full))
+    let expected = case command {
+      "sessions.insight_heads" -> protocol.InsightHeads(full, "ep-1")
+      _ -> protocol.InsightCards(full, "ep-1")
+    }
+    assert decoded == expected
+
+    // One more, none, a repeat and a non-canonical id are refused whole.
+    assert_refused(command, body(session_ids(limit + 1)))
+    assert_refused(command, body([]))
+    let assert [first, ..] = full
+    assert_refused(command, body([first, first]))
+    assert_refused(command, body(["not-a-session"]))
+    assert_refused(command, body([string.uppercase(first)]))
+
+    // Wrong-typed lists and members, and a missing list or epoch.
+    assert_refused(command, [#("sessions", json.String(first)), epoch_field()])
+    assert_refused(command, [
+      #("sessions", json.Array([json.Int(1)])),
+      epoch_field(),
+    ])
+    assert_refused(command, [#("sessions", strings(full))])
+    list.each(wrong_text_values(), fn(value) {
+      assert_refused(command, [#("sessions", strings(full)), #("epoch", value)])
+    })
+    assert_refused(command, [
+      #("sessions", strings(full)),
+      #("epoch", json.String(string.repeat("e", 257))),
+    ])
+  })
+}
+
+pub fn insights_source_bounds_its_id_test() {
+  let base = [#("session", json.String(session_id())), epoch_field()]
+  let source = fn(id) {
+    insight_decode("insights.source", with(base, "id", id))
+  }
+
+  // Every id grammar of section 7 is accepted, up to 64 bytes.
+  list.each(
+    ["f41", "c3", "a:ask-9", "g7312", "h:failed", "b1790000000000.r2"],
+    fn(id) {
+      assert source(json.String(id))
+        == Ok(protocol.InsightRequest(
+          9,
+          protocol.InsightSource(session_id(), id, "ep-1"),
+        ))
+    },
+  )
+  let longest = string.repeat("a", 64)
+  let assert Ok(_) = source(json.String(longest))
+
+  // Over-long, empty, outside the alphabet and mistyped ids are refused.
+  list.each(
+    [
+      json.String(string.repeat("a", 65)),
+      json.String("has space"),
+      json.String("a/b"),
+      json.String("a_b"),
+      json.String("caf\u{e9}"),
+      json.String("f4\n"),
+      ..wrong_text_values()
+    ],
+    fn(id) { assert_refused("insights.source", with(base, "id", id)) },
+  )
+  assert_refused("insights.source", without(base, "id"))
+  assert_refused("insights.source", without(base, "session"))
+  assert_refused(
+    "insights.source",
+    without(with(base, "id", json.String("f1")), "epoch"),
+  )
+  assert_refused(
+    "insights.source",
+    with(with(base, "id", json.String("f1")), "session", json.String("x")),
+  )
+}
+
+pub fn insights_mark_decodes_each_kind_test() {
+  let body = [
+    #("session", json.String(session_id())),
+    #("card", json.String("b1790000000000.r2")),
+    #("mark", json.String("useful")),
+    #("view", json.String(view_text())),
+    epoch_field(),
+  ]
+  list.each(
+    [
+      #("useful", protocol.MarkUseful),
+      #("noise", protocol.MarkNoise),
+      #("wrong", protocol.MarkWrong),
+      #("clear", protocol.MarkClear),
+    ],
+    fn(pair) {
+      assert insight_decode(
+          "insights.mark",
+          with(body, "mark", json.String(pair.0)),
+        )
+        == Ok(protocol.InsightRequest(
+          9,
+          protocol.InsightMark(
+            session_id(),
+            "b1790000000000.r2",
+            pair.1,
+            view(),
+            "ep-1",
+          ),
+        ))
+    },
+  )
+}
+
+pub fn insights_mark_refuses_every_damage_test() {
+  let body = [
+    #("session", json.String(session_id())),
+    #("card", json.String("f41")),
+    #("mark", json.String("wrong")),
+    #("view", json.String(view_text())),
+    epoch_field(),
+  ]
+
+  // Each member missing.
+  list.each(["session", "card", "mark", "view", "epoch"], fn(key) {
+    assert_refused("insights.mark", without(body, key))
+  })
+
+  // Each member of the wrong type, and the enum's unknown and miscased values.
+  list.each(["session", "card", "mark", "view", "epoch"], fn(key) {
+    list.each(wrong_text_values(), fn(value) {
+      assert_refused("insights.mark", with(body, key, value))
+    })
+  })
+  list.each(["", "Useful", "love", "Clear", "useful "], fn(word) {
+    assert_refused("insights.mark", with(body, "mark", json.String(word)))
+  })
+
+  // Over-long card id.
+  assert_refused(
+    "insights.mark",
+    with(body, "card", json.String(string.repeat("c", 65))),
+  )
+}
+
+pub fn view_tokens_follow_the_exact_form_of_section_five_test() {
+  let body = fn(token) {
+    [
+      #("session", json.String(session_id())),
+      #("card", json.String("f41")),
+      #("mark", json.String("clear")),
+      #("view", json.String(token)),
+      epoch_field(),
+    ]
+  }
+  let accepted = fn(token, expected) {
+    assert insight_decode("insights.mark", body(token))
+      == Ok(protocol.InsightRequest(
+        9,
+        protocol.InsightMark(
+          session_id(),
+          "f41",
+          protocol.MarkClear,
+          expected,
+          "ep-1",
+        ),
+      ))
+  }
+
+  // The edges: zero where the column allows it, and the largest values.
+  accepted("0.0.1." <> nonce(), protocol.InsightView(0, 0, 1, nonce()))
+  accepted(
+    "2147483647.2147483647.9223372036854775807." <> nonce(),
+    protocol.InsightView(
+      2_147_483_647,
+      2_147_483_647,
+      9_223_372_036_854_775_807,
+      nonce(),
+    ),
+  )
+
+  // The longest token is 74 bytes, the bound the page cursor relies on.
+  assert string.byte_size(
+      "2147483647.2147483647.9223372036854775807." <> nonce(),
+    )
+    == protocol.max_insight_view_bytes
+
+  let bad = [
+    // Range edges.
+    "2147483648.0.1." <> nonce(),
+    "0.2147483648.1." <> nonce(),
+    "0.0.0." <> nonce(),
+    "0.0.9223372036854775808." <> nonce(),
+    // Sign, leading zero, space, empty part, non-digits.
+    "-1.0.1." <> nonce(),
+    "+1.0.1." <> nonce(),
+    "01.0.1." <> nonce(),
+    "0.00.1." <> nonce(),
+    "0.0.01." <> nonce(),
+    " 1.0.1." <> nonce(),
+    "1 .0.1." <> nonce(),
+    ".0.1." <> nonce(),
+    "0..1." <> nonce(),
+    "0.0.." <> nonce(),
+    "1.0.1x." <> nonce(),
+    "\u{661}.0.1." <> nonce(),
+    // The wrong number of parts.
+    "0.0.1",
+    "0.1." <> nonce(),
+    "0.0.1.0." <> nonce(),
+    nonce(),
+    // The nonce: length, case, alphabet, empty.
+    "0.0.1.",
+    "0.0.1." <> string.drop_end(nonce(), 1),
+    "0.0.1." <> nonce() <> "0",
+    "0.0.1." <> string.uppercase(nonce()),
+    "0.0.1.0123456789abcdef0123456789abcdeg",
+    "0.0.1.0123456789abcdef0123456789abcde ",
+    // Over the 74-byte bound.
+    string.repeat("1", 75),
+  ]
+  list.each(bad, fn(token) { assert_refused("insights.mark", body(token)) })
+}
+
+fn caught_up_entry(session: String) -> json.JsonValue {
+  json.Object([
+    #("session", json.String(session)),
+    #("mark_to", mark_to_json()),
+    #("view", json.String(view_text())),
+  ])
+}
+
+pub fn insights_caught_up_decodes_and_bounds_its_marks_test() {
+  let body = fn(entries) { [#("marks", json.Array(entries)), epoch_field()] }
+  let sessions = session_ids(25)
+  let entries = list.map(sessions, caught_up_entry)
+
+  // One mark and the largest list are accepted, in order.
+  let assert Ok(protocol.InsightRequest(
+    9,
+    protocol.InsightCaughtUp([only], "ep-1"),
+  )) = insight_decode("insights.caught_up", body(list.take(entries, 1)))
+  assert only
+    == protocol.InsightCaughtUpMark(
+      session_id_of(sessions),
+      protocol.InsightMarkTo(7312, 12, 1_790_000_000_000),
+      view(),
+    )
+  let assert Ok(protocol.InsightRequest(9, protocol.InsightCaughtUp(many, _))) =
+    insight_decode("insights.caught_up", body(list.take(entries, 24)))
+  assert list.length(many) == 24
+
+  // Over the limit, empty, a repeated session and a non-array are refused.
+  assert_refused("insights.caught_up", body(entries))
+  assert_refused("insights.caught_up", body([]))
+  assert_refused(
+    "insights.caught_up",
+    body([caught_up_entry(session_id()), caught_up_entry(session_id())]),
+  )
+  assert_refused("insights.caught_up", [
+    #("marks", json.String("x")),
+    epoch_field(),
+  ])
+  assert_refused("insights.caught_up", [
+    #("marks", json.Array(list.take(entries, 1))),
+  ])
+  list.each(wrong_text_values(), fn(value) {
+    assert_refused("insights.caught_up", [
+      #("marks", json.Array(list.take(entries, 1))),
+      #("epoch", value),
+    ])
+  })
+}
+
+fn session_id_of(sessions: List(String)) -> String {
+  let assert [first, ..] = sessions
+  first
+}
+
+pub fn insights_caught_up_refuses_every_damaged_entry_test() {
+  let entry = fn(fields) {
+    assert_refused("insights.caught_up", [
+      #("marks", json.Array([json.Object(fields)])),
+      epoch_field(),
+    ])
+  }
+  let good = [
+    #("session", json.String(session_id())),
+    #("mark_to", mark_to_json()),
+    #("view", json.String(view_text())),
+  ]
+
+  // An entry that is not an object, and each member missing or mistyped.
+  assert_refused("insights.caught_up", [
+    #("marks", json.Array([json.Int(1)])),
+    epoch_field(),
+  ])
+  list.each(["session", "mark_to", "view"], fn(key) {
+    entry(without(good, key))
+  })
+  list.each(wrong_text_values(), fn(value) {
+    entry(with(good, "session", value))
+    entry(with(good, "view", value))
+  })
+  entry(with(good, "mark_to", json.String("x")))
+  entry(with(good, "view", json.String("0.0.0." <> nonce())))
+
+  // The values the table would refuse are refused at decode (section 7).
+  let to = fn(seq, brief, at) {
+    json.Object([#("seq", seq), #("brief", brief), #("at", at)])
+  }
+  list.each(
+    [
+      to(json.Int(-1), json.Int(1), json.Int(1)),
+      to(json.Int(0), json.Int(0), json.Int(1)),
+      to(json.Int(0), json.Int(-3), json.Int(1)),
+      to(json.String("1"), json.Int(1), json.Int(1)),
+      to(json.Int(1), json.Null, json.Int(1)),
+      to(json.Int(1), json.Int(1), json.String("1")),
+      to(json.Float(1.5), json.Int(1), json.Int(1)),
+      json.Object([#("seq", json.Int(1)), #("brief", json.Int(1))]),
+      json.Object([#("seq", json.Int(1)), #("at", json.Int(1))]),
+      json.Object([#("brief", json.Int(1)), #("at", json.Int(1))]),
+    ],
+    fn(mark_to) { entry(with(good, "mark_to", mark_to)) },
+  )
+
+  // The smallest valid values are accepted.
+  let assert Ok(_) =
+    insight_decode("insights.caught_up", [
+      #(
+        "marks",
+        json.Array([
+          json.Object(with(
+            good,
+            "mark_to",
+            to(json.Int(0), json.Int(1), json.Int(0)),
+          )),
+        ]),
+      ),
+      epoch_field(),
+    ])
+}
+
+pub fn insights_switch_carries_the_recipient_only_when_on_test() {
+  let base = [#("session", json.String(session_id())), epoch_field()]
+  let on =
+    with(with(base, "switch", json.String("on")), "recipient", recipient_json())
+
+  let assert Ok(protocol.InsightRequest(
+    9,
+    protocol.InsightSwitch(_, protocol.SwitchOn(recipient), "ep-1"),
+  )) = insight_decode("insights.switch", on)
+  assert recipient.host == "inference.baseten.co"
+  assert recipient.port == 443
+  assert recipient.key_name == Some("BASETEN_API_KEY")
+  assert recipient.profile == None
+
+  // Off needs no recipient.
+  assert insight_decode(
+      "insights.switch",
+      with(base, "switch", json.String("off")),
+    )
+    == Ok(protocol.InsightRequest(
+      9,
+      protocol.InsightSwitch(session_id(), protocol.SwitchOff, "ep-1"),
+    ))
+
+  // On without a recipient, a bad switch word and a damaged recipient.
+  assert_refused("insights.switch", without(on, "recipient"))
+  list.each(
+    [json.String("On"), json.String("maybe"), json.Bool(True), json.Null],
+    fn(word) { assert_refused("insights.switch", with(on, "switch", word)) },
+  )
+  assert_refused("insights.switch", without(on, "switch"))
+  list.each(
+    [
+      json.Null,
+      json.String("x"),
+      json.Object([]),
+      with_member(recipient_json(), "dialect", json.String("carrier-pigeon")),
+      with_member(recipient_json(), "dialect", json.Int(1)),
+      with_member(recipient_json(), "port", json.String("443")),
+      with_member(recipient_json(), "port", json.Int(70_000)),
+      with_member(
+        recipient_json(),
+        "host",
+        json.String(string.repeat("h", 1025)),
+      ),
+      with_member(recipient_json(), "key_name", json.Int(1)),
+      with_member(recipient_json(), "scheme", json.String("ftp")),
+      without_member(recipient_json(), "scheme"),
+      without_member(recipient_json(), "path"),
+      without_member(recipient_json(), "key_name"),
+      without_member(recipient_json(), "profile"),
+    ],
+    fn(recipient) {
+      assert_refused("insights.switch", with(on, "recipient", recipient))
+    },
+  )
+}
+
+fn with_member(
+  object: json.JsonValue,
+  key: String,
+  value: json.JsonValue,
+) -> json.JsonValue {
+  let assert json.Object(fields) = object
+  json.Object(with(fields, key, value))
+}
+
+fn without_member(object: json.JsonValue, key: String) -> json.JsonValue {
+  let assert json.Object(fields) = object
+  json.Object(without(fields, key))
+}
+
+pub fn insights_delete_and_budget_need_their_words_test() {
+  let base = [#("session", json.String(session_id())), epoch_field()]
+
+  let delete = with(base, "confirm", json.String("delete_insights"))
+  assert insight_decode("insights.delete", delete)
+    == Ok(protocol.InsightRequest(
+      9,
+      protocol.InsightDelete(session_id(), "ep-1"),
+    ))
+  list.each(
+    [
+      json.String("yes"),
+      json.String("DELETE_INSIGHTS"),
+      json.Bool(True),
+      json.Null,
+    ],
+    fn(word) {
+      assert_refused("insights.delete", with(delete, "confirm", word))
+    },
+  )
+  assert_refused("insights.delete", without(delete, "confirm"))
+  assert_refused("insights.delete", without(delete, "session"))
+  assert_refused("insights.delete", without(delete, "epoch"))
+
+  let budget = with(base, "grant", json.String("standard"))
+  assert insight_decode("insights.budget", budget)
+    == Ok(protocol.InsightRequest(
+      9,
+      protocol.InsightBudget(session_id(), protocol.StandardGrant, "ep-1"),
+    ))
+  list.each(
+    [json.String("generous"), json.String("Standard"), json.Int(1), json.Null],
+    fn(word) { assert_refused("insights.budget", with(budget, "grant", word)) },
+  )
+  assert_refused("insights.budget", without(budget, "grant"))
+  assert_refused("insights.budget", without(budget, "epoch"))
+  assert_refused("insights.budget", with(budget, "session", json.String("x")))
+}
+
+pub fn insight_decoding_shares_the_envelope_rules_test() {
+  let body = [#("sessions", strings([session_id()])), epoch_field()]
+
+  // A different command name, and a missing or mistyped `cmd` or body.
+  assert_refused("status", [])
+  assert_refused("sessions.insights", body)
+  let assert Error(unversioned) =
+    protocol.decode_insight(
+      "{\"v\":1,\"id\":9,\"cmd\":\"sessions.insight_heads\",\"body\":{}}",
+    )
+  assert unversioned.code == "unsupported_version"
+  let assert Error(no_id) =
+    protocol.decode_insight(
+      "{\"v\":2,\"cmd\":\"sessions.insight_heads\",\"body\":{}}",
+    )
+  assert no_id.code == "bad_envelope"
+  let assert Error(malformed) = protocol.decode_insight("{")
+  assert malformed.code == "malformed"
+  let assert Error(too_large) =
+    protocol.decode_insight(string.repeat(" ", protocol.max_bytes + 1))
+  assert too_large.code == "too_large"
+  let assert Error(not_object) =
+    protocol.decode_insight(
+      "{\"v\":2,\"id\":9,\"cmd\":\"sessions.insight_heads\",\"body\":[]}",
+    )
+  assert not_object.code == "bad_request"
+
+  // Duplicate members are refused by the shared parser.
+  let assert Error(duplicate) =
+    protocol.decode_insight(
+      "{\"v\":2,\"id\":9,\"cmd\":\"sessions.insight_heads\",\"body\":{\"epoch\":\"a\",\"epoch\":\"b\"}}",
+    )
+  assert duplicate.code == "malformed"
+}
+
+pub fn the_socket_decoder_does_not_reach_the_insight_commands_test() {
+  // `decode` is the only decoder the server calls. Until the door lands, every
+  // Insights name is an unknown command to it.
+  let session = json.String(session_id())
+  list.each(
+    [
+      #("sessions.insight_heads", [#("sessions", strings([session_id()]))]),
+      #("sessions.insight_cards", [#("sessions", strings([session_id()]))]),
+      #("insights.source", [#("session", session), #("id", json.String("f1"))]),
+      #("insights.mark", [
+        #("session", session),
+        #("card", json.String("f1")),
+        #("mark", json.String("clear")),
+        #("view", json.String(view_text())),
+      ]),
+      #("insights.caught_up", [
+        #("marks", json.Array([caught_up_entry(session_id())])),
+      ]),
+      #("insights.switch", [
+        #("session", session),
+        #("switch", json.String("off")),
+      ]),
+      #("insights.delete", [
+        #("session", session),
+        #("confirm", json.String("delete_insights")),
+      ]),
+      #("insights.budget", [
+        #("session", session),
+        #("grant", json.String("standard")),
+      ]),
+    ],
+    fn(case_) {
+      let fields = [epoch_field(), ..case_.1]
+      let assert Ok(_) = insight_decode(case_.0, fields)
+        as { case_.0 <> " should decode with decode_insight" }
+      let assert Error(fault) = protocol.decode(envelope(9, case_.0, fields))
+      assert fault.code == "bad_request"
+    },
+  )
+}
+
 pub fn saved_attention_takes_the_batch_of_sessions_attention_test() {
   let one = json.Array([json.String(session_id())])
   assert protocol.decode(

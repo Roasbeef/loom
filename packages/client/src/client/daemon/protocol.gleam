@@ -21,8 +21,13 @@
 ////    (`domain_scope`), both depend on it.
 //// 3. `decode_claim` is the same envelope for the one command the claim socket
 ////    accepts, with its own smaller bound.
+//// 3b. `decode_insight` reads the same envelope (`read_envelope`) and maps the
+////    eight Insights commands of protocol-change/135 to an `InsightCommand`
+////    through `insight_fields`. `decode` does not call it, so none of them is
+////    reachable from a socket until the daemon's door is wired in.
 //// 4. `event` encodes a reply or a push and refuses one past the outbound bound.
 
+import client/insight_recipient
 import client/peer_mail
 import client/workspaces
 import core/agency_limits.{
@@ -32,6 +37,7 @@ import core/attention
 import core/ids
 import core/json.{type JsonValue}
 import gleam/bit_array
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -626,6 +632,21 @@ pub type Fault {
 ///   == Ok(protocol.Request(1, protocol.Status))
 /// ```
 pub fn decode(text: String) -> Result(Request, Fault) {
+  use #(id, fields) <- result.try(read_envelope(text))
+  use command <- result.map(
+    decode_fields(fields)
+    |> result.map_error(fn(reason) { Fault(Some(id), "bad_request", reason) }),
+  )
+  Request(id, command)
+}
+
+/// Checks the bound, the JSON, the version and the correlation id of one
+/// control message, and returns the id with the envelope's own members. Both
+/// `decode` and `decode_insight` start here, so the two read an envelope the
+/// same way.
+fn read_envelope(
+  text: String,
+) -> Result(#(Int, List(#(String, JsonValue))), Fault) {
   use Nil <- result.try(within_limit(text, None))
   use value <- result.try(
     json.parse(text)
@@ -658,16 +679,10 @@ pub fn decode(text: String) -> Result(Request, Fault) {
   })
 
   // Ensure request carries a positive integer request id.
-  use id <- result.try(case reply_to {
-    Some(id) -> Ok(id)
+  case reply_to {
+    Some(id) -> Ok(#(id, fields))
     None -> Error(Fault(None, "bad_envelope", "expected a positive request id"))
-  })
-
-  use command <- result.try(
-    decode_fields(fields)
-    |> result.map_error(fn(reason) { Fault(Some(id), "bad_request", reason) }),
-  )
-  Ok(Request(id, command))
+  }
 }
 
 /// Decodes the payload fields for a specific wire command name.
@@ -2000,6 +2015,15 @@ fn cursor(fields: List(#(String, JsonValue))) -> Result(String, String) {
 fn activity_sessions(
   fields: List(#(String, JsonValue)),
 ) -> Result(List(String), String) {
+  distinct_sessions(fields, activity_limit)
+}
+
+/// Decodes a nonempty `sessions` array of at most `limit` distinct canonical
+/// ids. `activity_sessions` and the insight reads share it.
+fn distinct_sessions(
+  fields: List(#(String, JsonValue)),
+  limit: Int,
+) -> Result(List(String), String) {
   // Decode non-empty session identity list.
   use values <- result.try(case list.key_find(fields, "sessions") {
     Ok(json.Array([_, ..] as values)) -> Ok(values)
@@ -2007,9 +2031,12 @@ fn activity_sessions(
   })
 
   // Enforce session count ceiling.
-  use Nil <- result.try(case list.drop(values, activity_limit) {
+  use Nil <- result.try(case list.drop(values, limit) {
     [] -> Ok(Nil)
-    [_, ..] -> Error("sessions names more than 24 identities")
+    [_, ..] ->
+      Error(
+        "sessions names more than " <> int.to_string(limit) <> " identities",
+      )
   })
 
   use sessions <- result.try(
@@ -2147,5 +2174,427 @@ fn within_limit(text: String, reply_to: Option(Int)) -> Result(Nil, Fault) {
     True -> Ok(Nil)
     False ->
       Error(Fault(reply_to, "too_large", "control message exceeds 64 KiB"))
+  }
+}
+
+// --- Session insights (protocol-change/135, section 7) -------------------------
+
+/// The most sessions one `sessions.insight_heads` or `insights.caught_up`
+/// request may name. It is `activity_limit`: 24 heads of at most 600 bytes each
+/// fit the reply bound.
+pub const insight_heads_limit = 24
+
+/// The most sessions one `sessions.insight_cards` request may name: eight rows
+/// of at most 7,000 bytes each fit the reply bound.
+pub const insight_cards_limit = 8
+
+/// The longest card or source id, in bytes. It is the width of the catalogue's
+/// `card_id` column.
+pub const max_insight_id_bytes = 64
+
+/// The longest view token, in bytes: 10, 10 and 19 digits, a 32 digit nonce and
+/// three dots.
+pub const max_insight_view_bytes = 74
+
+/// The value `insights.delete` must carry in `confirm`.
+pub const insight_delete_confirmation = "delete_insights"
+
+/// A view token as a client sends it back: the four parts of
+/// `<generation>.<lineage>.<revision>.<nonce>`, each already checked against
+/// the ranges of section 5. Whether the token names the stored copy is for the
+/// registry to judge.
+pub type InsightView {
+  InsightView(
+    /// The deletion count, 0 to 2,147,483,647.
+    generation: Int,
+    /// The rewind count, 0 to 2,147,483,647.
+    lineage: Int,
+    /// The write count of the row, 1 to 9,223,372,036,854,775,807.
+    revision: Int,
+    /// Exactly 32 lower-case hexadecimal digits.
+    nonce: String,
+  )
+}
+
+/// The place a reader asks to be marked caught up to, as the read gave it.
+pub type InsightMarkTo {
+  InsightMarkTo(
+    /// The store sequence, not negative.
+    seq: Int,
+    /// The brief number, at least 1.
+    brief: Int,
+    /// The time of the record at `seq`, in Unix milliseconds.
+    at: Int,
+  )
+}
+
+/// One session of an `insights.caught_up` request.
+pub type InsightCaughtUpMark {
+  InsightCaughtUpMark(
+    /// The canonical session identity.
+    session: String,
+    /// The `mark_to` the reader was given, sent back whole.
+    mark_to: InsightMarkTo,
+    /// The view the `mark_to` came from.
+    view: InsightView,
+  )
+}
+
+/// What a reader does to one card with `insights.mark`.
+pub type InsightMarkKind {
+  /// The card helped.
+  MarkUseful
+
+  /// The card was not worth showing.
+  MarkNoise
+
+  /// The card was incorrect.
+  MarkWrong
+
+  /// Removes the reader's earlier mark on the card.
+  MarkClear
+}
+
+/// What `insights.switch` asks for.
+pub type InsightSwitchChange {
+  /// Turns insights on for the recipient the owner was shown.
+  SwitchOn(
+    /// The recipient the owner approved, to be compared field by field with
+    /// the current one.
+    recipient: insight_recipient.Recipient,
+  )
+
+  /// Turns insights off. It needs no recipient.
+  SwitchOff
+}
+
+/// The budget grants `insights.budget` accepts.
+pub type InsightGrant {
+  /// Adds 450,000 and 150,000 tokens to the extraction and brief limits.
+  StandardGrant
+}
+
+/// One decoded Insights command. Decoding proves only the shape of the request;
+/// the epoch, the flag, the session's authority and the copy's state are judged
+/// by the daemon, in that order (section 7).
+pub type InsightCommand {
+  /// `sessions.insight_heads`: the heads of 1 to 24 sessions.
+  InsightHeads(sessions: List(String), epoch: String)
+
+  /// `sessions.insight_cards`: the cards of 1 to 8 sessions.
+  InsightCards(sessions: List(String), epoch: String)
+
+  /// `insights.source`: the records one card or fact cites.
+  InsightSource(session: String, id: String, epoch: String)
+
+  /// `insights.mark`: one reader's mark on one card.
+  InsightMark(
+    session: String,
+    card: String,
+    mark: InsightMarkKind,
+    view: InsightView,
+    epoch: String,
+  )
+
+  /// `insights.caught_up`: marks 1 to 24 distinct sessions caught up.
+  InsightCaughtUp(marks: List(InsightCaughtUpMark), epoch: String)
+
+  /// `insights.switch`: the owner turns insights on or off for a session.
+  InsightSwitch(session: String, change: InsightSwitchChange, epoch: String)
+
+  /// `insights.delete`: the owner deletes a session's insights. The
+  /// confirmation word was checked.
+  InsightDelete(session: String, epoch: String)
+
+  /// `insights.budget`: the owner adds to a session's budget.
+  InsightBudget(session: String, grant: InsightGrant, epoch: String)
+}
+
+/// A decoded Insights request, before any check of authority.
+pub type InsightRequest {
+  InsightRequest(
+    /// The reply correlation chosen by the client.
+    id: Int,
+    /// The decoded command.
+    command: InsightCommand,
+  )
+}
+
+/// Decodes one Insights control message with the envelope rules of `decode`.
+/// Every shape error, including an unknown command name, is a `bad_request`
+/// fault addressed to the request. It is not called by `decode`, so no socket
+/// reaches it until the daemon's door is wired in.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let assert Error(fault) =
+///   protocol.decode_insight("{\"v\":2,\"id\":1,\"cmd\":\"status\",\"body\":{}}")
+/// assert fault.code == "bad_request"
+/// ```
+pub fn decode_insight(text: String) -> Result(InsightRequest, Fault) {
+  use #(id, fields) <- result.try(read_envelope(text))
+  use command <- result.map(
+    insight_fields(fields)
+    |> result.map_error(fn(reason) { Fault(Some(id), "bad_request", reason) }),
+  )
+  InsightRequest(id, command)
+}
+
+/// Maps an Insights command name to its typed command.
+fn insight_fields(
+  fields: List(#(String, JsonValue)),
+) -> Result(InsightCommand, String) {
+  use name <- result.try(text_field(fields, "cmd", 64))
+  use body <- result.try(required(fields, "body"))
+  use fields <- result.try(object(body))
+
+  // The command name selects which members of the body are read; a name that
+  // is not one of the eight is a refusal, never a pass to another decoder.
+  case name {
+    "sessions.insight_heads" -> {
+      use sessions <- result.try(distinct_sessions(fields, insight_heads_limit))
+      use epoch <- result.map(text_field(fields, "epoch", 256))
+      InsightHeads(sessions, epoch)
+    }
+    "sessions.insight_cards" -> {
+      use sessions <- result.try(distinct_sessions(fields, insight_cards_limit))
+      use epoch <- result.map(text_field(fields, "epoch", 256))
+      InsightCards(sessions, epoch)
+    }
+    "insights.source" -> {
+      use session <- result.try(attention_session(fields))
+      use id <- result.try(insight_card_id(fields, "id"))
+      use epoch <- result.map(text_field(fields, "epoch", 256))
+      InsightSource(session, id, epoch)
+    }
+    "insights.mark" -> {
+      use session <- result.try(attention_session(fields))
+      use card <- result.try(insight_card_id(fields, "card"))
+      use mark <- result.try(insight_mark_kind(fields))
+      use view <- result.try(insight_view(fields))
+      use epoch <- result.map(text_field(fields, "epoch", 256))
+      InsightMark(session, card, mark, view, epoch)
+    }
+    "insights.caught_up" -> {
+      use marks <- result.try(insight_marks(fields))
+      use epoch <- result.map(text_field(fields, "epoch", 256))
+      InsightCaughtUp(marks, epoch)
+    }
+    "insights.switch" -> {
+      use session <- result.try(attention_session(fields))
+      use change <- result.try(insight_switch_change(fields))
+      use epoch <- result.map(text_field(fields, "epoch", 256))
+      InsightSwitch(session, change, epoch)
+    }
+    "insights.delete" -> {
+      use session <- result.try(attention_session(fields))
+
+      // Only the exact confirmation word deletes; no other value is a yes.
+      use Nil <- result.try(case list.key_find(fields, "confirm") {
+        Ok(json.String(word)) if word == insight_delete_confirmation -> Ok(Nil)
+        Ok(_) | Error(Nil) -> Error("expected confirm to be delete_insights")
+      })
+
+      use epoch <- result.map(text_field(fields, "epoch", 256))
+      InsightDelete(session, epoch)
+    }
+    "insights.budget" -> {
+      use session <- result.try(attention_session(fields))
+
+      // One grant exists; any other word, or none, is a refusal.
+      use grant <- result.try(case list.key_find(fields, "grant") {
+        Ok(json.String("standard")) -> Ok(StandardGrant)
+        Ok(_) | Error(Nil) -> Error("expected grant to be standard")
+      })
+
+      use epoch <- result.map(text_field(fields, "epoch", 256))
+      InsightBudget(session, grant, epoch)
+    }
+    _ -> Error("not an insights command")
+  }
+}
+
+/// A card, fact, claim, answer or brief-line id: 1 to 64 bytes of ASCII
+/// letters, digits, `.`, `:` and `-`.
+fn insight_card_id(
+  fields: List(#(String, JsonValue)),
+  key: String,
+) -> Result(String, String) {
+  use text <- result.try(text_field(fields, key, max_insight_id_bytes))
+
+  // The grammar is checked on code points, so a multi-byte character is
+  // refused whole rather than accepted by its byte length.
+  case list.all(string.to_utf_codepoints(text), card_id_codepoint) {
+    True -> Ok(text)
+    False -> Error("expected an id of letters, digits, '.', ':' and '-'")
+  }
+}
+
+/// Whether a code point may appear in a card id.
+fn card_id_codepoint(point: UtfCodepoint) -> Bool {
+  let code = string.utf_codepoint_to_int(point)
+  { code >= 48 && code <= 58 }
+  || { code >= 65 && code <= 90 }
+  || { code >= 97 && code <= 122 }
+  || code == 45
+  || code == 46
+}
+
+/// The `mark` of an `insights.mark`: `useful`, `noise`, `wrong` or `clear`.
+fn insight_mark_kind(
+  fields: List(#(String, JsonValue)),
+) -> Result(InsightMarkKind, String) {
+  case list.key_find(fields, "mark") {
+    Ok(json.String("useful")) -> Ok(MarkUseful)
+    Ok(json.String("noise")) -> Ok(MarkNoise)
+    Ok(json.String("wrong")) -> Ok(MarkWrong)
+    Ok(json.String("clear")) -> Ok(MarkClear)
+    Ok(_) | Error(Nil) -> Error("mark is useful, noise, wrong or clear")
+  }
+}
+
+/// The `view` token of a request, under `view`.
+fn insight_view(
+  fields: List(#(String, JsonValue)),
+) -> Result(InsightView, String) {
+  use text <- result.try(text_field(fields, "view", max_insight_view_bytes))
+
+  // A token has exactly four parts, because the nonce is hexadecimal and holds
+  // no dot; any other count is damage.
+  case string.split(text, ".") {
+    [generation, lineage, revision, nonce] -> {
+      use generation <- result.try(token_number(generation, 0, 2_147_483_647))
+      use lineage <- result.try(token_number(lineage, 0, 2_147_483_647))
+      use revision <- result.try(token_number(
+        revision,
+        1,
+        9_223_372_036_854_775_807,
+      ))
+      use nonce <- result.map(token_nonce(nonce))
+      InsightView(generation:, lineage:, revision:, nonce:)
+    }
+    _ -> Error("expected a view token of four parts")
+  }
+}
+
+/// One decimal part of a view token: digits only, no sign, no leading zero
+/// except `0` itself, within `least` and `most`.
+fn token_number(text: String, least: Int, most: Int) -> Result(Int, String) {
+  let digits = string.to_utf_codepoints(text)
+  let plain =
+    digits != []
+    && list.all(digits, ascii_digit)
+    && { text == "0" || !string.starts_with(text, "0") }
+
+  // The text must be plain digits first, since `int.parse` also takes a sign.
+  case plain, int.parse(text) {
+    True, Ok(number) if number >= least && number <= most -> Ok(number)
+    _, _ -> Error("expected a view token number in range")
+  }
+}
+
+/// Whether a code point is an ASCII digit.
+fn ascii_digit(point: UtfCodepoint) -> Bool {
+  let code = string.utf_codepoint_to_int(point)
+  code >= 48 && code <= 57
+}
+
+/// The nonce of a view token: exactly 32 lower-case hexadecimal digits.
+fn token_nonce(text: String) -> Result(String, String) {
+  let lower_hex = fn(point: UtfCodepoint) {
+    let code = string.utf_codepoint_to_int(point)
+    { code >= 48 && code <= 57 } || { code >= 97 && code <= 102 }
+  }
+  let points = string.to_utf_codepoints(text)
+
+  // The nonce is compared as a string by the registry, so only the one
+  // spelling the catalogue stores is accepted.
+  case list.length(points) == 32 && list.all(points, lower_hex) {
+    True -> Ok(text)
+    False -> Error("expected a view nonce of 32 lower-case hex digits")
+  }
+}
+
+/// The `marks` array of an `insights.caught_up`: 1 to 24 entries for distinct
+/// sessions, refused whole rather than truncated.
+fn insight_marks(
+  fields: List(#(String, JsonValue)),
+) -> Result(List(InsightCaughtUpMark), String) {
+  // The array must be present and hold at least one entry.
+  use values <- result.try(case list.key_find(fields, "marks") {
+    Ok(json.Array([_, ..] as values)) -> Ok(values)
+    Ok(_) | Error(Nil) -> Error("expected a nonempty marks array")
+  })
+
+  // An entry past the limit refuses the whole request.
+  use Nil <- result.try(case list.drop(values, insight_heads_limit) {
+    [] -> Ok(Nil)
+    [_, ..] -> Error("marks names more than 24 sessions")
+  })
+
+  use marks <- result.try(list.try_map(values, insight_caught_up_mark))
+  let sessions = list.map(marks, fn(mark) { mark.session })
+
+  // One session may appear once, so the reply's two lists never name it twice.
+  case list.length(list.unique(sessions)) == list.length(sessions) {
+    True -> Ok(marks)
+    False -> Error("marks repeats a session")
+  }
+}
+
+/// One entry of the `marks` array.
+fn insight_caught_up_mark(
+  value: JsonValue,
+) -> Result(InsightCaughtUpMark, String) {
+  use fields <- result.try(object(value))
+  use session <- result.try(attention_session(fields))
+  use mark_to <- result.try(insight_mark_to(fields))
+  use view <- result.map(insight_view(fields))
+  InsightCaughtUpMark(session, mark_to, view)
+}
+
+/// The `mark_to` object: a sequence of 0 or more, a brief number of 1 or more
+/// and a time.
+fn insight_mark_to(
+  fields: List(#(String, JsonValue)),
+) -> Result(InsightMarkTo, String) {
+  use value <- result.try(required(fields, "mark_to"))
+  use fields <- result.try(object(value))
+
+  // A negative sequence is a value the table would refuse.
+  use seq <- result.try(case list.key_find(fields, "seq") {
+    Ok(json.Int(seq)) if seq >= 0 -> Ok(seq)
+    Ok(_) | Error(Nil) -> Error("expected a nonnegative seq")
+  })
+
+  // Brief numbers start at 1, as the table's check does.
+  use brief <- result.try(case list.key_find(fields, "brief") {
+    Ok(json.Int(brief)) if brief >= 1 -> Ok(brief)
+    Ok(_) | Error(Nil) -> Error("expected a brief number of at least 1")
+  })
+
+  // The time carries no stated bound in the proposal, so only its type is
+  // checked here.
+  use at <- result.map(case list.key_find(fields, "at") {
+    Ok(json.Int(at)) -> Ok(at)
+    Ok(_) | Error(Nil) -> Error("expected an integer at")
+  })
+
+  InsightMarkTo(seq, brief, at)
+}
+
+/// The `switch` of an `insights.switch`. Only `on` carries a recipient.
+fn insight_switch_change(
+  fields: List(#(String, JsonValue)),
+) -> Result(InsightSwitchChange, String) {
+  // Turning off needs no route, so only `on` reads and checks a recipient.
+  case list.key_find(fields, "switch") {
+    Ok(json.String("off")) -> Ok(SwitchOff)
+    Ok(json.String("on")) -> {
+      use value <- result.try(required(fields, "recipient"))
+      insight_recipient.of_json(value) |> result.map(SwitchOn)
+    }
+    Ok(_) | Error(Nil) -> Error("switch is on or off")
   }
 }
