@@ -1259,6 +1259,29 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   field readers are the public ones of `insight/codec`. Tests:
   `insight_copy_test`.
 
+- `insight/read`: the stored copy back into the cards' input, and the writer's
+  projection the other way, both pure. **`input_of(copy.View) ->
+  Result(Input, List(Damage))`** builds a row from each `open` entry that no
+  stored line under "Open or untested" cites, sorted by number, by
+  `brief.covered`, the one function `assemble` also applies. A line's cites keep
+  their stored order: a number in `open` is `Cite(Blocker or Caveat, StillOpen)`,
+  one in `cited` is `Cite(its kind, NotOpen)`, and a number in neither or both
+  lists is damage. The stored line kind is not read (`card.build` recomputes
+  it). A line's index is the digits after the section letter of its id, and the
+  id must equal `card.ref_key(LineRef(brief.at, section, index))`, so indexes are
+  never renumbered and the id grammar has one definition. `Damage`
+  (`UnknownCite`, `BothLists`, `BadLineId`, `RepeatedOpen`) names the line id or
+  the fact number, and any damage fails the whole read. A position is the stored
+  `pos` with the stored `at` (a claim's is its own `at`). `Input.newer` is
+  empty, and an open card has no author on this path (`reply.by_of` is `None`; a
+  waiting card keeps its own). **`view_of(assemble.Stored) ->
+  Result(copy.View, List(assemble.Failure))`** is the projection the daemon
+  writes: it runs `assemble.assemble` and `assemble.open_rows` (every open
+  fact, covered or not), stores the cites of each line that are on the lineage,
+  and leaves `unseen_since` and the budget empty. Tests: `insight_read_test`
+  runs a table of sessions through `view_of`, `encode_view`, `decode_view` and
+  `input_of` and compares `card.build` with `assemble`'s for three places.
+
 - `insight/reply`: the replies of the Insights reads as the JSON both apps
   decode (protocol-change/135, section 7 and the addendum of 2026-12-01).
   `heads_json` (at most 24 heads), `rows_json` (at most 8 rows) and
