@@ -1244,6 +1244,21 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   lines cite. `Drops` has `over_part_cap`: `validate.extract` keeps the first 60
   facts and 30 claims that pass and counts the rest without reading them.
 
+- `insight/copy`: the codecs of the saved copy's two read columns
+  (protocol-change/135, section 6). `encode_view(View)` and `decode_view(text)`
+  are the `view` column: the brief with its lines, `cited`, `open`, `claims`,
+  `answers`, `gaps`, the harness's counts and the budget, with `v: 1`. A
+  decoder refuses an unknown version, a string over `string_bytes` (1,600), a
+  list over its bound and a text over `view_limit` (10 MiB) with a typed
+  `codec.Refusal`, and never cuts; the encoder refuses a value that would not
+  read back as itself. `encode_cards` and `decode_cards` are the `cards` column,
+  `[kind, pos, since, at]` entries (`Entry`, `EntryKind` l/o/w/c/a/g), at most
+  `cards_most` entries and `cards_limit` bytes; `entry_of_card` makes the entry
+  of a built card (a count has none), and `bases` gives the `card.Basis` values
+  that `card.count_new` reads, so the heads and the builder cannot disagree. The
+  field readers are the public ones of `insight/codec`. Tests:
+  `insight_copy_test`.
+
 - `insight/assemble`, `insight/input`, `insight/mark`, `insight/card`,
   `insight/fit` and `insight/open_now` are the cards of note 4.7 (slice 3's pure
   part). **`assemble.assemble(Stored) -> Result(Input, List(Failure))` builds the
