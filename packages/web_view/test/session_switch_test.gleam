@@ -218,7 +218,9 @@ pub fn the_switch_element_is_the_centres_last_child_test() {
   assert string.starts_with(after_dock, "<loom-switch")
 
   // The keyboard switcher follows it, and holds no text and no attribute. Only
-  // the live rail's phone sheet may come after both, so no path moves with it.
+  // the live rail's phone sheet, which a session with a pinned row draws, may
+  // come after both, and then the strip above the stream, so no path moves
+  // with either. This fixture pins no row, so the strip follows at once.
   assert string.starts_with(
     after_dock,
     "<loom-switch hidden></loom-switch><loom-switcher></loom-switcher>",
@@ -230,7 +232,7 @@ pub fn the_switch_element_is_the_centres_last_child_test() {
         "<loom-switch hidden></loom-switch><loom-switcher></loom-switcher>",
       ),
     )
-  assert string.starts_with(rest, "</main>")
+  assert string.starts_with(rest, "<div class=\"stream-head\"")
     || string.starts_with(rest, "<details class=\"lift-sheet\"")
 }
 

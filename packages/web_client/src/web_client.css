@@ -2623,10 +2623,8 @@
   .lift-group-title .lift-gloss{font-weight:400;letter-spacing:0;text-transform:none;}
   .lift-needs .lift-group-title{color:var(--color-signal-text);}
   ul.lift-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;min-width:0;}
-  .lift-group + .lift-group .lift-group-title{margin-top:10px;}
   li.lift{min-width:0;padding:9px 12px;border:1px solid var(--color-divider);border-radius:10px;background:var(--color-bg-raised);}
   li.lift-pinned{border-color:color-mix(in srgb,var(--color-signal) 45%,var(--color-divider));}
-  li.lift-folded{background:transparent;}
   .lift-press{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:8px;align-items:baseline;width:100%;box-sizing:border-box;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:var(--color-fg-quiet);font:12px/1.45 var(--font-sans);text-align:left;cursor:pointer;}
   .lift-press:not([data-loom-jump]){cursor:default;}
   .lift-press:focus-visible{outline:2px solid var(--color-current);outline-offset:3px;}
@@ -2638,8 +2636,6 @@
   .lift-go{grid-column:1 / -1;margin-top:6px;color:var(--color-signal-text);font-weight:500;}
   .lift-dock{justify-self:start;padding:3px 9px;border:1px solid var(--color-current);border-radius:6px;color:var(--color-current);font:550 12px/1.4 var(--font-sans);}
   .lift-approval .lift-press[data-loom-jump]::after{content:none;}
-  .lift-folded .lift-kind,.lift-folded .lift-source{color:var(--color-fg-quiet);}
-  .lift-folded .lift-head{color:var(--color-fg-quiet);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
   .lift-note{margin:14px 4px 0 4px;color:var(--color-fg-quiet);font:12px/1.5 var(--font-sans);}
 
   /* A card's actions (view/lifted draws them as the card's last child): the
@@ -2769,7 +2765,7 @@
     main.centre:has(> details.lift-sheet[open]) > footer.dock{margin-top:44px;}
     details.lift-sheet[open]{position:absolute;left:0;right:0;bottom:0;z-index:6;display:flex;flex-direction:column;box-sizing:border-box;max-height:calc(100% - 12px);border-top:1px solid var(--color-divider);border-radius:14px 14px 0 0;background:var(--color-bg-sunk);}
     details.lift-sheet[open] > summary.lift-bar{flex:0 0 auto;border-top:0;background:transparent;padding:16px 16px 8px 16px;color:var(--color-fg);font:600 15px/1.4 var(--font-sans);}
-    details.lift-sheet[open] .lift-bar-need,details.lift-sheet[open] .lift-bar-count,details.lift-sheet[open] .lift-bar-more{display:none;}
+    details.lift-sheet[open] .lift-bar-need,details.lift-sheet[open] .lift-bar-more{display:none;}
     details.lift-sheet[open] .lift-bar-title{display:inline;}
     details.lift-sheet[open] .lift-bar-close{display:inline;margin-left:auto;color:var(--color-fg-quiet);font:400 14px/1.4 var(--font-sans);}
     details.lift-sheet[open] > .lift-sheet-body{position:static;flex:1 1 auto;min-height:0;max-height:none;overflow-y:auto;padding:4px 16px 20px 16px;border:0;border-radius:0;background:transparent;}
@@ -2924,11 +2920,6 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
        goal; the figures and the placement chips follow on a quiet line of their
        own. */
   }
-
-  /* An insight is one sentence in the final design's rail. A failed call's head
-     carries the call and what its result said, which can run to several lines,
-     so an insight's head stops at two; the stream row holds the whole text. */
-  li.lift:not(.lift-pinned) .lift-head{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;}
 
   /* An Updates session is a card, and the "Watch all" board is a grid of the same
      cards (view/update_card). The card is a tinted block with a hairline border,

@@ -1,8 +1,9 @@
 //// The live rail's asks, stuck strands and finds on a session's own page
 //// (protocol-change/051, the addendum "the live rail, answered"): an ask and a
-//// stuck strand pin under "Needs you", a find folds under "Insights", and an
-//// operator's page answers an ask in the rail with the components and the rule
-//// the inbox uses. An observer's page draws the rows and no form.
+//// stuck strand pin under "Needs you", a find is not drawn (the rail has no
+//// "Insights" group), and an operator's page answers an ask in the rail with
+//// the components and the rule the inbox uses. An observer's page draws the
+//// rows and no form.
 
 import core/attention
 import core/clock
@@ -193,20 +194,23 @@ fn received(sent: Subject(Sent)) -> List(Sent) {
   }
 }
 
-// An ask and a stuck strand are pinned under "Needs you", and a find is an
-// insight. The ask's own words are escaped text and never an attribute.
-pub fn the_rail_pins_an_ask_and_a_stuck_strand_and_folds_a_find_test() {
+// An ask and a stuck strand are pinned under "Needs you", and a find is not
+// drawn at all: the rail has no "Insights" group. The ask's own words are
+// escaped text and never an attribute.
+pub fn the_rail_pins_an_ask_and_a_stuck_strand_and_draws_no_find_test() {
   let sent = process.new_subject()
   let html = drawn(opened(start(sent, True)))
 
   let needs = index_of(html, "Needs you")
-  let insights = index_of(html, "Insights")
   let ask = index_of(html, "&lt;b&gt;Which&lt;/b&gt; branch?")
   let stuck = index_of(html, "Stopped on a failed run")
-  let find = index_of(html, "No backoff in retry.")
-  assert needs > 0 && needs < ask && ask < insights
-  assert stuck > needs && stuck < insights
-  assert find > insights
+  assert needs > 0 && needs < ask
+  assert stuck > needs
+
+  // The find the feed row holds is not drawn, and no group of insights is.
+  assert index_of(html, "Insights") == -1
+  assert index_of(html, "No backoff in retry.") == -1
+  assert !string.contains(html, "lift-folded")
 
   // The form is the inbox's: fixed controls named by key, valued by position.
   assert string.contains(html, "name=\"q1\"")

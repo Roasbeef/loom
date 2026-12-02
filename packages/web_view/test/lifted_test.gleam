@@ -1,11 +1,11 @@
 //// The live rail, "Lifted from this session": what it draws from a page's
-//// pieces and approvals, that no control in it decides anything, that an
-//// insight folds once opened, unfolds on a second press, and a pinned row never
-//// folds, that every marker
-//// is a daemon key, and what the phone's bar counts.
+//// pieces and approvals, that no control in it decides anything, that it draws
+//// only the rows that need the owner and no group of insights, that every
+//// marker is a daemon key, and what the phone's bar counts.
 ////
 //// The fixture page holds one pending approval, a peer message and a
-//// sub-agent's result, which is what the rail lifts from it. The jump itself
+//// sub-agent's result. The rail draws the approval only; the peer message and
+//// the result are still lifted, so the stream tags their rows. The jump itself
 //// is the browser's (`web_client/jump_rule`), so these tests pin what the
 //// server owes it: the markers, and the rows they name.
 
@@ -71,21 +71,64 @@ fn rail_handlers(view: Element(message)) -> List(String) {
   })
 }
 
-fn open(model, key: String) {
-  component.update(model, component.RailOpened(key)).0
+// An insight row, which the attention reading lifts and the rail does not draw.
+fn insight_item(key: String) -> lifted.Item {
+  lifted.Item(
+    attention.Lifted(
+      key,
+      attention.FailedTurn,
+      attention.FoldsOnceOpened,
+      "head " <> key,
+    ),
+    key,
+    None,
+  )
 }
 
-pub fn the_rail_draws_both_groups_from_the_pieces_and_the_approvals_test() {
+// A pinned row: an approval that has no decision yet.
+fn pinned_item() -> lifted.Item {
+  lifted.Item(
+    attention.Lifted(
+      "approval:a",
+      attention.ApprovalPending("fs_write"),
+      attention.PinnedUntilAnswered,
+      "wants",
+    ),
+    "dock",
+    None,
+  )
+}
+
+// A rail over the given rows, with no names, forms or offers.
+fn rail_over(items: List(lifted.Item)) -> lifted.Rail(message) {
+  lifted.Rail(
+    items:,
+    strand: "main",
+    dock: lifted.InDock,
+    names: fn(_) { None },
+    under: fn(_) { element.none() },
+    offer: fn(_) { lifted.NoOffer },
+    status: "",
+  )
+}
+
+pub fn the_rail_draws_the_needs_you_group_and_no_insights_group_test() {
   let rail = rail_of(operator(lifting()))
   assert string.contains(rail, "Lifted from this session")
   assert string.contains(rail, "Needs you")
-  assert string.contains(rail, "Insights")
   assert string.contains(rail, "write a file · write the file")
-  assert string.contains(rail, "another session")
-  assert string.contains(rail, "messaged this session")
   assert string.contains(rail, "Approval")
-  assert string.contains(rail, "Peer")
-  assert string.contains(rail, "Result")
+
+  // The peer message and the result are lifted, and the rail does not draw
+  // them: no group, no gloss, no row and none of their words.
+  assert !string.contains(rail, "Insights")
+  assert !string.contains(rail, "fold once read")
+  assert !string.contains(rail, "in stream")
+  assert !string.contains(rail, "another session")
+  assert !string.contains(rail, "messaged this session")
+  assert !string.contains(rail, "Peer")
+  assert !string.contains(rail, "Result")
+  assert count(rail, "<li ") == 1
 }
 
 pub fn the_rail_is_the_strands_panes_last_child_at_the_admitted_path_test() {
@@ -103,110 +146,52 @@ pub fn an_empty_rail_draws_nothing_test() {
   assert !string.contains(observer(quiet()), "lift-sheet")
 }
 
-pub fn an_empty_group_draws_nothing_test() {
-  let only_insights =
-    lifted.Rail(
-      items: [
-        lifted.Item(
-          attention.Lifted(
-            "9.0",
-            attention.FailedTurn,
-            attention.FoldsOnceOpened,
-            "boom",
-          ),
-          "9.0",
-          None,
-        ),
-      ],
-      opened: [],
-      strand: "main",
-      dock: lifted.InDock,
-      names: fn(_) { None },
-      open: None,
-      under: fn(_) { element.none() },
-      offer: fn(_) { lifted.NoOffer },
-      status: "",
-    )
-  let html = element.to_string(lifted.view(only_insights))
-  assert string.contains(html, "Insights")
-  assert !string.contains(html, "Needs you")
+// A rail whose rows are all insights has nothing to draw, so it draws nothing
+// at all: not a group heading, not the title and not the note.
+pub fn a_rail_of_insights_only_draws_nothing_test() {
+  let html = element.to_string(lifted.view(rail_over([insight_item("9.0")])))
+  assert html == ""
+  assert element.to_string(lifted.sheet(rail_over([insight_item("9.0")]))) == ""
 }
 
 // V6: each rule at the rail's foot is said only when a row it governs is on the
-// page. A rail of insights does not promise that anything stays pinned, a rail
-// of one approval does not say what folds, and the dock sentence needs an
-// approval.
+// page. An approval's dock sentence needs an approval, and a stuck strand does
+// not claim that anything is decided in the dock.
 pub fn each_rule_is_drawn_only_with_a_row_it_governs_test() {
-  let insights_only =
-    lifted.Rail(
-      items: [
-        lifted.Item(
-          attention.Lifted(
-            "9.0",
-            attention.FailedTurn,
-            attention.FoldsOnceOpened,
-            "boom",
-          ),
-          "9.0",
-          None,
-        ),
-      ],
-      opened: [],
-      strand: "main",
-      dock: lifted.InDock,
-      names: fn(_) { None },
-      open: None,
-      under: fn(_) { element.none() },
-      offer: fn(_) { lifted.NoOffer },
-      status: "",
-    )
-  let folding = element.to_string(lifted.view(insights_only))
-  assert string.contains(folding, "fold to one line once opened.")
-  assert !string.contains(folding, "stay pinned here")
-  assert !string.contains(folding, "decided only from the dock")
-
-  let pinned_only =
-    lifted.Rail(..insights_only, items: [
-      lifted.Item(
-        attention.Lifted(
-          "9.1",
-          attention.ApprovalPending("bash"),
-          attention.PinnedUntilAnswered,
-          "bash",
-        ),
-        "9.1",
-        None,
+  let stuck =
+    lifted.Item(
+      attention.Lifted(
+        "stuck:main",
+        attention.StuckStrand("main"),
+        attention.PinnedUntilAnswered,
+        "stopped",
       ),
-    ])
-  let pinning = element.to_string(lifted.view(pinned_only))
+      "",
+      None,
+    )
+  let pinning = element.to_string(lifted.view(rail_over([stuck])))
   assert string.contains(pinning, "stay pinned here until they are answered.")
-  assert string.contains(pinning, "decided only from the dock")
-  assert !string.contains(pinning, "fold to one line")
+  assert !string.contains(pinning, "decided only from the dock")
+
+  let approving = element.to_string(lifted.view(rail_over([pinned_item()])))
+  assert string.contains(approving, "stay pinned here until they are answered.")
+  assert string.contains(approving, "decided only from the dock")
+  assert !string.contains(approving, "fold to one line")
 }
 
 fn one_card(at: option.Option(Int)) -> String {
-  lifted.Rail(
-    items: [
-      lifted.Item(
-        attention.Lifted(
-          "9.0",
-          attention.FailedTurn,
-          attention.FoldsOnceOpened,
-          "boom",
-        ),
-        "9.0",
-        at,
+  rail_over([
+    lifted.Item(
+      attention.Lifted(
+        "stuck:main",
+        attention.StuckStrand("main"),
+        attention.PinnedUntilAnswered,
+        "boom",
       ),
-    ],
-    opened: [],
-    strand: "main",
-    dock: lifted.InDock,
-    names: fn(_) { None },
-    open: None,
-    under: fn(_) { element.none() },
-    offer: fn(_) { lifted.NoOffer },
-    status: "",
-  )
+      "",
+      at,
+    ),
+  ])
   |> lifted.view
   |> element.to_string
 }
@@ -245,11 +230,8 @@ pub fn an_approval_entry_has_no_deciding_control_test() {
   assert !string.contains(rail, "Allow")
   assert !string.contains(rail, "autofocus")
 
-  // The two insights are the rail's only handlers, and the approval has none.
-  assert list.length(rail_handlers(operator_page.view(lifting()))) == 2
-  assert list.all(rail_handlers(operator_page.view(lifting())), fn(key) {
-    string.ends_with(key, "\nclick")
-  })
+  // The approval has no handler, and no other row is drawn to have one.
+  assert rail_handlers(operator_page.view(lifting())) == []
 }
 
 pub fn the_dock_still_holds_the_approval_card_test() {
@@ -264,46 +246,17 @@ pub fn an_observers_approval_entry_points_nowhere_test() {
   assert !string.contains(rail, "Decide in the dock")
   assert !string.contains(rail, "data-loom-jump=\"dock\"")
 
-  // An observer may still open an insight, which acts on nothing.
-  assert list.length(rail_handlers(component.view(lifting()))) == 2
+  // The observer's rail has no handler at all.
+  assert rail_handlers(component.view(lifting())) == []
 }
 
-pub fn an_insight_folds_on_one_press_and_unfolds_on_the_next_test() {
-  let before = rail_of(operator(lifting()))
-  assert count(before, "lift-open") == 2
-  assert count(before, "lift-folded") == 0
-
-  let once = open(lifting(), "9.0")
-  let rail = rail_of(operator(once))
-  assert count(rail, "lift-open") == 1
-  assert count(rail, "lift-folded") == 1
-
-  // A folded insight keeps its handler, so the reader can press it again.
-  assert list.length(rail_handlers(operator_page.view(once))) == 2
-
-  // The second press draws it whole, as it was before the first.
-  let twice = open(once, "9.0")
-  assert twice == lifting()
-  assert count(rail_of(operator(twice)), "lift-folded") == 0
-
-  // Later renders of a folded insight change nothing.
-  assert rail_of(operator(once)) == rail
-}
-
-pub fn a_pinned_row_never_folds_and_an_unknown_key_opens_nothing_test() {
-  let model = lifting()
-  assert open(model, "approval:esc-1") == model
-  assert open(model, "no such row") == model
-
-  let rail = rail_of(operator(open(model, "approval:esc-1")))
+// The rail draws no insight, so it holds no open or folded state to keep.
+pub fn the_rail_holds_no_fold_state_test() {
+  let rail = rail_of(operator(lifting()))
   assert count(rail, "lift-pinned") == 1
-  assert count(rail, "lift-open") == 2
-}
-
-pub fn opened_insights_are_bounded_test() {
-  let model = lifting()
-  assert list.length(component.lifted(model)) == 3
-  assert component.open_insights >= 8
+  assert count(rail, "lift-open") == 0
+  assert count(rail, "lift-folded") == 0
+  assert list.length(component.lifted(lifting())) == 3
 }
 
 // A marker's value is a transcript row's key or `dock`. The child's name in
@@ -311,26 +264,20 @@ pub fn opened_insights_are_bounded_test() {
 pub fn markers_carry_keys_and_text_stays_text_test() {
   let html = operator(lifting())
   let rail = rail_of(html)
-  assert string.contains(rail, "data-loom-jump=\"9.0\"")
-  assert string.contains(rail, "data-loom-jump=\"6.0/0/0\"")
+  assert !string.contains(rail, "data-loom-jump=\"9.0\"")
+  assert !string.contains(rail, "data-loom-jump=\"6.0/0/0\"")
   assert string.contains(rail, "data-loom-jump=\"dock\"")
-  assert count(rail, "data-loom-jump=") == 3
+  assert count(rail, "data-loom-jump=") == 1
   assert !string.contains(html, "<b>review")
 }
 
-// A result says only its outcome, and a peer's message names the session by a
-// catalogue name or by "another session": no raw identity reaches the rail.
+// No raw identity reaches the rail, and the result's report, which is session
+// text, is not drawn there at all: the stream holds it.
 pub fn heads_and_sources_carry_no_raw_identity_test() {
   let rail = rail_of(operator(lifting()))
   assert !string.contains(rail, "review-1a2b3c")
   assert !string.contains(rail, "lint-census")
-
-  // The result row carries the outcome and the first line of the child's
-  // report, and the report is session text, so its markup is drawn escaped.
-  assert string.contains(
-    rail,
-    "<span class=\"lift-head\">completed · looks &lt;fine&gt; &amp; tidy</span>",
-  )
+  assert !string.contains(rail, "looks")
 }
 
 // The rows are plain buttons: only a disclosure would say `aria-expanded`.
@@ -338,19 +285,14 @@ pub fn the_rows_state_no_expansion_test() {
   assert !string.contains(rail_of(operator(lifting())), "aria-expanded")
 }
 
-// Every handler the rail draws is at a path the observer's socket admits, on
-// a page with an approval and on one with none.
-pub fn every_rail_handler_is_at_the_admitted_shape_test() {
+// The rail draws no handler on a page with an approval and on one with none.
+pub fn the_rail_draws_no_handler_test() {
   let without_approval =
     component.new(page_fixture.start())
     |> component.apply([lane_fixture.captured(10, None)])
-  list.each([lifting(), open(lifting(), "9.0"), without_approval], fn(model) {
-    let keys = rail_handlers(component.view(model))
-    assert list.length(keys) == 2
-    assert list.all(keys, fn(key) {
-      let assert Ok(#(path, _)) = string.split_once(key, "\n")
-      component.rail_click(path)
-    })
+  list.each([lifting(), without_approval], fn(model) {
+    assert rail_handlers(component.view(model)) == []
+    assert rail_handlers(operator_page.view(model)) == []
   })
 }
 
@@ -420,11 +362,11 @@ pub fn only_a_row_that_needs_the_owner_is_tinted_test() {
   assert count(html, "lift-tag") == 2
 }
 
-pub fn the_phone_bar_counts_what_needs_you_and_the_insights_test() {
+pub fn the_phone_bar_counts_what_needs_you_and_no_insights_test() {
   let html = operator(lifting())
   assert string.contains(
     html,
-    "<summary class=\"lift-bar\"><span class=\"lift-bar-need\">1 needs you</span><span class=\"lift-bar-count\">· 2 insights</span><span class=\"lift-bar-more\">Lifted ▴</span><span class=\"lift-bar-title\">Lifted from this session</span><span class=\"lift-bar-close\">Close ▾</span></summary>",
+    "<summary class=\"lift-bar\"><span class=\"lift-bar-need\">1 needs you</span><span class=\"lift-bar-more\">Lifted ▴</span><span class=\"lift-bar-title\">Lifted from this session</span><span class=\"lift-bar-close\">Close ▾</span></summary>",
   )
   assert string.contains(
     observer(lifting()),
@@ -440,45 +382,21 @@ pub fn the_sheet_rows_are_not_handlers_and_close_on_a_jump_marker_test() {
   )
 
   // The sheet is drawn after everything else in the centre, so it moves no
-  // path, and its rows send nothing: only the rail's two insights do.
-  assert list.length(rail_handlers(operator_page.view(lifting()))) == 2
+  // path, and its rows send nothing.
+  assert rail_handlers(operator_page.view(lifting())) == []
+  assert !string.contains(html, "lift-bar-count")
   assert count(html, "data-loom-jump=\"dock\"") == 2
 }
 
 pub fn the_bar_words_leave_out_a_zero_part_test() {
-  assert lifted.count_words(2, 1) == "2 need you · 1 insight"
-  assert lifted.count_words(0, 3) == "3 insights"
-  assert lifted.count_words(1, 0) == "1 needs you"
-  assert lifted.count_words(0, 0) == ""
+  assert lifted.count_words(2) == "2 need you"
+  assert lifted.count_words(1) == "1 needs you"
+  assert lifted.count_words(0) == ""
 }
 
-// For any choice of opened insights, the handlers the rail draws are exactly
-// the insights, folded or whole, and a pinned row is drawn pinned and without
-// a handler whatever is opened.
-pub fn handlers_are_the_insights_and_pins_never_fold_test() {
-  let insight = fn(key) {
-    lifted.Item(
-      attention.Lifted(
-        key,
-        attention.FailedTurn,
-        attention.FoldsOnceOpened,
-        "head " <> key,
-      ),
-      key,
-      None,
-    )
-  }
-  let pin =
-    lifted.Item(
-      attention.Lifted(
-        "approval:a",
-        attention.ApprovalPending("fs_write"),
-        attention.PinnedUntilAnswered,
-        "wants",
-      ),
-      "dock",
-      None,
-    )
+// For any choice of insights beside one pinned row, the rail draws exactly the
+// pinned row, with no handler, and the sheet's bar counts the pinned row only.
+pub fn the_rail_draws_the_pinned_row_whatever_insights_come_with_it_test() {
   let keys = ["a", "b", "c", "d"]
 
   let config =
@@ -493,27 +411,19 @@ pub fn handlers_are_the_insights_and_pins_never_fold_test() {
       length_from: qcheck.bounded_int(0, 8),
     ),
     fn(picked) {
-      let opened =
+      let present =
         list.filter_map(picked, fn(n) { list.drop(keys, n) |> list.first })
-        |> list.append(["approval:a"])
-      let view =
-        lifted.view(lifted.Rail(
-          items: [pin, ..list.map(keys, insight)],
-          opened:,
-          strand: "main",
-          dock: lifted.InDock,
-          names: fn(_) { None },
-          open: Some(fn(key) { key }),
-          under: fn(_) { element.none() },
-          offer: fn(_) { lifted.NoOffer },
-          status: "",
-        ))
-      let html = element.to_string(view)
-      let unopened = list.filter(keys, fn(key) { !list.contains(opened, key) })
+      let rail = rail_over([pinned_item(), ..list.map(present, insight_item)])
+      let html = element.to_string(lifted.view(rail))
 
-      assert list.length(every_handler(view)) == list.length(keys)
+      assert every_handler(lifted.view(rail)) == []
       assert count(html, "lift-pinned") == 1
-      assert count(html, "lift-folded") == 4 - list.length(unopened)
+      assert !string.contains(html, "Insights")
+      assert !string.contains(html, "head ")
+      assert string.contains(
+        element.to_string(lifted.sheet(rail)),
+        "<span class=\"lift-bar-need\">1 needs you</span>",
+      )
     },
   )
 }
