@@ -80,6 +80,9 @@ pub const disabled_words = "insights are not enabled on this daemon"
 /// The words of the refusal for a reader with no allowance left.
 pub const busy_words = "Insights were read a moment ago; try again shortly."
 
+/// The words of the refusal for a page that marked too often.
+pub const marks_busy_words = "Marks were saved a moment ago; try again shortly."
+
 /// The words for a read the catalogue could not answer.
 pub const unreadable_words = "Insights could not be read."
 
@@ -90,13 +93,29 @@ pub const unstored_words = "The mark could not be saved."
 pub const stale_words = "These cards have changed; read them again."
 
 /// What the daemon holds for the door: the flag, and the one process that
-/// counts reads.
+/// counts reads and the web page's marks.
 pub opaque type Door {
   Door(
     development: Development,
-    reserve: fn(String, Int) -> Verdict,
+    reserve: fn(Spend, String, Int) -> Verdict,
     clock: fn() -> Int,
   )
+}
+
+/// Which book a place is taken from. The two are counted apart, so that marking
+/// many cards never leaves a reader unable to read them.
+type Spend {
+  /// The reads of 135, section 7, from a socket or from the web page.
+  ReadPlace
+
+  /// The web page's two mark closures (protocol-change/051, the addendum on the
+  /// Insights pane). A control socket's mark commands take nothing.
+  PageMarkPlace
+}
+
+/// The two books, each with the one window of `insight_allowance`.
+type Books {
+  Books(reads: insight_allowance.Book, marks: insight_allowance.Book)
 }
 
 /// What the allowance said, as the door sees it.
@@ -146,7 +165,7 @@ pub type Route {
 pub fn off() -> Door {
   Door(
     insights_settings.DevelopmentOff,
-    fn(_, _) { insight_allowance.Admitted },
+    fn(_, _, _) { insight_allowance.Admitted },
     bootstrap.system_time_ms,
   )
 }
@@ -176,41 +195,89 @@ pub fn start_clocked(
   development: Development,
   clock: fn() -> Int,
 ) -> Result(Door, actor.StartError) {
-  actor.new(insight_allowance.new())
+  actor.new(Books(insight_allowance.new(), insight_allowance.new()))
   |> actor.on_message(count)
   |> actor.start
   |> result.map(fn(running) {
     let counter = running.data
     Door(
       development,
-      fn(reader, now_ms) { reserve(counter, reader, now_ms) },
+      fn(spend, reader, now_ms) { reserve(counter, spend, reader, now_ms) },
       clock,
     )
   })
 }
 
-/// One request for a place, answered from the book.
-type Message {
-  Reserve(reader: String, now_ms: Int, reply: Subject(Verdict))
+/// Whether the door serves anything: the development flag it was started with.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insight_door.development(insight_door.off())
+///   == insights_settings.DevelopmentOff
+/// ```
+pub fn development(door: Door) -> Development {
+  door.development
 }
 
-/// Applies one request to the book and answers it. The answer is sent before
+/// Takes one of the places the web page has for its marks, 12 in 4,000 ms for
+/// each credential, apart from its reads. A socket's `insights.mark` and
+/// `insights.caught_up` do not come here, since protocol-change/135 counts no
+/// command.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_door.reserve_page_mark(door, digest) == Ok(Nil)
+/// ```
+pub fn reserve_page_mark(
+  door: Door,
+  digest: access.Digest,
+) -> Result(Nil, Refusal) {
+  case door.reserve(PageMarkPlace, access.fingerprint(digest), door.clock()) {
+    insight_allowance.Admitted -> Ok(Nil)
+    insight_allowance.Refused -> Error(Refusal("unavailable", marks_busy_words))
+  }
+}
+
+/// One request for a place, answered from the books.
+type Message {
+  Reserve(spend: Spend, reader: String, now_ms: Int, reply: Subject(Verdict))
+}
+
+/// Applies one request to its book and answers it. The answer is sent before
 /// the next message is read, so two requests are never counted together.
-fn count(
-  book: insight_allowance.Book,
-  message: Message,
-) -> actor.Next(insight_allowance.Book, Message) {
-  let Reserve(reader:, now_ms:, reply:) = message
-  let #(next, verdict) = insight_allowance.admit(book, reader, now_ms)
+fn count(books: Books, message: Message) -> actor.Next(Books, Message) {
+  let Reserve(spend:, reader:, now_ms:, reply:) = message
+
+  // Each kind of place has its own book, and the other is left as it is.
+  let #(next, verdict) = case spend {
+    ReadPlace -> {
+      let #(book, verdict) =
+        insight_allowance.admit(books.reads, reader, now_ms)
+      #(Books(..books, reads: book), verdict)
+    }
+    PageMarkPlace -> {
+      let #(book, verdict) =
+        insight_allowance.admit(books.marks, reader, now_ms)
+      #(Books(..books, marks: book), verdict)
+    }
+  }
+
   process.send(reply, verdict)
   actor.continue(next)
 }
 
 /// Asks the process for one place. A process that does not answer in a second
-/// is a refusal, because a read that cannot be counted is not served.
-fn reserve(subject: Subject(Message), reader: String, now_ms: Int) -> Verdict {
+/// is a refusal, because a request that cannot be counted is not served.
+fn reserve(
+  subject: Subject(Message),
+  spend: Spend,
+  reader: String,
+  now_ms: Int,
+) -> Verdict {
   let reply = process.new_subject()
-  process.send(subject, Reserve(reader, now_ms, reply))
+  process.send(subject, Reserve(spend, reader, now_ms, reply))
 
   // A verdict is the process's own answer. Silence is a refusal.
   case process.receive(reply, 1000) {
@@ -730,7 +797,7 @@ fn field_word(field: insights.Field) -> String {
 /// Takes one of the credential's reads, or refuses with fixed words. The place
 /// is not given back.
 fn reserved(door: Door, digest: access.Digest) -> Result(Nil, Refusal) {
-  case door.reserve(access.fingerprint(digest), door.clock()) {
+  case door.reserve(ReadPlace, access.fingerprint(digest), door.clock()) {
     insight_allowance.Admitted -> Ok(Nil)
     insight_allowance.Refused -> Error(Refusal("unavailable", busy_words))
   }

@@ -2330,6 +2330,19 @@ pub type InsightRequest {
   )
 }
 
+/// A view token of the exact form of protocol-change/135, section 5, read from
+/// its text alone, for a caller that holds the token and not a request: the web
+/// view's home page.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert protocol.insight_view_token("not a token") == Error(Nil)
+/// ```
+pub fn insight_view_token(text: String) -> Result(InsightView, Nil) {
+  insight_view([#("view", json.String(text))]) |> result.replace_error(Nil)
+}
+
 /// Decodes one Insights control message with the envelope rules of `decode`.
 /// Every shape error, including an unknown command name, is a `bad_request`
 /// fault addressed to the request. It is not called by `decode`: the daemon's

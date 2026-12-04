@@ -59,6 +59,7 @@ import broker/token
 import client/daemon/attention_door
 import client/daemon/brief_door
 import client/daemon/insight_door
+import client/daemon/insight_home
 import client/daemon/manager
 import client/daemon/profiles
 import client/daemon/project_book
@@ -86,6 +87,7 @@ import client/directory/store
 import client/elsewhere
 import client/evolution/store as evolution_store
 import client/executors
+import client/insights_settings
 import client/internal/ffi_os
 import client/ledger_control
 import client/move_checkout
@@ -518,6 +520,10 @@ pub type HomeAttachment(instance) {
     /// terminal does, and only an owner's fresh home may reach them
     /// (`ui_socket.manage_for`).
     moves: Moves,
+    /// What the page's Insights feed asks the daemon (protocol-change/135), or
+    /// nothing while the development flag is off, in which case the page is
+    /// handed no capability and draws no way to the feed.
+    insights: Option(insight_home.Daemon),
   )
 }
 
@@ -1009,6 +1015,7 @@ fn home_upgrade(
             brief: home_brief(config, state.registry, grant.credential),
             timeline: home_timeline(config, state.registry, grant.credential),
             span: home_span(config, state.registry, grant.credential),
+            insights: home_insights(config, state.registry, grant.credential),
             sessions_directory: state.sessions_directory,
             state_root: state.state_root,
             create: fn(principal, request, scope) {
@@ -3729,6 +3736,130 @@ fn insight_or_refuse(
           ),
         )
       })
+  }
+}
+
+/// What a home page's Insights feed asks the daemon for one credential, or
+/// nothing while the flag is off. Each function authenticates the credential
+/// when it runs and goes through the door the control socket goes through, so a
+/// read spends the credential's reads and authority is the registry's. A mark
+/// needs the daemon to be accepting mutations, as the socket's does.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // server.home_insights(config, registry, digest)
+/// ```
+@internal
+pub fn home_insights(
+  config: Config(instance),
+  registry: manager.Manager(instance),
+  digest: access.Digest,
+) -> Option(insight_home.Daemon) {
+  case insight_door.development(config.insights) {
+    insights_settings.DevelopmentOff -> None
+    insights_settings.DevelopmentOn ->
+      Some(insight_daemon(config, registry, digest))
+  }
+}
+
+/// The functions of a home page's feed over the door.
+fn insight_daemon(
+  config: Config(instance),
+  registry: manager.Manager(instance),
+  digest: access.Digest,
+) -> insight_home.Daemon {
+  let door = config.insights
+  let read = fn(work) { insight_page(registry, digest, work) }
+  let write = fn(work) {
+    insight_writing(config, fn() { insight_page(registry, digest, work) })
+  }
+
+  insight_home.Daemon(
+    doing: fn(ids) { home_doing(config, registry, digest, ids) },
+    heads: fn(ids) { read(insight_door.heads(door, registry, digest, _, ids)) },
+    cards: fn(ids) { read(insight_door.cards(door, registry, digest, _, ids)) },
+    place: fn() { insight_door.reserve_page_mark(door, digest) },
+    mark: fn(session, card, kind, view) {
+      write(insight_door.set_mark(
+        door,
+        registry,
+        digest,
+        _,
+        session,
+        card,
+        kind,
+        view,
+      ))
+    },
+    caught_up: fn(marks) {
+      write(insight_door.caught_up(door, registry, digest, _, marks))
+    },
+  )
+}
+
+/// Runs a door call for the principal the credential authenticates as now.
+fn insight_page(
+  registry: manager.Manager(instance),
+  digest: access.Digest,
+  work: fn(access.Principal) -> Result(JsonValue, attention_door.Refusal),
+) -> Result(JsonValue, attention_door.Refusal) {
+  use principal <- result.try(
+    manager.authenticate(registry, digest)
+    |> result.replace_error(attention_door.Refusal(
+      "unauthorized",
+      "This page may not read insights.",
+    )),
+  )
+
+  work(principal)
+}
+
+/// Runs a write only while the daemon accepts mutations.
+fn insight_writing(
+  config: Config(instance),
+  work: fn() -> Result(JsonValue, attention_door.Refusal),
+) -> Result(JsonValue, attention_door.Refusal) {
+  use _ <- result.try(
+    root.control_state(config.daemon, root.ControlMutation, within: 1000)
+    |> result.replace_error(attention_door.Refusal(
+      "unavailable",
+      insight_door.unstored_words,
+    )),
+  )
+
+  work()
+}
+
+/// What the running sessions among `ids` that the credential holds are doing,
+/// with each row's count of pending approvals, which `listed_sessions.Report`
+/// does not keep. It asks at most `protocol.activity_limit` sessions.
+fn home_doing(
+  config: Config(instance),
+  registry: manager.Manager(instance),
+  digest: access.Digest,
+  ids: List(String),
+) -> List(#(String, listed_sessions.Report, Int)) {
+  let asked = list.take(ids, protocol.activity_limit)
+
+  activity(config, registry, held(registry, digest, asked))
+  |> list.filter_map(fn(row) {
+    use #(id, report) <- result.map(report_of(row))
+    #(id, report, approvals_of(row))
+  })
+}
+
+/// The pending approvals a row of the activity read counts. A row with no count,
+/// or one that is not a whole non-negative number, counts none.
+fn approvals_of(row: JsonValue) -> Int {
+  case row {
+    json.Object(fields) -> count_field(fields, "approvals") |> option.unwrap(0)
+    json.Array(_)
+    | json.String(_)
+    | json.Int(_)
+    | json.Float(_)
+    | json.Bool(_)
+    | json.Null -> 0
   }
 }
 
