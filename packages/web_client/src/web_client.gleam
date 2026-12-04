@@ -68,6 +68,9 @@
 ////   in the session page (protocol-change/091).
 //// - `<loom-reveal>` (`web_client/reveal`) scrolls the box it sits in into view
 ////   once, when the box appears.
+//// - `<loom-insight-focus>` (`web_client/insight_focus`) moves the focus into
+////   the Insights page's confirmation and back, and brings an opened card into
+////   view.
 ////
 //// Every element keeps the page's rules (protocol-change/051): it renders
 //// only what its own attributes say, and those hold daemon identities or
@@ -75,7 +78,9 @@
 //// the copy box the one text it was handed, of a shape it checks), never
 //// session text; text inside a fold is the server's children, projected
 //// through a slot; nothing handles a key or takes focus near an approval
-//// card, and the composer handles keys only in its own editor; and Lustre
+//// card, and the composer handles keys only in its own editor; the one
+//// element that moves the focus elsewhere is `<loom-insight-focus>`, within the
+//// Insights page's confirmation; and Lustre
 //// renders through its virtual DOM, never raw HTML. `make gen-client` bundles this package into one module in
 //// `web_view`'s `priv/static`, which the page loads under the unchanged
 //// policy (`script-src 'self'`).
@@ -90,6 +95,7 @@ import web_client/elapsed
 import web_client/expand
 import web_client/fold
 import web_client/follow
+import web_client/insight_focus
 import web_client/link
 import web_client/mermaid
 import web_client/notes
@@ -129,6 +135,7 @@ pub fn main() -> Nil {
   let _ = expand.register()
   let _ = fold.register()
   let _ = follow.register()
+  let _ = insight_focus.register()
   let _ = link.register()
   let _ = mermaid.register()
 

@@ -208,6 +208,14 @@ renders again just for it:
   `scrollIntoView({block: "nearest"})` on its nearest `section` after the first
   paint. The admin claim box opens with one, so a claim made below the fold is on
   screen. It takes no attribute and sends the server nothing.
+- `<loom-insight-focus>` (`insight_focus`, `insight_focus_rule`) is the empty,
+  hidden element the Insights page draws in its "Mark all caught up"
+  confirmation and in an opened card. Joining a `[role="dialog"]` it focuses
+  `.insights-confirm-no` and, on leaving, focuses `.insights-markall` in the
+  same root; joining a card (`article`) it only scrolls the card into view
+  (`rule.purpose`, a dialog winning). It takes no attribute, listens for no key
+  and sends the server nothing. It is the one element besides the composer that
+  moves the focus (owner, 2026-12-03). `insight_focus_test` holds the rule.
 - `<loom-saved>` (`saved`, `saved_rule`) wraps the sidebar's "N saved" button
   (the light child, drawn through one slot). A press, which reaches the element's
   shadow tree through the slot, flips one fact (`saved_rule.State`, `Hidden |

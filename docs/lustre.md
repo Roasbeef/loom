@@ -622,7 +622,12 @@ keeps these rules, which `packages/web_client/CLAUDE.md` repeats:
   submits the composer's form, and while its list shows the arrows, Tab,
   Enter and Escape act on the list. It calls `focus` on the editor once,
   when the operator chooses a row. The approval cards are outside it, in
-  the dock, and none of these keys decides one. `<loom-follow>` also hears,
+  the dock, and none of these keys decides one. `<loom-insight-focus>` is the
+  one other element that moves the focus, and only on the Insights page: into
+  the "Mark all caught up" confirmation, to its Cancel button, and back to the
+  button that opened it. In an opened card it only scrolls. It takes no
+  attribute, listens for no key and sends nothing (protocol-change/051, the
+  addendum on the Insights pane). `<loom-follow>` also hears,
   passively and without reading them, the wheel, a finger, a pointer press and
   a key pressed inside itself, to tell the reader's scroll from one the layout
   made. Only the composer acts on keys; the follower notes that one was
@@ -1273,7 +1278,8 @@ All apply to 5.7.1. Re-check each when the pin moves.
       input (`make client-check` passes).
 - [ ] A client component renders only its own numeric or identity
       attributes and the server's slotted children, and handles no key and
-      takes no focus, except `<loom-composer>` in its own editor (see
+      takes no focus, except `<loom-composer>` in its own editor and
+      `<loom-insight-focus>` in the Insights confirmation (see
       section 3, "Client components inside the server component").
 - [ ] A control that reaches an owner-only daemon action is drawn only where
       the daemon gave the page the capability (`Transport.invite` is `Some`),

@@ -1022,6 +1022,13 @@ fn counted_words(plan: rule.Plan) -> String {
   counted <> unknown <> loading
 }
 
+/// The empty element that moves the focus into the confirmation and back, and
+/// brings an opened card into view (`web_client/insight_focus`). It holds no
+/// text and no attribute but `hidden`, and sends the server nothing.
+fn focus_marker() -> Element(Message) {
+  element.element("loom-insight-focus", [attribute.hidden(True)], [])
+}
+
 /// The choices of the filter: "All sessions" first, then every session, cards and
 /// others.
 fn choices(plan: rule.Plan) -> List(Choice) {
@@ -1448,6 +1455,7 @@ fn confirm_view(state: State) -> Element(Message) {
           ),
           skipped_list(offered.skipped),
           confirm_buttons(offered),
+          focus_marker(),
         ],
       )
   }
@@ -1975,7 +1983,16 @@ fn card_view(
       False -> [attribute.class("insights-card")]
     },
     list.flatten([
-      [card_head(state, row, key, one, open)],
+      [
+        card_head(state, row, key, one, open),
+
+        // The marker keeps its place when the card closes, so nothing below it
+        // is rebuilt and an open card is brought into view once.
+        case open {
+          Chosen -> focus_marker()
+          Unchosen -> element.none()
+        },
+      ],
       failed_note(state, key),
       case open {
         Chosen -> open_view(page, state, key, one)
