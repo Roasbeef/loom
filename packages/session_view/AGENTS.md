@@ -1372,10 +1372,11 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   a dated card with `m < pos <= c`, and a line also when `mb < since <= b`
   whatever its position, each read from `card.basis_of`; a count never; and
   nothing when the view has no covered point or no number. With no valid mark it
-  is every card of the view, counts included, as 135 says, decided in the one
-  private function `unmarked_at_risk`, because the owner has been asked whether a
-  count that was not sent, or a card above the cover, holds back the mark. It is
-  not a third rule for newness; it asks what a press must not pass.
+  is every dated card with `pos <= c` and every line with `since <= b`, so a
+  count and a card above the cover hold nothing back (135, section 8, the
+  addendum of 2026-12-03), decided in the one private function
+  `unmarked_at_risk`. It is not a third rule for newness; it asks what a press
+  must not pass.
   `card.mark_to(view, delivered, page)` is a function beside `build`, never a
   field of `Built`: it takes the references (`card.Ref`) of the cards delivered
   by the reply and the earlier pages of the read, and a `card.Page` (`LastPage` or

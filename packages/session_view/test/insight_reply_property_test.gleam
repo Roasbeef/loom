@@ -146,8 +146,10 @@ pub fn a_text_is_cut_exactly_when_it_is_too_long_test() {
 }
 
 // A press may mark only when no card that it would pass was left out. With no
-// valid mark every card is passed, so any card that left withholds the press,
-// and nothing leaving leaves it.
+// valid mark it passes the cards at or below the covered record, 500, and every
+// line of the brief, so one of those that left withholds the press, and a card
+// above the cover that is not a line, or a count, does not (protocol-change/135,
+// section 8, the addendum of 2026-12-03).
 pub fn mark_to_follows_what_was_delivered_test() {
   qcheck.run(
     config(4),
@@ -159,11 +161,25 @@ pub fn mark_to_follows_what_was_delivered_test() {
         _ -> mark.Rewound
       }
       let row = reply.build_row(support.given(cards, place))
+      let sent = list.map(row.cards, fn(shown) { card.ref(shown.card) })
+      let held_back =
+        list.any(cards, fn(one) {
+          !list.contains(sent, card.ref(one)) && passed(one)
+        })
 
-      assert { row.mark_to == None } == { row.left != [] }
+      assert { row.mark_to == None } == held_back
       assert row.covers_to == Some(reply.Stamp(500, 5000))
     },
   )
+}
+
+/// Whether a press of the cover at 500 passes a card of a reader with no mark.
+fn passed(one: card.Card) -> Bool {
+  case one {
+    card.Dated(content: card.LineCard(..), ..) -> True
+    card.Dated(position:, ..) -> position.seq <= 500
+    card.Tally(..) -> False
+  }
 }
 
 // What is written parses back to the same value, and the same row gives the

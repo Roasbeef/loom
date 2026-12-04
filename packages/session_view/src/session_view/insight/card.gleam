@@ -804,7 +804,8 @@ pub type Page {
 ///
 /// With no covered point or no brief number the set is empty, because no press
 /// can mark such a view. A reader with no valid mark (none, or one a rewind
-/// reset) has no `m` to compare with, so `unmarked_at_risk` chooses the cards.
+/// reset) has no `m` to compare with, so `unmarked_at_risk` chooses the cards:
+/// every dated card at or below `c`, and every line of the brief.
 ///
 /// This is not a third rule for whether a card is new. `mark.is_new_by_position`
 /// and `mark.is_new_line` stay the only two, and they are what `age` asks. This
@@ -833,7 +834,7 @@ pub fn at_risk(view: Built) -> List(Card) {
 /// `place`.
 fn in_span(place: Place, one: Card, covers: Int, number: Int) -> Bool {
   case place {
-    mark.NoMark | mark.Rewound -> unmarked_at_risk(one, covers)
+    mark.NoMark | mark.Rewound -> unmarked_at_risk(one, covers, number)
 
     // A card with no basis is a count, and a count is never new.
     mark.Marked(mark: held) ->
@@ -847,13 +848,19 @@ fn in_span(place: Place, one: Card, covers: Int, number: Int) -> Bool {
   }
 }
 
-/// Whether a card is at risk for a reader with no valid mark. Protocol-change
-/// 135, section 8, says that with no valid mark every card is at risk, counts
-/// included, so this is `True` for now. The owner has been asked two questions
-/// about it: whether a count that was not sent holds back the mark, and whether
-/// a card above the covered point does. The answer changes only this function.
-fn unmarked_at_risk(_one: Card, _covers: Int) -> Bool {
-  True
+/// Whether a card is at risk for a reader with no valid mark
+/// (protocol-change/135, section 8, the addendum of 2026-12-03). A count has no
+/// position and is never new, so a count that was not sent holds nothing back.
+/// A card above the covered point stays new after the press, because a press
+/// stores at most that point, so it holds nothing back either. A line is also
+/// at risk by its `since`, whatever its position: the press records the brief as
+/// sent, so every fact that its lines cite must have been sent.
+fn unmarked_at_risk(one: Card, covers: Int, number: Int) -> Bool {
+  case basis_of(one) {
+    None -> False
+    Some(OnlyPosition(seq:)) -> seq <= covers
+    Some(PositionAndSince(seq:, since:)) -> seq <= covers || since <= number
+  }
 }
 
 /// What a press of "Mark caught up" may mark, as the covered sequence and the
