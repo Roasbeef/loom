@@ -103,6 +103,7 @@ import gleam/result
 import gleam/set
 import gleam/string
 import host/bootstrap
+import session_view/insight/record as insight_record
 import session_view/text_hygiene
 import simplifile
 import storage/access
@@ -1039,6 +1040,15 @@ type Message(instance) {
     String,
     insights.Stub,
     Subject(Result(insights.EraseOutcome, InsightsError)),
+  )
+
+  /// Which of the named principals a session's insights may call a person
+  /// (protocol-change/135, section 10b): the ones this daemon holds, or nobody
+  /// for a relayed session.
+  InsightKnown(
+    String,
+    List(String),
+    Subject(Result(insight_record.Known, InsightsError)),
   )
 
   /// A copy of a session's insights, written after its store committed. There
@@ -3424,6 +3434,30 @@ pub fn insight_erase(
   insight_call(manager, InsightErase(id, stub, _))
 }
 
+/// Which of the principals that a session's insights name may be called a
+/// person (protocol-change/135, section 10b). The machine passes the distinct
+/// principals of the lineage's human origins and of the stored claims, and the
+/// registry answers with the `insight_record.Known` of the ones this daemon
+/// holds. A session relayed from another orchestrator stores every remote
+/// author under the local owner's id, so nobody is known in it. A principal
+/// that moved here with a session, whose id this daemon does not hold, is
+/// unknown. The cost is one catalogue read for each principal, in one turn.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // manager.insight_known(registry, session_id, ["owner-1", "alice"])
+/// //   |> result.map(insight_record.is_known(_, "alice"))
+/// ```
+@internal
+pub fn insight_known(
+  manager: Manager(instance),
+  id: String,
+  principals: List(String),
+) -> Result(insight_record.Known, InsightsError) {
+  insight_call(manager, InsightKnown(id, principals, _))
+}
+
 /// Writes a copy of a session's insights to the catalogue, without waiting.
 ///
 /// The machine calls it after the session's store has committed. The write runs
@@ -3454,6 +3488,41 @@ fn insight_call(
   call.try_call(manager.commands, waiting: 5000, sending:)
   |> result.replace_error(InsightsUnavailable)
   |> result.flatten
+}
+
+/// The principals among `principals` that the catalogue holds, for a session
+/// that is not relayed. A read that fails is an error and never a smaller set,
+/// because a caller that took it as "nobody" would quietly drop every person
+/// from the session's cards.
+fn insight_senders(
+  store: catalogue.Catalogue,
+  id: String,
+  principals: List(String),
+) -> Result(insight_record.Known, InsightsError) {
+  use relayed <- result.try(
+    catalogue.relayed_of(store, id)
+    |> result.replace_error(InsightsUnavailable),
+  )
+
+  // A relayed session's origins name the local owner for every remote author,
+  // so none of them is a person.
+  case relayed {
+    Some(_) -> Ok(insight_record.no_one())
+    None ->
+      list.try_fold(principals, set.new(), fn(held, principal) {
+        case access.get(store, principal) {
+          Ok(_) -> Ok(set.insert(held, principal))
+
+          // A principal this catalogue does not hold, or an id no catalogue
+          // could hold, is not a person here.
+          Error(catalogue.Missing) | Error(catalogue.Invalid(..)) -> Ok(held)
+          Error(catalogue.Unsupported)
+          | Error(catalogue.Conflict)
+          | Error(catalogue.Database(..)) -> Error(InsightsUnavailable)
+        }
+      })
+      |> result.map(insight_record.known)
+  }
 }
 
 /// Applies one mark request in the registry's turn. It is a function of its own
@@ -4252,6 +4321,10 @@ fn handle(
     }
     InsightErase(id, stub, reply) -> {
       process.send(reply, Ok(insights.erase(book.catalogue, id, stub)))
+      sm.keep(book)
+    }
+    InsightKnown(id, principals, reply) -> {
+      process.send(reply, insight_senders(book.catalogue, id, principals))
       sm.keep(book)
     }
     WriteInsightCopy(id, copy) -> {
