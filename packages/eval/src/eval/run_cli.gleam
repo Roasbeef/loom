@@ -31,6 +31,7 @@ import client/retryconf
 import client/schedule
 import client/secrets
 import client/serve.{type Settings, Settings}
+import client/session_insight/host as insight_host
 import client/workspace_policy
 import core/agency_limits
 import core/clock
@@ -93,6 +94,7 @@ pub fn base_settings(
     go_caches: None,
     first_prompt: None,
     attention_report: None,
+    insights: insight_host.unwired,
     peer_directory: None,
     codemode_sockets: Some(root <> "/run"),
     secrets:,

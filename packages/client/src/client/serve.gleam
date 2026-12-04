@@ -176,6 +176,8 @@ import client/scratch
 import client/secrets
 import client/server
 import client/session_git
+import client/session_insight/host as insight_host
+import client/session_insight/secrets as insight_secrets
 import client/session_states
 import client/skill_tool
 import client/state_object
@@ -621,6 +623,11 @@ pub type Settings {
     /// test must be able to stand a server up whose credentials are a
     /// fixture rather than the machine's.
     secrets: secret.SecretStore,
+    /// What the session's insights need from the configuration and the daemon
+    /// (protocol-change/135): the names secrets are looked up by, and the
+    /// daemon's calls when its development flag is on. `insight_host.unwired`
+    /// for a host with neither.
+    insights: insight_host.Wiring,
     /// The `[secrets]` entries that did not resolve, each with the
     /// reason. `boot` warns one line per entry; nothing else reads it,
     /// and no value ever appears in it.
@@ -1719,6 +1726,15 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
     project: None,
     catalog: catalogue,
     secrets: secret_store,
+    insights: insight_host.Wiring(
+      secret_names: insight_secrets.names(
+        secret_entries,
+        catalogue,
+        tools_env: tools.env,
+        also: [],
+      ),
+      host: None,
+    ),
     secret_failures:,
     system: option.from_result(workspace_policy.env_text(
       system_prompt.override_variable,
@@ -9055,6 +9071,7 @@ pub fn trial_settings(
     laptop: None,
     first_prompt: None,
     attention_report: None,
+    insights: insight_host.unwired,
     profile_desk: None,
     // The trial binds under the source's own socket root, not a directory
     // below it. The inherited protected list masks that root, and

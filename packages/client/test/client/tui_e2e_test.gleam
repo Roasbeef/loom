@@ -62,6 +62,7 @@ import client/remote/orchestrator_port
 import client/retryconf
 import client/schedule
 import client/serve
+import client/session_insight/host as insight_host
 import client/session_movers
 import client/session_socket_test
 import client/workspace_policy
@@ -1100,6 +1101,7 @@ fn settings_at(test_root: String) -> serve.Settings {
     laptop: None,
     first_prompt: None,
     attention_report: None,
+    insights: insight_host.unwired,
     profile_desk: None,
     codemode_sockets: None,
     secrets: secret.env(),
