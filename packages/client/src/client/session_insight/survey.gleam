@@ -4,14 +4,16 @@
 ////
 //// ## Flow
 ////
-//// `read` → `walked` → `principals` → `record.lineage`
+//// `read` → `walked` → `principals` → `bounded` → `record.lineage`
 ////
 //// 1. `read` walks the primary strand's branch from its leaf, first knowing
 ////    nobody, which is enough to tell whether the walk reached the root.
 //// 2. `principals` collects every principal a card could name: the human
 ////    origins on the branch, the stored claims, the authors of withheld facts
 ////    and the answered asks.
-//// 3. The daemon is asked which of them it holds, and the branch is walked
+//// 3. `bounded` refuses a session that names more principals than one read
+////    may ask about.
+//// 4. The daemon is asked which of them it holds, and the branch is walked
 ////    again knowing them, so only a principal this daemon holds is a person.
 ////
 //// A walk that does not reach the root is `Cut`, which is not a branch: the
@@ -22,6 +24,7 @@
 //// machine runs each wake in a task of its own, so that memory goes when the
 //// wake ends.
 
+import client/session_insight/host
 import client/session_insight/store.{type Cells}
 import core/attention
 import core/entry.{type Entry}
@@ -57,6 +60,9 @@ pub type Unread {
 
   /// The store did not answer, or the daemon could not say who it knows.
   Failed
+
+  /// The session names more principals than one read may ask about.
+  Crowded(count: Int)
 }
 
 /// Reads the primary strand's branch. `senders` is the daemon's answer to
@@ -103,14 +109,22 @@ fn walked(
   case record.lineage(entries, tip, record.no_one()).reach {
     record.Cut -> Error(Cut)
     record.ReachedRoot -> {
-      use known <- result.map(
-        senders(principals(entries, cells, asks))
-        |> result.replace_error(Failed),
-      )
+      use named <- result.try(bounded(principals(entries, cells, asks)))
+      use known <- result.map(senders(named) |> result.replace_error(Failed))
       let whole = record.lineage(entries, tip, known)
 
       Branch(tip, whole.records, set.from_list(whole.walked), known)
     }
+  }
+}
+
+/// The principals, when they are few enough for one read to ask about. The
+/// read fails rather than asking about some of them, because the rest would be
+/// drawn as unknown people.
+fn bounded(named: List(String)) -> Result(List(String), Unread) {
+  case list.drop(named, host.senders_most) {
+    [] -> Ok(named)
+    [_, ..] -> Error(Crowded(list.length(named)))
   }
 }
 

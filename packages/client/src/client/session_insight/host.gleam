@@ -15,6 +15,11 @@ import gleam/option.{type Option, None}
 import session_view/insight/record.{type Known}
 import storage/insights
 
+/// The most distinct principals one read of a session may ask the daemon
+/// about. A session naming more is not read: nothing is sent for it
+/// (protocol-change/135, the addendum of 2026-12-03).
+pub const senders_most = 256
+
 /// The daemon's part of a session's insights.
 pub type Host {
   Host(

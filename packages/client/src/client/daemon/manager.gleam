@@ -86,6 +86,8 @@ import client/internal/shared_history
 import client/project_standing
 import client/remote_child
 import client/remote_release
+import client/session_insight/arrival
+import client/session_insight/host as insight_host
 import client/spawners
 import core/agency_limits.{type AgencyLimits}
 import core/clock
@@ -3455,7 +3457,12 @@ pub fn insight_known(
   id: String,
   principals: List(String),
 ) -> Result(insight_record.Known, InsightsError) {
-  insight_call(manager, InsightKnown(id, principals, _))
+  // More names than one turn may read is refused before the registry is asked,
+  // since each costs it a catalogue read.
+  case list.drop(principals, insight_host.senders_most) {
+    [] -> insight_call(manager, InsightKnown(id, principals, _))
+    [_, ..] -> Error(InsightsUnavailable)
+  }
 }
 
 /// Writes a copy of a session's insights to the catalogue, without waiting.
@@ -5644,22 +5651,7 @@ fn place_received(incoming: Import) -> Result(Nil, AdminError) {
 
   // place_received distinguishes the simplifile.is_file(incoming.received) outcomes before continuing the transition.
   case simplifile.is_file(incoming.received) {
-    Ok(True) ->
-      case simplifile.create_directory_all(filepath.directory_name(path)) {
-        Ok(Nil) ->
-          simplifile.rename(at: incoming.received, to: path)
-          |> result.map_error(fn(error) {
-            AdminFailed(
-              "the session file could not be put in place: "
-              <> simplifile.describe_error(error),
-            )
-          })
-        Error(error) ->
-          Error(AdminFailed(
-            "the sessions directory is unusable: "
-            <> simplifile.describe_error(error),
-          ))
-      }
+    Ok(True) -> disarmed_and_placed(incoming.received, path)
     Ok(False) | Error(_) ->
       case simplifile.is_file(path) {
         Ok(True) -> Ok(Nil)
@@ -5667,6 +5659,37 @@ fn place_received(incoming: Import) -> Result(Nil, AdminError) {
           Error(AdminFailed("the received session file is gone"))
       }
   }
+}
+
+/// Turns off any insights switch the received copy carries and then renames it
+/// into place (protocol-change/135, the addendum of 2026-12-03). The order is
+/// what matters: no file reaches the session's path with a switch the sender
+/// wrote. A copy that cannot be disarmed is not placed, and the source asks
+/// again, which repeats this.
+fn disarmed_and_placed(
+  received: String,
+  path: String,
+) -> Result(Nil, AdminError) {
+  use Nil <- result.try(
+    arrival.disarm(received) |> result.map_error(AdminFailed),
+  )
+  use Nil <- result.try(
+    simplifile.create_directory_all(filepath.directory_name(path))
+    |> result.map_error(fn(error) {
+      AdminFailed(
+        "the sessions directory is unusable: "
+        <> simplifile.describe_error(error),
+      )
+    }),
+  )
+
+  simplifile.rename(at: received, to: path)
+  |> result.map_error(fn(error) {
+    AdminFailed(
+      "the session file could not be put in place: "
+      <> simplifile.describe_error(error),
+    )
+  })
 }
 
 // Deletion runs entirely inside this actor turn, which is what makes the

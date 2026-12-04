@@ -336,3 +336,80 @@ fn lineage(b: Bench) -> Int {
   let cell: control.Control = at.value
   cell.lineage
 }
+
+pub fn a_session_switched_off_is_not_read_and_keeps_its_cards_test() {
+  let b = bench([Says(facts_reply), Says(brief_reply)])
+  turn_on(b)
+  let memory = settle(b, now, cycle.fresh(), 6)
+  let assert Ok(last) = list.last(drain(b.copies)) as "a full copy"
+  turn_off(b)
+  let asked = process.new_subject()
+  let base = wiring(b, now)
+  let watched =
+    cycle.Wiring(
+      ..base,
+      asks: fn() {
+        process.send(asked, "asks")
+        Ok([])
+      },
+      secrets: fn() {
+        process.send(asked, "secrets")
+        []
+      },
+      host: host.Host(..base.host, senders: fn(principals) {
+        process.send(asked, "senders")
+        base.host.senders(principals)
+      }),
+    )
+
+  // The machine that wrote the cards keeps them; one that has just started
+  // says only that the session is off. Neither reads the branch.
+  let _ = cycle.run(watched, memory, insight_failure.TryAgain)
+  let assert [kept] = drain(b.copies) as "one copy"
+  assert kept.status == insights.Off
+  assert kept.view == last.view
+  let _ = cycle.run(watched, cycle.fresh(), insight_failure.Opened)
+  let assert [bare] = drain(b.copies) as "one copy"
+  assert bare.status == insights.Off
+  assert bare.view == ""
+  assert drain(asked) == []
+  rig.close(b.rig)
+}
+
+pub fn a_session_naming_too_many_senders_is_not_read_or_sent_test() {
+  let r = rig.open()
+  rig.say(
+    r,
+    1,
+    list.repeat(Nil, host.senders_most + 1)
+      |> list.index_map(fn(_, n) {
+        rig.Person("p-" <> int.to_string(n), "P", "a made-up line")
+      }),
+  )
+  let b =
+    Bench(
+      r,
+      provider.script([Says(facts_reply)]),
+      process.new_subject(),
+      process.new_subject(),
+    )
+  turn_on(b)
+  let asked = process.new_subject()
+  let base = wiring(b, now)
+  let watched =
+    cycle.Wiring(
+      ..base,
+      host: host.Host(..base.host, senders: fn(principals) {
+        process.send(asked, list.length(principals))
+        base.host.senders(principals)
+      }),
+    )
+  let report = cycle.run(watched, cycle.fresh(), insight_failure.Opened)
+
+  assert report.wake_at == None
+  assert drain(asked) == []
+  assert provider.sent(b.script) == []
+  let assert [copy] = drain(b.copies) as "a failed copy"
+  assert copy.status == insights.Failed
+  rig.close(b.rig)
+}

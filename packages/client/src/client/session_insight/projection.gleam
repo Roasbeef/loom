@@ -23,6 +23,7 @@
 //// The budget members of the view are zero: the spending budget was removed
 //// (protocol-change/135, the addendum of 2026-12-03).
 
+import client/session_insight/control.{type Control}
 import client/session_insight/store.{type Cells}
 import client/session_insight/survey.{type Branch}
 import core/attention
@@ -77,9 +78,9 @@ pub type Of {
 pub fn copy_of(of: Of, status: insights.Status) -> insights.Copy {
   let covers = covers_of(of)
   let model = option.map(of.cells.brief, fn(at) { at.value.model })
-  let blank = insights.Copy(..empty(of.cells, status, of.now), covers:, model:)
+  let bare = insights.Copy(..empty(of.cells, status, of.now), covers:, model:)
   let counted =
-    insights.Copy(..blank, newer_records: newer_than(of.branch, covers))
+    insights.Copy(..bare, newer_records: newer_than(of.branch, covers))
 
   // A view that cannot be made leaves only the status.
   case content(of) {
@@ -103,6 +104,43 @@ pub fn empty(cells: Cells, status: insights.Status, now: Int) -> insights.Copy {
     None -> #(0, 0)
   }
 
+  blank(generation, lineage, status, now)
+}
+
+/// The copy of a session that is switched off, made without reading its
+/// branch: the last copy this machine sent, marked off, so its cards stay, or
+/// with nothing in it when the machine has sent none since it started.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // projection.off(cell, option.None, now).status == insights.Off
+/// ```
+pub fn off(
+  cell: Control,
+  last: Option(insights.Copy),
+  now: Int,
+) -> insights.Copy {
+  case last {
+    Some(held) ->
+      insights.Copy(
+        ..held,
+        generation: cell.generation,
+        lineage: cell.lineage,
+        status: insights.Off,
+        written_at: now,
+      )
+    None -> blank(cell.generation, cell.lineage, insights.Off, now)
+  }
+}
+
+/// A copy with nothing in it at a point.
+fn blank(
+  generation: Int,
+  lineage: Int,
+  status: insights.Status,
+  now: Int,
+) -> insights.Copy {
   insights.Copy(
     generation:,
     lineage:,

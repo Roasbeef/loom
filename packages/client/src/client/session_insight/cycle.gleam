@@ -140,8 +140,9 @@ pub type Memory {
     /// The newest fact of a brief the output limit cut short; no brief is asked
     /// for again until there is a newer one.
     stalled: Int,
-    /// The signature of the last copy sent.
-    written: String,
+    /// The last copy sent, which a copy that would say the same is not sent
+    /// over, and which a switch off keeps the cards of.
+    sent: Option(insights.Copy),
   )
 }
 
@@ -153,7 +154,7 @@ pub type Memory {
 /// assert cycle.fresh().unread == option.None
 /// ```
 pub fn fresh() -> Memory {
-  Memory(book: book.new(), unread: None, stalled: 0, written: "")
+  Memory(book: book.new(), unread: None, stalled: 0, sent: None)
 }
 
 /// What a wake leaves.
@@ -217,16 +218,40 @@ fn switched(
   trigger: insight_failure.Trigger,
   held: At(Control),
 ) -> Report {
+  // A session that is off is not read: no branch is walked, nobody is asked
+  // about and no mask is built.
+  case held.value.switch {
+    control.Off -> Report(shown_off(wiring, memory, held), None)
+    control.Approved(..) -> reading(wiring, memory, trigger, held)
+  }
+}
+
+/// A wake of a session that is on.
+fn reading(
+  wiring: Wiring,
+  memory: Memory,
+  trigger: insight_failure.Trigger,
+  held: At(Control),
+) -> Report {
   case readable(wiring, held) {
     Ok(seen) ->
       case seen.held.value.switch {
-        // Off still shows what was read, marked as off.
-        control.Off -> Report(publish(wiring, memory, seen, insights.Off), None)
+        // A press landed while the session was being read.
+        control.Off -> Report(shown_off(wiring, memory, seen.held), None)
         control.Approved(recipient:, custody:) ->
           approved(wiring, memory, trigger, seen, recipient, custody)
       }
     Error(why) -> blocked(wiring, memory, why)
   }
+}
+
+/// Sends the copy that says a session is off, made without its branch.
+fn shown_off(wiring: Wiring, memory: Memory, held: At(Control)) -> Memory {
+  send_copy(
+    wiring,
+    memory,
+    projection.off(held.value, memory.sent, wiring.clock()),
+  )
 }
 
 /// Why a wake read no session.
@@ -237,8 +262,9 @@ type Blocked {
   /// The history has a missing parent or a loop.
   Incomplete
 
-  /// The configured secrets cannot all be masked, so nothing may be sent.
-  Unmaskable(cells: Cells, words: String, count: Int)
+  /// The configured secrets cannot all be masked, or the session names more
+  /// principals than one read may ask about, so nothing may be sent.
+  Refused(cells: Cells, words: String, count: Int)
 }
 
 /// The cells, the mask and the branch, or why there are none. A stored leaf is
@@ -263,6 +289,7 @@ fn readable(wiring: Wiring, held: At(Control)) -> Result(Seen, Blocked) {
       case unread {
         survey.Cut -> Incomplete
         survey.Failed -> Unanswered("branch")
+        survey.Crowded(count:) -> Refused(cells, "too many senders", count)
       }
     }),
   )
@@ -276,11 +303,11 @@ fn readable(wiring: Wiring, held: At(Control)) -> Result(Seen, Blocked) {
 fn unmaskable(cells: Cells, refusal: exact.Refusal) -> Blocked {
   case refusal {
     exact.TooManyValues(count:) ->
-      Unmaskable(cells, "too many configured secrets", count)
+      Refused(cells, "too many configured secrets", count)
     exact.ValueTooLong(bytes:) ->
-      Unmaskable(cells, "a configured secret is too long", bytes)
+      Refused(cells, "a configured secret is too long", bytes)
     exact.ValuesTooLong(bytes:) ->
-      Unmaskable(cells, "too many configured secrets", bytes)
+      Refused(cells, "too many configured secrets", bytes)
   }
 }
 
@@ -296,10 +323,10 @@ fn blocked(wiring: Wiring, memory: Memory, why: Blocked) -> Report {
       Report(memory, Some(wiring.clock() + store_wait_ms))
     }
 
-    // Nothing of the session can be written without the mask, so the copy
-    // says only that insights failed.
-    Unmaskable(cells:, words:, count:) -> {
-      log.warn(wiring.logger, "insight.secrets_refused", [
+    // Nothing of the session can be shown, so the copy says only that
+    // insights failed.
+    Refused(cells:, words:, count:) -> {
+      log.warn(wiring.logger, "insight.read_refused", [
         field.ident(key: "reason", value: words),
         field.count("size", count),
       ])
@@ -1118,14 +1145,16 @@ fn publish(
 
 /// Sends a copy unless it says what the last one said.
 fn send_copy(wiring: Wiring, memory: Memory, copy: insights.Copy) -> Memory {
-  let signature = projection.signature(copy)
+  let same =
+    option.map(memory.sent, projection.signature)
+    == Some(projection.signature(copy))
 
   // An unchanged row is not written again.
-  case signature == memory.written {
+  case same {
     True -> memory
     False -> {
       wiring.host.write_copy(copy)
-      Memory(..memory, written: signature)
+      Memory(..memory, sent: Some(copy))
     }
   }
 }

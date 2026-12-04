@@ -14,6 +14,7 @@
 
 import client/daemon/domain as domain_service
 import client/daemon/manager
+import client/session_insight/host as insight_host
 import core/clock
 import core/ids
 import gleam/dict.{type Dict}
@@ -183,6 +184,13 @@ pub fn only_principals_this_catalogue_holds_are_known_test() {
   let assert Ok(nobody) = manager.insight_known(registry, relayed.id, named)
     as "the relayed session's senders are read"
   assert !insight_record.is_known(nobody, alice)
+
+  // More names than one registry turn may read are refused, none of them read.
+  let crowd =
+    list.repeat(Nil, insight_host.senders_most + 1)
+    |> list.index_map(fn(_, n) { "p-" <> int.to_string(n) })
+  assert manager.insight_known(registry, record.id, crowd)
+    == Error(manager.InsightsUnavailable)
   stop(registry)
   let assert Ok(Nil) = catalogue.close(store) as "the catalogue closes"
 }
