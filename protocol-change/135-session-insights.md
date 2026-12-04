@@ -2118,3 +2118,107 @@ to a card, and the size proof in section 7 does not count them. This addendum
 sets no limit on either, so the proof has to be redone when slice 3 sets one.
 The 20th kind adds one word to every client's table. A client that does not
 have it draws "Note", which is wrong but harmless.
+
+## Addendum, 2026-12-03: the author of an open problem
+
+**Status**: PROPOSED 2026-12-03. It takes effect when this pull request merges.
+The owner accepted that the copy records an author for an open problem. The
+850-byte bound below was chosen while the change was written, to keep the view
+under section 6's limit, and the owner has not accepted it separately.
+**Affects**: the `view` text of section 6 (an optional member of each `open`
+entry) and the `by` of an open card (rule 1 of the addendum of 2026-12-01).
+The member is additive under `"v":1`. No catalogue table or version changes,
+and no frozen type of spec Part 1 changes.
+
+### Problem
+
+An open row stores its quote and no author, so a reply can only draw the quote
+as "Another source", even when every record the fact cites was written by one
+person, tool or agent.
+
+### Decision
+
+- An `open` entry may hold `author`, encoded as `withheld` already is
+  (`codec.author_to_json`). The member is left out when there is no author. A
+  missing or `null` member means no author. Any other value that is not an
+  author is damage.
+- A row whose words were withheld names its author in `withheld` and has no
+  `author`. A text that gives both is damage.
+- An author is recorded only when every record the fact cites has the same one
+  (`copy.shared_author`). A person's message that holds the quote only in
+  attached material counts as the attachment and not the person. No author is
+  recorded when none of the records holds the quote. Names are compared before
+  they are cut to their limits.
+- A person the daemon does not hold is not named: the row is built with the
+  words already used for an unknown sender.
+- A member (`,"author":...` as written) of more than **850 bytes** is not
+  recorded, and a decoder refuses one. The author is then "Another source". A
+  person whose name is at most 160 bytes and whose principal id is the
+  catalogue's ASCII identifier of at most 128 bytes needs at most 500 bytes,
+  and a tool or other author at most 805, so only a name or principal written
+  with longer escapes than the catalogue allows can be over.
+- The limit is applied where the author is derived and again where
+  `assemble` takes it from the writer (`codec.recordable_author`), so an
+  over-long entry costs one row its author and never the whole copy.
+- The card of an open row with an author has that author as its `by`, with
+  `from` `other`, as a waiting card does.
+
+### The size of the view
+
+The worst-case figure of section 6 (9.16 MB) no longer holds. The figures that
+replace it are of the largest views that could be constructed here. **They are
+not a proof over every input** the codecs accept.
+
+`insight_open_author_test` encodes two views. Both have every list at its
+bound, every row, claim, answer and cited text of 1,600 bytes of plain letters,
+the names and principals of claims and answers at their limits and written as
+six bytes a byte, sequences of ten digits, and 1,000 open rows that each hold
+an author member of 850 bytes.
+
+| View | Bytes | Under the limit of 10,485,760 by |
+|---|---|---|
+| brief lines and the model name of plain letters, entry ids of 36 bytes | 10,422,995 | 62,765 |
+| brief lines written in 2,399 bytes (the longest the brief cell stores), a model name written in 768, claim entry ids of 64 bytes | **10,471,603** | **14,157** |
+
+Section 6 says that each string is clipped to 1,600 **encoded** bytes when it is
+written. **No code does that clipping yet.** The codecs limit the bytes of a
+string before escaping, and `read.view_of` clips nothing. So the figures do not
+cover:
+
+- a row text, why or quote, or a claim, answer or cited text, written in more
+  than 1,600 bytes. A fact's text may hold 1,280 bytes that are written in
+  7,680, and enough such rows pass the limit with or without authors;
+- entry ids longer than those above, or longer numbers.
+
+A view over the limit is refused by `copy.encode_view`, and section 6 has the
+writer store a `too_large` row then, never a partial copy. The writer, which
+does not exist yet, has to do section 6's clipping.
+
+### Replies
+
+The largest open card with a recorded author (a person whose member is exactly
+850 bytes, which is more than a catalogue person's), with three texts of 1,600
+bytes, a settlement sentence and four references, is 5,962 bytes, and its row
+with the widest fixed fields is 6,301, under 7,000. So it is delivered. A row of
+several cards holds fewer when they name authors, because `by` takes bytes of
+the same 7,000. A card that leaves is counted in `left`, with its open problems,
+as before. Heads carry no author and do not change.
+
+### Known gaps
+
+Neither is changed here.
+
+- An open card's `by` uses the name on the cited record, and two people drawn
+  under one name are not numbered apart, as claim cards are by
+  `card.same_table`. Waiting cards already behave this way.
+- A withheld row's author still comes from the first record that holds the
+  quote (`validate`'s rule for `Withheld`), not from an author that every cited
+  record shares.
+
+### What it costs
+
+For a catalogue person the member is 52 bytes plus the name and the principal,
+about 100 bytes for a typical row, and at most 850 for any row. Sessions of
+section 6's typical size (about 30 open rows) grow by a few kilobytes. The
+writer has to hand `assemble.Stored` the author of each fact, which it works out
+from the rendered records the fact cites.

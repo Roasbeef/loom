@@ -129,6 +129,7 @@ pub fn every_kind() -> List(Entry) {
         Some("Only a scripted test."),
         "scripted provider",
         input.AgentSaysSettled(9),
+        None,
       ),
       [card.OpenText, card.QuoteText],
     )

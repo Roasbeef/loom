@@ -2,6 +2,7 @@
 //// section 2. Each test is one scenario run through the pipeline's pure
 //// steps, and each names the rule it holds in place.
 
+import gleam/dict
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/set
@@ -254,6 +255,7 @@ pub fn a_blocker_waiting_for_approval_stays_visible_without_the_models_words_tes
       set.from_list(["e1"]),
       [assemble.Stamp("e1", 1, 1000)],
       record.no_one(),
+      dict.new(),
     )
   let assert Ok(given) = assemble.assemble(stored)
   let assert [row] = given.rows

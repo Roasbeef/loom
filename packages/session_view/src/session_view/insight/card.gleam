@@ -221,6 +221,9 @@ pub type Content {
     why: Option(String),
     quote: String,
     settlement: input.Settlement,
+    /// Who wrote the quote, when it is known (`input.Row.author`). It is a name
+    /// for display only, as on a `WaitingCard`.
+    author: Option(fact.Author),
   )
 
   /// An open blocker or caveat whose words were withheld. It shows the quote and
@@ -482,7 +485,15 @@ fn row_card(row: input.Row, place: Place) -> Card {
   // Withheld words leave a card with nothing a model wrote to show.
   let content = case row.says {
     fact.Says(text:, why:) ->
-      OpenCard(row.fact, row.problem, text, why, row.quote, row.settlement)
+      OpenCard(
+        row.fact,
+        row.problem,
+        text,
+        why,
+        row.quote,
+        row.settlement,
+        row.author,
+      )
     fact.Withheld(author:) ->
       WaitingCard(row.fact, row.problem, row.quote, author, row.settlement)
   }

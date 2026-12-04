@@ -314,6 +314,7 @@ fn index_repair() -> card.Built {
           "blocked pending the owner's approval for the write grant",
           input.Unsettled,
           place(80, 1, 13, 20),
+          None,
         ),
       ],
       [],

@@ -427,6 +427,40 @@ pub fn author_to_json(author: fact.Author) -> JsonValue {
   }
 }
 
+/// The bytes the `author` member of an open entry in a saved copy takes, with
+/// its leading comma and its name, which is what `insight.open_author_bytes`
+/// limits.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.author_member_bytes(fact.ByAgent) == 26
+/// ```
+pub fn author_member_bytes(author: fact.Author) -> Int {
+  insight.bytes(",\"author\":" <> json.to_string(author_to_json(author)))
+}
+
+/// An author as a saved copy may record it for an open row: held to
+/// `fact.bounded`, and nothing when the member would still be over
+/// `insight.open_author_bytes`. It is the one rule for that limit, applied by
+/// `copy.shared_author` and again by `assemble` to whatever it is handed.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.recordable_author(fact.ByAgent) == Some(fact.ByAgent)
+/// ```
+pub fn recordable_author(author: fact.Author) -> Option(fact.Author) {
+  let held = fact.bounded(author)
+
+  // An author over the limit is not recorded at all, since cutting it further
+  // would name somebody else.
+  case author_member_bytes(held) <= insight.open_author_bytes {
+    True -> Some(held)
+    False -> None
+  }
+}
+
 /// Reads an author.
 pub fn author_of_json(value: JsonValue) -> Result(fact.Author, Refusal) {
   // An author is an object with a kind.

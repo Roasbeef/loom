@@ -196,6 +196,7 @@ fn row(pair: #(Int, Item)) -> Result(input.Row, Nil) {
           _ -> input.SettlementCorrected(i, i + 1)
         },
         place: at(seq_of(i, item)),
+        author: None,
       ))
     _ -> Error(Nil)
   }

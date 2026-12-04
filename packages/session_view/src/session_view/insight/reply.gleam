@@ -42,9 +42,10 @@
 //// ## What the encoders do not decide
 ////
 //// They never choose whom a quote is by when the card does not say. A waiting
-//// row, a claim and an answer name their author, and `by_of` gives it. An open
-//// row names nobody, so the caller reads its quote's record and supplies `by`
-//// in the card's `Extras`. A card with no `by` is drawn as "Another source".
+//// row, a claim and an answer name their author, an open row names it when its
+//// copy records one, and `by_of` gives it. A line, a gap and a count name
+//// nobody, and the caller supplies a `by` in the card's `Extras` if it has one.
+//// A card with no `by` is drawn as "Another source".
 
 import core/json.{type JsonValue}
 import gleam/list
@@ -439,9 +440,9 @@ pub fn row_size(row: Row) -> Int {
 // Who wrote a quote
 // ---------------------------------------------------------------------------
 
-/// The author that a card names itself: a waiting row's author, and the sender
-/// of a claim or an answer. An open row, a line, a gap and a count name nobody,
-/// and the caller supplies an open row's author from its quote's record.
+/// The author that a card names itself: a waiting row's author, an open row's
+/// recorded author if it has one, and the sender of a claim or an answer. A
+/// line, a gap and a count name nobody.
 ///
 /// ## Examples
 ///
@@ -461,8 +462,9 @@ pub fn by_of(one: Card, reader: Principal) -> Option(By) {
     card.Dated(content: card.ClaimCard(sender:, ..), ..)
     | card.Dated(content: card.AnswerCard(sender:, ..), ..) ->
       Some(sender_by(sender, id))
+    card.Dated(content: card.OpenCard(author:, ..), ..) ->
+      option.map(author, author_by)
     card.Dated(content: card.LineCard(..), ..)
-    | card.Dated(content: card.OpenCard(..), ..)
     | card.Dated(content: card.GapCard(..), ..)
     | card.Tally(..) -> None
   }
@@ -479,7 +481,7 @@ fn sender_by(sender: card.Sender, reader: String) -> By {
   }
 }
 
-/// The author a withheld row's record names. Nobody here is the reader, because
+/// The author a row's quoted record names. Nobody here is the reader, because
 /// a name for display never decides that.
 fn author_by(author: fact.Author) -> By {
   case author {

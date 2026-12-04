@@ -1143,7 +1143,8 @@ JavaScript. The worst fact is read back on both targets for the same reason.
 - `insight/validate`: `extract(answer, part, context)` gives `Validated(facts,
   claims, drops)`. A withheld fact's author is found in the words the record's
   author wrote first, then in the rest of the rendered text (a person's message
-  holding the quote only there means `ByAttachment`). It enforces the section 4.3 rules and sets the basis from
+  holding the quote only there means `ByAttachment`). `quoted_author(record,
+  quote)` is the same reading for one record, with no byte limit applied. It enforces the section 4.3 rules and sets the basis from
   the records: `result` only for the `evidence_tools` allowlist (`bash`, `grep`,
   `fs_read`, `fs_edit`, `fs_write`, `job_poll`, `working_directory`; not `code_mode`
   or any extension tool). A claim's repair stays within one principal. `cited` is the citation repair. `drops.Drops` has one counter for
@@ -1256,8 +1257,17 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   `cards_most` entries and `cards_limit` bytes; `entry_of_card` makes the entry
   of a built card (a count has none), and `bases` gives the `card.Basis` values
   that `card.count_new` reads, so the heads and the builder cannot disagree. The
-  field readers are the public ones of `insight/codec`. Tests:
-  `insight_copy_test`.
+  field readers are the public ones of `insight/codec`. An `open` entry may hold
+  `author`, left out when there is none. **`shared_author(records, quote)`** is
+  the one writer of it: the single author that every cited record shares, none
+  when they differ, when no record holds the quote, or when the member is over
+  `insight.open_author_bytes` (850). The decoder refuses a longer member
+  (`TooLong`), a value that is not an author, and an `author` on a withheld row,
+  whose author is in `withheld`. `assemble` applies the same limit again
+  (`codec.recordable_author`) to whatever `Stored.authors` holds, so one
+  over-long entry costs only its row the author. Tests: `insight_copy_test`,
+  `insight_open_author_test` (which also encodes large views with 1,000
+  authors).
 
 - `insight/read`: the stored copy back into the cards' input, and the writer's
   projection the other way, both pure. **`input_of(copy.View) ->
@@ -1273,8 +1283,10 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   (`UnknownCite`, `BothLists`, `BadLineId`, `RepeatedOpen`) names the line id or
   the fact number, and any damage fails the whole read. A position is the stored
   `pos` with the stored `at` (a claim's is its own `at`). `Input.newer` is
-  empty, and an open card has no author on this path (`reply.by_of` is `None`; a
-  waiting card keeps its own). **`view_of(assemble.Stored) ->
+  empty. An open row keeps the author the copy records (`Row.author`, from
+  `assemble.Stored.authors`, where a person this daemon does not hold is not
+  named), and a waiting row the author in its words, so `reply.by_of` names
+  both. **`view_of(assemble.Stored) ->
   Result(copy.View, List(assemble.Failure))`** is the projection the daemon
   writes: it runs `assemble.assemble` and `assemble.open_rows` (every open
   fact, covered or not), stores the cites of each line that are on the lineage,
@@ -1291,8 +1303,8 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   entry for each group and for each person in `people`, `open` being what
   `card.pressing` calls `OpenProblem`), and asks `card.mark_to` for `mark_to`
   from the cards delivered, so a press never passes a card that was not sent.
-  A card's `by` comes from `by_of` for a waiting row, a claim and an answer, and
-  from the caller's `Extras` for an open row, which names nobody. The byte
+  A card's `by` comes from `by_of` for a waiting row, an open row that records
+  an author, a claim and an answer, and from the caller's `Extras` otherwise. The byte
   measure `fit` uses is the one `shown_json` writes (`measure`, `text_size`).
   Tests: `insight_reply_test`, `insight_reply_property_test`, and
   `web_view/test/insights_reply_test`, which reads every reply back through the

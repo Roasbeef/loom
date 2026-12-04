@@ -8,6 +8,7 @@ import core/attention.{
   PickedMany, Question, Typed, Yes,
 }
 import core/attention_answer
+import gleam/dict
 import gleam/list
 import gleam/option.{None}
 import gleam/set
@@ -504,6 +505,7 @@ pub fn the_answer_reaches_a_card_with_its_position_test() {
       set.from_list(["e1", "e2"]),
       [assemble.Stamp("e1", 1, 1000), assemble.Stamp("e2", 2, 2000)],
       record.known(set.from_list([owner])),
+      dict.new(),
     )
   let assert Ok(built) = assemble.assemble(stored) as "the view builds"
 

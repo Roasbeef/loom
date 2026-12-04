@@ -11,6 +11,7 @@ import core/ids
 import core/json
 import core/message
 import core/usage_evidence
+import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/set
@@ -147,6 +148,7 @@ fn answer_flow(
       set.from_list(walked.walked),
       list.map(walked.records, fn(r) { assemble.Stamp(r.id, r.seq, r.ts) }),
       cards_known,
+      dict.new(),
     )
   let assert Ok(given) = assemble.assemble(stored)
     as "an answer from a principal this daemon does not hold is no failure"

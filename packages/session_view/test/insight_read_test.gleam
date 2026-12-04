@@ -7,6 +7,7 @@
 //// valid mark. The tests do not read files or the environment, so they run on
 //// both targets.
 
+import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
@@ -73,6 +74,7 @@ fn stored(facts: List(fact.Fact)) -> Stored {
     lineage_without([]),
     stamps(),
     record.known(set.from_list(["p0", "p1", "p2", "p3"])),
+    dict.new(),
   )
 }
 

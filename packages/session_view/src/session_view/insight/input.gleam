@@ -138,6 +138,10 @@ pub type Row {
     /// own cites, those of the facts that link to it and those of their
     /// correctors.
     place: Position,
+    /// For a row with words, who wrote its quote, when every record the fact
+    /// cites shares one author (`copy.shared_author`). A withheld row's
+    /// author is in `says`, and this is `None` for it.
+    author: Option(fact.Author),
   )
 }
 

@@ -49,7 +49,15 @@ pub fn open_row(seq: Int, fact: Int, text: String, quote: String) -> Card {
   dated(
     seq,
     card.New,
-    card.OpenCard(fact, input.OpenCaveat, text, None, quote, input.Unsettled),
+    card.OpenCard(
+      fact,
+      input.OpenCaveat,
+      text,
+      None,
+      quote,
+      input.Unsettled,
+      None,
+    ),
   )
 }
 

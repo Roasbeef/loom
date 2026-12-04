@@ -4,6 +4,7 @@
 //// oracle that closes the links by a plain fixed point and reads each fact from
 //// the generated spec, and does not call the code under test.
 
+import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
@@ -80,6 +81,7 @@ fn stored(facts: List(fact.Fact)) -> assemble.Stored {
     lineage(),
     stamps(),
     held(),
+    dict.new(),
   )
 }
 

@@ -27,9 +27,9 @@
 //// - **Line indexes.** A line's index is read from its id, `b<at>.<letter><n>`,
 ////   and the id must equal `card.ref_key` of the line it names. Indexes are
 ////   never renumbered by position, because a rewind leaves gaps.
-//// - **Authors.** An open row has no author on the read path, so a reply draws
-////   it as "Another source". A waiting row keeps the author of its quote
-////   (`reply.by_of`).
+//// - **Authors.** An open row keeps the author the copy records for its quote,
+////   and a waiting row the author in its words, so `reply.by_of` names both. A
+////   row with no recorded author is drawn as "Another source".
 //// - **Newer and references.** `Input.newer` is empty and a card has no
 ////   references: a reply does not send either from a copy.
 //// - **Damage.** Any damage fails the whole read, as `assemble` fails a whole
@@ -270,6 +270,7 @@ fn rows_of(view: View) -> List(input.Row) {
       one.quote,
       one.settlement,
       input.Position(one.pos, one.at),
+      one.author,
     )
   })
 }
@@ -300,7 +301,7 @@ fn said_of(row: copy.ClaimRow) -> input.Said {
 ///
 /// ```gleam
 /// let stored =
-///   assemble.Stored(None, [], [], [], [], state.Counts(0, 0), set.new(), [], record.no_one())
+///   assemble.Stored(None, [], [], [], [], state.Counts(0, 0), set.new(), [], record.no_one(), dict.new())
 /// assert read.view_of(stored) |> result.map(fn(view) { view.open }) == Ok([])
 /// ```
 pub fn view_of(stored: Stored) -> Result(View, List(Failure)) {
@@ -458,5 +459,6 @@ fn open_of(row: input.Row) -> copy.Open {
     quote: row.quote,
     settlement: row.settlement,
     unseen_since: None,
+    author: row.author,
   )
 }

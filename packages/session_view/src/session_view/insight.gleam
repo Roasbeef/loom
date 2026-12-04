@@ -112,6 +112,17 @@ pub const name_bytes = 160
 /// a withheld fact stores.
 pub const label_bytes = 128
 
+/// The most bytes the `,"author":...` member of an open entry in a saved copy
+/// may take once written (protocol-change/135, the addendum of 2026-12-03). An
+/// author over it is not recorded, and the reader says "Another source". With
+/// 1,000 open rows that each hold a member of this size, the largest view that
+/// `insight_open_author_test` builds is under the view limit: brief lines
+/// written as long as the brief cell allows, claim entry ids of 64 bytes and
+/// row texts of 1,600 plain bytes. That is not a proof over every input. A
+/// person the catalogue accepts, with a principal id of ASCII identifier
+/// bytes, needs at most 500 bytes, and a tool or other author at most 805.
+pub const open_author_bytes = 850
+
 /// The most links one fact stores. A fact can link only to a fact its request
 /// showed, which is at most 75, and the same link twice says nothing more.
 pub const links_most = 12
