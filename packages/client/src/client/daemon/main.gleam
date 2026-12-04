@@ -4997,6 +4997,7 @@ fn with_insight_host(
   session: String,
   jev_key: String,
 ) -> serve.Settings {
+  // A daemon with no places has the flag off, so the session gets no part.
   case places {
     None -> settings
     Some(places) -> {

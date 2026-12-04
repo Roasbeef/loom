@@ -4,7 +4,7 @@
 ////
 //// ## Flow
 ////
-//// `read` → `branch` → `principals` → `record.lineage`
+//// `read` → `walked` → `principals` → `record.lineage`
 ////
 //// 1. `read` walks the primary strand's branch from its leaf, first knowing
 ////    nobody, which is enough to tell whether the walk reached the root.
@@ -77,6 +77,7 @@ pub fn read(
     session.strand_leaf(session, "main") |> result.replace_error(Failed),
   )
 
+  // A strand with no entry is an empty, whole branch.
   case option.then(found, fn(cell) { cell.value }) {
     None -> Ok(Branch("", [], set.new(), record.no_one()))
     Some(leaf) -> walked(session, leaf, cells, asks, senders)

@@ -5,7 +5,7 @@
 ////
 //// ## Flow
 ////
-//// `run` → `switched` → `readable` → `followed` → `permitted` → `decided` →
+//// `run` → `switched` → `readable` → `followed` → `permitted` → `paced` →
 //// `requested` → `extracted` / `briefed` → `publish`
 ////
 //// 1. `run` reads the control cell. A session with none was never switched
@@ -14,9 +14,9 @@
 ////    reads the primary branch. Without a mask nothing is sent.
 //// 3. `followed` moves the stored leaf to the branch's, and raises the lineage
 ////    counter when the stored leaf is no longer on it.
-//// 4. `permitted` is the consent: a `summarize` route, and the approved
+//// 4. `permitted` is the consent: a summarize route, and the approved
 ////    recipient and custody equal to the current ones.
-//// 5. `decided` asks the pacing book whether a request is due.
+//// 5. `paced` asks the pacing book whether a request is due.
 //// 6. `requested` takes one of the daemon's two places, reads the control cell
 ////    again, sends, and writes the usage row before anything the answer made.
 //// 7. `extracted` and `briefed` commit what the answer holds.
@@ -328,12 +328,14 @@ fn followed(wiring: Wiring, seen: Seen) -> Result(Seen, Blocked) {
   case cell.leaf == leaf {
     True -> Ok(seen)
     False -> {
+      // A leaf the branch still passes through only extended it.
       let lineage = case
         cell.leaf == "" || set.contains(seen.branch.walked, cell.leaf)
       {
         True -> cell.lineage
         False -> cell.lineage + 1
       }
+
       stored_leaf(wiring, seen, control.Control(..cell, leaf:, lineage:))
     }
   }
@@ -448,6 +450,7 @@ fn room_of(cells: Cells, state: Progress) -> Room {
   let claims =
     list.length(cells.claims) > insight.claims_most - insight.part_claims_most
 
+  // Any one limit stops extraction.
   case facts || claims || progress.parts_stored(state) >= insight.ends_most {
     True -> Full
     False -> Open
@@ -461,14 +464,18 @@ fn sight_of(
   seen: Seen,
   work: Work,
 ) -> book.Sight {
+  // A session at a limit reports no unread work to the book.
   let #(full, tail) = case work.room {
     Open -> waiting(work.parts)
     Full -> #(0, 0)
   }
+
+  // The last record's time is the session's last activity.
   let last = case list.last(seen.branch.records) {
     Ok(one) -> one.ts
     Error(Nil) -> 0
   }
+
   let last_brief = option.map(seen.cells.brief, fn(at) { at.value.at })
 
   book.Sight(
@@ -496,12 +503,15 @@ fn waiting(parts: List(Part)) -> #(Int, Int) {
 /// The facts no brief was written from. With no covered record there is no
 /// point a brief could cover, so none is new.
 fn new_facts(memory: Memory, seen: Seen, work: Work) -> Int {
+  // A session with no brief has every fact new.
   let through = case seen.cells.brief {
     Some(at) -> at.value.through
     None -> 0
   }
+
   let after = int.max(through, memory.stalled)
 
+  // Only facts a brief could cover count.
   case work.covered {
     None -> 0
     Some(_) -> list.count(work.facts, fn(one) { one.fact.n > after })
@@ -531,6 +541,8 @@ fn paced(
     Some(state) -> {
       let work = work_of(seen, state)
       let sight = sight_of(wiring, memory, seen, work)
+
+      // The book says whether a request is due now.
       case book.decide(memory.book, sight, trigger, wiring.pace) {
         book.Start(kind) ->
           requested(wiring, memory, seen, work, route, kind, sight)
@@ -549,6 +561,7 @@ fn rested(
   sight: book.Sight,
   reason: book.Reason,
 ) -> Report {
+  // Why nothing started decides what the reader is told.
   let status = case reason, work.room, work.parts {
     book.BackingOff, _, _ -> insights.Failed
     book.Occupied, _, _ -> insights.Working
@@ -586,12 +599,15 @@ fn requested(
     Ok(release) -> {
       let memory = publish(wiring, memory, seen, insights.Working)
       let memory = Memory(..memory, book: book.began(memory.book, kind))
+
+      // The kind the book started says which request is made.
       let after = case kind, work.parts {
         book.Extract, [part, ..] ->
           extracted(wiring, memory, seen, work, route, part)
         book.Extract, [] -> Stopped(memory)
         book.Brief, _ -> briefed(wiring, memory, seen, work, route)
       }
+
       release()
       reported(wiring, after, seen, sight)
     }
@@ -619,6 +635,8 @@ fn reported(
   sight: book.Sight,
 ) -> Report {
   let now = wiring.clock()
+
+  // How the request ended decides the status and the next wake.
   let #(memory, status, wake) = case after {
     Stored(memory) -> #(memory, insights.Behind, Some(now))
     Waiting(memory) -> #(
@@ -663,6 +681,7 @@ fn still_permitted(wiring: Wiring, seen: Seen) -> Result(Nil, Nil) {
   use held <- result.try(option.to_result(found, Nil))
   let cell = held.value
 
+  // The cell must be the one the wake approved, and still permitted.
   case
     cell.switch == seen.held.value.switch,
     cell.generation == seen.held.value.generation,
@@ -688,14 +707,15 @@ fn asked(
   // A prompt the spend module refuses can never be sent as it is.
   use prepared <- result.try(
     insight_send.prepare(share, route, text)
-    |> result.replace_error(
-      Waiting(failed(wiring, memory, insight_failure.Terminal, None)),
-    ),
+    |> result.map_error(fn(_) {
+      Waiting(failed(wiring, memory, insight_failure.Terminal, None))
+    }),
   )
   use Nil <- result.try(
     still_permitted(wiring, seen) |> result.replace_error(Stopped(memory)),
   )
 
+  // An answer is accounted before it is read; a failure is classified.
   case insight_send.send(wiring.gateway, prepared, wiring.timeout_ms) {
     Ok(answered) ->
       accounted(wiring, memory, answered.accounting, share)
@@ -742,6 +762,7 @@ fn refused(
   ])
   let advice = option.then(typed.error, insight_failure.advice_of)
 
+  // A usage row that cannot be written is its own failure.
   case accounted(wiring, memory, report, share) {
     Ok(Nil) -> Waiting(failed(wiring, memory, assessment.class, advice))
     Error(after) -> after
@@ -778,6 +799,7 @@ fn extracted(
   let earlier = state.shown_for_request(work.facts)
   let text = prompt.extraction(part, earlier, seen.mask)
 
+  // No answer ends the request as it was classified.
   case asked(wiring, memory, seen, route, spend.Extraction, text) {
     Error(after) -> after
     Ok(answered) ->
@@ -807,6 +829,7 @@ fn parsed(
 ) -> After {
   let end = part_end(part)
 
+  // An answer is read totally: facts, or a failure to count.
   case answer.parse_extract(text), end {
     _, Error(Nil) -> Waiting(failed(wiring, memory, insight_failure.B, None))
     Ok(given), Ok(end) -> {
@@ -823,6 +846,8 @@ fn parsed(
     Error(_), Ok(end) -> {
       log.warn(wiring.logger, "insight.answer_unreadable", [])
       let slowed = failed(wiring, memory, insight_failure.B, None)
+
+      // Only the second unreadable answer for a part gives it up.
       case memory.unread == Some(end.through) {
         True -> gapped(wiring, slowed, work, part)
         False -> Waiting(Memory(..slowed, unread: Some(end.through)))
@@ -938,6 +963,7 @@ fn briefed(
   let limit = brief.line_limit(list.length(seen.branch.records))
   let text = prompt.brief(facts, limit, seen.mask)
 
+  // No answer ends the request as it was classified.
   case asked(wiring, memory, seen, route, spend.Briefs, text) {
     Error(after) -> after
     Ok(answered) ->
@@ -1035,12 +1061,15 @@ fn committed(
   memory: Memory,
   edits: Result(List(api.ReservedFactEdit), store.Fault),
 ) -> After {
+  // A commit that lands ends the request; any other end is a failure.
   case result.try(edits, store.commit(wiring.writer, _)) {
     Ok(Nil) -> Stored(memory)
     Error(fault) -> {
       log.warn(wiring.logger, "insight.commit_failed", [
         field.ident(key: "fault", value: fault_word(fault)),
       ])
+
+      // A value that cannot be written will not be writable a minute later.
       let class = case fault {
         store.Unwritable(_) -> insight_failure.Terminal
         store.Moved
@@ -1048,6 +1077,7 @@ fn committed(
         | store.Damaged(_)
         | store.CommitFailed(_) -> insight_failure.B
       }
+
       Waiting(failed(wiring, memory, class, None))
     }
   }
@@ -1090,6 +1120,7 @@ fn publish(
 fn send_copy(wiring: Wiring, memory: Memory, copy: insights.Copy) -> Memory {
   let signature = projection.signature(copy)
 
+  // An unchanged row is not written again.
   case signature == memory.written {
     True -> memory
     False -> {

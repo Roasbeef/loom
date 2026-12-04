@@ -199,6 +199,7 @@ fn selector(data: Data) -> process.Selector(Message) {
     |> process.select(data.inbox)
     |> process.select_map(data.commits, fn(_hint) { Committed })
 
+  // A sink is selected only while a wake runs.
   case data.flight {
     None -> base
     Some(flight) -> process.select_map(base, flight.sink, Relayed)
@@ -242,6 +243,7 @@ fn hinted(data: Data) -> sm.Next(Phase, Data, Message) {
   let now = data.wiring.cycle.clock()
   let target = now + data.wiring.quiet_ms
 
+  // A wake already sooner than this one is left armed.
   case data.due {
     Some(due) if due <= target -> sm.keep(data)
     Some(_) | None ->
@@ -311,6 +313,8 @@ fn report_of(outcome: weft.Outcome(cycle.Report, Nil)) -> Option(cycle.Report) {
 /// Ends a wake and arms the next one.
 fn finished(data: Data) -> sm.Next(Phase, Data, Message) {
   let now = data.wiring.cycle.clock()
+
+  // A run that delivered no report lost its wake.
   let report = case option.then(data.flight, fn(flight) { flight.report }) {
     Some(report) -> report
     None -> lost(data.memory, now)
@@ -327,6 +331,7 @@ fn finished(data: Data) -> sm.Next(Phase, Data, Message) {
     Hint, None -> Some(now + data.wiring.quiet_ms)
     Nothing, at -> at
   }
+
   let data =
     Data(
       ..data,

@@ -7633,6 +7633,7 @@ fn edit_queued_input(
 /// no text block, an image alone, gets the text first. The record update keeps
 /// the submitted timestamp and author.
 fn retyped(typed: AgentMessage, text: String) -> AgentMessage {
+  // Only a user message is ever held, so only it has text to replace.
   case typed {
     message.UserMessage(content:, ..) as original -> {
       let replaced =

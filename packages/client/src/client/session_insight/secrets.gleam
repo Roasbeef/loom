@@ -4,11 +4,11 @@
 ////
 //// ## Flow
 ////
-//// `names` → `values`
+//// `names` → `server_name` → `auth_name`, then `values`
 ////
 //// 1. `names` collects, once at session assembly, every variable name this
 ////    session's configuration looks a secret up by: the `[secrets]` entries,
-////    each model entry's `api_key_env`, each MCP server's `api_key_env`
+////    each model entry's key variable, each MCP server's key variable
 ////    (stdio, bearer and macaroon), the `[tools] env` names and the names the
 ////    daemon adds (the `[jev]` key).
 //// 2. `values` closes over the session's secret store and those names, and

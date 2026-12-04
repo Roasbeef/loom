@@ -5859,6 +5859,7 @@ fn with_insights(
   name: address.Address(session_insight.Message),
   commits: address.Address(writer.Event),
 ) -> sup.Builder {
+  // With no daemon part, nothing is started.
   case insight_host_of(settings.evolution_role, settings.insights) {
     None -> builder
     Some(host) -> {

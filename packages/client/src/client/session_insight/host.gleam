@@ -1,16 +1,11 @@
 //// What a session needs from its daemon to make insights, as closures.
 ////
-//// ## Flow
-////
-//// `unwired` → (the daemon fills `Wiring.host` when `[insights] development`
-//// is on) → the session's machine and its switch read it.
-////
-//// 1. Session assembly fills `Wiring.secret_names` from the configuration it
-////    resolved. Only assembly sees the `[secrets]` entries.
-//// 2. The daemon fills `Wiring.host` with the calls that only its registry can
-////    answer, when its development flag is on. A host without a daemon, and a
-////    daemon with the flag off, leave it `None`, and then no machine starts
-////    and the switch cannot turn insights on.
+//// Session assembly fills `Wiring.secret_names` from the configuration it
+//// resolved, since only assembly sees the `[secrets]` entries. The daemon
+//// fills `Wiring.host` with the calls that only its registry can answer, when
+//// its development flag is on. A host without a daemon, and a daemon with the
+//// flag off, leave it `None`, and then no machine starts and the switch cannot
+//// turn insights on.
 ////
 //// A session's assembly does not import the daemon's registry, which is why
 //// these are closures and not a registry handle.

@@ -305,6 +305,7 @@ pub fn switched_on(
   switch: Switch,
   leaf: String,
 ) -> Result(List(api.ReservedFactEdit), Fault) {
+  // An existing cell keeps its counters and leaf.
   let cell = case held.control {
     Some(At(found, _)) -> control.Control(..found, switch:)
     None -> control.Control(..control.new(leaf), switch:)
@@ -472,6 +473,7 @@ fn missing_state(held: Cells) -> Result(List(api.ReservedFactEdit), Fault) {
 
 /// The zero spend, when the store holds none.
 fn missing_spend(held: Cells) -> Result(List(api.ReservedFactEdit), Fault) {
+  // A spend cell that exists is never touched.
   case held.spend {
     Some(_) -> Ok([])
     None -> {

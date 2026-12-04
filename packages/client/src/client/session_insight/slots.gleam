@@ -104,6 +104,7 @@ fn handle(state: State, message: Message) -> weft_actor.Next(State, Message) {
 
 /// A place taken when one is free, watched so the holder's exit frees it.
 fn taken(state: State, holder: Pid) -> #(State, Result(Monitor, Nil)) {
+  // A full counter refuses without watching anyone.
   case dict.size(state.held) < state.limit {
     False -> #(state, Error(Nil))
     True -> {

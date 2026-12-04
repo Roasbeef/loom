@@ -108,6 +108,7 @@ pub fn encode(cell: Control) -> Result(JsonValue, Refusal) {
 
 /// The cell's JSON, in the member order of section 1.
 fn to_json(cell: Control) -> JsonValue {
+  // Only an approved switch writes a recipient and a custody token.
   let #(word, recipient, custody) = case cell.switch {
     Approved(recipient:, custody:) -> #(
       "on",

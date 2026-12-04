@@ -15,8 +15,8 @@
 //// 4. `cards` is the column of one entry for each card, which the heads read
 ////    counts without reading the view.
 ////
-//// A view that cannot be assembled is a copy of status `failed` with no view
-//// and no cards, and one over its size limit is `too_large`: never a partial
+//// A view that cannot be assembled is a copy of status failed with no view
+//// and no cards, and one over its size limit is too large: never a partial
 //// copy. A caller with no mask, because the secret values were refused, gets
 //// a copy of its status with nothing in it.
 ////
@@ -81,6 +81,7 @@ pub fn copy_of(of: Of, status: insights.Status) -> insights.Copy {
   let counted =
     insights.Copy(..blank, newer_records: newer_than(of.branch, covers))
 
+  // A view that cannot be made leaves only the status.
   case content(of) {
     Ok(#(view, cards)) -> insights.Copy(..counted, view:, cards:)
     Error(why) -> insights.Copy(..counted, status: why, covers: None)
@@ -96,6 +97,7 @@ pub fn copy_of(of: Of, status: insights.Status) -> insights.Copy {
 /// // projection.empty(cells, insights.Failed, now)
 /// ```
 pub fn empty(cells: Cells, status: insights.Status, now: Int) -> insights.Copy {
+  // A session with no control cell has no counters yet.
   let #(generation, lineage) = case cells.control {
     Some(at) -> #(at.value.generation, at.value.lineage)
     None -> #(0, 0)
@@ -188,10 +190,12 @@ fn cards(stored: assemble.Stored) -> Result(String, insights.Status) {
 
 /// What the cards are assembled from.
 fn stored_of(of: Of) -> assemble.Stored {
+  // A session with no state cell has read nothing.
   let progress = case of.cells.progress {
     Some(at) -> at.value
     None -> progress.start()
   }
+
   let chosen = asked.of(of.asks, of.branch.records, strand: "main").chosen
 
   assemble.Stored(
@@ -233,6 +237,7 @@ fn authors(of: Of) -> Dict(Int, fact.Author) {
   list.fold(of.cells.facts, dict.new(), fn(table, one) {
     let cited = list.filter_map(one.cites, fn(id) { dict.get(rendered, id) })
 
+    // A fact whose cited records share no author names none.
     case copy.shared_author(cited, one.quote) {
       Some(author) -> dict.insert(table, one.n, author)
       None -> table

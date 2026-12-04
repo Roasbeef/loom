@@ -4,11 +4,11 @@
 ////
 //// ## Flow
 ////
-//// `apply` → `turned_on` / `turned_off` → `written`
+//// `apply` → `turned_on` / `turned_off` → `approving` → `written`
 ////
 //// 1. `apply` dispatches the change.
 //// 2. `turned_on` needs a daemon that can make insights, an explicit
-////    `summarize` route now, and the recipient of the press equal field by
+////    summarize route now, and the recipient of the press equal field by
 ////    field to the route's. It then stores the approval and the custody
 ////    token (commit **E** or **C**).
 //// 3. `turned_off` stores off. It needs no route and no daemon call, so it
@@ -94,10 +94,14 @@ pub type Deps {
 /// // switch.apply(deps, switch.TurnOff) == Ok(Nil)
 /// ```
 pub fn apply(deps: Deps, change: Change) -> Result(Nil, Refusal) {
-  use Nil <- result.map(case change {
+  // Turning on is checked against the route and the daemon; off is not.
+  let applied = case change {
     TurnOn(recipient:) -> turned_on(deps, recipient)
     TurnOff -> turned_off(deps)
-  })
+  }
+
+  // Only a press that was stored is told to the machine.
+  use Nil <- result.map(applied)
 
   deps.pressed()
 }
@@ -112,12 +116,7 @@ fn turned_on(deps: Deps, recipient: Recipient) -> Result(Nil, Refusal) {
 
   // The owner approves one recipient, compared field by field with the one the
   // text would go to now.
-  use Nil <- result.try(
-    case insight_recipient.same(recipient, route.recipient) {
-      True -> Ok(Nil)
-      False -> Error(RouteChanged(route.recipient, insight_route.words(route)))
-    },
-  )
+  use Nil <- result.try(approving(recipient, route))
   use custody <- result.try(host.custody() |> result.replace_error(MovedAway))
   let approval = control.Approved(recipient: route.recipient, custody:)
 
@@ -126,6 +125,17 @@ fn turned_on(deps: Deps, recipient: Recipient) -> Result(Nil, Refusal) {
     use leaf <- result.try(leaf_of(deps.session))
     store.switched_on(held, approval, leaf)
   })
+}
+
+/// Whether the recipient of the press is the one the route names now.
+fn approving(
+  recipient: Recipient,
+  route: insight_route.Route,
+) -> Result(Nil, Refusal) {
+  case insight_recipient.same(recipient, route.recipient) {
+    True -> Ok(Nil)
+    False -> Error(RouteChanged(route.recipient, insight_route.words(route)))
+  }
 }
 
 /// Stores off, reading only the control cell, so a damaged fact cannot keep
@@ -143,6 +153,8 @@ fn leaf_of(session: Session) -> Result(String, store.Fault) {
     session.strand_leaf(session, "main")
     |> result.replace_error(store.Unavailable),
   )
+
+  // A strand with no entry is recorded as no leaf.
   case option.then(found, fn(cell) { cell.value }) {
     Some(id) -> ids.entry_id_to_string(id)
     None -> ""

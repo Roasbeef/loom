@@ -411,10 +411,13 @@ pub fn switched(
   change: protocol.InsightSwitchChange,
 ) -> Result(JsonValue, SwitchRefusal) {
   use Nil <- result.try(owned(registry, digest, session))
+
+  // Each change names its reply word and the press it becomes.
   let #(word, press) = case change {
     protocol.SwitchOn(recipient:) -> #("on", switch.TurnOn(recipient))
     protocol.SwitchOff -> #("off", switch.TurnOff)
   }
+
   use Nil <- result.map(
     door.press(session, press) |> result.map_error(press_refusal),
   )
@@ -439,7 +442,7 @@ fn owned(
 ) -> Result(Nil, SwitchRefusal) {
   use held <- result.try(
     manager.session_authority(registry, digest, session)
-    |> result.replace_error(plain("not_found", "no such session")),
+    |> result.map_error(fn(_) { plain("not_found", "no such session") }),
   )
 
   // Only the owner decides where a session's text may go.
