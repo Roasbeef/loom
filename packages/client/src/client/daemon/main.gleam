@@ -149,6 +149,9 @@ import client/seed_landing
 import client/serve
 import client/session_directory
 import client/session_importer
+import client/session_insight/book as insight_book
+import client/session_insight/host as insight_host
+import client/session_insight/slots
 import client/session_insight/switch
 import client/session_move
 import client/session_mover
@@ -3672,6 +3675,11 @@ pub fn prepare_startup(
   // The registry of worktree services for sessions created in a worktree of a
   // local folder. It starts no Git until the first such session is built.
   use trees <- result.try(start_local_trees(config, logger))
+
+  // The daemon's two places for insight requests, counted across sessions.
+  // With the development flag off none is started.
+  use insight_places <- result.try(start_insight_places(config.insights))
+  let jev_key = config.jev.settings.api_key_env
   root.start(
     root.Config(
       config.state_root,
@@ -3779,6 +3787,18 @@ pub fn prepare_startup(
               baseline,
               logger,
             )),
+          )
+
+        // With the development flag on, the session is given the daemon's part
+        // of its insights; with it off, none, so no machine starts and no
+        // session can be turned on.
+        let settings =
+          with_insight_host(
+            settings,
+            insight_places,
+            directory,
+            session_id,
+            jev_key,
           )
 
         // A workspace registered on an executor, or in a pool of them, is
@@ -4952,6 +4972,66 @@ pub fn listen_moving(
     within: 15_000,
   ))
   Ok(Serving(daemon, ready, listener))
+}
+
+/// Starts the daemon's two places for insight requests when the development
+/// flag is on.
+fn start_insight_places(
+  settings: insights_settings.Settings,
+) -> Result(Option(slots.Slots), String) {
+  case settings.development {
+    insights_settings.DevelopmentOff -> Ok(None)
+    insights_settings.DevelopmentOn ->
+      slots.start(limit: insight_book.default_pace.daemon_limit)
+      |> result.map(Some)
+      |> result.replace_error("the insight request counter could not start")
+  }
+}
+
+/// The session's settings with the daemon's part of its insights, when the
+/// daemon makes insights.
+fn with_insight_host(
+  settings: serve.Settings,
+  places: Option(slots.Slots),
+  registry: manager.Manager(serve.Resident),
+  session: String,
+  jev_key: String,
+) -> serve.Settings {
+  case places {
+    None -> settings
+    Some(places) -> {
+      let host =
+        insight_host.Host(
+          senders: fn(principals) {
+            manager.insight_known(registry, session, principals)
+            |> result.replace_error(Nil)
+          },
+          custody: fn() { custody_token(registry, session) },
+          write_copy: manager.write_insight_copy(registry, session, _),
+          acquire: slots.acquire(places, _),
+          secret_names: [jev_key],
+        )
+
+      serve.Settings(
+        ..settings,
+        insights: insight_host.Wiring(..settings.insights, host: Some(host)),
+      )
+    }
+  }
+}
+
+/// The custody token of a session (protocol-change/135, section 9): the move
+/// that brought it here, or `""` for one that never moved. A session that is
+/// moving or has moved has none.
+fn custody_token(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+) -> Result(String, Nil) {
+  case manager.custody(registry, session) {
+    Ok(catalogue.Resident) -> Ok("")
+    Ok(catalogue.Imported(op:, ..)) -> Ok(op)
+    Ok(catalogue.Moving(..)) | Ok(catalogue.Moved(..)) | Error(_) -> Error(Nil)
+  }
 }
 
 /// The owner's press applied to the running session of an id, or a refusal

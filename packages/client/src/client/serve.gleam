@@ -176,6 +176,9 @@ import client/scratch
 import client/secrets
 import client/server
 import client/session_git
+import client/session_insight
+import client/session_insight/book as insight_book
+import client/session_insight/cycle as insight_cycle
 import client/session_insight/host as insight_host
 import client/session_insight/secrets as insight_secrets
 import client/session_insight/switch as insight_switch
@@ -4715,6 +4718,12 @@ fn assemble_in(
   // the first-line digest (protocol 050).
   let summary_name = address.new_address(namespace)
   let summary_commits = address.new_address(namespace)
+
+  // The insights machine, when the daemon makes insights: its inbox, and the
+  // address the writer's commit hints reach it at. Both are minted whether or
+  // not it is started, as the summarizer's are.
+  let insight_name = address.new_address(namespace)
+  let insight_commits = address.new_address(namespace)
   let summary_route = summary_route(settings, logger)
 
   let skills = skill.discover(skill.directories(settings.home))
@@ -5220,6 +5229,7 @@ fn assemble_in(
           writer.Routed(project_scan_name),
           writer.Routed(forwarder_name),
           writer.Routed(summary_commits),
+          writer.Routed(insight_commits),
           ..history_subscribers(history_seam, history_pulls)
         ],
         // Every strand of this session logs under the session's own
@@ -5507,6 +5517,16 @@ fn assemble_in(
       summary_name,
       summary_commits,
     )
+    // The insights machine is in this tier because everything it holds is
+    // either stored or a failure schedule a restart may forget.
+    |> with_insights(
+      settings,
+      opened,
+      runtime,
+      logger,
+      insight_name,
+      insight_commits,
+    )
     // The language-server manager is in this tier because a replacement
     // loses nothing a query cannot rebuild: the dead manager's keepers
     // stop their servers when it goes, and the next query starts one
@@ -5678,6 +5698,7 @@ fn assemble_in(
       runtime,
       settings.catalog,
       insight_host_of(settings.evolution_role, settings.insights),
+      insight_name,
     )
 
   // Build the initialized session instance record.
@@ -5809,6 +5830,7 @@ fn insight_switch_of(
   runtime: api.Runtime,
   catalogue: catalog.Catalog,
   host: Option(insight_host.Host),
+  machine: address.Address(session_insight.Message),
 ) -> fn(insight_switch.Change) -> Result(Nil, insight_switch.Refusal) {
   let deps =
     insight_switch.Deps(
@@ -5816,10 +5838,73 @@ fn insight_switch_of(
       writer: api.edit_reserved_facts(runtime, _),
       catalogue:,
       host:,
-      pressed: fn() { Nil },
+      pressed: fn() { session_insight.pressed(machine) },
     )
 
   insight_switch.apply(deps, _)
+}
+
+/// Adds the insights machine when the daemon makes insights for this session:
+/// its development flag is on and the session runs side work. Otherwise
+/// nothing is started, no mask is built and nothing can be sent.
+///
+/// The machine sends through the settings' own gateway, which carries no
+/// prompt profile, and routes by the catalogue that gateway was built from.
+fn with_insights(
+  builder: sup.Builder,
+  settings: Settings,
+  opened: session.Session,
+  runtime: api.Runtime,
+  logger: Logger,
+  name: address.Address(session_insight.Message),
+  commits: address.Address(writer.Event),
+) -> sup.Builder {
+  case insight_host_of(settings.evolution_role, settings.insights) {
+    None -> builder
+    Some(host) -> {
+      let wiring = insight_cycle(settings, opened, runtime, host, logger)
+
+      sup.add(
+        builder,
+        session_insight.supervised(session_insight.Wiring(
+          cycle: wiring,
+          name:,
+          commits:,
+          quiet_ms: session_insight.quiet_ms,
+        )),
+      )
+    }
+  }
+}
+
+/// What each wake of a session's machine runs over, closed over only what it
+/// reads.
+fn insight_cycle(
+  settings: Settings,
+  opened: session.Session,
+  runtime: api.Runtime,
+  host: insight_host.Host,
+  logger: Logger,
+) -> insight_cycle.Wiring {
+  let names = list.append(settings.insights.secret_names, host.secret_names)
+
+  insight_cycle.Wiring(
+    session: opened,
+    writer: api.edit_reserved_facts(runtime, _),
+    asks: fn() { attention.asks(runtime) },
+    catalogue: settings.catalog,
+    gateway: settings.gateway,
+    home: settings.home,
+    secrets: insight_secrets.values(settings.secrets, names),
+    host:,
+    clock: ffi_os.system_time_ms,
+    pace: insight_book.default_pace,
+    timeout_ms: session_insight.request_timeout_ms,
+    logger: log.scoped(
+      logger,
+      context.for_session(ids.session_id_to_string(api.session_id(runtime))),
+    ),
+  )
 }
 
 // Starts the two holders a session's tool runs fetch from: the owner's
