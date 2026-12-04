@@ -15,8 +15,8 @@
 ////    with no view (the catalogue writes none for the stopped states), is a row
 ////    with no cards.
 //// 2. `built_of` decodes the stored view and builds the cards for the reader. A
-////    view that cannot be read gives no cards and the status `failed`, never a
-////    partial list, so no row offers a `mark_to` over cards it did not see.
+////    view that cannot be read gives no cards and the failed status, never a
+////    partial list, so no row offers a mark over cards the reader did not see.
 //// 3. `extras_of` gives each card its author, when the card names one, and the
 ////    reader's own line mark of the copy's generation.
 //// 4. `card_ids` is the same build for a reader with no mark, for the check

@@ -33,14 +33,14 @@
 //// 4. `held` asks the registry, for each named session and again for every
 ////    request, whether this credential holds it. A session it does not hold is
 ////    left out of a reply of many sessions, which is the answer for a session
-////    that does not exist, and is `not_found` for `insights.mark`.
+////    that does not exist, and is refused as not found by `set_mark`.
 //// 5. For heads the registry reads the copy columns and the reader's mark for
 ////    the held sessions, and `head_of` makes each head. A session with no copy,
 ////    and one whose stored cards column cannot be read, has no head, which the
 ////    app reads as "not read". A count made from fewer entries than the copy has
 ////    would say the reader is caught up, so a damaged column gives no count.
-//// 6. For cards the registry reads one view at a time (`row_for`), and
-////    `insight_rows` builds each row before the next view is read.
+//// 6. For cards the registry reads one view at a time (`row_for`), and the
+////    rows module builds each row before the next view is read.
 //// 7. A mark reaches the catalogue only with the view token of the copy the
 ////    reader saw. A card that is set must also be in that view.
 ////
@@ -511,6 +511,7 @@ fn put(
   // A copy whose view cannot be read holds no card that can be named.
   let ids = insight_rows.card_ids(copied.view, reader) |> result.unwrap([])
 
+  // Only a card of the view may be set.
   case list.contains(ids, card) {
     True -> Ok(insights.Put(card, word))
     False -> Error(Refusal("not_found", "no such card in this view"))
@@ -525,6 +526,7 @@ fn current(
 ) -> Result(insights.ViewRead, Refusal) {
   let stale = Refusal("stale_view", stale_words)
 
+  // No copy is no view, and a copy of another point or row is another view.
   case stored {
     Some(found)
       if found.row.generation == view.generation
@@ -637,6 +639,7 @@ fn caught_up_json(
     list.fold(answered, #([], []), fn(lists, pair) {
       let #(stored, skipped) = lists
 
+      // Each answer belongs to exactly one of the two lists.
       case entry_of({ pair.0 }.session, pair.1) {
         Ok(entry) -> #([entry, ..stored], skipped)
         Error(entry) -> #(stored, [entry, ..skipped])
@@ -661,6 +664,7 @@ fn entry_of(
 ) -> Result(JsonValue, JsonValue) {
   let named = #("session", json.String(session))
 
+  // A stored press says what was stored, and every other says why not.
   case result {
     insights.Stored(seq:, brief:, at:, capping:) ->
       Ok(
@@ -695,6 +699,7 @@ fn limited_word(capping: insights.Capping) -> String {
 fn skip_members(reason: insights.PressSkip) -> List(#(String, JsonValue)) {
   let word = fn(text) { [#("reason", json.String(text))] }
 
+  // Each skip is one of the words section 7 lists.
   case reason {
     insights.StaleView -> word("stale_view")
     insights.NoBrief -> word("no_brief")
