@@ -74,11 +74,26 @@ cybersecurity access. Operator pricing remains an estimate.
 Only `openai-responses` and `codex-subscription` accept the key. The catalogue
 attaches it through `provider/gateway.with_cyber_access`; the opaque gateway
 indexes selections by provider name, and each actual attempt passes that
-entry's option into the Responses request encoder. API-key requests send an
-explicit bounded `access_programs.cyber` value or omit the field when unset.
-Subscription requests always omit it, including for existing configured entries:
-the private endpoint can downgrade explicit selections to standard access, so
-its entitlement-aware default owns selection. A 403 denial remains terminal;
+entry's option into the Responses request encoder. Both dialects encode it the
+same way: `responses_request.subscription_body_with_options` and the API-key
+body send an explicit bounded `access_programs.cyber` value when the entry
+names one and omit the field when it does not.
+
+Sending a program selects it; it does not grant it. OpenAI scopes Daybreak
+approval to the approved person or service, workspace or API organization and
+project, model, and product surface
+([cybersecurity checks](https://developers.openai.com/api/docs/guides/safety-checks/cybersecurity)).
+The subscription dialect is the Sign in with ChatGPT for open-source apps
+flow, a third-party app on the public `api.openai.com/v1/responses` endpoint,
+which that flow's documentation names as its only supported endpoint
+([models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)).
+A ChatGPT workspace's Daybreak approval for the Codex product does not carry
+over to it, so a subscription request that selects `daybreak_blue` can observe
+`standard` and a Daybreak-only model can fail with `cyber_policy`. The fix is
+not to route the subscription grant to the Codex backend: Daybreak through
+Loom takes an `openai-responses` entry with an API key from a project OpenAI
+approved for it ([Daybreak in the Responses API](https://developers.openai.com/api/docs/guides/daybreak)).
+A 403 denial remains terminal;
 retryable fallback uses the target entry's dialect and options. The frozen
 resolved identity and request types keep their existing shape.
 
