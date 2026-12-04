@@ -3655,7 +3655,49 @@ fn insight_or_refuse(
         id,
         insight_heads(config, state, digest, sessions, supplied, id),
       )
+    insight_door.ChangeSwitch(id:, session:, change:, epoch: supplied) ->
+      insight_reply(
+        id,
+        insight_switch(config, state, digest, session, change, supplied),
+      )
   }
+}
+
+/// Applies the owner's `insights.switch`. It writes a session's store, so it
+/// needs the daemon to be accepting changes, as every mutation does.
+fn insight_switch(
+  config: Config(instance),
+  state: root.Ready(instance),
+  digest,
+  session: String,
+  change: protocol.InsightSwitchChange,
+  supplied: String,
+) -> Result(#(String, JsonValue), Refused) {
+  use current <- result.try(
+    root.control_state(config.daemon, root.ControlMutation, within: 1000)
+    |> result.map_error(fn(_) { control_refusal("unavailable") }),
+  )
+  use _principal <- result.try(
+    manager.authenticate(current.registry, digest)
+    |> result.map_error(fn(_) { control_refusal("unauthorized") }),
+  )
+  use Nil <- result.try(
+    epoch(state, supplied) |> result.map_error(control_refusal),
+  )
+  use body <- result.map(
+    insight_door.switched(
+      config.insights,
+      state.registry,
+      digest,
+      session,
+      change,
+    )
+    |> result.map_error(fn(refused) {
+      Refused(..attention_refusal(refused.refusal), detail: refused.detail)
+    }),
+  )
+
+  #("insights.switch", body)
 }
 
 /// Reads the heads for the credential of this socket. The reader is the

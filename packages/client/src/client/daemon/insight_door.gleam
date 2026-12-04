@@ -8,13 +8,15 @@
 //// who may ask, how often, and how a stored row becomes a reply. It runs no
 //// tool, writes nothing, calls no model and sends nothing off the machine.
 ////
-//// Only `sessions.insight_heads` is served here. Every other Insights command
-//// has no handler yet, and `route` says which ones answer `unavailable` while
-//// the development flag is off and which stay unknown commands.
+//// `sessions.insight_heads` and `insights.switch` are served here. Every other
+//// Insights command has no handler yet, and `route` says which ones answer
+//// `unavailable` while the development flag is off and which stay unknown
+//// commands.
 ////
 //// ## Flow
 ////
-//// `route` → `heads` → `reserved` → `held` → `head_of`
+//// `route` → `heads` → `reserved` → `held` → `head_of`, and for the switch
+//// `route` → `switched` → `owned`
 ////
 //// 1. `route` decides, from the flag and the command's name alone, whether a
 ////    message is the daemon's to answer. A message that is not keeps the
@@ -39,16 +41,30 @@
 //// such member, and a `reader` member in it is not read: `decode_insight`
 //// reads the members it names and no others.
 ////
+//// ## The switch
+////
+//// `insights.switch` is the owner's, and writes the resident session's store.
+//// `switched` checks the authority at that moment, and then hands the change
+//// to the session, which checks the route, the recipient and the custody and
+//// commits (`client/session_insight/switch`). Turning off needs no route and
+//// works with the flag off; turning on does not.
+////
 //// ## What a refusal says
 ////
-//// A fixed code and fixed words. Neither names a session.
+//// A fixed code and fixed words. Neither names a session. A press whose
+//// recipient is not the route's carries the route's current recipient and its
+//// sentence, so the owner can read it and press again: no read of a session's
+//// recipient is served yet.
 
 import client/daemon/attention_door.{type Refusal, Refusal}
 import client/daemon/insight_allowance
 import client/daemon/manager
 import client/daemon/protocol
+import client/insight_recipient
 import client/insights_settings.{type Development}
+import client/session_insight/switch
 import core/json.{type JsonValue}
+import gleam/bool
 import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -78,6 +94,30 @@ pub opaque type Door {
     development: Development,
     reserve: fn(String, Int) -> Verdict,
     clock: fn() -> Int,
+    press: Press,
+  )
+}
+
+/// The owner's press applied to a running session, by its id.
+pub type Press =
+  fn(String, switch.Change) -> Result(Nil, PressRefused)
+
+/// Why a press did not reach a session or changed nothing.
+pub type PressRefused {
+  /// The session is not running, so its store cannot be written.
+  NotResident
+
+  /// The running session refused it.
+  Refused(switch.Refusal)
+}
+
+/// A press's refusal with what the reply carries beside its fixed words.
+pub type SwitchRefusal {
+  SwitchRefusal(
+    /// The code and words.
+    refusal: Refusal,
+    /// For a changed route, the current recipient and its sentence.
+    detail: List(#(String, JsonValue)),
   )
 }
 
@@ -90,6 +130,14 @@ type Verdict =
 pub type Route {
   /// `sessions.insight_heads`, decoded, with the flag on.
   ReadHeads(id: Int, sessions: List(String), epoch: String)
+
+  /// `insights.switch`, decoded: off in either mode, on only with the flag on.
+  ChangeSwitch(
+    id: Int,
+    session: String,
+    change: protocol.InsightSwitchChange,
+    epoch: String,
+  )
 
   /// An Insights command with the flag off: the answer is `unavailable`, once
   /// the epoch has been checked.
@@ -114,7 +162,25 @@ pub fn off() -> Door {
     insights_settings.DevelopmentOff,
     fn(_, _) { insight_allowance.Admitted },
     bootstrap.system_time_ms,
+    no_press,
   )
+}
+
+/// A door with no running sessions answers every press as not running.
+fn no_press(_: String, _: switch.Change) -> Result(Nil, PressRefused) {
+  Error(NotResident)
+}
+
+/// The door with the daemon's way to press a running session's switch. It is
+/// given with the flag off too, because turning off works then.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_door.with_switch(insight_door.off(), press)
+/// ```
+pub fn with_switch(door: Door, press: Press) -> Door {
+  Door(..door, press:)
 }
 
 /// Starts the process that counts reads and returns the door that spends from
@@ -151,6 +217,7 @@ pub fn start_clocked(
       development,
       fn(reader, now_ms) { reserve(counter, reader, now_ms) },
       clock,
+      no_press,
     )
   })
 }
@@ -201,6 +268,9 @@ fn reserve(subject: Subject(Message), reader: String, now_ms: Int) -> Verdict {
 /// ```
 pub fn route(door: Door, frame: String) -> Route {
   let name = protocol.command_name(frame)
+  use <- bool.lazy_guard(name == Some("insights.switch"), fn() {
+    switch_route(door.development, frame)
+  })
 
   // A name the door does not answer under this flag keeps the unknown-command
   // refusal. One it does answer is decoded, so that a bad body is refused as
@@ -213,6 +283,26 @@ pub fn route(door: Door, frame: String) -> Route {
         Ok(protocol.InsightRequest(id, command)) ->
           routed(door.development, id, command)
       }
+  }
+}
+
+/// The route of `insights.switch`. Turning off is the door's with the flag on
+/// or off; turning on with the flag off answers `unavailable`.
+fn switch_route(development: Development, frame: String) -> Route {
+  case protocol.decode_insight(frame) {
+    Error(fault) -> Malformed(fault)
+    Ok(protocol.InsightRequest(
+      id,
+      protocol.InsightSwitch(session:, change:, epoch:),
+    )) ->
+      case development, change {
+        insights_settings.DevelopmentOn, _
+        | insights_settings.DevelopmentOff, protocol.SwitchOff
+        -> ChangeSwitch(id, session, change, epoch)
+        insights_settings.DevelopmentOff, protocol.SwitchOn(..) ->
+          Disabled(id, epoch)
+      }
+    Ok(_) -> Unsupported
   }
 }
 
@@ -303,6 +393,85 @@ pub fn heads(
   list.filter_map(rows, head_of)
   |> reply.heads_json
   |> result.replace_error(Refusal("unavailable", unreadable_words))
+}
+
+/// Applies the owner's press to a running session and answers the reply
+/// object `{"insights_switch": {"session", "switch"}}`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_door.switched(door, registry, digest, session, protocol.SwitchOff)
+/// ```
+pub fn switched(
+  door: Door,
+  registry: manager.Manager(instance),
+  digest: access.Digest,
+  session: String,
+  change: protocol.InsightSwitchChange,
+) -> Result(JsonValue, SwitchRefusal) {
+  use Nil <- result.try(owned(registry, digest, session))
+  let #(word, press) = case change {
+    protocol.SwitchOn(recipient:) -> #("on", switch.TurnOn(recipient))
+    protocol.SwitchOff -> #("off", switch.TurnOff)
+  }
+  use Nil <- result.map(
+    door.press(session, press) |> result.map_error(press_refusal),
+  )
+
+  json.Object([
+    #(
+      "insights_switch",
+      json.Object([
+        #("session", json.String(session)),
+        #("switch", json.String(word)),
+      ]),
+    ),
+  ])
+}
+
+/// The caller must own the session. One it does not hold is refused as an
+/// unknown one is.
+fn owned(
+  registry: manager.Manager(instance),
+  digest: access.Digest,
+  session: String,
+) -> Result(Nil, SwitchRefusal) {
+  use held <- result.try(
+    manager.session_authority(registry, digest, session)
+    |> result.replace_error(plain("not_found", "no such session")),
+  )
+
+  // Only the owner decides where a session's text may go.
+  case held.1 {
+    access.Owner -> Ok(Nil)
+    access.Participant(_) ->
+      Error(plain("forbidden", "only the owner switches insights"))
+  }
+}
+
+/// A refusal with nothing beside its words.
+fn plain(code: String, message: String) -> SwitchRefusal {
+  SwitchRefusal(Refusal(code, message), [])
+}
+
+/// The wire refusal of each way a press fails (section 7).
+fn press_refusal(refused: PressRefused) -> SwitchRefusal {
+  case refused {
+    NotResident -> plain("not_resident", "open the session first")
+    Refused(switch.Unavailable) ->
+      plain("unavailable", "insights cannot run for this session")
+    Refused(switch.NoRoute) -> plain("conflict", "no summarize model is routed")
+    Refused(switch.RouteChanged(current:, words:)) ->
+      SwitchRefusal(Refusal("conflict", "the route changed; read it again"), [
+        #("recipient", insight_recipient.to_json(current)),
+        #("words", json.String(words)),
+      ])
+    Refused(switch.MovedAway) -> plain("conflict", "the session has moved away")
+    Refused(switch.TooLong) ->
+      plain("conflict", "the route is too long to record")
+    Refused(switch.Busy) -> plain("busy", "insights could not be written")
+  }
 }
 
 /// Takes one of the credential's reads, or refuses with fixed words. The place

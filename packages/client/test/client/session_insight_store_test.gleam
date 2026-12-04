@@ -86,7 +86,7 @@ pub fn turning_on_creates_the_cells_once_and_off_keeps_them_test() {
   let r = rig.open()
   let assert Ok(empty) = store.cells(r.session) as "an empty session reads"
   assert empty.control == None
-  assert store.switched_off(empty) == Ok([])
+  assert store.switched_off(empty.control) == Ok([])
 
   let assert Ok(edits) = store.switched_on(empty, approved(), "e1")
     as "the enable commit is built"
@@ -99,7 +99,7 @@ pub fn turning_on_creates_the_cells_once_and_off_keeps_them_test() {
   assert option.map(on.progress, fn(at) { at.value }) == Some(progress.start())
 
   // Off keeps the state and spend and bumps nothing.
-  let assert Ok(off_edits) = store.switched_off(on) as "off is built"
+  let assert Ok(off_edits) = store.switched_off(on.control) as "off is built"
   let assert Ok(Nil) = store.commit(rig.writer(r), off_edits) as "off commits"
   let assert Ok(off) = store.cells(r.session) as "read after off"
   assert option.map(off.control, fn(at) { at.value.switch })

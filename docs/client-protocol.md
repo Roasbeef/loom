@@ -2324,10 +2324,11 @@ checks run in the order of Protocol 135: decode (`bad_request`), epoch
   `insights.source`, `insights.mark`, `insights.caught_up` and
   `insights.budget`, once they decode and carry the current epoch, answer
   `unavailable` with "insights are not enabled on this daemon". Nothing is read
-  and the allowance is not spent. `insights.switch` and `insights.delete` are
-  not served yet and stay unknown commands.
-- **Flag on.** Only `sessions.insight_heads` is served. The other seven names
-  answer exactly as an unknown command, whatever the body holds.
+  and the allowance is not spent. `insights.delete` is not served yet and stays
+  an unknown command. `insights.switch` is described below.
+- **Flag on.** `sessions.insight_heads` and `insights.switch` are served. The
+  other six names answer exactly as an unknown command, whatever the body
+  holds.
 - **Authority.** The reader is the principal the registry finds for the
   credential of the socket at the moment of the request. The body names no
   reader, and a `reader`, `principal` or `credential` member in it is not read.
@@ -2349,6 +2350,28 @@ checks run in the order of Protocol 135: decode (`bad_request`), epoch
   the copy has would say the reader is caught up. `new_cards` and `mark` are
   null unless the reader has a mark made on the copy's current generation and
   lineage. `newest_card_at` is the time of the newest card the copy holds.
+
+**`insights.switch`.** The owner turns a running session's insights on or off.
+It is checked decode, epoch, flag, authority, then work. `off` is served with
+the flag on or off and needs no route; `on` with the flag off is
+`unavailable`.
+
+```json
+{"v":2,"id":9,"cmd":"insights.switch","body":{"session":"0198c0de-0000-7000-8000-000000000001","switch":"on","recipient":{"dialect":"openai","scheme":"https","host":"inference.example.invalid","port":443,"path":"/v1","key_name":"EXAMPLE_API_KEY","profile":null},"epoch":"ep-7f3a"}}
+{"v":2,"id":10,"cmd":"insights.switch","body":{"session":"0198c0de-0000-7000-8000-000000000001","switch":"off","epoch":"ep-7f3a"}}
+```
+
+The reply is event `insights.switch` with
+`{"insights_switch":{"session","switch"}}`. Refusals: `bad_request`,
+`stale_epoch`, `unavailable` (flag off for `on`, or a session that cannot make
+insights), `not_found`, `forbidden` (not the owner), `not_resident` ("open the
+session first"), `conflict` (no `summarize` model is routed, the recipient is
+not the route's, the session moved away, or the route is too long to record)
+and `busy` (the store could not be written). A `conflict` for a changed
+recipient also carries `recipient`, the current recipient object, and `words`,
+the sentence that describes it, because no read of a session's recipient is
+served yet: send `on` with any recipient, read these, and press again with the
+one you approve. Nothing is stored by a refused press.
 
 ### 3.35 `sessions.review`
 

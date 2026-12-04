@@ -317,16 +317,19 @@ pub fn switched_on(
   list.flatten([[first], state, spend])
 }
 
-/// Turning off. A session with no control cell is already off, so nothing is
+/// Turning off, from the control cell alone, so a damaged fact cannot keep a
+/// session on. A session with no control cell is already off, so nothing is
 /// written.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // store.switched_off(cells)
+/// // store.switched_off(control_cell)
 /// ```
-pub fn switched_off(held: Cells) -> Result(List(api.ReservedFactEdit), Fault) {
-  case held.control {
+pub fn switched_off(
+  held: Option(At(Control)),
+) -> Result(List(api.ReservedFactEdit), Fault) {
+  case held {
     None -> Ok([])
     Some(At(found, _) as at) ->
       control_edit(control.Control(..found, switch: control.Off), Some(at))

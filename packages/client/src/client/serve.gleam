@@ -178,6 +178,7 @@ import client/server
 import client/session_git
 import client/session_insight/host as insight_host
 import client/session_insight/secrets as insight_secrets
+import client/session_insight/switch as insight_switch
 import client/session_states
 import client/skill_tool
 import client/state_object
@@ -840,6 +841,10 @@ pub type Instance {
     /// takes nothing from a caller, and blocks for up to the observation's own
     /// deadline, so a caller runs it in a task.
     worktree: fn() -> Result(json.JsonValue, String),
+    /// The owner's insights switch of this session (protocol-change/135). It
+    /// writes this session's store and nothing else, and turning off works
+    /// with the development flag off.
+    insights: fn(insight_switch.Change) -> Result(Nil, insight_switch.Refusal),
     services: Pid,
     /// Reclaimable addresses shared by this session's composition services.
     namespace: address.Registry,
@@ -2565,6 +2570,8 @@ pub type Resident {
     /// view's page. A closure over a workspace path and a few handles, not the
     /// runtime graph.
     worktree: fn() -> Result(json.JsonValue, String),
+    /// The owner's insights switch (`Instance.insights`).
+    insights: fn(insight_switch.Change) -> Result(Nil, insight_switch.Refusal),
     /// The fatal roots, named for the log line. Read once, immediately after
     /// publication, by the assembly host that monitors them.
     children: List(#(String, Pid)),
@@ -2591,6 +2598,7 @@ pub fn resident(instance: Instance) -> Resident {
     relay: instance.relay,
     gateway: instance.gateway,
     worktree: instance.worktree,
+    insights: instance.insights,
     children: instance_children(instance),
     drain: api.draining(instance.runtime),
     result_reader: instance.runtime.session.snapshot_reader,
@@ -5662,6 +5670,16 @@ fn assemble_in(
       })
   })
 
+  // The owner's switch writes this session's cells. A trial offers no
+  // insights, whatever the daemon supplied.
+  let insight_press =
+    insight_switch_of(
+      opened,
+      runtime,
+      settings.catalog,
+      insight_host_of(settings.evolution_role, settings.insights),
+    )
+
   // Build the initialized session instance record.
   let projected = agency.delegate_endpoint(agency_config)
   Ok(Instance(
@@ -5742,6 +5760,7 @@ fn assemble_in(
     plane:,
     gateway: hub.Gateway(name:),
     worktree: observe_worktree,
+    insights: insight_press,
     goal: option.map(advisor_wiring, goalcommand.seam),
     goal_abort: option.map(advisor_wiring, advisor.abort_notice),
     services: started_services.pid,
@@ -5769,6 +5788,38 @@ fn assemble_in(
       _configured, _door -> Some(schedulescan_name)
     },
   ))
+}
+
+/// The daemon's calls for a session that may make insights: none for a trial,
+/// which runs no side work.
+fn insight_host_of(
+  role: EvolutionRole,
+  wiring: insight_host.Wiring,
+) -> Option(insight_host.Host) {
+  case side_work(role) {
+    RunsSideWork -> wiring.host
+    NoSideWork -> None
+  }
+}
+
+/// The owner's switch over this session's store, closed over only what it
+/// reads.
+fn insight_switch_of(
+  opened: session.Session,
+  runtime: api.Runtime,
+  catalogue: catalog.Catalog,
+  host: Option(insight_host.Host),
+) -> fn(insight_switch.Change) -> Result(Nil, insight_switch.Refusal) {
+  let deps =
+    insight_switch.Deps(
+      session: opened,
+      writer: api.edit_reserved_facts(runtime, _),
+      catalogue:,
+      host:,
+      pressed: fn() { Nil },
+    )
+
+  insight_switch.apply(deps, _)
 }
 
 // Starts the two holders a session's tool runs fetch from: the owner's

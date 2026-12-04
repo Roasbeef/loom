@@ -149,6 +149,7 @@ import client/seed_landing
 import client/serve
 import client/session_directory
 import client/session_importer
+import client/session_insight/switch
 import client/session_move
 import client/session_mover
 import client/session_movers
@@ -4850,6 +4851,7 @@ pub fn listen_serving(
     None,
     fn(_) { None },
     fn(_) { Error(Nil) },
+    fn(_) { None },
   )
 }
 
@@ -4877,6 +4879,8 @@ pub fn listen_moving(
   projects: Option(project_start.Control),
   worktree: fn(instance) -> Option(fn() -> Result(JsonValue, String)),
   gateway_of: fn(instance) -> Result(gateway.Gateway, Nil),
+  insight_press: fn(instance) ->
+    Option(fn(switch.Change) -> Result(Nil, switch.Refusal)),
 ) -> Result(Serving(instance), String) {
   use ready <- result.try(root.ready(daemon, within: 20_000))
   use domain_configuration <- result.try(captured_domain_configuration(
@@ -4893,6 +4897,11 @@ pub fn listen_moving(
       insight_door.start(insights_settings.DevelopmentOn)
       |> result.replace_error("the Insights door could not start")
   })
+
+  // The switch reaches a running session through the registry, with the flag
+  // on or off, because turning insights off works either way.
+  let door =
+    insight_door.with_switch(door, press_running(ready.registry, insight_press))
 
   let routing =
     server.Config(
@@ -4943,6 +4952,26 @@ pub fn listen_moving(
     within: 15_000,
   ))
   Ok(Serving(daemon, ready, listener))
+}
+
+/// The owner's press applied to the running session of an id, or a refusal
+/// when that session is not running.
+fn press_running(
+  registry: manager.Manager(instance),
+  insight_press: fn(instance) ->
+    Option(fn(switch.Change) -> Result(Nil, switch.Refusal)),
+) -> insight_door.Press {
+  fn(session, change) {
+    use instance <- result.try(
+      manager.resolve(registry, session)
+      |> result.replace_error(insight_door.NotResident),
+    )
+    use press <- result.try(
+      insight_press(instance) |> option.to_result(insight_door.NotResident),
+    )
+
+    press(change) |> result.map_error(insight_door.Refused)
+  }
 }
 
 /// Capture the daemon owner's choice before any session is admitted. The final
@@ -5201,6 +5230,7 @@ fn run(
           projects,
           fn(resident: serve.Resident) { Some(resident.worktree) },
           fn(resident: serve.Resident) { Ok(resident.gateway) },
+          fn(resident: serve.Resident) { Some(resident.insights) },
         ),
       )
       publish_endpoint(config, serving, paths, fence)

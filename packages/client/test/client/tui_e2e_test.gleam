@@ -1003,6 +1003,7 @@ fn boot_with(
       None,
       fn(_) { None },
       gateway_of,
+      fn(_) { None },
     )
     as "the production v2 listener owns both control and conversation routes"
   let assert Ok(created) =
