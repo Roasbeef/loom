@@ -9797,3 +9797,148 @@ pub fn a_relayed_decision_tells_the_attention_report_test() {
   let assert Ok(summary) = process.receive(sent, 1000)
   assert summary.pending_approvals == 0
 }
+
+// --- queued prompts that must not be edited (protocol-change/135, 10a) ------
+
+/// A queued prompt with two text blocks, such as an editor's attachment beside
+/// the typed words, and a queued answer to an ask are shown as locked and can
+/// only be removed. An edit of either changes nothing.
+///
+/// ## Examples
+///
+/// `scripts/test.sh client --match queued_input_lock` runs this regression.
+pub fn queued_input_lock_refuses_blocks_and_ask_answers_test() {
+  let gate = start_gate()
+  let harness = parked_network_harness(gate)
+  let alice =
+    queued_socket(
+      harness,
+      operator("alice", "Alice"),
+      access.Participant(access.Operator),
+    )
+  let _ = queued_request(alice, 2000, protocol.Prompt("main", "open"))
+  let answer = "Answer to your ask ask-3f9c01a2b4.\n\n1. Retry?\n   Yes"
+  assert_queue_outcome(queued_request(
+    alice,
+    2001,
+    protocol.PromptContent("main", [
+      message.UserText("typed words", None),
+      message.UserText("Attached notes.txt:\n\nattached words", None),
+    ]),
+  ))
+  assert_queue_outcome(queued_request(
+    alice,
+    2002,
+    protocol.FollowUp("main", answer),
+  ))
+  let assert [blocks, answered] = queued_rows(alice, 2010)
+    as "both inputs are held"
+
+  list.each([#(blocks, 2020), #(answered, 2030)], fn(pair) {
+    let #(row, request) = pair
+    let id = queued_id(row)
+    assert queue_field(row, "locked") == json.String("yes")
+    assert queue_field(row, "editable") == json.Bool(True)
+    let board = queued_board(alice, request, id)
+    assert queue_field(board, "locked") == json.String("yes")
+    let assert protocol.ErrorEvent(code: "queued_input_locked", ..) =
+      queued_edit(alice, request + 1, id, 0, "rewritten as the person's words")
+      as "a locked input refuses an edit"
+    assert queued_board(alice, request + 2, id) == board
+  })
+  release_gate(gate)
+}
+
+/// An edit replaces the one text block in place, so images keep their
+/// positions, and the result is expanded only when the person's own text asks
+/// for a skill. The read shows what was typed.
+///
+/// ## Examples
+///
+/// `scripts/test.sh client --match queued_input_lock` runs this regression.
+pub fn queued_input_lock_keeps_images_and_expands_typed_skills_test() {
+  let root = "build/gateway-lock-" <> int.to_string(int.random(1_000_000_000))
+  let assert Ok(Nil) = simplifile.create_directory_all(root <> "/sample")
+  let assert Ok(Nil) =
+    simplifile.write(
+      root <> "/sample/SKILL.md",
+      "---\nname: sample\ndescription: d\n---\nSKILL BODY for $ARGUMENTS.\n",
+    )
+  let assert Ok(Nil) = simplifile.create_directory_all(root <> "/hidden")
+  let assert Ok(Nil) =
+    simplifile.write(
+      root <> "/hidden/SKILL.md",
+      "---\nname: hidden\ndescription: d\nuser-invocable: false\n---\nH.\n",
+    )
+  let gate = start_gate()
+  let catalogue = skill.discover([root])
+  let harness =
+    start_harness_adjusted(
+      None,
+      None,
+      None,
+      Some(network_fixture_id()),
+      ScriptedProvider(parked_provider(gate)),
+      None,
+      None,
+      fn(options) { gateway.with_skills(options, catalogue) },
+    )
+  let alice =
+    queued_socket(
+      harness,
+      operator("alice", "Alice"),
+      access.Participant(access.Operator),
+    )
+  let _ = queued_request(alice, 2100, protocol.Prompt("main", "open"))
+  let image = message.UserImage("AQID", "image/png")
+  assert_queue_outcome(queued_request(
+    alice,
+    2101,
+    protocol.PromptContent("main", [image, message.UserText("look", None)]),
+  ))
+  assert_queue_outcome(queued_request(
+    alice,
+    2102,
+    protocol.FollowUp("main", "/sample the queue"),
+  ))
+  let assert [pictured, skilled] = queued_rows(alice, 2110)
+    as "both inputs are held"
+
+  // The skill command is read back as typed, not as the document it became.
+  let board = queued_board(alice, 2120, queued_id(skilled))
+  assert queue_field(board, "text") == json.String("/sample the queue")
+
+  // A prompt with its image first stays image first, and its new text, which
+  // asks for no skill from the first block, is stored as written.
+  assert_queue_outcome(queued_edit(
+    alice,
+    2121,
+    queued_id(pictured),
+    0,
+    "/sample not at the start",
+  ))
+  assert queue_field(queued_board(alice, 2122, queued_id(pictured)), "text")
+    == json.String("/sample not at the start")
+
+  // An edited command is expanded again from the text the person wrote.
+  assert_queue_outcome(queued_edit(
+    alice,
+    2123,
+    queued_id(skilled),
+    0,
+    "/sample the lock",
+  ))
+  let assert [_, again] = queued_rows(alice, 2130) as "still two inputs"
+  let assert json.String(preview) = queue_field(again, "text")
+    as "the preview is text"
+  assert string.contains(preview, "SKILL BODY for the lock")
+
+  // An expansion that fails leaves the input as it was.
+  let before = queued_board(alice, 2140, queued_id(skilled))
+  let assert protocol.ErrorEvent(code: "bad_request", ..) =
+    queued_edit(alice, 2141, queued_id(skilled), 1, "/hidden now")
+    as "a hidden skill is refused, as at submit"
+  assert queued_board(alice, 2142, queued_id(skilled)) == before
+  release_gate(gate)
+  let assert Ok(Nil) = simplifile.delete(root)
+}

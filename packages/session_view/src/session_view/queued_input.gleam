@@ -27,7 +27,20 @@ pub type Document {
     text: String,
     /// Image blocks which stay on the server and survive replacement.
     attachment_count: Int,
+    /// Whether the daemon refuses an edit of this input.
+    lock: Lock,
   )
+}
+
+/// Whether the daemon lets the text of a queued input be replaced
+/// (protocol-change/135, section 10a).
+pub type Lock {
+  /// The text can be saved.
+  Unlocked
+
+  /// The input holds more than one text block, or answers an ask. It can be
+  /// removed and sent again, not edited.
+  Locked
 }
 
 /// Editing never changes the original input's priority.
@@ -66,6 +79,7 @@ pub fn decode(value: json.JsonValue) -> Result(Document, String) {
 
   use content <- result.try(text(fields, "text"))
   use attachment_count <- result.try(number(fields, "attachment_count"))
+  use lock <- result.try(lock_of(fields))
   use <- bool.guard(
     id == ""
       || strand == ""
@@ -73,7 +87,17 @@ pub fn decode(value: json.JsonValue) -> Result(Document, String) {
       || string.byte_size(strand) > 512,
     Error("invalid queued input identity"),
   )
-  Ok(Document(id, strand, revision, kind, content, attachment_count))
+  Ok(Document(id, strand, revision, kind, content, attachment_count, lock))
+}
+
+/// The `locked` member, which a daemon sends only on a locked input. Any other
+/// value is damage.
+fn lock_of(fields) {
+  case list.key_find(fields, "locked") {
+    Error(Nil) -> Ok(Unlocked)
+    Ok(json.String("yes")) -> Ok(Locked)
+    Ok(_) -> Error("unknown queued input lock")
+  }
 }
 
 fn object(value) {

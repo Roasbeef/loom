@@ -3317,6 +3317,15 @@ boards must fit 48,000 bytes; oversized text is refused rather than excerpted.
 An uncertain edit must be explicitly reconciled, never resubmitted as a new
 prompt. See [protocol 024](../protocol-change/024-edit-queued-input.md).
 
+`text` is what the person typed, before a skill command was expanded, in this
+read and in `held_input_returned`. An edit replaces the one text block of what
+was typed, keeps every image where it was, and expands the result as a submit
+would. An item with more than one text block, and a queued answer to an ask,
+carry `"locked": "yes"` in the read and in `pending_inputs`, and an edit of one
+answers `queued_input_locked`; it can still be removed. `editable` keeps its
+meaning. See [protocol 135](../protocol-change/135-session-insights.md),
+section 10a.
+
 `remove_queued_input` takes `strand`, `id`, and nonnegative
 `expected_revision`. The same mutable-author check applies. A successful
 comparison withdraws only that item and replies with `mutation_outcome` status

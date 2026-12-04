@@ -234,6 +234,7 @@ import client/scheduleadmin
 import client/skills
 import client/wiring
 import core/accounting
+import core/attention_answer
 import core/clock
 import core/codec as core_codec
 import core/entry.{type Entry, type UsageRow}
@@ -7245,7 +7246,9 @@ fn broadcast_queue_changed(state: State) -> State {
 /// travel as text, so the count says how many the client must keep beside the
 /// draft it now owns again.
 fn held_return(strand: String, item: Held) -> WireEvent {
-  let #(text, images) = editable_content(item.prompt)
+  // The person gets back what they typed, not what a skill expansion made of
+  // it, so a recalled draft can be sent again as it was written.
+  let #(text, images) = editable_content(item.typed)
   protocol.HeldInputReturned(
     strand:,
     id: held_id(item),
@@ -7300,7 +7303,7 @@ fn pending_inputs(state: State, connection: Int) -> List(JsonValue) {
     list.map(queue.items, fn(item) {
       let text = pending_text(item.prompt)
       let bytes = bit_array.from_string(text)
-      json.Object([
+      let row = [
         #("id", json.String(held_id(item))),
         #("strand", json.String(strand)),
         #("revision", json.Int(item.revision)),
@@ -7317,9 +7320,60 @@ fn pending_inputs(state: State, connection: Int) -> List(JsonValue) {
             4,
           )),
         ),
-      ])
+      ]
+
+      json.Object(list.append(row, lock_members(item)))
     })
   })
+}
+
+/// Whether a held item's text may be edited while it waits
+/// (protocol-change/135, section 10a).
+type Lock {
+  /// One block of the person's text, which an edit replaces in place.
+  Unlocked
+
+  /// More than one text block, such as an attachment beside the prompt, or the
+  /// answer to an ask. Editing would join or rewrite words that were not typed
+  /// as one prompt, so the item can only be removed.
+  Locked
+}
+
+/// The lock of an item, read from the message as it was typed.
+fn lock_of(item: Held) -> Lock {
+  case text_blocks(item.typed) {
+    [] -> Unlocked
+    [only] ->
+      case attention_answer.is_prompt(only) {
+        True -> Locked
+        False -> Unlocked
+      }
+    [_, _, ..] -> Locked
+  }
+}
+
+/// The `locked` member of a read, present only on a locked item.
+fn lock_members(item: Held) -> List(#(String, JsonValue)) {
+  case lock_of(item) {
+    Unlocked -> []
+    Locked -> [#("locked", json.String("yes"))]
+  }
+}
+
+/// The text of each text block of a user message, in order.
+fn text_blocks(prompt: AgentMessage) -> List(String) {
+  case prompt {
+    message.UserMessage(content:, ..) ->
+      list.filter_map(content, fn(block) {
+        case block {
+          message.UserText(text:, ..) -> Ok(text)
+          message.UserImage(..) -> Error(Nil)
+        }
+      })
+    message.AssistantMessage(..)
+    | message.ToolResultMessage(..)
+    | message.CustomMessage(..) -> []
+  }
 }
 
 /// The binding was revalidated at admission. Comparing its stable identity here
@@ -7384,16 +7438,19 @@ fn queued_board(
   strand: String,
   item: Held,
 ) -> Result(JsonValue, #(String, String)) {
-  let #(text, images) = editable_content(item.prompt)
+  let #(text, images) = editable_content(item.typed)
   let board =
-    json.Object([
-      #("id", json.String(held_id(item))),
-      #("strand", json.String(strand)),
-      #("revision", json.Int(item.revision)),
-      #("kind", json.String(order_text(item.order))),
-      #("text", json.String(text)),
-      #("attachment_count", json.Int(list.length(images))),
-    ])
+    json.Object(list.append(
+      [
+        #("id", json.String(held_id(item))),
+        #("strand", json.String(strand)),
+        #("revision", json.Int(item.revision)),
+        #("kind", json.String(order_text(item.order))),
+        #("text", json.String(text)),
+        #("attachment_count", json.Int(list.length(images))),
+      ],
+      lock_members(item),
+    ))
 
   // Evaluate control flow transition for queued board.
   case string.byte_size(protocol.to_wire_text(board)) <= 48_000 {
@@ -7528,21 +7585,36 @@ fn edit_queued_input(
     id,
   )
 
-  let #(_, images) = editable_content(item.prompt)
+  // A locked item keeps its blocks. It can be removed and sent again.
+  use Nil <- or_reply(
+    case lock_of(item) {
+      Unlocked -> Ok(Nil)
+      Locked ->
+        Error(#(
+          protocol.code_queued_input_locked,
+          "this queued message cannot be edited; remove it and send it again",
+        ))
+    },
+    state,
+    connection,
+    id,
+  )
 
-  // Text blocks are deliberately consolidated. Record update retains the
-  // submitted timestamp and author, and image blocks retain all their fields.
-  let prompt = case item.prompt {
-    message.UserMessage(..) as original ->
-      message.UserMessage(..original, content: [
-        message.UserText(text, None),
-        ..images
-      ])
-    other -> other
-  }
+  // The edit replaces the one text block of what the person typed, in place,
+  // so every image keeps its position. The result is expanded as at submit,
+  // so a skill command the person now writes expands and one that was never
+  // there is not added. Expansion rewrites text from the skills the session
+  // loaded and runs nothing.
+  let typed = retyped(item.typed, text)
+  use prompt <- or_reply(
+    skills.expand_message(state.skills, typed)
+      |> result.map_error(fn(reason) { #(protocol.code_bad_request, reason) }),
+    state,
+    connection,
+    id,
+  )
 
-  let updated =
-    Held(..item, prompt:, typed: prompt, revision: item.revision + 1)
+  let updated = Held(..item, prompt:, typed:, revision: item.revision + 1)
   use _board <- or_reply(queued_board(strand, updated), state, connection, id)
   let queue =
     held_items(state, strand)
@@ -7555,6 +7627,36 @@ fn edit_queued_input(
   let state = put_held(state, strand, queue)
   reply(state, connection, id, mutation_outcome("queued"))
   state
+}
+
+/// The typed message with its text block replaced by `text`. A message with
+/// no text block, an image alone, gets the text first. The record update keeps
+/// the submitted timestamp and author.
+fn retyped(typed: AgentMessage, text: String) -> AgentMessage {
+  case typed {
+    message.UserMessage(content:, ..) as original -> {
+      let replaced =
+        list.map(content, fn(block) {
+          case block {
+            message.UserText(..) -> message.UserText(text, None)
+            message.UserImage(..) -> block
+          }
+        })
+
+      // Only a message with no text block gains one.
+      case text_blocks(typed) {
+        [] ->
+          message.UserMessage(..original, content: [
+            message.UserText(text, None),
+            ..replaced
+          ])
+        [_, ..] -> message.UserMessage(..original, content: replaced)
+      }
+    }
+    message.AssistantMessage(..)
+    | message.ToolResultMessage(..)
+    | message.CustomMessage(..) -> typed
+  }
 }
 
 /// Extracts plain text representation from an agent prompt message.

@@ -151,6 +151,7 @@ fn document_of(input: Int, text: Int, revision: Int) -> queued_input.Document {
     kind: queued_input.Queue,
     text: at(texts, text),
     attachment_count: 0,
+    lock: queued_input.Unlocked,
   )
 }
 
