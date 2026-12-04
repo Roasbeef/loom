@@ -1210,6 +1210,7 @@ fn sidebar_place(model: Model) -> shell.Sidebar(Msg) {
               widening: Widening,
               starting: None,
               getting_started: None,
+              feed: None,
               administering: None,
               managing: None,
               who: model.start.name,

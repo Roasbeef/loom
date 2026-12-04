@@ -74,6 +74,7 @@ fn plain_page() -> sidebar.Page(Nil) {
     widening: Nil,
     starting: None,
     getting_started: None,
+    feed: None,
     administering: None,
     managing: None,
     who: "",

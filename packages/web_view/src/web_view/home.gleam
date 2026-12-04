@@ -2075,9 +2075,9 @@ pub type Msg {
   /// set the timer again while any card is on screen.
   CardTicked
 
-  /// The Insights page was asked for, by a control that a later pull request
-  /// draws. It is honoured only on a page with `Start.insights`: the page opens
-  /// empty and reads its data.
+  /// The Insights page was asked for, by the rail's "Agent feed" entry. It is
+  /// honoured only on a page with `Start.insights`: the page opens empty and
+  /// reads its data.
   InsightsOpened
 
   /// A message of the Insights page: one of its own handlers fired. The socket
@@ -6649,7 +6649,7 @@ pub fn view(model: Model) -> Element(Msg) {
         Projected(_), _ -> "Project"
         GettingStarted, _ -> "Get started"
         Relayed(_), _ -> "Session"
-        InsightsPage(_), _ -> "Insights"
+        InsightsPage(_), _ -> "Agent feed"
       },
       who: home_bar.account(
         model.name,
@@ -9814,7 +9814,20 @@ fn sidebar_page(model: Model) -> sidebar.Page(Msg) {
     },
     who: model.name,
     watching: watching(model),
+    feed: feed_offer(model),
   )
+}
+
+/// The rail's "Agent feed" entry, on a connected home that holds the Insights
+/// capability, and nothing on any other. Its press is beneath `sidebar_path`,
+/// which every home admits.
+fn feed_offer(model: Model) -> Option(sidebar.Feed(Msg)) {
+  case model.start.insights, model.status, model.pane {
+    Some(_), Connected, InsightsPage(_) ->
+      Some(sidebar.FeedShown(InsightsOpened))
+    Some(_), Connected, _ -> Some(sidebar.FeedElsewhere(InsightsOpened))
+    Some(_), Connecting, _ | Some(_), Ended(_), _ | None, _, _ -> None
+  }
 }
 
 /// The second line of each running session's row in the rail, in the words of
