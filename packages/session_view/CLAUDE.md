@@ -1616,6 +1616,11 @@ reports acknowledgement, refusal or uncertain delivery to the host. The queue
 editor consumes these notices before `step.forget_surfaces` clears them; the
 web host now uses the same full-document read and replacement correlation as
 the terminal. No process, I/O or foreign binding is added here.
+
+`queued_input.Document` carries `lock` (`Unlocked`, or `Locked` when the read
+says `"locked": "yes"`): the daemon refuses an edit of a locked input with
+`queued_input_locked` (protocol-change/135, section 10a).
+
 ## Explicit surface custody
 
 `step.update_retaining_surfaces` runs the shared step while leaving its surface
