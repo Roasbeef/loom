@@ -1261,10 +1261,12 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   `author`, left out when there is none. **`shared_author(records, quote)`** is
   the one writer of it: the single author that every cited record shares, none
   when they differ, when no record holds the quote, or when the member is over
-  `insight.open_author_bytes` (900). The decoder refuses a longer member
+  `insight.open_author_bytes` (850). The decoder refuses a longer member
   (`TooLong`), a value that is not an author, and an `author` on a withheld row,
-  whose author is in `withheld`. Tests: `insight_copy_test`,
-  `insight_open_author_test` (which also encodes the worst view with 1,000
+  whose author is in `withheld`. `assemble` applies the same limit again
+  (`codec.recordable_author`) to whatever `Stored.authors` holds, so one
+  over-long entry costs only its row the author. Tests: `insight_copy_test`,
+  `insight_open_author_test` (which also encodes large views with 1,000
   authors).
 
 - `insight/read`: the stored copy back into the cards' input, and the writer's

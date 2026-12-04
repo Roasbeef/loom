@@ -143,11 +143,11 @@ pub fn authors_are_compared_before_they_are_cut_test() {
 
 /// A name and a principal, within their own limits, whose author member is
 /// exactly `insight.open_author_bytes`: the fixed bytes are 52, and the two
-/// texts are written as 660 and 188.
+/// texts are written as 660 and 138.
 fn at_the_limit() -> #(String, String) {
   let control = "\u{1}"
   let name = string.repeat(control, 100) <> string.repeat("a", 60)
-  let principal = string.repeat(control, 12) <> string.repeat("p", 116)
+  let principal = string.repeat(control, 2) <> string.repeat("p", 126)
 
   #(name, principal)
 }
@@ -265,10 +265,61 @@ pub fn a_person_this_daemon_does_not_hold_is_not_named_test() {
   let unnamed = fact.ByOther(fact.unknown_sender_words)
 
   assert row_authors(one) == [Some(unnamed)]
-  assert !string.contains(
-    json.to_string(copy.view_to_json(round_tripped(one))),
-    "Zed",
-  )
+
+  // Neither the name nor the principal id reaches the copy.
+  let text = json.to_string(copy.view_to_json(round_tripped(one)))
+
+  assert !string.contains(text, "Zed")
+  assert !string.contains(text, "p9")
+}
+
+// A writer that fills the table without `copy.shared_author` can hand over an
+// author no copy may hold. That row loses its author, and the copy is still
+// written with every other one.
+pub fn an_over_long_entry_costs_only_its_own_row_the_author_test() {
+  let long_member =
+    fact.ByPerson(string.repeat("\u{1}", insight.name_bytes), "p1")
+  let long_name =
+    fact.ByPerson(string.repeat("n", insight.name_bytes + 1), "p1")
+
+  assert codec.author_member_bytes(long_member) > insight.open_author_bytes
+
+  let one =
+    stored(
+      [
+        open_fact(1, fact.Caveat, words()),
+        open_fact(2, fact.Caveat, words()),
+        open_fact(3, fact.Caveat, words()),
+      ],
+      dict.from_list([#(1, long_member), #(2, long_name), #(3, fact.ByAgent)]),
+    )
+
+  // A name over its own limit is cut to what `fact.bounded` leaves of it.
+  let held = [None, Some(fact.ByOther("A person wrote")), Some(fact.ByAgent)]
+
+  assert row_authors(one) == held
+  assert list.map(round_tripped(one).open, fn(row) { row.author }) == held
+}
+
+// The whole path of one author: from the rendered record a fact cites, through
+// the table, the row and the copy, to the card that is read back.
+pub fn a_derived_author_reaches_the_card_read_from_a_copy_test() {
+  let assert Some(author) =
+    copy.shared_author([wrote(render.Person("Alex", "p1"))], quote)
+    as "the one record has one author"
+  let one =
+    stored([open_fact(1, fact.Caveat, words())], dict.from_list([#(1, author)]))
+  let assert Ok(got) = read.input_of(round_tripped(one)) as "the copy reads"
+
+  assert row_authors(one) == [Some(author)]
+  assert by_of_fact(got, 1)
+    == Some(reply.By(
+      reply.FromOther,
+      reply.PersonRole,
+      Some("p1"),
+      Some("Alex"),
+      card.Distinct,
+    ))
 }
 
 // A withheld row names its author in its words, and an entry for it in the
@@ -524,12 +575,47 @@ fn session(facts: List(Drawn)) -> Stored {
   }
 }
 
+/// The cases of the round-trip property.
+const cases = 200
+
+/// The generator of the facts of one case.
+fn sessions() -> qcheck.Generator(List(Drawn)) {
+  qcheck.generic_list(drawn(), qcheck.bounded_int(0, 8))
+}
+
+/// Whether some row of the case has an author.
+fn has_an_author(facts: List(Drawn)) -> Bool {
+  let assert Ok(got) = assemble.assemble(session(facts))
+    as "the session assembles"
+
+  list.any(got.rows, fn(row) { row.author != None })
+}
+
+/// Whether the case's brief covers some open fact, so that the copy holds more
+/// open entries than the cards have rows.
+fn has_a_covered_fact(facts: List(Drawn)) -> Bool {
+  let view = round_tripped(session(facts))
+  let assert Ok(got) = read.input_of(view) as "the copy reads"
+
+  list.length(view.open) > list.length(got.rows)
+}
+
+// The property below is over these same cases, since `qcheck.run` and
+// `qcheck.generate` draw the same values from one seed. Many of them must hold
+// what the property is about.
+pub fn the_generated_sessions_hold_authors_and_covered_facts_test() {
+  let #(drawn_cases, _) = qcheck.generate(sessions(), cases, qcheck.seed(seed))
+
+  assert list.count(drawn_cases, has_an_author) > cases / 4
+  assert list.count(drawn_cases, has_a_covered_fact) > cases / 4
+}
+
 pub fn a_stored_copy_keeps_every_cards_author_test() {
   qcheck.run(
     qcheck.default_config()
-      |> qcheck.with_test_count(200)
+      |> qcheck.with_test_count(cases)
       |> qcheck.with_seed(qcheck.seed(seed)),
-    qcheck.generic_list(drawn(), qcheck.bounded_int(0, 8)),
+    sessions(),
     fn(facts) {
       let one = session(facts)
       let assert Ok(want) = assemble.assemble(one) as "the session assembles"
@@ -564,22 +650,35 @@ const at = 1_796_049_600_000
 // A sequence of ten digits.
 const far = 9_999_999_999
 
-/// A view with every list at its bound, each text 1,600 bytes of plain letters,
-/// the names and principals of claims and answers at their limits and written as
-/// six bytes a byte, and every open row with an author at the member limit. It
-/// does not cover a brief line written in more than 1,600 bytes or an entry id
-/// longer than 36.
-fn largest_view() -> copy.View {
+/// What differs between the two views the size tests build.
+type Shape {
+  Shape(
+    /// The text of every brief line.
+    line: String,
+    /// The brief's model name.
+    model: String,
+    /// The bytes of the two entry ids of every claim.
+    claim_id_bytes: Int,
+  )
+}
+
+/// A view with every list at its bound, each row, claim, answer and cited text
+/// 1,600 bytes of plain letters, the names and principals of claims and answers
+/// at their limits and written as six bytes a byte, and every open row with an
+/// author at the member limit. The shape gives the brief lines, the model name
+/// and the length of the claims' entry ids.
+fn view_at_the_bounds(shape: Shape) -> copy.View {
   let text = string.repeat("a", copy.string_bytes)
   let name = string.repeat("\u{1}", insight.name_bytes)
   let principal = string.repeat("\u{1}", insight.principal_bytes)
   let id = string.repeat("e", 36)
+  let claimed = string.repeat("e", shape.claim_id_bytes)
   let #(author_name, author_principal) = at_the_limit()
   let line =
     copy.LineRow(
       "b1796049600000.o32",
       brief.Open,
-      text,
+      shape.line,
       copy.Milestone,
       far,
       far,
@@ -606,9 +705,9 @@ fn largest_view() -> copy.View {
       text,
       principal,
       name,
-      id,
+      claimed,
       text,
-      Some(fact.Accepts(id, text)),
+      Some(fact.Accepts(claimed, text)),
       at,
     )
   let answered =
@@ -626,7 +725,7 @@ fn largest_view() -> copy.View {
       far,
       at,
       Some(brief.Covers(id, far, at)),
-      string.repeat("a", insight.model_bytes_most),
+      shape.model,
       list.repeat(line, copy.lines_most),
       list.repeat(#(1000, 99_999), insight.since_most),
     )),
@@ -643,27 +742,71 @@ fn largest_view() -> copy.View {
   )
 }
 
+/// A brief line of 400 characters and 1,600 bytes that is written in 2,399, the
+/// longest the brief cell may store (`insight_cells_test` proves it): 399 CR LF
+/// pairs and one quote with its marks.
+fn longest_line() -> String {
+  string.repeat("\r\n", 399)
+  <> "\""
+  <> "\u{20D0}"
+  <> string.repeat("\u{301}", 399)
+}
+
+/// The size of the view of a shape, which the writer must accept.
+fn written_size(shape: Shape) -> Int {
+  let assert Ok(text) = copy.encode_view(view_at_the_bounds(shape))
+    as "the view is written"
+
+  insight.bytes(text)
+}
+
+// Every text written in 1,600 bytes, and entry ids of a UUID's 36.
 pub fn a_thousand_largest_authors_fit_the_view_limit_test() {
-  let view = largest_view()
-  let assert Ok(text) = copy.encode_view(view) as "the largest view is written"
-  let size = insight.bytes(text)
+  let size =
+    written_size(Shape(
+      string.repeat("a", copy.string_bytes),
+      string.repeat("a", insight.model_bytes_most),
+      36,
+    ))
 
   assert size <= copy.view_limit
 
-  // The figure that the addendum states, which leaves 12,765 bytes.
-  assert size == 10_472_995
+  // The figure that the addendum states.
+  assert size == 10_422_995
 }
 
-// The largest open card a catalogue-valid author can give: three texts of 1,600
-// bytes, a settlement sentence, four references and a person whose 160-byte
-// name is all quote characters. The row holds it, so naming the author drops no
-// open problem for its own size.
+// The largest view these tests construct: brief lines written in 2,399 bytes, a
+// model name written in six bytes a byte, and claim entry ids of 64 bytes.
+pub fn long_brief_lines_and_ids_still_fit_the_view_limit_test() {
+  let line = longest_line()
+
+  assert string.length(line) == insight.line_chars
+  assert insight.bytes(line) == insight.line_bytes
+  assert insight.bytes(json.to_string(json.String(line))) == 2401
+
+  let size =
+    written_size(Shape(
+      line,
+      string.repeat("\u{1}", insight.model_bytes_most),
+      64,
+    ))
+
+  assert size <= copy.view_limit
+
+  // The figure that the addendum states, which leaves 14,157 bytes.
+  assert size == 10_471_603
+}
+
+// The largest open card there can be with a recorded author: three texts of
+// 1,600 bytes, a settlement sentence, four references and a person whose member
+// is exactly the limit, which is more than a catalogue person's. The row holds
+// it, so naming the author drops no open problem for its own size.
 pub fn the_largest_named_open_card_fits_a_row_test() {
-  let author =
-    fact.ByPerson(
-      string.repeat("\"", insight.name_bytes),
-      string.repeat("p", insight.principal_bytes),
-    )
+  let #(name, principal) = at_the_limit()
+  let author = fact.ByPerson(name, principal)
+
+  assert codec.recordable_author(author) == Some(author)
+
   let one =
     replies.dated(
       400,

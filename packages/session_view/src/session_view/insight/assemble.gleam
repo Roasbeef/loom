@@ -88,6 +88,7 @@ import gleam/order
 import gleam/result
 import gleam/set.{type Set}
 import session_view/insight/brief.{type Brief, type Section}
+import session_view/insight/codec
 import session_view/insight/fact
 import session_view/insight/input.{type Input, type Position}
 import session_view/insight/progress
@@ -135,7 +136,8 @@ pub type Stored {
     known: Known,
     /// For facts with words, by fact number, who wrote the quote:
     /// `copy.shared_author` over the fact's cited records as rendered. A
-    /// fact with no entry has no author. A withheld fact's author is in the
+    /// fact with no entry has no author, and neither has one whose entry is
+    /// over `insight.open_author_bytes`. A withheld fact's author is in the
     /// fact itself, and an entry for one is not read. A person not in `known`
     /// is not named, as for a withheld quote.
     authors: Dict(Int, fact.Author),
@@ -584,9 +586,11 @@ fn row_of(
   ))
 }
 
-/// The author of the quote of a fact with words, as `Stored.authors` gives it
-/// and as `named` allows. A withheld fact has none here, because its words
-/// already name it.
+/// The author of the quote of a fact with words, as `Stored.authors` gives it,
+/// as `named` allows and as `codec.recordable_author` allows. The limit is
+/// applied here too, so that an entry that did not come from
+/// `copy.shared_author` costs its own row the author and never the whole copy.
+/// A withheld fact has none here, because its words already name it.
 fn row_author(one: fact.Fact, stored: Stored) -> Option(fact.Author) {
   case one.says {
     fact.Withheld(..) -> None
@@ -594,6 +598,7 @@ fn row_author(one: fact.Fact, stored: Stored) -> Option(fact.Author) {
       dict.get(stored.authors, one.n)
       |> option.from_result
       |> option.map(named(_, stored.known))
+      |> option.then(codec.recordable_author)
   }
 }
 

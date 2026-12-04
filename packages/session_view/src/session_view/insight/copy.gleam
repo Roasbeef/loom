@@ -215,7 +215,7 @@ pub type View {
 /// the stored member would be over `insight.open_author_bytes`. Authors are
 /// compared before they are cut to their stored limits, so two people whose
 /// long names would both be cut to the same words are still two authors. The
-/// one returned is held to `fact.bounded`.
+/// one returned is `codec.recordable_author`'s.
 ///
 /// Whether this daemon knows a person is not asked here. `assemble` asks it
 /// when it builds the row.
@@ -240,16 +240,8 @@ pub fn shared_author(
   // One author, for words that a cited record does hold, is the only case that
   // credits anyone.
   case shown, authors {
-    True, [only] -> recordable(fact.bounded(only))
+    True, [only] -> codec.recordable_author(only)
     True, [] | True, [_, _, ..] | False, _ -> None
-  }
-}
-
-/// An author whose stored member fits its limit, or nothing.
-fn recordable(author: fact.Author) -> Option(fact.Author) {
-  case codec.author_member_bytes(author) <= insight.open_author_bytes {
-    True -> Some(author)
-    False -> None
   }
 }
 
