@@ -286,7 +286,11 @@ pub fn two_unreadable_answers_make_the_part_a_gap_test() {
   turn_on(b)
   let once = settle(b, now, cycle.fresh(), 3)
   assert gaps(b) == 0
-  let _ = cycle.run(wiring(b, now + 61_000), once, insight_failure.Timer)
+  let twice = cycle.run(wiring(b, now + 61_000), once, insight_failure.Timer)
+
+  // The gap does not clear the failure schedule: the next part waits.
+  assert insight_failure.next_at(book.health(twice.memory.book))
+    == Some(now + 61_000 + 300_000)
 
   assert list.length(provider.sent(b.script)) == 2
   assert gaps(b) == 1

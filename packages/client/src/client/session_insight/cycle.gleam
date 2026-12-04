@@ -816,18 +816,16 @@ fn parsed(
     }
 
     // The first unreadable answer is tried once more; the second makes the
-    // part a gap, so one part cannot hold up the rest.
+    // part a gap, so one part cannot hold up the rest. Both stay on the
+    // failure schedule, so a model that never answers readably is asked about
+    // the following parts less and less often rather than about all of them
+    // at once.
     Error(_), Ok(end) -> {
       log.warn(wiring.logger, "insight.answer_unreadable", [])
+      let slowed = failed(wiring, memory, insight_failure.B, None)
       case memory.unread == Some(end.through) {
-        True -> gapped(wiring, settled(memory), work, part)
-        False ->
-          Waiting(failed(
-            wiring,
-            Memory(..memory, unread: Some(end.through)),
-            insight_failure.B,
-            None,
-          ))
+        True -> gapped(wiring, slowed, work, part)
+        False -> Waiting(Memory(..slowed, unread: Some(end.through)))
       }
     }
   }
