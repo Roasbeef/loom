@@ -3651,26 +3651,103 @@ fn insight_or_refuse(
         Error(attention_refusal(insight_door.disabled()))
       })
     insight_door.ReadHeads(id:, sessions:, epoch: supplied) ->
-      insight_reply(
-        id,
-        insight_heads(config, state, digest, sessions, supplied, id),
-      )
+      insight_reply(id, {
+        insight_command(
+          config,
+          state,
+          digest,
+          supplied,
+          id,
+          "sessions.insight_heads",
+          root.ControlRead,
+          insight_door.heads(
+            config.insights,
+            state.registry,
+            digest,
+            _,
+            sessions,
+          ),
+        )
+      })
+    insight_door.ReadCards(id:, sessions:, epoch: supplied) ->
+      insight_reply(id, {
+        insight_command(
+          config,
+          state,
+          digest,
+          supplied,
+          id,
+          "sessions.insight_cards",
+          root.ControlRead,
+          insight_door.cards(
+            config.insights,
+            state.registry,
+            digest,
+            _,
+            sessions,
+          ),
+        )
+      })
+    insight_door.SetMark(id:, session:, card:, mark:, view:, epoch: supplied) ->
+      insight_reply(id, {
+        insight_command(
+          config,
+          state,
+          digest,
+          supplied,
+          id,
+          "insights.mark",
+          root.ControlMutation,
+          insight_door.set_mark(
+            config.insights,
+            state.registry,
+            digest,
+            _,
+            session,
+            card,
+            mark,
+            view,
+          ),
+        )
+      })
+    insight_door.CatchUp(id:, marks:, epoch: supplied) ->
+      insight_reply(id, {
+        insight_command(
+          config,
+          state,
+          digest,
+          supplied,
+          id,
+          "insights.caught_up",
+          root.ControlMutation,
+          insight_door.caught_up(
+            config.insights,
+            state.registry,
+            digest,
+            _,
+            marks,
+          ),
+        )
+      })
   }
 }
 
-/// Reads the heads for the credential of this socket. The reader is the
-/// principal the registry finds for the credential now, never a member of the
-/// request.
-fn insight_heads(
+/// Runs one Insights command for the credential of this socket. The reader is
+/// the principal the registry finds for the credential now, never a member of
+/// the request. A command that writes needs the daemon to be accepting
+/// mutations, as every other one does.
+fn insight_command(
   config: Config(instance),
   state: root.Ready(instance),
   digest,
-  sessions: List(String),
   supplied: String,
   id: Int,
+  event: String,
+  use_of: root.ControlUse,
+  work: fn(access.Principal) -> Result(JsonValue, attention_door.Refusal),
 ) -> Result(#(String, JsonValue), Refused) {
   use current <- result.try(
-    root.control_state(config.daemon, root.ControlRead, within: 1000)
+    root.control_state(config.daemon, use_of, within: 1000)
     |> result.map_error(fn(_) { control_refusal("unavailable") }),
   )
   use principal <- result.try(
@@ -3680,18 +3757,9 @@ fn insight_heads(
   use Nil <- result.try(
     epoch(state, supplied) |> result.map_error(control_refusal),
   )
-  use body <- result.try(
-    insight_door.heads(
-      config.insights,
-      state.registry,
-      digest,
-      principal,
-      sessions,
-    )
-    |> result.map_error(attention_refusal),
-  )
+  use body <- result.try(work(principal) |> result.map_error(attention_refusal))
 
-  within_frame(id, "sessions.insight_heads", body)
+  within_frame(id, event, body)
 }
 
 /// Writes the reply or the refusal of an Insights read as a control frame.
