@@ -87,6 +87,13 @@ capability, a separate allowance of 12 marks in 4,000 ms, how much one load
 reads) were made by the orchestrator. The owner has not approved them. Nobody
 has seen the connected page in a browser.
 
+**Known gaps in the connection.** A re-read refused by the allowance replaces
+what the page showed with "not read" states. Card rows send no `mark_reset`. A
+press the catalogue cannot complete is skipped with the reason `unavailable`,
+which 135 does not list. `web_view/home.gleam` still says that `Start.insights`
+is `None` in every production home; correct it before running `gen-client` on
+the merged branch.
+
 ### Gates
 
 Neither branch has passed a full gate.
@@ -96,9 +103,10 @@ Neither branch has passed a full gate.
   below under "Waiting on the owner". `check-web_view` was last seen failing on a
   stale stylesheet digest at an earlier head.
 - `insights/e2e-reads` at `61a570812`: `fmt-check`, `lint`, `doc-check`,
-  `client-check` and `check-web_view` pass. `check-client` has not run at this
-  head. At the earlier head `c046bb2f7` it reached the 1200 second deadline in
-  all three shards while the machine was asleep or loaded.
+  `client-check`, `check-web_view` and `check-client` pass. `check-client` ran
+  once on a quiet machine (2589, 2716 and 2446 tests); its 76 `SKIP` lines were
+  not audited. An earlier run at `c046bb2f7`, on a sleeping or loaded machine,
+  reached the 1200 second deadline in all three shards.
 - `check-conformance` and `check-eval` have not run at either head.
 
 A laptop that sleeps during a run causes those 1200 second timeouts. Known flaky
@@ -173,13 +181,14 @@ The source view; paged "Show all"; connecting the desktop's feed (loom-desktop
 #27 and #29 built the page, with no live data and no menu entry in a release
 build, and it has not been checked against #1459's author member); the
 terminal's lock state; the sample; `insights.delete` and `insights.budget`; the
-135 verification tests not yet written (3, 4, 13, 16, 18, 23 and the dialect
-matrix); a test of the daemon wiring with the flag on; and a per-card way to mark
-read and to hide read cards, which the owner asked about and has not decided.
-Known review leftovers: the author on an open card is not numbered the way other
-authors are, and a late reply can land on a newer save in the web page's host. The brief request carries
-at most the newest 300 facts, a first value to tune from the drive. Jev (#1420)
-stays out until after this.
+135 verification tests not yet written (3, 4, 13, 16, 18, 23, 30, a door-level
+size test for 28 and the dialect matrix); a test of the daemon wiring with the
+flag on; and a per-card way to mark read and to hide read cards, which the
+owner asked about and has not decided. Known review leftovers: the author on an
+open card is not numbered the way other authors are, and a late reply can land
+on a newer save in the web page's host. The brief request carries at most the
+newest 300 facts, a first value to tune from the drive. Jev (#1420) stays out
+until after this.
 
 **A related bug.** The owner saw loom-desktop's transcript go blank during a
 long live session. loom-desktop#22, a draft, moves the streaming reply into its
