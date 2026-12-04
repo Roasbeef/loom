@@ -2123,8 +2123,8 @@ have it draws "Note", which is wrong but harmless.
 
 **Status**: PROPOSED 2026-12-03. It takes effect when this pull request merges.
 The owner accepted that the copy records an author for an open problem. The
-900-byte bound below was chosen while the change was written, to keep section
-6's size claim, and the owner has not accepted it separately.
+850-byte bound below was chosen while the change was written, to keep the view
+under section 6's limit, and the owner has not accepted it separately.
 **Affects**: the `view` text of section 6 (an optional member of each `open`
 entry) and the `by` of an open card (rule 1 of the addendum of 2026-12-01).
 The member is additive under `"v":1`. No catalogue table or version changes,
@@ -2151,59 +2151,74 @@ person, tool or agent.
   they are cut to their limits.
 - A person the daemon does not hold is not named: the row is built with the
   words already used for an unknown sender.
-- A member (`,"author":...` as written) of more than **900 bytes** is not
+- A member (`,"author":...` as written) of more than **850 bytes** is not
   recorded, and a decoder refuses one. The author is then "Another source". A
   person whose name is at most 160 bytes and whose principal id is the
   catalogue's ASCII identifier of at most 128 bytes needs at most 500 bytes,
   and a tool or other author at most 805, so only a name or principal written
   with longer escapes than the catalogue allows can be over.
+- The limit is applied where the author is derived and again where
+  `assemble` takes it from the writer (`codec.recordable_author`), so an
+  over-long entry costs one row its author and never the whole copy.
 - The card of an open row with an author has that author as its `by`, with
   `from` `other`, as a waiting card does.
 
 ### The size of the view
 
-This replaces the worst-case figure of section 6 (9.16 MB), which the new
-member makes too low. `insight_open_author_test` encodes a view with every list
-at its bound, every text of a row, claim, answer, cited fact and brief line of
-1,600 bytes of plain letters, the names and principals of claims and answers at
-their limits and written as six bytes a byte, entry ids of 36 bytes, sequences
-of ten digits, and 1,000 open rows that each hold an author member of 900
-bytes. It is **10,472,995 bytes**, which is 12,765 under the limit of
-10,485,760. Without the authors it is 9,572,995.
+The worst-case figure of section 6 (9.16 MB) no longer holds. The figures that
+replace it are of the largest views that could be constructed here. **They are
+not a proof over every input** the codecs accept.
 
-The proof covers what that view holds. It does **not** cover:
+`insight_open_author_test` encodes two views. Both have every list at its
+bound, every row, claim, answer and cited text of 1,600 bytes of plain letters,
+the names and principals of claims and answers at their limits and written as
+six bytes a byte, sequences of ten digits, and 1,000 open rows that each hold
+an author member of 850 bytes.
 
-- a brief line written in more than 1,600 bytes. Section 6 clips each string to
-  1,600 encoded bytes, but the codecs limit the bytes before escaping, and the
-  worst line the brief cell may store is written in 2,399. With 32 such lines
-  and a model name written in 768 bytes the view is 9,599,203 bytes without
-  authors and 10,499,203 with them, **13,443 over**;
-- entry ids longer than 36 bytes. With such lines and claim entry ids of 64
-  bytes it is 9,621,603 and 10,521,603, **35,843 over**;
-- a row text, why or quote written in more than 1,600 bytes, which section 6's
-  claim did not cover without the clip either;
-- longer numbers than those above.
+| View | Bytes | Under the limit of 10,485,760 by |
+|---|---|---|
+| brief lines and the model name of plain letters, entry ids of 36 bytes | 10,422,995 | 62,765 |
+| brief lines written in 2,399 bytes (the longest the brief cell stores), a model name written in 768, claim entry ids of 64 bytes | **10,471,603** | **14,157** |
 
-The last two figures were measured once with a temporary test and no test in
-the tree holds them. In every such case the encoder refuses the view as too
-large, and the writer stores the `too_large` row of section 6, never a partial
-copy. A writer must clip to encoded bytes for the proof to hold.
+Section 6 says that each string is clipped to 1,600 **encoded** bytes when it is
+written. **No code does that clipping yet.** The codecs limit the bytes of a
+string before escaping, and `read.view_of` clips nothing. So the figures do not
+cover:
+
+- a row text, why or quote, or a claim, answer or cited text, written in more
+  than 1,600 bytes. A fact's text may hold 1,280 bytes that are written in
+  7,680, and enough such rows pass the limit with or without authors;
+- entry ids longer than those above, or longer numbers.
+
+A view over the limit is refused by `copy.encode_view`, and section 6 has the
+writer store a `too_large` row then, never a partial copy. The writer, which
+does not exist yet, has to do section 6's clipping.
 
 ### Replies
 
-The largest open card with a catalogue person, whose 160-byte name is all quote
-characters, with three texts of 1,600 bytes, a settlement sentence and four
-references, is 5,612 bytes, and its row with the widest fixed fields is 5,951,
-under 7,000. So it is delivered. A row of several cards holds fewer when they
-name authors, because `by` takes bytes of the same 7,000. A card that leaves is
-counted in `left`, with its open problems, as before. Heads carry no author and
-do not change. A name or principal written with longer escapes than the
-catalogue allows is outside this figure, as it already is for a claim card.
+The largest open card with a recorded author (a person whose member is exactly
+850 bytes, which is more than a catalogue person's), with three texts of 1,600
+bytes, a settlement sentence and four references, is 5,962 bytes, and its row
+with the widest fixed fields is 6,301, under 7,000. So it is delivered. A row of
+several cards holds fewer when they name authors, because `by` takes bytes of
+the same 7,000. A card that leaves is counted in `left`, with its open problems,
+as before. Heads carry no author and do not change.
+
+### Known gaps
+
+Neither is changed here.
+
+- An open card's `by` uses the name on the cited record, and two people drawn
+  under one name are not numbered apart, as claim cards are by
+  `card.same_table`. Waiting cards already behave this way.
+- A withheld row's author still comes from the first record that holds the
+  quote (`validate`'s rule for `Withheld`), not from an author that every cited
+  record shares.
 
 ### What it costs
 
 For a catalogue person the member is 52 bytes plus the name and the principal,
-about 100 bytes for a typical row, and at most 900 for any row. Sessions of
+about 100 bytes for a typical row, and at most 850 for any row. Sessions of
 section 6's typical size (about 30 open rows) grow by a few kilobytes. The
 writer has to hand `assemble.Stored` the author of each fact, which it works out
 from the rendered records the fact cites.
