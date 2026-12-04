@@ -1072,3 +1072,12 @@ JSON byte boundaries use `json_codec` (ADR-023): OTP on Erlang, the pure
 reference on JavaScript. Native refusals retain complete core corruption
 reports. Typed register/entry decoders and fresh SQL/cache validation remain
 unchanged; exact persisted bytes still determine decode reuse.
+
+## Reading a register of a file no writer holds (protocol 135)
+
+`sqlite.register_in_file(path:, ns:, key:)` reads one register through a
+read-only, immutable connection: no lease, no journal-mode switch, no
+migration, so the file is byte for byte what it was. A write-ahead log beside
+the file is not read, so it is for a standalone file such as a received move
+copy. `client/session_insight/arrival` uses it to decide whether an imported
+session carries an insights switch to turn off.
