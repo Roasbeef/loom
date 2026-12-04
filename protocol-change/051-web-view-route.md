@@ -5997,3 +5997,34 @@ the page or the list pane shows, that the path of every handler in the page is o
 the server component's own lookup (`cache.handle`) resolves and the old tab
 format is not, and that a mark reaches the capability once and is stored before the page is
 told the save is over.
+
+### Connecting the daemon (2026-12-04)
+
+The choices below were made by the orchestrator of the work that connects the
+daemon. They are not owner approvals.
+
+- **Who holds the capability.** With `[insights] development = "on"` every home
+  page is handed it, whatever its ceiling, because any reader keeps marks of
+  their own (protocol-change/135, section 8). With the flag off no home is
+  handed it, so no entry is drawn and no event of the page is admitted. Every
+  request checks that the page is open and that its credential still
+  authenticates as the principal the page was admitted for, and goes through the
+  daemon's Insights door, which reads authority from the registry.
+- **The allowance of the four closures.** `read` spends the credential's reads
+  (135, section 7: 12 in 4,000 ms), one for each heads or cards request. `mark`
+  and `caught_up` spend one place each of a second book for the credential, also
+  12 in 4,000 ms, so marking never leaves a reader unable to read. A control
+  socket's `insights.mark` and `insights.caught_up` take nothing, as 135 says.
+  `source` asks the daemon nothing and takes nothing.
+- **What one load reads.** The heads of the listed sessions in requests of 24, at
+  most 11 of them, and then the rows the page draws, in its own order, in
+  requests of 8, for the places left of the 12. A session whose row was wanted
+  and not read is listed as failed, so the page says its cards could not be read
+  and never that they are loading. A session whose head was not read is drawn as
+  not read.
+- **Needs.** The approvals of a running session are the count of its activity
+  row. A session that is not running and has open asks in its saved summary,
+  which holds no ask, is drawn as "Needs not checked".
+- **Sources.** `insights.source` is not served. The `source` closure answers
+  that the read failed, and an opened card says "No sources are loaded." The
+  page draws no control that asks for sources.
