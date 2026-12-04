@@ -49,6 +49,7 @@ import client/insight_route.{type Route}
 import gleam/result
 import gleam/string
 import provider/gateway as provider_gateway
+import session_view/insight
 import session_view/insight/progress.{type Spend}
 import session_view/insight/spend
 
@@ -102,6 +103,29 @@ pub fn reserve(
     route.resolved.max_output_tokens,
   ))
   Held(route:, prompt:, reservation:)
+}
+
+/// Prepares a request without a budget: the same `Held`, whose reservation is
+/// made against nothing spent and the largest limits the spend module allows,
+/// so that only the output cap and the size checks remain. The spending budget
+/// was removed (protocol-change/135, the addendum of 2026-12-03); what a
+/// request may carry and ask for is still bounded: the prompt's own limit, and
+/// the smaller of the insights cap and the entry's maximum output where the
+/// dialect sends a cap. The reservation is not stored.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_send.prepare(spend.Extraction, route, text)
+/// ```
+pub fn prepare(
+  share: spend.Share,
+  route: Route,
+  prompt: String,
+) -> Result(Held, spend.Refusal) {
+  let unbounded = spend.Limits(insight.limit_ceiling, insight.limit_ceiling)
+
+  reserve(progress.no_spend, unbounded, share, route, prompt)
 }
 
 /// The spend module's reservation inside `held`, for the machine to store
