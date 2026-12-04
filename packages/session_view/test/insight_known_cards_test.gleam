@@ -7,6 +7,7 @@
 //// daemon builds a view, so a card that names a person cannot come from
 //// anywhere else.
 
+import gleam/dict
 import gleam/list
 import gleam/option.{None}
 import gleam/set
@@ -79,6 +80,7 @@ fn stored(
     set.from_list(["m1", "m2", "m3", "m4", "o1"]),
     stamps(),
     known,
+    dict.new(),
   )
 }
 

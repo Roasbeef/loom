@@ -163,6 +163,7 @@ fn row_of(i: Int, spec: Spec) -> Result(input.Row, Nil) {
       "quote",
       input.Unsettled,
       position(spec.pos),
+      None,
     ))
   }
 

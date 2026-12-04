@@ -30,9 +30,11 @@
 //// 1. A writer builds a `View` and calls `encode_view`. The text is refused
 ////    if it is over the view limit or does not read back as the same value.
 //// 2. A reader calls `decode_view`, which checks the size before it parses.
-//// 3. `entry_of_card` makes the entry of one built card, `bases` turns stored
+//// 3. `shared_author` is how a writer finds the author of an open row, from
+////    the rendered records its fact cites.
+//// 4. `entry_of_card` makes the entry of one built card, `bases` turns stored
 ////    entries into the `card.Basis` values that `card.count_new` reads.
-//// 4. The field readers are the ones of the codec module, so there is one place
+//// 5. The field readers are the ones of the codec module, so there is one place
 ////    that looks inside a JSON value.
 ////
 //// ## What the stored text does not hold
@@ -51,8 +53,11 @@ import session_view/insight/card.{type Basis, type Card}
 import session_view/insight/codec.{type Refusal, Missing, Wrong}
 import session_view/insight/fact.{type Claim, type Says}
 import session_view/insight/input.{type Answer, type Gap}
+import session_view/insight/render.{type Rendered}
 import session_view/insight/spend
 import session_view/insight/state.{type Counts}
+import session_view/insight/validate
+import session_view/insight/words
 
 /// The most bytes a stored `view` may hold. It is the column's own check
 /// (135, section 5) and is above the worst case of section 6.
@@ -157,6 +162,12 @@ pub type Open {
     settlement: input.Settlement,
     /// When the extraction request stopped showing the fact, if it did.
     unseen_since: Option(Int),
+    /// For a row with words, who wrote its quote, when that is known
+    /// (`input.Row.author`). A withheld row's author is in `says`, so this is
+    /// `None` for it, and a text that gives both is refused. The member is
+    /// left out of the text when there is no author, and may take at most
+    /// `insight.open_author_bytes` bytes.
+    author: Option(fact.Author),
   )
 }
 
@@ -189,6 +200,57 @@ pub type View {
     harness: Counts,
     budget: Budget,
   )
+}
+
+/// The author a copy may record for an open problem: the one author that every
+/// record the fact cites shares for its quote. The caller, which writes the
+/// copy, gives every cited record as it was rendered, and the fact's quote, and
+/// puts the result in `assemble.Stored.authors`.
+///
+/// A record's author is the author of its words, so a person's message that
+/// holds the quote only in attached material is the attachment and not the
+/// person (`validate.quoted_author`). There is no author when the records
+/// differ, when no record holds the quote (a person is never credited with
+/// words that nothing shows they wrote), when there are no records, and when
+/// the stored member would be over `insight.open_author_bytes`. Authors are
+/// compared before they are cut to their stored limits, so two people whose
+/// long names would both be cut to the same words are still two authors. The
+/// one returned is held to `fact.bounded`.
+///
+/// Whether this daemon knows a person is not asked here. `assemble` asks it
+/// when it builds the row.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert copy.shared_author([], "a quote") == None
+/// ```
+pub fn shared_author(
+  records: List(Rendered),
+  quote: String,
+) -> Option(fact.Author) {
+  let shown =
+    list.any(records, fn(one) {
+      words.contains_quote(one.claimable, quote)
+      || words.contains_quote(one.text, quote)
+    })
+  let authors =
+    records |> list.map(validate.quoted_author(_, quote)) |> list.unique
+
+  // One author, for words that a cited record does hold, is the only case that
+  // credits anyone.
+  case shown, authors {
+    True, [only] -> recordable(fact.bounded(only))
+    True, [] | True, [_, _, ..] | False, _ -> None
+  }
+}
+
+/// An author whose stored member fits its limit, or nothing.
+fn recordable(author: fact.Author) -> Option(fact.Author) {
+  case codec.author_member_bytes(author) <= insight.open_author_bytes {
+    True -> Some(author)
+    False -> None
+  }
 }
 
 /// A view as the text of the column. It is refused when it is over
@@ -572,8 +634,17 @@ fn open_to_json(one: Open) -> JsonValue {
       ],
       settlement_to_json(one.settlement),
       [#("unseen_since", optional_int(one.unseen_since))],
+      author_member(one.author),
     ]),
   )
+}
+
+/// The author of an open row as the members to add, none when there is none.
+fn author_member(author: Option(fact.Author)) -> List(#(String, JsonValue)) {
+  case author {
+    Some(one) -> [#("author", codec.author_to_json(one))]
+    None -> []
+  }
 }
 
 /// Reads an open row.
@@ -589,8 +660,52 @@ fn open_of_json(value: JsonValue) -> Result(Open, Refusal) {
   use quote <- result.try(text_at(fields, "quote"))
   use settlement <- result.try(settlement_of_fields(fields))
   use unseen_since <- result.try(optional_count_at(fields, "unseen_since"))
+  use author <- result.try(open_author_of_fields(fields, says))
 
-  Ok(Open(n:, problem:, pos:, at:, says:, quote:, settlement:, unseen_since:))
+  Ok(Open(
+    n:,
+    problem:,
+    pos:,
+    at:,
+    says:,
+    quote:,
+    settlement:,
+    unseen_since:,
+    author:,
+  ))
+}
+
+/// Reads the author of an open row, which may be absent or null. A withheld
+/// row names its author in `says`, so a second one is damage.
+fn open_author_of_fields(
+  fields: List(#(String, JsonValue)),
+  says: Says,
+) -> Result(Option(fact.Author), Refusal) {
+  use found <- result.try(optional_member(
+    fields,
+    "author",
+    stored_author_of_json,
+  ))
+
+  // One row has one place for its author.
+  case says, found {
+    fact.Withheld(..), Some(_) -> Error(Wrong("author"))
+    fact.Withheld(..), None | fact.Says(..), _ -> Ok(found)
+  }
+}
+
+/// Reads an author member. A value that is not an author is damage, and so is
+/// one whose member is over `insight.open_author_bytes`.
+fn stored_author_of_json(value: JsonValue) -> Result(fact.Author, Refusal) {
+  use author <- result.try(
+    codec.author_of_json(value) |> result.replace_error(Wrong("author")),
+  )
+
+  // A longer author is one a writer never records.
+  case codec.author_member_bytes(author) <= insight.open_author_bytes {
+    True -> Ok(author)
+    False -> Error(codec.TooLong("author"))
+  }
 }
 
 /// Reads the words of a row: its text and reason, or the author of the words

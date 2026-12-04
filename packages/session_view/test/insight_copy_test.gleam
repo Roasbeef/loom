@@ -85,6 +85,7 @@ fn open(i: Int, shape: Int, text: String) -> copy.Open {
       0 -> None
       _ -> Some(1_790_000_000_000)
     },
+    author: None,
   )
 }
 

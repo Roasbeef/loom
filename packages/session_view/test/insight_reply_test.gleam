@@ -452,6 +452,7 @@ pub fn the_largest_card_fits_a_row_test() {
         Some(support.long(1600)),
         support.long(1600),
         input.SettlementCorrected(900_001, 900_002),
+        None,
       ),
     )
   let refs = [

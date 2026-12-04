@@ -440,26 +440,58 @@ fn author_of(records: List(Rendered), quote: String) -> fact.Author {
   }
 }
 
-/// The author of words found only in a record's rendered text and not in what
-/// its author wrote: a person's message carried them as attached material, and
-/// any other record is its own author.
-fn author_of_rendered(label: render.Label) -> fact.Author {
-  case label {
-    render.Person(..) -> fact.ByAttachment
-    other -> author_of_label(other)
+/// Who wrote a quote as far as one cited record shows, with no byte limit
+/// applied: the record's own author, except that words found in its rendered
+/// text and not in what its author wrote are read as attached material when the
+/// record is a person's message. `copy.shared_author` compares these across
+/// every record a fact cites, and applies the limits afterwards.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // validate.quoted_author(attached_only, quote) == fact.ByAttachment
+/// ```
+pub fn quoted_author(one: Rendered, quote: String) -> fact.Author {
+  case
+    words.contains_quote(one.claimable, quote),
+    words.contains_quote(one.text, quote)
+  {
+    False, True -> rendered_author(one.label)
+    True, True | True, False | False, False -> label_author(one.label)
   }
+}
+
+/// The author of words found only in a record's rendered text and not in what
+/// its author wrote, held to the byte limits of a stored author.
+fn author_of_rendered(label: render.Label) -> fact.Author {
+  fact.bounded(rendered_author(label))
 }
 
 /// The words for who wrote a record, from its label, held to the byte limits of
 /// a stored author.
 fn author_of_label(label: render.Label) -> fact.Author {
-  fact.bounded(case label {
+  fact.bounded(label_author(label))
+}
+
+/// Whose words are in a record's rendered text but not in what its author
+/// wrote: a person's message carried them as attached material, and any other
+/// record is its own author.
+fn rendered_author(label: render.Label) -> fact.Author {
+  case label {
+    render.Person(..) -> fact.ByAttachment
+    other -> label_author(other)
+  }
+}
+
+/// The author a record's label names, with no byte limit applied.
+fn label_author(label: render.Label) -> fact.Author {
+  case label {
     render.Person(name:, principal:) -> fact.ByPerson(name, principal)
     render.Agent -> fact.ByAgent
     render.SubagentReport | render.AgentNotes -> fact.BySubagent
     render.ToolResult(tool:, ..) -> fact.ByTool(tool)
     other -> fact.ByOther(render.label_words(other) <> " wrote")
-  })
+  }
 }
 
 /// The time of the newest cited record.

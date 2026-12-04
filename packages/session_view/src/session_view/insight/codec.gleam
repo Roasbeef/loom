@@ -427,6 +427,19 @@ pub fn author_to_json(author: fact.Author) -> JsonValue {
   }
 }
 
+/// The bytes the `author` member of an open entry in a saved copy takes, with
+/// its leading comma and its name, which is what `insight.open_author_bytes`
+/// limits.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.author_member_bytes(fact.ByAgent) == 26
+/// ```
+pub fn author_member_bytes(author: fact.Author) -> Int {
+  insight.bytes(",\"author\":" <> json.to_string(author_to_json(author)))
+}
+
 /// Reads an author.
 pub fn author_of_json(value: JsonValue) -> Result(fact.Author, Refusal) {
   // An author is an object with a kind.

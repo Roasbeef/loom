@@ -13,6 +13,7 @@
 //// the text of section 8, or are written out by hand. Nothing here asks `mark` or
 //// `card.age` what the answer should be.
 
+import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
@@ -360,6 +361,7 @@ fn cards_of(one: brief.Brief, place: mark.Place) -> card.Built {
       set.from_list(list.map(stamps, fn(stamp) { stamp.entry })),
       stamps,
       record.no_one(),
+      dict.new(),
     )
   let assert Ok(got) = assemble.assemble(stored)
     as "the scenario's session has no failure"
@@ -526,6 +528,7 @@ pub fn a_line_carries_its_since_and_the_brief_number_test() {
       set.from_list(list.map(stamps, fn(stamp) { stamp.entry })),
       stamps,
       record.no_one(),
+      dict.new(),
     )
   let assert Ok(got) = assemble.assemble(stored)
     as "the scenario's session has no failure"

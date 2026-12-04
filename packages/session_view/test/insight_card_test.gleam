@@ -257,6 +257,7 @@ pub fn open_problems_stay_in_their_groups_when_not_new_test() {
       "blocked pending approval",
       input.Unsettled,
       support.at(3),
+      None,
     )
   let built =
     card.build(
@@ -351,6 +352,7 @@ pub fn a_session_at_the_stored_limits_builds_test() {
         "quote",
         input.Unsettled,
         support.at(n),
+        None,
       )
     })
   let claims =
