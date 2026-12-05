@@ -222,6 +222,43 @@ pub fn the_directorys_cap_refuses_and_leaves_no_half_written_file_test() {
   assert blob_store.usage(store) == Ok(4096)
 }
 
+pub fn a_full_directory_of_released_blobs_makes_room_for_the_next_piece_test() {
+  let #(service, store) = keeper("evict", roomy())
+  let one = holder(1, "s1")
+
+  // Four blobs of a kibibyte fill the cap, then their binding ends, so nothing
+  // claims them. They are cache entries, not a reason to refuse a new blob.
+  list.each([1, 2, 3, 4], fn(seed) {
+    assert placed(service, one, bytes(1024, seed), 1024) == Stored
+  })
+  blob_service.release(service, one.pin, one.binding)
+
+  assert placed(service, holder(2, "s2"), bytes(1024, 9), 1024) == Stored
+  assert blob_store.usage(store) == Ok(4096)
+}
+
+pub fn eviction_takes_only_unclaimed_blobs_and_only_as_many_as_the_piece_needs_test() {
+  let #(service, store) = keeper("evict-some", roomy())
+  let live = holder(1, "s1")
+  let ended = holder(2, "s2")
+  let claimed = bytes(1024, 1)
+
+  // One blob stays claimed; three belong to a binding that has ended.
+  assert placed(service, live, claimed, 1024) == Stored
+  list.each([2, 3, 4], fn(seed) {
+    assert placed(service, ended, bytes(1024, seed), 1024) == Stored
+  })
+  blob_service.release(service, ended.pin, ended.binding)
+
+  // Ten bytes need ten bytes of room, so one released blob goes and two stay.
+  assert placed(service, holder(3, "s3"), bytes(10, 9), 64) == Stored
+  assert blob_store.usage(store) == Ok(3 * 1024 + 10)
+  let assert Ok(_path) =
+    blob_service.open(service, "s1", blob_of(claimed).digest)
+    as "the claimed blob was not evicted"
+  Nil
+}
+
 pub fn a_held_blob_is_claimed_by_a_status_with_no_bytes_test() {
   let #(service, _store) = keeper("claim", roomy())
   let content = bytes(80, 4)

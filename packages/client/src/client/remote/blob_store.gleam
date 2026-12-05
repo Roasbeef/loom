@@ -18,9 +18,20 @@
 //// A finished blob is a half-written file renamed into place after its bytes
 //// were checked. A rename is not a flush, so after a crash a `.blob` can be
 //// short, and `verify` hashes a finished file again; the service runs it before
-//// it first hands a blob to a plane. Nothing is evicted to make room. `sweep`
-//// removes finished blobs older than `retain_s` that the caller does not name as
-//// kept, and half-written files that have not grown for `part_retain_s`.
+//// it first hands a blob to a plane. `sweep` removes finished blobs older than
+//// `retain_s` that the caller does not name as kept, and half-written files that
+//// have not grown for `part_retain_s`.
+////
+//// ## Room
+////
+//// A claimed blob is never removed, since a plane may be reading it. A finished
+//// blob no one claims is a cache entry: the orchestrator that placed it can
+//// place it again, which is the answer it already has for a blob that aged out.
+//// So a piece that would take the directory over `total_cap` first removes
+//// unclaimed finished blobs, oldest first and only as many as the piece needs,
+//// and is refused only when the claimed blobs and the transfers in flight leave
+//// no room. Without this, a burst of proofs left their archives for `retain_s`
+//// and every later proof was refused until they aged out, with the runners idle.
 ////
 //// ## Flow
 ////
@@ -248,6 +259,9 @@ pub fn append(
   })
 
   use used <- result.try(usage(store) |> result.map_error(Faulted))
+  use used <- result.try(
+    make_room(store, used, length, kept) |> result.map_error(Faulted),
+  )
   use <- bool.lazy_guard(
     when: used + length > store.limits.total_cap,
     return: fn() {
@@ -286,6 +300,39 @@ fn written(
   |> result.map(fn(_wrote) { held + bit_array.byte_size(bytes) })
   |> result.map_error(fn(error) {
     Faulted("the blob store cannot write: " <> simplifile.describe_error(error))
+  })
+}
+
+/// Removes unclaimed finished blobs, oldest first, until `length` more bytes fit
+/// under `total_cap`, and answers the bytes the directory holds afterwards. It
+/// removes nothing when the piece already fits, and nothing that is claimed, half
+/// written or not a blob's.
+fn make_room(
+  store: Store,
+  used: Int,
+  length: Int,
+  kept: Set(String),
+) -> Result(Int, String) {
+  use <- bool.guard(
+    when: used + length <= store.limits.total_cap,
+    return: Ok(used),
+  )
+  use files <- result.try(files_of(store))
+
+  let evictable =
+    list.filter(files, fn(file) {
+      case kind_of(file.name) {
+        Finished(digest:) -> !set.contains(kept, digest)
+        Arriving(..) | Other -> False
+      }
+    })
+    |> list.sort(fn(a, b) { int.compare(a.modified_s, b.modified_s) })
+
+  list.try_fold(evictable, used, fn(held, file) {
+    case held + length > store.limits.total_cap {
+      True -> remove(store, file.name) |> result.replace(held - file.size)
+      False -> Ok(held)
+    }
   })
 }
 
