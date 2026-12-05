@@ -222,7 +222,9 @@ pub fn staged_bytes(store: Store, digest: String) -> Result(Int, String) {
 /// within `size_limit`, and the directory is swept first, keeping `kept`. Every
 /// piece is checked against `total_cap`, because transfers in flight share the
 /// directory, and a piece that does not fit removes the half-written file so its
-/// bytes do not hold the room the refusal says is missing.
+/// bytes do not hold the room the refusal says is missing. Before a piece is
+/// refused for room, unclaimed finished blobs are removed oldest first, as many
+/// as it needs and only when that would make it fit (`make_room`).
 ///
 /// ## Examples
 ///
@@ -327,6 +329,15 @@ fn make_room(
       }
     })
     |> list.sort(fn(a, b) { int.compare(a.modified_s, b.modified_s) })
+
+  // Removing every unclaimed blob may still not make room, when claimed blobs
+  // and transfers in flight hold the cap. The piece is refused either way, so
+  // the cache stays: the next placement finds it.
+  let reclaimable = list.fold(evictable, 0, fn(sum, file) { sum + file.size })
+  use <- bool.guard(
+    when: used - reclaimable + length > store.limits.total_cap,
+    return: Ok(used),
+  )
 
   list.try_fold(evictable, used, fn(held, file) {
     case held + length > store.limits.total_cap {

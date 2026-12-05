@@ -259,6 +259,33 @@ pub fn eviction_takes_only_unclaimed_blobs_and_only_as_many_as_the_piece_needs_t
   Nil
 }
 
+pub fn a_refusal_that_eviction_cannot_cure_keeps_the_cache_test() {
+  let #(service, store) = keeper("evict-futile", roomy())
+  let cached = bytes(50, 1)
+
+  // One small blob is released, so it is a cache entry.
+  let first = holder(1, "s1")
+  assert placed(service, first, cached, 64) == Stored
+  blob_service.release(service, first.pin, first.binding)
+
+  // Four transfers in flight hold 4000 of the 4096 bytes, and each is a piece
+  // short of its blob, so none of it can be taken back.
+  list.each([2, 3, 4, 5], fn(seed) {
+    let content = bytes(1024, seed)
+    let verdict =
+      blob_service.take(
+        service,
+        holder(seed, "s" <> int.to_string(seed)),
+        piece(content, 0, 1000),
+      )
+    assert verdict == Accepted(held: 1000)
+  })
+
+  // A hundred bytes do not fit even with the cached blob gone, so it stays.
+  assert placed(service, holder(6, "s6"), bytes(100, 9), 128) |> refused
+  assert blob_store.usage(store) == Ok(4050)
+}
+
 pub fn a_held_blob_is_claimed_by_a_status_with_no_bytes_test() {
   let #(service, _store) = keeper("claim", roomy())
   let content = bytes(80, 4)

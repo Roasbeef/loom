@@ -14,7 +14,8 @@
 //// finds the blob already held. The claim lasts until the gateway releases the
 //// binding, when its session attaches again or its scope closes, and claims are
 //// kept in memory only, so a restart forgets them and the orchestrator places
-//// again. A blob nobody claims stays on disk until the store's retention ends.
+//// again. A blob nobody claims stays on disk until the store's retention ends
+//// or a placement needs its room, whichever comes first.
 ////
 //// ## Flow
 ////
