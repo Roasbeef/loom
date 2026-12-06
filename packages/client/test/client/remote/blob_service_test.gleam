@@ -222,6 +222,70 @@ pub fn the_directorys_cap_refuses_and_leaves_no_half_written_file_test() {
   assert blob_store.usage(store) == Ok(4096)
 }
 
+pub fn a_full_directory_of_released_blobs_makes_room_for_the_next_piece_test() {
+  let #(service, store) = keeper("evict", roomy())
+  let one = holder(1, "s1")
+
+  // Four blobs of a kibibyte fill the cap, then their binding ends, so nothing
+  // claims them. They are cache entries, not a reason to refuse a new blob.
+  list.each([1, 2, 3, 4], fn(seed) {
+    assert placed(service, one, bytes(1024, seed), 1024) == Stored
+  })
+  blob_service.release(service, one.pin, one.binding)
+
+  assert placed(service, holder(2, "s2"), bytes(1024, 9), 1024) == Stored
+  assert blob_store.usage(store) == Ok(4096)
+}
+
+pub fn eviction_takes_only_unclaimed_blobs_and_only_as_many_as_the_piece_needs_test() {
+  let #(service, store) = keeper("evict-some", roomy())
+  let live = holder(1, "s1")
+  let ended = holder(2, "s2")
+  let claimed = bytes(1024, 1)
+
+  // One blob stays claimed; three belong to a binding that has ended.
+  assert placed(service, live, claimed, 1024) == Stored
+  list.each([2, 3, 4], fn(seed) {
+    assert placed(service, ended, bytes(1024, seed), 1024) == Stored
+  })
+  blob_service.release(service, ended.pin, ended.binding)
+
+  // Ten bytes need ten bytes of room, so one released blob goes and two stay.
+  assert placed(service, holder(3, "s3"), bytes(10, 9), 64) == Stored
+  assert blob_store.usage(store) == Ok(3 * 1024 + 10)
+  let assert Ok(_path) =
+    blob_service.open(service, "s1", blob_of(claimed).digest)
+    as "the claimed blob was not evicted"
+  Nil
+}
+
+pub fn a_refusal_that_eviction_cannot_cure_keeps_the_cache_test() {
+  let #(service, store) = keeper("evict-futile", roomy())
+  let cached = bytes(50, 1)
+
+  // One small blob is released, so it is a cache entry.
+  let first = holder(1, "s1")
+  assert placed(service, first, cached, 64) == Stored
+  blob_service.release(service, first.pin, first.binding)
+
+  // Four transfers in flight hold 4000 of the 4096 bytes, and each is a piece
+  // short of its blob, so none of it can be taken back.
+  list.each([2, 3, 4, 5], fn(seed) {
+    let content = bytes(1024, seed)
+    let verdict =
+      blob_service.take(
+        service,
+        holder(seed, "s" <> int.to_string(seed)),
+        piece(content, 0, 1000),
+      )
+    assert verdict == Accepted(held: 1000)
+  })
+
+  // A hundred bytes do not fit even with the cached blob gone, so it stays.
+  assert placed(service, holder(6, "s6"), bytes(100, 9), 128) |> refused
+  assert blob_store.usage(store) == Ok(4050)
+}
+
 pub fn a_held_blob_is_claimed_by_a_status_with_no_bytes_test() {
   let #(service, _store) = keeper("claim", roomy())
   let content = bytes(80, 4)

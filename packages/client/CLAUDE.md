@@ -87,7 +87,8 @@ link names the session's current binding (`blob_outbound`). On the executor,
 `workspace_policy.lazy_masks`); a blob request's waiter asks the book
 `HolderOf(pin, binding)` for the session, and the keeper claims blobs per
 binding under `Bounds` (binding and per-orchestrator counts and bytes) and
-`blob_store.Limits` (one blob, the directory). `blob_service.open(session,
+`blob_store.Limits` (one blob, the directory; a piece that would pass the
+directory's cap first evicts unclaimed finished blobs, oldest first, and only if that makes it fit). `blob_service.open(session,
 digest)` is a plane's handle: a claimed blob, hashed again on first open after a
 start. The book retires a binding (and releases its claims) on re-attach and on
 a close the host carried out for the same incarnation (`Closed`). A response
