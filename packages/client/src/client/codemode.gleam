@@ -210,7 +210,7 @@
 //// its own under the socket root (`socket_directory`): `<state root>/run`
 //// under the daemon, masked from every jail, and granted to the one
 //// satellite that connects to it (`reaching_socket`). That directory is
-//// keyed on the same triple and removed at the same time.
+//// keyed on the same triple and removed before the build directory retires.
 //// Derives the capability surface from seams setting and Agency.
 ////
 //// Verifies that the derived prefix contains a valid ERTS installation tree.
@@ -247,6 +247,7 @@ import broker/policy.{type Grant, type SandboxPolicy}
 import broker/token
 import client/host_seam
 import client/install
+import client/internal/build_cleanup
 import client/internal/ffi_os
 import client/jobseam
 import client/jobtools
@@ -2069,14 +2070,10 @@ fn execute_after_vetting(
           ),
         )
 
-      // The whole execution is over: the node is destroyed, the socket and
-      // token are unlinked by the host's own teardown, and nothing but the
-      // outcome outlives it. The seed clone is large and every build makes
-      // a fresh one, so the directory goes too, and the socket directory
-      // with it. The launcher's janitor may still unlink the socket after
-      // this; the unlink of a missing file is a no-op, and no other
-      // execution can have been given this directory.
-      remove_execution_directories(root, sockets)
+      // An approval retry can reuse this execution's coordinates. The
+      // cleanup worker must own a different path before we return the
+      // outcome. Launcher teardown retains its own socket obligations.
+      build_cleanup.retire(config.socket_root, root, sockets)
       codemode_tool.Execution(
         result: translate(execution.outcome),
         enforcement: translate_enforcement(execution.enforcement),

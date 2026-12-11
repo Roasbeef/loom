@@ -197,6 +197,14 @@ pub fn the_builder_installs_the_generated_modules_after_the_clone_test() {
   // there beside it.
   assert simplifile.is_file(root <> "/vendor/cap/src/cap/report.gleam")
     == Ok(True)
+  // The next invocation must see the original seed even after an in-place
+  // write through the private copy, which would corrupt a hard-linked seed.
+  let file = "/vendor/cap/src/cap/report.gleam"
+  assert simplifile.write(root <> file, "// private copy.\n") == Ok(Nil)
+  assert simplifile.read(seed_root <> file) == Ok("// the seed's own\n")
+  assert simplifile.is_file(compile.generated_path(seed_root, alpha_module))
+    != Ok(True)
+
   // And a module the program did not import was never handed over, so
   // nothing wrote it.
   assert simplifile.is_file(compile.generated_path(root, beta_module))

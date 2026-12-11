@@ -85,6 +85,7 @@ import codemode/compile.{
 }
 import codemode/enforcement
 import codemode/identity.{type PhaseIdentity}
+import codemode/internal/ffi_build
 import codemode/seed
 import filepath
 import gleam/bit_array
@@ -181,7 +182,7 @@ fn build(
   root: String,
   generated: List(#(String, String)),
 ) -> Built {
-  case prepare(config, root, generated) {
+  case ffi_build.measure("prepare", fn() { prepare(config, root, generated) }) {
     Error(error) ->
       Built(
         result: Error(error),
@@ -294,22 +295,23 @@ pub fn clone_order(entries: List(String)) -> List(String) {
 /// no dependency is ever recompiled in a build root, and the compiled
 /// bytes the address is taken over are the seed's own.
 fn clone_seed(seed_root: String, root: String) -> Result(Nil, CompileError) {
-  let _cleared =
+  use _ <- result.try(
     simplifile.delete_all([
       root <> "/vendor",
       root <> "/build",
       root <> "/manifest.toml",
       root <> "/" <> beam_directory,
     ])
+    |> file_error("clear previous seed"),
+  )
   use _ <- result.try(copy_tree(seed_root <> "/vendor", root <> "/vendor"))
   use _ <- result.try(copy_file(
     seed_root <> "/manifest.toml",
     root <> "/manifest.toml",
   ))
   use _ <- result.try(clone_build(seed_root <> "/build", root <> "/build"))
-  let _dropped =
-    simplifile.delete(root <> "/build/dev/erlang/" <> compile.package_name)
-  Ok(Nil)
+  simplifile.delete_all([root <> "/build/dev/erlang/" <> compile.package_name])
+  |> file_error("drop placeholder program")
 }
 
 /// Copies the build directory contents in the deterministic clone order.
@@ -386,16 +388,20 @@ fn collect_build(
   events: Subject(broker.CallEvent),
 ) -> Built {
   case
-    tool.collect_observed(
-      events,
-      waiting: config.timeout_ms + settle_margin_ms,
-      observe: config.observe,
-    )
+    ffi_build.measure("compile", fn() {
+      tool.collect_observed(
+        events,
+        waiting: config.timeout_ms + settle_margin_ms,
+        observe: config.observe,
+      )
+    })
   {
     Error(Nil) -> build_unsettled()
     Ok(collected) ->
       Built(
-        result: result.try(settle(collected), fn(_nil) { products(root) }),
+        result: result.try(settle(collected), fn(_nil) {
+          ffi_build.measure("products", fn() { products(root) })
+        }),
         enforcement: enforcement.of_call(collected.outcome),
       )
   }
@@ -608,9 +614,9 @@ fn gather_sqlite(
 
 const sqlite_library = "esqlite3_nif.so"
 
-/// Copies compiled beam files from an ebin directory into the flattened target.
+/// Transfers the private compiler outputs directly into the artifact.
 ///
-/// Copies one package's `ebin` into the flattened directory, returning the
+/// Moves one package's `ebin` into the flattened directory, returning the
 /// names taken so far. A package directory without an `ebin` (Gleam keeps
 /// bookkeeping directories alongside the real ones) contributes nothing.
 fn gather(
@@ -623,17 +629,27 @@ fn gather(
     Error(_) -> Ok(taken)
     Ok(entries) ->
       list.try_fold(entries, taken, fn(acc, name) {
-        // Inspect each entry and copy beam/app files into destination.
+        // Only compiled modules belong on the satellite load path.
         case compiled_module(name) {
           False -> Ok(acc)
           True -> {
-            use _ <- result.try(
-              simplifile.copy_file(
-                at: ebin <> "/" <> name,
-                to: destination <> "/" <> name,
-              )
-              |> file_error("copy " <> name),
+            let source = ebin <> "/" <> name
+            use info <- result.try(
+              simplifile.link_info(source) |> file_error("inspect " <> name),
             )
+
+            // The compiler has exited and no later stage reads this private
+            // cache. Reuse its files, but never move a link into the load path.
+            use _ <- result.try(case simplifile.file_info_type(info) {
+              simplifile.File ->
+                simplifile.rename(source, destination <> "/" <> name)
+                |> file_error("move " <> name)
+              _other ->
+                Error(compile.WorkspaceSetupFailed(
+                  "expected regular module " <> name,
+                ))
+            })
+
             Ok([name, ..acc])
           }
         }
@@ -708,10 +724,15 @@ fn fingerprint(
 
 // --- helpers --------------------------------------------------------------
 
+/// Requests a private copy while keeping the portable path for other hosts.
 fn copy_tree(source: String, destination: String) -> Result(Nil, CompileError) {
-  simplifile.copy_directory(at: source, to: destination)
-  |> file_error("copy " <> source)
-  |> result.replace(Nil)
+  ffi_build.clone_tree(source, destination, fn() {
+    simplifile.copy_directory(at: source, to: destination)
+    |> result.map_error(simplifile.describe_error)
+  })
+  |> result.map_error(fn(reason) {
+    compile.WorkspaceSetupFailed("could not clone " <> source <> ": " <> reason)
+  })
 }
 
 fn copy_file(source: String, destination: String) -> Result(Nil, CompileError) {

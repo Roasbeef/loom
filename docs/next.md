@@ -7,6 +7,14 @@ on November 29 against `8434e7522`. The session hot-path section was re-baseline
 against source `3e28c16f4`. Other sections retain their upstream baselines;
 this scoped update does not revalidate their hosted CI or live status.
 
+## Concurrent Code Mode searches
+
+The [fixed replay](review/codemode-concurrent-replay.md) runs three real
+jailed searches together and measures both publication and cleanup.
+On December 11, median tool latency fell from 1428.5 to 902 ms on macOS.
+The next live investigation should capture phase timings during a slow
+window to identify why filesystem latency spiked.
+
 ## Checkpoint threshold hook
 
 The [fixed replay](review/checkpoint-threshold-replay-2026-11-23.md) moves the
