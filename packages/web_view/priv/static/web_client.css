@@ -79,7 +79,7 @@
    input 279aa19a31ed9e52c05da21f1365aac3076c6dcab075323fba44820c3de4fdaf  packages/web_view/src/web_view/folder_browse.gleam
    input 02bac196bc5131f605c53afb879ecd9f035ae12cb6835944f94f684198ac8759  packages/web_view/src/web_view/get_started.gleam
    input 777f62e6196e124c729e6beeb69f725ff04bc2857d635b9d6ba7bf4687563636  packages/web_view/src/web_view/grants.gleam
-   input 7d265ab8ba2a03a37096c6388012a912abfa8022bd6866dcc2e407b86bc6b7d6  packages/web_view/src/web_view/home.gleam
+   input 8289517112fe16933a7670aebe87420b0f6d95f0e7c458a544dc5a2bbfc6dffd  packages/web_view/src/web_view/home.gleam
    input 4d9b80a99c6bfbc7b8dd091cf90a6b1dbb4d14c6ce2ab9681f9c67214a085301  packages/web_view/src/web_view/image.gleam
    input 203539cd9d172823f5d42117ab6bccccfc88be4c712f2b52f52f243e4a5271b4  packages/web_view/src/web_view/inbox_rule.gleam
    input 6a1b3f130ace5a44c100d5927daaee40483b19bf5d94a7d4916816aec129e2a3  packages/web_view/src/web_view/insights_feed.gleam
@@ -178,7 +178,7 @@
    input dd80296fc3cc1b6d96168ceba18bab62285e4c178b1407254929c152ed510959  packages/web_view/src/web_view/view/project_page.gleam
    input 8817a04772660b13085984641354d83b379d30e00bbed96b8cfe47d31d28c6c3  packages/web_view/src/web_view/view/projects.gleam
    input bd57e6866537404151bb3dc1bc9f275d28008394df93c20509021207b6549b06  packages/web_view/src/web_view/view/proposals.gleam
-   input 9dd166d6605e0101a796bfaf00077c7edf59328e8357b1f4e2264d8b49558cc5  packages/web_view/src/web_view/view/queue_input.gleam
+   input 6dec4ebd97fdba970d1d8c5f17de6a670cc1fe55189ffc09eec98679a95e6ac9  packages/web_view/src/web_view/view/queue_input.gleam
    input d71394e95200cd62b8c9babf24cf1ec404f42b132ab82c4641d53aea156f58ff  packages/web_view/src/web_view/view/relayed_session.gleam
    input 9ddcc9a254a34e21ab2400efca161ac5c0ad8554cf6f709727bbb0340fe12b59  packages/web_view/src/web_view/view/remembered.gleam
    input 4d24768476966da3a9e3abfaf7a2e7e6b5d3ee036e47958be9fe446f6d381381  packages/web_view/src/web_view/view/rename.gleam
