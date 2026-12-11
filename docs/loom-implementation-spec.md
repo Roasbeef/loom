@@ -273,6 +273,11 @@ pub fn resolve(gw, role: Role) -> Result(ResolvedModel, MissingIdentity)
 the provider thinking vocabulary with `xhigh` and `max`. Responses preserves
 these levels; other adapters map them to their existing high setting.
 
+[Protocol 136](../protocol-change/136-persistent-effort.md) adds `persistent`
+to the strand and provider thinking levels. On Astra, Responses sends
+`disabled` for that setting. The runtime may place one follow-up at the
+existing run-end boundary.
+
 [Protocol 103](../protocol-change/103-bounded-responses-recovery.md) adds
 a typed bounded-recovery classification for a Responses item whose streamed
 part lacks its closing witness. The runtime carries its three-attempt ceiling

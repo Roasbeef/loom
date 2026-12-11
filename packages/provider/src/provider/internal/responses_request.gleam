@@ -130,10 +130,25 @@ fn encode_body(
   access: option.Option(model.CyberAccessProgram),
   tier: option.Option(model.ResponsesServiceTier),
 ) -> String {
-  // Encode system instructions if present.
-  let system = case request.system {
-    None -> []
-    Some(text) -> [#("instructions", json.String(text))]
+  // A role can fail over to a different model. Check the actual target
+  // before adding either the instructions or the wire effort.
+  let api = case mode {
+    PublicApi -> "openai-responses"
+    Subscription -> "codex-subscription"
+  }
+
+  let persistent =
+    resolved.thinking == model.ThinkingPersistent
+    && model.supports_persistent(resolved.model_id, api)
+
+  // Keep the policy out of stored history so switching effort removes it.
+  let system = case persistent, request.system {
+    False, None -> []
+    False, Some(text) -> [#("instructions", json.String(text))]
+    True, None -> [#("instructions", json.String(persistent_policy))]
+    True, Some(text) -> [
+      #("instructions", json.String(text <> "\n\n" <> persistent_policy)),
+    ]
   }
 
   // Map model thinking configuration into reasoning effort parameters.
@@ -144,6 +159,12 @@ fn encode_body(
     model.ThinkingHigh -> reasoning("high")
     model.ThinkingXHigh -> reasoning("xhigh")
     model.ThinkingMax -> reasoning("max")
+
+    model.ThinkingPersistent ->
+      case persistent {
+        True -> reasoning("disabled")
+        False -> []
+      }
   }
 
   // Resolve token limits and output mode options.
@@ -285,6 +306,9 @@ fn reasoning(effort: String) -> List(#(String, JsonValue)) {
     ),
   ]
 }
+
+const persistent_policy =
+  "<persistent_mode>After a final answer, a follow-up check is not a new user request. Verify only unfinished work directly within the original authorization. Do not schedule further wakes, repeat an answer or ask again. If nothing changed, finish quietly.</persistent_mode>"
 
 /// Encodes an agent conversation message into Responses input items.
 fn encode_message(

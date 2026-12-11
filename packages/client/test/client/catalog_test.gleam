@@ -350,6 +350,33 @@ pub fn responses_defaults_and_trailing_slashes_test() {
   assert custom_entry.base_url == "https://responses.test/v1"
 }
 
+pub fn persistent_thinking_is_limited_to_supported_responses_models_test() {
+  let response =
+    responses_catalogue(
+      "auth = \"api-key\"\napi_key_env = \"KEY\"\nthinking = \"persistent\"",
+    )
+    |> string.replace("model_id = \"m-1\"", "model_id = \"gpt-6.3-astra\"")
+  let assert Ok(responses) = catalog.parse(response)
+  let assert Ok(response_entry) = catalog.find(responses, "one")
+  assert response_entry.thinking == model.ThinkingPersistent
+
+  let subscription =
+    subscription_catalogue(
+      "auth = \"codex\"\nprofile = \"default\"\nthinking = \"persistent\"",
+    )
+    |> string.replace("model_id = \"m-1\"", "model_id = \"gpt-6.3-astra\"")
+  let assert Ok(codex) = catalog.parse(subscription)
+  let assert Ok(codex_entry) = catalog.find(codex, "one")
+  assert codex_entry.thinking == model.ThinkingPersistent
+
+  let unsupported =
+    responses_catalogue(
+      "auth = \"api-key\"\napi_key_env = \"KEY\"\nthinking = \"persistent\"",
+    )
+  let assert Error(reason) = catalog.parse(unsupported)
+  assert string.contains(reason, "requires a supported Responses model")
+}
+
 pub fn responses_auth_configuration_is_closed_test() {
   list.each(
     [

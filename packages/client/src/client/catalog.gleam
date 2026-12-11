@@ -888,7 +888,7 @@ fn parse_model(name: String, value: tom.Toml) -> Result(CatalogModel, String) {
   // Decide how optional_string(fields, place, "thinking") affects parse_model before continuing catalogue parsing.
   use thinking <- result.try(case optional_string(fields, place, "thinking") {
     // Parse model thinking level configuration.
-    Ok(Ok(level)) -> parse_thinking(place, level)
+    Ok(Ok(level)) -> parse_thinking(place, level, model_id, dialect)
     Ok(Error(Nil)) -> Ok(model.ThinkingOff)
     Error(message) -> Error(message)
   })
@@ -1326,6 +1326,8 @@ fn strip_trailing_slash(url: String) -> String {
 fn parse_thinking(
   place: String,
   level: String,
+  model_id: String,
+  dialect: Dialect,
 ) -> Result(model.ThinkingLevel, String) {
   case level {
     "off" | "unsupported" -> Ok(model.ThinkingOff)
@@ -1334,10 +1336,19 @@ fn parse_thinking(
     "high" -> Ok(model.ThinkingHigh)
     "xhigh" -> Ok(model.ThinkingXHigh)
     "max" -> Ok(model.ThinkingMax)
+    "persistent" ->
+      case model.supports_persistent(model_id, dialect_to_string(dialect)) {
+        True -> Ok(model.ThinkingPersistent)
+        False ->
+          Error(
+            place
+            <> ".thinking = persistent requires a supported Responses model",
+          )
+      }
     other ->
       Error(
         place
-        <> ".thinking must be off, low, medium, high, xhigh, max, or unsupported, got \""
+        <> ".thinking must be off, low, medium, high, xhigh, max, persistent, or unsupported, got \""
         <> other
         <> "\"",
       )
