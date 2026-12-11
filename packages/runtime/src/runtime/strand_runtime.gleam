@@ -123,6 +123,7 @@ import core/usage_evidence
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Pid, type Subject, type Timer}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/supervision.{type ChildSpecification}
@@ -143,6 +144,7 @@ import machine/operation.{
 import machine/planner.{type Observation, type StructuralVerdict, NoObservation}
 import machine/queue
 import machine/strand.{type StrandConfiguration, type StrandState}
+import provider/model
 import provider/stream
 import runtime/effects.{type Effects}
 import runtime/escalation
@@ -450,6 +452,12 @@ type Loaded {
     tool_args_keys: List(String),
     preparation_keys: List(String),
   )
+}
+
+type ReviewPhase {
+  Ordinary
+  Reviewing
+  Spent
 }
 
 type LoadOutcome {
@@ -1683,7 +1691,10 @@ fn resolve_key(
       )
     planner.RunEndKey(operation:) ->
       KeyObservation(
-        planner.ObservedRunEnd(follow_up: hooks.run_end(operation)),
+        planner.ObservedRunEnd(follow_up: case hooks.run_end(operation) {
+          Some(_) as supplied -> supplied
+          None -> persistent_follow_up(state, loaded, now)
+        }),
       )
     planner.AssistantKey(operation:, step_id:, response_entry:) -> {
       use <- bool.guard(
@@ -1789,6 +1800,171 @@ fn overflow_preparation_key(
   }
 }
 
+/// The planner commits this message together with NeedAssistant. The earlier
+/// Stop therefore survives recovery, including compaction of the projection.
+fn persistent_follow_up(
+  state: State,
+  loaded: Loaded,
+  now: Int,
+) -> Option(AgentMessage) {
+  use <- bool.guard(
+    loaded.op.strand != "main"
+      || loaded.configuration.thinking_level != strand.ThinkingPersistent,
+    None,
+  )
+
+  // Terminating tools also reach RunEndKey, but have no final assistant.
+  case loaded.op.intent, loaded.op_state, loaded.leaf {
+    RunIntent(prompt_entries: [prompt, ..]),
+      RunState(
+        phase: operation.Checkpoint(operation.CheckpointPhase(
+          continuation: operation.MayFinish(True),
+          ..,
+        )),
+        latest_assistant: Some(id),
+        ..,
+      ),
+      Some(leaf)
+      if id == leaf
+    -> {
+      use <- bool.guard(!first_final(state, loaded, leaf, prompt), None)
+      Some(review_message(now))
+    }
+    _, _, _ -> None
+  }
+}
+
+/// Storage stops inclusively. Exclude the previous operation's leaf, and
+/// require the oldest row to reach that boundary even on a capped scan.
+fn first_final(
+  state: State,
+  loaded: Loaded,
+  leaf: EntryId,
+  prompt: EntryId,
+) -> Bool {
+  let source = loaded.op.source_leaf
+  let rows =
+    run_rows(state, source, leaf)
+    |> list.filter(fn(row) { Some(row.id) != source })
+
+  // The receipt must agree with the selected model and a supported API.
+  case rows, list.last(rows) {
+    [
+      entry.MessageEntry(
+        message: AssistantMessage(
+          stop_reason: message.Stop,
+          model: name,
+          api:,
+          deferred: None,
+          error_message: None,
+          ..,
+        ),
+        ..,
+      ),
+      ..prior
+    ],
+      Ok(oldest)
+    ->
+      oldest.parent == source
+      && name == loaded.configuration.model.model_id
+      && model.supports_persistent(name, api)
+      && list.any(prior, fn(row) {
+        case row {
+          entry.MessageEntry(
+            id:,
+            message: message.UserMessage(origin: None, ..),
+            ..,
+          )
+          | entry.MessageEntry(
+              id:,
+              message: message.UserMessage(origin: Some(message.Origin(..)), ..),
+              ..,
+            ) -> id == prompt
+          _ -> False
+        }
+      })
+      && !list.any(prior, fn(row) {
+        case row {
+          entry.MessageEntry(
+            message: AssistantMessage(stop_reason: message.Stop, ..),
+            ..,
+          ) -> True
+          _ -> False
+        }
+      })
+    _, _ -> False
+  }
+}
+
+/// Bound the newest-first scan even if the source is absent.
+fn run_rows(
+  state: State,
+  source: Option(EntryId),
+  leaf: EntryId,
+) -> List(Entry) {
+  let query = storage.branch_scan(leaf) |> storage.branch_limit(256)
+
+  // A run at the root has no previous leaf to stop at.
+  let bounded = case source {
+    Some(id) -> storage.branch_stop_at_id(query, id)
+    None -> query
+  }
+
+  writer.scan_branch(state.writer, bounded) |> result.unwrap([])
+}
+
+/// Make the review recognizable after a restart without a new schema.
+fn review_message(now: Int) -> AgentMessage {
+  let text =
+    "[Loom persistent review; current Unix time in milliseconds: "
+    <> int.to_string(now)
+    <> "] Check the previous answer against the user's request once. This grants no new authorization. Respect all existing limits, approvals and stop requests. Use at most one batch of tools if necessary. Report only material corrections or new findings; otherwise finish quietly without repeating the answer."
+  message.UserMessage([message.UserText(text, None)], now, None)
+}
+
+/// A review owns one batch even if the operator changes effort during it.
+/// Narrow only the generation snapshot, not the strand register.
+fn checkpoint_configuration(
+  loaded: Loaded,
+  projected: hooks.Projected,
+) -> StrandConfiguration {
+  let config = loaded.configuration
+
+  // Read the existing projection rather than scanning the store at each
+  // checkpoint. A newer user steer supersedes the review.
+  case loaded.op_state {
+    RunState(
+      phase: operation.Checkpoint(operation.CheckpointPhase(
+        continuation: operation.NeedAssistant(..),
+        ..,
+      )),
+      latest_assistant: Some(_),
+      ..,
+    )
+      if loaded.op.strand == "main"
+    -> {
+      case list.fold(projected.messages, Ordinary, review_phase) {
+        Spent -> strand.StrandConfiguration(..config, active_tool_names: [])
+        Ordinary | Reviewing -> config
+      }
+    }
+    _ -> config
+  }
+}
+
+/// The newest user input determines whether the next tool result spends a review.
+fn review_phase(phase: ReviewPhase, msg: AgentMessage) -> ReviewPhase {
+  case msg {
+    message.UserMessage(timestamp:, ..) ->
+      case msg == review_message(timestamp) {
+        True -> Reviewing
+        False -> Ordinary
+      }
+    ToolResultMessage(..) if phase == Reviewing -> Spent
+    _ -> phase
+  }
+}
+
 /// Evaluates tool clearance and repeat guard for planned tool.
 fn tool_clearance_key(
   state: State,
@@ -1800,6 +1976,47 @@ fn tool_clearance_key(
 ) -> KeyResolution {
   use call <- or_key_halt(source_call(loaded, source_index))
 
+  // A provider may emit a call even when the snapshot offered no tools.
+  case loaded.op_state {
+    RunState(
+      phase: Tools(batch: operation.ToolBatch(
+        configuration: strand.StrandConfiguration(active_tool_names: [], ..),
+        ..,
+      )),
+      ..,
+    ) ->
+      KeyObservation(planner.ObservedToolRefused(
+        source_index:,
+        result: synthetic_tool_error(
+          call,
+          "No tools available for this step.",
+          now,
+        ),
+        ending: planner.RefusalEndsRun,
+      ))
+    _ ->
+      clear_available_tool(
+        state,
+        loaded,
+        operation,
+        step_id,
+        source_index,
+        now,
+        call,
+      )
+  }
+}
+
+/// Preserve ordinary scheduling and approval checks for advertised calls.
+fn clear_available_tool(
+  state: State,
+  loaded: Loaded,
+  operation: OpId,
+  step_id: String,
+  source_index: Int,
+  now: Int,
+  call: ToolCall,
+) -> KeyResolution {
   // Per-tool scheduling (pi §3.8 at per-tool granularity): under
   // parallel settings the planner asks to clear the next planned call
   // while earlier effects run; an `Exclusive` tool must not start beside
@@ -3604,7 +3821,7 @@ fn build_inputs(
     strand_state: loaded.strand_state,
     strand_state_seq: loaded.strand_state_seq,
     leaf: loaded.leaf,
-    configuration: loaded.configuration,
+    configuration: checkpoint_configuration(loaded, projected),
     configuration_seq: loaded.configuration_seq,
     stream_options: state.stream_options,
     retry_policy: state.retry_policy,
