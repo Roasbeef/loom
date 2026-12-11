@@ -826,67 +826,80 @@ Related documents:
 
 ## Persistent effort
 
-**Persistent mode gives Astra one chance to check its work after it answers.**
-The setting stays on the strand until you change it. The work itself ends
-with the run. Loom doesn't start a background worker or schedule another check.
+**Persistent mode gives Astra time to finish one request.** Instead of
+choosing how hard to reason on each step, you give it a result to establish.
+Astra can test an approach, inspect the result, wait for a job, and try a
+different approach without asking you to send another prompt. It can also
+finish immediately. A normal final answer ends the run.
 
-Suppose you ask Loom to open a pull request and report the test results.
-Astra sends the link while a test is still running. During the check, it
-can read the result and tell you that the test failed. If the test is still
-running, Loom won't keep polling. Permission to open the PR doesn't imply
-permission to merge it.
-
-### Choose the behavior you need
-
-| If you want… | Use | What ends the work |
-| --- | --- | --- |
-| More reasoning before the answer | `/effort high` or `/effort max` | The normal answer ends the turn. |
-| One immediate check for unfinished work | `/effort persistent` | The check ends, with at most one batch of tool calls. |
-| Repeated attempts to get a branch green | `/goal --budget 400000 get the branch green` | An advisor judges completion across runs, subject to the goal's budget and progress limits. |
-
-A [session goal](goals.md) and an effort setting are separate. Turning on
-persistent effort neither creates a goal nor assigns an advisor. If you need
-a check at a particular time, use a [schedule](automation.md) instead.
-
-### Enable it and switch back
-
-Select `gpt-6.3-astra` on `codex-subscription` or `openai-responses`. In the
-terminal, send the command first, then your request:
+For example, select `gpt-6.3-astra`, set the effort, then send your request:
 
 ```text
 /effort persistent
-Open a PR for this branch and report the test results.
+Watch this PR until its checks finish. If a test fails, reproduce it and
+prepare a local fix. Stop before pushing. Report the result or a blocker.
 ```
 
-Use `/effort medium` to return to fixed effort before switching to a model
-that doesn't support persistent mode. To make it the default for new strands,
-set `thinking = "persistent"` in the existing Astra entry in `loom.toml`.
-Changing the catalogue default doesn't replace a saved strand's effort.
+Astra can read the pending checks, sleep, and check again. It can use the
+failure log to choose a local test, run it and verify a fix. Waiting doesn't
+grant permission to push. If a check is still pending when the model gives a
+final answer, Loom doesn't silently restart it. Use a [schedule](automation.md)
+if you need a separate wake after the run ends.
 
-### What the extra check does
+### Which control should I use?
 
-After the first normal answer on `main`, Loom adds a timestamped review
-message to the same conversation. You may see `[Loom persistent review;`
-in the transcript. This message comes from Loom, not a person. It asks
-Astra to report only new findings or corrections. Silence is an instruction
-to the model, not a filter on its output.
+| Purpose | Control | Who decides to continue? |
+| --- | --- | --- |
+| Reason more deeply on a difficult step | `/effort high` or `/effort max` | The model uses a fixed effort on each request. |
+| Iterate and wait within one run | `/effort persistent` | Astra can request tools or another step before answering. |
+| Pursue an objective across runs | `/goal --budget 400000 get the branch green` | An advisor reviews the evidence and can ask for another run. |
 
-If Astra asks for tools, the usual approval and cancellation rules apply.
-One batch can contain several calls. Loom sends their results back for a
-closing answer without offering another batch. That means one extra model
-request for the check, or two if it uses tools, before retries. Both count
-toward usage even if there's nothing new to report. The limit applies only
-to the review, not to the work before the first answer.
+Persistent effort doesn't create a [goal](goals.md), reset its accounting,
+or give the primary permission to declare the goal complete. The effort
+setting persists on the strand. Use `/effort medium` to switch back before
+selecting an unsupported model. Set `thinking = "persistent"` on an Astra
+catalogue entry to seed new strands. Existing strands retain their settings.
 
-Loom skips the automatic check on subagents, after an abort or a tool that
-ends the run, and when a run-end hook supplies its own follow-up. It also
-skips the check if it can't verify the first answer against the start of the
-run within 256 stored entries. Compaction doesn't reset the allowance.
+### What happens overnight?
 
-### Why a trace says `disabled`
+On **Codex subscription**, the main strand gets a 24-hour planning window.
+If it starts at 09:00 Monday, the initial deadline is 09:00 Tuesday. If the
+next request after twelve hours arrives at 21:15 Monday, the new deadline
+is 21:15 Tuesday. Renewal happens on a request, not on a timer. Work can
+therefore span multiple days. The window is guidance, not a spending cap
+or a promise to stay busy.
 
-Loom stores `persistent` locally. Like [Codex](https://github.com/openai/codex/blob/af624ee136ac4320981eed98df146bd1242ed202/codex-rs/protocol/src/openai_models/reasoning_effort.rs),
-it sends `reasoning.effort = "disabled"` on supported Responses requests
-instead of a fixed effort. `/effort off` omits that field. See
-[Protocol 136](../../protocol-change/136-persistent-effort.md) for the
-storage format and downgrade constraints.
+The local tools are `clock_curr_time` and `clock_sleep`. Sleep takes a whole
+number of milliseconds from 1 through 43,200,000 (12 hours) as `duration_ms`.
+It must be the only tool call in that response. Loom parks the operation
+without holding a shell process. Steering can wake it early and cancellation
+stops it. The staged result records the start time, so recovery waits only
+for the remaining interval. The planning window is separate: on a strand
+restart Loom reconstructs it from the operation start and current time.
+Allow both tools in `active_tools` if an older saved strand or an explicit
+allowlist omits them. Loom doesn't widen saved permissions.
+
+On **public OpenAI Responses**, Loom requests the hosted clock and the
+[API's 24-hour deadline](https://developers.openai.com/api/docs/guides/persistent-reasoning).
+Don't assume the subscription's rolling renewal applies to the public API.
+The two protocols differ even though the local setting is the same.
+
+### Limit cost and duration
+
+Waiting locally doesn't consume inference tokens. Each new request can,
+including reprocessed context. For example, to limit a run to six hours
+or stop starting new work after 400,000 reported tokens, put this in
+`loom.toml`:
+
+```toml
+[persistent]
+max_seconds = 21600
+max_tokens = 400000
+```
+
+Both limits are optional and unset by default. Token accounting follows
+provider reports, so the last response can cross the threshold. Neither
+setting extends an individual HTTP attempt. The default request timeout is
+10 minutes. If a single hosted request needs more time, review the global
+`[retry].request_timeout_ms` setting in the [configuration guide](../configuration.md).
+For wire details and compatibility see [Protocol 136](../../protocol-change/136-persistent-effort.md).

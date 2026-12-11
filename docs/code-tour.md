@@ -227,7 +227,7 @@ the session's one writer.
 
 ## 4. The first commit
 
-`api.prompt` is two lines (`runtime/api.gleam:527`): accept quietly, then
+`api.prompt` is two lines (`runtime/api.gleam:536`): accept quietly, then
 ring the doorbell. The work is in `accept_quietly`
 (`runtime/api.gleam:427`), and its shape is the shape of every admission
 in the system.
@@ -332,7 +332,7 @@ those large payloads again. A changed frontier, a doorbell, an effect event or
 a restart takes the full load. The remembered frontier contains only identities
 and sequences, and every restart reconstructs it from durable state.
 
-`plan` (`runtime/strand_runtime.gleam:1326`) then calls the one frozen
+`plan` (`runtime/strand_runtime.gleam:1334`) then calls the one frozen
 entry point:
 
 ```gleam
@@ -501,7 +501,7 @@ to rerun.
 
 ## 8. The request
 
-`start_effect` (`runtime/strand_runtime.gleam:2349`) projects the context
+`start_effect` (`runtime/strand_runtime.gleam:2239`) projects the context
 and hands a `RequestSpec` to the injected provider surface. The
 projection is a branch scan from the leaf that stops at the first
 compaction entry, run through `session.project_scan`
@@ -600,7 +600,7 @@ compaction on its way out; ask about tool use before a genuine length
 stop and a truncated response executes calls cut in half.
 
 Then one transaction, in pi's normative order
-(`settle_writes`, `machine/planner.gleam:1546`):
+(`settle_writes`, `machine/planner.gleam:1559`):
 
 ```gleam
   [
@@ -732,7 +732,7 @@ clearance proceeds under the base policy; a crash after consumption
 spends the approval without an execution. Both directions fail safe: one
 approval is worth at most one widened execution of exactly the call a
 human approved. What the clearance won then travels onto the dispatch it
-authorized — `take_cleared` (`runtime/strand_runtime.gleam:2623`) hands
+authorized — `take_cleared` (`runtime/strand_runtime.gleam:2304`) hands
 `ToolRun.grants` only the carry keyed to this call's own step and source
 index — and `client/wiring.tool_context` decodes it there onto
 `Ctx.grants` (`run_grants`, `client/wiring.gleam:1794`). That is the
@@ -1202,7 +1202,7 @@ beside the prose report rather than as a sentence the parent would have to
 parse. That is what makes deterministic orchestration over children
 something other than a script that regexes prose.
 
-`api.create_strand` (`runtime/api.gleam:1704`) then seeds the child's
+`api.create_strand` (`runtime/api.gleam:1710`) then seeds the child's
 three registers — its own model identity, its own leaf (a cursor into the
 shared tree), its own strand state — starts its driver through the
 factory, and accepts the task brief as its first run. Because the
@@ -1213,10 +1213,10 @@ between the seed commit and the brief commit leaves a strand nothing else
 could finish.
 
 Collecting the result is a store read, not a message.
-`await_strand_result` (`runtime/api.gleam:2341`) keys on the *operation*,
+`await_strand_result` (`runtime/api.gleam:2347`) keys on the *operation*,
 reading the reserved `operation-result/{op}` cell the child's terminal
 transaction wrote atomically beside the latest-wins `strand.last_result`
-register (`build.set_last_result`, `machine/planner.gleam:3973`). Keying
+register (`build.set_last_result`, `machine/planner.gleam:4089`). Keying
 on the strand register alone had a hole: a child that starts a second
 run overwrites it, and a parent still waiting on the first run's result
 would read the second's.
@@ -1239,7 +1239,7 @@ corner would buy.
 
 Not every second strand is a child. If the catalogue routes an `advisor`
 role, `serve` seeds one more strand at boot — through
-`create_idle_strand` (`runtime/api.gleam:1779`) rather than through the
+`create_idle_strand` (`runtime/api.gleam:1785`) rather than through the
 Agency, so it gets no lineage cell and so is addressable by nobody,
 lists nobody, and is reaped by nobody. At each end of a run on `main` a
 wrapped `run_end` slot casts to `client/advisor`'s actor, which scans
