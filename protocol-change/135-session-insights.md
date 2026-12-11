@@ -2367,3 +2367,25 @@ cards return when the owner turns insights on.
   margin covers both reads of the session, before the request and after it. A
   session slow to read can lose a wake whose request was already answered,
   which is then a failure on the ladder and is sent again.
+
+### Addendum, 2026-12-11: a press the catalogue could not complete
+
+**Status**: recorded after the build, with no change to the accepted text above.
+
+**The problem.** `insights.caught_up` lists five skip reasons: `stale_view`,
+`no_brief`, `no_change`, `unknown` and `bad_value`. A press can also fail
+because the catalogue's own write did not complete, for example when a storage
+call fails or times out. None of the five says that. The press was valid and
+the view was current, so `stale_view`, `no_brief` and `no_change` would be false.
+`bad_value` says the reader sent a value the table refuses, and `unknown` says
+the daemon does not know the session, and a storage failure is neither.
+
+**The decision.** A press that the catalogue could not complete is in `skipped`
+with the reason `unavailable`. It is the word the same daemon gives a read that
+the catalogue could not answer, and it carries no `field` member. The session
+is held and nothing was stored, so an app treats it as a failure of that press
+and may press again; it does not draw "caught up". Every other reason keeps the
+meaning given above.
+
+**What it costs.** An app that reads the reasons as a closed set of five has to
+accept a sixth. `docs/client-protocol.md` lists all six.

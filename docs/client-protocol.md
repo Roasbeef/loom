@@ -2360,7 +2360,10 @@ row with status `not_read`, an empty `view` and no card. A copy with no view (as
 for `off`, `failed` and `too_large`) has its status and no card, and a view that
 cannot be read has status `failed`, no card and no `mark_to`. `refs` is empty,
 because a copy holds no references. `my_mark` is the reader's own mark of the
-copy's generation.
+copy's generation. A row has `mark_reset: "rewind"` when the reader has a stored
+mark of the copy's generation but of another lineage, and no such member
+otherwise; the mark does not apply, so `mark` is null and the cards are
+`unmarked`.
 
 **`insights.mark` and `insights.caught_up`.** Any reader, own marks only. They
 write, so the daemon must be accepting mutations, and they are not counted
@@ -2369,8 +2372,11 @@ session the credential does not hold is `not_found`, a `view` whose generation,
 lineage or nonce is not the copy's is `stale_view`, and a mark other than
 `clear` needs the card in that view (`not_found`). `insights.caught_up` answers
 `{"caught_up":{"stored":[...],"skipped":[...]}}` as Protocol 135 says. A session
-the credential does not hold is in neither list. A press the catalogue could not
-complete is skipped with reason `unavailable`.
+the credential does not hold is in neither list. The skip reasons are
+`stale_view`, `no_brief`, `no_change`, `unknown`, `bad_value` and `unavailable`.
+`unavailable` is a press the catalogue could not complete, such as a failed
+storage write: nothing was stored and the press may be made again (Protocol 135,
+addendum of 2026-12-11).
 
 **`insights.switch`.** The owner turns a running session's insights on or off.
 It is checked decode, epoch, flag, authority, then work. `off` is served with

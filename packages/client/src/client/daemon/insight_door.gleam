@@ -836,9 +836,10 @@ fn entry_of(
     insights.Skipped(reason:) ->
       Error(json.Object([named, ..skip_members(reason)]))
 
-    // The catalogue could not complete this one press. Protocol 135 names no
-    // reason for it, so it is skipped under the code for a read the catalogue
-    // could not answer, and an app treats it as a failure.
+    // The catalogue could not complete this one press. The addendum of
+    // 2026-12-11 to protocol 135 records `unavailable` for it, because a
+    // storage failure is not a value the reader sent, and an app treats it as a
+    // failure.
     insights.PressFailed(_) ->
       Error(json.Object([named, #("reason", json.String("unavailable"))]))
   }
