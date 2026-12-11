@@ -357,14 +357,18 @@ pub fn with_the_flag_off_the_reads_answer_unavailable_in_135s_order_test() {
     let stale = heads(socket, 3, [seen], "previous-epoch")
     assert body(stale, "code") == json.String("stale_epoch")
 
-    // The owner commands of 135 that this daemon does not serve yet are
-    // unknown commands, whatever the flag says.
+    // The owner command of 135 that this daemon does not serve yet is an
+    // unknown command, whatever the flag says. `insights.switch` is served.
     let nothing = unknown(socket, ready.epoch)
-    list.each(["insights.switch", "insights.delete"], fn(name) {
-      let reply =
-        send(socket, 4, name, request([], ready.epoch, []), within_ms: 1000)
-      assert field(reply, "body") == nothing
-    })
+    let reply =
+      send(
+        socket,
+        4,
+        "insights.delete",
+        request([], ready.epoch, []),
+        within_ms: 1000,
+      )
+    assert field(reply, "body") == nothing
     let _ = ffi_ws.tcp_close(socket)
     Nil
   })
@@ -378,15 +382,11 @@ pub fn with_the_flag_on_the_unserved_commands_stay_unknown_test() {
     let nothing = unknown(socket, ready.epoch)
     assert body_of_code(nothing) == json.String("bad_request")
 
-    // Source, switch, delete and budget are answered exactly as a command
-    // nobody has heard of: valid bodies and bodies that are not valid alike.
+    // Source, delete and budget are answered exactly as a command nobody has
+    // heard of: valid bodies and bodies that are not valid alike. The switch is
+    // served, so it is not among them.
     list.each(
-      [
-        "insights.source",
-        "insights.switch",
-        "insights.delete",
-        "insights.budget",
-      ],
+      ["insights.source", "insights.delete", "insights.budget"],
       fn(name) {
         let valid =
           send(

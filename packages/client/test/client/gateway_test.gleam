@@ -5841,6 +5841,10 @@ fn queue_messages(harness: Harness) -> List(message.AgentMessage) {
 }
 
 /// Editing preserves original content custody and FIFO identity across reconnect.
+/// The prompt has one text block between two images, since a prompt of two text
+/// blocks is locked (protocol-change/135, section 10a, and
+/// `queued_input_lock_refuses_blocks_and_ask_answers_test` below); the edit replaces
+/// that block where it stands.
 ///
 /// ## Examples
 ///
@@ -5858,9 +5862,8 @@ pub fn queued_input_edit_preserves_images_identity_and_revision_test() {
   let first_image = message.UserImage("AQID", "image/png")
   let second_image = message.UserImage("BAUG", "image/jpeg")
   let original = [
-    message.UserText("before", Some("old-signature")),
     first_image,
-    message.UserText("second", None),
+    message.UserText("before", Some("old-signature")),
     second_image,
   ]
   assert_queue_outcome(queued_request(
@@ -5886,7 +5889,7 @@ pub fn queued_input_edit_preserves_images_identity_and_revision_test() {
   assert queue_field(image_row, "revision") == json.Int(0)
   assert queue_field(image_row, "editable") == json.Bool(True)
   let original_board = queued_board(alice, 1012, image_id)
-  assert queue_field(original_board, "text") == json.String("before\nsecond")
+  assert queue_field(original_board, "text") == json.String("before")
   assert queue_field(original_board, "attachment_count") == json.Int(2)
 
   // A renamed reconnect is still the original principal. Its edit cannot
@@ -5942,7 +5945,7 @@ pub fn queued_input_edit_preserves_images_identity_and_revision_test() {
   ] = messages
     as "all admitted rows retain their original user-message shape"
   assert content
-    == [message.UserText(replacement, None), first_image, second_image]
+    == [first_image, message.UserText(replacement, None), second_image]
   assert origin == Some(message.Origin("alice", "Alice"))
   let #(original_time, _) = clock.read(harness.runtime.effects.clock)
   assert timestamp == original_time
