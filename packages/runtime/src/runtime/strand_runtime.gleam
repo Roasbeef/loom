@@ -1995,15 +1995,23 @@ fn tool_clearance_key(
 ) -> KeyResolution {
   use call <- or_key_halt(source_call(loaded, source_index))
 
-  // A provider may emit a call even when the snapshot offered no tools.
+  // An empty tool list alone doesn't identify a review. Ordinary routes
+  // such as vision still rely on the normal clearance path.
   case loaded.op_state {
     RunState(
       phase: Tools(batch: operation.ToolBatch(
-        configuration: strand.StrandConfiguration(active_tool_names: [], ..),
+        configuration: strand.StrandConfiguration(
+          active_tool_names: [],
+          thinking_level: effort,
+          ..,
+        ),
         ..,
       )),
       ..,
-    ) ->
+    )
+      if effort == strand.ThinkingPersistent
+      || loaded.configuration.active_tool_names != []
+    ->
       KeyObservation(planner.ObservedToolRefused(
         source_index:,
         result: synthetic_tool_error(
