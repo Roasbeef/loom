@@ -70,7 +70,7 @@ The entry fields:
 - `context_window` and `max_output_tokens` are positive token counts.
   Adapter-computed overflow compares against the window, so an invented
   figure here produces a wrong overflow verdict later.
-- `thinking` accepts `off`, `low`, `medium`, `high`, `xhigh`, `max`, or
+- `thinking` accepts `off`, `low`, `medium`, `high`, `xhigh`, `max`, `persistent`, or
   `unsupported`. Responses sends `xhigh` and `max` as requested; the other
   adapters map them to their existing `high` setting. Model support remains
   provider-specific. `unsupported` means the model has no reasoning mode;
@@ -683,7 +683,7 @@ client that wants both changes sends both keys.
 The TUI exposes the level separately as `/effort <level>`. It sends
 `set_config` with `thinking_level` for the active strand and lets the
 server validate the word (`off`, `minimal`, `low`, `medium`, `high`,
-`xhigh`, `max`). The adapters map that seven-step vocabulary onto whatever
+`xhigh`, `max`, `persistent`). The adapters map fixed levels onto whatever
 their dialect offers, so `xhigh` on a Gemini entry reaches the wire as
 `HIGH`.
 
@@ -823,3 +823,19 @@ Related documents:
   let a walk carry a turn's reasoning budget.
 - `docs/spec-gaps.md` records where the implementation refined the spec,
   including the reserved `plan`/`vision` vocabulary.
+
+## Persistent effort
+
+Select `/effort persistent` on `gpt-6.3-astra`, or set `thinking = "persistent"`
+on its `codex-subscription` or `openai-responses` catalogue entry. Switch
+back with `/effort medium` before moving to a model without this mode.
+
+After the first normal answer to a prompt on `main`, Loom can ask Astra
+to check for unfinished work once. The check includes the current time and
+can use one batch of tools under the usual approval rules. The extra model
+requests count toward usage even when the check finds nothing to report.
+Loom does not start a timer or create a [session goal](goals.md). Use a goal
+when an advisor should judge completion across multiple runs.
+
+See [Protocol 136](../../protocol-change/136-persistent-effort.md) for the
+wire mapping, replay limits and downgrade implications.
