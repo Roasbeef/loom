@@ -23,7 +23,10 @@
 ////    daemon cannot say it whole.
 //// 4. `heads_of` and `rows_of` spend one read for each request. A session whose
 ////    cards were wanted and not read is listed as failed, so the page never
-////    says that cards are loading when nothing will load them.
+////    says that cards are loading when nothing will load them. The page absorbs
+////    a refusal: `insights_pane.heard` puts back what it last read for a
+////    session this load did not read, so only a session never read stays
+////    failed or without a head.
 //// 5. `save` and `catch_up` take a place from the page's own allowance of marks
 ////    before they ask the door.
 ////
