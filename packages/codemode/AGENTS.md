@@ -374,6 +374,10 @@ session and sends it many invocations.
   --warnings-as-errors` inside a network-off jail with `TMPDIR` and `HOME` pinned
   beneath `build_root` (so `rebar3` finds a writable home when compiling native dependencies), then the flattened
   modules and fixed `esqlite3_nif.so` library with their content address.
+  Darwin requests private copy-on-write trees with `/bin/cp -cRp`.
+  Other hosts retain the portable copy. The builder moves regular
+  `.beam` and `.app` files from that execution's private cache into
+  the load directory after compilation and hashes the final bytes.
   Native loading is module-relative and stays inside the same artifact read
   root. Missing library copies fail the build; extra `priv` files do not enter
   the artifact. Carries no operation, step,

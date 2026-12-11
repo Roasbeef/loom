@@ -406,6 +406,7 @@ fn assert_dependencies_came_from_the_seed(
         assert_package_matches_seed(
           seed_erlang <> "/" <> package <> "/" <> build.beam_directory,
           built_erlang <> "/" <> package <> "/" <> build.beam_directory,
+          live.build_root <> "/" <> build.beam_directory,
         )
     }
   })
@@ -414,7 +415,29 @@ fn assert_dependencies_came_from_the_seed(
 // One dependency package's `ebin`, module by module. A package directory
 // with no `ebin` is bookkeeping and contributes nothing, exactly as it
 // does when the products are gathered.
-fn assert_package_matches_seed(seeded: String, built: String) -> Nil {
+fn assert_package_matches_seed(
+  seeded: String,
+  built: String,
+  artifact: String,
+) -> Nil {
+  // Enumerate the seed as well as the residual cache. Moving the modules
+  // out of the cache must never turn the comparison into an empty loop.
+  case simplifile.read_directory(seeded) {
+    Error(_absent) -> Nil
+    Ok(files) -> {
+      let modules =
+        list.filter(files, fn(name) {
+          string.ends_with(name, ".beam") || string.ends_with(name, ".app")
+        })
+      list.each(modules, fn(name) {
+        let assert Ok(bytes) = simplifile.read_bits(seeded <> "/" <> name)
+          as "the seed module must be readable"
+        assert simplifile.read_bits(artifact <> "/" <> name) == Ok(bytes)
+          as { "flattened dependency differs from the seed: " <> name }
+      })
+    }
+  }
+
   case simplifile.read_directory(built) {
     Error(_absent) -> Nil
     Ok(modules) ->
