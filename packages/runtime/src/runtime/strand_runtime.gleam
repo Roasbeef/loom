@@ -1984,6 +1984,51 @@ fn review_batch(state: State, id: EntryId) -> Bool {
   }
 }
 
+/// A synthesis follows the review's tool results. Check the preceding
+/// assistant against the durable marker, not the current effort setting.
+fn review_exhausted(state: State, loaded: Loaded) -> Bool {
+  // Only synthesis on the main strand can exhaust a review.
+  case loaded.op_state {
+    RunState(
+      phase: Tools(batch: operation.ToolBatch(
+        assistant_entry:,
+        configuration: strand.StrandConfiguration(active_tool_names: [], ..),
+        ..,
+      )),
+      ..,
+    )
+      if loaded.op.strand == "main"
+    -> {
+      let query =
+        storage.branch_scan(assistant_entry)
+        |> storage.branch_kind(storage.Message)
+        |> storage.branch_limit(256)
+
+      // Skip structural entries so compaction cannot hide the last result.
+      case writer.scan_branch(state.writer, query) {
+        Ok([_, entry.MessageEntry(message: ToolResultMessage(..), ..), ..rest]) ->
+          prior_review(state, rest)
+        Ok(_) -> False
+        Error(_) -> True
+      }
+    }
+    _ -> False
+  }
+}
+
+/// Fail closed if a single batch fills the bounded lookback.
+fn prior_review(state: State, rows: List(Entry)) -> Bool {
+  case rows {
+    [entry.MessageEntry(message: ToolResultMessage(..), ..), ..rest] ->
+      prior_review(state, rest)
+    [entry.MessageEntry(message: AssistantMessage(..), id:, ..), ..] ->
+      review_batch(state, id)
+    [entry.MessageEntry(..), ..] -> False
+    [_, ..rest] -> prior_review(state, rest)
+    [] -> True
+  }
+}
+
 /// Evaluates tool clearance and repeat guard for planned tool.
 fn tool_clearance_key(
   state: State,
@@ -1997,21 +2042,8 @@ fn tool_clearance_key(
 
   // An empty tool list alone doesn't identify a review. Ordinary routes
   // such as vision still rely on the normal clearance path.
-  case loaded.op_state {
-    RunState(
-      phase: Tools(batch: operation.ToolBatch(
-        configuration: strand.StrandConfiguration(
-          active_tool_names: [],
-          thinking_level: effort,
-          ..,
-        ),
-        ..,
-      )),
-      ..,
-    )
-      if effort == strand.ThinkingPersistent
-      || loaded.configuration.active_tool_names != []
-    ->
+  case review_exhausted(state, loaded) {
+    True ->
       KeyObservation(planner.ObservedToolRefused(
         source_index:,
         result: synthetic_tool_error(
@@ -2021,7 +2053,7 @@ fn tool_clearance_key(
         ),
         ending: planner.RefusalEndsRun,
       ))
-    _ ->
+    False ->
       clear_available_tool(
         state,
         loaded,
