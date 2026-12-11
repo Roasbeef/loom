@@ -973,7 +973,7 @@ of `mark_to = (c(V), b(V))` must not pass unless they were delivered: every card
 with `m < pos <= c(V)`, and every line with `mb < since(L) <= b(V)` whatever its
 position. Such a line can stay new by its position after the press, but the press
 records brief `b(V)` as sent, so its facts must have been. With no valid mark,
-every card.
+see the addendum of 2026-12-03 at the end of this section.
 
 **`since`.** When brief `N` is written, the machine reads the stored brief `N-1` (an
 absent or unreadable cell counts as citing nothing) and builds a map of every fact
@@ -1095,6 +1095,31 @@ blocker below the lowered mark, and a settlement that leaves the lineage reopens
 blocker whose position is below any floor. The reply carries **`mark_reset: "rewind"`**
 when the reader has a stored mark of this generation whose lineage differs from the
 copy's, so the app can say "Not caught up yet: this session was rewound".
+
+### Addendum, 2026-12-03: what holds back a mark with no valid mark
+
+**Status**: accepted by the owner on 2026-12-03. It replaces "With no valid
+mark, every card" in the definition of the *at-risk set* above.
+
+**The problem.** A reader with no mark could not make a first mark on a session
+whose cards did not fit one row, because every card was at risk, counts and
+cards above the covered point included.
+
+**The decision.** For a reader with no valid mark the at-risk set is every dated
+card with `pos <= c(V)`, and every line with `since(L) <= b(V)` whatever its
+position, which is every line of the brief. A count is never in the set, because
+it has no position and is never new. A card that is not a line and has `pos >
+c(V)` is not in the set: a press stores at most `c(V)`, so it stays new.
+
+A line above `c(V)` stays in the set although its position also keeps it new.
+This is the rule that a reader with a valid mark already has, and the proof
+below needs it: the press records brief `b(V)` as sent, so the facts its lines
+cite must have been delivered.
+
+**What it costs.** The base case of the proof below now reads "every line of `B`
+was delivered, by the line rule". Nothing else changes. A reader with no mark
+still gets no `mark_to` when a card at or below `c(V)`, or a line, left the row
+for its size.
 
 ## 9. Configuration, consent, route and budget [S2]
 

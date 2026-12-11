@@ -2,9 +2,10 @@
 //// real catalogue (protocol-change/135, section 7, A5).
 ////
 //// Four things are held here. With the flag off every Insights command is
-//// refused as the document says and nothing is read. With it on only
-//// `sessions.insight_heads` is served, and every other Insights command is an
-//// unknown command exactly as it was before the door existed. The reply for a
+//// refused as the document says and nothing is read. With it on the commands
+//// that are not served yet are unknown commands exactly as they were before
+//// the door existed. The cards and the marks are held in
+//// `daemon_insight_cards_test`. The reply for a
 //// session the credential does not hold equals the reply for one that does
 //// not exist, and the reader is always the authenticated credential's, whatever
 //// the body says. The allowance stops the thirteenth read in a window.
@@ -37,19 +38,19 @@ import storage/insights
 import support/internal/ffi_ws
 import weft/poll
 
-const covers_at = 1_790_000_000_000
+pub const covers_at = 1_790_000_000_000
 
-fn field(value: JsonValue, key: String) -> JsonValue {
+pub fn field(value: JsonValue, key: String) -> JsonValue {
   let assert json.Object(fields) = value as "an object"
   let assert Ok(found) = list.key_find(fields, key) as "the field is present"
   found
 }
 
-fn body(reply: JsonValue, key: String) -> JsonValue {
+pub fn body(reply: JsonValue, key: String) -> JsonValue {
   field(field(reply, "body"), key)
 }
 
-fn digest_of(token: String) -> access.Digest {
+pub fn digest_of(token: String) -> access.Digest {
   let assert Ok(digest) =
     token
     |> bit_array.from_string
@@ -62,13 +63,13 @@ fn digest_of(token: String) -> access.Digest {
 }
 
 /// A made-up session id, which names no registration.
-fn unknown_session() -> String {
+pub fn unknown_session() -> String {
   let #(id, _) = ids.mint_session(ids.generator(clock.fixed(0), 990))
   ids.session_id_to_string(id)
 }
 
 /// Runs `check` against a daemon with the Insights door in the given state.
-fn with_door(
+pub fn with_door(
   development: insights_settings.Development,
   check: fn(root.Ready(String), Int, String) -> Nil,
 ) -> Nil {
@@ -92,7 +93,7 @@ fn with_door(
 }
 
 /// Registers one session and leaves it saved.
-fn make_session(ready: root.Ready(String), seed: Int) -> String {
+pub fn make_session(ready: root.Ready(String), seed: Int) -> String {
   let #(id, _) = ids.mint_session(ids.generator(clock.fixed(0), seed))
   let id = ids.session_id_to_string(id)
   let assert Ok(_) =
@@ -171,7 +172,7 @@ fn copy_at(lineage: Int, cards: String) -> insights.Copy {
 }
 
 /// Writes a copy and waits until the registry has stored it.
-fn store(
+pub fn store(
   ready: root.Ready(String),
   session: String,
   written: insights.Copy,
@@ -189,7 +190,7 @@ fn store(
 }
 
 /// A member of the daemon holding `session` as an observer, or nothing.
-fn member(
+pub fn member(
   ready: root.Ready(String),
   name: String,
   token: String,
@@ -369,7 +370,7 @@ pub fn with_the_flag_off_the_reads_answer_unavailable_in_135s_order_test() {
   })
 }
 
-pub fn with_the_flag_on_only_the_heads_are_served_test() {
+pub fn with_the_flag_on_the_unserved_commands_stay_unknown_test() {
   with_door(insights_settings.DevelopmentOn, fn(ready, port, credential) {
     let seen = make_session(ready, 821)
     let #(socket, _) = connect(port, credential, "/v2/control")
@@ -377,15 +378,11 @@ pub fn with_the_flag_on_only_the_heads_are_served_test() {
     let nothing = unknown(socket, ready.epoch)
     assert body_of_code(nothing) == json.String("bad_request")
 
-    // Cards, source, both mark commands, switch, delete and budget are
-    // answered exactly as a command nobody has heard of: valid bodies and
-    // bodies that are not valid alike.
+    // Source, switch, delete and budget are answered exactly as a command
+    // nobody has heard of: valid bodies and bodies that are not valid alike.
     list.each(
       [
-        "sessions.insight_cards",
         "insights.source",
-        "insights.mark",
-        "insights.caught_up",
         "insights.switch",
         "insights.delete",
         "insights.budget",

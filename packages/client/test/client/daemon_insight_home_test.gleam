@@ -1,0 +1,287 @@
+//// The home page's Insights capability over made-up answers: how many requests
+//// a load makes, what it says of sessions it could not read, what each session
+//// needs, and how a mark leaves the page. The route over a real daemon is held
+//// in `ui_route_test`.
+
+import client/daemon/attention_door.{Refusal}
+import client/daemon/insight_door
+import client/daemon/insight_home
+import client/daemon/protocol
+import client/insights_settings
+import core/json.{type JsonValue}
+import gleam/erlang/process.{type Subject}
+import gleam/int
+import gleam/list
+import gleam/option.{None, Some}
+import storage/access
+import web_view/attention_feed
+import web_view/insights_feed as feed
+import web_view/insights_host as host
+import web_view/insights_rule as rule
+import web_view/saved_attention
+import web_view/session_brief
+import web_view/sessions.{type Entry, Entry}
+import web_view/view/insights_view
+
+/// What the fake daemon was asked.
+type Asked {
+  Heads(count: Int)
+  Cards(count: Int)
+  Place
+  Mark(String, String, protocol.InsightMarkKind)
+  CaughtUp(count: Int)
+}
+
+fn entry(id: String, residency: sessions.Residency) -> Entry {
+  Entry(
+    id:,
+    name: "work " <> id,
+    workspace: "/src/loom",
+    created_at: 1,
+    residency:,
+    subtitle: None,
+    role: None,
+    project: None,
+    executor: None,
+    standing: sessions.Ordinary,
+  )
+}
+
+/// A head that says the session has a card, so the page wants its row.
+fn head(id: String) -> JsonValue {
+  json.Object([
+    #("session", json.String(id)),
+    #("status", json.String("current")),
+    #("newest_card_at", json.Int(5)),
+  ])
+}
+
+fn row(id: String) -> JsonValue {
+  json.Object([
+    #("session", json.String(id)),
+    #("status", json.String("current")),
+    #("view", json.String("0.1.1.n")),
+    #("cards", json.Array([])),
+    #("left", json.Array([])),
+  ])
+}
+
+/// A daemon that records what it is asked and answers every request.
+fn daemon(asked: Subject(Asked)) -> insight_home.Daemon {
+  insight_home.Daemon(
+    doing: fn(ids) {
+      list.map(ids, fn(id) {
+        #(
+          id,
+          sessions.Report(sessions.NeedsYou, None, [], None, None, 0, None),
+          3,
+        )
+      })
+    },
+    heads: fn(ids) {
+      process.send(asked, Heads(list.length(ids)))
+      Ok(json.Object([#("heads", json.Array(list.map(ids, head)))]))
+    },
+    cards: fn(ids) {
+      process.send(asked, Cards(list.length(ids)))
+      Ok(json.Object([#("rows", json.Array(list.map(ids, row)))]))
+    },
+    place: fn() {
+      process.send(asked, Place)
+      Ok(Nil)
+    },
+    mark: fn(session, card, kind, _) {
+      process.send(asked, Mark(session, card, kind))
+      Ok(json.Null)
+    },
+    caught_up: fn(marks) {
+      process.send(asked, CaughtUp(list.length(marks)))
+      Ok(json.Null)
+    },
+  )
+}
+
+fn page(entries: List(Entry)) -> insight_home.Page {
+  insight_home.Page(
+    standing: fn() { Ok(Nil) },
+    sessions: fn() { Ok(entries) },
+    attention: fn(ids) {
+      list.map(ids, fn(id) {
+        #(
+          id,
+          attention_feed.Row(
+            waiting_since: None,
+            asks: attention_feed.Section(0, []),
+            finds: attention_feed.Section(0, []),
+            stuck: attention_feed.Section(0, []),
+          ),
+        )
+      })
+    },
+    saved: fn(ids) {
+      list.map(ids, fn(id) {
+        let asks = case id {
+          "asking" -> 2
+          _ -> 0
+        }
+        let assert Ok(row) = saved_attention.from_row(id, 1, asks, 0, None, 5)
+          as "the made-up summary is whole"
+        row
+      })
+    },
+  )
+}
+
+fn drain(asked: Subject(Asked)) -> List(Asked) {
+  case process.receive(asked, 0) {
+    Ok(one) -> [one, ..drain(asked)]
+    Error(Nil) -> []
+  }
+}
+
+fn numbered(count: Int) -> List(Entry) {
+  list.index_map(list.repeat(Nil, count), fn(_, at) {
+    entry("s" <> int.to_string(at), sessions.Saved)
+  })
+}
+
+fn needs_of(context: rule.Context, id: String) -> rule.Needs {
+  let assert Ok(found) =
+    list.find(context.needs, fn(needs) { needs.session == id })
+    as "every session has needs"
+  found
+}
+
+// A load asks for heads in batches of 24 and for rows in batches of 8, and every
+// wanted row is read while the window has places.
+pub fn a_load_reads_the_heads_and_then_the_wanted_rows_test() {
+  let asked = process.new_subject()
+  let assert Ok(context) = insight_home.load(daemon(asked), page(numbered(30)))
+  assert drain(asked)
+    == [Heads(24), Heads(6), Cards(8), Cards(8), Cards(8), Cards(6)]
+  assert list.length(context.rows) == 30
+  assert context.failed == []
+}
+
+// One load never asks more than the window holds, and a session whose row was
+// left over is listed as failed, so the page does not say it is loading.
+pub fn a_load_keeps_to_the_window_and_says_what_it_left_test() {
+  let asked = process.new_subject()
+  let assert Ok(context) = insight_home.load(daemon(asked), page(numbered(200)))
+  let requests = drain(asked)
+  assert list.length(requests) == 12
+  assert list.length(context.rows) == 24
+  assert list.length(context.failed) == 176
+  assert rule.plan(context).unloaded == 0
+}
+
+pub fn refused_requests_leave_the_sessions_unread_or_failed_test() {
+  let asked = process.new_subject()
+  let refusing =
+    insight_home.Daemon(..daemon(asked), cards: fn(_) {
+      Error(Refusal("unavailable", insight_door.busy_words))
+    })
+  let assert Ok(context) = insight_home.load(refusing, page(numbered(3)))
+  assert context.rows == []
+  assert list.length(context.failed) == 3
+
+  let headless =
+    insight_home.Daemon(..daemon(asked), heads: fn(_) {
+      Error(Refusal("unavailable", insight_door.busy_words))
+    })
+  let assert Ok(context) = insight_home.load(headless, page(numbered(3)))
+  assert context.heads == []
+  assert list.length(context.sessions) == 3
+}
+
+// A page that has ended reads nothing at all.
+pub fn an_ended_page_loads_and_marks_nothing_test() {
+  let asked = process.new_subject()
+  let ended =
+    insight_home.Page(..page(numbered(2)), standing: fn() { Error(Nil) })
+  assert insight_home.load(daemon(asked), ended) == Error(Nil)
+  let change = insights_view.MarkChange("s0", "f1", view(), Some(feed.Noise))
+  assert insight_home.save(daemon(asked), ended, change) == host.Refused
+  assert insight_home.catch_up(daemon(asked), ended, []) == Error(Nil)
+  assert drain(asked) == []
+}
+
+// The approvals are the activity row's count, and a saved session with open asks
+// and no details is not checked.
+pub fn needs_say_what_was_checked_test() {
+  let asked = process.new_subject()
+  let entries = [
+    entry("live", sessions.Live),
+    entry("asking", sessions.Saved),
+    entry("quiet", sessions.Saved),
+  ]
+  let assert Ok(context) = insight_home.load(daemon(asked), page(entries))
+  let live = needs_of(context, "live")
+  assert live.approvals == 3
+  assert live.check == rule.Checked
+  assert live.run == rule.Running
+  assert needs_of(context, "asking").check == rule.NotChecked
+  assert needs_of(context, "quiet").check == rule.Checked
+  assert needs_of(context, "quiet").approvals == 1
+}
+
+fn view() -> String {
+  "0.1.1.0123456789abcdef0123456789abcdef"
+}
+
+// Each mark takes one of the page's places, and a view that is not a token asks
+// nothing of the door.
+pub fn marks_take_a_place_and_go_to_the_door_test() {
+  let asked = process.new_subject()
+  let change = insights_view.MarkChange("s0", "f1", view(), None)
+  assert insight_home.save(daemon(asked), page([]), change) == host.Stored(None)
+  assert drain(asked) == [Place, Mark("s0", "f1", protocol.MarkClear)]
+
+  let odd = insights_view.MarkChange("s0", "f1", "odd", None)
+  assert insight_home.save(daemon(asked), page([]), odd) == host.Refused
+  assert drain(asked) == [Place]
+
+  let marks =
+    list.map(numbered(30), fn(one) {
+      rule.Marking(
+        session: one.id,
+        name: session_brief.untrusted(one.id),
+        mark_to: feed.Mark(1, 1, 1),
+        view: view(),
+      )
+    })
+  assert insight_home.catch_up(daemon(asked), page([]), marks) == Ok(Nil)
+  assert drain(asked) == [Place, CaughtUp(24), CaughtUp(6)]
+
+  let busy =
+    insight_home.Daemon(..daemon(asked), place: fn() {
+      Error(Refusal("unavailable", insight_door.marks_busy_words))
+    })
+  assert insight_home.save(busy, page([]), change) == host.Refused
+  assert drain(asked) == []
+}
+
+// The page's marks are counted in a book of their own, 12 in a window, for each
+// credential.
+pub fn the_pages_marks_have_twelve_places_of_their_own_test() {
+  let assert Ok(door) =
+    insight_door.start_clocked(insights_settings.DevelopmentOn, fn() { 1000 })
+    as "the door's counting process starts"
+  let assert Ok(first) =
+    access.credential_digest(
+      "1111111111111111111111111111111111111111111111111111111111111111",
+    )
+    as "a made-up digest"
+  let assert Ok(second) =
+    access.credential_digest(
+      "2222222222222222222222222222222222222222222222222222222222222222",
+    )
+    as "another made-up digest"
+
+  list.each(list.repeat(Nil, 12), fn(_) {
+    assert insight_door.reserve_page_mark(door, first) == Ok(Nil)
+  })
+  let assert Error(refused) = insight_door.reserve_page_mark(door, first)
+  assert refused.words == insight_door.marks_busy_words
+  assert insight_door.reserve_page_mark(door, second) == Ok(Nil)
+}

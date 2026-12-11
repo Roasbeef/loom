@@ -1,0 +1,417 @@
+//// The Insights capability of a home page: what one load reads, what each
+//// session needs from the reader, and how a mark leaves the page
+//// (protocol-change/135, section 7, and the addendum of protocol-change/051 on
+//// the Insights pane).
+////
+//// The page (`web_view/insights_pane`) asks for four things and knows nothing
+//// of the daemon. This module answers them from two records of functions: the
+//// daemon's own, which `server` builds over the Insights door for one
+//// credential, and the page's, which the socket builds over its standing and
+//// its own session list. Neither record is read at construction, so every
+//// request checks the page and the credential again.
+////
+//// ## Flow
+////
+//// `capability` → `load` → `known_of` / `needs_of` → `heads_of` → `rows_of`;
+//// `capability` → `save` / `catch_up`
+////
+//// 1. `capability` gives the page its four closures, each of which runs in a
+////    task of the caller's and answers through the page's own function.
+//// 2. `load` reads the sessions the page lists, what each needs, their heads,
+////    and then as many rows as the read allowance has places left for.
+//// 3. `needs_of` says what a session needs, and says "not checked" whenever the
+////    daemon cannot say it whole.
+//// 4. `heads_of` and `rows_of` spend one read for each request. A session whose
+////    cards were wanted and not read is listed as failed, so the page never
+////    says that cards are loading when nothing will load them.
+//// 5. `save` and `catch_up` take a place from the page's own allowance of marks
+////    before they ask the door.
+////
+//// ## Sources
+////
+//// `insights.source` is not served. The source closure answers that the read
+//// failed, and an opened card then says that no sources are loaded. The page
+//// draws no control that asks for them.
+
+import client/daemon/attention_door.{type Refusal}
+import client/daemon/insight_allowance
+import client/daemon/protocol
+import core/json.{type JsonValue}
+import gleam/dict.{type Dict}
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/result
+import web_view/attention_feed
+import web_view/insights_feed as feed
+import web_view/insights_host as host
+import web_view/insights_pane
+import web_view/insights_rule as rule
+import web_view/saved_attention.{type Saved}
+import web_view/session_brief
+import web_view/sessions.{type Entry}
+import web_view/view/insights_view
+
+/// The most sessions one heads request names.
+const heads_batch = protocol.insight_heads_limit
+
+/// The most sessions one cards request names.
+const rows_batch = protocol.insight_cards_limit
+
+/// The most heads requests one load makes, which leaves at least one place of
+/// the window for a cards request.
+const heads_requests_most = 11
+
+/// What the daemon answers for one home page's credential. Every function
+/// authenticates the credential and reads authority from the registry when it
+/// runs.
+pub type Daemon {
+  Daemon(
+    /// What running sessions are doing, with the count of pending approvals of
+    /// each, from the activity read. A session that did not answer has no entry.
+    doing: fn(List(String)) -> List(#(String, sessions.Report, Int)),
+    /// `sessions.insight_heads` for at most 24 sessions. It takes one read.
+    heads: fn(List(String)) -> Result(JsonValue, Refusal),
+    /// `sessions.insight_cards` for at most 8 sessions. It takes one read.
+    cards: fn(List(String)) -> Result(JsonValue, Refusal),
+    /// Takes one of the page's places for marks.
+    place: fn() -> Result(Nil, Refusal),
+    /// `insights.mark`.
+    mark: fn(String, String, protocol.InsightMarkKind, protocol.InsightView) ->
+      Result(JsonValue, Refusal),
+    /// `insights.caught_up` for at most 24 sessions.
+    caught_up: fn(List(protocol.InsightCaughtUpMark)) ->
+      Result(JsonValue, Refusal),
+  )
+}
+
+/// What the page reads about itself, through its socket.
+pub type Page {
+  Page(
+    /// `Ok` while the page is open and its credential still authenticates as
+    /// the principal it was admitted for.
+    standing: fn() -> Result(Nil, Nil),
+    /// The sessions the page's credential holds, as the home lists them.
+    sessions: fn() -> Result(List(Entry), Nil),
+    /// What running sessions need, from the attention read.
+    attention: fn(List(String)) -> List(#(String, attention_feed.Row)),
+    /// The summary rows of sessions that are not running.
+    saved: fn(List(String)) -> List(Saved),
+  )
+}
+
+/// The capability a home page is handed. `spawn` runs one piece of work away
+/// from the page's own runtime, so no closure makes the page wait. A load that
+/// cannot be made at all, for a page that has ended or a list that was not
+/// read, delivers nothing.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_home.capability(daemon, page, spawn)
+/// ```
+pub fn capability(
+  daemon: Daemon,
+  page: Page,
+  spawn: fn(fn() -> Nil) -> Nil,
+) -> insights_pane.Insights {
+  insights_pane.Insights(
+    read: fn(deliver) {
+      spawn(fn() {
+        case load(daemon, page) {
+          Ok(context) -> deliver(context)
+          Error(Nil) -> Nil
+        }
+      })
+    },
+    source: fn(_, deliver) { spawn(fn() { deliver(Error(Nil)) }) },
+    mark: fn(change, deliver) {
+      spawn(fn() { deliver(save(daemon, page, change)) })
+    },
+    caught_up: fn(marks, deliver) {
+      spawn(fn() { deliver(catch_up(daemon, page, marks)) })
+    },
+  )
+}
+
+/// One load of the page: every listed session with what it needs, the heads, and
+/// the rows that fit in what the read allowance has left, taken in the order the
+/// page draws the sessions.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_home.load(daemon, page)
+/// ```
+pub fn load(daemon: Daemon, page: Page) -> Result(rule.Context, Nil) {
+  use Nil <- result.try(page.standing())
+  use entries <- result.map(page.sessions())
+  let ids = list.map(entries, fn(entry) { entry.id })
+  let batches =
+    list.sized_chunk(ids, heads_batch) |> list.take(heads_requests_most)
+
+  let unread =
+    rule.Context(
+      sessions: list.map(entries, known_of),
+      needs: needs_of(daemon, page, entries),
+      heads: heads_of(daemon, batches),
+      rows: [],
+      failed: [],
+    )
+
+  rows_of(
+    daemon,
+    unread,
+    insight_allowance.reads_per_window - list.length(batches),
+  )
+}
+
+/// One session as the page lists it.
+fn known_of(entry: Entry) -> rule.Known {
+  rule.Known(
+    session: entry.id,
+    name: session_brief.untrusted(sessions.label(entry)),
+    workspace: session_brief.untrusted(sessions.place_of(entry)),
+  )
+}
+
+/// The heads of each batch. A request that was refused, or a reply that does not
+/// read, gives no head, and its sessions are drawn as not read.
+fn heads_of(daemon: Daemon, batches: List(List(String))) -> List(feed.Head) {
+  list.flat_map(batches, fn(batch) {
+    let read =
+      daemon.heads(batch)
+      |> result.replace_error(Nil)
+      |> result.try(feed.decode_heads)
+
+    // A batch that was not read adds no head.
+    case read {
+      Ok(heads) -> heads.heads
+      Error(Nil) -> []
+    }
+  })
+}
+
+/// The context with its rows. The sessions whose cards the page would wait for
+/// are asked for in the page's own order, at most `places` requests. One that was
+/// left over, refused or unreadable is listed as failed.
+fn rows_of(daemon: Daemon, unread: rule.Context, places: Int) -> rule.Context {
+  let wanted =
+    rule.plan(unread).cards
+    |> list.filter(fn(session) { session.reading == rule.Loading })
+    |> list.map(fn(session) { session.known.session })
+  let batches = list.sized_chunk(wanted, rows_batch)
+  let left = list.flatten(list.drop(batches, places))
+
+  list.take(batches, places)
+  |> list.fold(rule.Context(..unread, failed: left), fn(context, batch) {
+    let read =
+      daemon.cards(batch)
+      |> result.replace_error(Nil)
+      |> result.try(feed.decode_rows)
+
+    // A batch that was read adds its rows, and any other is failed whole.
+    case read {
+      Ok(rows) ->
+        rule.Context(..context, rows: list.append(context.rows, rows.rows))
+      Error(Nil) ->
+        rule.Context(..context, failed: list.append(context.failed, batch))
+    }
+  })
+}
+
+/// What each listed session needs. A running session is asked what it is doing
+/// and what it needs, and any other is read from its saved summary. The reads
+/// keep to their own bounds, so a session past them is drawn as not checked.
+fn needs_of(
+  daemon: Daemon,
+  page: Page,
+  entries: List(Entry),
+) -> List(rule.Needs) {
+  let #(live, stopped) =
+    list.partition(entries, fn(entry) { entry.residency == sessions.Live })
+  let running = list.map(live, fn(entry) { entry.id })
+
+  let doing =
+    daemon.doing(running)
+    |> list.map(fn(found) { #(found.0, #(found.1, found.2)) })
+    |> dict.from_list
+  let attention = dict.from_list(page.attention(running))
+  let summaries =
+    page.saved(list.map(stopped, fn(entry) { entry.id }))
+    |> list.map(fn(row) { #(row.session_id, row) })
+    |> dict.from_list
+
+  list.append(
+    list.map(live, fn(entry) { running_needs(entry.id, doing, attention) }),
+    list.map(stopped, fn(entry) { saved_needs(entry.id, summaries) }),
+  )
+}
+
+/// What a running session needs. The asks and the stuck strands are the
+/// attention row's, and the approvals are the activity row's count. It is
+/// checked only when both reads answered and the row holds every ask it counted.
+fn running_needs(
+  session: String,
+  doing: Dict(String, #(sessions.Report, Int)),
+  attention: Dict(String, attention_feed.Row),
+) -> rule.Needs {
+  let report = option.from_result(dict.get(doing, session))
+  let row = option.from_result(dict.get(attention, session))
+  let #(run, run_at) = run_of(option.map(report, fn(found) { found.0 }))
+
+  // Without an attention row there is no ask and no stuck strand to draw.
+  let #(asks, stuck, whole) = case row {
+    Some(row) -> #(
+      list.map(row.asks.items, ask_of),
+      row.stuck.count,
+      row.asks.count <= list.length(row.asks.items),
+    )
+    None -> #([], 0, False)
+  }
+
+  rule.Needs(
+    session:,
+    run:,
+    run_at:,
+    check: case report, whole {
+      Some(_), True -> rule.Checked
+      Some(_), False | None, _ -> rule.NotChecked
+    },
+    asks:,
+    approvals: option.map(report, fn(found) { found.1 }) |> option.unwrap(0),
+    stuck:,
+  )
+}
+
+/// What a running session is doing, and since when for an idle one. A session
+/// that did not answer is running: a process holds it.
+fn run_of(report: Option(sessions.Report)) -> #(rule.Run, Option(Int)) {
+  case report {
+    None -> #(rule.Running, None)
+    Some(found) ->
+      case found.activity {
+        sessions.Working | sessions.NeedsYou -> #(rule.Running, None)
+        sessions.Failed -> #(rule.Stopped, None)
+        sessions.Idle -> #(rule.Idle, found.last_message_at)
+      }
+  }
+}
+
+/// An open ask as the page draws it. The row carries no options.
+fn ask_of(ask: attention_feed.Ask) -> rule.Ask {
+  rule.Ask(
+    id: ask.id,
+    at: ask.created_at,
+    head: session_brief.untrusted(ask.head),
+    options: [],
+    recommended: None,
+  )
+}
+
+/// What a session that is not running needs. Its summary counts open asks and
+/// says nothing of them, so a session with one is not checked.
+fn saved_needs(session: String, summaries: Dict(String, Saved)) -> rule.Needs {
+  let unchecked =
+    rule.Needs(
+      session:,
+      run: rule.Saved,
+      run_at: None,
+      check: rule.NotChecked,
+      asks: [],
+      approvals: 0,
+      stuck: 0,
+    )
+
+  // A session with no summary was never checked.
+  case dict.get(summaries, session) {
+    Error(Nil) -> unchecked
+    Ok(row) ->
+      rule.Needs(
+        ..unchecked,
+        approvals: row.pending_approvals,
+        check: case row.open_asks {
+          0 -> rule.Checked
+          _ -> rule.NotChecked
+        },
+      )
+  }
+}
+
+/// Stores or clears one card's mark for the page.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_home.save(daemon, page, change) == insights_host.Refused
+/// ```
+pub fn save(
+  daemon: Daemon,
+  page: Page,
+  change: insights_view.MarkChange,
+) -> host.Reply {
+  let stored = {
+    use Nil <- result.try(page.standing())
+    use Nil <- result.try(daemon.place() |> result.replace_error(Nil))
+    use view <- result.try(protocol.insight_view_token(change.view))
+
+    daemon.mark(change.session, change.card, kind_of(change.mark), view)
+    |> result.replace_error(Nil)
+  }
+
+  // The page draws the mark it sent, so a stored reply carries no mark back.
+  case stored {
+    Ok(_) -> host.Stored(None)
+    Error(Nil) -> host.Refused
+  }
+}
+
+/// The request word of a mark the page pressed.
+fn kind_of(mark: Option(feed.LineMark)) -> protocol.InsightMarkKind {
+  case mark {
+    None -> protocol.MarkClear
+    Some(feed.Useful) -> protocol.MarkUseful
+    Some(feed.Noise) -> protocol.MarkNoise
+    Some(feed.Wrong) -> protocol.MarkWrong
+  }
+}
+
+/// Marks every offered session caught up, in requests of at most 24, for one of
+/// the page's places. A session the catalogue skips is not a failure: the page
+/// reads again and draws what is stored.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_home.catch_up(daemon, page, marks) == Ok(Nil)
+/// ```
+pub fn catch_up(
+  daemon: Daemon,
+  page: Page,
+  marks: List(rule.Marking),
+) -> Result(Nil, Nil) {
+  use Nil <- result.try(page.standing())
+  use Nil <- result.try(daemon.place() |> result.replace_error(Nil))
+  use wanted <- result.try(list.try_map(marks, requested))
+
+  list.sized_chunk(wanted, heads_batch)
+  |> list.try_each(fn(batch) {
+    daemon.caught_up(batch) |> result.replace_error(Nil)
+  })
+}
+
+/// One offered session as the door takes it, with its view token read.
+fn requested(
+  marking: rule.Marking,
+) -> Result(protocol.InsightCaughtUpMark, Nil) {
+  use view <- result.map(protocol.insight_view_token(marking.view))
+
+  protocol.InsightCaughtUpMark(
+    session: marking.session,
+    mark_to: protocol.InsightMarkTo(
+      seq: marking.mark_to.seq,
+      brief: marking.mark_to.brief,
+      at: marking.mark_to.at,
+    ),
+    view:,
+  )
+}

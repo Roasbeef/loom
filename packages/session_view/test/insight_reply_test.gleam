@@ -346,8 +346,8 @@ pub fn a_row_is_cut_at_seven_thousand_bytes_test() {
   assert list.length(row.cards) + counted == 12
 }
 
-// A press must not pass a card that was not sent: with no valid mark every card
-// is at risk, so any card that left withholds `mark_to`.
+// A press must not pass a card that was not sent: with no valid mark every line
+// of the brief is at risk, so a line that left withholds `mark_to`.
 pub fn mark_to_is_withheld_when_a_card_was_left_out_test() {
   let row = reply.build_row(support.given(crowd(12), mark.NoMark))
 

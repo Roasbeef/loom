@@ -195,6 +195,7 @@ import broker/token
 import client/attention as store
 import client/daemon/attention_door
 import client/daemon/folder_listing
+import client/daemon/insight_home
 import client/daemon/manager
 import client/daemon/new_folder
 import client/daemon/project_start
@@ -1382,11 +1383,11 @@ pub fn upgrade_home(
     )
 
   // The Insights page (protocol-change/051, the addendum on the Insights pane).
-  // No daemon builds its capability yet, so no home draws the page. `admit_home`
-  // chooses the socket's rule from this one value and starts the component with
-  // it, so a home that draws the page and a home whose socket admits its events
-  // cannot differ.
-  let insighting: Option(insights_pane.Insights) = None
+  // It exists only while the development flag is on. `admit_home` chooses the
+  // socket's rule from this one value and starts the component with it, so a
+  // home that draws the page and a home whose socket admits its events cannot
+  // differ.
+  let insighting = home_insights_capability(attachment, standing, open)
 
   // The page's own sign-ins. Every home reads and ends its principal's logins,
   // whatever its ceiling, since they are the principal's own. Only a fresh home
@@ -1656,6 +1657,65 @@ pub fn chosen(
         False -> TranscriptPage(relayed.Unsaid)
       }
     Error(top_relay.NotConfigured(_)) -> TranscriptPage(relayed.Unsaid)
+  }
+}
+
+/// The Insights capability of a home page (`insight_home.capability`), or
+/// nothing when the daemon serves no insights. Every request the page makes
+/// first checks that the page is open and that its credential still
+/// authenticates as the principal it was admitted for. Every ceiling holds it,
+/// since any reader keeps marks of their own (protocol-change/135, section 8).
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ui_socket.home_insights_capability(attachment, standing, open)
+/// ```
+@internal
+pub fn home_insights_capability(
+  attachment: server.HomeAttachment(instance),
+  standing: Standing(instance),
+  open: fn() -> Result(Int, Nil),
+) -> Option(insights_pane.Insights) {
+  use daemon <- option.map(attachment.insights)
+
+  insight_home.capability(
+    daemon,
+    insight_page(attachment, standing, open),
+    fn(work) { read_task(fn(_) { Nil }, work) },
+  )
+}
+
+/// What the feed reads about its own page.
+fn insight_page(
+  attachment: server.HomeAttachment(instance),
+  standing: Standing(instance),
+  open: fn() -> Result(Int, Nil),
+) -> insight_home.Page {
+  insight_home.Page(
+    standing: fn() { same_principal(standing, open) },
+    sessions: fn() { home_read(attachment, open) |> result.replace_error(Nil) },
+    attention: attachment.attention,
+    saved: attachment.saved_attention,
+  )
+}
+
+/// `Ok` while the page is open and its credential authenticates as the principal
+/// the page was admitted for.
+fn same_principal(
+  standing: Standing(instance),
+  open: fn() -> Result(Int, Nil),
+) -> Result(Nil, Nil) {
+  use _ <- result.try(open() |> result.replace_error(Nil))
+  use principal <- result.try(
+    manager.authenticate(standing.registry, standing.digest)
+    |> result.replace_error(Nil),
+  )
+
+  // The credential must still be the principal's own.
+  case principal.id == standing.principal {
+    True -> Ok(Nil)
+    False -> Error(Nil)
   }
 }
 

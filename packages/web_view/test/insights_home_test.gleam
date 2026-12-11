@@ -288,6 +288,40 @@ pub fn an_observer_ceiling_home_that_holds_the_capability_draws_the_page_test() 
   assert list.contains(events(beneath(handlers(home.view(model)))), "keydown")
 }
 
+// --- the way in ----------------------------------------------------------------
+
+// The rail offers "Agent feed" only on a home that holds the capability. Its
+// click is beneath the sidebar's path, which every home admits already, and the
+// entry says it is the current one while the page is shown.
+pub fn the_rail_offers_the_feed_only_to_a_home_with_the_capability_test() {
+  let asked = process.new_subject()
+  let plain = connected(start(None, home.OperatorCeiling, asked))
+  assert !string.contains(drawn(plain), "Agent feed")
+
+  let held =
+    connected(start(Some(capability(asked)), home.ObserverCeiling, asked))
+  assert string.contains(drawn(held), "Agent feed")
+  assert string.contains(drawn(held), "aria-pressed=\"false\"")
+
+  // The entry adds one handler, a click beneath the sidebar's path.
+  let beneath_rail = fn(model: home.Model) {
+    list.filter(handlers(home.view(model)), string.starts_with(
+      _,
+      home.sidebar_path <> "\t",
+    ))
+  }
+  let added =
+    list.filter(beneath_rail(held), fn(key) {
+      !list.contains(beneath_rail(plain), key)
+    })
+  assert events(added) == ["click"]
+  let shown = run(held, home.InsightsOpened)
+  assert string.contains(
+    drawn(shown),
+    "class=\"folder feed-entry\" title=\"What the agents found and chose in your sessions\" type=\"button\"",
+  )
+}
+
 // --- a mark's way to the daemon -------------------------------------------------
 
 // A mark asks the daemon once with the card's own view, the page draws it at

@@ -180,6 +180,16 @@ pub type Doors {
   RowsShown
 }
 
+/// The rail's "Agent feed" entry: what its press sends, and whether the feed is
+/// the pane shown.
+pub type Feed(message) {
+  /// The feed is on screen, so the entry says it is the current one.
+  FeedShown(press: message)
+
+  /// Another pane is on screen.
+  FeedElsewhere(press: message)
+}
+
 /// What the page supplies for the parts of the column that are not session
 /// rows. Every message is fixed when the tree is drawn.
 pub type Page(message) {
@@ -203,6 +213,10 @@ pub type Page(message) {
     /// The "Get started" entry's message, or `None` on a page that has no
     /// checklist or whose checklist is finished.
     getting_started: Option(message),
+    /// The "Agent feed" entry, or `None` on a page that holds no capability to
+    /// read the session insights (protocol-change/135). Only the home holds
+    /// one.
+    feed: Option(Feed(message)),
     /// The foot's "Admin" button's message, or `None` on a page that has no
     /// admin to open.
     administering: Option(message),
@@ -451,7 +465,7 @@ fn column(
     ],
     [
       html.h2([attribute.class("sidebar-title")], [html.text("Sessions")]),
-      getting_started(page),
+      entries(page),
       folders_nav(folders),
       html.h3([attribute.class("rail-heading")], [html.text("Watch live")]),
       pills(all, page),
@@ -600,28 +614,75 @@ fn activity_of(suffix: Suffix) -> Dict(String, Activity) {
   }
 }
 
-/// The "Get started" entry above the inbox's folders, or nothing on a page that
-/// has no checklist or whose checklist is finished. It is one line in the rail's
-/// folder style, so a new person finds setup where they look for everything else.
-fn getting_started(page: Page(message)) -> Element(message) {
-  case page.getting_started {
-    None -> element.none()
-    Some(press) ->
+/// The entries above the inbox's folders: "Get started" while the checklist is
+/// unfinished, and "Agent feed" on a page that holds the capability. They share
+/// one slot of the column, which is empty when there is neither, so no control
+/// below it moves.
+fn entries(page: Page(message)) -> Element(message) {
+  case page.getting_started, page.feed {
+    None, None -> element.none()
+    started, feed ->
       html.nav(
-        [attribute.class("rail-folders"), attribute.aria_label("Setup")],
         [
-          html.button(
-            [
-              attribute.type_("button"),
-              attribute.class("folder setup-entry"),
-              attribute.title("What is set up and what is left"),
-              event.on_click(press),
-            ],
-            [html.span([attribute.class("nm")], [html.text("Get started")])],
-          ),
+          attribute.class("rail-folders"),
+          attribute.aria_label(entries_label(feed)),
         ],
+        [setup_entry(started), feed_entry(feed)],
       )
   }
+}
+
+/// What a screen reader calls the entries: "Setup" while the checklist is all
+/// there is.
+fn entries_label(feed: Option(Feed(message))) -> String {
+  case feed {
+    None -> "Setup"
+    Some(_) -> "Pages"
+  }
+}
+
+/// The "Get started" entry, or nothing on a page that has no checklist or whose
+/// checklist is finished. It is one line in the rail's folder style, so a new
+/// person finds setup where they look for everything else.
+fn setup_entry(press: Option(message)) -> Element(message) {
+  case press {
+    None -> element.none()
+    Some(press) ->
+      html.button(
+        [
+          attribute.type_("button"),
+          attribute.class("folder setup-entry"),
+          attribute.title("What is set up and what is left"),
+          event.on_click(press),
+        ],
+        [html.span([attribute.class("nm")], [html.text("Get started")])],
+      )
+  }
+}
+
+/// The "Agent feed" entry, or nothing on a page with no capability. Its words are
+/// the page's own and it holds no count.
+fn feed_entry(feed: Option(Feed(message))) -> Element(message) {
+  case feed {
+    None -> element.none()
+    Some(FeedShown(press:)) -> feed_button(press, Chosen)
+    Some(FeedElsewhere(press:)) -> feed_button(press, Offered)
+  }
+}
+
+/// The entry's button, which says with `aria-pressed` whether the feed is the
+/// pane shown.
+fn feed_button(press: message, mark: Mark) -> Element(message) {
+  html.button(
+    [
+      attribute.type_("button"),
+      attribute.class("folder feed-entry"),
+      attribute.title("What the agents found and chose in your sessions"),
+      attribute.attribute("aria-pressed", pressed(mark)),
+      event.on_click(press),
+    ],
+    [html.span([attribute.class("nm")], [html.text("Agent feed")])],
+  )
 }
 
 /// The inbox's folders: a button for each, its name at the left and its count at

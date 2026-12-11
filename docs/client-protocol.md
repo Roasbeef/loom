@@ -171,7 +171,7 @@ links from another app).
 Without `--ui`, every `/ui/` path returns HTTP 404.
 
 Any other path returns HTTP 404.
-Source: `handle` (`client/daemon/server.gleam:621-187`).
+Source: `handle` (`client/daemon/server.gleam:631-187`).
 
 `<session-id>` MUST be the canonical session identifier the control
 endpoint reported. A path segment that is not a canonical session id is
@@ -419,7 +419,7 @@ carries the daemon epoch that most control commands must echo.
 | `ui.origins` | array of strings | optional | Present only when the daemon serves the view and `[daemon] ui_origins` lists at least one origin: each listed `https` origin as a browser writes it, the host lowercased and port 443 left out ([protocol-change/052](../protocol-change/052-web-view-remote-origin.md)). `loom ui --origin` and `--device` build their link on one of them. A client that does not know the field ignores it. |
 
 Source: (`client/daemon/server.gleam:577-617`); the `ui` field is
-`hello_view` (`client/daemon/server.gleam:3144`).
+`hello_view` (`client/daemon/server.gleam:3155`).
 
 The epoch changes when the daemon restarts. A client MUST discard
 ephemeral state and re-select a session on reconnecting to a different
@@ -569,7 +569,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:5672`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:5829`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1085,7 +1085,7 @@ While the daemon is draining, an existing control socket may still issue
 the read commands `status`, `sessions.list`, `sessions.get`,
 `sessions.default`, `operations.get`, `peers.inspect`, `sessions.activity`, `sessions.attention`, `sessions.saved_attention`, `attention.read`, `approval.read`, `session.brief`, `sessions.timeline`, `sessions.span`, `sessions.review`,
 `principals.list`, `principals.memberships`, and `ui.link`. Every mutating control command is refused. Source:
-`control_use` (`client/daemon/server.gleam:3523-1130`).
+`control_use` (`client/daemon/server.gleam:3530-1130`).
 
 That includes `sessions.delete`, which is a mutation like any other.
 
@@ -2274,9 +2274,10 @@ four seconds is `unavailable`.
 [Protocol 135](../protocol-change/135-session-insights.md), section 7, defines
 eight commands. This section is the shape of each request, as
 `client/daemon/protocol.decode_insight` reads it, and says which the daemon
-answers. `sessions.insight_heads` is the only one served, and only behind the
-development flag (below). Every other command here is an unknown command today,
-and the daemon answers it as one. The replies, the order of checks (decode,
+answers. `sessions.insight_heads`, `sessions.insight_cards`, `insights.mark`
+and `insights.caught_up` are served, and only behind the development flag
+(below). Every other command here is an unknown command today, and the daemon
+answers it as one. The replies, the order of checks (decode,
 epoch, flag, authority, work) and the refusal codes are Protocol 135's.
 
 Every request carries the current `epoch` (1 to 256 bytes). A decode failure
@@ -2326,9 +2327,9 @@ checks run in the order of Protocol 135: decode (`bad_request`), epoch
   `unavailable` with "insights are not enabled on this daemon". Nothing is read
   and the allowance is not spent. `insights.delete` is not served yet and stays
   an unknown command. `insights.switch` is described below.
-- **Flag on.** `sessions.insight_heads` and `insights.switch` are served. The
-  other six names answer exactly as an unknown command, whatever the body
-  holds.
+- **Flag on.** `sessions.insight_heads`, `sessions.insight_cards`,
+  `insights.mark`, `insights.caught_up` and `insights.switch` are served. The
+  other names answer exactly as an unknown command, whatever the body holds.
 - **Authority.** The reader is the principal the registry finds for the
   credential of the socket at the moment of the request. The body names no
   reader, and a `reader`, `principal` or `credential` member in it is not read.
@@ -2350,6 +2351,26 @@ checks run in the order of Protocol 135: decode (`bad_request`), epoch
   the copy has would say the reader is caught up. `new_cards` and `mark` are
   null unless the reader has a mark made on the copy's current generation and
   lineage. `newest_card_at` is the time of the newest card the copy holds.
+
+**`sessions.insight_cards`.** `{"rows":[...]}`, one row for each held session in
+request order, in the shape of Protocol 135 section 7 and its addendum of
+2026-12-01. It spends one read of the allowance. The daemon reads one stored
+view at a time and builds it for the reader. A held session with no copy has a
+row with status `not_read`, an empty `view` and no card. A copy with no view (as
+for `off`, `failed` and `too_large`) has its status and no card, and a view that
+cannot be read has status `failed`, no card and no `mark_to`. `refs` is empty,
+because a copy holds no references. `my_mark` is the reader's own mark of the
+copy's generation.
+
+**`insights.mark` and `insights.caught_up`.** Any reader, own marks only. They
+write, so the daemon must be accepting mutations, and they are not counted
+against the reads. `insights.mark` answers `{"marked":{"card","mark"}}`; a
+session the credential does not hold is `not_found`, a `view` whose generation,
+lineage or nonce is not the copy's is `stale_view`, and a mark other than
+`clear` needs the card in that view (`not_found`). `insights.caught_up` answers
+`{"caught_up":{"stored":[...],"skipped":[...]}}` as Protocol 135 says. A session
+the credential does not hold is in neither list. A press the catalogue could not
+complete is skipped with reason `unavailable`.
 
 **`insights.switch`.** The owner turns a running session's insights on or off.
 It is checked decode, epoch, flag, authority, then work. `off` is served with
