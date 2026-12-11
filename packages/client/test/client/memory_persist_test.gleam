@@ -25,6 +25,7 @@ import client/memory_config
 import client/retryconf
 import client/schedule
 import client/serve
+import client/session_insight/host as insight_host
 import client/workspace_policy
 import core/agency_limits
 import core/clock
@@ -340,6 +341,7 @@ fn settings(
     laptop: None,
     first_prompt: None,
     attention_report: None,
+    insights: insight_host.unwired,
     profile_desk: None,
     codemode_sockets: None,
     secrets: secret.env(),

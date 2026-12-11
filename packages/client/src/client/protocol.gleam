@@ -938,6 +938,10 @@ pub const code_stale_approval = "stale_approval"
 /// The command conflicts with the strand's live state.
 pub const code_conflict = "conflict"
 
+/// A queued message that cannot be edited while it waits
+/// (protocol-change/135, section 10a). It can be removed and sent again.
+pub const code_queued_input_locked = "queued_input_locked"
+
 /// The command name is not supported by this gateway build.
 pub const code_unsupported = "unsupported"
 

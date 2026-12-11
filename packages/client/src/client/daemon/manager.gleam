@@ -86,6 +86,8 @@ import client/internal/shared_history
 import client/project_standing
 import client/remote_child
 import client/remote_release
+import client/session_insight/arrival
+import client/session_insight/host as insight_host
 import client/spawners
 import core/agency_limits.{type AgencyLimits}
 import core/clock
@@ -103,6 +105,7 @@ import gleam/result
 import gleam/set
 import gleam/string
 import host/bootstrap
+import session_view/insight/record as insight_record
 import session_view/text_hygiene
 import simplifile
 import storage/access
@@ -1039,6 +1042,15 @@ type Message(instance) {
     String,
     insights.Stub,
     Subject(Result(insights.EraseOutcome, InsightsError)),
+  )
+
+  /// Which of the named principals a session's insights may call a person
+  /// (protocol-change/135, section 10b): the ones this daemon holds, or nobody
+  /// for a relayed session.
+  InsightKnown(
+    String,
+    List(String),
+    Subject(Result(insight_record.Known, InsightsError)),
   )
 
   /// A copy of a session's insights, written after its store committed. There
@@ -3424,6 +3436,35 @@ pub fn insight_erase(
   insight_call(manager, InsightErase(id, stub, _))
 }
 
+/// Which of the principals that a session's insights name may be called a
+/// person (protocol-change/135, section 10b). The machine passes the distinct
+/// principals of the lineage's human origins and of the stored claims, and the
+/// registry answers with the `insight_record.Known` of the ones this daemon
+/// holds. A session relayed from another orchestrator stores every remote
+/// author under the local owner's id, so nobody is known in it. A principal
+/// that moved here with a session, whose id this daemon does not hold, is
+/// unknown. The cost is one catalogue read for each principal, in one turn.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // manager.insight_known(registry, session_id, ["owner-1", "alice"])
+/// //   |> result.map(insight_record.is_known(_, "alice"))
+/// ```
+@internal
+pub fn insight_known(
+  manager: Manager(instance),
+  id: String,
+  principals: List(String),
+) -> Result(insight_record.Known, InsightsError) {
+  // More names than one turn may read is refused before the registry is asked,
+  // since each costs it a catalogue read.
+  case list.drop(principals, insight_host.senders_most) {
+    [] -> insight_call(manager, InsightKnown(id, principals, _))
+    [_, ..] -> Error(InsightsUnavailable)
+  }
+}
+
 /// Writes a copy of a session's insights to the catalogue, without waiting.
 ///
 /// The machine calls it after the session's store has committed. The write runs
@@ -3454,6 +3495,41 @@ fn insight_call(
   call.try_call(manager.commands, waiting: 5000, sending:)
   |> result.replace_error(InsightsUnavailable)
   |> result.flatten
+}
+
+/// The principals among `principals` that the catalogue holds, for a session
+/// that is not relayed. A read that fails is an error and never a smaller set,
+/// because a caller that took it as "nobody" would quietly drop every person
+/// from the session's cards.
+fn insight_senders(
+  store: catalogue.Catalogue,
+  id: String,
+  principals: List(String),
+) -> Result(insight_record.Known, InsightsError) {
+  use relayed <- result.try(
+    catalogue.relayed_of(store, id)
+    |> result.replace_error(InsightsUnavailable),
+  )
+
+  // A relayed session's origins name the local owner for every remote author,
+  // so none of them is a person.
+  case relayed {
+    Some(_) -> Ok(insight_record.no_one())
+    None ->
+      list.try_fold(principals, set.new(), fn(held, principal) {
+        case access.get(store, principal) {
+          Ok(_) -> Ok(set.insert(held, principal))
+
+          // A principal this catalogue does not hold, or an id no catalogue
+          // could hold, is not a person here.
+          Error(catalogue.Missing) | Error(catalogue.Invalid(..)) -> Ok(held)
+          Error(catalogue.Unsupported)
+          | Error(catalogue.Conflict)
+          | Error(catalogue.Database(..)) -> Error(InsightsUnavailable)
+        }
+      })
+      |> result.map(insight_record.known)
+  }
 }
 
 /// Applies one mark request in the registry's turn. It is a function of its own
@@ -4252,6 +4328,10 @@ fn handle(
     }
     InsightErase(id, stub, reply) -> {
       process.send(reply, Ok(insights.erase(book.catalogue, id, stub)))
+      sm.keep(book)
+    }
+    InsightKnown(id, principals, reply) -> {
+      process.send(reply, insight_senders(book.catalogue, id, principals))
       sm.keep(book)
     }
     WriteInsightCopy(id, copy) -> {
@@ -5571,22 +5651,7 @@ fn place_received(incoming: Import) -> Result(Nil, AdminError) {
 
   // place_received distinguishes the simplifile.is_file(incoming.received) outcomes before continuing the transition.
   case simplifile.is_file(incoming.received) {
-    Ok(True) ->
-      case simplifile.create_directory_all(filepath.directory_name(path)) {
-        Ok(Nil) ->
-          simplifile.rename(at: incoming.received, to: path)
-          |> result.map_error(fn(error) {
-            AdminFailed(
-              "the session file could not be put in place: "
-              <> simplifile.describe_error(error),
-            )
-          })
-        Error(error) ->
-          Error(AdminFailed(
-            "the sessions directory is unusable: "
-            <> simplifile.describe_error(error),
-          ))
-      }
+    Ok(True) -> disarmed_and_placed(incoming.received, path)
     Ok(False) | Error(_) ->
       case simplifile.is_file(path) {
         Ok(True) -> Ok(Nil)
@@ -5594,6 +5659,37 @@ fn place_received(incoming: Import) -> Result(Nil, AdminError) {
           Error(AdminFailed("the received session file is gone"))
       }
   }
+}
+
+/// Turns off any insights switch the received copy carries and then renames it
+/// into place (protocol-change/135, the addendum of 2026-12-03). The order is
+/// what matters: no file reaches the session's path with a switch the sender
+/// wrote. A copy that cannot be disarmed is not placed, and the source asks
+/// again, which repeats this.
+fn disarmed_and_placed(
+  received: String,
+  path: String,
+) -> Result(Nil, AdminError) {
+  use Nil <- result.try(
+    arrival.disarm(received) |> result.map_error(AdminFailed),
+  )
+  use Nil <- result.try(
+    simplifile.create_directory_all(filepath.directory_name(path))
+    |> result.map_error(fn(error) {
+      AdminFailed(
+        "the sessions directory is unusable: "
+        <> simplifile.describe_error(error),
+      )
+    }),
+  )
+
+  simplifile.rename(at: received, to: path)
+  |> result.map_error(fn(error) {
+    AdminFailed(
+      "the session file could not be put in place: "
+      <> simplifile.describe_error(error),
+    )
+  })
 }
 
 // Deletion runs entirely inside this actor turn, which is what makes the

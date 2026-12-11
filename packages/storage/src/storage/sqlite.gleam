@@ -1974,6 +1974,48 @@ fn release_closed_lease(
   |> result.replace_error(Nil)
 }
 
+/// Reads one register of a session file that no writer holds, without changing
+/// the file: no lease, no journal-mode switch, no migration. It is how a
+/// caller learns what a file it received holds before it decides whether to
+/// open it for writing, when the file must otherwise stay exactly as it is.
+///
+/// The file is opened read-only and as immutable, so it must not be one a
+/// writer is using, and a write-ahead log beside it is not read.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // sqlite.register_in_file(path: copy, ns: register.FactCustom, key: "name")
+/// ```
+///
+pub fn register_in_file(
+  path path: String,
+  ns ns: RegisterNs,
+  key key: String,
+) -> Result(Option(Register), StorageError) {
+  use conn <- result.try(open_unchanging(path))
+  let found = do_get_register(conn, ns, key, register_cache.new())
+  let _closed = sqlight.close(conn)
+
+  result.map(found, fn(read) { read.0 })
+}
+
+/// A connection that cannot change the file it reads.
+fn open_unchanging(path: String) -> Result(Connection, StorageError) {
+  use Nil <- result.try(
+    sqlite_policy.refusing_unreadable_path(path)
+    |> result.map_error(BackendFault),
+  )
+  let encoded =
+    path
+    |> string.split("/")
+    |> list.map(uri.percent_encode)
+    |> string.join("/")
+
+  sqlight.open("file:" <> encoded <> "?mode=ro&immutable=1&cache=private")
+  |> result.map_error(fn(error) { BackendFault(describe_sqlight(error)) })
+}
+
 /// Reads the session file's precise-rewrite generation counter without
 /// acquiring the writer lease. Fresh files are generation 0; every
 /// precise rewrite bumps it by one, so an external index whose cursors

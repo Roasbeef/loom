@@ -14,6 +14,7 @@
 
 import client/daemon/domain as domain_service
 import client/daemon/manager
+import client/session_insight/host as insight_host
 import core/clock
 import core/ids
 import gleam/dict.{type Dict}
@@ -25,6 +26,7 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import qcheck
+import session_view/insight/record as insight_record
 import statem
 import storage/access
 import storage/catalogue
@@ -145,6 +147,52 @@ fn the_head(
     manager.insight_heads(registry, [id], reader_id: reader)
     as "the session has a copy"
   head
+}
+
+// --- known senders (protocol-change/135, section 10b) -----------------------
+
+pub fn only_principals_this_catalogue_holds_are_known_test() {
+  let assert Ok(store) = catalogue.open(":memory:") as "catalogue opens"
+  let record = saved(store, 9201)
+  let relayed = saved(store, 9202)
+  reader(store, alice, "a")
+  let assert Ok(Nil) =
+    catalogue.atomic(store, fn() {
+      catalogue.relay_import_in_transaction(
+        store,
+        "laptop",
+        relayed.id,
+        op: "0192f3c1",
+        now_ms: 1000,
+      )
+    })
+    as "the second session is marked as relayed"
+  let registry = start(store)
+  let named = [alice, "someone-else", "", "an:invalid:id"]
+
+  // A member this catalogue holds is known. An unknown principal, the empty
+  // id and an id no catalogue could hold are not.
+  let assert Ok(known) = manager.insight_known(registry, record.id, named)
+    as "the session's senders are read"
+  assert insight_record.is_known(known, alice)
+  assert !insight_record.is_known(known, "someone-else")
+  assert !insight_record.is_known(known, "")
+  assert !insight_record.is_known(known, "an:invalid:id")
+
+  // A relayed session stores remote authors under local ids, so nobody is
+  // known in it, a held principal included.
+  let assert Ok(nobody) = manager.insight_known(registry, relayed.id, named)
+    as "the relayed session's senders are read"
+  assert !insight_record.is_known(nobody, alice)
+
+  // More names than one registry turn may read are refused, none of them read.
+  let crowd =
+    list.repeat(Nil, insight_host.senders_most + 1)
+    |> list.index_map(fn(_, n) { "p-" <> int.to_string(n) })
+  assert manager.insight_known(registry, record.id, crowd)
+    == Error(manager.InsightsUnavailable)
+  stop(registry)
+  let assert Ok(Nil) = catalogue.close(store) as "the catalogue closes"
 }
 
 // --- by example -------------------------------------------------------------

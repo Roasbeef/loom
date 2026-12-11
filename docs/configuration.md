@@ -780,7 +780,18 @@ restart.
 
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
-| `development` | string | `"off"` | `"off"`, `"on"` | `"on"` serves the Insights feed's replies and shows the sample for trial. `"off"` makes none of it reachable. |
+| `development` | string | `"off"` | `"off"`, `"on"` | `"on"` serves the Insights feed's replies and lets a session's insights be made. `"off"` makes none of it reachable. |
+
+With `development = "on"` nothing is sent for a session until the owner turns it
+on with the control command `insights.switch`
+([client protocol](client-protocol.md)), which approves where the text goes. A
+turned-on session's text is masked, including the values of every secret the
+daemon holds for it, and sent to the first entry of the `summarize` role only.
+There is no spending limit: requests are bounded one at a time per session, two
+per daemon and by backoff after failures
+([protocol 135](../protocol-change/135-session-insights.md), the addendum of
+2026-12-03). With `"off"` no machine starts and nothing is sent; turning a
+session off still works.
 
 ## `[distribution]`
 

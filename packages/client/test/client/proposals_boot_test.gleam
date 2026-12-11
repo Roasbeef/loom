@@ -12,6 +12,7 @@ import client/proposals
 import client/retryconf
 import client/schedule
 import client/serve
+import client/session_insight/host as insight_host
 import client/workspace_policy
 import core/agency_limits
 import core/clock
@@ -75,6 +76,7 @@ fn settings(root: String, file: String) -> serve.Settings {
     laptop: None,
     first_prompt: None,
     attention_report: None,
+    insights: insight_host.unwired,
     profile_desk: None,
     evolution_role: serve.Source,
     pack: None,

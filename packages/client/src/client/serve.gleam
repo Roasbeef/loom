@@ -176,6 +176,12 @@ import client/scratch
 import client/secrets
 import client/server
 import client/session_git
+import client/session_insight
+import client/session_insight/book as insight_book
+import client/session_insight/cycle as insight_cycle
+import client/session_insight/host as insight_host
+import client/session_insight/secrets as insight_secrets
+import client/session_insight/switch as insight_switch
 import client/session_states
 import client/skill_tool
 import client/state_object
@@ -621,6 +627,11 @@ pub type Settings {
     /// test must be able to stand a server up whose credentials are a
     /// fixture rather than the machine's.
     secrets: secret.SecretStore,
+    /// What the session's insights need from the configuration and the daemon
+    /// (protocol-change/135): the names secrets are looked up by, and the
+    /// daemon's calls when its development flag is on. `insight_host.unwired`
+    /// for a host with neither.
+    insights: insight_host.Wiring,
     /// The `[secrets]` entries that did not resolve, each with the
     /// reason. `boot` warns one line per entry; nothing else reads it,
     /// and no value ever appears in it.
@@ -833,6 +844,10 @@ pub type Instance {
     /// takes nothing from a caller, and blocks for up to the observation's own
     /// deadline, so a caller runs it in a task.
     worktree: fn() -> Result(json.JsonValue, String),
+    /// The owner's insights switch of this session (protocol-change/135). It
+    /// writes this session's store and nothing else, and turning off works
+    /// with the development flag off.
+    insights: fn(insight_switch.Change) -> Result(Nil, insight_switch.Refusal),
     services: Pid,
     /// Reclaimable addresses shared by this session's composition services.
     namespace: address.Registry,
@@ -1719,6 +1734,15 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
     project: None,
     catalog: catalogue,
     secrets: secret_store,
+    insights: insight_host.Wiring(
+      secret_names: insight_secrets.names(
+        secret_entries,
+        catalogue,
+        tools_env: tools.env,
+        also: [],
+      ),
+      host: None,
+    ),
     secret_failures:,
     system: option.from_result(workspace_policy.env_text(
       system_prompt.override_variable,
@@ -2549,6 +2573,8 @@ pub type Resident {
     /// view's page. A closure over a workspace path and a few handles, not the
     /// runtime graph.
     worktree: fn() -> Result(json.JsonValue, String),
+    /// The owner's insights switch (`Instance.insights`).
+    insights: fn(insight_switch.Change) -> Result(Nil, insight_switch.Refusal),
     /// The fatal roots, named for the log line. Read once, immediately after
     /// publication, by the assembly host that monitors them.
     children: List(#(String, Pid)),
@@ -2575,6 +2601,7 @@ pub fn resident(instance: Instance) -> Resident {
     relay: instance.relay,
     gateway: instance.gateway,
     worktree: instance.worktree,
+    insights: instance.insights,
     children: instance_children(instance),
     drain: api.draining(instance.runtime),
     result_reader: instance.runtime.session.snapshot_reader,
@@ -4691,6 +4718,12 @@ fn assemble_in(
   // the first-line digest (protocol 050).
   let summary_name = address.new_address(namespace)
   let summary_commits = address.new_address(namespace)
+
+  // The insights machine, when the daemon makes insights: its inbox, and the
+  // address the writer's commit hints reach it at. Both are minted whether or
+  // not it is started, as the summarizer's are.
+  let insight_name = address.new_address(namespace)
+  let insight_commits = address.new_address(namespace)
   let summary_route = summary_route(settings, logger)
 
   let skills = skill.discover(skill.directories(settings.home))
@@ -5196,6 +5229,7 @@ fn assemble_in(
           writer.Routed(project_scan_name),
           writer.Routed(forwarder_name),
           writer.Routed(summary_commits),
+          writer.Routed(insight_commits),
           ..history_subscribers(history_seam, history_pulls)
         ],
         // Every strand of this session logs under the session's own
@@ -5483,6 +5517,16 @@ fn assemble_in(
       summary_name,
       summary_commits,
     )
+    // The insights machine is in this tier because everything it holds is
+    // either stored or a failure schedule a restart may forget.
+    |> with_insights(
+      settings,
+      opened,
+      runtime,
+      logger,
+      insight_name,
+      insight_commits,
+    )
     // The language-server manager is in this tier because a replacement
     // loses nothing a query cannot rebuild: the dead manager's keepers
     // stop their servers when it goes, and the next query starts one
@@ -5646,6 +5690,17 @@ fn assemble_in(
       })
   })
 
+  // The owner's switch writes this session's cells. A trial offers no
+  // insights, whatever the daemon supplied.
+  let insight_press =
+    insight_switch_of(
+      opened,
+      runtime,
+      settings.catalog,
+      insight_host_of(settings.evolution_role, settings.insights),
+      insight_name,
+    )
+
   // Build the initialized session instance record.
   let projected = agency.delegate_endpoint(agency_config)
   Ok(Instance(
@@ -5726,6 +5781,7 @@ fn assemble_in(
     plane:,
     gateway: hub.Gateway(name:),
     worktree: observe_worktree,
+    insights: insight_press,
     goal: option.map(advisor_wiring, goalcommand.seam),
     goal_abort: option.map(advisor_wiring, advisor.abort_notice),
     services: started_services.pid,
@@ -5753,6 +5809,103 @@ fn assemble_in(
       _configured, _door -> Some(schedulescan_name)
     },
   ))
+}
+
+/// The daemon's calls for a session that may make insights: none for a trial,
+/// which runs no side work.
+fn insight_host_of(
+  role: EvolutionRole,
+  wiring: insight_host.Wiring,
+) -> Option(insight_host.Host) {
+  case side_work(role) {
+    RunsSideWork -> wiring.host
+    NoSideWork -> None
+  }
+}
+
+/// The owner's switch over this session's store, closed over only what it
+/// reads.
+fn insight_switch_of(
+  opened: session.Session,
+  runtime: api.Runtime,
+  catalogue: catalog.Catalog,
+  host: Option(insight_host.Host),
+  machine: address.Address(session_insight.Message),
+) -> fn(insight_switch.Change) -> Result(Nil, insight_switch.Refusal) {
+  let deps =
+    insight_switch.Deps(
+      session: opened,
+      writer: api.edit_reserved_facts(runtime, _),
+      catalogue:,
+      host:,
+      pressed: fn() { session_insight.pressed(machine) },
+    )
+
+  insight_switch.apply(deps, _)
+}
+
+/// Adds the insights machine when the daemon makes insights for this session:
+/// its development flag is on and the session runs side work. Otherwise
+/// nothing is started, no mask is built and nothing can be sent.
+///
+/// The machine sends through the settings' own gateway, which carries no
+/// prompt profile, and routes by the catalogue that gateway was built from.
+fn with_insights(
+  builder: sup.Builder,
+  settings: Settings,
+  opened: session.Session,
+  runtime: api.Runtime,
+  logger: Logger,
+  name: address.Address(session_insight.Message),
+  commits: address.Address(writer.Event),
+) -> sup.Builder {
+  // With no daemon part, nothing is started.
+  case insight_host_of(settings.evolution_role, settings.insights) {
+    None -> builder
+    Some(host) -> {
+      let wiring = insight_cycle(settings, opened, runtime, host, logger)
+
+      sup.add(
+        builder,
+        session_insight.supervised(session_insight.Wiring(
+          cycle: wiring,
+          name:,
+          commits:,
+          quiet_ms: session_insight.quiet_ms,
+        )),
+      )
+    }
+  }
+}
+
+/// What each wake of a session's machine runs over, closed over only what it
+/// reads.
+fn insight_cycle(
+  settings: Settings,
+  opened: session.Session,
+  runtime: api.Runtime,
+  host: insight_host.Host,
+  logger: Logger,
+) -> insight_cycle.Wiring {
+  let names = list.append(settings.insights.secret_names, host.secret_names)
+
+  insight_cycle.Wiring(
+    session: opened,
+    writer: api.edit_reserved_facts(runtime, _),
+    asks: fn() { attention.asks(runtime) },
+    catalogue: settings.catalog,
+    gateway: settings.gateway,
+    home: settings.home,
+    secrets: insight_secrets.values(settings.secrets, names),
+    host:,
+    clock: ffi_os.system_time_ms,
+    pace: insight_book.default_pace,
+    timeout_ms: session_insight.request_timeout_ms,
+    logger: log.scoped(
+      logger,
+      context.for_session(ids.session_id_to_string(api.session_id(runtime))),
+    ),
+  )
 }
 
 // Starts the two holders a session's tool runs fetch from: the owner's
@@ -9055,6 +9208,7 @@ pub fn trial_settings(
     laptop: None,
     first_prompt: None,
     attention_report: None,
+    insights: insight_host.unwired,
     profile_desk: None,
     // The trial binds under the source's own socket root, not a directory
     // below it. The inherited protected list masks that root, and

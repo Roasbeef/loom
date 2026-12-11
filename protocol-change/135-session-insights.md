@@ -2222,3 +2222,123 @@ about 100 bytes for a typical row, and at most 850 for any row. Sessions of
 section 6's typical size (about 30 open rows) grow by a few kilobytes. The
 writer has to hand `assemble.Stored` the author of each fact, which it works out
 from the rendered records the fact cites.
+
+## Addendum, 2026-12-03: no spending budget
+
+### Problem
+
+Sections 2 and 9 give each session a token budget with two shares, reserve a
+bound before every request, charge each attempt and stop sending when a share
+is used up. The owner removed that budget before the feature was built: the
+`summarize` model it runs on is very cheap and the amount of text is small. In
+the owner's words, "budget isn't needed as it's using a very cheap model for
+them all and the amount of tokens is negligible".
+
+### What no longer applies
+
+- Commits **R** and **S** and the recovery of a reservation (section 2). The
+  machine reserves nothing and settles nothing. **P**, **F** and **B** write no
+  `spend`. The rows of the section 2 table that describe a reservation, a charge
+  or a settlement describe nothing.
+- Section 9's reservation as a stored or spent amount, the start limits, the
+  default plus 2C for an estimate target, the share limit, the status `budget`,
+  and the figures under "Most a permanent fault can spend". Decision 1's bigger
+  starting budget for a target with no enforced cap, and decision 3's sentence
+  that server errors and dropped connections count toward the budget.
+- `insights.budget` is not served.
+- The tests of "Verification" that assert a reservation, a charge, a limit or
+  `budget.basis`.
+
+The merged budget fields and codecs stay. `insight/control` writes
+`extract_limit` and `brief_limit` as 0 and still requires them on read.
+`insight/spend` is created at zero by **E** and never changed. The saved view's
+`budget` is all zeros with basis `estimate`.
+
+### What still bounds sending
+
+- The daemon sends nothing unless `[insights] development = "on"`, a
+  `summarize` role is routed, the owner turned the session on and the approved
+  recipient and custody token are the current ones. The control cell is read
+  again just before each request, so a switch off or a new recipient stops the
+  next one.
+- One request at a time in a session and two in the daemon.
+- A request carries at most one part of the session (13,000 characters of
+  records) with at most 75 earlier facts, or, for a brief, at most the newest
+  300 facts. The 300 is a first value; every open problem still has its own
+  card, which code builds from the facts.
+- Where the dialect sends an output cap, the request asks for the smaller of
+  8,192 (extraction) or 4,096 (brief) and the entry's `max_output_tokens`. The
+  `codex-subscription` dialect sends no cap.
+- Extraction stops at 940 facts, 370 claims or 256 part ends and gaps.
+- Failures back off on the ladders of section 9. An answer that cannot be read
+  also goes on the ladder, and so does a commit that fails after a request. The
+  second unreadable answer for a part stores its gap and stays on the ladder,
+  so a model that never answers readably is not asked about every later part at
+  once. An answer cut short by the output limit is a gap, not retried, as
+  before; a brief cut short is not asked for again until there is a newer fact.
+
+### The consequence
+
+Nothing caps the total spent. A request that is billed and then fails, or whose
+answer cannot be stored, is sent again after the ladder's wait, indefinitely,
+and after a week of failures once a day. A success resets the ladder. A machine
+or daemon that restarts forgets the ladder and the part that failed once, so it
+may send one request sooner than the schedule would have; a crash between a
+request and its commit sends the part again.
+
+### Other corrections and additions from building slice 2
+
+- Section 1 says the four marking deliveries refuse `insight/` as `mark.key`.
+  They are harness doors that require a reserved mark key, so they do not
+  refuse it. No model argument reaches a mark key. `put_fact` and
+  `put_fact_expecting` refuse the prefix and `facts` hides it.
+- No read of a session's recipient is served yet, so a `conflict` for a changed
+  recipient on `insights.switch` also carries `recipient`, the current
+  recipient object, and `words`.
+- "Try again" is `insights.switch` with `on`.
+- A session whose switch has been pressed has a copy that states why nothing is
+  sent (`off`, `no_route`, `consent` or `failed`). A session never pressed has
+  none. A history that is not whole writes no copy, as section 3 says, so the
+  feed keeps showing the last one and only the daemon's log says why.
+
+### From a security review, 2026-12-04
+
+**Consent does not arrive with a session.** Section 9 compares the custody
+token stored at the press with the current one, and takes the move's operation
+as the token of an arrival. That does not hold. The sending daemon chooses the
+operation and sends the whole store, so it could write an approved switch with
+our recipient and its own operation; and a session that was imported and whose
+onward move was abandoned has the empty token again, which a sender could also
+have written. So the receiving daemon now turns the switch off in the received
+file before the file is put at the session's path, on a first arrival and on a
+repeat that finishes an interrupted one. A control cell that does not read is
+removed, and a file that cannot be read or rewritten is not put in place, so
+the source asks again. The facts, claims, brief, coverage and the cell's
+counters stay. A file with no switch on is left byte for byte as the sender cut
+it. An arrived session therefore shows `off`, not `consent`, until the owner
+turns it on here. The custody comparison stays as a second check. Section 9's
+sentence that the tab asks again "whenever a session arrives" describes a
+session that is off. Sessions arrive only by an import: a fork copies no
+`insight/` cell, a session an orchestrator's page asked for is created here,
+and a file placed in the sessions directory by hand is outside what the daemon
+defends against.
+
+**A read asks about at most 256 senders.** A session whose branch, claims,
+withheld facts and answered asks name more than 256 distinct principals is not
+read: nothing is sent, its copy is `failed`, and the daemon's log says how many
+there were. The registry refuses a longer question without reading any of it.
+
+**A session that is off is not read.** Its wake reads the control cell alone:
+no branch walk, no question about senders, no mask. The machine sends the last
+copy it made, marked `off`, so its cards stay. A machine that has just started
+has none, and sends an `off` copy with no cards; the cells are kept, and the
+cards return when the owner turns insights on.
+
+**Known gaps, not changed.**
+
+- The failure ladder is held by the machine and forgotten when a session is
+  opened again, so each open can send one request whatever the ladder said.
+- A whole wake is cut off 60 seconds after the request's own timeout, and that
+  margin covers both reads of the session, before the request and after it. A
+  session slow to read can lose a wake whose request was already answered,
+  which is then a failure on the ladder and is sent again.

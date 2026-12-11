@@ -58,6 +58,7 @@ fn document() {
     queued_input.Queue,
     "complete\n<b>message</b>",
     2,
+    queued_input.Unlocked,
   )
 }
 
@@ -256,4 +257,23 @@ pub fn queue_input_wire_refusal_retains_text_and_acknowledgement_closes_test() {
     operator_page.view(acknowledged) |> element.to_string,
     "queue-editor",
   )
+}
+
+pub fn a_locked_input_opens_read_only_with_the_reason_test() {
+  let locked = queued_input.Document(..document(), lock: queued_input.Locked)
+  let state =
+    queue_input.Editing(
+      row(),
+      "owner",
+      "namespace",
+      locked,
+      locked.text,
+      queue_input.Ready,
+      "",
+    )
+  let drawn = queue_input.view(state, row(), fn(action) { action })
+  let page = element.to_string(drawn)
+  assert string.contains(page, "readonly")
+  assert string.contains(page, queue_input.locked_words)
+  assert !string.contains(page, "Save")
 }

@@ -13,6 +13,12 @@ owner's dismissal of a stuck strand's failure, owned by `core/attention_dismissa
 and written by `client/attention`. A model's `put_fact` is refused there too, so
 a strand cannot hide its own failure from the feed.
 
+`insight/` (`insight_fact_prefix`, protocol-change/135) holds a session's
+insights: the owner's switch and approved recipient, facts, claims, brief and
+coverage, written by `client/session_insight`. `put_fact` and
+`put_fact_expecting` refuse it and `facts` hides it, so a model cannot turn
+insights on or name where the session's text goes.
+
 ## Native evolution fact ownership
 
 The `evolution/` FactCustom prefix and existing `client/` and `prompt/`

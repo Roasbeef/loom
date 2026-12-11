@@ -67,6 +67,7 @@ import client/memory_config
 import client/retryconf
 import client/schedule
 import client/serve
+import client/session_insight/host as insight_host
 import client/tui_e2e_test.{type EunitTest, Timeout}
 import client/workspace_policy
 import core/agency_limits
@@ -763,6 +764,7 @@ fn settings(root: String, script: Subject(ScriptMessage)) -> serve.Settings {
     laptop: None,
     first_prompt: None,
     attention_report: None,
+    insights: insight_host.unwired,
     profile_desk: None,
     codemode_sockets: None,
     secrets: secret.env(),

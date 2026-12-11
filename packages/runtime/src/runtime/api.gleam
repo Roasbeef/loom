@@ -3072,12 +3072,23 @@ pub const attention_find_fact_prefix = "attention/find/"
 /// owner had already set aside.
 pub const attention_stuck_fact_prefix = "attention/stuck/"
 
+/// The reserved prefix of a session's insights, `insight/` (protocol-change/135):
+/// the owner's switch and approved recipient (`insight/control`), the facts and
+/// claims read out of the session, the brief and the coverage state.
+///
+/// Reserved because a model that could write one would turn insights on for a
+/// session whose owner did not, or name the recipient the session's text is
+/// sent to, or put its own words in a brief a person reads as the harness's
+/// account of the work, and one that could remove a coverage record would have
+/// the records it covers sent to the model again.
+pub const insight_fact_prefix = "insight/"
+
 /// Whether a `fact.custom` key falls in a reserved, runtime-owned corner
 /// of the namespace. Reserved keys are refused to `put_fact` and hidden
 /// from `facts`; harness code reaches them through `put_reserved_fact`
 /// and `reserved_facts`.
 ///
-/// The twenty-one corners, and what each would let a forged write do:
+/// The twenty-two corners, and what each would let a forged write do:
 /// `escalation/` — manufacture an approval and widen a denied call;
 /// `operation-result/` — shadow an operation's terminal result and lie to
 /// every waiter; `lineage/` — rewrite a parent edge, which is the single
@@ -3114,7 +3125,8 @@ pub const attention_stuck_fact_prefix = "attention/stuck/"
 /// parent's name without a tool call, or drop a send the model was told was
 /// queued; `attention/ask/` and `attention/find/` — forge a question or an
 /// answer a person is about to act on, or a finding shown as the harness's own
-/// record; and `attention/stuck/` — dismiss a failure the owner has not seen.
+/// record; `attention/stuck/` — dismiss a failure the owner has not seen; and
+/// `insight/` — turn insights on, or choose who a session's text is sent to.
 ///
 /// ## Examples
 ///
@@ -3149,6 +3161,7 @@ pub fn reserved_fact_key(key: String) -> Bool {
   || string.starts_with(key, attention_ask_fact_prefix)
   || string.starts_with(key, attention_find_fact_prefix)
   || string.starts_with(key, attention_stuck_fact_prefix)
+  || string.starts_with(key, insight_fact_prefix)
   || string.starts_with(key, "evolution/")
 }
 
