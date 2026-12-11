@@ -15,7 +15,7 @@
 //// Nothing here is a second language-server path. Each tool decodes its
 //// arguments into a `lsp/query.SymbolQuery` (or a path), calls one closure
 //// of the session's `lsp/query.Door`, and renders the answer. Symbol
-//// resolution, document sync, the one server per session and the gate on
+//// resolution, document sync, the session pool and the gate on
 //// every path a server names (`client/lsp/resolve.admit`, called from the
 //// manager) all sit on the far side of that door, so a path outside the
 //// server's root is refused exactly as it is for `cap/lsp`. A tool keeps
