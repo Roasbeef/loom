@@ -52,6 +52,20 @@ to match the established stream identity, then advances the checked sequence
 without changing items, usage or settlement. The provider's terminal remains
 the authority for the outcome; metadata alone cannot finish a response.
 
+## Responses persistent reasoning
+
+The gateway offers `clock_sleep` and `clock_curr_time` only on an eligible
+persistent Codex subscription attempt, before it fingerprints the request.
+Subscription requests use `effort: disabled`. Public Responses requests
+instead pair the hosted `clock` with `reasoning.experimental.persistent.deadline`
+set to `24h` and omit effort. Neither setting applies to unsupported models.
+
+The public API owns the absolute cutoff. Replay preserves `reasoning_deadline`,
+`current_time_reminder`, `clock_call` and `clock_call_output` in output order
+without allocating assistant blocks or dispatching tools. Other modes omit
+these items. `reasoning_deadline_exceeded` settles as an error, not a request
+to renew the deadline.
+
 ## Responses service tier
 
 `client/catalog.CatalogModel.service_tier` is an optional typed

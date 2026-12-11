@@ -176,7 +176,17 @@ pub fn persistent_reasoning_is_explicit_and_model_scoped_test() {
       #("effort", json.String("disabled")),
       #("summary", json.String("auto")),
     ])
-  assert wire.field(public_body, "reasoning") == Ok(expected_reasoning)
+  let budget = json.Object([#("deadline", json.String("24h"))])
+  let settings = json.Object([#("persistent", budget)])
+  assert wire.field(public_body, "reasoning")
+    == Ok(json.Object([#("experimental", settings)]))
+  let clock = json.Object([#("type", json.String("clock"))])
+  let assert Ok(public_tools) = wire.array_field(public_body, "tools")
+    as "public tool declarations"
+  assert list.contains(public_tools, clock)
+  let assert Ok(local_tools) = wire.array_field(subscription_body, "tools")
+    as "subscription tool declarations"
+  assert !list.contains(local_tools, clock)
   assert wire.field(subscription_body, "reasoning") == Ok(expected_reasoning)
   let assert Ok(instructions) = wire.string_field(public_body, "instructions")
     as "persistent policy is present"
@@ -196,6 +206,9 @@ pub fn persistent_reasoning_is_explicit_and_model_scoped_test() {
   let assert Ok(unsupported_body) =
     json.parse(responses_request.body(unsupported, unsupported_request))
     as "unsupported model body is valid JSON"
+  let assert Ok(tools) = wire.array_field(unsupported_body, "tools")
+    as "unsupported model tools"
+  assert !list.contains(tools, clock)
   assert wire.field(unsupported_body, "reasoning") == Error(Nil)
   assert wire.string_field(unsupported_body, "instructions")
     == Ok("base instructions")

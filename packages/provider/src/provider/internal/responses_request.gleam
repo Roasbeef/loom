@@ -151,7 +151,18 @@ fn encode_body(
     ]
   }
 
-  // Map model thinking configuration into reasoning effort parameters.
+  // The hosted clock and deadline must travel together on every stateless
+  // continuation. Codex manages persistence locally instead.
+  let hosted = persistent && mode == PublicApi
+  let tools = encode_tools(request.tools, mode)
+
+  // The hosted clock has no local function schema.
+  let tools = case hosted {
+    True -> [json.Object([#("type", json.String("clock"))]), ..tools]
+    False -> tools
+  }
+
+  // Persistent reasoning and fixed effort are mutually exclusive.
   let reasoning = case resolved.thinking {
     model.ThinkingOff -> []
     model.ThinkingLow -> reasoning("low")
@@ -161,9 +172,14 @@ fn encode_body(
     model.ThinkingMax -> reasoning("max")
 
     model.ThinkingPersistent ->
-      case persistent {
-        True -> reasoning("disabled")
-        False -> []
+      case persistent, mode {
+        True, PublicApi -> {
+          let budget = json.Object([#("deadline", json.String("24h"))])
+          let settings = json.Object([#("persistent", budget)])
+          [#("reasoning", json.Object([#("experimental", settings)]))]
+        }
+        True, Subscription -> reasoning("disabled")
+        False, _ -> []
       }
   }
 
@@ -183,21 +199,25 @@ fn encode_body(
     Subscription -> []
   }
 
+  let input =
+    list.flat_map(request.messages, fn(value) {
+      encode_message(value, mode, request.tools)
+    })
+
+  // Switching effort or dialect must not reintroduce a hosted deadline.
+  let input = case hosted {
+    True -> input
+    False -> list.filter(input, fn(item) { !items.is_timing(item) })
+  }
+
   // Assemble root JSON payload fields.
   json.Object(
     list.flatten([
       [#("model", json.String(resolved.model_id))],
       system,
       [
-        #(
-          "input",
-          json.Array(
-            list.flat_map(request.messages, fn(value) {
-              encode_message(value, mode, request.tools)
-            }),
-          ),
-        ),
-        #("tools", json.Array(encode_tools(request.tools, mode))),
+        #("input", json.Array(input)),
+        #("tools", json.Array(tools)),
       ],
       output_options,
       cyber_access(access),
@@ -308,7 +328,11 @@ fn reasoning(effort: String) -> List(#(String, JsonValue)) {
 }
 
 const persistent_policy =
-  "<persistent_mode>After a final answer, a follow-up check is not a new user request. Verify only unfinished work directly within the original authorization. Do not schedule further wakes, repeat an answer or ask again. If nothing changed, finish quietly.</persistent_mode>"
+  "<persistent_mode>Work toward the requested outcome and verify it. A wake without new user input is not a new request. After answering, pursue only relevant open issues within the original authorization. Persistence grants no additional authority. Obtain approval before expanding scope or making changes not already authorized.
+
+Record the target, last observation, next check and stopping condition. Prefer completion notifications. Otherwise, use the available wait mechanism until the next useful check. Respect the requested cadence or back off as appropriate. A pending or unchanged result is not completion. Stop on the outcome, cancellation, loss of relevance, deadline, or a genuine blocker, not an arbitrary number of checks.
+
+Stay quiet between meaningful changes. Report outcomes, blockers and decisions needing attention. Never repeat an answer, question or approval request just because you resumed.</persistent_mode>"
 
 /// Encodes an agent conversation message into Responses input items.
 fn encode_message(
