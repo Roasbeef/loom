@@ -826,16 +826,67 @@ Related documents:
 
 ## Persistent effort
 
-Select `/effort persistent` on `gpt-6.3-astra`, or set `thinking = "persistent"`
-on its `codex-subscription` or `openai-responses` catalogue entry. Switch
-back with `/effort medium` before moving to a model without this mode.
+**Persistent mode gives Astra one chance to check its work after it answers.**
+The setting stays on the strand until you change it. The work itself ends
+with the run. Loom doesn't start a background worker or schedule another check.
 
-After the first normal answer to a prompt on `main`, Loom can ask Astra
-to check for unfinished work once. The check includes the current time and
-can use one batch of tools under the usual approval rules. The extra model
-requests count toward usage even when the check finds nothing to report.
-Loom does not start a timer or create a [session goal](goals.md). Use a goal
-when an advisor should judge completion across multiple runs.
+Suppose you ask Loom to open a pull request and report the test results.
+Astra sends the link while a test is still running. During the check, it
+can read the result and tell you that the test failed. If the test is still
+running, Loom won't keep polling. Permission to open the PR doesn't imply
+permission to merge it.
 
-See [Protocol 136](../../protocol-change/136-persistent-effort.md) for the
-wire mapping, replay limits and downgrade implications.
+### Choose the behavior you need
+
+| If you want… | Use | What ends the work |
+| --- | --- | --- |
+| More reasoning before the answer | `/effort high` or `/effort max` | The normal answer ends the turn. |
+| One immediate check for unfinished work | `/effort persistent` | The check ends, with at most one batch of tool calls. |
+| Repeated attempts to get a branch green | `/goal --budget 400000 get the branch green` | An advisor judges completion across runs, subject to the goal's budget and progress limits. |
+
+A [session goal](goals.md) and an effort setting are separate. Turning on
+persistent effort neither creates a goal nor assigns an advisor. If you need
+a check at a particular time, use a [schedule](automation.md) instead.
+
+### Enable it and switch back
+
+Select `gpt-6.3-astra` on `codex-subscription` or `openai-responses`. In the
+terminal, send the command first, then your request:
+
+```text
+/effort persistent
+Open a PR for this branch and report the test results.
+```
+
+Use `/effort medium` to return to fixed effort before switching to a model
+that doesn't support persistent mode. To make it the default for new strands,
+set `thinking = "persistent"` in the existing Astra entry in `loom.toml`.
+Changing the catalogue default doesn't replace a saved strand's effort.
+
+### What the extra check does
+
+After the first normal answer on `main`, Loom adds a timestamped review
+message to the same conversation. You may see `[Loom persistent review;`
+in the transcript. This message comes from Loom, not a person. It asks
+Astra to report only new findings or corrections. Silence is an instruction
+to the model, not a filter on its output.
+
+If Astra asks for tools, the usual approval and cancellation rules apply.
+One batch can contain several calls. Loom sends their results back for a
+closing answer without offering another batch. That means one extra model
+request for the check, or two if it uses tools, before retries. Both count
+toward usage even if there's nothing new to report. The limit applies only
+to the review, not to the work before the first answer.
+
+Loom skips the automatic check on subagents, after an abort or a tool that
+ends the run, and when a run-end hook supplies its own follow-up. It also
+skips the check if it can't verify the first answer against the start of the
+run within 256 stored entries. Compaction doesn't reset the allowance.
+
+### Why a trace says `disabled`
+
+Loom stores `persistent` locally. Like [Codex](https://github.com/openai/codex/blob/af624ee136ac4320981eed98df146bd1242ed202/codex-rs/protocol/src/openai_models/reasoning_effort.rs),
+it sends `reasoning.effort = "disabled"` on supported Responses requests
+instead of a fixed effort. `/effort off` omits that field. See
+[Protocol 136](../../protocol-change/136-persistent-effort.md) for the
+storage format and downgrade constraints.

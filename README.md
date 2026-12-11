@@ -431,6 +431,10 @@ pricing belong to each model entry. Usage is recorded durably; configured
 prices make the terminal's cost display meaningful across models. Credentials
 are read from the named environment variables at dispatch time.
 
+On GPT-6.3 Astra, `/effort persistent` adds one check after the first answer.
+See [persistent mode vs. goals](docs/architecture/models.md#persistent-effort)
+for an example, the tool limit and the extra requests.
+
 See the [model guide](docs/architecture/models.md), the
 [configuration reference](docs/configuration.md) and the
 [catalogue example](docs/examples/loom.toml).
