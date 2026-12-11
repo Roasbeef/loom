@@ -245,7 +245,7 @@ pub fn lists_over_their_bound_are_refused_test() {
       reply.WaitNo,
       0,
     )
-  let row = reply.Row("s1", reply.Off, "v", None, None, None, [], [])
+  let row = reply.Row("s1", reply.Off, "v", None, None, None, [], [], None)
   let record =
     reply.Record("e1", None, None, reply.AgentRole, None, "x", reply.Complete)
 
@@ -534,4 +534,17 @@ pub fn the_size_table_test() {
   let assert Ok(value) = reply.source_json(source)
 
   assert string.byte_size(text_of(value)) <= 10_000
+}
+
+// A row carries `mark_reset` only when a rewind reset the reader's mark, and
+// the member is absent otherwise (protocol-change/135, section 7).
+pub fn mark_reset_is_written_only_for_a_rewind_test() {
+  let plain = reply.Row("s1", reply.Off, "v", None, None, None, [], [], None)
+  let rewound = reply.Row(..plain, reset: Some(reply.Rewind))
+
+  assert !string.contains(json.to_string(reply.row_json(plain)), "mark_reset")
+  assert string.contains(
+    json.to_string(reply.row_json(rewound)),
+    "\"mark_reset\":\"rewind\"",
+  )
 }

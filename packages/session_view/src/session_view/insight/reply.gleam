@@ -203,6 +203,14 @@ pub type LineMark {
   Wrong
 }
 
+/// Why a reader's stored mark does not apply to a row's copy, when it was made
+/// on the same generation (protocol-change/135, "Marks after a rewind").
+pub type Reset {
+  /// The mark was made on another lineage of this generation, so a rewind
+  /// replaced the history it counted.
+  Rewind
+}
+
 /// What a card carries that `card.Card` does not hold.
 pub type Extras {
   Extras(
@@ -245,6 +253,9 @@ pub type Row {
     mark_to: Option(Mark),
     cards: List(Shown),
     left: List(Left),
+    /// Why the reader has no valid mark, when a rewind is the reason. `build_row`
+    /// leaves it empty, because only the caller reads the reader's stored mark.
+    reset: Option(Reset),
   )
 }
 
@@ -359,6 +370,7 @@ fn assemble(given: Given, fitted: fit.Fitted) -> Row {
     mark_to: marked_to(given.built, delivered),
     cards: list.map(fitted.delivered, fn(one) { Shown(one, given.extras(one)) }),
     left: list.map(fitted.omitted, left_of(_, reader)),
+    reset: None,
   )
 }
 
@@ -429,7 +441,7 @@ fn size_of(value: JsonValue) -> Int {
 /// ## Examples
 ///
 /// ```gleam
-/// let row = reply.Row("s1", reply.Off, "v", None, None, None, [], [])
+/// let row = reply.Row("s1", reply.Off, "v", None, None, None, [], [], None)
 /// assert reply.row_size(row) == string.byte_size(json.to_string(reply.row_json(row)))
 /// ```
 pub fn row_size(row: Row) -> Int {
@@ -654,20 +666,32 @@ pub fn rows_json(rows: List(Row)) -> Result(JsonValue, Refusal) {
 /// ## Examples
 ///
 /// ```gleam
-/// let row = reply.Row("s1", reply.Off, "v", None, None, None, [], [])
+/// let row = reply.Row("s1", reply.Off, "v", None, None, None, [], [], None)
 /// assert reply.row_json(row) == reply.row_json(row)
 /// ```
 pub fn row_json(row: Row) -> JsonValue {
-  json.Object([
-    #("session", json.String(row.session)),
-    #("status", json.String(status_word(row.status))),
-    #("view", json.String(row.view)),
-    #("covers_to", stamp_json(row.covers_to)),
-    #("mark", mark_json(row.mark)),
-    #("mark_to", mark_json(row.mark_to)),
-    #("cards", json.Array(list.map(row.cards, shown_json))),
-    #("left", json.Array(list.map(row.left, left_json))),
-  ])
+  json.Object(list.append(
+    [
+      #("session", json.String(row.session)),
+      #("status", json.String(status_word(row.status))),
+      #("view", json.String(row.view)),
+      #("covers_to", stamp_json(row.covers_to)),
+      #("mark", mark_json(row.mark)),
+      #("mark_to", mark_json(row.mark_to)),
+      #("cards", json.Array(list.map(row.cards, shown_json))),
+      #("left", json.Array(list.map(row.left, left_json))),
+    ],
+    reset_json(row.reset),
+  ))
+}
+
+/// The `mark_reset` member of a row, which is absent unless a rewind reset the
+/// reader's mark (protocol-change/135, section 7).
+fn reset_json(reset: Option(Reset)) -> List(#(String, JsonValue)) {
+  case reset {
+    Some(Rewind) -> [#("mark_reset", json.String("rewind"))]
+    None -> []
+  }
 }
 
 /// One entry of `left` (addendum, rule 2).

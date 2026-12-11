@@ -75,6 +75,29 @@ pub fn place_of(
   }
 }
 
+/// Whether a rewind reset the reader's stored mark: the mark is of the copy's
+/// generation and of another lineage. A mark of another generation is not a
+/// rewind, because a new generation starts the reader's marks over, and a
+/// reader with no mark was never reset. It reads the same stored mark that
+/// `place_of` does, so one read of the reader's mark gives both.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_rows.reset_of(row, None) == None
+/// ```
+pub fn reset_of(
+  row: insights.Row,
+  stored: Option(insights.CaughtUp),
+) -> Option(reply.Reset) {
+  case stored {
+    Some(held)
+      if held.generation == row.generation && held.lineage != row.lineage
+    -> Some(reply.Rewind)
+    Some(_) | None -> None
+  }
+}
+
 /// The view token of a stored row, `<generation>.<lineage>.<revision>.<nonce>`.
 ///
 /// ## Examples
@@ -132,7 +155,7 @@ pub fn row_of(
 ) -> reply.Row {
   case stored {
     // A held session with no copy has not been read.
-    None -> bare(session, reply.NotRead, "", None, None)
+    None -> bare(session, reply.NotRead, "", None, None, None)
     Some(found) -> copied(session, found, marks, reader)
   }
 }
@@ -147,27 +170,31 @@ fn copied(
   let row = found.row
   let view = token(row)
   let held = option.map(valid_mark(row, found.caught_up), as_mark)
+  let reset = reset_of(row, found.caught_up)
   let covered =
     option.map(row.covers, fn(covers) { reply.Stamp(covers.seq, covers.at) })
 
   // The catalogue writes no view for the states in which nothing is kept, and
   // the status says why.
   case found.view {
-    "" -> bare(session, status_of(row.status), view, covered, held)
+    "" -> bare(session, status_of(row.status), view, covered, held, reset)
     text ->
       case built_of(text, reader, place_of(row, found.caught_up)) {
         // A view that cannot be read gives no card at all.
-        Error(Nil) -> bare(session, reply.Failed, view, covered, held)
+        Error(Nil) -> bare(session, reply.Failed, view, covered, held, reset)
         Ok(built) ->
-          reply.build_row(reply.Given(
-            session:,
-            status: status_of(row.status),
-            view:,
-            mark: held,
-            built:,
-            reader:,
-            extras: extras_of(reader, row, marks),
-          ))
+          reply.Row(
+            ..reply.build_row(reply.Given(
+              session:,
+              status: status_of(row.status),
+              view:,
+              mark: held,
+              built:,
+              reader:,
+              extras: extras_of(reader, row, marks),
+            )),
+            reset:,
+          )
       }
   }
 }
@@ -184,6 +211,7 @@ fn bare(
   view: String,
   covers_to: Option(reply.Stamp),
   held: Option(reply.Mark),
+  reset: Option(reply.Reset),
 ) -> reply.Row {
   reply.Row(
     session:,
@@ -194,6 +222,7 @@ fn bare(
     mark_to: None,
     cards: [],
     left: [],
+    reset:,
   )
 }
 
