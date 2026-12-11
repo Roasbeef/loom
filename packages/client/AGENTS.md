@@ -3063,7 +3063,12 @@ eight pooled children placed three, three and two) and `catalogue_test` (the key
   `execute` prepares a per-execution directory, drives vet → compile →
   run under the caller's own `{op_id, step_id}`, restates the pipeline's
   two enforcement reports in the tool's vocabulary, and removes the
-  directory again. `Config` carries no `vet_policy` of its own: it
+  directory again. In daemon workspaces, `client/internal/build_cleanup`
+  removes the socket and token first, then moves the private build into
+  one of three reserved directories before returning. An unlinked worker
+  deletes only that retired tree. If all slots are busy or the move fails,
+  the caller does the deletion. Standalone runs clean up inline.
+  `Config` carries no `vet_policy` of its own: it
   carries `surface`. `clear_of(toolchain, writable_roots:)` refuses a
   toolchain one of whose read-only mounts would cover a writable root,
   `/proc` or `/dev` (`protocol-change/057`). `install_prefix` resolves no
