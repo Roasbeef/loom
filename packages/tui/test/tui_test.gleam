@@ -481,7 +481,7 @@ pub fn slash_command_palette_filters_and_completes_test() {
   assert list.map(command.suggestions("/effort "), fn(s) { s.command })
     == [
       "/effort off", "/effort minimal", "/effort low", "/effort medium",
-      "/effort high", "/effort xhigh", "/effort max",
+      "/effort high", "/effort xhigh", "/effort max", "/effort persistent",
     ]
   assert list.map(command.suggestions("/effort hi"), fn(s) { s.command })
     == ["/effort high"]
