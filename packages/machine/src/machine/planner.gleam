@@ -1335,8 +1335,9 @@ fn settle_assistant(
   case classification.classify(settled, classify_ctx) {
     CorruptClassification(report:) -> Fault(report:)
     CancelledClassification ->
-      settle_at_may_finish(
+      settle_at_checkpoint(
         pass,
+        MayFinish(include_final_assistant: True),
         response_entry,
         usage,
         normalize_stop(message, Aborted, None),
@@ -1366,7 +1367,39 @@ fn settle_assistant(
     ToolUseClassification(truncated: _) ->
       settle_to_tool_batch(pass, context, response_entry, usage, message)
     FinishedClassification ->
-      settle_at_may_finish(pass, response_entry, usage, message)
+      settle_at_checkpoint(
+        pass,
+        finished_continuation(context.configuration, request_api, message),
+        response_entry,
+        usage,
+        message,
+      )
+  }
+}
+
+/// Responses also synthesizes false for truncation and interruption. Only
+/// a completed stop can witness an explicit yield. Check both the captured
+/// request and the settlement against provider/model.supports_persistent.
+fn finished_continuation(
+  configuration: StrandConfiguration,
+  request_api: String,
+  message: AgentMessage,
+) -> operation.Continuation {
+  case configuration.thinking_level, message {
+    strand.ThinkingPersistent,
+      AssistantMessage(
+        api:,
+        model: "gpt-6.3-astra",
+        stop_reason: message.Stop,
+        raw_stop_reason: Some("completed"),
+        end_turn: Some(False),
+        ..,
+      )
+      if configuration.model.model_id == "gpt-6.3-astra"
+      && request_api == api
+      && { api == "openai-responses" || api == "codex-subscription" }
+    -> NeedAssistant(overflow_recovery_used: False)
+    _, _ -> MayFinish(include_final_assistant: True)
   }
 }
 
@@ -1561,7 +1594,7 @@ fn settle_writes(
 
 /// The settlement every turn-ending response shares: the response
 /// commits, becomes the leaf and the latest assistant, and the run lands
-/// at a may-finish checkpoint triggered on it. Four settlements arrive
+/// at a checkpoint triggered on it. Four settlements arrive
 /// here — a finished response, a cancelled one (normalized to aborted),
 /// and the synthetic stand-ins recovery commits for each — because pi
 /// gives all four the same destination.
@@ -1570,8 +1603,9 @@ fn settle_writes(
 /// deferred poll settles here too, and a poll has no generation attempt
 /// behind it — only the ids its fetch reserved. The same is true of
 /// `settle_failure_drain` and `settle_to_tool_batch` below.
-fn settle_at_may_finish(
+fn settle_at_checkpoint(
   pass: RunPass,
+  continuation: operation.Continuation,
   response_entry: EntryId,
   usage_id: UsageId,
   message: AgentMessage,
@@ -1580,7 +1614,7 @@ fn settle_at_may_finish(
     run_state(
       RunPass(..pass, latest: Some(response_entry)),
       Checkpoint(checkpoint: CheckpointPhase(
-        continuation: MayFinish(include_final_assistant: True),
+        continuation:,
         trigger: response_entry,
         threshold_checked: None,
         skip_inbox_once: False,
@@ -1688,7 +1722,13 @@ fn settle_orphaned_assistant(
     // Cancelled: the synthetic is the operation's last word, so it goes
     // straight to a may-finish checkpoint rather than being retried.
     CancelRequested(..), _ ->
-      settle_at_may_finish(pass, response_entry, usage, synthetic)
+      settle_at_checkpoint(
+        pass,
+        MayFinish(include_final_assistant: True),
+        response_entry,
+        usage,
+        synthetic,
+      )
     Running, True -> retry_after_orphan(pass, attempt, synthetic)
     Running, False ->
       settle_failure_drain(
@@ -2203,7 +2243,8 @@ fn materialize(
   batch: ToolBatch,
   ready_run: List(ToolCallState),
 ) -> Action {
-  let RunPass(op:, in:, ..) = pass
+  let op = pass.op
+  use in <- after_sleep(pass, batch)
   use #(entry_writes, newest) <- or_fault(place_ready_run(op, in, ready_run))
 
   // Unreachable: `ready_run` is non-empty at every call site, so
@@ -2230,6 +2271,68 @@ fn materialize(
       )
     }
     True -> close_batch(pass, calls, entry_writes, newest)
+  }
+}
+
+/// A sole clock_sleep call parks on its durable staged timestamp, not
+/// the time of this pass. A restart, a poll or a stale timer cannot extend
+/// the wait. Never park a mixed batch: sibling effects may still be live.
+fn after_sleep(
+  pass: RunPass,
+  batch: ToolBatch,
+  resume: fn(PlannerInputs) -> Action,
+) -> Action {
+  let in = pass.in
+
+  // Only an accepted, validated clock request has this result shape.
+  case batch.calls {
+    [CallOutcomeReady(result_entry:, ..)] -> {
+      use pending <- or_fault(deref_pending(in, result_entry))
+
+      // Other tools and refusals materialize without waiting.
+      case pending {
+        PendingMessage(
+          message: ToolResultMessage(
+            tool_name: "clock_sleep",
+            is_error: False,
+            timestamp:,
+            details: Some(json.Object([#("duration_ms", json.Int(duration_ms))])),
+            ..,
+          ) as message,
+        )
+          if duration_ms >= 1 && duration_ms <= 43_200_000
+        -> {
+          let at = timestamp + duration_ms
+          use <- bool.guard(
+            when: pass.control == Running
+              && pass.inbox.steer == []
+              && in.now < at,
+            return: Wait(until: RetryNotBefore(at:)),
+          )
+
+          // Leave steering in the inbox for the normal post-tool checkpoint.
+          let reason = case pass.control, pass.inbox.steer {
+            CancelRequested(..), _ -> "Sleep cancelled."
+            Running, [_, ..] -> "Sleep interrupted by steering."
+            Running, [] -> "Sleep completed."
+          }
+
+          let result =
+            ToolResultMessage(..message, content: [
+              ToolResultText(text: reason, text_signature: None),
+            ])
+          let pending =
+            dict.insert(
+              in.pending,
+              ids.entry_id_to_string(result_entry),
+              PendingMessage(message: result),
+            )
+          resume(PlannerInputs(..in, pending:))
+        }
+        _ -> resume(in)
+      }
+    }
+    _ -> resume(in)
   }
 }
 
@@ -2642,8 +2745,9 @@ fn settle_poll(
     // review finding ORCH-M3): only an *unknown-outcome* orphan gets the
     // zero-usage synthetic below.
     CancelledClassification ->
-      settle_at_may_finish(
+      settle_at_checkpoint(
         pass,
+        MayFinish(include_final_assistant: True),
         response_entry,
         usage_id,
         normalize_stop(message, Aborted, None),
@@ -2695,7 +2799,13 @@ fn settle_poll(
         message,
       )
     FinishedClassification ->
-      settle_at_may_finish(pass, response_entry, usage_id, message)
+      settle_at_checkpoint(
+        pass,
+        MayFinish(include_final_assistant: True),
+        response_entry,
+        usage_id,
+        message,
+      )
     OverflowClassification ->
       settle_poll_failure(
         pass,
@@ -2831,7 +2941,13 @@ fn settle_cancelled_poll(
       end_turn: None,
       timestamp: pass.in.now,
     )
-  settle_at_may_finish(pass, response_entry, usage_id, synthetic)
+  settle_at_checkpoint(
+    pass,
+    MayFinish(include_final_assistant: True),
+    response_entry,
+    usage_id,
+    synthetic,
+  )
 }
 
 // --- failure drain (pi §3.12) ---------------------------------------------

@@ -10,10 +10,12 @@ import core/ids
 import core/json
 import core/message
 import core/register
+import core/tx
 import core/usage_evidence
 import gleam/list
 import gleam/option.{None, Some}
 import machine/acceptance.{AcceptCompaction, AcceptNavigation, AcceptRun}
+import machine/codec
 import machine/operation.{
   AwaitingDeferred, Checkpoint, Compacting, CompactionLastResult, Deciding,
   DeferredSuspended, NavigationLastResult, NeedAssistant, PendingMessage,
@@ -28,6 +30,7 @@ import machine/planner.{
   ThresholdExceeded, VerdictDeclined, VerdictGenerate, VerdictSupplied, Wait,
 }
 import machine/queue
+import machine/strand
 import support/fixture
 import support/scenario.{type World, StepOptions, World}
 import support/store
@@ -46,14 +49,25 @@ fn admitted() -> planner.Observation {
 }
 
 fn start_run(prompt: String) -> World {
-  let world = scenario.fresh()
+  start_from(scenario.fresh(), prompt)
+}
+
+fn start_from(world: World, prompt: String) -> World {
+  start_with(world, prompt, admitted())
+}
+
+fn start_with(
+  world: World,
+  prompt: String,
+  admission: planner.Observation,
+) -> World {
   let assert Ok(#(world, _tx)) =
     scenario.accept(world, AcceptRun(prompts: [fixture.user(prompt)]))
   let assert Ok(#(world, _writes)) =
     scenario.step_writes(world, ObservedRunStart(messages: []), opts())
   let assert Ok(#(world, _writes)) =
     scenario.step_writes(world, NoObservation, opts())
-  let assert Ok(#(world, _action)) = scenario.step(world, admitted(), opts())
+  let assert Ok(#(world, _action)) = scenario.step(world, admission, opts())
   world
 }
 
@@ -902,4 +916,274 @@ pub fn orphaned_summary_records_uncertainty_once_before_retry_test() {
   let assert Ok(#(world, _action)) = scenario.step(world, NoObservation, opts())
     as "Re-planning retry must not charge the orphan twice."
   assert world.store.usage == [row]
+}
+
+// A day into the same operation, stage the clock tool's real result shape.
+// Each scenario step decodes the store afresh, including pending entries.
+fn sleeping() -> #(World, Int) {
+  let world = start_run("watch")
+  let world = World(..world, now: world.now + 90_000_000)
+  let answer = fixture.assistant_calls(["clock_sleep"])
+  let assert Ok(#(world, _)) =
+    scenario.step(
+      world,
+      ObservedAssistantSettled(
+        settled: fixture.settled(answer),
+        accounting: fixture.report(fixture.settled(answer)),
+        overflow_preparation: None,
+      ),
+      opts(),
+    )
+  let assert Ok(#(world, _)) = scenario.step(world, NoObservation, opts())
+  let args = json.Object([#("duration_ms", json.Int(43_200_000))])
+  let assert Ok(#(world, _)) =
+    scenario.step(
+      world,
+      planner.ObservedToolCleared(
+        source_index: 1,
+        effective_arguments: args,
+        replay: ReplaySafe,
+      ),
+      opts(),
+    )
+  let assert message.ToolResultMessage(..) as result =
+    fixture.tool_result("call_clock_sleep_0", "clock_sleep", "Sleep requested.")
+  let at = world.now + 43_200_000
+  let result =
+    message.ToolResultMessage(
+      ..result,
+      details: Some(args),
+      timestamp: world.now,
+    )
+  let assert Ok(#(world, _)) =
+    scenario.step_writes(
+      world,
+      planner.ObservedToolSettled(source_index: 1, result:, terminate: False),
+      opts(),
+    )
+  let assert Ok(#(world, planner.Wait(planner.RetryNotBefore(deadline)))) =
+    scenario.step(world, NoObservation, opts())
+  assert deadline == at
+  #(world, at)
+}
+
+fn wake(world: World, reason: String) -> World {
+  let assert Ok(#(world, _)) =
+    scenario.step_writes(world, NoObservation, opts())
+  let assert Ok(RunState(phase: Checkpoint(checkpoint:), ..)) =
+    scenario.read_op_state(world.store, world.op.id)
+  let assert Ok(entry.MessageEntry(
+    message: message.ToolResultMessage(
+      content: [message.ToolResultText(text:, ..)],
+      ..,
+    ),
+    ..,
+  )) = store.get_entry(world.store, ids.entry_id_to_string(checkpoint.trigger))
+  assert text == reason
+  world
+}
+
+pub fn sleep_restore_keeps_original_deadline_after_a_day_test() {
+  let #(world, at) = sleeping()
+  let assert Ok(#(_, planner.Wait(planner.RetryNotBefore(deadline)))) =
+    scenario.step(World(..world, now: at - 1), NoObservation, opts())
+  assert deadline == at
+  let world = wake(World(..world, now: at), "Sleep completed.")
+  let exceeded =
+    StepOptions(
+      ..opts(),
+      threshold: ThresholdExceeded(
+        outcome: Prepared(preparation: fixture.preparation()),
+      ),
+    )
+  let assert Ok(#(world, _)) =
+    scenario.step_writes(world, NoObservation, exceeded)
+  let assert Ok(RunState(phase: Compacting(reason: ThresholdReason, ..), ..)) =
+    scenario.read_op_state(world.store, world.op.id)
+}
+
+pub fn sleep_steering_wakes_before_deadline_and_reaches_checkpoint_test() {
+  let #(world, _) = sleeping()
+  let assert Ok(state) = scenario.read_op_state(world.store, world.op.id)
+  let assert Ok(#(seq, _)) =
+    store.get_register(
+      world.store,
+      register.OpState,
+      ids.op_id_to_string(world.op.id),
+    )
+  let assert Ok(plan) =
+    queue.enqueue_steer(
+      world.op,
+      state,
+      seq,
+      ids_generator(world),
+      PendingMessage(message: fixture.user("change plan")),
+    )
+  let assert Ok(store) = store.apply(world.store, plan.tx)
+  let world = wake(World(..world, store:), "Sleep interrupted by steering.")
+  let assert Ok(#(world, _)) =
+    scenario.step_writes(world, NoObservation, opts())
+  let assert Ok(RunState(phase: Checkpoint(checkpoint:), ..)) =
+    scenario.read_op_state(world.store, world.op.id)
+  assert checkpoint.trigger == plan.entry
+}
+
+pub fn sleep_abort_wakes_before_deadline_test() {
+  let #(world, _) = sleeping()
+  let assert Ok(state) = scenario.read_op_state(world.store, world.op.id)
+  let assert Ok(#(seq, _)) =
+    store.get_register(
+      world.store,
+      register.OpState,
+      ids.op_id_to_string(world.op.id),
+    )
+  let assert queue.AbortPlanned(tx:, ..) =
+    queue.request_abort(world.op, state, seq, scenario.now(world))
+  let assert Ok(store) = store.apply(world.store, tx)
+  let world = wake(World(..world, store:), "Sleep cancelled.")
+  let assert Ok(#(_, planner.Finish(..))) =
+    scenario.step(world, NoObservation, opts())
+}
+
+fn persistent_run() -> World {
+  persistent_target("gpt-6.3-astra", "openai-responses")
+}
+
+fn persistent_target(model: String, api: String) -> World {
+  let world = scenario.fresh()
+  let config =
+    strand.StrandConfiguration(
+      ..scenario.configuration(),
+      thinking_level: strand.ThinkingPersistent,
+      model: strand.ModelIdentity("acme", model),
+    )
+  let assert Ok(store) =
+    store.apply(
+      world.store,
+      tx.Tx(
+        writes: [
+          tx.SetRegister(
+            ns: register.StrandConfig,
+            key: "main",
+            value: register.value(codec.encode_configuration(config)),
+          ),
+        ],
+        expected: [],
+      ),
+    )
+  start_with(
+    World(..world, store:),
+    "stay active",
+    ObservedAdmission(Admitted(
+      stream_options: json.Object([]),
+      intended_output_limit: 0,
+      context_window: 200_000,
+      api:,
+    )),
+  )
+}
+
+fn yield_turn(world: World) -> World {
+  yield_result(
+    world,
+    message.Stop,
+    "completed",
+    "openai-responses",
+    "gpt-6.3-astra",
+  )
+}
+
+fn yield_result(
+  world: World,
+  stop: message.StopReason,
+  raw: String,
+  api: String,
+  model: String,
+) -> World {
+  let assert message.AssistantMessage(..) as answer =
+    fixture.assistant(message.Stop, "progress", 20)
+  let settled =
+    fixture.settled(
+      message.AssistantMessage(
+        ..answer,
+        stop_reason: stop,
+        raw_stop_reason: Some(raw),
+        api:,
+        model:,
+        end_turn: Some(False),
+      ),
+    )
+  let assert Ok(#(world, _)) =
+    scenario.step_writes(
+      world,
+      ObservedAssistantSettled(
+        settled:,
+        accounting: fixture.report(settled),
+        overflow_preparation: None,
+      ),
+      opts(),
+    )
+  world
+}
+
+pub fn explicit_yield_only_continues_persistent_turns_test() {
+  let world = yield_turn(persistent_run())
+  let assert Ok(RunState(phase: Checkpoint(checkpoint:), ..)) =
+    scenario.read_op_state(world.store, world.op.id)
+  let assert NeedAssistant(..) = checkpoint.continuation
+  let ordinary = yield_turn(start_run("one turn"))
+  let assert Ok(#(_, AwaitEffect(planner.RunEndKey(..)))) =
+    scenario.step(ordinary, NoObservation, opts())
+}
+
+pub fn explicit_yield_does_not_override_cancellation_test() {
+  let world = persistent_run()
+  let assert Ok(state) = scenario.read_op_state(world.store, world.op.id)
+  let assert Ok(#(seq, _)) =
+    store.get_register(
+      world.store,
+      register.OpState,
+      ids.op_id_to_string(world.op.id),
+    )
+  let assert queue.AbortPlanned(tx:, ..) =
+    queue.request_abort(world.op, state, seq, scenario.now(world))
+  let assert Ok(store) = store.apply(world.store, tx)
+  let world = yield_turn(World(..world, store:))
+  let assert Ok(#(_, Finish(..))) = scenario.step(world, NoObservation, opts())
+}
+
+pub fn synthetic_false_is_not_a_persistent_yield_test() {
+  let model = "gpt-6.3-astra"
+  let api = "openai-responses"
+  list.each(
+    [
+      yield_result(
+        persistent_run(),
+        message.Length,
+        "max_output_tokens",
+        api,
+        model,
+      ),
+      yield_result(persistent_run(), message.Stop, "interrupted", api, model),
+      yield_result(
+        persistent_target("other", api),
+        message.Stop,
+        "completed",
+        api,
+        "other",
+      ),
+      yield_result(
+        persistent_target(model, "openai-completions"),
+        message.Stop,
+        "completed",
+        "openai-completions",
+        model,
+      ),
+      yield_turn(persistent_target(model, "openai-completions")),
+    ],
+    fn(world) {
+      let assert Ok(#(_, AwaitEffect(planner.RunEndKey(..)))) =
+        scenario.step(world, NoObservation, opts())
+    },
+  )
 }
