@@ -277,7 +277,8 @@ fn kept(previous: rule.Context, fresh: rule.Context) -> rule.Context {
   // Only a listed session without a fresh head or row takes the old one.
   let old_heads =
     list.filter(previous.heads, fn(head) {
-      list.contains(listed, head.session) && !list.contains(headed, head.session)
+      list.contains(listed, head.session)
+      && !list.contains(headed, head.session)
     })
   let old_rows =
     list.filter(previous.rows, fn(row) {

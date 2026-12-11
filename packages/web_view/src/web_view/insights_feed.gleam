@@ -268,6 +268,12 @@ pub type Damage {
   NoView
 }
 
+/// Why a reader's mark does not apply to a row, as `mark_reset` says it.
+pub type Reset {
+  /// `mark_reset: "rewind"`: the mark was made before the session was rewound.
+  Rewound
+}
+
 /// One session's cards, from `sessions.insight_cards`.
 pub type Row {
   Row(
@@ -286,6 +292,10 @@ pub type Row {
     completeness: Completeness,
     /// Each way the row was damaged, once, in the order they were found.
     damage: List(Damage),
+    /// Why the reader has no valid mark, when the daemon says so. Any word but
+    /// "rewind", and a member that is not text, is read as no reason: the page
+    /// then says only that the reader has not caught up.
+    reset: Option(Reset),
   )
 }
 
@@ -529,6 +539,10 @@ fn row(fields: List(#(String, JsonValue))) -> Result(Row, Nil) {
       [_, ..] -> Incomplete
     },
     damage:,
+    reset: case text(fields, "mark_reset") {
+      Ok("rewind") -> Some(Rewound)
+      Ok(_) | Error(Nil) -> None
+    },
   )
 }
 
