@@ -698,10 +698,11 @@ pub type Start {
     /// messages.
     orchestrators: Option(Orchestrators),
     /// The Insights page (protocol-change/051, the addendum on the Insights
-    /// pane). It is `None` in every production home today, and then the centre
-    /// draws no Insights region, the socket admits none of its events and the
-    /// messages that would open it are ignored. A daemon that hands it a `Some`
-    /// must also admit the page's events with the matching rights
+    /// pane). The daemon hands a `Some` only while `[insights] development` is
+    /// `"on"` (`client/daemon/insight_home`); with `None` the centre draws no
+    /// Insights region, the socket admits none of its events and the messages
+    /// that would open it are ignored. A daemon that hands it a `Some` must also
+    /// admit the page's events with the matching rights
     /// (`ui_socket.home_accepts_with_insights`), and each closure in it must
     /// judge the page again when it runs.
     insights: Option(insights_pane.Insights),
