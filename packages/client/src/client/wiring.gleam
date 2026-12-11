@@ -464,7 +464,7 @@ fn effects_over(
     entropy: config.entropy,
     timers: effects.real_timers(),
     provider: provider.surface(provided, timeout_ms: config.provider_timeout_ms),
-    tools: tool_table.surface(declared, run),
+    tools: tool_table.routed_surface(declared, provided.routing.lookup, run),
     hooks: compaction_hooks(config),
   )
 }

@@ -86,12 +86,12 @@ pub fn codex_subscription_tool_turn_replays_reasoning_test() -> Nil {
   run_tool_turn(CodexSubscription)
 }
 
-/// A normal stop buys one more sample, not another unbounded tool loop.
+/// Persistent work continues through tools and stops on a normal answer.
 ///
 /// ## Examples
 ///
 /// Run `bash scripts/test.sh conformance --match persistent`.
-pub fn persistent_codex_follow_up_stops_after_one_check_test() {
+pub fn persistent_codex_stops_on_final_test() {
   let dialect = CodexSubscription
   let #(sess, brk, requests, executions) = fixture()
   let effects =
@@ -122,16 +122,18 @@ pub fn persistent_codex_follow_up_stops_after_one_check_test() {
   broker.stop(brk)
   let assert Ok(operation.RunLastResult(outcome: operation.RunCompleted(..), ..)) =
     outcome
-    as "the repeated final must not rearm the check"
-  let assert Ok([_, _, _]) = ledger as "all three samples are billed"
+    as "the final must end the run"
+  let assert Ok([_, _]) = ledger as "both samples are billed"
 
   // Verify the actual subscription wire, not only the local setting.
-  list.each([1, 2, 3], fn(n) {
+  list.each([1, 2], fn(n) {
     let assert Ok(request) = process.receive(requests, 0) as "expected request"
     let assert Ok(body) = json.parse(request.body) as "valid request"
     assert field(field(body, "reasoning"), "effort") == json.String("disabled")
     assert string.contains(request.body, "<persistent_mode>")
-    assert string.contains(request.body, "Finished.") == { n == 3 }
+    assert string.contains(request.body, "<persistent_turn_budget>")
+    assert string.contains(request.body, "<current_time_reminder>")
+    assert string.contains(request.body, "function_call_output") == { n == 2 }
   })
   assert process.receive(requests, 0) == Error(Nil)
   let assert Ok(json.Object([])) = process.receive(executions, 0)

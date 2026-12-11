@@ -40,6 +40,7 @@ import client/goalstate
 import client/internal/ffi_os
 import client/jobs
 import client/memory_config
+import client/persistent_config
 import client/protocol
 import client/retryconf
 import client/schedule
@@ -1190,6 +1191,7 @@ fn settings(root: String, script: Subject(ScriptMessage)) -> serve.Settings {
     schedule_policy: schedule.ModelSchedulesOff,
     jobs_policy: jobs.default_policy,
     retry_policy: retryconf.default_policy,
+    persistent_limits: persistent_config.default_limits,
     deactivated_tools: [],
     memory: memory_config.default_options(),
     tools: catalog.default_tools(),

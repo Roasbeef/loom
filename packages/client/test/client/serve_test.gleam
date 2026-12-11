@@ -22,6 +22,7 @@ import client/host
 import client/internal/ffi_os
 import client/jobs
 import client/memory_config
+import client/persistent_config
 import client/retryconf
 import client/rules
 import client/schedule
@@ -232,6 +233,7 @@ pub fn settings_under(root: String) -> serve.Settings {
     schedule_policy: schedule.ModelSchedulesOff,
     jobs_policy: jobs.default_policy,
     retry_policy: retryconf.default_policy,
+    persistent_limits: persistent_config.default_limits,
     deactivated_tools: [],
     memory: memory_config.default_options(),
     // Offline, three names: the jail every session had before the
