@@ -443,6 +443,20 @@ pub fn a_refused_reread_keeps_what_the_page_last_read_test() {
   assert fresh.context.failed == refused.failed
 }
 
+// A re-read whose heads the daemon refused has no heads, and so asks for no
+// cards and lists no session as failed. The page keeps each session's head and
+// row, rather than drawing cards that load forever.
+pub fn a_reread_with_refused_heads_keeps_the_rows_test() {
+  let full = fixture.context()
+  let pane = loaded()
+  let refused = rule.Context(..full, heads: [], rows: [], failed: [])
+  let #(again, _) = insights_pane.heard(pane, refused, 7_400_001)
+
+  assert again.context.heads == full.heads
+  assert again.context.rows == full.rows
+  assert again.context.failed == []
+}
+
 // A kept mark is in the data before the page is told the save is over, so the
 // page draws the stored mark, and no save is left.
 pub fn a_kept_mark_is_stored_before_the_page_hears_of_it_test() {

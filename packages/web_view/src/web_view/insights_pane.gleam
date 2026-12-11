@@ -261,7 +261,7 @@ pub fn heard(
 
 /// The fresh context with what the page last read put back for each listed
 /// session that the fresh read did not deliver: a head missing from it, or a row
-/// missing and listed as failed.
+/// missing and either listed as failed or left without a fresh head.
 ///
 /// The invariant is that a session's head and row are only ever replaced by
 /// newer ones. The daemon's allowance of reads refuses a re-read whenever the
@@ -269,6 +269,11 @@ pub fn heard(
 /// letting it erase the cards would turn a busy moment into "not read" or
 /// "could not be read" for a session the page was showing. A session never
 /// read has nothing to put back, and stays missing or failed.
+///
+/// The daemon reads heads first, so the usual refusal is of the heads. A
+/// session with no head is not read, so the fresh read neither asks for its
+/// cards nor lists it as failed; its old row must come back with its old head,
+/// or the page would wait for cards that nobody is reading.
 fn kept(previous: rule.Context, fresh: rule.Context) -> rule.Context {
   let listed = list.map(fresh.sessions, fn(known) { known.session })
   let headed = list.map(fresh.heads, fn(head) { head.session })
@@ -284,7 +289,10 @@ fn kept(previous: rule.Context, fresh: rule.Context) -> rule.Context {
     list.filter(previous.rows, fn(row) {
       list.contains(listed, row.session)
       && !list.contains(rowed, row.session)
-      && list.contains(fresh.failed, row.session)
+      && {
+        list.contains(fresh.failed, row.session)
+        || !list.contains(headed, row.session)
+      }
     })
   let restored = list.map(old_rows, fn(row) { row.session })
 
