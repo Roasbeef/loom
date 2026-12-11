@@ -354,8 +354,8 @@ pub fn save(
 ) -> host.Reply {
   let stored = {
     use Nil <- result.try(page.standing())
-    use Nil <- result.try(daemon.place() |> result.replace_error(Nil))
     use view <- result.try(protocol.insight_view_token(change.view))
+    use Nil <- result.try(daemon.place() |> result.replace_error(Nil))
 
     daemon.mark(change.session, change.card, kind_of(change.mark), view)
     |> result.replace_error(Nil)
@@ -393,8 +393,8 @@ pub fn catch_up(
   marks: List(rule.Marking),
 ) -> Result(Nil, Nil) {
   use Nil <- result.try(page.standing())
-  use Nil <- result.try(daemon.place() |> result.replace_error(Nil))
   use wanted <- result.try(list.try_map(marks, requested))
+  use Nil <- result.try(daemon.place() |> result.replace_error(Nil))
 
   list.sized_chunk(wanted, heads_batch)
   |> list.try_each(fn(batch) {
