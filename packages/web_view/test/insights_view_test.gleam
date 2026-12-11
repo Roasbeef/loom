@@ -85,6 +85,18 @@ pub fn a_session_with_no_mark_says_not_caught_up_and_never_zero_test() {
   assert !string.contains(html, "0 new since")
 }
 
+pub fn a_rewound_session_says_why_it_is_not_caught_up_test() {
+  let context = fixture.context()
+  let rows =
+    list.map(context.rows, fn(row) {
+      insights_feed.Row(..row, mark: None, reset: Some(insights_feed.Rewound))
+    })
+  let html = draw(page_of(rule.Context(..context, rows:)), insights.initial())
+
+  assert string.contains(html, "Not caught up yet: this session was rewound")
+  assert !string.contains(draw(sample(), insights.initial()), "was rewound")
+}
+
 pub fn a_stopped_session_says_only_that_the_last_run_failed_test() {
   let html = draw(sample(), insights.initial())
 

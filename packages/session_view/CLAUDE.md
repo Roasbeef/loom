@@ -1303,6 +1303,9 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   entry for each group and for each person in `people`, `open` being what
   `card.pressing` calls `OpenProblem`), and asks `card.mark_to` for `mark_to`
   from the cards delivered, so a press never passes a card that was not sent.
+  `Row.reset` (`Rewind`) is the `mark_reset: "rewind"` member and is `None` from
+  `build_row`; only a caller that read the reader's stored mark sets it, and
+  `row_json` writes the member only then.
   A card's `by` comes from `by_of` for a waiting row, an open row that records
   an author, a claim and an answer, and from the caller's `Extras` otherwise. The byte
   measure `fit` uses is the one `shown_json` writes (`measure`, `text_size`).

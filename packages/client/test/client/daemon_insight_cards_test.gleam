@@ -114,6 +114,13 @@ fn cards(socket, id: Int, sessions: List(String), epoch: String) -> JsonValue {
   )
 }
 
+/// Whether a row has a member of this name. `mark_reset` is absent, never null,
+/// unless a rewind reset the reader's mark.
+fn has_member(row: JsonValue, key: String) -> Bool {
+  let assert json.Object(fields) = row as "a row is an object"
+  list.key_find(fields, key) != Error(Nil)
+}
+
 /// The rows of a cards reply.
 fn rows(reply: JsonValue) -> List(JsonValue) {
   let assert json.Array(items) = body(reply, "rows") as "rows is a list"
@@ -413,6 +420,14 @@ pub fn a_press_stores_the_offered_point_for_the_reader_alone_test() {
     assert field(first_row(cards(owner, 5, [seen], ready.epoch)), "mark")
       == json.Null
 
+    // A reader with a mark at the current lineage, and one with no mark, get no
+    // `mark_reset` (protocol-change/135, test 24).
+    assert !has_member(after, "mark_reset")
+    assert !has_member(
+      first_row(cards(owner, 5, [seen], ready.epoch)),
+      "mark_reset",
+    )
+
     // The same press again changes nothing.
     let again = caught_up(holder, 6, [offered(drawn)], ready.epoch)
     assert list_of(again, "stored") == []
@@ -424,6 +439,14 @@ pub fn a_press_stores_the_offered_point_for_the_reader_alone_test() {
     assert list_of(late, "skipped") == [skipped(seen, "stale_view")]
     let reset = first_row(cards(holder, 8, [seen], ready.epoch))
     assert field(reset, "mark") == json.Null
+
+    // The reader's mark is of the same generation and the old lineage, so the
+    // row says a rewind reset it. The owner never marked, so its row does not.
+    assert field(reset, "mark_reset") == json.String("rewind")
+    assert !has_member(
+      first_row(cards(owner, 9, [seen], ready.epoch)),
+      "mark_reset",
+    )
     let _ = ffi_ws.tcp_close(owner)
     let _ = ffi_ws.tcp_close(holder)
     Nil

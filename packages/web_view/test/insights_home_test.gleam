@@ -416,6 +416,33 @@ fn card_mark(
   }
 }
 
+// A re-read that the daemon refused arrives with no heads and every wanted
+// session failed. The page keeps what it last read, and a session it never read
+// stays failed.
+pub fn a_refused_reread_keeps_what_the_page_last_read_test() {
+  let full = fixture.context()
+  let pane = loaded()
+  let refused =
+    rule.Context(
+      ..full,
+      heads: [],
+      rows: [],
+      failed: list.map(full.rows, fn(row) { row.session }),
+    )
+  let #(again, _) = insights_pane.heard(pane, refused, 7_400_001)
+
+  assert again.context.heads == full.heads
+  assert again.context.rows == full.rows
+  assert again.context.failed == []
+
+  // A session the page never read has nothing to keep.
+  let #(fresh, _) =
+    insights_pane.heard(insights_pane.open(7_400_000), refused, 7_400_001)
+  assert fresh.context.rows == []
+  assert fresh.context.heads == []
+  assert fresh.context.failed == refused.failed
+}
+
 // A kept mark is in the data before the page is told the save is over, so the
 // page draws the stored mark, and no save is left.
 pub fn a_kept_mark_is_stored_before_the_page_hears_of_it_test() {
