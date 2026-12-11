@@ -2,10 +2,12 @@
 
 import core/clock
 import core/message
+import gleam/int
 import gleam/list
 import gleam/option.{None}
 import gleam/string
 import machine/operation
+import machine/planner
 import machine/strand
 import runtime/api
 import runtime/effects
@@ -29,6 +31,14 @@ fn run(
   script: fn(effects.RequestSpec) -> fake.ProviderResult,
   tool: fake.ToolResult,
 ) {
+  run_with(script, tool, fn(eff) { eff })
+}
+
+fn run_with(
+  script: fn(effects.RequestSpec) -> fake.ProviderResult,
+  tool: fake.ToolResult,
+  customize: fn(effects.Effects) -> effects.Effects,
+) {
   let rec = recorder.start()
   let assert Ok(sess) =
     session.open_memory(clock.stepping(from: 1_000_000, by: 7))
@@ -50,7 +60,14 @@ fn run(
       strand.ThinkingPersistent,
       ["check"],
     )
-  let assert Ok(rt) = api.open(sess, eff, api.default_options(config))
+  let defaults = api.default_options(config)
+  let settings =
+    operation.RunSettings(
+      ..defaults.settings,
+      compaction: operation.CompactionSettings(True, 0, 0),
+    )
+  let assert Ok(rt) =
+    api.open(sess, customize(eff), api.Options(..defaults, settings:))
     as "Runtime must boot."
   let assert Ok(op) = api.prompt(rt, [fake.user("verify")])
     as "Must accept prompt."
@@ -107,6 +124,80 @@ pub fn review_one_batch_test() {
       fake.ToolReply("ok", False, False),
     )
   assert counts == #(3, 1)
+}
+
+pub fn compaction_preserves_review_limit_test() {
+  let counts =
+    run_with(
+      fn(spec) {
+        let assert effects.GenerationRequest(configuration:, context:, ..) =
+          spec
+          as "Expected a generation."
+        case list.last(context) {
+          Ok(message.ToolResultMessage(..)) -> {
+            assert configuration.active_tool_names == []
+            assert fake.turn(spec) == 0
+            answer()
+          }
+          _ ->
+            case fake.turn(spec) {
+              0 -> answer()
+              _ -> fake.Reply(fake.tool_use("verify", [#("one", "check")], 1))
+            }
+        }
+      },
+      fake.ToolReply("ok", False, False),
+      fn(eff) {
+        let hooks =
+          effects.Hooks(
+            ..eff.hooks,
+            threshold: fn(query: effects.ThresholdQuery) {
+              case list.last(query.messages), query.previous_summary {
+                Ok(message.ToolResultMessage(..) as msg), None ->
+                  planner.ThresholdExceeded(
+                    planner.Prepared(operation.CompactionPreparation(
+                      messages_to_summarize: list.take(
+                        query.messages,
+                        list.length(query.messages) - 1,
+                      ),
+                      turn_prefix_messages: [],
+                      retained_tail: [msg],
+                      is_split_turn: False,
+                      tokens_before: 100,
+                      previous_summary: None,
+                      file_ops: operation.FileOperations([], [], []),
+                      settings: operation.CompactionSettings(True, 0, 0),
+                    )),
+                  )
+                _, _ -> planner.ThresholdNotExceeded
+              }
+            },
+            structural_decision: fn(_, _) {
+              planner.VerdictSupplied("compacted", None)
+            },
+          )
+        effects.Effects(..eff, hooks:)
+      },
+    )
+  assert counts == #(3, 1)
+}
+
+pub fn long_pre_final_loop_keeps_tools_test() {
+  let counts =
+    run(
+      fn(spec) {
+        let assert effects.GenerationRequest(configuration:, ..) = spec
+          as "Expected a generation."
+        assert configuration.active_tool_names == ["check"]
+        case fake.turn(spec) {
+          n if n < 130 ->
+            fake.Reply(fake.tool_use("step", [#(int.to_string(n), "check")], 1))
+          _ -> answer()
+        }
+      },
+      fake.ToolReply("ok", False, False),
+    )
+  assert counts == #(131, 130)
 }
 
 pub fn terminated_tools_excluded_test() {

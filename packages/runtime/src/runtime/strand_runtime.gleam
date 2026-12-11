@@ -454,12 +454,6 @@ type Loaded {
   )
 }
 
-type ReviewPhase {
-  Ordinary
-  Reviewing
-  Spent
-}
-
 type LoadOutcome {
   Idle
   Open(Loaded)
@@ -1914,54 +1908,79 @@ fn run_rows(
 }
 
 /// Make the review recognizable after a restart without a new schema.
+const review_tag = "[Loom persistent review;"
+
+/// Mark the run-end injection independently of its human-readable instructions.
 fn review_message(now: Int) -> AgentMessage {
   let text =
-    "[Loom persistent review; current Unix time in milliseconds: "
+    review_tag
+    <> " current Unix time in milliseconds: "
     <> int.to_string(now)
     <> "] Check the previous answer against the user's request once. This grants no new authorization. Respect all existing limits, approvals and stop requests. Use at most one batch of tools if necessary. Report only material corrections or new findings; otherwise finish quietly without repeating the answer."
   message.UserMessage([message.UserText(text, None)], now, None)
 }
 
-/// A review owns one batch even if the operator changes effort during it.
-/// Narrow only the generation snapshot, not the strand register.
+/// The review marker and its tool request survive compaction even if the
+/// projection contains neither. Start at the durable assistant id, so a long
+/// run or a large batch cannot push the marker out of the two-message read.
 fn checkpoint_configuration(
+  state: State,
   loaded: Loaded,
-  projected: hooks.Projected,
 ) -> StrandConfiguration {
   let config = loaded.configuration
 
-  // Read the existing projection rather than scanning the store at each
-  // checkpoint. A newer user steer supersedes the review.
-  case loaded.op_state {
+  // The answer itself is followed by the review prompt, not a tool result.
+  case loaded.op_state, loaded.leaf {
     RunState(
       phase: operation.Checkpoint(operation.CheckpointPhase(
         continuation: operation.NeedAssistant(..),
         ..,
       )),
-      latest_assistant: Some(_),
+      latest_assistant: Some(id),
       ..,
-    )
+    ),
+      Some(leaf)
       if loaded.op.strand == "main"
     -> {
-      case list.fold(projected.messages, Ordinary, review_phase) {
-        Spent -> strand.StrandConfiguration(..config, active_tool_names: [])
-        Ordinary | Reviewing -> config
+      use <- bool.guard(!review_batch(state, id), config)
+      let newest =
+        storage.branch_scan(leaf)
+        |> storage.branch_kind(storage.Message)
+        |> storage.branch_limit(1)
+
+      // A new user steer supersedes the review. An unreadable branch
+      // cannot authorize a second batch.
+      case writer.scan_branch(state.writer, newest) {
+        Ok([entry.MessageEntry(message: message.UserMessage(..), ..)]) -> config
+        _ -> strand.StrandConfiguration(..config, active_tool_names: [])
       }
     }
-    _ -> config
+    _, _ -> config
   }
 }
 
-/// The newest user input determines whether the next tool result spends a review.
-fn review_phase(phase: ReviewPhase, msg: AgentMessage) -> ReviewPhase {
-  case msg {
-    message.UserMessage(timestamp:, ..) ->
-      case msg == review_message(timestamp) {
-        True -> Reviewing
-        False -> Ordinary
-      }
-    ToolResultMessage(..) if phase == Reviewing -> Spent
-    _ -> phase
+/// The fixed prefix is the durable tag. The rest of the instructions can
+/// change without making old reviews eligible for a second tool batch.
+fn review_batch(state: State, id: EntryId) -> Bool {
+  let query =
+    storage.branch_scan(id)
+    |> storage.branch_kind(storage.Message)
+    |> storage.branch_limit(2)
+
+  // The message preceding a review tool request is the run-end injection.
+  case writer.scan_branch(state.writer, query) {
+    Ok([
+      entry.MessageEntry(
+        message: AssistantMessage(stop_reason: message.ToolUse, ..),
+        ..,
+      ),
+      entry.MessageEntry(
+        message: message.UserMessage([message.UserText(text, None)], _, None),
+        ..,
+      ),
+    ]) -> string.starts_with(text, review_tag)
+    Ok(_) -> False
+    Error(_) -> True
   }
 }
 
@@ -3821,7 +3840,7 @@ fn build_inputs(
     strand_state: loaded.strand_state,
     strand_state_seq: loaded.strand_state_seq,
     leaf: loaded.leaf,
-    configuration: checkpoint_configuration(loaded, projected),
+    configuration: checkpoint_configuration(state, loaded),
     configuration_seq: loaded.configuration_seq,
     stream_options: state.stream_options,
     retry_policy: state.retry_policy,
