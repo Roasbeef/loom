@@ -26,174 +26,107 @@ and corruption faults. It records the measured latency and heap words,
 including the gap between a 114-fold query reduction and a 1.86-fold speedup
 for a complete 1,024-cell cut.
 
-## Session insights: the owner's priority (rewritten 2026-12-04)
+## Session insights: landed end to end (rewritten 2026-12-12)
 
-Written against `main` at `24e19be97` and two unmerged branches. **Keep this
-section until insights ship.** The owner wants to catch up on a session without
-rereading it, in the web view and the desktop app. The design is
-`design-notes/session-insights.md` and the contract is
+Written against `insights/e2e-landing` at `4d04eb6ce` (base `main` at
+`3487eac3b`). The owner wants to catch up on a session without rereading it, in
+the web view and the desktop app. The design is
+`design-notes/session-insights.md`, the contract is
 [protocol-change/135](../protocol-change/135-session-insights.md) with its
-addenda. The web page is named "Agent feed".
+addenda, and the page is named "Agent feed" in both clients.
 
-**The previous edition was wrong** that nothing is built on `main`. The shared
-rules, the storage (catalogue version 25), the command decoders, the reply
-encoders, the web page (not connected) and the `[insights] development` flag are
-merged. With the flag `"on"`, `main` serves only `sessions.insight_heads`, so
-there is nothing to try yet. `configuration.md` says that `"on"` also shows a
-sample in the clients. No such sample is built.
+**The previous edition was right about the plan and is now history.** The two
+branches it named, `insights/e2e-maker` and `insights/e2e-reads`, are merged
+into `insights/e2e-landing`, with `insights.switch` routed ahead of the other
+commands in `client/daemon/insight_door.gleam`. The owner said yes on
+2026-12-11 to changing the three tests the previous edition listed, and they
+match 135 now. Its four "known gaps in the connection" are closed: a re-read
+refused by the allowance keeps what the page showed (`insights_pane.kept`,
+including the usual case where the heads themselves are refused); a rewound
+row carries `mark_reset` and the page says "Not caught up yet: this session
+was rewound"; `unavailable` is recorded as a skip reason in a 135 addendum of
+2026-12-11; and `home.gleam` says when a home gets the page. The Agent feed
+also scrolls now (it was cut off at the window's height).
 
-### The current goal (owner, 2026-12-03)
+### What works
 
-One integration branch, one pull request and one live drive that works end to
-end: with the flag on and a `summarize` role configured, the owner turns one
-session on with a control socket command, the daemon sends masked text to that
-model, and cards appear on "Agent feed", where they can be marked read.
+With `[insights] development = "on"` and a `summarize` role, the owner turns a
+session on with `insights.switch` (the first press answers `conflict` with the
+recipient; the second, with that recipient copied, turns it on). The daemon
+sends masked text to that model, cards appear under "May be waiting on you",
+"Where it stands", "Results and caveats" and "From your messages", and "Mark
+all caught up" survives a reload. A later task shows "N new since <mark>" with
+the older cards folded under "Before you last caught up". Driven live on
+2026-12-11 and 12-12 against an isolated daemon with GLM 5.3 Flash as both
+main and `summarize` model (`~/loom-drives/ins-live`), in the web view and in
+loom-desktop. The owner signed off on the pictures of both on 2026-12-12.
 
-- **No spending budget** (owner, 2026-12-03: the model is cheap). Nothing
-  reserves or limits tokens, `insights.budget` is not served, and the budget
-  fields are written as zeros. The maker branch records this in a 135 addendum.
-- **Kept:** off by default, consent and recipient approval for each session, off
-  stops sending, one request for each session and two for each daemon, retry
-  backoff, and the size caps.
-- **Out of this landing:** `insights.source`, paged `sessions.insights` and
-  "Show all", `insights.delete`, `insights.budget`, the terminal's read-only
-  state for a locked queued prompt, the debug sample, the desktop connection and
-  Jev.
+The first answer of the very first drive did not parse; the daemon retried once
+and the retry worked, as 135 intends. After a second task the head reads
+`behind` until the next brief, which 135 spaces 30 minutes apart.
 
-### The two unmerged branches
-
-Neither has a pull request. Each merges onto `main` without conflict. With each
-other they conflict in `client/daemon/insight_door.gleam`,
-`client/daemon/server.gleam`, the client `CLAUDE.md` and `AGENTS.md`,
-`docs/client-protocol.md` and five design notes (moved line citations). When
-resolving `insight_door`, add `insights.switch` to `served_names` and `routed`.
-
-| Branch | Head | Holds |
-|---|---|---|
-| `insights/e2e-maker` | `f862d68b2` | Reserved `insight/` prefix, known senders, secret masking, store commits, queued-prompt lock (135 section 10a), `insights.switch`, the machine and its start, and fixes from a security review |
-| `insights/e2e-reads` | `61a570812` | `sessions.insight_cards`, `insights.mark`, `insights.caught_up`, the "Agent feed" rail entry and focus element, and the daemon connected to the page (`client/daemon/insight_home.gleam`) |
-
-**The security review** found that a session store sent by another daemon could
-arrive with insights already approved. The maker branch now turns the switch
-off in a received store before it is installed, caps a read at 256 distinct
-senders, and does not read a session that is off, so after a restart an off
-session has no cards on the page until it is turned on again. Two gaps are
-recorded in the addendum and not fixed: the retry ladder is forgotten when a
-session is opened again, and the 60 second margin on a whole wake can lose an
-answered request. The fixes have not had a second review.
-
-**The connection choices** in the 051 addendum of 2026-12-04 (who holds the
-capability, a separate allowance of 12 marks in 4,000 ms, how much one load
-reads) were made by the orchestrator. The owner has not approved them. Nobody
-has seen the connected page in a browser.
-
-**Known gaps in the connection.** A re-read refused by the allowance replaces
-what the page showed with "not read" states. Card rows send no `mark_reset`. A
-press the catalogue cannot complete is skipped with the reason `unavailable`,
-which 135 does not list. `web_view/home.gleam` still says that `Start.insights`
-is `None` in every production home; correct it before running `gen-client` on
-the merged branch.
+**loom-desktop** reads the feed live on branch `insights/live-feed`: the four
+commands, a sidebar entry and a Go menu command in release builds, and #1459's
+author read from the reply card's `by`. Its decisions are a `LoomCore` value,
+`InsightsFeed`, with a simulation model (rules G1 to G14), five blind-recall
+patches, a host test, a contract test against this branch's `loomd`, and
+headless UI scenarios. The desktop repository gained a `CLAUDE.md` that makes
+that style the rule.
 
 ### Gates
 
-Neither branch has passed a full gate.
-
-- `insights/e2e-maker` at `f862d68b2`: `fmt-check`, `lint`, `doc-check` and
-  `check-storage` pass. `check-client` fails with exactly the three tests listed
-  below under "Waiting on the owner". `check-web_view` was last seen failing on a
-  stale stylesheet digest at an earlier head.
-- `insights/e2e-reads` at `61a570812`: `fmt-check`, `lint`, `doc-check`,
-  `client-check`, `check-web_view` and `check-client` pass. `check-client` ran
-  once on a quiet machine (2589, 2716 and 2446 tests); its 76 `SKIP` lines were
-  not audited. An earlier run at `c046bb2f7`, on a sleeping or loaded machine,
-  reached the 1200 second deadline in all three shards.
-- `check-conformance` and `check-eval` have not run at either head.
-
-A laptop that sleeps during a run causes those 1200 second timeouts. Known flaky
-tests, which nobody loosens or skips: `gateway_test`'s turn-read-cost test,
-`peer_outbox_flow_test`'s eviction test (`RaceLost`), `executor_worktree_test`
-under load, and the terminal deadline in `session_socket_test`'s fixture.
-
-### Waiting on the owner
-
-**May three tests be changed to match accepted protocol-change/135?** Nobody
-changes them without a yes.
-
-1. `gateway_test.queued_input_edit_preserves_images_identity_and_revision_test`
-   edits a queued prompt of two text blocks and two images and expects it to be
-   queued again. 135 section 10a now refuses it with `queued_input_locked`. This
-   is a change a user can see.
-2. `daemon_insight_door_test`'s flag-off test lists `insights.switch` among the
-   commands that answer as unknown. The branch serves it.
-3. The flag-on test in the same file lists it too. `insights/e2e-reads` renames
-   that test `with_the_flag_on_the_unserved_commands_stay_unknown_test`.
-
-### Next, in order
-
-1. Merge both branches into one branch from `main` and resolve the conflicts.
-2. Run `make gen-client` once. The maker branch changes
-   `web_view/view/queue_input.gleam`, so the stylesheet digest is stale. The
-   target runs `npm ci` and downloads Bun and Tailwind; ask before installing.
-3. Run the full gate once, on an awake and otherwise idle machine.
-4. Drive it live with isolated state and a cheap `summarize` model on a copy of
-   a session. Done when cards appear on "Agent feed" and a mark survives a
-   reload.
-5. The owner signs off on captures of the page. Then one pull request.
-
-### Turning a session on
-
-Set `[insights] development = "on"` and `[roles] summarize = ["<entry>"]`,
-restart the daemon and open the session. As the owner on `/v2/control`, with the
-epoch from the hello frame, send:
-
-```json
-{"v":2,"id":9,"cmd":"insights.switch","body":{"session":"<id>","switch":"on","recipient":{"dialect":"openai","scheme":"https","host":"example.invalid","port":443,"path":"/v1","key_name":null,"profile":null},"epoch":"<epoch>"}}
-```
-
-The first send answers `conflict` with the current `recipient`. Send it again
-with that object copied exactly. `"switch":"off"` with no `recipient` turns it
-off. A full part of the history (about 6,000 to 13,000 rendered characters) is
-read at once. A shorter tail needs 1,500 characters and 60 seconds of quiet. A
-brief needs new facts and 60 seconds of quiet, or 10 facts and 60 minutes, with
-30 minutes between briefs.
+- `make check` exit 0 at `364eb242d`; later runs at `4d04eb6ce` timed out only
+  under other sessions' load (a storage property test passes alone, 19 of 19).
+  The gated signoff on `4d04eb6ce` is the gate of record.
+- `make doc-check` and `make client-check` exit 0 at `4d04eb6ce`.
+- A report-only review of the whole landing found one high finding (the
+  refused-heads re-read), fixed with a test that fails without it. Its
+  low findings left open are listed below.
 
 ### Owner rulings, so that nobody asks again
 
-- 135's eight accepted decisions of 2026-12-01 stand, except where the budget
-  removal above overrides them.
+- 135's eight accepted decisions of 2026-12-01 stand, except that there is no
+  spending budget (2026-12-03).
 - 2026-12-03: a count that was not sent, and a card above the covered point, do
   not hold back `mark_to` for a reader with no mark. A brief line above the
-  covered point still does, because releasing it would record facts as sent that
-  were not (the orchestrator's reading).
+  covered point still does.
 - 2026-12-03: during the trial only the socket command turns a session on; "Open
-  now" is kept only while the page lives; 135's "not yet accepted" list is
-  accepted as written; no `packages/provider` source change; the old triage code
-  stays and new code is under `client/session_insight*`.
-- 2026-12-03: when a strand switch cancels a removal that was not sent, the "Not
-  sent" text is shown again after the switch. This belongs to the unmerged
-  `gateway/queued-edit-words-5` and is not done.
-- 2026-12-03: store an author on each open problem (#1459). The bound of 850
-  encoded bytes on it was the orchestrator's choice.
+  now" is kept only while the page lives; the old triage code stays and new code
+  is under `client/session_insight*`.
+- 2026-12-03: store an author on each open problem (#1459).
+- 2026-12-11: the three tests in `daemon_insight_door_test` and `gateway_test`
+  change to match 135.
+- 2026-12-12: loom-desktop features are written as a pure core with a
+  simulation, not as shell classes.
 
-### After the landing
+### Next
 
-The source view; paged "Show all"; connecting the desktop's feed (loom-desktop
-#27 and #29 built the page, with no live data and no menu entry in a release
-build, and it has not been checked against #1459's author member); the
-terminal's lock state; the sample; `insights.delete` and `insights.budget`; the
-135 verification tests not yet written (3, 4, 13, 16, 18, 23, 30, a door-level
-size test for 28 and the dialect matrix); a test of the daemon wiring with the
-flag on; and a per-card way to mark read and to hide read cards, which the
-owner asked about and has not decided. Known review leftovers: the author on an
-open card is not numbered the way other authors are, and a late reply can land
-on a newer save in the web page's host. The brief request carries at most the
-newest 300 facts, a first value to tune from the drive. Jev (#1420) stays out
-until after this.
+1. Neither client can turn a session on: the switch is a socket command only
+   (ruled for the trial). Giving the clients a switch is the next product step,
+   and loom-desktop's control lane must first carry a refusal's whole body, so a
+   `conflict`'s recipient reaches the app.
+2. The source view; paged "Show all"; `insights.delete` and `insights.budget`;
+   the terminal's lock state for a queued prompt; the sample.
+3. The 135 verification tests not yet written (3, 4, 13, 16, 18, 23, 30, a
+   door-level size test for 28 and the dialect matrix).
+4. A per-card mark-read tick and a hide-read toggle, which the owner asked about
+   and has not decided.
+5. Review leftovers, all low: `cycle.reported` reads the whole branch after an
+   off-press during a request (nothing is sent); the press-race cycle test does
+   not assert the switch ended off; a kept head is never dropped for a listed
+   session whose cards column is unreadable; 135 section 7 still calls `busy`
+   "being deleted". Also from earlier reviews: the retry ladder is forgotten
+   when a session is reopened, and the 60 second wake margin can lose an
+   answered request.
+6. loom-desktop's flag-on UI scenarios end `Unproven` on its dev cluster, which
+   cannot produce a saved copy; proving them needs a way to start a session's
+   Insights there.
+7. Jev (#1420).
 
 **A related bug.** The owner saw loom-desktop's transcript go blank during a
 long live session. loom-desktop#22, a draft, moves the streaming reply into its
-own region. It could not reproduce the hang on current `main`, so it does not
-show that it fixes it, and its UI tests are not green. It waits on the owner.
+own region. It could not reproduce the hang, so it does not show that it fixes
+it. It waits on the owner.
 
 ## The web view and the desktop app: the 2026-11-24 batch
 
