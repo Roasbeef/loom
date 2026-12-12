@@ -27,15 +27,13 @@
 ////   the requests and the conversion to `Site`s themselves. A slow query
 ////   holds up only the caller who asked it.
 ////
-//// # One server per session
+//// # Warm roots
 ////
-//// A query about a file another `{server, root}` owns evicts the running
-//// server: its keeper is told to stop it gracefully, and the new keeper
-//// waits for that keeper's exit before it starts anything, so two servers
-//// never hold the session's helper leases at once. A server that dies is
-//// not restarted by the manager; the next query starts it again (lazily),
-//// its documents are re-opened from the manager's record, and the answer
-//// that paid for the start says so with `Warmth.Started`.
+//// The session reserves three helpers for other work. At most three of
+//// the remaining helpers serve warm roots. A door call pins its client
+//// through the last protocol exchange, including SQL snapshot validation.
+//// We evict only an idle keeper, least recently acquired first. If none
+//// can move, the caller waits under the existing acquisition deadline.
 ////
 //// # The server's view is kept honest in the caller
 ////
@@ -110,9 +108,9 @@
 ////      | diagnostics | prepare_rename | after_write
 //// a path-scoped query:
 ////   session_for → owned → acquire → ask(Acquire) → handle
-////     → begin → start_keeper → keep_server → begin_server
+////     → dispatch → start_keeper → keep_server → begin_server
 ////     → backend.connect (jailed: connect_jailed → jail_for → probe)
-////     → lsp.start → KeeperReady → settle_start → answer waiters
+////     → lsp.start → KeeperReady → settle_start → dispatch
 ////   → resync (pull) → readied (cold query only) → the request
 ////   → sites / named_uri / gate → the door's answer
 //// a bare name: target → anywhere → searched → backend.search
@@ -125,18 +123,16 @@
 ////
 //// ## Transitions of the manager
 ////
-//// `Phase` is the manager's state. Each cell is the phase after the
-//// message. "Waiters" are the callers parked in `Data.waiters` for the
-//// start in progress. A keeper that is not the current one is a stale
-//// report about a server this manager has already moved past.
+//// The manager stays responsive while each slot changes phase. `Acquire`
+//// queues a monitored ticket. `dispatch` shares a start or running client
+//// per root. `Done` and caller death return the ticket. A dead slot keeps
+//// its open paths for a lazy restart until another root needs its place.
 ////
 //// <!-- transitions: manager.Phase -->
 ////
-//// | `Phase`    | `Acquire`, same identity | `Acquire`, other identity | `Peek`, `Opened` | `KeeperReady` | `KeeperDown` | `StrayDown` | `Shutdown` |
-//// | ---------- | ------------------------ | ------------------------- | ---------------- | ------------- | ------------ | ----------- | ---------- |
-//// | `Idle`     | `Starting` (or stay `Idle` when no keeper can be spawned) | same as the left | `Idle` | ignored | ignored | ignored | stopped; replies no keeper |
-//// | `Starting` | `Starting`, caller joins the waiters | `Starting`, the message is postponed until the start settles | `Starting` | `Running` on success, `Idle` on a refusal, ignored if from another keeper | `Idle` if it is the current keeper (waiters get `Unavailable`), else ignored | ignored | stopped; waiters get `Unavailable`; replies the keeper |
-//// | `Running`  | `Running`, answered `Warm` | `Starting` after telling the old keeper to release (eviction) | `Running` | ignored | `Idle` if it is the current keeper, else ignored | ignored | stopped; replies the keeper |
+//// | `Phase` | `Acquire` | `KeeperReady` | `KeeperDown` | `Done` | `Shutdown` |
+//// | ------- | --------- | ------------- | ------------ | ------ | ---------- |
+//// | `Serving` | dispatch or wait | settle start | forget dead owner | dispatch | release all keepers and stop |
 ////
 //// ## Transitions of a keeper
 ////
@@ -342,6 +338,7 @@ pub opaque type Manager {
     metadata_roots: List(String),
     timing: Timing,
     workspaces: List(String),
+    ticket: Subject(Nil),
   )
 }
 
@@ -365,11 +362,18 @@ pub opaque type Msg {
   Acquire(
     identity: Identity,
     stamp: String,
+    ticket: Subject(Nil),
     reply: Subject(Result(Granted, QueryError)),
   )
 
   // A caller wants to know what is running, without starting anything.
   Peek(reply: Subject(Peeked))
+
+  // Writes pin an existing owner without paying for a start.
+  Pin(identity: Identity, ticket: Subject(Nil), reply: Subject(Peeked))
+
+  // One door invocation, whether granted, failed or timed out.
+  Done(ticket: Subject(Nil))
 
   // A caller opened these documents on the server for `identity`.
   Opened(identity: Identity, paths: List(String))
@@ -385,7 +389,7 @@ pub opaque type Msg {
 
   // The session is ending. The reply names the keeper still stopping a
   // server, if any, so `stop` can wait for its exit in the caller.
-  Shutdown(reply: Subject(Option(Pid)))
+  Shutdown(reply: Subject(List(Pid)))
 }
 
 // A successful start records dependency metadata after setup populated it.
@@ -398,47 +402,49 @@ type Keeper {
   Keeper(pid: Pid, subject: Subject(KeeperMsg))
 }
 
-// What the manager is doing. The payloads never change while in a phase
-// (docs/weft.md rule 1); the waiters and the open-path record move per
-// event and live in `Data`.
 type Phase {
-  // No server is running. The next `Acquire` starts one.
-  Idle
-
-  // A keeper is starting `identity`. Acquisitions for it wait; for any
-  // other identity they are postponed until this start settles, so a
-  // start is never evicted half-way.
-  Starting(identity: Identity, keeper: Keeper)
-
-  // `client` serves `identity`, held by `keeper`.
-  Running(identity: Identity, client: lsp.Client, keeper: Keeper)
+  Serving
 }
 
-// The manager's data: what survives a change of `Phase`. The phase holds
-// what a start in progress or a running server is made of; `Data` holds
-// the bookkeeping that outlives them, which is why the waiters and the
-// record of open documents live here and not in a phase constructor.
-type Data {
-  Data(
-    // The session's servers, bounds and effects, fixed for the manager's life.
-    config: Config,
-    // Only a digest is retained, never the project metadata or its text.
+type Borrower {
+  Borrower(ticket: Subject(Nil), owner: Pid, watch: process.Monitor)
+}
+
+type Waiter {
+  Waiter(
+    identity: Identity,
     stamp: String,
-    // The manager's own subject, which each keeper reports to.
-    self: Subject(Msg),
-    waiters: List(Subject(Result(Granted, QueryError))),
-    // The identity last started, kept after its death so a restart knows
-    // which documents to re-open.
-    last: Option(Identity),
-    // The documents `last`'s server holds open, most recent first, at most
-    // `lsp.max_open_documents`.
-    opened: List(String),
+    borrower: Borrower,
+    reply: Subject(Result(Granted, QueryError)),
   )
 }
 
-// What moves a keeper. `Begin` is injected at start; `PreviousGone` is the
-// previous keeper's DOWN or the bound on waiting for it; `Release` is the
-// manager's; the two DOWNs are the monitors.
+type Status {
+  Dormant
+  Starting(keeper: Keeper)
+  Running(keeper: Keeper, client: lsp.Client, stamp: String)
+}
+
+type Slot {
+  Slot(
+    identity: Identity,
+    status: Status,
+    opened: List(String),
+    users: List(Borrower),
+  )
+}
+
+type Data {
+  Data(
+    config: Config,
+    capacity: Int,
+    self: Subject(Msg),
+    waiters: List(Waiter),
+    slots: List(Slot),
+    retiring: List(#(Identity, Pid)),
+  )
+}
+
 type KeeperMsg {
   Begin
   PreviousGone
@@ -516,7 +522,21 @@ pub fn default_timing() -> Timing {
 /// ```
 ///
 pub fn start(config: Config) -> Result(Manager, String) {
-  builder(config)
+  start_pooled(config, helper_pool_size: 4)
+}
+
+/// Starts a standalone manager sized for its backing helper pool.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // manager.start_pooled(config, helper_pool_size: 5)
+/// ```
+pub fn start_pooled(
+  config: Config,
+  helper_pool_size size: Int,
+) -> Result(Manager, String) {
+  builder(config, size)
   |> sm.start
   |> result.map(fn(started) {
     let subject = started.data
@@ -532,7 +552,7 @@ pub fn start(config: Config) -> Result(Manager, String) {
 /// is current.
 ///
 /// Transient: a manager that crashes is replaced, while one that `stop`
-/// ended is not. A replacement starts `Idle` with no record of what the
+/// ended is not. A replacement starts empty with no record of what the
 /// dead one ran. That costs nothing a query cannot rebuild: the dead
 /// manager's keepers saw it go and stopped their servers (a keeper
 /// monitors its manager), and the next query starts a server again, cold.
@@ -549,7 +569,22 @@ pub fn supervised(
   name: address.Address(Msg),
   config: Config,
 ) -> supervision.ChildSpecification(Subject(Msg)) {
-  builder(config)
+  supervised_pooled(name, config, helper_pool_size: 4)
+}
+
+/// Sizes the session's warm set without changing the broker lease ceiling.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // manager.supervised_pooled(name, config, helper_pool_size: 6)
+/// ```
+pub fn supervised_pooled(
+  name: address.Address(Msg),
+  config: Config,
+  helper_pool_size size: Int,
+) -> supervision.ChildSpecification(Subject(Msg)) {
+  builder(config, size)
   |> sm.addressed(name)
   |> sm.supervised
   |> supervision.restart(supervision.Transient)
@@ -582,6 +617,7 @@ fn handle_for(
   // its broker configuration before the door copies it into eight closures.
   Manager(
     reach:,
+    ticket: process.new_subject(),
     workspace: config.workspace,
     servers: config.servers,
     search: config.backend.search,
@@ -598,7 +634,10 @@ fn handle_for(
 // The one builder `start` and `supervised` share, so a supervised manager
 // is exactly the machine a test starts.
 /// Builds the builder result while preserving this module’s validation boundary.
-fn builder(config: Config) -> sm.Builder(Phase, Data, Msg, Subject(Msg)) {
+fn builder(
+  config: Config,
+  size: Int,
+) -> sm.Builder(Phase, Data, Msg, Subject(Msg)) {
   sm.new_with_initialiser(1000, fn(commands) {
     // A selector merges several sources into one mailbox read: the
     // manager's own subject and every monitor it takes. Keepers are
@@ -616,14 +655,14 @@ fn builder(config: Config) -> sm.Builder(Phase, Data, Msg, Subject(Msg)) {
         }
       })
     sm.initialised(
-      Idle,
+      Serving,
       Data(
         config:,
-        stamp: "",
+        capacity: int.max(1, int.min(3, leases.cap_for(size))),
         self: commands,
         waiters: [],
-        last: None,
-        opened: [],
+        slots: [],
+        retiring: [],
       ),
     )
     |> sm.selecting(selector)
@@ -652,22 +691,20 @@ fn builder(config: Config) -> sm.Builder(Phase, Data, Msg, Subject(Msg)) {
 pub fn stop(manager: Manager) -> Nil {
   // stop handles the ask(manager, waiting: 5000, sending: Shutdown) outcomes here before continuing.
   case ask(manager, waiting: 5000, sending: Shutdown) {
-    Ok(Some(keeper)) -> {
-      let watch = process.monitor(keeper)
-      let _gone =
-        process.new_selector()
-        |> process.select_specific_monitor(watch, fn(_down) { Nil })
-        |> process.selector_receive(manager.timing.previous_ms)
-      process.demonitor_process(watch)
-    }
-    Ok(None) | Error(_fault) -> Nil
+    Ok(keepers) ->
+      list.each(keepers, fn(keeper) {
+        let watch = process.monitor(keeper)
+        let _gone =
+          process.new_selector()
+          |> process.select_specific_monitor(watch, fn(_down) { Nil })
+          |> process.selector_receive(manager.timing.previous_ms)
+        process.demonitor_process(watch)
+      })
+    Error(_fault) -> Nil
   }
 }
 
-// One exchange with whichever incarnation the handle reaches now. An
-// address with nobody bound to it is the dead callee a monitored call
-// would report, because to the caller the two are the same absence.
-/// Coordinates the ask result while preserving this module’s validation boundary.
+/// The addressed handle resolves the current incarnation for every call.
 fn ask(
   manager: Manager,
   waiting waiting: Int,
@@ -687,217 +724,333 @@ fn tell(manager: Manager, message: Msg) -> Nil {
   }
 }
 
-// The manager's one handler: a `case` over the pair of current phase and
-// message, so every cell of the transition table in the module doc is one
-// arm here. Three weft verbs appear. `sm.keep` stays in the phase,
-// `sm.transition` moves to another, and `sm.postpone` puts the message
-// back to be handled again after the next transition, which is how an
-// `Acquire` for a different project waits out a start without the handler
-// ever blocking. Every phase and message pair is listed, with no catch-all,
-// so a new `Msg` or `Phase` constructor fails to compile until it is placed.
-/// Coordinates the handle result while preserving this module’s validation boundary.
-fn handle(phase: Phase, data: Data, msg: Msg) -> sm.Next(Phase, Data, Msg) {
-  case phase, msg {
-    Idle, Acquire(identity:, stamp: _, reply:) ->
-      begin(data, identity, None, reply)
-
-    // Another caller for the start in progress joins its waiters: one
-    // start, however many ask.
-    Starting(identity: starting, keeper: _),
-      Acquire(identity:, stamp: _, reply:)
-    ->
-      case resolve.same(starting, identity) {
-        True -> sm.keep(Data(..data, waiters: [reply, ..data.waiters]))
-        False -> sm.keep(data) |> sm.postpone
-      }
-
-    // A different project evicts the running server. Its keeper stops it
-    // after this handler returns; the new keeper waits for that keeper's
-    // exit, so the handler itself waits for nothing.
-    Running(identity: running, client:, keeper:),
-      Acquire(identity:, stamp:, reply:)
-    ->
-      case resolve.same(running, identity) && data.stamp == stamp {
-        True -> {
-          process.send(reply, Ok(Granted(client:, warmth: query.Warm)))
-          sm.keep(data)
-        }
-        False -> {
-          process.send(keeper.subject, Release)
-          begin(data, identity, Some(keeper.pid), reply)
-        }
-      }
-
-    Idle, Peek(reply:) -> {
-      process.send(reply, Peeked(identity: data.last, client: None))
+/// Keep the manager responsive while each keeper owns startup and shutdown.
+fn handle(_phase: Phase, data: Data, msg: Msg) -> sm.Next(Phase, Data, Msg) {
+  // Keep all slot and ticket changes in the same mailbox turn.
+  case msg {
+    Acquire(identity:, stamp:, ticket:, reply:) -> {
+      let waiter = Waiter(identity, stamp, borrow(ticket), reply)
+      sm.keep(dispatch(data, waiter))
+    }
+    Done(ticket) ->
+      sm.keep(drain(drop_users(data, fn(user) { user.ticket == ticket })))
+    KeeperDown(pid, reason) -> {
+      let data = drop_users(data, fn(user) { user.owner == pid })
+      let data =
+        Data(
+          ..data,
+          retiring: list.filter(data.retiring, fn(pair) { pair.1 != pid }),
+        )
+      let failed =
+        query.Unavailable(
+          reason: "the language server's keeper died: "
+          <> string.inspect(reason),
+        )
+      sm.keep(drain(settle_start(data, pid, Error(failed))))
+    }
+    KeeperReady(pid, outcome) -> {
+      let result =
+        result.map_error(outcome, fn(reason) { query.NoServer(reason:) })
+      sm.keep(drain(settle_start(data, pid, result)))
+    }
+    Peek(reply) -> {
+      process.send(reply, peek_slot(list.first(data.slots)))
       sm.keep(data)
     }
-    Starting(identity:, keeper: _), Peek(reply:) -> {
-      process.send(reply, Peeked(identity: Some(identity), client: None))
-      sm.keep(data)
+    Pin(identity, ticket, reply) -> {
+      let found = lookup(data, identity)
+      process.send(reply, peek_slot(found))
+
+      // A cold write must not start a server or displace a warm root.
+      case found {
+        Ok(Slot(status: Running(..), ..) as slot) ->
+          sm.keep(touch(
+            data,
+            Slot(..slot, users: [borrow(ticket), ..slot.users]),
+          ))
+        _ -> sm.keep(data)
+      }
     }
-    Running(identity:, client:, keeper: _), Peek(reply:) -> {
+    Opened(identity, paths) -> {
+      let slots =
+        list.map(data.slots, fn(slot) {
+          case resolve.same(slot.identity, identity) {
+            True ->
+              Slot(
+                ..slot,
+                opened: list.append(paths, slot.opened)
+                  |> list.unique
+                  |> list.take(lsp.max_open_documents),
+              )
+            False -> slot
+          }
+        })
+      sm.keep(Data(..data, slots:))
+    }
+    StrayDown -> sm.keep(data)
+    Shutdown(reply) -> {
+      let keepers =
+        list.filter_map(data.slots, fn(slot) {
+          release(slot.status) |> option.to_result(Nil)
+        })
+      list.each(data.waiters, fn(w) {
+        process.send(
+          w.reply,
+          Error(query.Unavailable(reason: "the session is ending")),
+        )
+      })
       process.send(
         reply,
-        Peeked(identity: Some(identity), client: Some(client)),
+        list.append(keepers, list.map(data.retiring, fn(pair) { pair.1 })),
       )
-      sm.keep(data)
-    }
-
-    Idle, Opened(identity:, paths:)
-    | Starting(..), Opened(identity:, paths:)
-    | Running(..), Opened(identity:, paths:)
-    -> sm.keep(opened(data, identity, paths))
-
-    // The start settled. Every waiter hears the same answer, and a
-    // postponed acquisition for another project replays on the way out.
-    Starting(identity:, keeper:), KeeperReady(keeper: pid, outcome:)
-      if pid == keeper.pid
-    -> settle_start(data, identity, keeper, outcome)
-    Starting(..), KeeperReady(..)
-    | Idle, KeeperReady(..)
-    | Running(..), KeeperReady(..)
-    -> sm.keep(data)
-
-    // A keeper that dies before reporting took its start with it.
-    Starting(identity: _, keeper:), KeeperDown(pid:, reason:)
-      if pid == keeper.pid
-    -> {
-      answer(
-        data.waiters,
-        Error(query.Unavailable(
-          reason: "the language server's starter died: "
-          <> string.inspect(reason),
-        )),
-      )
-      sm.transition(to: Idle, data: Data(..data, waiters: []))
-    }
-
-    // The running server's keeper exits when its client dies. Nothing is
-    // restarted here; the next query starts it again and re-opens
-    // `opened`, which is kept for exactly that.
-    Running(identity: _, client: _, keeper:), KeeperDown(pid:, reason: _)
-      if pid == keeper.pid
-    -> sm.transition(to: Idle, data:)
-
-    // An evicted keeper finishing its stop, or a failed start's keeper
-    // exiting after its report: neither is the current one.
-    Idle, KeeperDown(..)
-    | Starting(..), KeeperDown(..)
-    | Running(..), KeeperDown(..)
-    -> sm.keep(data)
-
-    Idle, StrayDown | Starting(..), StrayDown | Running(..), StrayDown ->
-      sm.keep(data)
-
-    Idle, Shutdown(reply:) -> {
-      process.send(reply, None)
-      sm.stop()
-    }
-    Starting(identity: _, keeper:), Shutdown(reply:)
-    | Running(identity: _, client: _, keeper:), Shutdown(reply:)
-    -> {
-      process.send(keeper.subject, Release)
-      answer(
-        data.waiters,
-        Error(query.Unavailable(reason: "the session is ending")),
-      )
-      process.send(reply, Some(keeper.pid))
       sm.stop()
     }
   }
 }
 
-// Starts a keeper for `identity`. `previous` is the keeper just told to
-// release, whose exit the new one waits for. A restart of the identity
-// last run re-opens its documents; a different identity starts clean.
-/// Coordinates the begin result while preserving this module’s validation boundary.
+/// Only the manager constructs tickets, always with a process-owned subject.
+fn borrow(ticket: Subject(Nil)) -> Borrower {
+  let owner = process.subject_owner(ticket) |> result.lazy_unwrap(process.self)
+  Borrower(ticket, owner, process.monitor(owner))
+}
+
+/// A timeout can race the grant, so cancellation checks both lists.
+fn drop_users(data: Data, matches: fn(Borrower) -> Bool) -> Data {
+  let retain = fn(user) {
+    // Cancellation removes the monitor even if the start has not finished.
+    case matches(user) {
+      True -> {
+        process.demonitor_process(user.watch)
+        False
+      }
+      False -> True
+    }
+  }
+  let slots =
+    list.map(data.slots, fn(slot) {
+      Slot(..slot, users: list.filter(slot.users, retain))
+    })
+  Data(
+    ..data,
+    slots:,
+    waiters: list.filter(data.waiters, fn(w) { retain(w.borrower) }),
+  )
+}
+
+/// A stopped root remains a candidate for bare-name searches.
+fn peek_slot(found: Result(Slot, Nil)) -> Peeked {
+  case found {
+    Ok(Slot(identity:, status: Running(client:, ..), ..)) ->
+      Peeked(Some(identity), Some(client))
+    Ok(slot) -> Peeked(Some(slot.identity), None)
+    Error(Nil) -> Peeked(None, None)
+  }
+}
+
+fn lookup(data: Data, identity: Identity) -> Result(Slot, Nil) {
+  list.find(data.slots, fn(slot) { resolve.same(slot.identity, identity) })
+}
+
+/// Most recent first, including a fresh start before its first grant.
+fn touch(data: Data, slot: Slot) -> Data {
+  let rest =
+    list.filter(data.slots, fn(other) {
+      !resolve.same(other.identity, slot.identity)
+    })
+  Data(..data, slots: [slot, ..rest])
+}
+
+/// Reconsider blocked callers in arrival order without blocking the manager.
+fn drain(data: Data) -> Data {
+  list.fold(list.reverse(data.waiters), Data(..data, waiters: []), dispatch)
+}
+
+/// A changed dependency stamp must wait for the old users of that root,
+/// even when another slot is free. Two keepers must never prepare one root.
+fn dispatch(data: Data, w: Waiter) -> Data {
+  // An evicted root can be requested again through a different slot before
+  // its keeper has released the shared scratch directory.
+  case list.any(data.retiring, fn(pair) { resolve.same(pair.0, w.identity) }) {
+    True -> queue(data, w)
+    False -> dispatch_available(data, w)
+  }
+}
+
+/// Only callers with matching dependency inputs can share a running client.
+fn dispatch_available(data: Data, w: Waiter) -> Data {
+  case lookup(data, w.identity) {
+    Ok(Slot(status: Running(client:, stamp:, ..), ..) as slot)
+      if stamp == w.stamp
+    -> grant(data, slot, w, client, query.Warm)
+    Ok(Slot(status: Starting(..), ..)) -> queue(data, w)
+    Ok(Slot(users: [_, ..], ..)) -> queue(data, w)
+    Ok(slot) -> begin(data, w, Some(slot), slot.opened)
+    Error(Nil) -> allocate(data, w)
+  }
+}
+
+/// Reuse dead slots before replacing the least recently used idle server.
+fn allocate(data: Data, w: Waiter) -> Data {
+  let oldest = list.reverse(data.slots)
+  let idle = fn(slot) {
+    case slot {
+      Slot(status: Running(..), users: [], ..) -> True
+      _ -> False
+    }
+  }
+
+  // Prefer free capacity to evicting even an idle server.
+  case
+    list.find(oldest, fn(slot) { slot.status == Dormant }),
+    list.length(oldest) < data.capacity
+  {
+    Ok(dead), _ -> begin(data, w, Some(dead), [])
+    Error(Nil), True -> begin(data, w, None, [])
+    Error(Nil), False ->
+      case list.find(oldest, idle) {
+        Ok(slot) -> begin(data, w, Some(slot), [])
+        Error(Nil) -> queue(data, w)
+      }
+  }
+}
+
+fn queue(data: Data, w: Waiter) -> Data {
+  Data(..data, waiters: [w, ..data.waiters])
+}
+
+/// Register the borrow in the same manager event as the reply.
+fn grant(
+  data: Data,
+  slot: Slot,
+  w: Waiter,
+  client: lsp.Client,
+  warmth: Warmth,
+) -> Data {
+  process.send(w.reply, Ok(Granted(client:, warmth:)))
+  touch(data, Slot(..slot, users: [w.borrower, ..slot.users]))
+}
+
+/// The replacement keeper waits for this pid before preparing dependencies.
+fn release(status: Status) -> Option(Pid) {
+  // A dormant slot retains paths but owns no process.
+  case status {
+    Dormant -> None
+    Running(keeper:, ..) | Starting(keeper:) -> {
+      process.send(keeper.subject, Release)
+      Some(keeper.pid)
+    }
+  }
+}
+
+/// The new keeper inherits open paths only on a restart of the same root.
 fn begin(
   data: Data,
-  identity: Identity,
-  previous: Option(Pid),
-  reply: Subject(Result(Granted, QueryError)),
-) -> sm.Next(Phase, Data, Msg) {
-  // begin handles the the selected value outcomes here before continuing.
-  let reopen = case data.last {
-    Some(last) ->
-      case resolve.same(last, identity) {
-        True -> data.opened
-        False -> []
-      }
-    None -> []
+  w: Waiter,
+  victim: Option(Slot),
+  reopen: List(String),
+) -> Data {
+  let previous = option.then(victim, fn(slot) { release(slot.status) })
+  let slots = list.filter(data.slots, fn(slot) { Some(slot) != victim })
+
+  // Retain the old identity independently of the slot until its DOWN.
+  let retiring = case victim, previous {
+    Some(old), Some(pid) -> [#(old.identity, pid), ..data.retiring]
+    _, _ -> data.retiring
   }
 
-  let data = Data(..data, last: Some(identity), opened: reopen)
+  let data = Data(..data, slots:, retiring:)
 
-  // begin handles the start_keeper(data.config, data.self, identity, previous, reopen) outcomes here before continuing.
-  case start_keeper(data.config, data.self, identity, previous, reopen) {
+  // A failed spawn owns no slot and must not strand the caller.
+  case start_keeper(data.config, data.self, w.identity, previous, reopen) {
     Ok(keeper) -> {
       process.monitor(keeper.pid)
-      sm.transition(
-        to: Starting(identity:, keeper:),
-        data: Data(..data, waiters: [reply]),
+      touch(queue(data, w), Slot(w.identity, Starting(keeper), reopen, []))
+    }
+    Error(reason) -> {
+      process.demonitor_process(w.borrower.watch)
+      process.send(w.reply, Error(query.NoServer(reason:)))
+      data
+    }
+  }
+}
+
+/// Match by keeper pid, never by root: stale exits from eviction must not
+/// clear a replacement. A prepared server may have refreshed its own stamp.
+fn settle_start(
+  data: Data,
+  pid: Pid,
+  outcome: Result(Started, QueryError),
+) -> Data {
+  let slot =
+    list.find(data.slots, fn(slot) {
+      case slot.status {
+        Dormant -> False
+        Starting(k) | Running(k, _, _) -> k.pid == pid
+      }
+    })
+
+  // A failed or dead server leaves the reopen list but no active pins.
+  case slot {
+    Error(Nil) -> data
+    Ok(Slot(status: Starting(k), ..) as slot) -> {
+      let #(joined, rest) =
+        list.partition(data.waiters, fn(w) {
+          resolve.same(w.identity, slot.identity)
+        })
+      let data = Data(..data, waiters: rest)
+      finish_start(data, slot, k, joined, outcome)
+    }
+    Ok(slot) -> {
+      list.each(slot.users, fn(user) { process.demonitor_process(user.watch) })
+      replace(data, Slot(..slot, status: Dormant, users: []))
+    }
+  }
+}
+
+/// Completion order must not replace the most recently requested root.
+fn replace(data: Data, slot: Slot) -> Data {
+  Data(
+    ..data,
+    slots: list.map(data.slots, fn(old) {
+      case resolve.same(old.identity, slot.identity) {
+        True -> slot
+        False -> old
+      }
+    }),
+  )
+}
+
+/// Coalesced callers all paid for the same start and observe its readiness.
+fn finish_start(
+  data: Data,
+  slot: Slot,
+  keeper: Keeper,
+  joined: List(Waiter),
+  outcome: Result(Started, QueryError),
+) -> Data {
+  // Transfer all waiting monitors to the slot or release them on failure.
+  case outcome {
+    Ok(Started(client:, stamp:)) -> {
+      let users =
+        list.map(joined, fn(w) {
+          process.send(
+            w.reply,
+            Ok(Granted(client, query.Started(server: slot.identity.server.name))),
+          )
+          w.borrower
+        })
+      replace(
+        data,
+        Slot(..slot, status: Running(keeper, client, stamp), users:),
       )
     }
     Error(reason) -> {
-      process.send(reply, Error(query.NoServer(reason:)))
-      sm.transition(to: Idle, data:)
+      list.each(joined, fn(w) {
+        process.demonitor_process(w.borrower.watch)
+        process.send(w.reply, Error(reason))
+      })
+      replace(data, Slot(..slot, status: Dormant))
     }
-  }
-}
-
-// The current keeper reported. Success and refusal both clear the waiters
-// and answer each of them exactly once with the same outcome, which is
-// what makes one start serve however many callers asked during it.
-/// Coordinates the settle start result while preserving this module’s validation boundary.
-fn settle_start(
-  data: Data,
-  identity: Identity,
-  keeper: Keeper,
-  outcome: Result(Started, String),
-) -> sm.Next(Phase, Data, Msg) {
-  let data_after = Data(..data, waiters: [])
-
-  // settle_start handles the outcome outcomes here before continuing.
-  case outcome {
-    Ok(Started(client:, stamp:)) -> {
-      let data_after = Data(..data_after, stamp:)
-      let warmth = query.Started(server: identity.server.name)
-      answer(data.waiters, Ok(Granted(client:, warmth:)))
-      sm.transition(to: Running(identity:, client:, keeper:), data: data_after)
-    }
-    Error(reason) -> {
-      answer(data.waiters, Error(query.NoServer(reason:)))
-      sm.transition(to: Idle, data: data_after)
-    }
-  }
-}
-
-// Delivers one outcome to every parked caller.
-fn answer(
-  waiters: List(Subject(Result(Granted, QueryError))),
-  outcome: Result(Granted, QueryError),
-) -> Nil {
-  list.each(waiters, process.send(_, outcome))
-}
-
-// Records documents opened on `identity`'s server, most recent first. A
-// report about an identity that is no longer the last one is stale.
-/// Coordinates the opened result while preserving this module’s validation boundary.
-fn opened(data: Data, identity: Identity, paths: List(String)) -> Data {
-  case data.last {
-    Some(last) ->
-      case resolve.same(last, identity) {
-        True ->
-          Data(
-            ..data,
-            opened: list.append(paths, data.opened)
-              |> list.unique
-              |> list.take(lsp.max_open_documents),
-          )
-        False -> data
-      }
-    None -> data
   }
 }
 
@@ -1152,21 +1305,50 @@ fn handshake_text(error: lsp.RequestError) -> String {
 ///
 pub fn door(manager: Manager) -> query.Door {
   query.Door(
-    definition: definition(manager, _),
-    references: references(manager, _),
-    hover: hover(manager, _),
-    outline: outline(manager, _),
-    calls: fn(asked, direction) { calls(manager, asked, direction) },
-    diagnostics: diagnostics(manager, _),
-    prepare_rename: fn(asked, new_name) {
-      prepare_rename(manager, asked, new_name)
+    definition: fn(q) {
+      use m <- scoped(manager)
+      definition(m, q)
     },
-    after_write: after_write(manager, _),
+    references: fn(q) {
+      use m <- scoped(manager)
+      references(m, q)
+    },
+    hover: fn(q) {
+      use m <- scoped(manager)
+      hover(m, q)
+    },
+    outline: fn(path) {
+      use m <- scoped(manager)
+      outline(m, path)
+    },
+    calls: fn(q, direction) {
+      use m <- scoped(manager)
+      calls(m, q, direction)
+    },
+    diagnostics: fn(path) {
+      use m <- scoped(manager)
+      diagnostics(m, path)
+    },
+    prepare_rename: fn(q, name) {
+      use m <- scoped(manager)
+      prepare_rename(m, q, name)
+    },
+    after_write: fn(path) {
+      use m <- scoped(manager)
+      after_write(m, path)
+    },
   )
 }
 
-// One query's hold on the server: the client, whose it is, and whether
-// this query started it.
+/// Hold the ticket through all requests, including conversions and errors.
+/// If the caller dies instead, its monitor releases the same ticket.
+fn scoped(manager: Manager, run: fn(Manager) -> a) -> a {
+  let ticket = process.new_subject()
+  let answer = run(Manager(..manager, ticket:))
+  tell(manager, Done(ticket))
+  answer
+}
+
 type Session {
   Session(
     manager: Manager,
@@ -1507,7 +1689,7 @@ fn diagnostics(
       settled(manager, session, [owned.path])
     }
 
-    // This manager holds one package server at a time. Its open documents
+    // The most recently used package server and its open documents
     // cannot attest to other packages, including owners that failed to start.
     // Keep their publications useful without claiming the workspace is clean.
     None -> {
@@ -1785,7 +1967,13 @@ fn after_write(manager: Manager, path: String) -> Option(Diagnostics) {
   case resolve.owner(manager.servers, manager.workspace, path) {
     Error(_unowned) -> None
     Ok(owned) -> {
-      let peeked = peek(manager)
+      let peeked =
+        ask(manager, waiting: 5000, sending: Pin(
+          owned.identity,
+          manager.ticket,
+          _,
+        ))
+        |> result.unwrap(Peeked(None, None))
 
       // after_write handles the peeked.identity, peeked.client outcomes here before continuing.
       case peeked.identity, peeked.client {
@@ -2424,8 +2612,10 @@ fn acquire(
   let waiting =
     timing.previous_ms + timing.exec_ms * 2 + timing.start_ms + setup_ms + 1000
 
-  // acquire handles the ask(manager, waiting:, sending: Acquire(identity, stamp, _)) outcomes here before continuing.
-  case ask(manager, waiting:, sending: Acquire(identity, stamp, _)) {
+  // acquire handles the ask(manager, waiting:, sending: Acquire(identity, stamp, manager.ticket, _)) outcomes here before continuing.
+  case
+    ask(manager, waiting:, sending: Acquire(identity, stamp, manager.ticket, _))
+  {
     Ok(Ok(granted)) ->
       Ok(Session(
         manager:,
@@ -3236,7 +3426,8 @@ pub fn bounded_hits(hits: List(Hit)) -> List(Hit) {
 /// ```
 pub fn observation_door(manager: Manager) -> observation.Door {
   observation.Door(collect: fn(request, control) {
-    collect_observation(manager, request, control)
+    use scoped_manager <- scoped(manager)
+    collect_observation(scoped_manager, request, control)
   })
 }
 

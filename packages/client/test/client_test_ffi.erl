@@ -64,15 +64,14 @@ ui_sessions_pid(#sessions{subject = Subject}) ->
     {ok, Pid} = 'gleam@erlang@process':subject_owner(Subject),
     Pid.
 
-%% Only the manager's processed acquisitions establish the startup test's
+%% Only the manager's processed acquisitions establish the contention tests'
 %% prerequisite. Gleam has no sys:get_state wrapper; keep this private-state
 %% observation in test support rather than adding a production inspection API.
 lsp_start_waiters(#manager{reach = Reach}) ->
     {ok, Subject} = Reach(),
     {ok, Pid} = 'gleam@erlang@process':subject_owner(Subject),
     case sys:get_state(Pid, 1000) of
-        {{starting, _, _}, {data, _, _, _, Waiters, _, _}} -> length(Waiters);
-        {idle, {data, _, _, _, [], _, _}} -> 0
+        {serving, {data, _, _, _, Waiters, _, _}} -> length(Waiters)
     end.
 
 

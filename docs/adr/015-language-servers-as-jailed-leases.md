@@ -144,6 +144,7 @@ node per extension, cleared once, living for the session.
   against the same cap is a follow-up. (The review that shaped this
   paragraph assumed a daemon-wide pool. Measuring the boot path showed
   the pool is per session, so the cap is too.)
+  *The pool addendum below supersedes the one-server limit.*
 - **Enforcement is proven before a server starts.** Under
   `PlatformEnforcement` the helper reports what it enforced only in the
   exit report. For a one-shot command that arrives before its output is
@@ -544,3 +545,21 @@ keeps shared rename landing, diagnostics rendering and the post-write observer,
 plus clipping and changed-span helpers used by code mode. Their focused coverage
 and the real-server code-mode fixtures remain. Language hints stay in admitted
 code-mode discovery; no compatibility registry is added.
+
+## Addendum: pool servers by project root
+
+*2026-12-11. This replaces the one-server limit in §1 and the cost estimate
+above. The jail, helper reservation and per-session lease cap are unchanged.*
+
+With one server, a query in project B evicts A even if another strand
+is still collecting references in A. Returning to A then costs another
+cold start. Keeping every project warm would tie up a helper per project
+and retain each server's index for the session.
+
+**Keep up to three `{server, root}` identities per session and evict only
+the least recently used idle server.** The manager limits slots to
+`max(1, min(3, helper_pool_size - 3))`. Each live server still costs one
+helper, and the lease counter can refuse a start independently of the
+slot limit. When all slots are busy, a new caller waits for a bounded
+time rather than interrupting another query. A SQL observation holds its
+slot through capture, not through subsequent local queries.

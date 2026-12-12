@@ -11,12 +11,12 @@ A language server is a long-lived process that knows a codebase the way
 its compiler does. Asked over JSON-RPC on its stdin and stdout, it
 answers where a name is defined, who refers to it, what type it has, and
 what a rename would change. It also reports, unasked, whether the code
-still compiles. Loom runs one such server per session, inside the jail,
-and puts its answers in front of the model through `cap/lsp` in code mode
+still compiles. Loom runs a small pool of jailed servers per session
+and puts their answers in front of the model through `cap/lsp` in code mode
 and a diagnostics block appended to `fs_write` and `fs_edit` results.
 `cap/lsp_sql` collects explicit observations for satellite-local SQL. The
 default registry exposes no separate `lsp_*` tools; the capability modules
-share the same manager and lease. A host whose agents call tools directly,
+share the same manager and server pool. A host whose agents call tools directly,
 with no code mode, can opt in with `[tools] lsp_tools = "on"`, which adds five
 thin query tools over the same door (see
 [The opt-in query tools](#the-opt-in-query-tools)).
@@ -114,7 +114,7 @@ an answer, and the harness reads outside every jail. So every path out of
 an answer (a definition, a reference, a call edge, a published diagnostic,
 a rename's edit) becomes `Admitted` or `Withheld` through one function,
 `admit` (`client/lsp/resolve.gleam:420`), called from one place in the
-manager (`gate`, `client/lsp/manager.gleam:2471`). Without it, a hostile
+manager (`gate`, `client/lsp/manager.gleam:2762`). Without it, a hostile
 project's server could name `~/.loom/owner.token` and have the harness
 print its first line.
 
@@ -167,12 +167,12 @@ relative to its package's source root: `lsp/client.gleam` is
 | `codemode/lsp.gleam` | The `lsp.*` router arm, rename preview diffing, and the wire shapes. | `## Flow` (`codemode/lsp.gleam:57`) |
 | `cap/lsp.gleam` | The typed module a program imports: `Query`, `Site`, `Found`, `LspError`, and the seven functions. | `## Flow` (`cap/lsp.gleam:43`) and `## Where each error comes from` (`cap/lsp.gleam:62`) |
 
-**The door and the harness wiring: one server per session.**
+**The door and the harness wiring: one pool per session.**
 
 | Module | Owns | Read first |
 |---|---|---|
 | `lsp/query.gleam` | The harness vocabulary and the `Door` contract every surface calls: `SymbolQuery`, `Site`, `Diagnostics`, `QueryError`. Types only. | its header |
-| `client/lsp/manager.gleam` | One server per session, the keepers that start servers, eviction, restart, the probe, the bare-symbol search, the gate on named paths, and `door`. | `## Flow` (`client/lsp/manager.gleam:100`), then `## Transitions of the manager` (`client/lsp/manager.gleam:124`) and `## Transitions of a keeper` (`client/lsp/manager.gleam:139`) |
+| `client/lsp/manager.gleam` | The per-session pool, the keepers that start servers, eviction, restart, the probe, the bare-symbol search, the gate on named paths, and `door`. | `## Flow` (`client/lsp/manager.gleam:100`), then `## Transitions of the manager` (`client/lsp/manager.gleam:124`) and `## Transitions of a keeper` (`client/lsp/manager.gleam:139`) |
 | `client/lsp/resolve.gleam` | The judgement half of the door: ownership, containment, the `admit` gate, qualified symbols, outline lookup and containers. | `## Flow` (`client/lsp/resolve.gleam:71`) |
 | `client/lsp/leases.gleam` | The per-session cap on session-lived helper leases. | its header |
 | `client/lsp/codemode_rename.gleam` | A program's applied rename, composed from the tools' landing and the program's write boundary. | its header |
@@ -244,7 +244,7 @@ Native queries and observed writes ask through one record of closures,
 `lsp/query.Door`. The write tools' diagnostics observer calls it, the opt-in
 `lsp_*` tools call it, and code mode's router calls it. The session's language-server manager
 fills it. One door means one symbol-resolution rule, one document-sync
-rule and one server per session, whichever surface asked. A code-mode
+rule and one pool per session, whichever surface asked. A code-mode
 program is not a second client of the server; it is a second caller of
 the same door.
 
@@ -261,7 +261,7 @@ flowchart TB
     end
     D[[lsp/query.Door]]
     subgraph Wiring[client/lsp: harness wiring]
-      M[manager: one server per session, the door]
+      M[manager: one pool per session, the door]
       R[resolve: ownership, containment, symbol lookup]
       J[jail: policy and the jailed transport]
       L[leases: the per-session cap]
@@ -313,7 +313,7 @@ tools beside the workspace's own, in this order:
 Four rules keep them one surface over one door:
 
 - **No second path.** Each tool holds only the closure it calls. Symbol
-  resolution, document sync, the one server per session and the gate on
+  resolution, document sync, the session pool and the gate on
   named paths (`resolve.owner` and `admit`, called from the manager) are all
   behind that closure, so a path outside the server's root is refused here
   as it is in `cap/lsp`.
@@ -458,7 +458,7 @@ undegraded. A degraded probe refuses the server as `NoServer`, naming
 what the helper could not enforce. The cost is one short exec per server
 start.
 
-### One server per session, under a lease cap
+### A pool of roots under a lease cap
 
 Each assembled session starts its own helper pool and broker, and the
 pool is small on purpose: it clamps to between four and sixteen helpers.
@@ -468,17 +468,16 @@ call that satellite makes borrows another while the satellite waits. A
 lease that took any of those three would turn an ordinary code-mode run
 into a wait that ends in a refusal.
 
-Two rules follow. The manager runs **at most one server per session**.
-And `client/lsp/leases` caps session-lived leases at `pool_size − 3`; a
-server asked for at the cap is refused as `NoServer` with a sentence
-naming the cap, rather than queued behind helpers that may never come
-back. With one server and a pool of at least four, the cap cannot bind
-today. It is the guard for a second server, or for extension hosts
-counted against it later (they hold session-lived helpers too, and are
-not counted yet), and it is tested at the minimum pool size. The cap is
-per session because the pool is. ADR-015's review assumed a daemon-wide
-pool; measuring the boot path showed otherwise, and the ADR carries the
-correction.
+The manager keeps one slot per `{server, root}` identity, up to
+`max(1, min(3, helper_pool_size - 3))` slots per session. Four helpers
+allow one slot, five allow two, and six or more allow three. The slot
+limit bounds the number of warm projects even on a large helper pool.
+
+`client/lsp/leases` separately caps actual leases at
+`max(0, helper_pool_size - 3)`. A slot doesn't guarantee a lease. At the
+cap the counter refuses a new lease immediately, and the caller gets
+`NoServer` with the cap. Extension hosts also hold session-lived helpers
+but don't count against this cap yet.
 
 A lease is released when the broker says the server's execution settled,
 which is the moment the helper is back in the pool. The leases actor
@@ -487,27 +486,20 @@ without anyone having to remember to.
 
 ### Eviction, death and restart
 
-The manager actor holds only small state: which server is running or
-starting, the callers waiting on a start, and the paths the running
-server holds open. It never reads disk, never talks to a server and never
-waits. A start takes seconds (a handshake plus a project load; `gopls`
-answered its first query 1.8 s cold), so each start happens in a
-**keeper**, one process per server start. The keeper waits for the
-previous server's keeper to finish stopping, runs the probe, starts the
-`lsp/client` actor, re-opens the documents a dead predecessor held, and
-reports. Every caller who asked in the meantime is a waiter in the
-manager's state, answered once when the keeper reports: one start,
-however many callers.
+The manager tracks starts, waiters, active callers and open paths per
+identity. A start takes seconds (`gopls` answered its first query in
+1.8 s cold), so a separate **keeper** runs the probe and starts the
+`lsp/client` actor. Callers waiting for the same identity share that
+start. If a server dies, the next query for that identity starts it
+again and reopens its documents.
 
-A query about a file that another server or another project root owns
-**evicts** the running server. Its keeper is told to stop it gracefully,
-and the new keeper waits for that exit before starting anything, so two
-servers never hold the session's leases at once. A server that dies is
-not restarted eagerly. The next query starts it again and re-opens its
-documents, and the answer that paid for the start says so: the tools
-prefix it with "started the gleam language server for this query; later
-queries are fast", because a model reading a slow answer would otherwise
-take it for a hang.
+A new identity takes a free slot first. When the pool is full, the
+manager evicts the least recently used **idle** server. Its replacement
+waits for the previous keeper to stop. If every slot is busy, the caller
+waits only up to its acquisition deadline. A competing request never
+evicts a server while a caller is using it. For `cap/lsp_sql` that use
+covers the whole capture, including the gaps between protocol requests.
+Running SQL over the captured facts needs no server.
 
 Stopping is `shutdown`, then `exit`, then stdin EOF, with
 `broker.abort_step` as the backstop. Every language server of a session
@@ -525,7 +517,7 @@ disk and never waits inside a handler; every wait is a pending entry
 plus a timer in its state. The door's closures run in the **caller's**
 process: they ask the manager for the live client, then do the disk
 reads, the resync, the requests and the conversion to sites themselves.
-A slow query holds up only the caller who asked it.
+A slow query can occupy a slot without blocking the manager.
 
 ## Addressing by symbol
 
@@ -603,11 +595,10 @@ disk. Loom syncs full text, never deltas, in two directions.
 **Push.** A write that lands through `fs_write`, `fs_edit` or a rename is
 reported to the door's `after_write`, which sends the new text as a
 `didChange` (or `didOpen`) to the server that owns the file. `after_write`
-never starts a server. An edit's result must not wait out a handshake and
-a full compile, and an edit in one project must not evict the server
-another project's queries are using. A write to a file whose server is
-not the one running is therefore answered with nothing, and the next query
-about it starts the server, which reads the file as it then stands.
+looks up the exact owner even if another root was used more recently.
+If the owner isn't running, the write returns without diagnostics. It
+neither starts a server nor evicts another project. The next query reads
+the file as it then stands.
 
 **Pull.** Before every query, the caller re-reads every document the
 server holds open, sends a `didChange` for each whose digest moved and a
@@ -650,8 +641,8 @@ place of the one asked about: path-scoped questions, `lsp.diagnostics`,
 same ownership check (`resolve.owner`) before a server is started or asked.
 
 A question with no path cannot be refused this way, because it names no
-file. A bare `lsp.symbol("Name")` searches one server's project root, and
-it can only ever answer about that root. When the search finds nothing,
+file. A bare `lsp.symbol("Name")` prefers the most recently used identity.
+It searches one root, not the whole pool. When the search finds nothing,
 the `NotFound` answer carries `searched`, the root it covered ("the go
 server rooted at /work/app", or "the workspace /work" before any server is
 running), so an empty answer about a name that exists in another clone is
@@ -739,8 +730,8 @@ The answer is a two-variant type, `Settled | Unsettled`, rather than a
 list and a flag, because the two are different claims. `Settled([])` is
 clean for the explicit requested file scope. `Unsettled([])` establishes
 neither freshness nor complete coverage and is never clean. A no-path
-`diagnostics(None)` snapshot is always `Unsettled`: the manager holds only the
-current package server, so a healthy control cannot certify other owners.
+`diagnostics(None)` snapshot is always `Unsettled`: it prefers the most
+recently used identity, and a healthy server cannot certify other owners.
 [Protocol 078](../../protocol-change/078-lsp-diagnostics-scope.md) records that
 scope correction.
 

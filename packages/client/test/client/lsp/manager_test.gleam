@@ -153,7 +153,15 @@ fn rig_timed(
   notifier: fake_lsp.Notifier,
   timing: manager.Timing,
 ) -> Rig {
-  rig_connecting(workspace, search, script, notifier, timing, fn() { Nil })
+  rig_connecting(
+    workspace,
+    search,
+    script,
+    notifier,
+    timing,
+    fn() { Nil },
+    manager.start,
+  )
 }
 
 // A startup gate lets a test establish which callers joined the start before
@@ -165,6 +173,7 @@ fn rig_connecting(
   notifier: fake_lsp.Notifier,
   timing: manager.Timing,
   connecting: fn() -> Nil,
+  start: fn(manager.Config) -> Result(manager.Manager, String),
 ) -> Rig {
   let starts = process.new_subject()
   let connect = fn(identity: resolve.Identity) {
@@ -174,7 +183,7 @@ fn rig_connecting(
     Ok(fake_lsp.seam(fake))
   }
   let assert Ok(started) =
-    manager.start(manager.Config(
+    start(manager.Config(
       workspace:,
       servers: [fake_server()],
       backend: manager.Backend(
@@ -853,6 +862,7 @@ pub fn one_start_serves_every_caller_who_asked_during_it_test() {
           as "the test must release startup after every caller joins"
         Nil
       },
+      manager.start,
     )
   let answers = process.new_subject()
   list.each([1, 2, 3], fn(_) {
@@ -865,14 +875,7 @@ pub fn one_start_serves_every_caller_who_asked_during_it_test() {
   // connect until the manager has processed all three acquisitions instead.
   let assert Ok(release) = process.receive(connecting, 5000)
     as "the keeper must enter the controlled startup"
-  let assert poll.Answered(Nil) =
-    poll.until(within: 3000, every: 10, attempt: fn() {
-      case ffi_lsp_manager.start_waiters(rig.manager) == 3 {
-        True -> poll.Done(Nil)
-        False -> poll.Retry
-      }
-    })
-    as "every caller must be parked in the manager before startup finishes"
+  wait_for_acquisitions(rig, 3)
   process.send(release, Nil)
 
   let replies =
@@ -1218,6 +1221,226 @@ pub fn a_file_in_another_project_evicts_the_running_server_test() {
   assert list.contains(methods, "shutdown")
   assert list.contains(methods, "exit")
   assert list.contains(methods, "<close>")
+  manager.stop(rig.manager)
+  let _ = simplifile.delete_all([workspace])
+  Nil
+}
+
+fn pooled_rig(
+  workspace: String,
+  helpers: Int,
+  notifier: fake_lsp.Notifier,
+) -> Rig {
+  rig_connecting(
+    workspace,
+    no_search,
+    outline_script,
+    notifier,
+    manager.Timing(..quick_timing(), ready_ms: 10_000),
+    fn() { Nil },
+    fn(config) { manager.start_pooled(config, helper_pool_size: helpers) },
+  )
+}
+
+fn outline_warmth(rig: Rig, name: String) -> query.Warmth {
+  let path = name <> "/src/a.gleam"
+  let assert Ok(served) = rig.door.outline(path)
+    as "the project's server must answer"
+  let assert [entry] = served.value as "the server answers with greet"
+  assert entry.site == query.Site(path, 1, 8, "pub fn greet() -> String {")
+  served.warmth
+}
+
+pub fn revisiting_a_warm_root_protects_it_from_idle_eviction_test() {
+  let workspace = scratch("pooled-lru")
+  let one = project(workspace, "one")
+  let two = project(workspace, "two")
+  let three = project(workspace, "three")
+  let rig = pooled_rig(workspace, 5, fn(_, _) { [] })
+
+  // Five helpers leave two slots. FIFO would discard one instead of two.
+  assert outline_warmth(rig, "one") == query.Started("fake")
+  assert outline_warmth(rig, "two") == query.Started("fake")
+  assert outline_warmth(rig, "one") == query.Warm
+  assert outline_warmth(rig, "three") == query.Started("fake")
+  assert outline_warmth(rig, "one") == query.Warm
+
+  let assert [#(a, first), #(b, second), #(c, third)] = started(rig)
+    as "each root starts once"
+  assert [a, b, c] == [one, two, three]
+  assert list.contains(fake_lsp.methods(second), "<close>")
+  assert !list.contains(fake_lsp.methods(first), "shutdown")
+  assert !list.contains(fake_lsp.methods(third), "shutdown")
+
+  manager.stop(rig.manager)
+  assert list.contains(fake_lsp.methods(first), "<close>")
+  assert list.contains(fake_lsp.methods(third), "<close>")
+  let _ = simplifile.delete_all([workspace])
+  Nil
+}
+
+pub fn after_write_finds_an_owner_other_than_the_last_queried_root_test() {
+  let workspace = scratch("pooled-write")
+  let one = project(workspace, "one")
+  let _two = project(workspace, "two")
+  let rig = pooled_rig(workspace, 5, fn(_, _) { [] })
+  assert outline_warmth(rig, "one") == query.Started("fake")
+  assert outline_warmth(rig, "two") == query.Started("fake")
+
+  write(one <> "/src/a.gleam", "pub fn greet() { Nil }\n")
+  assert rig.door.after_write("one/src/a.gleam") == Some(query.Settled([]))
+  let assert [#(_, first), #(_, second)] = started(rig)
+    as "writes never start servers"
+  assert list.contains(fake_lsp.methods(first), "textDocument/didChange")
+  assert !list.contains(fake_lsp.methods(second), "textDocument/didChange")
+
+  manager.stop(rig.manager)
+  let _ = simplifile.delete_all([workspace])
+  Nil
+}
+
+// Hold the actual documentSymbol request, not just server startup. Each
+// release subject belongs to the fake that has already received its RPC.
+fn gated_pool(
+  workspace: String,
+  helpers: Int,
+  requests: Subject(Subject(Nil)),
+) -> Rig {
+  rig_connecting(
+    workspace,
+    no_search,
+    fn(method, params) {
+      case method {
+        "textDocument/documentSymbol" -> {
+          let release = process.new_subject()
+          process.send(requests, release)
+          let assert Ok(Nil) = process.receive(release, 10_000)
+            as "the test must release the RPC"
+          fake_lsp.Answer(greet_outline())
+        }
+        _ -> outline_script(method, params)
+      }
+    },
+    fn(_, _) { [] },
+    manager.Timing(..quick_timing(), request_ms: 15_000),
+    fn() { Nil },
+    fn(config) { manager.start_pooled(config, helper_pool_size: helpers) },
+  )
+}
+
+fn pending_outline(
+  rig: Rig,
+  name: String,
+) -> #(process.Pid, Subject(query.Warmth)) {
+  let result = process.new_subject()
+  let pid =
+    process.spawn_unlinked(fn() {
+      process.send(result, outline_warmth(rig, name))
+    })
+  #(pid, result)
+}
+
+fn next_rpc(requests: Subject(Subject(Nil))) -> Subject(Nil) {
+  let assert Ok(release) = process.receive(requests, 3000)
+    as "a granted query must reach the server"
+  release
+}
+
+fn wait_for_acquisitions(rig: Rig, count: Int) -> Nil {
+  let assert poll.Answered(Nil) =
+    poll.until(within: 3000, every: 10, attempt: fn() {
+      case ffi_lsp_manager.start_waiters(rig.manager) == count {
+        True -> poll.Done(Nil)
+        False -> poll.Retry
+      }
+    })
+    as "the manager must have processed each acquisition"
+  Nil
+}
+
+pub fn the_only_slot_stays_with_its_query_until_the_reply_test() {
+  let workspace = scratch("pooled-single")
+  let _one = project(workspace, "one")
+  let _two = project(workspace, "two")
+  let requests = process.new_subject()
+  let rig = gated_pool(workspace, 4, requests)
+
+  let #(_, first) = pending_outline(rig, "one")
+  let release = next_rpc(requests)
+  let #(_, second) = pending_outline(rig, "two")
+  wait_for_acquisitions(rig, 1)
+  let assert [#(_, fake)] = started(rig) as "the second root must wait"
+
+  process.send(release, Nil)
+  assert process.receive(first, 3000) == Ok(query.Started("fake"))
+  process.send(next_rpc(requests), Nil)
+  assert process.receive(second, 3000) == Ok(query.Started("fake"))
+  assert list.contains(fake_lsp.methods(fake), "<close>")
+
+  manager.stop(rig.manager)
+  let _ = simplifile.delete_all([workspace])
+  Nil
+}
+
+pub fn a_dead_caller_releases_the_only_slot_to_a_waiting_root_test() {
+  let workspace = scratch("pooled-death")
+  let _one = project(workspace, "one")
+  let _two = project(workspace, "two")
+  let requests = process.new_subject()
+  let rig = gated_pool(workspace, 2, requests)
+  let #(caller, _) = pending_outline(rig, "one")
+  let release = next_rpc(requests)
+
+  let #(_, answer) = pending_outline(rig, "two")
+  wait_for_acquisitions(rig, 1)
+  let assert [#(_, first)] = started(rig) as "the second root must wait"
+
+  // No release message can come from the dead caller. Let its fake resume
+  // so it can process shutdown when the manager observes the death.
+  process.kill(caller)
+  let assert poll.Answered(Nil) =
+    poll.until(within: 1000, every: 10, attempt: fn() {
+      case process.is_alive(caller) {
+        True -> poll.Retry
+        False -> poll.Done(Nil)
+      }
+    })
+    as "the caller must die before its request finishes"
+  process.send(release, Nil)
+  process.send(next_rpc(requests), Nil)
+  assert process.receive(answer, 3000) == Ok(query.Started("fake"))
+  assert list.contains(fake_lsp.methods(first), "<close>")
+  manager.stop(rig.manager)
+  let _ = simplifile.delete_all([workspace])
+  Nil
+}
+
+pub fn only_the_released_slot_can_be_evicted_at_capacity_test() {
+  let workspace = scratch("pooled-busy")
+  let _one = project(workspace, "one")
+  let _two = project(workspace, "two")
+  let _three = project(workspace, "three")
+  let requests = process.new_subject()
+  let rig = gated_pool(workspace, 5, requests)
+
+  let #(_, first) = pending_outline(rig, "one")
+  let oldest = next_rpc(requests)
+  let #(_, second) = pending_outline(rig, "two")
+  let newest = next_rpc(requests)
+  let #(_, third) = pending_outline(rig, "three")
+  wait_for_acquisitions(rig, 1)
+  let assert [#(_, a), #(_, b)] = started(rig) as "both slots are occupied"
+
+  // The oldest root is still answering. The newer one must give way.
+  process.send(newest, Nil)
+  assert process.receive(second, 3000) == Ok(query.Started("fake"))
+  process.send(next_rpc(requests), Nil)
+  assert process.receive(third, 3000) == Ok(query.Started("fake"))
+  assert list.contains(fake_lsp.methods(b), "<close>")
+
+  process.send(oldest, Nil)
+  assert process.receive(first, 3000) == Ok(query.Started("fake"))
+  assert !list.contains(fake_lsp.methods(a), "shutdown")
   manager.stop(rig.manager)
   let _ = simplifile.delete_all([workspace])
   Nil
