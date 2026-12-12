@@ -664,6 +664,7 @@ fn sidebar_page(model: component.Model(socket)) -> sidebar.Page(Msg(socket)) {
       False -> None
     },
     getting_started: None,
+    feed: None,
     administering: None,
     managing: None,
     who: "",

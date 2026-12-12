@@ -8,7 +8,9 @@
 ////   above the mark's sequence, or, for a line the model wrote, its `since` is
 ////   above the mark's brief number. Without a valid mark a card is `unmarked`.
 //// - The at-risk set of a reply with `(c, b)` is the cards with `m < pos <= c`
-////   or, for a line, `mb < since <= b`, and every card without a valid mark.
+////   or, for a line, `mb < since <= b`. Without a valid mark it is the dated
+////   cards with `pos <= c` and, for a line, `since <= b` (the addendum of
+////   2026-12-03). Every card of these cases is dated.
 //// - A reply carries `mark_to = (c, b)` only when the view has a brief with a
 ////   covered point on the lineage, every at-risk card was delivered, and this is
 ////   the last page.
@@ -249,7 +251,8 @@ pub fn model_at_risk(
     None -> False
     Some(#(c, b)) ->
       case place {
-        mark.NoMark | mark.Rewound -> True
+        mark.NoMark | mark.Rewound ->
+          spec.pos <= c || { is_line(spec) && spec.since <= b }
         mark.Marked(mark.Mark(seq, brief_number)) ->
           { seq < spec.pos && spec.pos <= c }
           || { is_line(spec) && brief_number < spec.since && spec.since <= b }

@@ -208,10 +208,10 @@ pub fn a_since_above_the_views_number_is_not_at_risk_test() {
   assert card.mark_to(built, [], card.LastPage) == Some(#(20, 2))
 }
 
-// With no valid mark, protocol-change/135 as written makes every card at risk,
-// a count included. This is waiting for the owner, who has been asked whether a
-// count that was not sent should hold back the mark.
-pub fn a_count_that_was_not_sent_holds_the_pair_back_without_a_mark_test() {
+// With no valid mark a count is never at risk, because it has no position and
+// is never new (protocol-change/135, section 8, the addendum of 2026-12-03). A
+// line is at risk whatever its position, and a claim below the cover is too.
+pub fn a_count_that_was_not_sent_does_not_hold_the_pair_back_without_a_mark_test() {
   let given =
     input.Input(
       ..support.input_of(
@@ -228,9 +228,27 @@ pub fn a_count_that_was_not_sent_holds_the_pair_back_without_a_mark_test() {
   let count = card.CountRef(card.FailedResponses)
   let others = [card.LineRef(777, brief.Where, 1), card.ClaimRef(2)]
 
-  assert list.contains(list.map(card.at_risk(built), card.ref), count)
-  assert card.mark_to(built, others, card.LastPage) == None
-  assert card.mark_to(built, [count, ..others], card.LastPage) == Some(#(20, 2))
+  assert !list.contains(list.map(card.at_risk(built), card.ref), count)
+  assert set.from_list(list.map(card.at_risk(built), card.ref))
+    == set.from_list(others)
+  assert card.mark_to(built, others, card.LastPage) == Some(#(20, 2))
+  assert card.mark_to(built, [card.ClaimRef(2)], card.LastPage) == None
+}
+
+// A card above the covered point stays new after a press, which stores at most
+// that point, so it does not hold the pair back for a reader with no mark, or
+// for one whose mark a rewind reset.
+pub fn a_card_above_the_cover_does_not_hold_the_pair_back_without_a_mark_test() {
+  let specs = [spec(support.ClaimKind, 15), spec(support.RowKind, 25)]
+  let input = support.input_of(specs, Some(2), Some(20))
+
+  list.each([mark.NoMark, mark.Rewound], fn(place) {
+    let built = card.build(input, support.reader(), place)
+    let below = card.ClaimRef(1)
+
+    assert list.map(card.at_risk(built), card.ref) == [below]
+    assert card.mark_to(built, [below], card.LastPage) == Some(#(20, 2))
+  })
 }
 
 // ---------------------------------------------------------------------------

@@ -288,6 +288,40 @@ pub fn an_observer_ceiling_home_that_holds_the_capability_draws_the_page_test() 
   assert list.contains(events(beneath(handlers(home.view(model)))), "keydown")
 }
 
+// --- the way in ----------------------------------------------------------------
+
+// The rail offers "Agent feed" only on a home that holds the capability. Its
+// click is beneath the sidebar's path, which every home admits already, and the
+// entry says it is the current one while the page is shown.
+pub fn the_rail_offers_the_feed_only_to_a_home_with_the_capability_test() {
+  let asked = process.new_subject()
+  let plain = connected(start(None, home.OperatorCeiling, asked))
+  assert !string.contains(drawn(plain), "Agent feed")
+
+  let held =
+    connected(start(Some(capability(asked)), home.ObserverCeiling, asked))
+  assert string.contains(drawn(held), "Agent feed")
+  assert string.contains(drawn(held), "aria-pressed=\"false\"")
+
+  // The entry adds one handler, a click beneath the sidebar's path.
+  let beneath_rail = fn(model: home.Model) {
+    list.filter(handlers(home.view(model)), string.starts_with(
+      _,
+      home.sidebar_path <> "\t",
+    ))
+  }
+  let added =
+    list.filter(beneath_rail(held), fn(key) {
+      !list.contains(beneath_rail(plain), key)
+    })
+  assert events(added) == ["click"]
+  let shown = run(held, home.InsightsOpened)
+  assert string.contains(
+    drawn(shown),
+    "class=\"folder feed-entry\" title=\"What the agents found and chose in your sessions\" type=\"button\"",
+  )
+}
+
 // --- a mark's way to the daemon -------------------------------------------------
 
 // A mark asks the daemon once with the card's own view, the page draws it at
@@ -380,6 +414,47 @@ fn card_mark(
       }
     Error(Nil) -> None
   }
+}
+
+// A re-read that the daemon refused arrives with no heads and every wanted
+// session failed. The page keeps what it last read, and a session it never read
+// stays failed.
+pub fn a_refused_reread_keeps_what_the_page_last_read_test() {
+  let full = fixture.context()
+  let pane = loaded()
+  let refused =
+    rule.Context(
+      ..full,
+      heads: [],
+      rows: [],
+      failed: list.map(full.rows, fn(row) { row.session }),
+    )
+  let #(again, _) = insights_pane.heard(pane, refused, 7_400_001)
+
+  assert again.context.heads == full.heads
+  assert again.context.rows == full.rows
+  assert again.context.failed == []
+
+  // A session the page never read has nothing to keep.
+  let #(fresh, _) =
+    insights_pane.heard(insights_pane.open(7_400_000), refused, 7_400_001)
+  assert fresh.context.rows == []
+  assert fresh.context.heads == []
+  assert fresh.context.failed == refused.failed
+}
+
+// A re-read whose heads the daemon refused has no heads, and so asks for no
+// cards and lists no session as failed. The page keeps each session's head and
+// row, rather than drawing cards that load forever.
+pub fn a_reread_with_refused_heads_keeps_the_rows_test() {
+  let full = fixture.context()
+  let pane = loaded()
+  let refused = rule.Context(..full, heads: [], rows: [], failed: [])
+  let #(again, _) = insights_pane.heard(pane, refused, 7_400_001)
+
+  assert again.context.heads == full.heads
+  assert again.context.rows == full.rows
+  assert again.context.failed == []
 }
 
 // A kept mark is in the data before the page is told the save is over, so the

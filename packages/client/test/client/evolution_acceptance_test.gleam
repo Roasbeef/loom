@@ -20,6 +20,7 @@ import client/protocol
 import client/retryconf
 import client/schedule
 import client/serve
+import client/session_insight/host as insight_host
 import client/tui_e2e_test.{type EunitTest, Timeout}
 import client/workspace_policy
 import core/agency_limits
@@ -596,6 +597,7 @@ pub fn settings(root: String, url: String) -> serve.Settings {
     go_caches: None,
     first_prompt: None,
     attention_report: None,
+    insights: insight_host.unwired,
     peer_directory: None,
     codemode_sockets: Some(root <> "/run"),
     secrets: secret.from_list([]),

@@ -234,6 +234,11 @@ fn happened(
 /// New data arrived. The host drops every save whose row changed generation or
 /// lineage, and the page is planned from the new context from now on.
 ///
+/// A read the daemon refused or could not decode arrives as a session with no
+/// head, or one listed as failed. The page keeps what it last read for such a
+/// session (see `kept`), so a session's cards change only when the daemon sends
+/// newer ones.
+///
 /// ## Examples
 ///
 /// ```gleam
@@ -245,12 +250,60 @@ pub fn heard(
   context: rule.Context,
   now: Int,
 ) -> #(Pane, List(Action)) {
+  let context = kept(pane.context, context)
   let views = list.map(context.rows, fn(row) { #(row.session, row.view) })
   let pane = Pane(..pane, context:)
   let #(next, actions) = run(pane, host.update(pane.host, host.Rows(views)))
 
   // The page reads its times against the clock of the moment the data arrived.
   #(Pane(..next, state: insights.State(..next.state, clock: now)), actions)
+}
+
+/// The fresh context with what the page last read put back for each listed
+/// session that the fresh read did not deliver: a head missing from it, or a row
+/// missing and either listed as failed or left without a fresh head.
+///
+/// The invariant is that a session's head and row are only ever replaced by
+/// newer ones. The daemon's allowance of reads refuses a re-read whenever the
+/// page has asked recently, and a refusal says nothing about the session, so
+/// letting it erase the cards would turn a busy moment into "not read" or
+/// "could not be read" for a session the page was showing. A session never
+/// read has nothing to put back, and stays missing or failed.
+///
+/// The daemon reads heads first, so the usual refusal is of the heads. A
+/// session with no head is not read, so the fresh read neither asks for its
+/// cards nor lists it as failed; its old row must come back with its old head,
+/// or the page would wait for cards that nobody is reading.
+fn kept(previous: rule.Context, fresh: rule.Context) -> rule.Context {
+  let listed = list.map(fresh.sessions, fn(known) { known.session })
+  let headed = list.map(fresh.heads, fn(head) { head.session })
+  let rowed = list.map(fresh.rows, fn(row) { row.session })
+
+  // Only a listed session without a fresh head or row takes the old one.
+  let old_heads =
+    list.filter(previous.heads, fn(head) {
+      list.contains(listed, head.session)
+      && !list.contains(headed, head.session)
+    })
+  let old_rows =
+    list.filter(previous.rows, fn(row) {
+      list.contains(listed, row.session)
+      && !list.contains(rowed, row.session)
+      && {
+        list.contains(fresh.failed, row.session)
+        || !list.contains(headed, row.session)
+      }
+    })
+  let restored = list.map(old_rows, fn(row) { row.session })
+
+  rule.Context(
+    ..fresh,
+    heads: list.append(fresh.heads, old_heads),
+    rows: list.append(fresh.rows, old_rows),
+    failed: list.filter(fresh.failed, fn(session) {
+      !list.contains(restored, session)
+    }),
+  )
 }
 
 /// The records of a card arrived. A failed read leaves the card without them.

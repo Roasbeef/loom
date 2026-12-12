@@ -604,6 +604,7 @@ fn fixture_queue_editor() -> queue_editor.State {
       queued_input.Queue,
       "Prepare the native layout report with the wide and compact evidence attached.\n\nKeep this authoritative original separate from the local unsaved line.",
       1,
+      queued_input.Unlocked,
     )
   queue_editor.State(
     ..queue_editor.new(),

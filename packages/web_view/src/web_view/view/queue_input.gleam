@@ -130,6 +130,12 @@ pub fn act(
         }
       }
     }
+    Save(_),
+      Editing(
+        document: queued_input.Document(lock: queued_input.Locked, ..),
+        ..,
+      )
+    -> #(state, shared)
     Save(text), Editing(row, owner, namespace, document, _, Ready, _) -> {
       case
         available(shared, owner, namespace)
@@ -320,47 +326,7 @@ pub fn view(
     Editing(selected, _, _, document, text, delivery, message)
       if selected.id == row.id && selected.strand == row.strand
     -> [
-      html.form(
-        [
-          attribute.class("queue-editor"),
-          event.on("submit", submitted(send)) |> event.prevent_default,
-        ],
-        [
-          element.element(
-            "textarea",
-            [
-              attribute.name("text"),
-              attribute.aria_label("Edit queued message"),
-              attribute.attribute("rows", "5"),
-              attribute.attribute("maxlength", "32000"),
-            ],
-            [html.text(text)],
-          ),
-          html.p([attribute.class("held-mark")], [
-            html.text(case document.attachment_count {
-              0 -> "Attachments and queue position are preserved."
-              _ -> "Attached images and queue position are preserved."
-            }),
-          ]),
-          html.div([attribute.class("queue-actions")], [
-            html.button(
-              [attribute.type_("submit"), attribute.disabled(delivery != Ready)],
-              [html.text("Save")],
-            ),
-            html.button(
-              [
-                attribute.type_("button"),
-                attribute.disabled(delivery == Saving),
-                event.on_click(send(Cancel)),
-              ],
-              [html.text("Cancel")],
-            ),
-          ]),
-          html.p([attribute.class("held-mark"), attribute.role("status")], [
-            html.text(message),
-          ]),
-        ],
-      ),
+      editor(document, text, delivery, message, send),
     ]
     _ -> [
       html.p([attribute.class("held-text")], [html.text(row.text)]),
@@ -381,6 +347,94 @@ pub fn view(
         html.text(transcript_lines.held_words(row.kind)),
       ]),
     ]),
+  )
+}
+
+/// The words a locked input shows in place of a Save button.
+pub const locked_words =
+  "This queued message cannot be edited; remove it and send it again."
+
+/// The open editor of one input. A locked input shows its text read-only, with
+/// the reason and no Save button; closing it leaves the row's Remove button.
+fn editor(
+  document: queued_input.Document,
+  text: String,
+  delivery: Delivery,
+  message: String,
+  send: fn(Action) -> m,
+) -> Element(m) {
+  case document.lock {
+    queued_input.Locked ->
+      html.div([attribute.class("queue-editor")], [
+        element.element(
+          "textarea",
+          [
+            attribute.name("text"),
+            attribute.aria_label("Queued message"),
+            attribute.attribute("rows", "5"),
+            attribute.attribute("readonly", ""),
+          ],
+          [html.text(text)],
+        ),
+        html.p([attribute.class("held-mark"), attribute.role("status")], [
+          html.text(locked_words),
+        ]),
+        html.div([attribute.class("queue-actions")], [
+          button("Close", Cancel, send),
+        ]),
+      ])
+    queued_input.Unlocked -> form(document, text, delivery, message, send)
+  }
+}
+
+/// The editor of an input whose text can be saved.
+fn form(
+  document: queued_input.Document,
+  text: String,
+  delivery: Delivery,
+  message: String,
+  send: fn(Action) -> m,
+) -> Element(m) {
+  html.form(
+    [
+      attribute.class("queue-editor"),
+      event.on("submit", submitted(send)) |> event.prevent_default,
+    ],
+    [
+      element.element(
+        "textarea",
+        [
+          attribute.name("text"),
+          attribute.aria_label("Edit queued message"),
+          attribute.attribute("rows", "5"),
+          attribute.attribute("maxlength", "32000"),
+        ],
+        [html.text(text)],
+      ),
+      html.p([attribute.class("held-mark")], [
+        html.text(case document.attachment_count {
+          0 -> "Attachments and queue position are preserved."
+          _ -> "Attached images and queue position are preserved."
+        }),
+      ]),
+      html.div([attribute.class("queue-actions")], [
+        html.button(
+          [attribute.type_("submit"), attribute.disabled(delivery != Ready)],
+          [html.text("Save")],
+        ),
+        html.button(
+          [
+            attribute.type_("button"),
+            attribute.disabled(delivery == Saving),
+            event.on_click(send(Cancel)),
+          ],
+          [html.text("Cancel")],
+        ),
+      ]),
+      html.p([attribute.class("held-mark"), attribute.role("status")], [
+        html.text(message),
+      ]),
+    ],
   )
 }
 

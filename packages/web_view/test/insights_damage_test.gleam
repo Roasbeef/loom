@@ -310,6 +310,36 @@ pub fn the_rows_mark_is_the_mark_when_there_is_a_row_test() {
   assert rule.reason_words(other.reason) == "Not caught up yet"
 }
 
+pub fn a_rewind_reset_gives_the_rewound_reason_test() {
+  let heads = [j.head_json("s-1", [])]
+  let rows = [
+    j.row_json("s-1", "current", [], [
+      #("mark", json.Null),
+      #("mark_reset", j.s("rewind")),
+    ]),
+  ]
+  let plan = rule.plan(j.one_session(heads, rows))
+  let assert [other] = plan.others
+
+  assert other.reason == rule.RewoundSince
+  assert rule.reason_words(other.reason)
+    == "Not caught up yet: this session was rewound"
+}
+
+pub fn a_reset_word_the_page_does_not_know_is_no_reason_test() {
+  let heads = [j.head_json("s-1", [])]
+  let rows = [
+    j.row_json("s-1", "current", [], [
+      #("mark", json.Null),
+      #("mark_reset", j.s("moved")),
+    ]),
+  ]
+  let plan = rule.plan(j.one_session(heads, rows))
+  let assert [other] = plan.others
+
+  assert other.reason == rule.NoMarkYet
+}
+
 pub fn the_heads_mark_is_the_mark_when_there_is_no_row_test() {
   let plan = rule.plan(j.one_session([j.head_json("s-1", [])], []))
   let assert [other] = plan.others

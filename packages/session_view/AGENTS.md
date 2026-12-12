@@ -1303,6 +1303,9 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   entry for each group and for each person in `people`, `open` being what
   `card.pressing` calls `OpenProblem`), and asks `card.mark_to` for `mark_to`
   from the cards delivered, so a press never passes a card that was not sent.
+  `Row.reset` (`Rewind`) is the `mark_reset: "rewind"` member and is `None` from
+  `build_row`; only a caller that read the reader's stored mark sets it, and
+  `row_json` writes the member only then.
   A card's `by` comes from `by_of` for a waiting row, an open row that records
   an author, a claim and an answer, and from the caller's `Extras` otherwise. The byte
   measure `fit` uses is the one `shown_json` writes (`measure`, `text_size`).
@@ -1374,10 +1377,11 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   a dated card with `m < pos <= c`, and a line also when `mb < since <= b`
   whatever its position, each read from `card.basis_of`; a count never; and
   nothing when the view has no covered point or no number. With no valid mark it
-  is every card of the view, counts included, as 135 says, decided in the one
-  private function `unmarked_at_risk`, because the owner has been asked whether a
-  count that was not sent, or a card above the cover, holds back the mark. It is
-  not a third rule for newness; it asks what a press must not pass.
+  is every dated card with `pos <= c` and every line with `since <= b`, so a
+  count and a card above the cover hold nothing back (135, section 8, the
+  addendum of 2026-12-03), decided in the one private function
+  `unmarked_at_risk`. It is not a third rule for newness; it asks what a press
+  must not pass.
   `card.mark_to(view, delivered, page)` is a function beside `build`, never a
   field of `Built`: it takes the references (`card.Ref`) of the cards delivered
   by the reply and the earlier pages of the read, and a `card.Page` (`LastPage` or
@@ -1618,6 +1622,11 @@ reports acknowledgement, refusal or uncertain delivery to the host. The queue
 editor consumes these notices before `step.forget_surfaces` clears them; the
 web host now uses the same full-document read and replacement correlation as
 the terminal. No process, I/O or foreign binding is added here.
+
+`queued_input.Document` carries `lock` (`Unlocked`, or `Locked` when the read
+says `"locked": "yes"`): the daemon refuses an edit of a locked input with
+`queued_input_locked` (protocol-change/135, section 10a).
+
 ## Explicit surface custody
 
 `step.update_retaining_surfaces` runs the shared step while leaving its surface

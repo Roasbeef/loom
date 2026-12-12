@@ -68,6 +68,7 @@ fn the_row(
     mark_to: Some(reply.Mark(500, 6, 5000)),
     cards: shown(entries),
     left:,
+    reset: None,
   )
 }
 

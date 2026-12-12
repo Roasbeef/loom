@@ -526,6 +526,31 @@ pub fn attention_cells_are_reserved_test() {
   process.kill(rt.tree.supervisor)
 }
 
+// The session's insights are the harness's cells (protocol-change/135, section
+// 1): the owner's switch, the approved recipient, the facts and the coverage. A
+// model's `put_fact` and `put_fact_expecting` refuse every `insight/` key, `facts`
+// hides them, and only the harness door writes one.
+pub fn insight_cells_are_reserved_test() {
+  let rt = answering_runtime()
+  assert api.reserved_fact_key("insight/control")
+  assert api.reserved_fact_key("insight/fact/000001")
+  assert api.reserved_fact_key(api.insight_fact_prefix)
+  assert !api.reserved_fact_key("agent/main/insight/control")
+  assert !api.reserved_fact_key("insights")
+
+  let assert Error(api.ReservedFactKey(key: "insight/control")) =
+    api.put_fact(rt, "insight/control", json.Null)
+  let assert Error(api.ReservedFactKey(key: "insight/fact/000001")) =
+    api.put_fact_expecting(rt, "insight/fact/000001", json.Null, expected: None)
+  let assert Ok(Nil) =
+    api.put_reserved_fact(rt, "insight/fact/000001", json.Null)
+  let assert Ok(listed) = api.facts(rt, prefix: None)
+  assert !list.any(listed, fn(pair) { pair.0 == "insight/fact/000001" })
+  let assert Ok(held) = api.reserved_facts(rt, prefix: api.insight_fact_prefix)
+  assert held == [#("insight/fact/000001", json.Null)]
+  process.kill(rt.tree.supervisor)
+}
+
 // A strand name beginning with `^` is the reference to a parent strand on
 // another orchestrator, never a strand of this session. Both creation doors
 // refuse it, the one that accepts a brief and the one that does not, and

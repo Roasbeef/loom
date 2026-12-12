@@ -245,7 +245,7 @@ pub fn lists_over_their_bound_are_refused_test() {
       reply.WaitNo,
       0,
     )
-  let row = reply.Row("s1", reply.Off, "v", None, None, None, [], [])
+  let row = reply.Row("s1", reply.Off, "v", None, None, None, [], [], None)
   let record =
     reply.Record("e1", None, None, reply.AgentRole, None, "x", reply.Complete)
 
@@ -346,8 +346,8 @@ pub fn a_row_is_cut_at_seven_thousand_bytes_test() {
   assert list.length(row.cards) + counted == 12
 }
 
-// A press must not pass a card that was not sent: with no valid mark every card
-// is at risk, so any card that left withholds `mark_to`.
+// A press must not pass a card that was not sent: with no valid mark every line
+// of the brief is at risk, so a line that left withholds `mark_to`.
 pub fn mark_to_is_withheld_when_a_card_was_left_out_test() {
   let row = reply.build_row(support.given(crowd(12), mark.NoMark))
 
@@ -534,4 +534,17 @@ pub fn the_size_table_test() {
   let assert Ok(value) = reply.source_json(source)
 
   assert string.byte_size(text_of(value)) <= 10_000
+}
+
+// A row carries `mark_reset` only when a rewind reset the reader's mark, and
+// the member is absent otherwise (protocol-change/135, section 7).
+pub fn mark_reset_is_written_only_for_a_rewind_test() {
+  let plain = reply.Row("s1", reply.Off, "v", None, None, None, [], [], None)
+  let rewound = reply.Row(..plain, reset: Some(reply.Rewind))
+
+  assert !string.contains(json.to_string(reply.row_json(plain)), "mark_reset")
+  assert string.contains(
+    json.to_string(reply.row_json(rewound)),
+    "\"mark_reset\":\"rewind\"",
+  )
 }

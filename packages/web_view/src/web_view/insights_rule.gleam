@@ -206,6 +206,10 @@ pub type Reason {
   /// The session has no mark.
   NoMarkYet
 
+  /// The session has no valid mark because it was rewound after the mark was
+  /// made (`mark_reset: "rewind"`).
+  RewoundSince
+
   /// The session has a mark and no known count.
   CountUnknown
 
@@ -821,7 +825,20 @@ fn notes_of(context: Context, session: String, facts: Facts) -> List(Reason) {
         }
       HasCards, Some(_) | NoCards, _ -> []
     },
+    rewound_note(facts),
   ])
+}
+
+/// The note of a card whose reader has no mark because the session was
+/// rewound, so the card says why it is not counted. A session with a valid mark
+/// has no such note, whatever its row says.
+fn rewound_note(facts: Facts) -> List(Reason) {
+  case facts.count, facts.row {
+    Unmarked, Some(insights_feed.Row(reset: Some(insights_feed.Rewound), ..)) -> [
+      RewoundSince,
+    ]
+    Unmarked, Some(_) | Unmarked, None | Uncounted, _ | NewCards(_), _ -> []
+  }
 }
 
 /// Why a session has no card, or why its cards cannot be marked. The first that
@@ -860,9 +877,19 @@ fn quiet_reason(context: Context, facts: Facts, needs: Needs) -> Reason {
 /// The reason from a session's mark and counts.
 fn counted_reason(facts: Facts) -> Reason {
   case facts.count {
-    Unmarked -> NoMarkYet
+    Unmarked -> unmarked_reason(facts)
     Uncounted -> CountUnknown
     NewCards(_) -> open_reason(facts)
+  }
+}
+
+/// The reason for a session with no mark. A row that says a rewind reset the
+/// reader's mark gives that reason, and any other session has not been marked.
+fn unmarked_reason(facts: Facts) -> Reason {
+  case facts.row {
+    Some(insights_feed.Row(reset: Some(insights_feed.Rewound), ..)) ->
+      RewoundSince
+    Some(_) | None -> NoMarkYet
   }
 }
 
@@ -1228,6 +1255,7 @@ pub fn reason_words(reason: Reason) -> String {
     CardsFailed -> "The cards could not be read"
     NotLoaded -> "Its cards are not loaded"
     NoMarkYet -> "Not caught up yet"
+    RewoundSince -> "Not caught up yet: this session was rewound"
     CountUnknown -> "New count not known"
     OpenProblems(1) -> "No new cards, 1 open problem"
     OpenProblems(count) ->

@@ -32,6 +32,7 @@ import client/daemon_claim_test
 import client/daemon_server_test
 import client/deployment
 import client/gateway
+import client/insights_settings
 import client/orchestrators
 import client/peer_mail
 import client/peers
@@ -70,6 +71,7 @@ import kryptos/ec
 import kryptos/ecdsa
 import kryptos/hash
 import mist
+import session_view/insight/copy
 import session_view/move_candidates
 import session_view/operator as session_operator
 import session_view/transcript_image
@@ -78,6 +80,7 @@ import sqlight
 import storage/access
 import storage/catalogue
 import storage/domain
+import storage/insights
 import support/addresses
 import support/extensions
 import support/internal/ffi_daemon_socket
@@ -162,6 +165,13 @@ type Upgrade {
   /// anyway. The admin page answers a request that names `x-admin-do` with the
   /// change it asks for, and any other with the catalogue it reads.
   Granting
+
+  /// As `Stubbed`, on a daemon with the Insights flag as given, and the home's
+  /// upgrade runs the page's own Insights read with the standing the daemon
+  /// built from the grant. The answer is 280 and one line each for the
+  /// sessions, the heads and the rows it read, or one line saying the page has
+  /// no capability.
+  Insighting(insights_settings.Development)
 }
 
 // A daemon whose router serves the web view, with the owner credential and
@@ -274,7 +284,7 @@ fn fixture_lasting_with_root(
       generator: fn() { ids.generator(clock.fixed(1_700_000_000_000), 123) },
       session_upgrade: fn(_, _) { stub(501, "v2 adapter absent") },
       projects: None,
-      insights: insight_door.off(),
+      insights: insights_for(serving),
       ui: Some(server.Ui(
         sessions:,
         origins: [listed],
@@ -286,7 +296,7 @@ fn fixture_lasting_with_root(
           case serving {
             // The router hands the page's upgrade the capped role and the
             // grant's reach. The stub reports what it was given.
-            Stubbed | Signing ->
+            Stubbed | Signing | Insighting(_) ->
               with_page(reported(capped(attachment), reach), seen)
 
             Pictured -> {
@@ -436,6 +446,8 @@ fn fixture_lasting_with_root(
             Signing ->
               signing_from_home(sessions, request, attachment, seen, open)
 
+            Insighting(_) -> insighted(attachment, seen, open)
+
             // A relayed session's live page registers its image reader as a
             // session page does, so `Pictured` does it for the home upgrade too.
             Pictured -> {
@@ -490,7 +502,12 @@ fn fixture_lasting_with_root(
             Granting ->
               administered(sessions, request, attachment, open, ceiling)
 
-            Stubbed | Pictured | Switching | Inviting | Signing ->
+            Stubbed
+            | Pictured
+            | Switching
+            | Inviting
+            | Signing
+            | Insighting(_) ->
               stub(
                 278,
                 string.join(
@@ -1289,6 +1306,56 @@ fn inviting_in(
     | None, ui_socket.Owning, Error(Nil)
     -> stub(294, "no capability")
     None, ui_socket.Observing, Error(Nil) -> stub(295, "no capability")
+  }
+}
+
+// The Insights door a fixture's daemon is started with: on for the one mode
+// that asks the feed, and off for every other.
+fn insights_for(serving: Upgrade) -> insight_door.Door {
+  case serving {
+    Insighting(development) -> {
+      let assert Ok(door) = insight_door.start(development)
+        as "the door's counting process starts"
+      door
+    }
+    Stubbed | Real | Pictured | Switching | Signing | Inviting | Granting ->
+      insight_door.off()
+  }
+}
+
+// The home's upgrade as the socket hands the page its Insights capability, and
+// the read that capability makes.
+fn insighted(
+  attachment: server.HomeAttachment(String),
+  seen: server.PageGrant,
+  open: fn() -> Result(Int, Nil),
+) {
+  let standing = ui_socket.home_standing(attachment, seen)
+
+  case ui_socket.home_insights_capability(attachment, standing, open) {
+    None -> stub(280, "no capability")
+    Some(held) -> {
+      let answers = process.new_subject()
+      held.read(fn(context) { process.send(answers, context) })
+      let assert Ok(context) = process.receive(answers, 800)
+        as "the read answers"
+      let named = fn(kind, ids) { kind <> " " <> string.join(ids, ",") }
+
+      stub(
+        280,
+        string.join(
+          [
+            named(
+              "sessions",
+              list.map(context.sessions, fn(one) { one.session }),
+            ),
+            named("heads", list.map(context.heads, fn(one) { one.session })),
+            named("rows", list.map(context.rows, fn(one) { one.session })),
+          ],
+          "\n",
+        ),
+      )
+    }
   }
 }
 
@@ -3740,6 +3807,77 @@ pub fn a_members_home_lists_only_their_sessions_test() {
     assert string.contains(owner_body, held)
     assert string.contains(owner_body, other)
   })
+}
+
+// A daemon with the flag off hands a home no Insights capability, so the page
+// draws no entry and its socket admits none of the page's events.
+pub fn a_home_with_the_insights_flag_off_has_no_capability_test() {
+  fixture_with(
+    Insighting(insights_settings.DevelopmentOff),
+    fn(ready, port, credential) {
+      let _session = create_session(ready, "insight-off", 971)
+      let page = enter(port, operator_home(port, credential))
+      assert home_socket(port, page, []).body == "no capability"
+    },
+  )
+}
+
+// A member's home reads the feed of the sessions its credential holds and of no
+// other: the sessions, their heads and their rows. The owner reads both.
+pub fn a_members_home_reads_the_insights_of_its_own_sessions_only_test() {
+  fixture_with(
+    Insighting(insights_settings.DevelopmentOn),
+    fn(ready, port, credential) {
+      let held = create_session(ready, "insight-held", 973)
+      let other = create_session(ready, "insight-other", 974)
+      store_insights(ready, held)
+      store_insights(ready, other)
+      let member = member(ready, "insight-member", held, access.Observer)
+      let as_member = enter(port, home_link(port, member, []))
+      let body = home_socket(port, as_member, []).body
+      assert body
+        == "sessions " <> held <> "\nheads " <> held <> "\nrows " <> held
+
+      let as_owner = enter(port, operator_home(port, credential))
+      let owner_body = home_socket(port, as_owner, []).body
+      assert string.contains(owner_body, held)
+      assert string.contains(owner_body, other)
+    },
+  )
+}
+
+// Writes a saved copy for a session through the registry and waits for it.
+fn store_insights(ready: root.Ready(String), session: String) {
+  let assert Ok(view) = copy.encode_view(copy.empty_view())
+    as "the empty view encodes"
+  let assert Ok(cards) =
+    copy.encode_cards([copy.Entry(copy.ClaimEntry, 1, 0, 1000)])
+    as "the cards column encodes"
+  manager.write_insight_copy(
+    ready.registry,
+    session,
+    insights.Copy(
+      generation: 0,
+      lineage: 1,
+      status: insights.Current,
+      covers: None,
+      newer_records: 0,
+      records_at: 1,
+      model: None,
+      written_at: 1,
+      cards:,
+      view:,
+    ),
+  )
+  let assert poll.Answered(Nil) =
+    poll.until(within: 2000, every: 5, attempt: fn() {
+      case manager.insight_heads(ready.registry, [session], reader_id: "wait") {
+        Ok([_]) -> poll.Done(Nil)
+        Ok(_) | Error(_) -> poll.Retry
+      }
+    })
+    as "the copy is stored"
+  Nil
 }
 
 // A revoked credential's home is refused at its next request, and a home
