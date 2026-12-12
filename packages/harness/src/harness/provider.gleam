@@ -52,6 +52,7 @@ import gleam/string
 import harness/admission
 import harness/model_facts.{TextOnly}
 import harness/routing.{type Routing}
+import harness/tool_table
 import harness/vision
 import machine/strand.{type StrandConfiguration}
 import provider/gateway
@@ -59,6 +60,7 @@ import provider/image_budget
 import provider/model.{type ProviderRequest, type RequestTarget, type ToolSpec}
 import provider/stream.{type StreamHandle}
 import runtime/effects
+import runtime/persistent_time
 import session/session.{type Session}
 import tools/tool.{type Registry}
 
@@ -146,7 +148,7 @@ pub fn prepare(
   spec: effects.RequestSpec,
 ) -> stream.PreparedStream {
   case spec {
-    effects.GenerationRequest(operation:, ..) -> {
+    effects.GenerationRequest(operation:, stream_options:, ..) -> {
       let request = request(provider, spec)
 
       // Count protected active run images to respect image budget reservations.
@@ -159,6 +161,7 @@ pub fn prepare(
 
       let scoped =
         gateway.with_protected_images(provider.routing.gateway, protected)
+        |> gateway.with_planning_time(persistent_time.reminder(stream_options))
       gateway.prepare(scoped, request)
     }
     effects.PollRequest(..) ->
@@ -275,7 +278,10 @@ fn generation_request(
     target:,
     system: provider.system,
     messages:,
-    tools: tool_specs(provider.definitions, configuration.active_tool_names),
+    tools: tool_specs(
+      provider.definitions,
+      tool_table.active_names(provider.routing.lookup, configuration),
+    ),
     max_output_tokens: None,
   )
 }

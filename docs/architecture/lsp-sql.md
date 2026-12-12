@@ -78,7 +78,8 @@ an optional one-based line narrows resolution. An empty plan is refused.
 
 The [manager](../../packages/client/src/client/lsp/manager.gleam) admits every
 requested source to the selected server and canonical project root before
-semantic work begins. It reuses the existing document synchronization and
+semantic work begins. The collector holds that slot for the entire capture,
+not for the subsequent satellite SQL queries. It reuses document sync and
 readiness paths, including readiness checks on a warm server. A seed with a
 line resolves against its admitted text. A seed without a line can require a
 document-symbol request; that request spends the same semantic request budget

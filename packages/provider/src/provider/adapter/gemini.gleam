@@ -277,6 +277,7 @@ pub fn thinking_config(
     | TokenBudget, model.ThinkingXHigh
     | TokenBudget, model.ThinkingMax
     -> Some(#("thinkingBudget", json.Int(24_576)))
+    _, model.ThinkingPersistent -> None
   }
 
   option.map(knob, fn(knob) {

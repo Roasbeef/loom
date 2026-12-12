@@ -28,7 +28,10 @@ import core/clock.{type Clock}
 import gleam/list
 import gleam/option.{None}
 import gleam/string
+import harness/model_facts
 import machine/operation.{type ReplayPolicy}
+import machine/strand
+import provider/model
 import runtime/effects
 import tools/tool.{type Registry}
 
@@ -46,8 +49,26 @@ pub fn surface(
   declared: tool.Declarations,
   run: fn(effects.ToolRun) -> effects.ToolOutcome,
 ) -> effects.ToolSurface {
+  routed_surface(declared, fn(_) { Error(Nil) }, run)
+}
+
+/// Applies the same model restrictions at clearance as at discovery.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // tool_table.routed_surface(tool.declarations(registry), lookup, run)
+/// ```
+///
+pub fn routed_surface(
+  declared: tool.Declarations,
+  lookup: model_facts.Lookup,
+  run: fn(effects.ToolRun) -> effects.ToolOutcome,
+) -> effects.ToolSurface {
   effects.ToolSurface(
-    clear: fn(query) { clear(declared, query) },
+    clear: fn(query) {
+      clear_active(declared, query, active_names(lookup, query.configuration))
+    },
     run:,
     replay_still_safe: fn(name) { replay_still_safe(declared, name) },
     execution_mode: fn(name) { execution_mode(declared, name) },
@@ -71,10 +92,66 @@ pub fn clear(
   declared: tool.Declarations,
   query: effects.ClearanceQuery,
 ) -> effects.Clearance {
+  clear_active(
+    declared,
+    query,
+    active_names(fn(_) { Error(Nil) }, query.configuration),
+  )
+}
+
+/// Narrows the captured allowlist without granting either clock implicitly.
+/// A missing catalogue entry cannot establish a subscription.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // tool_table.active_names(lookup, configuration)
+/// ```
+///
+pub fn active_names(
+  lookup: model_facts.Lookup,
+  configuration: strand.StrandConfiguration,
+) -> List(String) {
+  let names = configuration.active_tool_names
+
+  // Only persistent subscription turns need local clock functions.
+  case
+    configuration.thinking_level == strand.ThinkingPersistent
+    && local_clock(lookup, configuration.model)
+  {
+    True -> names
+    False ->
+      list.filter(names, fn(name) {
+        name != "clock_sleep" && name != "clock_curr_time"
+      })
+  }
+}
+
+/// Confirms the captured model still resolves to the subscription adapter.
+fn local_clock(
+  lookup: model_facts.Lookup,
+  identity: strand.ModelIdentity,
+) -> Bool {
+  // Check the model as well as the provider alias in a restored identity.
+  case lookup(identity) {
+    Ok(known) ->
+      known.api == "codex-subscription"
+      && known.resolved.model_id == identity.model_id
+      && model.supports_persistent(identity.model_id, known.api)
+    Error(Nil) -> False
+  }
+}
+
+/// Refusal messages must not enumerate tools withheld from this turn.
+fn clear_active(
+  declared: tool.Declarations,
+  query: effects.ClearanceQuery,
+  active: List(String),
+) -> effects.Clearance {
   let name = query.call.name
 
   // Check whether the tool is active in the strand's configuration.
-  case list.contains(query.configuration.active_tool_names, name) {
+  case list.contains(active, name) {
     False ->
       effects.ClearanceRefused(
         reason: "the tool `"
@@ -82,7 +159,7 @@ pub fn clear(
         <> "` is not active for this strand. The system prompt lists the "
         <> "session's tools, and a strand may hold fewer; this one can call "
         <> "only: "
-        <> string.join(query.configuration.active_tool_names, ", ")
+        <> string.join(active, ", ")
         <> ".",
       )
     True ->

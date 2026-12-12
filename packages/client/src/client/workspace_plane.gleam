@@ -483,6 +483,7 @@ type LspWiring {
     plane: LspPlane,
     name: address.Address(lsp_manager.Msg),
     config: lsp_manager.Config,
+    helper_pool_size: Int,
   )
 }
 
@@ -1338,6 +1339,7 @@ fn lsp_plane_wiring(
     ),
     name:,
     config:,
+    helper_pool_size: spec.helper_pool_size,
   )
 }
 
@@ -1362,7 +1364,8 @@ fn lsp_hints(wiring: Option(LspWiring)) -> List(#(String, String)) {
 
 // The manager as a supervised child, when there is a plane to run.
 
-/// Establishes with lsp manager for the caller, keeping its validation and result policy at this boundary.
+/// Keep the manager's capacity tied to the pool that backs its lease
+/// counter, including when the supervisor restarts the manager.
 fn with_lsp_manager(
   builder: sup.Builder,
   wiring: Option(LspWiring),
@@ -1370,7 +1373,14 @@ fn with_lsp_manager(
   case wiring {
     None -> builder
     Some(wiring) ->
-      sup.add(builder, lsp_manager.supervised(wiring.name, wiring.config))
+      sup.add(
+        builder,
+        lsp_manager.supervised_pooled(
+          wiring.name,
+          wiring.config,
+          helper_pool_size: wiring.helper_pool_size,
+        ),
+      )
   }
 }
 

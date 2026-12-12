@@ -86,6 +86,27 @@ pub type ThinkingLevel {
 
   /// The maximum reasoning budget.
   ThinkingMax
+
+  /// Persistent reasoning, supported only by selected Responses models.
+  ThinkingPersistent
+}
+
+/// Reports whether a model/API pair supports persistent reasoning.
+///
+/// Unknown models and dialects deliberately return `False`, so callers can
+/// safely leave reasoning disabled rather than sending an unsupported value.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert model.supports_persistent("gpt-6.3-astra", "openai-responses")
+/// assert !model.supports_persistent("gpt-6.3-astra", "openai-completions")
+/// ```
+pub fn supports_persistent(model_id: String, api_name: String) -> Bool {
+  case api_name {
+    "openai-responses" | "codex-subscription" -> model_id == "gpt-6.3-astra"
+    _ -> False
+  }
 }
 
 /// The cybersecurity access program an operator selects for Responses.

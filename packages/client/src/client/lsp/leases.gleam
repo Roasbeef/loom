@@ -102,9 +102,9 @@ type State {
 /// The number of leases a pool of `pool_size` helpers admits:
 /// `pool_size - reserved_helpers`, and never below zero.
 ///
-/// At `exec.min_pool_size` (four) that is one, which is exactly the one
-/// language server a session runs; at the largest default pool it is
-/// thirteen. A pool smaller than the reservation — reachable only in a
+/// At `exec.min_pool_size` (four) that is one; at the largest default
+/// pool it is thirteen. The manager separately limits its pool to three
+/// roots. A pool smaller than the reservation — reachable only in a
 /// test, since the boot clamps — admits none.
 ///
 /// ## Examples

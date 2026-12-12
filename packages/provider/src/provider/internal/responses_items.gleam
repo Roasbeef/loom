@@ -146,7 +146,11 @@ fn restore_item(
 
       Ok(#(raw, content_state.1))
     }
-    _, _ -> Error(Nil)
+    _, _ ->
+      case is_timing(raw) {
+        True -> Ok(#(raw, content))
+        False -> Error(Nil)
+      }
   }
 }
 
@@ -178,6 +182,23 @@ fn restore_parts(
     }),
   )
   Ok(#(list.reverse(state.0), state.1))
+}
+
+/// Identifies hosted clock and deadline witnesses, which have no local blocks.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !responses_items.is_timing(json.Null)
+/// ```
+pub fn is_timing(value: JsonValue) -> Bool {
+  case wire.string_field(value, "type") {
+    Ok("reasoning_deadline")
+    | Ok("current_time_reminder")
+    | Ok("clock_call")
+    | Ok("clock_call_output") -> True
+    _ -> False
+  }
 }
 
 /// Decodes one complete supported output item into canonical field order.
@@ -263,10 +284,27 @@ pub fn item(value: JsonValue) -> Result(JsonValue, Nil) {
         list.flatten([[#("summary", json.Array(summary))], encrypted, content]),
       )
     }
+
+    // Preserve the provider's exact UTC values, never a reconstructed cutoff.
+    "reasoning_deadline" -> timing_fields(value, ["deadline", "reason"])
+    "current_time_reminder" -> timing_fields(value, ["current_time"])
+    "clock_call" -> timing_fields(value, ["call_id"])
+    "clock_call_output" -> timing_fields(value, ["call_id", "output"])
     _ -> Error(Nil)
   })
 
   Ok(json.Object(list.flatten([head, status, fields])))
+}
+
+/// Keeps only the required strings for a hosted timing witness.
+fn timing_fields(
+  value: JsonValue,
+  keys: List(String),
+) -> Result(List(#(String, JsonValue)), Nil) {
+  list.try_map(keys, fn(key) {
+    use text <- result.map(nonempty(value, key))
+    #(key, json.String(text))
+  })
 }
 
 /// Validates the optional assistant message phase. A phase changes follow-up

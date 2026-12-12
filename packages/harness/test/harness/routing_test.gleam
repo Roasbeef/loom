@@ -125,6 +125,7 @@ pub fn provider_levels_round_trip_through_strand_test() {
   assert [
       model.ThinkingOff, model.ThinkingLow, model.ThinkingMedium,
       model.ThinkingHigh, model.ThinkingXHigh, model.ThinkingMax,
+      model.ThinkingPersistent,
     ]
     |> list_all_round_trip
 }

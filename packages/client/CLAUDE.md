@@ -3064,7 +3064,12 @@ eight pooled children placed three, three and two) and `catalogue_test` (the key
   `execute` prepares a per-execution directory, drives vet → compile →
   run under the caller's own `{op_id, step_id}`, restates the pipeline's
   two enforcement reports in the tool's vocabulary, and removes the
-  directory again. `Config` carries no `vet_policy` of its own: it
+  directory again. In daemon workspaces, `client/internal/build_cleanup`
+  removes the socket and token first, then moves the private build into
+  one of three reserved directories before returning. An unlinked worker
+  deletes only that retired tree. If all slots are busy or the move fails,
+  the caller does the deletion. Standalone runs clean up inline.
+  `Config` carries no `vet_policy` of its own: it
   carries `surface`. `clear_of(toolchain, writable_roots:)` refuses a
   toolchain one of whose read-only mounts would cover a writable root,
   `/proc` or `/dev` (`protocol-change/057`). `install_prefix` resolves no
@@ -7658,25 +7663,25 @@ such as `lsp_go` in them is a fixture's, not a dependency on that repository.
   `path:line`; `profile_check_test` pins it.
 - `client/lsp/manager.{Manager, Config, Backend, Timing, Jailed, Search, Hit,
   Msg, start, supervised, addressed, stop, door, jailed, connect_jailed,
-  probe, probe_server, search_jailed}` — the session's one-server manager.
+  probe, probe_server, search_jailed}` — the session's server pool.
+  The manager retains up to `max(1, min(3, helper_pool_size - 3))`
+  `{server, root}` identities (ADR-015, pool addendum). At capacity it
+  evicts the least recently used idle server or waits for a bounded time
+  if all are busy. Bare names and workspace diagnostics prefer the most
+  recent identity. `after_write` looks up the file's warm owner instead.
   `probe_server(jailed, server, root)` clears the same probe over the
   same jail and answers its `CallOutcome` unjudged, for `loom ext check`'s
   jail line. The door's
   closures run in the caller: they ask the manager for the live client,
   then do the pull-resync, the requests and the conversion to `Site`s
-  themselves, so a slow query holds up only its caller. The probe
+  themselves, outside the manager actor. The probe
   (`probe_argv` under the server's exact policy) must pass under the
   session's demand before the server clears; `after_write` never starts a
   server. `supervised(name, config)` is the service-tier child (transient,
   bound to a `weft/registry` address); `addressed(name, config)` is the
   handle over it, resolving the address per exchange, so a replacement is
-  the same manager to every door. `stop` asks the manager to shut down and
-  waits, in the caller and bounded by `Timing.previous_ms`, for the
-  server's keeper to finish its graceful stop.
-  The module doc carries a `## Flow` spine and the transition tables for
-  the manager's `Phase` (`Idle`, `Starting`, `Running`) and the keeper's
-  `KeeperPhase` (`AwaitingPrevious`, `Beginning`, `Holding`); the state,
-  message and keeper types sit before the first function.
+  the same manager to every door. `stop` requests shutdown of all keepers
+  and bounds the caller's wait for them to stop.
 - `client/lsp/resolve.{Identity, Owned, Unowned, Symbol, ResolvedSymbol, owner,
   admit, same, display, split_symbol, cased, satisfies, in_file, named,
   container, outline, site}` — the pure half: which `{server, root}` owns a path
@@ -7786,12 +7791,10 @@ such as `lsp_go` in them is a fixture's, not a dependency on that repository.
 - `client/lsp/leases.{Leases, Lease, Refusal, cap_for, start, acquire,
   release, stop}` — the per-session cap on session-lived helper leases,
   `pool_size - reserved_helpers`.
-- **Traffic.** `manager.Msg`: `Acquire(identity, reply)` (a caller wants the
-  server, started if need be; waiters join one start), `Peek`,
-  `Opened(identity, paths)` (a cast recording documents a caller opened),
-  `KeeperReady(keeper, outcome)`, `KeeperDown`, `Shutdown(reply:
-  Subject(Option(Pid)))` (the reply names the keeper still stopping a
-  server). The keeper's own messages are `Begin`, `PreviousGone`, `Release`,
+- **Traffic.** `manager.Msg`: `Acquire` joins or starts the requested
+  identity, `Opened` records its documents, `KeeperReady` and `KeeperDown`
+  report the corresponding keeper's outcome and exit, and `Shutdown`
+  stops the pool. The keeper's own messages are `Begin`, `PreviousGone`, `Release`,
   `ClientDown` and `ManagerDown`: an evicted or released keeper, or one
   whose manager died, stops its client gracefully (`lsp/client.stop`).
 - **Serve wiring.** The boot discovers installed extensions once
@@ -7996,7 +7999,8 @@ scratch refusal proves the daemon's global profile is missing or broken.
 ## Finite language-server observations
 
 `client/lsp/manager.observation_door` fills `lsp/observation.Door` beside the
-interactive `query.Door`. Collection admits one configured server and root,
+interactive `query.Door`. Collection holds one slot for the whole capture,
+admits one configured server and root,
 pulls the explicit source documents into that server, waits for readiness,
 and queries only the requested outlines and reference seeds. It uses one
 weft worker under the lesser of the invocation deadline and 75 seconds.

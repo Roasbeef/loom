@@ -273,6 +273,12 @@ pub fn resolve(gw, role: Role) -> Result(ResolvedModel, MissingIdentity)
 the provider thinking vocabulary with `xhigh` and `max`. Responses preserves
 these levels; other adapters map them to their existing high setting.
 
+[Protocol 136](../protocol-change/136-persistent-effort.md) adds `persistent`
+to the strand and provider thinking levels. Codex uses a rolling planning
+deadline and interruptible waits. Public Responses uses its hosted clock.
+Normal completion remains terminal; an explicit `end_turn: false` continues
+the operation. Optional limits apply independently of the planning window.
+
 [Protocol 103](../protocol-change/103-bounded-responses-recovery.md) adds
 a typed bounded-recovery classification for a Responses item whose streamed
 part lacks its closing witness. The runtime carries its three-attempt ceiling
@@ -447,7 +453,7 @@ constructing a jail or admitting a command. The framed ExecProto is unchanged.
 
 ### WP-I `tools` — core tool set
 
-**Scope**: tool behaviour (`name, schema, replay: Never|Safe, execution_mode, requirements → run(ctx, args)`); `bash` (via broker exec), `fs_read` (hashline anchors: per-line `xxh3(content)[:8]`; large files: windowed reads), `fs_edit` (anchor-checked replace/insert/delete; multi-hunk; stale-anchor → structured rejection listing fresh anchors), `fs_write`, `grep` (rg via exec). Later in M5: `lsp_*` (client over stdio port, per-project supervised, sandboxed; landed as a jailed exec held for the session, one server per session, per ADR-015), `dap_*`.
+**Scope**: tool behaviour (`name, schema, replay: Never|Safe, execution_mode, requirements → run(ctx, args)`); `bash` (via broker exec), `fs_read` (hashline anchors: per-line `xxh3(content)[:8]`; large files: windowed reads), `fs_edit` (anchor-checked replace/insert/delete; multi-hunk; stale-anchor → structured rejection listing fresh anchors), `fs_write`, `grep` (rg via exec). Later in M5: `lsp_*` (client over stdio port, per-project supervised, sandboxed; landed as a jailed exec held for the session, pooled by root per ADR-015), `dap_*`.
 **Exit**: hashline property tests (edit after concurrent modification always rejected; applied edits byte-exact); tool results conform to schema; `replay` honored in interleave scenarios (a `Never` bash mid-crash yields synthetic interrupted result — the pi §0.5 scenario verbatim).
 
 ### WP-J `codemode` + `cap`

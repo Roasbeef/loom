@@ -55,6 +55,7 @@ import gleam/result
 import gleam/string
 import gleam_mcp/client as mcp_client
 import gleam_mcp/json as mcp_json
+import host/bootstrap
 import machine/operation
 import mcp/codegen
 import provider/secret
@@ -2770,7 +2771,10 @@ pub fn a_program_navigates_and_searches_through_the_bridge_test() {
       io.println_error(
         "SKIP a_program_navigates_and_searches_through_the_bridge: " <> reason,
       )
-    Ok(ready) -> run_search(ready)
+    Ok(ready) -> {
+      let _ = run_search(ready, option.None)
+      Nil
+    }
   }
 }
 
@@ -2786,7 +2790,7 @@ pub fn a_program_navigates_and_searches_through_the_bridge_test() {
 // than served — those are the properties the walk's never-follow rule and
 // the single resolution boundary exist for, and a walk that quietly
 // widened itself would still produce a green count.
-fn run_search(ready: Ready) -> Nil {
+fn run_search(ready: Ready, sockets: option.Option(String)) -> #(Int, String) {
   let rig = rig(ready, under: ready.root)
 
   // The escape target is a sibling of the rig root rather than a child of
@@ -2825,12 +2829,16 @@ fn run_search(ready: Ready) -> Nil {
     as "the escaping symlink must be creatable"
 
   let seam =
-    codemode.seam(codemode.default_config(
-      broker: rig.broker,
-      clock: wall_clock(),
-      workspace: rig.workspace,
-      toolchain: rig.toolchain,
-    ))
+    codemode.seam(
+      codemode.default_config(
+        broker: rig.broker,
+        clock: wall_clock(),
+        workspace: rig.workspace,
+        toolchain: rig.toolchain,
+      )
+      |> codemode.sockets_under(sockets),
+    )
+  let start = bootstrap.monotonic_time_ms()
   let outcome =
     codemode_tool.tool_for(seam).run(
       live_ctx(rig.workspace, rig.base_policy, wall_clock()),
@@ -2839,6 +2847,7 @@ fn run_search(ready: Ready) -> Nil {
         #("within_ms", json.Int(600_000)),
       ]),
     )
+  let elapsed = bootstrap.monotonic_time_ms() - start
   let text = rendered_text(outcome)
   assert !outcome.is_error
   // One `*.gleam` under the root: the hidden directory's is not visited
@@ -2862,10 +2871,44 @@ fn run_search(ready: Ready) -> Nil {
     "code-mode search e2e: search.glob + grep + stat + read_lines through "
     <> "the real pipeline; the hidden tree and the escaping link stayed out",
   )
+  let assert option.Some(json.Object(fields)) = outcome.details
+    as "the search must produce execution details"
+  let assert Ok(json.String(hash)) = list.key_find(fields, "manifest_hash")
+    as "the search must identify the artifact"
+  assert string.starts_with(hash, "sha256-")
+
+  await_build_cleanup(rig.workspace)
   stop_rig(rig)
   let assert Ok(Nil) = simplifile.delete_all([outside])
     as "the escape target sits outside the rig root, so it is removed here"
+  #(elapsed, hash)
+}
+
+// A fixture owns the parent. Wait for its worker before tearing down
+// that directory so the two recursive deletes cannot race.
+fn await_build_cleanup(workspace: String) -> Nil {
+  let assert poll.Answered(Nil) =
+    poll.until(within: 120_000, every: 10, attempt: fn() {
+      case
+        simplifile.read_directory(workspace <> "/" <> codemode.work_directory)
+      {
+        Ok([]) -> poll.Done(Nil)
+        Ok(_) -> poll.Retry
+        Error(error) -> poll.Fail(error)
+      }
+    })
+    as "all build directories must drain"
   Nil
+}
+
+/// Runs the fixed search fixture without permitting a missing prerequisite.
+///
+/// ## Examples
+///
+/// `replay_search()` returns the tool duration and artifact hash.
+pub fn replay_search() -> #(Int, String) {
+  let assert Ok(ready) = prerequisites() as "a live jail and seed are required"
+  run_search(ready, option.Some(ready.root <> "/run"))
 }
 
 // Two real jailed programs, separated by SQLite close/reopen, prove that
@@ -3243,6 +3286,7 @@ fn run_deep_workspace(ready: Ready) -> Nil {
     <> "-byte workspace ran with its socket under "
     <> sockets,
   )
+  await_build_cleanup(workspace)
   stop_rig(rig)
 }
 
@@ -3319,6 +3363,7 @@ fn run_concurrent_sockets(ready: Ready) -> Nil {
   assert string.contains(rendered_text(first), echoed <> " exit=0")
   assert string.contains(rendered_text(second), echoed <> " exit=0")
   assert simplifile.read_directory(sockets) == Ok([])
+  await_build_cleanup(rig.workspace)
   stop_rig(rig)
 }
 

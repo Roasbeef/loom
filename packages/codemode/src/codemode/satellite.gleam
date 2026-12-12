@@ -173,6 +173,7 @@ import broker/token
 import codemode/compile.{type Artifact}
 import codemode/enforcement.{type Report}
 import codemode/identity.{type PhaseIdentity}
+import codemode/internal/ffi_build
 import core/clock.{type Clock}
 import core/msgpack.{type MsgPackValue}
 import gleam/bit_array
@@ -788,12 +789,15 @@ fn dispatch_launch(
     )
 
   // Invoke injected launcher to start the jailed node process.
-  case launch(spec) {
+  case ffi_build.measure("launch", fn() { launch(spec) }) {
     Error(reason) -> {
       process.send(host.commands, Stop)
       never_launched(LaunchRejected(reason))
     }
-    Ok(connection) -> await_result(phase, host, connection, now, result_subject)
+    Ok(connection) ->
+      ffi_build.measure("execution", fn() {
+        await_result(phase, host, connection, now, result_subject)
+      })
   }
 }
 

@@ -7,6 +7,7 @@ import core/json
 import core/message
 import gleam/dict
 import gleam/option.{None}
+import harness/model_facts
 import harness/provider
 import harness/tool_table
 import machine/operation
@@ -121,4 +122,60 @@ fn map_names(specs: List(model.ToolSpec)) -> List(String) {
     [] -> []
     [spec, ..rest] -> [spec.name, ..map_names(rest)]
   }
+}
+
+fn facts(api: String) -> model_facts.Lookup {
+  fn(identity: strand.ModelIdentity) {
+    Ok(model_facts.Known(
+      api:,
+      resolved: model.ResolvedModel(
+        provider: identity.provider,
+        model_id: identity.model_id,
+        thinking: model.ThinkingOff,
+        context_window: 1000,
+        max_output_tokens: 100,
+      ),
+      reading: model_facts.TextOnly,
+    ))
+  }
+}
+
+pub fn clock_discovery_and_clearance_follow_the_captured_effort_test() {
+  let active = ["bash", "clock_curr_time", "clock_sleep"]
+  let initial = query("clock_sleep", active)
+  let persistent =
+    StrandConfiguration(
+      ..initial.configuration,
+      model: ModelIdentity(provider: "work", model_id: "gpt-6.3-astra"),
+      thinking_level: strand.ThinkingPersistent,
+    )
+  let off = StrandConfiguration(..persistent, thinking_level: ThinkingOff)
+  let lookup = facts("codex-subscription")
+  assert tool_table.active_names(lookup, off) == ["bash"]
+  assert tool_table.active_names(lookup, persistent) == active
+  assert tool_table.active_names(facts("openai-responses"), persistent)
+    == ["bash"]
+  assert tool_table.active_names(
+      lookup,
+      StrandConfiguration(..persistent, model: initial.configuration.model),
+    )
+    == ["bash"]
+
+  // Changing effort must neither override nor forget a strand restriction.
+  let restricted =
+    StrandConfiguration(..persistent, active_tool_names: ["clock_curr_time"])
+  assert tool_table.active_names(lookup, restricted) == ["clock_curr_time"]
+  let declared =
+    tool.declarations(
+      tool.registry([noop("clock_sleep", tool.Safe, tool.Exclusive)]),
+    )
+  let surface = tool_table.routed_surface(declared, lookup, fn(_) { panic })
+  let clear = fn(configuration) {
+    surface.clear(effects.ClearanceQuery(..initial, configuration:))
+  }
+  let assert effects.Cleared(..) = clear(persistent)
+  let assert effects.ClearanceRefused(..) = clear(restricted)
+  let assert effects.ClearanceRefused(reason:) = clear(off)
+  assert reason
+    == "the tool `clock_sleep` is not active for this strand. The system prompt lists the session's tools, and a strand may hold fewer; this one can call only: bash."
 }

@@ -1,12 +1,12 @@
-//// Test-only observation of the manager's processed startup acquisitions.
+//// Test-only observation of the manager's processed acquisitions.
 ////
-//// The transport gate holds startup while this OTP state snapshot proves that
+//// The transport gate holds startup or a request while this OTP state snapshot proves that
 //// every caller is parked. Neither the public query door nor Gleam's process
 //// primitives expose that state, so the observer stays behind test-side FFI.
 
 import client/lsp/manager.{type Manager}
 
-/// Counts the callers parked in the manager's current start.
+/// Counts the callers waiting for startup or a free slot.
 ///
 /// ## Examples
 ///

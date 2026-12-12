@@ -248,6 +248,7 @@ pub opaque type Gateway {
     /// Each provider name owns its optional Responses serving tier.
     service_tiers: List(#(String, model.ResponsesServiceTier)),
     protected_images: Int,
+    planning_time: Option(String),
     /// Optional frozen message prefix for an independent side request.
     cache_prefix: Option(Int),
     transport: Transport,
@@ -568,6 +569,7 @@ pub fn new(
     cyber_access: [],
     service_tiers: [],
     protected_images: 0,
+    planning_time: None,
     cache_prefix: None,
     transport:,
     codex_transport: None,
@@ -750,6 +752,20 @@ pub fn with_service_tier(
 /// ```
 pub fn with_protected_images(gateway: Gateway, count: Int) -> Gateway {
   Gateway(..gateway, protected_images: count)
+}
+
+/// Attach a request-local clock without adding it to other fallback attempts.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // gateway.with_planning_time(gateway, Some(reminder))
+/// ```
+pub fn with_planning_time(
+  gateway: Gateway,
+  reminder: Option(String),
+) -> Gateway {
+  Gateway(..gateway, planning_time: reminder)
 }
 
 /// Sets a role's ordered fallback chain, best target first, replacing
@@ -2403,11 +2419,33 @@ fn compose_profile(
   config: ProviderConfig,
   ordinal: Int,
 ) -> Result(ProviderRequest, String) {
+  // Project the registered clock tools before fingerprinting the concrete
+  // attempt. The base request survives for the next fallback unchanged.
+  let api = adapter_api(config)
+  let local_clock =
+    api == responses.subscription_api_name
+    && target.thinking == model.ThinkingPersistent
+    && model.supports_persistent(target.model_id, api)
+  let tools =
+    list.filter(request.tools, fn(tool) {
+      local_clock
+      || { tool.name != "clock_sleep" && tool.name != "clock_curr_time" }
+    })
+
+  // Only a subscription attempt uses Loom's planning window. The public
+  // endpoint supplies its own deadline, even on the same fallback chain.
+  let system = case local_clock, gateway.planning_time {
+    True, Some(text) ->
+      Some(option.unwrap(request.system, "") <> "\n\n" <> text)
+    _, _ -> request.system
+  }
+
+  let request = model.ProviderRequest(..request, tools:, system:)
+
   // Apply configured prompt profile if available.
   case gateway.profiles {
     None -> Ok(request)
     Some(configuration) -> {
-      let api = adapter_api(config)
       let #(profile_id, composed) =
         profile.apply(configuration.profiles, target, api, request)
       use Nil <- result.try(

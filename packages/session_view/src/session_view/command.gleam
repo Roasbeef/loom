@@ -176,9 +176,8 @@ pub type Session {
 
   /// Set the active strand's reasoning level for its next turns.
   Effort(
-    /// The level word the server accepts: `off`, `minimal`, `low`,
-    /// `medium`, `high`, `xhigh` or `max`. Validated server-side, so an
-    /// unknown word comes back as a worded error rather than a guess.
+    /// The level word the server accepts, including model-specific persistent
+    /// reasoning. Validated server-side, so unsupported choices are worded errors.
     level: String,
   )
 
@@ -343,8 +342,7 @@ fn word_suggestions(input: String) -> List(Suggestion) {
 }
 
 /// The reasoning levels `/effort` completes, with what each one means.
-/// The vocabulary is the server's (`set_config` validates it); the
-/// adapters fold its seven steps onto whatever their dialect offers.
+/// Persistent reasoning is offered only where the selected model supports it.
 pub const effort_levels = [
   #("off", "no reasoning requested"),
   #("minimal", "the smallest budget the model offers"),
@@ -353,6 +351,7 @@ pub const effort_levels = [
   #("high", "a large reasoning budget"),
   #("xhigh", "beyond high where the model offers it"),
   #("max", "the largest budget the model offers"),
+  #("persistent", "persistent reasoning for supported models"),
 ]
 
 fn level_suggestions(partial: String) -> List(Suggestion) {
@@ -833,7 +832,7 @@ pub fn help_text() -> String {
   <> "/context all      expand context item estimates\n"
   <> "/diff             observe current worktree changes\n"
   <> "/details          toggle reasoning and tool detail\n"
-  <> "/effort <level>   set reasoning: off, minimal, low, medium, high, xhigh, max\n"
+  <> "/effort <level>   set reasoning: off, minimal, low, medium, high, xhigh, max, persistent\n"
   <> "/goal             show the session goal's status\n"
   <> "/goal [--budget N] <objective>  pin a session goal (default 200000 tokens)\n"
   <> "/goal clear|pause|resume  unpin, hold or continue the goal\n"

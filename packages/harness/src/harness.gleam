@@ -373,9 +373,11 @@ pub fn effects(config: HarnessConfig) -> Effects {
       config.provider,
       timeout_ms: config.provider_timeout_ms,
     ),
-    tools: tool_table.surface(tool.declarations(registry), fn(run) {
-      tool_table.run_registry(registry, context, clock, run)
-    }),
+    tools: tool_table.routed_surface(
+      tool.declarations(registry),
+      lookup,
+      fn(run) { tool_table.run_registry(registry, context, clock, run) },
+    ),
     hooks: default_hooks(opened, provider_gateway, lookup, fallback, role),
   )
 }

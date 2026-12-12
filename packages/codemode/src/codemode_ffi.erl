@@ -16,6 +16,9 @@
 -module(codemode_ffi).
 
 -export([
+    clone_tree/3,
+    measure/2,
+    measure_for/3,
     listen_unix/1,
     accept_unix/2,
     socket_recv/1,
@@ -141,4 +144,44 @@ literal_inflate(Z, Input, Written, Acc) ->
     case Status of
         continue -> literal_inflate(Z, <<>>, Next, [Acc, Output]);
         finished -> iolist_to_binary([Acc, Output])
+    end.
+
+%% Darwin cp -c requests clonefile and copies normally on other volumes.
+%% Passing absolute paths as separate arguments keeps the shell out of the
+%% build. Never merge a partial copy with the portable implementation.
+clone_tree(Source, Destination, Portable) ->
+    case os:type() of
+        {unix, darwin} ->
+            Src = filename:absname(Source),
+            Dst = filename:absname(Destination),
+            try open_port({spawn_executable, "/bin/cp"},
+                          [exit_status, use_stdio, stderr_to_stdout, binary,
+                           {args, ["-cRp", Src, Dst]}]) of
+                Port -> copied(Port)
+            catch
+                error:Reason -> {error, atom_to_binary(Reason)}
+            end;
+        _ -> Portable()
+    end.
+
+%% Drain diagnostics without copying workspace paths into the result.
+copied(Port) ->
+    receive
+        {Port, {data, _}} -> copied(Port);
+        {Port, {exit_status, 0}} -> {ok, nil};
+        {Port, {exit_status, Status}} ->
+            {error, <<"cp exited ", (integer_to_binary(Status))/binary>>}
+    end.
+
+%% The execution process identifies overlapping runs without logging source,
+%% paths or the tool result. Disabled runs pay only the environment lookup.
+measure(Phase, Operation) -> measure_for(self(), Phase, Operation).
+
+measure_for(Owner, Phase, Operation) ->
+    case os:getenv("LOOM_CODEMODE_TIMING") of
+        "1" ->
+            {Us, Result} = timer:tc(Operation),
+            logger:notice("codemode phase=~s pid=~p us=~B", [Phase, Owner, Us]),
+            Result;
+        _ -> Operation()
     end.

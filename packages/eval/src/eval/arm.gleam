@@ -380,6 +380,7 @@ fn level_name(level: model.ThinkingLevel) -> String {
     model.ThinkingHigh -> "high"
     model.ThinkingXHigh -> "xhigh"
     model.ThinkingMax -> "max"
+    model.ThinkingPersistent -> "persistent"
   }
 }
 
@@ -392,6 +393,7 @@ fn decode_level(name: String) -> Result(model.ThinkingLevel, String) {
     "high" -> Ok(model.ThinkingHigh)
     "xhigh" -> Ok(model.ThinkingXHigh)
     "max" -> Ok(model.ThinkingMax)
+    "persistent" -> Ok(model.ThinkingPersistent)
     other -> Error("unknown thinking level \"" <> other <> "\"")
   }
 }

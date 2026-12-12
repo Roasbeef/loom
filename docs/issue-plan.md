@@ -516,7 +516,7 @@ also what #26 runs on. Build it here.
 > account of what was built. Two parts of the "Done" line changed on the
 > way. The server is not a stdio port: it is the broker's ordinary jailed
 > exec, cleared once and held for the session under the session's
-> enforcement demand, one server per session, so Rule Zero holds without a
+> enforcement demand, with a bounded pool per session, so Rule Zero holds without a
 > new frame or any FFI. And the shared seam #26 was to inherit was
 > deliberately not extracted: a `packages/peer` would have moved MCP's
 > port FFI for a consumer that does not use it, so DAP extracts it when it

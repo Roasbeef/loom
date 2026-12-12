@@ -1163,6 +1163,14 @@ Gleam stops re-resolving rather than a fixed number of times, because
 Gleam writes one local dependency's config fingerprint per resolution
 pass, and a hard-coded count breaks the next time something is vendored.
 
+On macOS the builder asks `/bin/cp -cRp` for private copy-on-write
+copies of the seed trees. Other hosts use the portable copy. The builder
+installs generated sources only in the private copy. Once the compiler
+exits, the builder moves regular compiled modules from the private
+cache into the load directory. This reuses the seed's compiled bytes
+without sharing writable files across executions. Each build still
+fingerprints its own final directory.
+
 The output is an `Artifact`: every package's compiled modules flattened
 into one directory, which is one `-pa` on the node's argv, plus a content
 address over the whole set. The trusted `esqlite3_nif.so` library joins that

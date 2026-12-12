@@ -1112,6 +1112,7 @@ pub fn thinking_name(level: machine_strand.ThinkingLevel) -> String {
     machine_strand.ThinkingHigh -> "high"
     machine_strand.ThinkingXHigh -> "xhigh"
     machine_strand.ThinkingMax -> "max"
+    machine_strand.ThinkingPersistent -> "persistent"
   }
 }
 

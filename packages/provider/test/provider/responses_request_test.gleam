@@ -153,6 +153,67 @@ pub fn thinking_levels_and_request_overrides_test() {
   )
 }
 
+pub fn persistent_reasoning_is_explicit_and_model_scoped_test() {
+  let supported =
+    model.ResolvedModel(
+      ..target(),
+      model_id: "gpt-6.3-astra",
+      thinking: model.ThinkingPersistent,
+    )
+  let request =
+    model.ProviderRequest(
+      ..fixture.request_for(supported),
+      system: Some("base instructions"),
+    )
+  let assert Ok(public_body) =
+    json.parse(responses_request.body(supported, request))
+    as "API-key body is valid JSON"
+  let assert Ok(subscription_body) =
+    json.parse(responses_request.subscription_body(supported, request))
+    as "subscription body is valid JSON"
+  let expected_reasoning =
+    json.Object([
+      #("effort", json.String("disabled")),
+      #("summary", json.String("auto")),
+    ])
+  let budget = json.Object([#("deadline", json.String("24h"))])
+  let settings = json.Object([#("persistent", budget)])
+  assert wire.field(public_body, "reasoning")
+    == Ok(json.Object([#("experimental", settings)]))
+  let clock = json.Object([#("type", json.String("clock"))])
+  let assert Ok(public_tools) = wire.array_field(public_body, "tools")
+    as "public tool declarations"
+  assert list.contains(public_tools, clock)
+  let assert Ok(local_tools) = wire.array_field(subscription_body, "tools")
+    as "subscription tool declarations"
+  assert !list.contains(local_tools, clock)
+  assert wire.field(subscription_body, "reasoning") == Ok(expected_reasoning)
+  let assert Ok(instructions) = wire.string_field(public_body, "instructions")
+    as "persistent policy is present"
+  assert string.starts_with(
+    instructions,
+    "base instructions\n\n<persistent_mode>",
+  )
+  assert wire.string_field(subscription_body, "instructions")
+    == wire.string_field(public_body, "instructions")
+
+  let unsupported = model.ResolvedModel(..supported, model_id: "other-model")
+  let unsupported_request =
+    model.ProviderRequest(
+      ..fixture.request_for(unsupported),
+      system: Some("base instructions"),
+    )
+  let assert Ok(unsupported_body) =
+    json.parse(responses_request.body(unsupported, unsupported_request))
+    as "unsupported model body is valid JSON"
+  let assert Ok(tools) = wire.array_field(unsupported_body, "tools")
+    as "unsupported model tools"
+  assert !list.contains(tools, clock)
+  assert wire.field(unsupported_body, "reasoning") == Error(Nil)
+  assert wire.string_field(unsupported_body, "instructions")
+    == Ok("base instructions")
+}
+
 pub fn function_schemas_are_flat_unchanged_and_never_strict_test() {
   let schema =
     json.Object([

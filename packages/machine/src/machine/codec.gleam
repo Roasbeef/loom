@@ -74,7 +74,7 @@ import machine/strand.{
   type ModelIdentity, type StrandConfiguration, type StrandState,
   type ThinkingLevel, ModelIdentity, StrandConfiguration, StrandState,
   ThinkingHigh, ThinkingLow, ThinkingMax, ThinkingMedium, ThinkingMinimal,
-  ThinkingOff, ThinkingXHigh,
+  ThinkingOff, ThinkingPersistent, ThinkingXHigh,
 }
 
 // --- strand configuration -------------------------------------------------
@@ -158,6 +158,7 @@ fn thinking_level_to_string(level: ThinkingLevel) -> String {
     ThinkingHigh -> "high"
     ThinkingXHigh -> "xhigh"
     ThinkingMax -> "max"
+    ThinkingPersistent -> "persistent"
   }
 }
 
@@ -174,6 +175,7 @@ fn parse_thinking_level(
     "high" -> Ok(ThinkingHigh)
     "xhigh" -> Ok(ThinkingXHigh)
     "max" -> Ok(ThinkingMax)
+    "persistent" -> Ok(ThinkingPersistent)
     other ->
       Error(corruption.report(
         at: where,
