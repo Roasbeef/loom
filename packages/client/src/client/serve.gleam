@@ -148,6 +148,7 @@ import client/peer_mail
 import client/peer_outbox_drain
 import client/peers
 import client/permissions
+import client/persistent_config
 import client/profile_switch
 import client/project_jail
 import client/project_packs
@@ -232,6 +233,7 @@ import provider/stream
 import runtime/api
 import runtime/async_execution
 import runtime/effects
+import runtime/persistent
 import runtime/supervisor as runtime_supervisor
 import runtime/writer
 import session/session
@@ -248,6 +250,7 @@ import telemetry/log.{type Logger}
 import tools/advise
 import tools/agent.{type Agency}
 import tools/attention as attention_tools
+import tools/clock as clock_tools
 import tools/codemode as codemode_tool
 import tools/evolution as evolution_tool
 import tools/history as history_tool
@@ -711,6 +714,8 @@ pub type Settings {
     /// wants a run to fail rather than long-poll a refusing provider
     /// sets a bounded `attempts` here.
     retry_policy: operation.NormalizedRetryPolicy,
+    /// Limits for each persistent operation, independent of provider retries.
+    persistent_limits: persistent.Limits,
     /// Built-in tools the operator deactivated, from
     /// `LOOM_DISABLE_TOOLS`. Empty is the ordinary case and the whole
     /// registry stands.
@@ -1625,7 +1630,7 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
       schedule_list,
       schedule_policy,
       jobs_policy,
-      #(retry_policy, request_timeout_ms),
+      #(retry_policy, request_timeout_ms, persistent_limits),
       memory,
       tools,
       secret_entries,
@@ -1740,6 +1745,7 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
     schedule_policy:,
     jobs_policy:,
     retry_policy:,
+    persistent_limits:,
     deactivated_tools: named_tools(env_text_or("LOOM_DISABLE_TOOLS", "")),
     memory:,
     tools: catalog.ToolsConfig(
@@ -1938,6 +1944,22 @@ fn seed_thinking(settings: Settings) -> machine_strand.ThinkingLevel {
   }
 }
 
+/// Registers both tools when a strand can switch to a supported subscription.
+fn local_clocks(catalogue: catalog.Catalog) -> List(tool.Tool) {
+  let supported =
+    list.any(catalogue.models, fn(entry) {
+      let api = adapter_api(entry.dialect)
+      api == responses.subscription_api_name
+      && model.supports_persistent(entry.model_id, api)
+    })
+
+  // The public Responses API supplies its own hosted clock.
+  case supported {
+    True -> [clock_tools.sleep_tool(), clock_tools.time_tool()]
+    False -> []
+  }
+}
+
 // Which adapter a catalogue dialect dispatches through. The api name is
 // captured durably into every generation intent, so it must be the
 // adapter's own constant rather than a word chosen here.
@@ -1961,7 +1983,7 @@ type Loaded =
     List(schedule.Schedule),
     schedule.Policy,
     jobs.JobsPolicy,
-    #(operation.NormalizedRetryPolicy, Int),
+    #(operation.NormalizedRetryPolicy, Int, persistent.Limits),
     memory_config.Options,
     catalog.ToolsConfig,
     List(secrets.Entry),
@@ -2020,7 +2042,11 @@ fn load_config(
         [],
         schedule.default_policy,
         jobs.default_policy,
-        #(retryconf.default_policy, retryconf.default_request_timeout_ms),
+        #(
+          retryconf.default_policy,
+          retryconf.default_request_timeout_ms,
+          persistent.unlimited,
+        ),
         memory_config.default_options(),
         catalog.default_tools(),
         [],
@@ -2104,6 +2130,9 @@ fn parse_config(
   use request_timeout_ms <- result.try(
     retryconf.request_timeout_from_document(document) |> result.map_error(named),
   )
+  use persistent_limits <- result.try(
+    persistent_config.from_document(document) |> result.map_error(named),
+  )
   use memory <- result.try(
     memory_config.from_document(document) |> result.map_error(named),
   )
@@ -2125,7 +2154,7 @@ fn parse_config(
     schedule_list,
     schedule_policy,
     jobs_policy,
-    #(retry_policy, request_timeout_ms),
+    #(retry_policy, request_timeout_ms, persistent_limits),
     memory,
     tools,
     secret_entries,
@@ -4786,6 +4815,15 @@ fn assemble_in(
           contributions.BuiltIn,
           list.append(skill_tool.tools(skills), peers.tools(peer_wiring)),
         ),
+        // Register once for any eligible route, regardless of the boot effort.
+        // The harness narrows this ceiling at discovery and clearance after
+        // each model or effort change. Deactivation and project limits still
+        // apply to both names before the registry becomes immutable.
+        contributions.Contribution(
+          contributions.BuiltIn,
+          local_clocks(settings.catalog),
+        ),
+
         // A project worker or router is shaped after the others are in, below.
         // `advise` is registered for the whole session because a registry
         // is per session rather than per strand; `configuration` below
@@ -4877,7 +4915,12 @@ fn assemble_in(
         // The prompt is one string for every strand, so the advisor's
         // own tool is left out of the index the primary reads; the
         // advisor is told about it by its brief instead.
-        list.filter(tool.names(tool_registry), fn(name) { name != advise.name }),
+        // Clock tools are per request, never part of this shared prompt.
+        list.filter(tool.names(tool_registry), fn(name) {
+          name != advise.name
+          && name != "clock_sleep"
+          && name != "clock_curr_time"
+        }),
         tool.snippets(tool_registry),
       )
     }),
@@ -5175,6 +5218,7 @@ fn assemble_in(
         // The operator's `[retry]` table, or the runtime default when
         // the configuration has none.
         retry_policy: settings.retry_policy,
+        persistent_limits: settings.persistent_limits,
         // The run-settings snapshot every accepted run captures. This is
         // what gates step 3 of a checkpoint; the hooks carry their own
         // copy for the arithmetic.

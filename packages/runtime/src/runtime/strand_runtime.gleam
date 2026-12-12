@@ -149,6 +149,8 @@ import runtime/escalation
 import runtime/hooks
 import runtime/internal/ffi_sup
 import runtime/internal/provider_custodian
+import runtime/persistent
+import runtime/persistent_time
 import runtime/projection
 import runtime/repeat_guard
 import runtime/residency
@@ -184,6 +186,8 @@ pub type Options {
     effects: Effects,
     stream_options: JsonValue,
     retry_policy: NormalizedRetryPolicy,
+    /// Per-operation budgets for persistent runs.
+    persistent_limits: persistent.Limits,
     poll_interval_ms: Int,
     idle_poll_interval_ms: Int,
     claim_reaper: fn(String, Option(Pid)) -> List(Pid),
@@ -326,6 +330,8 @@ type State {
     clock: Clock,
     stream_options: JsonValue,
     retry_policy: NormalizedRetryPolicy,
+    /// Per-operation budgets for persistent runs.
+    persistent_limits: persistent.Limits,
     poll_interval_ms: Int,
     idle_poll_interval_ms: Int,
     /// What the most recent completed drive found in durable state, which
@@ -350,6 +356,7 @@ type State {
     observations: List(Observation),
     poll_permit: Bool,
     retry_wake: Option(Int),
+    planning_window: Option(persistent_time.Window),
     /// The arming the live tick chain belongs to. Only a `PollTick`
     /// carrying this number is this strand's current tick; an older one
     /// is a superseded arm's wake and is dropped.
@@ -438,6 +445,7 @@ type Loaded {
     op: Operation,
     op_state: OperationState,
     op_state_seq: Seq,
+    spent: Int,
     strand_state: StrandState,
     strand_state_seq: Seq,
     leaf: Option(EntryId),
@@ -514,6 +522,7 @@ pub fn start(
       clock: options.effects.clock,
       stream_options: options.stream_options,
       retry_policy: options.retry_policy,
+      persistent_limits: options.persistent_limits,
       poll_interval_ms: options.poll_interval_ms,
       idle_poll_interval_ms: options.idle_poll_interval_ms,
       // A placeholder the first drive overwrites before anything reads it:
@@ -530,6 +539,7 @@ pub fn start(
       poll_wait: None,
       poll_permit: False,
       retry_wake: None,
+      planning_window: None,
       poll_generation: 0,
       armed_poll_ms: None,
       poll_timer: None,
@@ -1391,9 +1401,82 @@ fn drive_loop(state: State, fuel: Int) -> Outcome {
     Ok(Idle) -> Continue(State(..state, occupancy: Unoccupied))
     Ok(Open(loaded)) -> {
       let state = State(..state, occupancy: Occupied)
+      use state <- check_wall(state, loaded)
       let #(observation, state) = pop_observation(state)
       plan(state, loaded, observation, fuel)
     }
+  }
+}
+
+/// Keep pending settlements in the queue until cancellation is durable.
+fn check_wall(
+  state: State,
+  loaded: Loaded,
+  then: fn(State) -> Outcome,
+) -> Outcome {
+  // The same wake covers sleep, retries and an outstanding live effect.
+  case deadline(state, loaded) {
+    None -> then(state)
+    Some(at) -> {
+      let #(now, state) = read_clock(state)
+
+      // The clock is authoritative even on recovery or an early wake.
+      case now >= at {
+        True -> abort(state, loaded.op.id)
+        False -> then(state)
+      }
+    }
+  }
+}
+
+/// Use the durable acceptance time even after recovery.
+fn deadline(state: State, loaded: Loaded) -> Option(Int) {
+  // Cancellation must be allowed to reconcile after the deadline.
+  case
+    state.persistent_limits.max_seconds,
+    loaded.op_state,
+    admission_configuration(loaded).thinking_level
+  {
+    Some(seconds),
+      RunState(control: operation.Running, ..),
+      strand.ThinkingPersistent
+    -> Some(loaded.op.started_at + seconds * 1000)
+    _, _, _ -> None
+  }
+}
+
+/// Read the same counter after restart, regardless of branch compaction.
+fn load_tokens(state: State, op: OpId) -> Result(Int, String) {
+  use <- bool.guard(
+    when: state.persistent_limits.max_tokens == None,
+    return: Ok(0),
+  )
+  use cell <- result.try(
+    writer.get_register(state.writer, register.FactCustom, persistent.key(op))
+    |> result.map_error(describe_read_error),
+  )
+
+  // Refuse corrupt counters instead of silently replenishing a budget.
+  case cell {
+    None -> Ok(0)
+    Some(storage.Register(value: register.RegisterValue(json.Int(n)), ..))
+      if n >= 0
+    -> Ok(n)
+    Some(_) -> Error("invalid persistent token count")
+  }
+}
+
+/// Only a running persistent operation can exhaust its budget.
+fn exhausted(state: State, loaded: Loaded) -> Bool {
+  // The request that crossed the threshold has already settled.
+  case
+    state.persistent_limits.max_tokens,
+    loaded.op_state,
+    admission_configuration(loaded).thinking_level
+  {
+    Some(n), RunState(control: operation.Running, ..), strand.ThinkingPersistent
+    -> loaded.spent >= n
+    _, _, _ -> False
   }
 }
 
@@ -1434,20 +1517,50 @@ fn plan_with(
     planner.Fault(report:) ->
       Halt("planner fault: " <> corruption.describe(report))
     planner.Wait(until: planner.RetryNotBefore(at:)) ->
-      park_retry(state, at, now)
+      // A sleep cannot defer cancellation until the model's requested wake.
+      case deadline(state, loaded) {
+        Some(limit) if limit < at -> park_retry(state, limit, now)
+        _ -> park_retry(state, at, now)
+      }
     planner.Wait(until: planner.DeferredPollDue(source_entry: _)) ->
       // The next PollTick grants a permit and re-plans.
       Continue(state)
+
+    // Clearance consumes grants before dispatch. Check the same budget
+    // before resolving it or requesting admission for another generation.
+    planner.AwaitEffect(key: planner.ToolClearanceKey(..) as key)
+    | planner.AwaitEffect(key: planner.AdmissionKey(..) as key)
+    | planner.AwaitEffect(key: planner.PollAdmissionKey(..) as key) -> {
+      use <- bool.lazy_guard(when: exhausted(state, loaded), return: fn() {
+        abort(state, loaded.op.id)
+      })
+      await_effect_action(state, loaded, key, observation, now, fuel)
+    }
     planner.AwaitEffect(key:) ->
       await_effect_action(state, loaded, key, observation, now, fuel)
     planner.Transition(next: _, tx: plan_tx) ->
-      commit_then(state, loaded, plan_tx, observation, fuel, fn(state) {
-        drive_loop(state, fuel - 1)
-      })
+      commit_then(
+        state,
+        loaded,
+        charge(state, loaded, plan_tx),
+        observation,
+        fuel,
+        fn(state) { drive_loop(state, fuel - 1) },
+      )
 
     // The one durable state change worth an `info` line per operation:
     // the operation reached a terminal result.
-    planner.Finish(result: _, tx: plan_tx) ->
+    planner.Finish(result: _, tx: plan_tx) -> {
+      // The operation owns the counter until its terminal commit.
+      let plan_tx = case loaded.spent > 0 {
+        True ->
+          tx.Tx(..plan_tx, writes: [
+            tx.DeleteRegister(register.FactCustom, persistent.key(loaded.op.id)),
+            ..plan_tx.writes
+          ])
+        False -> plan_tx
+      }
+
       commit_then(state, loaded, plan_tx, observation, fuel, fn(state) {
         log.info(
           log.scoped(
@@ -1460,13 +1573,34 @@ fn plan_with(
         )
         drive_loop(state, fuel - 1)
       })
-    planner.Dispatch(intent:, next: _, tx: plan_tx) ->
-      commit_then(state, loaded, plan_tx, observation, fuel, fn(state) {
-        case start_effect(state, loaded, intent) {
-          Ok(state) -> drive_loop(state, fuel - 1)
-          Error(reason) -> Halt(reason)
-        }
+    }
+    planner.Dispatch(intent:, next: _, tx: plan_tx) -> {
+      use <- bool.lazy_guard(when: exhausted(state, loaded), return: fn() {
+        abort(state, loaded.op.id)
       })
+      commit_then(
+        state,
+        loaded,
+        charge(state, loaded, plan_tx),
+        observation,
+        fuel,
+        fn(state) {
+          case start_effect(state, loaded, intent) {
+            Ok(state) -> drive_loop(state, fuel - 1)
+            Error(reason) -> Halt(reason)
+          }
+        },
+      )
+    }
+  }
+}
+
+/// Add a ledger-backed counter update only on hosts with a token cap.
+fn charge(state: State, loaded: Loaded, plan: tx.Tx) -> tx.Tx {
+  // Count every request on capped hosts, even across routing changes.
+  case state.persistent_limits.max_tokens {
+    None -> plan
+    Some(_) -> persistent.charge(loaded.op.id, loaded.spent, plan)
   }
 }
 
@@ -1501,8 +1635,14 @@ fn park_on_live(
   loaded: Loaded,
   observation: Observation,
 ) -> Outcome {
+  // A live operation with a deadline must check time even when no
+  // registers changed. All other operations keep the poll fast path.
   case observation {
-    NoObservation ->
+    NoObservation -> {
+      use <- bool.guard(
+        when: deadline(state, loaded) != None,
+        return: Continue(state),
+      )
       Continue(
         State(
           ..state,
@@ -1515,6 +1655,7 @@ fn park_on_live(
           )),
         ),
       )
+    }
     other -> Continue(push_observation_front(state, other))
   }
 }
@@ -2069,6 +2210,31 @@ fn summary_generation(state: OperationState) -> Option(SummaryGeneration) {
 
 // --- effect dispatch ------------------------------------------------------
 
+/// Time hints belong to the main strand, not an advisor or a child.
+fn planning_time(
+  state: State,
+  loaded: Loaded,
+  configuration: StrandConfiguration,
+  options: JsonValue,
+) -> #(State, JsonValue) {
+  // Renew only when issuing a main-strand generation.
+  case state.strand, configuration.thinking_level {
+    "main", strand.ThinkingPersistent -> {
+      let #(now, state) = read_clock(state)
+      let #(window, options) =
+        persistent_time.stamp(
+          state.planning_window,
+          loaded.op.id,
+          loaded.op.started_at,
+          now,
+          options,
+        )
+      #(State(..state, planning_window: Some(window)), options)
+    }
+    _, _ -> #(state, options)
+  }
+}
+
 /// Starts a planned effect execution.
 fn start_effect(
   state: State,
@@ -2098,6 +2264,13 @@ fn start_effect(
       // hook surface is held to.
       let transformed =
         state.effects.hooks.context(operation, projected.messages)
+      let #(state, stream_options) =
+        planning_time(
+          state,
+          loaded,
+          generation_context.configuration,
+          stream_options,
+        )
       let spec =
         effects.GenerationRequest(
           response_entry:,
@@ -3162,6 +3335,7 @@ fn load_operation(
       Some(#(configuration_seq, configuration))
     -> {
       use Nil <- result.try(validate_meta(state, op, op_id))
+      use spent <- result.try(load_tokens(state, op.id))
       use batch_source <- result.try(load_batch_source(state, op_state))
       use deferred_source <- result.try(load_deferred_source(state, op_state))
       use pending <- result.try(load_pending_for(state, op, op_state))
@@ -3179,6 +3353,7 @@ fn load_operation(
           op:,
           op_state:,
           op_state_seq:,
+          spent:,
           strand_state:,
           strand_state_seq:,
           leaf: leaf_cell,

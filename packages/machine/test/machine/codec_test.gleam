@@ -32,7 +32,8 @@ import machine/operation.{
 }
 import machine/strand.{
   ModelIdentity, StrandConfiguration, StrandState, ThinkingHigh, ThinkingLow,
-  ThinkingMax, ThinkingMedium, ThinkingMinimal, ThinkingOff, ThinkingXHigh,
+  ThinkingMax, ThinkingMedium, ThinkingMinimal, ThinkingOff, ThinkingPersistent,
+  ThinkingXHigh,
 }
 import support/fixture
 
@@ -455,7 +456,7 @@ pub fn configuration_roundtrip_all_thinking_levels_test() {
   list.each(
     [
       ThinkingOff, ThinkingMinimal, ThinkingLow, ThinkingMedium, ThinkingHigh,
-      ThinkingXHigh, ThinkingMax,
+      ThinkingXHigh, ThinkingMax, ThinkingPersistent,
     ],
     fn(level) {
       let configuration =

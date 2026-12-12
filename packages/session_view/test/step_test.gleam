@@ -22,6 +22,7 @@ import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
+import machine/strand as machine_strand
 import session_view/agent_roster
 import session_view/attempt
 import session_view/btw
@@ -41,6 +42,15 @@ import session_view/snapshot
 import session_view/step
 import session_view/step_effect
 import session_view/surfaces
+
+pub fn persistent_effort_is_available_to_selectors_and_views_test() {
+  assert list.contains(command.effort_levels, #(
+    "persistent",
+    "persistent reasoning for supported models",
+  ))
+  assert lane_fold.thinking_name(machine_strand.ThinkingPersistent)
+    == "persistent"
+}
 
 // A session record holding an adopted lane whose subscribe is queued, and
 // nothing else: the state a host is in the moment its transport opens.

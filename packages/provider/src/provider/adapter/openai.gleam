@@ -144,6 +144,7 @@ pub fn build_request(
     ThinkingLow -> Some("low")
     ThinkingMedium -> Some("medium")
     ThinkingHigh | model.ThinkingXHigh | model.ThinkingMax -> Some("high")
+    model.ThinkingPersistent -> None
   }
 
   let body =

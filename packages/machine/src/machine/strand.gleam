@@ -21,10 +21,10 @@ pub type ModelIdentity {
   ModelIdentity(provider: String, model_id: String)
 }
 
-/// How much reasoning effort the strand requests from its model. Mirrors
-/// pi's `ThinkingLevel` union verbatim; wire forms are the lowercase names
+/// How much reasoning effort the strand requests from its model. The
+/// durable forms are the lowercase names
 /// (`"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`,
-/// `"max"`).
+/// `"max"`, `"persistent"`).
 pub type ThinkingLevel {
   /// No visible reasoning requested.
   ThinkingOff
@@ -46,6 +46,9 @@ pub type ThinkingLevel {
 
   /// Maximum reasoning effort.
   ThinkingMax
+
+  /// Continue automatically after an otherwise normal final response.
+  ThinkingPersistent
 }
 
 /// Total strand configuration — the `strand.config` register payload.

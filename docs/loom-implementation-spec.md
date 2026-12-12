@@ -273,6 +273,12 @@ pub fn resolve(gw, role: Role) -> Result(ResolvedModel, MissingIdentity)
 the provider thinking vocabulary with `xhigh` and `max`. Responses preserves
 these levels; other adapters map them to their existing high setting.
 
+[Protocol 136](../protocol-change/136-persistent-effort.md) adds `persistent`
+to the strand and provider thinking levels. Codex uses a rolling planning
+deadline and interruptible waits. Public Responses uses its hosted clock.
+Normal completion remains terminal; an explicit `end_turn: false` continues
+the operation. Optional limits apply independently of the planning window.
+
 [Protocol 103](../protocol-change/103-bounded-responses-recovery.md) adds
 a typed bounded-recovery classification for a Responses item whose streamed
 part lacks its closing witness. The runtime carries its three-attempt ceiling

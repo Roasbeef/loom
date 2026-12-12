@@ -386,6 +386,19 @@ pub fn an_image_prompt_routes_to_the_vision_model_test() {
 // text-only model with a placeholder for an image only the vision model
 // has seen.
 pub fn a_tool_step_in_an_image_turn_stays_on_the_vision_model_test() {
+  image_tool_step(configuration())
+}
+
+pub fn persistent_effort_does_not_end_an_ordinary_vision_turn_test() {
+  image_tool_step(
+    strand.StrandConfiguration(
+      ..configuration(),
+      thinking_level: strand.ThinkingPersistent,
+    ),
+  )
+}
+
+fn image_tool_step(config: strand.StrandConfiguration) {
   let counter = tally()
   let sess = memory_session()
   let turn_for = fn(seen: Int) {
@@ -411,8 +424,7 @@ pub fn a_tool_step_in_an_image_turn_stays_on_the_vision_model_test() {
       routed_gateway(stepped_transport(counter, turn_for)),
       sess,
     ))
-  let assert Ok(runtime) =
-    api.open(sess, effects, api.default_options(configuration()))
+  let assert Ok(runtime) = api.open(sess, effects, api.default_options(config))
     as "the vision session must open"
   let assert Ok(op) = api.prompt(runtime, [image_prompt()])
   let assert Ok(outcome) = api.await_result(runtime, op, within_ms: 30_000)

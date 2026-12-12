@@ -47,7 +47,7 @@ const encrypted = "opaque-encrypted-reasoning-fixture"
 
 const tool_name = "fixture_answer"
 
-const model_id = "responses-fixture-model"
+const model_id = "gpt-6.3-astra"
 
 type Dialect {
   PublicResponses
@@ -86,7 +86,62 @@ pub fn codex_subscription_tool_turn_replays_reasoning_test() -> Nil {
   run_tool_turn(CodexSubscription)
 }
 
-fn run_tool_turn(dialect: Dialect) -> Nil {
+/// Persistent work continues through tools and stops on a normal answer.
+///
+/// ## Examples
+///
+/// Run `bash scripts/test.sh conformance --match persistent`.
+pub fn persistent_codex_stops_on_final_test() {
+  let dialect = CodexSubscription
+  let #(sess, brk, requests, executions) = fixture()
+  let effects =
+    wiring.build_effects(config(sess, brk, requests, executions, dialect))
+  let configuration =
+    strand.StrandConfiguration(
+      model: strand.ModelIdentity("responses", model_id),
+      thinking_level: strand.ThinkingPersistent,
+      active_tool_names: [tool_name],
+    )
+  let assert Ok(runtime) =
+    api.open(sess, effects, api.default_options(configuration))
+    as "the runtime opens"
+  let assert Ok(op) =
+    api.prompt(runtime, [
+      message.UserMessage(
+        content: [message.UserText("Answer using the fixture tool.", None)],
+        timestamp: 0,
+        origin: None,
+      ),
+    ])
+    as "the prompt is admitted"
+
+  // The transport repeats its final response on every later request.
+  let outcome = api.await_result(runtime, op, within_ms: 5000)
+  let ledger = storage.scan_usage(sess.store, storage.usage_scan())
+  let assert Ok(Nil) = api.close(runtime) as "the runtime retires"
+  broker.stop(brk)
+  let assert Ok(operation.RunLastResult(outcome: operation.RunCompleted(..), ..)) =
+    outcome
+    as "the final must end the run"
+  let assert Ok([_, _]) = ledger as "both samples are billed"
+
+  // Verify the actual subscription wire, not only the local setting.
+  list.each([1, 2], fn(n) {
+    let assert Ok(request) = process.receive(requests, 0) as "expected request"
+    let assert Ok(body) = json.parse(request.body) as "valid request"
+    assert field(field(body, "reasoning"), "effort") == json.String("disabled")
+    assert string.contains(request.body, "<persistent_mode>")
+    assert string.contains(request.body, "<persistent_turn_budget>")
+    assert string.contains(request.body, "<current_time_reminder>")
+    assert string.contains(request.body, "function_call_output") == { n == 2 }
+  })
+  assert process.receive(requests, 0) == Error(Nil)
+  let assert Ok(json.Object([])) = process.receive(executions, 0)
+    as "tool ran once"
+  assert process.receive(executions, 0) == Error(Nil)
+}
+
+fn fixture() {
   let requests = process.new_subject()
   let executions = process.new_subject()
   let assert Ok(sess) = session.open_memory(clock.stepping(1000, 1))
@@ -101,6 +156,11 @@ fn run_tool_turn(dialect: Dialect) -> Nil {
       ),
     )
     as "the helperless broker must start"
+  #(sess, brk, requests, executions)
+}
+
+fn run_tool_turn(dialect: Dialect) -> Nil {
+  let #(sess, brk, requests, executions) = fixture()
   let effects =
     wiring.build_effects(config(sess, brk, requests, executions, dialect))
   let configuration =
@@ -443,7 +503,7 @@ fn assert_conversation(entries: List(entry.Entry), dialect: Dialect) -> Nil {
     ],
     api: first_api,
     provider: "responses",
-    model: "responses-fixture-model",
+    model: "gpt-6.3-astra",
     response_id: Some("resp_first"),
     usage: first_usage,
     stop_reason: message.ToolUse,
@@ -466,7 +526,7 @@ fn assert_conversation(entries: List(entry.Entry), dialect: Dialect) -> Nil {
     content: [message.AssistantText("Finished.", ..)],
     api: final_api,
     provider: "responses",
-    model: "responses-fixture-model",
+    model: "gpt-6.3-astra",
     response_id: Some("resp_final"),
     usage: final_usage,
     stop_reason: message.Stop,

@@ -264,6 +264,7 @@ import machine/operation
 import machine/planner
 import machine/queue
 import machine/strand as machine_strand
+import provider/model as provider_model
 import provider/stream
 import runtime/api
 import runtime/effects
@@ -9943,6 +9944,11 @@ fn apply_changes(
     }),
   )
 
+  // Persistent reasoning is valid only for the selected Responses model. The
+  // model and effort fields have already been staged together, so validation
+  // sees the effective pair before any register is committed.
+  use _ <- result.try(validate_persistent_config(state, plan.cells))
+
   // All reads and validation finish before this one compare-and-set. Neither
   // a later strand failure nor a conflicting defaults write can leave a prefix.
   let transaction =
@@ -10416,6 +10422,55 @@ fn update_all_configurations(
   })
 }
 
+/// Validates that persistent reasoning is used only with a supported Responses model.
+fn validate_persistent_config(
+  state: State,
+  cells: Dict(String, session.Cell(machine_strand.StrandConfiguration)),
+) -> Result(Nil, String) {
+  use _ <- result.try(
+    list.try_map(dict.to_list(cells), fn(pair) {
+      let #(_strand, cell) = pair
+
+      // Only persistent effort constrains the target model.
+      case cell.value.thinking_level {
+        machine_strand.ThinkingPersistent ->
+          validate_persistent_model(state, cell.value.model)
+        _other -> Ok(Nil)
+      }
+    }),
+  )
+  Ok(Nil)
+}
+
+/// Checks the staged model identity against the catalogue's API dialect.
+fn validate_persistent_model(
+  state: State,
+  identity: machine_strand.ModelIdentity,
+) -> Result(Nil, String) {
+  case state.catalog {
+    Some(models) ->
+      case catalog.find(models, identity.provider) {
+        Ok(entry) if entry.model_id == identity.model_id ->
+          case
+            provider_model.supports_persistent(
+              entry.model_id,
+              catalog.dialect_to_string(entry.dialect),
+            )
+          {
+            True -> Ok(Nil)
+            False -> Error(persistent_model_error())
+          }
+        _ -> Error(persistent_model_error())
+      }
+    None -> Error(persistent_model_error())
+  }
+}
+
+/// Names the supported model and API requirement for persistent effort.
+fn persistent_model_error() -> String {
+  "persistent effort requires gpt-6.3-astra on OpenAI Responses or codex-subscription"
+}
+
 /// Parses a thinking budget level string into its domain variant.
 fn parse_thinking_level(
   text: String,
@@ -10428,6 +10483,7 @@ fn parse_thinking_level(
     "high" -> Ok(machine_strand.ThinkingHigh)
     "xhigh" -> Ok(machine_strand.ThinkingXHigh)
     "max" -> Ok(machine_strand.ThinkingMax)
+    "persistent" -> Ok(machine_strand.ThinkingPersistent)
     other -> Error("unknown thinking level: " <> other)
   }
 }
@@ -10546,6 +10602,7 @@ fn thinking_level_text(level: machine_strand.ThinkingLevel) -> String {
     machine_strand.ThinkingHigh -> "high"
     machine_strand.ThinkingXHigh -> "xhigh"
     machine_strand.ThinkingMax -> "max"
+    machine_strand.ThinkingPersistent -> "persistent"
   }
 }
 

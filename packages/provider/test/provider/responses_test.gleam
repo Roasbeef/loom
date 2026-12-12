@@ -688,12 +688,87 @@ pub fn responses_terminal_status_and_refusal_test() {
     as "consistent cancellation is terminal"
 }
 
+pub fn persistent_clock_items_replay_without_local_calls_test() {
+  let output = [
+    json.Object([
+      #("type", json.String("reasoning_deadline")),
+      #("id", json.String("rd_1")),
+      #("deadline", json.String("2026-12-08T14:00:00Z")),
+      #("reason", json.String("activated")),
+    ]),
+    json.Object([
+      #("type", json.String("current_time_reminder")),
+      #("id", json.String("ctr_1")),
+      #("current_time", json.String("2026-12-07T14:00:00Z")),
+    ]),
+    reasoning_item([], "cipher"),
+    json.Object([
+      #("type", json.String("clock_call")),
+      #("id", json.String("cc_1")),
+      #("call_id", json.String("call_1")),
+    ]),
+    json.Object([
+      #("type", json.String("clock_call_output")),
+      #("id", json.String("cco_1")),
+      #("call_id", json.String("call_1")),
+      #("output", json.String("2026-12-07T14:20:00Z")),
+    ]),
+  ]
+  let events =
+    list.index_map(output, fn(item, index) {
+      let fields = [#("output_index", json.Int(index)), #("item", item)]
+      [
+        event("response.output_item.added", fields),
+        event("response.output_item.done", fields),
+      ]
+    })
+    |> list.flatten
+  let assistant =
+    settled(run([created(), ..list.append(events, [completed(output)])]))
+  let assert message.AssistantMessage(
+    content: [message.AssistantThinking(thinking_signature: Some("cipher"), ..)],
+    stop_reason: message.Stop,
+    ..,
+  ) = assistant
+    as "clock events do not dispatch tools"
+
+  // Timing items keep their original positions across a stateless continuation.
+  let target =
+    model.ResolvedModel(
+      ..resolved(),
+      model_id: "gpt-6.3-astra",
+      thinking: model.ThinkingPersistent,
+    )
+  let request =
+    model.ProviderRequest(..fixture.request_for(target), messages: [assistant])
+  let assert Ok(body) = json.parse(responses_request.body(target, request))
+    as "persistent continuation"
+  let assert Ok(input) = wire.array_field(body, "input") as "replay input"
+  assert list.try_map(input, items.item) == list.try_map(output, items.item)
+
+  // Other modes retain encrypted reasoning but not the hosted deadline.
+  let fixed = model.ResolvedModel(..target, thinking: model.ThinkingHigh)
+  list.each(
+    [
+      responses_request.subscription_body(target, request),
+      responses_request.body(fixed, request),
+    ],
+    fn(text) {
+      let assert Ok(body) = json.parse(text) as "non-hosted request"
+      let assert Ok([item]) = wire.array_field(body, "input")
+        as "only the encrypted reasoning remains"
+      assert wire.string_field(item, "encrypted_content") == Ok("cipher")
+    },
+  )
+}
+
 pub fn responses_incomplete_and_failure_mapping_test() {
   list.each(
     [
       #("max_output_tokens", message.Length),
       #("content_filter", message.Errored),
       #("interrupted", message.Stop),
+      #("reasoning_deadline_exceeded", message.Errored),
     ],
     fn(pair) {
       let assert json.Object(fields) = response("incomplete", [])

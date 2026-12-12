@@ -240,6 +240,9 @@ type ItemValidationError {
 type ItemKind {
   Message
   Thought
+
+  // Hosted timing items occupy output indices but never allocate local blocks.
+  Timing(String)
   Function(
     call_id: String,
     name: String,
@@ -1145,7 +1148,10 @@ fn add_item(
           closure: Open,
         ))
       }
-      _ -> Error(Nil)
+      _ -> {
+        use <- bool.guard(!items.is_timing(value), Error(Nil))
+        Ok(Timing(kind))
+      }
     },
     acc,
     "item_start",
@@ -1908,7 +1914,7 @@ fn reconcile_and_verify_item(
       use Nil <- result.map(verify_item(item, canonical))
       #(acc, item, events)
     }
-    Message | Function(..) -> {
+    Message | Function(..) | Timing(_) -> {
       use Nil <- result.map(verify_item(item, canonical))
       #(acc, item, [])
     }
@@ -2138,6 +2144,13 @@ fn verify_item_rest(item: Item, canonical: JsonValue) -> Result(Nil, String) {
       Ok(Nil)
     }
     Function(..) -> Error("item_arguments_unclosed")
+    Timing(kind) -> {
+      use <- bool.guard(
+        wire.string_field(canonical, "type") != Ok(kind),
+        Error("item_timing_mismatch"),
+      )
+      Ok(Nil)
+    }
     Message -> {
       use <- bool.guard(
         wire.string_field(canonical, "type") != Ok("message")
@@ -2189,6 +2202,7 @@ fn or_item_validation(
       let kind = case item.kind {
         Message -> "message"
         Thought -> "reasoning"
+        Timing(kind) -> kind
         Function(..) -> "function_call"
       }
 
@@ -2397,7 +2411,7 @@ fn terminal(
   }
 }
 
-// Only the two known incomplete reasons carry defined partial-result semantics.
+// Only known incomplete reasons carry defined partial-result semantics.
 // Unknown provider labels are not copied into errors or interpreted as success.
 /// Maps incomplete details reason string to stop reason and error text.
 fn incomplete(
@@ -2416,6 +2430,12 @@ fn incomplete(
     "content_filter" ->
       Ok(#(message.Errored, reason, Some("Responses provider content filter")))
     "interrupted" -> Ok(#(default_stop, reason, None))
+    "reasoning_deadline_exceeded" ->
+      Ok(#(
+        message.Errored,
+        reason,
+        Some("Responses reasoning deadline exceeded"),
+      ))
     _ -> Error(reason)
   }
 }
@@ -2572,6 +2592,7 @@ fn block_order(item: Item) -> List(Int) {
   // Map item parts to their allocated stream block indices.
   case item.kind {
     Function(block:, ..) -> [block]
+    Timing(_) -> []
     Message -> list.map(parts, fn(part) { part.block })
     Thought ->
       case parts, item.empty_block {

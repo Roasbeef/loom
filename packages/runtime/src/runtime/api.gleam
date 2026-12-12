@@ -96,6 +96,7 @@ import runtime/child_run
 import runtime/effects.{type Effects}
 import runtime/escalation.{type Escalation}
 import runtime/lineage
+import runtime/persistent
 import runtime/strand_runtime
 import runtime/supervisor.{type SessionTree, type Tolerance, Tolerance}
 import runtime/writer
@@ -193,6 +194,8 @@ pub type Options {
     configuration: StrandConfiguration,
     settings: RunSettings,
     retry_policy: NormalizedRetryPolicy,
+    /// Operator limits applied only to persistent runs.
+    persistent_limits: persistent.Limits,
     stream_options: JsonValue,
     poll_interval_ms: Int,
     idle_poll_interval_ms: Int,
@@ -277,6 +280,7 @@ pub fn default_options(configuration: StrandConfiguration) -> Options {
       tool_execution: Parallel,
     ),
     retry_policy: default_retry_policy,
+    persistent_limits: persistent.unlimited,
     stream_options: json.Object([]),
     poll_interval_ms: 200,
     idle_poll_interval_ms: 120_000,
@@ -445,6 +449,7 @@ fn open_with(
   let settings = options.settings
   let stream_options = options.stream_options
   let retry_policy = options.retry_policy
+  let persistent_limits = options.persistent_limits
   let poll_interval_ms = options.poll_interval_ms
   let idle_poll_interval_ms = options.idle_poll_interval_ms
 
@@ -476,6 +481,7 @@ fn open_with(
           effects:,
           stream_options:,
           retry_policy:,
+          persistent_limits:,
           poll_interval_ms:,
           idle_poll_interval_ms:,
           claim_reaper:,
@@ -3130,6 +3136,7 @@ pub fn reserved_fact_key(key: String) -> Bool {
   string.starts_with(key, client_fact_prefix)
   || string.starts_with(key, escalation.key_prefix)
   || string.starts_with(key, operation.result_fact_prefix)
+  || string.starts_with(key, persistent.key_prefix)
   || string.starts_with(key, lineage.key_prefix)
   || string.starts_with(key, child_run.key_prefix)
   || string.starts_with(key, prompt_fact_prefix)

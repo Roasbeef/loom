@@ -123,6 +123,7 @@ is not in this list is refused.
 | `advisor` | table | What the advisor strand may read and how often it is fed. | [`[advisor]`](#advisor) |
 | `memory` | table | What memory each run starts with. | [`[memory]`](#memory) |
 | `jobs` | table | Background job wall ceiling and idle heartbeat. | [`[jobs]`](#jobs) |
+| `persistent` | table | Optional time and token limits per persistent run. | [`[persistent]`](#persistent) |
 | `retry` | table | Provider retry ladder. | [`[retry]`](#retry) |
 | `peers` | table | Default peer links (from protocol-change 077). | [`[peers]`](#peers) |
 | `project` | table with arrays of `[[project.source]]`, `[[project.rule]]` and `[[project.agent]]` | Worker limits, finished-work policy, event sources and who routes a project (from protocol-change 106). | [`[project]`](#project) |
@@ -159,7 +160,7 @@ selected adapter's authentication boundary. See
 | `model_id` | string | required | non-empty | The identifier the provider expects in the request body, verbatim. |
 | `context_window` | integer | required | positive | Tokens of context the model accepts. Drives overflow detection, so use the provider's figure. |
 | `max_output_tokens` | integer | required | positive | The default per-turn output ceiling. |
-| `thinking` | string | `off` | `off`, `low`, `medium`, `high`, `xhigh`, `max`, `unsupported` | The reasoning level requests ask for. `unsupported` is a synonym for `off` for models with no reasoning mode; neither sends a reasoning field. |
+| `thinking` | string | `off` | `off`, `low`, `medium`, `high`, `xhigh`, `max`, `persistent`, `unsupported` | `persistent` enables [long-running work](architecture/models.md#persistent-effort) on `gpt-6.3-astra` with OpenAI Responses or Codex subscription. `unsupported` is a synonym for `off` for models with no reasoning mode; neither sends a reasoning field. |
 | `vision` | boolean | the known model default | `true`, `false` | Whether the endpoint reads image blocks. The default is `false` for `GLM-5.3` (`zai-org/GLM-5.3`) and `true` for every other model id, including `GLM-5.3-Flash`. An image-bearing run on a text-only entry uses the `vision` role or is refused. |
 | `max_images` | integer | `8` | positive | The most image blocks in one provider request, history included. The oldest historical images become placeholders to fit; stored images are never deleted. Each fallback entry uses its own limit. |
 | `pricing` | table | unpriced | see below | Turns the usage ledger's cost columns from zeros into amounts. |
@@ -506,6 +507,17 @@ starts and polls. See [effects](architecture/effects.md#background-jobs) and
 | --- | --- | --- | --- | --- |
 | `max_wall` | integer | `3600` | positive, in seconds | Raises the ceiling a background job's wall time is clamped to. It cannot lower it: a value under one hour is raised to one hour. |
 | `heartbeat_s` | integer | `600` | zero or more, in seconds | How long a strand may sit idle while its jobs are still running before it is woken with a listing of them. `0` turns the heartbeat off. |
+
+## `[persistent]`
+
+Optional limits for each [persistent Astra run](architecture/models.md#persistent-effort).
+Omit either key to leave that resource uncapped. These limits do not
+set the timeout for an individual HTTP request or change a goal budget.
+
+| Key | Type | Default | Range | Meaning |
+| --- | --- | --- | --- | --- |
+| `max_seconds` | integer | unset | positive | Wall time from run acceptance, including waits and downtime. |
+| `max_tokens` | integer | unset | positive | Stop admitting additional work once reported usage reaches the threshold. An in-flight response can cross it. |
 
 ## `[retry]`
 

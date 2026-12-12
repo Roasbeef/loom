@@ -1832,6 +1832,73 @@ pub fn cyber_access_fallback_uses_each_entry_and_denial_stops_test() {
   })
 }
 
+pub fn persistent_clocks_follow_actual_attempt_test() {
+  let astra = "gpt-6.3-astra"
+  list.each(
+    [
+      #(astra, model.ThinkingPersistent),
+      #("model-b", model.ThinkingPersistent),
+      #(astra, model.ThinkingMax),
+    ],
+    fn(selection) {
+      let #(fallback, thinking) = selection
+      let requests = process.new_subject()
+      let public =
+        fixture.routing_transport(fn(sent) {
+          process.send(requests, sent.body)
+          fixture.ok_response(measured_failure_transcript())
+        })
+      let bridge =
+        gateway.CodexTransport(prepare_streaming: fn(_profile, sent, events) {
+          process.send(requests, sent.body)
+          let http.Transport(prepare_streaming:) =
+            fixture.transport(
+              fixture.ok_response(measured_success_transcript()),
+            )
+          prepare_streaming(sent, events)
+        })
+      let configured =
+        mixed_accounting_gateway(public, bridge)
+        |> gateway.with_planning_time(Some("subscription clock marker"))
+        |> gateway.route(model.Main, [
+          target("primary", astra),
+          target("subscription", fallback),
+        ])
+      let tools =
+        list.map(["clock_sleep", "clock_curr_time", "ordinary"], fn(name) {
+          model.ToolSpec(name, name, json.Object([]))
+        })
+      let request =
+        model.ProviderRequest(
+          ..main_request(),
+          target: model.ForRole(model.Main, Some(thinking)),
+          tools:,
+        )
+      let handle = gateway.request(configured, request)
+      let assert Ok(#(_, stream.Settled(..))) =
+        stream.await_terminal(handle, within: 2000)
+        as "Fallback settles."
+      let assert Ok(first) = process.receive(requests, within: 1000)
+        as "The public request executes."
+      let assert Ok(second) = process.receive(requests, within: 1000)
+        as "The subscription request executes."
+      assert string.contains(first, "\"type\":\"clock\"")
+        == { thinking == model.ThinkingPersistent }
+      assert !string.contains(second, "\"type\":\"clock\"")
+      assert string.contains(first, "ordinary")
+        && string.contains(second, "ordinary")
+      list.each(
+        ["clock_sleep", "clock_curr_time", "subscription clock marker"],
+        fn(name) {
+          assert !string.contains(first, name)
+          assert string.contains(second, name)
+            == { fallback == astra && thinking == model.ThinkingPersistent }
+        },
+      )
+    },
+  )
+}
+
 pub fn service_tier_fallback_uses_own_selection_for_both_dialects_test() {
   list.each([None, Some(model.DefaultServiceTier)], fn(selection) {
     let requests = process.new_subject()

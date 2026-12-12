@@ -9,6 +9,7 @@ import support/fake_broker
 import support/memory_fs
 import tools/agent
 import tools/bash
+import tools/clock
 import tools/codemode
 import tools/fs
 import tools/grep
@@ -426,4 +427,25 @@ pub fn describing_the_registered_tools_keeps_registration_order_test() {
       tool.describe(each).name
     })
     == ["grep", "bash"]
+}
+
+pub fn clock_tools_use_injected_time_and_stage_only_valid_durations_test() {
+  let ctx = ctx()
+  let current = clock.time_tool().run(ctx, json.Object([]))
+  assert current.details == Some(json.Object([#("unix_ms", json.Int(0))]))
+  let sleep = clock.sleep_tool()
+  list.each([1, 43_200_000], fn(n) {
+    let args = json.Object([#("duration_ms", json.Int(n))])
+    let result = sleep.run(ctx, args)
+    assert result.details == Some(args)
+    assert !result.is_error
+  })
+  list.each(
+    [json.Null, json.String("1"), json.Int(0), json.Int(43_200_001)],
+    fn(value) {
+      let result = sleep.run(ctx, json.Object([#("duration_ms", value)]))
+      assert result.is_error
+      assert result.details == None
+    },
+  )
 }

@@ -208,6 +208,7 @@ pub fn build_request_with_prefix(
     ThinkingLow -> Some(2048)
     ThinkingMedium -> Some(8192)
     ThinkingHigh | model.ThinkingXHigh | model.ThinkingMax -> Some(16_384)
+    model.ThinkingPersistent -> None
   }
 
   let body =

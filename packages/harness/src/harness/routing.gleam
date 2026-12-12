@@ -232,11 +232,12 @@ pub fn thinking_level(level: strand.ThinkingLevel) -> model.ThinkingLevel {
     strand.ThinkingHigh -> model.ThinkingHigh
     strand.ThinkingXHigh -> model.ThinkingXHigh
     strand.ThinkingMax -> model.ThinkingMax
+    strand.ThinkingPersistent -> model.ThinkingPersistent
   }
 }
 
 /// Lifts a catalogue entry's declared thinking level onto the machine's
-/// seven-point scale, the section of `thinking_level`.
+/// effort vocabulary, the section of `thinking_level`.
 ///
 /// This is where a route's static thinking configuration takes effect: at
 /// strand *creation*, seeding the durable per-turn level. It is never
@@ -259,5 +260,6 @@ pub fn strand_thinking_level(
     model.ThinkingHigh -> strand.ThinkingHigh
     model.ThinkingXHigh -> strand.ThinkingXHigh
     model.ThinkingMax -> strand.ThinkingMax
+    model.ThinkingPersistent -> strand.ThinkingPersistent
   }
 }
