@@ -11815,9 +11815,16 @@ pub fn a_project_is_proposed_and_made_only_for_the_owner_and_a_usable_folder_tes
         publish: fn(_, _) { page_projects.Declined("unused") },
       )
 
-    // The folder check as production runs it, and a stand-in that accepts one
-    // typed path, which needs no folder in the owner's real home.
-    let real_check = new_folder.check(_, ready.state_root)
+    // The folder check as production runs it, judged against the checkout as
+    // the home directory, and a stand-in that accepts one typed path, which
+    // needs no folder in the owner's real home. The fixture's state folder and
+    // workspaces live in the checkout's build directory, which is inside the
+    // real home on a laptop and on a hosted runner but not in the signoff
+    // container, where the checkout is /work. Against the real home there the
+    // state folder was refused as OutsideHome before StateFolder was reached.
+    let assert Ok(checkout) = bootstrap.canonical_directory(".")
+      as "the package directory resolves"
+    let real_check = new_folder.check_in(_, checkout, ready.state_root)
     let typed_ok = fn(text) {
       case text {
         "~/typed/app" -> Ok("/home/owner/typed/app")
