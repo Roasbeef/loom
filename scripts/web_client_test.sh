@@ -59,8 +59,7 @@ if [ "$package" = web_mermaid ]; then
 	esac
 fi
 
-python3 ../../scripts/with_timeout.py 600 -- \
-	gleam test --target javascript --runtime "$runtime"
+bash ../../scripts/gleam_js_test.sh "$runtime"
 
 # The transport's queue belongs to Lustre rather than a Gleam decision module.
 # Test the pinned runtime with fake sockets so a retry cannot replay a submit.
