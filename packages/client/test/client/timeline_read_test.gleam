@@ -16,6 +16,21 @@ import gleam/string
 import session_view/timeline
 import web_view/timeline_feed
 
+/// eunit's test representation, built in Gleam: a constructor with fields
+/// compiles to a tagged tuple, so `Timeout(seconds, body)` is literally
+/// `{timeout, Seconds, Body}`. A zero-arity `*_test_` generator returning it is
+/// how a gleeunit suite gets a deadline longer than eunit's default five
+/// seconds (broker's `bench_exec_test` is the precedent).
+pub type EunitTest {
+  /// Run `body`, failing it if it outlives `seconds`.
+  Timeout(
+    /// The deadline eunit enforces on the body.
+    seconds: Int,
+    /// The test itself.
+    body: fn() -> Nil,
+  )
+}
+
 fn id(seq: Int) -> ids.EntryId {
   ids.mint_entry(ids.generator(clock.fixed(1000), seq)).0
 }
@@ -245,7 +260,18 @@ fn command_run(first_seq: Int) -> List(entry.Entry) {
 // A window that ended at the scan's cap offers no card before its first hard
 // boundary, because a command card there depends on where the window began; a
 // strand that fits is offered whole.
-pub fn a_cut_window_offers_nothing_before_its_first_hard_boundary_test() {
+//
+// Following the cursors re-cuts the 2,000-record window once per page of 20
+// cards, as production does once per request, so the walk takes about 1.5
+// seconds on a quiet machine and went past eunit's five-second default on a
+// loaded hosted runner. The test therefore runs under a minute's deadline.
+pub fn a_cut_window_offers_nothing_before_its_first_hard_boundary_test_() -> EunitTest {
+  Timeout(60, a_cut_window_offers_nothing_before_its_first_hard_boundary)
+}
+
+/// The walk itself: a truncated window's pages stop at its first hard boundary,
+/// and a whole strand's pages reach its first card.
+fn a_cut_window_offers_nothing_before_its_first_hard_boundary() -> Nil {
   let lead = command_run(1)
   let cut_short = list.append(lead, list.map(strand(997), shift(_, 6)))
   let whole = list.take(cut_short, 20)
