@@ -66,6 +66,21 @@ const sequence_length = 40
 /// draw several families of history for the cost of a few seconds.
 const sequence_seeds = [4417, 9051, 1303, 7742, 2861]
 
+/// eunit's test representation, built in Gleam: a constructor with fields
+/// compiles to a tagged tuple, so `Timeout(seconds, body)` is literally
+/// `{timeout, Seconds, Body}`. A zero-arity `*_test_` generator returning it is
+/// how a gleeunit suite gets a deadline longer than eunit's default five
+/// seconds (broker's `bench_exec_test` is the precedent).
+pub type EunitTest {
+  /// Run `body`, failing it if it outlives `seconds`.
+  Timeout(
+    /// The deadline eunit enforces on the body.
+    seconds: Int,
+    /// The test itself.
+    body: fn() -> Nil,
+  )
+}
+
 /// Where a session is: here, in the middle of a move, given away, or taken in.
 pub type Custody {
   Here
@@ -1550,7 +1565,16 @@ fn insights_config(seed: Int) -> statem.Config {
   |> statem.with_max_commands(sequence_length)
 }
 
-pub fn the_insights_tables_follow_the_model_through_random_histories_test() {
+/// The five seeds, each a run of 60 histories of up to 40 commands against a
+/// real catalogue, under a minute's deadline. They take about 3.3 seconds on a
+/// quiet machine, and the signoff container, which runs its lanes side by side,
+/// took them past eunit's five-second default on two runs in a row.
+pub fn the_insights_tables_follow_the_model_through_random_histories_test_() -> EunitTest {
+  Timeout(60, every_seed_follows_the_model)
+}
+
+/// Runs each seed's histories, and fails with statem's whole report.
+fn every_seed_follows_the_model() -> Nil {
   list.each(sequence_seeds, fn(seed) {
     case statem.check(insights_spec(), insights_config(seed)) {
       Ok(Nil) -> Nil

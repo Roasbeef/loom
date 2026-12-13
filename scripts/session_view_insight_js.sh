@@ -15,6 +15,13 @@
 # reads, and it is removed on exit, interrupt and termination. Its path
 # dependencies are rewritten to point at `packages/` from there.
 #
+# The suites need Node 22 or newer. Older V8 makes Intl.Segmenter, which
+# gleam's grapheme functions use on JavaScript, quadratic in the length of its
+# input, and the renderer's long-text test then exhausts Node 16, 18 and 20's
+# heap. That crash used to pass as green; scripts/gleam_js_test.sh now reports
+# it, so on an older Node this suite fails. The signoff image pins Node 22
+# (scripts/signoff/Dockerfile).
+#
 # A machine with no JavaScript runtime prints a `SKIP insight_js_tests: ...`
 # line and exits zero, as `portable_js_test.sh` does, so the skip census turns it
 # into a red CI run instead of a suite that quietly did not run.
@@ -52,5 +59,4 @@ printf 'import gleeunit\n\npub fn main() {\n  gleeunit.main()\n}\n' >"$probe/tes
 
 echo "==> session_view insight suites (JavaScript, $runtime)"
 cd "$probe"
-python3 "$root/scripts/with_timeout.py" 600 -- \
-	gleam test --target javascript --runtime "$runtime"
+bash "$root/scripts/gleam_js_test.sh" "$runtime"

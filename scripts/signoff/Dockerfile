@@ -44,6 +44,8 @@ ARG OTP_VERSION=29.0.5
 ARG REBAR3_VERSION=3.27.0
 ARG GLEAM_VERSION=1.19.0
 ARG GO_VERSION=1.26.3
+ARG NODE_VERSION=22.24.0
+ARG NODE_SHA256=d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -59,9 +61,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # dependency for driving a real terminal — without it that suite
 # declares a skip rather than failing, which is honest but would mean
 # the container never actually proves what the bare host and the hosted
-# jail both do. nodejs runs packages/web_client's tests, which target
-# JavaScript (scripts/web_client_test.sh); without it that gate prints a
-# SKIP and the census refuses it.
+# jail both do. Node is not taken from apt; the Node step below says why.
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
 		build-essential \
 		pkg-config \
@@ -78,7 +78,6 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends \
 		curl \
 		openssh-client \
 		locales \
-		nodejs \
 		xz-utils \
 	&& rm -rf /var/lib/apt/lists/* \
 	&& locale-gen en_US.UTF-8
@@ -165,6 +164,26 @@ RUN curl -fsSL -o /tmp/go.tar.gz \
 	&& rm /tmp/go.tar.gz
 ENV PATH="/usr/local/go/bin:${PATH}"
 RUN go version
+
+# --- Node ----------------------------------------------------------------
+# Node runs the JavaScript suites: packages/web_client's, the portable
+# packages' (scripts/portable_js_test.sh) and session_view's insight suites
+# (scripts/session_view_insight_js.sh). It comes from nodejs.org at a pinned
+# version and digest rather than from apt, because Ubuntu 24.04 ships Node 18,
+# whose V8 makes Intl.Segmenter quadratic in the length of its input: every
+# segment it yields carries a fresh copy of the whole string. Gleam's grapheme
+# functions use that segmenter on JavaScript, so on Node 18 a 276 KB text
+# through the insight renderer exhausts the heap, while Node 22 renders it in
+# half a second. Moving NODE_VERSION means moving NODE_SHA256 with it, from
+# the release's SHASUMS256.txt; xz-utils above unpacks the tarball.
+RUN curl -fsSL -o /tmp/node.tar.xz \
+		"https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+	&& echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
+	&& mkdir -p /usr/local/node \
+	&& tar -xJf /tmp/node.tar.xz -C /usr/local/node --strip-components=1 \
+	&& rm /tmp/node.tar.xz \
+	&& ln -sf /usr/local/node/bin/node /usr/local/bin/node \
+	&& node --version
 
 # --- gopls ---------------------------------------------------------------
 # The language-server tests' Go variants (ADR-015) run a real jailed gopls,

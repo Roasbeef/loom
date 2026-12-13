@@ -47,5 +47,4 @@ fi
 
 cd "packages/$package"
 echo "==> $package (JavaScript, $runtime)"
-python3 ../../scripts/with_timeout.py 600 -- \
-	gleam test --target javascript --runtime "$runtime"
+bash ../../scripts/gleam_js_test.sh "$runtime"
