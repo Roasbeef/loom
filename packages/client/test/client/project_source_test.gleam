@@ -1928,7 +1928,15 @@ pub fn compaction_drops_old_work_keeps_the_decision_and_survives_a_restart_test(
 
 pub fn an_open_ticket_and_its_text_survive_a_compaction_and_a_restart_test() {
   let rig = watching("open")
+
+  // The board this test compares carries the source's note, which a pass
+  // writes and a restart replays. Each pass is answered clean and waited for,
+  // so the note is the same however the passes and the reads interleave; an
+  // unanswered pass would note GitHub's 404s only if it landed before a read.
+  serve(rig, [])
   let handle = start(rig)
+  first_pass(handle)
+
   let assert Ok(_) = project_host.post(handle, "a", "fix a, carefully")
   let assert Ok([tools.Applied]) = project_host.route(handle, [accept("a")])
   let worker = "session-" <> first_key("t-a")
@@ -1943,6 +1951,13 @@ pub fn an_open_ticket_and_its_text_survive_a_compaction_and_a_restart_test() {
   // The ticket is open, so nothing it names is old enough to drop, however
   // long ago it began.
   process.send(rig.clock, SetTime(t0 + forty_days))
+  eventually(fn() {
+    string.contains(
+      board_text(handle),
+      "\"last_poll_ms\":" <> int.to_string(t0 + forty_days),
+    )
+  })
+
   let assert Ok(0) = project_host.compact(handle)
   assert steady_text(handle) == shown
 
