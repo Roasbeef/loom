@@ -123,10 +123,7 @@ that style the rule.
    off-press during a request (nothing is sent); the press-race cycle test does
    not assert the switch ended off; a kept head is never dropped for a listed
    session whose cards column is unreadable; 135 section 7 still calls `busy`
-   "being deleted"; and a page mark spends one of the credential's mark places
-   before its view token is read, which
-   `daemon_insight_home_test.marks_take_a_place_and_go_to_the_door_test` pins,
-   so changing the order needs the owner's yes for that assertion. Also from earlier reviews: the retry ladder is forgotten
+   "being deleted". Also from earlier reviews: the retry ladder is forgotten
    when a session is reopened, and the 60 second wake margin can lose an
    answered request.
 6. loom-desktop's flag-on UI scenarios end `Unproven` on its dev cluster, which

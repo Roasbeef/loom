@@ -230,7 +230,8 @@ fn view() -> String {
 }
 
 // Each mark takes one of the page's places, and a view that is not a token asks
-// nothing of the door.
+// nothing of the door: the token is read before a place is spent, so a mark
+// that cannot be sent costs the credential nothing.
 pub fn marks_take_a_place_and_go_to_the_door_test() {
   let asked = process.new_subject()
   let change = insights_view.MarkChange("s0", "f1", view(), None)
@@ -239,7 +240,7 @@ pub fn marks_take_a_place_and_go_to_the_door_test() {
 
   let odd = insights_view.MarkChange("s0", "f1", "odd", None)
   assert insight_home.save(daemon(asked), page([]), odd) == host.Refused
-  assert drain(asked) == [Place]
+  assert drain(asked) == []
 
   let marks =
     list.map(numbered(30), fn(one) {
