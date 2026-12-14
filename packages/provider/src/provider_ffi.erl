@@ -361,6 +361,15 @@ native_http({RequestId, stream_end, _Headers}, RequestId, Handler,
             _OnFailure, _Deadline) ->
     safe_callback(OnEnd, []),
     finish_native(RequestId, Handler, HandlerMonitor);
+%% httpc enforces the same deadline as this loop (`{timeout, TimeoutMs}` in
+%% migration_safe_http_options), so whichever timer fires first decides how a
+%% hung response ends. Its own timeout is the same event as the loop's, and is
+%% reported with the same words; only another error is a transport failure.
+native_http({RequestId, {error, timeout}}, RequestId, Handler, HandlerMonitor,
+            _ParentMonitor, _OnStatus, _OnChunk, _OnEnd, OnFailure,
+            _Deadline) ->
+    safe_callback(OnFailure, [<<"timed out waiting for the http response">>]),
+    finish_native(RequestId, Handler, HandlerMonitor);
 native_http({RequestId, {error, _Reason}}, RequestId, Handler, HandlerMonitor,
             _ParentMonitor, _OnStatus, _OnChunk, _OnEnd, OnFailure,
             _Deadline) ->
