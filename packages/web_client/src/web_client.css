@@ -3086,6 +3086,7 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-quote-text{white-space:pre-wrap;overflow-wrap:anywhere;}
   .insights-marks{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;}
   .insights-sources{gap:6px;margin-top:4px;}
+  .insights-sources-head{margin:8px 0 0;color:var(--color-fg-quiet);font:650 11.5px/1.4 var(--font-sans);letter-spacing:.05em;text-transform:uppercase;}
   .insights-record{display:flex;flex-direction:column;gap:2px;padding:6px 8px;border:1px solid var(--color-divider);border-radius:6px;background:var(--color-bg-sunk);}
   .insights-record .insights-text{white-space:pre-wrap;}
   .insights-fold{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:32px;margin:0;padding:0;border:0;background:transparent;color:var(--color-fg);font:550 13px/1.4 var(--font-sans);text-align:left;cursor:pointer;}

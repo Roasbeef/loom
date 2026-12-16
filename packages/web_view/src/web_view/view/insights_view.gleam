@@ -138,6 +138,10 @@ pub type State {
     /// The time the page reads its times against, in milliseconds. It decides
     /// whether a time says a weekday or a date.
     clock: Int,
+    /// The words of each card whose records were asked for and refused, kept
+    /// until the card closes so that the card says why it has no records and the
+    /// next open asks again.
+    refused: Dict(rule.CardKey, String),
   )
 }
 
@@ -186,6 +190,16 @@ pub type Message {
 
   /// The owner turned insights off for this session from the header's menu.
   TurnOffPressed
+
+  /// The owner chose "Delete insights…" from the header's menu. It opens the
+  /// confirmation and deletes nothing.
+  DeleteAsked
+
+  /// The owner confirmed the deletion the confirmation described.
+  DeleteConfirmed
+
+  /// The owner backed out of the confirmation, or dismissed a refusal.
+  DeleteCancelled
 }
 
 /// Whether the tab may switch insights for this session, and where a switch is.
@@ -213,6 +227,17 @@ pub type Control {
 
   /// The daemon refused, or no model is routed, in these words.
   Stopped(words: String)
+
+  /// The owner chose "Delete insights…" and the confirmation says what would be
+  /// removed. Nothing is deleted until it is confirmed.
+  Confirming
+
+  /// The deletion was confirmed and waits for the daemon's answer.
+  Deleting
+
+  /// The daemon refused the deletion, in these words. Nothing was removed, or the
+  /// owner may press again to finish what a refusal left.
+  DeleteStopped(words: String)
 }
 
 /// Whether the approval is the first one shown or follows a route that changed
@@ -323,6 +348,7 @@ pub fn initial() -> State {
     confirm: NotAsking,
     folds: set.new(),
     clock: 0,
+    refused: dict.new(),
   )
 }
 
@@ -617,10 +643,13 @@ fn apply(
 
     // The switch messages change the pane's control, which `insights_pane` holds,
     // and never this state.
-    TurnOnAsked | TurnOnApproved | TurnOnCancelled | TurnOffPressed -> #(
-      state,
-      None,
-    )
+    TurnOnAsked
+    | TurnOnApproved
+    | TurnOnCancelled
+    | TurnOffPressed
+    | DeleteAsked
+    | DeleteConfirmed
+    | DeleteCancelled -> #(state, None)
   }
 }
 
@@ -980,6 +1009,7 @@ fn tab_card(
 ) -> Element(Message) {
   html.article([attribute.class("insights-session")], [
     tab_head(page, state, session, control),
+    delete_view(control),
     needs_view(state, session, Unlinked),
     stopped_view(session, Unlinked),
     reading_view(page, state, session),
@@ -1075,6 +1105,7 @@ fn tab_empty(
       other_detail(state, other),
       empty_menu(other, control),
     ]),
+    delete_view(control),
     html.section([attribute.class("insights-empty")], [
       html.h3([], [html.text(rule.reason_words(other.reason))]),
       html.p([attribute.class("insights-note")], [
@@ -1095,30 +1126,116 @@ fn empty_menu(other: rule.Other, control: Control) -> Element(Message) {
   }
 }
 
-/// The header's menu: "Turn off for this session", for the owner's tab. It is a
-/// native disclosure, so opening it sends nothing; only the button inside does.
+/// The header's menu: "Turn off for this session" and "Delete insights…", for
+/// the owner's tab. It is a native disclosure, so opening it sends nothing; only
+/// a button inside does, and only while nothing else is in progress.
 fn menu_view(control: Control) -> Element(Message) {
   case control {
     Unowned -> element.none()
-    Resting | Reading | Approving(..) | Turning | Stopped(_) ->
+    _ ->
       html.details([attribute.class("insights-menu")], [
         html.summary([attribute.attribute("aria-label", "Insights menu")], [
           html.text("Menu"),
         ]),
-        html.button(
-          [
-            attribute.type_("button"),
-            attribute.class("insights-menu-item"),
-            case control {
-              Resting -> event.on_click(TurnOffPressed)
-              _ -> attribute.disabled(True)
-            },
-          ],
-          [html.text("Turn off for this session")],
-        ),
+        menu_item(control, "Turn off for this session", TurnOffPressed),
+        menu_item(control, "Delete insights…", DeleteAsked),
       ])
   }
 }
+
+/// One item of the menu. It sends its message only from the resting control, so
+/// a press during a switch or a deletion is a control that does nothing.
+fn menu_item(
+  control: Control,
+  words: String,
+  message: Message,
+) -> Element(Message) {
+  html.button(
+    [
+      attribute.type_("button"),
+      attribute.class("insights-menu-item"),
+      case control {
+        Resting -> event.on_click(message)
+        _ -> attribute.disabled(True)
+      },
+    ],
+    [html.text(words)],
+  )
+}
+
+/// What the owner sees of a deletion: the confirmation, which says what is
+/// removed and what is not, then the wait, then the daemon's refusal in its own
+/// words. Any other control draws nothing.
+fn delete_view(control: Control) -> Element(Message) {
+  case control {
+    Confirming ->
+      html.div(
+        [
+          attribute.class("insights-confirm"),
+          attribute.attribute("role", "dialog"),
+          attribute.attribute("aria-labelledby", "insights-delete-title"),
+        ],
+        [
+          html.h2([attribute.id("insights-delete-title")], [
+            html.text("Delete insights for this session?"),
+          ]),
+          html.p([], [html.text(delete_words)]),
+          html.div([attribute.class("insights-actions")], [
+            html.button(
+              [
+                attribute.type_("button"),
+                attribute.class("insights-confirm-yes"),
+                event.on_click(DeleteConfirmed),
+              ],
+              [html.text("Delete insights")],
+            ),
+            html.button(
+              [
+                attribute.type_("button"),
+                attribute.class("insights-confirm-no"),
+                event.on_click(DeleteCancelled),
+              ],
+              [html.text("Cancel")],
+            ),
+          ]),
+        ],
+      )
+    Deleting ->
+      html.div([attribute.class("insights-confirm")], [
+        html.p([attribute.class("insights-note")], [html.text("Deleting.")]),
+      ])
+    DeleteStopped(words:) ->
+      html.div([attribute.class("insights-confirm")], [
+        html.p([attribute.class("insights-note insights-failed")], [
+          html.text(words),
+        ]),
+        html.div([attribute.class("insights-actions")], [
+          html.button(
+            [
+              attribute.type_("button"),
+              attribute.class("insights-markall"),
+              event.on_click(DeleteAsked),
+            ],
+            [html.text("Try again")],
+          ),
+          html.button(
+            [
+              attribute.type_("button"),
+              attribute.class("insights-confirm-no"),
+              event.on_click(DeleteCancelled),
+            ],
+            [html.text("Dismiss")],
+          ),
+        ]),
+      ])
+    Unowned | Resting | Reading | Approving(..) | Turning | Stopped(_) ->
+      element.none()
+  }
+}
+
+/// What the confirmation says is removed, and what is not.
+pub const delete_words =
+  "This removes the cards, the saved copy and every reader's marks for this session. The session's transcript is not changed. Insights stay off until the owner turns them on again."
 
 /// What the owner may do about a session whose insights are not on: start the
 /// offer, read the recipient, approve it, or read why the daemon refused. A
@@ -1137,8 +1254,10 @@ fn offer_view(other: rule.Other, control: Control) -> Element(Message) {
   case offered, control {
     False, _ | _, Unowned -> element.none()
     True, Resting -> offer_button("Turn on insights for this session")
-    True, Reading | True, Turning ->
+    True, Reading | True, Turning | True, Deleting ->
       html.p([attribute.class("insights-note")], [html.text("Working.")])
+    True, Confirming | True, DeleteStopped(_) ->
+      offer_button("Turn on insights for this session")
     True, Approving(words:, ask:, ..) -> approval_view(words, ask)
     True, Stopped(words:) ->
       html.div([attribute.class("insights-offer")], [
@@ -2620,22 +2739,42 @@ fn sources_view(
     | insights_feed.FromClaim
     | insights_feed.FromAnswer
     | insights_feed.FromQuote ->
-      case dict.get(page.sources, key) {
-        Ok(sources) -> [
-          keyed.ul(
-            [attribute.class("insights-sources")],
-            list.index_map(sources.records, fn(record, index) {
-              #("source/" <> int.to_string(index), record_view(state, record))
-            }),
-          ),
+      case dict.get(page.sources, key), dict.get(state.refused, key) {
+        Ok(sources), _ -> sources_list(state, sources)
+        Error(Nil), Ok(words) -> [
+          html.p([attribute.class("insights-note insights-failed")], [
+            html.text(words),
+          ]),
         ]
-        Error(Nil) -> [
+        Error(Nil), Error(Nil) -> [
           html.p([attribute.class("insights-note")], [
             html.text("No sources are loaded."),
           ]),
         ]
       }
   }
+}
+
+/// The records one card cites, under the heading "Sources". A card whose reply
+/// held no record draws no heading, so there is nothing to head.
+fn sources_list(state: State, sources: Sources) -> List(Element(Message)) {
+  let heading = case sources.records {
+    [] -> element.none()
+    _ ->
+      html.h4([attribute.class("insights-sources-head")], [
+        html.text("Sources"),
+      ])
+  }
+
+  [
+    heading,
+    keyed.ul(
+      [attribute.class("insights-sources")],
+      list.index_map(sources.records, fn(record, index) {
+        #("source/" <> int.to_string(index), record_view(state, record))
+      }),
+    ),
+  ]
 }
 
 /// One cited record, with its role, its name when it has one, and its time when

@@ -3,7 +3,7 @@
 //// needs, and how a mark leaves the page. The route over a real daemon is held
 //// in `ui_route_test`.
 
-import client/daemon/attention_door.{Refusal}
+import client/daemon/attention_door.{type Refusal, Refusal}
 import client/daemon/insight_door
 import client/daemon/insight_home
 import client/daemon/protocol
@@ -100,7 +100,9 @@ fn daemon(asked: Subject(Asked)) -> insight_home.Daemon {
       process.send(asked, CaughtUp(list.length(marks)))
       Ok(json.Null)
     },
+    source: fn(_, _) { Ok(json.Null) },
     switch: fn(_, _) { Ok(json.Null) },
+    erase: fn(_) { Ok(json.Null) },
   )
 }
 
@@ -438,4 +440,138 @@ pub fn a_switch_sends_what_was_approved_test() {
   let assert insights_pane.Declined(_) =
     pressed(daemon, insights_pane.TurnOn(json.Null))
   assert process.receive(changes, 0) == Error(Nil)
+}
+
+// --- the sources and the owner's deletion -----------------------------------------
+
+/// The reply of `insights.source` for the card the page asks about.
+fn source_reply(session: String, card: String) -> JsonValue {
+  json.Object([
+    #("session", json.String(session)),
+    #("id", json.String(card)),
+    #("records", json.Array([])),
+  ])
+}
+
+/// What the page's source closure delivers for a daemon that answers as given.
+fn read_source(
+  answer: Result(JsonValue, Refusal),
+  standing: Result(Nil, Nil),
+) -> Result(feed.Sources, String) {
+  let held =
+    insight_home.Daemon(..daemon(process.new_subject()), source: fn(_, _) {
+      answer
+    })
+  let open = insight_home.Page(..page([]), standing: fn() { standing })
+  let delivered = process.new_subject()
+  let reading = insight_home.capability(held, open, fn(work) { work() })
+  reading.source(rule.CardKey("A", "f1"), fn(read) {
+    process.send(delivered, read)
+  })
+  let assert Ok(read) = process.receive(delivered, 0)
+    as "the read was delivered"
+  read
+}
+
+// An observer reads sources as any holder does: the closure asks the daemon for
+// the card it was given, and a reply for another card is a read that failed.
+pub fn a_card_is_read_through_the_same_closure_for_any_role_test() {
+  let assert Ok(sources) = read_source(Ok(source_reply("A", "f1")), Ok(Nil))
+  assert sources.id == "f1"
+
+  assert read_source(Ok(source_reply("A", "f2")), Ok(Nil))
+    == Error("The sources could not be read.")
+  assert read_source(Ok(json.Null), Ok(Nil))
+    == Error("The sources could not be read.")
+}
+
+// Each refusal of `insights.source` has its words, and a page that no longer
+// stands reads nothing.
+pub fn each_source_refusal_is_said_in_its_own_words_test() {
+  let table = [
+    #(
+      "not_resident",
+      "This session is not running, so its sources cannot be read.",
+    ),
+    #("not_found", "This line's sources are no longer on the session's branch."),
+    #(
+      "unavailable",
+      "Sources cannot be read right now. Open the card again shortly.",
+    ),
+    #("unauthorized", "This page can no longer read sources."),
+    #("bad_request", "The sources could not be read."),
+  ]
+
+  list.each(table, fn(row) {
+    assert read_source(Error(Refusal(row.0, "daemon words")), Ok(Nil))
+      == Error(row.1)
+    assert insight_home.source_words(row.0) == row.1
+  })
+
+  assert read_source(Ok(source_reply("A", "f1")), Error(Nil))
+    == Error("This page can no longer read sources.")
+}
+
+/// A daemon whose `insights.delete` answers as given, and records the session.
+fn erasing(
+  sessions: Subject(String),
+  answer: Result(JsonValue, insight_door.SwitchRefusal),
+) -> insight_home.Daemon {
+  insight_home.Daemon(..daemon(process.new_subject()), erase: fn(session) {
+    process.send(sessions, session)
+    answer
+  })
+}
+
+fn refused_with(code: String) -> Result(JsonValue, insight_door.SwitchRefusal) {
+  Error(insight_door.SwitchRefusal(Refusal(code, "daemon words"), []))
+}
+
+// A deletion that the daemon accepted is the tab's `Deleted`, for the session the
+// switch was made for, and it never reaches the daemon's switch.
+pub fn a_deletion_is_pressed_through_the_owners_switch_test() {
+  let sessions = process.new_subject()
+  let changes = process.new_subject()
+  let held =
+    insight_home.Daemon(
+      ..erasing(sessions, Ok(json.Null)),
+      switch: fn(_, change) {
+        process.send(changes, change)
+        Ok(json.Null)
+      },
+    )
+
+  assert pressed(held, insights_pane.Delete) == insights_pane.Deleted
+  assert process.receive(sessions, 0) == Ok("A")
+  assert process.receive(changes, 0) == Error(Nil)
+}
+
+// Each refusal of `insights.delete` says its own words, and a page that no longer
+// stands sends nothing.
+pub fn each_deletion_refusal_is_said_in_its_own_words_test() {
+  let table = [
+    #(
+      "busy",
+      "The insights could not be read or written just now, so nothing was deleted. Try again shortly.",
+    ),
+    #(
+      "conflict",
+      "The session moved or changed while the insights were being deleted, so nothing was deleted. Try again.",
+    ),
+    #(
+      "unavailable",
+      "The insights were removed, but the saved copy could not be replaced. Press delete again to finish.",
+    ),
+    #("not_resident", "Open the session first, then delete its insights."),
+    #("forbidden", "Only the owner can delete insights."),
+    #("not_found", "This session is not held here, so nothing was deleted."),
+    #("bad_request", "Insights could not be deleted."),
+  ]
+
+  list.each(table, fn(row) {
+    let sessions = process.new_subject()
+    assert pressed(erasing(sessions, refused_with(row.0)), insights_pane.Delete)
+      == insights_pane.Declined(row.1)
+    assert insight_home.delete_words(row.0) == row.1
+  })
 }

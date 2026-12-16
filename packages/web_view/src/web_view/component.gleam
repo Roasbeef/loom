@@ -1534,7 +1534,10 @@ pub type Msg(socket) {
   InsightsHeard(context: insights_rule.Context)
 
   /// The records one card cites arrived, or the read failed.
-  InsightsSourced(read: Result(insights_feed.Sources, Nil))
+  InsightsSourced(
+    key: insights_rule.CardKey,
+    read: Result(insights_feed.Sources, String),
+  )
 
   /// The daemon answered the owner's switch.
   InsightsSwitched(answer: insights_pane.Switched)
@@ -2069,9 +2072,9 @@ pub fn update(
       insights_stepped(model, fn(pane, now) {
         insights_pane.heard(pane, context, now)
       })
-    InsightsSourced(read:) ->
+    InsightsSourced(key:, read:) ->
       insights_stepped(model, fn(pane, _) {
-        #(insights_pane.sourced(pane, read), [])
+        #(insights_pane.sourced(pane, key, read), [])
       })
     InsightsSwitched(answer:) ->
       insights_stepped(model, fn(pane, _) {
@@ -7907,7 +7910,9 @@ fn insights_effects(
         insights_pane.Read ->
           local.reads.read(fn(context) { dispatch(InsightsHeard(context)) })
         insights_pane.ReadSource(key:) ->
-          local.reads.source(key, fn(read) { dispatch(InsightsSourced(read)) })
+          local.reads.source(key, fn(read) {
+            dispatch(InsightsSourced(key, read))
+          })
         insights_pane.Save(change:) -> {
           let key = insights_rule.CardKey(change.session, change.card)
           local.reads.mark(change, fn(reply) {
