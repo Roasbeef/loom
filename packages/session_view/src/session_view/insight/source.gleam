@@ -30,13 +30,13 @@
 //// answers it chose from the asks (`asked.of`), and the rendered lineage, so
 //// that this module stays pure and runs on either target.
 
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import session_view/insight/assemble.{type Chosen}
-import session_view/insight/brief.{type Brief, type Section}
+import session_view/insight/brief.{type Brief}
+import session_view/insight/card
 import session_view/insight/fact.{type Claim, type Fact}
 import session_view/insight/render.{type Label, type Rendered}
 import session_view/insight/reply
@@ -91,13 +91,13 @@ pub fn wanted(stored: Stored, id: String) -> Result(Wanted, Nil) {
 
 /// A fact's own cites.
 fn fact_wanted(stored: Stored, id: String) -> Result(Wanted, Nil) {
-  list.find(stored.facts, fn(one) { "f" <> int.to_string(one.n) == id })
+  list.find(stored.facts, fn(one) { card.ref_key(card.FactRef(one.n)) == id })
   |> result.map(fn(one) { named(one.cites, None) })
 }
 
 /// The message a claim was made from, and the agent message it accepts.
 fn claim_wanted(stored: Stored, id: String) -> Result(Wanted, Nil) {
-  list.find(stored.claims, fn(one) { "c" <> int.to_string(one.n) == id })
+  list.find(stored.claims, fn(one) { card.ref_key(card.ClaimRef(one.n)) == id })
   |> result.map(fn(one) {
     named([one.message], option.map(one.accepts, fn(accepts) { accepts.entry }))
   })
@@ -105,7 +105,9 @@ fn claim_wanted(stored: Stored, id: String) -> Result(Wanted, Nil) {
 
 /// The message that delivered an answer.
 fn answer_wanted(stored: Stored, id: String) -> Result(Wanted, Nil) {
-  list.find(stored.answers, fn(one) { "a:" <> one.ask == id })
+  list.find(stored.answers, fn(one) {
+    card.ref_key(card.AnswerRef(one.ask)) == id
+  })
   |> result.map(fn(one) { named([one.message], None) })
 }
 
@@ -136,32 +138,11 @@ fn line_named(written: Brief, id: String) -> Result(brief.Line, Nil) {
 
   list.find_map(sections, fn(section) {
     list.index_map(brief.lines(written, section), fn(line, position) {
-      #(line_key(written, section, position + 1), line)
+      #(card.ref_key(card.LineRef(written.at, section, position + 1)), line)
     })
     |> list.find(fn(pair) { pair.0 == id })
     |> result.map(fn(pair) { pair.1 })
   })
-}
-
-/// The id of a line: the brief's time, the section's letter and the line's
-/// place from 1, as `card.ref_key` writes it.
-fn line_key(written: Brief, section: Section, index: Int) -> String {
-  "b"
-  <> int.to_string(written.at)
-  <> "."
-  <> section_letter(section)
-  <> int.to_string(index)
-}
-
-/// The letter of a section in a line's id.
-fn section_letter(section: Section) -> String {
-  case section {
-    brief.Where -> "w"
-    brief.Decisions -> "d"
-    brief.Results -> "r"
-    brief.Open -> "o"
-    brief.Changes -> "c"
-  }
 }
 
 /// A list of entry ids as the wanted records: each once, and the first

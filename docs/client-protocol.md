@@ -2428,10 +2428,21 @@ replaces the saved copy with the stub of that generation (status `off`, no
 cards or view) and removes every reader's marks. The reply is event
 `insights.delete` with `{"insights_delete":{"session","generation"}}`; a
 session that never switched insights on stores nothing, replies `generation`
-0 and gets no copy, so it still reads as not read. Refusals: `bad_request`
-(including a `confirm` other than `delete_insights`), `stale_epoch`,
-`not_found`, `forbidden`, `not_resident`, `conflict` (the session moved away)
-and `busy` (the store could not be written). A refused delete stores nothing.
+0 and gets no copy, so it still reads as not read. A store that holds insight
+cells but no control cell that reads (a file's arrival removes one it cannot
+read and keeps the cells under it) has those cells removed, and any control
+cell that does not read is removed with them; the reply is `generation` 0 and
+no copy is made. Refusals: `bad_request` (including a `confirm` other than
+`delete_insights`), `stale_epoch`, `not_found` (a session not held, or one
+that moved away while the delete ran), `forbidden`, `not_resident`, `conflict`
+(the session moved away, or a cell kept changing under the delete and it lost
+every attempt), `busy` (the store could not be read or written) and
+`unavailable` (the saved copy's stub could not be written after the cells were
+removed). The store's half is a single transaction, so a `busy` or `conflict`
+from it stores nothing. `unavailable` is different: the session's cells are
+already removed, and a second `insights.delete` converges, because the control
+cell is already off and the delete raises its generation again and writes the
+stub.
 
 ### 3.35 `sessions.review`
 

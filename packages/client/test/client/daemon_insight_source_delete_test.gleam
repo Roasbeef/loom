@@ -417,9 +417,15 @@ pub fn the_owner_deletes_and_the_copy_and_marks_go_test() {
       assert field(head, "status") == json.String("off")
       assert field(head, "open_rows") == json.Int(0)
 
-      // A second call answers the same way, one generation on.
+      // A second call reaches the session again, and the fake answers the same
+      // generation, which the door writes as the same stub.
       let again = asked_delete(socket, 3, session, ready.epoch)
-      assert field(again, "event") == json.String("insights.delete")
+      assert body(again, "insights_delete")
+        == json.Object([
+          #("session", json.String(session)),
+          #("generation", json.Int(3)),
+        ])
+      assert calls(seen) == ["erase " <> session]
       let _ = ffi_ws.tcp_close(socket)
       Nil
     },
@@ -563,15 +569,46 @@ pub fn a_session_never_switched_on_has_nothing_to_delete_test() {
   )
 }
 
-pub fn a_busy_store_is_the_refusal_135_names_test() {
+pub fn each_way_a_delete_can_fail_has_its_own_code_test() {
+  // 135, section 4: a store that could not be read or written is `busy` (the
+  // word section 7 reserves for it), and one that lost every race is
+  // `conflict`.
+  let cases = [
+    #(Error(insight_door.Declined(erase.Busy)), "busy"),
+    #(Error(insight_door.Declined(erase.Contended)), "conflict"),
+  ]
+  list.index_map(cases, fn(one, index) {
+    with_session(
+      insights_settings.DevelopmentOn,
+      Answers(..running(), erase: one.0),
+      fn(ready, port, credential, _) {
+        let session = make_session(ready, 1208 + index)
+        let socket = opened(port, credential)
+        assert code(asked_delete(socket, 1, session, ready.epoch))
+          == json.String(one.1)
+        let _ = ffi_ws.tcp_close(socket)
+        Nil
+      },
+    )
+  })
+  Nil
+}
+
+pub fn cells_cleared_with_no_control_cell_make_no_stub_test() {
   with_session(
     insights_settings.DevelopmentOn,
-    Answers(..running(), erase: Error(insight_door.Declined(erase.Busy))),
+    Answers(..running(), erase: Ok(erase.Cleared)),
     fn(ready, port, credential, _) {
-      let session = make_session(ready, 1208)
+      let session = make_session(ready, 1210)
       let socket = opened(port, credential)
-      assert code(asked_delete(socket, 1, session, ready.epoch))
-        == json.String("busy")
+      let reply = asked_delete(socket, 1, session, ready.epoch)
+      assert body(reply, "insights_delete")
+        == json.Object([
+          #("session", json.String(session)),
+          #("generation", json.Int(0)),
+        ])
+      assert manager.insight_heads(ready.registry, [session], reader_id: "r")
+        == Ok([])
       let _ = ffi_ws.tcp_close(socket)
       Nil
     },

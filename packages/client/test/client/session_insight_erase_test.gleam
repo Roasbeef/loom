@@ -98,6 +98,32 @@ fn stored() -> rig.Rig {
     )
     as "the part is built"
   let assert Ok(Nil) = store.commit(rig.writer(r), part) as "the part commits"
+
+  // A brief is stored as well, so a deletion has one to remove.
+  let assert Ok(after_part) = store.cells(r.session) as "the cells read again"
+  let assert Some(state_now) = after_part.progress as "the state again"
+  let assert Ok(brief_edits) =
+    store.briefed(
+      brief.Brief(
+        at: 100,
+        through: 3,
+        where: [],
+        decisions: [],
+        results: [],
+        open: [],
+        changes: [],
+        covers: None,
+        number: 1,
+        model: "fixture-model",
+        since: [],
+      ),
+      None,
+      progress.with_brief(state_now.value),
+      state_now.seq,
+    )
+    as "the brief is built"
+  let assert Ok(Nil) = store.commit(rig.writer(r), brief_edits)
+    as "the brief commits"
   r
 }
 
@@ -110,6 +136,7 @@ pub fn deleting_removes_the_cells_and_raises_the_generation_test() {
   let assert Ok(before) = store.cells(r.session) as "cells before"
   let assert Some(store.At(was, _)) = before.control as "a control cell"
   assert list.length(before.facts) == 2
+  assert before.brief != None
   let spend = before.spend
 
   assert erase.apply(deps(r))
@@ -129,6 +156,54 @@ pub fn deleting_removes_the_cells_and_raises_the_generation_test() {
 
   // The transcript is not touched.
   assert rig.leaf(r) == Some(rig.entry_id(3))
+  rig.close(r)
+}
+
+/// `arrival.disarm` removes a control cell it cannot read and keeps the cells
+/// stored under it, so a later switch-on would read the old facts again.
+pub fn cells_left_without_a_control_cell_are_still_deleted_test() {
+  let r = stored()
+  let assert Ok(held) = store.cells(r.session) as "cells before"
+  let assert Some(store.At(_, seq)) = held.control as "a control cell"
+  let assert Ok(Nil) =
+    rig.writer(r)([api.ReservedFactRemove(key: control.key, expected: seq)])
+    as "the control cell is removed"
+
+  assert erase.apply(deps(r)) == Ok(erase.Cleared)
+  let assert Ok(after) = store.cells(r.session) as "cells after"
+  assert after.facts == []
+  assert after.claims == []
+  assert after.progress == None
+  assert after.brief == None
+  assert after.control == None
+  rig.close(r)
+}
+
+pub fn a_control_cell_that_does_not_read_is_deleted_with_the_rest_test() {
+  let r = stored()
+  let assert Ok(Nil) =
+    api.put_reserved_fact(r.runtime, control.key, json.String("not a control"))
+    as "the control cell is damaged"
+  let assert Error(store.Damaged(_)) = store.cells(r.session)
+
+  assert erase.apply(deps(r)) == Ok(erase.Cleared)
+  let assert Ok(after) = store.cells(r.session) as "cells after"
+  assert after.facts == []
+  assert after.control == None
+  rig.close(r)
+}
+
+pub fn a_deletion_that_loses_every_race_is_contended_not_busy_test() {
+  let r = stored()
+  let lost =
+    erase.Deps(session: r.session, writer: fn(_) { Error(api.RaceLost) })
+  assert erase.apply(lost) == Error(erase.Contended)
+
+  let failing =
+    erase.Deps(session: r.session, writer: fn(_) {
+      Error(api.RuntimeUnavailable)
+    })
+  assert erase.apply(failing) == Error(erase.Busy)
   rig.close(r)
 }
 
@@ -215,12 +290,17 @@ pub fn a_line_shows_the_records_of_its_facts_test() {
       open: [],
       changes: [],
       covers: None,
-      number: 1,
+      number: 2,
       model: "fixture-model",
-      since: [#(2, 1)],
+      since: [#(2, 2)],
     )
   let assert Ok(edits) =
-    store.briefed(written, None, progress.with_brief(state.value), state.seq)
+    store.briefed(
+      written,
+      option.map(held.brief, fn(at) { at.seq }),
+      progress.with_brief(state.value),
+      state.seq,
+    )
     as "the brief is built"
   let assert Ok(Nil) = store.commit(rig.writer(r), edits) as "it commits"
 

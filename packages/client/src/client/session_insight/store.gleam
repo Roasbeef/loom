@@ -179,12 +179,28 @@ pub fn cells(session: Session) -> Result(Cells, Fault) {
   )
 }
 
+/// What a store holds under the control cell's key.
+pub type Held {
+  /// No control cell: insights were never switched on here, or a file's
+  /// arrival removed a control cell it could not read (`arrival.disarm`) and
+  /// left the cells that were stored under it.
+  NoControl
+
+  /// A control cell that reads.
+  Readable(At(Control))
+
+  /// A control cell that does not read, at this sequence. Nothing can be
+  /// rewritten from it, so a deletion removes it.
+  Unreadable(seq: Int)
+}
+
 /// The cells "Delete insights" removes or rewrites, read by key and sequence
 /// and not decoded, so that a damaged fact or claim can still be deleted.
 pub type Erasure {
   Erasure(
-    /// The control cell, which is rewritten and not removed. It must read.
-    control: Option(At(Control)),
+    /// The control cell, which is rewritten when it reads and removed when it
+    /// does not.
+    control: Held,
     /// The sequence of the state cell, when the store holds one.
     state: Option(Int),
     /// The sequence of the brief cell, when the store holds one.
@@ -207,11 +223,6 @@ pub fn erasure(session: Session) -> Result(Erasure, Fault) {
   use singles <- result.try(
     capture(session, [exact(control.key), exact(state_key), exact(brief_key)]),
   )
-  use control <- result.try(
-    one(singles, control.key, fn(value) {
-      control.decode(value) |> result.replace_error(Nil)
-    }),
-  )
   use facts <- result.try(
     paged(session, fact_prefix, fact_page, fn(cell) {
       Ok(#(cell.key, cell.register.seq))
@@ -224,11 +235,23 @@ pub fn erasure(session: Session) -> Result(Erasure, Fault) {
   )
 
   Erasure(
-    control:,
+    control: held_control(singles),
     state: seq_of(singles, state_key),
     brief: seq_of(singles, brief_key),
     cells: list.append(facts, claims),
   )
+}
+
+/// The control cell of a capture, without failing on one that does not read.
+fn held_control(cells: List(snapshot.Cell)) -> Held {
+  case list.find(cells, fn(cell) { cell.key == control.key }) {
+    Error(Nil) -> NoControl
+    Ok(cell) ->
+      case control.decode(cell.register.value.payload) {
+        Ok(found) -> Readable(At(found, cell.register.seq))
+        Error(_) -> Unreadable(cell.register.seq)
+      }
+  }
 }
 
 const state_key = "insight/state"
@@ -410,22 +433,49 @@ pub fn moved(
 /// "Delete insights" (commit **D**): every fact, claim, state and brief cell
 /// removed, and the control cell rewritten with the switch off and the next
 /// generation, each expecting the sequence it was read at. The spend cell is
-/// kept, so deleting does not reset anything it counts. A session with no
-/// control cell was never switched on and has nothing to delete.
+/// kept, so deleting does not reset anything it counts.
+///
+/// A control cell that does not read is removed with the rest, since there is
+/// nothing to rewrite from, and a store with no control cell but other cells
+/// has them removed with no control cell written: a file's arrival removes a
+/// control cell it cannot read and leaves the facts under it, and a later
+/// switch-on would bring them back. The answer is `None` for a store with no
+/// cells at all, and its control cell is `None` when the edits write none.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // store.erased(erasure) == Ok(Some(#(edits, next_cell)))
+/// // store.erased(erasure) == Ok(Some(#(edits, Some(next_cell))))
 /// ```
 pub fn erased(
   held: Erasure,
-) -> Result(Option(#(List(api.ReservedFactEdit), Control)), Fault) {
-  // Without a control cell no insights were ever switched on, so a deletion
-  // writes nothing.
-  case held.control {
-    None -> Ok(None)
-    Some(At(found, _) as at) -> {
+) -> Result(Option(#(List(api.ReservedFactEdit), Option(Control))), Fault) {
+  let singles =
+    list.filter_map(
+      [#(state_key, held.state), #(brief_key, held.brief)],
+      fn(pair) {
+        option.to_result(pair.1, Nil)
+        |> result.map(fn(seq) { #(pair.0, seq) })
+      },
+    )
+  let removals =
+    list.map(list.append(held.cells, singles), fn(pair) {
+      api.ReservedFactRemove(key: pair.0, expected: pair.1)
+    })
+
+  // The control cell decides whether anything is rewritten, removed with the
+  // rest, or absent.
+  case held.control, removals {
+    NoControl, [] -> Ok(None)
+    NoControl, _ -> Ok(Some(#(removals, None)))
+    Unreadable(seq), _ ->
+      Ok(
+        Some(#(
+          [api.ReservedFactRemove(key: control.key, expected: seq), ..removals],
+          None,
+        )),
+      )
+    Readable(At(found, _) as at), _ -> {
       let next =
         control.Control(
           ..found,
@@ -433,20 +483,8 @@ pub fn erased(
           generation: found.generation + 1,
         )
       use rewrite <- result.map(control_edit(next, Some(at)))
-      let singles =
-        list.filter_map(
-          [#(state_key, held.state), #(brief_key, held.brief)],
-          fn(pair) {
-            option.to_result(pair.1, Nil)
-            |> result.map(fn(seq) { #(pair.0, seq) })
-          },
-        )
-      let removals =
-        list.map(list.append(held.cells, singles), fn(pair) {
-          api.ReservedFactRemove(key: pair.0, expected: pair.1)
-        })
 
-      Some(#([rewrite, ..removals], next))
+      Some(#([rewrite, ..removals], Some(next)))
     }
   }
 }

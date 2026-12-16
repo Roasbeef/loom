@@ -1049,9 +1049,10 @@ pub fn erased(
   use Nil <- result.try(owned(registry, digest, session))
   use done <- result.try(door.erase(session) |> result.map_error(erase_refusal))
 
-  // Only a session whose store held insights has a copy to replace.
+  // Only a session whose control cell was rewritten has a generation, and so a
+  // copy to replace.
   use generation <- result.map(case done {
-    erase.NothingStored -> Ok(0)
+    erase.NothingStored | erase.Cleared -> Ok(0)
     erase.Erased(generation:, lineage:) ->
       stubbed(registry, session, generation, lineage, door.clock())
   })
@@ -1097,6 +1098,8 @@ fn erase_refusal(refused: Running(erase.Refusal)) -> SwitchRefusal {
   case refused {
     NotRunning -> plain("not_resident", "open the session first")
     Declined(erase.Busy) -> plain("busy", "insights could not be deleted")
+    Declined(erase.Contended) ->
+      plain("conflict", "insights changed while they were deleted")
   }
 }
 

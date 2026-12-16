@@ -43,6 +43,10 @@ pub type Outcome {
   /// The session was never switched on, so it held no insight cell.
   NothingStored
 
+  /// Cells were removed and no control cell was written: the store held none
+  /// that read, so there is no generation to raise and no stub copy to make.
+  Cleared
+
   /// The cells were removed. These are the control cell's new generation and
   /// its lineage, which the catalogue's stub copy carries.
   Erased(generation: Int, lineage: Int)
@@ -50,8 +54,12 @@ pub type Outcome {
 
 /// Why a deletion changed nothing.
 pub type Refusal {
-  /// The store could not be read or written, or kept moving.
+  /// The store could not be read or written.
   Busy
+
+  /// A cell kept moving under the deletion, so it lost every attempt
+  /// (protocol-change/135, section 4).
+  Contended
 }
 
 /// Deletes the session's insights.
@@ -78,6 +86,7 @@ fn written(left: Int, deps: Deps) -> Result(Outcome, Refusal) {
   case outcome {
     Ok(done) -> Ok(done)
     Error(store.Moved) if left > 1 -> written(left - 1, deps)
+    Error(store.Moved) -> Error(Contended)
     Error(_) -> Error(Busy)
   }
 }
@@ -85,13 +94,17 @@ fn written(left: Int, deps: Deps) -> Result(Outcome, Refusal) {
 /// Commits the edits of a deletion, when it has any.
 fn commit(
   deps: Deps,
-  built: Option(#(List(api.ReservedFactEdit), control.Control)),
+  built: Option(#(List(api.ReservedFactEdit), Option(control.Control))),
 ) -> Result(Outcome, store.Fault) {
   // A session with no control cell never switched insights on, so there is
   // nothing to remove and nothing to write.
   case built {
     None -> Ok(NothingStored)
-    Some(#(edits, next)) -> {
+    Some(#(edits, None)) -> {
+      use Nil <- result.map(store.commit(deps.writer, edits))
+      Cleared
+    }
+    Some(#(edits, Some(next))) -> {
       use Nil <- result.map(store.commit(deps.writer, edits))
       Erased(generation: next.generation, lineage: next.lineage)
     }
