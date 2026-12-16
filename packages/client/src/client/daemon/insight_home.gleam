@@ -200,6 +200,8 @@ fn heads_of(
       |> result.try(feed.decode_heads)
     })
 
+  // With batches to read and none read, nothing arrived; otherwise the heads that
+  // did arrive are the read, and a batch that failed adds none.
   case batches, list.any(reads, result.is_ok) {
     [_, ..], False -> Error(Nil)
     _, _ ->
