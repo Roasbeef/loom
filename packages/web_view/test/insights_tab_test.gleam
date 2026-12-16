@@ -8,11 +8,13 @@
 //// any other kind comes to sit beneath the prefix, or if a `keydown` is drawn
 //// anywhere else on the page.
 
+import core/json
 import gleam/erlang/process.{type Subject}
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 import gleam/string
 import insights_fixture as fixture
+import insights_json as j
 import lustre/element.{type Element}
 import page_fixture
 import web_view/component
@@ -30,6 +32,7 @@ fn resolves(view: Element(message), key: String) -> Bool
 /// What the daemon was asked.
 type Asked {
   CaughtUp(List(rule.Marking))
+  Switched(insights_pane.Switch)
 }
 
 // A capability that records what it is asked and answers at once.
@@ -45,6 +48,7 @@ fn local(asked: Subject(Asked)) -> insights_pane.Local {
       },
     ),
     clock: fn() { 7_400_000 },
+    switch: None,
   )
 }
 
@@ -171,4 +175,84 @@ pub fn a_page_without_the_capability_ignores_the_panes_messages_test() {
     ])
   assert element.to_string(component.view(after))
     == element.to_string(component.view(model))
+}
+
+// A page of an off session, for an owner (which holds a switch) or for anyone
+// else (which does not).
+fn off_page(
+  asked: Subject(Asked),
+  owner: Bool,
+) -> component.Model(page_fixture.Wire) {
+  let start = page_fixture.start()
+  let held = local(asked)
+  let held = case owner {
+    True ->
+      insights_pane.Local(
+        ..held,
+        switch: Some(fn(change, _) { process.send(asked, Switched(change)) }),
+      )
+    False -> held
+  }
+  let context =
+    j.one_session([j.head_json("s-1", [#("status", j.s("off"))])], [])
+
+  component.Start(
+    ..start,
+    transport: component.Transport(..start.transport, insights: Some(held)),
+  )
+  |> component.new
+  |> page_fixture.run(component.update, [component.InsightsHeard(context)])
+}
+
+// The owner's page offers turning on, and the press reads the recipient from the
+// daemon through the switch; the daemon's answer shows the approval.
+pub fn the_owners_page_offers_turning_on_and_asks_for_the_recipient_test() {
+  let asked = process.new_subject()
+  let model = off_page(asked, True)
+  assert string.contains(
+    element.to_string(component.view(model)),
+    "Turn on insights for this session",
+  )
+
+  let pressed =
+    page_fixture.run(model, component.update, [
+      component.InsightsPressed(insights.TurnOnAsked),
+    ])
+  assert process.receive(asked, 0) == Ok(Switched(insights_pane.ReadRecipient))
+
+  let offered =
+    page_fixture.run(pressed, component.update, [
+      component.InsightsSwitched(insights_pane.Approval(
+        recipient: json.Object([]),
+        words: "model glm-5.2 at the example host",
+      )),
+    ])
+  let html = element.to_string(component.view(offered))
+  assert string.contains(html, "glm-5.2")
+  assert string.contains(html, "Approve and turn on")
+
+  let _ =
+    page_fixture.run(offered, component.update, [
+      component.InsightsPressed(insights.TurnOnApproved),
+    ])
+  assert process.receive(asked, 0)
+    == Ok(Switched(insights_pane.TurnOn(json.Object([]))))
+}
+
+// A page that is not the owner's draws no control and sends nothing for a press,
+// and the sockets' predicates see no handler for the switch there.
+pub fn a_page_that_is_not_the_owners_neither_draws_nor_sends_the_switch_test() {
+  let asked = process.new_subject()
+  let model = off_page(asked, False)
+  let html = element.to_string(component.view(model))
+  assert !string.contains(html, "Turn on insights")
+  assert !string.contains(html, "insights-menu")
+  assert beneath(handlers(component.view(model))) == []
+
+  let _ =
+    page_fixture.run(model, component.update, [
+      component.InsightsPressed(insights.TurnOnAsked),
+      component.InsightsPressed(insights.TurnOffPressed),
+    ])
+  assert process.receive(asked, 0) == Error(Nil)
 }

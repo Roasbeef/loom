@@ -54,6 +54,7 @@
 //// need only be unique among its siblings. `element.to_string` does not show a
 //// key, so the tests read the keys from the tree itself.
 
+import core/json.{type JsonValue}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/int
@@ -171,6 +172,54 @@ pub type Message {
   CaughtUpPressed(List(rule.Marking))
   AskOpened(String)
   SessionOpened(String)
+
+  /// The owner asks to turn insights on for this session. The page reads the
+  /// recipient first and asks for approval; nothing is turned on yet.
+  TurnOnAsked
+
+  /// The owner approved the recipient the page showed. It carries nothing: the
+  /// recipient is the one `Approving` holds.
+  TurnOnApproved
+
+  /// The owner backed out of the approval, or dismissed a refusal.
+  TurnOnCancelled
+
+  /// The owner turned insights off for this session from the header's menu.
+  TurnOffPressed
+}
+
+/// Whether the tab may switch insights for this session, and where a switch is.
+/// Only the owner's page holds the capability, so every other page is `Unowned`
+/// and draws none of the controls.
+pub type Control {
+  /// No capability: the page is not the owner's, or the daemon has the
+  /// development flag off. The tab draws no switch control.
+  Unowned
+
+  /// The owner's tab with nothing in progress.
+  Resting
+
+  /// The recipient is being read.
+  Reading
+
+  /// The daemon named the recipient that insights would send this session's text
+  /// to, in the words it wrote, and the owner has not approved it yet. The
+  /// recipient is the daemon's own object, kept as it came so that approving
+  /// returns it exactly.
+  Approving(recipient: JsonValue, words: String, ask: Ask)
+
+  /// A switch is waiting for the daemon's answer.
+  Turning
+
+  /// The daemon refused, or no model is routed, in these words.
+  Stopped(words: String)
+}
+
+/// Whether the approval is the first one shown or follows a route that changed
+/// after the owner saw the first.
+pub type Ask {
+  FirstAsk
+  AskedAgain
 }
 
 /// How a save of a card's mark ended. A reply that never came is `Failed`.
@@ -565,6 +614,13 @@ fn apply(
     CaughtUpPressed(marks) -> pressed_caught_up(page, state, marks)
     AskOpened(session) -> #(state, Some(AskRequested(session)))
     SessionOpened(session) -> #(state, Some(SessionRequested(session)))
+
+    // The switch messages change the pane's control, which `insights_pane` holds,
+    // and never this state.
+    TurnOnAsked | TurnOnApproved | TurnOnCancelled | TurnOffPressed -> #(
+      state,
+      None,
+    )
   }
 }
 
@@ -886,14 +942,14 @@ pub fn view(page: Page, state: State) -> Element(Message) {
 /// ```gleam
 /// // insights_view.tab(insights_view.Page(plan:, sources: dict.new()), insights_view.initial())
 /// ```
-pub fn tab(page: Page, state: State) -> Element(Message) {
+pub fn tab(page: Page, state: State, control: Control) -> Element(Message) {
   let state = settled(page, state)
 
   // The session's own card when it has one, else the sentence for why it has none,
   // else a note that nothing was read.
   let body = case page.plan.cards, page.plan.others {
-    [session, ..], _ -> tab_card(page, state, session)
-    [], [other, ..] -> tab_empty(state, other)
+    [session, ..], _ -> tab_card(page, state, session, control)
+    [], [other, ..] -> tab_empty(state, other, control)
     [], [] ->
       html.p([attribute.class("insights-note")], [
         html.text("This session's insights have not been read yet."),
@@ -920,9 +976,10 @@ fn tab_card(
   page: Page,
   state: State,
   session: rule.Session,
+  control: Control,
 ) -> Element(Message) {
   html.article([attribute.class("insights-session")], [
-    tab_head(page, state, session),
+    tab_head(page, state, session, control),
     needs_view(state, session, Unlinked),
     stopped_view(session, Unlinked),
     reading_view(page, state, session),
@@ -936,6 +993,7 @@ fn tab_head(
   page: Page,
   state: State,
   session: rule.Session,
+  control: Control,
 ) -> Element(Message) {
   let known = session.known
 
@@ -946,6 +1004,8 @@ fn tab_head(
       html.span([attribute.class("insights-workspace")], [
         html.text("workspace " <> session_brief.untrusted_text(known.workspace)),
       ]),
+      html.span([attribute.class("insights-trial")], [html.text("Trial")]),
+      menu_view(control),
     ]),
     parts_view(
       list.flatten([
@@ -999,7 +1059,11 @@ fn catch_up_button(page: Page, state: State) -> Element(Message) {
 }
 
 /// A session with no card of its own: why it has none, in a sentence.
-fn tab_empty(state: State, other: rule.Other) -> Element(Message) {
+fn tab_empty(
+  state: State,
+  other: rule.Other,
+  control: Control,
+) -> Element(Message) {
   html.article([attribute.class("insights-session")], [
     html.header([attribute.class("insights-session-head")], [
       html.div([attribute.class("insights-session-title")], [
@@ -1015,6 +1079,111 @@ fn tab_empty(state: State, other: rule.Other) -> Element(Message) {
       html.p([attribute.class("insights-note")], [
         html.text(reason_sentence(other)),
       ]),
+      offer_view(other, control),
+    ]),
+  ])
+}
+
+/// The header's menu: "Turn off for this session", for the owner's tab. It is a
+/// native disclosure, so opening it sends nothing; only the button inside does.
+fn menu_view(control: Control) -> Element(Message) {
+  case control {
+    Unowned -> element.none()
+    Resting | Reading | Approving(..) | Turning | Stopped(_) ->
+      html.details([attribute.class("insights-menu")], [
+        html.summary([attribute.attribute("aria-label", "Insights menu")], [
+          html.text("Menu"),
+        ]),
+        html.button(
+          [
+            attribute.type_("button"),
+            attribute.class("insights-menu-item"),
+            case control {
+              Resting -> event.on_click(TurnOffPressed)
+              _ -> attribute.disabled(True)
+            },
+          ],
+          [html.text("Turn off for this session")],
+        ),
+      ])
+  }
+}
+
+/// What the owner may do about a session whose insights are not on: start the
+/// offer, read the recipient, approve it, or read why the daemon refused. A
+/// reason that is not "off", "not read yet" or "approve again" has no offer,
+/// because turning on would not change why nothing is shown.
+fn offer_view(other: rule.Other, control: Control) -> Element(Message) {
+  // Only these three reasons are ones that turning insights on would change.
+  let offered = case other.reason {
+    rule.InsightsOff
+    | rule.NotReadYet
+    | rule.Unavailable(insights_feed.Consent) -> True
+    _ -> False
+  }
+
+  // The switch is the owner's, and only an owner's tab holds a control.
+  case offered, control {
+    False, _ | _, Unowned -> element.none()
+    True, Resting -> offer_button("Turn on insights for this session")
+    True, Reading | True, Turning ->
+      html.p([attribute.class("insights-note")], [html.text("Working.")])
+    True, Approving(words:, ask:, ..) -> approval_view(words, ask)
+    True, Stopped(words:) ->
+      html.div([attribute.class("insights-offer")], [
+        html.p([attribute.class("insights-note insights-failed")], [
+          html.text(words),
+        ]),
+        offer_button("Try again"),
+      ])
+  }
+}
+
+/// The button that starts the offer.
+fn offer_button(words: String) -> Element(Message) {
+  html.button(
+    [
+      attribute.type_("button"),
+      attribute.class("insights-markall"),
+      event.on_click(TurnOnAsked),
+    ],
+    [html.text(words)],
+  )
+}
+
+/// The approval: where this session's text would go, in the daemon's own words,
+/// which name the recipient and the summarize model. Nothing is sent until the
+/// owner presses the approving button.
+fn approval_view(words: String, ask: Ask) -> Element(Message) {
+  html.div([attribute.class("insights-offer")], [
+    html.p([attribute.class("insights-note")], [
+      html.text(case ask {
+        FirstAsk -> "Insights would send this session's text to:"
+        AskedAgain ->
+          "The summarize route changed while you decided. Insights would now send this session's text to:"
+      }),
+    ]),
+    html.p([attribute.class("insights-text")], [html.text(words)]),
+    html.p([attribute.class("insights-note")], [
+      html.text("Nothing is sent until you approve it."),
+    ]),
+    html.div([attribute.class("insights-actions")], [
+      html.button(
+        [
+          attribute.type_("button"),
+          attribute.class("insights-markall"),
+          event.on_click(TurnOnApproved),
+        ],
+        [html.text("Approve and turn on")],
+      ),
+      html.button(
+        [
+          attribute.type_("button"),
+          attribute.class("insights-confirm-no"),
+          event.on_click(TurnOnCancelled),
+        ],
+        [html.text("Cancel")],
+      ),
     ]),
   ])
 }

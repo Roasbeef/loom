@@ -1536,6 +1536,9 @@ pub type Msg(socket) {
   /// The records one card cites arrived, or the read failed.
   InsightsSourced(read: Result(insights_feed.Sources, Nil))
 
+  /// The daemon answered the owner's switch.
+  InsightsSwitched(answer: insights_pane.Switched)
+
   /// The daemon replied to the one save of a card's mark.
   InsightsReplied(key: insights_rule.CardKey, reply: insights_host.Reply)
 
@@ -1787,7 +1790,13 @@ pub fn new(start: Start(socket)) -> Model(socket) {
       ),
       jobs_asked_at: None,
       insights: option.map(start.transport.insights, fn(local) {
-        insights_pane.open(local.clock())
+        let pane = insights_pane.open(local.clock())
+
+        // Only the owner's page is handed a switch, and only it draws the controls.
+        case local.switch {
+          Some(_) -> insights_pane.owned(pane)
+          None -> pane
+        }
       }),
       insights_asked_at: None,
       decided: Owed,
@@ -2063,6 +2072,10 @@ pub fn update(
     InsightsSourced(read:) ->
       insights_stepped(model, fn(pane, _) {
         #(insights_pane.sourced(pane, read), [])
+      })
+    InsightsSwitched(answer:) ->
+      insights_stepped(model, fn(pane, _) {
+        insights_pane.switched(pane, answer)
       })
     InsightsReplied(key:, reply:) ->
       insights_stepped(model, fn(pane, _) {
@@ -7905,6 +7918,12 @@ fn insights_effects(
           local.reads.caught_up(marks, fn(done) {
             dispatch(InsightsCaughtUp(done))
           })
+        insights_pane.Switch(change:) ->
+          case local.switch {
+            Some(switch) ->
+              switch(change, fn(answer) { dispatch(InsightsSwitched(answer)) })
+            None -> Nil
+          }
         insights_pane.OpenSession(session: _) -> Nil
       }
     }),
