@@ -1833,13 +1833,12 @@ fn session_insights(
 ) -> Option(insights_pane.Local) {
   use daemon <- option.map(attachment.insights)
   let registry = attachment.registry
-  let credential = attachment.digest
   let session = attachment.session_id
 
   let page =
     insight_home.Page(
       standing: fn() { same_principal(standing, open) },
-      sessions: fn() { own_entry(listed(registry, credential), session) },
+      sessions: fn() { own_entry(registry, session) },
       attention: attachment.attention,
       saved: fn(_) { [] },
     )
@@ -1868,17 +1867,18 @@ fn switch_for(
   }
 }
 
-/// The one session a page is for, out of the sessions its credential holds. A
-/// session the read did not list leaves the tab without a read, which it draws as
-/// not read yet.
+/// The one session a page is for, read from the registry by its own id. It is
+/// not picked out of the sidebar's list, which holds only ordinary sessions and
+/// only the first page of them, so a project's router or worker and a session
+/// past that page are read like any other. A session the registry cannot give
+/// leaves the tab without a read, which it draws as not read yet.
 fn own_entry(
-  entries: List(sessions.Entry),
+  registry: manager.Manager(instance),
   session: String,
 ) -> Result(List(sessions.Entry), Nil) {
-  case list.filter(entries, fn(entry) { entry.id == session }) {
-    [] -> Error(Nil)
-    found -> Ok(found)
-  }
+  manager.get(registry, session)
+  |> result.map(fn(view) { [listed_entry(view)] })
+  |> result.replace_error(Nil)
 }
 
 /// What the feed reads about its own page.

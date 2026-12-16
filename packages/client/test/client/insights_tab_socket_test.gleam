@@ -288,3 +288,39 @@ pub fn a_page_with_the_flag_off_draws_no_tab_test() {
   assert !string.contains(html, "pane-insights")
   assert !string.contains(html, "Turn on insights")
 }
+
+// For every frame outside the tab's prefix, each socket that holds the capability
+// answers as the same role's socket without it: the capability adds the tab's
+// region and nothing else. The frames are the other regions' clicks and keys, the
+// region's own path, a sibling that shares its digits, other events, a batch, and
+// text that is no frame.
+pub fn each_socket_with_the_tab_equals_its_base_outside_the_prefix_test() {
+  let outside = [
+    frame_of("0\t3\t0\nclick"),
+    frame_of("0\t3\t7\nclick"),
+    frame_of("0\t3\t70\nclick"),
+    frame_of("0\t3\t7\nkeydown"),
+    frame_of("0\t3\t6\r0\nclick"),
+    frame_of("0\t3\t6\nkeydown"),
+    frame_of("0\t1\nsubmit"),
+    frame_of("0\t1\nchange"),
+    frame_of("0\t2\ninput"),
+    frame_of(component.older_path <> "\nclick"),
+    "{\"kind\":3,\"messages\":[" <> frame_of("0\t3\t0\nclick") <> "]}",
+    "{\"kind\":1,\"name\":\"submit\"}",
+    "not a frame",
+    "",
+  ]
+  let roles = [
+    #(ui_socket.observer_accepts, ui_socket.observer_accepts_with_insights),
+    #(ui_socket.operator_accepts, ui_socket.operator_accepts_with_insights),
+    #(ui_socket.owner_accepts, ui_socket.owner_accepts_with_insights),
+  ]
+
+  list.each(roles, fn(role) {
+    let #(base, with_tab) = role
+    list.each(outside, fn(frame) {
+      assert with_tab(frame) == base(frame)
+    })
+  })
+}
