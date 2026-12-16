@@ -2758,6 +2758,7 @@ fn sources_view(
 /// The records one card cites, under the heading "Sources". A card whose reply
 /// held no record draws no heading, so there is nothing to head.
 fn sources_list(state: State, sources: Sources) -> List(Element(Message)) {
+  // A card whose reply held no record has nothing to head.
   let heading = case sources.records {
     [] -> element.none()
     _ ->

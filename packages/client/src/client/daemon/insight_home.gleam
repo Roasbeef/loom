@@ -393,7 +393,7 @@ pub fn source_of(
 ) -> Result(feed.Sources, String) {
   use Nil <- result.try(
     page.standing()
-    |> result.replace_error(source_words("unauthorized")),
+    |> result.map_error(fn(_) { source_words("unauthorized") }),
   )
   use reply <- result.try(
     daemon.source(key.session, key.card)
