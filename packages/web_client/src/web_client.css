@@ -373,10 +373,11 @@
   /* The tab bar (web_client/shell): one real button per tab, the shown one
      underlined. The Strands tab's badge counts the strands that wait on a
      decision, as a filled pill in the attention colour. Six tabs do not all fit the
-     panel's default width, so the bar wraps onto a second row and no tab is
-     ever clipped. */
-  .panel-tabs{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:0;padding:0 8px;min-width:0;border-bottom:1px solid var(--color-divider);}
-  .panel-tab{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;margin:0;padding:10px 7px 9px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--color-fg-quiet);font:13px/1.4 var(--font-sans);cursor:pointer;}
+     panel's default width, so the bar keeps to one row and scrolls sideways with
+     no scrollbar drawn; the shell scrolls the chosen tab into view. */
+  .panel-tabs{flex:0 0 auto;display:flex;flex-wrap:nowrap;gap:0;padding:0 4px;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;border-bottom:1px solid var(--color-divider);}
+  .panel-tabs::-webkit-scrollbar{display:none;}
+  .panel-tab{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;margin:0;padding:10px 6px 9px;white-space:nowrap;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--color-fg-quiet);font:13px/1.4 var(--font-sans);cursor:pointer;}
   .panel-tab:hover{color:var(--color-fg);}
   .panel-tab[aria-pressed="true"]{color:var(--color-fg);border-bottom-color:var(--color-fg);font-weight:500;}
   .panel-tab:focus-visible{outline:2px solid var(--color-current);outline-offset:-2px;}
@@ -3096,19 +3097,23 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-other-name{font-weight:600;overflow-wrap:anywhere;}
   .insights-reason{color:var(--color-fg-quiet);font-size:12.5px;}
   .insights-detail{display:flex;flex-direction:column;gap:2px;}
-  /* The session page's Insights tab (protocol-change/135): the same cards in one column, with the panel's own padding, and the head's count and button on one line. */
-  .insights.insights-tab{width:auto;margin:0;gap:12px;padding:12px 14px;font-size:13px;}
-  .insights-tab .insights-session-title{flex-wrap:wrap;gap:2px 8px;}
-  .insights-tab .insights-session-title h2{flex:0 1 auto;font-family:var(--font-mono);font-weight:700;}
-  .insights-workspace{color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}
+  /* The session page's Insights tab (protocol-change/135): the same cards drawn straight on the panel, divided by hairlines with no box or inset of their own, and the head's name row and its count and button each on one line. */
+  .insights.insights-tab{width:auto;margin:0;gap:0;padding:0;font-size:13px;}
+  .insights-tab .insights-session{border:0;border-radius:0;background:transparent;overflow:visible;}
+  .insights-tab .insights-session-title{flex-wrap:nowrap;gap:2px 8px;}
+  .insights-tab .insights-session-title h2{flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);font-weight:700;}
+  .insights-workspace{flex:0 100 auto;min-width:3.5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}
+  .insights-trial,.insights-menu{flex:none;}
   .insights-tab .insights-markall{border-color:var(--color-divider);background:transparent;color:var(--color-fg);font-weight:550;}
-  .insights-tab .insights-card-head>.insights-card-meta{position:relative;padding-right:22px;}
+  .insights-tab .insights-card-head>.insights-card-meta{position:relative;gap:2px 8px;padding-right:22px;font-size:12px;}
+  .insights-tab .insights-card-meta>span{white-space:nowrap;}
   .insights-tab .insights-card-meta>.insights-arrow{position:absolute;right:4px;top:50%;margin-top:-4px;}
-  .insights-tab .insights-session-head{gap:6px;}
-  .insights-tab-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:2px;}
+  .insights-tab .insights-session-head{gap:6px;padding:12px 14px 10px;}
+  .insights-tab-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:2px;}
+  .insights-tab-actions .insights-markall{padding:4px 8px;font-size:12.5px;white-space:nowrap;}
   .insights-tab-actions .insights-new-count{margin-left:0;}
   .insights-tab-actions .insights-markall{flex:0 0 auto;margin-left:auto;}
-  .insights-trial{padding:0 8px;border:1px solid var(--color-fg-quiet);border-radius:999px;color:var(--color-fg-quiet);font:650 11.5px/1.5 var(--font-sans);}
+  .insights-trial{padding:0 7px;border:1px solid var(--color-fg-quiet);border-radius:999px;color:var(--color-fg-quiet);font:650 11.5px/1.5 var(--font-sans);}
   .insights-menu{position:relative;margin-left:auto;}
   .insights-menu>summary{list-style:none;padding:2px 10px;border:1px solid var(--color-divider);border-radius:8px;color:var(--color-fg);font:550 12.5px/1.5 var(--font-sans);cursor:pointer;}
   .insights-menu>summary::-webkit-details-marker{display:none;}

@@ -1124,6 +1124,18 @@ pub fn crumb_link() -> String {
   "[data-loom-crumb] [data-loom-focus]"
 }
 
+/// The selector of the tab the bar shows as chosen. The bar does not wrap, so on
+/// a narrow panel it scrolls, and the shell scrolls this tab into view.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert shell_rule.pressed_tab() == ".panel-tab[aria-pressed=\"true\"]"
+/// ```
+pub fn pressed_tab() -> String {
+  ".panel-tab[aria-pressed=\"true\"]"
+}
+
 /// Whether a key is one the shell may read at all: `Escape`, or the physical
 /// `B` key. Every other key is dropped before the shell looks at where it was
 /// pressed, so typing in the composer costs the shell no lookup, and no other

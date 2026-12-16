@@ -468,7 +468,11 @@ fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
       changed(
         Model(..model, habit: shell_rule.HabitKnown),
         shell_rule.chosen(model.layout, tab),
-        effect.batch([save_tab(tab), tab_changed(model.layout.tab, tab)]),
+        effect.batch([
+          save_tab(tab),
+          tab_changed(model.layout.tab, tab),
+          show_tab(),
+        ]),
       )
     SidebarChanged(presence:) -> #(
       Model(..model, sidebar: presence),
@@ -611,6 +615,7 @@ fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         ),
         effect.batch([
           tab_changed(model.layout.tab, layout.tab),
+          show_tab(),
           apply_theme(theme),
           settle(),
         ]),
@@ -914,6 +919,20 @@ fn tab_changed(from: Tab, to: Tab) -> Effect(Msg) {
         component.remove_pseudo_state(shell_rule.tab_state(from)),
         component.set_pseudo_state(shell_rule.tab_state(to)),
       ])
+  }
+}
+
+/// Scrolls the chosen tab into view after paint. The bar keeps to one row and
+/// scrolls when its tabs do not fit, so a tab chosen or restored may be off the
+/// edge.
+fn show_tab() -> Effect(Msg) {
+  use _, root <- effect.after_paint
+  let host = ffi_dom.host(ffi_dom.as_element(root))
+
+  // A bar whose chosen tab is not drawn yet has nothing to scroll.
+  case ffi_dom.query_selector(host, shell_rule.pressed_tab()) {
+    Ok(tab) -> ffi_dom.scroll_into_view(tab)
+    Error(Nil) -> Nil
   }
 }
 
