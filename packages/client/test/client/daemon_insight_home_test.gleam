@@ -17,6 +17,7 @@ import storage/access
 import web_view/attention_feed
 import web_view/insights_feed as feed
 import web_view/insights_host as host
+import web_view/insights_pane
 import web_view/insights_rule as rule
 import web_view/saved_attention
 import web_view/session_brief
@@ -98,6 +99,7 @@ fn daemon(asked: Subject(Asked)) -> insight_home.Daemon {
       process.send(asked, CaughtUp(list.length(marks)))
       Ok(json.Null)
     },
+    switch: fn(_, _) { Ok(json.Null) },
   )
 }
 
@@ -285,4 +287,95 @@ pub fn the_pages_marks_have_twelve_places_of_their_own_test() {
   let assert Error(refused) = insight_door.reserve_page_mark(door, first)
   assert refused.words == insight_door.marks_busy_words
   assert insight_door.reserve_page_mark(door, second) == Ok(Nil)
+}
+
+// --- the owner's switch --------------------------------------------------------
+
+/// A daemon whose `insights.switch` answers as given, and records the change it
+/// was asked.
+fn switching(
+  changes: Subject(protocol.InsightSwitchChange),
+  answer: Result(JsonValue, insight_door.SwitchRefusal),
+) -> insight_home.Daemon {
+  insight_home.Daemon(..daemon(process.new_subject()), switch: fn(_, change) {
+    process.send(changes, change)
+    answer
+  })
+}
+
+/// Runs the switch the way the page does, with the work done at once.
+fn pressed(
+  daemon: insight_home.Daemon,
+  change: insights_pane.Switch,
+) -> insights_pane.Switched {
+  let answers = process.new_subject()
+  let switch = insight_home.switcher(daemon, page([]), "A", fn(work) { work() })
+  switch(change, fn(answer) { process.send(answers, answer) })
+  let assert Ok(answer) = process.receive(answers, 0) as "the switch answered"
+  answer
+}
+
+fn conflict(
+  detail: List(#(String, JsonValue)),
+) -> Result(JsonValue, insight_door.SwitchRefusal) {
+  Error(insight_door.SwitchRefusal(
+    Refusal("conflict", "the route changed; read it again"),
+    detail,
+  ))
+}
+
+// Reading the recipient is a turn-on with a recipient the route never has, and
+// the refusal's recipient and words are the approval.
+pub fn the_recipient_is_read_from_the_refusal_test() {
+  let changes = process.new_subject()
+  let recipient = json.Object([#("host", json.String("inference.example"))])
+  let daemon =
+    switching(
+      changes,
+      conflict([
+        #("recipient", recipient),
+        #("words", json.String("model glm-5.2")),
+      ]),
+    )
+
+  assert pressed(daemon, insights_pane.ReadRecipient)
+    == insights_pane.Approval(recipient:, words: "model glm-5.2")
+
+  let assert Ok(protocol.SwitchOn(probe)) = process.receive(changes, 0)
+  assert probe.host == "recipient-probe.invalid"
+}
+
+// A conflict with no recipient is the missing route, and each other refusal is
+// said in the tab's own words.
+pub fn the_other_refusals_are_said_in_words_test() {
+  let none = process.new_subject()
+  assert pressed(switching(none, conflict([])), insights_pane.ReadRecipient)
+    == insights_pane.NoSummarizeRoute
+
+  let refuse = fn(code) {
+    pressed(
+      switching(none, Error(insight_door.SwitchRefusal(Refusal(code, "x"), []))),
+      insights_pane.TurnOff,
+    )
+  }
+  assert refuse("not_resident")
+    == insights_pane.Declined("Open the session first, then try again.")
+  assert refuse("forbidden")
+    == insights_pane.Declined("Only the owner can switch insights.")
+}
+
+// Turning on sends the approved recipient exactly as the daemon gave it, and
+// turning off sends off. A recipient that does not read is refused on the page's
+// side of the daemon, and nothing is sent.
+pub fn a_switch_sends_what_was_approved_test() {
+  let changes = process.new_subject()
+  let ok = Ok(json.Null)
+  let daemon = switching(changes, ok)
+
+  assert pressed(daemon, insights_pane.TurnOff) == insights_pane.SwitchedOff
+  assert process.receive(changes, 0) == Ok(protocol.SwitchOff)
+
+  let assert insights_pane.Declined(_) =
+    pressed(daemon, insights_pane.TurnOn(json.Null))
+  assert process.receive(changes, 0) == Error(Nil)
 }

@@ -73,6 +73,7 @@ fn local() -> insights_pane.Local {
       caught_up: fn(_, _) { Nil },
     ),
     clock: fn() { 7_400_000 },
+    switch: None,
   )
 }
 
@@ -223,4 +224,67 @@ pub fn the_tab_widens_nothing_else_test() {
   assert !ui_socket.operator_accepts_with_insights(two)
   assert ui_socket.operator_accepts_with_insights(one)
   assert !ui_socket.observer_accepts_with_insights(one)
+}
+
+// The sample's one session that is off, alone, as a session's own page has it.
+fn only_off() -> rule.Context {
+  let all = context()
+
+  rule.Context(
+    sessions: list.filter(all.sessions, fn(known) { known.session == "s-play" }),
+    needs: list.filter(all.needs, fn(needs) { needs.session == "s-play" }),
+    heads: list.filter(all.heads, fn(head) { head.session == "s-play" }),
+    rows: list.filter(all.rows, fn(row) { row.session == "s-play" }),
+    failed: [],
+  )
+}
+
+fn off_page(
+  switch: option.Option(
+    fn(insights_pane.Switch, fn(insights_pane.Switched) -> Nil) -> Nil,
+  ),
+) -> component.Model(process.Subject(String)) {
+  let held = insights_pane.Local(..local(), switch:)
+  let #(model, _) =
+    component.update(
+      component.new(start(Some(held))),
+      component.InsightsHeard(only_off()),
+    )
+  model
+}
+
+// The owner's off session draws the offer, and the click on it is admitted by
+// every role's socket at the path Lustre gives it; a page without the switch, an
+// observer's or a member's, draws no such handler, so there is nothing to send.
+pub fn the_switch_controls_are_the_owners_and_admitted_as_clicks_test() {
+  let owner = off_page(Some(fn(_, _) { Nil }))
+  let others = off_page(None)
+
+  let drawn = inside(handlers(component.view(owner)))
+  assert drawn != []
+  assert list.all(drawn, fn(key) { event_of(key) == "click" })
+  assert string.contains(
+    element.to_string(component.view(owner)),
+    "Turn on insights for this session",
+  )
+  list.each(drawn, fn(key) {
+    assert ui_socket.observer_accepts_with_insights(frame_of(key))
+    assert ui_socket.operator_accepts_with_insights(frame_of(key))
+    assert ui_socket.owner_accepts_with_insights(frame_of(key))
+  })
+
+  assert inside(handlers(component.view(others))) == []
+  assert inside(handlers(operator_page.view(others))) == []
+  assert !string.contains(
+    element.to_string(component.view(others)),
+    "Turn on insights",
+  )
+}
+
+// A page that holds no capability at all, the flag being off, draws no tab.
+pub fn a_page_with_the_flag_off_draws_no_tab_test() {
+  let model = component.new(start(None))
+  let html = element.to_string(component.view(model))
+  assert !string.contains(html, "pane-insights")
+  assert !string.contains(html, "Turn on insights")
 }

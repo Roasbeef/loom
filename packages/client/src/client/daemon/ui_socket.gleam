@@ -1823,11 +1823,12 @@ pub fn home_insights_capability(
 /// ## Examples
 ///
 /// ```gleam
-/// // ui_socket.session_insights(attachment, standing, open)
+/// // ui_socket.session_insights(attachment, standing, Owning, open)
 /// ```
 fn session_insights(
   attachment: server.Attachment(instance),
   standing: Standing(instance),
+  role: Role,
   open: fn() -> Result(Int, Nil),
 ) -> Option(insights_pane.Local) {
   use daemon <- option.map(attachment.insights)
@@ -1835,19 +1836,36 @@ fn session_insights(
   let credential = attachment.digest
   let session = attachment.session_id
 
+  let page =
+    insight_home.Page(
+      standing: fn() { same_principal(standing, open) },
+      sessions: fn() { own_entry(listed(registry, credential), session) },
+      attention: attachment.attention,
+      saved: fn(_) { [] },
+    )
+  let spawn = fn(work) { read_task(fn(_) { Nil }, work) }
+
   insights_pane.Local(
-    reads: insight_home.capability(
-      daemon,
-      insight_home.Page(
-        standing: fn() { same_principal(standing, open) },
-        sessions: fn() { own_entry(listed(registry, credential), session) },
-        attention: attachment.attention,
-        saved: fn(_) { [] },
-      ),
-      fn(work) { read_task(fn(_) { Nil }, work) },
+    switch: switch_for(
+      role,
+      insight_home.switcher(daemon, page, session, spawn),
     ),
+    reads: insight_home.capability(daemon, page, spawn),
     clock: bootstrap.system_time_ms,
   )
+}
+
+/// The switch only the owner's page is handed. A member's page and an observer's
+/// get none, so they draw no control and the component ignores the messages that
+/// would use one; the daemon checks the owner again on every press.
+fn switch_for(
+  role: Role,
+  switch: fn(insights_pane.Switch, fn(insights_pane.Switched) -> Nil) -> Nil,
+) -> Option(fn(insights_pane.Switch, fn(insights_pane.Switched) -> Nil) -> Nil) {
+  case role {
+    Owning -> Some(switch)
+    Operating | Observing -> None
+  }
 }
 
 /// The one session a page is for, out of the sessions its credential holds. A
@@ -4148,7 +4166,7 @@ fn admit(
     )
   let transport =
     component.Transport(
-      insights: session_insights(attachment, standing, open),
+      insights: session_insights(attachment, standing, role, open),
       connect: fn(inbox, opened) {
         ui_relay.start(attach, inbox, process.self(), opened, fn(reason) {
           process.send(signals, Ended(reason))

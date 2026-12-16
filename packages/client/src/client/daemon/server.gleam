@@ -3842,7 +3842,39 @@ fn insight_daemon(
     caught_up: fn(marks) {
       write(insight_door.caught_up(door, registry, digest, _, marks))
     },
+    switch: fn(session, change) {
+      insight_switching(config, registry, digest, session, change)
+    },
   )
+}
+
+/// The owner's switch for a home or session page's credential. It writes a
+/// session's store, so it needs the daemon to be accepting changes, as the
+/// control socket's `insights.switch` does, and the door checks the owner.
+fn insight_switching(
+  config: Config(instance),
+  registry: manager.Manager(instance),
+  digest: access.Digest,
+  session: String,
+  change: protocol.InsightSwitchChange,
+) -> Result(JsonValue, insight_door.SwitchRefusal) {
+  let refused = fn(code, words) {
+    insight_door.SwitchRefusal(attention_door.Refusal(code, words), [])
+  }
+  use _ <- result.try(
+    root.control_state(config.daemon, root.ControlMutation, within: 1000)
+    |> result.map_error(fn(_) {
+      refused("unavailable", insight_door.unstored_words)
+    }),
+  )
+  use _ <- result.try(
+    manager.authenticate(registry, digest)
+    |> result.map_error(fn(_) {
+      refused("unauthorized", "This page may not switch insights.")
+    }),
+  )
+
+  insight_door.switched(config.insights, registry, digest, session, change)
 }
 
 /// Runs a door call for the principal the credential authenticates as now.
