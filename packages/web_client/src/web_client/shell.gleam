@@ -597,6 +597,7 @@ fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         Some(_) -> shell_rule.HabitKnown
         None -> model.habit
       }
+
       let layout = shell_rule.settle_insights(layout, model.insights, habit)
       #(
         Model(
@@ -1553,14 +1554,18 @@ fn slot(region: Region) -> String {
   }
 }
 
-// The panel's tab bar: one real button per tab, the shown one marked
-// pressed. The words are fixed by the rule; the Strands tab's badge is a
-// number the server wrote, drawn beside the label and named in the button's
-// own label, since the number alone says nothing to a screen reader.
+/// The panel's tab bar: one real button per tab, the shown one marked
+/// pressed, with Insights first on a page that offers it. The words are fixed by
+/// the rule; the Strands tab's badge is a number the server wrote, drawn beside
+/// the label and named in the button's own label, since the number alone says
+/// nothing to a screen reader.
 fn tab_bar(model: Model) -> Element(Msg) {
   html.nav(
     [attribute.class("panel-tabs"), attribute.aria_label("Panel views")],
-    list.map(shell_rule.bar(model.evolution, model.insights), tab_button(model, _)),
+    list.map(shell_rule.bar(model.evolution, model.insights), tab_button(
+      model,
+      _,
+    )),
   )
 }
 

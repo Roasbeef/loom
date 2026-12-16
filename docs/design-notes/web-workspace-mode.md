@@ -89,7 +89,7 @@ the page's cookie, key and nonce in one actor. A ticket for it is minted
 only by `UiLink` (`client/daemon/server.gleam:3570`) over the principal's own
 control connection, after `session_authority`
 (`client/daemon/manager.gleam:936`) finds a membership, and by a page
-switching to another session (`ticket_for` (`ui_socket.gleam:3986`)). The
+switching to another session (`ticket_for` (`ui_socket.gleam:4162`)). The
 exchange redeems it once (`redeem` (`ui_sessions.gleam:881`)), the page and
 its socket are re-authorized on every request (`page_grant`
 (`client/daemon/server.gleam:356`)), and every route is checked in 051's
@@ -536,7 +536,7 @@ is eight hours, and only the login is thirty days.
 
 ### 1.6 What the home draws
 
-The home is the A2 shell (`view` (`web_view/view/shell.gleam:114`)) with the
+The home is the A2 shell (`view` (`web_view/view/shell.gleam:120`)) with the
 same four children in the same order, so the two pages feel like one app
 and the stylesheet needs no second layout:
 

@@ -888,6 +888,9 @@ pub fn view(page: Page, state: State) -> Element(Message) {
 /// ```
 pub fn tab(page: Page, state: State) -> Element(Message) {
   let state = settled(page, state)
+
+  // The session's own card when it has one, else the sentence for why it has none,
+  // else a note that nothing was read.
   let body = case page.plan.cards, page.plan.others {
     [session, ..], _ -> tab_card(page, state, session)
     [], [other, ..] -> tab_empty(state, other)
@@ -975,6 +978,7 @@ fn since_view(state: State, session: rule.Session) -> Element(Message) {
 fn catch_up_button(page: Page, state: State) -> Element(Message) {
   let marks = rule.confirmation(page.plan).marks
 
+  // The button names the point the marks move to, and is absent when there is none.
   case marks {
     [one, ..] ->
       html.button(

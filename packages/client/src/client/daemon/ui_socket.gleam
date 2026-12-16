@@ -541,9 +541,9 @@ type SessionRights {
   OperatorRights(reach: Reach)
 }
 
-// Reads a frame as a session page that holds the Insights tab admits it. A frame
-// is admitted when every event in it is and it carries no more than one key press,
-// since a person's key press makes one event and a longer run is not a person.
+/// Reads a frame as a session page that holds the Insights tab admits it. A frame
+/// is admitted when every event in it is and it carries no more than one key press,
+/// since a person's key press makes one event and a longer run is not a person.
 fn session_admitted(frame: String, rights: SessionRights) -> Bool {
   case json.parse(frame, session_event(rights)) {
     Ok(Verdict(admission: Admitted, keys:, menus: _)) ->
@@ -552,17 +552,20 @@ fn session_admitted(frame: String, rights: SessionRights) -> Bool {
   }
 }
 
-// One event of a session page. The tab's own events are read apart from the rest,
-// because a key press carries data the socket reads and must carry nothing else.
-// An observer's page takes no batch, as `observer_click` takes none.
+/// One event of a session page. The tab's own events are read apart from the rest,
+/// because a key press carries data the socket reads and must carry nothing else.
+/// An observer's page takes no batch, as `observer_click` takes none.
 fn session_event(rights: SessionRights) -> decode.Decoder(Verdict) {
   use kind <- decode.field("kind", decode.int)
 
+  // An event is the tab's own when its path is beneath the tab's prefix, and then
+  // only a click or a key press is admitted; any other event is judged by role.
   case kind {
     1 -> {
       use name <- decode.field("name", decode.string)
       use path <- decode.optional_field("path", "", decode.string)
 
+      // The tab's key press is read for its exact shape.
       case string.starts_with(path, component.insights_prefix), name {
         True, "keydown" -> key_event()
         True, "click" -> plain(Admitted)
@@ -597,8 +600,8 @@ fn session_event(rights: SessionRights) -> decode.Decoder(Verdict) {
   }
 }
 
-// What a session page admits outside the Insights tab: what its role's own
-// predicate admits (`observer_click` and `accepted`).
+/// What a session page admits outside the Insights tab: what its role's own
+/// predicate admits (`observer_click` and `accepted`).
 fn session_event_allowed(
   rights: SessionRights,
   name: String,

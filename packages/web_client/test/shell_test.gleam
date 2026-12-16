@@ -785,7 +785,11 @@ pub fn the_insights_tab_comes_first_and_only_where_the_page_says_so_test() {
 // it. A page without the tab never shows it, whatever was saved.
 pub fn a_page_opens_on_insights_until_the_reader_chooses_a_tab_test() {
   let start = shell_rule.initial()
-  assert shell_rule.settle_insights(start, shell_rule.InsightsTrial, shell_rule.HabitUnknown)
+  assert shell_rule.settle_insights(
+      start,
+      shell_rule.InsightsTrial,
+      shell_rule.HabitUnknown,
+    )
     == Layout(sidebar: Open, panel: Open, tab: shell_rule.Insights)
 
   let chosen = Layout(sidebar: Open, panel: Open, tab: Changes)
@@ -803,6 +807,10 @@ pub fn a_page_opens_on_insights_until_the_reader_chooses_a_tab_test() {
       shell_rule.HabitKnown,
     )
     == start
-  assert shell_rule.settle_insights(chosen, shell_rule.NoInsights, shell_rule.HabitUnknown)
+  assert shell_rule.settle_insights(
+      chosen,
+      shell_rule.NoInsights,
+      shell_rule.HabitUnknown,
+    )
     == chosen
 }

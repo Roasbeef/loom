@@ -7863,6 +7863,8 @@ fn insights_stepped(
   apply: fn(insights_pane.Pane, Int) ->
     #(insights_pane.Pane, List(insights_pane.Action)),
 ) -> #(Model(socket), Effect(Msg(socket))) {
+  // Only a page that holds the capability, has the pane and has not ended applies
+  // the change; a late answer on any other page changes nothing.
   case model.view.transport.insights, model.view.insights, model.view.status {
     Some(local), Some(pane), Connecting | Some(local), Some(pane), Connected -> {
       let #(next, actions) = apply(pane, local.clock())
