@@ -929,7 +929,7 @@ fn tab_card(
   ])
 }
 
-/// The tab's head: the state marker and name, then the workspace, state and
+/// The tab's head: the state marker, name and workspace, then the state and
 /// coverage, then the reasons, and last the count of new cards beside the button
 /// that marks the session caught up.
 fn tab_head(
@@ -943,13 +943,13 @@ fn tab_head(
     html.div([attribute.class("insights-session-title")], [
       marker(session.needs.run),
       html.h2([], [html.text(session_brief.untrusted_text(known.name))]),
+      html.span([attribute.class("insights-workspace")], [
+        html.text("workspace " <> session_brief.untrusted_text(known.workspace)),
+      ]),
     ]),
     parts_view(
       list.flatten([
-        [
-          Part(session_brief.untrusted_text(known.workspace), Plain),
-          Part(rule.state_words(state.clock, session.needs), StateWord),
-        ],
+        [Part(rule.state_words(state.clock, session.needs), StateWord)],
         coverage(state, session.facts),
       ]),
     ),
