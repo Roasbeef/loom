@@ -38,7 +38,7 @@ import gleam/result
 import gleam/string
 import web_client/grip_rule
 import web_client/shell_rule.{
-  type Layout, type Region, type State, type Tab, Changes, Closed, Evolution,
+  type Layout, type Region, type State, type Tab, Changes, Closed, Evolution, Insights,
   Layout, Notes, Open, Session, Strands, Trace,
 }
 
@@ -51,7 +51,12 @@ pub const theme_key = "loom.theme.v1"
 /// reader who works in Changes finds Changes on the next session's page too.
 /// The layout's own `tab` field is still written, and is what a page uses
 /// when this item is missing.
-pub const tab_key = "loom.panel.tab.v1"
+///
+/// The name carries a version so that the Insights tab, which comes first and
+/// is where a page opens until the reader chooses another, is seen by readers
+/// who already had a tab saved under `loom.panel.tab.v1`: that item is no
+/// longer read, which resets the choice once (protocol-change/135, section 9.2).
+pub const tab_key = "loom.panel.tab.v2"
 
 /// The item the panel's width lives in. How wide the reader likes the panel is
 /// a habit of the reader's screen and not a fact about a workspace, so it is
@@ -312,6 +317,7 @@ fn tab_word(tab: Tab) -> String {
     Trace -> "trace"
     Notes -> "notes"
     Evolution -> "evolution"
+    Insights -> "insights"
   }
 }
 
@@ -324,6 +330,7 @@ fn tab_of(word: String) -> Result(Tab, Nil) {
     "trace" -> Ok(Trace)
     "notes" -> Ok(Notes)
     "evolution" -> Ok(Evolution)
+    "insights" -> Ok(Insights)
     _ -> Error(Nil)
   }
 }

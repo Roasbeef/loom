@@ -466,6 +466,11 @@
   loom-shell:state(tab-evolution) .pane:not(.pane-evolution){display:none;}
   loom-shell:not(:state(tab-evolution)) .pane-evolution{display:none;}
   loom-shell:state(tab-evolution) aside.panel > section.nudges{display:none;}
+  /* The Insights pane (web_view/view/insights_view, protocol-change/135): the panel's
+     eighth child, drawn first on the tab bar. It shows on its own tab and nowhere else. */
+  loom-shell:state(tab-insights) .pane:not(.pane-insights){display:none;}
+  loom-shell:not(:state(tab-insights)) .pane-insights{display:none;}
+  loom-shell:state(tab-insights) aside.panel > section.nudges{display:none;}
   section.pane{min-width:0;}
   .pane-changes,.pane-session,.pane-trace{font:13px/1.5 var(--font-sans);}
   .pane-empty{margin:0;color:var(--color-fg-quiet);}
@@ -1942,6 +1947,7 @@
   .proposal-settled{margin:4px 0 0 0;}
   .proposals-notice{margin:0 0 8px 0;color:var(--color-danger-text);}
   button.proposal-approve,button.proposal-reject{font-size:12px;}
+  .tab-badge.tab-badge-trial{background:transparent;color:var(--color-fg-quiet);border:1px solid var(--color-divider);margin-left:6px;font-weight:550;}
   .tab-badge.tab-badge-proposals{background:var(--color-signal);color:var(--color-on-signal);}
   /* The strand panel's Evolution tab (web_view/view/evolution,
      protocol-change/099), the panel's seventh child. Each candidate is a tinted
@@ -2567,6 +2573,15 @@
     li.settled-group{flex:0 0 auto;}
     ul.settled-chips{flex-direction:column;}
   }
+  /* On a phone the Insights tab is a sheet of its own: the panel takes the column's
+     whole height and the conversation is out of the way until the panel is closed or
+     another tab is chosen. The cards do not fit in the 30vh the other tabs get. */
+  @media (max-width:979px){
+    :host(:state(tab-insights)) .region-panel:not(.closed){flex:1 1 0;min-height:0;overflow-y:auto;overscroll-behavior:contain;}
+    :host(:state(tab-insights)) .shell-body:has(> .region-panel:not(.closed)) > .shell-centre{display:none;}
+    :host(:state(tab-insights)) .region-panel:not(.closed) .panel-body{flex:1 1 auto;}
+    loom-shell:state(tab-insights) aside.panel{max-height:none;padding:0;overflow:visible;}
+  }
   @media (max-width:640px){main.centre{padding:12px 12px 0;}li.chip{width:200px;} .line.user{padding:6px 10px;} .hint{display:none;}}
   /* The home and the admin page are lists, not a transcript, and keep a 16px
      gutter on a phone so a row's text stops short of the screen's edge. */
@@ -3079,6 +3094,14 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-other-name{font-weight:600;overflow-wrap:anywhere;}
   .insights-reason{color:var(--color-fg-quiet);font-size:12.5px;}
   .insights-detail{display:flex;flex-direction:column;gap:2px;}
+  /* The session page's Insights tab (protocol-change/135): the same cards in one column, with the panel's own padding, and the head's count and button on one line. */
+  .insights.insights-tab{gap:12px;padding:12px 14px;font-size:13px;}
+  .insights-tab .insights-session-head{gap:6px;}
+  .insights-tab-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:2px;}
+  .insights-tab-actions .insights-markall{margin-left:auto;}
+  .insights-since{color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}
+  .insights-empty{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border:1px solid var(--color-divider);border-radius:10px;background:color-mix(in srgb,var(--color-current) 5%,var(--color-bg-raised));}
+  .insights-empty p{margin:0;color:var(--color-fg-quiet);font:13px/1.5 var(--font-sans);}
   @media (max-width:640px){
     .insights{padding:12px 16px;}
     .insights-filter{display:none;}
