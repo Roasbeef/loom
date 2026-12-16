@@ -156,7 +156,7 @@ census the link sets to `Uncompiled`.
 | Extensions discovered in the workspace | not offered for a remote workspace (`client/serve.gleam:4491` (`There`)) | same | same as today |
 | Extensions' owner-bound calls | works | works (capability callbacks under `about_work`) | nothing |
 | Project hooks | works: `hookrunner` clears each command through the census broker (`clear_call` at `client/hookrunner.gleam:250`, wired by `hookrunner.Context` at `client/serve.gleam:342`) | refused: every hook run is `RunError.Refused`; still refused after the tunnel (protocol-change/117, "Hooks stay refused") | a later change, after 117's preconditions |
-| Goal checks | works (`client/serve.gleam:7263` (`goal_check_wiring`)) | carried by the tunnel (protocol-change/117; refused before it) | nothing |
+| Goal checks | works (`client/serve.gleam:7292` (`goal_check_wiring`)) | carried by the tunnel (protocol-change/117; refused before it) | nothing |
 | Changes tab (worktree diff) | works (`client/serve.gleam:4928` (`observe_worktree`)) | carried by the tunnel (protocol-change/117; refused before it, with the broker's refusal in the tab) | nothing |
 | Session Git baseline | works: probed once at the first open (`client/serve.gleam:4917` (`prepare`)) | carried by the tunnel for a new session (protocol-change/117); a session that stored `Unavailable` before it keeps that (`start` at `client/session_git.gleam:59`, `starting_revision` at `client/worktree_diff.gleam:298`) | nothing for a new session |
 | Peer view of the worktree (multiplayer) | works (`worktree_diff.peer_observation`) | carried by the tunnel (protocol-change/117; refused before it) | nothing |
@@ -297,7 +297,7 @@ release that changes `up`.
 
 The daemon reads `[executors.*]` and `[executor_link]` once at start and never
 rereads them (`client/daemon/main.gleam:296` (`untrusted`)); links start only
-there (`client/daemon/main.gleam:5267` (`start_untrusted`)). No daemon-wide
+there (`client/daemon/main.gleam:5286` (`start_untrusted`)). No daemon-wide
 configuration reload exists: `limits` validates its keys again on a catalogue
 reload and never rebinds (`client/daemon/limits.gleam:138` (`listen_address`)),
 and `gateway`'s reload is a session's model catalogue. What does exist is the
@@ -305,7 +305,7 @@ mechanism ledger mode uses for rows that change while the daemon runs, a
 `Roster` read at each use (`client/roster.gleam:51` (`reading`)), and the
 precedent of an owner-only control command that changes rows without a
 restart, `ledger.append`, whose owner check is in
-`ledger_command` (`client/daemon/server.gleam:4354`).
+`ledger_command` (`client/daemon/server.gleam:4398`).
 
 Three options:
 

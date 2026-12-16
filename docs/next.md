@@ -113,8 +113,9 @@ that style the rule.
    (ruled for the trial). Giving the clients a switch is the next product step,
    and loom-desktop's control lane must first carry a refusal's whole body, so a
    `conflict`'s recipient reaches the app.
-2. The source view; paged "Show all"; `insights.delete` and `insights.budget`;
-   the terminal's lock state for a queued prompt; the sample.
+2. `insights.source` and `insights.delete` are served by the daemon (a saved
+   session answers `not_resident` for both, per 135). Still open: the clients'
+   source view; paged "Show all"; `insights.budget`; the terminal's lock state for a queued prompt; the sample.
 3. The 135 verification tests not yet written (3, 4, 13, 16, 18, 23, 30, a
    door-level size test for 28 and the dialect matrix).
 4. A per-card mark-read tick and a hide-read toggle, which the owner asked about
