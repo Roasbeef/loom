@@ -468,7 +468,7 @@ fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
       changed(
         Model(..model, habit: shell_rule.HabitKnown),
         shell_rule.chosen(model.layout, tab),
-        tab_changed(model.layout.tab, tab),
+        effect.batch([save_tab(tab), tab_changed(model.layout.tab, tab)]),
       )
     SidebarChanged(presence:) -> #(
       Model(..model, sidebar: presence),
@@ -768,14 +768,20 @@ fn changed(
   )
 }
 
-/// Persists active tab and workspace layout configuration to local storage.
-fn save(workspace: Workspace, layout: Layout) -> Effect(Msg) {
+/// Persists the tab the reader chose. Only a press on a tab writes it: a column
+/// toggled or a panel a relay opened must not store whichever tab was showing,
+/// or the default of a new tab set (the `v2` key) would be defeated by a reader
+/// who never chose a tab.
+fn save_tab(tab: Tab) -> Effect(Msg) {
   use _ <- effect.from
   let _ =
-    ffi_dom.storage_write(
-      layout_rule.tab_key,
-      layout_rule.encode_tab(layout.tab),
-    )
+    ffi_dom.storage_write(layout_rule.tab_key, layout_rule.encode_tab(tab))
+  Nil
+}
+
+/// Persists the workspace layout configuration to local storage.
+fn save(workspace: Workspace, layout: Layout) -> Effect(Msg) {
+  use _ <- effect.from
 
   // Persist workspace layout when workspace is identified.
   case layout_rule.layout_key(workspace) {

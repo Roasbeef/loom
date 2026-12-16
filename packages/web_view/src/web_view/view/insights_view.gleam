@@ -1073,6 +1073,7 @@ fn tab_empty(
         ]),
       ]),
       other_detail(state, other),
+      empty_menu(other, control),
     ]),
     html.section([attribute.class("insights-empty")], [
       html.h3([], [html.text(rule.reason_words(other.reason))]),
@@ -1082,6 +1083,16 @@ fn tab_empty(
       offer_view(other, control),
     ]),
   ])
+}
+
+/// The menu of a session with no card. A session that is off or not read yet has
+/// nothing to turn off, and its offer says how to turn it on; any other reason
+/// is a session that is on, so the menu lets the owner turn it off.
+fn empty_menu(other: rule.Other, control: Control) -> Element(Message) {
+  case other.reason {
+    rule.InsightsOff | rule.NotReadYet -> element.none()
+    _ -> menu_view(control)
+  }
 }
 
 /// The header's menu: "Turn off for this session", for the owner's tab. It is a

@@ -198,3 +198,24 @@ pub fn a_pane_that_is_not_the_owners_ignores_every_switch_press_test() {
   assert next.control == insights.Unowned
   assert actions == []
 }
+
+// A session that is on but shows no card still has the header's menu, so the
+// owner who has just turned it on can turn it off; an off session has none,
+// because it offers turning on.
+pub fn an_empty_session_that_is_on_can_be_turned_off_test() {
+  let rewound =
+    drawn(
+      [],
+      [
+        j.row_json("s-1", "current", [], [
+          #("mark", json.Null),
+          #("mark_reset", j.s("rewind")),
+        ]),
+      ],
+      insights.Resting,
+    )
+  assert string.contains(rewound, "Turn off for this session")
+
+  assert !string.contains(off(insights.Resting), "Turn off for this session")
+  assert string.contains(off(insights.Resting), "Turn on insights")
+}
