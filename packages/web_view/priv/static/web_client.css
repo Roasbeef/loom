@@ -48,7 +48,7 @@
    input aacc8a8342bf81b861f0d2b1f520bc79df7a378a56a9e1af60424c4bc76e2a27  packages/web_client/src/web_client/reveal.gleam
    input 818924b5cc4fa8718f2e51bf0a69ea7548f91cf9a366d14c7a1eb9276b6dc6e8  packages/web_client/src/web_client/saved.gleam
    input 1cd181010669e2dfe37b7c51c9df331cbacfd889f5484766bb3fadcde4853344  packages/web_client/src/web_client/saved_rule.gleam
-   input 6563e65cc7ec24a82bd14f0a1bee84b38efacce107a066ff980a7f6d849f1421  packages/web_client/src/web_client/shell.gleam
+   input 3b703361f5f44d1158e72bef44f5e2ead083dfe4b8397d631f27852edffd951b  packages/web_client/src/web_client/shell.gleam
    input 361788a1d344b8de4c29247ac378cfbe0b0ead186e69bb8f35054f30077138fa  packages/web_client/src/web_client/shell_rule.gleam
    input b2e3b58f4885a4ab8b0ccf6474b5a29fc714eaab7eb85b0de39eb62746cc349b  packages/web_client/src/web_client/switch.gleam
    input 30a2c1d2aa353323c622bf2f9e14e07c86ce786b22e8beb711b43549b3748f72  packages/web_client/src/web_client/switch_rule.gleam
@@ -158,7 +158,7 @@
    input 2de9cdcbaaf498b004b9727922f10a99435b94076ef4a4ade0cf299ef42f4e30  packages/web_view/src/web_view/view/home_table.gleam
    input 3b72995022cb6a85d74f9112b8e4eb0f559313840432f57edba2ca9a021b49d9  packages/web_view/src/web_view/view/inbox.gleam
    input 2f64aa28cc0bd18aa3304c420194446a69aa8c43bb55129acc8d55a33338357b  packages/web_view/src/web_view/view/inbox_parts.gleam
-   input fd1e3592a420a4ab26db2d5017026f610b90f2adb0005dd25046ae813a5d00f6  packages/web_view/src/web_view/view/insights_view.gleam
+   input 7daa9459d768ed79b2b4343ad13f7a9416445af1625dca0489769e24604e3e2f  packages/web_view/src/web_view/view/insights_view.gleam
    input 58283a5a24d10264fb0d34573b07d0cf45929a512b618bd2b67a88cbc5702dc6  packages/web_view/src/web_view/view/lane.gleam
    input 069cbabdd8b5fe2f67061958ed478cf085433ed1eba0954983e238afaebb1f7b  packages/web_view/src/web_view/view/lifted.gleam
    input 4b10e4c21bd96b0ce9bee6f689c1d76303db6c4485ff6592c56401b6219f16ab  packages/web_view/src/web_view/view/live.gleam
