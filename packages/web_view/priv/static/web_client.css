@@ -79,7 +79,7 @@
    input 279aa19a31ed9e52c05da21f1365aac3076c6dcab075323fba44820c3de4fdaf  packages/web_view/src/web_view/folder_browse.gleam
    input 02bac196bc5131f605c53afb879ecd9f035ae12cb6835944f94f684198ac8759  packages/web_view/src/web_view/get_started.gleam
    input 777f62e6196e124c729e6beeb69f725ff04bc2857d635b9d6ba7bf4687563636  packages/web_view/src/web_view/grants.gleam
-   input c60166ea026ce8b716bbd767822143d25669eda842330dc215a32b7682274d13  packages/web_view/src/web_view/home.gleam
+   input 8011c006281dd3f82e7bb3308f54b5d5e76ecdee807d51f33b115f8bc1317987  packages/web_view/src/web_view/home.gleam
    input 4d9b80a99c6bfbc7b8dd091cf90a6b1dbb4d14c6ce2ab9681f9c67214a085301  packages/web_view/src/web_view/image.gleam
    input 203539cd9d172823f5d42117ab6bccccfc88be4c712f2b52f52f243e4a5271b4  packages/web_view/src/web_view/inbox_rule.gleam
    input 0d414e31e84c150b333a0ad955e265fb767617eb930728a56346afe704554bdb  packages/web_view/src/web_view/insights_feed.gleam
@@ -156,7 +156,7 @@
    input 93292d1df6ea6310f52b00526112d13a44cf3410b0f2728d29e742584cbf612a  packages/web_view/src/web_view/view/heading.gleam
    input d566b39a83f688afa62c4501f75a687f9f41416941c5eab5eb3549930da082f0  packages/web_view/src/web_view/view/home_bar.gleam
    input 2de9cdcbaaf498b004b9727922f10a99435b94076ef4a4ade0cf299ef42f4e30  packages/web_view/src/web_view/view/home_table.gleam
-   input fd745167dc3d908843f671408865980a2fe5e0b97ee2e4ebeb804396183775fe  packages/web_view/src/web_view/view/inbox.gleam
+   input 95dbf88ac161fba8ea9b588f6def8baa1bd2fd7078d5e404513906643966985a  packages/web_view/src/web_view/view/inbox.gleam
    input 2f64aa28cc0bd18aa3304c420194446a69aa8c43bb55129acc8d55a33338357b  packages/web_view/src/web_view/view/inbox_parts.gleam
    input cd6d043a14946f7f525c5c0e3b57a1e0a02da71b949ece7f97c23fc51060e9d0  packages/web_view/src/web_view/view/insights_view.gleam
    input 58283a5a24d10264fb0d34573b07d0cf45929a512b618bd2b67a88cbc5702dc6  packages/web_view/src/web_view/view/lane.gleam
