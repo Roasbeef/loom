@@ -84,7 +84,7 @@
    input 203539cd9d172823f5d42117ab6bccccfc88be4c712f2b52f52f243e4a5271b4  packages/web_view/src/web_view/inbox_rule.gleam
    input 0d414e31e84c150b333a0ad955e265fb767617eb930728a56346afe704554bdb  packages/web_view/src/web_view/insights_feed.gleam
    input 8913424b8d391ff96457704f8a0304baaeb266fe29da48aa1c9848914704760d  packages/web_view/src/web_view/insights_host.gleam
-   input ab4ef901b83584a13b7e8c921d369447b0f9b58490e5e061387b8fadd906cfb5  packages/web_view/src/web_view/insights_pane.gleam
+   input 0a86cd8b438a5e19c9ce415b7d42c9bb3848509e975f857c508952d57762c056  packages/web_view/src/web_view/insights_pane.gleam
    input cd8f111c8b9ba566cd23c4e9c1d79586096ac971aa16c58c59d97b51d270fb27  packages/web_view/src/web_view/insights_rule.gleam
    input cc4574be3f7777bc3a1663aebe0aec8b0eb699e6b4eccf33d7dbc2a564e6d43b  packages/web_view/src/web_view/invites.gleam
    input aa80277bc8213837b2b7ab022fe9e731d1218da1c9a5bc02a4ab3b58b1598a7d  packages/web_view/src/web_view/item_pane.gleam
@@ -158,7 +158,7 @@
    input 2de9cdcbaaf498b004b9727922f10a99435b94076ef4a4ade0cf299ef42f4e30  packages/web_view/src/web_view/view/home_table.gleam
    input 95dbf88ac161fba8ea9b588f6def8baa1bd2fd7078d5e404513906643966985a  packages/web_view/src/web_view/view/inbox.gleam
    input 2f64aa28cc0bd18aa3304c420194446a69aa8c43bb55129acc8d55a33338357b  packages/web_view/src/web_view/view/inbox_parts.gleam
-   input a4cc9ed0429193d9a5b13097f431c7de9f4e7fd191d1de85ed3c34b8a8a791b8  packages/web_view/src/web_view/view/insights_view.gleam
+   input 98a3389d2ba10ee5a1ec6222838422001413de1fe9df305f483e3d9a47a7b577  packages/web_view/src/web_view/view/insights_view.gleam
    input 58283a5a24d10264fb0d34573b07d0cf45929a512b618bd2b67a88cbc5702dc6  packages/web_view/src/web_view/view/lane.gleam
    input 069cbabdd8b5fe2f67061958ed478cf085433ed1eba0954983e238afaebb1f7b  packages/web_view/src/web_view/view/lifted.gleam
    input 4b10e4c21bd96b0ce9bee6f689c1d76303db6c4485ff6592c56401b6219f16ab  packages/web_view/src/web_view/view/live.gleam
