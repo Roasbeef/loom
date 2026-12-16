@@ -40,6 +40,7 @@ fn local(asked: Subject(Asked)) -> insights_pane.Local {
   insights_pane.Local(
     reads: insights_pane.Insights(
       read: fn(deliver) { deliver(fixture.context()) },
+      inbox: fn(_) { Nil },
       source: fn(_, _) { Nil },
       mark: fn(_, _) { Nil },
       caught_up: fn(marks, deliver) {
