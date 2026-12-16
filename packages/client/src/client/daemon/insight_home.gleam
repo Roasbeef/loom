@@ -568,7 +568,8 @@ fn erased(
 
 /// What the tab says when `insights.delete` is refused, for each refusal code
 /// of 135. Each is fixed text. A `busy` or `conflict` stored nothing, and an
-/// `unavailable` removed the cells already, so pressing again finishes it.
+/// `unavailable` may have removed the cells already or nothing at all, so
+/// pressing again makes sure.
 ///
 /// ## Examples
 ///
@@ -583,11 +584,10 @@ pub fn delete_words(code: String) -> String {
     "conflict" ->
       "The session moved or changed while the insights were being deleted, so nothing was deleted. Try again."
     "unavailable" ->
-      "The insights were removed, but the saved copy could not be replaced. Press delete again to finish."
+      "The deletion may not have finished. Delete again to make sure."
     "not_resident" -> "Open the session first, then delete its insights."
     "forbidden" -> "Only the owner can delete insights."
     "not_found" -> "This session is not held here, so nothing was deleted."
-    "stale_epoch" -> "This page is out of date. Reload it and try again."
     _ -> "Insights could not be deleted."
   }
 }

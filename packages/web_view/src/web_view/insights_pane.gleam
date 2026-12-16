@@ -107,7 +107,8 @@ pub type Pane {
     /// The source records read for opened cards.
     sources: Dict(rule.CardKey, Sources),
     /// The cards whose records were asked for, so a card that stays open asks
-    /// once. A read that failed is not asked again until the page is opened anew.
+    /// once. A card whose read was refused leaves it when it closes, so opening
+    /// it again asks again. A reply is applied only for a card in it.
     asked: Set(rule.CardKey),
     /// The tab's switch: `Unowned` until the page is told it holds the capability.
     control: insights.Control,
@@ -442,16 +443,25 @@ pub fn sourced(
   key: rule.CardKey,
   read: Result(Sources, String),
 ) -> Pane {
-  case read {
-    Error(words) ->
-      Pane(
-        ..pane,
-        state: insights.State(
-          ..pane.state,
-          refused: dict.insert(pane.state.refused, key, words),
-        ),
-      )
-    Ok(sources) ->
+  // A reply for a card nobody asked about, or one that was forgotten, is stale.
+  case read, set.contains(pane.asked, key) {
+    _, False -> pane
+    Error(words), True ->
+      case pane.state.open_card == Some(key) {
+        True ->
+          Pane(
+            ..pane,
+            state: insights.State(
+              ..pane.state,
+              refused: dict.insert(pane.state.refused, key, words),
+            ),
+          )
+
+        // A card that closed before its refusal arrived has nothing to say it
+        // on, so it is simply asked again when it opens.
+        False -> Pane(..pane, asked: set.delete(pane.asked, key))
+      }
+    Ok(sources), True ->
       Pane(
         ..pane,
         sources: dict.insert(
@@ -664,11 +674,13 @@ pub fn switched(pane: Pane, answer: Switched) -> #(Pane, List(Action)) {
   }
 }
 
-/// The pane after its insights were deleted: no card is open, and no record that
-/// was read for a card is kept, because the cards they belonged to are gone.
+/// The pane after its insights were deleted: no card is open, and no record,
+/// head or row that was read is kept, because the cards they belonged to are
+/// gone and a follow-up read that is refused must not draw them again.
 fn forgotten(pane: Pane) -> Pane {
   Pane(
     ..pane,
+    context: rule.Context(..pane.context, heads: [], rows: [], failed: []),
     sources: dict.new(),
     asked: set.new(),
     state: insights.State(..pane.state, open_card: None, refused: dict.new()),

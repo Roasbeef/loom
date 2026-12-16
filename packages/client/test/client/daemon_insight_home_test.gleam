@@ -560,7 +560,7 @@ pub fn each_deletion_refusal_is_said_in_its_own_words_test() {
     ),
     #(
       "unavailable",
-      "The insights were removed, but the saved copy could not be replaced. Press delete again to finish.",
+      "The deletion may not have finished. Delete again to make sure.",
     ),
     #("not_resident", "Open the session first, then delete its insights."),
     #("forbidden", "Only the owner can delete insights."),
@@ -574,4 +574,23 @@ pub fn each_deletion_refusal_is_said_in_its_own_words_test() {
       == insights_pane.Declined(row.1)
     assert insight_home.delete_words(row.0) == row.1
   })
+}
+
+// A page that no longer stands sends no deletion, and says so.
+pub fn a_page_that_no_longer_stands_sends_no_deletion_test() {
+  let sessions = process.new_subject()
+  let ended = insight_home.Page(..page([]), standing: fn() { Error(Nil) })
+  let answers = process.new_subject()
+  let switch =
+    insight_home.switcher(
+      erasing(sessions, Ok(json.Null)),
+      ended,
+      "A",
+      fn(work) { work() },
+    )
+  switch(insights_pane.Delete, fn(answer) { process.send(answers, answer) })
+
+  assert process.receive(answers, 0)
+    == Ok(insights_pane.Declined("This page can no longer switch insights."))
+  assert process.receive(sessions, 0) == Error(Nil)
 }

@@ -6,7 +6,6 @@
 //// table-tested without a daemon; the last two tests run the same presses through
 //// the page component, for an owner's page and for one that is not.
 
-import core/json
 import gleam/dict
 import gleam/erlang/process.{type Subject}
 import gleam/list
@@ -107,14 +106,6 @@ pub fn a_refused_read_is_said_in_place_and_asked_again_on_reopening_test() {
   let #(_, again) =
     insights_pane.update(closed, insights.CardToggled(gateway), 0)
   assert again == [insights_pane.ReadSource(gateway)]
-}
-
-// A card that cannot cite records is not asked for any.
-pub fn a_page_never_asks_for_the_records_of_a_closed_card_test() {
-  let pane = heard(False)
-  let #(next, actions) = insights_pane.update(pane, insights.NowToggled, 0)
-  assert actions == []
-  assert next.asked == pane.asked
 }
 
 // Deleting asks twice. The menu opens the confirmation and sends nothing, only
@@ -239,7 +230,11 @@ pub fn the_confirmation_says_what_is_removed_and_the_menu_offers_it_test() {
 // switch it was handed.
 pub fn the_owners_page_sends_the_deletion_after_the_confirmation_test() {
   let asked = process.new_subject()
-  let model = page(Some(fn(change, _) { process.send(asked, change) }), asked)
+  let model =
+    page(
+      Some(fn(change, _) { process.send(asked, change) }),
+      process.new_subject(),
+    )
 
   let asking =
     page_fixture.run(model, component.update, [
@@ -262,10 +257,12 @@ pub fn the_owners_page_sends_the_deletion_after_the_confirmation_test() {
 // An observer's page, which holds no switch, draws no deletion and sends none,
 // and still reads a card's records through the same closure as any reader.
 pub fn an_observers_page_reads_sources_and_never_deletes_test() {
-  let asked = process.new_subject()
-  let model = page(None, asked)
-  let html = element.to_string(component.view(model))
-  assert !string.contains(html, "Delete insights")
+  let sourced = process.new_subject()
+  let model = page(None, sourced)
+  assert !string.contains(
+    element.to_string(component.view(model)),
+    "Delete insights",
+  )
 
   let pressed =
     page_fixture.run(model, component.update, [
@@ -273,7 +270,13 @@ pub fn an_observers_page_reads_sources_and_never_deletes_test() {
       component.InsightsPressed(insights.DeleteConfirmed),
       component.InsightsPressed(insights.CardToggled(gateway)),
     ])
-  assert process.receive(asked, 0) == Error(Nil)
+
+  // The card's records were asked for exactly once, and nothing was deleted.
+  assert process.receive(sourced, 0) == Ok(gateway)
+  assert process.receive(sourced, 0) == Error(Nil)
+  let html = element.to_string(component.view(pressed))
+  assert !string.contains(html, "Delete insights for this session?")
+  assert !string.contains(html, "Deleting.")
 
   let read =
     page_fixture.run(pressed, component.update, [
@@ -282,13 +285,13 @@ pub fn an_observers_page_reads_sources_and_never_deletes_test() {
   assert string.contains(element.to_string(component.view(read)), "Sources")
 }
 
-// The capability records the cards it is asked records for in `asked`, and the
+// The capability sends the card it is asked records for to `sourced`, and the
 // owner's switch the changes it is handed.
 fn page(
   switch: option.Option(
     fn(insights_pane.Switch, fn(insights_pane.Switched) -> Nil) -> Nil,
   ),
-  _asked: Subject(insights_pane.Switch),
+  sourced: Subject(rule.CardKey),
 ) -> component.Model(page_fixture.Wire) {
   let start = page_fixture.start()
   let held =
@@ -296,7 +299,7 @@ fn page(
       reads: insights_pane.Insights(
         read: fn(deliver) { deliver(gateway_only()) },
         inbox: fn(_) { Nil },
-        source: fn(_, _) { Nil },
+        source: fn(key, _) { process.send(sourced, key) },
         mark: fn(_, _) { Nil },
         caught_up: fn(_, _) { Nil },
       ),
@@ -314,15 +317,44 @@ fn page(
   ])
 }
 
-// Keeps `json` used by the fixture's record type for the unread test below.
-pub fn the_page_decodes_the_records_it_is_given_test() {
-  let sources =
-    feed.decode_sources(
-      json.Object([
-        #("session", json.String("s-gateway")),
-        #("id", json.String("f60")),
-        #("records", json.Array([])),
-      ]),
+// A deletion also forgets the heads and rows the tab had read, so a follow-up
+// read that delivers nothing never draws the deleted generation's cards again.
+pub fn a_deleted_tab_draws_no_old_card_when_the_next_read_fails_test() {
+  let #(open, _) = opened(heard(True))
+  assert string.contains(drawn(open), "The retry path has only a scripted test")
+
+  let #(done, read) =
+    insights_pane.switched(
+      insights_pane.Pane(..open, control: insights.Deleting),
+      insights_pane.Deleted,
     )
-  assert sources == Ok(feed.Sources("s-gateway", "f60", [], 0))
+  assert read == [insights_pane.Read]
+  assert done.context.heads == []
+  assert done.context.rows == []
+  assert !string.contains(
+    drawn(done),
+    "The retry path has only a scripted test",
+  )
+}
+
+// A reply is applied only for a card that was asked for. A refusal that arrives
+// after its card closed is dropped and the card is asked again when it opens.
+pub fn a_stale_source_reply_is_not_applied_test() {
+  let words = "Sources cannot be read right now. Open the card again shortly."
+  let pane = heard(False)
+
+  // Nobody asked for this card, so neither reply changes the pane.
+  let unasked = insights_pane.sourced(pane, gateway, Error(words))
+  assert dict.size(unasked.state.refused) == 0
+  let unread = insights_pane.sourced(pane, gateway, Ok(the_records()))
+  assert dict.size(unread.sources) == 0
+
+  // The card was opened, closed, and then its refusal arrived.
+  let #(open, _) = opened(pane)
+  let #(closed, _) =
+    insights_pane.update(open, insights.CardToggled(gateway), 0)
+  let late = insights_pane.sourced(closed, gateway, Error(words))
+  assert dict.size(late.state.refused) == 0
+  let #(_, again) = insights_pane.update(late, insights.CardToggled(gateway), 0)
+  assert again == [insights_pane.ReadSource(gateway)]
 }

@@ -6151,11 +6151,12 @@ the owner's page gains a request that writes and every page gains one that reads
 
 - **Sources.** `Insights.source` reads `insights.source` through the door, for
   every role that holds the session, and takes one read of the credential's
-  allowance as the heads and cards do. The pane asks once for each time a card is
-  opened, never from a redraw. A refusal is delivered as words (`not_resident`:
+  allowance as the heads and cards do. The pane asks once per card, and again on
+  reopening only after a refusal, never from a redraw. A refusal is delivered as words (`not_resident`:
   "This session is not running, so its sources cannot be read.") and the card
   says them in place of its records until it closes; closing it forgets the
-  refusal, so opening it again asks again.
+  refusal, so opening it again asks again. A reply is applied only for a card
+  that was asked for.
 - **Deletion.** The owner's menu offers "Delete insights…", which opens a
   confirmation saying that the cards, the saved copy and every reader's marks are
   removed and the transcript is not. Only its button sends `insights.delete`,
@@ -6176,7 +6177,8 @@ confirmation, and the daemon checks the owner again.
 ### What it costs
 
 An opened card spends one read of the allowance, so a reader who opens many
-cards in a few seconds is told to try again shortly. The owner's page gains
+cards in a few seconds is told to try again shortly. Home's Agent feed shares
+the closures, so a card opened there reads sources through the same allowance. The owner's page gains
 `insights.delete`, a mutation, through the door's existing checks.
 
 ### Verification

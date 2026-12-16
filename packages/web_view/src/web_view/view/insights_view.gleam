@@ -1256,8 +1256,8 @@ fn offer_view(other: rule.Other, control: Control) -> Element(Message) {
     True, Resting -> offer_button("Turn on insights for this session")
     True, Reading | True, Turning | True, Deleting ->
       html.p([attribute.class("insights-note")], [html.text("Working.")])
-    True, Confirming | True, DeleteStopped(_) ->
-      offer_button("Turn on insights for this session")
+    // The deletion's own controls are drawn, and a turn-on would do nothing.
+    True, Confirming | True, DeleteStopped(_) -> element.none()
     True, Approving(words:, ask:, ..) -> approval_view(words, ask)
     True, Stopped(words:) ->
       html.div([attribute.class("insights-offer")], [
