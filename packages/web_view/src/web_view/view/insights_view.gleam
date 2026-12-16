@@ -1585,7 +1585,7 @@ type Part {
 /// A dot is never at the end of a line, because a dot comes before its part. A
 /// part breaks inside only when it alone is too wide for a line. The dots are
 /// hidden from a screen reader.
-fn parts_view(parts: List(Part)) -> Element(Message) {
+fn parts_view(parts: List(Part)) -> Element(message) {
   html.div([attribute.class("insights-meta")], [
     html.div(
       [attribute.class("insights-parts")],
@@ -1664,7 +1664,7 @@ fn marker_class(run: rule.Run) -> Attribute(Message) {
 
 /// The number of new cards, or what says there is none to give. A session that
 /// is off or not read and has no cards shows neither: only its reason.
-fn count_view(session: rule.Session) -> Element(Message) {
+fn count_view(session: rule.Session) -> Element(message) {
   case session.facts.cards, session.facts.status {
     rule.NoCards, insights_feed.Off | rule.NoCards, insights_feed.NotRead ->
       element.none()
@@ -2032,7 +2032,7 @@ fn card_meta(
   row: Row,
   key: rule.CardKey,
   one: Card,
-) -> Element(Message) {
+) -> Element(message) {
   let mark = mark_of(state, key, one.mark)
 
   html.span(
@@ -2098,7 +2098,7 @@ fn mark_words(mark: LineMark) -> String {
 /// The card's words, then its quote and who wrote it. A card that may be waiting
 /// on the reader draws only its quote, never the model's text. Each is a block
 /// inside the head's button, so the button's name holds them.
-fn card_body(one: Card) -> List(Element(Message)) {
+fn card_body(one: Card) -> List(Element(message)) {
   // A waiting card has no words of its own to draw, only its quote.
   let words = case rule.is_waiting(one) {
     True -> []
@@ -2117,7 +2117,7 @@ fn card_body(one: Card) -> List(Element(Message)) {
 }
 
 /// The note that says a text or a quote was cut short, when it was.
-fn cut_note(one: Card, which: insights_feed.Cut) -> List(Element(Message)) {
+fn cut_note(one: Card, which: insights_feed.Cut) -> List(Element(message)) {
   case list.contains(one.clipped, which) {
     True ->
       list.map(rule.clip_words([which]), fn(words) {
@@ -2129,7 +2129,7 @@ fn cut_note(one: Card, which: insights_feed.Cut) -> List(Element(Message)) {
 
 /// The quote of a fact, claim, answer or quote card, with who wrote it, and a
 /// note when the quote was cut short.
-fn quote_view(one: Card) -> List(Element(Message)) {
+fn quote_view(one: Card) -> List(Element(message)) {
   // Only a fact, a claim, an answer or a quote carries words of a person or a
   // record worth quoting.
   let quoted = case one.source {
@@ -2423,4 +2423,130 @@ fn empty(plan: rule.Plan) -> Element(Message) {
       ])
     _, _ -> element.none()
   }
+}
+
+// --- one session's insights in an inbox thread -----------------------------
+
+/// A session's insights as the inbox's reading pane draws them
+/// (docs/design-notes/session-insights.md, section 9.3): how fresh they are and
+/// how many cards are new, then the groups of the layout, "Where it stands"
+/// first, with the new cards and the open problems and without the fold of
+/// older cards. The cards use the feed's own markup, so the words, the quotes
+/// and the untrusted text are the feed's.
+///
+/// The cards are not controls. A card here has no handler, so the pane adds
+/// nothing the socket must admit; opening a card, its sources and its marks
+/// stay on the Agent feed. It draws nothing for a session whose plan has no
+/// row, or whose row has no group to show, so a thread without insights is
+/// unchanged.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_view.thread(rule.plan(context), "s1", 0) == None for a context
+/// // that holds no row of "s1".
+/// ```
+pub fn thread(
+  plan: rule.Plan,
+  session: String,
+  clock: Int,
+) -> Option(Element(message)) {
+  let found = list.find(plan.cards, fn(each) { each.known.session == session })
+
+  // Only a session whose row arrived and has something to show draws.
+  case found {
+    Ok(rule.Session(reading: rule.Cards(row), facts:, ..) as each) ->
+      case rule.layout(row).blocks {
+        [] -> None
+        blocks -> Some(thread_section(each, facts, row, blocks, clock))
+      }
+    Ok(_) | Error(Nil) -> None
+  }
+}
+
+/// The count of new cards a session's row in Updates says, or nothing. A count
+/// that is zero, unknown or absent says nothing, so the row never shows a
+/// number the page cannot stand behind. It is never added to a need.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_view.new_cards(rule.plan(context), "s1") == None for no row.
+/// ```
+pub fn new_cards(plan: rule.Plan, session: String) -> Option(Int) {
+  let found = list.find(plan.cards, fn(each) { each.known.session == session })
+
+  // Only a count above zero is a number the row can say.
+  case found {
+    Ok(each) ->
+      case each.facts.count {
+        rule.NewCards(count) if count > 0 -> Some(count)
+        rule.NewCards(_) | rule.Unmarked | rule.Uncounted -> None
+      }
+    Error(Nil) -> None
+  }
+}
+
+/// The thread's section: the head line and the groups.
+fn thread_section(
+  session: rule.Session,
+  facts: rule.Facts,
+  row: Row,
+  blocks: List(rule.Block),
+  clock: Int,
+) -> Element(message) {
+  let state = start(NowOff, clock)
+
+  html.div([attribute.class("insights-thread")], [
+    html.div([attribute.class("insights-session-title")], [
+      count_view(session),
+      parts_view(coverage(state, facts)),
+    ]),
+    keyed.div(
+      [attribute.class("insights-row")],
+      list.map2(rule.group_keys(blocks), blocks, fn(word, block) {
+        #("group/" <> word, thread_block(state, row, session, block))
+      }),
+    ),
+  ])
+}
+
+/// One group of the thread: its title and its cards, each drawn closed.
+fn thread_block(
+  state: State,
+  row: Row,
+  session: rule.Session,
+  block: rule.Block,
+) -> Element(message) {
+  html.section([attribute.class("insights-group")], [
+    html.h3([], [html.text(block.title)]),
+    keyed.ul(
+      [attribute.class("insights-cards")],
+      list.map(block.cards, fn(one) {
+        let key = rule.CardKey(session.known.session, one.id)
+
+        #(
+          "card/" <> one.id,
+          html.li([], [
+            html.article([attribute.class("insights-card")], [
+              html.div(
+                [attribute.class("insights-card-head")],
+                list.flatten([
+                  [card_meta(state, row, key, one)],
+                  card_body(one),
+                ]),
+              ),
+            ]),
+          ]),
+        )
+      }),
+    ),
+    case block.left {
+      Some(left) ->
+        html.p([attribute.class("insights-note")], [
+          html.text(rule.left_words(left)),
+        ])
+      None -> element.none()
+    },
+  ])
 }

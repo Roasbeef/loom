@@ -66,6 +66,7 @@ fn capability(asked: Subject(Asked)) -> insights_pane.Insights {
       process.send(asked, Read)
       deliver(fixture.context())
     },
+    inbox: fn(_) { Nil },
     source: fn(key, _) { process.send(asked, Source(key)) },
     mark: fn(change, _) { process.send(asked, Mark(change)) },
     caught_up: fn(marks, deliver) {

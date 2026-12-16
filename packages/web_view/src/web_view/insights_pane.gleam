@@ -62,6 +62,11 @@ pub type Insights {
     /// Reads the heads, the rows and what needs the reader, and delivers them as
     /// the context the page is planned from.
     read: fn(fn(rule.Context) -> Nil) -> Nil,
+    /// Reads the same data for the inbox's threads and Updates rows, which keep
+    /// their own state apart from the page's. It is its own closure so that the
+    /// page's reads stay the page's: one that records the page's reads never
+    /// sees the inbox's.
+    inbox: fn(fn(rule.Context) -> Nil) -> Nil,
     /// Reads the records one card cites. `Error` is a read that failed.
     source: fn(rule.CardKey, fn(Result(Sources, Nil)) -> Nil) -> Nil,
     /// Stores one card's mark, or clears it, and delivers the daemon's reply.
@@ -274,7 +279,14 @@ pub fn heard(
 /// session with no head is not read, so the fresh read neither asks for its
 /// cards nor lists it as failed; its old row must come back with its old head,
 /// or the page would wait for cards that nobody is reading.
-fn kept(previous: rule.Context, fresh: rule.Context) -> rule.Context {
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_pane.kept(old, fresh) keeps the old row of a session the fresh
+/// // read did not deliver.
+/// ```
+pub fn kept(previous: rule.Context, fresh: rule.Context) -> rule.Context {
   let listed = list.map(fresh.sessions, fn(known) { known.session })
   let headed = list.map(fresh.heads, fn(head) { head.session })
   let rowed = list.map(fresh.rows, fn(row) { row.session })

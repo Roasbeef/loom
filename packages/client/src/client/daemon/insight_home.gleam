@@ -117,15 +117,19 @@ pub fn capability(
   page: Page,
   spawn: fn(fn() -> Nil) -> Nil,
 ) -> insights_pane.Insights {
+  // The page and the inbox ask for the same load, each through its own closure.
+  let reading = fn(deliver) {
+    spawn(fn() {
+      case load(daemon, page) {
+        Ok(context) -> deliver(context)
+        Error(Nil) -> Nil
+      }
+    })
+  }
+
   insights_pane.Insights(
-    read: fn(deliver) {
-      spawn(fn() {
-        case load(daemon, page) {
-          Ok(context) -> deliver(context)
-          Error(Nil) -> Nil
-        }
-      })
-    },
+    read: reading,
+    inbox: reading,
     source: fn(_, deliver) { spawn(fn() { deliver(Error(Nil)) }) },
     mark: fn(change, deliver) {
       spawn(fn() { deliver(save(daemon, page, change)) })
