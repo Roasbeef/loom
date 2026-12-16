@@ -178,6 +178,13 @@ pub type Offer(message) {
     /// A session's timeline section, or nothing when none was read
     /// (`web_view/view/timeline_view`).
     timelines: fn(String) -> Element(message),
+    /// A session's insights section, "Where it stands" and its new cards, or
+    /// nothing when the page holds none (`view/insights_view.thread`). It is
+    /// drawn above the timeline and has no handler.
+    insights: fn(String) -> Element(message),
+    /// How many new insight cards a session has, for its Updates row, or
+    /// nothing. It is not a need and joins no count of needs.
+    fresh: fn(String) -> Option(Int),
     /// Whether the reading pane shows the "Watch all" board.
     watch: Watch,
     /// What the "Watch all" control sends: show the board, or go back to a thread.
@@ -488,6 +495,7 @@ fn card(thread: Thread, offer: Offer(message)) -> Element(message) {
     age: option.then(dated, fn(each) { each.age }),
     brief: offer.briefs(thread.id),
     machine: offer.machine_of(thread.id),
+    fresh: offer.fresh(thread.id),
     reading: parts.reading(offer.opened, thread.id),
     density: case set.contains(offer.expanded, thread.id) {
       True -> update_card.Expanded
@@ -770,6 +778,7 @@ fn reading(
           Some(_) -> element.none()
           None -> coordinator(kind, brief)
         },
+        offer.insights(thread.id),
         offer.timelines(thread.id),
         reviewed(thread, offer),
       ],

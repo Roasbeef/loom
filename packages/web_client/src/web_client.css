@@ -3090,3 +3090,13 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   @media (prefers-reduced-motion:no-preference){
     .insights button{transition:border-color .12s ease;}
   }
+  /* --- The inbox thread's insights (docs/design-notes/session-insights.md 9.3) ---
+     The thread draws the feed's own card markup, but its cards are not controls:
+     no arrow, no pointer, and the section is a tinted block with a hairline
+     border like the feed's session card. Nothing above this line is changed. */
+  .insights-thread{display:flex;flex-direction:column;min-width:0;overflow:hidden;border:1px solid var(--color-divider);border-radius:10px;background:color-mix(in srgb,var(--color-current) 5%,var(--color-bg-raised));}
+  .insights-thread>.insights-session-title{flex-wrap:wrap;justify-content:space-between;gap:4px 12px;padding:10px 14px;border-bottom:1px solid var(--color-divider);}
+  .insights-thread{color:var(--color-fg);font:14px/1.5 var(--font-sans);}
+  .insights-thread h3{margin:0;font:650 12.5px/1.4 var(--font-sans);color:var(--color-fg-quiet);}
+  .insights-thread .insights-card-head{cursor:default;}
+  .insights-thread .insights-arrow{display:none;}

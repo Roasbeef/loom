@@ -66,6 +66,10 @@ pub type Card(message) {
     reading: parts.Reading,
     /// How much of the card is drawn.
     density: Density,
+    /// How many insight cards of the session are new, from its insights
+    /// (`view/insights_view.new_cards`), or nothing when the page holds none or
+    /// the count is zero or unknown. It is a note on the row and never a need.
+    fresh: Option(Int),
     /// What a press on the card's head sends: show the session's thread.
     pick: message,
     /// What "Watch live" sends: open the session's page.
@@ -81,7 +85,7 @@ pub type Card(message) {
 /// ## Examples
 ///
 /// ```gleam
-/// // update_card.view(Card(thread:, state: None, age: None, brief: None, machine: None, reading: parts.Unread, density: update_card.Collapsed, pick:, open:, toggle:))
+/// // update_card.view(Card(thread:, state: None, age: None, brief: None, machine: None, fresh: None, reading: parts.Unread, density: update_card.Collapsed, pick:, open:, toggle:))
 /// ```
 pub fn view(card: Card(message)) -> Element(message) {
   let thread = card.thread
@@ -136,6 +140,13 @@ fn head(card: Card(message)) -> Element(message) {
       case card.age {
         Some(parts.Age(words:, ..)) ->
           html.span([attribute.class("upd-age")], [html.text(words)])
+        None -> element.none()
+      },
+      case card.fresh {
+        Some(count) ->
+          html.span([attribute.class("insights-new-count")], [
+            html.text(int.to_string(count) <> " new insights"),
+          ])
         None -> element.none()
       },
     ],

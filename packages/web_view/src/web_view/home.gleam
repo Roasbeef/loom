@@ -1196,6 +1196,14 @@ pub opaque type Model {
     /// (`InsightsTicked`), made by the runtime, and whether one is set.
     insights_timer: Option(Subject(Nil)),
     insights_rearm: Rearm,
+    /// What the inbox's threads draw their insights from: the last context the
+    /// daemon's read delivered, kept per session as the Insights page keeps it
+    /// (`insights_pane.kept`). It is empty on a page with no `Start.insights`,
+    /// which never reads it.
+    inbox_insights: insights_rule.Context,
+    /// The last time that read was started, which `brief_rule.due` paces the
+    /// next one from.
+    inbox_insights_read: Option(brief_rule.Read),
     /// Whether the reading pane shows the "Watch all" board of live cards.
     watch: inbox_view.Watch,
     /// The open item thread and what is staged in it.
@@ -2098,6 +2106,11 @@ pub type Msg {
   /// "Mark all caught up" was answered. Whatever it said, the data is read again.
   InsightsCaughtUp(done: Result(Nil, Nil))
 
+  /// The daemon's reading for the inbox's threads and Updates rows arrived. It
+  /// is a separate message from `InsightsHeard`, so the Insights page and the
+  /// inbox never share a state.
+  InboxInsightsHeard(context: insights_rule.Context)
+
   /// The runtime made the timer for the Insights host's deadline.
   InsightsTimerReady(timer: Subject(Nil))
 
@@ -2239,6 +2252,8 @@ pub fn new(start: Start) -> Model {
     card_rearm: Unscheduled,
     insights_timer: None,
     insights_rearm: Unscheduled,
+    inbox_insights: insights_pane.open(0).context,
+    inbox_insights_read: None,
     watch: inbox_view.WatchOne,
     item: item_pane.closed(),
     item_presses: 0,
@@ -2655,6 +2670,20 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
       })
     InsightsCaughtUp(done: _) ->
       insights_stepped(model, fn(pane, _) { #(pane, [insights_pane.Read]) })
+
+    // A late reading is kept only while the page is open and holds the
+    // capability, and it joins what the inbox already drew.
+    InboxInsightsHeard(context:) ->
+      case model.status, model.start.insights {
+        Ended(_), _ | _, None -> #(model, effect.none())
+        Connecting, Some(_) | Connected, Some(_) -> #(
+          Model(
+            ..model,
+            inbox_insights: insights_pane.kept(model.inbox_insights, context),
+          ),
+          effect.none(),
+        )
+      }
     InsightsTimerReady(timer:) -> #(
       Model(..model, insights_timer: Some(timer)),
       effect.none(),
@@ -7190,6 +7219,7 @@ fn approving(
   trigger: brief_rule.Trigger,
 ) -> #(Model, Effect(Msg)) {
   let #(model, brief) = briefing(model, trigger)
+  let #(model, insights) = inbox_insight_reading(model, trigger)
 
   // A card read follows a refresh and the card timer, and never an opening.
   let #(model, cards) = case trigger {
@@ -7201,7 +7231,44 @@ fn approving(
     brief_rule.Opened -> #(model, effect.none())
   }
 
-  #(model, effect.batch([approval_read(model), brief, cards]))
+  #(model, effect.batch([approval_read(model), brief, insights, cards]))
+}
+
+/// Starts the daemon's read of the insights the inbox draws, and returns at once.
+/// One read serves every row and the open thread, so it is paced as one, by
+/// `brief_rule.due` on the last time it started. A page that holds no Insights
+/// capability, one that is not connected and one whose last read is too recent
+/// ask nothing, and the flag being off therefore leaves the inbox as it was.
+fn inbox_insight_reading(
+  model: Model,
+  trigger: brief_rule.Trigger,
+) -> #(Model, Effect(Msg)) {
+  // Only a connected page that holds the capability reads.
+  case model.start.insights, model.status {
+    Some(held), Connected -> {
+      let now = model.start.now()
+
+      // A read started a moment ago is not started again.
+      case brief_rule.due(model.inbox_insights_read, now, 0, trigger) {
+        True -> #(
+          Model(
+            ..model,
+            inbox_insights_read: Some(brief_rule.Read(started: now, since: 0)),
+          ),
+          effect.from(fn(dispatch) {
+            held.inbox(fn(context) { dispatch(InboxInsightsHeard(context)) })
+          }),
+        )
+        False -> #(model, effect.none())
+      }
+    }
+    Some(_), Connecting | Some(_), Ended(_) | None, _ -> #(model, effect.none())
+  }
+}
+
+/// The inbox's insights plan, from what the last read delivered.
+fn inbox_plan(model: Model) -> insights_rule.Plan {
+  insights_rule.plan(model.inbox_insights)
 }
 
 /// How many Updates cards the page reads a brief for: the first sessions of the
@@ -8321,6 +8388,8 @@ fn inbox_page(model: Model) -> Element(Msg) {
       dated: dated_threads(model),
       briefs: fn(session) { shown_brief(model, session) },
       timelines: fn(session) { timeline_section(model, session) },
+      insights: fn(session) { insights_section(model, session) },
+      fresh: fn(session) { insights_fresh(model, session) },
       name_of: session_name(model, _),
       ask_of: fn(session) { ask_press(model, session) },
       watch: model.watch,
@@ -8371,6 +8440,30 @@ fn spanning(
     | Some(_), Error(Nil), _
     | None, _, _
     -> #(model, effect.none())
+  }
+}
+
+/// A session's insights for its thread, above its timeline: "Where it stands"
+/// and the new cards. A page without `Start.insights` and a session with nothing
+/// to show draw nothing, so the thread is as it was.
+fn insights_section(model: Model, session: String) -> Element(Msg) {
+  case model.start.insights {
+    None -> element.none()
+    Some(_) ->
+      case insights_view.thread(inbox_plan(model), session, model.start.now()) {
+        Some(drawn) -> inbox_parts.section("Insights", [drawn])
+        None -> element.none()
+      }
+  }
+}
+
+/// How many insight cards of a session are new, for its Updates row. Nothing on
+/// a page without `Start.insights`. This is a note: it is not part of any count
+/// of what needs the owner.
+fn insights_fresh(model: Model, session: String) -> Option(Int) {
+  case model.start.insights {
+    None -> None
+    Some(_) -> insights_view.new_cards(inbox_plan(model), session)
   }
 }
 
