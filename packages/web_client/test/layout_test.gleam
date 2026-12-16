@@ -210,10 +210,12 @@ pub fn the_button_says_what_the_page_shows_and_what_pressing_does_test() {
 // The panel's tab is the reader's habit, so it has an item of its own for the
 // browser and does not depend on the workspace's layout item.
 pub fn the_tab_has_its_own_item_per_browser_test() {
-  assert layout_rule.tab_key == "loom.panel.tab.v1"
+  assert layout_rule.tab_key == "loom.panel.tab.v2"
   assert layout_rule.encode_tab(Changes) == "changes"
   assert layout_rule.encode_tab(Notes) == "notes"
   assert layout_rule.encode_tab(Evolution) == "evolution"
+  assert layout_rule.encode_tab(shell_rule.Insights) == "insights"
+  assert layout_rule.restored_tab(Ok("insights")) == Some(shell_rule.Insights)
   list.each(shell_rule.tabs(), fn(tab) {
     assert layout_rule.restored_tab(Ok(layout_rule.encode_tab(tab)))
       == Some(tab)

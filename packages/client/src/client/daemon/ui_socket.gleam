@@ -494,6 +494,131 @@ pub fn owner_accepts(frame: String) -> Bool {
   accepts(frame, Everywhere)
 }
 
+/// The browser messages an observer's page takes when it holds the Insights tab
+/// (protocol-change/051, the addendum on the session's Insights tab): what
+/// `observer_accepts` takes, and a `click` and a `keydown` beneath
+/// `component.insights_prefix`. It is chosen only for a page whose transport holds
+/// the capability, so every other page drops both at that path whatever a frame
+/// names. A `keydown` is admitted only with the seven properties the tab asks the
+/// browser for and nothing else, and at most one to a frame.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !ui_socket.observer_accepts_with_insights("{\"kind\":1,\"name\":\"submit\"}")
+/// ```
+pub fn observer_accepts_with_insights(frame: String) -> Bool {
+  session_admitted(frame, ObserverRights)
+}
+
+/// What `operator_accepts` takes, and the Insights tab's events as
+/// `observer_accepts_with_insights` does.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !ui_socket.operator_accepts_with_insights("{\"kind\":1,\"name\":\"keydown\"}")
+/// ```
+pub fn operator_accepts_with_insights(frame: String) -> Bool {
+  session_admitted(frame, OperatorRights(ExceptOwner))
+}
+
+/// What `owner_accepts` takes, and the Insights tab's events as
+/// `observer_accepts_with_insights` does.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !ui_socket.owner_accepts_with_insights("{\"kind\":1,\"name\":\"keydown\"}")
+/// ```
+pub fn owner_accepts_with_insights(frame: String) -> Bool {
+  session_admitted(frame, OperatorRights(Everywhere))
+}
+
+// Whose events a session page's socket admits beside the Insights tab's.
+type SessionRights {
+  ObserverRights
+  OperatorRights(reach: Reach)
+}
+
+/// Reads a frame as a session page that holds the Insights tab admits it. A frame
+/// is admitted when every event in it is and it carries no more than one key press,
+/// since a person's key press makes one event and a longer run is not a person.
+fn session_admitted(frame: String, rights: SessionRights) -> Bool {
+  case json.parse(frame, session_event(rights)) {
+    Ok(Verdict(admission: Admitted, keys:, menus: _)) ->
+      keys <= insights_events_per_frame
+    Ok(Verdict(admission: Refused, keys: _, menus: _)) | Error(_) -> False
+  }
+}
+
+/// One event of a session page. The tab's own events are read apart from the rest,
+/// because a key press carries data the socket reads and must carry nothing else.
+/// An observer's page takes no batch, as `observer_click` takes none.
+fn session_event(rights: SessionRights) -> decode.Decoder(Verdict) {
+  use kind <- decode.field("kind", decode.int)
+
+  // An event is the tab's own when its path is beneath the tab's prefix, and then
+  // only a click or a key press is admitted; any other event is judged by role.
+  case kind {
+    1 -> {
+      use name <- decode.field("name", decode.string)
+      use path <- decode.optional_field("path", "", decode.string)
+
+      // The tab's key press is read for its exact shape.
+      case string.starts_with(path, component.insights_prefix), name {
+        True, "keydown" -> key_event()
+        True, "click" -> plain(Admitted)
+        True, _ -> plain(Refused)
+        False, _ ->
+          plain(case session_event_allowed(rights, name, path) {
+            True -> Admitted
+            False -> Refused
+          })
+      }
+    }
+    3 if rights != ObserverRights -> {
+      use messages <- decode.field(
+        "messages",
+        decode.list(decode.recursive(fn() { session_event(rights) })),
+      )
+
+      // A batch is admitted when it holds an event and every event is.
+      decode.success(Verdict(
+        admission: case
+          messages != []
+          && list.all(messages, fn(each) { each.admission == Admitted })
+        {
+          True -> Admitted
+          False -> Refused
+        },
+        keys: list.fold(messages, 0, fn(sum, each) { sum + each.keys }),
+        menus: 0,
+      ))
+    }
+    _ -> plain(Refused)
+  }
+}
+
+/// What a session page admits outside the Insights tab: what its role's own
+/// predicate admits (`observer_click` and `accepted`).
+fn session_event_allowed(
+  rights: SessionRights,
+  name: String,
+  path: String,
+) -> Bool {
+  case rights, name {
+    ObserverRights, "click" -> observer_path(path)
+    ObserverRights, "input" -> path == component.notes_search_path
+    ObserverRights, _ -> False
+    OperatorRights(reach:), "click" | OperatorRights(reach:), "submit" ->
+      reaches(reach, path)
+    OperatorRights(reach:), "input" ->
+      path == component.notes_search_path && reaches(reach, path)
+    OperatorRights(_), _ -> False
+  }
+}
+
 // Where an operator-class socket admits an event.
 type Reach {
   // At any path: an owner's page.
@@ -1686,6 +1811,76 @@ pub fn home_insights_capability(
   )
 }
 
+/// The Insights tab of a session's own page (`insight_home.capability`), or
+/// nothing when the daemon serves no insights. The tab is for this session alone:
+/// its list of sessions holds this one, read with the page's own credential, so a
+/// page that holds the session reads its row whatever its role, and no other
+/// session's name or workspace reaches the page. Every request checks that the
+/// page is open and that its credential still authenticates as the principal it
+/// was admitted for, as the feed's do. A session that is running has no saved
+/// summary, so the tab asks for none.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ui_socket.session_insights(attachment, standing, Owning, open)
+/// ```
+fn session_insights(
+  attachment: server.Attachment(instance),
+  standing: Standing(instance),
+  role: Role,
+  open: fn() -> Result(Int, Nil),
+) -> Option(insights_pane.Local) {
+  use daemon <- option.map(attachment.insights)
+  let registry = attachment.registry
+  let session = attachment.session_id
+
+  let page =
+    insight_home.Page(
+      standing: fn() { same_principal(standing, open) },
+      sessions: fn() { own_entry(registry, session) },
+      attention: attachment.attention,
+      saved: fn(_) { [] },
+    )
+  let spawn = fn(work) { read_task(fn(_) { Nil }, work) }
+
+  insights_pane.Local(
+    switch: switch_for(
+      role,
+      insight_home.switcher(daemon, page, session, spawn),
+    ),
+    reads: insight_home.capability(daemon, page, spawn),
+    clock: bootstrap.system_time_ms,
+  )
+}
+
+/// The switch only the owner's page is handed. A member's page and an observer's
+/// get none, so they draw no control and the component ignores the messages that
+/// would use one; the daemon checks the owner again on every press.
+fn switch_for(
+  role: Role,
+  switch: fn(insights_pane.Switch, fn(insights_pane.Switched) -> Nil) -> Nil,
+) -> Option(fn(insights_pane.Switch, fn(insights_pane.Switched) -> Nil) -> Nil) {
+  case role {
+    Owning -> Some(switch)
+    Operating | Observing -> None
+  }
+}
+
+/// The one session a page is for, read from the registry by its own id. It is
+/// not picked out of the sidebar's list, which holds only ordinary sessions and
+/// only the first page of them, so a project's router or worker and a session
+/// past that page are read like any other. A session the registry cannot give
+/// leaves the tab without a read, which it draws as not read yet.
+fn own_entry(
+  registry: manager.Manager(instance),
+  session: String,
+) -> Result(List(sessions.Entry), Nil) {
+  manager.get(registry, session)
+  |> result.map(fn(view) { [listed_entry(view)] })
+  |> result.replace_error(Nil)
+}
+
 /// What the feed reads about its own page.
 fn insight_page(
   attachment: server.HomeAttachment(instance),
@@ -1836,6 +2031,7 @@ fn admit_live(
 
   let transport =
     component.Transport(
+      insights: None,
       connect: fn(inbox, opened) {
         // A held page's component has already drawn the ending that held it,
         // and a lane that has failed ignores a later close, so the wait cannot
@@ -3970,6 +4166,7 @@ fn admit(
     )
   let transport =
     component.Transport(
+      insights: session_insights(attachment, standing, role, open),
       connect: fn(inbox, opened) {
         ui_relay.start(attach, inbox, process.self(), opened, fn(reason) {
           process.send(signals, Ended(reason))
@@ -9729,10 +9926,35 @@ pub fn start_page(
   // This branch resolves role before the operation continues.
   case role {
     Observing ->
-      serve(component.app(), start, observer_accepts, component.ImageRequested)
+      serve(
+        component.app(),
+        start,
+        case start.transport.insights {
+          Some(_) -> observer_accepts_with_insights
+          None -> observer_accepts
+        },
+        component.ImageRequested,
+      )
     Operating ->
-      serve(operator_page.app(), start, operator_accepts, operator_image)
-    Owning -> serve(operator_page.app(), start, owner_accepts, operator_image)
+      serve(
+        operator_page.app(),
+        start,
+        case start.transport.insights {
+          Some(_) -> operator_accepts_with_insights
+          None -> operator_accepts
+        },
+        operator_image,
+      )
+    Owning ->
+      serve(
+        operator_page.app(),
+        start,
+        case start.transport.insights {
+          Some(_) -> owner_accepts_with_insights
+          None -> owner_accepts
+        },
+        operator_image,
+      )
   }
 }
 

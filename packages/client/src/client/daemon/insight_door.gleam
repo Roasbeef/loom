@@ -948,19 +948,26 @@ fn plain(code: String, message: String) -> SwitchRefusal {
   SwitchRefusal(Refusal(code, message), [])
 }
 
+/// The words of the conflict that says no summarize model is routed. The web
+/// page tells this conflict from the other two by them.
+pub const no_route_words = "no summarize model is routed"
+
+/// The words of the conflict that says the session has moved away.
+pub const moved_away_words = "the session has moved away"
+
 /// The wire refusal of each way a press fails (section 7).
 fn press_refusal(refused: PressRefused) -> SwitchRefusal {
   case refused {
     NotResident -> plain("not_resident", "open the session first")
     Refused(switch.Unavailable) ->
       plain("unavailable", "insights cannot run for this session")
-    Refused(switch.NoRoute) -> plain("conflict", "no summarize model is routed")
+    Refused(switch.NoRoute) -> plain("conflict", no_route_words)
     Refused(switch.RouteChanged(current:, words:)) ->
       SwitchRefusal(Refusal("conflict", "the route changed; read it again"), [
         #("recipient", insight_recipient.to_json(current)),
         #("words", json.String(words)),
       ])
-    Refused(switch.MovedAway) -> plain("conflict", "the session has moved away")
+    Refused(switch.MovedAway) -> plain("conflict", moved_away_words)
     Refused(switch.TooLong) ->
       plain("conflict", "the route is too long to record")
     Refused(switch.Busy) -> plain("busy", "insights could not be written")

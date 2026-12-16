@@ -593,6 +593,7 @@ pub fn view(model: component.Model(socket)) -> Element(Msg(socket)) {
     Some(component.evolution_waiting(model)),
     component.workspace_digest(model),
     component.waiting_count(model),
+    component.insights_frame(model),
   )
 }
 

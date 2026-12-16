@@ -3,7 +3,9 @@
 //// press, the flag, and the wire refusals. The running session is a recorder,
 //// so what reached it is asserted and nothing is sent.
 
+import client/daemon/attention_door
 import client/daemon/insight_door
+import client/daemon/insight_home
 import client/daemon/limits
 import client/daemon/manager
 import client/daemon/root
@@ -18,11 +20,16 @@ import core/agency_limits
 import core/clock
 import core/ids
 import core/json.{type JsonValue}
+import gleam/bit_array
 import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option.{None}
 import gleam/otp/actor
+import gleam/string
+import host/bootstrap
+import storage/access
 import support/insight_routes as routes
+import web_view/insights_pane
 
 fn field(value: JsonValue, key: String) -> JsonValue {
   let assert json.Object(fields) = value as "an object"
@@ -76,6 +83,24 @@ fn with_press(
   answer: Result(Nil, insight_door.PressRefused),
   check: fn(root.Ready(String), Int, String, Subject(Recorded)) -> Nil,
 ) -> Nil {
+  with_door(development, answer, fn(_, ready, port, credential, pressed) {
+    check(ready, port, credential, pressed)
+  })
+}
+
+/// `with_press`, with the door that the daemon was built on handed to the check,
+/// so a test can call `insight_door.switched` over the real registry.
+fn with_door(
+  development: insights_settings.Development,
+  answer: Result(Nil, insight_door.PressRefused),
+  check: fn(
+    insight_door.Door,
+    root.Ready(String),
+    Int,
+    String,
+    Subject(Recorded),
+  ) -> Nil,
+) -> Nil {
   let pressed = recorder()
   let assert Ok(door) =
     insight_door.start_clocked(development, fn() { 1_000_000 })
@@ -97,7 +122,9 @@ fn with_press(
     None,
     None,
     door,
-    fn(_, ready, port, credential) { check(ready, port, credential, pressed) },
+    fn(_, ready, port, credential) {
+      check(door, ready, port, credential, pressed)
+    },
   )
 }
 
@@ -236,6 +263,88 @@ pub fn a_session_that_is_not_running_says_so_test() {
 
       assert code(press(socket, 1, on_body(session, ready.epoch)))
         == json.String("not_resident")
+    },
+  )
+}
+
+/// A page's daemon that holds only the switch, over the real door and registry.
+fn switching_over(
+  door: insight_door.Door,
+  ready: root.Ready(String),
+  digest: access.Digest,
+) -> insight_home.Daemon {
+  let refused = fn(_) { Error(attention_refusal()) }
+  insight_home.Daemon(
+    doing: fn(_) { [] },
+    heads: refused,
+    cards: refused,
+    place: fn() { Ok(Nil) },
+    mark: fn(_, _, _, _) { Error(attention_refusal()) },
+    caught_up: fn(_) { Error(attention_refusal()) },
+    switch: fn(session, change) {
+      insight_door.switched(door, ready.registry, digest, session, change)
+    },
+  )
+}
+
+fn attention_refusal() {
+  attention_door.Refusal("unavailable", "not used here")
+}
+
+/// The page's switch over the real door: the door's changed-route refusal reaches
+/// the page as the approval, and approving sends that recipient to the press as
+/// a turn-on of exactly that recipient.
+pub fn the_page_switch_over_the_real_door_approves_the_current_route_test() {
+  let current = routes.route(routes.moved_catalogue())
+  with_door(
+    insights_settings.DevelopmentOn,
+    Error(
+      insight_door.Refused(switch.RouteChanged(current.recipient, "made words")),
+    ),
+    fn(door, ready, _port, credential, pressed) {
+      let session = make_session(ready, 915)
+      let assert Ok(digest) =
+        credential
+        |> bit_array.from_string
+        |> bootstrap.sha256
+        |> bit_array.base16_encode
+        |> string.lowercase
+        |> access.credential_digest
+        as "the owner's digest is valid"
+      let page =
+        insight_home.Page(
+          standing: fn() { Ok(Nil) },
+          sessions: fn() { Ok([]) },
+          attention: fn(_) { [] },
+          saved: fn(_) { [] },
+        )
+      let press =
+        insight_home.switcher(
+          switching_over(door, ready, digest),
+          page,
+          session,
+          fn(work) { work() },
+        )
+      let answers = process.new_subject()
+
+      press(insights_pane.ReadRecipient, fn(answer) {
+        process.send(answers, answer)
+      })
+      let assert Ok(insights_pane.Approval(recipient:, words:)) =
+        process.receive(answers, 1000)
+      assert words == "made words"
+      assert recipient == insight_recipient.to_json(current.recipient)
+
+      // The read reached the press as a turn-on with the probe's recipient.
+      let assert [#(read_session, switch.TurnOn(_))] = presses(pressed)
+      assert read_session == session
+
+      // Approving returns the recipient exactly as the daemon gave it.
+      press(insights_pane.TurnOn(recipient), fn(answer) {
+        process.send(answers, answer)
+      })
+      let _ = process.receive(answers, 1000)
+      assert presses(pressed) == [#(session, switch.TurnOn(current.recipient))]
     },
   )
 }

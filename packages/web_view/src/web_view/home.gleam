@@ -6724,6 +6724,7 @@ pub fn view(model: Model) -> Element(Msg) {
     None,
     "",
     list.length(listing.waiting(listing.entries(model.groups), model.activity)),
+    shell.NoInsights,
   )
 }
 
@@ -7390,7 +7391,10 @@ fn insights_effect(
     })
     Some(_), insights_pane.OpenSession(session:) ->
       update(model, Opening(session))
-    None, _ -> #(model, effect.none())
+
+    // Home's pane holds no switch (its control stays `Unowned`), so it never asks
+    // for one; the switch is the session page's tab.
+    Some(_), insights_pane.Switch(..) | None, _ -> #(model, effect.none())
   }
 }
 

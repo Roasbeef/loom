@@ -1186,6 +1186,7 @@ pub fn view(model: Model) -> Element(Msg) {
     None,
     "",
     waiting(model),
+    shell.NoInsights,
   )
 }
 

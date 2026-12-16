@@ -563,6 +563,7 @@ fn started(now: fn() -> Int) -> component.Start(Wire) {
     completion_models: [],
     completion_profiles: [],
     transport: component.Transport(
+      insights: None,
       connect: fn(_, _) { Nil },
       transmit: fn(wire, frame) { process.send(wire, frame) },
       shut: fn(_) { Nil },

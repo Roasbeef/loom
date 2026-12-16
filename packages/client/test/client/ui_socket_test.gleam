@@ -45,6 +45,7 @@ fn start() -> component.Start(ui_relay.Relay) {
     expected: snapshot.Expected("A", "epoch", "incarnation"),
     standing: component.unplaced,
     transport: component.Transport(
+      insights: None,
       connect: fn(_, _) { Nil },
       transmit: ui_relay.transmit,
       shut: ui_relay.shut,
