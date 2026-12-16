@@ -10,15 +10,23 @@
 //// no handler, so the socket admits nothing new.
 
 import gleam/erlang/process.{type Subject}
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import insights_fixture as fixture
 import lustre/effect
 import lustre/element.{type Element}
+import session_view/timeline
+import web_view/approval_evidence
+import web_view/ending
 import web_view/home
+import web_view/insights_feed
 import web_view/insights_pane
+import web_view/insights_rule as rule
+import web_view/session_brief
 import web_view/sessions.{type Entry, type Report, Entry, Glance, Live, Report}
 import web_view/signins
+import web_view/timeline_feed
 
 @external(erlang, "page_events_ffi", "handlers")
 fn handlers(view: Element(message)) -> List(String)
@@ -294,4 +302,143 @@ pub fn the_cards_add_no_handler_test() {
   let empty = run(opened(start(Some(quiet()))), home.InboxOpened("s-gateway"))
 
   assert handlers(home.view(full)) == handlers(home.view(empty))
+}
+
+// How many reads the inbox asked the capability for so far.
+fn read_count(reads: Subject(Nil)) -> Int {
+  case process.receive(reads, 0) {
+    Ok(Nil) -> 1 + read_count(reads)
+    Error(Nil) -> 0
+  }
+}
+
+// Opening threads and refreshing inside one refresh interval read once: the
+// load spends several places of the daemon's shared allowance, so it must not
+// follow each press.
+pub fn opening_threads_does_not_read_again_inside_the_interval_test() {
+  let reads = process.new_subject()
+  let model = opened(start(Some(capability(reads))))
+  let model = run(model, home.InboxOpened("s-parser"))
+  let model = run(model, home.InboxOpened("s-gateway"))
+  let _ = run(model, home.Ticked)
+
+  assert read_count(reads) == 1
+}
+
+// A reading that holds no head or row for a session leaves the cards the page
+// already drew.
+pub fn a_reading_with_empty_heads_keeps_the_earlier_cards_test() {
+  let model = opened(start(Some(capability(process.new_subject()))))
+  let thin = rule.Context(..fixture.context(), heads: [], rows: [], failed: [])
+  let model = run(model, home.InboxInsightsHeard(thin))
+  let html = drawn(run(model, home.InboxOpened("s-gateway")))
+
+  assert string.contains(html, "Where it stands")
+  assert string.contains(html, "8 new insights")
+}
+
+// A reading that arrives after the page ended is dropped.
+pub fn a_reading_after_the_page_ended_is_dropped_test() {
+  let model = opened(start(Some(quiet())))
+  let ended =
+    run(model, home.Refreshed(home.reads(model), home.Closed(ending.PageEnded)))
+  let model = run(ended, home.InboxInsightsHeard(fixture.context()))
+
+  assert !string.contains(drawn(model), "8 new insights")
+}
+
+fn with_timeline(held: insights_pane.Insights) -> home.Start {
+  home.Start(
+    ..start(Some(held)),
+    attention: Some(
+      home.Attention(
+        feed: fn(_, deliver) { deliver([]) },
+        saved: fn(_, deliver) { deliver([]) },
+        record: fn(_, _, deliver) { deliver(Error("none")) },
+        approvals: fn(_, deliver) {
+          deliver(Ok(approval_evidence.Evidence(count: 0, items: [])))
+        },
+        review: None,
+        review_pause_ms: 5,
+        act: None,
+        brief: fn(_, _, _) { Nil },
+        timeline: fn(_, _, _, _) { Nil },
+        span: fn(_, _, _, _, deliver) { deliver(Error("none")) },
+      ),
+    ),
+  )
+}
+
+fn one_card() -> timeline_feed.Feed {
+  timeline_feed.Feed(
+    cards: [
+      timeline_feed.Card(
+        kind: timeline.Worked,
+        turn_seq: 1,
+        from_seq: 1,
+        to_seq: 3,
+        last: "entry",
+        started_at: 6_000_000,
+        ended_at: 6_100_000,
+        steps: 5,
+        reads: 1,
+        failed: 0,
+        files: [],
+        files_total: 0,
+        command: None,
+        spawned: [],
+        peers: 0,
+        tokens_before: None,
+        excerpt: Some(session_brief.untrusted("worked")),
+      ),
+    ],
+    older: None,
+    now: None,
+  )
+}
+
+// The insights come above the timeline once the timeline is drawn.
+pub fn the_insights_come_above_the_timeline_test() {
+  let model = opened(with_timeline(capability(process.new_subject())))
+  let model = run(model, home.InboxOpened("s-gateway"))
+  let html =
+    drawn(run(model, home.TimelineRead("s-gateway", None, Ok(one_card()))))
+
+  assert string.contains(html, "Timeline")
+  assert index_of(html, "Where it stands") < index_of(html, ">Timeline<")
+}
+
+// A listed session whose row holds nothing to show draws no section.
+pub fn a_row_with_no_blocks_draws_nothing_test() {
+  let bare =
+    rule.Context(
+      ..fixture.context(),
+      rows: list.map(fixture.context().rows, fn(row) {
+        case row.session == "s-gateway" {
+          True -> insights_feed.Row(..row, cards: [], left: [])
+          False -> row
+        }
+      }),
+    )
+  let held =
+    insights_pane.Insights(
+      read: fn(_) { Nil },
+      inbox: fn(deliver) { deliver(bare) },
+      source: fn(_, _) { Nil },
+      mark: fn(_, _) { Nil },
+      caught_up: fn(_, _) { Nil },
+    )
+  let html =
+    drawn(run(opened(start(Some(held))), home.InboxOpened("s-gateway")))
+
+  assert !string.contains(html, "insights-thread")
+}
+
+// An approval's thread is about the approval and draws no insights.
+pub fn an_approval_thread_draws_no_insights_test() {
+  let model = opened(start(Some(capability(process.new_subject()))))
+  let html = drawn(run(model, home.InboxOpened("s-review")))
+
+  assert string.contains(html, "An approval is pending.")
+  assert !string.contains(html, "insights-thread")
 }

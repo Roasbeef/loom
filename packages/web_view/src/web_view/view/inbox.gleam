@@ -778,7 +778,14 @@ fn reading(
           Some(_) -> element.none()
           None -> coordinator(kind, brief)
         },
-        offer.insights(thread.id),
+        // An approval's thread is about the approval, so it draws no insights.
+        case kind {
+          inbox_rule.ApprovalPending -> element.none()
+          inbox_rule.Failed
+          | inbox_rule.Idle
+          | inbox_rule.Working
+          | inbox_rule.Settled -> offer.insights(thread.id)
+        },
         offer.timelines(thread.id),
         reviewed(thread, offer),
       ],

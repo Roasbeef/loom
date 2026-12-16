@@ -7219,7 +7219,7 @@ fn approving(
   trigger: brief_rule.Trigger,
 ) -> #(Model, Effect(Msg)) {
   let #(model, brief) = briefing(model, trigger)
-  let #(model, insights) = inbox_insight_reading(model, trigger)
+  let #(model, insights) = inbox_insight_reading(model)
 
   // A card read follows a refresh and the card timer, and never an opening.
   let #(model, cards) = case trigger {
@@ -7239,17 +7239,21 @@ fn approving(
 /// `brief_rule.due` on the last time it started. A page that holds no Insights
 /// capability, one that is not connected and one whose last read is too recent
 /// ask nothing, and the flag being off therefore leaves the inbox as it was.
-fn inbox_insight_reading(
-  model: Model,
-  trigger: brief_rule.Trigger,
-) -> #(Model, Effect(Msg)) {
-  // Only a connected page that holds the capability reads.
-  case model.start.insights, model.status {
-    Some(held), Connected -> {
+fn inbox_insight_reading(model: Model) -> #(Model, Effect(Msg)) {
+  // Only a connected page that holds the capability reads, and not while the
+  // Insights page is shown, because that page is then the reader and the two
+  // share the daemon's allowance.
+  case model.start.insights, model.status, model.pane {
+    _, _, InsightsPage(_) -> #(model, effect.none())
+    Some(held), Connected, _ -> {
       let now = model.start.now()
 
-      // A read started a moment ago is not started again.
-      case brief_rule.due(model.inbox_insights_read, now, 0, trigger) {
+      // One read serves every row and thread and spends several of the shared
+      // allowance's places, so it is paced at the refresh interval whatever
+      // started it: opening threads in turn must not read each time.
+      case
+        brief_rule.due(model.inbox_insights_read, now, 0, brief_rule.Refreshed)
+      {
         True -> #(
           Model(
             ..model,
@@ -7262,7 +7266,10 @@ fn inbox_insight_reading(
         False -> #(model, effect.none())
       }
     }
-    Some(_), Connecting | Some(_), Ended(_) | None, _ -> #(model, effect.none())
+    Some(_), Connecting, _ | Some(_), Ended(_), _ | None, _, _ -> #(
+      model,
+      effect.none(),
+    )
   }
 }
 
@@ -8347,6 +8354,9 @@ fn inbox_page(model: Model) -> Element(Msg) {
   let groups = model_groups(model)
   let chosen = inbox_rule.selection(groups, selected_session(model.selected))
 
+  // The insights plan is worked out once for the render, not for each row.
+  let plan = inbox_plan(model)
+
   inbox_view.view(
     inbox_view.Offer(
       folder: shown_folder(model),
@@ -8388,8 +8398,8 @@ fn inbox_page(model: Model) -> Element(Msg) {
       dated: dated_threads(model),
       briefs: fn(session) { shown_brief(model, session) },
       timelines: fn(session) { timeline_section(model, session) },
-      insights: fn(session) { insights_section(model, session) },
-      fresh: fn(session) { insights_fresh(model, session) },
+      insights: fn(session) { insights_section(model, plan, session) },
+      fresh: fn(session) { insights_fresh(model, plan, session) },
       name_of: session_name(model, _),
       ask_of: fn(session) { ask_press(model, session) },
       watch: model.watch,
@@ -8446,11 +8456,15 @@ fn spanning(
 /// A session's insights for its thread, above its timeline: "Where it stands"
 /// and the new cards. A page without `Start.insights` and a session with nothing
 /// to show draw nothing, so the thread is as it was.
-fn insights_section(model: Model, session: String) -> Element(Msg) {
+fn insights_section(
+  model: Model,
+  plan: insights_rule.Plan,
+  session: String,
+) -> Element(Msg) {
   case model.start.insights {
     None -> element.none()
     Some(_) ->
-      case insights_view.thread(inbox_plan(model), session, model.start.now()) {
+      case insights_view.thread(plan, session, model.start.now()) {
         Some(drawn) -> inbox_parts.section("Insights", [drawn])
         None -> element.none()
       }
@@ -8460,10 +8474,14 @@ fn insights_section(model: Model, session: String) -> Element(Msg) {
 /// How many insight cards of a session are new, for its Updates row. Nothing on
 /// a page without `Start.insights`. This is a note: it is not part of any count
 /// of what needs the owner.
-fn insights_fresh(model: Model, session: String) -> Option(Int) {
+fn insights_fresh(
+  model: Model,
+  plan: insights_rule.Plan,
+  session: String,
+) -> Option(Int) {
   case model.start.insights {
     None -> None
-    Some(_) -> insights_view.new_cards(inbox_plan(model), session)
+    Some(_) -> insights_view.new_cards(plan, session)
   }
 }
 
