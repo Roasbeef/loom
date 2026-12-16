@@ -321,8 +321,8 @@ renders again just for it:
   Strands tab shows as a badge and names in its label; decoding is total.
   The `insights` attribute is the word `trial` a session page writes while the
   daemon's `[insights] development` flag is on and the page holds the capability
-  (protocol-change/135): the bar then draws an Insights tab first (`shell_rule.bar`,
-  with a "Trial" badge), and a page with no such attribute draws the bar it
+  (protocol-change/135): the bar then draws an Insights tab first (`shell_rule.bar`;
+  the tab's label is just "Insights" and the page says "Trial" in the tab's own header), and a page with no such attribute draws the bar it
   always did. Until the reader chooses a tab the panel opens on Insights
   (`shell_rule.settle_insights`, `Habit`), and the choice is kept under
   `loom.panel.tab.v2` (`layout_rule.tab_key`); the older `.v1` key is no longer

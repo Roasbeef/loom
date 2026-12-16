@@ -525,18 +525,6 @@ pub fn settle_insights(
   }
 }
 
-/// The words a screen reader gets for the Insights tab, which the label alone
-/// would leave without saying it is a trial.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert shell_rule.insights_words() == "Insights, trial"
-/// ```
-pub fn insights_words() -> String {
-  "Insights, trial"
-}
-
 /// The tab a layout shows on a page that draws `tabs_for(evolution)`. A saved
 /// choice of Evolution, read on a page with no such tab, is the Strands tab,
 /// since every other pane would be hidden and nothing shown.

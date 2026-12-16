@@ -81,7 +81,7 @@
 //// alone, even as `0`, and the Evolution tab is drawn only on a page that has
 //// it. `insights` is the word `trial` on a page that offers the session's saved
 //// insights (protocol-change/135) while the daemon's development flag is on; the
-//// Insights tab is drawn first, with the word "Trial" on it, only where the
+//// Insights tab is drawn first, labelled just "Insights" (the page says "Trial" in the tab's own header), only where the
 //// attribute is, and a page that has it opens on that tab until the reader
 //// chooses another. An observer's page has no sidebar, and the bar draws no button for it. The element renders no session text, takes no focus, and
 //// sends the server nothing. Its buttons and tabs are real buttons, so a
@@ -1619,18 +1619,6 @@ fn tab_button(model: Model, tab: Tab) -> Element(Msg) {
       ),
     ]
 
-    // The Insights tab says it is a trial while the development flag turns it
-    // on, in words and not in colour.
-    shell_rule.Insights, _, _, _ -> [
-      html.span(
-        [
-          attribute.class("tab-badge"),
-          attribute.class("tab-badge-trial"),
-          attribute.aria_hidden(True),
-        ],
-        [html.text("Trial")],
-      ),
-    ]
     _, _, _, _ -> []
   }
 
@@ -1640,7 +1628,6 @@ fn tab_button(model: Model, tab: Tab) -> Element(Msg) {
     shell_rule.Session -> proposals_rule.session_words(model.proposals)
     shell_rule.Evolution ->
       shell_rule.evolution_words(option.unwrap(model.evolution, 0))
-    shell_rule.Insights -> shell_rule.insights_words()
     _ -> shell_rule.tab_label(tab)
   }
 

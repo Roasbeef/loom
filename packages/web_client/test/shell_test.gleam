@@ -778,7 +778,6 @@ pub fn the_insights_tab_comes_first_and_only_where_the_page_says_so_test() {
   assert shell_rule.insights_offered("") == shell_rule.NoInsights
   assert shell_rule.tab_label(shell_rule.Insights) == "Insights"
   assert shell_rule.tab_state(shell_rule.Insights) == "tab-insights"
-  assert shell_rule.insights_words() == "Insights, trial"
 }
 
 // A reader with no tab chosen opens on Insights, and one who chose a tab keeps

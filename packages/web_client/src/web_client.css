@@ -1947,7 +1947,6 @@
   .proposal-settled{margin:4px 0 0 0;}
   .proposals-notice{margin:0 0 8px 0;color:var(--color-danger-text);}
   button.proposal-approve,button.proposal-reject{font-size:12px;}
-  .tab-badge.tab-badge-trial{background:transparent;color:var(--color-fg-quiet);border:1px solid var(--color-divider);margin-left:6px;font-weight:550;}
   .tab-badge.tab-badge-proposals{background:var(--color-signal);color:var(--color-on-signal);}
   /* The strand panel's Evolution tab (web_view/view/evolution,
      protocol-change/099), the panel's seventh child. Each candidate is a tinted
@@ -3109,6 +3108,14 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-tab-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:2px;}
   .insights-tab-actions .insights-new-count{margin-left:0;}
   .insights-tab-actions .insights-markall{flex:0 0 auto;margin-left:auto;}
+  .insights-trial{padding:0 8px;border:1px solid var(--color-fg-quiet);border-radius:999px;color:var(--color-fg-quiet);font:650 11.5px/1.5 var(--font-sans);}
+  .insights-menu{position:relative;margin-left:auto;}
+  .insights-menu>summary{list-style:none;padding:2px 10px;border:1px solid var(--color-divider);border-radius:8px;color:var(--color-fg);font:550 12.5px/1.5 var(--font-sans);cursor:pointer;}
+  .insights-menu>summary::-webkit-details-marker{display:none;}
+  .insights-menu[open]{z-index:3;}
+  .insights-menu>.insights-menu-item{position:absolute;right:0;top:calc(100% + 4px);white-space:nowrap;box-sizing:border-box;min-height:32px;padding:4px 12px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg);font:550 13px/1.4 var(--font-sans);cursor:pointer;}
+  .insights-menu>.insights-menu-item[disabled]{color:var(--color-fg-quiet);cursor:default;}
+  .insights-offer{display:flex;flex-direction:column;align-items:flex-start;gap:8px;}
   .insights-since{color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}
   .insights-empty{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border:1px solid var(--color-divider);border-radius:10px;background:color-mix(in srgb,var(--color-current) 5%,var(--color-bg-raised));}
   .insights-empty p{margin:0;color:var(--color-fg-quiet);font:13px/1.5 var(--font-sans);}
