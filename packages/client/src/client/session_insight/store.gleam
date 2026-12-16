@@ -151,19 +151,21 @@ pub fn cells(session: Session) -> Result(Cells, Fault) {
   use progress <- result.try(one(singles, state_key, decode_state))
   use brief <- result.try(one(singles, brief_key, decode_brief))
   use facts <- result.try(
-    paged(session, fact_prefix, fact_page, fn(key, value) {
+    paged(session, fact_prefix, fact_page, fn(cell) {
       use found <- result.try(
-        codec.fact_of_json(value) |> result.replace_error(Nil),
+        codec.fact_of_json(cell.register.value.payload)
+        |> result.replace_error(Nil),
       )
-      keyed(key, codec.fact_key(found.n), found)
+      keyed(cell.key, codec.fact_key(found.n), found)
     }),
   )
   use claims <- result.map(
-    paged(session, claim_prefix, claim_page, fn(key, value) {
+    paged(session, claim_prefix, claim_page, fn(cell) {
       use found <- result.try(
-        codec.claim_of_json(value) |> result.replace_error(Nil),
+        codec.claim_of_json(cell.register.value.payload)
+        |> result.replace_error(Nil),
       )
-      keyed(key, codec.claim_key(found.n), found)
+      keyed(cell.key, codec.claim_key(found.n), found)
     }),
   )
 
@@ -175,6 +177,81 @@ pub fn cells(session: Session) -> Result(Cells, Fault) {
     facts:,
     claims:,
   )
+}
+
+/// What a store holds under the control cell's key.
+pub type Held {
+  /// No control cell: insights were never switched on here, or a file's
+  /// arrival removed a control cell it could not read (`arrival.disarm`) and
+  /// left the cells that were stored under it.
+  NoControl
+
+  /// A control cell that reads.
+  Readable(At(Control))
+
+  /// A control cell that does not read, at this sequence. Nothing can be
+  /// rewritten from it, so a deletion removes it.
+  Unreadable(seq: Int)
+}
+
+/// The cells "Delete insights" removes or rewrites, read by key and sequence
+/// and not decoded, so that a damaged fact or claim can still be deleted.
+pub type Erasure {
+  Erasure(
+    /// The control cell, which is rewritten when it reads and removed when it
+    /// does not.
+    control: Held,
+    /// The sequence of the state cell, when the store holds one.
+    state: Option(Int),
+    /// The sequence of the brief cell, when the store holds one.
+    brief: Option(Int),
+    /// The key and sequence of every fact and claim cell.
+    cells: List(#(String, Int)),
+  )
+}
+
+/// Reads what a deletion needs: the control cell, and the key and sequence of
+/// every other cell it removes. The spend cell is not read, since a deletion
+/// keeps it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // store.erasure(session) == Ok(Erasure(None, None, None, []))
+/// ```
+pub fn erasure(session: Session) -> Result(Erasure, Fault) {
+  use singles <- result.try(
+    capture(session, [exact(control.key), exact(state_key), exact(brief_key)]),
+  )
+  use facts <- result.try(
+    paged(session, fact_prefix, fact_page, fn(cell) {
+      Ok(#(cell.key, cell.register.seq))
+    }),
+  )
+  use claims <- result.map(
+    paged(session, claim_prefix, claim_page, fn(cell) {
+      Ok(#(cell.key, cell.register.seq))
+    }),
+  )
+
+  Erasure(
+    control: held_control(singles),
+    state: seq_of(singles, state_key),
+    brief: seq_of(singles, brief_key),
+    cells: list.append(facts, claims),
+  )
+}
+
+/// The control cell of a capture, without failing on one that does not read.
+fn held_control(cells: List(snapshot.Cell)) -> Held {
+  case list.find(cells, fn(cell) { cell.key == control.key }) {
+    Error(Nil) -> NoControl
+    Ok(cell) ->
+      case control.decode(cell.register.value.payload) {
+        Ok(found) -> Readable(At(found, cell.register.seq))
+        Error(_) -> Unreadable(cell.register.seq)
+      }
+  }
 }
 
 const state_key = "insight/state"
@@ -247,7 +324,7 @@ fn paged(
   session: Session,
   prefix: String,
   size: Int,
-  decode: fn(String, JsonValue) -> Result(item, Nil),
+  decode: fn(snapshot.Cell) -> Result(item, Nil),
 ) -> Result(List(item), Fault) {
   page(session, prefix, size, "", page_limit, decode, [])
 }
@@ -260,7 +337,7 @@ fn page(
   size: Int,
   after: String,
   left: Int,
-  decode: fn(String, JsonValue) -> Result(item, Nil),
+  decode: fn(snapshot.Cell) -> Result(item, Nil),
   found: List(List(item)),
 ) -> Result(List(item), Fault) {
   use unordered <- result.try(
@@ -274,8 +351,7 @@ fn page(
   let cells = list.sort(unordered, fn(a, b) { string.compare(a.key, b.key) })
   use items <- result.try(
     list.try_map(cells, fn(cell) {
-      decode(cell.key, cell.register.value.payload)
-      |> result.replace_error(Damaged(cell.key))
+      decode(cell) |> result.replace_error(Damaged(cell.key))
     }),
   )
   let found = [items, ..found]
@@ -352,6 +428,65 @@ pub fn moved(
 ) -> Result(List(api.ReservedFactEdit), Fault) {
   control_edit(cell, Some(held))
   |> result.map(fn(edit) { [edit] })
+}
+
+/// "Delete insights" (commit **D**): every fact, claim, state and brief cell
+/// removed, and the control cell rewritten with the switch off and the next
+/// generation, each expecting the sequence it was read at. The spend cell is
+/// kept, so deleting does not reset anything it counts.
+///
+/// A control cell that does not read is removed with the rest, since there is
+/// nothing to rewrite from, and a store with no control cell but other cells
+/// has them removed with no control cell written: a file's arrival removes a
+/// control cell it cannot read and leaves the facts under it, and a later
+/// switch-on would bring them back. The answer is `None` for a store with no
+/// cells at all, and its control cell is `None` when the edits write none.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // store.erased(erasure) == Ok(Some(#(edits, Some(next_cell))))
+/// ```
+pub fn erased(
+  held: Erasure,
+) -> Result(Option(#(List(api.ReservedFactEdit), Option(Control))), Fault) {
+  let singles =
+    list.filter_map(
+      [#(state_key, held.state), #(brief_key, held.brief)],
+      fn(pair) {
+        option.to_result(pair.1, Nil)
+        |> result.map(fn(seq) { #(pair.0, seq) })
+      },
+    )
+  let removals =
+    list.map(list.append(held.cells, singles), fn(pair) {
+      api.ReservedFactRemove(key: pair.0, expected: pair.1)
+    })
+
+  // The control cell decides whether anything is rewritten, removed with the
+  // rest, or absent.
+  case held.control, removals {
+    NoControl, [] -> Ok(None)
+    NoControl, _ -> Ok(Some(#(removals, None)))
+    Unreadable(seq), _ ->
+      Ok(
+        Some(#(
+          [api.ReservedFactRemove(key: control.key, expected: seq), ..removals],
+          None,
+        )),
+      )
+    Readable(At(found, _) as at), _ -> {
+      let next =
+        control.Control(
+          ..found,
+          switch: control.Off,
+          generation: found.generation + 1,
+        )
+      use rewrite <- result.map(control_edit(next, Some(at)))
+
+      Some(#([rewrite, ..removals], Some(next)))
+    }
+  }
 }
 
 /// A stored part (commit **P**): each new fact and claim expecting to be

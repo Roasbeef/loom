@@ -151,8 +151,8 @@ import client/session_directory
 import client/session_importer
 import client/session_insight/book as insight_book
 import client/session_insight/host as insight_host
+import client/session_insight/seam as insight_seam
 import client/session_insight/slots
-import client/session_insight/switch
 import client/session_move
 import client/session_mover
 import client/session_movers
@@ -4899,8 +4899,7 @@ pub fn listen_moving(
   projects: Option(project_start.Control),
   worktree: fn(instance) -> Option(fn() -> Result(JsonValue, String)),
   gateway_of: fn(instance) -> Result(gateway.Gateway, Nil),
-  insight_press: fn(instance) ->
-    Option(fn(switch.Change) -> Result(Nil, switch.Refusal)),
+  insight_seam: fn(instance) -> Option(insight_seam.Seam),
 ) -> Result(Serving(instance), String) {
   use ready <- result.try(root.ready(daemon, within: 20_000))
   use domain_configuration <- result.try(captured_domain_configuration(
@@ -4918,10 +4917,11 @@ pub fn listen_moving(
       |> result.replace_error("the Insights door could not start")
   })
 
-  // The switch reaches a running session through the registry, with the flag
-  // on or off, because turning insights off works either way.
+  // The switch and the deletion reach a running session through the registry,
+  // with the flag on or off, because turning insights off and deleting them
+  // work either way. The records behind a card are read the same way.
   let door =
-    insight_door.with_switch(door, press_running(ready.registry, insight_press))
+    insight_door.with_seam(door, seam_running(ready.registry, insight_seam))
 
   let routing =
     server.Config(
@@ -5035,24 +5035,43 @@ fn custody_token(
   }
 }
 
-/// The owner's press applied to the running session of an id, or a refusal
-/// when that session is not running.
-fn press_running(
+/// What the door asks of the running session of an id: its press, its
+/// deletion and its sources. A session that is not running refuses each as not
+/// resident.
+fn seam_running(
   registry: manager.Manager(instance),
-  insight_press: fn(instance) ->
-    Option(fn(switch.Change) -> Result(Nil, switch.Refusal)),
-) -> insight_door.Press {
-  fn(session, change) {
+  insight_seam: fn(instance) -> Option(insight_seam.Seam),
+) -> insight_door.Reach {
+  let found = fn(session) {
     use instance <- result.try(
-      manager.resolve(registry, session)
-      |> result.replace_error(insight_door.NotResident),
+      manager.resolve(registry, session) |> result.replace_error(Nil),
     )
-    use press <- result.try(
-      insight_press(instance) |> option.to_result(insight_door.NotResident),
-    )
-
-    press(change) |> result.map_error(insight_door.Refused)
+    insight_seam(instance) |> option.to_result(Nil)
   }
+
+  insight_door.Reach(
+    press: fn(session, change) {
+      use held <- result.try(
+        found(session) |> result.replace_error(insight_door.NotResident),
+      )
+
+      insight_seam.press(held, change) |> result.map_error(insight_door.Refused)
+    },
+    erase: fn(session) {
+      use held <- result.try(
+        found(session) |> result.replace_error(insight_door.NotRunning),
+      )
+
+      insight_seam.erase(held) |> result.map_error(insight_door.Declined)
+    },
+    source: fn(session, id) {
+      use held <- result.try(
+        found(session) |> result.replace_error(insight_door.NotRunning),
+      )
+
+      insight_seam.source(held, id) |> result.map_error(insight_door.Declined)
+    },
+  )
 }
 
 /// Capture the daemon owner's choice before any session is admitted. The final

@@ -9,16 +9,23 @@ import client/internal/instance_host as host
 import client/internal/instance_owner as custody
 import client/owned_assembly_test
 import client/serve
+import client/session_insight/control
+import client/session_insight/erase
 import client/session_insight/host as insight_host
+import client/session_insight/seam as insight_seam
+import client/session_insight/sources
+import client/session_insight/store
 import client/session_insight/switch
 import core/clock
 import core/ids
 import gleam/erlang/process
 import gleam/int
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 import gleam/string
 import provider/secret
+import session_view/insight/fact
+import session_view/insight/progress
 import storage/insights
 import support/insight_provider.{Says} as provider
 import support/insight_rig as rig
@@ -100,9 +107,9 @@ pub fn with_no_daemon_part_nothing_starts_and_nothing_can_be_turned_on_test() {
   rig.say(rig.Rig(instance.runtime.session, instance.runtime), 1, long_turns())
   let recipient = routes.route(routes.catalogue()).recipient
 
-  assert instance.insights(switch.TurnOn(recipient))
+  assert insight_seam.press(instance.insights, switch.TurnOn(recipient))
     == Error(switch.Unavailable)
-  assert instance.insights(switch.TurnOff) == Ok(Nil)
+  assert insight_seam.press(instance.insights, switch.TurnOff) == Ok(Nil)
   process.sleep(100)
   assert provider.sent(script) == []
   closed(prepared)
@@ -125,7 +132,8 @@ pub fn a_pressed_session_is_read_and_sent_masked_test() {
   assert process.receive(copies, 0) == Error(Nil)
 
   let recipient = routes.route(routes.catalogue()).recipient
-  assert instance.insights(switch.TurnOn(recipient)) == Ok(Nil)
+  assert insight_seam.press(instance.insights, switch.TurnOn(recipient))
+    == Ok(Nil)
   let sent =
     poll.until(within: 5000, every: 10, attempt: fn() {
       case provider.sent(script) {
@@ -140,5 +148,79 @@ pub fn a_pressed_session_is_read_and_sent_masked_test() {
 
   let assert Ok(copy) = process.receive(copies, 1000) as "a copy is written"
   assert copy.status != insights.Off
+  closed(prepared)
+}
+
+/// The seam's other two questions reach the session's own store: the records
+/// behind a stored fact are read under the daemon's secrets, and a deletion
+/// removes the fact so that the same id is no longer found.
+pub fn the_seam_reads_a_source_and_erases_through_the_real_assembly_test() {
+  let script = provider.script([])
+  let wiring =
+    insight_host.Wiring(
+      secret_names: ["FIXTURE_KEY", "VAULT_VALUE"],
+      host: Some(routes.daemon(process.new_subject())),
+    )
+  let #(prepared, instance) = opened(settings(script, wiring), 43)
+  let session = instance.runtime.session
+  rig.say(rig.Rig(session, instance.runtime), 1, long_turns())
+
+  // Insights are stored, as a pressed session would, and switched off again so
+  // that no cycle reads the session while it is asked.
+  let recipient = routes.route(routes.catalogue()).recipient
+  let assert Ok(empty) = store.cells(session) as "an empty session reads"
+  let assert Ok(on) =
+    store.switched_on(
+      empty,
+      control.Approved(recipient:, custody: ""),
+      ids.entry_id_to_string(rig.entry_id(2)),
+    )
+    as "enable is built"
+  let assert Ok(Nil) =
+    store.commit(rig.writer(rig.Rig(session, instance.runtime)), on)
+    as "enable commits"
+  assert insight_seam.press(instance.insights, switch.TurnOff) == Ok(Nil)
+
+  let assert Ok(held) = store.cells(session) as "the cells read"
+  let assert Some(state) = held.progress as "the state"
+  let assert Ok(end) =
+    progress.add_end(
+      state.value,
+      progress.End(ids.entry_id_to_string(rig.entry_id(2)), 2, 2),
+    )
+    as "an end is added"
+  let assert Ok(part) =
+    store.part(
+      [
+        fact.Fact(
+          n: 1,
+          kind: fact.Decision,
+          says: fact.Says("made-up decision", None),
+          basis: fact.FromClaim,
+          cites: [ids.entry_id_to_string(rig.entry_id(2))],
+          quote: "made-up quote",
+          links: [],
+          at: 1,
+        ),
+      ],
+      [],
+      end,
+      state.seq,
+    )
+    as "the part is built"
+  let assert Ok(Nil) =
+    store.commit(rig.writer(rig.Rig(session, instance.runtime)), part)
+    as "the part commits"
+
+  // The cited agent message is read back with the daemon's secret masked.
+  let assert Ok([shown]) = insight_seam.source(instance.insights, "f1")
+    as "the source reads"
+  assert string.contains(shown.text, "The vault holds [secret]")
+  assert !string.contains(shown.text, sentinel)
+  assert insight_seam.source(instance.insights, "f2") == Error(sources.NotFound)
+
+  // A deletion removes the fact, and the id is then not found.
+  let assert Ok(erase.Erased(..)) = insight_seam.erase(instance.insights)
+  assert insight_seam.source(instance.insights, "f1") == Error(sources.NotFound)
   closed(prepared)
 }

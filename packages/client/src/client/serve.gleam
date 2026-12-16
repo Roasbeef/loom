@@ -180,8 +180,11 @@ import client/session_git
 import client/session_insight
 import client/session_insight/book as insight_book
 import client/session_insight/cycle as insight_cycle
+import client/session_insight/erase as insight_erase
 import client/session_insight/host as insight_host
+import client/session_insight/seam as insight_seam
 import client/session_insight/secrets as insight_secrets
+import client/session_insight/sources as insight_sources
 import client/session_insight/switch as insight_switch
 import client/session_states
 import client/skill_tool
@@ -849,10 +852,11 @@ pub type Instance {
     /// takes nothing from a caller, and blocks for up to the observation's own
     /// deadline, so a caller runs it in a task.
     worktree: fn() -> Result(json.JsonValue, String),
-    /// The owner's insights switch of this session (protocol-change/135). It
-    /// writes this session's store and nothing else, and turning off works
-    /// with the development flag off.
-    insights: fn(insight_switch.Change) -> Result(Nil, insight_switch.Refusal),
+    /// What the daemon asks of this session's insights (protocol-change/135):
+    /// the owner's switch, "Delete insights" and the records behind a card. The
+    /// switch and the deletion write this session's store and nothing else, and
+    /// both work with the development flag off.
+    insights: insight_seam.Seam,
     services: Pid,
     /// Reclaimable addresses shared by this session's composition services.
     namespace: address.Registry,
@@ -2602,8 +2606,8 @@ pub type Resident {
     /// view's page. A closure over a workspace path and a few handles, not the
     /// runtime graph.
     worktree: fn() -> Result(json.JsonValue, String),
-    /// The owner's insights switch (`Instance.insights`).
-    insights: fn(insight_switch.Change) -> Result(Nil, insight_switch.Refusal),
+    /// The session's insights seam (`Instance.insights`).
+    insights: insight_seam.Seam,
     /// The fatal roots, named for the log line. Read once, immediately after
     /// publication, by the assembly host that monitors them.
     children: List(#(String, Pid)),
@@ -5737,10 +5741,10 @@ fn assemble_in(
   // The owner's switch writes this session's cells. A trial offers no
   // insights, whatever the daemon supplied.
   let insight_press =
-    insight_switch_of(
+    insight_seam_of(
       opened,
       runtime,
-      settings.catalog,
+      settings,
       insight_host_of(settings.evolution_role, settings.insights),
       insight_name,
     )
@@ -5867,25 +5871,69 @@ fn insight_host_of(
   }
 }
 
-/// The owner's switch over this session's store, closed over only what it
-/// reads.
-fn insight_switch_of(
+/// What the daemon asks of this session's insights, each closed over only what
+/// it reads. A session with no daemon part answers a read of sources as
+/// unreadable, and the switch refuses to turn on.
+fn insight_seam_of(
   opened: session.Session,
   runtime: api.Runtime,
-  catalogue: catalog.Catalog,
+  settings: Settings,
   host: Option(insight_host.Host),
   machine: address.Address(session_insight.Message),
-) -> fn(insight_switch.Change) -> Result(Nil, insight_switch.Refusal) {
-  let deps =
-    insight_switch.Deps(
-      session: opened,
-      writer: api.edit_reserved_facts(runtime, _),
-      catalogue:,
-      host:,
-      pressed: fn() { session_insight.pressed(machine) },
-    )
+) -> insight_seam.Seam {
+  // The one closure holds the session and its runtime once, and builds each
+  // question's dependencies when it is asked. It holds the few settings it
+  // reads and not the settings, because the daemon keeps this seam for the
+  // whole life of the session and the settings reach every part of the
+  // assembly.
+  let catalogue = settings.catalog
+  let home = settings.home
+  let commands = settings.secrets
+  let named = settings.insights.secret_names
 
-  insight_switch.apply(deps, _)
+  insight_seam.new(fn(ask) {
+    let writer = api.edit_reserved_facts(runtime, _)
+
+    // Each question is answered with the answer of its own name, from the
+    // dependencies built here for it.
+    case ask {
+      insight_seam.Press(change) ->
+        insight_seam.Pressed(insight_switch.apply(
+          insight_switch.Deps(
+            session: opened,
+            writer:,
+            catalogue:,
+            host:,
+            pressed: fn() { session_insight.pressed(machine) },
+          ),
+          change,
+        ))
+
+      insight_seam.Erase ->
+        insight_seam.Erased(
+          insight_erase.apply(insight_erase.Deps(session: opened, writer:)),
+        )
+
+      insight_seam.Source(id) ->
+        insight_seam.Sourced(case host {
+          None -> Error(insight_sources.Unreadable)
+          Some(held) ->
+            insight_sources.read(
+              insight_sources.Deps(
+                session: opened,
+                asks: fn() { attention.asks(runtime) },
+                home:,
+                secrets: insight_secrets.values(
+                  commands,
+                  list.append(named, held.secret_names),
+                ),
+                host: held,
+              ),
+              id,
+            )
+        })
+    }
+  })
 }
 
 /// Adds the insights machine when the daemon makes insights for this session:

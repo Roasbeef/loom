@@ -1406,6 +1406,7 @@ JavaScript. The worst fact is read back on both targets for the same reason.
   `insight_mark_history_test` (histories of briefs, presses and rewinds), all
   with the model and the seeded cases of `insight_mark_support`.
 
+- `insight/source`: `wanted(Stored, id) -> Result(Wanted, Nil)` reads an id (`f<n>` fact, `c<n>` claim, `a:<ask>` answer, `b<at>.<w|d|r|o|c><index>` brief line) from the stored values and names the entries to show (at most 4 cited, plus the entry a claim accepts); `sources(wants, rendered)` keeps them in the order named, with `Cut` when the text was clipped, and answers `Error(Nil)` when no named record is on the branch. Pure; the daemon renders under its mask. Tests: `insight_source_test`.
 - `insight/asked`: `of(asks, records, strand:) -> Asked(chosen, open, unmatched)`
   is the one place that decides which message answered an ask, and so who is
   credited with the answer. Only an ask whose `header.strand` is the lineage's

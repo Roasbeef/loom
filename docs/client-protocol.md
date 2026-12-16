@@ -569,7 +569,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:5908`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:5952`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -2325,11 +2325,12 @@ checks run in the order of Protocol 135: decode (`bad_request`), epoch
   `insights.source`, `insights.mark`, `insights.caught_up` and
   `insights.budget`, once they decode and carry the current epoch, answer
   `unavailable` with "insights are not enabled on this daemon". Nothing is read
-  and the allowance is not spent. `insights.delete` is not served yet and stays
-  an unknown command. `insights.switch` is described below.
+  and the allowance is not spent. `insights.delete` is served with the flag on
+  or off, as `insights.switch` off is. Both are described below.
 - **Flag on.** `sessions.insight_heads`, `sessions.insight_cards`,
-  `insights.mark`, `insights.caught_up` and `insights.switch` are served. The
-  other names answer exactly as an unknown command, whatever the body holds.
+  `insights.source`, `insights.mark`, `insights.caught_up`, `insights.switch`
+  and `insights.delete` are served. `insights.budget` answers exactly as an
+  unknown command, whatever the body holds.
 - **Authority.** The reader is the principal the registry finds for the
   credential of the socket at the moment of the request. The body names no
   reader, and a `reader`, `principal` or `credential` member in it is not read.
@@ -2399,6 +2400,49 @@ recipient also carries `recipient`, the current recipient object, and `words`,
 the sentence that describes it, because no read of a session's recipient is
 served yet: send `on` with any recipient, read these, and press again with the
 one you approve. Nothing is stored by a refused press.
+
+**`insights.source`.** The records and quotes behind one fact, claim, answer or
+brief line. `id` is `f<n>` (fact), `c<n>` (claim), `a:<ask>` (answer) or
+`b<brief>.<w|d|r|o|c><index>` (brief line). It spends one read of the allowance
+and has the authority of the cards read: the owner holds every session, a
+member holds the sessions it has a role on, an observer may read, and a session
+the credential does not hold is `not_found`. The reply is event
+`insights.source` with `{"session","id","records":[...]}`, at most 5 records
+(a fact or line shows up to 4 cited records, a claim its message and the
+message it accepts), each `{"entry","seq","at","by","name","text","clipped"}`.
+The text is masked and clipped as the model's request was, under the secrets
+the daemon holds now. Refusals: `bad_request`, `stale_epoch`, `unavailable`
+(flag off, the allowance, or a store that cannot be read), `not_found` (a
+session not held, or an id the session does not hold or whose record is no
+longer on its branch), and `not_resident` ("open the session first"). A saved
+session is `not_resident` because its records are read from the running
+session's store.
+
+**`insights.delete`.** `{"session","confirm":"delete_insights","epoch"}`,
+the owner's only (an observer or other non-owner member is `forbidden` when it
+holds the session and `not_found` when it does not). It works with the flag off
+and is counted as a mutation. The running session removes its facts, claims,
+state and brief and turns insights off with the next generation, keeping the
+spend cell and the lineage; its transcript is untouched. The daemon then
+replaces the saved copy with the stub of that generation (status `off`, no
+cards or view) and removes every reader's marks. The reply is event
+`insights.delete` with `{"insights_delete":{"session","generation"}}`; a
+session that never switched insights on stores nothing, replies `generation`
+0 and gets no copy, so it still reads as not read. A store that holds insight
+cells but no control cell that reads (a file's arrival removes one it cannot
+read and keeps the cells under it) has those cells removed, and any control
+cell that does not read is removed with them; the reply is `generation` 0 and
+no copy is made. Refusals: `bad_request` (including a `confirm` other than
+`delete_insights`), `stale_epoch`, `not_found` (a session not held, or one
+that moved away while the delete ran), `forbidden`, `not_resident`, `conflict`
+(the session moved away, or a cell kept changing under the delete and it lost
+every attempt), `busy` (the store could not be read or written) and
+`unavailable` (the saved copy's stub could not be written after the cells were
+removed). The store's half is a single transaction, so a `busy` or `conflict`
+from it stores nothing. `unavailable` is different: the session's cells are
+already removed, and a second `insights.delete` converges, because the control
+cell is already off and the delete raises its generation again and writes the
+stub.
 
 ### 3.35 `sessions.review`
 
