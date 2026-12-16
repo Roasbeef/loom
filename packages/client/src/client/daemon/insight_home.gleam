@@ -38,7 +38,9 @@
 
 import client/daemon/attention_door.{type Refusal}
 import client/daemon/insight_allowance
+import client/daemon/insight_door
 import client/daemon/protocol
+import client/insight_recipient
 import core/json.{type JsonValue}
 import gleam/dict.{type Dict}
 import gleam/list
@@ -84,6 +86,10 @@ pub type Daemon {
     /// `insights.caught_up` for at most 24 sessions.
     caught_up: fn(List(protocol.InsightCaughtUpMark)) ->
       Result(JsonValue, Refusal),
+    /// `insights.switch` for one session, which only the owner may press. It
+    /// refuses a credential that is not the session's owner.
+    switch: fn(String, protocol.InsightSwitchChange) ->
+      Result(JsonValue, insight_door.SwitchRefusal),
   )
 }
 
@@ -117,15 +123,19 @@ pub fn capability(
   page: Page,
   spawn: fn(fn() -> Nil) -> Nil,
 ) -> insights_pane.Insights {
+  // The page and the inbox ask for the same load, each through its own closure.
+  let reading = fn(deliver) {
+    spawn(fn() {
+      case load(daemon, page) {
+        Ok(context) -> deliver(context)
+        Error(Nil) -> Nil
+      }
+    })
+  }
+
   insights_pane.Insights(
-    read: fn(deliver) {
-      spawn(fn() {
-        case load(daemon, page) {
-          Ok(context) -> deliver(context)
-          Error(Nil) -> Nil
-        }
-      })
-    },
+    read: reading,
+    inbox: reading,
     source: fn(_, deliver) { spawn(fn() { deliver(Error(Nil)) }) },
     mark: fn(change, deliver) {
       spawn(fn() { deliver(save(daemon, page, change)) })
@@ -147,16 +157,17 @@ pub fn capability(
 /// ```
 pub fn load(daemon: Daemon, page: Page) -> Result(rule.Context, Nil) {
   use Nil <- result.try(page.standing())
-  use entries <- result.map(page.sessions())
+  use entries <- result.try(page.sessions())
   let ids = list.map(entries, fn(entry) { entry.id })
   let batches =
     list.sized_chunk(ids, heads_batch) |> list.take(heads_requests_most)
+  use heads <- result.map(heads_of(daemon, batches))
 
   let unread =
     rule.Context(
       sessions: list.map(entries, known_of),
       needs: needs_of(daemon, page, entries),
-      heads: heads_of(daemon, batches),
+      heads: heads,
       rows: [],
       failed: [],
     )
@@ -178,20 +189,32 @@ fn known_of(entry: Entry) -> rule.Known {
 }
 
 /// The heads of each batch. A request that was refused, or a reply that does not
-/// read, gives no head, and its sessions are drawn as not read.
-fn heads_of(daemon: Daemon, batches: List(List(String))) -> List(feed.Head) {
-  list.flat_map(batches, fn(batch) {
-    let read =
+/// read, gives no head, and its sessions are drawn as not read. When there was
+/// something to read and every request failed, nothing was read at all and the
+/// answer is `Error(Nil)`: delivering an empty read would draw a session that is
+/// already on as not read, and offer to turn it on.
+fn heads_of(
+  daemon: Daemon,
+  batches: List(List(String)),
+) -> Result(List(feed.Head), Nil) {
+  let reads =
+    list.map(batches, fn(batch) {
       daemon.heads(batch)
       |> result.replace_error(Nil)
       |> result.try(feed.decode_heads)
+    })
 
-    // A batch that was not read adds no head.
-    case read {
-      Ok(heads) -> heads.heads
-      Error(Nil) -> []
-    }
-  })
+  // With batches to read and none read, nothing arrived; otherwise the heads that
+  // did arrive are the read, and a batch that failed adds none.
+  case batches, list.any(reads, result.is_ok) {
+    [_, ..], False -> Error(Nil)
+    _, _ ->
+      Ok(
+        list.flat_map(reads, fn(read) {
+          result.map(read, fn(h) { h.heads }) |> result.unwrap([])
+        }),
+      )
+  }
 }
 
 /// The context with its rows. The sessions whose cards the page would wait for
@@ -417,4 +440,136 @@ fn requested(
     ),
     view:,
   )
+}
+
+/// The owner's switch for one session: the closure a session page's tab calls to
+/// read the recipient, to turn insights on for the one it approved, and to turn
+/// them off. It is for the owner's page alone; the daemon checks the owner again
+/// when the press arrives, and a page whose credential no longer authenticates
+/// is refused.
+///
+/// Reading the recipient is `insights.switch` `on` with a recipient the route can
+/// never have. 135 says the refusal for a recipient that is not the current one
+/// carries the current recipient and its sentence ("No read of a session's
+/// recipient is served yet"), so the refusal is the read, and nothing is stored.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_home.switcher(daemon, page, "0198...", spawn)
+/// ```
+pub fn switcher(
+  daemon: Daemon,
+  page: Page,
+  session: String,
+  spawn: fn(fn() -> Nil) -> Nil,
+) -> fn(insights_pane.Switch, fn(insights_pane.Switched) -> Nil) -> Nil {
+  fn(change, deliver) {
+    spawn(fn() { deliver(switched(daemon, page, session, change)) })
+  }
+}
+
+/// One switch press and how it ended.
+fn switched(
+  daemon: Daemon,
+  page: Page,
+  session: String,
+  change: insights_pane.Switch,
+) -> insights_pane.Switched {
+  case page.standing(), wire_change(change) {
+    Error(Nil), _ ->
+      insights_pane.Declined("This page can no longer switch insights.")
+    Ok(Nil), Error(words) -> insights_pane.Declined(words)
+    Ok(Nil), Ok(wire) -> answered(change, daemon.switch(session, wire))
+  }
+}
+
+/// The request a press becomes. An approval that is not a recipient the daemon
+/// could have sent is refused here, before it leaves the page's side.
+fn wire_change(
+  change: insights_pane.Switch,
+) -> Result(protocol.InsightSwitchChange, String) {
+  case change {
+    insights_pane.ReadRecipient -> Ok(protocol.SwitchOn(unlike_any_route))
+    insights_pane.TurnOff -> Ok(protocol.SwitchOff)
+    insights_pane.TurnOn(recipient:) ->
+      insight_recipient.of_json(recipient)
+      |> result.map(protocol.SwitchOn)
+      |> result.replace_error("The recipient could not be read. Ask again.")
+  }
+}
+
+/// A recipient no summarize route has: its host is reserved by RFC 2606 and never
+/// resolves, so the daemon always answers with the current one.
+const unlike_any_route =
+  insight_recipient.Recipient(
+    dialect: insight_recipient.OpenAi,
+    scheme: "https",
+    host: "recipient-probe.invalid",
+    port: 443,
+    path: "/v1",
+    key_name: Some("LOOM_RECIPIENT_PROBE"),
+    profile: None,
+  )
+
+/// What the daemon's answer to a press means for the tab.
+fn answered(
+  change: insights_pane.Switch,
+  answer: Result(JsonValue, insight_door.SwitchRefusal),
+) -> insights_pane.Switched {
+  case answer, change {
+    Ok(_), insights_pane.TurnOff -> insights_pane.SwitchedOff
+    Ok(_), insights_pane.TurnOn(_) -> insights_pane.SwitchedOn
+    Ok(_), insights_pane.ReadRecipient ->
+      insights_pane.Declined("Insights could not be switched.")
+    Error(insight_door.SwitchRefusal(refusal:, detail:)), _ ->
+      refused(refusal, detail)
+  }
+}
+
+/// A conflict that carries no recipient. Only the door's no-route refusal is the
+/// missing route; a session that moved away and a route too long to record are
+/// said in their own words, because turning on cannot be retried for either.
+fn conflicted(message: String) -> insights_pane.Switched {
+  case message {
+    words if words == insight_door.no_route_words ->
+      insights_pane.NoSummarizeRoute
+    words if words == insight_door.moved_away_words ->
+      insights_pane.Declined(
+        "This session has moved to another daemon. Switch insights there.",
+      )
+    _ ->
+      insights_pane.Declined(
+        "The route is too long to record, so insights cannot be turned on.",
+      )
+  }
+}
+
+/// A refusal in the tab's words. A conflict that carries the current recipient
+/// is the approval; one that does not is the missing route, or a state the
+/// daemon names.
+fn refused(
+  refusal: Refusal,
+  detail: List(#(String, JsonValue)),
+) -> insights_pane.Switched {
+  case
+    refusal.code,
+    list.key_find(detail, "recipient"),
+    list.key_find(detail, "words")
+  {
+    "conflict", Ok(recipient), Ok(json.String(words)) ->
+      insights_pane.Approval(recipient:, words:)
+    "conflict", _, _ -> conflicted(refusal.words)
+    "not_resident", _, _ ->
+      insights_pane.Declined("Open the session first, then try again.")
+    "forbidden", _, _ ->
+      insights_pane.Declined("Only the owner can switch insights.")
+    "busy", _, _ ->
+      insights_pane.Declined(
+        "Insights are being deleted or written. Try again shortly.",
+      )
+    "unavailable", _, _ ->
+      insights_pane.Declined("Insights cannot run for this session now.")
+    _, _, _ -> insights_pane.Declined("Insights could not be switched.")
+  }
 }

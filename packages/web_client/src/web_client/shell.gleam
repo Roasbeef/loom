@@ -63,7 +63,7 @@
 //// The panel's panes are the server's children of the `right` slot: one
 //// section for each tab, all of them drawn. The element shows one by
 //// setting a custom state on itself, `tab-strands`, `tab-changes`,
-//// `tab-session`, `tab-trace`, `tab-notes` or `tab-evolution` (Lustre's
+//// `tab-session`, `tab-trace`, `tab-notes`, `tab-evolution` or `tab-insights` (Lustre's
 //// `component.set_pseudo_state`), which the stylesheet reads to hide the
 //// other panes (`loom-shell:state(tab-changes)`).
 //// A hidden pane is `display: none`, so its controls leave the tab order. A
@@ -79,7 +79,11 @@
 //// Strands tab. `evolution` is how many governed-evolution candidates wait for
 //// a person (protocol-change/099); the server writes it on an operator's page
 //// alone, even as `0`, and the Evolution tab is drawn only on a page that has
-//// it. An observer's page has no sidebar, and the bar draws no button for it. The element renders no session text, takes no focus, and
+//// it. `insights` is the word `trial` on a page that offers the session's saved
+//// insights (protocol-change/135) while the daemon's development flag is on; the
+//// Insights tab is drawn first, labelled just "Insights" (the page says "Trial" in the tab's own header), only where the
+//// attribute is, and a page that has it opens on that tab until the reader
+//// chooses another. An observer's page has no sidebar, and the bar draws no button for it. The element renders no session text, takes no focus, and
 //// sends the server nothing. Its buttons and tabs are real buttons, so a
 //// keyboard presses them as it presses any button, and nothing is
 //// keyboard-only.
@@ -206,6 +210,11 @@ pub type Model {
     /// the Evolution tab, or `None` on a page that draws no such tab: the
     /// observer's, which never has the attribute.
     evolution: Option(Int),
+    /// Whether the page offers the Insights tab, from the `insights` attribute.
+    insights: shell_rule.Insights,
+    /// Whether the reader's tab is known, which decides whether a page that
+    /// offers Insights opens on it.
+    habit: shell_rule.Habit,
     /// The workspace the layout is kept for, known once the stored layout has
     /// been read. Until then, and for a page with no digest, it is
     /// `Anonymous` and nothing is written.
@@ -275,6 +284,9 @@ pub type Msg {
 
   /// The server set the `evolution` attribute, or took it away.
   EvolutionChanged(count: Option(Int))
+
+  /// The server set the `insights` attribute, or took it away.
+  InsightsChanged(insights: shell_rule.Insights)
 
   /// A click reached the centre or the panel on a control that carries a
   /// strand marker, and asks for the strand card at that position to be
@@ -362,6 +374,7 @@ pub fn register() -> Result(Nil, lustre.Error) {
     component.on_attribute_change("needing", needing),
     component.on_attribute_change("proposals", proposals),
     component.on_attribute_change("evolution", evolution),
+    component.on_attribute_change("insights", insights),
     component.on_connect(Connected),
     component.on_disconnect(Disconnected),
   ])
@@ -391,6 +404,12 @@ fn evolution(value: String) -> Result(Msg, Nil) {
   Ok(EvolutionChanged(shell_rule.offered(value)))
 }
 
+// The insights attribute, decoded totally: the word `trial` draws the tab and
+// anything else draws none.
+fn insights(value: String) -> Result(Msg, Nil) {
+  Ok(InsightsChanged(shell_rule.insights_offered(value)))
+}
+
 // A page starts with both columns open on the first tab, no sidebar and no
 // strand waiting. The sidebar's button appears when the server's attribute
 // arrives, which is at once for a page that has one; assuming the opposite
@@ -407,6 +426,8 @@ fn init(_: Nil) -> #(Model, Effect(Msg)) {
       needing: 0,
       proposals: 0,
       evolution: None,
+      insights: shell_rule.NoInsights,
+      habit: shell_rule.HabitUnknown,
       workspace: layout_rule.Anonymous,
       theme: layout_rule.System,
       keys: None,
@@ -445,9 +466,13 @@ fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
     // added in the same turn, so the stylesheet never sees two tabs showing.
     Chosen(tab:) ->
       changed(
-        model,
+        Model(..model, habit: shell_rule.HabitKnown),
         shell_rule.chosen(model.layout, tab),
-        tab_changed(model.layout.tab, tab),
+        effect.batch([
+          save_tab(tab),
+          tab_changed(model.layout.tab, tab),
+          show_tab(),
+        ]),
       )
     SidebarChanged(presence:) -> #(
       Model(..model, sidebar: presence),
@@ -465,6 +490,15 @@ fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
     EvolutionChanged(count:) -> {
       let model = Model(..model, evolution: count)
       let layout = shell_rule.reconcile(model.layout, count)
+      #(Model(..model, layout:), tab_changed(model.layout.tab, layout.tab))
+    }
+
+    // A page that offers Insights opens on it until the reader's tab is known,
+    // and a page that does not cannot be left showing it.
+    InsightsChanged(insights:) -> {
+      let model = Model(..model, insights:)
+      let layout =
+        shell_rule.settle_insights(model.layout, insights, model.habit)
       #(Model(..model, layout:), tab_changed(model.layout.tab, layout.tab))
     }
 
@@ -559,10 +593,21 @@ fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
       let layout =
         shell_rule.Layout(..layout, tab: option.unwrap(tab, layout.tab))
         |> shell_rule.reconcile(model.evolution)
+
+      // A saved tab is the reader's habit. Without one, the workspace's layout
+      // may hold a tab chosen before Insights existed, and a page that offers
+      // Insights opens on it instead.
+      let habit = case tab {
+        Some(_) -> shell_rule.HabitKnown
+        None -> model.habit
+      }
+
+      let layout = shell_rule.settle_insights(layout, model.insights, habit)
       #(
         Model(
           ..model,
           workspace:,
+          habit:,
           layout:,
           theme:,
           width: option.unwrap(width, model.width),
@@ -570,6 +615,7 @@ fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         ),
         effect.batch([
           tab_changed(model.layout.tab, layout.tab),
+          show_tab(),
           apply_theme(theme),
           settle(),
         ]),
@@ -727,14 +773,20 @@ fn changed(
   )
 }
 
-/// Persists active tab and workspace layout configuration to local storage.
-fn save(workspace: Workspace, layout: Layout) -> Effect(Msg) {
+/// Persists the tab the reader chose. Only a press on a tab writes it: a column
+/// toggled or a panel a relay opened must not store whichever tab was showing,
+/// or the default of a new tab set (the `v2` key) would be defeated by a reader
+/// who never chose a tab.
+fn save_tab(tab: Tab) -> Effect(Msg) {
   use _ <- effect.from
   let _ =
-    ffi_dom.storage_write(
-      layout_rule.tab_key,
-      layout_rule.encode_tab(layout.tab),
-    )
+    ffi_dom.storage_write(layout_rule.tab_key, layout_rule.encode_tab(tab))
+  Nil
+}
+
+/// Persists the workspace layout configuration to local storage.
+fn save(workspace: Workspace, layout: Layout) -> Effect(Msg) {
+  use _ <- effect.from
 
   // Persist workspace layout when workspace is identified.
   case layout_rule.layout_key(workspace) {
@@ -867,6 +919,20 @@ fn tab_changed(from: Tab, to: Tab) -> Effect(Msg) {
         component.remove_pseudo_state(shell_rule.tab_state(from)),
         component.set_pseudo_state(shell_rule.tab_state(to)),
       ])
+  }
+}
+
+/// Scrolls the chosen tab into view after paint. The bar keeps to one row and
+/// scrolls when its tabs do not fit, so a tab chosen or restored may be off the
+/// edge.
+fn show_tab() -> Effect(Msg) {
+  use _, root <- effect.after_paint
+  let host = ffi_dom.host(ffi_dom.as_element(root))
+
+  // A bar whose chosen tab is not drawn yet has nothing to scroll.
+  case ffi_dom.query_selector(host, shell_rule.pressed_tab()) {
+    Ok(tab) -> ffi_dom.scroll_into_view(tab)
+    Error(Nil) -> Nil
   }
 }
 
@@ -1513,14 +1579,18 @@ fn slot(region: Region) -> String {
   }
 }
 
-// The panel's tab bar: one real button per tab, the shown one marked
-// pressed. The words are fixed by the rule; the Strands tab's badge is a
-// number the server wrote, drawn beside the label and named in the button's
-// own label, since the number alone says nothing to a screen reader.
+/// The panel's tab bar: one real button per tab, the shown one marked
+/// pressed, with Insights first on a page that offers it. The words are fixed by
+/// the rule; the Strands tab's badge is a number the server wrote, drawn beside
+/// the label and named in the button's own label, since the number alone says
+/// nothing to a screen reader.
 fn tab_bar(model: Model) -> Element(Msg) {
   html.nav(
     [attribute.class("panel-tabs"), attribute.aria_label("Panel views")],
-    list.map(shell_rule.tabs_for(model.evolution), tab_button(model, _)),
+    list.map(shell_rule.bar(model.evolution, model.insights), tab_button(
+      model,
+      _,
+    )),
   )
 }
 
@@ -1573,6 +1643,7 @@ fn tab_button(model: Model, tab: Tab) -> Element(Msg) {
         [html.text(count)],
       ),
     ]
+
     _, _, _, _ -> []
   }
 

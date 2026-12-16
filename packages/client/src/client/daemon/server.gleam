@@ -609,6 +609,10 @@ pub type Attachment(instance) {
     /// credential (`attention_door`). The door reads authority from the
     /// registry at each answer and never from the page.
     attention_reach: attention_door.Reach(instance),
+    /// What the session page's Insights tab asks the daemon for this
+    /// credential (protocol-change/135), or nothing while the development flag
+    /// is off, in which case the page is handed no capability and draws no tab.
+    insights: Option(insight_home.Daemon),
   )
 }
 
@@ -2970,6 +2974,7 @@ fn resident_upgrade(
                 },
                 attention: home_attention(config, state.registry, digest),
                 attention_reach: attention_reach(config, state.registry, digest),
+                insights: home_insights(config, state.registry, digest),
               ),
             )
           root.release(config.daemon, permit)
@@ -3881,7 +3886,39 @@ fn insight_daemon(
     caught_up: fn(marks) {
       write(insight_door.caught_up(door, registry, digest, _, marks))
     },
+    switch: fn(session, change) {
+      insight_switching(config, registry, digest, session, change)
+    },
   )
+}
+
+/// The owner's switch for a home or session page's credential. It writes a
+/// session's store, so it needs the daemon to be accepting changes, as the
+/// control socket's `insights.switch` does, and the door checks the owner.
+fn insight_switching(
+  config: Config(instance),
+  registry: manager.Manager(instance),
+  digest: access.Digest,
+  session: String,
+  change: protocol.InsightSwitchChange,
+) -> Result(JsonValue, insight_door.SwitchRefusal) {
+  let refused = fn(code, words) {
+    insight_door.SwitchRefusal(attention_door.Refusal(code, words), [])
+  }
+  use _ <- result.try(
+    root.control_state(config.daemon, root.ControlMutation, within: 1000)
+    |> result.map_error(fn(_) {
+      refused("unavailable", insight_door.unstored_words)
+    }),
+  )
+  use _ <- result.try(
+    manager.authenticate(registry, digest)
+    |> result.map_error(fn(_) {
+      refused("unauthorized", "This page may not switch insights.")
+    }),
+  )
+
+  insight_door.switched(config.insights, registry, digest, session, change)
 }
 
 /// Runs a door call for the principal the credential authenticates as now.

@@ -319,6 +319,16 @@ renders again just for it:
   custom states shows every pane, stacked. The `needing` attribute is a count
   the server writes, the number of strands waiting on a decision, which the
   Strands tab shows as a badge and names in its label; decoding is total.
+  The `insights` attribute is the word `trial` a session page writes while the
+  daemon's `[insights] development` flag is on and the page holds the capability
+  (protocol-change/135): the bar then draws an Insights tab first (`shell_rule.bar`;
+  the tab's label is just "Insights" and the page says "Trial" in the tab's own header), and a page with no such attribute draws the bar it
+  always did. Until the reader chooses a tab the panel opens on Insights
+  (`shell_rule.settle_insights`, `Habit`), and the choice is kept under
+  `loom.panel.tab.v2` (`layout_rule.tab_key`); the older `.v1` key is no longer
+  read, so a first visit after the change opens on Insights. A stored Insights
+  tab on a page that does not offer it falls back to Strands. On a phone
+  (below 980px) the tab fills the panel's whole sheet.
   The shell also relays clicks. A server-drawn control that focuses a strand
   and has no handler (a dot or a tag in the transcript, the breadcrumb's `All
   strands`, a strand view's back link) carries `data-loom-focus` with the

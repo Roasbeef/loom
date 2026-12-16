@@ -41,6 +41,7 @@
 //// to the host's deadline, and leaves a source read unanswered, which the page
 //// draws as no records.
 
+import core/json.{type JsonValue}
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -62,6 +63,11 @@ pub type Insights {
     /// Reads the heads, the rows and what needs the reader, and delivers them as
     /// the context the page is planned from.
     read: fn(fn(rule.Context) -> Nil) -> Nil,
+    /// Reads the same data for the inbox's threads and Updates rows, which keep
+    /// their own state apart from the page's. It is its own closure so that the
+    /// page's reads stay the page's: one that records the page's reads never
+    /// sees the inbox's.
+    inbox: fn(fn(rule.Context) -> Nil) -> Nil,
     /// Reads the records one card cites. `Error` is a read that failed.
     source: fn(rule.CardKey, fn(Result(Sources, Nil)) -> Nil) -> Nil,
     /// Stores one card's mark, or clears it, and delivers the daemon's reply.
@@ -69,6 +75,22 @@ pub type Insights {
     /// Marks every session in the list caught up, with the view of the row each
     /// was offered with. `Error` is a refusal or a read that failed.
     caught_up: fn(List(rule.Marking), fn(Result(Nil, Nil)) -> Nil) -> Nil,
+  )
+}
+
+/// What a session's own page is handed for its Insights tab: the same four
+/// requests as Home's, here for the one session the page is for, and the wall
+/// clock the tab reads its times and its mark deadlines against. The transport's
+/// clock is monotonic and says nothing of the weekday a card was written on.
+pub type Local {
+  Local(
+    /// The owner's `insights.switch`, or none for any other page. It answers once.
+    switch: Option(fn(Switch, fn(Switched) -> Nil) -> Nil),
+    /// Reads this session's head, its row and what it needs, and delivers them as
+    /// a context of that one session.
+    reads: Insights,
+    /// The wall clock, in Unix milliseconds.
+    clock: fn() -> Int,
   )
 }
 
@@ -86,7 +108,40 @@ pub type Pane {
     /// The cards whose records were asked for, so a card that stays open asks
     /// once. A read that failed is not asked again until the page is opened anew.
     asked: Set(rule.CardKey),
+    /// The tab's switch: `Unowned` until the page is told it holds the capability.
+    control: insights.Control,
   )
+}
+
+/// What the owner's tab asks of the daemon's `insights.switch`.
+pub type Switch {
+  /// Read the recipient the route would send to, to show it for approval.
+  ReadRecipient
+
+  /// Turn on for the recipient the owner approved, exactly as the daemon sent it.
+  TurnOn(recipient: JsonValue)
+
+  /// Turn off.
+  TurnOff
+}
+
+/// How a switch ended, as the page needs to know it.
+pub type Switched {
+  /// The daemon turned insights on.
+  SwitchedOn
+
+  /// The daemon turned insights off.
+  SwitchedOff
+
+  /// The daemon named the recipient it would send to, with its sentence, and
+  /// wants it approved.
+  Approval(recipient: JsonValue, words: String)
+
+  /// No `summarize` model is routed.
+  NoSummarizeRoute
+
+  /// The daemon refused, in these words.
+  Declined(words: String)
 }
 
 /// What Home must ask the daemon for, in order.
@@ -102,6 +157,9 @@ pub type Action {
 
   /// Mark these sessions caught up.
   MarkAll(marks: List(rule.Marking))
+
+  /// Switch insights, through the owner's capability.
+  Switch(change: Switch)
 
   /// Take the reader to a session's own page. An ask's link and a session's link
   /// both mean this, and the home already knows how to open a session.
@@ -130,6 +188,7 @@ pub fn open(clock: Int) -> Pane {
     ),
     sources: dict.new(),
     asked: set.new(),
+    control: insights.Unowned,
   )
 }
 
@@ -156,6 +215,18 @@ pub fn view(pane: Pane) -> Element(insights.Message) {
   insights.view(page(pane), pane.state)
 }
 
+/// The session tab, drawn: the same cards as the page, in one column under a
+/// head for the one session the context holds (`insights_view.tab`).
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_pane.tab_view(insights_pane.open(0))
+/// ```
+pub fn tab_view(pane: Pane) -> Element(insights.Message) {
+  insights.tab(page(pane), pane.state, pane.control)
+}
+
 /// When the host needs the next `ticked`, in milliseconds on the caller's
 /// clock, or `None` when no save waits.
 ///
@@ -178,6 +249,22 @@ pub fn deadline(pane: Pane) -> Option(Int) {
 /// assert actions == []
 /// ```
 pub fn update(
+  pane: Pane,
+  message: insights.Message,
+  now: Int,
+) -> #(Pane, List(Action)) {
+  case message {
+    insights.TurnOnAsked
+    | insights.TurnOnApproved
+    | insights.TurnOnCancelled
+    | insights.TurnOffPressed -> switching(pane, message)
+    _ -> updated(pane, message, now)
+  }
+}
+
+/// The messages that are not the switch's: the state moves, and an event may
+/// leave the page.
+fn updated(
   pane: Pane,
   message: insights.Message,
   now: Int,
@@ -274,7 +361,14 @@ pub fn heard(
 /// session with no head is not read, so the fresh read neither asks for its
 /// cards nor lists it as failed; its old row must come back with its old head,
 /// or the page would wait for cards that nobody is reading.
-fn kept(previous: rule.Context, fresh: rule.Context) -> rule.Context {
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_pane.kept(old, fresh) keeps the old row of a session the fresh
+/// // read did not deliver.
+/// ```
+pub fn kept(previous: rule.Context, fresh: rule.Context) -> rule.Context {
   let listed = list.map(fresh.sessions, fn(known) { known.session })
   let headed = list.map(fresh.heads, fn(head) { head.session })
   let rowed = list.map(fresh.rows, fn(row) { row.session })
@@ -420,5 +514,92 @@ fn stored(pane: Pane, key: rule.CardKey) -> Pane {
       Pane(..pane, context: rule.Context(..pane.context, rows:))
     }
     Error(Nil) -> pane
+  }
+}
+
+/// Tells the pane its page holds the owner's switch, so the tab draws the
+/// controls. A pane is told once, when the page opens.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_pane.owned(insights_pane.open(0))
+/// ```
+pub fn owned(pane: Pane) -> Pane {
+  Pane(..pane, control: insights.Resting)
+}
+
+/// One of the owner's switch presses. Each moves the control only from the
+/// state that offers it, so a press that arrives out of turn, after the answer
+/// or on a page that holds no switch, changes nothing.
+fn switching(pane: Pane, message: insights.Message) -> #(Pane, List(Action)) {
+  // The state the press is for decides what it does.
+  case pane.control, message {
+    insights.Resting, insights.TurnOnAsked
+    | insights.Stopped(_), insights.TurnOnAsked
+    -> #(Pane(..pane, control: insights.Reading), [Switch(ReadRecipient)])
+
+    insights.Approving(recipient:, ..), insights.TurnOnApproved -> #(
+      Pane(..pane, control: insights.Turning),
+      [Switch(TurnOn(recipient))],
+    )
+
+    insights.Approving(..), insights.TurnOnCancelled
+    | insights.Stopped(_), insights.TurnOnCancelled
+    -> #(Pane(..pane, control: insights.Resting), [])
+
+    insights.Resting, insights.TurnOffPressed -> #(
+      Pane(..pane, control: insights.Turning),
+      [Switch(TurnOff)],
+    )
+
+    _, _ -> #(pane, [])
+  }
+}
+
+/// The daemon's answer to a switch. A switch that took effect reads the data
+/// again, so the tab shows the new state; a recipient that came back after the
+/// owner had approved one means the route changed, and is asked for again.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_pane.switched(pane, insights_pane.SwitchedOff)
+/// ```
+pub fn switched(pane: Pane, answer: Switched) -> #(Pane, List(Action)) {
+  // A page that holds no switch asked for none, so any answer is ignored.
+  case pane.control {
+    insights.Unowned -> #(pane, [])
+    control -> {
+      let resting = Pane(..pane, control: insights.Resting)
+
+      // The answer names what the control becomes.
+      case answer {
+        SwitchedOn | SwitchedOff -> #(resting, [Read])
+        Approval(recipient:, words:) -> #(
+          Pane(
+            ..pane,
+            control: insights.Approving(recipient:, words:, ask: case control {
+              insights.Turning -> insights.AskedAgain
+              _ -> insights.FirstAsk
+            }),
+          ),
+          [],
+        )
+        NoSummarizeRoute -> #(
+          Pane(
+            ..pane,
+            control: insights.Stopped(
+              "No summarize model is routed, so insights cannot be turned on. Route one, then try again.",
+            ),
+          ),
+          [],
+        )
+        Declined(words:) -> #(
+          Pane(..pane, control: insights.Stopped(words:)),
+          [],
+        )
+      }
+    }
   }
 }

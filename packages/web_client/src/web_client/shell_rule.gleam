@@ -100,6 +100,33 @@ pub type Tab {
   /// decisions made about them. A page draws the pane and the tab only when
   /// the server writes the `evolution` attribute (protocol-change/099).
   Evolution
+
+  /// The session's saved insights, written by a model from the session's own
+  /// records (protocol-change/135). It is drawn first, and a page draws the
+  /// pane and the tab only when the server writes the `insights` attribute,
+  /// which it does while the daemon's development flag is on.
+  Insights
+}
+
+/// Whether the page offers the Insights tab, and so says that it is a trial.
+/// The word the server writes is the only thing that turns it on.
+pub type Insights {
+  /// The page has no Insights tab.
+  NoInsights
+
+  /// The page draws the tab, labelled as a trial while the daemon's
+  /// `[insights] development` flag is what turns it on.
+  InsightsTrial
+}
+
+/// Whether the reader's tab is known: from the browser's storage, or from a
+/// press of a tab. Until it is, a page that offers Insights opens on it.
+pub type Habit {
+  /// Nothing says which tab the reader likes.
+  HabitUnknown
+
+  /// The reader chose a tab, now or on an earlier visit.
+  HabitKnown
 }
 
 /// Whether a column is shown.
@@ -440,6 +467,64 @@ pub fn tabs_for(evolution: Option(Int)) -> List(Tab) {
   }
 }
 
+/// The tabs the bar draws: `tabs_for`, with Insights first on a page that
+/// offers it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert shell_rule.bar(None, shell_rule.NoInsights) == shell_rule.tabs_for(None)
+/// assert list.first(shell_rule.bar(None, shell_rule.InsightsTrial)) == Ok(shell_rule.Insights)
+/// ```
+pub fn bar(evolution: Option(Int), insights: Insights) -> List(Tab) {
+  case insights {
+    InsightsTrial -> [Insights, ..tabs_for(evolution)]
+    NoInsights -> tabs_for(evolution)
+  }
+}
+
+/// What the `insights` attribute says: `InsightsTrial` for the word `trial`
+/// and `NoInsights` for anything else, including no attribute, so a page that
+/// does not write it draws no tab.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert shell_rule.insights_offered("trial") == shell_rule.InsightsTrial
+/// assert shell_rule.insights_offered("") == shell_rule.NoInsights
+/// assert shell_rule.insights_offered("<b>") == shell_rule.NoInsights
+/// ```
+pub fn insights_offered(value: String) -> Insights {
+  case value {
+    "trial" -> InsightsTrial
+    _ -> NoInsights
+  }
+}
+
+/// The tab a layout shows once the page says whether it offers Insights and
+/// whether the reader's tab is known. A page without the tab cannot show it, so
+/// a saved choice of Insights becomes Strands. A page with it, whose reader has
+/// not yet chosen, opens on it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let layout = shell_rule.initial()
+/// assert shell_rule.settle_insights(layout, shell_rule.InsightsTrial, shell_rule.HabitUnknown).tab == shell_rule.Insights
+/// assert shell_rule.settle_insights(layout, shell_rule.InsightsTrial, shell_rule.HabitKnown) == layout
+/// ```
+pub fn settle_insights(
+  layout: Layout,
+  insights: Insights,
+  habit: Habit,
+) -> Layout {
+  case insights, habit, layout.tab {
+    InsightsTrial, HabitUnknown, _ -> Layout(..layout, tab: Insights)
+    NoInsights, _, Insights -> Layout(..layout, tab: Strands)
+    _, _, _ -> layout
+  }
+}
+
 /// The tab a layout shows on a page that draws `tabs_for(evolution)`. A saved
 /// choice of Evolution, read on a page with no such tab, is the Strands tab,
 /// since every other pane would be hidden and nothing shown.
@@ -471,6 +556,7 @@ pub fn tab_label(tab: Tab) -> String {
     Trace -> "Trace"
     Notes -> "Notes"
     Evolution -> "Evolution"
+    Insights -> "Insights"
   }
 }
 
@@ -493,6 +579,7 @@ pub fn tab_state(tab: Tab) -> String {
     Trace -> "tab-trace"
     Notes -> "tab-notes"
     Evolution -> "tab-evolution"
+    Insights -> "tab-insights"
   }
 }
 
@@ -1035,6 +1122,18 @@ pub fn shortcuts(region: Region) -> String {
 /// ```
 pub fn crumb_link() -> String {
   "[data-loom-crumb] [data-loom-focus]"
+}
+
+/// The selector of the tab the bar shows as chosen. The bar does not wrap, so on
+/// a narrow panel it scrolls, and the shell scrolls this tab into view.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert shell_rule.pressed_tab() == ".panel-tab[aria-pressed=\"true\"]"
+/// ```
+pub fn pressed_tab() -> String {
+  ".panel-tab[aria-pressed=\"true\"]"
 }
 
 /// Whether a key is one the shell may read at all: `Escape`, or the physical

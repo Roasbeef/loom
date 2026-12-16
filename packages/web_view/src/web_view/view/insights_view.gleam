@@ -16,7 +16,7 @@
 //// ## Flow
 ////
 //// `view` → `settled` → `header` → `strip_view` → `confirm_view` → `cards` →
-//// `session_card` → `block_view` → `card_view`
+//// `session_card` → `block_view` → `card_view` → `tab` → `tab_head`
 ////
 //// 1. `settled` is the one function that makes a state fit a page. The filter of
 ////    a session that is gone is "All sessions", and an open card that is gone or
@@ -33,6 +33,10 @@
 ////    marks. Nothing here decides anything: an ask's options are plain text, and
 ////    the only controls that leave the page are the two links, "Open the ask" and
 ////    "Open the session".
+//// 5. `tab` is the session page's Insights tab. It draws the one session's card in
+////    a column: `tab_head`, with its count and "Mark caught up to", then the same
+////    asks, stops and groups without the links that leave the page, or `tab_empty`,
+////    the sentence for why the session has no card.
 ////
 //// ## What is session text
 ////
@@ -50,6 +54,7 @@
 //// need only be unique among its siblings. `element.to_string` does not show a
 //// key, so the tests read the keys from the tree itself.
 
+import core/json.{type JsonValue}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/int
@@ -72,6 +77,15 @@ import web_view/session_brief
 pub type Filter {
   AllSessions
   OneSession(session: String)
+}
+
+/// Whether the page's own links to an ask and to a session are drawn. The feed
+/// across sessions draws them. A session's own tab is already on that session's
+/// page, where the rail and the dock hold the ask and the approvals, so it draws
+/// none: a link that went nowhere would be a control that did nothing.
+pub type Links {
+  Linked
+  Unlinked
 }
 
 /// Whether the Open now strip is on. It starts off at every width.
@@ -151,8 +165,61 @@ pub type Message {
   MarkAllAsked
   MarkAllCancelled
   MarkAllConfirmed(List(rule.Marking))
+
+  /// The session tab's "Mark caught up to": it carries the marks it was drawn
+  /// with and asks for no confirmation, because it marks the one session whose
+  /// page it is on, up to the point the button names.
+  CaughtUpPressed(List(rule.Marking))
   AskOpened(String)
   SessionOpened(String)
+
+  /// The owner asks to turn insights on for this session. The page reads the
+  /// recipient first and asks for approval; nothing is turned on yet.
+  TurnOnAsked
+
+  /// The owner approved the recipient the page showed. It carries nothing: the
+  /// recipient is the one `Approving` holds.
+  TurnOnApproved
+
+  /// The owner backed out of the approval, or dismissed a refusal.
+  TurnOnCancelled
+
+  /// The owner turned insights off for this session from the header's menu.
+  TurnOffPressed
+}
+
+/// Whether the tab may switch insights for this session, and where a switch is.
+/// Only the owner's page holds the capability, so every other page is `Unowned`
+/// and draws none of the controls.
+pub type Control {
+  /// No capability: the page is not the owner's, or the daemon has the
+  /// development flag off. The tab draws no switch control.
+  Unowned
+
+  /// The owner's tab with nothing in progress.
+  Resting
+
+  /// The recipient is being read.
+  Reading
+
+  /// The daemon named the recipient that insights would send this session's text
+  /// to, in the words it wrote, and the owner has not approved it yet. The
+  /// recipient is the daemon's own object, kept as it came so that approving
+  /// returns it exactly.
+  Approving(recipient: JsonValue, words: String, ask: Ask)
+
+  /// A switch is waiting for the daemon's answer.
+  Turning
+
+  /// The daemon refused, or no model is routed, in these words.
+  Stopped(words: String)
+}
+
+/// Whether the approval is the first one shown or follows a route that changed
+/// after the owner saw the first.
+pub type Ask {
+  FirstAsk
+  AskedAgain
 }
 
 /// How a save of a card's mark ended. A reply that never came is `Failed`.
@@ -544,8 +611,16 @@ fn apply(
     MarkAllAsked -> asked(page, state)
     MarkAllCancelled -> #(State(..state, confirm: NotAsking), None)
     MarkAllConfirmed(marks) -> confirmed(state, marks)
+    CaughtUpPressed(marks) -> pressed_caught_up(page, state, marks)
     AskOpened(session) -> #(state, Some(AskRequested(session)))
     SessionOpened(session) -> #(state, Some(SessionRequested(session)))
+
+    // The switch messages change the pane's control, which `insights_pane` holds,
+    // and never this state.
+    TurnOnAsked | TurnOnApproved | TurnOnCancelled | TurnOffPressed -> #(
+      state,
+      None,
+    )
   }
 }
 
@@ -714,6 +789,20 @@ fn confirmed(
   }
 }
 
+/// The tab's button sends the marks it was drawn with, once, and only while they
+/// are the ones the page would offer now. A list that is not one of those sends
+/// nothing, as a confirmation's buttons do.
+fn pressed_caught_up(
+  page: Page,
+  state: State,
+  marks: List(rule.Marking),
+) -> #(State, Option(Event)) {
+  case marks != [] && rule.confirmation(page.plan).marks == marks {
+    True -> #(state, Some(CaughtUp(marks)))
+    False -> #(state, None)
+  }
+}
+
 // --- keys -------------------------------------------------------------------
 
 /// What a key press does on a focused card: U, N and W mark it, unless a modifier
@@ -840,6 +929,319 @@ pub fn view(page: Page, state: State) -> Element(Message) {
       empty(plan),
     ],
   )
+}
+
+/// One session's insights as the session page's panel draws them
+/// (docs/design-notes/session-insights.md, section 9.2): the same cards as the feed
+/// in one column, under a head that says how fresh they are and offers "Mark caught
+/// up to". The plan holds the one session the page is for. Its own card is drawn
+/// when it has one, and otherwise the sentence for why it has none.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_view.tab(insights_view.Page(plan:, sources: dict.new()), insights_view.initial())
+/// ```
+pub fn tab(page: Page, state: State, control: Control) -> Element(Message) {
+  let state = settled(page, state)
+
+  // The session's own card when it has one, else the sentence for why it has none,
+  // else a note that nothing was read.
+  let body = case page.plan.cards, page.plan.others {
+    [session, ..], _ -> tab_card(page, state, session, control)
+    [], [other, ..] -> tab_empty(state, other, control)
+    [], [] ->
+      html.p([attribute.class("insights-note")], [
+        html.text("This session's insights have not been read yet."),
+      ])
+  }
+
+  // The section is the panel's pane: the node the page maps, so every handler
+  // beneath it has the path `component.insights_prefix` names.
+  html.section(
+    [
+      attribute.class("pane"),
+      attribute.class("pane-insights"),
+      attribute.class("insights"),
+      attribute.class("insights-tab"),
+      attribute.attribute("aria-label", "Insights"),
+    ],
+    [body],
+  )
+}
+
+/// A session's own card in the tab: its head with the mark button, what needs the
+/// reader from Loom's records, and the row's groups.
+fn tab_card(
+  page: Page,
+  state: State,
+  session: rule.Session,
+  control: Control,
+) -> Element(Message) {
+  html.article([attribute.class("insights-session")], [
+    tab_head(page, state, session, control),
+    needs_view(state, session, Unlinked),
+    stopped_view(session, Unlinked),
+    reading_view(page, state, session),
+  ])
+}
+
+/// The tab's head: the state marker, name and workspace, then the state and
+/// coverage, then the reasons, and last the count of new cards beside the button
+/// that marks the session caught up.
+fn tab_head(
+  page: Page,
+  state: State,
+  session: rule.Session,
+  control: Control,
+) -> Element(Message) {
+  let known = session.known
+
+  html.header([attribute.class("insights-session-head")], [
+    html.div([attribute.class("insights-session-title")], [
+      marker(session.needs.run),
+      html.h2([], [html.text(session_brief.untrusted_text(known.name))]),
+      html.span([attribute.class("insights-workspace")], [
+        html.text("workspace " <> session_brief.untrusted_text(known.workspace)),
+      ]),
+      html.span([attribute.class("insights-trial")], [html.text("Trial")]),
+      menu_view(control),
+    ]),
+    parts_view(
+      list.flatten([
+        [Part(rule.state_words(state.clock, session.needs), StateWord)],
+        coverage(state, session.facts),
+      ]),
+    ),
+    notes_view(session),
+    html.div([attribute.class("insights-tab-actions")], [
+      count_view(session),
+      since_view(state, session),
+      catch_up_button(page, state),
+    ]),
+  ])
+}
+
+/// When the reader last caught up, drawn only for a session that has a mark.
+fn since_view(state: State, session: rule.Session) -> Element(Message) {
+  case session.facts.mark {
+    Some(mark) ->
+      html.span([attribute.class("insights-since")], [
+        html.text("since " <> rule.clock_words(state.clock, mark.at)),
+      ])
+    None -> element.none()
+  }
+}
+
+/// "Mark caught up to" the point the cards cover, or nothing when the session has
+/// no point to mark to: it is already caught up, or its cards were not all sent.
+fn catch_up_button(page: Page, state: State) -> Element(Message) {
+  let marks = rule.confirmation(page.plan).marks
+
+  // The button names the point the marks move to, and is absent when there is none.
+  case marks {
+    [one, ..] ->
+      html.button(
+        [
+          attribute.class("insights-markall"),
+          attribute.type_("button"),
+          event.on_click(CaughtUpPressed(marks)),
+        ],
+        [
+          html.text(
+            "Mark caught up to "
+            <> rule.clock_words(state.clock, one.mark_to.at),
+          ),
+        ],
+      )
+    [] -> element.none()
+  }
+}
+
+/// A session with no card of its own: why it has none, in a sentence.
+fn tab_empty(
+  state: State,
+  other: rule.Other,
+  control: Control,
+) -> Element(Message) {
+  html.article([attribute.class("insights-session")], [
+    html.header([attribute.class("insights-session-head")], [
+      html.div([attribute.class("insights-session-title")], [
+        marker(other.needs.run),
+        html.h2([], [
+          html.text(session_brief.untrusted_text(other.known.name)),
+        ]),
+      ]),
+      other_detail(state, other),
+      empty_menu(other, control),
+    ]),
+    html.section([attribute.class("insights-empty")], [
+      html.h3([], [html.text(rule.reason_words(other.reason))]),
+      html.p([attribute.class("insights-note")], [
+        html.text(reason_sentence(other)),
+      ]),
+      offer_view(other, control),
+    ]),
+  ])
+}
+
+/// The menu of a session with no card. A session that is off or not read yet has
+/// nothing to turn off, and its offer says how to turn it on; any other reason
+/// is a session that is on, so the menu lets the owner turn it off.
+fn empty_menu(other: rule.Other, control: Control) -> Element(Message) {
+  case other.reason {
+    rule.InsightsOff | rule.NotReadYet -> element.none()
+    _ -> menu_view(control)
+  }
+}
+
+/// The header's menu: "Turn off for this session", for the owner's tab. It is a
+/// native disclosure, so opening it sends nothing; only the button inside does.
+fn menu_view(control: Control) -> Element(Message) {
+  case control {
+    Unowned -> element.none()
+    Resting | Reading | Approving(..) | Turning | Stopped(_) ->
+      html.details([attribute.class("insights-menu")], [
+        html.summary([attribute.attribute("aria-label", "Insights menu")], [
+          html.text("Menu"),
+        ]),
+        html.button(
+          [
+            attribute.type_("button"),
+            attribute.class("insights-menu-item"),
+            case control {
+              Resting -> event.on_click(TurnOffPressed)
+              _ -> attribute.disabled(True)
+            },
+          ],
+          [html.text("Turn off for this session")],
+        ),
+      ])
+  }
+}
+
+/// What the owner may do about a session whose insights are not on: start the
+/// offer, read the recipient, approve it, or read why the daemon refused. A
+/// reason that is not "off", "not read yet" or "approve again" has no offer,
+/// because turning on would not change why nothing is shown.
+fn offer_view(other: rule.Other, control: Control) -> Element(Message) {
+  // Only these three reasons are ones that turning insights on would change.
+  let offered = case other.reason {
+    rule.InsightsOff
+    | rule.NotReadYet
+    | rule.Unavailable(insights_feed.Consent) -> True
+    _ -> False
+  }
+
+  // The switch is the owner's, and only an owner's tab holds a control.
+  case offered, control {
+    False, _ | _, Unowned -> element.none()
+    True, Resting -> offer_button("Turn on insights for this session")
+    True, Reading | True, Turning ->
+      html.p([attribute.class("insights-note")], [html.text("Working.")])
+    True, Approving(words:, ask:, ..) -> approval_view(words, ask)
+    True, Stopped(words:) ->
+      html.div([attribute.class("insights-offer")], [
+        html.p([attribute.class("insights-note insights-failed")], [
+          html.text(words),
+        ]),
+        offer_button("Try again"),
+      ])
+  }
+}
+
+/// The button that starts the offer.
+fn offer_button(words: String) -> Element(Message) {
+  html.button(
+    [
+      attribute.type_("button"),
+      attribute.class("insights-markall"),
+      event.on_click(TurnOnAsked),
+    ],
+    [html.text(words)],
+  )
+}
+
+/// The approval: where this session's text would go, in the daemon's own words,
+/// which name the recipient and the summarize model. Nothing is sent until the
+/// owner presses the approving button.
+fn approval_view(words: String, ask: Ask) -> Element(Message) {
+  html.div([attribute.class("insights-offer")], [
+    html.p([attribute.class("insights-note")], [
+      html.text(case ask {
+        FirstAsk -> "Insights would send this session's text to:"
+        AskedAgain ->
+          "The summarize route changed while you decided. Insights would now send this session's text to:"
+      }),
+    ]),
+    html.p([attribute.class("insights-text")], [html.text(words)]),
+    html.p([attribute.class("insights-note")], [
+      html.text("Nothing is sent until you approve it."),
+    ]),
+    html.div([attribute.class("insights-actions")], [
+      html.button(
+        [
+          attribute.type_("button"),
+          attribute.class("insights-markall"),
+          event.on_click(TurnOnApproved),
+        ],
+        [html.text("Approve and turn on")],
+      ),
+      html.button(
+        [
+          attribute.type_("button"),
+          attribute.class("insights-confirm-no"),
+          event.on_click(TurnOnCancelled),
+        ],
+        [html.text("Cancel")],
+      ),
+    ]),
+  ])
+}
+
+/// What a reason means for the reader, in one sentence. Each is fixed text, and
+/// none says why a model or a route refused beyond what the daemon reported.
+fn reason_sentence(other: rule.Other) -> String {
+  case other.reason {
+    rule.InsightsOff ->
+      "Insights are off for this session, so nothing from it has been sent to a model."
+    rule.NotReadYet ->
+      "Nothing has been read for this session yet. An old session that was never read has no insights."
+    rule.Unavailable(insights_feed.NoRoute) ->
+      "No summarize model is routed, so nothing is written for this session."
+    rule.Unavailable(insights_feed.Consent) ->
+      "This session's summarize route now goes to a recipient that was not approved for it. Nothing is sent until the owner approves it again."
+    rule.Unavailable(insights_feed.TooLarge) ->
+      "This session's insights are too large to show. The owner can delete the insights or read the transcript; opening the session does not help."
+    rule.Unavailable(insights_feed.Working) -> catching_up_words(other)
+    rule.Unavailable(insights_feed.Budget) ->
+      "The limit set for this session was reached, so no more is written."
+    rule.Unavailable(insights_feed.Limit) ->
+      "The size limit for this session's insights was reached, so no more is written."
+    rule.Unavailable(insights_feed.Failed) ->
+      "The last attempt to write insights for this session failed."
+    rule.CardsFailed ->
+      "The cards could not be read. They are read again shortly."
+    rule.RewoundSince ->
+      "Not caught up yet: this session was rewound after you last caught up."
+    _ -> ""
+  }
+}
+
+/// The words for a session that is catching up: how many records are not yet
+/// covered, when the head says.
+fn catching_up_words(other: rule.Other) -> String {
+  case other.head {
+    Some(head) ->
+      case head.newer_records {
+        0 -> "Insights are being written for this session."
+        count ->
+          "Insights are being written. "
+          <> plural(count, "record is", "records are")
+          <> " not covered yet."
+      }
+    None -> "Insights are being written for this session."
+  }
 }
 
 /// The title, what was not counted, and the controls: the filter on the left,
@@ -1532,8 +1934,8 @@ fn session_card(
 ) -> Element(Message) {
   html.article([attribute.class("insights-session")], [
     session_head(state, session),
-    needs_view(state, session),
-    stopped_view(session),
+    needs_view(state, session, Linked),
+    stopped_view(session, Linked),
     reading_view(page, state, session),
   ])
 }
@@ -1585,7 +1987,7 @@ type Part {
 /// A dot is never at the end of a line, because a dot comes before its part. A
 /// part breaks inside only when it alone is too wide for a line. The dots are
 /// hidden from a screen reader.
-fn parts_view(parts: List(Part)) -> Element(Message) {
+fn parts_view(parts: List(Part)) -> Element(message) {
   html.div([attribute.class("insights-meta")], [
     html.div(
       [attribute.class("insights-parts")],
@@ -1664,7 +2066,7 @@ fn marker_class(run: rule.Run) -> Attribute(Message) {
 
 /// The number of new cards, or what says there is none to give. A session that
 /// is off or not read and has no cards shows neither: only its reason.
-fn count_view(session: rule.Session) -> Element(Message) {
+fn count_view(session: rule.Session) -> Element(message) {
   case session.facts.cards, session.facts.status {
     rule.NoCards, insights_feed.Off | rule.NoCards, insights_feed.NotRead ->
       element.none()
@@ -1698,20 +2100,25 @@ fn notes_view(session: rule.Session) -> Element(Message) {
 /// What needs the reader, from Loom's own records: asks as text with a link,
 /// approvals and stuck strands with a link. It is its own section, and a session
 /// that needs nothing draws none.
-fn needs_view(state: State, session: rule.Session) -> Element(Message) {
+fn needs_view(
+  state: State,
+  session: rule.Session,
+  links: Links,
+) -> Element(Message) {
   let needs = session.needs
   let id = session.known.session
   let pieces =
     list.flatten([
-      list.map(needs.asks, fn(ask) { ask_view(state, id, ask) }),
+      list.map(needs.asks, fn(ask) { ask_view(state, id, ask, links) }),
       count_view_of(
         needs.approvals,
         "approval is",
         "approvals are",
         "waiting",
         id,
+        links,
       ),
-      count_view_of(needs.stuck, "strand is", "strands are", "stuck", id),
+      count_view_of(needs.stuck, "strand is", "strands are", "stuck", id, links),
     ])
 
   // A session that needs nothing draws no section, so nothing says it needs
@@ -1731,7 +2138,7 @@ fn needs_view(state: State, session: rule.Session) -> Element(Message) {
 
 /// The stopped run, in its own section with its own label. It says only that the
 /// last run failed.
-fn stopped_view(session: rule.Session) -> Element(Message) {
+fn stopped_view(session: rule.Session, links: Links) -> Element(Message) {
   case session.needs.run {
     rule.Stopped ->
       html.section(
@@ -1743,7 +2150,11 @@ fn stopped_view(session: rule.Session) -> Element(Message) {
           source_head("insights-tag insights-tag-stopped", "Stopped"),
           html.div([attribute.class("insights-need")], [
             html.p([], [html.text(rule.stopped_words)]),
-            link("Open the session", SessionOpened(session.known.session)),
+            ..linked(
+              links,
+              "Open the session",
+              SessionOpened(session.known.session),
+            )
           ]),
         ],
       )
@@ -1765,7 +2176,12 @@ fn source_head(tag_class: String, tag: String) -> Element(Message) {
 /// An open ask, with how long it has waited. Its options are plain text in small
 /// raised pills with a hairline border, never buttons, because the feed decides nothing, and the
 /// recommended one says so. The link is below them, at the right.
-fn ask_view(state: State, session: String, ask: rule.Ask) -> Element(Message) {
+fn ask_view(
+  state: State,
+  session: String,
+  ask: rule.Ask,
+  links: Links,
+) -> Element(Message) {
   html.div([attribute.class("insights-need")], [
     html.p([attribute.class("insights-ask")], [
       html.text(session_brief.untrusted_text(ask.head)),
@@ -1774,8 +2190,20 @@ fn ask_view(state: State, session: String, ask: rule.Ask) -> Element(Message) {
       html.text("Waiting since " <> rule.clock_words(state.clock, ask.at)),
     ]),
     options_view(ask),
-    link("Open the ask", AskOpened(session)),
+    ..linked(links, "Open the ask", AskOpened(session))
   ])
+}
+
+/// The link a page draws, or nothing where the page draws none.
+fn linked(
+  links: Links,
+  words: String,
+  message: Message,
+) -> List(Element(Message)) {
+  case links {
+    Linked -> [link(words, message)]
+    Unlinked -> []
+  }
 }
 
 /// The options of an ask. The recommended one says so beside it, and one that is
@@ -1822,13 +2250,14 @@ fn count_view_of(
   many: String,
   what: String,
   session: String,
+  links: Links,
 ) -> List(Element(Message)) {
   case count {
     0 -> []
     _ -> [
       html.div([attribute.class("insights-need")], [
         html.p([], [html.text(plural(count, one, many) <> " " <> what)]),
-        link("Open the session", SessionOpened(session)),
+        ..linked(links, "Open the session", SessionOpened(session))
       ]),
     ]
   }
@@ -2032,7 +2461,7 @@ fn card_meta(
   row: Row,
   key: rule.CardKey,
   one: Card,
-) -> Element(Message) {
+) -> Element(message) {
   let mark = mark_of(state, key, one.mark)
 
   html.span(
@@ -2098,7 +2527,7 @@ fn mark_words(mark: LineMark) -> String {
 /// The card's words, then its quote and who wrote it. A card that may be waiting
 /// on the reader draws only its quote, never the model's text. Each is a block
 /// inside the head's button, so the button's name holds them.
-fn card_body(one: Card) -> List(Element(Message)) {
+fn card_body(one: Card) -> List(Element(message)) {
   // A waiting card has no words of its own to draw, only its quote.
   let words = case rule.is_waiting(one) {
     True -> []
@@ -2117,7 +2546,7 @@ fn card_body(one: Card) -> List(Element(Message)) {
 }
 
 /// The note that says a text or a quote was cut short, when it was.
-fn cut_note(one: Card, which: insights_feed.Cut) -> List(Element(Message)) {
+fn cut_note(one: Card, which: insights_feed.Cut) -> List(Element(message)) {
   case list.contains(one.clipped, which) {
     True ->
       list.map(rule.clip_words([which]), fn(words) {
@@ -2129,7 +2558,7 @@ fn cut_note(one: Card, which: insights_feed.Cut) -> List(Element(Message)) {
 
 /// The quote of a fact, claim, answer or quote card, with who wrote it, and a
 /// note when the quote was cut short.
-fn quote_view(one: Card) -> List(Element(Message)) {
+fn quote_view(one: Card) -> List(Element(message)) {
   // Only a fact, a claim, an answer or a quote carries words of a person or a
   // record worth quoting.
   let quoted = case one.source {
@@ -2423,4 +2852,130 @@ fn empty(plan: rule.Plan) -> Element(Message) {
       ])
     _, _ -> element.none()
   }
+}
+
+// --- one session's insights in an inbox thread -----------------------------
+
+/// A session's insights as the inbox's reading pane draws them
+/// (docs/design-notes/session-insights.md, section 9.3): how fresh they are and
+/// how many cards are new, then the groups of the layout, "Where it stands"
+/// first, with the new cards and the open problems and without the fold of
+/// older cards. The cards use the feed's own markup, so the words, the quotes
+/// and the untrusted text are the feed's.
+///
+/// The cards are not controls. A card here has no handler, so the pane adds
+/// nothing the socket must admit; opening a card, its sources and its marks
+/// stay on the Agent feed. It draws nothing for a session whose plan has no
+/// row, or whose row has no group to show, so a thread without insights is
+/// unchanged.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_view.thread(rule.plan(context), "s1", 0) == None for a context
+/// // that holds no row of "s1".
+/// ```
+pub fn thread(
+  plan: rule.Plan,
+  session: String,
+  clock: Int,
+) -> Option(Element(message)) {
+  let found = list.find(plan.cards, fn(each) { each.known.session == session })
+
+  // Only a session whose row arrived and has something to show draws.
+  case found {
+    Ok(rule.Session(reading: rule.Cards(row), facts:, ..) as each) ->
+      case rule.layout(row).blocks {
+        [] -> None
+        blocks -> Some(thread_section(each, facts, row, blocks, clock))
+      }
+    Ok(_) | Error(Nil) -> None
+  }
+}
+
+/// The count of new cards a session's row in Updates says, or nothing. A count
+/// that is zero, unknown or absent says nothing, so the row never shows a
+/// number the page cannot stand behind. It is never added to a need.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_view.new_cards(rule.plan(context), "s1") == None for no row.
+/// ```
+pub fn new_cards(plan: rule.Plan, session: String) -> Option(Int) {
+  let found = list.find(plan.cards, fn(each) { each.known.session == session })
+
+  // Only a count above zero is a number the row can say.
+  case found {
+    Ok(each) ->
+      case each.facts.count {
+        rule.NewCards(count) if count > 0 -> Some(count)
+        rule.NewCards(_) | rule.Unmarked | rule.Uncounted -> None
+      }
+    Error(Nil) -> None
+  }
+}
+
+/// The thread's section: the head line and the groups.
+fn thread_section(
+  session: rule.Session,
+  facts: rule.Facts,
+  row: Row,
+  blocks: List(rule.Block),
+  clock: Int,
+) -> Element(message) {
+  let state = start(NowOff, clock)
+
+  html.div([attribute.class("insights-thread")], [
+    html.div([attribute.class("insights-session-title")], [
+      count_view(session),
+      parts_view(coverage(state, facts)),
+    ]),
+    keyed.div(
+      [attribute.class("insights-row")],
+      list.map2(rule.group_keys(blocks), blocks, fn(word, block) {
+        #("group/" <> word, thread_block(state, row, session, block))
+      }),
+    ),
+  ])
+}
+
+/// One group of the thread: its title and its cards, each drawn closed.
+fn thread_block(
+  state: State,
+  row: Row,
+  session: rule.Session,
+  block: rule.Block,
+) -> Element(message) {
+  html.section([attribute.class("insights-group")], [
+    html.h3([], [html.text(block.title)]),
+    keyed.ul(
+      [attribute.class("insights-cards")],
+      list.map(block.cards, fn(one) {
+        let key = rule.CardKey(session.known.session, one.id)
+
+        #(
+          "card/" <> one.id,
+          html.li([], [
+            html.article([attribute.class("insights-card")], [
+              html.div(
+                [attribute.class("insights-card-head")],
+                list.flatten([
+                  [card_meta(state, row, key, one)],
+                  card_body(one),
+                ]),
+              ),
+            ]),
+          ]),
+        )
+      }),
+    ),
+    case block.left {
+      Some(left) ->
+        html.p([attribute.class("insights-note")], [
+          html.text(rule.left_words(left)),
+        ])
+      None -> element.none()
+    },
+  ])
 }

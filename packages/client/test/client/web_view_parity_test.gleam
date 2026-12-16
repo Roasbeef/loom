@@ -163,6 +163,7 @@ fn start() -> component.Start(process.Subject(String)) {
     expected: snapshot.Expected("session", "epoch", "incarnation"),
     standing: component.unplaced,
     transport: component.Transport(
+      insights: None,
       connect: fn(_, _) { Nil },
       transmit: fn(wire, frame) { process.send(wire, frame) },
       shut: fn(_) { Nil },

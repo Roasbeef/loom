@@ -266,16 +266,19 @@ pub fn the_evolution_pane_is_shown_by_its_own_tab_state_test() {
   )
 }
 
-// Six tabs do not fit the panel's default width, so the bar wraps onto a
-// second row. It never scrolls inside itself, which clipped the first tab to a
-// fragment when the last was chosen.
-pub fn the_panel_tabs_wrap_and_never_clip_test() {
+// Seven tabs do not fit the panel's default width, so the bar keeps to one row
+// and scrolls sideways with no scrollbar drawn, and the shell scrolls the chosen
+// tab into view (`shell.show_tab`), so no chosen tab is left off the edge.
+pub fn the_panel_tabs_keep_to_one_row_and_scroll_test() {
   let css = stylesheet()
   assert string.contains(css, ".panel-tabs{")
   let assert Ok(#(_, after)) = string.split_once(css, ".panel-tabs{")
   let assert Ok(#(rule, _)) = string.split_once(after, "}")
-  assert string.contains(rule, "flex-wrap:wrap")
-  assert !string.contains(rule, "overflow")
+  assert string.contains(rule, "flex-wrap:nowrap")
+  assert string.contains(rule, "overflow:auto hidden")
+  assert string.contains(rule, "scrollbar-width:none")
+  assert string.contains(css, ".panel-tab{")
+  assert string.contains(css, "white-space:nowrap")
 }
 
 // A candidate is a tinted box with a hairline border, and the question a

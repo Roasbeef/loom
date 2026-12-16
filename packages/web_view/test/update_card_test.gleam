@@ -77,6 +77,7 @@ fn card(density: update_card.Density) -> update_card.Card(Nil) {
     age: None,
     brief: Some(brief()),
     machine: Some("gpu-box"),
+    fresh: None,
     reading: parts.Unread,
     density:,
     pick: Nil,

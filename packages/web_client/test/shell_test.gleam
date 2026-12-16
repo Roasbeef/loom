@@ -765,3 +765,51 @@ pub fn the_evolution_badge_and_label_say_how_many_wait_test() {
   assert shell_rule.evolution_words(1) == "Evolution, 1 waiting for review"
   assert shell_rule.evolution_words(4) == "Evolution, 4 waiting for review"
 }
+
+// The Insights tab is drawn first, and only on a page whose server wrote the
+// word `trial`. Any other value draws no tab.
+pub fn the_insights_tab_comes_first_and_only_where_the_page_says_so_test() {
+  assert shell_rule.bar(None, shell_rule.NoInsights)
+    == [Strands, Changes, Trace, Session, Notes]
+  assert shell_rule.bar(Some(0), shell_rule.InsightsTrial)
+    == [shell_rule.Insights, Strands, Changes, Trace, Session, Notes, Evolution]
+  assert shell_rule.insights_offered("trial") == shell_rule.InsightsTrial
+  assert shell_rule.insights_offered("on") == shell_rule.NoInsights
+  assert shell_rule.insights_offered("") == shell_rule.NoInsights
+  assert shell_rule.tab_label(shell_rule.Insights) == "Insights"
+  assert shell_rule.tab_state(shell_rule.Insights) == "tab-insights"
+}
+
+// A reader with no tab chosen opens on Insights, and one who chose a tab keeps
+// it. A page without the tab never shows it, whatever was saved.
+pub fn a_page_opens_on_insights_until_the_reader_chooses_a_tab_test() {
+  let start = shell_rule.initial()
+  assert shell_rule.settle_insights(
+      start,
+      shell_rule.InsightsTrial,
+      shell_rule.HabitUnknown,
+    )
+    == Layout(sidebar: Open, panel: Open, tab: shell_rule.Insights)
+
+  let chosen = Layout(sidebar: Open, panel: Open, tab: Changes)
+  assert shell_rule.settle_insights(
+      chosen,
+      shell_rule.InsightsTrial,
+      shell_rule.HabitKnown,
+    )
+    == chosen
+
+  let saved = Layout(sidebar: Open, panel: Open, tab: shell_rule.Insights)
+  assert shell_rule.settle_insights(
+      saved,
+      shell_rule.NoInsights,
+      shell_rule.HabitKnown,
+    )
+    == start
+  assert shell_rule.settle_insights(
+      chosen,
+      shell_rule.NoInsights,
+      shell_rule.HabitUnknown,
+    )
+    == chosen
+}

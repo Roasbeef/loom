@@ -1,6 +1,6 @@
-//// The strand panel: the right-hand column, a tabbed panel of six panes,
-//// the Strands, Changes, Session, Trace, Notes and Evolution tabs, with the
-//// advisor's pending nudges drawn under them.
+//// The strand panel: the right-hand column, a tabbed panel of seven panes,
+//// the Insights, Strands, Changes, Session, Trace, Notes and Evolution tabs, with
+//// the advisor's pending nudges drawn under them.
 ////
 //// The panel is the page's last child (`view/shell`). It is an `aside` whose
 //// children retain the original four panes and nudge region in the same order, so
@@ -18,6 +18,12 @@
 //// open except on Notes, is hidden with the column when the reader closes it, and below
 //// 980px the stylesheet hides it so the narrow row of cards is left alone
 //// (the cost is recorded in protocol-change/051's addendum of 2026-10-02).
+////
+//// The Insights pane (`view/insights_view.tab`, protocol-change/135) is the last
+//// child of the panel in the document, so no path above it moves
+//// (`component.insights_path`), and the first tab on the shell's bar. A page that
+//// does not hold the capability passes `element.none()`, and then the shell draws
+//// no tab and the panel is what it was.
 ////
 //// The Strands pane is the panel's first child. Its title comes first and the
 //// strip's list second, and the list's `ul` is the path
@@ -69,10 +75,13 @@ import lustre/element/html
 /// `element.none()` when nothing is waiting — which keeps the aside's child
 /// list one length, so no handler's path moves when a nudge lands.
 ///
+/// `insights` is the Insights pane, drawn last in the document, or
+/// `element.none()` on a page that holds no capability for it.
+///
 /// ## Examples
 ///
 /// ```gleam
-/// // panel.view(strip.count(strip), strip.view(strip, focus), None, changes.view(board), session, trace.view(trace), nudges.view(board), commentary, lifted.view(rail), notes, evolution)
+/// // panel.view(strip.count(strip), strip.view(strip, focus), None, changes.view(board), session, trace.view(trace), nudges.view(board), commentary, lifted.view(rail), notes, evolution, insights)
 /// ```
 pub fn view(
   count: Int,
@@ -86,6 +95,7 @@ pub fn view(
   rail: Element(message),
   notes: Element(message),
   evolution: Element(message),
+  insights: Element(message),
 ) -> Element(message) {
   html.aside(
     [
@@ -123,6 +133,7 @@ pub fn view(
       nudges,
       notes,
       evolution,
+      insights,
     ],
   )
 }

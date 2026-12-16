@@ -373,10 +373,11 @@
   /* The tab bar (web_client/shell): one real button per tab, the shown one
      underlined. The Strands tab's badge counts the strands that wait on a
      decision, as a filled pill in the attention colour. Six tabs do not all fit the
-     panel's default width, so the bar wraps onto a second row and no tab is
-     ever clipped. */
-  .panel-tabs{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:0;padding:0 8px;min-width:0;border-bottom:1px solid var(--color-divider);}
-  .panel-tab{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;margin:0;padding:10px 7px 9px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--color-fg-quiet);font:13px/1.4 var(--font-sans);cursor:pointer;}
+     panel's default width, so the bar keeps to one row and scrolls sideways with
+     no scrollbar drawn; the shell scrolls the chosen tab into view. */
+  .panel-tabs{flex:0 0 auto;display:flex;flex-wrap:nowrap;gap:0;padding:0 4px;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;border-bottom:1px solid var(--color-divider);}
+  .panel-tabs::-webkit-scrollbar{display:none;}
+  .panel-tab{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;margin:0;padding:10px 6px 9px;white-space:nowrap;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--color-fg-quiet);font:13px/1.4 var(--font-sans);cursor:pointer;}
   .panel-tab:hover{color:var(--color-fg);}
   .panel-tab[aria-pressed="true"]{color:var(--color-fg);border-bottom-color:var(--color-fg);font-weight:500;}
   .panel-tab:focus-visible{outline:2px solid var(--color-current);outline-offset:-2px;}
@@ -466,6 +467,11 @@
   loom-shell:state(tab-evolution) .pane:not(.pane-evolution){display:none;}
   loom-shell:not(:state(tab-evolution)) .pane-evolution{display:none;}
   loom-shell:state(tab-evolution) aside.panel > section.nudges{display:none;}
+  /* The Insights pane (web_view/view/insights_view, protocol-change/135): the panel's
+     eighth child, drawn first on the tab bar. It shows on its own tab and nowhere else. */
+  loom-shell:state(tab-insights) .pane:not(.pane-insights){display:none;}
+  loom-shell:not(:state(tab-insights)) .pane-insights{display:none;}
+  loom-shell:state(tab-insights) aside.panel > section.nudges{display:none;}
   section.pane{min-width:0;}
   .pane-changes,.pane-session,.pane-trace{font:13px/1.5 var(--font-sans);}
   .pane-empty{margin:0;color:var(--color-fg-quiet);}
@@ -2567,6 +2573,15 @@
     li.settled-group{flex:0 0 auto;}
     ul.settled-chips{flex-direction:column;}
   }
+  /* On a phone the Insights tab is a sheet of its own: the panel takes the column's
+     whole height and the conversation is out of the way until the panel is closed or
+     another tab is chosen. The cards do not fit in the 30vh the other tabs get. */
+  @media (max-width:979px){
+    :host(:state(tab-insights)) .region-panel:not(.closed){flex:1 1 0;min-height:0;overflow-y:auto;overscroll-behavior:contain;}
+    :host(:state(tab-insights)) .shell-body:has(> .region-panel:not(.closed)) > .shell-centre{display:none;}
+    :host(:state(tab-insights)) .region-panel:not(.closed) .panel-body{flex:1 1 auto;}
+    loom-shell:state(tab-insights) aside.panel{max-height:none;padding:0;overflow:visible;}
+  }
   @media (max-width:640px){main.centre{padding:12px 12px 0;}li.chip{width:200px;} .line.user{padding:6px 10px;} .hint{display:none;}}
   /* The home and the admin page are lists, not a transcript, and keep a 16px
      gutter on a phone so a row's text stops short of the screen's edge. */
@@ -2797,10 +2812,13 @@
      Trace and Session panes would otherwise stack above the stream; the
      stream comes first, and the rail is the sheet above the composer. Home keeps
      the sidebar's toggle because the folders live there. The name takes the
-     slack and ends in an ellipsis, so a long one never pushes the pill off. */
+     slack and ends in an ellipsis, so a long one never pushes the pill off. A page that
+     offers the Insights tab (the `insights` attribute) keeps the panel and its toggle,
+     because the tab is the panel's first sheet and has no other way in. */
   @media (max-width:640px){
-    :host(.loom-inbox) .bar-search,:host(.loom-inbox) .shell-theme,:host(.loom-inbox) .toggle-panel{display:none;}
-    :host(.loom-session:not(.loom-home)) .toggle-sidebar,:host(.loom-session:not(.loom-home)) .region-panel{display:none;}
+    :host(.loom-inbox) .bar-search,:host(.loom-inbox) .shell-theme{display:none;}
+    :host(.loom-inbox:not([insights])) .toggle-panel{display:none;}
+    :host(.loom-session:not(.loom-home)) .toggle-sidebar,:host(.loom-session:not(.loom-home):not([insights])) .region-panel{display:none;}
     loom-shell.loom-inbox .session-head .workspace{display:none;}
     /* The final design's phone bar is the brand, the crumb and the need pill: the
        role chip is hidden on every page, Home's included. The owner's menu and
@@ -3079,6 +3097,33 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-other-name{font-weight:600;overflow-wrap:anywhere;}
   .insights-reason{color:var(--color-fg-quiet);font-size:12.5px;}
   .insights-detail{display:flex;flex-direction:column;gap:2px;}
+  /* The session page's Insights tab (protocol-change/135): the same cards drawn straight on the panel, divided by hairlines with no box or inset of their own, and the head's name row and its count and button each on one line. */
+  .insights.insights-tab{width:auto;margin:0;gap:0;padding:0;font-size:13px;}
+  .insights-tab .insights-session{border:0;border-radius:0;background:transparent;overflow:visible;}
+  .insights-tab .insights-session-title{flex-wrap:nowrap;gap:2px 8px;}
+  .insights-tab .insights-session-title h2{flex:0 1 auto;min-width:8em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);font-weight:700;}
+  .insights-workspace{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}
+  .insights-trial,.insights-menu{flex:none;}
+  .insights-tab .insights-markall{border-color:var(--color-divider);background:transparent;color:var(--color-fg);font-weight:550;}
+  .insights-tab .insights-card-head>.insights-card-meta{position:relative;gap:2px 8px;padding-right:22px;font-size:12px;}
+  .insights-tab .insights-card-meta>span{white-space:nowrap;}
+  .insights-tab .insights-card-meta>.insights-arrow{position:absolute;right:4px;top:50%;margin-top:-4px;}
+  .insights-tab .insights-session-head{gap:6px;padding:12px 14px 10px;}
+  .insights-tab-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:2px;}
+  .insights-tab-actions .insights-markall{padding:4px 8px;font-size:12.5px;white-space:nowrap;}
+  .insights-tab-actions .insights-new-count{margin-left:0;}
+  .insights-tab-actions .insights-markall{flex:0 0 auto;margin-left:auto;}
+  .insights-trial{padding:0 7px;border:1px solid var(--color-fg-quiet);border-radius:999px;color:var(--color-fg-quiet);font:650 11.5px/1.5 var(--font-sans);}
+  .insights-menu{position:relative;margin-left:auto;}
+  .insights-menu>summary{list-style:none;padding:2px 10px;border:1px solid var(--color-divider);border-radius:8px;color:var(--color-fg);font:550 12.5px/1.5 var(--font-sans);cursor:pointer;}
+  .insights-menu>summary::-webkit-details-marker{display:none;}
+  .insights-menu[open]{z-index:3;}
+  .insights-menu>.insights-menu-item{position:absolute;right:0;top:calc(100% + 4px);white-space:nowrap;box-sizing:border-box;min-height:32px;padding:4px 12px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg);font:550 13px/1.4 var(--font-sans);cursor:pointer;}
+  .insights-menu>.insights-menu-item[disabled]{color:var(--color-fg-quiet);cursor:default;}
+  .insights-offer{display:flex;flex-direction:column;align-items:flex-start;gap:8px;}
+  .insights-since{color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}
+  .insights-empty{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border:1px solid var(--color-divider);border-radius:10px;background:color-mix(in srgb,var(--color-current) 5%,var(--color-bg-raised));}
+  .insights-empty p{margin:0;color:var(--color-fg-quiet);font:13px/1.5 var(--font-sans);}
   @media (max-width:640px){
     .insights{padding:12px 16px;}
     .insights-filter{display:none;}
@@ -3090,3 +3135,13 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   @media (prefers-reduced-motion:no-preference){
     .insights button{transition:border-color .12s ease;}
   }
+  /* --- The inbox thread's insights (docs/design-notes/session-insights.md 9.3) ---
+     The thread draws the feed's own card markup, but its cards are not controls:
+     no arrow, no pointer, and the section is a tinted block with a hairline
+     border like the feed's session card. Nothing above this line is changed. */
+  .insights-thread{display:flex;flex-direction:column;min-width:0;overflow:hidden;border:1px solid var(--color-divider);border-radius:10px;background:color-mix(in srgb,var(--color-current) 5%,var(--color-bg-raised));}
+  .insights-thread>.insights-session-title{flex-wrap:wrap;justify-content:space-between;gap:4px 12px;padding:10px 14px;border-bottom:1px solid var(--color-divider);}
+  .insights-thread{color:var(--color-fg);font:14px/1.5 var(--font-sans);}
+  .insights-thread h3{margin:0;font:650 12.5px/1.4 var(--font-sans);color:var(--color-fg-quiet);}
+  .insights-thread .insights-card-head{cursor:default;}
+  .insights-thread .insights-arrow{display:none;}

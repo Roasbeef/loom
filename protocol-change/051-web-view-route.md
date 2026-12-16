@@ -6028,3 +6028,95 @@ daemon. They are not owner approvals.
 - **Sources.** `insights.source` is not served. The `source` closure answers
   that the read failed, and an opened card says "No sources are loaded." The
   page draws no control that asks for sources.
+
+## Addendum: the session's Insights tab (2026-12-15)
+
+**Status**: PROPOSED, in effect when the pull request that builds it merges. The
+design is `docs/design-notes/session-insights.md` section 9.2, over the cards
+and requests of protocol-change/135.
+
+### The problem
+
+A session's page holds the same cards as the Insights page of the home, as the
+first tab of its right panel. The tab needs clicks (a mark, a filter, a card
+opened, and the owner's turn-on and turn-off buttons) and the one key press that
+marks a card. The session page's three sockets (observer, operator and owner)
+admit neither a key press anywhere nor a click they have no reason to take at a
+path the page does not draw, and the home's rule (the addendum of 2026-12-01) is
+written for the home's own region, not for the panel. The tab also makes the
+owner's page a new caller of `insights.switch`, which only a control socket
+called before.
+
+### What was considered
+
+- **Admitting the events for the whole panel.** Every other tab of the panel
+  would become a place a `keydown` is admitted. Rejected, as the home's rule
+  rejected the whole body.
+- **Admitting the tab's events at every right the page can hold.** An observer
+  is shown the tab and marks as any reader does (135, section 8), but the owner's
+  buttons are drawn only for the owner. The sockets of the three rights are
+  chosen alike, and the difference between them is what each draws: only the
+  owner's page is handed a switch, so no other page has a handler to click.
+  This is the decision.
+- **A control request for the switch.** The page would send `insights.switch`
+  on its own, outside the socket. Rejected: the page has no such channel, and the
+  closure it is handed goes through the same door as the control socket, which
+  checks the owner again on every press.
+
+### The decision
+
+- **Where.** `component.insights_path`, `"0\t3\t7"`, is the panel's eighth child,
+  after the Evolution tab, and `component.insights_prefix` is that path and a
+  carriage return, for the reason the home's addendum gives: the tab is drawn
+  through `element.map`, and Lustre ends a mapped node's own path there.
+- **What is admitted.** For a page whose transport holds the capability
+  (`Transport.insights`), each role's socket admits what its base predicate
+  admits, and in addition at a path beneath the prefix:
+  - a `click`, alone or in a batch (the observer's takes no batch);
+  - one `keydown` whose frame is exactly the shape of the home's key press, a
+    batch carrying at most one.
+  The three predicates are `ui_socket.observer_accepts_with_insights`,
+  `operator_accepts_with_insights` and `owner_accepts_with_insights`.
+- **Nowhere else.** A page without the capability admits what it admitted
+  before. For a frame outside the prefix, each predicate with the tab equals its
+  base predicate, and a test holds that across a table of frames. A `change` is
+  admitted at no path of the session page.
+- **The owner's switch.** `insight_home.switcher` builds the page's switch from
+  the daemon's door, and `ui_socket.switch_for` gives it to the owner's page
+  alone. A press asks `insights.switch` as 135 defines it: reading the recipient
+  is a turn-on with a recipient no route has, and 135's `conflict` refusal that
+  carries `recipient` and `words` is the approval; turning on sends the approved
+  recipient unchanged; turning off sends `off`. The door refuses a caller that is
+  not the owner with `forbidden`, and the refusal codes of 135 are the only ones
+  the page says in words. No request is added.
+- **One value chooses the socket and the page.** `start_page` picks the socket
+  from `transport.insights`, and the component takes the same value, so a page
+  that draws the tab and a socket that admits its events cannot differ. With
+  `[insights] development` off no page is handed the capability, so none draws
+  the tab or admits an event of it.
+
+### What a forged frame can do
+
+As for the home: a frame at a path where the page drew a handler asks only for
+what the handler's own message says, and no card, session or recipient is read
+from a frame. A forged click on a switch button from a page that was not drawn
+one has no handler to reach, and the closure a member's or an observer's page
+holds is `None`. From the owner's page the click asks for what the owner could
+press, and the daemon checks the owner again.
+
+### What it costs
+
+One more region of the panel that no other tab may use, and a second pair of
+predicates to keep equal to the base ones; the table test is that guard. The
+owner's page gains a request that writes (`insights.switch`), through the door's
+existing checks and the credential's read allowance.
+
+### Verification
+
+`insights_tab_socket_test` takes every handler of a page showing the tab, at the
+path Lustre produces, and asks each role's socket: all are admitted with the
+capability and none without it. It holds that a socket with the capability equals
+its base for frames outside the prefix, that the old tab format is admitted at no
+role, that the owner's page alone draws the switch's handlers, and that a page
+with the flag off draws no tab. `daemon_insight_home_test` and
+`daemon_insight_switch_test` hold the switch over the real door.

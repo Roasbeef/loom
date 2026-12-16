@@ -124,6 +124,7 @@ fn start(held: Option(insights_pane.Insights), ceiling: home.Ceiling) {
 fn capability() -> insights_pane.Insights {
   insights_pane.Insights(
     read: fn(deliver) { deliver(context()) },
+    inbox: fn(_) { Nil },
     source: fn(_, _) { Nil },
     mark: fn(_, _) { Nil },
     caught_up: fn(_, _) { Nil },

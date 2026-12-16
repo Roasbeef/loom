@@ -61,6 +61,7 @@ fn start_with(
 ) -> component.Start(Subject(String)) {
   let transport =
     component.Transport(
+      insights: None,
       connect:,
       transmit: fn(wire, frame) { process.send(wire, frame) },
       shut: fn(_) { Nil },
