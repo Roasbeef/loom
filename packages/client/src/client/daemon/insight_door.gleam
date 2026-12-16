@@ -11,15 +11,16 @@
 //// sends nothing off the machine.
 ////
 //// `sessions.insight_heads`, `sessions.insight_cards`, `insights.mark`,
-//// `insights.caught_up` and `insights.switch` are served here. `route` says
+//// `insights.caught_up`, `insights.switch`, `insights.source` and
+//// `insights.delete` are served here. Only `insights.budget` is not. `route` says
 //// which other commands answer `unavailable` while the development flag is off
 //// and which stay unknown commands.
 ////
 //// ## Flow
 ////
 //// `route` → `heads` / `cards` → `reserved` → `held` → `head_of` / `row_for`;
-//// `route` → `set_mark` / `caught_up`; and for the switch
-//// `route` → `switched` → `owned`
+//// `route` → `set_mark` / `caught_up`; `route` → `source` → `reserved`; and
+//// for the switch and the delete `route` → `switched` / `erased` → `owned`
 ////
 //// 1. `route` decides, from the flag and the command's name alone, whether a
 ////    message is the daemon's to answer. A message that is not keeps the
@@ -59,6 +60,19 @@
 //// commits (`client/session_insight/switch`). Turning off needs no route and
 //// works with the flag off; turning on does not.
 ////
+//// ## The source and the delete
+////
+//// `insights.source` is a read: it spends one of the credential's reads, asks
+//// `manager.session_authority` (a session not held is `not_found`, for an
+//// observer too, who may read), and then asks the resident session for the
+//// records behind one id. A session that is not running is `not_resident`.
+//// `insights.delete` is the owner's, works with the flag off, and has two
+//// halves. `erased` has the resident session remove its stored cells and
+//// raise the generation (`client/session_insight/erase`), and then writes
+//// the catalogue's stub of the next generation with `manager.insight_erase`,
+//// which removes the copy's cards and view and every reader's marks. A session
+//// that never switched insights on stores nothing and gets no stub.
+////
 //// ## What a refusal says
 ////
 //// A fixed code and fixed words. Neither names a session. A press whose
@@ -73,6 +87,8 @@ import client/daemon/manager
 import client/daemon/protocol
 import client/insight_recipient
 import client/insights_settings.{type Development}
+import client/session_insight/erase
+import client/session_insight/sources
 import client/session_insight/switch
 import core/json.{type JsonValue}
 import gleam/bool
@@ -101,6 +117,10 @@ pub const marks_busy_words = "Marks were saved a moment ago; try again shortly."
 /// The words for a read the catalogue could not answer.
 pub const unreadable_words = "Insights could not be read."
 
+/// The words for a deletion whose copy the catalogue could not replace. The
+/// store's cells are gone, so pressing again finishes it.
+const unstored_insight_words = "The saved copy could not be replaced; try again."
+
 /// The words for a mark the catalogue could not store.
 pub const unstored_words = "The mark could not be saved."
 
@@ -115,12 +135,36 @@ pub opaque type Door {
     reserve: fn(Spend, String, Int) -> Verdict,
     clock: fn() -> Int,
     press: Press,
+    erase: Erase,
+    source: Source,
   )
 }
 
 /// The owner's press applied to a running session, by its id.
 pub type Press =
   fn(String, switch.Change) -> Result(Nil, PressRefused)
+
+/// The owner's deletion applied to a running session, by its id.
+pub type Erase =
+  fn(String) -> Result(erase.Outcome, Running(erase.Refusal))
+
+/// The records behind a card of a running session, by its id and the card's.
+pub type Source =
+  fn(String, String) -> Result(List(reply.Record), Running(sources.Refusal))
+
+/// Why a command did not reach a running session, or what it refused.
+pub type Running(refusal) {
+  /// The session is not running, so its store cannot be read or written.
+  NotRunning
+
+  /// The running session refused it.
+  Declined(refusal)
+}
+
+/// What the daemon can ask of a running session by its id.
+pub type Reach {
+  Reach(press: Press, erase: Erase, source: Source)
+}
 
 /// Why a press did not reach a session or changed nothing.
 pub type PressRefused {
@@ -183,6 +227,12 @@ pub type Route {
   /// `insights.caught_up`, decoded, with the flag on.
   CatchUp(id: Int, marks: List(protocol.InsightCaughtUpMark), epoch: String)
 
+  /// `insights.source`, decoded, with the flag on.
+  ReadSource(id: Int, session: String, source: String, epoch: String)
+
+  /// `insights.delete`, decoded, with the flag on or off.
+  EraseInsights(id: Int, session: String, epoch: String)
+
   /// `insights.switch`, decoded: off in either mode, on only with the flag on.
   ChangeSwitch(
     id: Int,
@@ -215,12 +265,27 @@ pub fn off() -> Door {
     fn(_, _, _) { insight_allowance.Admitted },
     bootstrap.system_time_ms,
     no_press,
+    no_erase,
+    no_source,
   )
 }
 
 /// A door with no running sessions answers every press as not running.
 fn no_press(_: String, _: switch.Change) -> Result(Nil, PressRefused) {
   Error(NotResident)
+}
+
+/// A door with no running sessions answers every deletion as not running.
+fn no_erase(_: String) -> Result(erase.Outcome, Running(erase.Refusal)) {
+  Error(NotRunning)
+}
+
+/// A door with no running sessions answers every read as not running.
+fn no_source(
+  _: String,
+  _: String,
+) -> Result(List(reply.Record), Running(sources.Refusal)) {
+  Error(NotRunning)
 }
 
 /// The door with the daemon's way to press a running session's switch. It is
@@ -233,6 +298,19 @@ fn no_press(_: String, _: switch.Change) -> Result(Nil, PressRefused) {
 /// ```
 pub fn with_switch(door: Door, press: Press) -> Door {
   Door(..door, press:)
+}
+
+/// The door with the daemon's way to reach a running session for all three
+/// commands that need one: the switch, the deletion and the sources. It is
+/// given with the flag off too, because turning off and deleting work then.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_door.with_seam(insight_door.off(), reach)
+/// ```
+pub fn with_seam(door: Door, reach: Reach) -> Door {
+  Door(..door, press: reach.press, erase: reach.erase, source: reach.source)
 }
 
 /// Starts the process that counts reads and returns the door that spends from
@@ -270,6 +348,8 @@ pub fn start_clocked(
       fn(spend, reader, now_ms) { reserve(counter, spend, reader, now_ms) },
       clock,
       no_press,
+      no_erase,
+      no_source,
     )
   })
 }
@@ -355,11 +435,11 @@ fn reserve(
 /// Decides whether a message `protocol.decode` refused is the door's, from the
 /// flag and the command's name.
 ///
-/// With the flag on the heads, the cards and the two mark commands are the
-/// door's. With it off, the commands that 135 says answer `unavailable` are:
+/// With the flag on the heads, the cards, the source and the two mark commands
+/// are the door's. With it off, the commands that 135 says answer `unavailable` are:
 /// the reads, the two mark commands and the budget. `insights.switch` is routed
-/// before this, by `switch_route`, and `insights.delete` is not served yet and
-/// stays unknown. A message whose body is not valid for a command
+/// before this, by `switch_route`, and `insights.delete` by `delete_route`,
+/// each with the flag on or off. A message whose body is not valid for a command
 /// the door answers is `Malformed`, since 135 decodes before it checks the flag.
 ///
 /// ## Examples
@@ -371,6 +451,12 @@ pub fn route(door: Door, frame: String) -> Route {
   let name = protocol.command_name(frame)
   use <- bool.lazy_guard(name == Some("insights.switch"), fn() {
     switch_route(door.development, frame)
+  })
+
+  // Deleting never needs a route or the flag (135, section 7), so it is routed
+  // before the flag is read.
+  use <- bool.lazy_guard(name == Some("insights.delete"), fn() {
+    delete_route(frame)
   })
 
   // A name the door does not answer under this flag keeps the unknown-command
@@ -407,6 +493,17 @@ fn switch_route(development: Development, frame: String) -> Route {
   }
 }
 
+/// The route of `insights.delete`, which the door answers with the flag on or
+/// off.
+fn delete_route(frame: String) -> Route {
+  case protocol.decode_insight(frame) {
+    Error(fault) -> Malformed(fault)
+    Ok(protocol.InsightRequest(id, protocol.InsightDelete(session:, epoch:))) ->
+      EraseInsights(id, session, epoch)
+    Ok(_) -> Unsupported
+  }
+}
+
 /// Whether the door answers a command of this name under this flag.
 fn answers(development: Development, name: Option(String)) -> Bool {
   case development, name {
@@ -422,8 +519,8 @@ fn answers(development: Development, name: Option(String)) -> Bool {
 
 /// The commands the door answers while the flag is on.
 const served_names = [
-  "sessions.insight_heads", "sessions.insight_cards", "insights.mark",
-  "insights.caught_up",
+  "sessions.insight_heads", "sessions.insight_cards", "insights.source",
+  "insights.mark", "insights.caught_up",
 ]
 
 /// The commands that answer `unavailable` while the flag is off
@@ -445,8 +542,13 @@ fn routed(development: Development, id: Int, command: protocol.InsightCommand) {
     -> SetMark(id, session, card, mark, view, epoch)
     insights_settings.DevelopmentOn, protocol.InsightCaughtUp(marks:, epoch:) ->
       CatchUp(id, marks, epoch)
-    insights_settings.DevelopmentOn, protocol.InsightSource(..)
-    | insights_settings.DevelopmentOn, protocol.InsightSwitch(..)
+    insights_settings.DevelopmentOn,
+      protocol.InsightSource(session:, id: source, epoch:)
+    -> ReadSource(id, session, source, epoch)
+
+    // The switch and the deletion are routed before the flag is read, and the
+    // budget is not served.
+    insights_settings.DevelopmentOn, protocol.InsightSwitch(..)
     | insights_settings.DevelopmentOn, protocol.InsightDelete(..)
     | insights_settings.DevelopmentOn, protocol.InsightBudget(..)
     -> Unsupported
@@ -882,6 +984,119 @@ fn field_word(field: insights.Field) -> String {
     insights.CardId -> "card"
     insights.Nonce -> "nonce"
     insights.Time -> "at"
+  }
+}
+
+/// Reads the records behind one card of a running session as the reply object
+/// `{"session", "id", "records": [...]}`. Any role that holds the session may
+/// read it, and one that does not is refused as for an unknown session. A saved
+/// session is `not_resident`: the app shows the quotes its cards carry. A read
+/// takes one of the credential's reads from the allowance.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_door.source(door, registry, digest, session, "f41")
+/// ```
+pub fn source(
+  door: Door,
+  registry: manager.Manager(instance),
+  digest: access.Digest,
+  session: String,
+  card: String,
+) -> Result(JsonValue, Refusal) {
+  use Nil <- result.try(reserved(door, digest))
+  use Nil <- result.try(
+    manager.session_authority(registry, digest, session)
+    |> result.replace(Nil)
+    |> result.replace_error(Refusal("not_found", "no such session")),
+  )
+  use records <- result.try(
+    door.source(session, card) |> result.map_error(source_refusal),
+  )
+
+  reply.source_json(reply.Sources(session:, id: card, records:))
+  |> result.replace_error(Refusal("unavailable", unreadable_words))
+}
+
+/// The wire refusal of each way a read of sources fails.
+fn source_refusal(refused: Running(sources.Refusal)) -> Refusal {
+  case refused {
+    NotRunning -> Refusal("not_resident", "open the session first")
+    Declined(sources.NotFound) -> Refusal("not_found", "no such source")
+    Declined(sources.Unreadable) -> Refusal("unavailable", unreadable_words)
+  }
+}
+
+/// Deletes a running session's insights and answers the reply object
+/// `{"insights_delete": {"session", "generation"}}`. The store's half runs
+/// first, then the catalogue's: a stub copy of the new generation that says
+/// insights are off, and the removal of every reader's marks. A second call
+/// answers the same, and a session that was never switched on has nothing to
+/// delete.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_door.erased(door, registry, digest, session)
+/// ```
+pub fn erased(
+  door: Door,
+  registry: manager.Manager(instance),
+  digest: access.Digest,
+  session: String,
+) -> Result(JsonValue, SwitchRefusal) {
+  use Nil <- result.try(owned(registry, digest, session))
+  use done <- result.try(door.erase(session) |> result.map_error(erase_refusal))
+
+  // Only a session whose store held insights has a copy to replace.
+  use generation <- result.map(case done {
+    erase.NothingStored -> Ok(0)
+    erase.Erased(generation:, lineage:) ->
+      stubbed(registry, session, generation, lineage, door.clock())
+  })
+
+  json.Object([
+    #(
+      "insights_delete",
+      json.Object([
+        #("session", json.String(session)),
+        #("generation", json.Int(generation)),
+      ]),
+    ),
+  ])
+}
+
+/// Replaces the session's copy with the stub of its new generation, and
+/// answers that generation.
+fn stubbed(
+  registry: manager.Manager(instance),
+  session: String,
+  generation: Int,
+  lineage: Int,
+  now: Int,
+) -> Result(Int, SwitchRefusal) {
+  let stub = insights.Stub(generation:, lineage:, at: now)
+
+  // Each catalogue outcome is either done, a session that is not here, or a
+  // failure the owner may try again.
+  case manager.insight_erase(registry, session, stub) {
+    // A copy at a newer point means the cleanup was already done.
+    Ok(insights.Erased(..)) | Ok(insights.Superseded) -> Ok(generation)
+    Ok(insights.EraseNoSuchSession) ->
+      Error(plain("not_found", "no such session"))
+    Ok(insights.EraseMovedAway) ->
+      Error(plain("conflict", "the session has moved away"))
+    Ok(insights.EraseInvalid(_)) | Ok(insights.EraseFailed(_)) | Error(_) ->
+      Error(plain("unavailable", unstored_insight_words))
+  }
+}
+
+/// The wire refusal of each way a deletion fails.
+fn erase_refusal(refused: Running(erase.Refusal)) -> SwitchRefusal {
+  case refused {
+    NotRunning -> plain("not_resident", "open the session first")
+    Declined(erase.Busy) -> plain("busy", "insights could not be deleted")
   }
 }
 

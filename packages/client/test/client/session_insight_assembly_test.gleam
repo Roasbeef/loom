@@ -100,9 +100,9 @@ pub fn with_no_daemon_part_nothing_starts_and_nothing_can_be_turned_on_test() {
   rig.say(rig.Rig(instance.runtime.session, instance.runtime), 1, long_turns())
   let recipient = routes.route(routes.catalogue()).recipient
 
-  assert instance.insights(switch.TurnOn(recipient))
+  assert instance.insights.press(switch.TurnOn(recipient))
     == Error(switch.Unavailable)
-  assert instance.insights(switch.TurnOff) == Ok(Nil)
+  assert instance.insights.press(switch.TurnOff) == Ok(Nil)
   process.sleep(100)
   assert provider.sent(script) == []
   closed(prepared)
@@ -125,7 +125,7 @@ pub fn a_pressed_session_is_read_and_sent_masked_test() {
   assert process.receive(copies, 0) == Error(Nil)
 
   let recipient = routes.route(routes.catalogue()).recipient
-  assert instance.insights(switch.TurnOn(recipient)) == Ok(Nil)
+  assert instance.insights.press(switch.TurnOn(recipient)) == Ok(Nil)
   let sent =
     poll.until(within: 5000, every: 10, attempt: fn() {
       case provider.sent(script) {

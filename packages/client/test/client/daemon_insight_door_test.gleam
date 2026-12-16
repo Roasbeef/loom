@@ -357,18 +357,21 @@ pub fn with_the_flag_off_the_reads_answer_unavailable_in_135s_order_test() {
     let stale = heads(socket, 3, [seen], "previous-epoch")
     assert body(stale, "code") == json.String("stale_epoch")
 
-    // The owner command of 135 that this daemon does not serve yet is an
-    // unknown command, whatever the flag says. `insights.switch` is served.
-    let nothing = unknown(socket, ready.epoch)
+    // Deleting needs no flag (135, section 7), so it is answered as it is with
+    // the flag on: this daemon holds the session and runs none.
     let reply =
       send(
         socket,
         4,
         "insights.delete",
-        request([], ready.epoch, []),
+        json.Object([
+          #("session", json.String(seen)),
+          #("confirm", json.String("delete_insights")),
+          #("epoch", json.String(ready.epoch)),
+        ]),
         within_ms: 1000,
       )
-    assert field(reply, "body") == nothing
+    assert body(reply, "code") == json.String("not_resident")
     let _ = ffi_ws.tcp_close(socket)
     Nil
   })
@@ -382,25 +385,16 @@ pub fn with_the_flag_on_the_unserved_commands_stay_unknown_test() {
     let nothing = unknown(socket, ready.epoch)
     assert body_of_code(nothing) == json.String("bad_request")
 
-    // Source, delete and budget are answered exactly as a command nobody has
-    // heard of: valid bodies and bodies that are not valid alike. The switch is
-    // served, so it is not among them.
-    list.each(
-      ["insights.source", "insights.delete", "insights.budget"],
-      fn(name) {
-        let valid =
-          send(
-            socket,
-            5,
-            name,
-            request([seen], ready.epoch, []),
-            within_ms: 1000,
-          )
-        assert field(valid, "body") == nothing
-        let odd = send(socket, 6, name, json.Object([]), within_ms: 1000)
-        assert field(odd, "body") == nothing
-      },
-    )
+    // The budget is answered exactly as a command nobody has heard of: valid
+    // bodies and bodies that are not valid alike. The source, the switch and
+    // the deletion are served, so they are not among them.
+    list.each(["insights.budget"], fn(name) {
+      let valid =
+        send(socket, 5, name, request([seen], ready.epoch, []), within_ms: 1000)
+      assert field(valid, "body") == nothing
+      let odd = send(socket, 6, name, json.Object([]), within_ms: 1000)
+      assert field(odd, "body") == nothing
+    })
     let _ = ffi_ws.tcp_close(socket)
     Nil
   })

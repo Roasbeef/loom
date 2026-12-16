@@ -151,19 +151,21 @@ pub fn cells(session: Session) -> Result(Cells, Fault) {
   use progress <- result.try(one(singles, state_key, decode_state))
   use brief <- result.try(one(singles, brief_key, decode_brief))
   use facts <- result.try(
-    paged(session, fact_prefix, fact_page, fn(key, value) {
+    paged(session, fact_prefix, fact_page, fn(cell) {
       use found <- result.try(
-        codec.fact_of_json(value) |> result.replace_error(Nil),
+        codec.fact_of_json(cell.register.value.payload)
+        |> result.replace_error(Nil),
       )
-      keyed(key, codec.fact_key(found.n), found)
+      keyed(cell.key, codec.fact_key(found.n), found)
     }),
   )
   use claims <- result.map(
-    paged(session, claim_prefix, claim_page, fn(key, value) {
+    paged(session, claim_prefix, claim_page, fn(cell) {
       use found <- result.try(
-        codec.claim_of_json(value) |> result.replace_error(Nil),
+        codec.claim_of_json(cell.register.value.payload)
+        |> result.replace_error(Nil),
       )
-      keyed(key, codec.claim_key(found.n), found)
+      keyed(cell.key, codec.claim_key(found.n), found)
     }),
   )
 
@@ -174,6 +176,58 @@ pub fn cells(session: Session) -> Result(Cells, Fault) {
     brief:,
     facts:,
     claims:,
+  )
+}
+
+/// The cells "Delete insights" removes or rewrites, read by key and sequence
+/// and not decoded, so that a damaged fact or claim can still be deleted.
+pub type Erasure {
+  Erasure(
+    /// The control cell, which is rewritten and not removed. It must read.
+    control: Option(At(Control)),
+    /// The sequence of the state cell, when the store holds one.
+    state: Option(Int),
+    /// The sequence of the brief cell, when the store holds one.
+    brief: Option(Int),
+    /// The key and sequence of every fact and claim cell.
+    cells: List(#(String, Int)),
+  )
+}
+
+/// Reads what a deletion needs: the control cell, and the key and sequence of
+/// every other cell it removes. The spend cell is not read, since a deletion
+/// keeps it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // store.erasure(session) == Ok(Erasure(None, None, None, []))
+/// ```
+pub fn erasure(session: Session) -> Result(Erasure, Fault) {
+  use singles <- result.try(
+    capture(session, [exact(control.key), exact(state_key), exact(brief_key)]),
+  )
+  use control <- result.try(
+    one(singles, control.key, fn(value) {
+      control.decode(value) |> result.replace_error(Nil)
+    }),
+  )
+  use facts <- result.try(
+    paged(session, fact_prefix, fact_page, fn(cell) {
+      Ok(#(cell.key, cell.register.seq))
+    }),
+  )
+  use claims <- result.map(
+    paged(session, claim_prefix, claim_page, fn(cell) {
+      Ok(#(cell.key, cell.register.seq))
+    }),
+  )
+
+  Erasure(
+    control:,
+    state: seq_of(singles, state_key),
+    brief: seq_of(singles, brief_key),
+    cells: list.append(facts, claims),
   )
 }
 
@@ -247,7 +301,7 @@ fn paged(
   session: Session,
   prefix: String,
   size: Int,
-  decode: fn(String, JsonValue) -> Result(item, Nil),
+  decode: fn(snapshot.Cell) -> Result(item, Nil),
 ) -> Result(List(item), Fault) {
   page(session, prefix, size, "", page_limit, decode, [])
 }
@@ -260,7 +314,7 @@ fn page(
   size: Int,
   after: String,
   left: Int,
-  decode: fn(String, JsonValue) -> Result(item, Nil),
+  decode: fn(snapshot.Cell) -> Result(item, Nil),
   found: List(List(item)),
 ) -> Result(List(item), Fault) {
   use unordered <- result.try(
@@ -274,8 +328,7 @@ fn page(
   let cells = list.sort(unordered, fn(a, b) { string.compare(a.key, b.key) })
   use items <- result.try(
     list.try_map(cells, fn(cell) {
-      decode(cell.key, cell.register.value.payload)
-      |> result.replace_error(Damaged(cell.key))
+      decode(cell) |> result.replace_error(Damaged(cell.key))
     }),
   )
   let found = [items, ..found]
@@ -352,6 +405,50 @@ pub fn moved(
 ) -> Result(List(api.ReservedFactEdit), Fault) {
   control_edit(cell, Some(held))
   |> result.map(fn(edit) { [edit] })
+}
+
+/// "Delete insights" (commit **D**): every fact, claim, state and brief cell
+/// removed, and the control cell rewritten with the switch off and the next
+/// generation, each expecting the sequence it was read at. The spend cell is
+/// kept, so deleting does not reset anything it counts. A session with no
+/// control cell was never switched on and has nothing to delete.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // store.erased(erasure) == Ok(Some(#(edits, next_cell)))
+/// ```
+pub fn erased(
+  held: Erasure,
+) -> Result(Option(#(List(api.ReservedFactEdit), Control)), Fault) {
+  // Without a control cell no insights were ever switched on, so a deletion
+  // writes nothing.
+  case held.control {
+    None -> Ok(None)
+    Some(At(found, _) as at) -> {
+      let next =
+        control.Control(
+          ..found,
+          switch: control.Off,
+          generation: found.generation + 1,
+        )
+      use rewrite <- result.map(control_edit(next, Some(at)))
+      let singles =
+        list.filter_map(
+          [#(state_key, held.state), #(brief_key, held.brief)],
+          fn(pair) {
+            option.to_result(pair.1, Nil)
+            |> result.map(fn(seq) { #(pair.0, seq) })
+          },
+        )
+      let removals =
+        list.map(list.append(held.cells, singles), fn(pair) {
+          api.ReservedFactRemove(key: pair.0, expected: pair.1)
+        })
+
+      Some(#([rewrite, ..removals], next))
+    }
+  }
 }
 
 /// A stored part (commit **P**): each new fact and claim expecting to be

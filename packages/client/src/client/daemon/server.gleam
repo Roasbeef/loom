@@ -3736,10 +3736,38 @@ fn insight_or_refuse(
           ),
         )
       })
+    insight_door.ReadSource(id:, session:, source:, epoch: supplied) ->
+      insight_reply(id, {
+        insight_command(
+          config,
+          state,
+          digest,
+          supplied,
+          id,
+          "insights.source",
+          root.ControlRead,
+          fn(_principal) {
+            insight_door.source(
+              config.insights,
+              state.registry,
+              digest,
+              session,
+              source,
+            )
+          },
+        )
+      })
     insight_door.ChangeSwitch(id:, session:, change:, epoch: supplied) ->
       insight_reply(
         id,
         insight_switch(config, state, digest, session, change, supplied),
+      )
+    insight_door.EraseInsights(id:, session:, epoch: supplied) ->
+      insight_reply(
+        id,
+        insight_owned(config, state, digest, supplied, "insights.delete", fn() {
+          insight_door.erased(config.insights, state.registry, digest, session)
+        }),
       )
   }
 }
@@ -3754,6 +3782,28 @@ fn insight_switch(
   change: protocol.InsightSwitchChange,
   supplied: String,
 ) -> Result(#(String, JsonValue), Refused) {
+  insight_owned(config, state, digest, supplied, "insights.switch", fn() {
+    insight_door.switched(
+      config.insights,
+      state.registry,
+      digest,
+      session,
+      change,
+    )
+  })
+}
+
+/// Runs an owner's command that writes a session's store: the daemon must be
+/// accepting changes, the credential must be known and the epoch current
+/// before `work` runs. Its refusal keeps whatever detail it carries.
+fn insight_owned(
+  config: Config(instance),
+  state: root.Ready(instance),
+  digest,
+  supplied: String,
+  event: String,
+  work: fn() -> Result(JsonValue, insight_door.SwitchRefusal),
+) -> Result(#(String, JsonValue), Refused) {
   use current <- result.try(
     root.control_state(config.daemon, root.ControlMutation, within: 1000)
     |> result.map_error(fn(_) { control_refusal("unavailable") }),
@@ -3766,19 +3816,13 @@ fn insight_switch(
     epoch(state, supplied) |> result.map_error(control_refusal),
   )
   use body <- result.map(
-    insight_door.switched(
-      config.insights,
-      state.registry,
-      digest,
-      session,
-      change,
-    )
+    work()
     |> result.map_error(fn(refused) {
       Refused(..attention_refusal(refused.refusal), detail: refused.detail)
     }),
   )
 
-  #("insights.switch", body)
+  #(event, body)
 }
 
 /// What a home page's Insights feed asks the daemon for one credential, or

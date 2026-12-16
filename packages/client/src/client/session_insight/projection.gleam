@@ -109,7 +109,9 @@ pub fn empty(cells: Cells, status: insights.Status, now: Int) -> insights.Copy {
 
 /// The copy of a session that is switched off, made without reading its
 /// branch: the last copy this machine sent, marked off, so its cards stay, or
-/// with nothing in it when the machine has sent none since it started.
+/// with nothing in it when the machine has sent none since it started. A last
+/// copy of an earlier generation is not kept: "Delete insights" raised the
+/// generation, and its cards must not come back.
 ///
 /// ## Examples
 ///
@@ -122,7 +124,7 @@ pub fn off(
   now: Int,
 ) -> insights.Copy {
   case last {
-    Some(held) ->
+    Some(held) if held.generation == cell.generation ->
       insights.Copy(
         ..held,
         generation: cell.generation,
@@ -130,7 +132,7 @@ pub fn off(
         status: insights.Off,
         written_at: now,
       )
-    None -> blank(cell.generation, cell.lineage, insights.Off, now)
+    Some(_) | None -> blank(cell.generation, cell.lineage, insights.Off, now)
   }
 }
 
