@@ -5055,21 +5055,21 @@ fn seam_running(
         found(session) |> result.replace_error(insight_door.NotResident),
       )
 
-      held.press(change) |> result.map_error(insight_door.Refused)
+      insight_seam.press(held, change) |> result.map_error(insight_door.Refused)
     },
     erase: fn(session) {
       use held <- result.try(
         found(session) |> result.replace_error(insight_door.NotRunning),
       )
 
-      held.erase() |> result.map_error(insight_door.Declined)
+      insight_seam.erase(held) |> result.map_error(insight_door.Declined)
     },
     source: fn(session, id) {
       use held <- result.try(
         found(session) |> result.replace_error(insight_door.NotRunning),
       )
 
-      held.source(id) |> result.map_error(insight_door.Declined)
+      insight_seam.source(held, id) |> result.map_error(insight_door.Declined)
     },
   )
 }

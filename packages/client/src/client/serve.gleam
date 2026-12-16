@@ -5881,40 +5881,59 @@ fn insight_seam_of(
   host: Option(insight_host.Host),
   machine: address.Address(session_insight.Message),
 ) -> insight_seam.Seam {
-  let writer = api.edit_reserved_facts(runtime, _)
-  let press =
-    insight_switch.Deps(
-      session: opened,
-      writer:,
-      catalogue: settings.catalog,
-      host:,
-      pressed: fn() { session_insight.pressed(machine) },
-    )
-  let erasing = insight_erase.Deps(session: opened, writer:)
+  // The one closure holds the session and its runtime once, and builds each
+  // question's dependencies when it is asked. It holds the few settings it
+  // reads and not the settings, because the daemon keeps this seam for the
+  // whole life of the session and the settings reach every part of the
+  // assembly.
+  let catalogue = settings.catalog
+  let home = settings.home
+  let commands = settings.secrets
+  let named = settings.insights.secret_names
 
-  insight_seam.Seam(
-    press: insight_switch.apply(press, _),
-    erase: fn() { insight_erase.apply(erasing) },
-    source: fn(id) {
-      case host {
-        None -> Error(insight_sources.Unreadable)
-        Some(held) ->
-          insight_sources.read(
-            insight_sources.Deps(
-              session: opened,
-              asks: fn() { attention.asks(runtime) },
-              home: settings.home,
-              secrets: insight_secrets.values(
-                settings.secrets,
-                list.append(settings.insights.secret_names, held.secret_names),
+  insight_seam.new(fn(ask) {
+    let writer = api.edit_reserved_facts(runtime, _)
+
+    // Each question is answered with the answer of its own name, from the
+    // dependencies built here for it.
+    case ask {
+      insight_seam.Press(change) ->
+        insight_seam.Pressed(insight_switch.apply(
+          insight_switch.Deps(
+            session: opened,
+            writer:,
+            catalogue:,
+            host:,
+            pressed: fn() { session_insight.pressed(machine) },
+          ),
+          change,
+        ))
+
+      insight_seam.Erase ->
+        insight_seam.Erased(
+          insight_erase.apply(insight_erase.Deps(session: opened, writer:)),
+        )
+
+      insight_seam.Source(id) ->
+        insight_seam.Sourced(case host {
+          None -> Error(insight_sources.Unreadable)
+          Some(held) ->
+            insight_sources.read(
+              insight_sources.Deps(
+                session: opened,
+                asks: fn() { attention.asks(runtime) },
+                home:,
+                secrets: insight_secrets.values(
+                  commands,
+                  list.append(named, held.secret_names),
+                ),
+                host: held,
               ),
-              host: held,
-            ),
-            id,
-          )
-      }
-    },
-  )
+              id,
+            )
+        })
+    }
+  })
 }
 
 /// Adds the insights machine when the daemon makes insights for this session:
