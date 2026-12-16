@@ -153,16 +153,17 @@ pub fn capability(
 /// ```
 pub fn load(daemon: Daemon, page: Page) -> Result(rule.Context, Nil) {
   use Nil <- result.try(page.standing())
-  use entries <- result.map(page.sessions())
+  use entries <- result.try(page.sessions())
   let ids = list.map(entries, fn(entry) { entry.id })
   let batches =
     list.sized_chunk(ids, heads_batch) |> list.take(heads_requests_most)
+  use heads <- result.map(heads_of(daemon, batches))
 
   let unread =
     rule.Context(
       sessions: list.map(entries, known_of),
       needs: needs_of(daemon, page, entries),
-      heads: heads_of(daemon, batches),
+      heads: heads,
       rows: [],
       failed: [],
     )
@@ -184,20 +185,30 @@ fn known_of(entry: Entry) -> rule.Known {
 }
 
 /// The heads of each batch. A request that was refused, or a reply that does not
-/// read, gives no head, and its sessions are drawn as not read.
-fn heads_of(daemon: Daemon, batches: List(List(String))) -> List(feed.Head) {
-  list.flat_map(batches, fn(batch) {
-    let read =
+/// read, gives no head, and its sessions are drawn as not read. When there was
+/// something to read and every request failed, nothing was read at all and the
+/// answer is `Error(Nil)`: delivering an empty read would draw a session that is
+/// already on as not read, and offer to turn it on.
+fn heads_of(
+  daemon: Daemon,
+  batches: List(List(String)),
+) -> Result(List(feed.Head), Nil) {
+  let reads =
+    list.map(batches, fn(batch) {
       daemon.heads(batch)
       |> result.replace_error(Nil)
       |> result.try(feed.decode_heads)
+    })
 
-    // A batch that was not read adds no head.
-    case read {
-      Ok(heads) -> heads.heads
-      Error(Nil) -> []
-    }
-  })
+  case batches, list.any(reads, result.is_ok) {
+    [_, ..], False -> Error(Nil)
+    _, _ ->
+      Ok(
+        list.flat_map(reads, fn(read) {
+          result.map(read, fn(h) { h.heads }) |> result.unwrap([])
+        }),
+      )
+  }
 }
 
 /// The context with its rows. The sessions whose cards the page would wait for
@@ -510,6 +521,24 @@ fn answered(
   }
 }
 
+/// A conflict that carries no recipient. Only the door's no-route refusal is the
+/// missing route; a session that moved away and a route too long to record are
+/// said in their own words, because turning on cannot be retried for either.
+fn conflicted(message: String) -> insights_pane.Switched {
+  case message {
+    words if words == insight_door.no_route_words ->
+      insights_pane.NoSummarizeRoute
+    words if words == insight_door.moved_away_words ->
+      insights_pane.Declined(
+        "This session has moved to another daemon. Switch insights there.",
+      )
+    _ ->
+      insights_pane.Declined(
+        "The route is too long to record, so insights cannot be turned on.",
+      )
+  }
+}
+
 /// A refusal in the tab's words. A conflict that carries the current recipient
 /// is the approval; one that does not is the missing route, or a state the
 /// daemon names.
@@ -524,7 +553,7 @@ fn refused(
   {
     "conflict", Ok(recipient), Ok(json.String(words)) ->
       insights_pane.Approval(recipient:, words:)
-    "conflict", _, _ -> insights_pane.NoSummarizeRoute
+    "conflict", _, _ -> conflicted(refusal.words)
     "not_resident", _, _ ->
       insights_pane.Declined("Open the session first, then try again.")
     "forbidden", _, _ ->
