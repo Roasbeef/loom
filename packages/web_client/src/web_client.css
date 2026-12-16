@@ -3101,8 +3101,8 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights.insights-tab{width:auto;margin:0;gap:0;padding:0;font-size:13px;}
   .insights-tab .insights-session{border:0;border-radius:0;background:transparent;overflow:visible;}
   .insights-tab .insights-session-title{flex-wrap:nowrap;gap:2px 8px;}
-  .insights-tab .insights-session-title h2{flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);font-weight:700;}
-  .insights-workspace{flex:0 100 auto;min-width:3.5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}
+  .insights-tab .insights-session-title h2{flex:0 1 auto;min-width:8em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);font-weight:700;}
+  .insights-workspace{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}
   .insights-trial,.insights-menu{flex:none;}
   .insights-tab .insights-markall{border-color:var(--color-divider);background:transparent;color:var(--color-fg);font-weight:550;}
   .insights-tab .insights-card-head>.insights-card-meta{position:relative;gap:2px 8px;padding-right:22px;font-size:12px;}
