@@ -609,6 +609,10 @@ pub type Attachment(instance) {
     /// credential (`attention_door`). The door reads authority from the
     /// registry at each answer and never from the page.
     attention_reach: attention_door.Reach(instance),
+    /// What the session page's Insights tab asks the daemon for this
+    /// credential (protocol-change/135), or nothing while the development flag
+    /// is off, in which case the page is handed no capability and draws no tab.
+    insights: Option(insight_home.Daemon),
   )
 }
 
@@ -2970,6 +2974,7 @@ fn resident_upgrade(
                 },
                 attention: home_attention(config, state.registry, digest),
                 attention_reach: attention_reach(config, state.registry, digest),
+                insights: home_insights(config, state.registry, digest),
               ),
             )
           root.release(config.daemon, permit)

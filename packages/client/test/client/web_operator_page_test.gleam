@@ -102,6 +102,7 @@ fn start_page(
       expected: snapshot.Expected(session, "epoch", "incarnation"),
       standing: component.unplaced,
       transport: component.Transport(
+        insights: None,
         connect: fn(inbox, opened) {
           ui_relay.start(attach, inbox, process.self(), opened, fn(_) { Nil })
         },
