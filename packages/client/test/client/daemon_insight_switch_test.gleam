@@ -281,8 +281,12 @@ fn switching_over(
     place: fn() { Ok(Nil) },
     mark: fn(_, _, _, _) { Error(attention_refusal()) },
     caught_up: fn(_) { Error(attention_refusal()) },
+    source: fn(_, _) { Error(attention_refusal()) },
     switch: fn(session, change) {
       insight_door.switched(door, ready.registry, digest, session, change)
+    },
+    erase: fn(session) {
+      insight_door.erased(door, ready.registry, digest, session)
     },
   )
 }

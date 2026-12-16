@@ -68,8 +68,9 @@ pub type Insights {
     /// page's reads stay the page's: one that records the page's reads never
     /// sees the inbox's.
     inbox: fn(fn(rule.Context) -> Nil) -> Nil,
-    /// Reads the records one card cites. `Error` is a read that failed.
-    source: fn(rule.CardKey, fn(Result(Sources, Nil)) -> Nil) -> Nil,
+    /// Reads the records one card cites. `Error` is a read that failed, in the
+    /// words the card says in place of its records.
+    source: fn(rule.CardKey, fn(Result(Sources, String)) -> Nil) -> Nil,
     /// Stores one card's mark, or clears it, and delivers the daemon's reply.
     mark: fn(insights.MarkChange, fn(host.Reply) -> Nil) -> Nil,
     /// Marks every session in the list caught up, with the view of the row each
@@ -106,7 +107,8 @@ pub type Pane {
     /// The source records read for opened cards.
     sources: Dict(rule.CardKey, Sources),
     /// The cards whose records were asked for, so a card that stays open asks
-    /// once. A read that failed is not asked again until the page is opened anew.
+    /// once. A card whose read was refused leaves it when it closes, so opening
+    /// it again asks again. A reply is applied only for a card in it.
     asked: Set(rule.CardKey),
     /// The tab's switch: `Unowned` until the page is told it holds the capability.
     control: insights.Control,
@@ -123,6 +125,10 @@ pub type Switch {
 
   /// Turn off.
   TurnOff
+
+  /// Delete this session's insights: the cards, the saved copy and every
+  /// reader's marks. The transcript is not touched.
+  Delete
 }
 
 /// How a switch ended, as the page needs to know it.
@@ -132,6 +138,9 @@ pub type Switched {
 
   /// The daemon turned insights off.
   SwitchedOff
+
+  /// The daemon deleted the session's insights, which are now off.
+  Deleted
 
   /// The daemon named the recipient it would send to, with its sentence, and
   /// wants it approved.
@@ -257,7 +266,10 @@ pub fn update(
     insights.TurnOnAsked
     | insights.TurnOnApproved
     | insights.TurnOnCancelled
-    | insights.TurnOffPressed -> switching(pane, message)
+    | insights.TurnOffPressed
+    | insights.DeleteAsked
+    | insights.DeleteConfirmed
+    | insights.DeleteCancelled -> switching(pane, message)
     _ -> updated(pane, message, now)
   }
 }
@@ -279,8 +291,26 @@ fn updated(
   }
 
   // A card that is open and has no records asked for yet asks now.
-  let #(pane, wanted) = sourcing(pane)
+  let #(pane, wanted) = pane |> released |> sourcing
   #(pane, list.append(actions, wanted))
+}
+
+/// A card whose read was refused is forgotten once it is no longer the open
+/// card, so that opening it again asks again, once. While it stays open it is
+/// not asked for, so a refusal is never retried by a redraw.
+fn released(pane: Pane) -> Pane {
+  let closed =
+    dict.keys(pane.state.refused)
+    |> list.filter(fn(key) { pane.state.open_card != Some(key) })
+
+  Pane(
+    ..pane,
+    asked: list.fold(closed, pane.asked, set.delete),
+    state: insights.State(
+      ..pane.state,
+      refused: list.fold(closed, pane.state.refused, dict.delete),
+    ),
+  )
 }
 
 /// The open card's records are asked for once. Opening another card asks again,
@@ -400,16 +430,38 @@ pub fn kept(previous: rule.Context, fresh: rule.Context) -> rule.Context {
   )
 }
 
-/// The records of a card arrived. A failed read leaves the card without them.
+/// The records of a card arrived. A failed read leaves the card without them
+/// and keeps the words it failed with, for the card to say.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// let pane = insights_pane.sourced(pane, Error(Nil))
+/// let pane = insights_pane.sourced(pane, key, Error("The read failed."))
 /// ```
-pub fn sourced(pane: Pane, read: Result(Sources, Nil)) -> Pane {
-  case read {
-    Ok(sources) ->
+pub fn sourced(
+  pane: Pane,
+  key: rule.CardKey,
+  read: Result(Sources, String),
+) -> Pane {
+  // A reply for a card nobody asked about, or one that was forgotten, is stale.
+  case read, set.contains(pane.asked, key) {
+    _, False -> pane
+    Error(words), True ->
+      case pane.state.open_card == Some(key) {
+        True ->
+          Pane(
+            ..pane,
+            state: insights.State(
+              ..pane.state,
+              refused: dict.insert(pane.state.refused, key, words),
+            ),
+          )
+
+        // A card that closed before its refusal arrived has nothing to say it
+        // on, so it is simply asked again when it opens.
+        False -> Pane(..pane, asked: set.delete(pane.asked, key))
+      }
+    Ok(sources), True ->
       Pane(
         ..pane,
         sources: dict.insert(
@@ -418,7 +470,6 @@ pub fn sourced(pane: Pane, read: Result(Sources, Nil)) -> Pane {
           sources,
         ),
       )
-    Error(Nil) -> pane
   }
 }
 
@@ -553,6 +604,21 @@ fn switching(pane: Pane, message: insights.Message) -> #(Pane, List(Action)) {
       [Switch(TurnOff)],
     )
 
+    // Deleting asks twice: the menu opens the confirmation, and only the
+    // confirmation's own button sends the request.
+    insights.Resting, insights.DeleteAsked
+    | insights.DeleteStopped(_), insights.DeleteAsked
+    -> #(Pane(..pane, control: insights.Confirming), [])
+
+    insights.Confirming, insights.DeleteConfirmed -> #(
+      Pane(..pane, control: insights.Deleting),
+      [Switch(Delete)],
+    )
+
+    insights.Confirming, insights.DeleteCancelled
+    | insights.DeleteStopped(_), insights.DeleteCancelled
+    -> #(Pane(..pane, control: insights.Resting), [])
+
     _, _ -> #(pane, [])
   }
 }
@@ -576,6 +642,7 @@ pub fn switched(pane: Pane, answer: Switched) -> #(Pane, List(Action)) {
       // The answer names what the control becomes.
       case answer {
         SwitchedOn | SwitchedOff -> #(resting, [Read])
+        Deleted -> #(forgotten(resting), [Read])
         Approval(recipient:, words:) -> #(
           Pane(
             ..pane,
@@ -596,10 +663,26 @@ pub fn switched(pane: Pane, answer: Switched) -> #(Pane, List(Action)) {
           [],
         )
         Declined(words:) -> #(
-          Pane(..pane, control: insights.Stopped(words:)),
+          Pane(..pane, control: case control {
+            insights.Deleting -> insights.DeleteStopped(words:)
+            _ -> insights.Stopped(words:)
+          }),
           [],
         )
       }
     }
   }
+}
+
+/// The pane after its insights were deleted: no card is open, and no record,
+/// head or row that was read is kept, because the cards they belonged to are
+/// gone and a follow-up read that is refused must not draw them again.
+fn forgotten(pane: Pane) -> Pane {
+  Pane(
+    ..pane,
+    context: rule.Context(..pane.context, heads: [], rows: [], failed: []),
+    sources: dict.new(),
+    asked: set.new(),
+    state: insights.State(..pane.state, open_card: None, refused: dict.new()),
+  )
 }

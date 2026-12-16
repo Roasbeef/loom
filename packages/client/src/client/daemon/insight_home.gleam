@@ -30,11 +30,18 @@
 //// 5. `save` and `catch_up` take a place from the page's own allowance of marks
 ////    before they ask the door.
 ////
-//// ## Sources
+//// ## Sources and deletion
 ////
-//// `insights.source` is not served. The source closure answers that the read
-//// failed, and an opened card then says that no sources are loaded. The page
-//// draws no control that asks for them.
+//// `insights.source` is read through the page's closure for each card the
+//// reader opens, once (`source_of`). It takes one read of the credential's
+//// allowance like the heads and the cards, and any role that holds the session
+//// may read it. A refusal is delivered as its words (`source_words`), which the
+//// card says in place of its records.
+////
+//// `insights.delete` is the owner's. It is pressed through the same switcher as
+//// the turn-on and turn-off, so only a page that was handed the switch can send
+//// it, and the door checks the owner again. Each refusal has its words
+//// (`delete_words`).
 
 import client/daemon/attention_door.{type Refusal}
 import client/daemon/insight_allowance
@@ -80,6 +87,8 @@ pub type Daemon {
     cards: fn(List(String)) -> Result(JsonValue, Refusal),
     /// Takes one of the page's places for marks.
     place: fn() -> Result(Nil, Refusal),
+    /// `insights.source` for one session's card. It takes one read.
+    source: fn(String, String) -> Result(JsonValue, Refusal),
     /// `insights.mark`.
     mark: fn(String, String, protocol.InsightMarkKind, protocol.InsightView) ->
       Result(JsonValue, Refusal),
@@ -90,6 +99,9 @@ pub type Daemon {
     /// refuses a credential that is not the session's owner.
     switch: fn(String, protocol.InsightSwitchChange) ->
       Result(JsonValue, insight_door.SwitchRefusal),
+    /// `insights.delete` for one session, which only the owner may press. It
+    /// refuses a credential that is not the session's owner.
+    erase: fn(String) -> Result(JsonValue, insight_door.SwitchRefusal),
   )
 }
 
@@ -136,7 +148,9 @@ pub fn capability(
   insights_pane.Insights(
     read: reading,
     inbox: reading,
-    source: fn(_, deliver) { spawn(fn() { deliver(Error(Nil)) }) },
+    source: fn(key, deliver) {
+      spawn(fn() { deliver(source_of(daemon, page, key)) })
+    },
     mark: fn(change, deliver) {
       spawn(fn() { deliver(save(daemon, page, change)) })
     },
@@ -363,6 +377,58 @@ fn saved_needs(session: String, summaries: Dict(String, Saved)) -> rule.Needs {
   }
 }
 
+/// The records one card cites, or the words the card says instead. A page that
+/// has ended or whose credential no longer authenticates is told so, and a reply
+/// that is not the records of the card that was asked for is a read that failed.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insight_home.source_of(daemon, page, rule.CardKey("0198...", "f41"))
+/// ```
+pub fn source_of(
+  daemon: Daemon,
+  page: Page,
+  key: rule.CardKey,
+) -> Result(feed.Sources, String) {
+  use Nil <- result.try(
+    page.standing()
+    |> result.map_error(fn(_) { source_words("unauthorized") }),
+  )
+  use reply <- result.try(
+    daemon.source(key.session, key.card)
+    |> result.map_error(fn(refusal) { source_words(refusal.code) }),
+  )
+
+  // Only the records of the card that was asked for are its sources.
+  case feed.decode_sources(reply) {
+    Ok(sources) if sources.session == key.session && sources.id == key.card ->
+      Ok(sources)
+    Ok(_) | Error(Nil) -> Error(source_words("unreadable"))
+  }
+}
+
+/// What a card says when its records could not be read, for each refusal code of
+/// `insights.source`. Each is fixed text, so none carries a session's words.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insight_home.source_words("not_resident")
+///   == "This session is not running, so its sources cannot be read."
+/// ```
+pub fn source_words(code: String) -> String {
+  case code {
+    "not_resident" ->
+      "This session is not running, so its sources cannot be read."
+    "not_found" -> "This line's sources are no longer on the session's branch."
+    "unavailable" ->
+      "Sources cannot be read right now. Open the card again shortly."
+    "unauthorized" -> "This page can no longer read sources."
+    _ -> "The sources could not be read."
+  }
+}
+
 /// Stores or clears one card's mark for the page.
 ///
 /// ## Examples
@@ -476,11 +542,53 @@ fn switched(
   session: String,
   change: insights_pane.Switch,
 ) -> insights_pane.Switched {
-  case page.standing(), wire_change(change) {
+  case page.standing(), change {
     Error(Nil), _ ->
       insights_pane.Declined("This page can no longer switch insights.")
-    Ok(Nil), Error(words) -> insights_pane.Declined(words)
-    Ok(Nil), Ok(wire) -> answered(change, daemon.switch(session, wire))
+    Ok(Nil), insights_pane.Delete -> erased(daemon.erase(session))
+    Ok(Nil), _ ->
+      case wire_change(change) {
+        Error(words) -> insights_pane.Declined(words)
+        Ok(wire) -> answered(change, daemon.switch(session, wire))
+      }
+  }
+}
+
+/// What the daemon's answer to a deletion means for the tab. A deletion that
+/// took effect leaves insights off, and a refusal is said in its own words.
+fn erased(
+  answer: Result(JsonValue, insight_door.SwitchRefusal),
+) -> insights_pane.Switched {
+  case answer {
+    Ok(_) -> insights_pane.Deleted
+    Error(insight_door.SwitchRefusal(refusal:, ..)) ->
+      insights_pane.Declined(delete_words(refusal.code))
+  }
+}
+
+/// What the tab says when `insights.delete` is refused, for each refusal code
+/// of 135. Each is fixed text. A `busy` or `conflict` stored nothing, and an
+/// `unavailable` may have removed the cells already or nothing at all, so
+/// pressing again makes sure.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert insight_home.delete_words("forbidden")
+///   == "Only the owner can delete insights."
+/// ```
+pub fn delete_words(code: String) -> String {
+  case code {
+    "busy" ->
+      "The insights could not be read or written just now, so nothing was deleted. Try again shortly."
+    "conflict" ->
+      "The session moved or changed while the insights were being deleted, so nothing was deleted. Try again."
+    "unavailable" ->
+      "The deletion may not have finished. Delete again to make sure."
+    "not_resident" -> "Open the session first, then delete its insights."
+    "forbidden" -> "Only the owner can delete insights."
+    "not_found" -> "This session is not held here, so nothing was deleted."
+    _ -> "Insights could not be deleted."
   }
 }
 
@@ -492,6 +600,9 @@ fn wire_change(
   case change {
     insights_pane.ReadRecipient -> Ok(protocol.SwitchOn(unlike_any_route))
     insights_pane.TurnOff -> Ok(protocol.SwitchOff)
+
+    // A deletion is not a switch: `switched` sends it to `erased` and never here.
+    insights_pane.Delete -> Error("Insights could not be switched.")
     insights_pane.TurnOn(recipient:) ->
       insight_recipient.of_json(recipient)
       |> result.map(protocol.SwitchOn)
@@ -520,7 +631,7 @@ fn answered(
   case answer, change {
     Ok(_), insights_pane.TurnOff -> insights_pane.SwitchedOff
     Ok(_), insights_pane.TurnOn(_) -> insights_pane.SwitchedOn
-    Ok(_), insights_pane.ReadRecipient ->
+    Ok(_), insights_pane.ReadRecipient | Ok(_), insights_pane.Delete ->
       insights_pane.Declined("Insights could not be switched.")
     Error(insight_door.SwitchRefusal(refusal:, detail:)), _ ->
       refused(refusal, detail)

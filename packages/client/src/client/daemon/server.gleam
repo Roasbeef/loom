@@ -3871,6 +3871,9 @@ fn insight_daemon(
     heads: fn(ids) { read(insight_door.heads(door, registry, digest, _, ids)) },
     cards: fn(ids) { read(insight_door.cards(door, registry, digest, _, ids)) },
     place: fn() { insight_door.reserve_page_mark(door, digest) },
+    source: fn(session, card) {
+      read(fn(_) { insight_door.source(door, registry, digest, session, card) })
+    },
     mark: fn(session, card, kind, view) {
       write(insight_door.set_mark(
         door,
@@ -3889,6 +3892,7 @@ fn insight_daemon(
     switch: fn(session, change) {
       insight_switching(config, registry, digest, session, change)
     },
+    erase: fn(session) { insight_erasing(config, registry, digest, session) },
   )
 }
 
@@ -3901,6 +3905,34 @@ fn insight_switching(
   digest: access.Digest,
   session: String,
   change: protocol.InsightSwitchChange,
+) -> Result(JsonValue, insight_door.SwitchRefusal) {
+  insight_page_writing(config, registry, digest, fn() {
+    insight_door.switched(config.insights, registry, digest, session, change)
+  })
+}
+
+/// The owner's deletion of a session's insights for a session page's
+/// credential, under the same conditions as the switch: the daemon must be
+/// accepting changes and the credential must authenticate, and the door checks
+/// the owner.
+fn insight_erasing(
+  config: Config(instance),
+  registry: manager.Manager(instance),
+  digest: access.Digest,
+  session: String,
+) -> Result(JsonValue, insight_door.SwitchRefusal) {
+  insight_page_writing(config, registry, digest, fn() {
+    insight_door.erased(config.insights, registry, digest, session)
+  })
+}
+
+/// Runs an owner's write for a page's credential once the daemon accepts
+/// changes and the credential authenticates. A refusal here carries no detail.
+fn insight_page_writing(
+  config: Config(instance),
+  registry: manager.Manager(instance),
+  digest: access.Digest,
+  work: fn() -> Result(JsonValue, insight_door.SwitchRefusal),
 ) -> Result(JsonValue, insight_door.SwitchRefusal) {
   let refused = fn(code, words) {
     insight_door.SwitchRefusal(attention_door.Refusal(code, words), [])
@@ -3918,7 +3950,7 @@ fn insight_switching(
     }),
   )
 
-  insight_door.switched(config.insights, registry, digest, session, change)
+  work()
 }
 
 /// Runs a door call for the principal the credential authenticates as now.

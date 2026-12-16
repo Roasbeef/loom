@@ -2098,7 +2098,10 @@ pub type Msg {
   InsightsHeard(context: insights_rule.Context)
 
   /// The records one card cites arrived, or the read failed.
-  InsightsSourced(read: Result(insights_feed.Sources, Nil))
+  InsightsSourced(
+    key: insights_rule.CardKey,
+    read: Result(insights_feed.Sources, String),
+  )
 
   /// The daemon replied to one card's mark. Only an effect sends it.
   InsightsReplied(key: insights_rule.CardKey, reply: insights_host.Reply)
@@ -2664,9 +2667,9 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
       insights_stepped(model, fn(pane, _) {
         insights_pane.replied(pane, key, reply)
       })
-    InsightsSourced(read:) ->
+    InsightsSourced(key:, read:) ->
       insights_stepped(model, fn(pane, _) {
-        #(insights_pane.sourced(pane, read), [])
+        #(insights_pane.sourced(pane, key, read), [])
       })
     InsightsCaughtUp(done: _) ->
       insights_stepped(model, fn(pane, _) { #(pane, [insights_pane.Read]) })
@@ -7378,7 +7381,7 @@ fn insights_effect(
     })
     Some(held), insights_pane.ReadSource(key:) -> #(model, {
       use dispatch <- effect.from
-      held.source(key, fn(read) { dispatch(InsightsSourced(read)) })
+      held.source(key, fn(read) { dispatch(InsightsSourced(key, read)) })
     })
     Some(held), insights_pane.Save(change:) -> #(model, {
       use dispatch <- effect.from

@@ -6120,3 +6120,70 @@ its base for frames outside the prefix, that the old tab format is admitted at n
 role, that the owner's page alone draws the switch's handlers, and that a page
 with the flag off draws no tab. `daemon_insight_home_test` and
 `daemon_insight_switch_test` hold the switch over the real door.
+
+## Addendum: the Insights tab reads sources and deletes (2026-12-15)
+
+**Status**: PROPOSED, in effect when the pull request that builds it merges. It
+extends the addendum "the session's Insights tab (2026-12-15)" over the two
+requests 135 section 7 now serves, `insights.source` and `insights.delete`.
+
+### The problem
+
+The tab drew "No sources are loaded" under an opened card and had no way to
+delete a session's insights, because neither request was served. The daemon now
+serves both. The page's socket admits no new frame for them, since a card and
+the menu are clicks at paths already beneath `component.insights_prefix`, but
+the owner's page gains a request that writes and every page gains one that reads.
+
+### What was considered
+
+- **A new control request for each.** Rejected for the reason the first addendum
+  gives for the switch: the page has no such channel, and the closures it is
+  handed go through the door the control socket goes through.
+- **A separate capability for the deletion.** It would add a field to
+  `insights_pane.Local`. Rejected: the deletion is the owner's, as the switch is,
+  so it rides the owner's switch (`insights_pane.Delete`), and the page that holds
+  no switch holds no way to send it.
+- **Reading sources when a card is drawn.** Rejected: one read for each card
+  would spend the credential's allowance on cards nobody opened.
+
+### The decision
+
+- **Sources.** `Insights.source` reads `insights.source` through the door, for
+  every role that holds the session, and takes one read of the credential's
+  allowance as the heads and cards do. The pane asks once per card, and again on
+  reopening only after a refusal, never from a redraw. A refusal is delivered as words (`not_resident`:
+  "This session is not running, so its sources cannot be read.") and the card
+  says them in place of its records until it closes; closing it forgets the
+  refusal, so opening it again asks again. A reply is applied only for a card
+  that was asked for.
+- **Deletion.** The owner's menu offers "Delete insights…", which opens a
+  confirmation saying that the cards, the saved copy and every reader's marks are
+  removed and the transcript is not. Only its button sends `insights.delete`,
+  through `insight_home.switcher`, which `ui_socket.switch_for` gives the owner's
+  page alone. The door checks the owner again. Each refusal (`busy`, `conflict`,
+  `unavailable`, `not_resident`, `forbidden`) has its own words
+  (`insight_home.delete_words`). After success the tab drops what it read for the
+  deleted cards and reads again, which shows the off state and the turn-on offer.
+- **Admission.** No frame is added and no predicate changes.
+
+### What a forged frame can do
+
+Nothing new. A click at a path where the page drew no handler has none to reach;
+the closure of a member's or an observer's page holds no switch, so no deletion;
+from the owner's page a click asks for what the owner could press, behind a
+confirmation, and the daemon checks the owner again.
+
+### What it costs
+
+An opened card spends one read of the allowance, so a reader who opens many
+cards in a few seconds is told to try again shortly. Home's Agent feed shares
+the closures, so a card opened there reads sources through the same allowance. The owner's page gains
+`insights.delete`, a mutation, through the door's existing checks.
+
+### Verification
+
+`insights_sources_delete_test` holds the pane's decisions in tables and the
+component's presses for an owner's page and an observer's. `daemon_insight_home_test`
+holds the closures and each refusal's words over made-up daemons, and
+`daemon_insight_source_delete_test` holds the door.
