@@ -16,7 +16,7 @@
 //// ## Flow
 ////
 //// `view` → `settled` → `header` → `strip_view` → `confirm_view` → `cards` →
-//// `session_card` → `block_view` → `card_view`
+//// `session_card` → `block_view` → `card_view` → `tab` → `tab_head`
 ////
 //// 1. `settled` is the one function that makes a state fit a page. The filter of
 ////    a session that is gone is "All sessions", and an open card that is gone or
@@ -33,6 +33,10 @@
 ////    marks. Nothing here decides anything: an ask's options are plain text, and
 ////    the only controls that leave the page are the two links, "Open the ask" and
 ////    "Open the session".
+//// 5. `tab` is the session page's Insights tab. It draws the one session's card in
+////    a column: `tab_head`, with its count and "Mark caught up to", then the same
+////    asks, stops and groups without the links that leave the page, or `tab_empty`,
+////    the sentence for why the session has no card.
 ////
 //// ## What is session text
 ////
@@ -72,6 +76,15 @@ import web_view/session_brief
 pub type Filter {
   AllSessions
   OneSession(session: String)
+}
+
+/// Whether the page's own links to an ask and to a session are drawn. The feed
+/// across sessions draws them. A session's own tab is already on that session's
+/// page, where the rail and the dock hold the ask and the approvals, so it draws
+/// none: a link that went nowhere would be a control that did nothing.
+pub type Links {
+  Linked
+  Unlinked
 }
 
 /// Whether the Open now strip is on. It starts off at every width.
@@ -151,6 +164,11 @@ pub type Message {
   MarkAllAsked
   MarkAllCancelled
   MarkAllConfirmed(List(rule.Marking))
+
+  /// The session tab's "Mark caught up to": it carries the marks it was drawn
+  /// with and asks for no confirmation, because it marks the one session whose
+  /// page it is on, up to the point the button names.
+  CaughtUpPressed(List(rule.Marking))
   AskOpened(String)
   SessionOpened(String)
 }
@@ -544,6 +562,7 @@ fn apply(
     MarkAllAsked -> asked(page, state)
     MarkAllCancelled -> #(State(..state, confirm: NotAsking), None)
     MarkAllConfirmed(marks) -> confirmed(state, marks)
+    CaughtUpPressed(marks) -> pressed_caught_up(page, state, marks)
     AskOpened(session) -> #(state, Some(AskRequested(session)))
     SessionOpened(session) -> #(state, Some(SessionRequested(session)))
   }
@@ -714,6 +733,20 @@ fn confirmed(
   }
 }
 
+/// The tab's button sends the marks it was drawn with, once, and only while they
+/// are the ones the page would offer now. A list that is not one of those sends
+/// nothing, as a confirmation's buttons do.
+fn pressed_caught_up(
+  page: Page,
+  state: State,
+  marks: List(rule.Marking),
+) -> #(State, Option(Event)) {
+  case marks != [] && rule.confirmation(page.plan).marks == marks {
+    True -> #(state, Some(CaughtUp(marks)))
+    False -> #(state, None)
+  }
+}
+
 // --- keys -------------------------------------------------------------------
 
 /// What a key press does on a focused card: U, N and W mark it, unless a modifier
@@ -840,6 +873,191 @@ pub fn view(page: Page, state: State) -> Element(Message) {
       empty(plan),
     ],
   )
+}
+
+/// One session's insights as the session page's panel draws them
+/// (docs/design-notes/session-insights.md, section 9.2): the same cards as the feed
+/// in one column, under a head that says how fresh they are and offers "Mark caught
+/// up to". The plan holds the one session the page is for. Its own card is drawn
+/// when it has one, and otherwise the sentence for why it has none.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_view.tab(insights_view.Page(plan:, sources: dict.new()), insights_view.initial())
+/// ```
+pub fn tab(page: Page, state: State) -> Element(Message) {
+  let state = settled(page, state)
+  let body = case page.plan.cards, page.plan.others {
+    [session, ..], _ -> tab_card(page, state, session)
+    [], [other, ..] -> tab_empty(state, other)
+    [], [] ->
+      html.p([attribute.class("insights-note")], [
+        html.text("This session's insights have not been read yet."),
+      ])
+  }
+
+  // The section is the panel's pane: the node the page maps, so every handler
+  // beneath it has the path `component.insights_prefix` names.
+  html.section(
+    [
+      attribute.class("pane"),
+      attribute.class("pane-insights"),
+      attribute.class("insights"),
+      attribute.class("insights-tab"),
+      attribute.attribute("aria-label", "Insights"),
+    ],
+    [body],
+  )
+}
+
+/// A session's own card in the tab: its head with the mark button, what needs the
+/// reader from Loom's records, and the row's groups.
+fn tab_card(
+  page: Page,
+  state: State,
+  session: rule.Session,
+) -> Element(Message) {
+  html.article([attribute.class("insights-session")], [
+    tab_head(page, state, session),
+    needs_view(state, session, Unlinked),
+    stopped_view(session, Unlinked),
+    reading_view(page, state, session),
+  ])
+}
+
+/// The tab's head: the state marker and name, then the workspace, state and
+/// coverage, then the reasons, and last the count of new cards beside the button
+/// that marks the session caught up.
+fn tab_head(
+  page: Page,
+  state: State,
+  session: rule.Session,
+) -> Element(Message) {
+  let known = session.known
+
+  html.header([attribute.class("insights-session-head")], [
+    html.div([attribute.class("insights-session-title")], [
+      marker(session.needs.run),
+      html.h2([], [html.text(session_brief.untrusted_text(known.name))]),
+    ]),
+    parts_view(
+      list.flatten([
+        [
+          Part(session_brief.untrusted_text(known.workspace), Plain),
+          Part(rule.state_words(state.clock, session.needs), StateWord),
+        ],
+        coverage(state, session.facts),
+      ]),
+    ),
+    notes_view(session),
+    html.div([attribute.class("insights-tab-actions")], [
+      count_view(session),
+      since_view(state, session),
+      catch_up_button(page, state),
+    ]),
+  ])
+}
+
+/// When the reader last caught up, drawn only for a session that has a mark.
+fn since_view(state: State, session: rule.Session) -> Element(Message) {
+  case session.facts.mark {
+    Some(mark) ->
+      html.span([attribute.class("insights-since")], [
+        html.text("since " <> rule.clock_words(state.clock, mark.at)),
+      ])
+    None -> element.none()
+  }
+}
+
+/// "Mark caught up to" the point the cards cover, or nothing when the session has
+/// no point to mark to: it is already caught up, or its cards were not all sent.
+fn catch_up_button(page: Page, state: State) -> Element(Message) {
+  let marks = rule.confirmation(page.plan).marks
+
+  case marks {
+    [one, ..] ->
+      html.button(
+        [
+          attribute.class("insights-markall"),
+          attribute.type_("button"),
+          event.on_click(CaughtUpPressed(marks)),
+        ],
+        [
+          html.text(
+            "Mark caught up to "
+            <> rule.clock_words(state.clock, one.mark_to.at),
+          ),
+        ],
+      )
+    [] -> element.none()
+  }
+}
+
+/// A session with no card of its own: why it has none, in a sentence.
+fn tab_empty(state: State, other: rule.Other) -> Element(Message) {
+  html.article([attribute.class("insights-session")], [
+    html.header([attribute.class("insights-session-head")], [
+      html.div([attribute.class("insights-session-title")], [
+        marker(other.needs.run),
+        html.h2([], [
+          html.text(session_brief.untrusted_text(other.known.name)),
+        ]),
+      ]),
+      other_detail(state, other),
+    ]),
+    html.section([attribute.class("insights-empty")], [
+      html.h3([], [html.text(rule.reason_words(other.reason))]),
+      html.p([attribute.class("insights-note")], [
+        html.text(reason_sentence(other)),
+      ]),
+    ]),
+  ])
+}
+
+/// What a reason means for the reader, in one sentence. Each is fixed text, and
+/// none says why a model or a route refused beyond what the daemon reported.
+fn reason_sentence(other: rule.Other) -> String {
+  case other.reason {
+    rule.InsightsOff ->
+      "Insights are off for this session, so nothing from it has been sent to a model."
+    rule.NotReadYet ->
+      "Nothing has been read for this session yet. An old session that was never read has no insights."
+    rule.Unavailable(insights_feed.NoRoute) ->
+      "No summarize model is routed, so nothing is written for this session."
+    rule.Unavailable(insights_feed.Consent) ->
+      "This session's summarize route now goes to a recipient that was not approved for it. Nothing is sent until the owner approves it again."
+    rule.Unavailable(insights_feed.TooLarge) ->
+      "This session's insights are too large to show. The owner can delete the insights or read the transcript; opening the session does not help."
+    rule.Unavailable(insights_feed.Working) -> catching_up_words(other)
+    rule.Unavailable(insights_feed.Budget) ->
+      "The limit set for this session was reached, so no more is written."
+    rule.Unavailable(insights_feed.Limit) ->
+      "The size limit for this session's insights was reached, so no more is written."
+    rule.Unavailable(insights_feed.Failed) ->
+      "The last attempt to write insights for this session failed."
+    rule.CardsFailed ->
+      "The cards could not be read. They are read again shortly."
+    rule.RewoundSince ->
+      "Not caught up yet: this session was rewound after you last caught up."
+    _ -> ""
+  }
+}
+
+/// The words for a session that is catching up: how many records are not yet
+/// covered, when the head says.
+fn catching_up_words(other: rule.Other) -> String {
+  case other.head {
+    Some(head) ->
+      case head.newer_records {
+        0 -> "Insights are being written for this session."
+        count ->
+          "Insights are being written. "
+          <> plural(count, "record is", "records are")
+          <> " not covered yet."
+      }
+    None -> "Insights are being written for this session."
+  }
 }
 
 /// The title, what was not counted, and the controls: the filter on the left,
@@ -1532,8 +1750,8 @@ fn session_card(
 ) -> Element(Message) {
   html.article([attribute.class("insights-session")], [
     session_head(state, session),
-    needs_view(state, session),
-    stopped_view(session),
+    needs_view(state, session, Linked),
+    stopped_view(session, Linked),
     reading_view(page, state, session),
   ])
 }
@@ -1698,20 +1916,25 @@ fn notes_view(session: rule.Session) -> Element(Message) {
 /// What needs the reader, from Loom's own records: asks as text with a link,
 /// approvals and stuck strands with a link. It is its own section, and a session
 /// that needs nothing draws none.
-fn needs_view(state: State, session: rule.Session) -> Element(Message) {
+fn needs_view(
+  state: State,
+  session: rule.Session,
+  links: Links,
+) -> Element(Message) {
   let needs = session.needs
   let id = session.known.session
   let pieces =
     list.flatten([
-      list.map(needs.asks, fn(ask) { ask_view(state, id, ask) }),
+      list.map(needs.asks, fn(ask) { ask_view(state, id, ask, links) }),
       count_view_of(
         needs.approvals,
         "approval is",
         "approvals are",
         "waiting",
         id,
+        links,
       ),
-      count_view_of(needs.stuck, "strand is", "strands are", "stuck", id),
+      count_view_of(needs.stuck, "strand is", "strands are", "stuck", id, links),
     ])
 
   // A session that needs nothing draws no section, so nothing says it needs
@@ -1731,7 +1954,7 @@ fn needs_view(state: State, session: rule.Session) -> Element(Message) {
 
 /// The stopped run, in its own section with its own label. It says only that the
 /// last run failed.
-fn stopped_view(session: rule.Session) -> Element(Message) {
+fn stopped_view(session: rule.Session, links: Links) -> Element(Message) {
   case session.needs.run {
     rule.Stopped ->
       html.section(
@@ -1743,7 +1966,11 @@ fn stopped_view(session: rule.Session) -> Element(Message) {
           source_head("insights-tag insights-tag-stopped", "Stopped"),
           html.div([attribute.class("insights-need")], [
             html.p([], [html.text(rule.stopped_words)]),
-            link("Open the session", SessionOpened(session.known.session)),
+            ..linked(
+              links,
+              "Open the session",
+              SessionOpened(session.known.session),
+            )
           ]),
         ],
       )
@@ -1765,7 +1992,12 @@ fn source_head(tag_class: String, tag: String) -> Element(Message) {
 /// An open ask, with how long it has waited. Its options are plain text in small
 /// raised pills with a hairline border, never buttons, because the feed decides nothing, and the
 /// recommended one says so. The link is below them, at the right.
-fn ask_view(state: State, session: String, ask: rule.Ask) -> Element(Message) {
+fn ask_view(
+  state: State,
+  session: String,
+  ask: rule.Ask,
+  links: Links,
+) -> Element(Message) {
   html.div([attribute.class("insights-need")], [
     html.p([attribute.class("insights-ask")], [
       html.text(session_brief.untrusted_text(ask.head)),
@@ -1774,8 +2006,20 @@ fn ask_view(state: State, session: String, ask: rule.Ask) -> Element(Message) {
       html.text("Waiting since " <> rule.clock_words(state.clock, ask.at)),
     ]),
     options_view(ask),
-    link("Open the ask", AskOpened(session)),
+    ..linked(links, "Open the ask", AskOpened(session))
   ])
+}
+
+/// The link a page draws, or nothing where the page draws none.
+fn linked(
+  links: Links,
+  words: String,
+  message: Message,
+) -> List(Element(Message)) {
+  case links {
+    Linked -> [link(words, message)]
+    Unlinked -> []
+  }
 }
 
 /// The options of an ask. The recommended one says so beside it, and one that is
@@ -1822,13 +2066,14 @@ fn count_view_of(
   many: String,
   what: String,
   session: String,
+  links: Links,
 ) -> List(Element(Message)) {
   case count {
     0 -> []
     _ -> [
       html.div([attribute.class("insights-need")], [
         html.p([], [html.text(plural(count, one, many) <> " " <> what)]),
-        link("Open the session", SessionOpened(session)),
+        ..linked(links, "Open the session", SessionOpened(session))
       ]),
     ]
   }

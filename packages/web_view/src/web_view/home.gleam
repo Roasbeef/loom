@@ -6695,6 +6695,7 @@ pub fn view(model: Model) -> Element(Msg) {
     None,
     "",
     list.length(listing.waiting(listing.entries(model.groups), model.activity)),
+    shell.NoInsights,
   )
 }
 

@@ -229,6 +229,10 @@ import web_view/ending.{type Ending}
 import web_view/evolution as evolving
 import web_view/grants
 import web_view/image as web_image
+import web_view/insights_feed
+import web_view/insights_host
+import web_view/insights_pane
+import web_view/insights_rule
 import web_view/invites
 import web_view/item_pane
 import web_view/listing
@@ -250,6 +254,7 @@ import web_view/view/evolution as evolution_view
 import web_view/view/expansion
 import web_view/view/figures
 import web_view/view/heading
+import web_view/view/insights_view
 import web_view/view/lane
 import web_view/view/lifted as lifted_view
 import web_view/view/live
@@ -457,6 +462,28 @@ pub const evolution_path = "0\t3\t6"
 /// transcript row is the browser's and fires no event. `lifted_test` fails if
 /// the view moves the rail.
 pub const rail_path = "0\t3\t0\t4"
+
+/// The Lustre event path of the Insights pane: the panel's eighth child,
+/// appended after the Evolution pane (`evolution_path`) so that no path the socket
+/// admits moved (`view/panel`). The pane is the node `element.map` wraps, so every
+/// handler beneath it has the path and `insights_prefix`. The page's one reader
+/// is `insights_view.tab`: the cards' buttons and U, N and W on a focused card. The
+/// socket admits a `click` and a `keydown` beneath the prefix for a page that holds
+/// the capability, on every role, and nowhere else
+/// (`client/daemon/ui_socket.observer_accepts_with_insights` and its siblings). A
+/// page that does not hold it draws `element.none()` here and admits nothing.
+/// `insights_tab_test` fails if the view moves the pane.
+pub const insights_path = "0\t3\t7"
+
+/// What every path of a handler inside the Insights pane begins with: the pane's
+/// path and the carriage return Lustre puts at a `Map` boundary. A path that merely
+/// begins with the digits of `insights_path` does not.
+pub const insights_prefix = "0\t3\t7\r"
+
+/// How often the page reads the session's insights again, in milliseconds of the
+/// transport's clock, from the last time it asked. A read costs one of the
+/// credential's reads, so this is slower than the rail's feed row.
+pub const insights_refresh_ms = 30_000
 
 /// How soon after the present the page wakes for an evolution read or poll
 /// that the lane could not send yet, in milliseconds of the transport's clock.
@@ -922,6 +949,14 @@ pub type Transport(socket) {
     /// rail, and answers an ask from it on an operator's page. `None` on a page
     /// that reads no feed, which then draws the rail as it was before asks.
     attention: Option(Attention),
+    /// The session's own Insights tab: what the daemon lets the page read of this
+    /// session's saved insights and how it keeps a reader's marks
+    /// (protocol-change/135), with the wall clock the tab reads its times against.
+    /// `None` while the daemon's `[insights] development` flag is off, on a page
+    /// of a session on another orchestrator, and on any page the daemon does not
+    /// hand it to; the panel then draws no tab, and the socket admits none of its
+    /// events.
+    insights: Option(insights_pane.Local),
   )
 }
 
@@ -1340,6 +1375,12 @@ type View(socket) {
     /// not the daemon answered. A refused read is therefore not repeated on
     /// every tick.
     jobs_asked_at: Option(Int),
+    /// The Insights tab's state and data, held only by a page that holds the
+    /// capability (`Transport.insights`).
+    insights: Option(insights_pane.Pane),
+    /// When the page last asked for the insights, on the transport's clock, so a
+    /// refused read is not repeated on every tick.
+    insights_asked_at: Option(Int),
     /// Whether the page has asked for the session's decided approvals. A page
     /// that opens after a decision never saw the request pending, so it reads
     /// the decisions once its first cut is adopted and seeds the approval
@@ -1482,6 +1523,24 @@ pub type Msg(socket) {
   /// page may carry it (`message_click`, protocol-change/070, the addendum on
   /// messages).
   MessageToggled(key: String)
+
+  /// A message of the Insights pane: one of its own handlers fired. The socket
+  /// admits a click and a keydown only beneath `insights_prefix`, and the page
+  /// ignores it when it holds no capability.
+  InsightsPressed(message: insights_view.Message)
+
+  /// The daemon's reading of this session's insights arrived. It is the
+  /// effect's own message and no handler carries it.
+  InsightsHeard(context: insights_rule.Context)
+
+  /// The records one card cites arrived, or the read failed.
+  InsightsSourced(read: Result(insights_feed.Sources, Nil))
+
+  /// The daemon replied to the one save of a card's mark.
+  InsightsReplied(key: insights_rule.CardKey, reply: insights_host.Reply)
+
+  /// The daemon answered "Mark caught up to", and the page reads again.
+  InsightsCaughtUp(done: Result(Nil, Nil))
 
   /// The daemon's answer to the read of this session's feed row.
   RailRead(read: Result(attention_feed.Row, String))
@@ -1727,6 +1786,10 @@ pub fn new(start: Start(socket)) -> Model(socket) {
         ask_words: "",
       ),
       jobs_asked_at: None,
+      insights: option.map(start.transport.insights, fn(local) {
+        insights_pane.open(local.clock())
+      }),
+      insights_asked_at: None,
       decided: Owed,
       holding: holding.new(),
       proposing: proposing.new(),
@@ -1899,6 +1962,7 @@ pub fn update(
       |> relisted(at)
       |> peers_due(at)
       |> attention_due(at)
+      |> insights_due(at)
     }
 
     // The relay could not attach, or a held page's standing ended after it
@@ -1947,6 +2011,8 @@ pub fn update(
       |> relisted(at)
       |> peers_due(at)
       |> attention_due(at)
+      |> insights_due(at)
+      |> insights_ticked
       |> reobserved(at)
 
     QueueAction(action) -> queue_action(model, action, at)
@@ -1983,6 +2049,27 @@ pub fn update(
     FoldToggled(fold:) -> folded_at(model, fold, at)
 
     MessageToggled(key:) -> #(messaged(model, key), effect.none())
+
+    // The Insights pane's own messages. Each is applied only by a page that holds
+    // the capability, so a page without one changes nothing and asks for nothing.
+    InsightsPressed(message:) ->
+      insights_stepped(model, fn(pane, now) {
+        insights_pane.update(pane, message, now)
+      })
+    InsightsHeard(context:) ->
+      insights_stepped(model, fn(pane, now) {
+        insights_pane.heard(pane, context, now)
+      })
+    InsightsSourced(read:) ->
+      insights_stepped(model, fn(pane, _) {
+        #(insights_pane.sourced(pane, read), [])
+      })
+    InsightsReplied(key:, reply:) ->
+      insights_stepped(model, fn(pane, _) {
+        insights_pane.replied(pane, key, reply)
+      })
+    InsightsCaughtUp(done: _) ->
+      insights_stepped(model, fn(pane, _) { #(pane, [insights_pane.Read]) })
 
     // The feed row replaces the last one whole, so an answered ask leaves the
     // rail at the next read. The asks the page has no full record of are read.
@@ -7725,6 +7812,134 @@ fn ask_body(
   }
 }
 
+/// Reads the session's insights on `Opened`, and again on `Ticked` once the last
+/// read is `insights_refresh_ms` old. A page with no capability, and one that has
+/// ended, asks nothing.
+fn insights_due(
+  done: #(Model(socket), Effect(Msg(socket))),
+  at: Int,
+) -> #(Model(socket), Effect(Msg(socket))) {
+  let #(model, effects) = done
+
+  // The pace is the transport's clock, so a refused read is not repeated on every
+  // tick.
+  let elapsed = case model.view.insights_asked_at {
+    Some(before) -> at - before >= insights_refresh_ms
+    None -> True
+  }
+
+  // A page that holds the capability and has not ended asks when the last read is
+  // old.
+  case model.view.transport.insights, model.view.status, elapsed {
+    Some(local), Connecting, True | Some(local), Connected, True -> {
+      let model =
+        Model(..model, view: View(..model.view, insights_asked_at: Some(at)))
+      #(
+        model,
+        effect.batch([effects, insights_effects(local, [insights_pane.Read])]),
+      )
+    }
+    Some(_), _, False | Some(_), Ended(_), True | None, _, _ -> done
+  }
+}
+
+/// Delivers the clock to the host that answers marks, so a save the daemon never
+/// answered ends as a failure at its deadline and not never.
+fn insights_ticked(
+  done: #(Model(socket), Effect(Msg(socket))),
+) -> #(Model(socket), Effect(Msg(socket))) {
+  let #(model, effects) = done
+  let #(ticked, more) =
+    insights_stepped(model, fn(pane, now) { insights_pane.ticked(pane, now) })
+
+  #(ticked, effect.batch([effects, more]))
+}
+
+/// Applies one change to the Insights pane, if the page holds it, and carries
+/// out what the pane asks of the daemon. A late answer on a page that ended
+/// changes nothing.
+fn insights_stepped(
+  model: Model(socket),
+  apply: fn(insights_pane.Pane, Int) ->
+    #(insights_pane.Pane, List(insights_pane.Action)),
+) -> #(Model(socket), Effect(Msg(socket))) {
+  case model.view.transport.insights, model.view.insights, model.view.status {
+    Some(local), Some(pane), Connecting | Some(local), Some(pane), Connected -> {
+      let #(next, actions) = apply(pane, local.clock())
+
+      #(
+        Model(..model, view: View(..model.view, insights: Some(next))),
+        insights_effects(local, actions),
+      )
+    }
+    Some(_), _, _ | None, _, _ -> #(model, effect.none())
+  }
+}
+
+/// What each action of the pane does: a request to the daemon through the
+/// capability, answered by a message of this component. The tab is already on
+/// the session's page, so a request to open a session is nothing to do.
+fn insights_effects(
+  local: insights_pane.Local,
+  actions: List(insights_pane.Action),
+) -> Effect(Msg(socket)) {
+  effect.batch(
+    list.map(actions, fn(action) {
+      use dispatch <- effect.from
+
+      // Each request answers from the daemon's own task, through the dispatch.
+      case action {
+        insights_pane.Read ->
+          local.reads.read(fn(context) { dispatch(InsightsHeard(context)) })
+        insights_pane.ReadSource(key:) ->
+          local.reads.source(key, fn(read) { dispatch(InsightsSourced(read)) })
+        insights_pane.Save(change:) -> {
+          let key = insights_rule.CardKey(change.session, change.card)
+          local.reads.mark(change, fn(reply) {
+            dispatch(InsightsReplied(key, reply))
+          })
+        }
+        insights_pane.MarkAll(marks:) ->
+          local.reads.caught_up(marks, fn(done) {
+            dispatch(InsightsCaughtUp(done))
+          })
+        insights_pane.OpenSession(session: _) -> Nil
+      }
+    }),
+  )
+}
+
+/// Whether the page draws the Insights tab, as the frame says it
+/// (`view/shell`): only a page that holds the capability does.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // component.insights_frame(model) == shell.NoInsights
+/// ```
+pub fn insights_frame(model: Model(socket)) -> shell.Insights {
+  case model.view.transport.insights {
+    Some(_) -> shell.InsightsTrial
+    None -> shell.NoInsights
+  }
+}
+
+/// The Insights pane, the panel's last child, or nothing on a page that holds no
+/// capability. The whole pane is the mapped node, so its handlers' paths begin
+/// with `insights_prefix`.
+fn insights_pane_view(
+  model: Model(socket),
+  observed: fn(Msg(socket)) -> message,
+) -> Element(message) {
+  case model.view.transport.insights, model.view.insights {
+    Some(_), Some(pane) ->
+      element.map(insights_pane.tab_view(pane), fn(message) {
+        observed(InsightsPressed(message))
+      })
+    Some(_), None | None, _ -> element.none()
+  }
+}
+
 /// How often the page asks for the session's feed row, in milliseconds of the
 /// transport's clock. An answer asks for one at once, so this is only the pace
 /// at which a record the agent wrote reaches the rail.
@@ -8609,10 +8824,26 @@ pub fn next_wake(model: Model(socket), now: Int) -> Option(Int) {
       surfaces.context_deferred_until(model.shared),
       earliest(
         surfaces.btw_due(model.shared),
-        earliest(evolution_wake(model, now), sidebar_wake(model)),
+        earliest(
+          evolution_wake(model, now),
+          earliest(sidebar_wake(model), insights_wake(model, now)),
+        ),
       ),
     ),
   )
+}
+
+/// When a mark of the Insights tab that waits for its answer is due to time out,
+/// on the transport's clock, or `None` when none waits. The host reads the wall
+/// clock and the transport's is monotonic, so the wait is the difference of the
+/// host's two readings of the wall clock.
+fn insights_wake(model: Model(socket), now: Int) -> Option(Int) {
+  case model.view.transport.insights, model.view.insights {
+    Some(local), Some(pane) ->
+      insights_pane.deadline(pane)
+      |> option.map(fn(due) { now + int.max(due - local.clock(), 0) })
+    Some(_), None | None, _ -> None
+  }
 }
 
 /// When the sidebar next needs a read: the list `sessions_refresh_ms` after
@@ -9664,6 +9895,7 @@ pub fn view(model: Model(socket)) -> Element(Msg(socket)) {
     None,
     workspace_digest(model),
     0,
+    insights_frame(model),
   )
 }
 
@@ -9765,6 +9997,10 @@ pub fn panel(
       element.none(),
       ended.content_unavailable_pane("Notes", "notes"),
       ended.content_unavailable_pane("Evolution", "evolution"),
+      case model.view.transport.insights {
+        Some(_) -> ended.content_unavailable_pane("Insights", "insights")
+        None -> element.none()
+      },
     )
   })
 
@@ -9813,6 +10049,7 @@ pub fn panel(
       fn(query) { observed(NotesSearched(strand(model), query)) },
     ),
     evolution,
+    insights_pane_view(model, observed),
   )
 }
 

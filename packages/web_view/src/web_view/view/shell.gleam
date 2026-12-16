@@ -77,6 +77,18 @@ pub type Audience {
   Home
 }
 
+/// Whether the page draws the session's Insights tab and, with it, the word
+/// "trial" on the frame, which is the only thing that makes `<loom-shell>` draw
+/// the tab (protocol-change/135). Only a session page whose daemon has
+/// `[insights] development` on, and whose page holds the capability, says it.
+pub type Insights {
+  /// The page draws the tab, first, and says it is a trial.
+  InsightsTrial
+
+  /// The page draws no Insights tab and writes no attribute for it.
+  NoInsights
+}
+
 /// The frame's left column: the sessions' sidebar, or the absence of one.
 /// The type is how the frame learns whether to draw a button for the column.
 pub type Sidebar(message) {
@@ -118,6 +130,7 @@ pub fn view(
   evolution: Option(Int),
   workspace: String,
   waiting: Int,
+  insights: Insights,
 ) -> Element(message) {
   element.element(
     "loom-shell",
@@ -129,6 +142,7 @@ pub fn view(
       evolution,
       workspace,
       waiting,
+      insights,
     ),
     [
       bar,
@@ -151,6 +165,7 @@ fn frame_attributes(
   evolution: Option(Int),
   workspace: String,
   waiting: Int,
+  insights: Insights,
 ) -> List(attribute.Attribute(message)) {
   // Dispatch on frame_attributes state.
   let word = case sidebar {
@@ -166,6 +181,7 @@ fn frame_attributes(
       list.flatten([
         evolution_fact(evolution),
         waiting_fact(waiting),
+        insights_fact(insights),
         digest(workspace),
       ]),
     )
@@ -229,6 +245,15 @@ fn evolution_fact(
   case evolution {
     Some(count) -> [attribute.attribute("evolution", int.to_string(count))]
     None -> []
+  }
+}
+
+/// The `insights` attribute, written only on a page that draws the tab. Its one
+/// value is the word the element reads, and nothing in it is session text.
+fn insights_fact(insights: Insights) -> List(attribute.Attribute(message)) {
+  case insights {
+    InsightsTrial -> [attribute.attribute("insights", "trial")]
+    NoInsights -> []
   }
 }
 

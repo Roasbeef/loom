@@ -72,6 +72,20 @@ pub type Insights {
   )
 }
 
+/// What a session's own page is handed for its Insights tab: the same four
+/// requests as Home's, here for the one session the page is for, and the wall
+/// clock the tab reads its times and its mark deadlines against. The transport's
+/// clock is monotonic and says nothing of the weekday a card was written on.
+pub type Local {
+  Local(
+    /// Reads this session's head, its row and what it needs, and delivers them as
+    /// a context of that one session.
+    reads: Insights,
+    /// The wall clock, in Unix milliseconds.
+    clock: fn() -> Int,
+  )
+}
+
 /// The Insights page as Home holds it.
 pub type Pane {
   Pane(
@@ -154,6 +168,18 @@ pub fn page(pane: Pane) -> insights.Page {
 /// ```
 pub fn view(pane: Pane) -> Element(insights.Message) {
   insights.view(page(pane), pane.state)
+}
+
+/// The session tab, drawn: the same cards as the page, in one column under a
+/// head for the one session the context holds (`insights_view.tab`).
+///
+/// ## Examples
+///
+/// ```gleam
+/// // insights_pane.tab_view(insights_pane.open(0))
+/// ```
+pub fn tab_view(pane: Pane) -> Element(insights.Message) {
+  insights.tab(page(pane), pane.state)
 }
 
 /// When the host needs the next `ticked`, in milliseconds on the caller's
