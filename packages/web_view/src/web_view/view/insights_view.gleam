@@ -2474,7 +2474,9 @@ fn expand_button(state: State, known: rule.Known) -> Element(Message) {
           attribute.type_("button"),
           expanded(Chosen),
           attribute.attribute("aria-label", "Collapse " <> name),
-          attribute.title("Back to all sessions. Escape does the same."),
+          attribute.title(
+            "Back to all sessions. Escape, from a card, does the same.",
+          ),
           event.on_click(SessionCollapsed),
         ],
         [html.text("Collapse")],

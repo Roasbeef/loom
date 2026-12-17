@@ -93,6 +93,26 @@ pub fn one_plain_reason_says_why_nothing_can_be_marked_test() {
     == "Nothing can be marked yet."
 }
 
+// Every session is marked and nothing is new, but one session's count is not
+// known, so the reader is not known to be caught up.
+pub fn an_unknown_count_is_not_already_caught_up_test() {
+  let heads = [
+    j.head_json("s-1", [#("new_cards", j.s("many"))]),
+    j.head_json("s-2", [#("new_cards", j.i(0))]),
+  ]
+  let plan =
+    rule.plan(
+      rule.Context(
+        ..j.one_session(heads, []),
+        sessions: [fixture.named("s-1"), fixture.named("s-2")],
+        needs: [fixture.quiet("s-1"), fixture.quiet("s-2")],
+      ),
+    )
+
+  assert plan.count_unknown == 1
+  assert rule.mark_blocked_words(plan) == "Nothing can be marked yet."
+}
+
 // --- the filter ---------------------------------------------------------------
 
 // A session with insights off or not read never gets a chip of its own; it is
