@@ -71,6 +71,7 @@ import lustre/server_component
 import session_view/insight/open_now
 import web_view/insights_feed.{type Card, type LineMark, type Row, type Sources}
 import web_view/insights_rule as rule
+import web_view/listing
 import web_view/session_brief
 
 /// Which sessions the page shows.
@@ -1031,9 +1032,7 @@ fn tab_head(
     html.div([attribute.class("insights-session-title")], [
       marker(session.needs.run),
       html.h2([], [html.text(session_brief.untrusted_text(known.name))]),
-      html.span([attribute.class("insights-workspace")], [
-        html.text("workspace " <> session_brief.untrusted_text(known.workspace)),
-      ]),
+      workspace_chip(known.workspace),
       html.span([attribute.class("insights-trial")], [html.text("Trial")]),
       menu_view(control),
     ]),
@@ -1050,6 +1049,18 @@ fn tab_head(
       catch_up_button(page, state, session),
       left_view(state, session),
     ]),
+  ])
+}
+
+/// The workspace in the tab's head, as the session's own header writes it: the
+/// last two directories behind an ellipsis (`listing.short_path`), with the whole
+/// path as the title. The whole path is long enough to be cut to a few letters
+/// beside the Trial chip and the menu button, which tells the reader nothing.
+fn workspace_chip(workspace: session_brief.Untrusted) -> Element(Message) {
+  let whole = session_brief.untrusted_text(workspace)
+
+  html.span([attribute.class("insights-workspace"), attribute.title(whole)], [
+    html.text("workspace " <> listing.short_path(whole)),
   ])
 }
 
@@ -1136,6 +1147,16 @@ fn tab_empty(
   ])
 }
 
+/// The heading of a session with no card of its own. "Nothing new" says there
+/// is nothing to read, which is untrue beside a count of newer records the cards
+/// do not cover yet, so it says only that no new card has been written.
+fn empty_heading(other: rule.Other) -> String {
+  case other.reason, other.head {
+    rule.NothingNew, Some(head) if head.newer_records > 0 -> "No new cards yet"
+    _, _ -> rule.reason_words(other.reason)
+  }
+}
+
 /// The menu of a session with no card. A session that is off or not read yet has
 /// nothing to turn off, and its offer says how to turn it on; any other reason
 /// is a session that is on, so the menu lets the owner turn it off.
@@ -1147,16 +1168,6 @@ fn empty_menu(other: rule.Other, control: Control) -> Element(Message) {
 }
 
 /// The header's menu: "Turn off for this session" and "Delete insights…", for
-/// The heading of a session with no card of its own. "Nothing new" says there
-/// is nothing to read, which is untrue beside a count of newer records the cards
-/// do not cover yet, so it says only that no new card has been written.
-fn empty_heading(other: rule.Other) -> String {
-  case other.reason, other.head {
-    rule.NothingNew, Some(head) if head.newer_records > 0 -> "No new cards yet"
-    _, _ -> rule.reason_words(other.reason)
-  }
-}
-
 /// the owner's tab. A button opens a list of items inside the `<loom-popover>`
 /// that already toggles the home's account panel, so opening sends the server
 /// nothing. The list is not marked `data-popover="panel"`, which is what makes

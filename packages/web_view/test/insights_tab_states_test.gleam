@@ -12,6 +12,7 @@ import insights_json as j
 import lustre/element
 import web_view/insights_pane
 import web_view/insights_rule as rule
+import web_view/session_brief
 import web_view/view/insights_view as insights
 
 // The tab of one session with this head and row, drawn for this control.
@@ -239,3 +240,27 @@ pub fn the_menu_lists_its_items_in_one_closing_popover_test() {
   assert !string.contains(html, "data-popover=\"panel\"")
 }
 
+// A workspace is a long absolute path, and the head has room for a few letters
+// of it beside the Trial chip and the menu. It reads as the session's own header
+// writes it, the last two directories, and the whole path is the title.
+pub fn the_head_shortens_a_long_workspace_and_keeps_the_path_as_title_test() {
+  let path = "/private/tmp/claude-501/s/ins-live/ws"
+  let all = fixture.context()
+  let context =
+    rule.Context(
+      ..all,
+      sessions: list.map(all.sessions, fn(known) {
+        rule.Known(..known, workspace: session_brief.untrusted(path))
+      }),
+    )
+  let html =
+    element.to_string(insights.tab(
+      insights.Page(plan: rule.plan(context), sources: dict.new()),
+      insights.start(insights.NowOff, 2000),
+      insights.Resting,
+    ))
+
+  assert string.contains(html, "workspace …/ins-live/ws")
+  assert string.contains(html, "title=\"" <> path <> "\"")
+  assert !string.contains(html, "workspace /private")
+}
