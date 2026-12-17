@@ -1590,6 +1590,7 @@ fn caught_up(
   state: State,
   marks: List(rule.Marking),
 ) -> Element(Message) {
+  // With no mark in any session there is no time to show, and the box says so.
   let last = case rule.last_caught_up(plan) {
     Some(at) -> rule.clock_words(state.clock, at)
     None -> "Not yet"
@@ -1833,6 +1834,7 @@ fn filter(plan: rule.Plan, state: State) -> Element(Message) {
         #(chosen, rest) -> #(list.append(offered.chips, chosen), rest)
       }
   }
+
   let chips = [
     Choice(
       filter: AllSessions,
@@ -2473,6 +2475,8 @@ fn coverage(state: State, facts: rule.Facts) -> List(Part) {
 fn expand_button(state: State, known: rule.Known) -> Element(Message) {
   let name = session_brief.untrusted_text(known.name)
 
+  // The control of the one session shown alone collapses it, and the control of
+  // a column expands it.
   case state.expanded {
     Some(_) ->
       html.button(

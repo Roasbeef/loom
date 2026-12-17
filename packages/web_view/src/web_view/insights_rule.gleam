@@ -2276,6 +2276,7 @@ pub fn needs_clause(needs: Needs) -> Option(String) {
       counted(needs.stuck, " stuck strand", " stuck strands"),
     ])
 
+  // No part means nothing needs the reader, which is no clause at all.
   case parts {
     [] -> None
     _ -> Some(string.join(parts, ", "))
@@ -2379,6 +2380,7 @@ fn needs_sentence(plan: Plan) -> List(String) {
       counted(stopped, " stopped session", " stopped sessions"),
     ])
 
+  // No part means nothing needs the reader, which is no sentence at all.
   case parts {
     [] -> []
     _ -> [string.join(parts, ", ") <> "."]
@@ -2408,11 +2410,16 @@ fn uncounted_sentence(plan: Plan) -> List(String) {
 /// What the counts leave out: new counts that are not known and cards still
 /// loading.
 fn unknown_sentence(plan: Plan) -> List(String) {
+  // Sessions whose new count could not be worked out are said apart from the
+  // ones still loading, because the first is a lasting gap and the second is
+  // not.
   let unknown = case plan.count_unknown {
     0 -> []
     1 -> ["1 session's new count is not known."]
     count -> [int.to_string(count) <> " sessions' new counts are not known."]
   }
+
+  // Sessions still loading are named by count, one or many.
   let loading = case plan.unloaded {
     0 -> []
     1 -> ["1 session is still loading."]
