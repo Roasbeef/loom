@@ -1047,7 +1047,8 @@ fn tab_head(
     html.div([attribute.class("insights-tab-actions")], [
       count_view(session),
       since_view(state, session),
-      catch_up_button(page, state),
+      catch_up_button(page, state, session),
+      left_view(state, session),
     ]),
   ])
 }
@@ -1064,13 +1065,20 @@ fn since_view(state: State, session: rule.Session) -> Element(Message) {
 }
 
 /// "Mark caught up to" the point the cards cover, or nothing when the session has
-/// no point to mark to: it is already caught up, or its cards were not all sent.
-fn catch_up_button(page: Page, state: State) -> Element(Message) {
+/// no point to mark to: it is already caught up, its cards were not all sent, or
+/// every new card is newer than the point a press reaches, so a press would clear
+/// none of them and the count beside it would not change.
+fn catch_up_button(
+  page: Page,
+  state: State,
+  session: rule.Session,
+) -> Element(Message) {
   let marks = rule.confirmation(page.plan).marks
 
   // The button names the point the marks move to, and is absent when there is none.
-  case marks {
-    [one, ..] ->
+  case marks, rule.mark_reach(session) {
+    _, rule.Reach(cleared: 0, left:, ..) if left > 0 -> element.none()
+    [one, ..], _ ->
       html.button(
         [
           attribute.class("insights-markall"),
@@ -1084,7 +1092,19 @@ fn catch_up_button(page: Page, state: State) -> Element(Message) {
           ),
         ],
       )
-    [] -> element.none()
+    [], _ -> element.none()
+  }
+}
+
+/// What a press leaves new, in a sentence beside the count, when the brief has
+/// not yet caught up with the newest cards.
+fn left_view(state: State, session: rule.Session) -> Element(Message) {
+  case rule.stays_new_words(state.clock, rule.mark_reach(session)) {
+    Some(words) ->
+      html.p([attribute.class("insights-note insights-left")], [
+        html.text(words),
+      ])
+    None -> element.none()
   }
 }
 
@@ -1107,7 +1127,7 @@ fn tab_empty(
     ]),
     delete_view(control),
     html.section([attribute.class("insights-empty")], [
-      html.h3([], [html.text(rule.reason_words(other.reason))]),
+      html.h3([], [html.text(empty_heading(other))]),
       html.p([attribute.class("insights-note")], [
         html.text(reason_sentence(other)),
       ]),
@@ -1127,6 +1147,16 @@ fn empty_menu(other: rule.Other, control: Control) -> Element(Message) {
 }
 
 /// The header's menu: "Turn off for this session" and "Delete insights…", for
+/// The heading of a session with no card of its own. "Nothing new" says there
+/// is nothing to read, which is untrue beside a count of newer records the cards
+/// do not cover yet, so it says only that no new card has been written.
+fn empty_heading(other: rule.Other) -> String {
+  case other.reason, other.head {
+    rule.NothingNew, Some(head) if head.newer_records > 0 -> "No new cards yet"
+    _, _ -> rule.reason_words(other.reason)
+  }
+}
+
 /// the owner's tab. A button opens a list of items inside the `<loom-popover>`
 /// that already toggles the home's account panel, so opening sends the server
 /// nothing. The list is not marked `data-popover="panel"`, which is what makes

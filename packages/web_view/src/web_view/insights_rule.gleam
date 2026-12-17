@@ -2092,6 +2092,121 @@ pub fn confirmation(plan: Plan) -> Confirmation {
   )
 }
 
+/// What a press of a session's "Mark caught up" does to its new cards. A press
+/// marks only up to the row's `mark_to`, which is the brief's coverage
+/// (protocol-change/135, section 8): a card that is not a line and sits above it
+/// stays new, so the count of new cards can be larger than anything a press
+/// clears.
+pub type MarkReach {
+  /// The session has no `mark_to`, so no press is offered.
+  NoPress
+
+  /// A press clears `cleared` new cards and leaves `left` new, the ones newer
+  /// than `up_to`, the time of the record the mark reaches.
+  Reach(cleared: Int, left: Int, up_to: Int)
+}
+
+/// How far a press of a session's mark reaches among its new cards. Only a card
+/// with a position above `mark_to.seq` is left: the daemon stores at most that
+/// sequence, so such a card is new again after the press.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // a mark_to at seq 7312 and one new card at seq 7400:
+/// // rule.mark_reach(session) == rule.Reach(cleared: 0, left: 1, up_to: at)
+/// ```
+pub fn mark_reach(session: Session) -> MarkReach {
+  // Only a row that holds a `mark_to` has a press to reach with; every other
+  // reading offers none.
+  case session.reading {
+    Cards(insights_feed.Row(mark_to: Some(mark_to), cards:, ..)) -> {
+      let fresh = list.filter(cards, fn(card) { card.age == card.New })
+      let beyond =
+        list.count(fresh, fn(card) {
+          case card.seq {
+            Some(seq) -> seq > mark_to.seq
+            None -> False
+          }
+        })
+
+      Reach(
+        cleared: list.length(fresh) - beyond,
+        left: beyond,
+        up_to: mark_to.at,
+      )
+    }
+    Cards(_) | Loading | ReadFailed | NoInsights(_) -> NoPress
+  }
+}
+
+/// The sentence that says what a press leaves new, or nothing when a press
+/// clears every new card. It names the time the mark reaches, so the button's
+/// words and the count beside it agree.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // rule.stays_new_words(clock, rule.Reach(cleared: 0, left: 3, up_to: at))
+/// //   == Some("3 new cards are newer than the brief (covers up to Thu 00:00 UTC), so they cannot be marked yet.")
+/// ```
+pub fn stays_new_words(clock: Int, reach: MarkReach) -> Option(String) {
+  case reach {
+    NoPress | Reach(left: 0, ..) -> None
+    Reach(cleared: 0, left:, up_to:) ->
+      Some(
+        int.to_string(left)
+        <> " new "
+        <> noun(left)
+        <> " newer than the brief (it covers up to "
+        <> clock_words(clock, up_to)
+        <> "), so "
+        <> pronoun(left)
+        <> " cannot be marked yet.",
+      )
+    Reach(left:, up_to:, ..) ->
+      Some(
+        int.to_string(left)
+        <> " of them "
+        <> verb(left)
+        <> " newer than "
+        <> clock_words(clock, up_to)
+        <> " and "
+        <> stays(left)
+        <> " new after the mark.",
+      )
+  }
+}
+
+// One new card is a card that is newer, and more than one are cards that are.
+fn noun(count: Int) -> String {
+  case count {
+    1 -> "card is"
+    _ -> "cards are"
+  }
+}
+
+fn pronoun(count: Int) -> String {
+  case count {
+    1 -> "it"
+    _ -> "they"
+  }
+}
+
+fn verb(count: Int) -> String {
+  case count {
+    1 -> "is"
+    _ -> "are"
+  }
+}
+
+fn stays(count: Int) -> String {
+  case count {
+    1 -> "stays"
+    _ -> "stay"
+  }
+}
+
 /// Why a session with its own card, no row and no cards cannot be marked: the
 /// status says so when it is not a calm one, and otherwise there is nothing to
 /// mark yet.

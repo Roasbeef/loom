@@ -3117,6 +3117,7 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-tab-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:2px;}
   .insights-tab-actions .insights-markall{padding:4px 8px;font-size:12.5px;white-space:nowrap;}
   .insights-tab-actions .insights-new-count{margin-left:0;}
+  .insights-tab-actions .insights-left{flex:1 1 100%;margin:0;font-size:12.5px;}
   .insights-tab-actions .insights-markall{flex:0 0 auto;margin-left:auto;}
   .insights-trial{padding:0 7px;border:1px solid var(--color-fg-quiet);border-radius:999px;color:var(--color-fg-quiet);font:650 11.5px/1.5 var(--font-sans);}
   .insights-menu{position:relative;margin-left:auto;}
