@@ -3065,7 +3065,7 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-alone .insights-row>*+*{border-top:0;}
   /* A group is never split between columns, so its heading stays with its cards; its cards are inside it. */
   .insights-alone .insights-group{box-sizing:border-box;border-top:1px solid var(--color-divider);break-inside:avoid;}
-  .insights-elsewhere{margin:6px 0 0;color:var(--color-signal);font:550 12.5px/1.45 var(--font-sans);}
+  .insights-elsewhere{margin:6px 0 0;color:var(--color-signal-text);font:550 12.5px/1.45 var(--font-sans);}
   .insights-lone .insights-expand{display:none;}
   .insights-session{display:flex;flex-direction:column;min-width:0;box-sizing:border-box;overflow:hidden;border:1px solid var(--color-divider);border-radius:10px;background:color-mix(in srgb,var(--color-current) 5%,var(--color-bg-raised));}
   .insights-session>*+*{border-top:1px solid var(--color-divider);}
