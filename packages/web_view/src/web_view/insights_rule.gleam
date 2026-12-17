@@ -2131,6 +2131,9 @@ pub fn mark_reach(session: Session) -> MarkReach {
             None -> True
           }
         })
+
+      // The drawn count is the only figure for cards the row did not deliver,
+      // so an unknown count leaves none known.
       let left = case session.facts.count {
         NewCards(count) -> int.max(0, count - cleared)
         Unmarked | Uncounted -> 0
