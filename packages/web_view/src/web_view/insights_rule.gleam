@@ -2217,6 +2217,292 @@ pub fn cannot_mark_words(plan: Plan) -> String {
   }
 }
 
+// --- the page's header and its filter ---------------------------------------
+
+/// The page's headline. It is `title_words_at`, except that a page where no
+/// session has a mark says so as a state ("Nothing marked yet") and not as a
+/// count of zero, and a mark with no new cards says "Nothing new" and not "0
+/// new".
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert rule.headline_words(rule.NotCaughtUp, 0) == "Nothing marked yet"
+/// ```
+pub fn headline_words(title: Title, clock: Int) -> String {
+  case title {
+    NotCaughtUp -> "Nothing marked yet"
+    NewSince(count: 0, at:) -> "Nothing new since " <> clock_words(clock, at)
+    NewSince(..) | NewSinceLast(_) -> title_words_at(title, clock)
+  }
+}
+
+/// The time of the newest mark of any session, which is when the reader last
+/// caught up, or nothing when no session has a mark.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // rule.last_caught_up(plan) == Some(1795456800000)
+/// ```
+pub fn last_caught_up(plan: Plan) -> Option(Int) {
+  list.fold(all_facts(plan), None, fn(newest, facts) {
+    case newest, facts.mark {
+      Some(held), Some(mark) -> Some(int.max(held, mark.at))
+      None, Some(mark) -> Some(mark.at)
+      _, None -> newest
+    }
+  })
+}
+
+/// What a session needs from the reader, in a clause for a row that has no room
+/// for the whole need: its open asks, approvals and stuck strands. A stopped run
+/// is the row's state and is not repeated here.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // rule.needs_clause(needs) == Some("1 approval waiting")
+/// ```
+pub fn needs_clause(needs: Needs) -> Option(String) {
+  let parts =
+    list.flatten([
+      counted(
+        list.length(needs.asks),
+        " open ask for you",
+        " open asks for you",
+      ),
+      counted(needs.approvals, " approval waiting", " approvals waiting"),
+      counted(needs.stuck, " stuck strand", " stuck strands"),
+    ])
+
+  case parts {
+    [] -> None
+    _ -> Some(string.join(parts, ", "))
+  }
+}
+
+/// Whether insights are on for a session, so it can have chips of its own: its
+/// status is neither off nor unread.
+fn insights_on(facts: Facts) -> Bool {
+  case facts.status {
+    insights_feed.Off | insights_feed.NotRead -> False
+    insights_feed.Current
+    | insights_feed.Behind
+    | insights_feed.Working
+    | insights_feed.NoRoute
+    | insights_feed.Consent
+    | insights_feed.Budget
+    | insights_feed.Limit
+    | insights_feed.Failed
+    | insights_feed.TooLarge -> True
+  }
+}
+
+/// Whether a session has cards the reader has not seen: some are new, or it has
+/// cards and no mark to tell new ones from old.
+fn unread_cards(facts: Facts) -> Bool {
+  has_new(facts) || { facts.cards == HasCards && option.is_none(facts.mark) }
+}
+
+/// The facts of every listed session, cards first.
+fn all_facts(plan: Plan) -> List(Facts) {
+  list.append(
+    list.map(plan.cards, fn(session) { session.facts }),
+    list.map(plan.others, fn(other) { other.facts }),
+  )
+}
+
+/// The sentence of counts under the headline: how many of the sessions that
+/// have insights have new cards, then what needs the reader, then anything the
+/// counts leave out. It is a sentence or two, never a list of fragments.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // rule.summary_words(plan) == "In 3 of 5 sessions. 1 open ask for you, 1 stopped session."
+/// ```
+pub fn summary_words(plan: Plan) -> String {
+  let facts = all_facts(plan)
+  let on = list.count(facts, insights_on)
+  let with_new = list.count(facts, fn(one) { insights_on(one) && has_new(one) })
+
+  // The first sentence is how many sessions have new cards, or that none has a
+  // mark to count from.
+  let scope = case plan.title, on {
+    _, 0 -> "No session has insights on."
+    NotCaughtUp, _ -> "No session has a mark yet, so nothing is counted as new."
+    NewSince(..), _ | NewSinceLast(_), _ ->
+      "In "
+      <> int.to_string(with_new)
+      <> " of "
+      <> int.to_string(on)
+      <> plural_words(on, " session", " sessions")
+      <> "."
+  }
+
+  string.join(
+    list.flatten([
+      [scope],
+      needs_sentence(plan),
+      uncounted_sentence(plan),
+      unknown_sentence(plan),
+    ]),
+    " ",
+  )
+}
+
+/// A noun for a count: the singular for one, the plural for any other number.
+fn plural_words(count: Int, one: String, many: String) -> String {
+  case count {
+    1 -> one
+    _ -> many
+  }
+}
+
+/// What needs the reader, as one sentence, or nothing when nothing does.
+fn needs_sentence(plan: Plan) -> List(String) {
+  let needs =
+    list.append(
+      list.map(plan.cards, fn(session) { session.needs }),
+      list.map(plan.others, fn(other) { other.needs }),
+    )
+  let asks = list.fold(needs, 0, fn(sum, one) { sum + list.length(one.asks) })
+  let approvals = list.fold(needs, 0, fn(sum, one) { sum + one.approvals })
+  let stuck = list.fold(needs, 0, fn(sum, one) { sum + one.stuck })
+  let stopped = list.count(needs, fn(one) { one.run == Stopped })
+  let parts =
+    list.flatten([
+      counted(asks, " open ask for you", " open asks for you"),
+      counted(approvals, " approval waiting", " approvals waiting"),
+      counted(stuck, " stuck strand", " stuck strands"),
+      counted(stopped, " stopped session", " stopped sessions"),
+    ])
+
+  case parts {
+    [] -> []
+    _ -> [string.join(parts, ", ") <> "."]
+  }
+}
+
+/// One clause of a count, or nothing for zero.
+fn counted(count: Int, one: String, many: String) -> List(String) {
+  case count {
+    0 -> []
+    _ -> [int.to_string(count) <> plural_words(count, one, many)]
+  }
+}
+
+/// The sessions the counts leave out because they have no mark, or nothing.
+fn uncounted_sentence(plan: Plan) -> List(String) {
+  case plan.not_counted {
+    0 -> []
+    1 -> ["1 session was not counted because it has no mark."]
+    count -> [
+      int.to_string(count)
+      <> " sessions were not counted because they have no mark.",
+    ]
+  }
+}
+
+/// What the counts leave out: new counts that are not known and cards still
+/// loading.
+fn unknown_sentence(plan: Plan) -> List(String) {
+  let unknown = case plan.count_unknown {
+    0 -> []
+    1 -> ["1 session's new count is not known."]
+    count -> [int.to_string(count) <> " sessions' new counts are not known."]
+  }
+  let loading = case plan.unloaded {
+    0 -> []
+    1 -> ["1 session is still loading."]
+    count -> [int.to_string(count) <> " sessions are still loading."]
+  }
+
+  list.append(unknown, loading)
+}
+
+/// The one plain reason "Mark all caught up" is disabled, in a sentence. The
+/// reason of each skipped session, which `cannot_mark_words` lists, is the
+/// button's title.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert rule.mark_blocked_words(rule.plan(empty_context)) == "No sessions are listed."
+/// ```
+pub fn mark_blocked_words(plan: Plan) -> String {
+  let facts = all_facts(plan)
+
+  // The reasons run from the plainest cause to the general one.
+  case facts, list.filter(facts, insights_on) {
+    [], _ -> "No sessions are listed."
+    [_, ..], [] -> "No session has insights on."
+    [_, ..], on ->
+      case list.all(on, fn(one) { !has_new(one) && option.is_some(one.mark) }) {
+        True -> "You are already caught up."
+        False -> "Nothing can be marked yet."
+      }
+  }
+}
+
+/// One choice of the page's session filter: a session and what it says beside
+/// its name.
+pub type Choice {
+  Choice(known: Known, words: String)
+}
+
+/// The filter's choices. A chip is drawn for a session that has insights on, and
+/// the rest are in a menu. A session with insights off or not read never has a
+/// chip of its own.
+pub type Choices {
+  Choices(chips: List(Choice), menu: List(Choice))
+}
+
+/// The most chips of sessions drawn before the page keeps only the sessions
+/// with new cards: a row of more than this does not fit one line of the page at
+/// 1440 pixels.
+pub const chips_most = 6
+
+/// The chips and the menu of the filter. With up to `chips_most` sessions that
+/// have insights on, each has a chip. With more, only the ones with new cards
+/// do, up to `chips_most`, and the others, with every session that has no
+/// insights, are in the menu.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // rule.filter_choices(plan).chips lists the sessions that have insights on
+/// ```
+pub fn filter_choices(plan: Plan) -> Choices {
+  let entries =
+    list.append(
+      list.map(plan.cards, fn(session) {
+        #(Choice(session.known, count_words(session.facts)), session.facts)
+      }),
+      list.map(plan.others, fn(other) {
+        #(Choice(other.known, reason_words(other.reason)), other.facts)
+      }),
+    )
+  let on = list.filter(entries, fn(entry) { insights_on(entry.1) })
+
+  // Few enough sessions all get a chip, and otherwise the ones with new cards do.
+  let chipped = case list.length(on) <= chips_most {
+    True -> on
+    False ->
+      on
+      |> list.filter(fn(entry) { unread_cards(entry.1) })
+      |> list.take(chips_most)
+  }
+
+  Choices(
+    chips: list.map(chipped, fn(entry) { entry.0 }),
+    menu: entries
+      |> list.filter(fn(entry) { !list.contains(chipped, entry) })
+      |> list.map(fn(entry) { entry.0 }),
+  )
+}
+
 /// A session with a card is marked or skipped with its reason. The reasons come
 /// in the contract's order: damage, the status when there are no cards, the
 /// cards that could not be read or are not loaded, and a missing point.

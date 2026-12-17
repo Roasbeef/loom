@@ -62,6 +62,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set.{type Set}
+import gleam/string
 import lustre/attribute.{type Attribute}
 import lustre/element.{type Element}
 import lustre/element/html
@@ -119,6 +120,10 @@ pub type Confirm {
 pub type State {
   State(
     filter: Filter,
+    /// The one session shown alone, full width, with its groups in columns. It
+    /// wins over the filter while it is set, and `settled` clears it when the
+    /// session no longer has a column to show.
+    expanded: Option(String),
     /// The one open card, anywhere on the page.
     open_card: Option(rule.CardKey),
     /// The one open session of the row of others.
@@ -155,6 +160,17 @@ pub type Page {
 /// Each thing a person can do on the page.
 pub type Message {
   FilterChosen(Filter)
+
+  /// The expand control of a session's column: the session fills the feed's area.
+  SessionExpanded(String)
+
+  /// The collapse control, or Escape: the feed shows its columns again.
+  SessionCollapsed
+
+  /// Any key but Escape, heard at the page's body. The handler must decode
+  /// every key, because the runtime resolves a handler by decoding a sample
+  /// event, so a key that collapses nothing is this message and changes nothing.
+  KeyIgnored
   CardToggled(rule.CardKey)
   CardMarked(rule.CardKey, LineMark)
 
@@ -313,7 +329,14 @@ type Placed {
 /// value its menu option sends, which is made only of a fixed word and a checked
 /// id, and the words it says.
 type Choice {
-  Choice(filter: Filter, key: String, value: String, words: String)
+  Choice(
+    filter: Filter,
+    key: String,
+    value: String,
+    words: String,
+    /// What a chip says in quiet words beside the name, or nothing.
+    detail: String,
+  )
 }
 
 /// The fields of a key press that the page asks the browser for. They are exactly
@@ -339,6 +362,7 @@ pub const key_fields = [
 pub fn initial() -> State {
   State(
     filter: AllSessions,
+    expanded: None,
     open_card: None,
     open_other: None,
     now: NowOff,
@@ -439,11 +463,20 @@ pub fn settled(page: Page, state: State) -> State {
       }
   }
 
-  // A fold of a session that is gone is forgotten.
+  // A session shown alone that no longer has a column falls back to the board,
+  // and a fold of a session that is gone is forgotten.
   let state =
     State(
       ..state,
       filter:,
+      expanded: case state.expanded {
+        Some(session) ->
+          case list.contains(column_ids(page.plan), session) {
+            True -> Some(session)
+            False -> None
+          }
+        None -> None
+      },
       folds: set.filter(state.folds, fn(session) {
         list.contains(known, session)
       }),
@@ -479,12 +512,62 @@ fn known_sessions(plan: rule.Plan) -> List(String) {
   )
 }
 
-/// Whether the filter shows a session.
-fn shown(filter: Filter, session: String) -> Bool {
-  case filter {
-    AllSessions -> True
-    OneSession(only) -> only == session
+/// Whether the page shows a session now: the one that is expanded, when there is
+/// one, and otherwise the sessions the filter shows.
+fn shown(state: State, session: String) -> Bool {
+  case state.expanded, state.filter {
+    Some(only), _ -> only == session
+    None, AllSessions -> True
+    None, OneSession(only) -> only == session
   }
+}
+
+/// A session with a card whose body holds nothing to draw: it needs the reader or
+/// stopped, and has no cards. It is a row of the other sessions, with its need
+/// beside its name, and not a column.
+fn quiet_card(session: rule.Session) -> Bool {
+  case session.reading {
+    rule.NoInsights(_) -> True
+    rule.Cards(_) | rule.Loading | rule.ReadFailed -> False
+  }
+}
+
+/// The sessions drawn as columns, in the plan's order.
+fn columns(plan: rule.Plan) -> List(rule.Session) {
+  list.filter(plan.cards, fn(session) { !quiet_card(session) })
+}
+
+/// The sessions that can be expanded: those with a column.
+fn column_ids(plan: rule.Plan) -> List(String) {
+  list.map(columns(plan), fn(session) { session.known.session })
+}
+
+/// One row of the strip of other sessions: a session with no card, or a card
+/// with nothing to draw but what it needs.
+type Quiet {
+  Quiet(
+    known: rule.Known,
+    needs: rule.Needs,
+    facts: rule.Facts,
+    reason: rule.Reason,
+  )
+}
+
+/// The rows of the strip: the sessions that need the reader first, then the
+/// rest in the plan's order.
+fn quiet_rows(plan: rule.Plan) -> List(Quiet) {
+  let needy =
+    plan.cards
+    |> list.filter(quiet_card)
+    |> list.map(fn(session) {
+      Quiet(session.known, session.needs, session.facts, session.reason)
+    })
+  let rest =
+    list.map(plan.others, fn(other) {
+      Quiet(other.known, other.needs, other.facts, other.reason)
+    })
+
+  list.append(needy, rest)
 }
 
 /// The cards the page draws under this filter and these folds: the cards of each
@@ -495,7 +578,7 @@ fn drawn_cards(page: Page, state: State) -> List(rule.CardKey) {
 
     // A session the filter hides draws nothing, and one that shows no row draws
     // no card.
-    case shown(state.filter, id), session.reading {
+    case shown(state, id), session.reading {
       True, rule.Cards(row) -> {
         let layout = rule.layout(row)
         let grouped = list.flat_map(layout.blocks, fn(block) { block.cards })
@@ -521,9 +604,9 @@ fn drawn_cards(page: Page, state: State) -> List(rule.CardKey) {
 
 /// The sessions of the row of others that the filter shows.
 fn drawn_others(page: Page, state: State) -> List(String) {
-  page.plan.others
-  |> list.map(fn(other) { other.known.session })
-  |> list.filter(shown(state.filter, _))
+  quiet_rows(page.plan)
+  |> list.map(fn(row) { row.known.session })
+  |> list.filter(shown(state, _))
 }
 
 /// Where a card is on the page, whatever the filter and the folds say.
@@ -613,6 +696,9 @@ fn apply(
   // only things that leave the page.
   case message {
     FilterChosen(filter) -> filtered(page, state, filter)
+    SessionExpanded(session) -> #(expand(page, state, session), None)
+    SessionCollapsed -> #(State(..state, expanded: None), None)
+    KeyIgnored -> #(state, None)
     CardToggled(key) -> #(
       State(..state, open_card: toggled(state.open_card, key)),
       None,
@@ -654,6 +740,17 @@ fn apply(
   }
 }
 
+/// Shows one session alone. A session that has no column on the page changes
+/// nothing, so a press made just before new data arrived never opens a session
+/// that is not there. The card that was open stays open only if it is the
+/// session's own.
+fn expand(page: Page, state: State, session: String) -> State {
+  case list.contains(column_ids(page.plan), session) {
+    True -> State(..state, expanded: Some(session), open_other: None)
+    False -> state
+  }
+}
+
 /// An open item that is pressed again closes, and any other replaces it.
 fn toggled(open: Option(a), item: a) -> Option(a) {
   case open == Some(item) {
@@ -671,10 +768,16 @@ fn filtered(
   filter: Filter,
 ) -> #(State, Option(Event)) {
   case filter {
-    AllSessions -> #(State(..state, filter:, open_other: None), None)
+    AllSessions -> #(
+      State(..state, filter:, expanded: None, open_other: None),
+      None,
+    )
     OneSession(session) ->
       case list.contains(known_sessions(page.plan), session) {
-        True -> #(State(..state, filter:, open_other: None), None)
+        True -> #(
+          State(..state, filter:, expanded: None, open_other: None),
+          None,
+        )
         False -> #(state, None)
       }
   }
@@ -923,6 +1026,26 @@ fn flag(
   next(option.unwrap(held, False))
 }
 
+/// Reads a key press on the page into the message that collapses a session shown
+/// alone: Escape, and nothing else. Any other key is a failure, so the event is
+/// dropped and the server hears of no other key on the page than the ones a card
+/// marks with.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // decode.run(payload, insights_view.escape_decoder()) is Ok(SessionCollapsed) for "Escape"
+/// ```
+pub fn escape_decoder() -> decode.Decoder(Message) {
+  use pressed <- decode.field("key", decode.string)
+
+  // Only Escape collapses.
+  case pressed {
+    "Escape" -> decode.success(SessionCollapsed)
+    _ -> decode.success(KeyIgnored)
+  }
+}
+
 /// The key handler of a card that takes marks: U, N and W, from the key and the
 /// properties the press needs to be told from typing.
 fn keys(key: rule.CardKey) -> Attribute(Message) {
@@ -945,18 +1068,32 @@ pub fn view(page: Page, state: State) -> Element(Message) {
   let strip = rule.strip(plan)
   let confirmation = rule.confirmation(plan)
 
+  // The page's body takes the focus itself, so a click on a blank part of it
+  // leaves the focus where Escape is heard: the key that collapses a session
+  // shown alone. The handler is on a child of the section, because the section's
+  // own path is not one the runtime resolves a handler at.
   html.section(
     [
       attribute.class("insights"),
       attribute.attribute("aria-labelledby", "insights-title"),
     ],
     [
-      header(plan, state, rule.strip_count(strip), confirmation.marks),
-      strip_view(strip, state),
-      confirm_view(state),
-      cards(page, state),
-      others(plan, state),
-      empty(plan),
+      html.div(
+        [
+          attribute.class("insights-body"),
+          attribute.attribute("tabindex", "-1"),
+          event.on("keydown", escape_decoder())
+            |> server_component.include(key_fields),
+        ],
+        [
+          header(plan, state, rule.strip_count(strip), confirmation.marks),
+          strip_view(strip, state),
+          confirm_view(state),
+          cards(page, state),
+          others(plan, state),
+          empty(plan),
+        ],
+      ),
     ],
   )
 }
@@ -1011,8 +1148,8 @@ fn tab_card(
   html.article([attribute.class("insights-session")], [
     tab_head(page, state, session, control),
     delete_view(control),
-    needs_view(state, session, Unlinked),
-    stopped_view(session, Unlinked),
+    needs_view(state, session.known, session.needs, Unlinked),
+    stopped_view(session.known, session.needs, Unlinked),
     reading_view(page, state, session),
   ])
 }
@@ -1128,7 +1265,12 @@ fn tab_empty(
           html.text(session_brief.untrusted_text(other.known.name)),
         ]),
       ]),
-      other_detail(state, other),
+      other_detail(
+        state,
+        Quiet(other.known, other.needs, other.facts, other.reason),
+        Unlinked,
+        [Part(rule.state_words(state.clock, other.needs), StateWord)],
+      ),
       empty_menu(other, control),
     ]),
     delete_view(control),
@@ -1416,8 +1558,10 @@ fn catching_up_words(other: rule.Other) -> String {
   }
 }
 
-/// The title, what was not counted, and the controls: the filter on the left,
-/// Open now and "Mark all caught up" on the right.
+/// The headline and its sentence of counts, the block that says when the reader
+/// last caught up and holds "Mark all caught up", and the filter row. The filter
+/// row is not drawn while a session is shown alone, because the page then has no
+/// board to filter.
 fn header(
   plan: rule.Plan,
   state: State,
@@ -1425,21 +1569,56 @@ fn header(
   marks: List(rule.Marking),
 ) -> Element(Message) {
   html.header([attribute.class("insights-head")], [
-    html.h1([attribute.id("insights-title")], [
-      html.text(rule.title_words_at(plan.title, state.clock)),
-    ]),
-    html.p([attribute.class("insights-sub")], [
-      html.text(counted_words(plan)),
-    ]),
-    html.div([attribute.class("insights-tools")], [
-      filter(plan, state),
-      html.div([attribute.class("insights-main-controls")], [
-        open_now_button(state, lines),
-        mark_all(marks),
+    html.div([attribute.class("insights-head-main")], [
+      html.h1([attribute.id("insights-title")], [
+        html.text(rule.headline_words(plan.title, state.clock)),
+      ]),
+      html.p([attribute.class("insights-sub")], [
+        html.text(rule.summary_words(plan)),
       ]),
     ]),
+    caught_up(plan, state, marks),
+    tools(plan, state, lines),
+  ])
+}
+
+/// When the reader last caught up, and the button that moves the mark. With
+/// nothing to mark the button is disabled, and one plain sentence beside it says
+/// why. The sessions' own reasons are the button's title.
+fn caught_up(
+  plan: rule.Plan,
+  state: State,
+  marks: List(rule.Marking),
+) -> Element(Message) {
+  let last = case rule.last_caught_up(plan) {
+    Some(at) -> rule.clock_words(state.clock, at)
+    None -> "Not yet"
+  }
+
+  html.div([attribute.class("insights-caught")], [
+    html.div([attribute.class("insights-caught-last")], [
+      html.p([attribute.class("insights-caught-label")], [
+        html.text("Last caught up"),
+      ]),
+      html.p([attribute.class("insights-caught-time")], [html.text(last)]),
+    ]),
+    mark_all(plan, marks),
     why_nothing(plan, marks),
   ])
+}
+
+/// The filter and Open now, in one row.
+fn tools(plan: rule.Plan, state: State, lines: Int) -> Element(Message) {
+  case state.expanded {
+    Some(_) -> element.none()
+    None ->
+      html.div([attribute.class("insights-tools")], [
+        filter(plan, state),
+        html.div([attribute.class("insights-main-controls")], [
+          open_now_button(state, lines),
+        ]),
+      ])
+  }
 }
 
 /// The words of the Open now button in each of its four states: off or on, with
@@ -1526,8 +1705,9 @@ fn open_now_button(state: State, lines: Int) -> Element(Message) {
 }
 
 /// "Mark all caught up", the page's main button. When no session can be marked it
-/// is disabled, and the line below the controls says why.
-fn mark_all(marks: List(rule.Marking)) -> Element(Message) {
+/// is a plain disabled button whose title lists each session's reason, and the
+/// sentence beside it (`why_nothing`) gives the one reason for all of them.
+fn mark_all(plan: rule.Plan, marks: List(rule.Marking)) -> Element(Message) {
   case marks {
     [] ->
       html.button(
@@ -1535,6 +1715,7 @@ fn mark_all(marks: List(rule.Marking)) -> Element(Message) {
           attribute.class("insights-markall"),
           attribute.type_("button"),
           attribute.disabled(True),
+          attribute.title(rule.cannot_mark_words(plan)),
           attribute.attribute("aria-describedby", "insights-markall-why"),
         ],
         [html.text("Mark all caught up")],
@@ -1551,8 +1732,8 @@ fn mark_all(marks: List(rule.Marking)) -> Element(Message) {
   }
 }
 
-/// Why nothing can be marked, in a line of its own below the controls and at the
-/// full width of the page. It is drawn only when no session can be marked.
+/// Why nothing can be marked, in one sentence beside the button. It is drawn only
+/// when no session can be marked.
 fn why_nothing(plan: rule.Plan, marks: List(rule.Marking)) -> Element(Message) {
   case marks {
     [] ->
@@ -1561,39 +1742,15 @@ fn why_nothing(plan: rule.Plan, marks: List(rule.Marking)) -> Element(Message) {
           attribute.id("insights-markall-why"),
           attribute.class("insights-why"),
         ],
-        [html.text(rule.cannot_mark_words(plan))],
+        [
+          html.text(rule.mark_blocked_words(plan)),
+          html.span([attribute.class("insights-sr")], [
+            html.text(" " <> rule.cannot_mark_words(plan)),
+          ]),
+        ],
       )
     [_, ..] -> element.none()
   }
-}
-
-/// What was not counted, what has no known count and what is still loading, as
-/// one quiet line.
-fn counted_words(plan: rule.Plan) -> String {
-  // Nothing is said when every session was counted.
-  let counted = case plan.not_counted {
-    0 -> ""
-    1 -> "1 session was not counted because it has no mark. "
-    count ->
-      int.to_string(count)
-      <> " sessions were not counted because they have no mark. "
-  }
-
-  // Nothing is said when every session with a mark has a count.
-  let unknown = case plan.count_unknown {
-    0 -> ""
-    1 -> "1 session's new count is not known. "
-    count -> int.to_string(count) <> " sessions' new counts are not known. "
-  }
-
-  // Nothing is said when every session has loaded.
-  let loading = case plan.unloaded {
-    0 -> ""
-    1 -> "1 session is still loading."
-    count -> int.to_string(count) <> " sessions are still loading."
-  }
-
-  counted <> unknown <> loading
 }
 
 /// The empty element that moves the focus into the confirmation and back, and
@@ -1618,6 +1775,7 @@ fn choices(plan: rule.Plan) -> List(Choice) {
       key: "all",
       value: all_value,
       words: "All sessions",
+      detail: "",
     ),
     ..list.map(known, fn(known) {
       Choice(
@@ -1625,6 +1783,7 @@ fn choices(plan: rule.Plan) -> List(Choice) {
         key: known.session,
         value: session_value <> known.session,
         words: session_brief.untrusted_text(known.name),
+        detail: "",
       )
     })
   ]
@@ -1652,50 +1811,98 @@ pub fn menu_choice(plan: rule.Plan, value: String) -> Option(Filter) {
   |> option.from_result
 }
 
-/// The filter: a row of buttons, and on a phone a labelled menu. Both are drawn
-/// and the stylesheet shows the one that fits.
+/// The filter: "By session", then a chip for "All sessions" and one for each
+/// session that has insights on, with its count, and a menu for the sessions that
+/// have none or that did not fit. A session chosen from the menu takes a chip of
+/// its own, so the choice is always in view. On a phone the chips and the small
+/// menu give way to one menu of every session. All are drawn and the stylesheet
+/// shows the ones that fit.
 fn filter(plan: rule.Plan, state: State) -> Element(Message) {
   let all = choices(plan)
+  let offered = rule.filter_choices(plan)
+
+  // A session chosen from the menu is shown as a chip while it is chosen.
+  let #(chipped, menu) = case state.filter {
+    AllSessions -> #(offered.chips, offered.menu)
+    OneSession(session) ->
+      case
+        list.partition(offered.menu, fn(choice) {
+          choice.known.session == session
+        })
+      {
+        #(chosen, rest) -> #(list.append(offered.chips, chosen), rest)
+      }
+  }
+  let chips = [
+    Choice(
+      filter: AllSessions,
+      key: "all",
+      value: all_value,
+      words: "All sessions",
+      detail: "",
+    ),
+    ..list.map(chipped, fn(choice) {
+      Choice(
+        filter: OneSession(choice.known.session),
+        key: choice.known.session,
+        value: session_value <> choice.known.session,
+        words: session_brief.untrusted_text(choice.known.name),
+        detail: string.lowercase(choice.words),
+      )
+    })
+  ]
 
   html.div([attribute.class("insights-filters")], [
+    html.span([attribute.class("insights-filter-label")], [
+      html.text("By session"),
+    ]),
     keyed.div(
       [
         attribute.class("insights-filter"),
         attribute.attribute("role", "group"),
         attribute.attribute("aria-label", "Filter by session"),
       ],
-      list.map(all, fn(choice) {
+      list.map(chips, fn(choice) {
         #(
           "filter/" <> choice.key,
           filter_button(choice, mood(state.filter, choice.filter)),
         )
       }),
     ),
-    html.div([attribute.class("insights-filter-menu")], [
-      html.label([attribute.for("insights-filter-menu")], [
-        html.text("Show session"),
-      ]),
-      keyed.element(
-        "select",
-        [
-          attribute.id("insights-filter-menu"),
-          event.on("change", menu_decoder(plan))
-            |> server_component.include(["target.value"]),
-        ],
-        list.map(all, fn(choice) {
-          #(
-            "option/" <> choice.key,
-            html.option(
-              [
-                attribute.value(choice.value),
-                attribute.selected(state.filter == choice.filter),
-              ],
-              choice.words,
-            ),
-          )
-        }),
-      ),
-    ]),
+    html.div(
+      [
+        attribute.class("insights-filter-menu"),
+        case menu {
+          [] -> attribute.class("insights-filter-menu-spare")
+          [_, ..] -> attribute.none()
+        },
+      ],
+      [
+        html.label([attribute.for("insights-filter-menu")], [
+          html.text("Show session"),
+        ]),
+        keyed.element(
+          "select",
+          [
+            attribute.id("insights-filter-menu"),
+            event.on("change", menu_decoder(plan))
+              |> server_component.include(["target.value"]),
+          ],
+          list.map(all, fn(choice) {
+            #(
+              "option/" <> choice.key,
+              html.option(
+                [
+                  attribute.value(choice.value),
+                  attribute.selected(state.filter == choice.filter),
+                ],
+                choice.words,
+              ),
+            )
+          }),
+        ),
+      ],
+    ),
   ])
 }
 
@@ -1722,7 +1929,17 @@ fn filter_button(choice: Choice, state: Mood) -> Element(Message) {
       pressed(state),
       event.on_click(FilterChosen(choice.filter)),
     ],
-    [html.text(choice.words)],
+    case choice.detail {
+      "" -> [html.text(choice.words)]
+      detail -> [
+        html.span([attribute.class("insights-chip-name")], [
+          html.text(choice.words),
+        ]),
+        html.span([attribute.class("insights-chip-words")], [
+          html.text(detail),
+        ]),
+      ]
+    },
   )
 }
 
@@ -2083,15 +2300,23 @@ fn confirm_buttons(offered: rule.Confirmation) -> Element(Message) {
 
 // --- the cards --------------------------------------------------------------
 
-/// The columns of session cards the filter shows. A card is keyed by its session.
+/// The session columns the page shows: every column the filter allows, as many
+/// as fit side by side, or the one session shown alone. A column is keyed by its
+/// session, so expanding it keeps its element and the focus on its control.
 fn cards(page: Page, state: State) -> Element(Message) {
   let drawn =
-    list.filter(page.plan.cards, fn(session) {
-      shown(state.filter, session.known.session)
+    list.filter(columns(page.plan), fn(session) {
+      shown(state, session.known.session)
     })
 
   keyed.div(
-    [attribute.class("insights-grid")],
+    [
+      attribute.class("insights-grid"),
+      case state.expanded {
+        Some(_) -> attribute.class("insights-alone")
+        None -> attribute.none()
+      },
+    ],
     list.map(drawn, fn(session) {
       #("session/" <> session.known.session, session_card(page, state, session))
     }),
@@ -2106,8 +2331,8 @@ fn session_card(
 ) -> Element(Message) {
   html.article([attribute.class("insights-session")], [
     session_head(state, session),
-    needs_view(state, session, Linked),
-    stopped_view(session, Linked),
+    needs_view(state, session.known, session.needs, Linked),
+    stopped_view(session.known, session.needs, Linked),
     reading_view(page, state, session),
   ])
 }
@@ -2122,11 +2347,12 @@ fn session_head(state: State, session: rule.Session) -> Element(Message) {
       marker(session.needs.run),
       html.h2([], [html.text(session_brief.untrusted_text(known.name))]),
       count_view(session),
+      expand_button(state, known),
     ]),
     parts_view(
       list.flatten([
         [
-          Part(session_brief.untrusted_text(known.workspace), Plain),
+          Part(session_brief.untrusted_text(known.workspace), Where),
           Part(rule.state_words(state.clock, session.needs), StateWord),
         ],
         coverage(state, session.facts),
@@ -2142,6 +2368,10 @@ type Tone {
   Plain
   StateWord
   Uncovered
+
+  /// A workspace, drawn as its last two directories with the whole path as its
+  /// title.
+  Where
 }
 
 /// One part of a head line.
@@ -2165,13 +2395,15 @@ fn parts_view(parts: List(Part)) -> Element(message) {
       [attribute.class("insights-parts")],
       list.map(parts, fn(part) {
         html.span(
-          [
-            attribute.class(case part.tone {
-              Plain -> "insights-part"
-              StateWord -> "insights-part insights-state"
-              Uncovered -> "insights-part insights-uncovered"
-            }),
-          ],
+          case part.tone {
+            Plain -> [attribute.class("insights-part")]
+            StateWord -> [attribute.class("insights-part insights-state")]
+            Uncovered -> [attribute.class("insights-part insights-uncovered")]
+            Where -> [
+              attribute.class("insights-part"),
+              attribute.title(part.words),
+            ]
+          },
           [
             html.span(
               [
@@ -2181,7 +2413,10 @@ fn parts_view(parts: List(Part)) -> Element(message) {
               [html.text("·")],
             ),
             html.span([attribute.class("insights-part-text")], [
-              html.text(part.words),
+              html.text(case part.tone {
+                Where -> "workspace " <> listing.short_path(part.words)
+                Plain | StateWord | Uncovered -> part.words
+              }),
             ]),
           ],
         )
@@ -2209,6 +2444,40 @@ fn coverage(state: State, facts: rule.Facts) -> List(Part) {
         }),
       ])
     Some(_), rule.NoCards | None, _ -> []
+  }
+}
+
+/// The control that shows a session's column alone, and, while it is alone, the
+/// one that brings the columns back. It is one button in one place, so the focus
+/// stays on it when it is pressed.
+fn expand_button(state: State, known: rule.Known) -> Element(Message) {
+  let name = session_brief.untrusted_text(known.name)
+
+  case state.expanded {
+    Some(_) ->
+      html.button(
+        [
+          attribute.class("insights-expand"),
+          attribute.type_("button"),
+          expanded(Chosen),
+          attribute.attribute("aria-label", "Collapse " <> name),
+          attribute.title("Back to all sessions. Escape does the same."),
+          event.on_click(SessionCollapsed),
+        ],
+        [html.text("Collapse")],
+      )
+    None ->
+      html.button(
+        [
+          attribute.class("insights-expand"),
+          attribute.type_("button"),
+          expanded(Unchosen),
+          attribute.attribute("aria-label", "Expand " <> name),
+          attribute.title("Show this session alone, as wide as the page."),
+          event.on_click(SessionExpanded(known.session)),
+        ],
+        [html.text("Expand")],
+      )
   }
 }
 
@@ -2274,11 +2543,11 @@ fn notes_view(session: rule.Session) -> Element(Message) {
 /// that needs nothing draws none.
 fn needs_view(
   state: State,
-  session: rule.Session,
+  known: rule.Known,
+  needs: rule.Needs,
   links: Links,
 ) -> Element(Message) {
-  let needs = session.needs
-  let id = session.known.session
+  let id = known.session
   let pieces =
     list.flatten([
       list.map(needs.asks, fn(ask) { ask_view(state, id, ask, links) }),
@@ -2310,8 +2579,12 @@ fn needs_view(
 
 /// The stopped run, in its own section with its own label. It says only that the
 /// last run failed.
-fn stopped_view(session: rule.Session, links: Links) -> Element(Message) {
-  case session.needs.run {
+fn stopped_view(
+  known: rule.Known,
+  needs: rule.Needs,
+  links: Links,
+) -> Element(Message) {
+  case needs.run {
     rule.Stopped ->
       html.section(
         [
@@ -2322,11 +2595,7 @@ fn stopped_view(session: rule.Session, links: Links) -> Element(Message) {
           source_head("insights-tag insights-tag-stopped", "Stopped"),
           html.div([attribute.class("insights-need")], [
             html.p([], [html.text(rule.stopped_words)]),
-            ..linked(
-              links,
-              "Open the session",
-              SessionOpened(session.known.session),
-            )
+            ..linked(links, "Open the session", SessionOpened(known.session))
           ]),
         ],
       )
@@ -2956,13 +3225,17 @@ fn failed_note(state: State, key: rule.CardKey) -> List(Element(Message)) {
 
 // --- the other sessions -----------------------------------------------------
 
-/// The sessions with no card of their own, in one tinted section, each with its
-/// name and its reason under it. One opens in place at a time.
+/// The most rows of other sessions drawn before the rest are behind a native
+/// disclosure: the rows are one line each, and a page with many saved sessions
+/// should not end in a long list nobody asked for.
+const others_shown = 8
+
+/// The sessions with nothing to draw as a column, in one strip: a row for each,
+/// with its name, its state in one line and a chevron that opens it. A session
+/// that needs the reader says so in its row. One row opens in place at a time.
 fn others(plan: rule.Plan, state: State) -> Element(Message) {
   let drawn =
-    list.filter(plan.others, fn(other) {
-      shown(state.filter, other.known.session)
-    })
+    list.filter(quiet_rows(plan), fn(row) { shown(state, row.known.session) })
 
   // With no other session in view, the section and its heading are not drawn.
   case drawn {
@@ -2975,21 +3248,42 @@ fn others(plan: rule.Plan, state: State) -> Element(Message) {
         ],
         [
           html.h2([], [html.text("Other sessions")]),
-          keyed.ul(
-            [attribute.class("insights-other-list")],
-            list.map(drawn, fn(other) {
-              #("other/" <> other.known.session, other_view(state, other))
-            }),
-          ),
+          other_list(state, list.take(drawn, others_shown)),
+          case list.drop(drawn, others_shown) {
+            [] -> element.none()
+            rest ->
+              html.details([attribute.class("insights-others-more")], [
+                html.summary([], [
+                  html.text(plural(
+                    list.length(rest),
+                    "more session",
+                    "more sessions",
+                  )),
+                ]),
+                other_list(state, rest),
+              ])
+          },
         ],
       )
   }
 }
 
-/// One session of the others.
-fn other_view(state: State, other: rule.Other) -> Element(Message) {
-  let id = other.known.session
+/// A list of rows of the strip.
+fn other_list(state: State, rows: List(Quiet)) -> Element(Message) {
+  keyed.ul(
+    [attribute.class("insights-other-list")],
+    list.map(rows, fn(row) {
+      #("other/" <> row.known.session, other_view(state, row))
+    }),
+  )
+}
+
+/// One row of the strip: the state's shape, the name, then one line of what the
+/// session is doing, what it needs and why it has no column.
+fn other_view(state: State, row: Quiet) -> Element(Message) {
+  let id = row.known.session
   let open = state.open_other == Some(id)
+  let need = rule.needs_clause(row.needs)
 
   html.li([attribute.class("insights-other")], [
     html.button(
@@ -3003,36 +3297,54 @@ fn other_view(state: State, other: rule.Other) -> Element(Message) {
         event.on_click(OtherToggled(id)),
       ],
       [
-        html.span([attribute.class("insights-other-name")], [
-          html.text(session_brief.untrusted_text(other.known.name)),
+        marker(row.needs.run),
+        html.span([attribute.class("insights-other-main")], [
+          html.span([attribute.class("insights-other-name")], [
+            html.text(session_brief.untrusted_text(row.known.name)),
+          ]),
+          html.span([attribute.class("insights-reason")], [
+            html.text(rule.state_words(state.clock, row.needs)),
+            case need {
+              Some(words) ->
+                html.span([attribute.class("insights-other-need")], [
+                  html.text(" · " <> words),
+                ])
+              None -> element.none()
+            },
+            html.text(" · " <> rule.reason_words(row.reason)),
+          ]),
         ]),
-        html.span([attribute.class("insights-reason")], [
-          html.text(rule.reason_words(other.reason)),
-        ]),
+        html.span([attribute.class("insights-arrow")], []),
       ],
     ),
     case open {
-      True -> other_detail(state, other)
+      True -> other_detail(state, row, Linked, [])
       False -> element.none()
     },
   ])
 }
 
-/// What an open session of the others says: its workspace, state and coverage.
-fn other_detail(state: State, other: rule.Other) -> Element(Message) {
+/// What an open row says: its workspace, state and coverage, and, for a session
+/// that needs the reader, the need itself with the links to answer it.
+fn other_detail(
+  state: State,
+  row: Quiet,
+  links: Links,
+  stated: List(Part),
+) -> Element(Message) {
   html.div([attribute.class("insights-detail")], [
     parts_view(
       list.flatten([
-        [
-          Part(session_brief.untrusted_text(other.known.workspace), Plain),
-          Part(rule.state_words(state.clock, other.needs), StateWord),
-        ],
-        coverage(state, other.facts),
-        list.map(option.values([rule.needs_words(other.needs)]), fn(words) {
+        [Part(session_brief.untrusted_text(row.known.workspace), Where)],
+        stated,
+        coverage(state, row.facts),
+        list.map(option.values([rule.needs_words(row.needs)]), fn(words) {
           Part(words, Plain)
         }),
       ]),
     ),
+    needs_view(state, row.known, row.needs, links),
+    stopped_view(row.known, row.needs, links),
   ])
 }
 
