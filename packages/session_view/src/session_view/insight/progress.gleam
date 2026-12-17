@@ -156,7 +156,7 @@ pub fn add_end(one: Progress, end: End) -> Result(Progress, Refusal) {
   }
 }
 
-/// Adds a part that could not be read, or says the ends and gaps are full. A
+/// Adds a part that was not summarized, or says the ends and gaps are full. A
 /// gap ends its part, so it shares the bound with the ends.
 ///
 /// ## Examples
@@ -207,7 +207,7 @@ pub fn with_brief(one: Progress) -> Progress {
 }
 
 /// Every end that counts toward coverage: the stored parts' ends and the ends
-/// of the parts that could not be read.
+/// of the parts that were not summarized.
 ///
 /// ## Examples
 ///

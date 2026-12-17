@@ -123,7 +123,7 @@ pub fn answer(seq: Int, ask: String, sender: card.Sender) -> Card {
   )
 }
 
-/// A stretch that could not be read.
+/// A stretch that was not summarized.
 pub fn gap(from_seq: Int, to_seq: Int) -> Card {
   dated(to_seq, card.New, card.GapCard(from_seq, to_seq, None))
 }

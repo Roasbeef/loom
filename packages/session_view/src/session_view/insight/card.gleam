@@ -6,7 +6,7 @@
 //// is not a card just because it exists. A card is one of six things (note
 //// 4.7): a line of the brief, an open blocker or caveat that no line in "Open
 //// or untested" cites, what a person said (a claim, or the answer to an ask),
-//// a stretch of records that could not be read, or a count the harness made.
+//// a stretch of records that was not summarized, or a count the harness made.
 ////
 //// The types leave out the states the note forbids. A claim card holds the
 //// whole stored claim, so it always has its quote and its principal. A card
@@ -914,7 +914,7 @@ pub fn mark_to(
 }
 
 /// What presses on a reader: an open blocker or caveat, or a stretch of records
-/// that could not be read. These cards stay in their groups when they are no
+/// that was not summarized. These cards stay in their groups when they are no
 /// longer new, and they leave a short reply last. This is the one place that
 /// says which cards they are.
 pub type Pressing {

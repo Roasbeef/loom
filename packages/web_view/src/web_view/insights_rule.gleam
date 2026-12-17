@@ -216,7 +216,7 @@ pub type Reason {
   /// Nothing is new, and this many open problems are left.
   OpenProblems(count: Int)
 
-  /// Nothing is new, and some records could not be read.
+  /// Nothing is new, and some records were not summarized.
   UnreadRecords
 
   /// Another count was missing or damaged.
@@ -1002,7 +1002,7 @@ fn title_of(facts: List(Facts)) -> Title {
 /// ## Examples
 ///
 /// ```gleam
-/// assert rule.title_words(rule.NotCaughtUp) == "Not caught up yet"
+/// assert rule.title_words(rule.NotCaughtUp) == "Not marked by you yet"
 /// ```
 pub fn title_words(title: Title) -> String {
   title_words_at(title, 0)
@@ -1018,7 +1018,7 @@ pub fn title_words(title: Title) -> String {
 /// ```
 pub fn title_words_at(title: Title, clock: Int) -> String {
   case title {
-    NotCaughtUp -> "Not caught up yet"
+    NotCaughtUp -> "Not marked by you yet"
     NewSince(count:, at:) ->
       int.to_string(count) <> " new since " <> clock_words(clock, at)
     NewSinceLast(count:) ->
@@ -1170,8 +1170,8 @@ fn count_text(count: NewCount) -> String {
   }
 }
 
-/// The count of new cards of a head alone, or "You haven't marked this session
-/// yet" when the head has no mark.
+/// The count of new cards of a head alone, or "Not marked by you yet" when the head has
+/// no mark.
 ///
 /// ## Examples
 ///
@@ -1260,7 +1260,7 @@ pub fn reason_words(reason: Reason) -> String {
     OpenProblems(1) -> "No new cards, 1 open problem"
     OpenProblems(count) ->
       "No new cards, " <> int.to_string(count) <> " open problems"
-    UnreadRecords -> "No new cards, some records could not be read"
+    UnreadRecords -> "No new cards, some records were not summarized"
     CountsUnread -> "Some counts could not be read"
     NothingToMark -> "Nothing to mark yet"
   }
@@ -1451,8 +1451,8 @@ pub type Layout {
   )
 }
 
-/// Whether a card is a gap: a stretch of records that could not be read. A gap is
-/// not an open problem.
+/// Whether a card is a gap: a stretch of records that was not summarized. A gap
+/// is not an open problem.
 ///
 /// ## Examples
 ///
