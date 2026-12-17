@@ -42,6 +42,7 @@
 //// than the rules the page needs.
 
 import core/json.{type JsonValue}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
@@ -61,6 +62,16 @@ pub type Theme {
 /// The states a page shows.
 type Name {
   Feed
+
+  /// The owner's own case: 25 saved sessions, one with cards and one that only
+  /// needs the reader, the long workspace path of a deep checkout included.
+  Owner
+
+  /// Five sessions, as the approved mockup draws them.
+  Mix
+
+  /// One session of the five shown alone.
+  Alone
   OpenNow
   CardOpen
   Filtered
@@ -122,6 +133,9 @@ pub fn page(theme: Theme) -> String {
 fn names() -> List(Name) {
   [
     Feed,
+    Owner,
+    Mix,
+    Alone,
     OpenNow,
     CardOpen,
     Filtered,
@@ -146,6 +160,9 @@ fn theme_word(theme: Theme) -> String {
 fn name_words(name: Name) -> #(String, String) {
   case name {
     Feed -> #("Feed", "feed")
+    Owner -> #("Twenty-five sessions, one with cards", "owner")
+    Mix -> #("Five sessions", "mix")
+    Alone -> #("One session shown alone", "alone")
     OpenNow -> #("Open now", "open-now")
     CardOpen -> #("A card open", "card-open")
     Filtered -> #("Filtered to s-budget, Open now on", "filtered")
@@ -172,9 +189,9 @@ fn state_section(name: Name, theme: Theme) -> String {
   <> heading
   <> "</h2>"
   <> saved_note(name, reached)
-  <> "<div class=\"preview-frame\"><div class=\"preview-nav\">Preview: navigation goes here</div><div class=\"preview-page\">"
+  <> "<div class=\"preview-frame\"><div class=\"preview-nav\">Preview: navigation goes here</div><div class=\"preview-shell\"><main class=\"centre\">"
   <> element.to_string(insights.view(reached.page, reached.state))
-  <> "</div></div></section>"
+  <> "</main></div></div></section>"
 }
 
 /// What a person's messages did to the page in a state.
@@ -199,6 +216,10 @@ fn reached(name: Name) -> Reached {
 
   case name {
     Feed -> Reached(full, first, None)
+    Owner -> Reached(owner_page(sample), first, None)
+    Mix -> Reached(mix_page(sample), first, None)
+    Alone ->
+      apply(mix_page(sample), first, [insights.SessionExpanded("s-gateway")])
     Empty -> Reached(none, first, None)
     OpenNow -> apply(full, first, [insights.NowToggled])
     CardOpen -> apply(full, first, [insights.CardToggled(gateway)])
@@ -236,6 +257,94 @@ fn reached(name: Name) -> Reached {
       Reached(pressed.page, state, pressed.event)
     }
   }
+}
+
+/// The page of five sessions: the three with cards that the mockup draws, the
+/// one with nothing new and the one with insights off.
+fn mix_page(sample: JsonValue) -> insights.Page {
+  let context =
+    only(context_of(sample), [
+      "s-gateway", "s-index", "s-review", "s-docs", "s-play",
+    ])
+
+  insights.Page(
+    plan: rule.plan(context),
+    sources: insights.sources_by_key(sources_of(sample)),
+  )
+}
+
+/// The owner's page: the gateway session, with a deep workspace, and one that
+/// only has an approval waiting, among 23 saved sessions that have no head.
+fn owner_page(sample: JsonValue) -> insights.Page {
+  let context = only(context_of(sample), ["s-gateway", "s-hidden"])
+  let deep =
+    session_brief.untrusted("/Users/someone/code/src/github.com/org/project")
+  let saved =
+    list.map(numbers(23), fn(number) {
+      let id = "saved-" <> int.to_string(number)
+
+      #(
+        rule.Known(
+          session: id,
+          name: session_brief.untrusted(
+            "saved-session-" <> int.to_string(number),
+          ),
+          workspace: deep,
+        ),
+        rule.Needs(
+          session: id,
+          run: rule.Saved,
+          run_at: None,
+          check: rule.Checked,
+          asks: [],
+          approvals: 0,
+          stuck: 0,
+        ),
+      )
+    })
+  let sessions =
+    list.append(
+      list.map(context.sessions, fn(known) {
+        rule.Known(..known, workspace: deep)
+      }),
+      list.map(saved, fn(pair) { pair.0 }),
+    )
+
+  insights.Page(
+    plan: rule.plan(
+      rule.Context(
+        ..context,
+        sessions:,
+        needs: list.append(context.needs, list.map(saved, fn(pair) { pair.1 })),
+      ),
+    ),
+    sources: insights.sources_by_key(sources_of(sample)),
+  )
+}
+
+/// The numbers from 1 to `last`.
+fn numbers(last: Int) -> List(Int) {
+  case last {
+    0 -> []
+    _ -> list.append(numbers(last - 1), [last])
+  }
+}
+
+/// A context with only the named sessions.
+fn only(context: rule.Context, keep: List(String)) -> rule.Context {
+  rule.Context(
+    sessions: list.filter(context.sessions, fn(known) {
+      list.contains(keep, known.session)
+    }),
+    needs: list.filter(context.needs, fn(needs) {
+      list.contains(keep, needs.session)
+    }),
+    heads: list.filter(context.heads, fn(head) {
+      list.contains(keep, head.session)
+    }),
+    rows: list.filter(context.rows, fn(row) { list.contains(keep, row.session) }),
+    failed: [],
+  )
 }
 
 /// A card opened and its mark changed to Noise, through the real update. The event
@@ -300,7 +409,15 @@ fn saved_note(name: Name, reached: Reached) -> String {
   let event = case name {
     Confirm -> confirmed(reached)
     MarkChanged | Saving | SaveFailed -> reached.event
-    Feed | OpenNow | CardOpen | Filtered | OtherOpen | Empty -> None
+    Feed
+    | Owner
+    | Mix
+    | Alone
+    | OpenNow
+    | CardOpen
+    | Filtered
+    | OtherOpen
+    | Empty -> None
   }
 
   case event {
@@ -467,7 +584,7 @@ fn number(value: JsonValue, name: String) -> Int {
 /// banner, a column on the left of each state on wide screens as wide as the
 /// product's navigation, and the `:target` rule that shows one state alone.
 const preview_style =
-  "body{margin:0;background:var(--color-bg);color:var(--color-fg);font-family:var(--font-sans);}.preview-banner,.preview-warning,.preview-saved{margin:0;padding:6px 16px;border-bottom:1px solid var(--color-divider);background:var(--color-bg-sunk);color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}.preview-warning{color:var(--color-fg);font-weight:600;}.preview-heading{margin:0;padding:12px 16px 4px;font:650 14px/1.4 var(--font-sans);color:var(--color-fg-quiet);}.preview-frame{display:block;}.preview-nav{display:none;}@media (min-width:1100px){.preview-frame{display:grid;grid-template-columns:232px minmax(0,1fr);}.preview-nav{display:block;box-sizing:border-box;padding:16px;border-right:1px solid var(--color-divider);color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}}.preview-state{border-bottom:1px solid var(--color-divider);}body:has(.preview-state:target) .preview-state:not(:target){display:none;}"
+  "body{margin:0;background:var(--color-bg);color:var(--color-fg);font-family:var(--font-sans);}.preview-banner,.preview-warning,.preview-saved{margin:0;padding:6px 16px;border-bottom:1px solid var(--color-divider);background:var(--color-bg-sunk);color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}.preview-warning{color:var(--color-fg);font-weight:600;}.preview-heading{margin:0;padding:12px 16px 4px;font:650 14px/1.4 var(--font-sans);color:var(--color-fg-quiet);}.preview-frame{display:block;}.preview-nav{display:none;}@media (min-width:1100px){.preview-frame{display:grid;grid-template-columns:184px minmax(0,1fr);}.preview-nav{display:block;box-sizing:border-box;padding:16px;border-right:1px solid var(--color-divider);color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}}.preview-shell{display:flex;box-sizing:border-box;min-width:0;height:calc(100vh - 70px);}.preview-state{border-bottom:1px solid var(--color-divider);}body:has(.preview-state:target) .preview-state:not(:target){display:none;}"
 
 /// The stylesheet's text, or nothing when it cannot be read.
 fn read(path: String) -> String {
