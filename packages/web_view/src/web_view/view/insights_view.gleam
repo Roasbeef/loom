@@ -1888,7 +1888,7 @@ fn filter(plan: rule.Plan, state: State) -> Element(Message) {
             event.on("change", menu_decoder(plan))
               |> server_component.include(["target.value"]),
           ],
-          list.map(all, fn(choice) {
+          list.map(menu_options(all, menu), fn(choice) {
             #(
               "option/" <> choice.key,
               html.option(
@@ -1904,6 +1904,22 @@ fn filter(plan: rule.Plan, state: State) -> Element(Message) {
       ],
     ),
   ])
+}
+
+/// The menu's options. With sessions that have no chip, the first option, which
+/// shows every session, says how many more the menu holds, so the menu reads as
+/// the way to the rest and not as a second "All sessions".
+fn menu_options(all: List(Choice), menu: List(rule.Choice)) -> List(Choice) {
+  case menu, all {
+    [], _ | _, [] -> all
+    [_, ..], [first, ..rest] -> [
+      Choice(
+        ..first,
+        words: "All sessions · " <> int.to_string(list.length(menu)) <> " more",
+      ),
+      ..rest
+    ]
+  }
 }
 
 /// Reads the menu's change event. It reads only `target.value`, and a value the
@@ -1972,8 +1988,8 @@ fn expanded(state: Mood) -> Attribute(Message) {
 /// The strip, only when it is on and no filter is chosen. Its three lists sit
 /// side by side when they fit.
 fn strip_view(strip: rule.Strip, state: State) -> Element(Message) {
-  case state.now, state.filter {
-    NowOn, AllSessions ->
+  case state.now, state.filter, state.expanded {
+    NowOn, AllSessions, None ->
       html.section(
         [
           attribute.class("insights-strip"),
@@ -2008,7 +2024,7 @@ fn strip_view(strip: rule.Strip, state: State) -> Element(Message) {
           ),
         ],
       )
-    NowOff, _ | NowOn, OneSession(_) -> element.none()
+    NowOff, _, _ | NowOn, OneSession(_), _ | NowOn, _, Some(_) -> element.none()
   }
 }
 
@@ -2312,9 +2328,13 @@ fn cards(page: Page, state: State) -> Element(Message) {
   keyed.div(
     [
       attribute.class("insights-grid"),
-      case state.expanded {
-        Some(_) -> attribute.class("insights-alone")
-        None -> attribute.none()
+      case state.expanded, drawn {
+        Some(_), _ -> attribute.class("insights-alone")
+
+        // A lone column has the width to itself, so it lays its groups out in
+        // columns as an expanded one does, and has nothing to expand into.
+        None, [_] -> attribute.class("insights-alone insights-lone")
+        None, _ -> attribute.none()
       },
     ],
     list.map(drawn, fn(session) {

@@ -2336,8 +2336,8 @@ pub fn summary_words(plan: Plan) -> String {
       "In "
       <> int.to_string(with_new)
       <> " of "
-      <> int.to_string(on)
-      <> plural_words(on, " session", " sessions")
+      <> int.to_string(list.length(facts))
+      <> plural_words(list.length(facts), " session", " sessions")
       <> "."
   }
 
