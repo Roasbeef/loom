@@ -320,3 +320,19 @@ pub fn a_step_lines_tool_never_shrinks_and_its_words_do_test() {
   assert string.contains(words, "text-overflow:ellipsis")
   assert string.contains(words, "min-width:0")
 }
+
+// The Insights menu's items stack in one list placed under the toggle. Each
+// item placed itself absolutely at the same offset, so the second covered the
+// first.
+pub fn the_insights_menu_items_stack_in_a_column_test() {
+  let css = stylesheet()
+  assert string.contains(
+    css,
+    ".insights-menu-list{z-index:3;flex-direction:column;align-items:stretch;gap:4px;display:none;position:absolute",
+  )
+  assert string.contains(
+    css,
+    ".insights-menu loom-popover:state(open)>.insights-menu-list{display:flex}",
+  )
+  assert !string.contains(css, ".insights-menu-item{position:absolute")
+}

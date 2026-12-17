@@ -71,6 +71,7 @@ import lustre/server_component
 import session_view/insight/open_now
 import web_view/insights_feed.{type Card, type LineMark, type Row, type Sources}
 import web_view/insights_rule as rule
+import web_view/listing
 import web_view/session_brief
 
 /// Which sessions the page shows.
@@ -1031,9 +1032,7 @@ fn tab_head(
     html.div([attribute.class("insights-session-title")], [
       marker(session.needs.run),
       html.h2([], [html.text(session_brief.untrusted_text(known.name))]),
-      html.span([attribute.class("insights-workspace")], [
-        html.text("workspace " <> session_brief.untrusted_text(known.workspace)),
-      ]),
+      workspace_chip(known.workspace),
       html.span([attribute.class("insights-trial")], [html.text("Trial")]),
       menu_view(control),
     ]),
@@ -1048,7 +1047,20 @@ fn tab_head(
       count_view(session),
       since_view(state, session),
       catch_up_button(page, state),
+      left_view(state, rule.mark_reach(session)),
     ]),
+  ])
+}
+
+/// The workspace in the tab's head, as the session's own header writes it: the
+/// last two directories behind an ellipsis (`listing.short_path`), with the whole
+/// path as the title. The whole path is long enough to be cut to a few letters
+/// beside the Trial chip and the menu button, which tells the reader nothing.
+fn workspace_chip(workspace: session_brief.Untrusted) -> Element(Message) {
+  let whole = session_brief.untrusted_text(workspace)
+
+  html.span([attribute.class("insights-workspace"), attribute.title(whole)], [
+    html.text("workspace " <> listing.short_path(whole)),
   ])
 }
 
@@ -1064,7 +1076,9 @@ fn since_view(state: State, session: rule.Session) -> Element(Message) {
 }
 
 /// "Mark caught up to" the point the cards cover, or nothing when the session has
-/// no point to mark to: it is already caught up, or its cards were not all sent.
+/// no point to mark to: it is already caught up, its cards were not all sent, or
+/// every new card is newer than the point a press reaches, so a press would clear
+/// none of them (`rule.confirmation` leaves such a session out of the marks).
 fn catch_up_button(page: Page, state: State) -> Element(Message) {
   let marks = rule.confirmation(page.plan).marks
 
@@ -1088,6 +1102,18 @@ fn catch_up_button(page: Page, state: State) -> Element(Message) {
   }
 }
 
+/// What a press leaves new, in a sentence beside the count, when the brief has
+/// not yet caught up with the newest cards.
+fn left_view(state: State, reach: rule.MarkReach) -> Element(Message) {
+  case rule.stays_new_words(state.clock, reach) {
+    Some(words) ->
+      html.p([attribute.class("insights-note insights-left")], [
+        html.text(words),
+      ])
+    None -> element.none()
+  }
+}
+
 /// A session with no card of its own: why it has none, in a sentence.
 fn tab_empty(
   state: State,
@@ -1107,13 +1133,23 @@ fn tab_empty(
     ]),
     delete_view(control),
     html.section([attribute.class("insights-empty")], [
-      html.h3([], [html.text(rule.reason_words(other.reason))]),
+      html.h3([], [html.text(empty_heading(other))]),
       html.p([attribute.class("insights-note")], [
         html.text(reason_sentence(other)),
       ]),
       offer_view(other, control),
     ]),
   ])
+}
+
+/// The heading of a session with no card of its own. "Nothing new" says there
+/// is nothing to read, which is untrue beside a count of newer records the cards
+/// do not cover yet, so it says only that no new card has been written.
+fn empty_heading(other: rule.Other) -> String {
+  case other.reason, other.head {
+    rule.NothingNew, Some(head) if head.newer_records > 0 -> "No new cards yet"
+    _, _ -> rule.reason_words(other.reason)
+  }
 }
 
 /// The menu of a session with no card. A session that is off or not read yet has
@@ -1127,18 +1163,34 @@ fn empty_menu(other: rule.Other, control: Control) -> Element(Message) {
 }
 
 /// The header's menu: "Turn off for this session" and "Delete insights…", for
-/// the owner's tab. It is a native disclosure, so opening it sends nothing; only
-/// a button inside does, and only while nothing else is in progress.
+/// the owner's tab. A button opens a list of items inside the `<loom-popover>`
+/// that already toggles the home's account panel, so opening sends the server
+/// nothing. The list is not marked `data-popover="panel"`, which is what makes
+/// a press on an item close the list as well as send its message; Escape and a
+/// press elsewhere close it too. Only an item sends a message, and only while
+/// nothing else is in progress.
 fn menu_view(control: Control) -> Element(Message) {
   case control {
     Unowned -> element.none()
     _ ->
-      html.details([attribute.class("insights-menu")], [
-        html.summary([attribute.attribute("aria-label", "Insights menu")], [
-          html.text("Menu"),
+      html.span([attribute.class("insights-menu")], [
+        element.element("loom-popover", [], [
+          html.button(
+            [
+              attribute.type_("button"),
+              attribute.class("insights-menu-toggle"),
+              attribute.attribute("data-popover", "toggle"),
+              attribute.attribute("aria-haspopup", "true"),
+              attribute.attribute("aria-expanded", "false"),
+              attribute.attribute("aria-label", "Insights menu"),
+            ],
+            [html.text("Menu")],
+          ),
+          html.div([attribute.class("insights-menu-list")], [
+            menu_item(control, "Turn off for this session", TurnOffPressed),
+            menu_item(control, "Delete insights…", DeleteAsked),
+          ]),
         ]),
-        menu_item(control, "Turn off for this session", TurnOffPressed),
-        menu_item(control, "Delete insights…", DeleteAsked),
       ])
   }
 }
