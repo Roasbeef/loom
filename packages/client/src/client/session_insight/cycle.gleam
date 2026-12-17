@@ -53,9 +53,12 @@
 //// answer at least halves the cap, so a part of n records takes at most
 //// about log2(n) cut answers before an answer is kept, and only a part of a
 //// single record that is still cut off becomes a gap (`message.Length` on
-//// one record: `progress.CutOff`). Every kept fact is validated against the
-//// records of the part it was asked about, which is the narrowed part and not
-//// the whole one.
+//// one record: `progress.CutOff`). A cut that is narrowed clears the failure
+//// schedule, because the request worked; the gap of a single cut record goes
+//// on it, as an unreadable answer does, so a model that cuts off every answer
+//// is asked about the following records less and less often. Every kept fact
+//// is validated against the records of the part it was asked about, which is
+//// the narrowed part and not the whole one.
 ////
 //// # A request that is billed and then lost
 ////
@@ -85,7 +88,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set
-import gleam/string
 import provider/gateway as provider_gateway
 import runtime/api
 import session/session.{type Session}
@@ -869,7 +871,7 @@ fn extracted(
       case answered.stop_reason {
         // A cut answer would be cut again for the same part, so a part of more
         // than one record is asked about in smaller pieces.
-        message.Length -> cut_off(wiring, settled(memory), work, part, through)
+        message.Length -> cut_off(wiring, memory, work, part, through)
         message.Stop
         | message.Pending
         | message.ToolUse
@@ -899,10 +901,8 @@ fn narrowed(memory: Memory, whole: Part) -> #(Part, Int) {
         whole.records
         |> list.take_while(fn(one) { one.seq <= through })
         |> list.take(records)
-      let chars =
-        list.fold(kept, 0, fn(sum, one) { sum + string.length(one.text) })
 
-      #(render.Part(..whole, records: kept, chars:), through)
+      #(render.Part(..whole, records: kept), through)
     }
     Some(_), _ | None, _ -> #(whole, last)
   }
@@ -927,9 +927,23 @@ fn cut_off(
       let half = list.length(part.records) / 2
 
       // No answer was stored, but the cap is, so the next request is smaller.
-      Stored(Memory(..memory, narrow: Some(Narrow(through:, records: half))))
+      // The request itself worked, so the failure schedule is cleared.
+      Stored(
+        Memory(..settled(memory), narrow: Some(Narrow(through:, records: half))),
+      )
     }
-    _ -> gapped(wiring, memory, work, part, progress.CutOff)
+
+    // A record that is cut off alone is given up, and the schedule slows the
+    // next one, as for an unreadable answer: a model that cuts off every
+    // answer is asked less and less often, not once for every record.
+    _ ->
+      gapped(
+        wiring,
+        failed(wiring, memory, insight_failure.B, None),
+        work,
+        part,
+        progress.CutOff,
+      )
   }
 }
 
