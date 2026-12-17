@@ -21,6 +21,7 @@ import session_view/insight/codec.{Unreadable, Wrong}
 import session_view/insight/copy
 import session_view/insight/fact
 import session_view/insight/input
+import session_view/insight/progress
 import session_view/insight/spend
 import session_view/insight/state
 
@@ -121,7 +122,16 @@ fn answer(i: Int, text: String) -> input.Answer {
 }
 
 fn gap(i: Int) -> input.Gap {
-  input.Gap(7000 + i, 7100 + i, input.Position(7100 + i, 1_790_000_000_000 + i))
+  input.Gap(
+    7000 + i,
+    7100 + i,
+    input.Position(7100 + i, 1_790_000_000_000 + i),
+    case i % 3 {
+      0 -> None
+      1 -> Some(progress.CutOff)
+      _ -> Some(progress.Unreadable)
+    },
+  )
 }
 
 // A view with every part, built from a count and a text.

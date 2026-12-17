@@ -32,7 +32,7 @@
 //// Words that `session_view/insight/card` already gives (group titles, kind
 //// words, the word of a count or a gap) are not repeated here. A new count is
 //// drawn only for a session that has a mark: with no mark the page says "Not
-//// caught up yet" and never 0, and a count that was missing or damaged says "New
+//// marked by you yet" and never 0, and a count that was missing or damaged says "New
 //// count not known". A session that insights do not cover is never "Nothing
 //// new".
 ////
@@ -216,7 +216,7 @@ pub type Reason {
   /// Nothing is new, and this many open problems are left.
   OpenProblems(count: Int)
 
-  /// Nothing is new, and some records could not be read.
+  /// Nothing is new, and some records were not summarized.
   UnreadRecords
 
   /// Another count was missing or damaged.
@@ -1002,7 +1002,7 @@ fn title_of(facts: List(Facts)) -> Title {
 /// ## Examples
 ///
 /// ```gleam
-/// assert rule.title_words(rule.NotCaughtUp) == "Not caught up yet"
+/// assert rule.title_words(rule.NotCaughtUp) == "Not marked by you yet"
 /// ```
 pub fn title_words(title: Title) -> String {
   title_words_at(title, 0)
@@ -1018,7 +1018,7 @@ pub fn title_words(title: Title) -> String {
 /// ```
 pub fn title_words_at(title: Title, clock: Int) -> String {
   case title {
-    NotCaughtUp -> "Not caught up yet"
+    NotCaughtUp -> "Not marked by you yet"
     NewSince(count:, at:) ->
       int.to_string(count) <> " new since " <> clock_words(clock, at)
     NewSinceLast(count:) ->
@@ -1164,14 +1164,14 @@ pub fn count_words(facts: Facts) -> String {
 /// A count of new cards, in words.
 fn count_text(count: NewCount) -> String {
   case count {
-    Unmarked -> "Not caught up yet"
+    Unmarked -> "Not marked by you yet"
     Uncounted -> "New count not known"
     NewCards(count) -> int.to_string(count) <> " new"
   }
 }
 
-/// The count of new cards of a head alone, or "Not caught up yet" when the head
-/// has no mark.
+/// The count of new cards of a head alone, or "Not marked by you yet" when the head has
+/// no mark.
 ///
 /// ## Examples
 ///
@@ -1254,13 +1254,13 @@ pub fn reason_words(reason: Reason) -> String {
     SomeUnread -> "Some cards could not be read"
     CardsFailed -> "The cards could not be read"
     NotLoaded -> "Its cards are not loaded"
-    NoMarkYet -> "Not caught up yet"
+    NoMarkYet -> "Not marked by you yet"
     RewoundSince -> "Not caught up yet: this session was rewound"
     CountUnknown -> "New count not known"
     OpenProblems(1) -> "No new cards, 1 open problem"
     OpenProblems(count) ->
       "No new cards, " <> int.to_string(count) <> " open problems"
-    UnreadRecords -> "No new cards, some records could not be read"
+    UnreadRecords -> "No new cards, some records were not summarized"
     CountsUnread -> "Some counts could not be read"
     NothingToMark -> "Nothing to mark yet"
   }
@@ -1451,8 +1451,8 @@ pub type Layout {
   )
 }
 
-/// Whether a card is a gap: a stretch of records that could not be read. A gap is
-/// not an open problem.
+/// Whether a card is a gap: a stretch of records that was not summarized. A gap
+/// is not an open problem.
 ///
 /// ## Examples
 ///
@@ -1462,7 +1462,7 @@ pub type Layout {
 pub fn is_gap(card: Card) -> Bool {
   case card.source, card.kind {
     insights_feed.FromGap, _ -> True
-    _, insights_feed.Known(card.CouldNotBeRead) -> True
+    _, insights_feed.Known(card.NotSummarized) -> True
     _, _ -> False
   }
 }

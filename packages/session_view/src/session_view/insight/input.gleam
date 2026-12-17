@@ -30,6 +30,7 @@
 import gleam/option.{type Option}
 import session_view/insight/brief.{type Covers, type Section}
 import session_view/insight/fact
+import session_view/insight/progress.{type GapReason}
 import session_view/insight/state
 
 /// Where a card sits in the session: the store sequence of the newest record
@@ -168,13 +169,16 @@ pub type Answer {
   )
 }
 
-/// A stretch of records that could not be read.
+/// A stretch of records that was not summarized.
 pub type Gap {
   Gap(
     from_seq: Int,
     to_seq: Int,
     /// The position of its last record.
     place: Position,
+    /// Why it was not summarized, or `None` when the stored gap predates
+    /// reasons.
+    reason: Option(GapReason),
   )
 }
 

@@ -22,7 +22,7 @@
 //// `part`: the new facts and claims and the part's end in one transaction, so
 //// a crash stores a whole part or none of it, and a part is never stored
 //// twice, because a repeat finds the state moved. **F** is `gap`, a part that
-//// could not be read. **B** is `briefed`. There is no reservation commit: the
+//// was not summarized. **B** is `briefed`. There is no reservation commit: the
 //// spending budget was removed (the addendum of 2026-12-03), and the `spend`
 //// cell is created at zero and never changed.
 ////
@@ -514,7 +514,7 @@ pub fn part(
   list.append(cells, [state])
 }
 
-/// A part that could not be read (commit **F**): the state with its gap.
+/// A part that was not summarized (commit **F**): the state with its gap.
 ///
 /// ## Examples
 ///

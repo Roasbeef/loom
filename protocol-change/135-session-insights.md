@@ -2389,3 +2389,46 @@ meaning given above.
 
 **What it costs.** An app that reads the reasons as a closed set of five has to
 accept a sixth. `docs/client-protocol.md` lists all six.
+
+### Addendum, 2026-12-16: a cut-off answer is split, and a gap says why
+
+**Status**: recorded after the build. It replaces the text on a `Length` stop
+(the cut-short answer rule of the accepted design) and adds one optional
+member. No frozen field changes its meaning, and no wire member is added.
+
+**The problem.** The accepted text made a `Length` stop a gap at once, with no
+retry. A part whose answer is cut at the output limit would be cut again if it
+were asked again unchanged, but a part of fewer records asks for fewer facts.
+So a long part, which is the common case, lost every record in it. The gap card
+also said "Could not be read" for every cause, and did not say that the
+transcript was untouched. The pill beside "at least N newer records" said
+"Not caught up yet", which reads as a fact about the session and not about the
+reader's mark.
+
+**The decision.**
+
+- A `Length` stop on a part of more than one record does not make a gap. The
+  daemon asks again about the first half of the part's records, and halves
+  again while the answer is still cut off. A cap on the records of the parts
+  that start inside the cut range is held in the machine's memory, which is not
+  durable, so a restart asks about the whole part again. Only a part of a single
+  record that is still cut off becomes a gap, and that gap goes on the failure
+  schedule, as an unreadable answer does, so a model that cuts off every answer
+  is not asked once for each record. Each kept fact is checked against the
+  records of the part that was asked about.
+- The state cell and the copy view carry an optional `reason` on each gap:
+  `cut_off` or `unreadable`. A cell without it, written before this change, has
+  no reason, and a value that is not one of the two also reads as no reason. The
+  cell version is unchanged: an older reader ignores the extra member.
+- The words are composed on the daemon, so the wire `text` of a gap card
+  changes and no member is added. The card title is "Not summarized". The text
+  is "Records A to B were not summarized", then ": the model's answer was cut
+  off.", ": the model's answer could not be read." or ".", then "The transcript
+  is unchanged." The web view's pill and the title of a page with no mark say
+  "Not marked by you yet". The title for a session that was rewound is unchanged.
+
+**What it costs.** An app that draws the wire `text` shows the new words
+unchanged. An app that chooses its own gap title or pill words, as the desktop
+app does, keeps the old words until it is changed. A session whose parts are
+cut off is asked about more than once, each request billed as usual, about
+log2 of the part's records at most.

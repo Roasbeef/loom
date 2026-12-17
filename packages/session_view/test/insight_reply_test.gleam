@@ -38,7 +38,7 @@ pub fn kind_words_test() {
     #(card.RuledOut, "ruled_out"),
     #(card.Corrected, "corrected"),
     #(card.Answered, "answered"),
-    #(card.CouldNotBeRead, "gap"),
+    #(card.NotSummarized, "gap"),
     #(card.Counted, "count"),
     #(card.MayBeWaiting, "waiting"),
   ]

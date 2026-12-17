@@ -398,7 +398,7 @@ pub fn no_mark_anywhere_is_not_caught_up_yet_test() {
   let plan = rule.plan(fixture.context_of([bare("s-1"), bare("s-2")]))
 
   assert plan.title == rule.NotCaughtUp
-  assert rule.title_words(plan.title) == "Not caught up yet"
+  assert rule.title_words(plan.title) == "Not marked by you yet"
 }
 
 pub fn nothing_new_is_counted_without_a_mark_test() {
@@ -408,7 +408,7 @@ pub fn nothing_new_is_counted_without_a_mark_test() {
   let assert [session] = plan.cards
 
   assert plan.title == rule.NotCaughtUp
-  assert rule.new_words(inconsistent) == "Not caught up yet"
+  assert rule.new_words(inconsistent) == "Not marked by you yet"
   assert session.class != rule.HasNew
 }
 

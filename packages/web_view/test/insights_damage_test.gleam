@@ -307,7 +307,7 @@ pub fn the_rows_mark_is_the_mark_when_there_is_a_row_test() {
   // The row says there is no mark, so the head's mark is not used.
   assert other.facts.mark == None
   assert other.reason == rule.NoMarkYet
-  assert rule.reason_words(other.reason) == "Not caught up yet"
+  assert rule.reason_words(other.reason) == "Not marked by you yet"
 }
 
 pub fn a_rewind_reset_gives_the_rewound_reason_test() {
@@ -425,7 +425,7 @@ pub fn every_kind_word_is_read_and_drawn_test() {
     #("ruled_out", "Ruled out"),
     #("corrected", "Corrected"),
     #("answered", "Answered"),
-    #("gap", "Could not be read"),
+    #("gap", "Not summarized"),
     #("count", "Counted"),
     #("waiting", "May be waiting"),
     #("settled", "Settled"),

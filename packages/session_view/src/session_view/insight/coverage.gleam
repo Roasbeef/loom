@@ -14,7 +14,7 @@
 //// `unread_parts` → `covered_through` → `render.parts`
 ////
 //// 1. `covered_through` finds the newest record of the lineage that is the end
-////    of a stored part, or of a part that could not be read.
+////    of a stored part, or of a part that was not summarized.
 //// 2. `unread_parts` renders the lineage with that record as the covered point.
 ////    Covered records still feed the repeated-paragraph set but are not
 ////    returned, and a covered record nothing later needs is not drafted at all.

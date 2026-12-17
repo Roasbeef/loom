@@ -30,6 +30,7 @@
 //// is replaced on its own.
 
 import gleam/list
+import gleam/option.{type Option}
 import session_view/insight
 import session_view/insight/drops.{type Drops}
 import session_view/insight/state.{type Counts, type Unseen}
@@ -46,7 +47,19 @@ pub type End {
   )
 }
 
-/// A stretch of records that could not be read. The view shows it, and it is
+/// Why a stretch of records was not summarized. The records themselves are
+/// in the transcript either way; a reason only says why the model's answer
+/// about them was not kept.
+pub type GapReason {
+  /// The answer hit the output limit even for a part of one record, so
+  /// splitting it further could not help.
+  CutOff
+
+  /// Two answers about the part were both unreadable.
+  Unreadable
+}
+
+/// A stretch of records that was not summarized. The view shows it, and it is
 /// never shown as "nothing happened". A gap also ends its part, so `through`
 /// is the end it adds to coverage.
 pub type Gap {
@@ -57,8 +70,10 @@ pub type Gap {
     to_seq: Int,
     /// The entry id of its last record.
     through: String,
-    /// When the second failed answer was given, in Unix milliseconds.
+    /// When the part was given up, in Unix milliseconds.
     at: Int,
+    /// Why, or `None` for a gap stored before reasons were recorded.
+    reason: Option(GapReason),
   )
 }
 
@@ -141,13 +156,13 @@ pub fn add_end(one: Progress, end: End) -> Result(Progress, Refusal) {
   }
 }
 
-/// Adds a part that could not be read, or says the ends and gaps are full. A
+/// Adds a part that was not summarized, or says the ends and gaps are full. A
 /// gap ends its part, so it shares the bound with the ends.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// let gap = progress.Gap(1, 3, "e3", 0)
+/// let gap = progress.Gap(1, 3, "e3", 0, option.None)
 /// assert progress.add_gap(progress.start(), gap)
 ///   == Ok(progress.Progress(..progress.start(), gaps: [gap]))
 /// ```
@@ -192,7 +207,7 @@ pub fn with_brief(one: Progress) -> Progress {
 }
 
 /// Every end that counts toward coverage: the stored parts' ends and the ends
-/// of the parts that could not be read.
+/// of the parts that were not summarized.
 ///
 /// ## Examples
 ///

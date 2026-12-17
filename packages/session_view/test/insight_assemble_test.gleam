@@ -372,7 +372,7 @@ pub fn a_missing_stamp_fails_the_whole_view_test() {
     assemble.Stored(
       ..stored(facts),
       claims: [claim],
-      gaps: [progress.Gap(1, 5, "e999", 0)],
+      gaps: [progress.Gap(1, 5, "e999", 0, None)],
       stamps: list.filter(stamps(), fn(s) {
         s.entry != "e10" && s.entry != "m1"
       }),
@@ -396,13 +396,13 @@ pub fn off_lineage_empty_and_repeated_items_test() {
     fact.Claim(2, fact.Asked, "t", "p1", "Amy", "gone", "quote", None, 1)
   let empty = fact.Claim(3, fact.Asked, "t", "", "Amy", "e6", "quote", None, 1)
   let chosen = assemble.Chosen("ask-1", "p1", "Amy", "q", "a", "e7")
-  let gap = progress.Gap(1, 5, "e9", 0)
+  let gap = progress.Gap(1, 5, "e9", 0, None)
   let ok =
     assemble.Stored(
       ..stored([]),
       claims: [claim, off],
       answers: [chosen],
-      gaps: [gap, progress.Gap(2, 6, "gone", 0)],
+      gaps: [gap, progress.Gap(2, 6, "gone", 0, None)],
     )
 
   assert case assemble.assemble(ok) {

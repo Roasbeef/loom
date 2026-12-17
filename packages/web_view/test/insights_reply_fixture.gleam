@@ -146,7 +146,7 @@ pub fn every_kind() -> List(Entry) {
       ),
       [],
     )
-  let gap = dated(820, card.New, card.GapCard(780, 820), [])
+  let gap = dated(820, card.New, card.GapCard(780, 820, None), [])
   let count = card.Tally(card.Count(card.ContinuesAfterFailure, 11))
 
   [
@@ -200,7 +200,7 @@ pub fn every_kind() -> List(Entry) {
     Entry(
       gap,
       reply.Extras(None, [], None),
-      "Records 780 to 820 could not be read.",
+      "Records 780 to 820 were not summarized. The transcript is unchanged.",
       None,
     ),
     Entry(

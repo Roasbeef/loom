@@ -682,7 +682,7 @@ fn kind_of(word: String) -> Kind {
     "ruled_out" -> Known(card.RuledOut)
     "corrected" -> Known(card.Corrected)
     "answered" -> Known(card.Answered)
-    "gap" -> Known(card.CouldNotBeRead)
+    "gap" -> Known(card.NotSummarized)
     "count" -> Known(card.Counted)
     "waiting" -> Known(card.MayBeWaiting)
     _ -> Note

@@ -781,7 +781,7 @@ pub fn kind_word(kind: card.Kind) -> String {
     card.RuledOut -> "ruled_out"
     card.Corrected -> "corrected"
     card.Answered -> "answered"
-    card.CouldNotBeRead -> "gap"
+    card.NotSummarized -> "gap"
     card.Counted -> "count"
     card.MayBeWaiting -> "waiting"
   }
@@ -827,7 +827,8 @@ fn content_text(content: card.Content) -> String {
     card.WaitingCard(..) -> ""
     card.ClaimCard(claim:, ..) -> claim.text
     card.AnswerCard(answer:, ..) -> answer.question <> "\n" <> answer.answer
-    card.GapCard(from_seq:, to_seq:) -> card.gap_words(from_seq, to_seq)
+    card.GapCard(from_seq:, to_seq:, reason:) ->
+      card.gap_words(from_seq, to_seq, reason)
     card.OpenCard(text:, why:, settlement:, ..) ->
       [Some(text), why, some_text(card.settlement_words(settlement))]
       |> option.values

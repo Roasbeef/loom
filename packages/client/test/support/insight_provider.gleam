@@ -42,6 +42,18 @@ type Message {
 
 /// Starts a script. A request past its end is refused with a 500.
 pub fn script(replies: List(Reply)) -> Script {
+  started(replies, fn(_body) { Refuses(500) })
+}
+
+/// Starts a script that answers each request with `by` of its body, and
+/// records the bodies as `script` does. It models a provider whose answer
+/// depends on what it is asked.
+pub fn responding(by: fn(String) -> Reply) -> Script {
+  started([], by)
+}
+
+// Replies from the queue first, then from the function.
+fn started(replies: List(Reply), by: fn(String) -> Reply) -> Script {
   let assert Ok(started) =
     actor.new(#(replies, []))
     |> actor.on_message(fn(state, message) {
@@ -50,7 +62,7 @@ pub fn script(replies: List(Reply)) -> Script {
         Next(body:, reply:) -> {
           let #(next, rest) = case left {
             [first, ..rest] -> #(first, rest)
-            [] -> #(Refuses(500), [])
+            [] -> #(by(body), [])
           }
           process.send(reply, next)
           actor.continue(#(rest, [body, ..sent]))

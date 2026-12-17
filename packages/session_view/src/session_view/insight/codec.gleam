@@ -769,7 +769,26 @@ fn gap_to_json(gap: progress.Gap) -> JsonValue {
     #("to", json.Int(gap.to_seq)),
     #("through", json.String(gap.through)),
     #("at", json.Int(gap.at)),
+    ..gap_reason_members(gap.reason)
   ])
+}
+
+/// The member that holds a gap's reason, which a gap with no reason does not
+/// have. Cells written before reasons were recorded read back as they were.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.gap_reason_members(option.None) == []
+/// ```
+pub fn gap_reason_members(
+  reason: Option(progress.GapReason),
+) -> List(#(String, JsonValue)) {
+  case reason {
+    None -> []
+    Some(progress.CutOff) -> [#("reason", json.String("cut_off"))]
+    Some(progress.Unreadable) -> [#("reason", json.String("unreadable"))]
+  }
 }
 
 /// Reads a gap.
@@ -779,8 +798,30 @@ fn gap_of_json(value: JsonValue) -> Result(progress.Gap, Refusal) {
   use to <- result.try(count_at(fields, "to"))
   use through <- result.try(text_at(fields, "through"))
   use at <- result.try(time_at(fields, "at"))
+  use reason <- result.map(gap_reason_at(fields))
 
-  Ok(progress.Gap(from, to, through, at))
+  progress.Gap(from, to, through, at, reason)
+}
+
+/// Reads a gap's reason. A missing member is a gap stored before reasons, and
+/// a word this build does not know is read as no reason, so a cell written by
+/// a newer build still reads and shows the neutral words.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert codec.gap_reason_at([]) == Ok(option.None)
+/// ```
+pub fn gap_reason_at(
+  fields: List(#(String, JsonValue)),
+) -> Result(Option(progress.GapReason), Refusal) {
+  case list.key_find(fields, "reason") {
+    Error(Nil) -> Ok(None)
+    Ok(json.String("cut_off")) -> Ok(Some(progress.CutOff))
+    Ok(json.String("unreadable")) -> Ok(Some(progress.Unreadable))
+    Ok(json.String(_)) | Ok(json.Null) -> Ok(None)
+    Ok(_) -> Error(Wrong("reason"))
+  }
 }
 
 /// A not-rechecked entry as JSON.
