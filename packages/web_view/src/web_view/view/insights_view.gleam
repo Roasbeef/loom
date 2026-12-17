@@ -1046,8 +1046,8 @@ fn tab_head(
     html.div([attribute.class("insights-tab-actions")], [
       count_view(session),
       since_view(state, session),
-      catch_up_button(page, state, session),
-      left_view(state, session),
+      catch_up_button(page, state),
+      left_view(state, rule.mark_reach(session)),
     ]),
   ])
 }
@@ -1078,18 +1078,13 @@ fn since_view(state: State, session: rule.Session) -> Element(Message) {
 /// "Mark caught up to" the point the cards cover, or nothing when the session has
 /// no point to mark to: it is already caught up, its cards were not all sent, or
 /// every new card is newer than the point a press reaches, so a press would clear
-/// none of them and the count beside it would not change.
-fn catch_up_button(
-  page: Page,
-  state: State,
-  session: rule.Session,
-) -> Element(Message) {
+/// none of them (`rule.confirmation` leaves such a session out of the marks).
+fn catch_up_button(page: Page, state: State) -> Element(Message) {
   let marks = rule.confirmation(page.plan).marks
 
   // The button names the point the marks move to, and is absent when there is none.
-  case marks, rule.mark_reach(session) {
-    _, rule.Reach(cleared: 0, left:, ..) if left > 0 -> element.none()
-    [one, ..], _ ->
+  case marks {
+    [one, ..] ->
       html.button(
         [
           attribute.class("insights-markall"),
@@ -1103,14 +1098,14 @@ fn catch_up_button(
           ),
         ],
       )
-    [], _ -> element.none()
+    [] -> element.none()
   }
 }
 
 /// What a press leaves new, in a sentence beside the count, when the brief has
 /// not yet caught up with the newest cards.
-fn left_view(state: State, session: rule.Session) -> Element(Message) {
-  case rule.stays_new_words(state.clock, rule.mark_reach(session)) {
+fn left_view(state: State, reach: rule.MarkReach) -> Element(Message) {
+  case rule.stays_new_words(state.clock, reach) {
     Some(words) ->
       html.p([attribute.class("insights-note insights-left")], [
         html.text(words),

@@ -2092,13 +2092,13 @@ pub fn confirmation(plan: Plan) -> Confirmation {
   )
 }
 
-/// What a press of a session's "Mark caught up" does to its new cards. A press
-/// marks only up to the row's `mark_to`, which is the brief's coverage
-/// (protocol-change/135, section 8): a card that is not a line and sits above it
-/// stays new, so the count of new cards can be larger than anything a press
-/// clears.
+/// What a press of a session's "Mark caught up" does to the new cards the page
+/// counts. A press marks only up to the row's `mark_to`, which is the brief's
+/// coverage (protocol-change/135, section 8): a card above it stays new, so the
+/// count beside the button can be larger than anything a press clears.
 pub type MarkReach {
-  /// The session has no `mark_to`, so no press is offered.
+  /// The session has no press to offer: it has no `mark_to`, or its row cannot
+  /// be believed whole.
   NoPress
 
   /// A press clears `cleared` new cards and leaves `left` new, the ones newer
@@ -2106,37 +2106,39 @@ pub type MarkReach {
   Reach(cleared: Int, left: Int, up_to: Int)
 }
 
-/// How far a press of a session's mark reaches among its new cards. Only a card
-/// with a position above `mark_to.seq` is left: the daemon stores at most that
-/// sequence, so such a card is new again after the press.
+/// How far a press of a session's mark reaches. `cleared` is the new cards the
+/// row holds at or below `mark_to.seq`, the only number the row can vouch for.
+/// `left` is the count the page draws minus `cleared`: the head's count can be
+/// larger than the row's cards, and every card it counts beyond those the press
+/// reaches stays new. A count that is unknown or absent leaves none known.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // a mark_to at seq 7312 and one new card at seq 7400:
-/// // rule.mark_reach(session) == rule.Reach(cleared: 0, left: 1, up_to: at)
+/// // a drawn count of 3, none of the row's new cards at or below mark_to:
+/// // rule.mark_reach(session) == rule.Reach(cleared: 0, left: 3, up_to: at)
 /// ```
 pub fn mark_reach(session: Session) -> MarkReach {
-  // Only a row that holds a `mark_to` has a press to reach with; every other
-  // reading offers none.
-  case session.reading {
-    Cards(insights_feed.Row(mark_to: Some(mark_to), cards:, ..)) -> {
-      let fresh = list.filter(cards, fn(card) { card.age == card.New })
-      let beyond =
-        list.count(fresh, fn(card) {
-          case card.seq {
-            Some(seq) -> seq > mark_to.seq
-            None -> False
+  // Only a believed row that holds a `mark_to` has a press to reach with; every
+  // other reading offers none.
+  case session.facts.trust, session.reading {
+    Trusted, Cards(insights_feed.Row(mark_to: Some(mark_to), cards:, ..)) -> {
+      let cleared =
+        list.count(cards, fn(card) {
+          card.age == card.New
+          && case card.seq {
+            Some(seq) -> seq <= mark_to.seq
+            None -> True
           }
         })
+      let left = case session.facts.count {
+        NewCards(count) -> int.max(0, count - cleared)
+        Unmarked | Uncounted -> 0
+      }
 
-      Reach(
-        cleared: list.length(fresh) - beyond,
-        left: beyond,
-        up_to: mark_to.at,
-      )
+      Reach(cleared:, left:, up_to: mark_to.at)
     }
-    Cards(_) | Loading | ReadFailed | NoInsights(_) -> NoPress
+    Doubted, _ | Trusted, _ -> NoPress
   }
 }
 
@@ -2147,63 +2149,24 @@ pub fn mark_reach(session: Session) -> MarkReach {
 /// ## Examples
 ///
 /// ```gleam
-/// // rule.stays_new_words(clock, rule.Reach(cleared: 0, left: 3, up_to: at))
-/// //   == Some("3 new cards are newer than the brief (covers up to Thu 00:00 UTC), so they cannot be marked yet.")
+/// // rule.stays_new_words(clock, rule.Reach(cleared: 0, left: 1, up_to: at))
+/// //   == Some("1 newer than the brief (it covers up to Thu 00:00 UTC) stays new.")
 /// ```
 pub fn stays_new_words(clock: Int, reach: MarkReach) -> Option(String) {
   case reach {
     NoPress | Reach(left: 0, ..) -> None
-    Reach(cleared: 0, left:, up_to:) ->
-      Some(
-        int.to_string(left)
-        <> " new "
-        <> noun(left)
-        <> " newer than the brief (it covers up to "
-        <> clock_words(clock, up_to)
-        <> "), so "
-        <> pronoun(left)
-        <> " cannot be marked yet.",
-      )
     Reach(left:, up_to:, ..) ->
       Some(
         int.to_string(left)
-        <> " of them "
-        <> verb(left)
-        <> " newer than "
+        <> " newer than the brief (it covers up to "
         <> clock_words(clock, up_to)
-        <> " and "
-        <> stays(left)
-        <> " new after the mark.",
+        <> ") "
+        <> case left {
+          1 -> "stays"
+          _ -> "stay"
+        }
+        <> " new.",
       )
-  }
-}
-
-// One new card is a card that is newer, and more than one are cards that are.
-fn noun(count: Int) -> String {
-  case count {
-    1 -> "card is"
-    _ -> "cards are"
-  }
-}
-
-fn pronoun(count: Int) -> String {
-  case count {
-    1 -> "it"
-    _ -> "they"
-  }
-}
-
-fn verb(count: Int) -> String {
-  case count {
-    1 -> "is"
-    _ -> "are"
-  }
-}
-
-fn stays(count: Int) -> String {
-  case count {
-    1 -> "stays"
-    _ -> "stay"
   }
 }
 
@@ -2272,15 +2235,23 @@ fn marking_of(session: Session) -> Result(Marking, Skipped) {
     Trusted, Loading -> skip(NotLoaded)
     Trusted, ReadFailed -> skip(CardsFailed)
     Trusted, Cards(row) ->
-      case row.mark_to {
-        Some(mark_to) ->
+      case row.mark_to, mark_reach(session) {
+        // A press that would clear none of the new cards is no mark: the count
+        // beside it would not change, so the session is skipped and says why.
+        Some(_), Reach(cleared: 0, left:, ..) if left > 0 ->
+          Error(Skipped(
+            session: session.known.session,
+            name: session.known.name,
+            reason: "Its new cards are newer than the brief",
+          ))
+        Some(mark_to), _ ->
           Ok(Marking(
             session: session.known.session,
             name: session.known.name,
             mark_to:,
             view: row.view,
           ))
-        None ->
+        None, _ ->
           Error(Skipped(
             session: session.known.session,
             name: session.known.name,
