@@ -672,6 +672,8 @@
   .home-badge{padding:0 8px;border:1px solid var(--color-divider);border-radius:99px;color:var(--color-fg-quiet);font:12px/1.6 var(--font-sans);white-space:nowrap;}
   /* The checklist and the project maker are whole-centre pages under a centre that clips, so they scroll on their own, as the session list does. */
   main.centre > .home-get-started,main.centre > .home-project-create,main.centre > .insights{flex:1 1 0;min-height:0;padding-bottom:24px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;}
+  /* The feed fills the pane. The 780px column above is for the pages that read as prose; the feed is a board of columns, as the inbox is. */
+  main.centre > .insights{max-width:none;margin-left:0;margin-right:0;}
   main.centre > .home-sessions{flex:1 1 0;min-height:0;max-width:960px;padding-bottom:24px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;}
   .home-heading{margin:0 0 12px 0;font:600 15px/1.4 var(--font-sans);}
   .home-empty{margin:0;color:var(--color-fg-quiet);}
@@ -3061,7 +3063,7 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-alone>.insights-session{max-width:none;}
   .insights-alone .insights-row{display:block;column-width:380px;column-gap:0;}
   .insights-alone .insights-row>*+*{border-top:0;}
-  .insights-alone .insights-group{box-sizing:border-box;border-top:1px solid var(--color-divider);break-inside:auto;}
+  .insights-alone .insights-group{box-sizing:border-box;border-top:1px solid var(--color-divider);break-inside:avoid;}
   .insights-alone .insights-group>h3{break-after:avoid;}
   .insights-alone .insights-card{break-inside:avoid;}
   .insights-lone .insights-expand{display:none;}

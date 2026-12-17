@@ -336,3 +336,15 @@ pub fn the_insights_menu_items_stack_in_a_column_test() {
   )
   assert !string.contains(css, ".insights-menu-item{position:absolute")
 }
+
+// The home's centre caps its children at a 780px column. The Insights page is a
+// board of columns, so the stylesheet exempts it as it does the inbox: with no
+// exemption the whole feed sits in a centred band at any window width.
+pub fn the_insights_feed_is_not_capped_to_the_centre_column_test() {
+  let css = stylesheet()
+
+  assert string.contains(
+    css,
+    "main.centre>.insights{max-width:none;margin-left:0;margin-right:0}",
+  )
+}

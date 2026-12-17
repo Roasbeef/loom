@@ -189,9 +189,9 @@ fn state_section(name: Name, theme: Theme) -> String {
   <> heading
   <> "</h2>"
   <> saved_note(name, reached)
-  <> "<div class=\"preview-frame\"><div class=\"preview-nav\">Preview: navigation goes here</div><div class=\"preview-page\">"
+  <> "<div class=\"preview-frame\"><div class=\"preview-nav\">Preview: navigation goes here</div><div class=\"preview-shell\"><main class=\"centre\">"
   <> element.to_string(insights.view(reached.page, reached.state))
-  <> "</div></div></section>"
+  <> "</main></div></div></section>"
 }
 
 /// What a person's messages did to the page in a state.
@@ -584,7 +584,7 @@ fn number(value: JsonValue, name: String) -> Int {
 /// banner, a column on the left of each state on wide screens as wide as the
 /// product's navigation, and the `:target` rule that shows one state alone.
 const preview_style =
-  "body{margin:0;background:var(--color-bg);color:var(--color-fg);font-family:var(--font-sans);}.preview-banner,.preview-warning,.preview-saved{margin:0;padding:6px 16px;border-bottom:1px solid var(--color-divider);background:var(--color-bg-sunk);color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}.preview-warning{color:var(--color-fg);font-weight:600;}.preview-heading{margin:0;padding:12px 16px 4px;font:650 14px/1.4 var(--font-sans);color:var(--color-fg-quiet);}.preview-frame{display:block;}.preview-nav{display:none;}@media (min-width:1100px){.preview-frame{display:grid;grid-template-columns:184px minmax(0,1fr);}.preview-nav{display:block;box-sizing:border-box;padding:16px;border-right:1px solid var(--color-divider);color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}}.preview-page{box-sizing:border-box;padding:16px 16px 0;}.preview-state{border-bottom:1px solid var(--color-divider);}body:has(.preview-state:target) .preview-state:not(:target){display:none;}"
+  "body{margin:0;background:var(--color-bg);color:var(--color-fg);font-family:var(--font-sans);}.preview-banner,.preview-warning,.preview-saved{margin:0;padding:6px 16px;border-bottom:1px solid var(--color-divider);background:var(--color-bg-sunk);color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}.preview-warning{color:var(--color-fg);font-weight:600;}.preview-heading{margin:0;padding:12px 16px 4px;font:650 14px/1.4 var(--font-sans);color:var(--color-fg-quiet);}.preview-frame{display:block;}.preview-nav{display:none;}@media (min-width:1100px){.preview-frame{display:grid;grid-template-columns:184px minmax(0,1fr);}.preview-nav{display:block;box-sizing:border-box;padding:16px;border-right:1px solid var(--color-divider);color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}}.preview-shell{display:flex;box-sizing:border-box;min-width:0;height:calc(100vh - 70px);}.preview-state{border-bottom:1px solid var(--color-divider);}body:has(.preview-state:target) .preview-state:not(:target){display:none;}"
 
 /// The stylesheet's text, or nothing when it cannot be read.
 fn read(path: String) -> String {
