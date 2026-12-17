@@ -3088,7 +3088,7 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-sources{gap:6px;margin-top:4px;}
   .insights-sources-head{margin:8px 0 0;color:var(--color-fg-quiet);font:650 11.5px/1.4 var(--font-sans);letter-spacing:.05em;text-transform:uppercase;}
   .insights-tab .insights-confirm{gap:8px;padding:12px 14px;border:0;border-bottom:1px solid var(--color-divider);border-radius:0;}
-  .insights-tab .insights-confirm h2{margin:0;font:650 13px/1.4 var(--font-sans);}
+  .insights-tab .insights-confirm h2{margin:0;min-width:0;font:650 13px/1.4 var(--font-sans);white-space:normal;overflow-wrap:anywhere;}
   .insights-tab .insights-confirm p{margin:0;font:12.5px/1.45 var(--font-sans);color:var(--color-fg-quiet);}
   .insights-tab .insights-confirm .insights-confirm-yes{border-color:var(--color-danger-text);background:transparent;color:var(--color-danger-text);}
   .insights-record{display:flex;flex-direction:column;gap:2px;padding:6px 8px;border:1px solid var(--color-divider);border-radius:6px;background:var(--color-bg-sunk);}
@@ -3120,11 +3120,12 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-tab-actions .insights-markall{flex:0 0 auto;margin-left:auto;}
   .insights-trial{padding:0 7px;border:1px solid var(--color-fg-quiet);border-radius:999px;color:var(--color-fg-quiet);font:650 11.5px/1.5 var(--font-sans);}
   .insights-menu{position:relative;margin-left:auto;}
-  .insights-menu>summary{list-style:none;padding:2px 10px;border:1px solid var(--color-divider);border-radius:8px;color:var(--color-fg);font:550 12.5px/1.5 var(--font-sans);cursor:pointer;}
-  .insights-menu>summary::-webkit-details-marker{display:none;}
-  .insights-menu[open]{z-index:3;}
-  .insights-menu>.insights-menu-item{position:absolute;right:0;top:calc(100% + 4px);white-space:nowrap;box-sizing:border-box;min-height:32px;padding:4px 12px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg);font:550 13px/1.4 var(--font-sans);cursor:pointer;}
-  .insights-menu>.insights-menu-item[disabled]{color:var(--color-fg-quiet);cursor:default;}
+  .insights-menu-toggle{box-sizing:border-box;margin:0;padding:2px 10px;border:1px solid var(--color-divider);border-radius:8px;background:transparent;color:var(--color-fg);font:550 12.5px/1.5 var(--font-sans);cursor:pointer;}
+  /* The list is a column of its own, absolutely placed under the toggle, so the items stack and neither overlaps the other. <loom-popover> publishes the custom state `open` on itself, and the list shows only while it holds it. */
+  .insights-menu-list{display:none;position:absolute;right:0;top:calc(100% + 4px);z-index:3;flex-direction:column;align-items:stretch;gap:4px;}
+  .insights-menu loom-popover:state(open)>.insights-menu-list{display:flex;}
+  .insights-menu-item{box-sizing:border-box;min-height:32px;padding:4px 12px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg);font:550 13px/1.4 var(--font-sans);text-align:left;white-space:nowrap;cursor:pointer;}
+  .insights-menu-item[disabled]{color:var(--color-fg-quiet);cursor:default;}
   .insights-offer{display:flex;flex-direction:column;align-items:flex-start;gap:8px;}
   .insights-since{color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);}
   .insights-empty{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border:1px solid var(--color-divider);border-radius:10px;background:color-mix(in srgb,var(--color-current) 5%,var(--color-bg-raised));}

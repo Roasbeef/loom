@@ -219,3 +219,23 @@ pub fn an_empty_session_that_is_on_can_be_turned_off_test() {
   assert !string.contains(off(insights.Resting), "Turn off for this session")
   assert string.contains(off(insights.Resting), "Turn on insights")
 }
+
+// The live drive drew both items at the same absolute position, so one hid the
+// other, and the native disclosure stayed open under the confirmation. The menu
+// is now a toggle and one list inside the `<loom-popover>` that closes on a
+// press outside its `panel` mark, which an item must not carry.
+pub fn the_menu_lists_its_items_in_one_closing_popover_test() {
+  let html =
+    element.to_string(insights.tab(
+      insights.Page(plan: rule.plan(fixture.context()), sources: dict.new()),
+      insights.start(insights.NowOff, 2000),
+      insights.Resting,
+    ))
+
+  assert string.contains(html, "<loom-popover>")
+  assert string.contains(html, "data-popover=\"toggle\"")
+  assert string.contains(html, "class=\"insights-menu-list\"")
+  assert !string.contains(html, "<details class=\"insights-menu\"")
+  assert !string.contains(html, "data-popover=\"panel\"")
+}
+

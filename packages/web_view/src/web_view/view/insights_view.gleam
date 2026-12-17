@@ -1127,18 +1127,34 @@ fn empty_menu(other: rule.Other, control: Control) -> Element(Message) {
 }
 
 /// The header's menu: "Turn off for this session" and "Delete insights…", for
-/// the owner's tab. It is a native disclosure, so opening it sends nothing; only
-/// a button inside does, and only while nothing else is in progress.
+/// the owner's tab. A button opens a list of items inside the `<loom-popover>`
+/// that already toggles the home's account panel, so opening sends the server
+/// nothing. The list is not marked `data-popover="panel"`, which is what makes
+/// a press on an item close the list as well as send its message; Escape and a
+/// press elsewhere close it too. Only an item sends a message, and only while
+/// nothing else is in progress.
 fn menu_view(control: Control) -> Element(Message) {
   case control {
     Unowned -> element.none()
     _ ->
-      html.details([attribute.class("insights-menu")], [
-        html.summary([attribute.attribute("aria-label", "Insights menu")], [
-          html.text("Menu"),
+      html.span([attribute.class("insights-menu")], [
+        element.element("loom-popover", [], [
+          html.button(
+            [
+              attribute.type_("button"),
+              attribute.class("insights-menu-toggle"),
+              attribute.attribute("data-popover", "toggle"),
+              attribute.attribute("aria-haspopup", "true"),
+              attribute.attribute("aria-expanded", "false"),
+              attribute.attribute("aria-label", "Insights menu"),
+            ],
+            [html.text("Menu")],
+          ),
+          html.div([attribute.class("insights-menu-list")], [
+            menu_item(control, "Turn off for this session", TurnOffPressed),
+            menu_item(control, "Delete insights…", DeleteAsked),
+          ]),
         ]),
-        menu_item(control, "Turn off for this session", TurnOffPressed),
-        menu_item(control, "Delete insights…", DeleteAsked),
       ])
   }
 }
