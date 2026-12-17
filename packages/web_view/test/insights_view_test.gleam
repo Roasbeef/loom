@@ -77,10 +77,10 @@ pub fn each_session_card_has_its_head_line_test() {
   assert string.contains(html, "8 new")
 }
 
-pub fn a_session_with_no_mark_says_not_caught_up_and_never_zero_test() {
+pub fn a_session_with_no_mark_says_so_and_never_zero_test() {
   let html = draw(sample(), insights.initial())
 
-  assert string.contains(html, "Not caught up yet")
+  assert string.contains(html, "Not marked by you yet")
   assert !string.contains(html, "null new")
   assert !string.contains(html, "0 new since")
 }

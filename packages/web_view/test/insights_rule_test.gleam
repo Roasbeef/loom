@@ -408,7 +408,7 @@ pub fn nothing_new_is_counted_without_a_mark_test() {
   let assert [session] = plan.cards
 
   assert plan.title == rule.NotCaughtUp
-  assert rule.new_words(inconsistent) == "Not caught up yet"
+  assert rule.new_words(inconsistent) == "Not marked by you yet"
   assert session.class != rule.HasNew
 }
 

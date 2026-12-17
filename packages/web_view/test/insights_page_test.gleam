@@ -1013,9 +1013,10 @@ pub fn s_hidden_says_insights_off_and_neither_of_the_others_test() {
   assert string.contains(html, "wallet-notes")
   assert string.contains(html, "Insights off")
   assert !string.contains(html, "Covers everything")
-  assert !string.contains(html, "Not caught up yet")
+  assert !string.contains(html, "Not marked by you yet")
 
-  assert count_of(draw(sample(), insights.initial()), "Not caught up yet") == 1
+  assert count_of(draw(sample(), insights.initial()), "Not marked by you yet")
+    == 1
   assert !string.contains(
     draw(sample(), insights.initial()),
     "Covers everything",

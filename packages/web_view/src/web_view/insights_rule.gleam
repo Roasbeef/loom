@@ -1164,7 +1164,7 @@ pub fn count_words(facts: Facts) -> String {
 /// A count of new cards, in words.
 fn count_text(count: NewCount) -> String {
   case count {
-    Unmarked -> "Not caught up yet"
+    Unmarked -> "Not marked by you yet"
     Uncounted -> "New count not known"
     NewCards(count) -> int.to_string(count) <> " new"
   }
@@ -1254,7 +1254,7 @@ pub fn reason_words(reason: Reason) -> String {
     SomeUnread -> "Some cards could not be read"
     CardsFailed -> "The cards could not be read"
     NotLoaded -> "Its cards are not loaded"
-    NoMarkYet -> "Not caught up yet"
+    NoMarkYet -> "Not marked by you yet"
     RewoundSince -> "Not caught up yet: this session was rewound"
     CountUnknown -> "New count not known"
     OpenProblems(1) -> "No new cards, 1 open problem"

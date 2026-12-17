@@ -717,7 +717,9 @@ facts, and a card for each would bring back the noise. A card is one of:
 **New** means that a card is beyond the reader's mark. A mark is a store
 sequence and a brief number for one principal and one session, on one lineage
 (135, section 8). With no mark, the app says
-"Not caught up yet" and shows no "new" count.
+"Not marked by you yet" and shows no "new" count. This is about
+the reader's press of "Mark caught up" and not about how far the summaries
+reach, which "at least N newer records" says.
 
 - **Only a press of "Mark caught up" moves a mark.** Opening the view, pressing
   a card or letting time pass does not.
