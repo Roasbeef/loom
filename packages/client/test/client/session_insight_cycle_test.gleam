@@ -17,7 +17,9 @@ import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
+import qcheck
 import runtime/api
+import session_view/insight/progress
 import storage/insights
 import support/insight_provider.{type Reply, Cut, Refuses, Says} as provider
 import support/insight_rig as rig
@@ -294,18 +296,73 @@ pub fn two_unreadable_answers_make_the_part_a_gap_test() {
 
   assert list.length(provider.sent(b.script)) == 2
   assert gaps(b) == 1
+  assert gap_reasons(b) == [Some(progress.Unreadable)]
   assert cells(b).facts == []
   rig.close(b.rig)
 }
 
-pub fn an_answer_cut_short_is_a_gap_at_once_test() {
-  let b = bench([Cut("{\"facts\":[")])
+// The regression for a part of two records: its answer is cut off, so the next
+// request carries one record, and neither is a gap.
+pub fn a_cut_answer_for_two_records_is_not_a_gap_test() {
+  let empty = "{\"facts\":[],\"claims\":[]}"
+  let b = bench([Cut("{\"facts\":["), Says(empty), Says(empty)])
   turn_on(b)
-  let _ = settle(b, now, cycle.fresh(), 3)
+  let _ = settle(b, now, cycle.fresh(), 8)
 
-  assert list.length(provider.sent(b.script)) == 1
-  assert gaps(b) == 1
+  assert gaps(b) == 0
+  assert list.length(ends(b)) == 2
+  assert extraction_requests(b.script) == 3
   rig.close(b.rig)
+}
+
+// A single record whose answer is cut off cannot be made smaller, so it is a
+// gap, and the gap says the answer was cut off.
+pub fn a_cut_answer_for_one_record_is_a_cut_off_gap_test() {
+  let b = counted(1, fn(_body) { Cut("{\"facts\":[") })
+  turn_on(b)
+  let _ = settle(b, now, cycle.fresh(), 8)
+
+  assert extraction_requests(b.script) == 1
+  assert gap_reasons(b) == [Some(progress.CutOff)]
+  rig.close(b.rig)
+}
+
+// A fake model cuts off every answer about more than `limit` records and keeps
+// every other. Whatever the session's length and the limit, each record ends
+// up under a kept part or a gap and under no two of them, only a part of a
+// single record that is still cut off is a gap, and the number of extraction
+// requests stays within twice the records.
+pub fn a_cut_off_session_is_read_in_smaller_parts_test() {
+  qcheck.default_config()
+  |> qcheck.with_test_count(30)
+  |> qcheck.with_seed(qcheck.seed(2_028_011))
+  |> qcheck.run(
+    qcheck.tuple2(qcheck.bounded_int(1, 14), qcheck.bounded_int(0, 15)),
+    fn(drawn) {
+      let #(records, limit) = drawn
+      let b = counted(records, cutting_over(limit))
+      turn_on(b)
+      let _ = settle(b, now, cycle.fresh(), 120)
+      let asked = extraction_requests(b.script)
+
+      // Everything was read: another wake asks for nothing more.
+      let _ = settle(b, now, cycle.fresh(), 3)
+      assert extraction_requests(b.script) == asked
+
+      assert asked <= 2 * records
+      assert covered_once(b)
+
+      // A gap is only ever a single record that was cut off on its own.
+      let gapped = list.length(gap_reasons(b))
+      assert gapped
+        == case limit {
+          0 -> records
+          _ -> 0
+        }
+      assert list.length(cells(b).facts) == list.length(ends(b))
+      rig.close(b.rig)
+    },
+  )
 }
 
 pub fn a_rewind_off_the_stored_leaf_raises_the_lineage_test() {
@@ -324,6 +381,124 @@ pub fn a_rewind_off_the_stored_leaf_raises_the_lineage_test() {
   let _ = cycle.run(wiring(b, now), report.memory, insight_failure.Timer)
   assert lineage(b) == 1
   rig.close(b.rig)
+}
+
+// A session of `records` agent messages, each carrying a token of its own, over
+// a provider that answers by what each request holds.
+fn counted(records: Int, answer: fn(String) -> Reply) -> Bench {
+  let r = rig.open()
+  rig.say(
+    r,
+    1,
+    list.index_map(list.repeat(Nil, records), fn(_, index) {
+      let n = index + 1
+
+      rig.Agent("The made-up step zebra-" <> int.to_string(n) <> " ran.")
+    }),
+  )
+  Bench(
+    r,
+    provider.responding(answer),
+    process.new_subject(),
+    process.new_subject(),
+  )
+}
+
+// The records of an extraction request: the ones written `[r1 ...]` after the
+// line that opens its `<records>` section. The instructions name the section
+// too, but never at the start of a line, and the body is JSON, so the line
+// break is the two characters backslash and n.
+fn records_of(body: String) -> List(String) {
+  case string.split_once(body, "<records>\\n") {
+    Error(Nil) -> []
+    Ok(#(_, after)) ->
+      string.split(after, "[r")
+      |> list.drop(1)
+      |> list.filter(fn(piece) {
+        case string.first(piece) {
+          Ok(grapheme) -> result_is_ok(int.parse(grapheme))
+          Error(Nil) -> False
+        }
+      })
+  }
+}
+
+fn result_is_ok(found: Result(Int, Nil)) -> Bool {
+  case found {
+    Ok(_) -> True
+    Error(Nil) -> False
+  }
+}
+
+// A fake model that cuts off any extraction answer about more than `limit`
+// records, and otherwise saves one fact quoting the first record's token.
+fn cutting_over(limit: Int) -> fn(String) -> Reply {
+  fn(body) {
+    case records_of(body) {
+      [] -> Says(brief_reply)
+      held ->
+        case list.length(held) > limit {
+          True -> Cut("{\"facts\":[")
+          False -> Says(token_fact(body))
+        }
+    }
+  }
+}
+
+fn token_fact(body: String) -> String {
+  let assert Ok(#(_, after)) = string.split_once(body, "<records>\\n")
+    as "an extraction request has records"
+  let assert Ok(#(_, rest)) = string.split_once(after, "zebra-")
+    as "a record carries its token"
+  let token = "zebra-" <> leading_digits(rest)
+
+  "{\"facts\":[{\"kind\":\"event\",\"text\":\"Step "
+  <> token
+  <> " ran.\",\"why\":null,\"cites\":[\"r1\"],\"quote\":\"step "
+  <> token
+  <> "\",\"links\":[]}],\"claims\":[]}"
+}
+
+fn leading_digits(text: String) -> String {
+  case string.pop_grapheme(text) {
+    Ok(#(grapheme, rest)) ->
+      case int.parse(grapheme) {
+        Ok(_) -> grapheme <> leading_digits(rest)
+        Error(Nil) -> ""
+      }
+    Error(Nil) -> ""
+  }
+}
+
+fn extraction_requests(script: provider.Script) -> Int {
+  list.count(provider.sent(script), fn(body) { records_of(body) != [] })
+}
+
+fn ends(b: Bench) -> List(progress.End) {
+  let assert Some(state) = cells(b).progress as "the state"
+  state.value.ends
+}
+
+fn gap_reasons(b: Bench) -> List(option.Option(progress.GapReason)) {
+  let assert Some(state) = cells(b).progress as "the state"
+  list.map(state.value.gaps, fn(gap) { gap.reason })
+}
+
+// Whether no record is covered twice: the parts end at distinct sequences, in
+// the order they were stored, and no gap starts at or before the end of the
+// part stored before it.
+fn covered_once(b: Bench) -> Bool {
+  let assert Some(state) = cells(b).progress as "the state"
+  let ends = list.map(state.value.ends, fn(end) { end.seq })
+  let gaps = state.value.gaps
+  let ordered = list.sort(ends, int.compare)
+
+  // A gap is one record, and no part ends inside it.
+  ordered == ends
+  && list.unique(ends) == ends
+  && list.all(gaps, fn(gap) {
+    gap.from_seq == gap.to_seq && !list.contains(ends, gap.to_seq)
+  })
 }
 
 fn gaps(b: Bench) -> Int {

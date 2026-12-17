@@ -34,9 +34,28 @@
 //// # What survives a wake
 ////
 //// `Memory` is held by the machine and not stored: the failure schedule, the
-//// part whose answer could not be read once, and the brief that was cut short.
-//// A restarted machine forgets them, so it may make one attempt sooner than
-//// the schedule would have, and a part may get one more try before its gap.
+//// part whose answer could not be read once, the cap on the records of a part
+//// whose answer was cut off, and the brief that was cut short. A restarted
+//// machine forgets them, so it may make one attempt sooner than the schedule
+//// would have, a part may get one more try before its gap, and a range that
+//// was being split is cut again from its whole size, which costs the halving
+//// requests that were already paid for and no more.
+////
+//// # A part whose answer is cut off
+////
+//// An answer that hits the output limit would be cut again if the same part
+//// were asked again, but a part of fewer records asks for fewer facts. So
+//// `extracted` does not give such a part up: it records a `Narrow`, a cap on
+//// the records of the parts that start inside the cut range, set to half of
+//// what was just asked, and the next wake takes the first records of the same
+//// part up to that cap (`narrowed`). The records after them are cut by
+//// the renderer as the next unread part, and meet the same cap. Each cut
+//// answer at least halves the cap, so a part of n records takes at most
+//// about log2(n) cut answers before an answer is kept, and only a part of a
+//// single record that is still cut off becomes a gap (`message.Length` on
+//// one record: `progress.CutOff`). Every kept fact is validated against the
+//// records of the part it was asked about, which is the narrowed part and not
+//// the whole one.
 ////
 //// # A request that is billed and then lost
 ////
@@ -66,6 +85,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set
+import gleam/string
 import provider/gateway as provider_gateway
 import runtime/api
 import session/session.{type Session}
@@ -137,12 +157,27 @@ pub type Memory {
     book: Book,
     /// The entry id ending a part whose answer could not be read once.
     unread: Option(String),
+    /// The cap on the records of the parts inside a range whose answer was cut
+    /// off, which only ever shrinks until the range is read.
+    narrow: Option(Narrow),
     /// The newest fact of a brief the output limit cut short; no brief is asked
     /// for again until there is a newer one.
     stalled: Int,
     /// The last copy sent, which a copy that would say the same is not sent
     /// over, and which a switch off keeps the cards of.
     sent: Option(insights.Copy),
+  )
+}
+
+/// A cap on how many records one extraction request carries, for the parts
+/// that start at or before `through`.
+pub type Narrow {
+  Narrow(
+    /// The sequence of the last record of the part whose answer was cut off.
+    /// Parts that start after it are cut as the renderer made them.
+    through: Int,
+    /// The most records a part inside the range carries.
+    records: Int,
   )
 }
 
@@ -154,7 +189,7 @@ pub type Memory {
 /// assert cycle.fresh().unread == option.None
 /// ```
 pub fn fresh() -> Memory {
-  Memory(book: book.new(), unread: None, stalled: 0, sent: None)
+  Memory(book: book.new(), unread: None, narrow: None, stalled: 0, sent: None)
 }
 
 /// What a wake leaves.
@@ -821,8 +856,9 @@ fn extracted(
   seen: Seen,
   work: Work,
   route: Route,
-  part: Part,
+  whole: Part,
 ) -> After {
+  let #(part, through) = narrowed(memory, whole)
   let earlier = state.shown_for_request(work.facts)
   let text = prompt.extraction(part, earlier, seen.mask)
 
@@ -831,8 +867,9 @@ fn extracted(
     Error(after) -> after
     Ok(answered) ->
       case answered.stop_reason {
-        // A cut answer would be cut again, so the part is a gap at once.
-        message.Length -> gapped(wiring, settled(memory), work, part)
+        // A cut answer would be cut again for the same part, so a part of more
+        // than one record is asked about in smaller pieces.
+        message.Length -> cut_off(wiring, settled(memory), work, part, through)
         message.Stop
         | message.Pending
         | message.ToolUse
@@ -841,6 +878,58 @@ fn extracted(
         | message.Deferred ->
           parsed(wiring, memory, seen, work, part, earlier, answered.text)
       }
+  }
+}
+
+/// The records of the next part that fit the cap, and the sequence of the last
+/// record of the range the cap was set for. A part that starts after that
+/// range is not capped.
+fn narrowed(memory: Memory, whole: Part) -> #(Part, Int) {
+  // A part with no cap ends the range at its own last record.
+  let last = case list.last(whole.records) {
+    Ok(one) -> one.seq
+    Error(Nil) -> 0
+  }
+
+  // The cap covers the part's records up to the end of the cut range, so a
+  // part cut by the renderer past that end is only taken in pieces up to it.
+  case memory.narrow, whole.records {
+    Some(Narrow(through:, records:)), [first, ..] if first.seq <= through -> {
+      let kept =
+        whole.records
+        |> list.take_while(fn(one) { one.seq <= through })
+        |> list.take(records)
+      let chars =
+        list.fold(kept, 0, fn(sum, one) { sum + string.length(one.text) })
+
+      #(render.Part(..whole, records: kept, chars:), through)
+    }
+    Some(_), _ | None, _ -> #(whole, last)
+  }
+}
+
+/// A part whose answer hit the output limit. A part of several records is
+/// asked about again with half as many, which the next wake does; a part of one
+/// record cannot be made smaller, so it becomes a gap.
+fn cut_off(
+  wiring: Wiring,
+  memory: Memory,
+  work: Work,
+  part: Part,
+  through: Int,
+) -> After {
+  // Whether the part can be made smaller decides between the cap and the gap.
+  case part.records {
+    [_, _, ..] -> {
+      log.warn(wiring.logger, "insight.answer_cut_off", [
+        field.count("records", list.length(part.records)),
+      ])
+      let half = list.length(part.records) / 2
+
+      // No answer was stored, but the cap is, so the next request is smaller.
+      Stored(Memory(..memory, narrow: Some(Narrow(through:, records: half))))
+    }
+    _ -> gapped(wiring, memory, work, part, progress.CutOff)
   }
 }
 
@@ -876,7 +965,7 @@ fn parsed(
 
       // Only the second unreadable answer for a part gives it up.
       case memory.unread == Some(end.through) {
-        True -> gapped(wiring, slowed, work, part)
+        True -> gapped(wiring, slowed, work, part, progress.Unreadable)
         False -> Waiting(Memory(..slowed, unread: Some(end.through)))
       }
     }
@@ -954,8 +1043,14 @@ fn stored_part(
   committed(wiring, Memory(..settled(memory), unread: None), edits)
 }
 
-/// Commits a part that could not be read (commit **F**).
-fn gapped(wiring: Wiring, memory: Memory, work: Work, part: Part) -> After {
+/// Commits a part that was given up, with the reason (commit **F**).
+fn gapped(
+  wiring: Wiring,
+  memory: Memory,
+  work: Work,
+  part: Part,
+  reason: progress.GapReason,
+) -> After {
   let edits = {
     use first <- result.try(
       list.first(part.records)
@@ -968,7 +1063,13 @@ fn gapped(wiring: Wiring, memory: Memory, work: Work, part: Part) -> After {
     use after <- result.try(
       progress.add_gap(
         work.state.value,
-        progress.Gap(first.seq, end.seq, end.through, wiring.clock()),
+        progress.Gap(
+          first.seq,
+          end.seq,
+          end.through,
+          wiring.clock(),
+          Some(reason),
+        ),
       )
       |> result.replace_error(store.Unwritable("insight/state")),
     )

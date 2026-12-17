@@ -58,6 +58,7 @@ import session_view/insight/brief.{type Covers, type Section}
 import session_view/insight/fact
 import session_view/insight/input.{type Input, type Position, type Principal}
 import session_view/insight/mark.{type Place}
+import session_view/insight/progress.{type GapReason}
 
 /// Whether a card is new, against the reader's mark.
 pub type Age {
@@ -153,7 +154,7 @@ pub type Kind {
   RuledOut
   Corrected
   Answered
-  CouldNotBeRead
+  NotSummarized
   Counted
 
   /// An open row whose words were withheld.
@@ -244,8 +245,8 @@ pub type Content {
   /// The answer to an ask, built by code from the stored ask.
   AnswerCard(sender: Sender, answer: input.Answer)
 
-  /// A stretch of records that could not be read.
-  GapCard(from_seq: Int, to_seq: Int)
+  /// A stretch of records that was not summarized.
+  GapCard(from_seq: Int, to_seq: Int, reason: Option(GapReason))
 }
 
 /// One card.
@@ -521,7 +522,7 @@ fn gap_card(one: input.Gap, place: Place) -> Card {
   Dated(
     one.place,
     by_position(place, one.place),
-    GapCard(one.from_seq, one.to_seq),
+    GapCard(one.from_seq, one.to_seq, one.reason),
     [],
   )
 }
@@ -997,7 +998,7 @@ fn content_kind(content: Content) -> Kind {
     WaitingCard(..) -> MayBeWaiting
     ClaimCard(claim:, ..) -> act_kind(claim.act)
     AnswerCard(..) -> Answered
-    GapCard(..) -> CouldNotBeRead
+    GapCard(..) -> NotSummarized
   }
 }
 
@@ -1145,7 +1146,7 @@ fn content_order(
     WaitingCard(fact:, ..) -> #(0, fact, 0, "")
     ClaimCard(claim:, ..) -> #(0, 0 - position.seq, 0 - claim.n, "")
     AnswerCard(answer:, ..) -> #(0, 0 - position.seq, 0, answer.ask)
-    GapCard(from_seq:, to_seq:) -> #(0, 0 - to_seq, 0 - from_seq, "")
+    GapCard(from_seq:, to_seq:, ..) -> #(0, 0 - to_seq, 0 - from_seq, "")
   }
 }
 
@@ -1243,7 +1244,7 @@ pub fn kind_words(kind: Kind) -> String {
     RuledOut -> "Ruled out"
     Corrected -> "Corrected"
     Answered -> "Answered"
-    CouldNotBeRead -> "Could not be read"
+    NotSummarized -> "Not summarized"
     Counted -> "Counted"
     MayBeWaiting -> "May be waiting"
   }
@@ -1286,17 +1287,30 @@ pub fn count_words(count: Count) -> String {
   }
 }
 
-/// The sentence for a stretch of records that could not be read.
+/// The sentence for a stretch of records that was not summarized. The records
+/// are in the transcript whatever the reason, and the sentence says so; a gap
+/// stored before reasons were recorded gets the sentence without one.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert card.gap_words(10, 20) == "Records 10 to 20 could not be read."
+/// assert card.gap_words(10, 20, option.None)
+///   == "Records 10 to 20 were not summarized. The transcript is unchanged."
 /// ```
-pub fn gap_words(from_seq: Int, to_seq: Int) -> String {
-  "Records "
-  <> int.to_string(from_seq)
-  <> " to "
-  <> int.to_string(to_seq)
-  <> " could not be read."
+pub fn gap_words(
+  from_seq: Int,
+  to_seq: Int,
+  reason: Option(GapReason),
+) -> String {
+  let span =
+    "Records " <> int.to_string(from_seq) <> " to " <> int.to_string(to_seq)
+
+  // The reason names what happened to the model's answer, never the records.
+  let why = case reason {
+    Some(progress.CutOff) -> ": the model's answer was cut off."
+    Some(progress.Unreadable) -> ": the model's answer could not be read."
+    None -> "."
+  }
+
+  span <> " were not summarized" <> why <> " The transcript is unchanged."
 }

@@ -254,7 +254,12 @@ fn gap(pair: #(Int, Item)) -> Result(input.Gap, Nil) {
 
   case item.kind {
     4 ->
-      Ok(input.Gap(seq_of(i, item) - 5, seq_of(i, item), at(seq_of(i, item))))
+      Ok(input.Gap(
+        seq_of(i, item) - 5,
+        seq_of(i, item),
+        at(seq_of(i, item)),
+        None,
+      ))
     _ -> Error(Nil)
   }
 }

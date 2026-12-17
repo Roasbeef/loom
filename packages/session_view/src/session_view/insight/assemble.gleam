@@ -737,7 +737,7 @@ fn gap_of(
     True ->
       place_of(ForGap(gap.to_seq), [gap.through], index)
       |> result.map(fn(place) {
-        Some(input.Gap(gap.from_seq, gap.to_seq, place))
+        Some(input.Gap(gap.from_seq, gap.to_seq, place, gap.reason))
       })
   }
 }

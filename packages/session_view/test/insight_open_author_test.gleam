@@ -734,7 +734,7 @@ fn view_at_the_bounds(shape: Shape) -> copy.View {
     claims: list.repeat(copy.ClaimRow(claim, far), insight.claims_most),
     answers: list.repeat(answered, copy.answers_most),
     gaps: list.repeat(
-      input.Gap(far, far, input.Position(far, at)),
+      input.Gap(far, far, input.Position(far, at), None),
       insight.ends_most,
     ),
     harness: state.Counts(far, far),

@@ -109,7 +109,7 @@ pub fn the_largest_state_fits_its_cell_test() {
   let one =
     progress.Progress(
       ends: list.repeat(progress.End(id, big, at), 128),
-      gaps: list.repeat(progress.Gap(big, big, id, at), 128),
+      gaps: list.repeat(progress.Gap(big, big, id, at, None), 128),
       unseen: list.repeat(state.Unseen(1000, at), insight.facts_most),
       drops: drops.Drops(
         malformed: counted,

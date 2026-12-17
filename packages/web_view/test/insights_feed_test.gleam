@@ -152,7 +152,7 @@ pub fn an_unknown_kind_is_a_note_test() {
   assert card_of([#("kind", s("ruled_out"))]).kind
     == insights_feed.Known(card.RuledOut)
   assert card_of([#("kind", s("gap"))]).kind
-    == insights_feed.Known(card.CouldNotBeRead)
+    == insights_feed.Known(card.NotSummarized)
   assert card_of([#("kind", s("count"))]).kind
     == insights_feed.Known(card.Counted)
   assert card_of([#("kind", s("waiting"))]).kind

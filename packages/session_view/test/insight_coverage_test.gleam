@@ -119,7 +119,9 @@ pub fn a_rewind_into_the_middle_of_a_part_reads_its_records_again_test() {
 pub fn a_gap_also_ends_its_part_test() {
   let nodes = tree([0, 1, 2, 3])
   let stored =
-    progress.Progress(..progress.start(), gaps: [progress.Gap(1, 3, "e3", 0)])
+    progress.Progress(..progress.start(), gaps: [
+      progress.Gap(1, 3, "e3", 0, None),
+    ])
 
   assert list.map(coverage.unread(lineage_to(nodes, 4), stored), fn(one) {
       one.seq

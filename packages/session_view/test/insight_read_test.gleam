@@ -249,7 +249,7 @@ fn people_session() -> Stored {
     ..stored([fact_at(1, fact.Milestone, fact.FromClaim, 7, [])]),
     claims: [claim],
     answers: [answered],
-    gaps: [progress.Gap(20, 30, entry(30), 1030)],
+    gaps: [progress.Gap(20, 30, entry(30), 1030, None)],
   )
 }
 

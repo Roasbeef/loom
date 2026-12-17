@@ -885,6 +885,7 @@ fn gap_to_json(one: Gap) -> JsonValue {
     #("from_seq", json.Int(one.from_seq)),
     #("to_seq", json.Int(one.to_seq)),
     #("at", json.Int(one.place.at)),
+    ..codec.gap_reason_members(one.reason)
   ])
 }
 
@@ -894,10 +895,17 @@ fn gap_of_json(value: JsonValue) -> Result(Gap, Refusal) {
   use from_seq <- result.try(codec.count_at(fields, "from_seq"))
   use to_seq <- result.try(codec.count_at(fields, "to_seq"))
   use at <- result.try(codec.time_at(fields, "at"))
+  use reason <- result.try(codec.gap_reason_at(fields))
 
   // A gap runs forward from its first record to its last.
   case from_seq <= to_seq {
-    True -> Ok(input.Gap(from_seq:, to_seq:, place: input.Position(to_seq, at)))
+    True ->
+      Ok(input.Gap(
+        from_seq:,
+        to_seq:,
+        place: input.Position(to_seq, at),
+        reason:,
+      ))
     False -> Error(Wrong("from_seq"))
   }
 }

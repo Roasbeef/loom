@@ -469,6 +469,17 @@ An answer that is not valid JSON in the expected shape is asked for once more.
 A second failure is stored as a gap over that part's records, which the view
 shows. It is never shown as "nothing happened".
 
+An answer that hit the output limit is not asked again as it was, because the
+same part would be cut again. A part of several records is asked about again
+with half as many records, and again with half of those, until an answer is
+kept; only a part of one record that is still cut off becomes a gap. The cap is
+held by the machine and not stored, so a restart may repeat the halving. Each
+gap stores why it was made, `cut_off` or `unreadable`, and a gap stored before
+reasons has none. The card says so in words: the records "were not summarized",
+the model's answer "was cut off" or "could not be read", and "The transcript is
+unchanged", because a gap says nothing about the transcript, only that no
+summary was written for it.
+
 ### 4.4 Work out the state
 
 State is a pure function of the facts in their order on the current lineage. A
@@ -644,7 +655,7 @@ facts, and a card for each would bring back the noise. A card is one of:
 | A brief line | a line of section 4.5 and the facts it cites | "Where it stands", "Results and caveats", "The agent's choices" or "Corrections and changes" |
 | An open row | an open blocker or caveat that no line in "Open or untested" cites (section 4.5) | "Results and caveats", or "May be waiting on you" (below) |
 | A claim or an ask answer | section 4.2, or the stored ask record | "From your messages", or "From <name>'s messages" when another person sent it |
-| A gap | a part that could not be read (section 4.3) | "Counted by Loom" |
+| A gap | a part that was not summarized (section 4.3) | "Counted by Loom" |
 | A count | section 4.4 | "Counted by Loom" |
 
 - **Groups are drawn in this order:** "May be waiting on you", "Where it
@@ -676,7 +687,7 @@ facts, and a card for each would bring back the noise. A card is one of:
   blocker or a caveat, because the card would look open. A claim's kind is its
   act, as "Asked" or "Limited", and an answer's is "Answered". Neither says "You
   decided", because that would claim more than the quote shows. A gap says
-  "Could not be read".
+  "Not summarized".
 - **A card's position** is the store sequence of the newest record its facts
   cite, and its time is that record's time. **Correction, from the review of
   `insight/card`:** a fact's position is the newest record among its own cites,
@@ -729,7 +740,7 @@ sequence and a brief number for one principal and one session, on one lineage
   descendant of the last one, and a mark made at another counter does not apply.
   Without it, a return to an older branch could hide cards the reader was never
   sent, because sequences are comparable across branches. After a rewind every
-  reader sees "Not caught up yet" until the next press.
+  reader is told the session is not marked until the next press.
 - **A mark changes no state.** An open problem stays open, and a card that is no
   longer new moves to the fold "Before you last caught up". Open problems stay
   in their groups.

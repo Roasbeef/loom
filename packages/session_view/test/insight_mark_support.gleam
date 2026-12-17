@@ -214,7 +214,8 @@ fn answer_of(i: Int, spec: Spec) -> Result(input.Answer, Nil) {
 
 fn gap_of(i: Int, spec: Spec) -> Result(input.Gap, Nil) {
   case spec.kind {
-    GapKind -> Ok(input.Gap(100_000 + i - 5, 100_000 + i, position(spec.pos)))
+    GapKind ->
+      Ok(input.Gap(100_000 + i - 5, 100_000 + i, position(spec.pos), None))
     LineKind | RowKind | WaitingKind | ClaimKind | AnswerKind -> Error(Nil)
   }
 }

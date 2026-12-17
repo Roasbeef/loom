@@ -32,7 +32,7 @@
 //// Words that `session_view/insight/card` already gives (group titles, kind
 //// words, the word of a count or a gap) are not repeated here. A new count is
 //// drawn only for a session that has a mark: with no mark the page says "Not
-//// caught up yet" and never 0, and a count that was missing or damaged says "New
+//// marked by you yet" and never 0, and a count that was missing or damaged says "New
 //// count not known". A session that insights do not cover is never "Nothing
 //// new".
 ////
@@ -1170,8 +1170,8 @@ fn count_text(count: NewCount) -> String {
   }
 }
 
-/// The count of new cards of a head alone, or "Not caught up yet" when the head
-/// has no mark.
+/// The count of new cards of a head alone, or "You haven't marked this session
+/// yet" when the head has no mark.
 ///
 /// ## Examples
 ///
@@ -1462,7 +1462,7 @@ pub type Layout {
 pub fn is_gap(card: Card) -> Bool {
   case card.source, card.kind {
     insights_feed.FromGap, _ -> True
-    _, insights_feed.Known(card.CouldNotBeRead) -> True
+    _, insights_feed.Known(card.NotSummarized) -> True
     _, _ -> False
   }
 }

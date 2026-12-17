@@ -17,6 +17,7 @@ import session_view/insight/fit
 import session_view/insight/input
 import session_view/insight/mark
 import session_view/insight/open_now
+import session_view/insight/progress
 import session_view/insight/state
 
 fn nothing() -> input.Input {
@@ -236,7 +237,8 @@ pub fn text_compares_by_code_point_test() {
 // With no mark there is no new count. With a mark and nothing new the count is
 // zero. The two are different values.
 pub fn no_mark_is_not_a_zero_count_test() {
-  let one = input.Input(..nothing(), gaps: [input.Gap(1, 5, support.at(5))])
+  let one =
+    input.Input(..nothing(), gaps: [input.Gap(1, 5, support.at(5), None)])
 
   assert card.build(one, support.reader(), mark.NoMark).counts.new
     == card.NotMarked
@@ -262,7 +264,7 @@ pub fn open_problems_stay_in_their_groups_when_not_new_test() {
   let built =
     card.build(
       input.Input(..nothing(), rows: [row], gaps: [
-        input.Gap(1, 2, support.at(2)),
+        input.Gap(1, 2, support.at(2), None),
       ]),
       support.reader(),
       mark.Marked(mark.Mark(50, 0)),
@@ -389,8 +391,19 @@ pub fn shared_words_test() {
   assert card.settlement_words(input.SettlementCorrected(2, 3))
     == brief.corrected_settlement_words(2, 3)
   assert card.settlement_words(input.Unsettled) == ""
-  assert card.kind_words(card.CouldNotBeRead) == "Could not be read"
-  assert card.gap_words(1, 4) == "Records 1 to 4 could not be read."
+  assert card.kind_words(card.NotSummarized) == "Not summarized"
+}
+
+// The words of a gap say what happened to the model's answer and that the
+// transcript is unchanged, and a gap stored before reasons says only the
+// first half.
+pub fn gap_words_name_the_reason_and_the_transcript_test() {
+  assert card.gap_words(4226, 4761, Some(progress.CutOff))
+    == "Records 4226 to 4761 were not summarized: the model's answer was cut off. The transcript is unchanged."
+  assert card.gap_words(1, 4, Some(progress.Unreadable))
+    == "Records 1 to 4 were not summarized: the model's answer could not be read. The transcript is unchanged."
+  assert card.gap_words(1, 4, None)
+    == "Records 1 to 4 were not summarized. The transcript is unchanged."
 }
 
 // A line's words are cut to a short line with a mark.

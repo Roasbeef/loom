@@ -4,6 +4,7 @@
 import core/json
 import gleam/int
 import gleam/list
+import gleam/option.{None}
 import qcheck
 import session_view/insight
 import session_view/insight/codec
@@ -14,7 +15,7 @@ fn end(i: Int) -> progress.End {
 }
 
 fn gap(i: Int) -> progress.Gap {
-  progress.Gap(i, i, "e" <> int.to_string(i), 0)
+  progress.Gap(i, i, "e" <> int.to_string(i), 0, None)
 }
 
 // Adds an end or a gap for each item of `pattern` (0 an end, 1 a gap), and

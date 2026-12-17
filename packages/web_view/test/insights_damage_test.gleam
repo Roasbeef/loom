@@ -425,7 +425,7 @@ pub fn every_kind_word_is_read_and_drawn_test() {
     #("ruled_out", "Ruled out"),
     #("corrected", "Corrected"),
     #("answered", "Answered"),
-    #("gap", "Could not be read"),
+    #("gap", "Not summarized"),
     #("count", "Counted"),
     #("waiting", "May be waiting"),
     #("settled", "Settled"),

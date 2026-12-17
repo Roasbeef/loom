@@ -53,12 +53,65 @@ fn a_progress() -> progress.Progress {
       progress.End("e20", 20, 1_796_049_500_000),
       progress.End("e40", 40, 1_796_049_600_000),
     ],
-    gaps: [progress.Gap(10, 20, "e20", 1_796_049_700_000)],
+    gaps: [
+      progress.Gap(10, 20, "e20", 1_796_049_700_000, Some(progress.CutOff)),
+    ],
     unseen: [state.Unseen(2, 1_796_049_650_000)],
     drops: drops.Drops(..drops.none, withheld: 2, quote_unmatched: 9),
     harness: state.Counts(69, 11),
     briefs: 3,
   )
+}
+
+// A state cell written before gaps carried a reason has a gap with no
+// "reason" member. It must still read, and read as a gap with no reason.
+pub fn a_gap_stored_before_reasons_still_reads_test() {
+  let old =
+    string.replace(
+      codec.progress_to_string(progress.start()),
+      "\"gaps\":[]",
+      "\"gaps\":[{\"from\":4226,\"to\":4761,\"through\":\"e4761\",\"at\":5}]",
+    )
+
+  let assert Ok(one) = codec.progress_of_string(old) as "an old gap cell reads"
+
+  assert one.gaps == [progress.Gap(4226, 4761, "e4761", 5, None)]
+}
+
+// Each reason reads back as written, a word this build does not know reads as
+// no reason, and a reason of the wrong type is refused.
+pub fn a_gap_reason_reads_back_or_degrades_test() {
+  let cell = fn(member: String) {
+    let text =
+      codec.progress_to_string(
+        progress.Progress(..progress.start(), gaps: [
+          progress.Gap(1, 2, "e2", 3, None),
+        ]),
+      )
+
+    string.replace(text, "\"at\":3}", "\"at\":3" <> member <> "}")
+  }
+
+  assert codec.progress_of_string(cell(",\"reason\":\"cut_off\""))
+    == Ok(
+      progress.Progress(..progress.start(), gaps: [
+        progress.Gap(1, 2, "e2", 3, Some(progress.CutOff)),
+      ]),
+    )
+  assert codec.progress_of_string(cell(",\"reason\":\"unreadable\""))
+    == Ok(
+      progress.Progress(..progress.start(), gaps: [
+        progress.Gap(1, 2, "e2", 3, Some(progress.Unreadable)),
+      ]),
+    )
+  assert codec.progress_of_string(cell(",\"reason\":\"from_the_future\""))
+    == Ok(
+      progress.Progress(..progress.start(), gaps: [
+        progress.Gap(1, 2, "e2", 3, None),
+      ]),
+    )
+  assert codec.progress_of_string(cell(",\"reason\":7"))
+    == Error(codec.Wrong("reason"))
 }
 
 fn a_brief() -> brief.Brief {
@@ -570,7 +623,7 @@ pub fn generated_cells_round_trip_with_negative_times_and_wide_text_test() {
       progress.Progress(
         ..progress.start(),
         ends: [progress.End(text, 5, at)],
-        gaps: [progress.Gap(1, 2, text, at)],
+        gaps: [progress.Gap(1, 2, text, at, None)],
         unseen: [state.Unseen(1, at)],
       )
 
