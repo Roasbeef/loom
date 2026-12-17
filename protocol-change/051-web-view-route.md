@@ -6187,3 +6187,61 @@ the closures, so a card opened there reads sources through the same allowance. T
 component's presses for an owner's page and an observer's. `daemon_insight_home_test`
 holds the closures and each refusal's words over made-up daemons, and
 `daemon_insight_source_delete_test` holds the door.
+
+## Addendum: the Agent feed shows one session alone, and Escape collapses it (2026-12-16)
+
+**Status**: PROPOSED, in effect when the pull request that builds it merges. It
+extends the addendum "the Insights pane's keys and menu (2026-12-01)" over one
+more thing a key does and one more message a click sends.
+
+### The problem
+
+The Agent feed gained a control that shows one session's column alone, filling
+the feed, and the owner asked for Escape to bring the columns back. A first
+version put a `keydown` handler on the page's body for that. The socket admits at
+most one `keydown` for each frame, so a handler on the body and a handler on a
+card both heard the same press and sent two frames, and Lustre batches queued
+frames while a reply is pending, so a mark or a click could be dropped.
+
+### What was considered
+
+- **A handler on the page's body.** Rejected for the reason above: one key press
+  must be one handler and one frame.
+- **A document-level key listener in `web_client`.** Rejected: it would send a
+  new kind of event from the browser, which the socket would have to admit for
+  the whole page.
+- **Escape through the card's own key decoder.** Accepted. The card handler
+  already exists and is already the only `keydown` handler the page draws, so no
+  frame and no admitted event is added.
+
+### The decision
+
+- `insights_view.key_message` reads Escape, with no modifier and not from a text
+  field, as `SessionCollapsed`, in the handler of a card that takes marks. With
+  no session shown alone the message changes nothing.
+- The collapse control and the expand control are clicks at paths beneath
+  `home.insights_prefix`, which are already admitted. `SessionExpanded` carries a
+  session id.
+- `State.expanded` is page state, not part of the address, because the web view
+  has no page state in its addresses.
+- **Admission.** No frame is added and no predicate changes.
+
+### What a forged frame can do
+
+A forged `SessionCollapsed` clears `expanded`, which the page could clear
+itself. A forged `SessionExpanded` names any string, and the page honours it only
+when the string is the id of a session that has a column (`column_ids`); `settled`
+drops an `expanded` that no longer names one, so a session that leaves the page
+falls back to the board. Neither reaches the daemon, a mark or a save.
+
+### What it costs
+
+Escape works only while the focus is inside a card that takes marks, so the
+collapse button is the way out for a reader who has not focused a card.
+
+### Verification
+
+`insights_layout_test` holds the decoding of Escape, that the page draws a
+`keydown` handler for each card that takes marks and for nothing else, the
+fall back of a session that left the page, and that an unknown session id is not
+expanded. `insights_home_test` keeps every handler path resolvable.

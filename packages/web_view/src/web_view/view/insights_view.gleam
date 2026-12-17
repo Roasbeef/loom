@@ -167,10 +167,6 @@ pub type Message {
   /// The collapse control, or Escape: the feed shows its columns again.
   SessionCollapsed
 
-  /// Any key but Escape, heard at the page's body. The handler must decode
-  /// every key, because the runtime resolves a handler by decoding a sample
-  /// event, so a key that collapses nothing is this message and changes nothing.
-  KeyIgnored
   CardToggled(rule.CardKey)
   CardMarked(rule.CardKey, LineMark)
 
@@ -698,7 +694,6 @@ fn apply(
     FilterChosen(filter) -> filtered(page, state, filter)
     SessionExpanded(session) -> #(expand(page, state, session), None)
     SessionCollapsed -> #(State(..state, expanded: None), None)
-    KeyIgnored -> #(state, None)
     CardToggled(key) -> #(
       State(..state, open_card: toggled(state.open_card, key)),
       None,
@@ -957,6 +952,11 @@ pub fn key_message(key: rule.CardKey, press: Press) -> Option(Message) {
         "u" -> Some(CardMarked(key, insights_feed.Useful))
         "n" -> Some(CardMarked(key, insights_feed.Noise))
         "w" -> Some(CardMarked(key, insights_feed.Wrong))
+
+        // Escape in a card collapses a session shown alone, and does nothing
+        // when no session is. It rides the card's one handler, so a key press
+        // is still one handler and one frame.
+        "escape" -> Some(SessionCollapsed)
         _ -> None
       }
   }
@@ -968,6 +968,7 @@ fn string_lower(key: String) -> String {
     "U" -> "u"
     "N" -> "n"
     "W" -> "w"
+    "Escape" -> "escape"
     other -> other
   }
 }
@@ -1026,26 +1027,6 @@ fn flag(
   next(option.unwrap(held, False))
 }
 
-/// Reads a key press on the page into the message that collapses a session shown
-/// alone: Escape, and nothing else. Any other key is a failure, so the event is
-/// dropped and the server hears of no other key on the page than the ones a card
-/// marks with.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // decode.run(payload, insights_view.escape_decoder()) is Ok(SessionCollapsed) for "Escape"
-/// ```
-pub fn escape_decoder() -> decode.Decoder(Message) {
-  use pressed <- decode.field("key", decode.string)
-
-  // Only Escape collapses.
-  case pressed {
-    "Escape" -> decode.success(SessionCollapsed)
-    _ -> decode.success(KeyIgnored)
-  }
-}
-
 /// The key handler of a card that takes marks: U, N and W, from the key and the
 /// properties the press needs to be told from typing.
 fn keys(key: rule.CardKey) -> Attribute(Message) {
@@ -1068,32 +1049,20 @@ pub fn view(page: Page, state: State) -> Element(Message) {
   let strip = rule.strip(plan)
   let confirmation = rule.confirmation(plan)
 
-  // The page's body takes the focus itself, so a click on a blank part of it
-  // leaves the focus where Escape is heard: the key that collapses a session
-  // shown alone. The handler is on a child of the section, because the section's
-  // own path is not one the runtime resolves a handler at.
   html.section(
     [
       attribute.class("insights"),
       attribute.attribute("aria-labelledby", "insights-title"),
     ],
     [
-      html.div(
-        [
-          attribute.class("insights-body"),
-          attribute.attribute("tabindex", "-1"),
-          event.on("keydown", escape_decoder())
-            |> server_component.include(key_fields),
-        ],
-        [
-          header(plan, state, rule.strip_count(strip), confirmation.marks),
-          strip_view(strip, state),
-          confirm_view(state),
-          cards(page, state),
-          others(plan, state),
-          empty(plan),
-        ],
-      ),
+      html.div([attribute.class("insights-body")], [
+        header(plan, state, rule.strip_count(strip), confirmation.marks),
+        strip_view(strip, state),
+        confirm_view(state),
+        cards(page, state),
+        others(plan, state),
+        empty(plan),
+      ]),
     ],
   )
 }
@@ -1573,9 +1542,10 @@ fn header(
       html.h1([attribute.id("insights-title")], [
         html.text(rule.headline_words(plan.title, state.clock)),
       ]),
-      html.p([attribute.class("insights-sub")], [
-        html.text(rule.summary_words(plan)),
-      ]),
+      case rule.summary_words(plan) {
+        "" -> element.none()
+        words -> html.p([attribute.class("insights-sub")], [html.text(words)])
+      },
     ]),
     caught_up(plan, state, marks),
     tools(plan, state, lines),
@@ -2352,7 +2322,7 @@ fn session_card(
   session: rule.Session,
 ) -> Element(Message) {
   html.article([attribute.class("insights-session")], [
-    session_head(state, session),
+    session_head(page.plan, state, session),
     needs_view(state, session.known, session.needs, Linked),
     stopped_view(session.known, session.needs, Linked),
     reading_view(page, state, session),
@@ -2361,7 +2331,11 @@ fn session_card(
 
 /// The session's state marker and name with the number of new cards, then its
 /// workspace, state, coverage and newer records, then its reasons.
-fn session_head(state: State, session: rule.Session) -> Element(Message) {
+fn session_head(
+  plan: rule.Plan,
+  state: State,
+  session: rule.Session,
+) -> Element(Message) {
   let known = session.known
 
   html.header([attribute.class("insights-session-head")], [
@@ -2381,7 +2355,22 @@ fn session_head(state: State, session: rule.Session) -> Element(Message) {
       ]),
     ),
     notes_view(session),
+    elsewhere_view(plan, state, known),
   ])
+}
+
+/// While a session is shown alone, one line says what needs the reader in the
+/// other sessions, so the sheet that covers the page on a phone does not hide it.
+fn elsewhere_view(
+  plan: rule.Plan,
+  state: State,
+  known: rule.Known,
+) -> Element(Message) {
+  case state.expanded, rule.needs_elsewhere(plan, known.session) {
+    Some(_), Some(words) ->
+      html.p([attribute.class("insights-elsewhere")], [html.text(words)])
+    _, _ -> element.none()
+  }
 }
 
 /// How a part of a head line is drawn: in plain words, as the state, which is in
@@ -3249,7 +3238,7 @@ fn failed_note(state: State, key: rule.CardKey) -> List(Element(Message)) {
 
 // --- the other sessions -----------------------------------------------------
 
-/// The most rows of other sessions drawn before the rest are behind a native
+/// The most calm rows of other sessions drawn before the rest are behind a native
 /// disclosure: the rows are one line each, and a page with many saved sessions
 /// should not end in a long list nobody asked for.
 const others_shown = 8
@@ -3260,6 +3249,10 @@ const others_shown = 8
 fn others(plan: rule.Plan, state: State) -> Element(Message) {
   let drawn =
     list.filter(quiet_rows(plan), fn(row) { shown(state, row.known.session) })
+
+  // A row that has a need or a stopped run is never folded away: the fold holds
+  // only calm rows, so something that needs the reader is always in view.
+  let #(loud, calm) = list.partition(drawn, calls_for_attention)
 
   // With no other session in view, the section and its heading are not drawn.
   case drawn {
@@ -3272,8 +3265,8 @@ fn others(plan: rule.Plan, state: State) -> Element(Message) {
         ],
         [
           html.h2([], [html.text("Other sessions")]),
-          other_list(state, list.take(drawn, others_shown)),
-          case list.drop(drawn, others_shown) {
+          other_list(state, list.append(loud, list.take(calm, others_shown))),
+          case list.drop(calm, others_shown) {
             [] -> element.none()
             rest ->
               html.details([attribute.class("insights-others-more")], [
@@ -3289,6 +3282,15 @@ fn others(plan: rule.Plan, state: State) -> Element(Message) {
           },
         ],
       )
+  }
+}
+
+/// Whether a row of the strip has something the reader should see: a need, or a
+/// stopped run.
+fn calls_for_attention(row: Quiet) -> Bool {
+  case rule.needs_clause(row.needs), row.needs.run {
+    Some(_), _ | None, rule.Stopped -> True
+    None, _ -> False
   }
 }
 

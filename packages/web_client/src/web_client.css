@@ -3039,7 +3039,7 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-markall,.insights-confirm-yes{border-color:var(--color-fg);background:var(--color-fg);color:var(--color-bg);font-weight:700;}
   .insights-markall[disabled],.insights-mark-button[disabled]{border-color:var(--color-divider);background:transparent;color:var(--color-fg-quiet);opacity:.7;cursor:default;}
   .insights-count{display:inline-block;min-width:1.4em;margin-left:4px;padding:0 6px;border-radius:999px;background:var(--color-code);text-align:center;font-weight:700;}
-  .insights button:hover{border-color:var(--color-fg-faint);}
+  .insights button:not([disabled]):hover{border-color:var(--color-fg-faint);}
   .insights button:focus-visible,.insights select:focus-visible{outline:2px solid var(--color-current);outline-offset:2px;}
   .insights-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0;}
   .insights-strip,.insights-confirm{display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--color-divider);border-radius:10px;background:color-mix(in srgb,var(--color-signal) 6%,var(--color-bg-raised));}
@@ -3063,9 +3063,9 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-alone>.insights-session{max-width:none;}
   .insights-alone .insights-row{display:block;column-width:380px;column-gap:0;}
   .insights-alone .insights-row>*+*{border-top:0;}
+  /* A group is never split between columns, so its heading stays with its cards; its cards are inside it. */
   .insights-alone .insights-group{box-sizing:border-box;border-top:1px solid var(--color-divider);break-inside:avoid;}
-  .insights-alone .insights-group>h3{break-after:avoid;}
-  .insights-alone .insights-card{break-inside:avoid;}
+  .insights-elsewhere{margin:6px 0 0;color:var(--color-signal);font:550 12.5px/1.45 var(--font-sans);}
   .insights-lone .insights-expand{display:none;}
   .insights-session{display:flex;flex-direction:column;min-width:0;box-sizing:border-box;overflow:hidden;border:1px solid var(--color-divider);border-radius:10px;background:color-mix(in srgb,var(--color-current) 5%,var(--color-bg-raised));}
   .insights-session>*+*{border-top:1px solid var(--color-divider);}

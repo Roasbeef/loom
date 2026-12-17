@@ -2233,6 +2233,7 @@ pub fn headline_words(title: Title, clock: Int) -> String {
   case title {
     NotCaughtUp -> "Nothing marked yet"
     NewSince(count: 0, at:) -> "Nothing new since " <> clock_words(clock, at)
+    NewSinceLast(count: 0) -> "Nothing new since you last caught up"
     NewSince(..) | NewSinceLast(_) -> title_words_at(title, clock)
   }
 }
@@ -2283,6 +2284,48 @@ pub fn needs_clause(needs: Needs) -> Option(String) {
   }
 }
 
+/// What needs the reader in the sessions other than this one, as a clause that
+/// ends "elsewhere", or nothing when nothing does. A session shown alone says it
+/// so the reader is not unaware of an approval waiting in another.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // rule.needs_elsewhere(plan, "s-gateway") == Some("1 approval waiting elsewhere")
+/// ```
+pub fn needs_elsewhere(plan: Plan, session: String) -> Option(String) {
+  let others =
+    list.append(
+      list.map(plan.cards, fn(card) { card.needs }),
+      list.map(plan.others, fn(other) { other.needs }),
+    )
+    |> list.filter(fn(needs) { needs.session != session })
+  let parts =
+    list.flatten([
+      counted(
+        list.fold(others, 0, fn(sum, needs) { sum + list.length(needs.asks) }),
+        " open ask for you",
+        " open asks for you",
+      ),
+      counted(
+        list.fold(others, 0, fn(sum, needs) { sum + needs.approvals }),
+        " approval waiting",
+        " approvals waiting",
+      ),
+      counted(
+        list.fold(others, 0, fn(sum, needs) { sum + needs.stuck }),
+        " stuck strand",
+        " stuck strands",
+      ),
+    ])
+
+  // Nothing elsewhere is no clause, so the sheet's head stays as it was.
+  case parts {
+    [] -> None
+    _ -> Some(string.join(parts, ", ") <> " elsewhere")
+  }
+}
+
 /// Whether insights are on for a session, so it can have chips of its own: its
 /// status is neither off nor unread.
 fn insights_on(facts: Facts) -> Bool {
@@ -2328,23 +2371,28 @@ pub fn summary_words(plan: Plan) -> String {
   let on = list.count(facts, insights_on)
   let with_new = list.count(facts, fn(one) { insights_on(one) && has_new(one) })
 
-  // The first sentence is how many sessions have new cards, or that none has a
-  // mark to count from.
-  let scope = case plan.title, on {
-    _, 0 -> "No session has insights on."
-    NotCaughtUp, _ -> "No session has a mark yet, so nothing is counted as new."
-    NewSince(..), _ | NewSinceLast(_), _ ->
+  // The first sentence is how many of the sessions with insights on have new
+  // cards. It is left out when none has, because the headline says so, and when
+  // no session has a mark to count from.
+  let scope = case plan.title, on, with_new {
+    _, 0, _ -> ["No session has insights on."]
+    NotCaughtUp, _, _ -> [
+      "No session has a mark yet, so nothing is counted as new.",
+    ]
+    _, _, 0 -> []
+    NewSince(..), _, _ | NewSinceLast(_), _, _ -> [
       "In "
       <> int.to_string(with_new)
       <> " of "
-      <> int.to_string(list.length(facts))
-      <> plural_words(list.length(facts), " session", " sessions")
-      <> "."
+      <> int.to_string(on)
+      <> plural_words(on, " session", " sessions")
+      <> ".",
+    ]
   }
 
   string.join(
     list.flatten([
-      [scope],
+      scope,
       needs_sentence(plan),
       uncounted_sentence(plan),
       unknown_sentence(plan),
@@ -2446,7 +2494,11 @@ pub fn mark_blocked_words(plan: Plan) -> String {
     [], _ -> "No sessions are listed."
     [_, ..], [] -> "No session has insights on."
     [_, ..], on ->
-      case list.all(on, fn(one) { !has_new(one) && option.is_some(one.mark) }) {
+      case
+        list.all(on, fn(one) { !has_new(one) && option.is_some(one.mark) })
+        && plan.count_unknown == 0
+        && plan.unloaded == 0
+      {
         True -> "You are already caught up."
         False -> "Nothing can be marked yet."
       }
