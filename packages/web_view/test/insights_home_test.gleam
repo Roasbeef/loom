@@ -15,6 +15,7 @@ import gleam/string
 import insights_fixture as fixture
 import lustre/effect
 import lustre/element.{type Element}
+import web_view/brief_rule
 import web_view/home
 import web_view/insights_feed as feed
 import web_view/insights_host as host
@@ -236,6 +237,52 @@ pub fn the_page_reads_its_data_once_and_draws_it_in_its_own_region_test() {
   assert list.all(inside, fn(event) {
     list.contains(["click", "keydown", "change"], event)
   })
+}
+
+// The page reads again while it stays open, on the inbox's pace: a refresh
+// inside the interval asks nothing, and one after it asks once. Without this the
+// page read only when it opened, and its cards and counts stood still while the
+// sessions it summarizes kept running.
+pub fn the_open_page_reads_again_after_the_refresh_interval_test() {
+  let asked = process.new_subject()
+  let time = process.new_subject()
+  process.send(time, 7_400_000)
+  let begin =
+    home.Start(
+      ..start(Some(capability(asked)), home.OperatorCeiling, asked),
+      now: fn() { held_time(time) },
+    )
+  let model = run(connected(begin), home.InsightsOpened)
+  assert reads(asked) == 1
+
+  let model = run(model, home.Ticked)
+  assert reads(asked) == 0
+
+  move_time(time, 7_400_000 + brief_rule.refresh_ms)
+  let _ = run(model, home.Ticked)
+  assert reads(asked) == 1
+}
+
+/// The time a test holds in `time`, left there for the next call.
+fn held_time(time: Subject(Int)) -> Int {
+  let assert Ok(at) = process.receive(time, 0) as "the test holds a time"
+  process.send(time, at)
+  at
+}
+
+/// Replaces the time a test holds.
+fn move_time(time: Subject(Int), at: Int) -> Nil {
+  let _ = process.receive(time, 0)
+  process.send(time, at)
+}
+
+/// How many reads of the page's data were asked for since the last count.
+fn reads(asked: Subject(Asked)) -> Int {
+  case next_asked(asked) {
+    Ok(Read) -> 1 + reads(asked)
+    Ok(_) -> reads(asked)
+    Error(Nil) -> 0
+  }
 }
 
 // A key press and a menu choice are handled only at the page's region: every

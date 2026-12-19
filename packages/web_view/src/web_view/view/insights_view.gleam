@@ -2523,10 +2523,21 @@ fn marker_class(run: rule.Run) -> Attribute(Message) {
 /// The number of new cards, or what says there is none to give. A session that
 /// is off or not read and has no cards shows neither: only its reason.
 fn count_view(session: rule.Session) -> Element(message) {
-  case session.facts.cards, session.facts.status {
-    rule.NoCards, insights_feed.Off | rule.NoCards, insights_feed.NotRead ->
-      element.none()
-    _, _ ->
+  case session.facts.cards, session.facts.status, session.facts.count {
+    rule.NoCards, insights_feed.Off, _
+    | rule.NoCards, insights_feed.NotRead, _
+    -> element.none()
+
+    // A session the reader never marked has no count, so it is drawn as quiet
+    // words and not as the count's pill, which read as a button. It says when
+    // marking it caught up becomes possible, because until a brief is written
+    // there is no point for that mark to reach. The cards' own marks work
+    // either way.
+    _, _, rule.Unmarked ->
+      html.span([attribute.class("insights-unmarked")], [
+        html.text(rule.unmarked_words(session)),
+      ])
+    _, _, rule.Uncounted | _, _, rule.NewCards(_) ->
       html.span([attribute.class("insights-new-count")], [
         html.text(rule.count_words(session.facts)),
       ])
@@ -2850,8 +2861,8 @@ fn fold_view(
 }
 
 /// One card. Its head is the control that opens it, and holds its words, so its
-/// name for a screen reader says what it says. Opening shows its sources and the
-/// marks. A card that takes marks answers U, N and W.
+/// name for a screen reader says what it says. Opening shows its sources. The
+/// marks are below it, open or not. A card that takes marks answers U, N and W.
 fn card_view(
   page: Page,
   state: State,
@@ -2879,9 +2890,12 @@ fn card_view(
         },
       ],
       failed_note(state, key),
+
+      // The marks are drawn on a closed card too: behind the arrow nobody found
+      // them, and a mark needs nothing that opening the card shows.
       case open {
         Chosen -> open_view(page, state, key, one)
-        Unchosen -> []
+        Unchosen -> marks_view(state, key, one)
       },
     ]),
   )
@@ -3217,9 +3231,11 @@ fn marks_view(
   }
 }
 
-/// The id of the note that says a mark is being saved. Only one card is open at
-/// a time, so the id is on the page once. (The developer preview
-/// draws the page many times, so there it is not.)
+/// The id of the note that says a mark is being saved. Every card draws its
+/// marks, so two cards saved at once draw the note twice and both buttons name
+/// the first; the note's words are the same, so a screen reader hears the right
+/// thing. (The developer preview draws the page many times, so there it is not
+/// once either.)
 const saving_id = "insights-saving"
 
 /// The line under a card whose last save failed, until the next press on it.

@@ -81,6 +81,10 @@ pub fn a_session_with_no_mark_says_so_and_never_zero_test() {
   let html = draw(sample(), insights.initial())
 
   assert string.contains(html, "Not marked by you yet")
+
+  // The words are quiet text, not the count's pill, which read as a button.
+  assert string.contains(html, "<span class=\"insights-unmarked\">Not marked")
+  assert !string.contains(html, "insights-new-count\">Not marked")
   assert !string.contains(html, "null new")
   assert !string.contains(html, "0 new since")
 }
@@ -378,15 +382,23 @@ pub fn a_card_from_a_newer_daemon_has_no_sources_to_open_test() {
   assert !string.contains(html, "No sources are loaded")
 }
 
+// A gap and a count take no mark, open or closed. The marks are drawn on every
+// card that takes them, so opening a gap or a count adds no mark to the page,
+// and the page still draws marks, so the count is not of nothing.
 pub fn a_gap_or_a_count_has_no_marks_test() {
   let gap = rule.CardKey("s-index", "g2050")
   let count = rule.CardKey("s-index", "h:failed")
+  let closed = draw(sample(), insights.initial())
+  let useful = count_of(closed, ">Useful<")
 
+  assert useful > 0
   list.each([gap, count], fn(key) {
     let html =
       draw(sample(), step(insights.initial(), insights.CardToggled(key)))
 
-    assert !string.contains(html, ">Useful<")
+    // The card did open, so the page changed and the count is of an open card.
+    assert html != closed
+    assert count_of(html, ">Useful<") == useful
   })
 }
 

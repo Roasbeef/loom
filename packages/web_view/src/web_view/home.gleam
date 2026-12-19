@@ -7238,42 +7238,56 @@ fn approving(
   #(model, effect.batch([approval_read(model), brief, insights, cards]))
 }
 
-/// Starts the daemon's read of the insights the inbox draws, and returns at once.
-/// One read serves every row and the open thread, so it is paced as one, by
-/// `brief_rule.due` on the last time it started. A page that holds no Insights
-/// capability, one that is not connected and one whose last read is too recent
-/// ask nothing, and the flag being off therefore leaves the inbox as it was.
+/// Starts the daemon's read of the insights the page draws, and returns at
+/// once. While the Insights page is shown it is that page's read, and otherwise
+/// the inbox's, which serves every row and the open thread. The two share the
+/// daemon's allowance, so they are paced as one, by `brief_rule.due` on the last
+/// time either started. A page that holds no Insights capability, one that is
+/// not connected and one whose last read is too recent ask nothing, and the
+/// flag being off therefore leaves the page as it was.
+///
+/// The Insights page reads when it opens and after a mark, and without this it
+/// would never read again while it stayed open, so its cards and counts would
+/// stand still while the sessions it summarizes kept running.
 fn inbox_insight_reading(model: Model) -> #(Model, Effect(Msg)) {
-  // Only a connected page that holds the capability reads, and not while the
-  // Insights page is shown, because that page is then the reader and the two
-  // share the daemon's allowance.
-  case model.start.insights, model.status, model.pane {
-    _, _, InsightsPage(_) -> #(model, effect.none())
-    Some(held), Connected, _ -> {
+  // Only a connected page that holds the capability reads.
+  case model.start.insights, model.status {
+    Some(held), Connected -> {
       let now = model.start.now()
 
-      // One read serves every row and thread and spends several of the shared
-      // allowance's places, so it is paced at the refresh interval whatever
-      // started it: opening threads in turn must not read each time.
+      // A read spends several of the shared allowance's places, so it is paced
+      // at the refresh interval whatever started it: opening threads in turn
+      // must not read each time.
       case
         brief_rule.due(model.inbox_insights_read, now, 0, brief_rule.Refreshed)
       {
-        True -> #(
-          Model(
-            ..model,
-            inbox_insights_read: Some(brief_rule.Read(started: now, since: 0)),
-          ),
-          effect.from(fn(dispatch) {
-            held.inbox(fn(context) { dispatch(InboxInsightsHeard(context)) })
-          }),
-        )
+        True -> {
+          let model =
+            Model(
+              ..model,
+              inbox_insights_read: Some(brief_rule.Read(started: now, since: 0)),
+            )
+
+          // The page that is shown is the one reader.
+          case model.pane {
+            InsightsPage(_) -> insights_effects(model, [insights_pane.Read])
+            Projected(_)
+            | ProjectCreating(_)
+            | GettingStarted
+            | NewSession
+            | SessionList
+            | Relayed(_) -> #(
+              model,
+              effect.from(fn(dispatch) {
+                held.inbox(fn(context) { dispatch(InboxInsightsHeard(context)) })
+              }),
+            )
+          }
+        }
         False -> #(model, effect.none())
       }
     }
-    Some(_), Connecting, _ | Some(_), Ended(_), _ | None, _, _ -> #(
-      model,
-      effect.none(),
-    )
+    Some(_), Connecting | Some(_), Ended(_) | None, _ -> #(model, effect.none())
   }
 }
 
@@ -7316,6 +7330,12 @@ fn insights_opened(model: Model) -> #(Model, Effect(Msg)) {
           ..model,
           pane: InsightsPage(insights_pane.open(model.start.now())),
           note: None,
+          // The open read is a read on the shared pace, so the next paced read
+          // waits out the interval from it.
+          inbox_insights_read: Some(brief_rule.Read(
+            started: model.start.now(),
+            since: 0,
+          )),
         ),
         [insights_pane.Read],
       )

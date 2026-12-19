@@ -1170,6 +1170,36 @@ fn count_text(count: NewCount) -> String {
   }
 }
 
+/// What a session the reader never marked says in place of a count: that it is
+/// not marked, and, for a session whose cards were read whole and hold no point
+/// a mark could reach, that it can be marked caught up once its first brief is
+/// written. A mark goes up to the point the brief covers (protocol-change/135,
+/// section 8), so before a brief there is nothing to press. A session whose
+/// cards did not load, or could not be believed, says only that it is not
+/// marked: its reason says why, and it may have a brief.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // a session with no mark and no brief yet:
+/// // "Not marked by you yet. It can be marked caught up once its first brief
+/// // is written."
+/// ```
+pub fn unmarked_words(session: Session) -> String {
+  // Only a trusted row read whole with no point to mark to has no brief yet.
+  case session.facts.trust, session.reading {
+    Trusted, Cards(insights_feed.Row(mark_to: None, ..)) ->
+      count_text(Unmarked)
+      <> ". It can be marked caught up once its first brief is written."
+    Trusted, Cards(_)
+    | Trusted, NoInsights(_)
+    | Trusted, Loading
+    | Trusted, ReadFailed
+    | Doubted, _
+    -> count_text(Unmarked)
+  }
+}
+
 /// The count of new cards of a head alone, or "Not marked by you yet" when the head has
 /// no mark.
 ///

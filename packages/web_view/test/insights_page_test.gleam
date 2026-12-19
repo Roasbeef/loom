@@ -504,7 +504,10 @@ pub fn a_filter_for_a_session_that_is_gone_shows_every_session_test() {
 
   assert insights.settled(gone, state).filter == insights.AllSessions
   assert string.contains(html, "Keep the backoff in the gateway")
-  assert count_of(html, "aria-pressed=\"true\"") == 1
+  // One filter is pressed. A marked card's own pressed mark, drawn on every
+  // card and named by its "Marked:" tag, is not a filter.
+  assert count_of(html, "aria-pressed=\"true\"") - count_of(html, ">Marked: ")
+    == 1
   assert step(gone, state, insights.NowToggled).filter == insights.AllSessions
 }
 
