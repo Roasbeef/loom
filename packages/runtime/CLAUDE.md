@@ -2,18 +2,21 @@
 
 ## Shell-only investigation hint
 
-After a run has sent `after` (three) single read-only lookups one at a time —
-the `grep` tool, or `bash` whose whole command starts with `git`, `gh` or
-`rg` and carries no pipe, redirect or `;`/`&&` — the next settled tool result
-carries one trailing text block naming `code_mode` and `cap/lsp`
-(`runtime/shell_nudge`). The count is a pure function of the branch's newest
-`window` (64) messages plus the call being cleared, and it skips the call's
-own turn by id. The marker line lives in the result, so the branch itself is
-the record: a hint already in the window is not repeated. The decision is
-taken at dispatch (`start_effect`), carried on `Live.hint`, and appended in
-`tool_observation`, so a tool's own output is untouched byte for byte and a
-call with no hint settles as it always did. The marker is
-`shell_nudge.marker`.
+After a run has sent `after` (three) single read-only lookups — the `grep`
+tool, or a `bash` whose whole command is one `rg`, a read-only `git`
+subcommand or a read-only `gh` verb, with no pipe, redirect, `;`, `&&` or
+second line — the next *lookup's* settled result carries one line naming
+`code_mode` and `cap/lsp` (`runtime/shell_nudge`). A mutation (`git commit`,
+`gh pr create`) and a build are not lookups and never carry it. The count is
+a pure function of the branch's newest `window` (64) messages plus the call
+being cleared, skipping the call's own turn by id; the hint is also
+suppressed while another live effect of this batch already holds it, and on
+a host whose `active_tool_names` has no `code_mode`. The line is folded onto
+the result's own `ToolResultText` block, so the shape of a result does not
+change. The decision is taken at dispatch (`start_effect`, on `Live.hint`)
+and applied in `tool_observation`; an orphan recovery settles with `hint: ""`
+and a replay recomputes from a branch that has grown, both noted in the
+module doc. The marker is `shell_nudge.marker`.
 
 ## Attention records
 

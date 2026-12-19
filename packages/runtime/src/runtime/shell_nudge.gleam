@@ -99,15 +99,19 @@ pub fn line_for(
 ) -> String {
   let recent = list.take(newest_first, window)
 
-  // The hint is already in the branch in this window, or another call of
-  // this batch already took it: say it once.
-  case already_pending || already_said(recent) {
-    True -> ""
-    False ->
-      case count_lookups(call, recent) >= after {
-        True -> hint
-        False -> ""
-      }
+  // Only a lookup carries the line. A batch of lookups followed by a build,
+  // an edit or a `code_mode` program is a run that has left lookups behind,
+  // and telling the `code_mode` program to use `code_mode` would be absurd.
+  // The hint is also already in the branch in this window, or another call
+  // of this batch already took it: either way it is said once.
+  case
+    !is_lookup(call),
+    already_pending || already_said(recent),
+    count_lookups(call, recent) >= after
+  {
+    True, _, _ | _, True, _ -> ""
+    False, False, True -> hint
+    False, False, False -> ""
   }
 }
 
@@ -160,13 +164,19 @@ fn count_lookups(call: ToolCall, messages: List(AgentMessage)) -> Int {
   }
 }
 
-/// Whether this call is a single read-only lookup: the `grep` tool, or
-/// `bash` running exactly one `git`, `gh` or `rg` command.
+/// Whether this call is a single read-only lookup: the `grep` tool, or a
+/// `bash` running one `rg`, one read-only `git` subcommand or one read-only
+/// `gh` verb.
+///
+/// A mutation (`git add`, `git commit`, `git push`, `gh pr create`), a
+/// pipeline, a redirect or a second line is not a lookup: the hint points
+/// at `code_mode` for reads, and the prompt keeps mutations in the shell.
 ///
 /// ## Examples
 ///
 /// ```gleam
 /// // shell_nudge.is_lookup(bash_call("rg -n foo src")) == True
+/// // shell_nudge.is_lookup(bash_call("git commit -m x")) == False
 /// // shell_nudge.is_lookup(bash_call("make check | tail")) == False
 /// ```
 ///
@@ -193,8 +203,9 @@ fn bash_command(arguments: json.JsonValue) -> Result(String, Nil) {
   }
 }
 
-// A command with a pipeline or a redirect is a shell composition, not a
-// lookup, and the cue for those is the `bash` description's own.
+// A command with a pipeline, a redirect or a second line is a shell
+// composition, not a lookup, and the cue for those is the `bash`
+// description's own.
 fn is_lookup_command(command: String) -> Bool {
   let trimmed = string.trim(command)
   case
@@ -202,24 +213,97 @@ fn is_lookup_command(command: String) -> Bool {
     || string.contains(trimmed, ">")
     || string.contains(trimmed, ";")
     || string.contains(trimmed, "&&")
+    || string.contains(trimmed, "\n")
   {
     True -> False
-    False ->
-      case string.split(trimmed, on: " ") |> first_word {
-        "git" | "gh" | "rg" -> True
+    False -> {
+      let words = list.filter(string.split(trimmed, on: " "), fn(w) { w != "" })
+      case words {
+        ["rg", ..] -> True
+        ["git", ..rest] -> git_is_read_only(rest)
+        ["gh", ..rest] -> gh_is_read_only(rest)
         _ -> False
       }
+    }
   }
 }
 
-fn first_word(words: List(String)) -> String {
+// The `git` subcommands that only read: a commit, a push or an `add` is an
+// edit and stays in the shell, where the prompt puts mutations. The verbs
+// after them are skipped, so `git -C ../repo status` reads as `status`.
+const git_read_only = [
+  "status", "diff", "log", "show", "blame", "grep", "ls-files", "ls-tree",
+  "rev-parse", "rev-list", "branch", "tag", "describe", "shortlog", "cat-file",
+  "reflog", "merge-base", "name-rev", "for-each-ref", "show-ref",
+]
+
+// `gh` reads are a command group and a verb; `status` and `api` stand
+// alone. `gh pr create`, `gh pr merge` and `gh issue create` are absent by
+// design — those are writes and stay in the shell.
+const gh_read_only = [
+  ["pr", "view"],
+  ["pr", "list"],
+  ["pr", "checks"],
+  ["pr", "diff"],
+  ["issue", "view"],
+  ["issue", "list"],
+  ["run", "view"],
+  ["run", "list"],
+  ["release", "view"],
+  ["release", "list"],
+  ["repo", "view"],
+  ["workflow", "view"],
+  ["search", "prs"],
+  ["search", "issues"],
+  ["search", "repos"],
+  ["search", "code"],
+  ["status"],
+  ["api"],
+]
+
+fn git_is_read_only(words: List(String)) -> Bool {
   case words {
-    [] -> ""
-    [first, ..rest] ->
-      case first {
-        "" -> first_word(rest)
-        _ -> first
-      }
+    [] -> False
+    ["-C", _dir, ..rest] -> git_is_read_only(rest)
+    [verb, ..] -> list.contains(git_read_only, verb)
+  }
+}
+
+// `gh api` is read-only only with no flag that writes: a plain GET is the
+// default, and `-X`/`--method` (or a field flag, which implies POST) is an
+// API write.
+fn gh_is_read_only(words: List(String)) -> Bool {
+  let rest = list.drop_while(words, fn(word) { string.starts_with(word, "-") })
+  // `--repo owner/name` and the like take a value; drop that pair before
+  // the command group so `gh --repo o/r pr view 1` still reads as `pr view`.
+  let rest = case rest {
+    [flag, _value, ..tail] if flag == "-R" || flag == "--repo" -> tail
+    _ -> rest
+  }
+  case rest {
+    [] -> False
+    ["api", ..args] ->
+      !list.any(args, fn(word) {
+        word == "-X"
+        || word == "--method"
+        || word == "-f"
+        || word == "-F"
+        || word == "--field"
+        || word == "--raw-field"
+      })
+    _ -> list.any(gh_read_only, fn(pair) { gh_pair_matches(pair, rest) })
+  }
+}
+
+// Whether a read-only pair is a prefix of the command's words:
+// `["pr", "view"]` matches `pr view 4912`, and `["status"]` matches
+// `status --short`.
+fn gh_pair_matches(pair: List(String), words: List(String)) -> Bool {
+  case pair, words {
+    [], _ -> True
+    _, [] -> False
+    [expected, ..p_rest], [word, ..w_rest] ->
+      expected == word && gh_pair_matches(p_rest, w_rest)
   }
 }
 

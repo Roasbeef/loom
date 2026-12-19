@@ -123,6 +123,7 @@ import core/usage_evidence
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Pid, type Subject, type Timer}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/supervision.{type ChildSpecification}
@@ -1220,14 +1221,21 @@ fn tool_observation(
 // lookups cleared in one pass both see the branch before either has a result
 // in it.
 fn nudge_line(state: State, loaded: Loaded, call: ToolCall) -> String {
-  let taken = list.any(state.live, fn(live) { live.hint != "" })
-  shell_nudge.line_for(call, recent_messages(state, loaded), taken)
+  // A host that does not offer `code_mode` — a bash-only deployment, or a
+  // subagent spawned without it — is not told to use it.
+  case list.contains(loaded.configuration.active_tool_names, "code_mode") {
+    False -> ""
+    True -> {
+      let taken = list.any(state.live, fn(live) { live.hint != "" })
+      shell_nudge.line_for(call, recent_messages(state, loaded), taken)
+    }
+  }
 }
 
-// The code-mode hint, appended to a settled result as one trailing text
-// block. The tool's own output is left exactly as the tool wrote it: the
-// hint rides beside it, never in place of it, and a call whose hint is `""`
-// settles byte for byte as before.
+// The code-mode hint, folded onto the settled result's own text block as a
+// closing paragraph. The tool's own output is left exactly as the tool
+// wrote it — the line is appended after it, never in place of it — and a
+// call whose hint is `""` settles byte for byte as before.
 fn with_hint(result: AgentMessage, hint: String) -> AgentMessage {
   case hint, result {
     "", _ -> result
@@ -2071,7 +2079,7 @@ fn recent_messages(state: State, loaded: Loaded) -> List(AgentMessage) {
         storage.branch_scan(from: leaf)
         |> storage.branch_stop_at_kind(storage.Compaction)
         |> storage.branch_kind(storage.Message)
-        |> storage.branch_limit(repeat_guard.window)
+        |> storage.branch_limit(int.max(repeat_guard.window, shell_nudge.window))
 
       // Scans recent branch messages.
       case scan(state, q) {

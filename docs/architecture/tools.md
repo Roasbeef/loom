@@ -147,7 +147,7 @@ The rule is enforced in four places, from the tool outward:
 4. **The runtime turns a dead worker into a result.** Each call runs in
    its own effect process. If that process exits without reporting, the
    strand driver settles the call as `ToolFailed`, and
-   `tool_observation` (`runtime/strand_runtime.gleam:1095`) converts that
+   `tool_observation` (`runtime/strand_runtime.gleam:1101`) converts that
    into a synthetic error result for the same call. Only
    provider effects halt the driver on an unreported exit; a tool never
    does.
@@ -351,7 +351,7 @@ shows where the tool layer enters it.
    which the intent commit persists. Clearance is not an execution
    grant: sandbox policy is composed later, inside the tool.
 3. **Scheduling.** The driver's check
-   `tool_may_start` (`runtime/strand_runtime.gleam:3584`) starts a
+   `tool_may_start` (`runtime/strand_runtime.gleam:3652`) starts a
    call only if no `Exclusive` tool is running, and starts an
    `Exclusive` tool only when nothing else is running. The default
    `tool_execution` setting is `parallel`, so calls to `Concurrent`
@@ -550,9 +550,12 @@ selection does not widen authority. Protocol-change/068 records the contract.
 
 `runtime/shell_nudge` decides, from the branch's newest 64 messages plus the
 call being cleared, whether a run has been asking for single read-only lookups
-one at a time: the `grep` tool, or a `bash` whose whole command starts with
-`git`, `gh` or `rg` (no pipe, redirect, `;` or `&&`). At three of them the
-next settled result carries one trailing text block naming `code_mode` and
-`cap/lsp`. The result is the record — a hint already in the window is not
-repeated — and the tool's own output is untouched. The decision is taken at
-dispatch in `strand_runtime.start_effect` and appended in `tool_observation`.
+one at a time: the `grep` tool, or a `bash` whose whole command is one `rg`, a
+read-only `git` subcommand or a read-only `gh` verb, with no pipe, redirect,
+`;`, `&&` or second line. At three of them the next *lookup*'s settled result
+carries one line naming `code_mode` and `cap/lsp`, folded onto the result's
+own `ToolResultText` block. The result is the record — a hint already in the
+window is not repeated — and the tool's own output is untouched. The decision
+is taken at dispatch in `strand_runtime.start_effect` (gated on `code_mode`
+being in `active_tool_names`, suppressed while a concurrent effect of the
+batch holds a hint) and applied in `tool_observation`.
