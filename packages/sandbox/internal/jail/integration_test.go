@@ -3,6 +3,7 @@
 package jail_test
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -620,26 +621,66 @@ func needEgressJail(t *testing.T) {
 	}
 }
 
-// A direct socket stays denied under proxy mode. because the proxy is the
-// only way out: a payload with an IP socket of its own would bypass the
-// allowlist. The filter admits AF_INET for the relay's sake, and what keeps
-// a payload's own sockets confined is the fresh namespace, so this test
-// binds rather than merely creating one.
+// A payload cannot reach a host listener under proxy mode, because the
+// proxy is the only way out and a direct connection would bypass the
+// allowlist. The loopback seccomp program admits AF_INET stream sockets for
+// the relay's sake, so merely creating one proves nothing; the claim is that
+// a connection cannot leave the jail's own network namespace. The test holds
+// a listener on the host's loopback and has the jailed payload dial it: the
+// dial must fail, and the payload must still be unable to bind a port of its
+// own that a host process could reach.
 func TestNetworkProxySocketDenied(t *testing.T) {
 	needEgressJail(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("no loopback listener on the host: %v", err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			if c, err := listener.Accept(); err != nil {
+				return
+			} else {
+				c.Close()
+			}
+		}
+	}()
+
 	pol := proxyPolicy(t, "registry.npmjs.org")
 	c := newCollector()
-	ex := start(t, pol, []string{testbin.Helper(t), "--probe-socket"}, c.sink)
+	ex := start(t, pol, []string{testbin.Helper(t), "--probe-connect", listener.Addr().String()}, c.sink)
 	_ = ex.WriteStdin(nil, true)
 	res := ex.Wait()
 	out := c.out()
-	if strings.Contains(out, "socket-created") {
-		t.Fatalf("a direct AF_INET socket is usable under proxy mode: %q", out)
+	if strings.Contains(out, "connected") {
+		t.Fatalf("the jailed payload reached a host listener under proxy mode: %q", out)
 	}
-	if !strings.Contains(out, "socket-denied-permission") &&
-		!strings.Contains(out, "socket-error") {
-		t.Fatalf("probe inconclusive under proxy mode (exit %d, out %q)",
-			res.Code, out)
+	if !strings.Contains(out, "connect-failed") {
+		t.Fatalf("probe inconclusive under proxy mode (exit %d, out %q)", res.Code, out)
+	}
+
+	// The sockets the proxy does not need stay refused by the filter. A
+	// bind inside the jail is not host-reachable (the namespace is fresh,
+	// which the dial above proved), so the second claim is the one the
+	// filter can actually make: every socket family but the relay's two is
+	// EPERM, and a destination off the jail's own loopback is unreachable.
+	c = newCollector()
+	ex = start(t, pol, []string{testbin.Helper(t), "--probe-loopback", "battery"}, c.sink)
+	_ = ex.WriteStdin(nil, true)
+	res = ex.Wait()
+	got := parseProbe(c.out())
+	if len(got) == 0 {
+		t.Fatalf("the loopback probe produced nothing under proxy mode (exit %d, out %q)",
+			res.Code, c.out())
+	}
+	for _, key := range []string{"socket-inet6-stream", "socket-inet-dgram",
+		"socket-packet", "socket-netlink-audit"} {
+		if got[key] != "EPERM" {
+			t.Errorf("under proxy mode %s = %q, want EPERM", key, got[key])
+		}
+	}
+	if got["connect-private"] != "ENETUNREACH" {
+		t.Errorf("under proxy mode connect-private = %q, want ENETUNREACH", got["connect-private"])
 	}
 }
 

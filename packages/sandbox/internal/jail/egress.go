@@ -46,11 +46,15 @@ func (g HostGlob) Matches(host string) bool {
 	}
 }
 
-// NormalizeHost lowercases a hostname and drops one trailing dot, the
-// two spellings DNS treats as the same name. It is applied to globs and to
-// CONNECT targets alike, so `Example.COM.` and `example.com` are one host.
+// NormalizeHost lowercases a hostname and drops its trailing dots, the
+// spellings DNS treats as the same name. It is applied to globs and to CONNECT
+// targets alike, so `Example.COM.` and `example.com` are one host.
+//
+// Every trailing dot goes, not one, so normalising is idempotent:
+// `example.com..` normalises to the same host as `example.com.`, and a name
+// that is only dots becomes empty, which every caller refuses.
 func NormalizeHost(host string) string {
-	return strings.ToLower(strings.TrimSuffix(host, "."))
+	return strings.ToLower(strings.TrimRight(host, "."))
 }
 
 // ParseHostGlobs validates and compiles a host-glob list. It is strict on

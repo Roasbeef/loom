@@ -54,7 +54,8 @@ The vocabulary of `allow` and `deny` is the one `packages/vmm/ghproxy` reads, so
 an operator writes the same entry for the microVM tier and for a jail and gets
 the same hosts: an exact hostname, a leading `*.` that matches one or more
 subdomain labels and never the bare domain it hangs from, and the single entry
-`*` for any host. Names are lowercased and drop one trailing dot. A host is
+`*` for any host. Names are lowercased and drop their trailing dots, so normalising is
+idempotent and a name of dots only is the empty host, which is refused. A host is
 admitted when the allowlist matches it and the deny list does not: deny wins.
 
 Every glob is validated strictly. An empty entry, an entry carrying `/`,
@@ -79,10 +80,31 @@ before anything is dialled. The fixed port is deliberate: it keeps the proxy
 from reaching arbitrary services on an allowlisted name. An admitted CONNECT
 is dialled with a timeout and then tunnelled byte for byte in both
 directions with a half-close on each side, so TLS and HTTP keep-alive work
-through it. The proxy does not terminate TLS, read inside a tunnel, inject a
+through it.
+
+The proxy refuses loopback/link-local/unspecified targets and IP literals;
+private ranges stay reachable, as in `ghproxy`. Two guards make that so, and
+both are the ones `packages/vmm/ghproxy` already applies to the microVM tier's
+CONNECT proxy. A target that is an IP literal is refused with 403 before
+anything is dialled, because the allowlist is a list of names and a literal
+names an address nobody allowlisted; `127.0.0.1` and a cloud metadata address
+would otherwise put the host network one CONNECT away. The dial carries a
+control hook that judges the address the name resolved to, which is the only
+place that address is visible, and refuses it when it is loopback, link-local
+unicast or multicast, unspecified or multicast. Private ranges (RFC 1918) stay
+reachable, as they do in `ghproxy`, so an allowlisted GitHub Enterprise on an
+office network is served. The refusal names the class of address and never the
+address, because the helper's stderr is not a place to publish the host's
+network. Closing the proxy cancels every dial in flight and closes every
+tunnel and every connection of a tunnel, so none outlives the execution that
+opened it.
+
+The proxy does not terminate TLS, read inside a tunnel, inject a
 credential, or log a header or a body: it writes one line per decision to the
 helper's stderr, naming the host, the port and the verdict. Concurrent
-tunnels are bounded and an idle tunnel is closed.
+tunnels are bounded and an idle tunnel is closed. Inside a microVM guest none
+of this applies: the guest's `loom-exec` dials its CONNECT targets directly
+from the guest, not through the guest's upstream `HTTPS_PROXY`.
 
 ### How the jail reaches it
 
@@ -98,7 +120,17 @@ execs the payload: a second copy of the helper that listens on the jail's own
 `127.0.0.1` and carries each connection to the socket. Stage 2 installs the
 seccomp loopback program in proxy mode, which admits AF_UNIX and IPv4 TCP,
 and the fork happens after that install, so the relay inherits the filter. The
-relay dies with the jail's namespaces.
+relay dies with the jail's namespaces. Stage 2 marks the report descriptor
+close-on-exec before the fork, so the relay, which lives as long as the jail,
+does not inherit the write end the helper reads to EOF.
+
+The loopback program admits AF_UNIX, IPv4 TCP and `NETLINK_ROUTE`, so proxy
+mode takes the preconditions protocol-change/115 established for loopback
+mode: bwrap runs with its own user namespace in the hard form, no nested user
+namespaces and no capabilities. Those sockets are kept off the host network by
+that namespace alone, so `jail.Start` refuses proxy mode on Linux when the
+startup probe says bwrap cannot do this, naming the reason, exactly as
+loopback mode is refused.
 
 macOS has no network namespace, so the Seatbelt profile is what carries the
 jail to the proxy. The helper listens on `127.0.0.1` at a port the kernel picks
@@ -108,6 +140,21 @@ Every other address stays denied by the deny-default of the base profile. The
 profile spells the address `localhost:<port>`; measured on macOS 15, SBPL
 rejects `127.0.0.1:<port>` with `host must be * or localhost in network
 address`. The port is a number the kernel assigned, never model input.
+
+The bind rule is deliberately absent. A proxy-mode jail is a client only: an
+outbound `connect(2)` on macOS needs no bind allowance, and a rule allowing a
+bind on the loopback would let a jailed process hold a port other local
+processes could reach. An earlier revision of this change granted
+`(allow network-bind (local ip "localhost:*"))` while this document and the
+profile's comment said "no bind"; that rule is removed and nothing else is
+widened.
+
+This macOS profile has never been applied on an unjailed host: it has been
+rendered and read in tests, and the removal of the bind rule is unverified at
+runtime until `make selftest` runs it. Stage 2 is given the proxy port as
+`--egress-port <port>` and reports the applied entry from inside the profile;
+an argv built before the port was known carries no such flag, so the helper
+builds the command line of stage 2 only after the profile has named the port.
 
 On both platforms the helper adds `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and
 their lowercase spellings to the jailed environment, pointing at the proxy,
@@ -119,11 +166,20 @@ still decides every other environment name.
 loopback any local process can reach the helper's listener while the execution
 runs, so the allowlist alone does not say who may use it, and on macOS there is
 no namespace to keep other processes out. The helper therefore mints 16 random
-bytes per execution and puts them in the injected URL as the username
-(`http://<token>@127.0.0.1:<port>`), which every HTTP client turns into a
-`Proxy-Authorization: Basic` header on each CONNECT. The proxy refuses, with a
-403 before any host is judged, a CONNECT that does not carry that credential;
-the token is compared in constant time and never logged. A process that did
+bytes per execution and puts them in the injected URL as the password after a
+fixed username: `http://loom:<token>@127.0.0.1:<port>`. That is the one proxy
+URL form every HTTP client (curl, Go, Python's requests, git) reads the same
+way, turning it into `Proxy-Authorization: Basic base64("loom:<token>")` on
+each CONNECT. A passwordless `http://<token>@host` is not: clients disagree
+about whether the token is the username or is dropped, so the helper never
+emits it.
+
+The proxy decodes the Basic credential and accepts it when the password is
+the token, under any username, or when the password is empty and the username
+is the token, so both URL spellings work; a credential that is neither is
+refused with 403 before any host is judged. The token is compared in constant
+time and never logged. The witness of the self-test sends the header a real
+client would send for the injected URL, rather than re-writing the credential. A process that did
 not inherit the payload's environment cannot guess the token, and one that
 copies it from that environment faces the allowlist like the payload does.
 The URL is the only place the token exists: it is not staged in the guest's
@@ -133,8 +189,8 @@ are dropped when the execution settles with the listener.
 ### Where it runs
 
 `jail.Start` refuses proxy mode, naming it, rather than run it on a weaker
-jail: on Linux without bwrap or without seccomp filtering, and on macOS without
-the Seatbelt binary. An invalid host glob and a non-empty `proxy` address are
+jail: on Linux without bwrap, without seccomp filtering, or with a bwrap that
+failed the loopback namespace probe, and on macOS without the Seatbelt binary. An invalid host glob and a non-empty `proxy` address are
 refused the same way.
 
 ### The report
@@ -212,19 +268,44 @@ ways, a denied host and a denied-by-deny host get 403 with one decision line,
 eight shapes of refused request, an oversize request line, a truncated header
 block, and a half-close still receiving the far side's answer.
 
-The jail's wiring: the proxy profile carries one outbound rule naming only the
-proxy port and no full-network grant, a profile with no port grants no IP
-destination, `seatbelt-net` is still reported, the proxy entry is claimed only
-when stage 2 reported, every refusal names the missing layer, a non-empty
-`proxy` is refused, the socket mount follows the masks and the scratch tmpfs and
-is not counted by the mount audit, the relay carries a CONNECT to the proxy's
-socket, and closing a sidecar releases its listener.
+The guards and the credential of the proxy: an IP literal target is refused,
+the dial guard refuses loopback, link-local, unspecified and multicast
+addresses, allows private ones and never quotes an address, the guarded dial
+answers 502 for a name that resolves to the loopback, both Basic spellings of
+the token are served and every wrong one is refused, and a real HTTP client
+configured from the injected URL tunnels to an allowlisted host and is refused
+with a wrong token. Closing the proxy ends an open tunnel on the client side.
 
-On a Linux host with bwrap, in a real jail: a direct socket is still denied,
-the report carries the applied proxy entry and no skip, and the proxy decides by
-the allowlist. The self-test gains the probe "egress proxy admits an allowed
-host and refuses a denied one", which reports SKIPPED with the reason where the
-mode cannot run. Its target is always `localhost:443`, the one port a CONNECT may
-name; the proxy dials from the host, so an admitted host with nothing listening
-on the host's 443 is answered 502, which is the evidence that the request passed
-the allowlist and was dialled outside the jail.
+The wiring of the jail: the proxy profile carries one outbound rule naming only
+the proxy port, no full-network grant and no bind rule, a profile with no port
+grants no IP destination, `seatbelt-net` is still reported, the proxy entry is
+claimed only when stage 2 reported, the proxy flags reach the command line of
+stage 2, every refusal names the missing layer, the argv of the proxy takes the
+loopback namespace preconditions, a non-empty `proxy` is refused, the socket
+mount follows the masks and the scratch tmpfs and is not counted by the mount
+audit, the relay carries a CONNECT to the socket of the proxy, and closing a
+sidecar releases its listener. Unit tests reach a loopback target through a
+test hook on the dial of the proxy; nothing the helper serves sets it.
+
+On a Linux host with bwrap, in a real jail: the payload cannot connect to a
+listener on the host loopback, the sockets the relay does not need are still
+refused, the report carries the applied proxy entry and no skip, and the proxy
+decides by the allowlist. The self-test gains the probe "egress proxy admits an
+allowed host and refuses a denied one", which reports SKIPPED with the reason
+where the mode cannot run.
+
+Its targets are names under `.invalid`, the reserved TLD that never resolves
+(RFC 2606): `allowed.invalid:443` for the admitted case and `denied.invalid:443`
+for the denied one, on the one port a CONNECT may name. The dial guard of the
+proxy refuses the loopback, so the probe cannot use `localhost` the way a unit
+test does. The proxy dials from the host, the admitted name does not resolve,
+and the proxy answers 502 (`proxy-dialed`); the denied name is refused by the
+allowlist with 403 (`proxy-refused`). Both answers come from the proxy, so both
+are evidence that the request reached it from inside the jail; the first also
+shows the allowlist admitted the host and the host-side dial was made.
+
+What is not verified at runtime, and is said to be so: the Linux path has
+never been executed by the author of these tests, who worked on macOS, and the
+macOS profile has never been applied on an unjailed host. The unit tests cover
+the decisions, the guards, the credential and the shutdown of the proxy; the
+wiring of the jail and the profile are read, not run.

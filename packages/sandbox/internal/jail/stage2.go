@@ -188,6 +188,16 @@ func RunStage2(cfg Stage2Config) error {
 		// applied entry is the claim that the jail can reach the proxy, and
 		// the relay listening is the only thing that makes it true.
 		if cfg.EgressRelay != nil {
+			// fd 4 is the helper's report pipe, the write end, and the
+			// helper reads its EOF as "the report is complete". It is
+			// handed to stage 2 without close-on-exec so that execve below
+			// can carry it to nothing, but the relay is forked before that
+			// execve. The relay lives as long as the jail, so a relay that
+			// inherited fd 4 would hold the write end open for that whole
+			// time and the helper would never see EOF. Marking it here is
+			// what keeps the fork below from inheriting it; stage 2 itself
+			// still holds it for the report a few lines down.
+			syscall.CloseOnExec(reportFD)
 			selfExe, err := os.Executable()
 			if err != nil {
 				return fmt.Errorf("stage2: egress relay: resolve own executable: %w", err)

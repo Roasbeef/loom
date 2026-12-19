@@ -2,6 +2,8 @@ package jail
 
 import (
 	"net"
+	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,11 @@ import (
 // port on the loopback and nothing else: the full-network grants are absent,
 // and no outbound rule names a port or a host the helper did not choose.
 func TestSeatbeltProxyProfileAdmitsOnlyTheProxyPort(t *testing.T) {
+	// The profile is macOS text: rendered off macOS it is the stub that
+	// grants nothing, so what it carries can only be asserted here.
+	if runtime.GOOS != "darwin" {
+		t.Skip("the proxy Seatbelt profile is macOS text")
+	}
 	pol := policy.Policy{
 		WritableRoots: []string{"/work"},
 		Network:       policy.Network{Mode: policy.NetworkProxy, Allow: []string{"example.com"}},
@@ -25,6 +32,9 @@ func TestSeatbeltProxyProfileAdmitsOnlyTheProxyPort(t *testing.T) {
 		seatbeltFullNetworkProfile,
 		"(allow network-inbound)",
 		"(allow network-bind)\n",
+		// An IP bind on the loopback is a bind by another spelling; see
+		// TestSeatbeltProxyProfileGrantsNoBind.
+		"network-bind (local ip",
 	} {
 		if strings.Contains(profile, full) {
 			t.Fatalf("proxy profile carries a full-network grant: %q\n%s", full, profile)
@@ -64,6 +74,11 @@ func TestSeatbeltProxyProfileAdmitsOnlyTheProxyPort(t *testing.T) {
 // A proxy policy with no port renders a profile that reaches no proxy at
 // all: narrower than asked, never a fallback to wider network.
 func TestSeatbeltProxyProfileWithoutAPortGrantsNoIPSocket(t *testing.T) {
+	// The profile is macOS text: rendered off macOS it is the stub that
+	// grants nothing, so what it carries can only be asserted here.
+	if runtime.GOOS != "darwin" {
+		t.Skip("the proxy Seatbelt profile is macOS text")
+	}
 	pol := policy.Policy{
 		WritableRoots: []string{"/work"},
 		Network:       policy.Network{Mode: policy.NetworkProxy, Allow: []string{"example.com"}},
@@ -78,6 +93,11 @@ func TestSeatbeltProxyProfileWithoutAPortGrantsNoIPSocket(t *testing.T) {
 // Proxy mode blocks direct network, so the Seatbelt plan still reports the
 // network layer as applied; the proxy port does not change that.
 func TestSeatbeltEnforcementStillReportsTheNetworkLayerForProxy(t *testing.T) {
+	// The profile is macOS text: rendered off macOS it is the stub that
+	// grants nothing, so what it carries can only be asserted here.
+	if runtime.GOOS != "darwin" {
+		t.Skip("the proxy Seatbelt profile is macOS text")
+	}
 	pol := policy.Policy{
 		WritableRoots: []string{"/work"},
 		Network:       policy.Network{Mode: policy.NetworkProxy, Allow: []string{"example.com"}},
@@ -153,6 +173,10 @@ func TestEgressRefusalNamesTheMissingLayer(t *testing.T) {
 			"network mode proxy needs macOS Seatbelt"},
 		{"unsupported platform", Features{Platform: PlatformFor("windows")},
 			"network mode proxy needs the Linux bubblewrap jail or macOS Seatbelt"},
+		{"linux with bwrap and seccomp whose bwrap failed the loopback probe", Features{
+			Platform: PlatformFor("linux"), BwrapPath: "/usr/bin/bwrap", Seccomp: true,
+			LoopbackReason: "bwrap: --unshare-user refused"},
+			"network mode proxy requires bwrap with its own user namespace"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,7 +186,8 @@ func TestEgressRefusalNamesTheMissingLayer(t *testing.T) {
 		})
 	}
 	ready := []Features{
-		{Platform: PlatformFor("linux"), BwrapPath: "/usr/bin/bwrap", Seccomp: true},
+		{Platform: PlatformFor("linux"), BwrapPath: "/usr/bin/bwrap", Seccomp: true,
+			LoopbackReady: true},
 		{Platform: PlatformFor("darwin"), SeatbeltPath: SeatbeltExecutable},
 	}
 	for _, feat := range ready {
@@ -174,8 +199,9 @@ func TestEgressRefusalNamesTheMissingLayer(t *testing.T) {
 
 // The proxy variables point the payload at this execution's proxy, and
 // NO_PROXY is empty so no host is routed around the allowlist. With a token
-// the URL carries it as the username, which is where an HTTP client reads a
-// proxy credential to send as `Proxy-Authorization: Basic`.
+// the URL is `http://loom:<token>@host`: the token is the password and the
+// username is the fixed EgressProxyUsername, the form every HTTP client turns
+// into `Proxy-Authorization: Basic`.
 func TestEgressSidecarEnvNamesTheProxy(t *testing.T) {
 	s := &EgressSidecar{port: "40000"}
 	want := []string{
@@ -200,11 +226,26 @@ func TestEgressSidecarEnvNamesTheProxy(t *testing.T) {
 	// stays as it was so a test that drives the tunnel guts is not forced to
 	// invent one.
 	tokened := &EgressSidecar{port: "40000", token: "abc123"}
-	if got := tokened.Env()[0]; got != "HTTP_PROXY=http://abc123@127.0.0.1:40000" {
-		t.Fatalf("tokened HTTP_PROXY = %q", got)
+	tokenedURL := "http://loom:abc123@127.0.0.1:40000"
+	if got := tokened.Env()[0]; got != "HTTP_PROXY="+tokenedURL {
+		t.Fatalf("tokened HTTP_PROXY = %q, tokenedURL the username loom and the token as the password", got)
 	}
-	if got := tokened.Env()[3]; got != "http_proxy=http://abc123@127.0.0.1:40000" {
+	if got := tokened.Env()[3]; got != "http_proxy="+tokenedURL {
 		t.Fatalf("tokened http_proxy = %q", got)
+	}
+	if got := tokened.Env()[1]; got != "HTTPS_PROXY="+tokenedURL {
+		t.Fatalf("tokened HTTPS_PROXY = %q", got)
+	}
+
+	// The URL parses as a client reads it: the username is loom and the
+	// password is the token, which is the pair the proxy authenticates.
+	u, err := url.Parse(strings.TrimPrefix(tokened.Env()[1], "HTTPS_PROXY="))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	pass, _ := u.User.Password()
+	if u.User.Username() != EgressProxyUsername || pass != "abc123" {
+		t.Fatalf("URL reads as user %q pass %q, tokenedURL loom and the token", u.User.Username(), pass)
 	}
 }
 
@@ -251,8 +292,11 @@ func TestEgressSidecarCloseReleasesTheListener(t *testing.T) {
 	if err != nil {
 		t.Skipf("no loopback listener in this environment: %v", err)
 	}
+	// The listener is reached the way the platform's relay or profile
+	// reaches it; see listenerAddr.
+	network, address := s.listenerAddr()
 	dial := func() error {
-		c, err := net.DialTimeout("tcp", s.Addr(), 2*time.Second)
+		c, err := net.DialTimeout(network, address, 2*time.Second)
 		if err == nil {
 			// The proxy reads a request head and gets EOF, then closes.
 			c.Close()
@@ -261,10 +305,47 @@ func TestEgressSidecarCloseReleasesTheListener(t *testing.T) {
 	}
 	if err := dial(); err != nil {
 		s.Close()
-		t.Fatalf("the sidecar's listener does not answer at %s: %v", s.Addr(), err)
+		t.Fatalf("the sidecar's listener does not answer at %s: %v", address, err)
 	}
 	s.Close()
 	if err := dial(); err == nil {
-		t.Fatalf("the sidecar's listener still answers at %s after Close", s.Addr())
+		t.Fatalf("the sidecar's listener still answers at %s after Close", address)
+	}
+}
+
+// The proxy profile carries no bind rule. A proxy-mode jail is a client
+// only: connect(2) on macOS needs no bind allowance, and a rule allowing a
+// bind on the loopback would let a jailed process hold a port other local
+// processes could reach. The one outbound rule to the proxy port stays, which
+// is the whole route the profile grants.
+func TestSeatbeltProxyProfileGrantsNoBind(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the proxy Seatbelt profile is macOS text")
+	}
+	profile := seatbeltProxyNetworkProfile("43123")
+	if strings.Contains(profile, "network-bind (local ip") {
+		t.Fatalf("the proxy profile grants an IP bind:\n%s", profile)
+	}
+	if strings.Contains(profile, "(allow network-bind)") ||
+		strings.Contains(profile, "(allow network-inbound") {
+		t.Fatalf("the proxy profile grants a bind or inbound:\n%s", profile)
+	}
+	if want := `(allow network-outbound (remote ip "localhost:43123"))`; !strings.Contains(profile, want) {
+		t.Fatalf("the proxy profile lacks its one outbound rule %q:\n%s", want, profile)
+	}
+}
+
+// The proxy flags reach stage 2's command line. A sidecar's port is emitted as
+// the one flag stage 2 reads it back from, and nothing is emitted without a
+// sidecar: an execution that is not in proxy mode must not carry a proxy
+// port, and one that is must not lose it to a stale snapshot (the bug this
+// pins: the darwin argv was once built before the flag was set).
+func TestEgressAppliedArgsCarryThePortToStage2(t *testing.T) {
+	s := &EgressSidecar{port: "43123"}
+	if got := egressAppliedArgs(s); len(got) != 2 || got[0] != EgressAppliedFlag || got[1] != "43123" {
+		t.Fatalf("egressAppliedArgs = %q, want %s 43123", got, EgressAppliedFlag)
+	}
+	if got := egressAppliedArgs(nil); got != nil {
+		t.Fatalf("egressAppliedArgs(nil) = %q, want nothing", got)
 	}
 }

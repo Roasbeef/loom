@@ -83,6 +83,25 @@ func TestEgressRulesAdmits(t *testing.T) {
 	}
 }
 
+// Normalising is idempotent and total: every trailing dot goes, so a name
+// with several normalises to the same host as one, and a name of dots only
+// becomes the empty host every caller refuses.
+func TestNormalizeHostIsIdempotent(t *testing.T) {
+	for _, host := range []string{"example.com.", "example.com..", "example.com..."} {
+		if got := NormalizeHost(host); got != "example.com" {
+			t.Errorf("NormalizeHost(%q) = %q, want example.com", host, got)
+		}
+	}
+	for _, host := range []string{"", ".", "..", "..."} {
+		if got := NormalizeHost(host); got != "" {
+			t.Errorf("NormalizeHost(%q) = %q, want the empty host", host, got)
+		}
+	}
+	if got := NormalizeHost(NormalizeHost("EXAMPLE.com..")); got != "example.com" {
+		t.Errorf("normalising twice changed the host: %q", got)
+	}
+}
+
 // Every invalid entry is refused and named, never dropped: a dropped
 // entry is an allowlist nobody can read.
 func TestParseHostGlobsRejectsInvalidEntries(t *testing.T) {

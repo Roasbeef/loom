@@ -45,6 +45,12 @@ type EgressSidecar struct {
 	// makes the payload the only client: it travels in the injected
 	// HTTP_PROXY URL, which only the payload's environment holds.
 	token string
+	// EgressProxyUsername is the username the injected proxy URL carries before
+	// the token. It names nothing and authenticates nothing: the password is
+	// the token. It exists because `user:pass@host` is the one proxy-URL form
+	// every HTTP client reads the same way, and the passwordless form is not
+	// (curl sends it as the username, some clients drop it).
+	EgressProxyUsername string
 	// dir is the private directory the helper created for this sidecar,
 	// when it created one; removed when the sidecar closes.
 	dir string
@@ -53,6 +59,10 @@ type EgressSidecar struct {
 	// reserved. Nil on a sidecar that never started one.
 	close func()
 }
+
+// EgressProxyUsername is the username of the proxy URL the helper injects, in
+// front of the per-execution token. See EgressSidecar.Env.
+const EgressProxyUsername = "loom"
 
 // EgressMountPath is where, on Linux, the sidecar's socket directory is
 // bound inside the jail. It is outside every system directory and every
@@ -101,13 +111,18 @@ func newEgressSidecar(pol policy.Policy) (*EgressSidecar, error) {
 // this execution's proxy. NO_PROXY is empty on purpose: a host the payload
 // is told to reach directly would have no route, and an empty list means
 // every request goes through the proxy.
+//
+// The URL is `http://loom:<token>@127.0.0.1:<port>`. The token is the
+// password and the username is the constant EgressProxyUsername, because
+// `user:pass@host` is the form every HTTP client (curl, Go's
+// http.Transport, Python's requests, git) reads the same way and turns into
+// `Proxy-Authorization: Basic base64("user:pass")` on each CONNECT. A
+// passwordless `http://<token>@host` is not: clients disagree about whether
+// the token is the username or is dropped, so the helper never emits it. An
+// empty token yields the bare URL, which the proxy only accepts from its own
+// unauthenticated test form.
 func (s *EgressSidecar) Env() []string {
-	// The token rides in the URL as the username, which every HTTP client
-	// (curl, Go's ProxyFromEnvironment, Python's requests, git) turns into
-	// a `Proxy-Authorization: Basic` header on each CONNECT. An empty
-	// token yields the bare URL, which the proxy only accepts from its
-	// own test form.
-	url := "http://" + s.token + "@127.0.0.1:" + s.port
+	url := "http://" + EgressProxyUsername + ":" + s.token + "@127.0.0.1:" + s.port
 	if s.token == "" {
 		url = "http://127.0.0.1:" + s.port
 	}
@@ -124,8 +139,9 @@ func (s *EgressSidecar) Env() []string {
 // Addr is the host:port the jailed payload connects to.
 func (s *EgressSidecar) Addr() string { return "127.0.0.1:" + s.port }
 
-// Close stops the listener. Safe to call more than once and on a sidecar
-// that started none.
+// Close stops the listener and every tunnel the proxy is still serving, so
+// nothing opened for this execution outlives it. Safe to call more than once
+// and on a sidecar that started none.
 func (s *EgressSidecar) Close() {
 	if s == nil || s.close == nil {
 		return
@@ -162,6 +178,12 @@ func egressRefusal(feat Features) string {
 		return "jail: network mode proxy needs seccomp filtering to admit " +
 			"only the loopback sockets the proxy relay uses, and it is not " +
 			"available here; refusing to run it without the socket filter"
+	case feat.Platform.GOOS == "linux" && feat.BwrapPath != "" &&
+		!feat.LoopbackReady:
+		return "jail: network mode proxy requires bwrap with its own user " +
+			"namespace, no nested user namespaces and no capabilities, and " +
+			"that is not available here (" + feat.LoopbackReason + "); refusing " +
+			"to run it with less"
 	case feat.Platform.GOOS == "darwin" && feat.SeatbeltPath != SeatbeltExecutable:
 		return "jail: network mode proxy needs macOS Seatbelt to confine " +
 			"the jail to the helper's proxy port, and it is unavailable at " +
@@ -178,6 +200,18 @@ func egressRefusal(feat Features) string {
 // helper's proxy listener, on a platform where stage 2 has no relay to start
 // and restates the helper's applied entry from inside the jail instead.
 const EgressAppliedFlag = "--egress-port"
+
+// egressAppliedArgs are the stage-2 flags for a platform where stage 2 starts
+// no relay and restates the helper's listener from inside the profile: the
+// proxy's port, or nothing without a sidecar. They are set before stage 2's
+// argv is built; an argv built from an earlier snapshot carries no port, and
+// that stage 2 reports no proxy layer (see Start).
+func egressAppliedArgs(s *EgressSidecar) []string {
+	if s == nil {
+		return nil
+	}
+	return []string{EgressAppliedFlag, s.port}
+}
 
 // egressProxyPort is the port of the sidecar's listener. It is empty without
 // a sidecar.

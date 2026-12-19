@@ -714,14 +714,16 @@ func EgressProxyProbeForTest(feat jail.Features, selfExe string) struct {
 // proxy, and once with one that does, which must get past the allowlist and
 // be dialled from the host.
 //
-// The target is always localhost:443, the one port a CONNECT may name, and
-// the proxy dials it from the host, so "localhost" is the host's loopback
-// rather than the jail's own on both platforms. Nothing needs a privileged
-// port: with no listener on the host's 443 the proxy answers 502 for an
-// admitted host, and that answer is the evidence that the request reached
-// the proxy from inside the jail, passed the matcher, and was dialled from
-// outside the jail. A refused CONNECT produces a 403, and a jail whose proxy
-// is unreachable produces no proxy answer at all.
+// The target is always allowed.invalid:443, on the one port a CONNECT may
+// name. `.invalid` is the reserved TLD that never resolves (RFC 2606), and
+// that is deliberate: the proxy's dial refuses loopback, link-local,
+// unspecified and multicast addresses, so `localhost` is not an admitted
+// target and the probe must not rely on the proxy reaching a local listener.
+// The proxy dials from the host, the name does not resolve, and it answers
+// 502 for an admitted host. That answer is the evidence that the request
+// reached the proxy from inside the jail, passed the matcher, and was dialled
+// from outside the jail. A refused CONNECT produces a 403, and a jail whose
+// proxy is unreachable produces no proxy answer at all.
 //
 // Honesty rules: a host without the layers proxy mode needs, or one whose
 // jail refuses to start, reports SKIPPED with the reason. A probe is
@@ -752,6 +754,9 @@ func probeEgressProxy(feat jail.Features, selfExe string) probeResult {
 	// probe runs the witness under an allowlist naming only allow, with
 	// the helper binary itself as the payload and its --probe-egress role
 	// as the command, exactly as the socket probe runs --probe-socket.
+	// The denied case's allowlist names a host under the same reserved TLD
+	// that the witness does not ask for, so the denial is the allowlist's
+	// decision and not the dial guard's.
 	probe := func(allow string) (string, error) {
 		pol := basePolicy(dir)
 		pol.Network = policy.Network{
@@ -771,7 +776,7 @@ func probeEgressProxy(feat jail.Features, selfExe string) probeResult {
 		return out, nil
 	}
 
-	deniedOut, err := probe("allowed.example")
+	deniedOut, err := probe("denied.invalid")
 	if err != nil {
 		return probeResult{outcome: skipped, detail: err.Error()}
 	}
@@ -780,7 +785,7 @@ func probeEgressProxy(feat jail.Features, selfExe string) probeResult {
 			detail: fmt.Sprintf("a denied host was not refused by the proxy: %q", deniedOut)}
 	}
 
-	allowedOut, err := probe("localhost")
+	allowedOut, err := probe("allowed.invalid")
 	if err != nil {
 		return probeResult{outcome: skipped, detail: err.Error()}
 	}

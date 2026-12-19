@@ -204,6 +204,33 @@ func TestBwrapArgsNetworkLoopbackUnsharesNet(t *testing.T) {
 	}
 }
 
+// Proxy mode installs the same seccomp loopback program, which admits
+// AF_UNIX, IPv4 TCP and NETLINK_ROUTE, so it takes the same namespace
+// preconditions loopback mode does: the hard user namespace, no nested user
+// namespaces and no empty capability set. Without them the jail's loopback
+// is not guaranteed to be its own, and those sockets would reach the host's.
+func TestBwrapArgsNetworkProxyTakesTheLoopbackNamespace(t *testing.T) {
+	has := func(args []string, a string) bool {
+		for _, x := range args {
+			if x == a {
+				return true
+			}
+		}
+		return false
+	}
+	p := basePol()
+	p.Network = policy.Network{Mode: policy.NetworkProxy}
+	args := BwrapArgs(p, nil, "")
+	for _, want := range []string{"--unshare-user", "--disable-userns", "--cap-drop", "ALL", "--unshare-net"} {
+		if !has(args, want) {
+			t.Errorf("proxy argv lacks %s: %v", want, args)
+		}
+	}
+	if has(args, "--unshare-user-try") {
+		t.Errorf("proxy argv still has the soft user namespace flag: %v", args)
+	}
+}
+
 // Loopback mode requires its own user namespace in the hard form, no
 // nested user namespaces and an empty capability set; the off and full
 // argv carry none of that.

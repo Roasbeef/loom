@@ -43,7 +43,12 @@ func startEgressListener(rules EgressRules, token string) (*EgressSidecar, error
 		proxy: NewEgressProxyWithToken(rules, egressDecisionLog, token),
 		port:  port,
 	}
-	s.close = func() { _ = ln.Close() }
+	s.close = func() {
+		_ = ln.Close()
+		// The listener closing ends Serve; the tunnels already accepted
+		// would outlive it, so the proxy is closed too.
+		_ = s.proxy.Close()
+	}
 	go func() {
 		_ = s.proxy.Serve(ln)
 	}()
@@ -58,6 +63,15 @@ func startEgressListener(rules EgressRules, token string) (*EgressSidecar, error
 // TLS session ask for those services even when every packet goes to the
 // proxy.
 //
+// The bind rule is deliberately absent. A proxy-mode jail is a client only:
+// connect(2) on macOS does not need a bind allowance, the kernel picks the
+// local port, and a rule allowing a bind on the loopback would let a jailed
+// process hold a port other local processes could reach. An earlier revision
+// granted `(allow network-bind (local ip "localhost:*"))`; it was removed
+// and nothing else was widened. That removal is unverified until `make
+// selftest` runs on an unjailed macOS host, because the profile has so far
+// only ever been rendered here, never applied.
+//
 // The address is spelled `localhost`, not `127.0.0.1`. Measured on macOS 15:
 // SBPL rejects `(remote ip "127.0.0.1:P")` with `host must be * or localhost
 // in network address`, and accepts the literal `localhost:P`.
@@ -67,7 +81,6 @@ func startEgressListener(rules EgressRules, token string) (*EgressSidecar, error
 func seatbeltProxyNetworkProfile(port string) string {
 	return "\n; Network mode proxy: the helper's own CONNECT proxy on the" +
 		" loopback is the only destination.\n" +
-		"(allow network-bind (local ip \"localhost:*\"))\n" +
 		"(allow network-outbound (remote ip \"localhost:" + port + "\"))\n" +
 		"(allow mach-lookup\n" +
 		"  (global-name \"com.apple.SecurityServer\")\n" +
@@ -85,6 +98,12 @@ func (s *EgressSidecar) SocketMount() MountOp { return MountOp{} }
 // RelayArgs is empty: stage 2 on macOS starts no relay, because there is no
 // network namespace for one to cross.
 func (s *EgressSidecar) RelayArgs() []string { return nil }
+
+// listenerAddr is how the sidecar's own listener is reached: the loopback
+// TCP listener, the same address the jailed payload is given.
+func (s *EgressSidecar) listenerAddr() (network, address string) {
+	return "tcp", s.Addr()
+}
 
 // startRelay is never called on macOS: the supervising helper hands
 // stage 2 no relay config there. The error is a refusal rather than a silent

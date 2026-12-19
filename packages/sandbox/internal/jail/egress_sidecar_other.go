@@ -13,9 +13,21 @@ import "fmt"
 
 // startEgressListener refuses where no supported jail can run the mode.
 // It is never reached: Start refuses proxy mode first, naming the platform.
-func startEgressListener(rules EgressRules) (*EgressSidecar, error) {
+func startEgressListener(rules EgressRules, token string) (*EgressSidecar, error) {
 	return nil, fmt.Errorf("jail: network mode proxy needs the Linux bubblewrap " +
 		"jail or macOS Seatbelt; refusing to run it on this platform")
+}
+
+// SocketMount is none: no jail on this platform can carry a socket into
+// itself, and no proxy is ever started to carry.
+func (s *EgressSidecar) SocketMount() MountOp { return MountOp{} }
+
+// RelayArgs is empty: there is no jail here to start a relay in.
+func (s *EgressSidecar) RelayArgs() []string { return nil }
+
+// listenerAddr names no listener: none is ever started here.
+func (s *EgressSidecar) listenerAddr() (network, address string) {
+	return "tcp", ""
 }
 
 // startRelay is never called on a platform with no network namespace: the supervising helper hands

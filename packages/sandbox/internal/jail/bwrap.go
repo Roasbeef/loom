@@ -206,13 +206,20 @@ func bwrapArgsForPlan(p policy.Policy, plan []MountOp) []string {
 		"--unshare-user-try",
 		"--unshare-cgroup-try",
 	}
-	if p.Network.Mode == policy.NetworkLoopback {
+	if p.Network.Mode == policy.NetworkLoopback || p.Network.Mode == policy.NetworkProxy {
 		// Loopback mode never runs weaker than this: its own user
 		// namespace (the hard form, which fails rather than falls back),
 		// no nested user namespaces, and an empty capability set. The
 		// -try form above is replaced, not repeated. LoopbackBwrapArgs
 		// is the same set, used by the startup probe, so the probe tests
 		// exactly what the jail will ask for.
+		//
+		// Proxy mode installs the same seccomp loopback program, which
+		// admits AF_UNIX and IPv4 TCP and NETLINK_ROUTE, so it takes the
+		// same preconditions: those sockets are kept off the host network
+		// only by the namespace these flags guarantee. See
+		// protocol-change/115 for the argument and egressRefusal, which
+		// refuses the mode when the probe said bwrap cannot do this.
 		args = loopbackBwrapPrefix(args)
 	}
 	if BlocksDirectNetwork(p.Network.Mode) {

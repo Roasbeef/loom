@@ -21,8 +21,12 @@
 //	--probe-loopback (internal) the Linux witness for network mode
 //	                loopback: raw socket calls reporting their errno.
 //	--probe-egress  (internal) the witness for network mode proxy: issue
-//	                one CONNECT for localhost:443 through the proxy and
+//	                one CONNECT for allowed.invalid:443 through the proxy and
 //	                report the proxy's answer.
+//	--probe-connect ADDR
+//	                (internal) dial the TCP address ADDR with a short
+//	                timeout and report whether it connected; the witness that a
+//	                jail cannot reach a host listener.
 //	--egress-relay --listen ADDR --connect SOCKET
 //	                (internal) the jail-side relay of network mode proxy
 //	                on Linux, started by --exec inside the jail.
@@ -99,6 +103,8 @@ func main() {
 		runEgressRelay(args[1:])
 	case args[0] == "--probe-egress":
 		probeEgress(args[1:])
+	case args[0] == "--probe-connect":
+		probeConnect(args[1:])
 	case args[0] == "--probe-setsid":
 		probeSetsid()
 	case args[0] == "--probe-fork":
@@ -115,8 +121,8 @@ func main() {
 const usage = `usage: loom-exec [--self-test] [--allow-unenforced] [--cgroup-base DIR]
 Server mode (no arguments) expects a SandboxPolicyV1 on fd 3 and the
 framing protocol on stdin/stdout. --exec, --probe-socket,
---probe-setsid, --probe-fork, --probe-loopback, --probe-egress and
---egress-relay are internal. --allow-unenforced serves anyway on a
+--probe-setsid, --probe-fork, --probe-loopback, --probe-egress,
+--probe-connect and --egress-relay are internal. --allow-unenforced serves anyway on a
 platform with no jail (Windows and unknown targets); without it such a build refuses
 to serve at all. --cgroup-base names a delegated, process-empty cgroup v2
 directory to create per-exec cgroups under (` + cgroup.BaseEnvVar + ` does
@@ -297,24 +303,51 @@ func runEgressRelay(args []string) {
 	}
 }
 
+// probeConnect is the witness that a jail cannot reach a listener on the
+// host. It dials addr with a short timeout and prints one token: `connected`
+// when the dial succeeded, `connect-failed: <reason>` when it did not. The
+// self-test reads the first as the failure and the second as the proof. The
+// address is the caller's, a host listener the test started; nothing here
+// parses it.
+func probeConnect(args []string) {
+	if len(args) != 1 {
+		fmt.Println("usage: --probe-connect ADDR")
+		os.Exit(2)
+	}
+	conn, err := net.DialTimeout("tcp", args[0], 5*time.Second)
+	if err != nil {
+		fmt.Printf("connect-failed: %v\n", err)
+		os.Exit(1)
+	}
+	_ = conn.Close()
+	fmt.Println("connected")
+}
+
 // probeEgress is the self-test's witness for network mode proxy. It opens
 // a TCP connection to the proxy the environment names, sends one CONNECT for
-// localhost on the proxy's fixed port, and prints what the proxy answered.
-// It reads no tunnelled byte and sends nothing after the request head.
+// allowed.invalid on the proxy's fixed port, and prints what the proxy
+// answered. It reads no tunnelled byte and sends nothing after the request
+// head.
 //
-// The target is always localhost:443, the one port a CONNECT may name. The
-// proxy dials from the host, so "localhost" is the host's loopback and not the
-// jail's own, on either platform.
+// The target is always a name under `.invalid`, the reserved TLD that never
+// resolves (RFC 2606), on the one port a CONNECT may name. The proxy dials
+// from the host, and its dial refuses loopback, link-local, unspecified and
+// multicast addresses, so the self-test cannot use `localhost` as an
+// admitted target the way a unit test does: that is refused at the dial and
+// would look like a failure. A name under `.invalid` is admitted by the
+// allowlist when it names it and fails at resolution, and the proxy answers
+// 502; refused by the allowlist it answers 403. Both answers come from the
+// proxy, so both prove the request reached it from inside the jail.
 //
 // The answers it tells apart are the evidence:
 //
 //	tunnel-open    the proxy admitted the host and a tunnel opened.
-//	proxy-refused  the proxy refused the CONNECT (403: not allowed, or
-//	               not a 443 target).
+//	proxy-refused  the proxy refused the CONNECT (403: not on the allowlist,
+//	               or on the deny list).
 //	proxy-dialed   the proxy admitted the host and dialled it from the
-//	               host, and nothing answered there (502). This is the
-//	               proof of the allowlist decision and the host-side dial
-//	               when no listener is privileged enough to hold 443.
+//	               host, and it could not be resolved or reached (502). This
+//	               is the proof of the allowlist decision and the host-side
+//	               dial.
 //	proxy-other    any other status line.
 //	proxy-unreachable  no proxy could be reached from inside the jail.
 func probeEgress(args []string) {
@@ -327,8 +360,12 @@ func probeEgress(args []string) {
 		proxy = os.Getenv("https_proxy")
 	}
 	// The proxy URL is the helper's, carrying the per-execution token as
-	// its username; url.Parse reads both out of it, and the token is sent
-	// back as the `Proxy-Authorization: Basic` header an HTTP client sends.
+	// the password after a fixed username. url.Parse reads both out of it,
+	// and they are sent back as the `Proxy-Authorization: Basic` header an
+	// HTTP client sends for that URL: base64 of `user:pass`, whatever the
+	// URL spelled. This mirrors a real client rather than re-writing the
+	// credential, so the probe exercises the path a payload's HTTP client
+	// takes.
 	parsed, err := url.Parse(proxy)
 	if err != nil || parsed.Host == "" {
 		fmt.Println("proxy-unreachable: no proxy address in the environment")
@@ -347,14 +384,18 @@ func probeEgress(args []string) {
 	defer conn.Close()
 	auth := ""
 	if parsed.User != nil {
-		token, _ := parsed.User.Password()
-		if token == "" {
-			token = parsed.User.Username()
-		}
+		user := parsed.User.Username()
+		pass, _ := parsed.User.Password()
+		// A client with a URL that carries no password sends `user:`, which
+		// the proxy accepts only when the username is the token; this probe
+		// sends what such a client would send.
 		auth = "Proxy-Authorization: Basic " +
-			base64.StdEncoding.EncodeToString([]byte("loom:"+token)) + "\r\n"
+			base64.StdEncoding.EncodeToString([]byte(user+":"+pass)) + "\r\n"
 	}
-	fmt.Fprint(conn, "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n"+auth+"\r\n")
+	// The target cannot resolve: the proxy must admit it by name and fail
+	// at the dial, which is the 502 that proves both.
+	const target = "allowed.invalid:443"
+	fmt.Fprint(conn, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n"+auth+"\r\n")
 	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {

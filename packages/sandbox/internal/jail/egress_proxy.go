@@ -39,8 +39,14 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
+
+// egressDialFunc is the shape of the dial the proxy opens to a CONNECT
+// target. The default is a guarded net.Dialer; a unit test replaces it with
+// one that may reach the loopback, where the target listener lives.
+type egressDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // EgressConnectPort is the only port a CONNECT may name. HTTPS is 443, and a
 // fixed port keeps the proxy from being used to reach arbitrary services on
@@ -90,6 +96,26 @@ type EgressProxy struct {
 	rules EgressRules
 	log   func(line string)
 
+	// dial reaches the target of an admitted CONNECT. It is nil in a proxy
+	// the helper serves, which means the guarded dial below: an address that
+	// resolved to loopback, link-local, unspecified or multicast is refused.
+	// A unit test sets it to an unguarded dialer so an admitted tunnel can be
+	// exercised against a listener on the test's own loopback. The self-test
+	// never sets it; its admitted target is a name that cannot resolve to a
+	// local address, so the production dial refuses it the same way it would
+	// for a payload.
+	dial egressDialFunc
+
+	// ctx is cancelled by Close, which ends every dial in flight.
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	// mu guards tunnels and conns: the slots held and every connection of
+	// every tunnel, so Close can close them all at once.
+	mu      sync.Mutex
+	tunnels int
+	conns   map[net.Conn]struct{}
+
 	// port is the port a CONNECT may name and the port dialled. It is
 	// EgressConnectPort for every proxy the helper serves; a test sets it
 	// to a port it owns so an admitted tunnel can be exercised end to end
@@ -104,9 +130,6 @@ type EgressProxy struct {
 	// HTTP_PROXY URL it injects and nowhere else. Empty disables the
 	// check, which only a test that exercises the tunnel guts does.
 	token string
-
-	mu      sync.Mutex
-	tunnels int
 }
 
 // NewEgressProxy builds a proxy for compiled rules with no client
@@ -121,7 +144,11 @@ func NewEgressProxy(rules EgressRules, log func(string)) *EgressProxy {
 	if log == nil {
 		log = func(string) {}
 	}
-	return &EgressProxy{rules: rules, log: log, port: EgressConnectPort}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &EgressProxy{
+		rules: rules, log: log, port: EgressConnectPort,
+		ctx: ctx, cancel: cancel, conns: map[net.Conn]struct{}{},
+	}
 }
 
 // NewEgressProxyWithToken builds a sidecar proxy that requires token on
@@ -155,8 +182,49 @@ func (p *EgressProxy) Serve(ln net.Listener) error {
 		if err != nil {
 			return err
 		}
+		if !p.track(conn) {
+			// Close was called between the accept and here: the connection
+			// belongs to a proxy that is shutting down, so it is not served.
+			_ = conn.Close()
+			return net.ErrClosed
+		}
 		go p.handle(conn)
 	}
+}
+
+// Close ends everything the proxy is serving: every tunnel, every connection
+// of a tunnel on either side, and every dial still waiting for a target. It
+// is what the sidecar calls when the execution settles, so a tunnel does not
+// outlive the execution that opened it. It is safe to call more than once, and
+// a connection accepted after it is closed rather than served.
+func (p *EgressProxy) Close() error {
+	p.cancel()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for c := range p.conns {
+		_ = c.Close()
+	}
+	p.conns = map[net.Conn]struct{}{}
+	return nil
+}
+
+// track adds conn to the set Close will close, and removes it when the
+// handler is done with it. It is false when the proxy is already closed.
+func (p *EgressProxy) track(conn net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ctx.Err() != nil {
+		return false
+	}
+	p.conns[conn] = struct{}{}
+	return true
+}
+
+// untrack removes conn from the set Close will close.
+func (p *EgressProxy) untrack(conn net.Conn) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.conns, conn)
 }
 
 // EgressDecision is the proxy's one decision line for host. Only the host,
@@ -182,7 +250,13 @@ func (p *EgressProxy) withPort(port string) *EgressProxy {
 // line and the connection closes, an admitted one is held until its tunnel
 // ends.
 func (p *EgressProxy) handle(conn net.Conn) {
+	defer p.untrack(conn)
 	defer conn.Close()
+	// A proxy that closed while this connection waited to be handled must
+	// not open a tunnel now: the execution it belonged to has settled.
+	if p.ctx.Err() != nil {
+		return
+	}
 
 	target, err := readConnectRequest(conn, p.port, p.token)
 	if err != nil {
@@ -206,15 +280,29 @@ func (p *EgressProxy) handle(conn net.Conn) {
 	}
 	defer p.release()
 
-	dialer := net.Dialer{Timeout: EgressDialTimeout}
-	upstream, err := dialer.DialContext(context.Background(), "tcp",
-		net.JoinHostPort(target, p.port))
+	dial := p.dial
+	if dial == nil {
+		dial = guardedEgressDial
+	}
+	upstream, err := dial(p.ctx, "tcp", net.JoinHostPort(target, p.port))
 	if err != nil {
+		// Go wraps a dial failure, the dial guard's refusal included, in an
+		// error that names the address the target resolved to. The address is
+		// stripped before the line is logged, because a name that resolved to
+		// a local or private address is a fact about the host's network and
+		// not about the policy; what remains is why the dial failed.
 		p.log(fmt.Sprintf("egress-proxy: dial %s:%s failed: %v",
-			target, p.port, err))
+			target, p.port, dialCause(err)))
 		p.refuse(conn, statusBadGateway)
 		return
 	}
+	if !p.track(upstream) {
+		// The proxy closed while the dial was in flight; the tunnel would
+		// belong to no execution.
+		_ = upstream.Close()
+		return
+	}
+	defer p.untrack(upstream)
 	defer upstream.Close()
 
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
@@ -331,9 +419,19 @@ func readConnectRequest(conn net.Conn, connPort, token string) (string, error) {
 	if port != connPort {
 		return "", fmt.Errorf("port is not %s", connPort)
 	}
+
+	// An IP literal is refused as a target, as packages/vmm/ghproxy does:
+	// the allowlist is a list of hostnames, so a literal would name an
+	// address nobody allowlisted, and a literal that happened to be
+	// 127.0.0.1 or a metadata service would put the helper's own network
+	// one CONNECT away. The name resolves outside the jail, and the dial
+	// guard below judges what it resolved to.
 	host = NormalizeHost(host)
 	if host == "" {
 		return "", errors.New("empty host")
+	}
+	if net.ParseIP(host) != nil {
+		return "", errors.New("target is not a hostname")
 	}
 
 	// The header block is consumed and kept only for the one value the
@@ -348,10 +446,16 @@ func readConnectRequest(conn net.Conn, connPort, token string) (string, error) {
 }
 
 // checkProxyAuth consumes the header block after the request line and
-// requires `Proxy-Authorization: Basic` carrying token as the password (the
-// username is ignored, as curl and Go send it). token is compared in constant
-// time. An empty token means the proxy is the unauthenticated test form and
-// the headers are only consumed.
+// requires `Proxy-Authorization: Basic` carrying token. Two spellings of
+// the credential are accepted, because both are what an HTTP client sends
+// for a proxy URL the helper could have written: the password, with any
+// username, which is what a client sends for `http://user:<token>@host`
+// (the form the helper injects, with the username `loom`), and the username
+// with an empty password, which is what the same client sends for the
+// passwordless form `http://<token>@host`. Either way the token is compared
+// in constant time, and a credential that is neither is refused: a wrong
+// token is never accepted under either spelling. An empty token means the
+// proxy is the unauthenticated test form and the headers are only consumed.
 //
 // The refusal reason is a constant sentence; it never quotes the header.
 func checkProxyAuth(br *bufio.Reader, token string) error {
@@ -360,7 +464,6 @@ func checkProxyAuth(br *bufio.Reader, token string) error {
 	}
 	const header = "proxy-authorization"
 	seen := false
-	want := base64.StdEncoding.EncodeToString([]byte("loom:" + token))
 	for {
 		line, err := br.ReadString('\n')
 		if err != nil {
@@ -381,10 +484,80 @@ func checkProxyAuth(br *bufio.Reader, token string) error {
 		if !ok || !strings.EqualFold(scheme, "Basic") {
 			continue
 		}
-		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(cred)), []byte(want)) == 1 {
+		if presentsToken(strings.TrimSpace(cred), token) {
 			seen = true
 		}
 	}
+}
+
+// presentsToken reports whether a base64 Basic credential carries token. A
+// credential that is not valid base64 or that has no colon is not one, and is
+// refused without being decoded further.
+func presentsToken(cred, token string) bool {
+	raw, err := base64.StdEncoding.DecodeString(cred)
+	if err != nil {
+		return false
+	}
+	user, pass, ok := strings.Cut(string(raw), ":")
+	if !ok {
+		return false
+	}
+
+	// The comparison runs over the same length either way, so a timing
+	// difference cannot say which spelling or how much of the token matched.
+	if subtle.ConstantTimeCompare([]byte(pass), []byte(token)) == 1 {
+		return true
+	}
+	return pass == "" && subtle.ConstantTimeCompare([]byte(user), []byte(token)) == 1
+}
+
+// guardedEgressDial is the dial the proxy uses to reach a CONNECT target: a
+// timeout, and a Control hook that refuses the address the target's name
+// resolved to when it is loopback, link-local unicast or multicast,
+// unspecified or multicast. Private ranges stay reachable, as they do in
+// packages/vmm/ghproxy, so an allowlisted GitHub Enterprise on an office
+// network is served. The refusal never quotes the address: the helper's
+// stderr is not a place to publish what the host's network looks like.
+func guardedEgressDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := net.Dialer{Timeout: EgressDialTimeout, Control: refuseLocalTarget}
+	return dialer.DialContext(ctx, network, addr)
+}
+
+// dialCause reduces a dial error to the reason underneath it. A net.OpError
+// carries the network operation and the resolved address around its cause;
+// the cause is kept, and with it the operation's own sentence when that is
+// all there is. The address never reaches the helper's log.
+func dialCause(err error) error {
+	var op *net.OpError
+	if errors.As(err, &op) {
+		// An OpError with no cause names only its operation; keep the whole
+		// error then, since it says "connection refused" and nothing else.
+		if op.Err != nil {
+			return op.Err
+		}
+	}
+	return err
+}
+
+// errEgressLocalTarget is what the dial guard returns for an address it
+// refuses. It names the class of address and not the address.
+var errEgressLocalTarget = errors.New("egress proxy: refusing to connect to a " +
+	"loopback, link-local, unspecified or multicast address")
+
+// refuseLocalTarget is the net.Dialer Control that judges the address a
+// target name resolved to. It runs after resolution and before the connect,
+// so it is the only place that sees what would actually be dialled.
+func refuseLocalTarget(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return errEgressLocalTarget
+	}
+	return nil
 }
 
 // skipHeaders consumes the header block after the request line, up to the

@@ -79,6 +79,9 @@ func startEgressListener(rules EgressRules, token string) (*EgressSidecar, error
 	s.close = func() {
 		_ = ln.Close()
 		_ = os.RemoveAll(dir)
+		// The tunnels already carried through the socket outlive the
+		// listener, so the proxy is closed after it.
+		_ = s.proxy.Close()
 	}
 	go func() {
 		_ = s.proxy.Serve(ln)
@@ -127,6 +130,14 @@ func (s *EgressSidecar) RelayArgs() []string {
 		EgressRelayListen, "127.0.0.1:" + s.port,
 		EgressRelayConnect, s.jailSocketPath(),
 	}
+}
+
+// listenerAddr is how the sidecar's own listener is reached: the AF_UNIX
+// socket in its private directory, which the jail sees through the socket
+// mount. Addr is the address the jailed payload is given instead, the
+// relay's.
+func (s *EgressSidecar) listenerAddr() (network, address string) {
+	return "unix", s.dir + "/" + egressSocketName
 }
 
 // startRelay forks the relay as a child of stage 2 and returns once it is

@@ -254,6 +254,9 @@ func Start(req Request, feat Features, selfExe string, sink OutputSink) (*Exec, 
 		argv = append(argv, stage2ProxyArgs...)
 		return append(append(argv, "--"), req.Argv...)
 	}
+	// The bwrap and Seatbelt branches build their own stage 2 argv after the
+	// proxy flags are known; this snapshot is the one the unsupported-platform
+	// branch execs, where proxy mode has already been refused.
 	stage2 := stage2Argv(false)
 
 	var argv []string
@@ -468,13 +471,19 @@ func Start(req Request, feat Features, selfExe string, sink OutputSink) (*Exec, 
 			}
 		}
 		plan := seatbeltPlanWithProxy(req.Policy, scratchDir, selfExe, egressProxyPort(egress))
-		if egress != nil {
-			// Stage 2 restates the helper's listener from inside the profile.
-			stage2ProxyArgs = []string{EgressAppliedFlag, egressProxyPort(egress)}
-		}
-		argv = plan.Args(stage2)
+		// Stage 2 restates the helper's listener from inside the profile.
+		stage2ProxyArgs = egressAppliedArgs(egress)
+		// The argv is built after the proxy flags are set, not from the
+		// snapshot taken before this switch: a snapshot built earlier carries
+		// no --egress-port, and stage 2 would then never learn the port and
+		// never report the proxy layer.
+		argv = plan.Args(stage2Argv(false))
 		seatbelt = plan.Enforcement(req.Policy.Network.Mode)
 	default:
+		// No jail on this platform runs stage 2 through a wrapper, so the
+		// payload's argv is stage 2's own. Proxy mode is refused above on
+		// every platform that reaches this branch, so there is no proxy
+		// flag that a snapshot could have missed.
 		argv = stage2
 	}
 
