@@ -38,7 +38,7 @@
 ////   7f606092038d72cd8c1ac37eb5d54d540f0246cb27961a8fcfd7dde67f0b02a7  packages/cap/src/cap/net.gleam
 ////   879573c475f75bb8c806cd8d3c9389b4bffd58e82f6b5cf1b618eeb46452d281  packages/cap/src/cap/notes.gleam
 ////   5527ef316f3ddba8392e86ef09b7a3dfd216629d22282e647b8e6e9cf56980e0  packages/cap/src/cap/peer.gleam
-////   69dfc617231cab3a73a9483dad0ce9e47663767a313df13ed4a71c23c2a62fbf  packages/cap/src/cap/proc.gleam
+////   a05900b7fa558840c0a0eb5da874d9e0a54bec2860c66c30434af656c51ed315  packages/cap/src/cap/proc.gleam
 ////   b4932c98e2a4096b15cb6556d06c86798ea8b5a61b2d8c412f0fd127cddc3d58  packages/cap/src/cap/report.gleam
 ////   0b9096b59362d1a9a1761bd1c6f2f5002d687413e798587b20480c43664b1090  packages/cap/src/cap/runtime.gleam
 ////   88124c165198bd5704b12a807f8c25515a723158b6ba4305ab3e1f84bc76c00c  packages/cap/src/cap/schedule.gleam
@@ -50,7 +50,7 @@
 ////   ea950e639b983ec34145565e194a51f32db158354b4399e9df0b1888d20c0205  packages/tools/dev/gen_prelude/interface.gleam
 ////   eefe3ffc20ce42f1645ccb4058927df05445301f4fb31aee2831c679c0385d37  packages/tools/dev/gen_prelude/wrap.gleam
 ////
-//// Body digest (every line after the marker): 568e59fcaed2760147c230cf5617d90b456626ee8f3d5605fe8626a33073db5b
+//// Body digest (every line after the marker): 7c6f3802ffd85cda7257e24ee899d2ed049d858e78d430ef65fb65840aa02537
 
 // --- generated body: the digests above cover every line below this one ---
 /// Every module of the capability prelude, in the order the
@@ -2468,6 +2468,10 @@ pub fn command(List(String)) -> Command
 ///
 pub fn error_text(ProcError) -> String
 /// Sets the working directory for the command.
+///
+/// Resolved against the strand's remembered working directory and checked
+/// under the same read policy as any other read. Under a host with no
+/// wrapped router it is refused as `unsupported_argument`.
 pub fn in_dir(Command, String) -> Command
 /// Runs the command and returns its output.
 ///
@@ -2522,11 +2526,25 @@ pub fn stdout(Command) -> Result(String, String)
 pub fn stdout_accepting(Command, List(Int)) -> Result(String, String)
 /// Adds one environment variable. The executor still drops anything the
 /// policy's `env_allow` does not permit.
+///
+/// Not serviced by the default router: a command carrying one is refused
+/// as `unsupported_argument`. The child's environment is the session's,
+/// and a program cannot add to it.
 pub fn with_env(Command, String, String) -> Command
 /// Supplies stdin for the command.
+///
+/// Not serviced by the default router: a command carrying it is refused
+/// as `unsupported_argument`. A cleared call's stdin is closed before the
+/// command starts, so a command that reads it sees EOF.
 pub fn with_stdin(Command, String) -> Command
 /// Sets a per-command timeout in milliseconds. The pooled wall deadline
-/// still bounds the whole execution.
+/// still bounds the whole execution, and a value above the session's own
+/// wall limit is clamped to it rather than widening it.
+///
+/// A session's `code_mode` router services this, by narrowing the
+/// command's wall limit. A host that runs the satellite's default router
+/// alone refuses a command carrying it as `unsupported_argument`, rather
+/// than running it without the timeout.
 pub fn with_timeout(Command, Int) -> Command
 ",
   ),

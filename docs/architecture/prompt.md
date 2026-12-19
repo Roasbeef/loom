@@ -582,6 +582,21 @@ outside the subset falls back to the source, so the hint only shapes what the
 model reaches for. It sits in `conduct` because it is about how an answer is
 written, not about any tool.
 
+## Tool guidance for code mode
+
+`bash`'s description now names the failure mode its code-mode cue was missing: an unbounded recursive search over a large tree is what times out, a command that came back timed out or truncated belongs in `code_mode` rather than being retried narrower, and filtering or counting across files belongs in `cap/search`, which bounds the walk and reports truncation. `grep`'s says its walk is unbounded and to use `code_mode`'s `cap/search` instead when the matches need shaping. `fs_read` says the in-process read tools are confined to the workspace and a path outside it belongs in `code_mode`, which runs under the sandbox policy and can be widened with approval.
+
+`code_mode`'s compile failure now also carries one line per capability function a shape diagnostic names (`Incorrect arity`, `Unexpected labelled argument`), giving its signature as the generated surface renders it — the same lookup `codemode_pointer.suggestions` already did for an unknown value.
+
+## Timeouts and parallel calls
+
+`loom-default-19` adds two sentences to the code-mode paragraph. A shell command
+that came back timed out or output-truncated moves into `code_mode` the same way
+a failed program does, rather than being retried narrower in the shell. And two
+direct calls in parallel are not a batch: they share no compile, no deadline and
+no per-probe failure isolation, which is what the batching paragraph is asking
+for. Running sessions keep the prompt they pinned.
+
 ## Asking with options
 
 `loom-default-18` adds one sentence to the `conduct` paragraph that already

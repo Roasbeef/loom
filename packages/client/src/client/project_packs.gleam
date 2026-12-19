@@ -26,7 +26,7 @@ pub fn router() -> String {
   default.source
   |> with_section("delegation", router_text)
   |> without_ask_sentence
-  |> string.replace("%% version loom-default-18", "%% version loom-router-18")
+  |> string.replace("%% version loom-default-19", "%% version loom-router-19")
 }
 
 /// The worker's pack.
@@ -40,7 +40,7 @@ pub fn worker() -> String {
   default.source
   |> with_section("delegation", worker_text)
   |> without_ask_sentence
-  |> string.replace("%% version loom-default-18", "%% version loom-worker-18")
+  |> string.replace("%% version loom-default-19", "%% version loom-worker-19")
 }
 
 const router_text =

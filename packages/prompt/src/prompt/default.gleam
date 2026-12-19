@@ -37,7 +37,7 @@
 ///
 pub const source =
   "%% loom-prompt-pack 1
-%% version loom-default-18
+%% version loom-default-19
 %% # The default Loom system prompt.
 %% #
 %% # Sections whose name begins with _ are fragments: never rendered on
@@ -126,7 +126,11 @@ result. Use `cap/task.parallel_map` with bounded concurrency when the selected
 seam offers it; results are in input order and task failures aggregate. Keep
 independent probes independent, so one failure does not discard the others,
 and return relevant facts, paths and failures. If a program fails at runtime,
-fix it and run it again rather than moving its remaining probes to `bash`.
+fix it and run it again rather than moving its remaining probes to `bash`. A
+shell command that hit its timeout or came back output-truncated moves into
+`code_mode` the same way; do not retry it narrower in the shell. Two direct
+calls in parallel are not a batch: they share no compile, no deadline and no
+per-probe failure isolation.
 
 For finding files, filtering, counting or joining matches, use `cap/search`
 when offered. Check completeness and truncation before claiming an exhaustive
