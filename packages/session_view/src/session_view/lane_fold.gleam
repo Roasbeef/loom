@@ -1694,10 +1694,19 @@ fn apply_request_refused(
     // the forget, the same read is owed to them: `Relisting` makes its reply
     // print the rows the daemon holds now, so a row number typed against the
     // listing they saw is never resolved against one they have not seen.
+    // Only a conflict means the list moved under the forget: that read is
+    // owed again, and to the operator when they typed the forget. Any other
+    // refusal is the daemon's answer to what they typed, printed below, and
+    // the ask is spent so no later board prints as this command's reply.
     "permission_forget" ->
-      shared
-      |> shared_set.remembered_refresh(worktree_view.Requested)
-      |> owed_relisting
+      // The daemon's `conflict` is the one code that means the sequence moved.
+      case code == "conflict" {
+        True ->
+          shared
+          |> shared_set.remembered_refresh(worktree_view.Requested)
+          |> owed_relisting
+        False -> shared_set.remembered_ask(shared, session_model.Unasked)
+      }
     "live_jobs" ->
       case shared.jobs_request == Some(request_id) {
         True ->
@@ -1850,6 +1859,12 @@ pub fn apply_replay_change(
         models: [],
         skills: [],
         current_model: "loading…",
+        // Another session's listing is not one the operator read here, and
+        // the read this session owed cannot answer a row typed against it.
+        remembered: None,
+        remembered_listed: None,
+        remembered_refresh: worktree_view.Settled,
+        remembered_ask: session_model.Unasked,
         active_strand: case same_session {
           True -> shared.active_strand
           False -> "main"

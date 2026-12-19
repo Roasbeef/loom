@@ -2129,6 +2129,12 @@ fn parse_profile(
   use ceiling <- result.try(profile_ceiling(place, fields))
   use tools <- result.try(profile_tools(place, fields))
 
+  // A tool the profile both holds and deactivates is a contradiction the
+  // session could not open cleanly: the ceiling seeds the strand with a tool
+  // the sandbox then refuses. The file is a trust decision, so it is refused
+  // here, naming both keys and the tool.
+  use Nil <- result.try(disjoint_tools(place, tools, sandbox))
+
   // Parse role assignments declared under the profile's roles table.
   use entries <- result.try(case dict.get(fields, "roles") {
     Ok(tom.Table(entries)) | Ok(tom.InlineTable(entries)) ->
@@ -2295,10 +2301,11 @@ fn profile_ceiling(
 }
 
 /// The profile's optional `tools` array: the ceiling on the session's active
-/// tools. A name must be non-empty and free of whitespace, the same shape the
-/// comma list `LOOM_DISABLE_TOOLS` reads, and each may appear once. Whether
-/// the host builds a tool of that name is asked at session open, against the
-/// registry, because the catalogue is parsed before anything is registered.
+/// tools. A name must be non-empty and free of whitespace and control
+/// characters, the same shape the comma list `LOOM_DISABLE_TOOLS` reads, and
+/// each may appear once. Whether the host builds a tool of that name is asked
+/// at session open, against the registry, because the catalogue is parsed
+/// before anything is registered.
 fn profile_tools(
   profile: String,
   fields: Dict(String, tom.Toml),
@@ -2313,6 +2320,30 @@ fn profile_tools(
       name_array(place, fields, "tools")
       |> result.try(unique_names(_, place))
     Ok(_) -> Error(place <> " must be an array of tool names")
+  }
+}
+
+/// Refuses a profile whose `tools` ceiling names a tool its own `sandbox`
+/// disabled. A profile with either key absent has nothing to contradict.
+fn disjoint_tools(
+  profile: String,
+  tools: Option(List(String)),
+  sandbox: Option(ProfileSandbox),
+) -> Result(Nil, String) {
+  case tools, sandbox {
+    Some(tools), Some(ProfileSandbox(disabled:, ..)) ->
+      case list.find(disabled, fn(name) { list.contains(tools, name) }) {
+        Ok(name) ->
+          Error(
+            profile
+            <> " names \""
+            <> name
+            <> "\" in both .tools and .sandbox.disabled: a deactivated tool"
+            <> " cannot be one the profile holds active",
+          )
+        Error(Nil) -> Ok(Nil)
+      }
+    _, _ -> Ok(Nil)
   }
 }
 
@@ -2350,9 +2381,18 @@ fn disabled_names(
   Ok(option.unwrap(named, []))
 }
 
-/// An array of tool names under `key`, each non-empty and free of whitespace.
-/// `label` is the key's full name, for the messages, because a name with a
-/// space in it is a typo an operator needs to find.
+// Whether a name holds an ASCII whitespace or control character, or a
+// space anywhere: the characters a tool name is an identifier without.
+fn control_inside(name: String) -> Bool {
+  list.any(string.to_utf_codepoints(name), fn(point) {
+    let code = string.utf_codepoint_to_int(point)
+    code == 0x20 || code < 0x21 || code == 0x7f
+  })
+}
+
+/// An array of tool names under `key`, each non-empty and free of whitespace
+/// and control characters. `label` is the key's full name, for the messages,
+/// because a name with a space in it is a typo an operator needs to find.
 fn name_array(
   label: String,
   fields: Dict(String, tom.Toml),
@@ -2368,10 +2408,12 @@ fn name_array(
   })
 
   list.try_map(items, fn(item) {
-    // Only a non-empty string free of whitespace is a tool name.
+    // Only a non-empty string free of ASCII whitespace and control
+    // characters is a tool name. `trim` strips the ends only, so a tab or a
+    // newline inside a name is asked of every character.
     case item {
       tom.String(name) if name != "" ->
-        case string.trim(name) == name && !string.contains(name, " ") {
+        case string.trim(name) == name && !control_inside(name) {
           True -> Ok(name)
           False ->
             Error(

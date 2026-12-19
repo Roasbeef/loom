@@ -336,7 +336,7 @@ disabled = [\"ask\"]
 mounts = [{ path = \"/fixture-read-only\", access = \"ro\" }]
 
 [profiles.narrow]
-tools = [\"grep\", \"bash\"]
+tools = [\"grep\", \"fs_read\"]
 
 [profiles.narrow.sandbox]
 read_scope = \"workspace\"
@@ -407,9 +407,31 @@ pub fn a_session_without_a_profile_sandbox_is_assembled_unchanged_test() {
 
 pub fn a_profile_carries_its_tool_ceiling_and_approval_ceiling_test() {
   let assert Ok(#(opened, _)) = resolve_under_profile(profile_limits, [])
-  assert opened.tool_ceiling == Some(["grep", "bash"])
+  assert opened.tool_ceiling == Some(["grep", "fs_read"])
   let assert Some(#("narrow", ceiling)) = opened.approval_ceiling
   assert ceiling.env == ["HOME"]
+}
+
+// A tool the profile both holds and deactivates is refused with the file:
+// the session could not open holding a tool its own sandbox refuses. The
+// refusal names the profile, the tool and both keys.
+pub fn a_profile_cannot_hold_a_tool_it_deactivates_test() {
+  let contradictory =
+    models
+    <> string.replace(
+      profile_limits,
+      "tools = [\"grep\", \"fs_read\"]",
+      "tools = [\"grep\", \"bash\"]",
+    )
+  let #(record, selected, state) = fixture(contradictory)
+  let named = catalogue.Registration(..record, profile: Some("narrow"))
+
+  let assert Error(reason) = resolve(named, selected, state)
+    as "a profile holding a tool it deactivates does not open"
+  assert string.contains(reason, "profiles.narrow")
+  assert string.contains(reason, "\"bash\"")
+  assert string.contains(reason, ".tools")
+  assert string.contains(reason, ".sandbox.disabled")
 }
 
 // A profile sandbox that leaves `read_scope` out inherits the scope the file

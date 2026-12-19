@@ -243,6 +243,11 @@ pub type Shared(socket, recorder, source, replay_source) {
     /// (protocol-change/073), as the daemon last listed it. `None` is "not
     /// read", never "nothing remembered".
     remembered: Option(remembered.Board),
+    /// The board the last `/permissions` listing printed, the one a typed
+    /// `forget <row>` names a row of. A page's own silent read replaces
+    /// `remembered` and never this, so a row number is resolved against the
+    /// rows the operator saw, at that board's sequence.
+    remembered_listed: Option(remembered.Board),
     /// One remembered-permissions read waiting for a free command lane.
     remembered_refresh: worktree_view.Refresh,
     /// What the operator typed about the remembered permissions and this

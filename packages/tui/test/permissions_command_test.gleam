@@ -100,12 +100,13 @@ fn listed(model: tui_model.Model) -> tui_model.Model {
         #("actions", json.Array([])),
       ]),
     )
+  // The board is the reply to the operator\'s own listing, so it is the one a
+  // typed row number names.
   tui_model.Model(
     ..model,
-    shared: event_fold.apply_event(
-      model.shared,
-      protocol.PermissionsSnapshot(board),
-    ),
+    shared: model.shared
+      |> shared_set.remembered_ask(session_model.Listing)
+      |> event_fold.apply_event(protocol.PermissionsSnapshot(board)),
   )
 }
 

@@ -22,6 +22,7 @@ import gleam/string
 import session_view/command
 import session_view/commands
 import session_view/connection_event
+import session_view/event_fold
 import session_view/inbox
 import session_view/lane_fold
 import session_view/model.{type Shared, Shared} as session_model
@@ -642,6 +643,146 @@ pub fn a_refused_forget_is_shown_and_the_list_is_printed_again_test() {
       "1. Network access · approved Al from a terminal on 2026-09-21",
     ]
   assert shown.remembered_ask == session_model.Unasked
+}
+
+// A page's own silent read replaces the board a page lists but never the
+// listing the operator saw. A row typed after such a read names a row of the
+// printed listing and echoes that board's sequence, not the newer one.
+pub fn a_silent_board_never_moves_the_listing_a_forget_names_test() {
+  let listed =
+    settled(answered(
+      act(ready(), command.PermissionsShow),
+      board_body([
+        path_grant("readable_root", "/repo", "Al"),
+        path_grant("writable_root", "/out", "Bo"),
+      ]),
+    ))
+  assert listed.remembered_listed != None
+
+  // The page asks on its own schedule, with no typed command outstanding,
+  // and its poll is answered with a different board: one row, at a
+  // sequence the listing never carried. Nothing is printed for it.
+  let polled =
+    listed
+    |> shared_set.remembered_refresh(worktree_view.Requested)
+    |> surfaces.service_remembered_read
+    |> answered(board_at(9, [network_grant("Cy")]))
+    |> settled
+  let assert Some(latest) = polled.remembered
+  assert latest.seq == Some(9)
+  assert words(polled)
+    == [
+      "2 remembered permissions",
+      "1. Read /repo · approved Al from a terminal on 2026-09-21",
+      "2. Write /out · approved Bo from a terminal on 2026-09-21",
+    ]
+
+  // The silent board replaced the board a page lists.
+  assert polled.remembered_listed != polled.remembered
+
+  assert polled.remembered_ask == session_model.Unasked
+
+  // Row 2 is the listing's second row, and the request echoes its sequence.
+  let forgotten = act(polled, command.PermissionsForget(row: 2))
+  let frame = written(forgotten)
+  assert string.contains(frame, "\"path\":\"/out\"")
+  assert string.contains(frame, "\"expected_seq\":7")
+}
+
+// A refusal that is not a conflict is the daemon's answer to the forget the
+// operator typed: it is shown, the ask is spent, and no fresh listing is owed
+// or announced as a list that moved.
+pub fn a_refused_forget_outside_a_conflict_is_only_shown_test() {
+  let listed =
+    settled(answered(
+      act(ready(), command.PermissionsShow),
+      board_body([path_grant("readable_root", "/repo", "Al")]),
+    ))
+  let sent = act(listed, command.PermissionsForget(row: 1))
+  let refused =
+    refused(sent, "forbidden", "this attachment may not forget")
+    |> settled
+  assert failures(refused) == ["forbidden: this attachment may not forget"]
+  assert refused.remembered_refresh == worktree_view.Settled
+  assert refused.remembered_ask == session_model.Unasked
+  assert words(refused)
+    == [
+      "1 remembered permission",
+      "1. Read /repo · approved Al from a terminal on 2026-09-21",
+      "forbidden: this attachment may not forget",
+    ]
+  assert !string.contains(string.join(words(refused), "\n"), "list has moved")
+
+  // Nothing is owed, so the shared step sends no read.
+  let _ = surfaces.service_remembered_read(refused)
+  assert written(refused) == ""
+}
+
+// With no channel the listing has nowhere to go. The operator is told, and
+// nothing is armed: a later board is not printed as this command's answer.
+pub fn a_listing_with_no_channel_is_not_armed_test() {
+  let unconnected = Shared(..attached(), channel: None)
+  let asked = act(unconnected, command.PermissionsShow)
+  assert written(asked) == ""
+  assert words(asked)
+    == [
+      "/permissions needs a connected session; connect to list what it remembers",
+    ]
+  assert asked.remembered_ask == session_model.Unasked
+
+  // A forget typed with no lane is refused here before anything is armed.
+  let listed =
+    shared_set.remembered_listed(
+      unconnected,
+      Some(remembered.Board(None, [readable("/repo")], [])),
+    )
+  let forgotten = act(listed, command.PermissionsForget(row: 1))
+  assert forgotten.remembered_ask == session_model.Unasked
+
+  // A host that is only previewing has no lane to refuse the forget, so the
+  // send itself finds no channel: the ask is not left armed for it.
+  let preview = Shared(..listed, channel: None, peer: session_model.Preview)
+  let unsent = act(preview, command.PermissionsForget(row: 1))
+  assert unsent.remembered_ask == session_model.Unasked
+  assert last_one(failures(unsent))
+    == "/permissions forget needs a connected session; nothing was forgotten"
+}
+
+// Leaving a session drops its remembered boards: another session's rows are
+// not rows the operator saw, and the read this session owed is not owed there.
+pub fn leaving_a_session_forgets_its_remembered_boards_test() {
+  let listed =
+    settled(answered(
+      act(ready(), command.PermissionsShow),
+      board_body([path_grant("readable_root", "/repo", "Al")]),
+    ))
+  let pending = shared_set.remembered_refresh(listed, worktree_view.Requested)
+  let left = event_fold.leave_session(pending)
+  assert left.remembered == None
+  assert left.remembered_listed == None
+  assert left.remembered_refresh == worktree_view.Settled
+  assert left.remembered_ask == session_model.Unasked
+
+  // A forget typed afterwards has no row to name.
+  assert failures(act(left, command.PermissionsForget(row: 1)))
+    == [
+      "/permissions forget names a row of a /permissions listing; run /permissions first",
+    ]
+}
+
+// A board read at `seq` with these grants.
+fn board_at(seq: Int, grants: List(json.JsonValue)) -> json.JsonValue {
+  json.Object([
+    #("mode", json.String("permissions")),
+    #(
+      "board",
+      json.Object([
+        #("seq", json.Int(seq)),
+        #("grants", json.Array(grants)),
+        #("actions", json.Array([])),
+      ]),
+    ),
+  ])
 }
 
 // An observer's terminal may read, and the daemon refuses the operator's read

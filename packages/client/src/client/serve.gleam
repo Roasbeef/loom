@@ -779,8 +779,9 @@ pub type Settings {
     profile_sandbox: Option(catalog.ProfileSandbox),
     /// The most tools this session may hold active, from a profile's `tools`
     /// array, or `None` for no ceiling. `api.open` seeds the main strand with
-    /// exactly these tools, and the hub refuses an `active_tools` change that
-    /// names a tool above it.
+    /// exactly these tools, every open narrows the strands the session already
+    /// holds to them, and the hub refuses an `active_tools` change that names a
+    /// tool above it.
     tool_ceiling: Option(List(String)),
     /// The grants an approval may carry, from `[profiles.<name>.
     /// approval_ceiling]`, with the profile's name for the refusal, or `None`
@@ -5114,6 +5115,24 @@ fn assemble_in(
     list.filter(tool.names(tool_registry), fn(name) { name != advise.name }),
   ))
 
+  // The same ceiling is put to every strand the session already holds, at
+  // every open. The seed below is written once, when a strand is first created,
+  // and a strand's stored list is what every request reads, so a session
+  // reopened under a narrower profile (a `/profile` switch restarts and
+  // reopens it) would otherwise keep the tools the profile now excludes. The
+  // narrowed lists are written back before the runtime opens, and the hub's
+  // own ceiling bounds any later change.
+  use _ <- result.try(case settings.tool_ceiling {
+    Some(ceiling) ->
+      session.clamp_strand_tools(opened, ceiling, advise.name)
+      |> result.map_error(fn(error) {
+        "the profile's tools ceiling could not be applied to the session's"
+        <> " strands: "
+        <> string.inspect(error)
+      })
+    None -> Ok([])
+  })
+
   // Naming the registered tools here is what lets a release smoke assert
   // on registration rather than on a proxy for it: which tools this
   // server actually offers is decided by the planes above rather than by
@@ -5195,14 +5214,18 @@ fn assemble_in(
       // the one-way channel: the advisor may reach the primary, and the
       // primary cannot answer back.
       // A profile's tool ceiling seeds the main strand with exactly the tools
-      // it names, less `advise`, which the advisor alone holds. The seed is
-      // written once, when the strand is first created (`session.ensure_strand`),
-      // so a session reopened with a wider profile keeps the active set its
-      // operator left it with, and the hub's ceiling is what bounds a later
-      // change. Only the main strand is seeded here; a subagent inherits its
-      // parent's active set, so it starts inside the ceiling too.
+      // it names, less `advise`, which the advisor alone holds, in sorted
+      // order. The seed is written once, when the strand is first created
+      // (`session.ensure_strand`), so a session reopened with a wider profile
+      // keeps the active set its operator left it with, and the hub's ceiling
+      // is what bounds a later change. A narrower profile narrows the stored
+      // lists at open (`session.clamp_strand_tools`, above). Only the main
+      // strand is seeded here; a subagent inherits its parent's active set, so
+      // it starts inside the ceiling too.
       active_tool_names: case settings.tool_ceiling {
-        Some(ceiling) -> list.filter(ceiling, fn(name) { name != advise.name })
+        Some(ceiling) ->
+          list.filter(ceiling, fn(name) { name != advise.name })
+          |> list.sort(string.compare)
         None ->
           list.filter(tool.names(tool_registry), fn(name) {
             name != advise.name
@@ -5850,10 +5873,11 @@ fn assemble_in(
       supervision.worker(fn() {
         hub.start(
           hub.default_options(hub_session_id, runtime)
-            |> hub.with_directories(directories.admin_over(
+            |> hub.with_directories(directories.admin_over_within(
               opened,
               fn() { Ok(directory_facts) },
               resolve_directory,
+              directory_admission(profile_approvals),
             ))
             |> hub.with_bus(event_bus)
             |> with_summary_demand(summary_route, summary_name)
@@ -7397,6 +7421,52 @@ pub fn with_profile_limits(
         hub.ApprovalCeiling(profile:, ceiling: limit),
       )
     None -> bounded
+  }
+}
+
+/// The ceiling an operator's `/add-dir` is held to: the session's profile
+/// approval ceiling, judged on the canonical directory the addition would
+/// record, as a grant for it. A profile with no ceiling admits every
+/// addition; with one, an addition outside it is refused naming the profile,
+/// and the stored additions are not touched.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // serve.directory_admission(None)("/srv/lib", "read") == Ok(Nil)
+/// ```
+pub fn directory_admission(
+  ceiling: Option(#(String, approval_ceiling.Ceiling)),
+) -> fn(String, String) -> Result(Nil, String) {
+  // A session with no ceiling admits every addition; one with a ceiling is
+  // asked per addition.
+  case ceiling {
+    None -> fn(_path, _mode) { Ok(Nil) }
+
+    // A readable root is also admitted under a writable one, as `admits` reads
+    // the table, so a write addition needs a writable root and a read addition
+    // either.
+    Some(#(profile, limit)) -> fn(path, mode) {
+      // The addition is the grant it would amount to, judged as a ceiling
+      // judges one.
+      let grant = case mode {
+        "write" -> policy.GrantWritableRoot(path)
+        _ -> policy.GrantReadableRoot(path)
+      }
+
+      // The path is the resolver's canonical answer, so it is judged as it
+      // is recorded.
+      case approval_ceiling.admits(limit, grant) {
+        True -> Ok(Nil)
+        False ->
+          Error(
+            "outside the approval ceiling of profile \""
+            <> profile
+            <> "\": /add-dir may add only a directory that table admits, and"
+            <> " the session's directories are unchanged",
+          )
+      }
+    }
   }
 }
 

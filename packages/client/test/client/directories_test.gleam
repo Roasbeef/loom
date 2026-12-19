@@ -297,6 +297,50 @@ pub fn the_door_over_a_resolver_commits_the_resolvers_answer_test() {
   assert api.close(harness.runtime) == Ok(Nil)
 }
 
+// A ceiling on the door is asked with the resolver's canonical path and the
+// access mode before anything is committed. Its refusal is the operator's
+// answer, and the session's stored additions are not touched; an addition
+// it admits is committed as the resolver named it.
+pub fn the_door_within_a_ceiling_refuses_what_the_ceiling_refuses_test() {
+  let id = ids.mint_session(ids.generator(clock.fixed(1000), 646)).0
+  let harness = gateway_test.reserved_fixture(id)
+  let facts = api.fact_handle(harness.runtime)
+  let canonical = "/the/workspaces/canonical/lib"
+  let admin =
+    directories.admin_over_within(
+      harness.runtime.session,
+      fn() { Ok(facts) },
+      fn(_requested, _mode) { Ok(canonical) },
+      fn(_path, mode) {
+        case mode {
+          "read" -> Ok(Nil)
+          _ -> Error("outside the approval ceiling of profile \"narrow\"")
+        }
+      },
+    )
+  let addition = fn(access) {
+    json.Object([
+      #("path", json.String("lib")),
+      #("access", json.String(access)),
+    ])
+  }
+
+  assert admin.add(addition("write"), None)
+    == Error("outside the approval ceiling of profile \"narrow\"")
+  assert directories.read(harness.runtime.session)
+    == Ok(directory_access.none())
+
+  let assert Ok(added) = admin.add(addition("read"), None)
+  assert added
+    == json.Array([
+      json.Object([
+        #("path", json.String(canonical)),
+        #("access", json.String("read")),
+      ]),
+    ])
+  assert api.close(harness.runtime) == Ok(Nil)
+}
+
 /// A refusal from the workspace's machine is the operator's answer, word for
 /// word, and the session's facts are not touched.
 pub fn the_door_over_a_resolver_passes_its_refusal_through_untouched_test() {

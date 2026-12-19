@@ -35,7 +35,7 @@
 ////
 //// ## Flow
 ////
-//// `from_table` → `admits` → `admitted` → `admits_all`
+//// `from_table` → `admits` → `admitted` → `admits_all` → `uncanonical_path`
 ////
 //// 1. `from_table` reads the `[spawners.<name>.approval_ceiling]` table and
 ////    refuses anything it does not understand, naming the key.
@@ -44,6 +44,8 @@
 ////    ceiling bounds it.
 //// 3. `admitted` keeps the grants of a list that the ceiling admits, and
 ////    `admits_all` says whether that is all of them.
+//// 4. `uncanonical_path` is the path test every ceiling door makes before it
+////    asks `admits`, so a symlink under a root is never admitted as the root.
 
 import broker/policy.{type Grant, type LimitField}
 import client/host_glob
@@ -53,6 +55,7 @@ import gleam/list
 import gleam/result
 import gleam/string
 import tom
+import tools/fs
 
 /// What the ceiling allows of the network.
 pub type NetworkCeiling {
@@ -126,9 +129,10 @@ pub fn nothing() -> Ceiling {
 /// `/srv/work` admits `/srv/work/a` and not `/srv/workshop`. A path with a `..`
 /// segment is never admitted: the ceiling compares text, and a `..` would let the
 /// text say one place while the path is another. The text is not the whole test:
-/// a symlink under a root leads somewhere else, so the box's door for a decision
-/// (`client/remote_decision`) also requires each path to be its own canonical path
-/// before it asks the ceiling. Reading is implied by writing,
+/// a symlink under a root leads somewhere else, so every door that judges a
+/// decision against a ceiling, the box's (`client/remote_decision`) and the
+/// profile's (`client/gateway`), first asks `uncanonical_path` and refuses a
+/// grant whose path is not its own canonical path. Reading is implied by writing,
 /// so a readable root is also admitted under a writable root.
 ///
 /// ## Examples
@@ -152,6 +156,58 @@ pub fn admits(ceiling: Ceiling, grant: Grant) -> Bool {
         Error(Nil) -> False
       }
     policy.GrantScratch(scratch:) -> admits_scratch(ceiling.scratch, scratch)
+  }
+}
+
+/// The first path of a list of grants that is not its own canonical path on this
+/// machine, or nothing when every path is.
+///
+/// The ceiling compares text, and a path under a root can be a symlink whose
+/// target is outside it, so a grant that is not canonical is not judged inside
+/// the ceiling: this is the rule `permissions.revalidate` applies to a
+/// remembered grant. A path is canonical when resolving it on this machine
+/// gives the same path, and a path that cannot be resolved is not canonical. A
+/// grant that names no path is never the one refused here.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // approval_ceiling.uncanonical_path([policy.GrantEnv("HOME")]) == Ok(Nil)
+/// ```
+pub fn uncanonical_path(grants: List(Grant)) -> Result(Nil, String) {
+  let filesystem = fs.real_filesystem()
+
+  // One path outside its own name refuses the list; a grant with no path
+  // answers nothing.
+  case list.find_map(grants, path_of) {
+    Error(Nil) -> Ok(Nil)
+    Ok(#(kind, path)) ->
+      case fs.resolve_real(filesystem, "/", path) == Ok(path) {
+        True -> Ok(Nil)
+        False ->
+          Error(
+            kind
+            <> " \""
+            <> path
+            <> "\" is a symlink or an unanchored path, and is not inside any"
+            <> " approval ceiling; the request stays pending",
+          )
+      }
+  }
+}
+
+/// The path a grant names, with the word for it in a refusal, or `Error`
+/// for a grant that names no path.
+fn path_of(grant: Grant) -> Result(#(String, String), Nil) {
+  case grant {
+    policy.GrantWritableRoot(path:) -> Ok(#("writable root", path))
+    policy.GrantReadableRoot(path:) -> Ok(#("readable root", path))
+    policy.GrantScratch(policy.ScratchPath(path:)) ->
+      Ok(#("scratch path", path))
+    policy.GrantNetwork(_)
+    | policy.GrantEnv(_)
+    | policy.GrantLimit(..)
+    | policy.GrantScratch(policy.ScratchTmpfs) -> Error(Nil)
   }
 }
 

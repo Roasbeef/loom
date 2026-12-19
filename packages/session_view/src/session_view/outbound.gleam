@@ -100,8 +100,10 @@ pub fn send_via(
 
     // No lane means nowhere to write. An attached peer always has its lane,
     // so this is the preview, a replay, or a launch that has not adopted a
-    // session yet, and none of them may pretend to have sent anything.
-    None -> shared
+    // session yet, and none of them may pretend to have sent anything. The
+    // remembered-permissions ask is part of what was sent, so it is not left
+    // armed for a reply that cannot come.
+    None -> shared_set.remembered_ask(shared, session_model.Unasked)
   }
 }
 
@@ -154,9 +156,12 @@ pub fn apply_submission(
           |> shared_set.submitting(None)
       }
 
-      // The frame never reached the wire, so no entry answers it.
+      // The frame never reached the wire, so no entry answers it. A
+      // remembered-permissions read or forget is likewise no longer owed an
+      // answer, and no later board prints as its reply.
       let discarded = discard_own_turn(shared)
       discarded
+      |> shared_set.remembered_ask(session_model.Unasked)
       |> shared_set.queue_request(queue_request.new())
       |> shared_set.queue_notices(
         list.append(discarded.queue_notices, [

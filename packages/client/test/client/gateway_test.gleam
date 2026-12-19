@@ -10015,6 +10015,87 @@ pub fn approve_above_the_profile_ceiling_is_refused_and_stays_pending_test() {
   assert stored(harness, "esc-1").status == durable.Approved
 }
 
+// A path under a listed root can be a symlink whose target is outside it.
+// The ceiling compares text, so the approval door asks the filesystem first:
+// a grant whose path is not its own canonical path is refused naming the path,
+// and the record stays pending. A real directory under the root is approved.
+pub fn approve_through_a_symlink_under_the_profile_ceiling_is_refused_test() {
+  let assert Ok(here) = simplifile.current_directory()
+  let root = here <> "/build/ceiling-symlink-test"
+  let _stale = simplifile.delete(root)
+  let work = root <> "/work"
+  let elsewhere = root <> "/elsewhere"
+  let assert Ok(Nil) = simplifile.create_directory_all(work)
+  let assert Ok(Nil) = simplifile.create_directory_all(elsewhere)
+  let assert Ok(Nil) =
+    simplifile.create_symlink(to: elsewhere, from: work <> "/link")
+    as "a link under the root points outside it"
+  let assert Ok(Nil) = simplifile.create_directory_all(work <> "/sub")
+
+  let ceiling =
+    approval_ceiling.Ceiling(..approval_ceiling.nothing(), writable_roots: [
+      work,
+    ])
+  let harness =
+    start_harness_adjusted(
+      None,
+      None,
+      None,
+      None,
+      SettlingProvider,
+      None,
+      None,
+      gateway.with_approval_ceiling(
+        _,
+        gateway.ApprovalCeiling(profile: "narrow", ceiling: ceiling),
+      ),
+    )
+  subscribe(harness)
+  let action =
+    durable.Action(tool: "bash", digest: "d-1", preview: "{\"c\":\"go\"}")
+  let wanted = [
+    policy.GrantWritableRoot(work <> "/link"),
+    policy.GrantWritableRoot(work <> "/sub"),
+  ]
+  claim(harness, "esc-1", scope_on("main", op_id(84)), action, wanted)
+
+  // The shown record admits the real directory by its text and the link by
+  // its text as well: the filesystem is asked only of an approval.
+  assert next_escalation(harness).admitted == Some(wanted)
+
+  send(
+    harness,
+    73,
+    protocol.Approve(
+      escalation_id: "esc-1",
+      grants: [policy.GrantWritableRoot(work <> "/link")],
+      action: "d-1",
+      expected_seq: 0,
+    ),
+  )
+  let envelope = next(harness)
+  assert envelope.reply_to == Some(73)
+  let assert protocol.ErrorEvent(code: "bad_request", message:, ..) =
+    envelope.event
+  assert string.contains(message, work <> "/link")
+  assert string.contains(message, "symlink")
+  assert stored(harness, "esc-1").status == durable.Pending
+
+  send(
+    harness,
+    74,
+    protocol.Approve(
+      escalation_id: "esc-1",
+      grants: [policy.GrantWritableRoot(work <> "/sub")],
+      action: "d-1",
+      expected_seq: 0,
+    ),
+  )
+  let _committed = next(harness)
+  assert stored(harness, "esc-1").status == durable.Approved
+  let assert Ok(Nil) = simplifile.delete(root)
+}
+
 /// One grant the ceiling can admit: an environment variable by name.
 fn home() -> Grant {
   policy.GrantEnv("HOME")

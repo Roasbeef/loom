@@ -645,7 +645,21 @@ profile's tool ceiling names a tool this host did not register, the open is
 refused (`serve.check_tool_ceiling`). `serve.with_profile_limits` hands both
 ceilings to the hub: `gateway.with_tool_ceiling`, and
 `gateway.with_approval_ceiling`, which bounds what an attached operator may
-approve and sets `admitted` on the records it shows. The profile's sandbox
+approve and sets `admitted` on the pending records it sends on the wire.
+`admitted` is read by a page deciding a request filed from another
+orchestrator (`session_view/approval.decode_remote`); a local review is drawn
+from the stored record and does not read it, and the approval door is what
+keeps a local approval inside the ceiling. Every ceiling door asks
+`approval_ceiling.uncanonical_path` before the text comparison, so a symlink
+under a listed root is refused, and a spawner's decision (`remote_decision`,
+through the `also_within` argument) must be inside both ceilings. Every open
+narrows the strands the session already holds to the profile's tools
+(`session.clamp_strand_tools`, from `assemble_in`). `/add-dir` is held to
+the approval ceiling through `directories.admin_over_within`, gated by
+`serve.directory_admission` on the canonical path. The parser refuses a tool
+name holding ASCII whitespace or a control character, and a profile whose
+`tools` names a tool its own `sandbox.disabled` deactivates (`disjoint_tools`).
+The profile's sandbox
 reaches a session composed on this machine only: `executor_plane` reads the
 file-level tables for a session placed on a registered executor.
 This is reuse within one load, not a cache. Domain admission still validates

@@ -357,6 +357,28 @@ pub fn admin_over(
   facts: fn() -> Result(api.FactHandle, Nil),
   resolve: fn(String, String) -> Result(String, String),
 ) -> Admin {
+  admin_over_within(opened, facts, resolve, fn(_path, _mode) { Ok(Nil) })
+}
+
+/// Builds the operator door over a resolver and a ceiling. `admit` is asked
+/// with the canonical path the resolver answered and the access mode, before
+/// anything is committed; its refusal is the operator's answer and the stored
+/// additions are not touched. A session whose profile has an approval ceiling
+/// passes the test of that ceiling, so `/add-dir` cannot add a directory an
+/// approval under the profile could not have granted.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // directories.admin_over_within(opened, fn() { Ok(facts) }, resolve, fn(path, _mode) { Ok(Nil) })
+/// ```
+@internal
+pub fn admin_over_within(
+  opened: session.Session,
+  facts: fn() -> Result(api.FactHandle, Nil),
+  resolve: fn(String, String) -> Result(String, String),
+  admit: fn(String, String) -> Result(Nil, String),
+) -> Admin {
   let store = opened.store
 
   Admin(
@@ -365,6 +387,7 @@ pub fn admin_over(
       use requested <- result.try(tool.required_string(value, "path"))
       use mode <- result.try(tool.required_string(value, "access"))
       use path <- result.try(resolve(requested, mode))
+      use Nil <- result.try(admit(path, mode))
       use live <- result.try(
         facts() |> result.map_error(fn(_) { "session is unavailable" }),
       )

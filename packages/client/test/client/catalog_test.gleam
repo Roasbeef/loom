@@ -2616,6 +2616,36 @@ pub fn tools_disabled_lists_the_built_ins_a_file_deactivates_test() {
     == Ok(catalog.default_tools())
 }
 
+// A tool name with an interior tab, newline or carriage return is not a
+// name: `trim` strips the ends only, and a registry answers to no name that
+// holds a control character.
+pub fn a_tool_name_holds_no_control_character_test() {
+  assert catalog.parse_tools(with_tools("disabled = [\"fs\\tedit\"]"))
+    == Error("[tools].disabled holds \"fs\tedit\", which is not a tool name")
+  assert catalog.parse_tools(with_tools("disabled = [\"fs\\nedit\"]"))
+    == Error("[tools].disabled holds \"fs\nedit\", which is not a tool name")
+  assert catalog.parse_tools(with_tools("disabled = [\"fs\\redit\"]"))
+    == Error("[tools].disabled holds \"fs\redit\", which is not a tool name")
+}
+
+// A profile that holds a tool its own sandbox deactivates is refused: the
+// session could not open holding a tool its own profile refuses.
+pub fn a_profile_cannot_hold_a_tool_it_deactivates_test() {
+  assert catalog.parse(with_profile(
+      "tools = [\"grep\", \"bash\"]\n[profiles.narrow.sandbox]\ndisabled = [\"bash\"]\n",
+    ))
+    == Error(
+      "profiles.narrow names \"bash\" in both .tools and .sandbox.disabled: a"
+      <> " deactivated tool cannot be one the profile holds active",
+    )
+
+  // The file's own deactivations are not the profile's: the sandbox table is
+  // what the contradiction is read from.
+  let assert Ok(parsed) = catalog.parse(with_profile("tools = [\"grep\"]\n"))
+  let assert Ok(profile) = catalog.chosen(parsed, "narrow")
+  assert profile.tools == Some(["grep"])
+}
+
 pub fn tools_disabled_refuses_what_it_cannot_read_test() {
   assert catalog.parse_tools(with_tools("disabled = \"bash\""))
     == Error("[tools].disabled must be an array of tool names")

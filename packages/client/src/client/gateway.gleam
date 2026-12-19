@@ -1094,6 +1094,12 @@ pub fn with_approval_ceiling(
 /// It does when the session has no ceiling, and an approval that carries
 /// nothing was already refused by the echo check.
 ///
+/// Every door that commits an approval under the profile ceiling asks here
+/// first: the operator's own `approve`, a spawner's decision about a child of
+/// this session, and the decision of the page that started this session. So a
+/// grant is inside both ceilings a delegate session may have, and a refusal from
+/// a spawner's page names this profile, which is the table the owner widens.
+///
 /// ## Examples
 ///
 /// ```gleam
@@ -1103,9 +1109,18 @@ fn within_approval_ceiling(
   ceiling: Option(ApprovalCeiling),
   approved: List(Grant),
 ) -> Result(Nil, String) {
+  // A session with no profile ceiling admits the approval; one with a ceiling
+  // asks the filesystem and then the table.
   case ceiling {
     None -> Ok(Nil)
-    Some(ApprovalCeiling(profile:, ceiling:)) ->
+    Some(ApprovalCeiling(profile:, ceiling:)) -> {
+      // A grant whose path is not its own canonical path is never inside the
+      // ceiling, whatever its text says: the ceiling compares text, and a
+      // symlink under a listed root can lead anywhere. The path is asked only
+      // under a ceiling, because without one no approval is held to a table of
+      // paths and an approval is what it always was.
+      use Nil <- result.try(approval_ceiling.uncanonical_path(approved))
+
       // Every grant must be admitted; one outside the ceiling refuses the answer.
       case approval_ceiling.admits_all(ceiling, approved) {
         True -> Ok(Nil)
@@ -1117,7 +1132,22 @@ fn within_approval_ceiling(
             <> " the request stays pending",
           )
       }
+    }
   }
+}
+
+/// The profile ceiling as the test the box's door holds an approval to, beside
+/// the spawner's. A session with no ceiling answers that everything is within.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // gateway.profile_ceiling_test(option.None)
+/// ```
+fn profile_ceiling_test(
+  ceiling: Option(ApprovalCeiling),
+) -> fn(List(Grant)) -> Result(Nil, String) {
+  fn(approved) { within_approval_ceiling(ceiling, approved) }
 }
 
 /// Supplies the host's code-mode discovery diagnostic for client display.
@@ -2536,6 +2566,7 @@ fn dispatch_message(state: State, message: Message) -> State {
           state.runtime,
           spawner,
           ceiling,
+          profile_ceiling_test(state.approval_ceiling),
           escalation_id,
           decision,
           expected_seq,
@@ -7036,8 +7067,14 @@ fn quote(name: String) -> String {
 
 /// The wire record of an escalation, with the grants the session's profile
 /// ceiling admits when it has one, and the plain record otherwise. Only a
-/// pending record carries a denial, so an answered record shows no admitted
-/// part.
+/// pending record carries a denial, so an answered record is shown as it
+/// stands.
+///
+/// `admitted` is information for a client that reads a record off the wire, a
+/// page deciding a child's request filed here. A local operator's terminal and
+/// web view draw the question from the stored record and never read this field,
+/// so they offer what was asked for; the approval door refuses a grant outside
+/// the ceiling before anything is committed.
 fn under_ceiling(
   record: runtime_escalation.Escalation,
   seq: Int,
@@ -7045,14 +7082,18 @@ fn under_ceiling(
 ) -> protocol.EscalationRecord {
   let shown = escalation_view.view(record, seq)
 
-  // Only a session with a ceiling, and a record that still carries a
-  // denial, has a part to admit; every other record is shown as it stands.
-  case ceiling, grants.decode_denial(record.denial) {
-    Some(ApprovalCeiling(ceiling: limit, ..)), Ok(decoded) ->
-      protocol.EscalationRecord(
-        ..shown,
-        admitted: Some(approval_ceiling.admitted(limit, decoded.wanted)),
-      )
+  // Only a session with a ceiling, and a record that is still pending, has a
+  // part to admit; every other record is shown as it stands.
+  case ceiling, record.status {
+    Some(ApprovalCeiling(ceiling: limit, ..)), runtime_escalation.Pending ->
+      case grants.decode_denial(record.denial) {
+        Ok(decoded) ->
+          protocol.EscalationRecord(
+            ..shown,
+            admitted: Some(approval_ceiling.admitted(limit, decoded.wanted)),
+          )
+        Error(_) -> shown
+      }
     _, _ -> shown
   }
 }
@@ -8242,7 +8283,7 @@ fn approve(
   let api.EscalationCell(record:, seq:) = cell
   use wanted <- or_refuse(wanted_diff(record), state, connection, id)
   use Nil <- or_refuse(
-    echo_matches(record, seq, wanted, echoed, action),
+    echo_matches(state.approval_ceiling, record, seq, wanted, echoed, action),
     state,
     connection,
     id,
@@ -8290,6 +8331,7 @@ fn pending_escalation_cell(
   )
   use <- bool.lazy_guard(when: cell.seq != expected_seq, return: fn() {
     Error(stale_approval(
+      state.approval_ceiling,
       cell.record,
       cell.seq,
       "the displayed question has changed",
@@ -8338,6 +8380,7 @@ fn wanted_diff(
 /// come to want *more* than was rendered still approves, for exactly
 /// the grants the human read and no others.
 fn echo_matches(
+  ceiling: Option(ApprovalCeiling),
   record: runtime_escalation.Escalation,
   seq: Int,
   wanted: List(Grant),
@@ -8348,6 +8391,7 @@ fn echo_matches(
     when: option.unwrap(record.action, "") != action,
     return: fn() {
       Error(stale_approval(
+        ceiling,
         record,
         seq,
         "the action this approval names is not the one the record now "
@@ -8361,6 +8405,7 @@ fn echo_matches(
     None -> Ok(Nil)
     Some(_grant) ->
       Error(stale_approval(
+        ceiling,
         record,
         seq,
         "the approved grants are not a subset of the denial's wanted diff",
@@ -8441,8 +8486,10 @@ fn refusal(code: String, message: String) -> WireEvent {
 
 /// A refusal that hands the record back, so the client re-renders the
 /// prompt from the answer to its own command instead of waiting for a
-/// pull to catch up.
+/// pull to catch up. A session with a profile ceiling hands back the record
+/// as it shows pending ones, with the grants the ceiling admits.
 fn stale_approval(
+  ceiling: Option(ApprovalCeiling),
   record: runtime_escalation.Escalation,
   seq: Int,
   message: String,
@@ -8451,22 +8498,23 @@ fn stale_approval(
     code: protocol.code_stale_approval,
     message:,
     details: Some(
-      protocol.stale_approval_details(escalation_view.view(record, seq)),
+      protocol.stale_approval_details(under_ceiling(record, seq, ceiling)),
     ),
   )
 }
 
-/// The same refusal after a lost compare-and-set, where the record in
-/// hand is by definition the stale one and the fresh copy has to be
-/// read again. A failed re-read leaves the client the code alone, which
-/// still says the answer had no effect.
+/// The same refusal after a lost compare-and-set, where the record in hand is
+/// by definition the stale one and the fresh copy has to be read again. A
+/// failed re-read leaves the client code alone, which still says the answer
+/// had no effect.
 fn moved_under_the_answer(state: State, escalation_id: String) -> WireEvent {
   let message =
     "the escalation record changed while this approval was being committed"
 
   // Evaluate control flow transition for moved under the answer.
   case api.escalation_cell(state.runtime, escalation_id) {
-    Ok(cell) -> stale_approval(cell.record, cell.seq, message)
+    Ok(cell) ->
+      stale_approval(state.approval_ceiling, cell.record, cell.seq, message)
     Error(_error) -> refusal(protocol.code_stale_approval, message)
   }
 }
@@ -8942,6 +8990,7 @@ fn decide_for_spawner(
           expected_seq,
           decided_by,
           now,
+          profile_ceiling_test(state.approval_ceiling),
         )
 
       // As for a relayed decision, the summary follows the records either way.

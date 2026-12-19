@@ -623,6 +623,12 @@ pub fn apply_event(
 /// Takes the board that answers a `permissions` read or a `permission_forget`,
 /// and writes the listing when the operator asked for it.
 ///
+/// Every reply replaces `remembered`, the board a page lists. Only a reply the
+/// operator asked for also replaces `remembered_listed`, because only that one
+/// prints rows: a typed `forget <row>` names a row of the listing the operator
+/// saw, so it is resolved against the last printed board and echoes that
+/// board's sequence, never one a page's silent poll brought in between.
+///
 /// The ask is spent by the reply, whatever it was: one typed command has one
 /// answer. A forget and the re-read after a refused one are both followed by
 /// the rows that remain, so the number an operator types next is a number this
@@ -631,7 +637,19 @@ fn receive_permissions(
   shared: Shared(socket, recorder, source, replay_source),
   board: remembered.Board,
 ) -> Shared(socket, recorder, source, replay_source) {
-  let kept = shared_set.remembered(shared, Some(board))
+  // Every reply is the board a page lists. A reply the operator asked for
+  // is also the listing they saw, and that is the board a row number names.
+  let latest = shared_set.remembered(shared, Some(board))
+
+  // A silent poll keeps the printed listing; a reply the operator asked for
+  // is the new listing.
+  let kept = case shared.remembered_ask {
+    session_model.Unasked -> latest
+    session_model.Listing
+    | session_model.Forgetting
+    | session_model.Relisting ->
+      shared_set.remembered_listed(latest, Some(board))
+  }
 
   // The lines that follow the heading are the rows, in either case.
   case shared.remembered_ask {
@@ -1760,6 +1778,7 @@ pub fn leave_session(
   |> shared_set.goal_awaiting(None)
   |> shared_set.goal_request(None)
   |> shared_set.goal_report(HoldGoalReport)
+  |> shared_set.remembered_reset
 }
 
 /// Moves the session state from one session and strand to another: parks

@@ -664,9 +664,7 @@ fn dispatch(
 
     // The listing is the operator's read, so its answer and its refusal are
     // written to the transcript; a page's own read of the same board is not.
-    command.PermissionsShow ->
-      shared_set.remembered_ask(cleared, session_model.Listing)
-      |> outbound.send_frame(protocol.permissions(cleared.next_id))
+    command.PermissionsShow -> ask_listing(cleared)
     command.PermissionsForget(row) -> forget_row(cleared, row)
     command.PermissionsForgetAll -> forget_all(cleared)
     command.PermissionsRowInvalid(word) ->
@@ -810,13 +808,43 @@ fn dispatch(
   }
 }
 
+/// Sends the operator's listing, or says why it is not sent.
+///
+/// With no channel the read has nowhere to go, and arming the ask anyway would
+/// leave it `Listing` for a reply that cannot come: every later silent board
+/// would print into the transcript as if it were this command's answer. So
+/// the ask is armed only when there is a lane to send on.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let shared = ask_listing(shared)
+/// ```
+fn ask_listing(
+  shared: Shared(socket, recorder, source, replay_source),
+) -> Shared(socket, recorder, source, replay_source) {
+  case shared.channel {
+    Some(_) ->
+      shared_set.remembered_ask(shared, session_model.Listing)
+      |> outbound.send_frame(protocol.permissions(shared.next_id))
+    None ->
+      session_model.append_system(
+        shared,
+        "/permissions needs a connected session; connect to list what it"
+          <> " remembers",
+      )
+  }
+}
+
 /// Forgets one row of the listing the operator last read, or refuses it here.
 ///
 /// The row is resolved against the board as it was printed, so the request
 /// echoes that board's sequence and the daemon refuses it when the list has
-/// moved. With no listing read there is no row to name, and a row past the
-/// end of the listing is refused with its count; the daemon is asked to
-/// guess neither.
+/// moved. That is the last listing this terminal printed and not the newer
+/// board a page's silent poll may have brought in: the operator typed a
+/// number against rows they saw. With no listing read there is no row to
+/// name, and a row past the end of the listing is refused with its count; the
+/// daemon is asked to guess neither.
 ///
 /// ## Examples
 ///
@@ -827,7 +855,7 @@ fn forget_row(
   shared: Shared(socket, recorder, source, replay_source),
   row: Int,
 ) -> Shared(socket, recorder, source, replay_source) {
-  case shared.remembered {
+  case shared.remembered_listed {
     None ->
       session_model.append_error(
         shared,
@@ -867,7 +895,7 @@ fn forget_row(
 /// ```
 fn forget_all(shared: Shared(socket, recorder, source, replay_source)) {
   // The sequence is the listing's when one was read, and nothing otherwise.
-  let seq = case shared.remembered {
+  let seq = case shared.remembered_listed {
     Some(board) -> board.seq
     None -> None
   }
@@ -891,9 +919,26 @@ fn send_forget(
 ) -> Shared(socket, recorder, source, replay_source) {
   case outbound.mutation_refusal(shared, command.PermissionsForgetAll) {
     Some(reason) -> session_model.append_error(shared, reason)
-    None ->
+    None -> send_forget_on_lane(shared, forget)
+  }
+}
+
+/// The forget on a lane that has a channel, arming the ask its reply spends.
+/// Without one the frame goes nowhere, so nothing is armed: the operator is
+/// told, as the refusal above tells them.
+fn send_forget_on_lane(
+  shared: Shared(socket, recorder, source, replay_source),
+  forget: remembered.Forget,
+) -> Shared(socket, recorder, source, replay_source) {
+  case shared.channel {
+    Some(_) ->
       shared_set.remembered_ask(shared, session_model.Forgetting)
       |> outbound.send_frame(protocol.permission_forget(shared.next_id, forget))
+    None ->
+      session_model.append_error(
+        shared,
+        "/permissions forget needs a connected session; nothing was forgotten",
+      )
   }
 }
 

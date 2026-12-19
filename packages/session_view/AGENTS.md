@@ -786,7 +786,12 @@ decoder, the words both hosts use for a row and `Forget`, the request a forget
 becomes; `Shared.remembered` holds the last board and `remembered_refresh` is
 the page's owed read, serviced by `surfaces.service_remembered_read`;
 `remembered.row_words` numbers a board's rows for the terminal's `/permissions`
-listing and `remembered.at` resolves a row to the `Forget` it names),
+listing and `remembered.at` resolves a row to the `Forget` it names);
+`Shared.remembered_listed` is the board the last typed listing printed, the one
+a typed `forget <row>` names a row of, so a page's silent poll can never move
+the rows under a number the operator typed; only a `conflict` refusal of a
+forget owes a fresh listing, and leaving or adopting a session clears both
+boards through `shared_set.remembered_reset`),
 `stream_identity`, `text_hygiene`, `todo_board` and `tool_activity`, and
 `worktree_view`.
 
