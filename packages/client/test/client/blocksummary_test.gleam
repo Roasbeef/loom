@@ -1073,3 +1073,12 @@ fn by_context(
     False -> blocksummary.TextTurn
   }
 }
+
+// A summarize model asked with thinking off may still reason, and the
+// reasoning counts against the cap. At 256 tokens one summary in thirty-two
+// stopped at the cap, most with no answer, so the cap must leave room for
+// reasoning on top of the two hundred tokens the longest summary took
+// (protocol-change/050, addendum of 2026-12-19).
+pub fn the_answer_cap_leaves_room_to_reason_test() {
+  assert blocksummary.max_answer_tokens >= 1024
+}

@@ -114,6 +114,30 @@ pub fn an_answer_cut_at_the_limit_reports_length_test() {
   assert answer.text == "Cut."
 }
 
+// An answer that stopped at its cap is logged as cut, whatever its caller
+// would have called it, and an answer that ended on its own keeps the
+// caller's words. The cut answer here is the real one the gateway built.
+pub fn an_unusable_answer_at_the_cap_says_it_was_cut_test() {
+  let ask =
+    summarizer(
+      provider_test.transport(fn(_request, events) {
+        process.send(events, http.ResponseStatus(200, []))
+        process.send(events, chunk(cut_text()))
+        process.send(events, http.ResponseEnd)
+      }),
+      5000,
+    )
+  let assert Ok(cut) = ask.ask("p")
+
+  assert auxiliary.unusable(cut, "the summarizer's answer was empty")
+    == "the summarizer's answer stopped at its output cap"
+  assert auxiliary.unusable(
+      auxiliary.Answer(..cut, stop_reason: message.Stop),
+      "the summarizer's answer was empty",
+    )
+    == "the summarizer's answer was empty"
+}
+
 // --- failures ------------------------------------------------------------------
 
 pub fn a_refusal_returns_the_described_error_and_its_accounting_test() {

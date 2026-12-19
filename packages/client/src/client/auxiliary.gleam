@@ -266,6 +266,32 @@ pub fn typed_gateway_summarizer(
   bound_gateway_summarizer(gateway, target, timeout_ms, max_output_tokens)
 }
 
+/// Why an answer its caller could not use was refused, for the log. An
+/// answer that stopped at its output cap says so, because a model that
+/// reasons with thinking off can spend the whole cap before it writes a word,
+/// and "empty" or "not usable" alone sends the reader looking at the prompt.
+/// Any other answer gets the caller's own words.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // auxiliary.unusable(cut_answer, "the summarizer's answer was empty")
+/// // == "the summarizer's answer stopped at its output cap"
+/// ```
+///
+pub fn unusable(answer: Answer, otherwise: String) -> String {
+  // Only a cap stop explains itself; every other stop keeps the caller's words.
+  case answer.stop_reason {
+    message.Length -> "the summarizer's answer stopped at its output cap"
+    message.Stop
+    | message.Pending
+    | message.ToolUse
+    | message.Errored
+    | message.Aborted
+    | message.Deferred -> otherwise
+  }
+}
+
 /// Drops the typed error, leaving the `Failure` every existing caller reads.
 ///
 /// ## Examples

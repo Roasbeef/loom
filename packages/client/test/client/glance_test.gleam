@@ -530,3 +530,11 @@ fn start_entropy() -> Result(fn() -> Int, String) {
   })
   |> result.replace_error("the entropy counter did not start")
 }
+
+// A summarize model asked with thinking off may still reason, and the
+// reasoning counts against the cap. At 160 tokens about one glance in
+// fourteen spent the whole cap reasoning and had no answer, so the cap must
+// leave room for reasoning on top of the seventy-odd tokens a glance takes.
+pub fn the_answer_cap_leaves_room_to_reason_test() {
+  assert glance.max_answer_tokens >= 1024
+}
