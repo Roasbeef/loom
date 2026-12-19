@@ -271,6 +271,7 @@ pub fn new(
     jobs_notice: "",
     remembered: None,
     remembered_refresh: worktree_view.Settled,
+    remembered_ask: session_model.Unasked,
     proposals: None,
     proposals_refresh: worktree_view.Settled,
     proposals_notice: "",

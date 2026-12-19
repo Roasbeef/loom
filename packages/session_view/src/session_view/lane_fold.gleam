@@ -77,9 +77,10 @@ import session_view/memory_overview
 import session_view/model.{
   type Interrupt, type Peer, type Shared, type UnconfirmedSubmission,
   AgentMessagesCaptured, ApprovalSettled, ApprovalsPresented, Attached,
-  ConnectionLost, Disconnected, GoalReleased, HistoryReleased, HoldGoalReport,
-  LookupAnswered, NewSession, OutlookCleared, Preview, QueueRowsCaptured,
-  ReplayAdopted, Replaying, SameSession, Shared, UnconfirmedSubmission,
+  ConnectionLost, Disconnected, Forgetting, GoalReleased, HistoryReleased,
+  HoldGoalReport, Listing, LookupAnswered, NewSession, OutlookCleared, Preview,
+  QueueRowsCaptured, Relisting, ReplayAdopted, Replaying, SameSession, Shared,
+  Unasked, UnconfirmedSubmission,
 } as session_model
 import session_view/notice_words
 import session_view/outbound
@@ -1517,6 +1518,24 @@ fn observe_completion(
   )
 }
 
+/// Marks a refused forget as owed a fresh listing, but only where the
+/// operator typed the forget. A page's own forget stays the page's: it reads
+/// the board again and says so beside its list, as before.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let shared = owed_relisting(shared)
+/// ```
+fn owed_relisting(
+  shared: Shared(socket, recorder, source, replay_source),
+) -> Shared(socket, recorder, source, replay_source) {
+  case shared.remembered_ask {
+    Forgetting -> shared_set.remembered_ask(shared, Relisting)
+    Unasked | Listing | Relisting -> shared
+  }
+}
+
 /// Folds channel command refusals into surface state and server error notices.
 fn apply_request_refused(
   shared: Shared(socket, recorder, source, replay_source),
@@ -1585,8 +1604,21 @@ fn apply_request_refused(
   // The read of what the session remembers is the page's own as well. A
   // daemon that does not know it leaves the page's list unread, which the
   // page says in its own words, and a footer error every half minute would
-  // be the only other trace.
-  use <- bool.lazy_guard(command == "permissions", fn() { shared })
+  // be the only other trace. The operator's `/permissions` is not that
+  // read: an observer's terminal, or a member who is not the owner, is
+  // refused it by the daemon, and the sentence the daemon returns is the
+  // answer to what they typed.
+  use <- bool.lazy_guard(
+    command == "permissions" && shared.remembered_ask == session_model.Unasked,
+    fn() { shared },
+  )
+
+  // A refused typed listing is owed its sentence, and that spends the ask: the
+  // operator has their answer, and no later board is printed as its reply.
+  let shared = case command {
+    "permissions" -> shared_set.remembered_ask(shared, session_model.Unasked)
+    _ -> shared
+  }
 
   // The evolution surface words its own refusals as well, and keeps them
   // beside the board. Which action was refused decides what else follows: a
@@ -1658,9 +1690,14 @@ fn apply_request_refused(
       }
 
     // A forget that lost its guard changed nothing, and the list it was made
-    // from is out of date, so the page reads it again.
+    // from is out of date, so the page reads it again. When the operator typed
+    // the forget, the same read is owed to them: `Relisting` makes its reply
+    // print the rows the daemon holds now, so a row number typed against the
+    // listing they saw is never resolved against one they have not seen.
     "permission_forget" ->
-      shared_set.remembered_refresh(shared, worktree_view.Requested)
+      shared
+      |> shared_set.remembered_refresh(worktree_view.Requested)
+      |> owed_relisting
     "live_jobs" ->
       case shared.jobs_request == Some(request_id) {
         True ->

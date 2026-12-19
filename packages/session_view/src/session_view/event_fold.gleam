@@ -87,6 +87,7 @@ import session_view/operator
 import session_view/outbound
 import session_view/protocol.{Strand}
 import session_view/queue_request
+import session_view/remembered
 import session_view/remote_transcript
 import session_view/shared_set
 import session_view/stream_identity
@@ -215,10 +216,11 @@ pub fn apply_event(
     protocol.ProfileSnapshot(current:, available:, switched:) ->
       append_profile(shared, current, available, switched)
 
-    // The page's own read of what the session remembers, so the board is kept
-    // for the host to draw and nothing is written to the transcript.
-    protocol.PermissionsSnapshot(board:) ->
-      shared_set.remembered(shared, Some(board))
+    // The board is always kept for the host to draw. When the operator typed
+    // for it, the listing is written to the transcript as well: the rows they
+    // asked for after `/permissions`, and the rows that remain after a forget.
+    // A page's own read sets no ask, so it stays a silent refresh.
+    protocol.PermissionsSnapshot(board:) -> receive_permissions(shared, board)
 
     // The proposals board, kept for the host to draw. A board that arrives
     // clears the last refusal, since it is the daemon's current word.
@@ -616,6 +618,63 @@ pub fn apply_event(
       |> session_model.mark_activity
       |> session_model.invalidate_frame
   }
+}
+
+/// Takes the board that answers a `permissions` read or a `permission_forget`,
+/// and writes the listing when the operator asked for it.
+///
+/// The ask is spent by the reply, whatever it was: one typed command has one
+/// answer. A forget and the re-read after a refused one are both followed by
+/// the rows that remain, so the number an operator types next is a number this
+/// listing printed.
+fn receive_permissions(
+  shared: Shared(socket, recorder, source, replay_source),
+  board: remembered.Board,
+) -> Shared(socket, recorder, source, replay_source) {
+  let kept = shared_set.remembered(shared, Some(board))
+
+  // The lines that follow the heading are the rows, in either case.
+  case shared.remembered_ask {
+    session_model.Unasked -> kept
+    session_model.Listing ->
+      list.fold(remembered.listing(board), kept, fn(state, line) {
+        session_model.append_system(state, line)
+      })
+      |> spent
+    session_model.Forgetting ->
+      list.fold(
+        [after_forgetting(board), ..remembered.row_words(board)],
+        kept,
+        fn(state, line) { session_model.append_system(state, line) },
+      )
+      |> spent
+    session_model.Relisting ->
+      list.fold(
+        [moved_listing(board), ..remembered.row_words(board)],
+        kept,
+        fn(state, line) { session_model.append_system(state, line) },
+      )
+      |> spent
+  }
+}
+
+// The first line under a listing after a refused forget. The refusal itself
+// is already in the transcript; this one says the rows below are what the
+// daemon holds now rather than the listing the row number was typed against.
+fn moved_listing(board: remembered.Board) -> String {
+  "The list has moved · this is what the session remembers now · "
+  <> remembered.summary(board)
+}
+
+// The first line of the listing after a forget: what was done, and how many
+// rows remain below it.
+fn after_forgetting(board: remembered.Board) -> String {
+  "Forgotten · " <> remembered.summary(board)
+}
+
+// The reply spent the ask: one typed command has one answer.
+fn spent(shared: Shared(socket, recorder, source, replay_source)) {
+  shared_set.remembered_ask(shared, session_model.Unasked)
 }
 
 /// A live-jobs board, taken into the session state when it answers this

@@ -784,8 +784,9 @@ attribution lead and fence `client/memory` builds its text from), `context_view`
 the session remembers for its operator, protocol-change/073: the board's total
 decoder, the words both hosts use for a row and `Forget`, the request a forget
 becomes; `Shared.remembered` holds the last board and `remembered_refresh` is
-the page's owed read, serviced by `surfaces.service_remembered_read` and
-unused by the terminal),
+the page's owed read, serviced by `surfaces.service_remembered_read`;
+`remembered.row_words` numbers a board's rows for the terminal's `/permissions`
+listing and `remembered.at` resolves a row to the `Forget` it names),
 `stream_identity`, `text_hygiene`, `todo_board` and `tool_activity`, and
 `worktree_view`.
 
@@ -1645,6 +1646,17 @@ attachment-local presentation data; `btw.State` keeps visibility, its owning
 connection incarnation, exact pending request, refresh time and terminal scroll.
 The slash parser maps `/btw` and its actions to session commands; `/btw close`
 hides only the panel. Every ask remains explicit, independent of Send/Steer mode.
+
+The slash parser maps `/permissions` to `command.PermissionsShow`,
+`/permissions forget <row>` to `PermissionsForget` and `/permissions
+forget-all` to `PermissionsForgetAll`; any other word is refused as
+`PermissionsArgument`, so `clear` never reads as a wildcard. `Shared.remembered_ask`
+(`model.RememberedAsk`) says which of them is outstanding, which is what tells
+`event_fold` to write the board a reply carries to the transcript and
+`lane_fold` to show the daemon's refusal of a typed read, where a page's own
+periodic read of the same board stays silent. A forget resolves its row against
+the board as it was listed and echoes that board's sequence; a refused forget
+marks `Relisting`, so the fresh listing that follows is printed too.
 
 `protocol.BtwSnapshot` is a correlated presentation event. `attempt` and
 `session_channel` classify its short command exchange as an auxiliary read;
