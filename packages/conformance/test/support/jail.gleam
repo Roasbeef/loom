@@ -170,3 +170,45 @@ pub fn stop(jail: Jail) -> Nil {
   broker.stop(jail.broker)
   exec.stop_pool(jail.pool)
 }
+
+/// Whether the helper at `helper_path` can run network mode proxy: it
+/// announces the platform jail a proxy mode needs (bubblewrap with its
+/// loopback seccomp program on Linux; Seatbelt on macOS). A helper without
+/// one refuses the mode, so a fixture that would exercise proxy mode
+/// prints a skip instead of failing on a runner that runs no jail.
+///
+/// ## Examples
+///
+/// ```gleam
+/// case jail.proxy_capable("packages/sandbox/loom-exec") {
+///   False -> io.println_error("SKIP egress_proxy_e2e: this helper runs no jail")
+///   True -> run_proxy(helper_path)
+/// }
+/// ```
+pub fn proxy_capable(helper_path: String) -> Bool {
+  let config =
+    exec.SpawnConfig(
+      helper_path:,
+      shell_path: "/bin/sh",
+      base_policy: policy.workspace_default("/tmp"),
+      helper_args: [],
+      tmp_dir: "/tmp",
+      handshake_timeout_ms: 5000,
+      cancel_grace_ms: 1000,
+      heartbeat_interval_ms: 0,
+    )
+  case exec.spawn_helper(config) {
+    Error(_) -> False
+    Ok(helper) -> {
+      let capable = case exec.status(helper, waiting: 5000) {
+        exec.StatusReady(features) ->
+          list.any(features, fn(feature) {
+            feature == "bwrap" || feature == "seatbelt"
+          })
+        _ -> False
+      }
+      exec.shutdown(helper)
+      capable
+    }
+  }
+}

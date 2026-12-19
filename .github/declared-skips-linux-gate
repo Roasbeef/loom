@@ -29,3 +29,11 @@ declared|linux|SKIP shipped microvm executor: LOOM_VM is unset|The microVM fixtu
 # (`a_program_that_cannot_run_falls_back_to_the_plain_copy_test`). Remove this
 # line once the runner installs a pinned git-cow.
 declared|linux|SKIP project_template: git-cow is not installed|git-cow is not installed on hosted runners or in the signoff container; the plain-copy fallback runs in the same module.
+
+# The egress-proxy conformance fixture (`conformance/egress_proxy_e2e_test`)
+# drives a proxy-mode jail over the real helper, so it needs a helper whose
+# jail can run the mode. The ordinary Linux bucket installs no bwrap, so the
+# helper honestly reports no filesystem enforcement and the fixture prints
+# this line and passes; the jail job, which has bubblewrap, runs the same
+# fixture for real with no skip declaration.
+declared|linux|SKIP egress_proxy_e2e: helper has no filesystem enforcement|The ordinary conformance bucket cannot enforce a proxy-mode jail without bubblewrap; the jail job runs the same fixture against a bwrap-bearing helper.

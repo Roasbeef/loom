@@ -728,8 +728,12 @@ func TestNetworkProxyDecidesByTheAllowlist(t *testing.T) {
 			out, res.Code)
 	}
 
+	// The allowed case names the host the witness asks for: the probe sends
+	// CONNECT allowed.invalid:443, so an allowlist naming anything else is a
+	// denial rather than an allowance. `.invalid` never resolves, so the
+	// proxy's 502 is the evidence of the matcher's decision and the dial.
 	c = newCollector()
-	ex = start(t, proxyPolicy(t, "localhost"),
+	ex = start(t, proxyPolicy(t, "allowed.invalid"),
 		[]string{testbin.Helper(t), "--probe-egress"}, c.sink)
 	_ = ex.WriteStdin(nil, true)
 	res = ex.Wait()
