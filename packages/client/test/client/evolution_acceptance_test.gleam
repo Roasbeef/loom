@@ -639,6 +639,9 @@ pub fn settings(root: String, url: String) -> serve.Settings {
     tools: catalog.default_tools(),
     advisor: None,
     released: None,
+    profile_sandbox: option.None,
+    tool_ceiling: option.None,
+    approval_ceiling: option.None,
   )
 }
 

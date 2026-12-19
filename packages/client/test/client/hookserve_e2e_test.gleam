@@ -623,6 +623,9 @@ fn settings(rig: Rig, script: Subject(ScriptMessage)) -> serve.Settings {
     advisor: None,
     go_caches: None,
     released: None,
+    profile_sandbox: option.None,
+    tool_ceiling: option.None,
+    approval_ceiling: option.None,
   )
 }
 
