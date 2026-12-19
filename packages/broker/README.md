@@ -67,7 +67,7 @@ sequenceDiagram
     Br->>Pol: compose(base, requirements, grants)
     Pol-->>Br: policy and narrowings
     Br->>Pol: narrow_unenforceable(policy)
-    Note over Pol: NetworkProxy becomes NetworkOff
+    Note over Pol: no mode is downgraded today
     alt narrowings and RefuseNarrowed
         Br-->>C: Error(PolicyRefused(denial))
     else policy stands, or ProceedNarrowed
@@ -115,11 +115,11 @@ in from its own message loop. A retry that resumes across an `abort` is
 refused with `OperationAborted`, so a sweep cannot miss an execution that
 was still waiting for a helper.
 
-`narrow_unenforceable` is the default path, not a corner case. The egress
-proxy sidecar does not exist, so every `NetworkProxy` request becomes
-`NetworkOff` before dispatch, is reported as an ordinary `Narrowing`, and
-is refused or run per `CallSpec.response`. No execution can report that a
-proxy allowlist was enforced.
+`narrow_unenforceable` is the default path, not a corner case, and today
+it downgrades nothing: the helper enforces `NetworkProxy` by blocking
+direct sockets and routing allowed egress through a per-execution proxy,
+and the broker demands both layers by tag. The function stays as the one
+place a mode that loses its enforcement fails closed.
 
 ## The cancel ladder, and why TERM skips the jail's own supervisor
 
