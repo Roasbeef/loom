@@ -36,6 +36,7 @@ import client/remote_escalation_store
 import client/remote_spawn
 import client/schedule
 import client/scheduleadmin
+import client/serve
 import core/accounting
 import core/clock
 import core/entry as core_entry
@@ -9945,4 +9946,163 @@ pub fn queued_input_lock_keeps_images_and_expands_typed_skills_test() {
   assert queued_board(alice, 2142, queued_id(skilled)) == before
   release_gate(gate)
   let assert Ok(Nil) = simplifile.delete(root)
+}
+
+// --- a profile's approval ceiling (PR 2, gradual escalation) ----------------
+
+/// A profile's approval ceiling bounds what an operator may approve, and
+/// nothing else. The question is still shown, with the part of it the ceiling
+/// admits; an approval inside the ceiling is committed; one outside it is
+/// refused naming the profile, and the record stays pending for another answer.
+pub fn approve_above_the_profile_ceiling_is_refused_and_stays_pending_test() {
+  let ceiling =
+    approval_ceiling.Ceiling(..approval_ceiling.nothing(), env: ["HOME"])
+  let harness =
+    start_harness_adjusted(
+      None,
+      None,
+      None,
+      None,
+      SettlingProvider,
+      None,
+      None,
+      gateway.with_approval_ceiling(
+        _,
+        gateway.ApprovalCeiling(profile: "narrow", ceiling: ceiling),
+      ),
+    )
+  subscribe(harness)
+  let wanted = [wall(60), home()]
+  let action =
+    durable.Action(tool: "bash", digest: "d-1", preview: "{\"c\":\"go\"}")
+  claim(harness, "esc-1", scope_on("main", op_id(81)), action, wanted)
+
+  // The shown record carries the part of the request the ceiling admits: the
+  // environment variable, and not the sixty seconds.
+  let shown = next_escalation(harness)
+  assert shown.admitted == Some([home()])
+
+  // The whole request is above the ceiling, so that answer is refused.
+  send(
+    harness,
+    70,
+    protocol.Approve(
+      escalation_id: "esc-1",
+      grants: wanted,
+      action: "d-1",
+      expected_seq: 0,
+    ),
+  )
+  let envelope = next(harness)
+  assert envelope.reply_to == Some(70)
+  let assert protocol.ErrorEvent(code: "bad_request", message:, ..) =
+    envelope.event
+  assert string.contains(message, "approval ceiling of profile \"narrow\"")
+  assert stored(harness, "esc-1").status == durable.Pending
+
+  // A narrowed answer inside the ceiling is committed as it always was.
+  send(
+    harness,
+    71,
+    protocol.Approve(
+      escalation_id: "esc-1",
+      grants: [home()],
+      action: "d-1",
+      expected_seq: 0,
+    ),
+  )
+  let _committed = next(harness)
+  assert stored(harness, "esc-1").status == durable.Approved
+}
+
+/// One grant the ceiling can admit: an environment variable by name.
+fn home() -> Grant {
+  policy.GrantEnv("HOME")
+}
+
+/// With no ceiling on the profile, the same approval of the full request is
+/// committed, which is how every session behaved before profiles had one.
+pub fn approve_without_a_profile_ceiling_commits_the_full_request_test() {
+  let harness = start_harness()
+  subscribe(harness)
+  let action =
+    durable.Action(tool: "bash", digest: "d-1", preview: "{\"c\":\"go\"}")
+  claim(harness, "esc-1", scope_on("main", op_id(82)), action, [wall(60)])
+
+  // A record raised with no ceiling carries no admitted part.
+  assert next_escalation(harness).admitted == None
+
+  send(
+    harness,
+    72,
+    protocol.Approve(
+      escalation_id: "esc-1",
+      grants: [wall(60)],
+      action: "d-1",
+      expected_seq: 0,
+    ),
+  )
+  let _committed = next(harness)
+  assert stored(harness, "esc-1").status == durable.Approved
+}
+
+/// A profile's limits reach the hub as one pair: its tool ceiling refuses an
+/// `active_tools` change naming a tool above it, and its approval ceiling
+/// refuses an approval outside it.
+pub fn a_profiles_limits_reach_the_hub_test() {
+  let ceiling =
+    approval_ceiling.Ceiling(..approval_ceiling.nothing(), env: ["HOME"])
+  let adjust = serve.with_profile_limits(
+    _,
+    Some(["grep"]),
+    Some(#("narrow", ceiling)),
+  )
+  let harness =
+    start_harness_adjusted(
+      None,
+      Some(tool_registry.built_in(None, None, None, None, None)),
+      None,
+      None,
+      SettlingProvider,
+      None,
+      None,
+      adjust,
+    )
+  subscribe(harness)
+  send(
+    harness,
+    80,
+    protocol.SetConfig(
+      strand: Some("main"),
+      config: json.Object([
+        #("active_tools", json.Array([json.String("bash")])),
+      ]),
+    ),
+  )
+  let envelope = next(harness)
+  assert envelope.reply_to == Some(80)
+  let assert protocol.ErrorEvent(code: "bad_request", message:, ..) =
+    envelope.event
+  assert string.contains(message, "above this session's tool ceiling")
+
+  let action =
+    durable.Action(tool: "bash", digest: "d-1", preview: "{\"c\":\"go\"}")
+  claim(harness, "esc-1", scope_on("main", op_id(83)), action, [wall(60)])
+  let _shown = next_escalation(harness)
+  send(
+    harness,
+    81,
+    protocol.Approve(
+      escalation_id: "esc-1",
+      grants: [wall(60)],
+      action: "d-1",
+      expected_seq: 0,
+    ),
+  )
+  let envelope = next(harness)
+  assert envelope.reply_to == Some(81)
+  let assert protocol.ErrorEvent(code: "bad_request", message:, ..) =
+    envelope.event
+  assert string.contains(message, "approval ceiling of profile \"narrow\"")
+  assert stored(harness, "esc-1").status == durable.Pending
 }

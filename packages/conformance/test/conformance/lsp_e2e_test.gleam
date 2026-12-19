@@ -1305,7 +1305,10 @@ fn settings(
     go_caches: None,
     project: None,
     released: None,
-  )
+    profile_sandbox: option.None,
+    tool_ceiling: option.None,
+    approval_ceiling: option.None,
+)
 }
 
 // --- prerequisites -------------------------------------------------------------

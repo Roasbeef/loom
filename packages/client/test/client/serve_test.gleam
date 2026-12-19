@@ -244,6 +244,9 @@ pub fn settings_under(root: String) -> serve.Settings {
     advisor: None,
     go_caches: None,
     released: None,
+    profile_sandbox: option.None,
+    tool_ceiling: option.None,
+    approval_ceiling: option.None,
   )
 }
 
@@ -1974,6 +1977,7 @@ fn networked_tools() -> catalog.ToolsConfig {
       #("GH_CONFIG_DIR", "/home/me/.config/gh"),
     ],
     lsp_tools: catalog.LspToolsOff,
+    disabled: [],
   )
 }
 
@@ -3418,4 +3422,21 @@ main = [\"gemini\"]
     )
   assert provider_gateway.attempt_timeout_ms(overridden.gateway) == 900_000
   let _cleanup = simplifile.delete(root)
+}
+
+// --- a profile's tool ceiling (PR 2, gradual escalation) --------------------
+
+pub fn deactivated_tools_are_the_environment_then_the_file_test() {
+  assert serve.deactivated_union(["bash"], ["bash", "ask"]) == ["bash", "ask"]
+  assert serve.deactivated_union([], ["ask"]) == ["ask"]
+  assert serve.deactivated_union(["bash"], []) == ["bash"]
+}
+
+pub fn a_tool_ceiling_naming_an_unregistered_tool_refuses_the_open_test() {
+  assert serve.check_tool_ceiling(None, ["bash", "grep"]) == Ok(Nil)
+  assert serve.check_tool_ceiling(Some(["bash"]), ["bash", "grep"]) == Ok(Nil)
+  let assert Error(reason) =
+    serve.check_tool_ceiling(Some(["bash", "fs_edit"]), ["bash", "grep"])
+  assert string.contains(reason, "\"fs_edit\"")
+  assert string.contains(reason, "registered tools are: bash, grep")
 }

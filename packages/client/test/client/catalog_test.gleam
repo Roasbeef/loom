@@ -2,6 +2,8 @@
 //// stays parseable, strictness refuses typos in-band, defaults fill
 //// deterministically, and the built gateway resolves the routed chains.
 
+import broker/policy
+import client/approval_ceiling
 import client/catalog
 import client/mcp
 import core/clock
@@ -1344,13 +1346,16 @@ pub fn a_tools_table_is_allowed_at_the_top_level_test() {
 pub fn absent_tools_table_permits_network_without_inheriting_secrets_test() {
   assert catalog.parse_tools(minimal) == Ok(catalog.default_tools())
   assert catalog.parse_tools(minimal)
-    == Ok(catalog.ToolsConfig(
-      network: catalog.ToolNetworkFull,
-      env: [],
-      set: [],
-      path: [],
-      lsp_tools: catalog.LspToolsOff,
-    ))
+    == Ok(
+      catalog.ToolsConfig(
+        network: catalog.ToolNetworkFull,
+        env: [],
+        set: [],
+        path: [],
+        lsp_tools: catalog.LspToolsOff,
+        disabled: [],
+      ),
+    )
 }
 
 pub fn the_example_catalogue_uses_the_development_default_test() {
@@ -1366,13 +1371,16 @@ pub fn a_full_tools_table_parses_test() {
 path = [\"/opt/homebrew/bin\", \"/usr/local/go/bin\"]\n\n[tools.set]\nGH_CONFIG_DIR = \"/home/me/.config/gh\"",
     )
   assert catalog.parse_tools(text)
-    == Ok(catalog.ToolsConfig(
-      network: catalog.ToolNetworkFull,
-      env: ["GH_TOKEN"],
-      set: [#("GH_CONFIG_DIR", "/home/me/.config/gh")],
-      path: ["/opt/homebrew/bin", "/usr/local/go/bin"],
-      lsp_tools: catalog.LspToolsOff,
-    ))
+    == Ok(
+      catalog.ToolsConfig(
+        network: catalog.ToolNetworkFull,
+        env: ["GH_TOKEN"],
+        set: [#("GH_CONFIG_DIR", "/home/me/.config/gh")],
+        path: ["/opt/homebrew/bin", "/usr/local/go/bin"],
+        lsp_tools: catalog.LspToolsOff,
+        disabled: [],
+      ),
+    )
 }
 
 pub fn the_lsp_tools_word_is_off_by_default_and_strict_test() {
@@ -2592,4 +2600,173 @@ pub fn an_executor_reads_its_own_mcp_tables_alone_test() {
   let assert Error(_) =
     catalog.parse_mcp("[mcp.files]\nruns_on = \"executor\"\n")
     as "a table with no command is refused"
+}
+
+// --- the tools a file deactivates, and the tools a profile bounds ------------
+
+pub fn tools_disabled_lists_the_built_ins_a_file_deactivates_test() {
+  assert catalog.parse_tools(with_tools("disabled = [\"bash\", \"ask\"]"))
+    == Ok(
+      catalog.ToolsConfig(..catalog.default_tools(), disabled: [
+        "bash",
+        "ask",
+      ]),
+    )
+  assert catalog.parse_tools(with_tools("disabled = []"))
+    == Ok(catalog.default_tools())
+}
+
+pub fn tools_disabled_refuses_what_it_cannot_read_test() {
+  assert catalog.parse_tools(with_tools("disabled = \"bash\""))
+    == Error("[tools].disabled must be an array of tool names")
+  assert catalog.parse_tools(with_tools("disabled = [1]"))
+    == Error("[tools].disabled must be an array of tool names")
+  assert catalog.parse_tools(with_tools("disabled = [\"\"]"))
+    == Error("[tools].disabled must be an array of tool names")
+  assert catalog.parse_tools(with_tools("disabled = [\"fs edit\"]"))
+    == Error("[tools].disabled holds \"fs edit\", which is not a tool name")
+  assert catalog.parse_tools(with_tools("disabled = [\"bash\", \"bash\"]"))
+    == Error("[tools].disabled names bash more than once")
+}
+
+// The profile every profile test below reads: one role, and whatever the test
+// puts in the profile table itself. The profile's own keys come first, because
+// TOML refuses a table header written twice.
+fn with_profile(profile_keys: String) -> String {
+  with_profiles
+  <> "\n[profiles.narrow]\n"
+  <> profile_keys
+  <> "\n[profiles.narrow.roles]\nmain = [\"fast\"]\n"
+}
+
+const mounted_twice =
+  "[profiles.narrow.sandbox]\nmounts = [{ path = \"/srv/data\", access = \"ro\" }, { path = \"/srv/data\", access = \"rw\" }]\n"
+
+pub fn a_profile_sandbox_replaces_the_file_level_values_test() {
+  let assert Ok(parsed) =
+    catalog.parse(with_profile(
+      "[profiles.narrow.sandbox]\nread_scope = \"workspace\"\nnetwork = \"off\"\ndisabled = [\"ask\"]\nmounts = [{ path = \"/srv/data\", access = \"ro\" }]\n",
+    ))
+  let assert Ok(profile) = catalog.chosen(parsed, "narrow")
+  let assert Some(sandbox) = profile.sandbox
+  assert sandbox.read_scope == Some(catalog.WorkspaceReads)
+  assert sandbox.network == Some(catalog.ToolNetworkOff)
+  assert sandbox.disabled == ["ask"]
+  assert sandbox.mounts
+    == [catalog.WorkspaceMount("/srv/data", policy.MountReadOnly)]
+  assert profile.tools == None
+  assert profile.approval_ceiling == None
+}
+
+pub fn a_profile_sandbox_key_is_optional_and_inherits_test() {
+  let assert Ok(parsed) =
+    catalog.parse(with_profile(
+      "[profiles.narrow.sandbox]\nnetwork = \"full\"\n",
+    ))
+  let assert Ok(profile) = catalog.chosen(parsed, "narrow")
+  let assert Some(sandbox) = profile.sandbox
+  assert sandbox.read_scope == None
+  assert sandbox.network == Some(catalog.ToolNetworkFull)
+  assert sandbox.disabled == []
+  assert sandbox.mounts == []
+}
+
+pub fn a_profile_without_a_sandbox_has_none_test() {
+  let assert Ok(parsed) = catalog.parse(with_profile(""))
+  let assert Ok(profile) = catalog.chosen(parsed, "narrow")
+  assert profile.sandbox == None
+}
+
+pub fn a_profile_sandbox_refuses_what_it_cannot_read_test() {
+  // An unknown key, inside the sandbox and on the profile.
+  assert catalog.parse(with_profile(
+      "[profiles.narrow.sandbox]\nread = \"host\"\n",
+    ))
+    == Error(
+      "unknown key `read` in profiles.narrow.sandbox (allowed: read_scope, network, disabled, mounts)",
+    )
+  assert catalog.parse(with_profile("mounts = []\n"))
+    == Error(
+      "unknown key `mounts` in profiles.narrow (allowed: roles, sandbox, tools, approval_ceiling)",
+    )
+
+  // Wrong types, and the two-word vocabularies the file-level tables keep.
+  assert catalog.parse(with_profile("sandbox = \"host\"\n"))
+    == Error("profiles.narrow.sandbox must be a table")
+  assert catalog.parse(with_profile(
+      "[profiles.narrow.sandbox]\nread_scope = \"workspce\"\n",
+    ))
+    == Error("read_scope must be host or workspace")
+  assert catalog.parse(with_profile(
+      "[profiles.narrow.sandbox]\nread_scope = true\n",
+    ))
+    == Error("profiles.narrow.sandbox.read_scope must be a string")
+  assert catalog.parse(with_profile(
+      "[profiles.narrow.sandbox]\nnetwork = \"proxy\"\n",
+    ))
+    == Error("tools.network must be \"off\" or \"full\", got \"proxy\"")
+  assert catalog.parse(with_profile(
+      "[profiles.narrow.sandbox]\ndisabled = \"ask\"\n",
+    ))
+    == Error("profiles.narrow.sandbox.disabled must be an array of tool names")
+  assert catalog.parse(with_profile(
+      "[profiles.narrow.sandbox]\nmounts = [{ path = \"srv/data\", access = \"ro\" }]\n",
+    ))
+    == Error(
+      "profiles.narrow.sandbox.mounts must be an array of { path = \"/abs\", access = \"ro\"|\"rw\" } tables",
+    )
+
+  // A path mounted twice has two answers to whether it may be written.
+  assert catalog.parse(with_profile(mounted_twice))
+    == Error("profiles.narrow.sandbox.mounts names /srv/data more than once")
+}
+
+pub fn a_profile_tools_ceiling_is_a_list_of_names_test() {
+  let assert Ok(parsed) =
+    catalog.parse(with_profile("tools = [\"grep\", \"bash\"]\n"))
+  let assert Ok(profile) = catalog.chosen(parsed, "narrow")
+  assert profile.tools == Some(["grep", "bash"])
+}
+
+pub fn a_profile_tools_ceiling_refuses_what_it_cannot_read_test() {
+  assert catalog.parse(with_profile("tools = \"grep\"\n"))
+    == Error("profiles.narrow.tools must be an array of tool names")
+  assert catalog.parse(with_profile("tools = [1]\n"))
+    == Error("profiles.narrow.tools must be an array of tool names")
+  assert catalog.parse(with_profile("tools = [\"\"]\n"))
+    == Error("profiles.narrow.tools must be an array of tool names")
+  assert catalog.parse(with_profile("tools = [\"grep\", \"grep\"]\n"))
+    == Error("profiles.narrow.tools names grep more than once")
+}
+
+pub fn a_profile_approval_ceiling_reads_the_spawner_decoder_test() {
+  let text =
+    with_profile(
+      "[profiles.narrow.approval_ceiling]\nwritable_roots = [\"/srv/work\"]\nenv = [\"HOME\"]\nlimits = { wall_s = 30 }\n",
+    )
+  let assert Ok(parsed) = catalog.parse(text)
+  let assert Ok(profile) = catalog.chosen(parsed, "narrow")
+  let assert Some(ceiling) = profile.approval_ceiling
+  assert ceiling.writable_roots == ["/srv/work"]
+  assert ceiling.env == ["HOME"]
+  assert ceiling.limits == [#(policy.WallSeconds, 30)]
+  assert ceiling.scratch == []
+  assert ceiling.network == approval_ceiling.NoNetwork
+}
+
+pub fn a_profile_approval_ceiling_refuses_what_it_cannot_read_test() {
+  // The one decoder every ceiling has, so the refusals are its own and name
+  // the profile's table.
+  assert catalog.parse(with_profile(
+      "[profiles.narrow.approval_ceiling]\nroot = \"/srv\"\n",
+    ))
+    == Error(
+      "unknown key `root` in profiles.narrow.approval_ceiling (allowed: writable_roots, readable_roots, network, env, limits, scratch)",
+    )
+  assert catalog.parse(with_profile(
+      "[profiles.narrow.approval_ceiling]\nlimits = { wall_s = 0 }\n",
+    ))
+    == Error("profiles.narrow.approval_ceiling.limits.wall_s must be positive")
+  assert catalog.parse(with_profile("approval_ceiling = \"any\"\n"))
+    == Error("profiles.narrow.approval_ceiling must be a table")
 }
