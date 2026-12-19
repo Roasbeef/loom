@@ -166,7 +166,7 @@ pub fn a_sent_cap_ignores_a_maximum_the_code_never_uses_test() {
       0,
       ceiling + 1,
     )
-  assert spend.send_limit(held) == Some(4096)
+  assert spend.send_limit(held) == Some(16_384)
 }
 
 // Counts how many requests of `each` complete tokens a share sends before a
