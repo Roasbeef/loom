@@ -28,6 +28,7 @@ import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
+import host/bootstrap as host
 import machine/operation
 import runtime/api
 import session/session.{type Session}
@@ -42,7 +43,14 @@ import support/script
 pub fn proxy_mode_reaches_the_tools_test() {
   case jail.prebuilt_helper() {
     Error(reason) -> io.println_error("SKIP egress_proxy_e2e: " <> reason)
-    Ok(helper_path) -> run_proxy(helper_path)
+    Ok(helper_path) -> {
+      // The path inside the jail is the one the helper grants for its own
+      // `os.Executable()` — canonical, with no `..`. `prebuilt_helper`
+      // spells it relative to the package directory.
+      let assert Ok(canonical) = host.canonical_path(helper_path)
+        as "the helper path must canonicalize"
+      run_proxy(canonical)
+    }
   }
 }
 
@@ -53,7 +61,9 @@ pub fn proxy_mode_reaches_the_tools_test() {
 // both paths print the same sentence and the helper's own detail follows.
 fn skip(reason: String) -> Nil {
   io.println_error(
-    "SKIP egress_proxy_e2e: helper cannot run network mode proxy: " <> reason,
+    "SKIP egress_proxy_e2e: helper has no filesystem enforcement for proxy "
+    <> "mode: "
+    <> reason,
   )
 }
 
