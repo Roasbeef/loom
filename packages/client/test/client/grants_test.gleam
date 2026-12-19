@@ -101,6 +101,31 @@ pub fn decoding_proxy_deny_test() {
     grants.decode(grant([#("deny", json.String("x.example"))]))
 }
 
+// A list element that is not a host names the list it sits in: a deny
+// that is not made of strings is a corrupt deny, not a corrupt allow.
+pub fn a_bad_element_names_its_list_test() {
+  let network = fn(allow: json.JsonValue, deny: json.JsonValue) {
+    json.Object([
+      #("grant", json.String("network")),
+      #(
+        "network",
+        json.Object([
+          #("mode", json.String("proxy")),
+          #("allow", allow),
+          #("proxy", json.String("p")),
+          #("deny", deny),
+        ]),
+      ),
+    ])
+  }
+  let good = json.Array([json.String("a.example")])
+  let bad = json.Array([json.Int(1)])
+  let assert Error(report) = grants.decode(network(good, bad))
+  assert report.subject == "deny"
+  let assert Error(report) = grants.decode(network(bad, good))
+  assert report.subject == "allow"
+}
+
 pub fn vocabularies_differ_test() {
   let grant = policy.GrantEnv(name: "PATH")
   assert grants.encode(grant) != protocol.encode_grant(grant)

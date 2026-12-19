@@ -929,9 +929,10 @@ fn meet_network(
     NetworkProxy(allow: base_allow, deny: base_deny, proxy: base_proxy),
       NetworkProxy(allow: requested_allow, deny: requested_deny, proxy: _)
     ->
-      // Allow lists intersect and deny lists are united: a longer deny
-      // list is narrower, so a refusal from either side survives. The
-      // base's proxy address wins, because the harness owns the proxy
+      // Allow lists intersect and deny lists are united. That is the
+      // exact meet here: a host must be allowed by both and refused by
+      // neither, and one refusal from either side is enough to refuse it.
+      // The base's proxy address wins, because the harness owns the proxy
       // and a tool requirement must not redirect egress elsewhere.
       NetworkProxy(
         allow: intersect(base_allow, requested_allow),
@@ -942,6 +943,20 @@ fn meet_network(
 }
 
 /// Computes the join of two network policies, widening access mode.
+///
+/// For two proxy policies the allow lists are united. The deny lists
+/// cannot simply be united or intersected: a host glob pair is not closed
+/// under set union, so the join takes the closest flat pair that never
+/// admits more than the two sides admit together. The invariant is that a
+/// deny glob either side still holds stays held unless the other side names
+/// that exact glob in its allow list. Intersecting the deny lists once did,
+/// and a grant with an empty deny list wiped the base's denies: under
+/// `allow = ["*"]`, `deny = ["payroll.corp.com"]`, approving a grant for one
+/// unrelated host admitted the payroll host, which neither side permitted.
+///
+/// A `*` in a grant is not the exact glob `payroll.corp.com`, so it lifts
+/// no deny: a grant of everything means every host the base does not deny.
+/// The proxy address is kept unless unconfigured.
 fn join_network(
   current: NetworkPolicy,
   granted: NetworkPolicy,
@@ -960,9 +975,7 @@ fn join_network(
         proxy: granted_proxy,
       )
     -> {
-      // Allow lists are united and deny lists intersect: a host either
-      // side still refuses stays refused. The proxy address is kept
-      // unless unconfigured.
+      // The proxy address is kept unless unconfigured.
       let proxy = case current_proxy {
         "" -> granted_proxy
         _ -> current_proxy
@@ -970,11 +983,23 @@ fn join_network(
 
       NetworkProxy(
         allow: union(current_allow, granted_allow),
-        deny: intersect(current_deny, granted_deny),
+        deny: union(
+          denies_still_held(current_deny, granted_allow),
+          denies_still_held(granted_deny, current_allow),
+        ),
         proxy: proxy,
       )
     }
   }
+}
+
+// The deny globs one side still holds after a join: every one of its
+// denies except those the other side explicitly allows by the same glob.
+fn denies_still_held(
+  denied: List(String),
+  other_allows: List(String),
+) -> List(String) {
+  list.filter(denied, fn(glob) { !list.contains(other_allows, glob) })
 }
 
 /// Computes the meet of limits structures across all resource fields.
@@ -1429,21 +1454,22 @@ fn network_to_msgpack(network: NetworkPolicy) -> MsgPackValue {
         #(msgpack.StringValue("mode"), msgpack.StringValue("full")),
       ])
     NetworkProxy(allow:, deny:, proxy:) -> {
-      // The deny key is optional and is written only when it says
-      // something, so a policy without denies keeps its bytes.
-      let denies = case deny {
+      // Map keys stand in alphabetical order, as the module's canonical
+      // encoding promises. The deny key is optional and is written only
+      // when it says something, so a policy without denies keeps its bytes.
+      let deny_entry = case deny {
         [] -> []
         [_, ..] -> [#(msgpack.StringValue("deny"), string_array(deny))]
       }
 
       msgpack.MapValue(
         list.flatten([
+          [#(msgpack.StringValue("allow"), string_array(allow))],
+          deny_entry,
           [
-            #(msgpack.StringValue("allow"), string_array(allow)),
             #(msgpack.StringValue("mode"), msgpack.StringValue("proxy")),
             #(msgpack.StringValue("proxy"), msgpack.StringValue(proxy)),
           ],
-          denies,
         ]),
       )
     }
@@ -1495,7 +1521,8 @@ fn network_from_msgpack(
       )
 
       // The deny key is optional: a policy encoded before it existed
-      // carries none, which is the same policy as an empty list.
+      // carries none, and the Go encoder writes an empty list as nil, so
+      // both read as the empty list.
       use deny <- result.try(case find(entries, "deny") {
         Error(Nil) -> Ok([])
         Ok(value) -> as_string_array(value, "policy.network.deny")

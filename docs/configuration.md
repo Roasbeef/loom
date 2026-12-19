@@ -1339,7 +1339,7 @@ revokes what the old ceiling let through.
 | --- | --- | --- | --- | --- |
 | `writable_roots` | array of strings | none | absolute paths with no `..` or `.` segment | A writable root may be granted if it is one of these paths or under one, compared on a path segment (`/srv/work` admits `/srv/work/a` and not `/srv/workshop`). |
 | `readable_roots` | array of strings | none | absolute paths with no `..` or `.` segment | A readable root may be granted under one of these paths. A path that is writable under `writable_roots` may be read as well. |
-| `network` | string or array of strings | none | `"any"`, or `host:port` entries | `"any"` admits unrestricted network. A list admits a proxy grant whose every allowlist entry is in it. |
+| `network` | string or array of strings | none | `"any"`, or host globs: a bare host name, `*.domain.tld`, or `*` | `"any"` admits unrestricted network. A list admits a proxy grant whose every allowlist entry is in it, compared as the `[tools]` `allow` entries are. An entry written as `host:443`, from before a proxy grant named hosts without a port, is read as `host`; any other port is refused. |
 | `env` | array of strings | none | environment variable names | These variables may be added to the allowlist. |
 | `limits` | table | none | any of `cpu_s`, `wall_s`, `mem_bytes`, `pids`, `fsize_bytes`, `output_bytes`, each a positive integer | A limit may be raised up to the value listed. A request for unlimited (`0`) is never admitted. |
 | `scratch` | array of strings | none | `"tmpfs"`, or absolute paths | The scratch choices that may be granted: a fresh tmpfs, or a host path at or under one of the listed paths. |

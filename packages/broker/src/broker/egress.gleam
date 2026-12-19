@@ -1,17 +1,18 @@
 //// Outbound HTTP, performed by the harness on behalf of something that
 //// is not allowed to open a socket.
 ////
-//// `broker/policy` has a `NetworkProxy` mode that `narrow_unenforceable`
-//// turns into `NetworkOff` on every call, because the egress proxy
-//// sidecar it was written for does not exist. This module is not that
-//// sidecar and does not revive it. A sidecar is the general answer for a
-//// jailed process that opens sockets itself; ADR-007's observation is
-//// that the programs Loom actually needs to give the network to do not
-//// want a socket, they want a request made and the response handed back.
-//// So the request is made here, in the harness VM, under a `Policy` the
-//// caller cannot widen, and the jail's network namespace stays empty —
-//// which is the property every sandbox layer already enforces and the
-//// property the proxy was meant to preserve.
+//// `broker/policy` has a `NetworkProxy` mode. For a shell command the
+//// helper enforces it per execution: it blocks direct sockets and starts a
+//// CONNECT-only proxy for the allowlist (protocol-change/137), and
+//// `narrow_unenforceable` downgrades nothing today. This module is a
+//// different route to the same end, for extensions. A proxy is the general
+//// answer for a jailed process that opens sockets itself; ADR-007's
+//// observation is that the programs Loom actually needs to give the network
+//// to do not want a socket, they want a request made and the response handed
+//// back. So an extension's request is made here, in the harness VM, under a
+//// `Policy` the caller cannot widen, and the extension's jail has no network
+//// at all — which is the property every sandbox layer already enforces.
+//// The helper's proxy serves shell tools; this module serves `net.request`.
 ////
 //// Two callers share this one surface, on purpose: `net.request` for a
 //// jailed extension (ADR-007 phase 2) and the archive fetch behind

@@ -339,17 +339,18 @@ to the host is still not a path to it.
 [Issue #214](https://github.com/roasbeef/loom/issues/214) specifies the proxy
 that `Proxy(allowlist)` has lacked: CONNECT-only, a host-glob allowlist and deny
 list, every other destination refused, and per-execution request logs without
-secrets. `narrow_unenforceable` in `packages/broker/src/broker/policy.gleam`
-still downgrades `NetworkProxy` to `NetworkOff` because nothing enforces it.
-`ghproxy` matches that specification on four points: it is CONNECT-only, it
-takes an allowlist and a deny list as globs, it logs one structured line per
-CONNECT and per injected request with no secret, and its injection list is
-separate from its allowlist. It departs from #214 in one line, "the proxy never
-sees or injects credentials", which the owner has set aside for GitHub in the
-microVM tier only.
+secrets. On the host jail path the helper now enforces it
+(protocol-change/137): `narrow_unenforceable` in
+`packages/broker/src/broker/policy.gleam` leaves `NetworkProxy` as
+requested, the helper blocks direct sockets and starts a CONNECT-only proxy
+for each execution that applies `[tools] allow` and `deny`, and its
+enforcement report carries a `network-proxy` entry. Inside a guest the same
+helper enforces the allowlist directly: the guest's `loom-exec` runs that
+proxy and dials each CONNECT target from inside the guest itself, rather than
+chaining the request through the guest's upstream `HTTPS_PROXY`.
 
-It is not yet the enforcement of `Proxy(allowlist)`. For `narrow_unenforceable`
-to stop downgrading for an executor in a guest, these remain, none in `ghproxy`:
+It is not yet #214 for a guest. For proxy mode to mean in a guest what it
+means on the host, these remain, none in `ghproxy`:
 
 1. **The proxy must be the only path.** The guest's `--allow` list still lets a
    process connect straight to an allowlisted host, bypassing the proxy and its
@@ -360,12 +361,12 @@ to stop downgrading for an executor in a guest, these remain, none in `ghproxy`:
    address, not which execution is connecting. A narrower allowlist for one
    `bash` call needs a listener or a credential per execution, or the
    downgrade stays for calls that narrow below the guest's list.
-3. **Configuration.** `loom-vm` has no deny flag, and the executor's `[tools]`
-   table has no `allow` and `deny` keys; both are in the client package.
+3. **Configuration.** `loom-vm` has no deny flag. The `[tools]` `allow` and
+   `deny` keys exist in the client package, but a guest receives only its
+   `--allow` list, so the deny list does not reach it.
 4. **A report the broker can read.** The executor's enforcement report needs a
    `network-proxy` entry that says enforced when the launcher registered the
-   proxy and proxy-only mode is on, and `narrow_unenforceable` has to consult
-   it. That is a change in `packages/broker`.
+   proxy and proxy-only mode is on.
 5. **A probe.** The self-test needs a case that shows a denied host refused and an
    allowed one reached from inside a guest.
 

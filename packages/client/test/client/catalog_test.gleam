@@ -1453,32 +1453,45 @@ pub fn host_lists_are_refused_without_proxy_network_test() {
     ))
 }
 
-// An entry the helper would not match is refused by name: a silently dead
-// entry is how an allowlist is widened by someone who never suspected it.
+// An entry the helper would not match is refused by name: a silently
+// dead entry is how an allowlist is widened by someone who never
+// suspected it. The shapes refused are the helper's `ParseHostGlobs`.
 pub fn an_invalid_host_glob_is_refused_test() {
-  // An entry the helper would not match is refused by name: a silently
-  // dead entry is how an allowlist is widened by someone who never
-  // suspected it.
   let refused = fn(entry: String) {
     let text = "network = \"proxy\"\nallow = [" <> entry <> "]"
     let assert Error(message) = catalog.parse_tools(with_tools(text))
     assert string.starts_with(message, "tools.allow entry ")
-    assert string.ends_with(message, " is not a bare host name")
+    assert string.ends_with(
+      message,
+      " is not a bare host name, a *.domain.tld glob, or *",
+    )
   }
   refused("\"https://github.com/path\"")
   refused("\"github.com:443\"")
-  refused("\"GitHub.com\"")
   refused("\"*github.com\"")
   refused("\"*.com\"")
   refused("\"\"")
 
-  // A bare host, a wildcard over a domain and the lone star are accepted.
+  // The wildcard opens the entry only once: a star anywhere else, or a
+  // second one, is not a host the helper matches.
+  refused("\"foo.*.example.com\"")
+  refused("\"*.*.example.com\"")
+  refused("\"a*b.example.com\"")
+  refused("\"*.com.\"")
+  refused("\".\"")
+  refused("\"a b.com\"")
+  refused("\"a\tb.com\"")
+  refused("\"a:b.com\"")
+  refused("\"user@example.com\"")
+
+  // A bare host, a wildcard over a domain and the lone star are accepted,
+  // and so is the same host spelled with capitals and trailing dots.
   let accepted =
-    "network = \"proxy\"\nallow = [\"*\", \"*.github.com\", \"github.io\"]"
+    "network = \"proxy\"\nallow = [\"*\", \"*.example.com\", \"api.example.com\", \"API.Example.COM..\"]"
   let assert Ok(parsed) = catalog.parse_tools(with_tools(accepted))
   assert parsed.network
     == catalog.ToolNetworkProxy(
-      allow: ["*", "*.github.com", "github.io"],
+      allow: ["*", "*.example.com", "api.example.com", "api.example.com"],
       deny: [],
     )
 }
@@ -1507,6 +1520,23 @@ pub fn a_network_flag_keeps_the_configured_host_lists_test() {
     == catalog.ToolNetworkFull
   assert catalog.network_under_flag(Some(catalog.ToolNetworkOff), listed)
     == catalog.ToolNetworkOff
+}
+
+// A `proxy` flag over a file that configured another posture admits
+// nothing: a flag carries no host lists, and the file's posture is not
+// one whose lists could be borrowed.
+pub fn a_proxy_flag_over_another_posture_admits_nothing_test() {
+  let admits_nothing = catalog.ToolNetworkProxy(allow: [], deny: [])
+  assert catalog.network_under_flag(
+      Some(catalog.ToolNetworkProxy(allow: [], deny: [])),
+      catalog.ToolNetworkFull,
+    )
+    == admits_nothing
+  assert catalog.network_under_flag(
+      Some(catalog.ToolNetworkProxy(allow: [], deny: [])),
+      catalog.ToolNetworkOff,
+    )
+    == admits_nothing
 }
 
 pub fn a_non_string_network_is_refused_test() {

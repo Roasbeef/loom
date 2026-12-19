@@ -239,7 +239,8 @@ command, the validation and how the two kinds of authority are kept apart.
 
 Network access has two routes. Jailed extensions and the extension
 installer get HTTPS requests made on their behalf by the broker. Shell
-tools get either no network or all of it, as the operator configures.
+tools get no network, a host allowlist enforced by the helper's proxy,
+or all of it, as the operator configures.
 
 ### Brokered requests for extensions
 
@@ -317,9 +318,11 @@ raised for both.
 ### The shell tools: the operator's `[tools]` table
 
 The `Full` rung of the lattice is the default for a session's shell. A
-`[tools]` table in `loom.toml` sets `network = "off" | "full"`, and an
-operator narrows the shell with `off` (or `loomd --network off`). The
-default is `full`, and so is the absence of the table. `full` puts
+`[tools]` table in `loom.toml` sets `network = "off" | "proxy" | "full"`,
+and an operator narrows the shell with `off` (or `loomd --network off`) or
+with `proxy` and its `allow` and `deny` host lists, described under "The
+shell tools" below. The default is `full`, and so is the absence of the
+table. `full` puts
 `NetworkFull` on the session base, and `bash` asks for whatever the base
 allows rather than stating a network of its own
 (`tool.asking_base_network`). The meet is why that indirection exists: a

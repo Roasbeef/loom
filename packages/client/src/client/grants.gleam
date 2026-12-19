@@ -287,9 +287,11 @@ fn encode_network(network: policy.NetworkPolicy) -> JsonValue {
   }
 }
 
-/// Decodes a string host glob pattern from a JSON array element.
+/// Decodes a string host glob pattern from a JSON array element. `key` is
+/// the list the element sits in, so the report names the list that is wrong.
 fn host_glob(
   where: String,
+  key: String,
   item: JsonValue,
 ) -> Result(String, CorruptionReport) {
   case item {
@@ -297,7 +299,7 @@ fn host_glob(
     other ->
       Error(corruption.report(
         at: where,
-        on: "allow",
+        on: key,
         expected: "string host globs",
         context: json.to_string(other),
       ))
@@ -321,7 +323,7 @@ fn optional_host_globs(
 ) -> Result(List(String), CorruptionReport) {
   case list.key_find(fields, key) {
     Error(Nil) -> Ok([])
-    Ok(json.Array(items)) -> list.try_map(items, host_glob(where, _))
+    Ok(json.Array(items)) -> list.try_map(items, host_glob(where, key, _))
     Ok(other) ->
       Error(corruption.report(
         at: where,
@@ -346,18 +348,9 @@ fn decode_network(
     "loopback" -> Ok(policy.NetworkLoopback)
     "full" -> Ok(policy.NetworkFull)
     "proxy" -> {
-      // Decode optional host allowlist patterns for proxy mode.
-      use allow <- result.try(case list.key_find(fields, "allow") {
-        Error(Nil) -> Ok([])
-        Ok(json.Array(items)) -> list.try_map(items, host_glob(where, _))
-        Ok(other) ->
-          Error(corruption.report(
-            at: where,
-            on: "allow",
-            expected: "an array of host globs",
-            context: json.to_string(other),
-          ))
-      })
+      // Both host lists are optional: a grant encoded before a list
+      // existed carries none, which is the same grant as an empty list.
+      use allow <- result.try(optional_host_globs(fields, "allow", where))
 
       // The deny list is optional: a grant encoded before it existed
       // carries none, which is the same grant as an empty list.

@@ -173,6 +173,7 @@ import client/daemon/limits as daemon_limits
 import client/directory/settings as directory_settings
 import client/distribution
 import client/executors
+import client/host_glob
 import client/lsp/profile.{type LspServer}
 import client/orchestrators
 import client/peer_defaults
@@ -2787,8 +2788,11 @@ pub fn parse_tool_network(word: String) -> Result(ToolNetwork, String) {
 /// A flag names a posture and nothing else, so when the file selected
 /// `proxy` with host lists and the flag repeats `proxy`, the lists are
 /// kept: the flag restates the posture and does not empty the allowlist.
-/// Any other flag word replaces the posture whole, since the lists are
-/// read only with `proxy`.
+/// A `proxy` flag over any other configured posture yields a proxy that
+/// admits nothing, because a flag carries no host lists and the file gave
+/// none to this posture: reading `full` or `off` through a `proxy` flag
+/// would widen egress to what the flag refused. Any other flag word
+/// replaces the posture whole, since the lists are read only with `proxy`.
 ///
 /// ## Examples
 ///
@@ -2796,16 +2800,24 @@ pub fn parse_tool_network(word: String) -> Result(ToolNetwork, String) {
 /// let listed = catalog.ToolNetworkProxy(allow: ["example.com"], deny: [])
 /// assert catalog.network_under_flag(Some(catalog.ToolNetworkProxy([], [])), listed)
 ///   == listed
+/// assert catalog.network_under_flag(Some(catalog.ToolNetworkProxy([], [])), catalog.ToolNetworkFull)
+///   == catalog.ToolNetworkProxy([], [])
 /// ```
 @internal
 pub fn network_under_flag(
   flag: Option(ToolNetwork),
   configured: ToolNetwork,
 ) -> ToolNetwork {
-  case flag {
-    None -> configured
-    Some(ToolNetworkProxy(allow: [], deny: [])) -> configured
-    Some(other) -> other
+  let admits_nothing = ToolNetworkProxy(allow: [], deny: [])
+
+  // A `proxy` flag carries no lists, so the configured posture decides
+  // whether there are lists to keep.
+  case flag, configured {
+    None, _ -> configured
+    Some(ToolNetworkProxy(allow: [], deny: [])), ToolNetworkProxy(..) ->
+      configured
+    Some(ToolNetworkProxy(allow: [], deny: [])), _ -> admits_nothing
+    Some(other), _ -> other
   }
 }
 
@@ -2851,45 +2863,12 @@ fn host_globs(
 
   list.try_map(items, fn(item) {
     case item {
-      tom.String(glob) -> host_glob(place, glob)
+      tom.String(glob) ->
+        host_glob.normalize(glob)
+        |> result.map_error(fn(reason) { place <> " " <> reason })
       _other -> Error(place <> " must be an array of host globs")
     }
   })
-}
-
-/// Whether a `[tools]` host entry is one the helper's proxy matches: a
-/// bare lowercase hostname, a leading `*.` over a domain with a dot after
-/// it, or the lone `*`.
-///
-/// The vocabulary is `vmm/ghproxy`'s, so an operator writes the same entry
-/// in either place and gets the same hosts. An entry that is not one of
-/// those three shapes is refused by name: a silently dead entry is how an
-/// allowlist is widened by someone who never suspected it.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert host_glob("tools.allow", "*.github.com") == Ok("*.github.com")
-/// assert host_glob("tools.allow", "github.com:443")
-///   == Error("tools.allow entry \"github.com:443\" is not a bare host name")
-/// ```
-fn host_glob(place: String, glob: String) -> Result(String, String) {
-  // The lone star is every host and needs no domain under it.
-  let bare = string.replace(glob, "*.", "")
-  let starred = string.starts_with(glob, "*.")
-  let wildcard = string.contains(bare, "*")
-  let refused =
-    bare == ""
-    || { wildcard && glob != "*" }
-    || list.any(string.to_graphemes(bare), fn(c) { string.contains("/:@ ", c) })
-    || string.lowercase(bare) != bare
-    || { starred && !string.contains(bare, ".") }
-
-  // A refused entry is named in the error so the operator can find it.
-  case refused {
-    True -> Error(place <> " entry \"" <> glob <> "\" is not a bare host name")
-    False -> Ok(glob)
-  }
 }
 
 // The pass-through names, in file order: an array is ordered and the

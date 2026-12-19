@@ -695,9 +695,11 @@ seed bands.
   filesystem layer to the only one. A development container without those
   layers still reports every kernel-dependent probe SKIPPED, and a skip is
   not a pass. One probe WP-H's exit list names
-  still has no implementation at all: a non-allowlisted host under `Proxy`,
-  because the egress sidecar is unbuilt and proxy mode fails closed as
-  network-off. The setsid escape probe and the hostile-`.beam` probe, which
+  still has no implementation at all: a non-allowlisted host under `Proxy`.
+  On the host jail path the helper now enforces proxy mode
+  (landed in protocol-change/137) and the self-test has a probe that a
+  denied host is refused and an allowed one reached; the microVM guest
+  path still fails closed, so the probe has no guest case. The setsid escape probe and the hostile-`.beam` probe, which
   that list also names, are both built and both `required`. Escalation now
   has a production path: `client/escalate` raises a call-scoped record for
   every broker policy refusal, parks the call when a client is attached,
@@ -843,7 +845,7 @@ and rewriting their acceptance would erase what was actually accepted.
 7. **`disk_log` backend** — alternate BEAM-native storage for embedded targets; must pass the same conformance suite.
 8. **Hindsight memory v2 / TTSR** — stream-scanner processes, rule store, relevance surfacing; promotion path memory→L1 skill.
 9. **Mobile/web thin clients** — Gleam-JS shared wire types; read-only first, then approvals and steering.
-10. **Egress proxy hardening** — TLS SNI pinning, per-domain byte quotas, request logging surfaced in transcript. *(This track hardens a sidecar that does not exist: WP-H phase 1 shipped none, so `Proxy(allowlist)` fails closed — jailed exactly as network-off, with a skipped `network-proxy` entry in the enforcement report saying the allowlist was not enforced. Building it comes first, and is unscheduled — §5.1.)*
+10. **Egress proxy hardening** — TLS SNI pinning, per-domain byte quotas, request logging surfaced in transcript. *(This track hardens the sidecar, which the host jail path has had since protocol-change/137: the helper enforces `Proxy(allowlist)` with a per-execution CONNECT proxy. The microVM guest path still fails closed — jailed exactly as network-off, with a skipped `network-proxy` entry in the enforcement report saying the allowlist was not enforced. The hardening itself is unscheduled — §5.1.)*
 
 ### 5.1 Recorded work with no home
 
