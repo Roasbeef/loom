@@ -778,10 +778,9 @@ one settlement event, whatever happens downstream. Five steps, in order
    requirements, root coverage prefix-aware, the network lattice meeting
    at `Off < Proxy < Full`, environment allowlists intersecting as exact
    strings. Only then do approved grants widen anything. Then
-   `narrow_unenforceable` downgrades what phase 1 cannot enforce — the
-   egress proxy sidecar does not exist, so `NetworkProxy` becomes
-   `NetworkOff` and is *reported* as a narrowing. Nothing ever claims a
-   proxy allowlist was enforced. Under `RefuseNarrowed` any shortfall
+   `narrow_unenforceable` is where a mode the helper cannot enforce would
+   fail closed, reported as a narrowing. It downgrades nothing today:
+   the helper enforces `NetworkProxy`, and the broker demands its layers. Under `RefuseNarrowed` any shortfall
    becomes a structured denial carrying `wanted_grants`, which is exactly
    the policy diff a human would be shown.
 2. **Reserve** — one slot against the pooled ledger for this
@@ -813,7 +812,7 @@ may be newer.
 
 ### Into the jail
 
-`spawn_helper` (`broker/exec.gleam:2626`) is where the Erlang side meets
+`spawn_helper` (`broker/exec.gleam:2649`) is where the Erlang side meets
 the OS. The helper's base policy has to arrive on file descriptor 3, and
 Erlang ports cannot map arbitrary descriptors, so the broker writes the
 policy to a mode-0600 file inside a mode-0700 directory and starts the
