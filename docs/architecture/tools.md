@@ -545,3 +545,14 @@ before starting. Native file, search and LSP paths retain the workspace base.
 The tool reports the actual invocation `TMPDIR` so agents can create temporary
 files across calls without guessing a path under the owner's home. Directory
 selection does not widen authority. Protocol-change/068 records the contract.
+
+## The shell-only investigation hint
+
+`runtime/shell_nudge` decides, from the branch's newest 64 messages plus the
+call being cleared, whether a run has been asking for single read-only lookups
+one at a time: the `grep` tool, or a `bash` whose whole command starts with
+`git`, `gh` or `rg` (no pipe, redirect, `;` or `&&`). At three of them the
+next settled result carries one trailing text block naming `code_mode` and
+`cap/lsp`. The result is the record — a hint already in the window is not
+repeated — and the tool's own output is untouched. The decision is taken at
+dispatch in `strand_runtime.start_effect` and appended in `tool_observation`.

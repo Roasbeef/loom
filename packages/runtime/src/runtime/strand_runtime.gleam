@@ -154,6 +154,7 @@ import runtime/persistent_time
 import runtime/projection
 import runtime/repeat_guard
 import runtime/residency
+import runtime/shell_nudge
 import runtime/writer
 import storage/storage
 import telemetry/context
@@ -308,6 +309,11 @@ type Live {
     configuration: StrandConfiguration,
     /// The source tool call, for synthetic tool failure results.
     call: Option(ToolCall),
+    /// The one-line code-mode hint this call's settled result carries, or
+    /// `""`. Decided at dispatch from the branch's recent messages
+    /// (`runtime/shell_nudge`), because whether a run of lookups is a batch
+    /// is a fact about the run rather than about one call.
+    hint: String,
   )
 }
 
@@ -1189,7 +1195,11 @@ fn tool_observation(
 ) -> Result(Observation, String) {
   case outcome {
     effects.ToolCompleted(result:, terminate:) ->
-      Ok(planner.ObservedToolSettled(source_index:, result:, terminate:))
+      Ok(planner.ObservedToolSettled(
+        source_index:,
+        result: with_hint(result, live.hint),
+        terminate:,
+      ))
     effects.ToolFailed(reason:) ->
       case live.call {
         Some(call) ->
@@ -1200,6 +1210,24 @@ fn tool_observation(
           ))
         None -> Error("tool effect settled without a recorded source call")
       }
+  }
+}
+
+// The code-mode hint, appended to a settled result as one trailing text
+// block. The tool's own output is left exactly as the tool wrote it: the
+// hint rides beside it, never in place of it, and a call whose hint is `""`
+// settles byte for byte as before.
+fn with_hint(result: AgentMessage, hint: String) -> AgentMessage {
+  case hint, result {
+    "", _ -> result
+    _, ToolResultMessage(content:, ..) ->
+      ToolResultMessage(
+        ..result,
+        content: list.append(content, [
+          ToolResultText(text: hint, text_signature: None),
+        ]),
+      )
+    _, _ -> result
   }
 }
 
@@ -2316,6 +2344,7 @@ fn start_effect(
           replay:,
           grants:,
         ),
+        shell_nudge.line(call, recent_messages(state, loaded)),
       )
     }
     planner.ToolReplay(
@@ -2346,6 +2375,7 @@ fn start_effect(
           // approval into two widened executions.
           grants: [],
         ),
+        shell_nudge.line(call, recent_messages(state, loaded)),
       )
     }
     planner.DeferredFetch(
@@ -3006,7 +3036,7 @@ fn spawn_provider(
   let monitor = process.monitor(pid)
   Ok(
     State(..state, live: [
-      Live(token:, pid:, stop:, monitor:, configuration:, call: None),
+      Live(token:, pid:, stop:, monitor:, configuration:, call: None, hint: ""),
       ..state.live
     ]),
   )
@@ -3220,9 +3250,10 @@ fn spawn_tool(
   token: EffectToken,
   configuration: StrandConfiguration,
   run: effects.ToolRun,
+  hint: String,
 ) -> Result(State, String) {
   let runner = state.effects.tools.run
-  spawn_tool_worker(state, token, configuration, run, fn() {
+  spawn_tool_worker(state, token, configuration, run, hint, fn() {
     ToolDone(token:, outcome: runner(run))
   })
 }
@@ -3239,7 +3270,7 @@ fn spawn_recovery(
   run: effects.ToolRun,
   recover: fn(effects.ToolRun) -> effects.Recovery,
 ) -> Result(State, String) {
-  spawn_tool_worker(state, token, configuration, run, fn() {
+  spawn_tool_worker(state, token, configuration, run, "", fn() {
     ToolRecovered(token:, recovery: recover(run), replay: run.replay)
   })
 }
@@ -3253,6 +3284,7 @@ fn spawn_tool_worker(
   token: EffectToken,
   configuration: StrandConfiguration,
   run: effects.ToolRun,
+  hint: String,
   work: fn() -> Message,
 ) -> Result(State, String) {
   use #(reaper, state) <- result.try(ensure_reaper(state))
@@ -3268,7 +3300,15 @@ fn spawn_tool_worker(
   let monitor = process.monitor(pid)
   Ok(
     State(..state, live: [
-      Live(token:, pid:, stop:, monitor:, configuration:, call: Some(call)),
+      Live(
+        token:,
+        pid:,
+        stop:,
+        monitor:,
+        configuration:,
+        call: Some(call),
+        hint:,
+      ),
       ..state.live
     ]),
   )

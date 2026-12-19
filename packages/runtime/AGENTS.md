@@ -1,5 +1,20 @@
 # runtime
 
+## Shell-only investigation hint
+
+After a run has sent `after` (three) single read-only lookups one at a time —
+the `grep` tool, or `bash` whose whole command starts with `git`, `gh` or
+`rg` and carries no pipe, redirect or `;`/`&&` — the next settled tool result
+carries one trailing text block naming `code_mode` and `cap/lsp`
+(`runtime/shell_nudge`). The count is a pure function of the branch's newest
+`window` (64) messages plus the call being cleared, and it skips the call's
+own turn by id. The marker line lives in the result, so the branch itself is
+the record: a hint already in the window is not repeated. The decision is
+taken at dispatch (`start_effect`), carried on `Live.hint`, and appended in
+`tool_observation`, so a tool's own output is untouched byte for byte and a
+call with no hint settles as it always did. The marker is
+`shell_nudge.marker`.
+
 ## Attention records
 
 `attention/ask/` and `attention/find/` are reserved fact prefixes
