@@ -278,11 +278,10 @@ fn encode_network(network: policy.NetworkPolicy) -> JsonValue {
     policy.NetworkProxy(allow:, deny:, proxy:) ->
       json.Object(list.append(
         [
-          #("allow", json.Array(list.map(allow, json.String))),
           #("mode", json.String("proxy")),
-          #("proxy", json.String(proxy)),
+          #("allow", json.Array(list.map(allow, json.String))),
         ],
-        deny_fields(deny),
+        list.append(deny_fields(deny), [#("proxy", json.String(proxy))]),
       ))
   }
 }

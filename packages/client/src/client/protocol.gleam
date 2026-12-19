@@ -3333,16 +3333,17 @@ fn encode_network(network: policy.NetworkPolicy) -> JsonValue {
     policy.NetworkProxy(allow:, deny:, proxy:) ->
       json.Object(list.append(
         [
-          #("allow", json.Array(list.map(allow, json.String))),
           #("mode", json.String("proxy")),
-          #("proxy", json.String(proxy)),
+          #("allow", json.Array(list.map(allow, json.String))),
         ],
-        deny_fields(deny),
+        list.append(deny_fields(deny), [#("proxy", json.String(proxy))]),
       ))
   }
 }
 
-// The deny list as JSON fields, written only when it names a host.
+// The deny list as JSON fields, written only when it names a host. A policy
+// without denies encodes to exactly the keys the golden fixtures pin, so
+// `deny` sits between `allow` and `proxy` and never moves the others.
 fn deny_fields(deny: List(String)) -> List(#(String, JsonValue)) {
   case deny {
     [] -> []

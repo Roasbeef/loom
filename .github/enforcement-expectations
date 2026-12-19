@@ -126,12 +126,13 @@ required|unvetted beam denied host write, secret, and network
 # dials it from the host side and reports the dial), a refused host gets a
 # 403, and the credential the proxy requires is the one the injected URL
 # carries. This file is read by BOTH the Linux jail job and the macOS
-# Seatbelt self-test, and the probe is measured ENFORCED on both: on the
-# Linux jail job (PR #1484) and on macOS under a real `sandbox-exec`
-# (run 50438260275, where the proxy denied one host with 403 and dialled
-# the other from the host). That macOS run was before the Seatbelt
-# profile lost its `network-bind` rule, so the macOS job on the current
-# head is the confirmation for the narrowed profile. If a macOS run
-# disagrees, fix the profile or the probe — do not soften this line, and
-# do not declare a `known-gap` the probe already satisfies.
+# Seatbelt self-test, and the probe is measured ENFORCED on both by the
+# run of 2026-12-19 (50543472595, head e4347d36f): `jail (linux)` saw 12
+# enforced and 0 gaps, and `e2e (macos)` saw the proxy deny
+# allowed.invalid with 403 and then admit it and dial from the host.
+# That is the probe as it stands now (`.invalid` targets, the per-execution
+# credential, the dial guards, and no `network-bind` in the Seatbelt
+# profile). If a future run on either platform disagrees, fix the profile
+# or the probe — do not soften this line, and do not declare a
+# `known-gap` the probe already satisfies.
 required|egress proxy admits an allowed host and refuses a denied one
