@@ -15,6 +15,7 @@ import client/serve
 import filepath
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import machine/operation
 import provider/secret
@@ -318,4 +319,131 @@ fn resolve(
   state: String,
 ) -> Result(serve.Settings, String) {
   serve.resolve_managed([], record, selected, state)
+}
+
+// --- a profile's sandbox, ceilings and tools (PR 2, gradual escalation) ----
+
+// The file-level values the profile below replaces: host reads, one mount,
+// network off, one deactivated tool.
+const profile_limits =
+  "
+
+[tools]
+network = \"off\"
+disabled = [\"ask\"]
+
+[workspace]
+mounts = [{ path = \"/fixture-read-only\", access = \"ro\" }]
+
+[profiles.narrow]
+tools = [\"grep\", \"bash\"]
+
+[profiles.narrow.sandbox]
+read_scope = \"workspace\"
+network = \"full\"
+disabled = [\"bash\"]
+mounts = [{ path = \"/srv/profile-data\", access = \"rw\" }]
+
+[profiles.narrow.approval_ceiling]
+env = [\"HOME\"]
+limits = { wall_s = 30 }
+
+[profiles.narrow.roles]
+main = [\"base\"]
+"
+
+fn resolve_under_profile(
+  text: String,
+  defaults: List(String),
+) -> Result(#(serve.Settings, serve.Settings), String) {
+  let #(record, selected, state) = fixture(models <> text)
+  let named = catalogue.Registration(..record, profile: Some("narrow"))
+  use opened <- result.try(serve.resolve_managed(
+    defaults,
+    named,
+    selected,
+    state,
+  ))
+  use applied <- result.try(serve.under_profile(opened))
+  Ok(#(opened, applied))
+}
+
+pub fn a_profile_sandbox_replaces_the_file_level_values_at_open_test() {
+  let assert Ok(#(opened, applied)) = resolve_under_profile(profile_limits, [])
+    as "a profile with a sandbox, a tool ceiling and an approval ceiling opens"
+
+  // Resolving records the preset without applying it: the file's values are
+  // what the settings hold until the session is assembled.
+  let assert Some(preset) = opened.profile_sandbox
+  assert opened.tools.network == catalog.ToolNetworkOff
+  assert opened.deactivated_tools == ["ask"]
+  assert opened.base_policy.readable_roots == ["/"]
+
+  // Assembly applies it: the profile's network, its deactivated tools added
+  // to the file's, the profile's scope, and both mount lists.
+  assert preset.read_scope == Some(catalog.WorkspaceReads)
+  assert applied.tools.network == catalog.ToolNetworkFull
+  assert list.sort(applied.deactivated_tools, string.compare) == ["ask", "bash"]
+  assert opened.base_policy.readable_roots == ["/"]
+  assert applied.base_policy.readable_roots == [opened.workspace]
+  assert list.sort(
+      list.map(applied.base_policy.mounts, fn(mount) { mount.path }),
+      string.compare,
+    )
+    == ["/fixture-read-only", "/srv/profile-data"]
+  assert policy.validate(applied.base_policy) == Ok(Nil)
+}
+
+// A session with no profile, or a profile without a sandbox, is assembled on
+// the file's values alone, exactly as it was before profiles carried one.
+pub fn a_session_without_a_profile_sandbox_is_assembled_unchanged_test() {
+  let #(record, selected, state) = fixture(models <> tables)
+  let assert Ok(opened) = resolve(record, selected, state)
+  let assert Ok(applied) = serve.under_profile(opened)
+  assert applied.tools == opened.tools
+  assert applied.base_policy == opened.base_policy
+  assert applied.deactivated_tools == opened.deactivated_tools
+}
+
+pub fn a_profile_carries_its_tool_ceiling_and_approval_ceiling_test() {
+  let assert Ok(#(opened, _)) = resolve_under_profile(profile_limits, [])
+  assert opened.tool_ceiling == Some(["grep", "bash"])
+  let assert Some(#("narrow", ceiling)) = opened.approval_ceiling
+  assert ceiling.env == ["HOME"]
+}
+
+// A profile sandbox that leaves `read_scope` out inherits the scope the file
+// resolved, so a narrow file is not widened by a profile that never named it.
+pub fn a_profile_sandbox_inherits_the_read_scope_it_does_not_name_test() {
+  let inherited =
+    profile_limits
+    |> string.replace("read_scope = \"workspace\"\n", "")
+    |> string.replace(
+      "[workspace]\n",
+      "[workspace]\nread_scope = \"workspace\"\n",
+    )
+  let assert Ok(#(opened, applied)) = resolve_under_profile(inherited, [])
+  let assert Some(preset) = opened.profile_sandbox
+  assert preset.read_scope == None
+  assert opened.base_policy.readable_roots == [opened.workspace]
+  assert applied.base_policy.readable_roots == [opened.workspace]
+}
+
+pub fn a_profile_mount_named_by_the_workspace_table_refuses_the_open_test() {
+  let twice =
+    profile_limits
+    |> string.replace(
+      "mounts = [{ path = \"/srv/profile-data\", access = \"rw\" }]",
+      "mounts = [{ path = \"/fixture-read-only\", access = \"rw\" }]",
+    )
+  let assert Error(reason) = resolve_under_profile(twice, [])
+  assert string.contains(reason, "/fixture-read-only")
+}
+
+pub fn a_launch_flag_outranks_the_profile_sandbox_test() {
+  let assert Ok(#(opened, _)) =
+    resolve_under_profile(profile_limits, ["--network", "off"])
+  let assert Some(preset) = opened.profile_sandbox
+  assert preset.network == None
+  assert opened.tools.network == catalog.ToolNetworkOff
 }

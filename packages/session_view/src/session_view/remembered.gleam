@@ -26,6 +26,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import session_view/recall_view
 import session_view/text_hygiene
 
 /// The most rows of either kind a board carries; the daemon's bound.
@@ -151,13 +152,13 @@ pub fn decode(value: json.JsonValue) -> Result(Board, String) {
     Ok(_) -> Error("invalid remembered permissions sequence")
   })
 
-  use grants <- result.try(rows(fields, "grants", decode_permission))
-  use actions <- result.try(rows(fields, "actions", decode_consent))
+  use grants <- result.try(decode_rows(fields, "grants", decode_permission))
+  use actions <- result.try(decode_rows(fields, "actions", decode_consent))
   Ok(Board(seq:, grants:, actions:))
 }
 
 /// Decodes a list of rows from a named field on an object.
-fn rows(
+fn decode_rows(
   fields: List(#(String, json.JsonValue)),
   name: String,
   decode_row: fn(json.JsonValue) -> Result(row, String),
@@ -485,6 +486,131 @@ pub fn summary(board: Board) -> String {
     0 -> "Nothing is remembered"
     1 -> "1 remembered permission"
     n -> int.to_string(n) <> " remembered permissions"
+  }
+}
+
+/// The rows of a listing, numbered from one as an operator reads them: each
+/// filesystem and network permission, then each exact-action consent. The
+/// number of a row is what `/permissions forget <row>` names, so the order is
+/// this module's and not a host's, and both hosts count the same way.
+///
+/// Each row says what is kept, who approved it and the UTC date it was
+/// approved. A clock time is the host's to add, since only it knows the
+/// operator's offset. `who` on its own names a person and not the act, as the
+/// web view's row has a label of its own to say it; a transcript row has none,
+/// so the approval is said to be one here.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert remembered.row_words(remembered.Board(None, [], [])) == []
+/// ```
+pub fn row_words(board: Board) -> List(String) {
+  list.map(described(board), fn(entry) {
+    let #(index, words, provenance) = entry
+
+    // Every word of a row is session text already passed through
+    // `text_hygiene.single_line` by `describe`, `describe_consent` and `who`.
+    int.to_string(index)
+    <> ". "
+    <> words
+    <> " · "
+    <> approved_by(provenance)
+    <> date(provenance)
+  })
+}
+
+// The approval of one row, as one clause: `who` begins with a person or with
+// "Approved" where the record itself says so, and only that form is left as it
+// is.
+fn approved_by(provenance: Provenance) -> String {
+  case provenance {
+    Unknown -> who(provenance)
+    Approved(..) | Spawner(..) -> "approved " <> who(provenance)
+  }
+}
+
+/// The numbered rows as one transcript block, under a heading that says how
+/// many the board lists. The first line is `summary`, so a host that shows one
+/// notice per command has the count there and the rows below it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert remembered.listing(remembered.Board(None, [], []))
+/// == ["Nothing is remembered"]
+/// ```
+pub fn listing(board: Board) -> List(String) {
+  [summary(board), ..row_words(board)]
+}
+
+/// The forget a numbered row of `board` names, with the sequence to echo.
+///
+/// A row is resolved against the board as it was listed, so the request
+/// carries that board's sequence or the consent's own: the daemon then
+/// refuses it when the list has moved, and a permission added since is never
+/// forgotten unseen. `Error(Nil)` is a row no listing printed.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert remembered.at(remembered.Board(None, [], []), 1) == Error(Nil)
+/// ```
+pub fn at(board: Board, row: Int) -> Result(Forget, Nil) {
+  case list.key_find(numbered(board), row) {
+    Ok(Kept(permission:)) -> Ok(ForgetPermission(permission.wire, board.seq))
+
+    Ok(Acted(consent:)) -> Ok(ForgetConsent(consent.id, consent.seq))
+    Error(Nil) -> Error(Nil)
+  }
+}
+
+/// One row of a listing. The tag keeps a permission and a consent that print
+/// similar words apart when a row is forgotten, since the wire names the two
+/// differently.
+type Entry {
+  /// A filesystem or network permission.
+  Kept(permission: Permission)
+
+  /// An exact-action consent.
+  Acted(consent: Consent)
+}
+
+/// The rows in listing order, keyed by the number each is printed with.
+fn numbered(board: Board) -> List(#(Int, Entry)) {
+  let entries =
+    list.append(
+      list.map(board.grants, fn(permission) { Kept(permission) }),
+      list.map(board.actions, fn(consent) { Acted(consent) }),
+    )
+
+  list.index_map(entries, fn(entry, index) { #(index + 1, entry) })
+}
+
+/// What one row keeps, who approved it, under its number.
+fn described(board: Board) -> List(#(Int, String, Provenance)) {
+  list.map(numbered(board), fn(keyed) {
+    let #(index, entry) = keyed
+
+    // A permission and a consent are described by their own words, and both
+    // carry the approval that let them be remembered.
+    case entry {
+      Kept(permission:) -> #(
+        index,
+        describe(permission.kind),
+        permission.provenance,
+      )
+      Acted(consent:) -> #(index, describe_consent(consent), consent.provenance)
+    }
+  })
+}
+
+// The UTC date an approval was recorded, when it was, as the web view prints
+// it beside its rows.
+fn date(provenance: Provenance) -> String {
+  case when(provenance) {
+    None -> ""
+    Some(at_ms) -> " on " <> recall_view.utc_date(at_ms)
   }
 }
 

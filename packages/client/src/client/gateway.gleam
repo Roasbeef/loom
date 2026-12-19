@@ -530,6 +530,28 @@ pub type Options {
     /// decision about a child's request (protocol-change/089). `None` reaches
     /// none, and such a decision is refused.
     remote: Option(remote_reach.Reach),
+    /// The approval ceiling of the profile this session runs under, or `None`
+    /// when the profile names none. It bounds what an attached operator may
+    /// approve, and nothing else: the question is shown and may be answered,
+    /// but an approval may carry only grants the ceiling admits.
+    approval_ceiling: Option(ApprovalCeiling),
+  )
+}
+
+/// The ceiling a profile puts on this session's approvals, with the profile's
+/// name, which the refusal names so an operator knows which table to widen.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // gateway.ApprovalCeiling(profile: "narrow", ceiling: approval_ceiling.nothing())
+/// ```
+pub type ApprovalCeiling {
+  ApprovalCeiling(
+    /// The `[profiles.<name>]` key the ceiling was read from.
+    profile: String,
+    /// What an approval may carry.
+    ceiling: approval_ceiling.Ceiling,
   )
 }
 
@@ -727,6 +749,8 @@ type State {
     registered_tools: Option(Dict(String, Nil)),
     // The names `active_tools` may never exceed, when the session has a ceiling.
     tool_ceiling: Option(List(String)),
+    // What an approval may carry, when the session's profile has a ceiling.
+    approval_ceiling: Option(ApprovalCeiling),
     /// Skills captured by this daemon, shared with the model load tool.
     skills: skill.Catalogue,
     // The original boot diagnostic, not a guessed missing executable.
@@ -763,6 +787,7 @@ pub fn default_options(session_id: String, runtime: api.Runtime) -> Options {
     catalog: None,
     registry: None,
     tool_ceiling: None,
+    approval_ceiling: None,
     skills: skill.empty(),
     code_mode_issue: None,
     extension_refusals: [],
@@ -1043,6 +1068,56 @@ pub fn with_registry(options: Options, registry: Registry) -> Options {
 /// ```
 pub fn with_tool_ceiling(options: Options, ceiling: List(String)) -> Options {
   Options(..options, tool_ceiling: Some(ceiling))
+}
+
+/// Bounds the grants an approval of this session's escalations may carry. A
+/// refused call is still shown to an attached operator and may be approved or
+/// denied; an approval naming a grant outside the ceiling is refused with a
+/// message that names the profile, and the record stays pending. A denial and
+/// a narrowed approval inside the ceiling are decided as they always were.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // gateway.with_approval_ceiling(options, gateway.ApprovalCeiling(
+/// //   profile: "narrow", ceiling: approval_ceiling.nothing(),
+/// // ))
+/// ```
+pub fn with_approval_ceiling(
+  options: Options,
+  ceiling: ApprovalCeiling,
+) -> Options {
+  Options(..options, approval_ceiling: Some(ceiling))
+}
+
+/// Whether the profile's approval ceiling admits every grant of a decision.
+/// It does when the session has no ceiling, and an approval that carries
+/// nothing was already refused by the echo check.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // gateway.within_approval_ceiling(option.None, []) == Ok(Nil)
+/// ```
+fn within_approval_ceiling(
+  ceiling: Option(ApprovalCeiling),
+  approved: List(Grant),
+) -> Result(Nil, String) {
+  case ceiling {
+    None -> Ok(Nil)
+    Some(ApprovalCeiling(profile:, ceiling:)) ->
+      // Every grant must be admitted; one outside the ceiling refuses the answer.
+      case approval_ceiling.admits_all(ceiling, approved) {
+        True -> Ok(Nil)
+        False ->
+          Error(
+            "outside the approval ceiling of profile "
+            <> quote(profile)
+            <> ": an approval may carry only the grants that table admits, and"
+            <> " the request stays pending",
+          )
+      }
+  }
 }
 
 /// Supplies the host's code-mode discovery diagnostic for client display.
@@ -1592,6 +1667,7 @@ fn start_with_delivery(
         catalog: options.catalog,
         registered_tools:,
         tool_ceiling: options.tool_ceiling,
+        approval_ceiling: options.approval_ceiling,
         skills: options.skills,
         code_mode_issue: options.code_mode_issue,
         extension_refusals: options.extension_refusals,
@@ -4986,7 +5062,7 @@ fn local_escalation_events(state: State, hw: Int) -> List(Emit) {
               Ok(record) ->
                 Ok(Emit(
                   seq:,
-                  event: escalation_event(record, seq),
+                  event: escalation_event(record, seq, state.approval_ceiling),
                   observation_strand: None,
                 ))
             }
@@ -4995,11 +5071,14 @@ fn local_escalation_events(state: State, hw: Int) -> List(Emit) {
   }
 }
 
+/// The event an operator is shown for one record: under a profile's approval
+/// ceiling, the record carries the part of its request the ceiling admits.
 fn escalation_event(
   record: runtime_escalation.Escalation,
   seq: Int,
+  ceiling: Option(ApprovalCeiling),
 ) -> WireEvent {
-  protocol.EscalationEvent(record: escalation_view.view(record, seq))
+  protocol.EscalationEvent(under_ceiling(record, seq, ceiling))
 }
 
 // --- entry field access ----------------------------------------------------
@@ -6735,7 +6814,7 @@ fn replay_local_escalation_emits(
               Ok(record) ->
                 Ok(Emit(
                   seq:,
-                  event: escalation_event(record, seq),
+                  event: escalation_event(record, seq, state.approval_ceiling),
                   observation_strand: None,
                 ))
             }
@@ -6941,8 +7020,40 @@ fn local_pending_escalations(state: State) -> List(protocol.EscalationRecord) {
           api.escalation_cell(state.runtime, record.id)
           |> result.replace_error(Nil),
         )
-        Ok(escalation_view.view(cell.record, cell.seq))
+
+        // A record shown under a profile's ceiling carries the part of its
+        // wanted grants the ceiling admits, as a child's record carries the
+        // spawner's part, so a client can offer only approvals that will stand.
+        Ok(under_ceiling(cell.record, cell.seq, state.approval_ceiling))
       })
+  }
+}
+
+/// A profile's name in double quotes, for a message an operator reads.
+fn quote(name: String) -> String {
+  "\"" <> name <> "\""
+}
+
+/// The wire record of an escalation, with the grants the session's profile
+/// ceiling admits when it has one, and the plain record otherwise. Only a
+/// pending record carries a denial, so an answered record shows no admitted
+/// part.
+fn under_ceiling(
+  record: runtime_escalation.Escalation,
+  seq: Int,
+  ceiling: Option(ApprovalCeiling),
+) -> protocol.EscalationRecord {
+  let shown = escalation_view.view(record, seq)
+
+  // Only a session with a ceiling, and a record that still carries a
+  // denial, has a part to admit; every other record is shown as it stands.
+  case ceiling, grants.decode_denial(record.denial) {
+    Some(ApprovalCeiling(ceiling: limit, ..)), Ok(decoded) ->
+      protocol.EscalationRecord(
+        ..shown,
+        admitted: Some(approval_ceiling.admitted(limit, decoded.wanted)),
+      )
+    _, _ -> shown
   }
 }
 
@@ -8132,6 +8243,19 @@ fn approve(
   use wanted <- or_refuse(wanted_diff(record), state, connection, id)
   use Nil <- or_refuse(
     echo_matches(record, seq, wanted, echoed, action),
+    state,
+    connection,
+    id,
+  )
+
+  // The profile's ceiling is judged on the same echoed grants the echo check
+  // just read, before anything is committed: a refusal leaves the record
+  // pending exactly as it was, for the owner to answer inside the ceiling.
+  use Nil <- or_refuse(
+    within_approval_ceiling(state.approval_ceiling, echoed)
+      |> result.map_error(fn(message) {
+        refusal(protocol.code_bad_request, message)
+      }),
     state,
     connection,
     id,

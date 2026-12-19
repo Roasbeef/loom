@@ -560,6 +560,21 @@ pub fn remembered(
   Shared(..shared, remembered:)
 }
 
+/// Replaces `Shared.remembered_ask`; the record documents the field.
+///
+/// ## Examples
+///
+/// ```gleam
+/// shared_set.remembered_ask(model.shared, session_model.Listing)
+/// ```
+@internal
+pub fn remembered_ask(
+  shared: Shared(a, b, c, d),
+  remembered_ask,
+) -> Shared(a, b, c, d) {
+  Shared(..shared, remembered_ask:)
+}
+
 /// Replaces `Shared.remembered_refresh`; the record documents the field.
 ///
 /// ## Examples

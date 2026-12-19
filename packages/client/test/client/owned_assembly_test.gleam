@@ -143,6 +143,9 @@ pub fn settings() -> serve.Settings {
     advisor: None,
     go_caches: None,
     released: None,
+    profile_sandbox: option.None,
+    tool_ceiling: option.None,
+    approval_ceiling: option.None,
   )
 }
 
@@ -526,7 +529,13 @@ fn unused_profiles(
 ) -> List(catalog.Profile) {
   list.repeat(Nil, count)
   |> list.index_map(fn(_, index) {
-    catalog.Profile("unused-" <> int.to_string(index), roles)
+    catalog.Profile(
+      "unused-" <> int.to_string(index),
+      roles,
+      option.None,
+      option.None,
+      option.None,
+    )
   })
   |> list.sort(fn(a, b) { string.compare(a.name, b.name) })
 }

@@ -319,7 +319,20 @@ handles both in its hub actor:
    no path normalization or network ordering. A subset is allowed, so an
    operator can approve less than was asked for; anything outside the list
    answers `stale_approval`.
-4. **Commit.** The approval is written at the same seq the checks read,
+5. **The profile's ceiling** (approve only, PR 2). When the session's
+   profile carries `[profiles.<name>.approval_ceiling]`, the same echoed
+   grants are then judged against it, before anything is committed. An
+   approval carrying a grant the ceiling does not admit answers `bad_request`
+   with a message naming the profile, and the record stays pending. The
+   question is still shown; under a ceiling the record's `admitted` field
+   holds the part of `denial.wanted` the ceiling admits, as a child's record
+   holds the spawner's part. A denial is never bounded. With no table on the
+   profile the step does nothing, which is every session before profiles had
+   one. The ceiling is read from the file at each open and bounds every
+   approval decided after it. Unlike a spawner's ceiling it does not yet
+   withdraw a session approval remembered under a wider table
+   (`withdraw_outside_the_ceiling` is the spawner's path only).
+6. **Commit.** The approval is written at the same seq the checks read,
    through `api.approve_escalation_at` for a once-only answer or
    `api.approve_escalation_with_fact_at` for a session answer, which also
    writes the remembered-permissions fact. The record's `origin` is the

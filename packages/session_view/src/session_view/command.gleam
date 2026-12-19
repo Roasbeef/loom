@@ -162,6 +162,41 @@ pub type Session {
   /// Show captured decisions, or explicitly load one exact historical decision.
   Approvals(id: Option(String))
 
+  /// List what the session remembers on the operator's behalf: each
+  /// filesystem and network permission and each exact-action consent, with
+  /// who approved it and when, as numbered rows (protocol-change/073). The
+  /// numbering is what `/permissions forget <row>` names.
+  ///
+  /// It takes no row itself, so the two forget forms can be told from a
+  /// listing by their second word and `clear` never reads as a wildcard.
+  PermissionsShow
+
+  /// Forget the row `row` of the last `/permissions` listing, counted from
+  /// one as that listing printed it. The request echoes the sequence the
+  /// board carried, so the daemon refuses it when the list has moved.
+  PermissionsForget(
+    /// The one-based row the listing printed.
+    row: Int,
+  )
+
+  /// Forget everything the session remembers: the permissions and the
+  /// exact-action consents alike, at the sequence the last listing carried.
+  PermissionsForgetAll
+
+  /// A `/permissions forget` whose row is not a number. Its own variant for
+  /// the reason `GoalBudgetInvalid` is: the argument is present and wrong,
+  /// and the operator is shown the word that was read as a row.
+  PermissionsRowInvalid(
+    /// The rejected word, as the operator typed it.
+    word: String,
+  )
+
+  /// A `/permissions` followed by a word that is neither forget form.
+  PermissionsArgument(
+    /// The rejected word, as the operator typed it.
+    word: String,
+  )
+
   /// Approve the exact displayed action and requested grants at its captured seq.
   Approve(id: String)
 
@@ -470,6 +505,11 @@ fn all_suggestions() -> List(Suggestion) {
       True,
     ),
     Suggestion("/add-write-dir", "add read/write directory access", True),
+    Suggestion(
+      "/permissions",
+      "list what the session remembers; forget <row> or forget-all",
+      False,
+    ),
     Suggestion("/approve", "approve an exact displayed request", True),
     Suggestion("/deny", "reject an exact displayed request", True),
     Suggestion("/steer", "inject into the live operation", True),
@@ -574,6 +614,11 @@ pub fn parse(input: String) -> Command {
       required_argument("approvals", rest, fn(id) {
         Session(Approvals(Some(id)))
       })
+    "/permissions" -> Session(PermissionsShow)
+    "/permissions forget-all" -> Session(PermissionsForgetAll)
+    "/permissions forget " <> rest -> permissions_row(rest)
+    "/permissions forget" -> Session(MissingArgument("permissions forget"))
+    "/permissions " <> rest -> permissions_word(rest)
     "/add-write-dir " <> rest ->
       required_argument("add-write-dir", rest, fn(path) {
         Session(AddDirectory(path, "write"))
@@ -631,6 +676,32 @@ fn unschedule(raw: String) -> Command {
     [] -> Session(MissingArgument("unschedule"))
     [name] -> Session(Unschedule(name:, target: None))
     [name, target, ..] -> Session(Unschedule(name:, target: Some(target)))
+  }
+}
+
+// `/permissions forget <row>`. The row is the number the last listing
+// printed, so anything but digits is refused here: a word read as row zero or
+// one would forget a permission the operator never named.
+/// Helper `permissions_row` for permissions row.
+fn permissions_row(raw: String) -> Command {
+  case string.trim(raw) {
+    "" -> Session(MissingArgument("permissions forget"))
+    word ->
+      case int.parse(word) {
+        Ok(row) if row >= 1 -> Session(PermissionsForget(row:))
+        _ -> Session(PermissionsRowInvalid(word:))
+      }
+  }
+}
+
+// A `/permissions` argument that is neither forget form. Any other word is
+// refused rather than read as a listing, so a typo cannot read as a command
+// that was never meant.
+/// Helper `permissions_word` for permissions word.
+fn permissions_word(raw: String) -> Command {
+  case words(raw) {
+    [] -> Session(PermissionsShow)
+    [word, ..] -> Session(PermissionsArgument(word:))
   }
 }
 
@@ -846,6 +917,9 @@ pub fn help_text() -> String {
   <> "/fork <name>      fork the active strand\n"
   <> "/compact          compact the active strand\n"
   <> "/abort            abort the live operation\n"
+  <> "/permissions      list remembered permissions and who approved them\n"
+  <> "/permissions forget <row>  forget one row of that listing\n"
+  <> "/permissions forget-all  forget everything the session remembers\n"
   <> "/steer <text>     inject into the live operation\n"
   <> "/summary          inspect latest completion and live jobs\n"
   <> "/trace            show the latest code-mode program and its calls\n"
