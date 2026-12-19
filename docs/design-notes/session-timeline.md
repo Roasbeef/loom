@@ -102,7 +102,7 @@ order to build it. Paths are relative to `packages/` and the tree is
   (`web_view/src/web_view/session_brief.gleam:80`, `:226`).
 - **The summarizer's pacing and bounds.** The glance asks at most every 20 s per
   strand, three requests per session (`client/glancepace.gleam:71`), about 4 KB per
-  request and 160 output tokens (`client/auxiliary.gleam:201`;
+  request and 1,024 output tokens (`client/auxiliary.gleam:201`;
   `docs/architecture/models.md:502`). It watches `main` only on a `Cheap` route
   (`client/glance.gleam:30`). The writer's commit hints are lossy
   (`runtime/src/runtime/writer.gleam:8` to `:10`).
