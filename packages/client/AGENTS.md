@@ -3611,9 +3611,12 @@ eight pooled children placed three, three and two) and `catalogue_test` (the key
   open pages in every session of the domain re-read. `guidance` is the
   prompt's bounded, total reader of `loom-rules.md`.
 - `client/auxiliary.{Answer, Failure, Summarizer, default_timeout_ms,
-  record_request, target, gateway_summarizer, capped_gateway_summarizer}` —
-  the harness's own single-prompt model requests, which the block summaries
-  and the glance loop make. `Summarizer` is the whole provider surface (one
+  record_request, target, gateway_summarizer, capped_gateway_summarizer,
+  unusable}` — the harness's own single-prompt model requests, which the
+  block summaries and the glance loop make. `unusable` words the log reason
+  for an answer that did not parse, naming the output cap when the answer
+  stopped there (a summarize model may reason with thinking off and spend
+  the whole cap). `Summarizer` is the whole provider surface (one
   prompt in, a typed `Answer` or `Failure` out), so a test scripts every
   answer. `target` picks the `Summarize` route when the catalogue has one and
   the resolved main identity when it does not. Both outcomes carry the full

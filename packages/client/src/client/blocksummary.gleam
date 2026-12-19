@@ -158,11 +158,16 @@ import weft/state_machine as sm
 /// operator has already scrolled past.
 pub const request_timeout_ms = 30_000
 
-/// The ceiling on the summarizer's answer, in tokens. Three sentences of
-/// about sixty words take roughly a hundred tokens, so a model that runs a
-/// little long still finishes its last sentence rather than stopping in the
-/// middle of it.
-pub const max_answer_tokens = 256
+/// The ceiling on the summarizer's answer, in tokens, reasoning included.
+/// Three sentences of about sixty words take roughly a hundred tokens, and
+/// the longest answer seen took two hundred. The request goes out with
+/// thinking off, but a summarize model may reason anyway, and what it reasons
+/// counts against this cap. At 256 tokens, 301 of 8,267 summaries stopped
+/// at the cap, 260 of them with no answer at all (one daemon's sessions,
+/// 2026-12-19), and the log called each one empty. At 1,024 a model that
+/// reasons first still has room to finish its last sentence
+/// (protocol-change/050, addendum of 2026-12-19).
+pub const max_answer_tokens = 1024
 
 /// The weft deadline on one request's run: above `request_timeout_ms`,
 /// because the summarizer bounds its own wait and this is the backstop for
@@ -341,7 +346,9 @@ pub fn route(gateway: provider_gateway.Gateway) -> Result(Route, String) {
       gateway,
       model.ForResolved(resolved: pinned),
       timeout_ms: request_timeout_ms,
-      max_output_tokens: max_answer_tokens,
+      // An entry declared below the cap, such as a small local model, is
+      // asked for no more than it says it can write.
+      max_output_tokens: int.min(max_answer_tokens, resolved.max_output_tokens),
     ),
   )
 }
@@ -1548,5 +1555,7 @@ fn ask(wiring: Wiring, source: Source, text: String) -> Result(String, String) {
   )
 
   parse(answer.text)
-  |> result.replace_error("the summarizer's answer was empty")
+  |> result.map_error(fn(_) {
+    auxiliary.unusable(answer, "the summarizer's answer was empty")
+  })
 }

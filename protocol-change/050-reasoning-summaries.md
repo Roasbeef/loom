@@ -308,3 +308,28 @@ summary preview at five lines.
 
 Summaries stored before this change keep their old length and are not
 rewritten.
+
+## Addendum, 2026-12-19: the cap leaves room for reasoning
+
+The summarizer is asked with thinking off, but some `summarize` models
+reason anyway, and the provider counts that reasoning against the output
+cap. Across one daemon's sessions, 301 of 8,267 summary requests stopped
+at the 256-token cap, and 260 of those spent every token on reasoning and
+returned no text. The daemon logged each one as an empty answer, and the
+block was left without a summary. The longest answer that did finish was
+200 tokens.
+
+This addendum supersedes the output cap of the addendum of 2026-11-03.
+
+- **The output cap** is 1,024 tokens. That covers the longest answer
+  seen, plus several times the reasoning seen in summaries that
+  finished. The 512-byte text bound is unchanged, so a longer answer is
+  still cut at a word boundary, and nothing a client reads changes.
+- **The log** says "the summarizer's answer stopped at its output cap"
+  when an answer that did not parse ended at the cap, rather than calling
+  it empty.
+
+What it costs: a model that rambles can now spend 1,024 output tokens on
+one summary instead of 256, a few hundredths of a cent on a summarize
+model. A model that reasons past 1,024 tokens still gets no summary, and
+the log now names the cause.

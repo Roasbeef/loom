@@ -509,7 +509,8 @@ cell stands.
 
 The route is `summarize` when the catalogue has one, then `subagent`,
 then `main`, always `ForRole(role, Some(ThinkingOff))` with the answer
-capped at 160 tokens (`auxiliary.capped_gateway_summarizer`). Every
+capped at 1,024 tokens (`auxiliary.capped_gateway_summarizer`), reasoning
+included, since a summarize model may reason with thinking off. Every
 catalogue routes `main`, so a new user with no role table gets a working
 glance. Only a catalogue that routes nothing leaves the loop unstarted,
 and that boot logs `glance.unavailable` once. There is no switch to turn

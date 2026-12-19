@@ -125,10 +125,17 @@ import weft/state_machine as sm
 /// not worth waiting for.
 pub const request_timeout_ms = 30_000
 
-/// The ceiling on the summarizer's answer, in tokens. Two short lines fit
-/// in a fraction of it; the cap is what stops a chatty model spending a
-/// long answer on every refresh.
-pub const max_answer_tokens = 160
+/// The ceiling on the summarizer's answer, in tokens, reasoning included.
+/// Two short lines take at most about seventy tokens. The request goes out
+/// with thinking off, but a summarize model may reason anyway, and what it
+/// reasons counts against this cap. At 160 tokens, about one glance in
+/// fourteen stopped at the cap with every token spent on reasoning and no
+/// answer, which the log reported as an unusable answer (measured over
+/// 18,181 glance requests in one daemon's sessions, 2026-12-19). At 1,024
+/// there is room for several times the reasoning seen in an answer that
+/// finished. The cap still stops a model that rambles; on a summarize model
+/// that costs a few hundredths of a cent.
+pub const max_answer_tokens = 1024
 
 /// The weft deadline on one request's run. It sits above
 /// `request_timeout_ms` because the summarizer bounds its own wait and
@@ -712,7 +719,9 @@ fn summarize(
 
   use reply <- result.try(
     glanceslice.parse(answer.text, title)
-    |> result.replace_error("the summarizer's answer was not usable"),
+    |> result.map_error(fn(_) {
+      auxiliary.unusable(answer, "the summarizer's answer was not usable")
+    }),
   )
   write(wiring, launch, reply)
 }
