@@ -72,16 +72,16 @@
 //// that parked on a checkout would be waiting for something only its
 //// own message loop could release. See `clear_awaiting_helper`.
 ////
-//// ## Network proxy mode fails closed (phase 1)
+//// ## Network proxy mode is enforced
 ////
-//// The egress proxy sidecar is unimplemented, so a composed policy
-//// asking for `NetworkProxy` cannot be enforced as requested. Rather
-//// than silently widening, `clear_call` narrows it to `NetworkOff` via
-//// `policy.narrow_unenforceable` before dispatch: under
-//// `RefuseNarrowed` the caller gets a structured denial naming the
-//// unenforceable grant; under `ProceedNarrowed` the execution runs
-//// with no network at all. Either way nothing ever claims a proxy
-//// allowlist was enforced (see the `broker/policy` module doc).
+//// A composed policy asking for `NetworkProxy` is dispatched as
+//// requested: the helper blocks direct sockets and routes allowed egress
+//// through a per-execution proxy, and the execution is refused unless
+//// its enforcement report shows both layers (see `exec.required_layers`
+//// and the `broker/policy` module doc). `policy.narrow_unenforceable`
+//// still runs before dispatch, as the one place a mode that cannot be
+//// enforced fails closed rather than widening in silence; today it
+//// downgrades nothing.
 ////
 //// Effects are injected: execution is a `Dispatcher` (the executor service,
 //// over a pool or over a pair of checkout/checkin functions) and entropy/time
@@ -1073,9 +1073,9 @@ fn do_clear_call(
   events: Subject(CallEvent),
 ) -> #(State, Result(CallHandle, Refusal)) {
   // 1. Policy composition: most-restrictive-wins except explicit
-  // grants — then the phase-1 downgrade of enforcement that does not
-  // exist yet (network proxy mode), which fails closed as one more
-  // narrowing rather than dispatching an unconfined jail.
+  // grants — then the downgrade of a mode the helper cannot enforce,
+  // which fails closed as one more narrowing rather than dispatching
+  // an unconfined jail. No mode needs it today.
   let #(composed, narrowings) =
     policy.compose(
       base: spec.base_policy,
@@ -1088,11 +1088,12 @@ fn do_clear_call(
   // Check policy narrowings and dispatch response mode.
   case narrowings, spec.response {
     [_, ..], RefuseNarrowed -> {
-      // Provide refusal reason for unenforceable policies or exceeded requirements.
+      // A narrowing the downgrade added names the mode it could not
+      // enforce; any other is a requirement the session policy refused.
       let reason = case unenforceable {
         [] -> "tool requirements exceed the session policy"
         [_, ..] ->
-          "network proxy mode is not enforceable in phase 1 (the egress proxy sidecar is unimplemented); proxy-mode calls fail closed"
+          "network proxy mode is not enforceable on this helper; proxy-mode calls fail closed"
       }
 
       let denial =

@@ -390,10 +390,9 @@ protocol (spec Part 1.4). WP-G.
   phase, so the hermetic build's clearance is structurally unwidenable —
   which matters here because `compose` applies grants after the meet and
   would otherwise let one overrule the build's own `network: NetworkOff`.
-- **`broker/egress` is not the egress proxy `policy.narrow_unenforceable`
-  fails closed on, and does not revive it.** `NetworkProxy` still becomes
-  `NetworkOff` on every clearance and the jail's network namespace stays
-  empty. Egress is the other shape ADR-007 chose: the harness makes the
+- **`broker/egress` is not the egress proxy the helper runs.** The helper
+  enforces `NetworkProxy` for a jail's own sockets; `broker/egress` is the
+  other shape, where the jail's network namespace stays empty. Egress is the other shape ADR-007 chose: the harness makes the
   request and hands back the response, so no socket ever exists in the
   jail and the operator's key never leaves the host. Its own rules, each
   gated by a test in `test/broker/egress_test.gleam`: `https` only;
@@ -872,13 +871,12 @@ protocol (spec Part 1.4). WP-G.
   as configuration, whose too-short value is not a crash but a silent
   hole in the confinement above. `broker.abort_epoch_count` is
   `@internal` and exists so a test can pin that law.
-- **Unenforceable policy narrows, never widens.** The egress proxy sidecar
-  does not exist, so `narrow_unenforceable` downgrades `NetworkProxy` to
-  `NetworkOff` and reports it as an ordinary `Narrowing` before every
-  dispatch. Under `RefuseNarrowed` the caller gets a structured denial
-  naming the unenforceable grant; under `ProceedNarrowed` the execution
-  runs with no network at all. Nothing ever claims a proxy allowlist was
-  enforced.
+- **Unenforceable policy narrows, never widens.** `narrow_unenforceable`
+  runs before every dispatch and downgrades nothing today: the helper
+  enforces `NetworkProxy` by blocking direct sockets and routing allowed
+  egress through a per-execution proxy, and the broker demands both layers
+  by tag (`exec.network_layers_for`). A mode that loses its enforcement
+  fails closed there as an ordinary `Narrowing`.
 - **`validate` refuses a scratch of the literal host root** (issue #59,
   `PolicyError.ScratchIsRoot`). Landlock has no deny rules — its grants
   only ever union — so a host-path `scratch: "/"` would reach the Go
@@ -892,8 +890,9 @@ protocol (spec Part 1.4). WP-G.
   (4b4983d) because the policy itself can no longer say this.
 - **Composition is most-restrictive-wins except explicit grants.** Roots
   compose prefix-aware (`/work` covers `/work/sub`); env allowlists
-  intersect as exact strings; proxy-vs-proxy meets intersect allowlists and
-  always keep the base's harness-owned proxy address.
+  intersect as exact strings; proxy-vs-proxy meets intersect allow lists,
+  unite deny lists (a longer deny is narrower) and always keep the base's
+  harness-owned proxy address; grants join the other way round.
 - **Mounts intersect by exact path, and no grant adds one.** A mount is one
   bind rather than a subtree, so composition matches paths exactly and never
   by prefix; an entry survives only when both sides name it, at the weaker

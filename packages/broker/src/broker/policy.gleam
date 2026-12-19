@@ -4,7 +4,8 @@
 ////
 //// ```
 //// { v:2, writable_roots:[path], readable_roots:[path], protected:[path],
-////   network: {mode:"off"} | {mode:"proxy", allow:[host_glob], proxy:addr}
+////   network: {mode:"off"} | {mode:"proxy", allow:[host_glob], proxy:addr,
+////                      deny?:[host_glob]}
 ////           | {mode:"full"},
 ////   limits: {cpu_s, wall_s, mem_bytes, pids, fsize_bytes, output_bytes},
 ////   env_allow:[name], scratch:"tmpfs"|path,
@@ -29,19 +30,22 @@
 //// ⊕ tool requirements ⊕ escalation grants, most-restrictive-wins except
 //// explicit grants.
 ////
-//// ## Network `proxy` mode is not implemented in phase 1
+//// ## Network `proxy` mode
 ////
-//// `NetworkProxy` is part of the frozen wire vocabulary, but the egress
-//// proxy sidecar that would enforce its allowlist (spec WP-H "Egress
-//// proxy sidecar", hardened in follow-up track 10, "Egress proxy
-//// hardening") is a later work item. Until it exists a proxy-mode
-//// policy cannot be enforced as requested, and the one thing the design
-//// forbids is widening silently — so `narrow_unenforceable` fails
-//// closed: it downgrades `NetworkProxy` to `NetworkOff` and reports the
-//// downgrade as an ordinary `Narrowing`. The broker applies it to every
-//// composed policy before dispatch, so a proxy request either becomes a
-//// structured refusal (carrying the wanted grant) or runs with no
-//// network at all — never with silent unrestricted egress.
+//// `NetworkProxy` is part of the frozen wire vocabulary and carries two
+//// host lists. `allow` is what egress may reach and `deny` is carved out
+//// of it, so one mechanism spells both default-deny with named allows and
+//// default-allow (`allow: ["*"]`) with named denies. The `deny` key is
+//// optional on the wire and is emitted only when it is non-empty
+//// (`protocol-change/137`), so a policy with no denies encodes exactly as
+//// it did before the key existed.
+////
+//// The helper enforces the mode on both platforms: direct sockets are
+//// blocked by the layer that enforces `NetworkOff`, and every allowed
+//// connection leaves through a per-execution proxy holding this policy's
+//// lists. The broker demands both layers by tag (`exec.network_layers_for`),
+//// so a report that never mentions the proxy is refused rather than read
+//// as applied. Nothing downgrades the mode.
 ////
 //// Everything here is pure.
 ////
@@ -61,8 +65,10 @@
 ////    what the tool asked for and did not get as `Narrowing` values.
 //// 4. `wanted_grants` turns those narrowings into the grants an escalation
 ////    would ask a person to approve.
-//// 5. `narrow_unenforceable` fails closed on a mode that cannot be enforced yet,
-////    and `validate` refuses a policy that is not well formed before dispatch.
+//// 5. `narrow_unenforceable` is where a mode the helper cannot enforce would
+////    fail closed; every mode is enforced today, so it returns its policy
+////    unchanged. `validate` refuses a policy that is not well formed
+////    before dispatch.
 //// 6. `encode` and `decode` carry a policy across the wire in the canonical
 ////    form the helper accepts; `from_msgpack` is total and names the key that
 ////    broke.
@@ -102,9 +108,13 @@ pub type NetworkPolicy {
   /// for it.
   NetworkLoopback
 
-  /// Egress only through a harness-owned proxy. Invariants: `allow`
-  /// holds host globs; `proxy` is the proxy address.
-  NetworkProxy(allow: List(String), proxy: String)
+  /// Egress only through a harness-owned proxy. Invariants: `allow` holds
+  /// the host globs egress may reach — bare lowercase hostnames,
+  /// `*.domain.tld` globs or the lone `*` — and `deny` holds host globs
+  /// carved out of that reach, so a longer deny list is a narrower policy.
+  /// `proxy` is the proxy address; the empty string means the helper
+  /// chooses it per execution, which is the only value configuration sets.
+  NetworkProxy(allow: List(String), deny: List(String), proxy: String)
 
   /// No network restriction.
   NetworkFull
@@ -752,15 +762,16 @@ pub fn wanted_grants(narrowings: List(Narrowing)) -> List(Grant) {
   })
 }
 
-/// Downgrades any part of a policy whose enforcement is not implemented
-/// in phase 1 to its nearest enforceable, more restrictive form,
-/// reporting each downgrade as a `Narrowing` (see the module doc).
+/// Downgrades any part of a policy whose enforcement the helper cannot
+/// provide to its nearest enforceable, more restrictive form, reporting
+/// each downgrade as a `Narrowing` (see the module doc).
 ///
-/// Today this is exactly one rule: `NetworkProxy` becomes `NetworkOff`,
-/// because the egress proxy sidecar does not exist yet and a proxy-mode
-/// jail would otherwise run with unrestricted direct egress. The
-/// returned narrowing carries the wanted proxy policy, so a refusal
-/// built from it surfaces the exact unenforceable grant.
+/// Today it downgrades nothing: the helper enforces every network mode,
+/// proxy included, so the policy comes back with no narrowings. The
+/// function stays because it is where such a rule belongs. Proxy was
+/// downgraded here to `NetworkOff` before the helper could enforce it,
+/// and a mode that loses its enforcement fails closed the same way
+/// rather than running wider than requested.
 ///
 /// ## Examples
 ///
@@ -777,10 +788,10 @@ pub fn narrow_unenforceable(
     // under bwrap) and the helper refuses it everywhere else, so there
     // is no narrower form to fall back to here.
     NetworkOff | NetworkLoopback | NetworkFull -> #(policy, [])
-    NetworkProxy(allow: _, proxy: _) as wanted -> #(
-      SandboxPolicy(..policy, network: NetworkOff),
-      [NarrowedNetwork(wanted:, granted: NetworkOff)],
-    )
+
+    // Proxy is enforced by the helper's direct block and per-execution
+    // proxy, so the policy is dispatched as requested.
+    NetworkProxy(..) -> #(policy, [])
   }
 }
 
@@ -915,13 +926,16 @@ fn meet_network(
     NetworkLoopback, NetworkProxy(..) | NetworkProxy(..), NetworkLoopback ->
       NetworkOff
     NetworkLoopback, NetworkLoopback -> NetworkLoopback
-    NetworkProxy(allow: base_allow, proxy: base_proxy),
-      NetworkProxy(allow: requested_allow, proxy: _)
+    NetworkProxy(allow: base_allow, deny: base_deny, proxy: base_proxy),
+      NetworkProxy(allow: requested_allow, deny: requested_deny, proxy: _)
     ->
-      // The base's proxy address wins: the harness owns the proxy, a
-      // tool requirement must not redirect egress elsewhere.
+      // Allow lists intersect and deny lists are united: a longer deny
+      // list is narrower, so a refusal from either side survives. The
+      // base's proxy address wins, because the harness owns the proxy
+      // and a tool requirement must not redirect egress elsewhere.
       NetworkProxy(
         allow: intersect(base_allow, requested_allow),
+        deny: union(base_deny, requested_deny),
         proxy: base_proxy,
       )
   }
@@ -939,16 +953,26 @@ fn join_network(
     other, NetworkOff -> other
     NetworkLoopback, other -> other
     other, NetworkLoopback -> other
-    NetworkProxy(allow: current_allow, proxy: current_proxy),
-      NetworkProxy(allow: granted_allow, proxy: granted_proxy)
+    NetworkProxy(allow: current_allow, deny: current_deny, proxy: current_proxy),
+      NetworkProxy(
+        allow: granted_allow,
+        deny: granted_deny,
+        proxy: granted_proxy,
+      )
     -> {
-      // Preserve existing proxy address unless unconfigured.
+      // Allow lists are united and deny lists intersect: a host either
+      // side still refuses stays refused. The proxy address is kept
+      // unless unconfigured.
       let proxy = case current_proxy {
         "" -> granted_proxy
         _ -> current_proxy
       }
 
-      NetworkProxy(allow: union(current_allow, granted_allow), proxy:)
+      NetworkProxy(
+        allow: union(current_allow, granted_allow),
+        deny: intersect(current_deny, granted_deny),
+        proxy: proxy,
+      )
     }
   }
 }
@@ -1082,17 +1106,45 @@ fn network_exceeds(wanted: NetworkPolicy, granted: NetworkPolicy) -> Bool {
     _, NetworkFull -> False
     NetworkFull, _ -> True
 
-    // A host allowlist does not bound loopback, and proxy is enforced as
-    // off, so a loopback request exceeds a proxy grant, in step with the
-    // approval ceiling.
+    // A host allowlist does not bound loopback: the proxy reaches the
+    // listed hosts and nothing on 127.0.0.1. So a loopback request
+    // exceeds a proxy grant, in step with the approval ceiling.
     NetworkLoopback, NetworkOff | NetworkLoopback, NetworkProxy(..) -> True
     NetworkLoopback, NetworkLoopback -> False
-    NetworkProxy(allow: _, proxy: _), NetworkOff -> True
-    NetworkProxy(allow: _, proxy: _), NetworkLoopback -> True
-    NetworkProxy(allow: wanted_allow, proxy: _),
-      NetworkProxy(allow: granted_allow, proxy: _)
-    -> list.any(wanted_allow, fn(host) { !list.contains(granted_allow, host) })
+    NetworkProxy(..), NetworkOff -> True
+    NetworkProxy(..), NetworkLoopback -> True
+    NetworkProxy(allow: wanted_allow, deny: wanted_deny, ..),
+      NetworkProxy(allow: granted_allow, deny: granted_deny, ..)
+    ->
+      !proxy_stays_within(
+        wanted_allow,
+        wanted_deny,
+        granted_allow,
+        granted_deny,
+      )
   }
+}
+
+/// Whether a wanted proxy policy reaches no host a granted one refuses.
+///
+/// The lists are compared as exact strings, as composition compares them,
+/// and the answer is cautious in the direction that keeps a refusal from
+/// widening: every wanted allow must be listed in the grant, and every
+/// entry the grant denies must be denied by the wanted side too, since a
+/// deny glob can remove hosts out from under an allow glob that matches
+/// it as a string. A wanted deny longer than the granted one widens
+/// nothing and is not consulted.
+fn proxy_stays_within(
+  wanted_allow: List(String),
+  wanted_deny: List(String),
+  granted_allow: List(String),
+  granted_deny: List(String),
+) -> Bool {
+  let allowed =
+    list.all(wanted_allow, fn(host) { list.contains(granted_allow, host) })
+  let denied =
+    list.all(granted_deny, fn(host) { list.contains(wanted_deny, host) })
+  allowed && denied
 }
 
 /// Returns whether requested limit is looser than granted limit with 0 as unlimited.
@@ -1362,6 +1414,7 @@ fn mount_from_msgpack(value: MsgPackValue) -> Result(Mount, CorruptionReport) {
 
 /// Encodes network policy to MsgPack value.
 fn network_to_msgpack(network: NetworkPolicy) -> MsgPackValue {
+  // Each mode is its own map; proxy adds its two host lists and address.
   case network {
     NetworkOff ->
       msgpack.MapValue([
@@ -1375,12 +1428,25 @@ fn network_to_msgpack(network: NetworkPolicy) -> MsgPackValue {
       msgpack.MapValue([
         #(msgpack.StringValue("mode"), msgpack.StringValue("full")),
       ])
-    NetworkProxy(allow:, proxy:) ->
-      msgpack.MapValue([
-        #(msgpack.StringValue("allow"), string_array(allow)),
-        #(msgpack.StringValue("mode"), msgpack.StringValue("proxy")),
-        #(msgpack.StringValue("proxy"), msgpack.StringValue(proxy)),
-      ])
+    NetworkProxy(allow:, deny:, proxy:) -> {
+      // The deny key is optional and is written only when it says
+      // something, so a policy without denies keeps its bytes.
+      let denies = case deny {
+        [] -> []
+        [_, ..] -> [#(msgpack.StringValue("deny"), string_array(deny))]
+      }
+
+      msgpack.MapValue(
+        list.flatten([
+          [
+            #(msgpack.StringValue("allow"), string_array(allow)),
+            #(msgpack.StringValue("mode"), msgpack.StringValue("proxy")),
+            #(msgpack.StringValue("proxy"), msgpack.StringValue(proxy)),
+          ],
+          denies,
+        ]),
+      )
+    }
   }
 }
 
@@ -1420,19 +1486,27 @@ fn network_from_msgpack(
     "proxy" -> {
       use Nil <- result.try(reject_unknown_keys(
         entries,
-        ["mode", "allow", "proxy"],
+        ["mode", "allow", "deny", "proxy"],
         "policy.network",
       ))
       use allow <- result.try(
         required(entries, "allow", "policy.network")
         |> result.try(as_string_array(_, "policy.network.allow")),
       )
+
+      // The deny key is optional: a policy encoded before it existed
+      // carries none, which is the same policy as an empty list.
+      use deny <- result.try(case find(entries, "deny") {
+        Error(Nil) -> Ok([])
+        Ok(value) -> as_string_array(value, "policy.network.deny")
+      })
+
       use proxy <- result.try(required_string(
         entries,
         "proxy",
         "policy.network",
       ))
-      Ok(NetworkProxy(allow:, proxy:))
+      Ok(NetworkProxy(allow:, deny:, proxy:))
     }
     _ ->
       Error(fail("policy.network.mode", "off, loopback, proxy, or full", mode))
