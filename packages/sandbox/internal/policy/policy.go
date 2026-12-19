@@ -45,15 +45,18 @@ const (
 	// 127.0.0.1 and nothing else is reachable. It is enforced only on
 	// Linux under bubblewrap; every other path refuses it.
 	NetworkLoopback NetworkMode = "loopback"
-	// NetworkProxy allows egress only through a harness-owned proxy.
-	// The enforcing sidecar is not implemented in phase 1 (spec WP-H
-	// "Egress proxy sidecar"; hardening in follow-up track 10), so the
-	// helper fails closed: proxy mode is jailed exactly like NetworkOff
-	// (bwrap unshares the net namespace, seccomp denies non-AF_UNIX
-	// sockets) and the enforcement report carries a skipped
-	// "network-proxy" entry saying the allowlist was not enforced. The
-	// one forbidden outcome — unrestricted egress reported as confined —
-	// cannot happen.
+	// NetworkProxy allows egress only through a helper-owned proxy that
+	// tunnels to the hosts `allow` names and `deny` does not.
+	//
+	// The proxy is per execution. On Linux the helper listens on an
+	// AF_UNIX socket outside the jail and stage 2 relays it to the jail's
+	// own loopback; on macOS the helper listens on 127.0.0.1 at a port it
+	// chooses per execution and the Seatbelt profile allows an outbound
+	// connection to that port alone. Direct sockets stay denied on both
+	// platforms, so the proxy is the only way out (protocol-change/137).
+	// An `allow` list that admits nothing, or an invalid host glob,
+	// leaves the execution with no egress at all or refuses it; neither
+	// widens.
 	NetworkProxy NetworkMode = "proxy"
 	// NetworkFull applies no network restriction.
 	NetworkFull NetworkMode = "full"
@@ -62,9 +65,18 @@ const (
 // Network is the decoded network policy.
 type Network struct {
 	Mode NetworkMode
-	// Allow holds host globs; only meaningful in proxy mode.
+	// Allow holds the host globs the proxy may tunnel to; only
+	// meaningful in proxy mode.
 	Allow []string
-	// Proxy is the proxy address; only meaningful in proxy mode.
+	// Deny holds the host globs the proxy refuses even when `allow`
+	// admits them; only meaningful in proxy mode, and optional on the
+	// wire.
+	Deny []string
+	// Proxy is the proxy address; only meaningful in proxy mode. An
+	// empty string, which is the only value the helper serves, means the
+	// helper chooses the address per execution. Any other value is
+	// refused at Start rather than proxied to, because the helper does
+	// not dial an operator-named proxy.
 	Proxy string
 }
 
@@ -224,10 +236,19 @@ func encodeMounts(mounts []Mount) []any {
 	return out
 }
 
+// encodeNetwork renders the network policy. `deny` is emitted only
+// when it is non-empty, so a policy without one encodes to exactly the
+// bytes it did before protocol-change/137 and the golden fixtures stay
+// valid. The key is optional on the wire; emitting an empty list would be
+// the same policy to a new decoder and an unknown key to an old one.
 func encodeNetwork(n Network) map[string]any {
 	switch n.Mode {
 	case NetworkProxy:
-		return map[string]any{"mode": "proxy", "allow": n.Allow, "proxy": n.Proxy}
+		m := map[string]any{"mode": "proxy", "allow": n.Allow, "proxy": n.Proxy}
+		if len(n.Deny) > 0 {
+			m["deny"] = n.Deny
+		}
+		return m
 	default:
 		return map[string]any{"mode": string(n.Mode)}
 	}
@@ -494,7 +515,7 @@ func networkFrom(v any) (Network, error) {
 		return Network{Mode: NetworkMode(mode)}, nil
 	case NetworkProxy:
 		for k := range m {
-			if k != "mode" && k != "allow" && k != "proxy" {
+			if k != "mode" && k != "allow" && k != "deny" && k != "proxy" {
 				return Network{}, fmt.Errorf("policy: network: unknown key %q", k)
 			}
 		}
@@ -506,10 +527,30 @@ func networkFrom(v any) (Network, error) {
 		if err != nil {
 			return Network{}, fmt.Errorf("policy: network.proxy: %w", err)
 		}
-		return Network{Mode: NetworkProxy, Allow: allow, Proxy: proxy}, nil
+		deny, err := denyFrom(m)
+		if err != nil {
+			return Network{}, err
+		}
+		return Network{Mode: NetworkProxy, Allow: allow, Deny: deny, Proxy: proxy}, nil
 	default:
 		return Network{}, fmt.Errorf("policy: unknown network mode %q", mode)
 	}
+}
+
+// denyFrom reads the optional `deny` key of a proxy-mode network
+// policy. Absent and nil both mean no deny list; a present value that is
+// not an array of strings is an error, as every other wrong type is,
+// because a deny entry the helper misread is a host it would tunnel to.
+func denyFrom(m map[string]any) ([]string, error) {
+	raw, present := m["deny"]
+	if !present || raw == nil {
+		return nil, nil
+	}
+	deny, err := asStrings(raw)
+	if err != nil {
+		return nil, fmt.Errorf("policy: network.deny: %w", err)
+	}
+	return deny, nil
 }
 
 func limitsFrom(v any) (Limits, error) {
