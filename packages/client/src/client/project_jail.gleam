@@ -27,16 +27,12 @@
 //// ## Why registries only is enforced as no network
 ////
 //// The design note says an inferred worker reaches package registries only.
-//// The broker's vocabulary can state that, as `NetworkProxy` with an
-//// allowlist, but nothing enforces it: the egress proxy sidecar was never
-//// built, so `policy.narrow_unenforceable` turns every `NetworkProxy` into
-//// `NetworkOff` and the call is refused with a narrowing. `bash` asks for
-//// whatever network its base allows, so a proxy base would refuse every shell
-//// command an inferred worker ran, including the ones that touch no network.
-//// An inferred worker is therefore given `NetworkOff`, which the broker and
-//// the jail both enforce. That is narrower than the design's wording and
-//// never wider, and the registry names stay in `registry_hosts` for the day a
-//// proxy can enforce them. `protocol-change/106` records the same decision.
+//// The broker's vocabulary states that as `NetworkProxy` with an
+//// allowlist, and the helper now enforces it. An inferred worker is still
+//// given `NetworkOff`, which is narrower than the design's wording and
+//// never wider: that is the decision `protocol-change/106` recorded, and
+//// changing it belongs to a revision of that record rather than to this
+//// module. The registry names stay in `registry_hosts` for it.
 ////
 //// ## What a worker cannot change
 ////
@@ -161,9 +157,9 @@ pub fn sandbox_of(
   case network {
     project_policy.OwnerSessionPolicy -> owner
 
-    // No proxy exists to enforce an allowlist, so the nearest form the broker
-    // enforces is no network. That is also never wider than the owner's own
-    // network, whatever the owner chose.
+    // No network is the form an inferred worker gets, per
+    // `protocol-change/106`; it is never wider than the owner's own network,
+    // whatever the owner chose.
     project_policy.RegistriesOnly ->
       policy.SandboxPolicy(..owner, network: policy.NetworkOff)
   }

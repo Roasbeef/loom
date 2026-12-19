@@ -1,6 +1,7 @@
 package jail
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -101,6 +102,9 @@ type Exec struct {
 	seatbelt   []string
 	scratchDir string
 	tracker    *processTracker
+	// egress is this execution's proxy listener. It is closed as the
+	// execution settles so a listener never outlives its execution.
+	egress *EgressSidecar
 }
 
 // cgroupOutcome records what became of the per-exec cgroup for one
@@ -238,11 +242,16 @@ func Start(req Request, feat Features, selfExe string, sink OutputSink) (*Exec, 
 	// because its Landlock rules have to grant write on it and it cannot
 	// see the mount namespace it was placed in. Only the bwrap branch
 	// below mounts one, so every other branch says no.
+	var stage2ProxyArgs []string
 	stage2Argv := func(scratchMounted bool) []string {
 		argv := []string{selfExe, "--exec", "--cwd", req.Cwd}
 		if scratchMounted {
 			argv = append(argv, ScratchMountedFlag)
 		}
+		// The proxy flags name how stage 2 reaches the proxy: on Linux they
+		// start a relay, on macOS they carry the entry to restate. They are
+		// the helper's own values and precede the payload's argv.
+		argv = append(argv, stage2ProxyArgs...)
 		return append(append(argv, "--"), req.Argv...)
 	}
 	stage2 := stage2Argv(false)
@@ -252,6 +261,7 @@ func Start(req Request, feat Features, selfExe string, sink OutputSink) (*Exec, 
 	var seatbelt []string
 	var scratchDir string
 	removeScratch := true
+	handedOver := false
 	defer func() {
 		if removeScratch && scratchDir != "" {
 			_ = os.RemoveAll(scratchDir)
@@ -311,6 +321,39 @@ func Start(req Request, feat Features, selfExe string, sink OutputSink) (*Exec, 
 			"without the socket filter")
 	}
 
+	var egress *EgressSidecar
+	if req.Policy.Network.Mode == policy.NetworkProxy {
+		// The proxy is the only way out, so proxy mode runs nowhere the
+		// jail cannot keep a direct socket from the host network: Linux
+		// under bubblewrap with the seccomp loopback program, or macOS
+		// under Seatbelt. Each is refused by name, never narrowed to a
+		// weaker jail that would still report a proxy.
+		if refusal := egressRefusal(feat); refusal != "" {
+			policyR.Close()
+			reportR.Close()
+			reportW.Close()
+			return nil, errors.New(refusal)
+		}
+
+		// An invalid host glob, or a `proxy` address this helper does not
+		// serve, refuses the execution before a listener is started.
+		sidecar, err := newEgressSidecar(req.Policy)
+		if err != nil {
+			policyR.Close()
+			reportR.Close()
+			reportW.Close()
+			return nil, err
+		}
+		egress = sidecar
+		// Every refusal between here and the Exec below owns the listener
+		// it just started; the Exec takes it over once the child is running.
+		defer func() {
+			if !handedOver {
+				egress.Close()
+			}
+		}()
+	}
+
 	switch {
 	case feat.Platform.GOOS == "linux" && feat.BwrapPath != "":
 		// The mount plan is built from a policy whose protected paths
@@ -335,7 +378,24 @@ func Start(req Request, feat Features, selfExe string, sink OutputSink) (*Exec, 
 				"outside it", prot, selfExe)
 		}
 
-		plan := mountPlanWithSystemRoots(jailed, kinds, selfExe, systemRootsFor(jailed, SystemRoots))
+		// In proxy mode the proxy's socket reaches the jail as a mount the
+		// helper supplies, not as a policy mount: the broker did not send
+		// it, so it must not be counted among the mounts it did. It rides
+		// in the explicit phase, after the masks and the scratch tmpfs,
+		// which is what keeps the socket visible inside the jail.
+		var helperMounts []MountOp
+		if egress != nil {
+			// On Linux the proxy is carried across the namespace boundary
+			// by a mount of its socket and a relay stage 2 starts; on macOS
+			// neither exists and the Seatbelt profile is the whole wire.
+			if m := egress.SocketMount(); m.Class == ClassHelperMount {
+				helperMounts = append(helperMounts, m)
+			}
+			stage2ProxyArgs = egress.RelayArgs()
+		}
+
+		plan := mountPlanWithSystemRoots(jailed, kinds, selfExe,
+			systemRootsFor(jailed, SystemRoots), helperMounts...)
 
 		// A PathMissing protected path bwrap cannot actually mask —
 		// creating its mount point needs write access to the parent
@@ -407,7 +467,11 @@ func Start(req Request, feat Features, selfExe string, sink OutputSink) (*Exec, 
 				return nil, fmt.Errorf("jail: protect private macOS scratch: %w", err)
 			}
 		}
-		plan := SeatbeltPlanFor(req.Policy, scratchDir, selfExe)
+		plan := seatbeltPlanWithProxy(req.Policy, scratchDir, selfExe, egressProxyPort(egress))
+		if egress != nil {
+			// Stage 2 restates the helper's listener from inside the profile.
+			stage2ProxyArgs = []string{EgressAppliedFlag, egressProxyPort(egress)}
+		}
 		argv = plan.Args(stage2)
 		seatbelt = plan.Enforcement(req.Policy.Network.Mode)
 	default:
@@ -477,6 +541,12 @@ func Start(req Request, feat Features, selfExe string, sink OutputSink) (*Exec, 
 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = FilterEnv(env, req.Policy.EnvAllow)
+	if egress != nil {
+		// Added after the filter, so env_allow cannot withhold the proxy's
+		// own address: a proxy mode whose payload cannot find the proxy is
+		// a mode with no route. The broker still decides every other name.
+		cmd.Env = append(cmd.Env, egress.Env()...)
+	}
 	// Start in the directory the request named rather than in whatever
 	// the helper's own working directory happens to be. Stage 2 chdirs
 	// there itself, but the outer process is inside the jail already on
@@ -601,7 +671,9 @@ func Start(req Request, feat Features, selfExe string, sink OutputSink) (*Exec, 
 		seatbelt:   seatbelt,
 		scratchDir: scratchDir,
 		tracker:    tracker,
+		egress:     egress,
 	}
+	handedOver = true
 
 	// Best-effort cgroup membership: configure and enter the blocked shell,
 	// then release it to exec the real argv. Setup or Enter failure still
@@ -840,6 +912,7 @@ func (e *Exec) Settle() (Result, func()) {
 	if e.scratchDir != "" {
 		_ = os.RemoveAll(e.scratchDir)
 	}
+	e.egress.Close()
 
 	res := Result{
 		PidsMaxEvents:          pidsMax,

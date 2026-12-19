@@ -1006,6 +1006,72 @@ pub fn loopback_requires_the_seccomp_layer_test() {
   )
 }
 
+// A proxy jail is a network-off jail plus the proxy, so both layers are
+// demanded on each platform: the one that blocks direct sockets, and
+// the proxy's own.
+pub fn proxy_requires_the_direct_block_and_the_proxy_layer_test() {
+  let proxied =
+    policy.SandboxPolicy(
+      ..network_off_policy(),
+      network: policy.NetworkProxy(allow: ["r.example"], deny: [], proxy: "p"),
+    )
+  assert list.contains(
+    exec.required_layers_for(Some(proxied), "linux"),
+    "seccomp-net",
+  )
+  assert list.contains(
+    exec.required_layers_for(Some(proxied), "linux"),
+    "network-proxy",
+  )
+  assert list.contains(
+    exec.required_layers_for(Some(proxied), "darwin"),
+    "seatbelt-net",
+  )
+  assert list.contains(
+    exec.required_layers_for(Some(proxied), "darwin"),
+    "network-proxy",
+  )
+
+  // Network off is the direct block alone; the proxy is not asked for.
+  assert !list.contains(
+    exec.required_layers_for(Some(network_off_policy()), "linux"),
+    "network-proxy",
+  )
+}
+
+// The proxy reports its layer with the address and mode as detail, and
+// the tag is the part before the first ":" or "=".
+pub fn a_proxy_report_with_detail_satisfies_the_layer_test() {
+  let required =
+    exec.required_layers_for(
+      Some(
+        policy.SandboxPolicy(
+          ..network_off_policy(),
+          network: policy.NetworkProxy(
+            allow: ["r.example"],
+            deny: [],
+            proxy: "",
+          ),
+        ),
+      ),
+      "linux",
+    )
+  assert exec.unapplied_layers(
+      [
+        "bwrap",
+        "mounts:ro=0,rw=1",
+        "landlock:abi=5",
+        "no-new-privs",
+        "seccomp-net",
+        "network-proxy:port=39123,mode=loopback-listener",
+      ],
+      required,
+    )
+    == []
+  assert exec.unapplied_layers(["seccomp-net"], ["seccomp-net", "network-proxy"])
+    == ["network-proxy"]
+}
+
 pub fn hello_features_choose_the_helpers_enforcement_matrix_test() {
   assert exec.required_layers_for_features(None, ["rlimits", "seatbelt"])
     == ["seatbelt", "seatbelt-fs"]

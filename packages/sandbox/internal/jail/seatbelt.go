@@ -157,7 +157,19 @@ func (p SeatbeltPlan) Enforcement(network policy.NetworkMode) []string {
 // the private directory is the macOS equivalent rather than a claimed tmpfs.
 // The user's own darwin temp and cache directories are granted alongside the
 // policy's roots, because Apple's toolchain shims write there unasked.
+//
+// proxyPort is the port of the helper's per-execution proxy listener, and
+// is required in proxy mode: the profile's one outbound rule names it. It
+// is ignored in every other mode.
 func SeatbeltPlanFor(pol policy.Policy, scratchPath, helper string) SeatbeltPlan {
+	return seatbeltPlanWithProxy(pol, scratchPath, helper, "")
+}
+
+// seatbeltPlanWithProxy is SeatbeltPlanFor with the proxy listener's port
+// named. Start calls it with the port of the sidecar it started; a caller
+// that names no port in proxy mode gets a profile that reaches no proxy,
+// which is the fail-closed shape rather than an unrestricted one.
+func seatbeltPlanWithProxy(pol policy.Policy, scratchPath, helper, proxyPort string) SeatbeltPlan {
 	writable := normalizedSeatbeltPaths(pol.WritableRoots)
 	if scratchPath != "" {
 		writable = append(writable, normalizeSeatbeltPath(scratchPath))
@@ -192,8 +204,16 @@ func SeatbeltPlanFor(pol policy.Policy, scratchPath, helper string) SeatbeltPlan
 		sections = append(sections, fmt.Sprintf(
 			"(allow file-write* (subpath (param %q)))", key))
 	}
-	if pol.Network.Mode == policy.NetworkFull {
+	switch pol.Network.Mode {
+	case policy.NetworkFull:
 		sections = append(sections, seatbeltFullNetworkProfile)
+	case policy.NetworkProxy:
+		// The base profile leaves every IP socket denied, so a profile with
+		// no port to the proxy is a jail with no route at all: narrower than
+		// asked, never wider.
+		if proxyPort != "" {
+			sections = append(sections, seatbeltProxyNetworkProfile(proxyPort))
+		}
 	}
 
 	// The explicit mounts of protocol-change/004. Darwin has no mount

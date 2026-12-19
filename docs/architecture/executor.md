@@ -109,14 +109,14 @@ spare quota is preferred to spawning; returning one lease does not return its
 siblings or start the helper's idle timer. Quota remains counted while the
 entry drains or stays unconfirmed (`occupied_quota`, `broker/exec.gleam:3639`),
 and whether that retained quota can eventually return to lending is decided by
-`lendable_again` (`broker/exec.gleam:3602`). An entry leaves the inventory only
+`lendable_again` (`broker/exec.gleam:3625`). An entry leaves the inventory only
 when its actor exits normally after a recorded retirement (`record_owner_exit`,
 `broker/exec.gleam:3439`). Until S2 the cost was that most failures ended in
 `LostExit`: `mark_dead` closed the port, and `kill_transport` closed it before
 it sent `SIGKILL`, so no exit status could follow. A helper that missed its
 cancel deadline, timed out its handshake or violated the protocol therefore
 cost one slot permanently. S2 keeps the port across the kill (`kill_transport`,
-`broker/exec.gleam:2385`, reached from `mark_dead`, `broker/exec.gleam:2406`), so
+`broker/exec.gleam:2385`, reached from `mark_dead`, `broker/exec.gleam:2390`), so
 the status is selected and `native_verdict` (`broker/exec.gleam:1527`) can retire
 a killed helper that left no live jail, or whose jail was bwrap's; "Defects found
 on the way" has the rule. A write that fails waits for the status as well
@@ -129,7 +129,7 @@ write arms too: on expiry the
 port is closed and the proof is `LostExit`, which can lose a proof but never
 grant one. The pool
 has no waiter queue. A full pool answers `AllBusy(size)` at once
-(`next_helper`, `broker/exec.gleam:3593`), and waiting is the caller's polling loop
+(`next_helper`, `broker/exec.gleam:3577`), and waiting is the caller's polling loop
 (`clear_awaiting_helper`, `broker/broker.gleam:495`), which `docs/weft.md`
 rules deliberately hand-rolled. Helpers whose final lease returns now retire after sixty
 seconds without checkout; each helper has its own weft named timeout (#283).
@@ -157,7 +157,7 @@ The relay selects two things: events from the helper machine, and the death of
 the caller (`relay_wake`). It does not watch the
 helper actor itself. When that actor dies mid-execution, nothing sends a
 terminal event, because the death notice runs inside the dying actor
-(`notify_death`, `broker/exec.gleam:2410`). A relay with a wall deadline
+(`notify_death`, `broker/exec.gleam:2429`). A relay with a wall deadline
 eventually settles through its grace window. A relay with `deadline_ms == 0`,
 the session-lifetime jobs of protocol-change/058, waits in
 `selector_receive_forever` and never settles. The
@@ -644,8 +644,8 @@ the orphan's relay be granted against the new row.
 Native custody stays a projection and not a fourth field. It is per helper,
 because one helper carries many executions over its life, and `exec_exit` of
 any one of them says nothing about whether the helper has retired. S1 built the
-counting half. `exec.pool_census` (`broker/exec.gleam:3112`) asks the pool
-actor for a `PoolCensus` (`broker/exec.gleam:2858`): the configured execution-slot
+counting half. `exec.pool_census` (`broker/exec.gleam:3127`) asks the pool
+actor for a `PoolCensus` (`broker/exec.gleam:2881`): the configured execution-slot
 `size` beside five physical-helper counts that partition the entries,
 `available`, `borrowed`, `draining`, `retiring` and `unconfirmed`. These gauges
 count helpers, not execution leases; a borrowed helper may still have spare
@@ -662,7 +662,7 @@ census also carries two lifetime counters, `spawned` and `retired`, which are
 the pool's helper churn (see "The operational surface").
 
 The per-helper rendering was the other half, and S3 built it.
-`exec.pool_custody` (`broker/exec.gleam:3128`) asks the pool actor for a
+`exec.pool_custody` (`broker/exec.gleam:3151`) asks the pool actor for a
 `PoolCustody`: the census beside one `HelperView` per inventoried helper, taken
 in one pool step. A view is the helper's pid, its spawn ordinal, its physical lending
 classification and its custody in the issue's vocabulary. `Lent` records a
@@ -810,14 +810,14 @@ to the section after the next.
 
 | # | Invariant | Held in the direct lane by | Held in the service lane by | Phase |
 |---|---|---|---|---|
-| 1 | Ownership precedes acquisition | `prepare` parks an owner with `NoNativeResource`; the pool records the entry and its monitor before `begin` (`spawn_new`, `broker/exec.gleam:3632`). No analogue for an execution. | The relay, with its monitor on the helper actor, starts before `exec.run`, and the row is in the table before the service handles another message. The service is blocked for all of it, so no message sees the interval. | S1, built |
+| 1 | Ownership precedes acquisition | `prepare` parks an owner with `NoNativeResource`; the pool records the entry and its monitor before `begin` (`spawn_new`, `broker/exec.gleam:3621`). No analogue for an execution. | The relay, with its monitor on the helper actor, starts before `exec.run`, and the row is in the table before the service handles another message. The service is blocked for all of it, so no message sees the interval. | S1, built |
 | 2 | Bounded, independently addressed executions | Historically the singleton machine answered `HelperBusy`, and the busy-checkin fix prevented re-lending active work. Protocol 4 instead bounds each native helper at four runners and registers single-use leases before checkout replies. | Pool quotas preserve the configured execution ceiling. `release_registered_lease` refuses a still-running lease, and its physical helper retires under the existing custody rules. Sibling returns do not release each other's leases. | Singleton fix before S1; bounded multiplexing in protocol 4 |
 | 3 | Exactly one settlement per execution | The machine settles once and `Dead` absorbs, but a dead helper actor or a dead relay settles nothing (defect). | `Settling` is absorbing in `step`; the relay reports only after `Granted`, which a live row yields once; `HelperDown` settles `ExecutionLost(HelperActorDown)`. `settled_is_absorbing_test`, `at_most_one_settle_per_sequence_test`, `only_the_first_ask_to_settle_is_granted_test`. | S1, built |
 | 4 | No claim of exactly-once effects | `run` promises one terminal event, not one effect. Its documentation used to say `HelperUnresponsive` meant "nothing was dispatched" (`HelperUnresponsive`, `broker/exec.gleam:326`), which a timeout cannot guarantee (defect, now corrected). | `ExecutionLost` is the only outcome for an execution that may have started and cannot be accounted for; nothing replays it, and `denial_for_failure` offers no approval for it. The `HelperUnresponsive` and `run` docs now say that a dispatch can follow a caller that stopped waiting, and the late-`Run` fence refuses it only when the caller is gone: `late_run_is_not_dispatched_after_its_caller_is_gone_test`. | S1, S2 built |
 | 5 | Cancel is idempotent and identity-fenced | A pooled lease selects only its runner; an already-stopping or finished target does nothing (`CancelExec`, `broker/exec.gleam:1171`). | The service is the helper's only sender, and a message for a row that is gone or `Granted` is dropped. No generation is minted. `a_stale_cancel_does_not_reach_the_next_execution_test`. A relay's own cancel is now a call the service answers after it has told the helper, so the relay's grace cannot run ahead of the cancel (`a_relays_own_cancel_starts_its_grace_when_the_cancel_is_sent_test`). | S1 built; cancel ask S2; relay-link race test (`cancel_fence_test`) added in the follow-up |
-| 6 | BEAM death is not native cleanup | `record_owner_exit` refuses to free the slot (`record_owner_exit`, `broker/exec.gleam:3450`). Unchanged. | A lost relay is settled as `ExecutionLost(RelayDown)` and its helper is returned busy, so the pool retires it under the same evidence rules. The service never touches custody. A killed service leaves its helper borrowed and unretired: nobody reports `Completed`, the helper is never lent again, and the pool's own close answers for it. `a_killed_service_does_not_report_completion_nor_lend_the_helper_test`, `a_relay_crash_settles_lost_and_the_next_call_runs_test`. | S1 (relay); S2 built |
+| 6 | BEAM death is not native cleanup | `record_owner_exit` refuses to free the slot (`record_owner_exit`, `broker/exec.gleam:3473`). Unchanged. | A lost relay is settled as `ExecutionLost(RelayDown)` and its helper is returned busy, so the pool retires it under the same evidence rules. The service never touches custody. A killed service leaves its helper borrowed and unretired: nobody reports `Completed`, the helper is never lent again, and the pool's own close answers for it. `a_killed_service_does_not_report_completion_nor_lend_the_helper_test`, `a_relay_crash_settles_lost_and_the_next_call_runs_test`. | S1 (relay); S2 built |
 | 7 | Native retirement keeps its witness | Only a native exit status selected from a retained port counts (`native_exit`, `broker/exec.gleam:1488`). Extended in S2: a deliberate `SIGKILL` of a port whose handle is kept yields status 137, which `native_verdict` counts when the helper had no live jail, or had one and advertised bwrap (defect, fixed). `real_helper_witnessed_kill_retires_a_stopped_helper_test`, `pool_recovers_the_slot_of_a_killed_bwrap_helper_test`, `pool_keeps_the_slot_of_a_killed_unjailed_helper_test`. | Unchanged. | S2 built |
-| 8 | No capacity reuse before evidence | `lendable_again` (`broker/exec.gleam:3602`). Unchanged. | Unchanged. The rule stays; the witnessed kill changes only which failures can produce evidence. `a_hundred_mixed_executions_leak_nothing_test` holds the pool to the slots of helpers the run itself killed, and `real_helper_failed_write_loses_the_proof_test` that a lost proof cannot be repaired by a late exit. | S2 built |
+| 8 | No capacity reuse before evidence | `lendable_again` (`broker/exec.gleam:3625`). Unchanged. | Unchanged. The rule stays; the witnessed kill changes only which failures can produce evidence. `a_hundred_mixed_executions_leak_nothing_test` holds the pool to the slots of helpers the run itself killed, and `real_helper_failed_write_loses_the_proof_test` that a lost proof cannot be repaired by a late exit. | S2 built |
 | 9 | Late events from an old helper are fenced | Per-helper subjects, frame ids, pid-keyed pool messages. A late `Run` was not fenced (defect, fixed in S2), and a stdin error under the execution's own id settled it (defect, fixed in S2). | Each relay owns its execution's subject, and the row fence drops anything addressed to a finished execution. `handle_run` refuses a `Run` whose events owner is dead, and each stdin frame has an id of its own, so its error correlates to nothing. `late_run_is_not_dispatched_after_its_caller_is_gone_test`, `stdin_frames_carry_their_own_id_and_their_errors_settle_nothing_test`. | S1 (subject, row); S2 built |
 | 10 | Enforced, degraded, skipped and unsupported stay distinct | Typed refusals (`DegradedHelper`, `DegradedExecution`) and a report of strings. | The service forwards `ExecResult.enforcement` unchanged. `real_helper_outcomes_are_identical_in_both_lanes_test` compares it, and the exit and the output, across the two lanes. The tag vocabulary stays spelled where Go emits it, and `enforcement_tags_test` pins the broker's side to the Go sources (ADR-018). | S1 built; S5 built |
 | 11 | Darwin limits stay | `tolerated_layers_for_demand` and `FullEnforcement` still refusing `skip:darwin-process-lifecycle`. | Untouched. The witnessed-kill rule retires a helper with a live jail under bwrap only. | n/a |
@@ -848,7 +848,7 @@ age" become counters of congested refusals and retries, not a data structure.
 
 Because nothing is admitted without an execution lease, the registry is
 bounded by the configured pool size. The default is clamped to sixteen
-(`max_pool_size`, `broker/exec.gleam:2996`); an explicit pool setting determines
+(`max_pool_size`, `broker/exec.gleam:3022`); an explicit pool setting determines
 its own execution ceiling. The other numbers are fixed literals and not knobs:
 
 | Bound | Value | Where it is enforced |
@@ -893,7 +893,7 @@ caps are 4 MiB for the workspace default (`workspace_default`,
 `broker/policy.gleam`), 1 MiB for hooks and goal checks and 4 MiB for the
 language-server manager. A session lease whose output is a wire runs with
 `output_bytes` of 0, which the helper reads as no cap: `session_lease` zeroes it
-for `OutputIsWire` (`broker/policy.gleam:410`), and the language-server jail is
+for `OutputIsWire` (`broker/policy.gleam:420`), and the language-server jail is
 the one caller. For those long-lived streams the mailbox is bounded only by the
 consumer, and a consumer that stops reading grows without limit. That is a
 deliberate trade, since a cap sized for one command would cut a live server's
@@ -922,7 +922,7 @@ On a `Close` in `Serving` (`begin_close`, `broker/executor.gleam:1125`) the
 service sends a cancel to every live row and, if any is still live, enters
 `Closing` with a state timeout of the drain budget. From then on it refuses new
 `start` calls with `NoHelper(PoolUnavailable)`, which is deliberately not
-`AllBusy`, so callers stop polling (`AllBusy`, `broker/exec.gleam:2872`). Live rows settle
+`AllBusy`, so callers stop polling (`AllBusy`, `broker/exec.gleam:2900`). Live rows settle
 through their relays as the cancels land, and the service finishes as the last
 one is granted. If the drain budget expires first, the rows still live are
 settled `ExecutionLost(ExecutorClosing)`: the relay is killed first so it cannot
@@ -1195,7 +1195,7 @@ the handshake wait. The recovery that touches no wire is the witnessed kill:
    `SendFailed` with the port still open) move to it.
 3. A retirement that ends in a deliberate kill counts as proof only when the
    helper's hello advertised `bwrap`. Under bwrap, `--die-with-parent` and
-   `--unshare-pid` (`sandbox/internal/jail/bwrap.go:191`) make the helper's
+   `--unshare-pid` (`sandbox/internal/jail/bwrap.go:185`) make the helper's
    death the jail's death, which is the property the tree already relies on
    when the BEAM dies. Without bwrap (degraded Linux, where a payload can
    `setsid` away, and Darwin, where the descendant tracker lives inside the

@@ -352,6 +352,7 @@ fn acceptance_flow(
   let wanted =
     policy.GrantNetwork(network: policy.NetworkProxy(
       allow: ["registry.npmjs.org"],
+      deny: [],
       proxy: "127.0.0.1:3128",
     ))
   let escalation_floor = observed_seq(client.observed_seq)

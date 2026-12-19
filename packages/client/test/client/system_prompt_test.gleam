@@ -136,6 +136,7 @@ pub fn posture_mirrors_the_base_policy_test() {
   assert system_prompt.posture(policy.NetworkFull) == pack.NetworkOpen
   assert system_prompt.posture(policy.NetworkProxy(
       allow: ["registry.npmjs.org"],
+      deny: [],
       proxy: "127.0.0.1:8080",
     ))
     == pack.NetworkProxied(allow: ["registry.npmjs.org"])
