@@ -173,7 +173,9 @@ func TestEgressRefusalNamesTheMissingLayer(t *testing.T) {
 }
 
 // The proxy variables point the payload at this execution's proxy, and
-// NO_PROXY is empty so no host is routed around the allowlist.
+// NO_PROXY is empty so no host is routed around the allowlist. With a token
+// the URL carries it as the username, which is where an HTTP client reads a
+// proxy credential to send as `Proxy-Authorization: Basic`.
 func TestEgressSidecarEnvNamesTheProxy(t *testing.T) {
 	s := &EgressSidecar{port: "40000"}
 	want := []string{
@@ -192,6 +194,17 @@ func TestEgressSidecarEnvNamesTheProxy(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("env[%d] = %q, want %q (all %q)", i, got[i], want[i], got)
 		}
+	}
+
+	// A sidecar with a token puts it in the URL; the empty-token form above
+	// stays as it was so a test that drives the tunnel guts is not forced to
+	// invent one.
+	tokened := &EgressSidecar{port: "40000", token: "abc123"}
+	if got := tokened.Env()[0]; got != "HTTP_PROXY=http://abc123@127.0.0.1:40000" {
+		t.Fatalf("tokened HTTP_PROXY = %q", got)
+	}
+	if got := tokened.Env()[3]; got != "http_proxy=http://abc123@127.0.0.1:40000" {
+		t.Fatalf("tokened http_proxy = %q", got)
 	}
 }
 
@@ -234,7 +247,7 @@ func TestEgressSidecarCloseReleasesTheListener(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompileEgress: %v", err)
 	}
-	s, err := startEgressListener(rules)
+	s, err := startEgressListener(rules, "tokentest")
 	if err != nil {
 		t.Skipf("no loopback listener in this environment: %v", err)
 	}

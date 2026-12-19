@@ -36,9 +36,11 @@ package main
 
 import (
 	"bufio"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -324,8 +326,15 @@ func probeEgress(args []string) {
 	if proxy == "" {
 		proxy = os.Getenv("https_proxy")
 	}
-	addr := strings.TrimPrefix(strings.TrimPrefix(proxy, "http://"), "https://")
-	_, port, err := net.SplitHostPort(addr)
+	// The proxy URL is the helper's, carrying the per-execution token as
+	// its username; url.Parse reads both out of it, and the token is sent
+	// back as the `Proxy-Authorization: Basic` header an HTTP client sends.
+	parsed, err := url.Parse(proxy)
+	if err != nil || parsed.Host == "" {
+		fmt.Println("proxy-unreachable: no proxy address in the environment")
+		os.Exit(1)
+	}
+	_, port, err := net.SplitHostPort(parsed.Host)
 	if err != nil {
 		fmt.Println("proxy-unreachable: no proxy address in the environment")
 		os.Exit(1)
@@ -336,7 +345,16 @@ func probeEgress(args []string) {
 		os.Exit(1)
 	}
 	defer conn.Close()
-	fmt.Fprint(conn, "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n")
+	auth := ""
+	if parsed.User != nil {
+		token, _ := parsed.User.Password()
+		if token == "" {
+			token = parsed.User.Username()
+		}
+		auth = "Proxy-Authorization: Basic " +
+			base64.StdEncoding.EncodeToString([]byte("loom:"+token)) + "\r\n"
+	}
+	fmt.Fprint(conn, "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n"+auth+"\r\n")
 	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {

@@ -115,6 +115,21 @@ with an empty `NO_PROXY`. They are added regardless of `env_allow`: a proxy
 mode whose payload cannot find the proxy is a mode with no route. The broker
 still decides every other environment name.
 
+**The loopback listener is authenticated per execution.** On the host's
+loopback any local process can reach the helper's listener while the execution
+runs, so the allowlist alone does not say who may use it, and on macOS there is
+no namespace to keep other processes out. The helper therefore mints 16 random
+bytes per execution and puts them in the injected URL as the username
+(`http://<token>@127.0.0.1:<port>`), which every HTTP client turns into a
+`Proxy-Authorization: Basic` header on each CONNECT. The proxy refuses, with a
+403 before any host is judged, a CONNECT that does not carry that credential;
+the token is compared in constant time and never logged. A process that did
+not inherit the payload's environment cannot guess the token, and one that
+copies it from that environment faces the allowlist like the payload does.
+The URL is the only place the token exists: it is not staged in the guest's
+configuration, not passed in any other variable, and the helper's own copies
+are dropped when the execution settles with the listener.
+
 ### Where it runs
 
 `jail.Start` refuses proxy mode, naming it, rather than run it on a weaker

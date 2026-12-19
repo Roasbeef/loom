@@ -34,7 +34,7 @@ const egressSocketName = "proxy.sock"
 // startEgressListener starts the proxy on an AF_UNIX socket in a fresh
 // mode-0700 directory under the helper's temp directory and returns the
 // sidecar. The directory and its socket are removed when the sidecar closes.
-func startEgressListener(rules EgressRules) (*EgressSidecar, error) {
+func startEgressListener(rules EgressRules, token string) (*EgressSidecar, error) {
 	dir, err := os.MkdirTemp("", "loom-egress-")
 	if err != nil {
 		return nil, fmt.Errorf("jail: network mode proxy: create private "+
@@ -72,7 +72,7 @@ func startEgressListener(rules EgressRules) (*EgressSidecar, error) {
 		return nil, fmt.Errorf("jail: network mode proxy: choose relay port: %w", err)
 	}
 	s := &EgressSidecar{
-		proxy: NewEgressProxy(rules, egressDecisionLog),
+		proxy: NewEgressProxyWithToken(rules, egressDecisionLog, token),
 		port:  port,
 		dir:   dir,
 	}
