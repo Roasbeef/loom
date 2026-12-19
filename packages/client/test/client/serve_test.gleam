@@ -2104,6 +2104,22 @@ pub fn host_path_discovery_needs_no_per_tool_directory_list_test() {
   assert unset == []
 }
 
+pub fn a_proxy_posture_becomes_a_proxy_policy_without_an_address_test() {
+  let base = policy.workspace_default("/work")
+  let proxied =
+    catalog.ToolsConfig(
+      ..networked_tools(),
+      network: catalog.ToolNetworkProxy(allow: ["github.com"], deny: [
+        "evil.com",
+      ]),
+    )
+  let under = workspace_policy.under_tools_config(base, proxied)
+
+  // The empty address says the helper chooses the proxy per execution.
+  assert under.network
+    == policy.NetworkProxy(allow: ["github.com"], deny: ["evil.com"], proxy: "")
+}
+
 pub fn a_full_network_table_opens_the_base_policy_test() {
   // Both halves matter and neither implies the other: the network is
   // what the meet takes from the base, and the allowlist is what stops

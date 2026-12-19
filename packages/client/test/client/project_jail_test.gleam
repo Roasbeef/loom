@@ -112,7 +112,7 @@ fn owner() -> qcheck.Generator(broker_policy.SandboxPolicy) {
   one_of([
     owner_with(broker_policy.NetworkOff),
     owner_with(broker_policy.NetworkFull),
-    owner_with(broker_policy.NetworkProxy(["example.test"], "127.0.0.1:9")),
+    owner_with(broker_policy.NetworkProxy(["example.test"], [], "127.0.0.1:9")),
   ])
 }
 
@@ -286,19 +286,41 @@ pub fn an_inferred_worker_still_runs_commands_that_need_no_network_test() {
   let assert Error(broker.NoHelper(..)) = clear(weak, weak.sandbox.network)
 }
 
-pub fn a_registry_allowlist_is_not_enforceable_and_fails_closed_for_both_test() {
-  let owner = owner_with(broker_policy.NetworkFull)
+// A registry allowlist is a policy the helper enforces. Against an owner
+// with full network it passes composition; an inferred worker, whose base has no
+// network, is refused by the ordinary narrowing rule, with the proxy
+// grant itself as what would satisfy it.
+pub fn a_registry_allowlist_is_enforced_not_downgraded_test() {
+  let open = owner_with(broker_policy.NetworkFull)
   let registries =
-    broker_policy.NetworkProxy(project_jail.registry_hosts, "127.0.0.1:9")
+    broker_policy.NetworkProxy(project_jail.registry_hosts, [], "")
+  // The broker has no helper in this test, so reaching the pool is the
+  // proof that policy composition no longer refuses the mode.
+  let assert Error(broker.NoHelper(..)) =
+    clear(jail(explicit(), open), registries)
 
-  // No proxy exists to enforce the list, so the broker narrows it to no
-  // network and refuses the call as unenforceable, whatever the strength. This
-  // pins the gap the module documents: until a proxy exists, "registries only"
-  // is enforced as "none".
-  let assert Error(broker.PolicyRefused(..)) =
-    clear(jail(inferred(model.ApprovalsNotGranted), owner), registries)
-  let assert Error(broker.PolicyRefused(..)) =
-    clear(jail(explicit(), owner), registries)
+  let assert Error(broker.PolicyRefused(denial)) =
+    clear(jail(inferred(model.ApprovalsNotGranted), open), registries)
+  assert denial.reason == "tool requirements exceed the session policy"
+  assert denial.wanted == [broker_policy.GrantNetwork(network: registries)]
+}
+
+// Proxy ranks between loopback and full whatever its lists hold.
+pub fn network_rank_places_proxy_between_loopback_and_full_test() {
+  assert project_jail.network_rank(broker_policy.NetworkProxy(
+      ["a.example"],
+      [],
+      "p",
+    ))
+    == 2
+  assert project_jail.network_rank(broker_policy.NetworkProxy(
+      ["*"],
+      ["x.example"],
+      "",
+    ))
+    == 2
+  assert project_jail.network_rank(broker_policy.NetworkProxy([], [], ""))
+    > project_jail.network_rank(broker_policy.NetworkLoopback)
 }
 
 // --- the real approval route -----------------------------------------------------------

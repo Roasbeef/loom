@@ -185,7 +185,7 @@ fn network_label(network: policy.NetworkPolicy) -> String {
     policy.NetworkOff -> "off"
     policy.NetworkLoopback -> "loopback"
     policy.NetworkFull -> "full"
-    policy.NetworkProxy(allow:, proxy: _) ->
+    policy.NetworkProxy(allow:, deny: _, ..) ->
       "proxy(" <> string.join(allow, ",") <> ")"
   }
 }

@@ -23,8 +23,20 @@ import session_view/remote_usage
 fn network_grant() -> policy.Grant {
   policy.GrantNetwork(network: policy.NetworkProxy(
     allow: ["registry.npmjs.org"],
+    deny: [],
     proxy: "127.0.0.1:3128",
   ))
+}
+
+// The protocol form carries an optional deny list.
+pub fn proxy_deny_crosses_the_protocol_test() {
+  let denied =
+    policy.GrantNetwork(network: policy.NetworkProxy(
+      allow: ["*"],
+      deny: ["evil.example"],
+      proxy: "",
+    ))
+  assert protocol.decode_grant(protocol.encode_grant(denied)) == Ok(denied)
 }
 
 fn record(

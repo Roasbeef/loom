@@ -3330,12 +3330,23 @@ fn encode_network(network: policy.NetworkPolicy) -> JsonValue {
     policy.NetworkOff -> json.Object([#("mode", json.String("off"))])
     policy.NetworkLoopback -> json.Object([#("mode", json.String("loopback"))])
     policy.NetworkFull -> json.Object([#("mode", json.String("full"))])
-    policy.NetworkProxy(allow:, proxy:) ->
-      json.Object([
-        #("mode", json.String("proxy")),
-        #("allow", json.Array(list.map(allow, json.String))),
-        #("proxy", json.String(proxy)),
-      ])
+    policy.NetworkProxy(allow:, deny:, proxy:) ->
+      json.Object(list.append(
+        [
+          #("allow", json.Array(list.map(allow, json.String))),
+          #("mode", json.String("proxy")),
+          #("proxy", json.String(proxy)),
+        ],
+        deny_fields(deny),
+      ))
+  }
+}
+
+// The deny list as JSON fields, written only when it names a host.
+fn deny_fields(deny: List(String)) -> List(#(String, JsonValue)) {
+  case deny {
+    [] -> []
+    [_, ..] -> [#("deny", json.Array(list.map(deny, json.String)))]
   }
 }
 
@@ -3365,8 +3376,22 @@ fn decode_network(value: JsonValue) -> Result(policy.NetworkPolicy, String) {
         Ok(_) -> Error("allow must be an array of host globs")
       })
 
+      // The deny list is optional: a grant encoded before it existed
+      // carries none, which is the same grant as an empty list.
+      use deny <- result.try(case list.key_find(fields, "deny") {
+        Error(Nil) -> Ok([])
+        Ok(json.Array(items)) ->
+          list.try_map(items, fn(item) {
+            case item {
+              json.String(host) -> Ok(host)
+              _ -> Error("deny entries must be strings")
+            }
+          })
+        Ok(_) -> Error("deny must be an array of host globs")
+      })
+
       use proxy <- result.try(required_string(fields, "proxy"))
-      Ok(policy.NetworkProxy(allow:, proxy:))
+      Ok(policy.NetworkProxy(allow:, deny:, proxy:))
     }
     other -> Error("unknown network mode: " <> other)
   }

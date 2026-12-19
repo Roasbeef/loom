@@ -377,10 +377,11 @@ pub type McpPlacement {
   RunsOnExecutor
 }
 
-/// Whether this host's jailed tool shells reach the network at all.
+/// How this host's jailed tool shells reach the network.
 ///
 /// Network access is independent of filesystem access. Development sessions
-/// permit ordinary network tools; an operator can explicitly select offline.
+/// permit ordinary network tools; an operator can explicitly select offline
+/// or limit egress to named hosts.
 pub type ToolNetwork {
   /// No egress at all, selected by configuration or `--network off`.
   ToolNetworkOff
@@ -388,6 +389,15 @@ pub type ToolNetwork {
   /// Unrestricted egress for every jailed tool shell, which is what
   /// makes `gh`, `git fetch` and `curl` work inside the jail.
   ToolNetworkFull
+
+  /// Egress only to the hosts `allow` names, minus the hosts `deny` names,
+  /// leaving through the helper's per-execution proxy while direct
+  /// sockets stay blocked. The lists hold host globs as the operator
+  /// wrote them: a bare lowercase hostname, `*.domain.tld`, or the lone
+  /// `*`. `allow = ["*"]` with a named `deny` is default-allow with
+  /// exceptions; a named `allow` is default-deny. With neither list the
+  /// posture admits nothing.
+  ToolNetworkProxy(allow: List(String), deny: List(String))
 }
 
 /// Whether the language-server queries are also offered as top-level
@@ -2679,17 +2689,20 @@ pub fn tools_from_document(
 fn tools_table(fields: Dict(String, tom.Toml)) -> Result(ToolsConfig, String) {
   use Nil <- result.try(known_keys(
     dict.keys(fields),
-    ["network", "env", "set", "path", "lsp_tools"],
+    ["network", "env", "set", "path", "lsp_tools", "allow", "deny"],
     "[tools]",
   ))
 
   // Decide how optional_string(fields, "tools", "network") determines tools_table validation.
-  use network <- result.try(case optional_string(fields, "tools", "network") {
+  use posture <- result.try(case optional_string(fields, "tools", "network") {
     // Parse network egress posture.
     Ok(Ok(word)) -> parse_tool_network(word)
     Ok(Error(Nil)) -> Ok(ToolNetworkFull)
     Error(message) -> Error(message)
   })
+
+  // The host lists belong to the proxy posture alone.
+  use network <- result.try(tool_network_lists(fields, posture))
 
   // Absent means the default, off: a registry change is never guessed.
   use lsp_tools <- result.try(
@@ -2738,25 +2751,144 @@ fn parse_lsp_tools(word: String) -> Result(LspTools, String) {
   }
 }
 
-// Exactly two words, because the third one the wire vocabulary has —
-// proxy — needs an egress proxy this phase does not ship, and a config
-// that accepted the word would promise host filtering nothing enforces.
+// Exactly three words: a typo must not turn egress on or off by
+// guessing, and the third is the posture whose host lists the table's
+// `allow` and `deny` keys fill in.
 /// Decodes the shared configuration and daemon network flag.
 ///
 /// ## Examples
 ///
 /// ```gleam
 /// assert catalog.parse_tool_network("off") == Ok(catalog.ToolNetworkOff)
+/// assert catalog.parse_tool_network("proxy")
+///   == Ok(catalog.ToolNetworkProxy(allow: [], deny: []))
 /// ```
 @internal
 pub fn parse_tool_network(word: String) -> Result(ToolNetwork, String) {
   case word {
     "off" -> Ok(ToolNetworkOff)
     "full" -> Ok(ToolNetworkFull)
+
+    // The word alone names the posture and admits nothing: the host
+    // lists come from the configuration file, and a flag carries none.
+    "proxy" -> Ok(ToolNetworkProxy(allow: [], deny: []))
     other ->
       Error(
-        "tools.network must be \"off\" or \"full\", got \"" <> other <> "\"",
+        "tools.network must be \"off\", \"proxy\" or \"full\", got \""
+        <> other
+        <> "\"",
       )
+  }
+}
+
+/// The posture a daemon's `--network` flag leaves: its word, over the host
+/// lists the configuration file set.
+///
+/// A flag names a posture and nothing else, so when the file selected
+/// `proxy` with host lists and the flag repeats `proxy`, the lists are
+/// kept: the flag restates the posture and does not empty the allowlist.
+/// Any other flag word replaces the posture whole, since the lists are
+/// read only with `proxy`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let listed = catalog.ToolNetworkProxy(allow: ["example.com"], deny: [])
+/// assert catalog.network_under_flag(Some(catalog.ToolNetworkProxy([], [])), listed)
+///   == listed
+/// ```
+@internal
+pub fn network_under_flag(
+  flag: Option(ToolNetwork),
+  configured: ToolNetwork,
+) -> ToolNetwork {
+  case flag {
+    None -> configured
+    Some(ToolNetworkProxy(allow: [], deny: [])) -> configured
+    Some(other) -> other
+  }
+}
+
+/// Fills a proxy posture with the `[tools]` host lists.
+///
+/// `allow` and `deny` are read only with `network = "proxy"`. Under any
+/// other posture nothing consults them, so a table that names hosts
+/// beside `full` or `off` is refused rather than silently ignored.
+fn tool_network_lists(
+  fields: Dict(String, tom.Toml),
+  posture: ToolNetwork,
+) -> Result(ToolNetwork, String) {
+  // The proxy posture takes the lists; any other posture refuses them.
+  case posture {
+    ToolNetworkProxy(..) -> {
+      use allow <- result.try(host_globs(fields, "allow"))
+      use deny <- result.try(host_globs(fields, "deny"))
+      Ok(ToolNetworkProxy(allow:, deny:))
+    }
+
+    ToolNetworkOff | ToolNetworkFull ->
+      case list.find(["allow", "deny"], fn(key) { dict.has_key(fields, key) }) {
+        Error(Nil) -> Ok(posture)
+        Ok(key) ->
+          Error("tools." <> key <> " is only read with network = \"proxy\"")
+      }
+  }
+}
+
+/// Reads one host list of the `[tools]` table, empty when the key is absent.
+fn host_globs(
+  fields: Dict(String, tom.Toml),
+  key: String,
+) -> Result(List(String), String) {
+  let place = "tools." <> key
+
+  // An absent key is an empty list; any other shape is refused.
+  use items <- result.try(case dict.get(fields, key) {
+    Ok(tom.Array(items)) -> Ok(items)
+    Ok(_other) -> Error(place <> " must be an array of host globs")
+    Error(Nil) -> Ok([])
+  })
+
+  list.try_map(items, fn(item) {
+    case item {
+      tom.String(glob) -> host_glob(place, glob)
+      _other -> Error(place <> " must be an array of host globs")
+    }
+  })
+}
+
+/// Whether a `[tools]` host entry is one the helper's proxy matches: a
+/// bare lowercase hostname, a leading `*.` over a domain with a dot after
+/// it, or the lone `*`.
+///
+/// The vocabulary is `vmm/ghproxy`'s, so an operator writes the same entry
+/// in either place and gets the same hosts. An entry that is not one of
+/// those three shapes is refused by name: a silently dead entry is how an
+/// allowlist is widened by someone who never suspected it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert host_glob("tools.allow", "*.github.com") == Ok("*.github.com")
+/// assert host_glob("tools.allow", "github.com:443")
+///   == Error("tools.allow entry \"github.com:443\" is not a bare host name")
+/// ```
+fn host_glob(place: String, glob: String) -> Result(String, String) {
+  // The lone star is every host and needs no domain under it.
+  let bare = string.replace(glob, "*.", "")
+  let starred = string.starts_with(glob, "*.")
+  let wildcard = string.contains(bare, "*")
+  let refused =
+    bare == ""
+    || { wildcard && glob != "*" }
+    || list.any(string.to_graphemes(bare), fn(c) { string.contains("/:@ ", c) })
+    || string.lowercase(bare) != bare
+    || { starred && !string.contains(bare, ".") }
+
+  // A refused entry is named in the error so the operator can find it.
+  case refused {
+    True -> Error(place <> " entry \"" <> glob <> "\" is not a bare host name")
+    False -> Ok(glob)
   }
 }
 
