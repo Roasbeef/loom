@@ -2,6 +2,7 @@ package jail
 
 import (
 	"bufio"
+	"encoding/base64"
 	"io"
 	"net"
 	"strings"
@@ -406,6 +407,84 @@ func TestTunnelClosesWhenIdle(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the tunnel did not end after the client closed")
+	}
+}
+
+// A proxy with a token serves only a client that presents it: no header, a
+// wrong credential and a wrong scheme are all 403 before any host is judged,
+// and the right one is served like any other allowed CONNECT.
+func TestEgressProxyRequiresTheToken(t *testing.T) {
+	token := "0123456789abcdef0123456789abcdef"
+	good := "Proxy-Authorization: Basic " +
+		base64.StdEncoding.EncodeToString([]byte("loom:"+token))
+	cases := []struct {
+		name   string
+		header string
+		want   string
+	}{
+		{"no header", "", "403"},
+		{"wrong password", "Proxy-Authorization: Basic " +
+			base64.StdEncoding.EncodeToString([]byte("loom:nope")), "403"},
+		{"wrong scheme", "Proxy-Authorization: Bearer " + token, "403"},
+		{"correct", good, "200"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Skipf("no loopback listener: %v", err)
+			}
+			defer target.Close()
+			_, port, _ := net.SplitHostPort(target.Addr().String())
+			go func() {
+				c, err := target.Accept()
+				if err == nil {
+					c.Close()
+				}
+			}()
+			rules, err := CompileEgress(policy.Network{
+				Mode: policy.NetworkProxy, Allow: []string{"localhost"},
+			})
+			if err != nil {
+				t.Fatalf("CompileEgress: %v", err)
+			}
+			p := NewEgressProxyWithToken(rules, nil, token).withPort(port)
+			conn, done := pipeServer(p)
+			defer conn.Close()
+			req := "CONNECT localhost:" + port + " HTTP/1.1\r\n"
+			if tc.header != "" {
+				req += tc.header + "\r\n"
+			}
+			req += "\r\n"
+			io.WriteString(conn, req)
+			if got := readStatus(t, conn); !strings.HasPrefix(got, "HTTP/1.1 "+tc.want) {
+				t.Fatalf("status = %q, want a %s", got, tc.want)
+			}
+			conn.Close()
+			if tc.want == "200" {
+				<-done
+			}
+		})
+	}
+}
+
+// The token a sidecar mints is long enough to be unguessable and differs
+// between executions, so a credential copied out of one execution's
+// environment is worthless against the next.
+func TestEgressTokenIsRandomPerExecution(t *testing.T) {
+	a, err := newEgressToken()
+	if err != nil {
+		t.Fatalf("newEgressToken: %v", err)
+	}
+	b, err := newEgressToken()
+	if err != nil {
+		t.Fatalf("newEgressToken: %v", err)
+	}
+	if len(a) != 32 {
+		t.Fatalf("token length = %d, want 32 hex characters", len(a))
+	}
+	if a == b {
+		t.Fatalf("two executions got the same token %q", a)
 	}
 }
 

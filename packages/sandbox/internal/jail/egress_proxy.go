@@ -29,6 +29,10 @@ package jail
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -92,18 +96,54 @@ type EgressProxy struct {
 	// against a listener the test holds.
 	port string
 
+	// token is the per-execution credential a client must present as
+	// `Proxy-Authorization: Basic` on every CONNECT. The listener is on
+	// the host's loopback where any local process can connect, so the
+	// allowlist alone does not say who may use it: the payload is the
+	// only holder of the token, because the helper puts it in the
+	// HTTP_PROXY URL it injects and nowhere else. Empty disables the
+	// check, which only a test that exercises the tunnel guts does.
+	token string
+
 	mu      sync.Mutex
 	tunnels int
 }
 
-// NewEgressProxy builds a proxy for compiled rules. log receives one line
-// per CONNECT decision; nil discards them. The caller has already refused
-// the execution for an invalid list, so rules is valid here.
+// NewEgressProxy builds a proxy for compiled rules with no client
+// authentication. log receives one line per CONNECT decision; nil discards
+// them. The caller has already refused the execution for an invalid list, so
+// rules is valid here.
+//
+// Every sidecar the helper starts uses NewEgressProxyWithToken instead: an
+// unauthenticated proxy on the loopback would serve any local process while
+// the execution runs.
 func NewEgressProxy(rules EgressRules, log func(string)) *EgressProxy {
 	if log == nil {
 		log = func(string) {}
 	}
 	return &EgressProxy{rules: rules, log: log, port: EgressConnectPort}
+}
+
+// NewEgressProxyWithToken builds a sidecar proxy that requires token on
+// every CONNECT. The token is minted per execution by newEgressToken and
+// reaches the payload only in the injected HTTP_PROXY URL.
+func NewEgressProxyWithToken(rules EgressRules, log func(string), token string) *EgressProxy {
+	p := NewEgressProxy(rules, log)
+	p.token = token
+	return p
+}
+
+// newEgressToken mints the per-execution proxy credential: 16 random bytes,
+// hex encoded, so it prints as plain ASCII inside a URL and carries no
+// character a proxy URL or an HTTP header would need to escape. A failure of
+// the system entropy source refuses the execution rather than falling back to
+// a predictable token.
+func newEgressToken() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("jail: network mode proxy: mint the proxy token: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 // Serve accepts connections on ln until it is closed, serving each on its
@@ -144,7 +184,7 @@ func (p *EgressProxy) withPort(port string) *EgressProxy {
 func (p *EgressProxy) handle(conn net.Conn) {
 	defer conn.Close()
 
-	target, err := readConnectRequest(conn, p.port)
+	target, err := readConnectRequest(conn, p.port, p.token)
 	if err != nil {
 		// There is no host to name, so the reason is the parse failure and
 		// carries nothing the client sent beyond the shape of its request.
@@ -259,7 +299,7 @@ var errNoHeaderEnd = errors.New("request: client closed before the end of the he
 // readConnectRequest reads the request head and returns the CONNECT target
 // host, or an error saying why the request was refused. Every refusal here
 // happens before a dial, and none of them reads a body.
-func readConnectRequest(conn net.Conn, connPort string) (string, error) {
+func readConnectRequest(conn net.Conn, connPort, token string) (string, error) {
 	br := bufio.NewReader(io.LimitReader(conn, egressMaxHead))
 	line, err := br.ReadString('\n')
 	if err != nil && line == "" {
@@ -296,14 +336,55 @@ func readConnectRequest(conn net.Conn, connPort string) (string, error) {
 		return "", errors.New("empty host")
 	}
 
-	// The headers after the request line are consumed and never inspected.
-	// A client sends them and waits for the response before it sends the TLS
-	// ClientHello, so they arrive first, and skipping them is what keeps the
-	// tunnel byte-aligned.
-	if err := skipHeaders(br); err != nil {
+	// The header block is consumed and kept only for the one value the
+	// proxy reads: the per-execution credential. A client sends its headers
+	// and waits for the response before it sends the TLS ClientHello, so
+	// they arrive first, and consuming them is what keeps the tunnel
+	// byte-aligned.
+	if err := checkProxyAuth(br, token); err != nil {
 		return "", err
 	}
 	return host, nil
+}
+
+// checkProxyAuth consumes the header block after the request line and
+// requires `Proxy-Authorization: Basic` carrying token as the password (the
+// username is ignored, as curl and Go send it). token is compared in constant
+// time. An empty token means the proxy is the unauthenticated test form and
+// the headers are only consumed.
+//
+// The refusal reason is a constant sentence; it never quotes the header.
+func checkProxyAuth(br *bufio.Reader, token string) error {
+	if token == "" {
+		return skipHeaders(br)
+	}
+	const header = "proxy-authorization"
+	seen := false
+	want := base64.StdEncoding.EncodeToString([]byte("loom:" + token))
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return fmt.Errorf("%w: %v", errNoHeaderEnd, err)
+		}
+		trimmed := strings.TrimRight(line, "\r\n")
+		if trimmed == "" {
+			if !seen {
+				return errors.New("proxy authentication required")
+			}
+			return nil
+		}
+		name, value, ok := strings.Cut(trimmed, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), header) {
+			continue
+		}
+		scheme, cred, ok := strings.Cut(strings.TrimSpace(value), " ")
+		if !ok || !strings.EqualFold(scheme, "Basic") {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(cred)), []byte(want)) == 1 {
+			seen = true
+		}
+	}
 }
 
 // skipHeaders consumes the header block after the request line, up to the

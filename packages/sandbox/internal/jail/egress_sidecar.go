@@ -40,6 +40,11 @@ type EgressSidecar struct {
 	// platforms that is a loopback port: the helper's own listener on
 	// macOS, the relay's listener inside the jail on Linux.
 	port string
+	// token is this execution's proxy credential. The listener is on a
+	// loopback address any local process can reach, so the token is what
+	// makes the payload the only client: it travels in the injected
+	// HTTP_PROXY URL, which only the payload's environment holds.
+	token string
 	// dir is the private directory the helper created for this sidecar,
 	// when it created one; removed when the sidecar closes.
 	dir string
@@ -65,10 +70,10 @@ const (
 	EgressModeLoopbackListener = "loopback-listener"
 )
 
-// newEgressSidecar compiles the policy's host lists and starts the
-// platform's listener. An invalid host glob, a `proxy` address the helper
-// does not serve, or a listener the platform cannot start refuse the
-// execution here, naming the cause; none is narrowed.
+// newEgressSidecar compiles the policy's host lists, mints this execution's
+// credential, and starts the platform's listener. An invalid host glob, a
+// `proxy` address the helper does not serve, or a listener the platform
+// cannot start refuse the execution here, naming the cause; none is narrowed.
 func newEgressSidecar(pol policy.Policy) (*EgressSidecar, error) {
 	if pol.Network.Proxy != "" {
 		return nil, fmt.Errorf("jail: network mode proxy: the helper owns the "+
@@ -80,7 +85,16 @@ func newEgressSidecar(pol policy.Policy) (*EgressSidecar, error) {
 	if err != nil {
 		return nil, err
 	}
-	return startEgressListener(rules)
+	token, err := newEgressToken()
+	if err != nil {
+		return nil, err
+	}
+	s, err := startEgressListener(rules, token)
+	if err != nil {
+		return nil, err
+	}
+	s.token = token
+	return s, nil
 }
 
 // Env returns the proxy variables for the jailed environment, pointing at
@@ -88,7 +102,15 @@ func newEgressSidecar(pol policy.Policy) (*EgressSidecar, error) {
 // is told to reach directly would have no route, and an empty list means
 // every request goes through the proxy.
 func (s *EgressSidecar) Env() []string {
-	url := "http://127.0.0.1:" + s.port
+	// The token rides in the URL as the username, which every HTTP client
+	// (curl, Go's ProxyFromEnvironment, Python's requests, git) turns into
+	// a `Proxy-Authorization: Basic` header on each CONNECT. An empty
+	// token yields the bare URL, which the proxy only accepts from its
+	// own test form.
+	url := "http://" + s.token + "@127.0.0.1:" + s.port
+	if s.token == "" {
+		url = "http://127.0.0.1:" + s.port
+	}
 	return []string{
 		"HTTP_PROXY=" + url,
 		"HTTPS_PROXY=" + url,

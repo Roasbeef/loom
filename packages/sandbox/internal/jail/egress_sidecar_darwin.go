@@ -27,7 +27,7 @@ import (
 // returns the sidecar. The port is the one the kernel picked, and it is
 // released when the sidecar closes, which the helper does as the execution
 // settles.
-func startEgressListener(rules EgressRules) (*EgressSidecar, error) {
+func startEgressListener(rules EgressRules, token string) (*EgressSidecar, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("jail: network mode proxy: listen on the "+
@@ -40,7 +40,7 @@ func startEgressListener(rules EgressRules) (*EgressSidecar, error) {
 			"port: %w", err)
 	}
 	s := &EgressSidecar{
-		proxy: NewEgressProxy(rules, egressDecisionLog),
+		proxy: NewEgressProxyWithToken(rules, egressDecisionLog, token),
 		port:  port,
 	}
 	s.close = func() { _ = ln.Close() }
