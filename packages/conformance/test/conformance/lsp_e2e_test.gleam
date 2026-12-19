@@ -1308,7 +1308,7 @@ fn settings(
     profile_sandbox: option.None,
     tool_ceiling: option.None,
     approval_ceiling: option.None,
-)
+  )
 }
 
 // --- prerequisites -------------------------------------------------------------

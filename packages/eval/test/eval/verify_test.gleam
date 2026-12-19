@@ -1101,5 +1101,5 @@ pub fn settings(root: String) -> serve.Settings {
     profile_sandbox: option.None,
     tool_ceiling: option.None,
     approval_ceiling: option.None,
-)
+  )
 }
