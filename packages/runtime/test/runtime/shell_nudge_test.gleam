@@ -113,6 +113,19 @@ pub fn a_third_lookup_says_it_once_test() {
 
 // Once the branch carries the line, the next settlement says nothing — the
 // count is still over the threshold and the hint still stays quiet.
+// Two concurrent lookups cleared in one pass both read the branch before
+// either has a result in it, so the second is told the hint is taken.
+pub fn a_hint_already_pending_is_not_said_twice_test() {
+  let current = grep("now")
+  let two =
+    list.flatten([
+      [result("r2", "two"), turn([grep("c2")])],
+      [result("r1", "one"), turn([grep("c1")])],
+    ])
+  assert shell_nudge.line_for(current, two, already_pending: True) == ""
+  assert shell_nudge.line_for(current, two, already_pending: False) != ""
+}
+
 pub fn a_hint_already_in_the_branch_is_not_repeated_test() {
   let current = grep("now")
   let said = result("r0", "ok\n\n" <> shell_nudge.text())

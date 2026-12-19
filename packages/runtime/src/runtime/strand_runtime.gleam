@@ -1213,6 +1213,17 @@ fn tool_observation(
   }
 }
 
+// The hint this call's settled result carries, or `""`. Read at dispatch
+// from the branch's newest messages — the same branch the repeat guard above
+// reads, so a resume or a replay computes the same answer — and suppressed
+// while another live effect of this batch already holds it: two concurrent
+// lookups cleared in one pass both see the branch before either has a result
+// in it.
+fn nudge_line(state: State, loaded: Loaded, call: ToolCall) -> String {
+  let taken = list.any(state.live, fn(live) { live.hint != "" })
+  shell_nudge.line_for(call, recent_messages(state, loaded), taken)
+}
+
 // The code-mode hint, appended to a settled result as one trailing text
 // block. The tool's own output is left exactly as the tool wrote it: the
 // hint rides beside it, never in place of it, and a call whose hint is `""`
@@ -2344,7 +2355,7 @@ fn start_effect(
           replay:,
           grants:,
         ),
-        shell_nudge.line(call, recent_messages(state, loaded)),
+        nudge_line(state, loaded, call),
       )
     }
     planner.ToolReplay(
@@ -2375,7 +2386,7 @@ fn start_effect(
           // approval into two widened executions.
           grants: [],
         ),
-        shell_nudge.line(call, recent_messages(state, loaded)),
+        nudge_line(state, loaded, call),
       )
     }
     planner.DeferredFetch(

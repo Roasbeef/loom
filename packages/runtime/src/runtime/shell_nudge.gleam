@@ -64,10 +64,33 @@ pub const window = 64
 /// ```
 ///
 pub fn line(call: ToolCall, newest_first: List(AgentMessage)) -> String {
+  line_for(call, newest_first, already_pending: False)
+}
+
+/// As `line`, plus the one thing a branch cannot say: whether another call
+/// already dispatched in this batch is carrying the same line.
+///
+/// Two concurrent lookups cleared in one pass both read the same branch —
+/// neither has settled, so neither has a result in it — and both would carry
+/// the line. `already_pending` is the caller's answer, from the live effects
+/// it holds; the hint is spent on the first and the second gets nothing.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // shell_nudge.line_for(call, messages, already_pending: True) == ""
+/// ```
+///
+pub fn line_for(
+  call: ToolCall,
+  newest_first: List(AgentMessage),
+  already_pending already_pending: Bool,
+) -> String {
   let recent = list.take(newest_first, window)
 
-  // The hint is already in the branch in this window: say it once.
-  case already_said(recent) {
+  // The hint is already in the branch in this window, or another call of
+  // this batch already took it: say it once.
+  case already_pending || already_said(recent) {
     True -> ""
     False ->
       case count_lookups(call, recent) >= after {
