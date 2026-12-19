@@ -340,6 +340,27 @@ pub fn mutation_refusal(
     },
   )
 
+  // A forget of remembered permissions is the one mutation whose refusal
+  // says why in its own words. An attachment that may not approve, an
+  // observer's, never puts the forget on the wire, so the daemon's own
+  // refusal is one such a terminal can never reach; and the general sentence
+  // names a busy command slot and a retained draft, neither of which is what
+  // happened to a typed forget. A lane that has not synchronized has no
+  // attachment to judge, so the general refusal below words that state.
+  let read_only = case shared.channel {
+    Some(channel) ->
+      forgets_permissions(command)
+      && session_channel.can_mutate(channel) == False
+    None -> False
+  }
+
+  use <- bool.lazy_guard(read_only, fn() {
+    Some(
+      "forgetting remembered permissions needs an attachment that may"
+      <> " approve; this one is read-only",
+    )
+  })
+
   // Determine refusal message based on whether mutation is needed and peer status.
   case mutates, shared.peer, shared.channel {
     False, _, _ -> None
@@ -355,6 +376,21 @@ pub fn mutation_refusal(
     True, Attached, None ->
       Some("conversation has not synchronized; draft retained")
     True, Preview, _ | True, Replaying, _ -> None
+  }
+}
+
+/// Whether `command` is a forget of remembered permissions.
+///
+/// ## Examples
+///
+/// ```gleam
+/// outbound.forgets_permissions(command.PermissionsForgetAll)
+/// ```
+@internal
+pub fn forgets_permissions(command: command.Session) -> Bool {
+  case command {
+    command.PermissionsForget(..) | command.PermissionsForgetAll -> True
+    _ -> False
   }
 }
 
@@ -389,12 +425,21 @@ pub fn mutating_submission(
     | command.Steer(_)
     | command.Queue(_) -> True
     command.Approve(_) | command.Deny(_) | command.AddDirectory(..) -> True
+
+    // Forgetting remembered permissions is as approving is: it changes what
+    // the session may do without asking, so it needs the attachment an
+    // approval needs. The listing is a read and is refused nowhere here; the
+    // daemon refuses it to an observer in its own words.
+    command.PermissionsForget(..) | command.PermissionsForgetAll -> True
     command.Empty -> shared.attachments != []
     command.Btw(_) | command.BtwClose -> False
     command.Peek(_) | command.PeekClose -> False
     command.Schedules
     | command.ProfileShow
     | command.Approvals(_)
+    | command.PermissionsShow
+    | command.PermissionsRowInvalid(_)
+    | command.PermissionsArgument(_)
     | command.GoalBudgetInvalid(_)
     | command.GoalObjectiveTooLong(_)
     | command.GoalCheckTooLong(_)
