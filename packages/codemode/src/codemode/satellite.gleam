@@ -2133,6 +2133,7 @@ fn timeout_requirements(
 /// `meet_limit` reads as the tighter bound here: a command that asked for a
 /// timeout asked for that bound, whatever the session was approved for.
 fn timeout_grants(grants: List(Grant), timeout_ms: Option(Int)) -> List(Grant) {
+  // No per-command bound: the grants stand as approved.
   case timeout_ms {
     None -> grants
     Some(ms) -> {

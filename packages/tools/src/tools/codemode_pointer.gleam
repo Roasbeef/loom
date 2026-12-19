@@ -294,14 +294,16 @@ fn is_shape_error(diagnostics: String) -> Bool {
   || string.contains(diagnostics, "error: Unexpected labelled argument")
 }
 
-// The functions of `module` whose qualified call appears in `diagnostics`, in
-// the order the surface lists them.
+/// The functions of `module` whose qualified call appears in `diagnostics`,
+/// in the order the surface lists them.
 fn called_names(
   diagnostics: String,
   module: String,
   surfaces: List(#(String, String)),
 ) -> List(String) {
   let short = short_name(module)
+
+  // A module with no readable surface names nothing.
   case list.key_find(surfaces, module) {
     Error(_) -> []
     Ok(surface) ->
@@ -315,19 +317,21 @@ fn called_names(
   }
 }
 
-// The name a `pub fn name(` line declares, which is the only line shape the
-// generated surface carries.
+/// The name a `pub fn name(` line declares, which is the only line shape the
+/// generated surface carries.
 fn declared_name(line: String) -> Result(String, Nil) {
   use rest <- result.try(drop_prefix(line, "pub fn "))
   use #(name, _rest) <- result.try(string.split_once(rest, on: "("))
+
+  // An empty name is not a function.
   case name {
     "" -> Error(Nil)
     _ -> Ok(name)
   }
 }
 
-// The signature line itself, without its `pub fn ` prefix: the model is being
-// told how to write the call, and the prefix is noise.
+/// The signature line itself, without its `pub fn ` prefix: the model is
+/// being told how to write the call, and the prefix is noise.
 fn signature_line(name: String, surface: String) -> Result(String, Nil) {
   surface
   |> string.split("\n")
