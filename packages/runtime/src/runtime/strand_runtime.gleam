@@ -1214,12 +1214,12 @@ fn tool_observation(
   }
 }
 
-// The hint this call's settled result carries, or `""`. Read at dispatch
-// from the branch's newest messages — the same branch the repeat guard above
-// reads, so a resume or a replay computes the same answer — and suppressed
-// while another live effect of this batch already holds it: two concurrent
-// lookups cleared in one pass both see the branch before either has a result
-// in it.
+/// The hint this call's settled result carries, or `""`. Read at dispatch
+/// from the branch's newest messages — the same branch the repeat guard above
+/// reads, so a resume or a replay computes the same answer — and suppressed
+/// while another live effect of this batch already holds it: two concurrent
+/// lookups cleared in one pass both see the branch before either has a result
+/// in it.
 fn nudge_line(state: State, loaded: Loaded, call: ToolCall) -> String {
   // A host that does not offer `code_mode` — a bash-only deployment, or a
   // subagent spawned without it — is not told to use it.
@@ -1232,10 +1232,10 @@ fn nudge_line(state: State, loaded: Loaded, call: ToolCall) -> String {
   }
 }
 
-// The code-mode hint, folded onto the settled result's own text block as a
-// closing paragraph. The tool's own output is left exactly as the tool
-// wrote it — the line is appended after it, never in place of it — and a
-// call whose hint is `""` settles byte for byte as before.
+/// The code-mode hint, folded onto the settled result's own text block as a
+/// closing paragraph. The tool's own output is left exactly as the tool
+/// wrote it — the line is appended after it, never in place of it — and a
+/// call whose hint is `""` settles byte for byte as before.
 fn with_hint(result: AgentMessage, hint: String) -> AgentMessage {
   case hint, result {
     "", _ -> result

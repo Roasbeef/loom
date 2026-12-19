@@ -118,8 +118,8 @@ pub fn line_for(
 const hint =
   "loom code-mode hint: several of your last calls were single read-only lookups through bash or grep. Those belong in one code_mode program, which runs them together and keeps each probe's own failure (`cap/git`, `cap/proc`, `cap/search`); where a language server is configured, a question about a symbol - its definition, references, callers or diagnostics - is one `cap/lsp` call, which answers from the server rather than from a grep."
 
-// The branch says it already, in a settled result, wherever the model is
-// looking. Only the one line is searched for, which is the marker itself.
+/// The branch says it already, in a settled result, wherever the model is
+/// looking. Only the one line is searched for, which is the marker itself.
 fn already_said(messages: List(AgentMessage)) -> Bool {
   list.any(messages, fn(message) {
     case message {
@@ -135,9 +135,9 @@ fn already_said(messages: List(AgentMessage)) -> Bool {
   })
 }
 
-// Counts the lookup calls among the recent messages, plus `call` itself.
-// Results decide nothing here — a lookup that failed was still a lookup the
-// model sent one call at a time.
+/// Counts the lookup calls among the recent messages, plus `call` itself.
+/// Results decide nothing here — a lookup that failed was still a lookup the
+/// model sent one call at a time.
 fn count_lookups(call: ToolCall, messages: List(AgentMessage)) -> Int {
   let counted =
     list.fold(messages, 0, fn(total, message) {
@@ -158,6 +158,9 @@ fn count_lookups(call: ToolCall, messages: List(AgentMessage)) -> Int {
         _ -> total
       }
     })
+
+  // The call being cleared counts as one more, only when it is itself a
+  // lookup.
   case is_lookup(call) {
     True -> counted + 1
     False -> counted
@@ -192,6 +195,8 @@ pub fn is_lookup(call: ToolCall) -> Bool {
   }
 }
 
+/// The `command` string of a `bash` call, which is the only argument shape
+/// a lookup can have.
 fn bash_command(arguments: json.JsonValue) -> Result(String, Nil) {
   case arguments {
     json.Object(fields:) ->
@@ -203,11 +208,13 @@ fn bash_command(arguments: json.JsonValue) -> Result(String, Nil) {
   }
 }
 
-// A command with a pipeline, a redirect or a second line is a shell
-// composition, not a lookup, and the cue for those is the `bash`
-// description's own.
+/// A command with a pipeline, a redirect or a second line is a shell
+/// composition, not a lookup, and the cue for those is the `bash`
+/// description's own.
 fn is_lookup_command(command: String) -> Bool {
   let trimmed = string.trim(command)
+
+  // One read-only command, with no shell composition after it.
   case
     string.contains(trimmed, "|")
     || string.contains(trimmed, ">")
@@ -218,6 +225,9 @@ fn is_lookup_command(command: String) -> Bool {
     True -> False
     False -> {
       let words = list.filter(string.split(trimmed, on: " "), fn(w) { w != "" })
+
+      // `rg` is always a lookup; `git` and `gh` are one only for the
+      // read-only verbs below.
       case words {
         ["rg", ..] -> True
         ["git", ..rest] -> git_is_read_only(rest)
@@ -264,7 +274,10 @@ const gh_read_only = [
   ["api"],
 ]
 
+/// Whether the words after `git` name a read-only subcommand. Leading
+/// flags are skipped, so `git -C ../repo status` still reads as `status`.
 fn git_is_read_only(words: List(String)) -> Bool {
+  // An empty command and a leading `-C <dir>` say nothing about the verb.
   case words {
     [] -> False
     ["-C", _dir, ..rest] -> git_is_read_only(rest)
@@ -272,17 +285,20 @@ fn git_is_read_only(words: List(String)) -> Bool {
   }
 }
 
-// `gh api` is read-only only with no flag that writes: a plain GET is the
-// default, and `-X`/`--method` (or a field flag, which implies POST) is an
-// API write.
+/// Whether the words after `gh` name a read-only verb. `gh api` is
+/// read-only only with no flag that writes: a plain GET is the default, and
+/// `-X`/`--method` (or a field flag, which implies POST) is an API write.
 fn gh_is_read_only(words: List(String)) -> Bool {
   let rest = list.drop_while(words, fn(word) { string.starts_with(word, "-") })
+
   // `--repo owner/name` and the like take a value; drop that pair before
   // the command group so `gh --repo o/r pr view 1` still reads as `pr view`.
   let rest = case rest {
     [flag, _value, ..tail] if flag == "-R" || flag == "--repo" -> tail
     _ -> rest
   }
+
+  // Only a read-only verb, with no write flag after it.
   case rest {
     [] -> False
     ["api", ..args] ->
@@ -298,9 +314,9 @@ fn gh_is_read_only(words: List(String)) -> Bool {
   }
 }
 
-// Whether a read-only pair is a prefix of the command's words:
-// `["pr", "view"]` matches `pr view 4912`, and `["status"]` matches
-// `status --short`.
+/// Whether a read-only pair is a prefix of the command's words:
+/// `["pr", "view"]` matches `pr view 4912`, and `["status"]` matches
+/// `status --short`.
 fn gh_pair_matches(pair: List(String), words: List(String)) -> Bool {
   case pair, words {
     [], _ -> True
