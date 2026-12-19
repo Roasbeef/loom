@@ -399,7 +399,8 @@ Grant (mirrors `broker/policy.Grant`), discriminated by `type`:
 - `{type: "writable_root", path}`
 - `{type: "readable_root", path}`
 - `{type: "network", network: {mode: "off"|"proxy"|"full", allow?:
-  [host-glob], proxy?: string}}`
+  [host-glob], deny?: [host-glob], proxy?: string}}` (`deny` is optional
+  and is sent only when it names a host)
 - `{type: "env", name}`
 - `{type: "limit", field: "cpu_seconds"|"wall_seconds"|"mem_bytes"|
   "pids"|"fsize_bytes"|"output_bytes", value: int}`

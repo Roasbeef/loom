@@ -699,12 +699,14 @@ limits = { wall_s = 600 }
   assert admits(
     policy.GrantNetwork(policy.NetworkProxy(
       allow: ["registry.npmjs.org:443"],
+      deny: [],
       proxy: "p",
     )),
   )
   assert !admits(
     policy.GrantNetwork(policy.NetworkProxy(
       allow: ["registry.npmjs.org:443", "evil.example:443"],
+      deny: [],
       proxy: "p",
     )),
   )
@@ -733,7 +735,25 @@ pub fn any_network_admits_every_network_grant_test() {
   )
   assert approval_ceiling.admits(
     ceiling,
-    policy.GrantNetwork(policy.NetworkProxy(allow: ["a:1"], proxy: "p")),
+    policy.GrantNetwork(policy.NetworkProxy(
+      allow: ["a:1"],
+      deny: [],
+      proxy: "p",
+    )),
+  )
+}
+
+// A deny list only removes reach, so a ceiling does not consult it: a
+// grant whose allow list is listed is admitted whatever it denies.
+pub fn a_ceiling_ignores_the_deny_list_test() {
+  let ceiling = ceiling_of("network = [\"registry.npmjs.org:443\"]")
+  assert approval_ceiling.admits(
+    ceiling,
+    policy.GrantNetwork(policy.NetworkProxy(
+      ["registry.npmjs.org:443"],
+      ["evil.example:443"],
+      "p",
+    )),
   )
 }
 

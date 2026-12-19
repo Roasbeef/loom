@@ -1160,15 +1160,24 @@ pub fn under_tools_config(
   )
 }
 
-// The catalogue's two-word posture as the policy lattice's own value.
-// `NetworkProxy` is deliberately unreachable from here: the broker
-// downgrades it to `NetworkOff` in phase 1 (`broker/policy`'s module
-// doc), so a config word for it would promise host filtering that nothing
-// on this path enforces.
+/// The catalogue's posture as the policy lattice's own value.
+///
+/// A proxy posture carries no address: the empty `proxy` means the helper
+/// chooses one per execution, so no configuration names a socket that
+/// would have to exist on every host.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert configured_network(catalog.ToolNetworkProxy(["a.example"], []))
+///   == policy.NetworkProxy(allow: ["a.example"], deny: [], proxy: "")
+/// ```
 fn configured_network(network: catalog.ToolNetwork) -> policy.NetworkPolicy {
   case network {
     catalog.ToolNetworkOff -> policy.NetworkOff
     catalog.ToolNetworkFull -> policy.NetworkFull
+    catalog.ToolNetworkProxy(allow:, deny:) ->
+      policy.NetworkProxy(allow:, deny:, proxy: "")
   }
 }
 

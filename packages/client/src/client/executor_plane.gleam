@@ -293,7 +293,7 @@ pub fn machine(
     ),
     tools: catalog.ToolsConfig(
       ..tools,
-      network: option.unwrap(flags.network, tools.network),
+      network: catalog.network_under_flag(flags.network, tools.network),
     ),
     deactivated_tools: named_tools(result.unwrap(
       workspace_policy.env_text("LOOM_DISABLE_TOOLS"),

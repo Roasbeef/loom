@@ -2257,9 +2257,9 @@ fn watched_launcher(
 /// nothing can offer a human a diff of its own invention.
 ///
 /// `policy.narrow_unenforceable` is deliberately not applied. The node
-/// requires `NetworkOff`, composition takes the meet, and the one
-/// downgrade that rule performs turns `NetworkProxy` into `NetworkOff` —
-/// so it cannot fire here, and applying it would invite the belief that
+/// requires `NetworkOff`, composition takes the meet, and the downgrade
+/// that rule performs downgrades no mode today — so it cannot fire here,
+/// and applying it would invite the belief that
 /// this is a second implementation of the broker's clearance rather than
 /// a re-run of the one question the launch already asked.
 ///

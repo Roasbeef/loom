@@ -2639,6 +2639,7 @@ fn wall(seconds: Int) -> Grant {
 fn to_registry() -> Grant {
   policy.GrantNetwork(network: policy.NetworkProxy(
     allow: ["registry.npmjs.org"],
+    deny: [],
     proxy: "127.0.0.1:3128",
   ))
 }

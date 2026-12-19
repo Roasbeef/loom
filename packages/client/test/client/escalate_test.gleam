@@ -1087,6 +1087,7 @@ pub fn every_grant_has_a_pinned_dedup_verdict_test() {
   assert id(
       policy.GrantNetwork(policy.NetworkProxy(
         allow: ["registry.npmjs.org"],
+        deny: [],
         proxy: "127.0.0.1:9",
       )),
     )

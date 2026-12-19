@@ -1418,8 +1418,95 @@ pub fn unknown_tools_key_refused_test() {
 }
 
 pub fn unknown_tools_network_word_refused_test() {
-  let assert Error("tools.network must be \"off\" or \"full\"" <> _rest) =
-    catalog.parse_tools(with_tools("network = \"proxy\""))
+  let assert Error(
+    "tools.network must be \"off\", \"proxy\" or \"full\"" <> _rest,
+  ) = catalog.parse_tools(with_tools("network = \"sidecar\""))
+}
+
+pub fn proxy_network_reads_allow_and_deny_test() {
+  let assert Ok(parsed) =
+    catalog.parse_tools(with_tools(
+      "network = \"proxy\"\nallow = [\"github.com\", \"*.githubusercontent.com\"]\ndeny = [\"evil.github.com\"]",
+    ))
+  assert parsed.network
+    == catalog.ToolNetworkProxy(
+      allow: ["github.com", "*.githubusercontent.com"],
+      deny: ["evil.github.com"],
+    )
+}
+
+// The word alone is a posture that admits nothing: the lists are what
+// give it reach.
+pub fn proxy_network_without_lists_admits_nothing_test() {
+  let assert Ok(parsed) = catalog.parse_tools(with_tools("network = \"proxy\""))
+  assert parsed.network == catalog.ToolNetworkProxy(allow: [], deny: [])
+}
+
+pub fn host_lists_are_refused_without_proxy_network_test() {
+  let assert Error("tools.allow is only read with network = \"proxy\"") =
+    catalog.parse_tools(with_tools("allow = [\"github.com\"]"))
+  let assert Error("tools.deny is only read with network = \"proxy\"") =
+    catalog.parse_tools(with_tools("network = \"full\"\ndeny = [\"evil.com\"]"))
+  let assert Error("tools.allow is only read with network = \"proxy\"") =
+    catalog.parse_tools(with_tools(
+      "network = \"off\"\nallow = [\"github.com\"]",
+    ))
+}
+
+// An entry the helper would not match is refused by name: a silently dead
+// entry is how an allowlist is widened by someone who never suspected it.
+pub fn an_invalid_host_glob_is_refused_test() {
+  // An entry the helper would not match is refused by name: a silently
+  // dead entry is how an allowlist is widened by someone who never
+  // suspected it.
+  let refused = fn(entry: String) {
+    let text = "network = \"proxy\"\nallow = [" <> entry <> "]"
+    let assert Error(message) = catalog.parse_tools(with_tools(text))
+    assert string.starts_with(message, "tools.allow entry ")
+    assert string.ends_with(message, " is not a bare host name")
+  }
+  refused("\"https://github.com/path\"")
+  refused("\"github.com:443\"")
+  refused("\"GitHub.com\"")
+  refused("\"*github.com\"")
+  refused("\"*.com\"")
+  refused("\"\"")
+
+  // A bare host, a wildcard over a domain and the lone star are accepted.
+  let accepted =
+    "network = \"proxy\"\nallow = [\"*\", \"*.github.com\", \"github.io\"]"
+  let assert Ok(parsed) = catalog.parse_tools(with_tools(accepted))
+  assert parsed.network
+    == catalog.ToolNetworkProxy(
+      allow: ["*", "*.github.com", "github.io"],
+      deny: [],
+    )
+}
+
+pub fn a_non_string_network_entry_is_refused_test() {
+  let assert Error("tools.allow must be an array of host globs") =
+    catalog.parse_tools(with_tools(
+      "network = \"proxy\"\nallow = \"github.com\"",
+    ))
+  let assert Error("tools.deny must be an array of host globs") =
+    catalog.parse_tools(with_tools("network = \"proxy\"\ndeny = 1"))
+}
+
+// A flag restates the posture and does not empty the configured lists; any
+// other flag word replaces the posture whole.
+pub fn a_network_flag_keeps_the_configured_host_lists_test() {
+  let listed =
+    catalog.ToolNetworkProxy(allow: ["example.com"], deny: ["evil.com"])
+  assert catalog.network_under_flag(None, listed) == listed
+  assert catalog.network_under_flag(
+      Some(catalog.ToolNetworkProxy(allow: [], deny: [])),
+      listed,
+    )
+    == listed
+  assert catalog.network_under_flag(Some(catalog.ToolNetworkFull), listed)
+    == catalog.ToolNetworkFull
+  assert catalog.network_under_flag(Some(catalog.ToolNetworkOff), listed)
+    == catalog.ToolNetworkOff
 }
 
 pub fn a_non_string_network_is_refused_test() {

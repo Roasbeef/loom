@@ -32,7 +32,11 @@ pub fn tui_approval_translates_every_current_grant_without_widening_test() {
     policy.GrantEnv("PATH"),
     policy.GrantNetwork(policy.NetworkOff),
     policy.GrantNetwork(policy.NetworkFull),
-    policy.GrantNetwork(policy.NetworkProxy(["example.test"], "127.0.0.1:8080")),
+    policy.GrantNetwork(policy.NetworkProxy(
+      ["example.test"],
+      [],
+      "127.0.0.1:8080",
+    )),
     policy.GrantScratch(policy.ScratchTmpfs),
     policy.GrantScratch(policy.ScratchPath("/scratch")),
     ..list.map(limits, fn(field) { policy.GrantLimit(field, 17) })

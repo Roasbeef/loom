@@ -192,6 +192,9 @@ fn admits_network(
     // is admitted only where any network is, like full.
     policy.NetworkLoopback, NoNetwork | policy.NetworkLoopback, Hosts(..) ->
       False
+
+    // A proxy grant is admitted when every host its allow list names is
+    // listed. The deny list only removes reach, so it is not consulted.
     policy.NetworkProxy(allow:, ..), Hosts(allow: listed) ->
       list.all(allow, list.contains(listed, _))
     policy.NetworkProxy(..), NoNetwork -> False

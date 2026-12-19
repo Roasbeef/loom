@@ -1626,12 +1626,19 @@ fn network_to_json(network: policy.NetworkPolicy) -> JsonValue {
     policy.NetworkOff -> json.Object([#("mode", json.String("off"))])
     policy.NetworkLoopback -> json.Object([#("mode", json.String("loopback"))])
     policy.NetworkFull -> json.Object([#("mode", json.String("full"))])
-    policy.NetworkProxy(allow:, proxy:) ->
-      json.Object([
-        #("mode", json.String("proxy")),
-        #("allow", json.Array(list.map(allow, json.String))),
-        #("proxy", json.String(proxy)),
-      ])
+    policy.NetworkProxy(allow:, deny:, proxy:) ->
+      json.Object(list.append(
+        [
+          #("mode", json.String("proxy")),
+          #("allow", json.Array(list.map(allow, json.String))),
+          #("proxy", json.String(proxy)),
+        ],
+        // The deny list is written only when it names a host.
+        case deny {
+          [] -> []
+          [_, ..] -> [#("deny", json.Array(list.map(deny, json.String)))]
+        },
+      ))
   }
 }
 
