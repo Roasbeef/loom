@@ -1787,7 +1787,7 @@ Nothing here calls a model, reads a key or names a model or provider.
   and one request builder, so the answer holds for every way it is used.
 - The budget arithmetic is not in this package. `session_view/insight/spend`
   owns the reservation (`prompt bytes + 1,024 + out`, where `out` is the smaller
-  of the insights cap, 8,192 or 4,096, and the entry's own `max_output_tokens`
+  of the insights cap, 8,192 or 16,384, and the entry's own `max_output_tokens`
   when a cap is sent, and the entry's maximum when not), the starting limits,
   the fit check and the charge for an attempt; the client keeps only what reads
   provider types. `insight_send.cap_of` turns `catalog.OutputCap` into the

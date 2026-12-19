@@ -318,6 +318,49 @@ pub fn two_unreadable_answers_make_the_part_a_gap_test() {
   rig.close(b.rig)
 }
 
+// A brief the output limit cut short is not asked for again until a newer fact
+// arrives. With nothing else to read, the session says its insights could not
+// be updated, not that they are current: a finished session would otherwise be
+// left with no brief, so never markable, and no reason given.
+pub fn a_cut_brief_is_not_shown_as_current_test() {
+  let b = bench([Says(facts_reply), Cut("{\"where\":[")])
+  turn_on(b)
+  let _ = settle(b, now, cycle.fresh(), 8)
+
+  let briefs =
+    list.count(provider.sent(b.script), fn(body) {
+      string.contains(body, "<facts>")
+    })
+  assert briefs == 1
+  assert option.is_none(cells(b).brief)
+
+  let assert Ok(shown) = list.last(drain(b.copies)) as "copies"
+  assert shown.status == insights.Failed
+  rig.close(b.rig)
+}
+
+// Try again asks for a cut brief once more, though no fact changed, and a brief
+// that fits is then stored and the session is current.
+pub fn try_again_asks_for_a_cut_brief_once_more_test() {
+  let b = bench([Says(facts_reply), Cut("{\"where\":["), Says(brief_reply)])
+  turn_on(b)
+  let stalled = settle(b, now, cycle.fresh(), 8)
+  assert option.is_none(cells(b).brief)
+
+  let report = cycle.run(wiring(b, now), stalled, insight_failure.TryAgain)
+  let _ = settle(b, now, report.memory, 4)
+
+  let briefs =
+    list.count(provider.sent(b.script), fn(body) {
+      string.contains(body, "<facts>")
+    })
+  assert briefs == 2
+  assert option.is_some(cells(b).brief)
+  let assert Ok(shown) = list.last(drain(b.copies)) as "copies"
+  assert shown.status == insights.Current
+  rig.close(b.rig)
+}
+
 // The regression for a part of two records: its answer is cut off, so the next
 // request carries one record, and neither is a gap.
 pub fn a_cut_answer_for_two_records_is_not_a_gap_test() {
