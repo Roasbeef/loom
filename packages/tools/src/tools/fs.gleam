@@ -1254,8 +1254,8 @@ pub fn read_tool_with(schemes: List(Scheme)) -> tool.Tool {
     prompt_snippet: Some(
       "`fs_read` reads a text file as anchored lines, which is where an "
       <> "edit's anchors come from, or returns an image for visual inspection. "
-      <> "A path the session's readable roots do not cover is refused naming "
-      <> "the roots; `code_mode` or `bash` asks for more with "
+      <> "A path the session's readable roots do not cover requires approval "
+      <> "or is refused; `code_mode` or `bash` can ask for more with "
       <> "`permissions.readable_roots`."
       <> scheme_sentences(schemes),
     ),

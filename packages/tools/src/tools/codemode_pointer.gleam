@@ -259,7 +259,7 @@ pub fn line(modules: List(String)) -> String {
 /// //   [#("cap/proc", "### cap/proc\npub fn run(Command) -> Result(Output, ProcError)\n")],
 /// //   ["cap/proc"],
 /// // )
-/// //   == ["`proc.run` is `pub fn run(Command) -> Result(Output, ProcError)`"]
+/// //   == ["`proc.run` is `run(Command) -> Result(Output, ProcError)`"]
 /// ```
 ///
 pub fn signatures(

@@ -542,7 +542,7 @@ behind the pack and its stability contract is Part B of
 
 ## Semantic capability guidance
 
-The shipped `loom-default-18` pack prefers `cap/lsp` in code mode when that
+The shipped `loom-default-19` pack prefers `cap/lsp` in code mode when that
 module is offered, and `cap/lsp_sql` for joins, counts and filters over explicit
 observations when its separate module is offered. It names `cap://lsp` and
 `cap://lsp_sql` as the API reads to perform before writing unfamiliar calls.
@@ -584,9 +584,9 @@ written, not about any tool.
 
 ## Tool guidance for code mode
 
-`bash`'s description now names the failure mode its code-mode cue was missing: an unbounded recursive search over a large tree is what times out, a command that came back timed out or truncated belongs in `code_mode` rather than being retried narrower, and filtering or counting across files belongs in `cap/search`, which bounds the walk and reports truncation. `grep`'s says its walk is unbounded and to use `code_mode`'s `cap/search` instead when the matches need shaping. `fs_read` says the in-process read tools are confined to the workspace and a path outside it belongs in `code_mode`, which runs under the sandbox policy and can be widened with approval.
+`bash`'s description names the failure mode its code-mode cue was missing: an unbounded recursive search over a large tree is what outlives `timeout_ms`, a command that hit its timeout or came back truncated belongs in `code_mode` rather than being retried narrower, and filtering or counting across files belongs in `cap/search`, which bounds the walk and reports truncation. `grep`'s says to use `code_mode` with `cap/search` when the matches need shaping, which bounds the walk and reports completeness and truncation. `fs_read` says a path the session's readable roots do not cover requires approval or is refused, and that `permissions.readable_roots` on `code_mode` or `bash` asks for more.
 
-`code_mode`'s compile failure now also carries one line per capability function a shape diagnostic names (`Incorrect arity`, `Unexpected labelled argument`), giving its signature as the generated surface renders it — the same lookup `codemode_pointer.suggestions` already did for an unknown value.
+`code_mode`'s compile failure also carries one line per capability function a shape diagnostic names (`Incorrect arity`, `Unexpected labelled argument`), giving its signature as the generated surface renders it — the same lookup `codemode_pointer.suggestions` already did for an unknown value.
 
 ## Timeouts and parallel calls
 

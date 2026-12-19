@@ -104,10 +104,10 @@ pub fn with_stdin(command: Command, input: String) -> Command {
 /// still bounds the whole execution, and a value above the session's own
 /// wall limit is clamped to it rather than widening it.
 ///
-/// A session's `code_mode` router services this, by narrowing the command's
-/// wall limit. A host that runs the satellite's default router alone
-/// refuses a command carrying it as `unsupported_argument`, rather than
-/// running it without the timeout.
+/// Serviced by the default router, as a wall limit requested of the broker
+/// and rounded up to the whole seconds the helper's timer takes. A zero or
+/// negative value is refused as `invalid_argument`; an execution's approved
+/// wall grant cannot lift this bound.
 pub fn with_timeout(command: Command, timeout_ms: Int) -> Command {
   Command(..command, timeout_ms: Some(timeout_ms))
 }

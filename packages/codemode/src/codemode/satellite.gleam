@@ -168,7 +168,7 @@ import broker/broker.{type Broker, type CallSpec}
 import broker/budget.{type Budget}
 import broker/exec.{type EnforcementDemand}
 import broker/framing.{type CapOutcome}
-import broker/policy.{type SandboxPolicy}
+import broker/policy.{type Grant, type SandboxPolicy, GrantLimit, WallSeconds}
 import broker/token
 import codemode/compile.{type Artifact}
 import codemode/enforcement.{type Report}
@@ -2037,7 +2037,13 @@ fn proc_plan(request: CapRequest) -> Result(CapPlan, CapDenial) {
           // A router reads them off the identity it was handed rather
           // than holding a list of its own, so an injected router cannot
           // widen a call the operator did not approve.
-          grants: identity.grants(request.identity),
+          //
+          // Clamped to the command's own timeout where the program set one:
+          // `compose` folds grants in *after* the meet, so an approved
+          // `permissions.wall_s` would otherwise lift a `with_timeout` the
+          // program asked for and report success for a command that ran
+          // past it.
+          grants: timeout_grants(identity.grants(request.identity), timeout_ms),
           response: broker.ProceedNarrowed,
           demand: request.demand,
           argv:,
@@ -2116,6 +2122,39 @@ fn timeout_requirements(
         ..base,
         limits: policy.Limits(..base.limits, wall_s: { ms + 999 } / 1000),
       )
+  }
+}
+
+/// The approved grants with any wall-limit grant clamped to a per-command
+/// `timeout_ms`, so an execution-wide approval cannot lift a timeout the
+/// program set for one command.
+///
+/// A `GrantLimit(WallSeconds, 0)` is "unlimited" in the grant lattice, which
+/// `meet_limit` reads as the tighter bound here: a command that asked for a
+/// timeout asked for that bound, whatever the session was approved for.
+fn timeout_grants(grants: List(Grant), timeout_ms: Option(Int)) -> List(Grant) {
+  case timeout_ms {
+    None -> grants
+    Some(ms) -> {
+      let seconds = { ms + 999 } / 1000
+      list.map(grants, fn(grant) {
+        case grant {
+          GrantLimit(field: WallSeconds, value:) ->
+            GrantLimit(field: WallSeconds, value: meet_limit(value, seconds))
+          other -> other
+        }
+      })
+    }
+  }
+}
+
+/// The tighter of two limit values with `0` meaning "no limit", as
+/// `broker/policy`'s own meet reads them: the only way a grant may narrow.
+fn meet_limit(a: Int, b: Int) -> Int {
+  case a, b {
+    0, other -> other
+    other, 0 -> other
+    _, _ -> int.min(a, b)
   }
 }
 

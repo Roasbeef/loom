@@ -865,9 +865,10 @@ session and sends it many invocations.
   (ADR-015 §6). What is genuinely owed is `net.request` on the workspace
   seam (the egress proxy); the write arms are no longer on that list —
   they landed with #105, over `tools/fs.resolve_writable`. Even within
-  `proc.run`, a call carrying `cwd`, `stdin`, `env`, or `timeout_ms` is
-  denied in band
-  rather than run without them, and output is rendered as msgpack *text*
+  `proc.run`, a call carrying `cwd` (unless `client/working_directory`
+  rewrites it), `stdin`, or `env` is denied in band rather than run without
+  them; `timeout_ms` is serviced, as a wall limit requested of the broker.
+  Output is rendered as msgpack *text*
   because `cap/proc` decodes it into a `String`. A cleared `proc.run`
   also closes the child's stdin at start: nothing will ever stream to a
   foreground command, and an open pipe held a no-argument `rg` (which

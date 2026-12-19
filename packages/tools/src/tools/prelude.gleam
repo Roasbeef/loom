@@ -38,7 +38,7 @@
 ////   7f606092038d72cd8c1ac37eb5d54d540f0246cb27961a8fcfd7dde67f0b02a7  packages/cap/src/cap/net.gleam
 ////   879573c475f75bb8c806cd8d3c9389b4bffd58e82f6b5cf1b618eeb46452d281  packages/cap/src/cap/notes.gleam
 ////   5527ef316f3ddba8392e86ef09b7a3dfd216629d22282e647b8e6e9cf56980e0  packages/cap/src/cap/peer.gleam
-////   a05900b7fa558840c0a0eb5da874d9e0a54bec2860c66c30434af656c51ed315  packages/cap/src/cap/proc.gleam
+////   46d2f763deb05d2e62fce25c45237c02c37432a4e5f78fa263810bc619bc1bd3  packages/cap/src/cap/proc.gleam
 ////   b4932c98e2a4096b15cb6556d06c86798ea8b5a61b2d8c412f0fd127cddc3d58  packages/cap/src/cap/report.gleam
 ////   0b9096b59362d1a9a1761bd1c6f2f5002d687413e798587b20480c43664b1090  packages/cap/src/cap/runtime.gleam
 ////   88124c165198bd5704b12a807f8c25515a723158b6ba4305ab3e1f84bc76c00c  packages/cap/src/cap/schedule.gleam
@@ -50,7 +50,7 @@
 ////   ea950e639b983ec34145565e194a51f32db158354b4399e9df0b1888d20c0205  packages/tools/dev/gen_prelude/interface.gleam
 ////   eefe3ffc20ce42f1645ccb4058927df05445301f4fb31aee2831c679c0385d37  packages/tools/dev/gen_prelude/wrap.gleam
 ////
-//// Body digest (every line after the marker): 7c6f3802ffd85cda7257e24ee899d2ed049d858e78d430ef65fb65840aa02537
+//// Body digest (every line after the marker): b90acea848116f57c048c01cc1eac0bc0c5eea1b1c8cfbba8a9e4c421accef5e
 
 // --- generated body: the digests above cover every line below this one ---
 /// Every module of the capability prelude, in the order the
@@ -2541,10 +2541,10 @@ pub fn with_stdin(Command, String) -> Command
 /// still bounds the whole execution, and a value above the session's own
 /// wall limit is clamped to it rather than widening it.
 ///
-/// A session's `code_mode` router services this, by narrowing the
-/// command's wall limit. A host that runs the satellite's default router
-/// alone refuses a command carrying it as `unsupported_argument`, rather
-/// than running it without the timeout.
+/// Serviced by the default router, as a wall limit requested of the
+/// broker and rounded up to the whole seconds the helper's timer takes. A
+/// zero or negative value is refused as `invalid_argument`; an
+/// execution's approved wall grant cannot lift this bound.
 pub fn with_timeout(Command, Int) -> Command
 ",
   ),
