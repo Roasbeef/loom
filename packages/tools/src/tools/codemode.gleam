@@ -2055,6 +2055,11 @@ fn compile_outcome(
         diagnostics,
         prelude.surfaces,
         offer.allowed_imports,
+      ))
+        <> suggestion_suffix(codemode_pointer.signatures(
+        diagnostics,
+        prelude.surfaces,
+        offer.allowed_imports,
       )),
     )
     WorkspaceSetupFailed(reason:) -> #(

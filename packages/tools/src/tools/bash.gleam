@@ -228,9 +228,12 @@ pub fn tool_with_directory(
       <> "call needs go in `$TMPDIR`, which persists. Set a directory once "
       <> "with `working_directory`, or pass `cwd`, rather than repeating a "
       <> "`cd` or a variable prefix on every command. "
-      <> "A pipeline that "
-      <> "exists to find, filter, or count across files belongs in "
-      <> "`code_mode` with `cap/search`, which answers structured.",
+      <> "A search that must filter, count or join across files belongs in "
+      <> "`code_mode` with `cap/search`, which bounds the walk and reports "
+      <> "truncation; an unbounded recursive search over a large tree - one "
+      <> "holding worktrees or node_modules - is what outlives `timeout_ms` "
+      <> "here. A command that hit its timeout or came back truncated belongs "
+      <> "in `code_mode` too, not retried narrower in the shell.",
     ),
     schema: tool.object_schema(
       [

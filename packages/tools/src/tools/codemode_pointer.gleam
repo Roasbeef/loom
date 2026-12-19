@@ -234,6 +234,120 @@ pub fn line(modules: List(String)) -> String {
   }
 }
 
+/// One line per capability function a shape diagnostic names, giving its
+/// signature as the generated surface renders it.
+///
+/// A model that calls a capability function with the wrong shape finds out
+/// from the compiler, and the diagnostic names the *call site*, not the
+/// signature: ``Expected 1 argument, got 3`` and ``This argument has been
+/// given a label but the function does not expect any`` both leave it to
+/// guess what the function does take, and the next thing it tries is usually
+/// another guess. The surface already holds the answer — this is the same
+/// lookup `suggestions` does for an unknown value, for the other failure
+/// shape that names a capability.
+///
+/// Only two diagnostic headings qualify: `Incorrect arity` and
+/// `Unexpected labelled argument`. A name is reported only when the
+/// diagnostic mentions a qualified call the program may actually import, and
+/// only when the surface text carries that signature.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // signatures(
+/// //   "error: Unexpected labelled argument\n   │ proc.run(x, cwd: \"/tmp\")",
+/// //   [#("cap/proc", "### cap/proc\npub fn run(Command) -> Result(Output, ProcError)\n")],
+/// //   ["cap/proc"],
+/// // )
+/// //   == ["`proc.run` is `run(Command) -> Result(Output, ProcError)`"]
+/// ```
+///
+pub fn signatures(
+  diagnostics: String,
+  surfaces: List(#(String, String)),
+  allowed: List(String),
+) -> List(String) {
+  case is_shape_error(diagnostics) {
+    False -> []
+    True ->
+      allowed
+      |> list.filter(is_capability)
+      |> list.flat_map(fn(module) {
+        list.filter_map(called_names(diagnostics, module, surfaces), fn(name) {
+          list.key_find(surfaces, module)
+          |> result.try(fn(surface) { signature_line(name, surface) })
+          |> result.map(fn(line) {
+            "`" <> qualified(module, name) <> "` is `" <> line <> "`"
+          })
+        })
+      })
+      |> list.unique
+      |> list.take(max_suggestions)
+  }
+}
+
+// The two compiler headings that mean "you called a function with the wrong
+// shape". A type mismatch is not one of them: it names two types and the
+// model can act on it directly.
+fn is_shape_error(diagnostics: String) -> Bool {
+  string.contains(diagnostics, "error: Incorrect arity")
+  || string.contains(diagnostics, "error: Unexpected labelled argument")
+}
+
+// The functions of `module` whose qualified call appears in `diagnostics`, in
+// the order the surface lists them.
+fn called_names(
+  diagnostics: String,
+  module: String,
+  surfaces: List(#(String, String)),
+) -> List(String) {
+  let short = short_name(module)
+  case list.key_find(surfaces, module) {
+    Error(_) -> []
+    Ok(surface) ->
+      surface
+      |> string.split("\n")
+      |> list.filter_map(fn(line) { declared_name(line) })
+      |> list.filter(fn(name) {
+        qualified_index(diagnostics, short <> "." <> name <> "(", 0)
+        |> result.is_ok
+      })
+  }
+}
+
+// The name a `pub fn name(` line declares, which is the only line shape the
+// generated surface carries.
+fn declared_name(line: String) -> Result(String, Nil) {
+  use rest <- result.try(drop_prefix(line, "pub fn "))
+  use #(name, _rest) <- result.try(string.split_once(rest, on: "("))
+  case name {
+    "" -> Error(Nil)
+    _ -> Ok(name)
+  }
+}
+
+// The signature line itself, without its `pub fn ` prefix: the model is being
+// told how to write the call, and the prefix is noise.
+fn signature_line(name: String, surface: String) -> Result(String, Nil) {
+  surface
+  |> string.split("\n")
+  |> list.find(fn(line) { string.starts_with(line, "pub fn " <> name <> "(") })
+  |> result.map(fn(line) { string.drop_start(line, string.length("pub fn ")) })
+  |> result.replace_error(Nil)
+}
+
+// `cap/proc` is read as `proc` in program source.
+fn short_name(module: String) -> String {
+  case list.last(string.split(module, "/")) {
+    Ok(last) -> last
+    Error(Nil) -> module
+  }
+}
+
+fn qualified(module: String, name: String) -> String {
+  short_name(module) <> "." <> name
+}
+
 // `cap/lsp_sql` is read as `cap://lsp_sql`.
 fn reference(module: String) -> String {
   "cap://" <> string.drop_start(module, string.length("cap/"))

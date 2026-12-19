@@ -233,3 +233,63 @@ pub fn other_diagnostics_get_no_line_test() {
     )
     == []
 }
+
+// --- wrong-shape calls ------------------------------------------------------
+
+const proc_surface =
+  "### cap/proc\n/// Runs the command.\npub fn run(Command) -> Result(Output, ProcError)\n/// Sets the directory.\npub fn in_dir(Command, String) -> Command\n"
+
+pub fn an_arity_diagnostic_gives_the_signature_test() {
+  let diagnostics =
+    "error: Incorrect arity\n   ┌─ src/loom_program.gleam:11:38\n"
+    <> "11 │   let out = proc.run(c, in_dir: \".\", timeout_ms: 60_000)\n"
+    <> "   │                  Expected 1 argument, got 3\n"
+  // `in_dir:` in that line is a label the compiler was given, not a call:
+  // only the function actually called is reported.
+  assert codemode_pointer.signatures(
+      diagnostics,
+      [#("cap/proc", proc_surface)],
+      allowed,
+    )
+    == ["`proc.run` is `run(Command) -> Result(Output, ProcError)`"]
+}
+
+pub fn a_label_diagnostic_gives_the_signature_test() {
+  let diagnostics =
+    "error: Unexpected labelled argument\n   │ proc.run(c, in_dir: \"/tmp\")\n"
+    <> "   │              ^^^^^^^^^^^^^\n"
+  assert codemode_pointer.signatures(
+      diagnostics,
+      [#("cap/proc", proc_surface)],
+      allowed,
+    )
+    == ["`proc.run` is `run(Command) -> Result(Output, ProcError)`"]
+}
+
+pub fn a_shape_diagnostic_without_a_capability_call_names_nothing_test() {
+  assert codemode_pointer.signatures(
+      "error: Incorrect arity\n   │   my_helper(1, 2)\n",
+      [#("cap/proc", proc_surface)],
+      allowed,
+    )
+    == []
+}
+
+pub fn a_non_shape_diagnostic_gets_no_signature_test() {
+  assert codemode_pointer.signatures(
+      "error: Type mismatch\n   │ proc.run(c)\n   │ Expected Int, got String\n",
+      [#("cap/proc", proc_surface)],
+      allowed,
+    )
+    == []
+}
+
+pub fn a_module_the_program_may_not_import_gets_no_signature_test() {
+  let diagnostics = "error: Incorrect arity\n   │ proc.run(c)\n"
+  assert codemode_pointer.signatures(
+      diagnostics,
+      [#("cap/proc", proc_surface)],
+      ["cap/fs"],
+    )
+    == []
+}

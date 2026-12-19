@@ -73,23 +73,41 @@ pub fn command(argv: List(String)) -> Command {
 }
 
 /// Sets the working directory for the command.
+///
+/// Resolved against the strand's remembered working directory and checked
+/// under the same read policy as any other read. Under a host with no
+/// wrapped router it is refused as `unsupported_argument`.
 pub fn in_dir(command: Command, dir: String) -> Command {
   Command(..command, cwd: Some(dir))
 }
 
 /// Adds one environment variable. The executor still drops anything the
 /// policy's `env_allow` does not permit.
+///
+/// Not serviced by the default router: a command carrying one is refused as
+/// `unsupported_argument`. The child's environment is the session's, and a
+/// program cannot add to it.
 pub fn with_env(command: Command, name: String, value: String) -> Command {
   Command(..command, env: [#(name, value), ..command.env])
 }
 
 /// Supplies stdin for the command.
+///
+/// Not serviced by the default router: a command carrying it is refused as
+/// `unsupported_argument`. A cleared call's stdin is closed before the
+/// command starts, so a command that reads it sees EOF.
 pub fn with_stdin(command: Command, input: String) -> Command {
   Command(..command, stdin: Some(input))
 }
 
 /// Sets a per-command timeout in milliseconds. The pooled wall deadline
-/// still bounds the whole execution.
+/// still bounds the whole execution, and a value above the session's own
+/// wall limit is clamped to it rather than widening it.
+///
+/// Serviced by the default router, as a wall limit requested of the broker
+/// and rounded up to the whole seconds the helper's timer takes. A zero or
+/// negative value is refused as `invalid_argument`; an execution's approved
+/// wall grant cannot lift this bound.
 pub fn with_timeout(command: Command, timeout_ms: Int) -> Command {
   Command(..command, timeout_ms: Some(timeout_ms))
 }

@@ -542,7 +542,7 @@ behind the pack and its stability contract is Part B of
 
 ## Semantic capability guidance
 
-The shipped `loom-default-18` pack prefers `cap/lsp` in code mode when that
+The shipped `loom-default-19` pack prefers `cap/lsp` in code mode when that
 module is offered, and `cap/lsp_sql` for joins, counts and filters over explicit
 observations when its separate module is offered. It names `cap://lsp` and
 `cap://lsp_sql` as the API reads to perform before writing unfamiliar calls.
@@ -581,6 +581,21 @@ clients draw. The web view renders it in an isolated frame
 outside the subset falls back to the source, so the hint only shapes what the
 model reaches for. It sits in `conduct` because it is about how an answer is
 written, not about any tool.
+
+## Tool guidance for code mode
+
+`bash`'s description names the failure mode its code-mode cue was missing: an unbounded recursive search over a large tree is what outlives `timeout_ms`, a command that hit its timeout or came back truncated belongs in `code_mode` rather than being retried narrower, and filtering or counting across files belongs in `cap/search`, which bounds the walk and reports truncation. `grep`'s says to use `code_mode` with `cap/search` when the matches need shaping, which bounds the walk and reports completeness and truncation. `fs_read` says a path the session's readable roots do not cover requires approval or is refused, and that `permissions.readable_roots` on `code_mode` or `bash` asks for more.
+
+`code_mode`'s compile failure also carries one line per capability function a shape diagnostic names (`Incorrect arity`, `Unexpected labelled argument`), giving its signature as the generated surface renders it — the same lookup `codemode_pointer.suggestions` already did for an unknown value.
+
+## Timeouts and parallel calls
+
+`loom-default-19` adds two sentences to the code-mode paragraph. A shell command
+that came back timed out or output-truncated moves into `code_mode` the same way
+a failed program does, rather than being retried narrower in the shell. And two
+direct calls in parallel are not a batch: they share no compile, no deadline and
+no per-probe failure isolation, which is what the batching paragraph is asking
+for. Running sessions keep the prompt they pinned.
 
 ## Asking with options
 

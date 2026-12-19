@@ -49,7 +49,7 @@ fn phrases(enforcement: pack.Enforcement) -> String {
 
 pub fn shipped_pack_decodes_test() {
   let assert Ok(decoded) = pack.decode(default.source)
-  assert decoded.version == "loom-default-18"
+  assert decoded.version == "loom-default-19"
 }
 
 // The conduct section already says to ask one specific question when a task is
@@ -102,6 +102,11 @@ pub fn code_mode_guidance_starts_listable_batches_in_code_mode_test() {
     text,
     "fix it and run it again rather than moving its remaining probes to `bash`",
   )
+  assert string.contains(
+    text,
+    "a shell command that hit its timeout or came back output-truncated moves into `code_mode`",
+  )
+  assert string.contains(text, "two direct calls in parallel are not a batch")
   assert !string.contains(text, "use it immediately")
   assert string.contains(text, "cap/task.parallel_map")
   assert string.contains(text, "bounded concurrency")

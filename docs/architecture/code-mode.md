@@ -1559,12 +1559,13 @@ Three caveats apply to running this today.
    which is why the sample is written in terms of it. Under that router a
    program calling `fs.read` or `report.emit` compiles and gets
    `unsupported_cap` back. A session's `code_mode` tool stacks
-   `codemode/workspace.routing` over it, which serves both. Even within `proc.run`, the
-   router services argv alone. A `Command` carrying `in_dir`, `with_env`,
-   `with_stdin`, or `with_timeout` is denied in band as
-   `unsupported_argument` rather than run without it. That is why the
-   sample's commands are bare argv and why its fixture scripts write
-   relative to the jail's cwd.
+   `codemode/workspace.routing` over it, which serves both. Within `proc.run`,
+   the router services argv and `timeout_ms`; `cwd` is resolved by the wrapper
+   a session installs (`client/working_directory.over_code_mode`) and refused
+   here if it arrives unrewritten; `env` and `stdin` are denied in band as
+   `unsupported_argument` rather than run without them. That is why the sample's
+   commands are bare argv and why its fixture scripts write relative to the
+   jail's cwd.
 2. **`report.value` is out of reach, for a different reason.** Building a
    structured `MsgPackValue` needs `import core/msgpack`. `core` is a
    transitive dependency of the *prelude*, not a direct dependency of the

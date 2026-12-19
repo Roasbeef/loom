@@ -2,11 +2,13 @@
 
 ## Code-mode guidance
 
-The shipped `loom-default-18` pack asks for code mode on any batch of reads,
+The shipped `loom-default-19` pack asks for code mode on any batch of reads,
 searches, `git`/`gh` queries or checks the agent can already list, including
 the first round of an investigation: it judges between programs, not between
 commands. Independent probes stay independent, and a runtime failure is fixed
-and rerun rather than moved to `bash`. The third extraction probe remains the
+and rerun rather than moved to `bash`. A shell command that timed out or had its
+output truncated moves into code mode the same way, and two direct calls in
+parallel are not a batch. The third extraction probe remains the
 fallback for investigations that grew into a batch. Bounded
 `cap/task.parallel_map` guidance is conditional on the selected seam, and
 completeness, truncation and `cap://` discovery remain explicit; the warning
