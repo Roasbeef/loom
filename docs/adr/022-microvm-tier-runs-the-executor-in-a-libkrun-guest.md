@@ -472,3 +472,25 @@ resumed guest moves a reopened session between the checkout and a tree, because
 the ledger matches a workspace by name only, so commit or `vm sync` first. `loom
 --vm` does not take the flag; a guest for seeded children is made with `loom vm up`
 or `loom vm ensure`.
+
+## Addendum, 2026-12-19: the host jail enforces NetworkProxy
+
+The ADR's D4 records that the allowlist a guest gets is "where
+`Proxy(allowlist)` gets its enforcement, the case `narrow_unenforceable`
+narrows to `NetworkOff` today", and the last paragraph of the GitHub-proxy
+section lists what had to exist before `narrow_unenforceable` could stop
+downgrading. That was true of the host's own `loom-exec` when it was written.
+It is no longer true: protocol-change/137 gave the host helper a
+per-execution CONNECT-only proxy on both platforms, and `narrow_unenforceable`
+no longer narrows `NetworkProxy` on the host path. The proxy is authenticated
+per execution (a token the helper injects in the `HTTP_PROXY` URL as
+`http://loom:<token>@127.0.0.1:<port>`), and the enforcement report's
+`network-proxy` entry is claimed only when stage 2 reports. The Linux jail
+job and the macOS Seatbelt self-test both measure the probe ENFORCED, and the
+conformance suite (`make e2e`) drives a proxy-mode session through the
+production wiring.
+
+The guest's own pieces of #214 stay as the ADR left them: the microVM
+`ghproxy` is the credential-injecting sidecar, and a proxy-only egress mode,
+a per-call allowlist and its enforcement-report entry remain open work for
+the guest. Nothing in the ADR changes those.

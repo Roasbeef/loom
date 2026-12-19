@@ -214,3 +214,16 @@ jail tests prove `net.InterfaceAddrs` succeeds in a loopback jail and that
 `NETLINK_GENERIC`, `NETLINK_NETFILTER`, `NETLINK_AUDIT`,
 `NETLINK_KOBJECT_UEVENT`, a stream-typed netlink socket and every netlink
 socket in an off jail fail with `EPERM`.
+
+## Addendum, 2026-12-19: NetworkProxy is enforced, not "as off"
+
+The Decision section says `proxy` is "enforced as `off`", which justified two
+of its choices: that loopback and proxy meet to off, and that a loopback
+request exceeds a proxy grant. That statement of the mode was true when 115
+was written. It is no longer true: protocol-change/137 implements the
+per-execution CONNECT proxy on both platforms, and `narrow_unenforceable`
+does not downgrade `NetworkProxy` today. The choices that depended on it
+stand unchanged — a proxy allowlist still does not bound loopback (it is a
+list of external hosts, not of sockets on `lo`), so the meet and the
+exceeds relation are the same by their own reasons rather than because proxy
+degrades to off.
