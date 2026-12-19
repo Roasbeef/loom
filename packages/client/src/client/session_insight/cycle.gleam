@@ -567,18 +567,21 @@ fn waiting(parts: List(Part)) -> #(Int, Int) {
 /// The facts no brief was written from. With no covered record there is no
 /// point a brief could cover, so none is new.
 fn new_facts(memory: Memory, seen: Seen, work: Work) -> Int {
-  // A session with no brief has every fact new.
-  let through = case seen.cells.brief {
-    Some(at) -> at.value.through
-    None -> 0
-  }
-
-  let after = int.max(through, memory.stalled)
+  let after = int.max(brief_through(seen), memory.stalled)
 
   // Only facts a brief could cover count.
   case work.covered {
     None -> 0
     Some(_) -> list.count(work.facts, fn(one) { one.fact.n > after })
+  }
+}
+
+/// The number of the newest fact the stored brief was written from, or 0 for a
+/// session with no brief, which has every fact new.
+fn brief_through(seen: Seen) -> Int {
+  case seen.cells.brief {
+    Some(at) -> at.value.through
+    None -> 0
   }
 }
 
@@ -599,6 +602,16 @@ fn paced(
   seen: Seen,
   route: Route,
 ) -> Report {
+  // A press of Try again asks for a cut brief once more: the press is the
+  // reader's word that the facts alone did not need to change, and a second cut
+  // stalls it again, so a press costs one request and never starts a loop.
+  let memory = case trigger {
+    insight_failure.TryAgain -> Memory(..memory, stalled: 0)
+    insight_failure.Timer | insight_failure.Opened -> memory
+  }
+
+  // A session's progress cell says how far it was read, and the book decides
+  // from it what is due.
   case seen.cells.progress {
     // Turning on creates the state, so a session without one is damaged.
     None -> Report(publish(wiring, memory, seen, insights.Failed), None)
@@ -625,6 +638,13 @@ fn rested(
   sight: book.Sight,
   reason: book.Reason,
 ) -> Report {
+  // A brief the output limit cut short is not asked for again until a newer
+  // fact arrives, so a session left with nothing it will read would otherwise
+  // say its insights are current, or behind over a tail too short to read,
+  // while no brief covers its facts, and the reader could never mark it caught
+  // up nor learn why.
+  let cut_brief = memory.stalled > brief_through(seen)
+
   // Why nothing started decides what the reader is told.
   let status = case reason, work.room, work.parts {
     book.BackingOff, _, _ -> insights.Failed
@@ -633,6 +653,7 @@ fn rested(
     book.NotYet, Full, [_, ..] | book.NothingToDo, Full, [_, ..] ->
       insights.Limit
     book.NotYet, _, _ -> insights.Behind
+    book.NothingToDo, _, _ if cut_brief -> insights.Failed
     book.NothingToDo, _, [_, ..] -> insights.Behind
     book.NothingToDo, _, [] -> insights.Current
   }
