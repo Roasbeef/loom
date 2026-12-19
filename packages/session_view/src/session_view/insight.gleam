@@ -239,8 +239,13 @@ pub const prompt_bytes_most = 16_777_216
 /// The output cap an extraction request sends where the provider enforces one.
 pub const extract_output_cap = 8192
 
-/// The output cap a brief request sends where the provider enforces one.
-pub const brief_output_cap = 4096
+/// The output cap a brief request sends where the provider enforces one. It is
+/// larger than a brief needs because a summarize model may reason before it
+/// answers even with thinking off, and the reasoning counts against the cap:
+/// two briefs of a 1,032-record session each spent all of a 4,096 cap on
+/// reasoning and were cut off with no answer (protocol-change/135, addendum of
+/// 2026-12-18).
+pub const brief_output_cap = 16_384
 
 /// The most tokens a limit may hold, however many grants the owner adds.
 pub const limit_ceiling = 20_000_000

@@ -56,9 +56,9 @@ pub fn a_reservation_is_prompt_framing_and_output_and_says_what_to_send_test() {
   let brief =
     held(progress.no_spend, spend.Briefs, spend.CapSent, 40_000, 128_000)
 
-  assert spend.tokens(brief) == 45_120
-  assert spend.send_limit(brief) == Some(4096)
-  assert spend.stored(brief) == Spend(0, 0, 0, 45_120)
+  assert spend.tokens(brief) == 57_408
+  assert spend.send_limit(brief) == Some(16_384)
+  assert spend.stored(brief) == Spend(0, 0, 0, 57_408)
 }
 
 // Where a cap is sent the output is the smaller of the insights cap and the
@@ -77,9 +77,9 @@ pub fn the_cap_sent_is_the_smaller_of_the_insights_cap_and_the_entrys_own_test()
   assert spend.tokens(tiny) == 1000 + 1024 + 1
 
   // An entry that allows more than the insights cap is sent the cap.
-  let wide = held(progress.no_spend, spend.Briefs, spend.CapSent, 1000, 9000)
+  let wide = held(progress.no_spend, spend.Briefs, spend.CapSent, 1000, 20_000)
 
-  assert spend.send_limit(wide) == Some(4096)
+  assert spend.send_limit(wide) == Some(16_384)
 
   // The number sent is the number reserved, for every maximum.
   list.each([1, 100, 4095, 4096, 4097, 8192, 8193, 1_000_000], fn(maximum) {
@@ -320,10 +320,10 @@ pub fn nothing_is_reserved_while_something_is_reserved_test() {
 }
 
 pub fn a_reservation_over_the_limit_is_refused_and_one_at_it_is_not_test() {
-  // A brief of 150,000 tokens exactly fills the share: 1,000 + 1,024 + 4,096
-  // is 6,120 for the request, so used is 143,880.
-  let at_limit = Spend(0, 143_880, 0, 0)
-  let over = Spend(0, 143_881, 0, 0)
+  // A brief of 150,000 tokens exactly fills the share: 1,000 + 1,024 + 16,384
+  // is 18,408 for the request, so used is 131,592.
+  let at_limit = Spend(0, 131_592, 0, 0)
+  let over = Spend(0, 131_593, 0, 0)
   let try = fn(spent) {
     spend.reserve(spent, limits, spend.Briefs, spend.CapSent, 1000, 128_000)
   }
@@ -476,11 +476,11 @@ pub fn a_spend_that_does_not_hold_the_reservation_cannot_settle_it_test() {
 
   assert spend.settle(progress.no_spend, made, spend.Rejected)
     == Error(spend.NotHeld)
-  assert spend.settle(Spend(0, 0, 5120, 0), made, spend.Rejected)
+  assert spend.settle(Spend(0, 0, 17_408, 0), made, spend.Rejected)
     == Error(spend.NotHeld)
-  assert spend.settle(Spend(0, 0, 0, 5121), made, spend.Rejected)
+  assert spend.settle(Spend(0, 0, 0, 17_409), made, spend.Rejected)
     == Error(spend.NotHeld)
-  assert spend.settle(Spend(0, 0, 0, 5120), made, spend.Rejected)
+  assert spend.settle(Spend(0, 0, 0, 17_408), made, spend.Rejected)
     == Ok(Spend(0, 0, 0, 0))
 }
 
@@ -518,7 +518,7 @@ const framing = 1024
 
 const extract_cap = 8192
 
-const brief_cap = 4096
+const brief_cap = 16_384
 
 const prompt_most = 16_777_216
 

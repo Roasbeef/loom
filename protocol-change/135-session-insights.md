@@ -1208,7 +1208,7 @@ request sends when the provider enforces one**: Anthropic (`max_tokens`,
 (`max_completion_tokens`, `openai.gleam:138-159`), Gemini
 (`maxOutputTokens`, `gemini.gleam:155-159`) and the Responses API with an API key
 (`internal/responses_request.gleam:150-162`) send it; the insights caps are 8,192
-(extraction) and 4,096 (brief), first values. **The cap sent is the smaller of that and the entry's own `max_output_tokens`**, so an entry that allows 4,096 is not sent 8,192 and refused for good; `session_view/insight/spend.reserve` returns one opaque `Reservation` whose `send_limit` is the number to put on the request and whose `tokens` count the same number, and `client/insight_send.send` is the only insights caller of the summarizer and takes that number from the reservation, so the cap sent and the cap reserved come from one value. A server may ignore `max_completion_tokens` (some OpenAI-compatible servers read only `max_tokens`); there the cap is not enforced and the reservation can undercount; not verified for any particular server. **The Responses subscription mode
+(extraction) and 4,096 (brief), first values; the brief cap is 16,384 since the addendum of 2026-12-18. **The cap sent is the smaller of that and the entry's own `max_output_tokens`**, so an entry that allows 4,096 is not sent 8,192 and refused for good; `session_view/insight/spend.reserve` returns one opaque `Reservation` whose `send_limit` is the number to put on the request and whose `tokens` count the same number, and `client/insight_send.send` is the only insights caller of the summarizer and takes that number from the reservation, so the cap sent and the cap reserved come from one value. A server may ignore `max_completion_tokens` (some OpenAI-compatible servers read only `max_tokens`); there the cap is not enforced and the reservation can undercount; not verified for any particular server. **The Responses subscription mode
 sends no cap** (`responses_request.gleam:162`, `Subscription -> []`), so for a
 Codex target `out` is the catalogue entry's configured `max_output_tokens`
 (`catalog.gleam:870`, required and positive). Nothing enforces that number at
@@ -2432,3 +2432,38 @@ unchanged. An app that chooses its own gap title or pill words, as the desktop
 app does, keeps the old words until it is changed. A session whose parts are
 cut off is asked about more than once, each request billed as usual, about
 log2 of the part's records at most.
+
+### Addendum, 2026-12-18: a brief cut off by reasoning
+
+**Status**: recorded after the build. It changes one first value, the brief's
+output cap, and the status a session shows after a brief is cut off. No wire
+member is added and no frozen field changes its meaning.
+
+**The problem.** A finished session of 1,032 records had its facts read to the
+end, and both of its brief requests stopped at the output limit. The usage rows
+show why: each reported 4,096 output tokens, all 4,096 of them reasoning. The
+summarize model reasoned before answering although the request is sent with
+thinking off, which on the OpenAI dialect sends no reasoning setting at all, and
+the reasoning used the whole 4,096 cap. A cut brief is not asked for again until
+a newer fact arrives, which a finished session never has. The session was left
+with no brief, so there was no point a mark could reach, and its status said
+`current`, so nothing told the reader why it could not be marked.
+
+**The decision.**
+
+- The brief's output cap is 16,384. A brief of 32 lines of at most 280
+  characters needs about 3,000 tokens, and the rest is room for reasoning. The
+  cap sent is still the smaller of this and the entry's `max_output_tokens`
+  (section 9), and a request is charged what it reports, not the cap.
+- A session whose newest brief was cut off, with no newer fact and no records
+  waiting, has status `failed` ("Insights could not be updated"), not `current`.
+  This holds too when a tail too short to read is waiting, which would
+  otherwise say `behind` for good. The rule that a cut brief is not asked again
+  until a newer fact arrives is unchanged, and it is held in the machine's
+  memory, so a restart asks once more, and so does a press of Try again: one
+  request for each press, since a second cut stalls the brief again.
+
+**What it costs.** A brief reserves up to 16,384 tokens of the briefs' share
+while it is out, four times the old reservation; the share is charged the
+reported usage once it answers. The extraction cap is unchanged: a part cut off
+by reasoning is already asked about again with fewer records.

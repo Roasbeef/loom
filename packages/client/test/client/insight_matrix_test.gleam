@@ -627,7 +627,7 @@ pub fn the_body_carries_exactly_the_reservations_send_limit_test() {
     #(spend.Extraction, 31_111, 8192),
     #(spend.Extraction, 7001, 7001),
     #(spend.Extraction, 3001, 3001),
-    #(spend.Briefs, 31_111, 4096),
+    #(spend.Briefs, 31_111, 16_384),
     #(spend.Briefs, 3001, 3001),
     #(spend.Briefs, 2501, 2501),
   ]
