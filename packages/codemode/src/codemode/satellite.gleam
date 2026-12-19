@@ -168,7 +168,7 @@ import broker/broker.{type Broker, type CallSpec}
 import broker/budget.{type Budget}
 import broker/exec.{type EnforcementDemand}
 import broker/framing.{type CapOutcome}
-import broker/policy.{type SandboxPolicy}
+import broker/policy.{type Grant, type SandboxPolicy, GrantLimit, WallSeconds}
 import broker/token
 import codemode/compile.{type Artifact}
 import codemode/enforcement.{type Report}
@@ -2010,6 +2010,7 @@ pub fn default_router(request: CapRequest) -> Result(CapPlan, CapDenial) {
 /// Plans a proc.run capability call verifying unserviced options and argv.
 fn proc_plan(request: CapRequest) -> Result(CapPlan, CapDenial) {
   use _ <- result.try(reject_unserviced(request.args))
+  use timeout_ms <- result.try(timeout_field(request.args))
 
   // Decode argv array from arguments map.
   case decode_argv(request.args) {
@@ -2025,14 +2026,24 @@ fn proc_plan(request: CapRequest) -> Result(CapPlan, CapDenial) {
           op_id: identity.op_id(request.identity),
           step_id: identity.step_id(request.identity),
           base_policy: request.base_policy,
-          requirements: request.base_policy,
+          // The timeout is the command's own wall limit, which can only be
+          // smaller than the session's: `compose` takes the meet, so a
+          // request above the base is clamped rather than granted, and the
+          // pooled deadline still bounds the whole execution on top of it.
+          requirements: timeout_requirements(request.base_policy, timeout_ms),
           // Whatever the run phase carries — which is the execution's
           // approved grants, since a capability call the program makes is
           // the program's own execution and not a stage that produced it.
           // A router reads them off the identity it was handed rather
           // than holding a list of its own, so an injected router cannot
           // widen a call the operator did not approve.
-          grants: identity.grants(request.identity),
+          //
+          // Clamped to the command's own timeout where the program set one:
+          // `compose` folds grants in *after* the meet, so an approved
+          // `permissions.wall_s` would otherwise lift a `with_timeout` the
+          // program asked for and report success for a command that ran
+          // past it.
+          grants: timeout_grants(identity.grants(request.identity), timeout_ms),
           response: broker.ProceedNarrowed,
           demand: request.demand,
           argv:,
@@ -2049,12 +2060,103 @@ fn proc_plan(request: CapRequest) -> Result(CapPlan, CapDenial) {
 // yet. A `Command` always carries all of them, `NilValue` where unset, so
 // only a *set* one is a refusal — and it is a refusal rather than a
 // silent drop: running a command in a different directory, without its
-// stdin, or without its timeout, and reporting success, would let a
-// program believe it did something it did not.
+// stdin, or with an environment nobody built, and reporting success,
+// would let a program believe it did something it did not.
+//
+// `cwd` is not refused by the wrapper a session installs: `client`'s
+// `working_directory.over_code_mode` resolves `cap/proc.in_dir` against the
+// strand's remembered directory, checks it under the same read policy as any
+// other native read, and hands this router the resolved directory. What is
+// refused here is a `cwd` that arrives unrewritten. `timeout_ms` is
+// serviced (see `timeout_requirements`); `stdin` and `env` are not.
 fn reject_unserviced(args: MsgPackValue) -> Result(Nil, CapDenial) {
-  list.try_each(["cwd", "stdin", "timeout_ms", "env"], fn(field) {
+  list.try_each(["cwd", "stdin", "env"], fn(field) {
     check_unserviced_field(args, field)
   })
+}
+
+/// Reads the optional `timeout_ms` argument, refusing anything but a
+/// positive whole number of milliseconds.
+///
+/// A zero or negative value is a refusal and not a silent "no limit":
+/// `with_timeout(command, 0)` reads as a bound, and running the command
+/// unbounded because the number was unusable is the failure this refusal
+/// exists to prevent.
+fn timeout_field(args: MsgPackValue) -> Result(Option(Int), CapDenial) {
+  case map_field(args, "timeout_ms") {
+    Error(_) | Ok(msgpack.NilValue) -> Ok(None)
+    Ok(msgpack.IntValue(ms)) ->
+      case ms > 0 {
+        True -> Ok(Some(ms))
+        False -> Error(invalid_timeout())
+      }
+    Ok(_) -> Error(invalid_timeout())
+  }
+}
+
+fn invalid_timeout() -> CapDenial {
+  CapDenial(
+    code: "invalid_argument",
+    message: "proc.run timeout_ms must be a positive number of milliseconds",
+  )
+}
+
+/// The requirements a `timeout_ms` argument implies: the session base with
+/// its wall limit asked at the timeout, rounded up to the whole seconds
+/// the helper's own wall timer takes.
+///
+/// Asking rather than setting is what keeps the timeout from widening a
+/// session: `broker/policy.compose` meets the base's `wall_s` against this
+/// one (`meet_limit` takes the smaller of two non-zero values), so a timeout
+/// above the base's still runs under the base's own limit. The narrowing is
+/// not surfaced to the program — only the helper's `timed_out` flag is, when
+/// whichever wall limit applied kills the child.
+fn timeout_requirements(
+  base: SandboxPolicy,
+  timeout_ms: Option(Int),
+) -> SandboxPolicy {
+  case timeout_ms {
+    None -> base
+    Some(ms) ->
+      policy.SandboxPolicy(
+        ..base,
+        limits: policy.Limits(..base.limits, wall_s: { ms + 999 } / 1000),
+      )
+  }
+}
+
+/// The approved grants with any wall-limit grant clamped to a per-command
+/// `timeout_ms`, so an execution-wide approval cannot lift a timeout the
+/// program set for one command.
+///
+/// A `GrantLimit(WallSeconds, 0)` is "unlimited" in the grant lattice, which
+/// `meet_limit` reads as the tighter bound here: a command that asked for a
+/// timeout asked for that bound, whatever the session was approved for.
+fn timeout_grants(grants: List(Grant), timeout_ms: Option(Int)) -> List(Grant) {
+  // No per-command bound: the grants stand as approved.
+  case timeout_ms {
+    None -> grants
+    Some(ms) -> {
+      let seconds = { ms + 999 } / 1000
+      list.map(grants, fn(grant) {
+        case grant {
+          GrantLimit(field: WallSeconds, value:) ->
+            GrantLimit(field: WallSeconds, value: meet_limit(value, seconds))
+          other -> other
+        }
+      })
+    }
+  }
+}
+
+/// The tighter of two limit values with `0` meaning "no limit", as
+/// `broker/policy`'s own meet reads them: the only way a grant may narrow.
+fn meet_limit(a: Int, b: Int) -> Int {
+  case a, b {
+    0, other -> other
+    other, 0 -> other
+    _, _ -> int.min(a, b)
+  }
 }
 
 /// Rejects unsupported capability options that this host cannot service.

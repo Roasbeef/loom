@@ -137,7 +137,7 @@ no process and has no jail to enforce a policy on
 
 | Capability names | Answered by |
 |---|---|
-| `proc.run` | `codemode/satellite.default_router`, cleared into a jail through the broker. Only argv is serviced: a `Command` carrying `in_dir`, `with_env`, `with_stdin` or `with_timeout` is refused as `unsupported_argument` rather than run without it. |
+| `proc.run` | `codemode/satellite.default_router`, cleared into a jail through the broker. The router services argv and `timeout_ms` (narrowing the command's wall limit). `cwd` is rewritten by the wrapper a session installs (`client/working_directory.over_code_mode`), and refused here if it arrives unrewritten; `env` and `stdin` are refused as `unsupported_argument` rather than run without them. |
 | `fs.*`, `kv.*`, `report.emit`, `job.*`, `schedule.*` | `codemode/workspace`, through `tools/fs`'s own path checks and the host's job and schedule doors. |
 | `search.*` | `codemode/search`. |
 | `notes.*` (and `note://` reads through `cap/fs.read`) | `codemode/notes`, on hosts with a notes door (protocol-change/045). |
