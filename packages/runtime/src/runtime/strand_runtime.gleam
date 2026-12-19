@@ -123,6 +123,7 @@ import core/usage_evidence
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Pid, type Subject, type Timer}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/supervision.{type ChildSpecification}
@@ -154,6 +155,7 @@ import runtime/persistent_time
 import runtime/projection
 import runtime/repeat_guard
 import runtime/residency
+import runtime/shell_nudge
 import runtime/writer
 import storage/storage
 import telemetry/context
@@ -308,6 +310,11 @@ type Live {
     configuration: StrandConfiguration,
     /// The source tool call, for synthetic tool failure results.
     call: Option(ToolCall),
+    /// The one-line code-mode hint this call's settled result carries, or
+    /// `""`. Decided at dispatch from the branch's recent messages
+    /// (`runtime/shell_nudge`), because whether a run of lookups is a batch
+    /// is a fact about the run rather than about one call.
+    hint: String,
   )
 }
 
@@ -1189,7 +1196,11 @@ fn tool_observation(
 ) -> Result(Observation, String) {
   case outcome {
     effects.ToolCompleted(result:, terminate:) ->
-      Ok(planner.ObservedToolSettled(source_index:, result:, terminate:))
+      Ok(planner.ObservedToolSettled(
+        source_index:,
+        result: with_hint(result, live.hint),
+        terminate:,
+      ))
     effects.ToolFailed(reason:) ->
       case live.call {
         Some(call) ->
@@ -1200,6 +1211,52 @@ fn tool_observation(
           ))
         None -> Error("tool effect settled without a recorded source call")
       }
+  }
+}
+
+// The hint this call's settled result carries, or `""`. Read at dispatch
+// from the branch's newest messages — the same branch the repeat guard above
+// reads, so a resume or a replay computes the same answer — and suppressed
+// while another live effect of this batch already holds it: two concurrent
+// lookups cleared in one pass both see the branch before either has a result
+// in it.
+fn nudge_line(state: State, loaded: Loaded, call: ToolCall) -> String {
+  // A host that does not offer `code_mode` — a bash-only deployment, or a
+  // subagent spawned without it — is not told to use it.
+  case list.contains(loaded.configuration.active_tool_names, "code_mode") {
+    False -> ""
+    True -> {
+      let taken = list.any(state.live, fn(live) { live.hint != "" })
+      shell_nudge.line_for(call, recent_messages(state, loaded), taken)
+    }
+  }
+}
+
+// The code-mode hint, folded onto the settled result's own text block as a
+// closing paragraph. The tool's own output is left exactly as the tool
+// wrote it — the line is appended after it, never in place of it — and a
+// call whose hint is `""` settles byte for byte as before.
+fn with_hint(result: AgentMessage, hint: String) -> AgentMessage {
+  case hint, result {
+    "", _ -> result
+    _, ToolResultMessage(content:, ..) ->
+      case content {
+        // One text block, appended in place. A second block would be a
+        // shape nothing else produces: a result carries one text block in
+        // this tree, and a reader that pins the first block's signature
+        // would have to be taught about a trailing one.
+        [ToolResultText(text:, text_signature:), ..rest] ->
+          ToolResultMessage(..result, content: [
+            ToolResultText(text: text <> "\n\n" <> hint, text_signature:),
+            ..rest
+          ])
+        [] ->
+          ToolResultMessage(..result, content: [
+            ToolResultText(text: hint, text_signature: None),
+          ])
+        _ -> result
+      }
+    _, _ -> result
   }
 }
 
@@ -2022,7 +2079,7 @@ fn recent_messages(state: State, loaded: Loaded) -> List(AgentMessage) {
         storage.branch_scan(from: leaf)
         |> storage.branch_stop_at_kind(storage.Compaction)
         |> storage.branch_kind(storage.Message)
-        |> storage.branch_limit(repeat_guard.window)
+        |> storage.branch_limit(int.max(repeat_guard.window, shell_nudge.window))
 
       // Scans recent branch messages.
       case scan(state, q) {
@@ -2316,6 +2373,7 @@ fn start_effect(
           replay:,
           grants:,
         ),
+        nudge_line(state, loaded, call),
       )
     }
     planner.ToolReplay(
@@ -2346,6 +2404,7 @@ fn start_effect(
           // approval into two widened executions.
           grants: [],
         ),
+        nudge_line(state, loaded, call),
       )
     }
     planner.DeferredFetch(
@@ -3006,7 +3065,7 @@ fn spawn_provider(
   let monitor = process.monitor(pid)
   Ok(
     State(..state, live: [
-      Live(token:, pid:, stop:, monitor:, configuration:, call: None),
+      Live(token:, pid:, stop:, monitor:, configuration:, call: None, hint: ""),
       ..state.live
     ]),
   )
@@ -3220,9 +3279,10 @@ fn spawn_tool(
   token: EffectToken,
   configuration: StrandConfiguration,
   run: effects.ToolRun,
+  hint: String,
 ) -> Result(State, String) {
   let runner = state.effects.tools.run
-  spawn_tool_worker(state, token, configuration, run, fn() {
+  spawn_tool_worker(state, token, configuration, run, hint, fn() {
     ToolDone(token:, outcome: runner(run))
   })
 }
@@ -3239,7 +3299,7 @@ fn spawn_recovery(
   run: effects.ToolRun,
   recover: fn(effects.ToolRun) -> effects.Recovery,
 ) -> Result(State, String) {
-  spawn_tool_worker(state, token, configuration, run, fn() {
+  spawn_tool_worker(state, token, configuration, run, "", fn() {
     ToolRecovered(token:, recovery: recover(run), replay: run.replay)
   })
 }
@@ -3253,6 +3313,7 @@ fn spawn_tool_worker(
   token: EffectToken,
   configuration: StrandConfiguration,
   run: effects.ToolRun,
+  hint: String,
   work: fn() -> Message,
 ) -> Result(State, String) {
   use #(reaper, state) <- result.try(ensure_reaper(state))
@@ -3268,7 +3329,15 @@ fn spawn_tool_worker(
   let monitor = process.monitor(pid)
   Ok(
     State(..state, live: [
-      Live(token:, pid:, stop:, monitor:, configuration:, call: Some(call)),
+      Live(
+        token:,
+        pid:,
+        stop:,
+        monitor:,
+        configuration:,
+        call: Some(call),
+        hint:,
+      ),
       ..state.live
     ]),
   )
