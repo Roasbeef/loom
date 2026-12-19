@@ -162,6 +162,31 @@ summarize = ["anthropic-opus"]
 main = ["gemini-flash"]
 summarize = ["gemini-flash"]
 
+# A profile is also how a session starts narrow and is widened one key at a
+# time. Its optional sandbox replaces, for a session on the profile, the
+# file-level value of each key it names; a key it leaves out is inherited. So
+# this profile is the one to pick for work that needs no network and no writes
+# outside the checkout, and `/profile gemini` on a wider session is how an
+# operator gets there, or back from.
+[profiles.gemini.sandbox]
+network = "off"                     # the [tools] value: off, full
+read_scope = "workspace"            # the [workspace] value: host, workspace
+disabled = ["notice"]               # built-in tools to deactivate for this profile
+
+# Host regions bound into the session's jails besides [workspace] mounts.
+# mounts = [{ path = "/srv/datasets", access = "ro" }]
+
+# The most tools a session on this profile may hold active. It starts with
+# exactly these, and `set_config` may only narrow the set.
+# tools = ["bash", "fs_read", "fs_edit"]
+
+# What an operator may approve when a call is refused, with the keys of
+# [spawners.<name>.approval_ceiling]. Without it every approval is decided as
+# it always was; with it, an approval carrying more is refused and the request
+# stays pending.
+# [profiles.gemini.approval_ceiling]
+# limits = { wall_s = 300 }
+
 # MCP servers, one [mcp.<name>] table per server. The table key becomes
 # the `cap/mcp/<name>` Gleam module code-mode programs import, so it
 # must be a single lowercase-ASCII identifier segment ([a-z][a-z0-9_]*)
