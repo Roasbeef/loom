@@ -3112,6 +3112,9 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-card-head>.insights-quote{display:flex;flex-direction:column;gap:2px;margin-top:4px;padding:8px 10px;border:1px solid var(--color-divider);border-radius:6px;background:var(--color-bg-sunk);}
   .insights-quote-text{white-space:pre-wrap;overflow-wrap:anywhere;}
   .insights-marks{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;}
+  .insights-marks .insights-mark-button{min-height:26px;padding:1px 9px;border-color:var(--color-fg-faint);font-size:12px;}
+  .insights-marks .insights-mark-button[aria-pressed="true"]{padding:0 8px;}
+  .insights-unmarked{flex:0 1 auto;max-width:55%;margin-left:auto;color:var(--color-fg-quiet);font:12.5px/1.45 var(--font-sans);text-align:right;}
   .insights-sources{gap:6px;margin-top:4px;}
   .insights-sources-head{margin:8px 0 0;color:var(--color-fg-quiet);font:650 11.5px/1.4 var(--font-sans);letter-spacing:.05em;text-transform:uppercase;}
   .insights-tab .insights-confirm{gap:8px;padding:12px 14px;border:0;border-bottom:1px solid var(--color-divider);border-radius:0;}
@@ -3150,6 +3153,7 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-tab-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:2px;}
   .insights-tab-actions .insights-markall{padding:4px 8px;font-size:12.5px;white-space:nowrap;}
   .insights-tab-actions .insights-new-count{margin-left:0;}
+  .insights-tab-actions .insights-unmarked{margin-left:0;text-align:left;}
   .insights-tab-actions .insights-left{flex:1 1 100%;margin:0;font-size:12.5px;}
   .insights-tab-actions .insights-markall{flex:0 0 auto;margin-left:auto;}
   .insights-trial{padding:0 7px;border:1px solid var(--color-fg-quiet);border-radius:999px;color:var(--color-fg-quiet);font:650 11.5px/1.5 var(--font-sans);}
@@ -3177,6 +3181,7 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
     .insights-alone:not(.insights-lone) .insights-session-head{position:sticky;top:0;z-index:1;background:var(--color-bg-raised);}
     .insights-main-controls{width:100%;justify-content:flex-start;margin-left:0;}
     .insights button,.insights-filter-button,.insights-now,.insights-markall,.insights-showall,.insights-confirm-yes,.insights-confirm-no,.insights-mark-button,.insights-fold,.insights-link,button.insights-line,.insights-card-head,.insights-other-head{min-height:44px;}
+    .insights-marks .insights-mark-button{min-height:44px;}
     .insights-link{display:inline-flex;align-items:center;min-width:44px;}
   }
   @media (prefers-reduced-motion:no-preference){

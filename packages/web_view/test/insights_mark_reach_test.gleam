@@ -242,3 +242,39 @@ pub fn the_empty_heading_waits_for_the_newer_records_test() {
   assert !string.contains(tab(5), "Nothing new")
   assert string.contains(tab(0), "Nothing new")
 }
+
+// A session the reader never marked says when it can be marked caught up, but
+// only when its cards were read whole and hold no point a mark could reach: no
+// brief yet. Every other unmarked session says only that it is not marked.
+// Both kinds are drawn, so neither branch is checked against nothing.
+pub fn an_unmarked_session_says_when_it_can_be_marked_test() {
+  // The sample's rows all have a brief, so the same rows with none give the
+  // other kind.
+  let all = fixture.context()
+  let unbriefed =
+    rule.Context(
+      ..all,
+      rows: list.map(all.rows, fn(row) {
+        insights_feed.Row(..row, mark_to: None)
+      }),
+    )
+  let sessions = list.append(rule.plan(all).cards, rule.plan(unbriefed).cards)
+  let no_brief = fn(session: rule.Session) {
+    case session.facts.trust, session.reading {
+      rule.Trusted, rule.Cards(insights_feed.Row(mark_to: None, ..)) -> True
+      _, _ -> False
+    }
+  }
+  let none_yet = list.filter(sessions, no_brief)
+  let others = list.filter(sessions, fn(session) { !no_brief(session) })
+
+  assert none_yet != []
+  assert others != []
+  list.each(none_yet, fn(session) {
+    assert rule.unmarked_words(session)
+      == "Not marked by you yet. It can be marked caught up once its first brief is written."
+  })
+  list.each(others, fn(session) {
+    assert rule.unmarked_words(session) == "Not marked by you yet"
+  })
+}
