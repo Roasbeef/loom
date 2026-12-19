@@ -231,10 +231,13 @@ fn is_lookup_command(command: String) -> Bool {
 // The `git` subcommands that only read: a commit, a push or an `add` is an
 // edit and stays in the shell, where the prompt puts mutations. The verbs
 // after them are skipped, so `git -C ../repo status` reads as `status`.
+// Deliberately absent: `branch`, `tag` and `reflog`, which write with a
+// flag (`git branch -D`, `git tag v1`, `git reflog expire`) and cannot be
+// told apart from their reads without parsing the arguments.
 const git_read_only = [
   "status", "diff", "log", "show", "blame", "grep", "ls-files", "ls-tree",
-  "rev-parse", "rev-list", "branch", "tag", "describe", "shortlog", "cat-file",
-  "reflog", "merge-base", "name-rev", "for-each-ref", "show-ref",
+  "rev-parse", "rev-list", "describe", "shortlog", "cat-file", "merge-base",
+  "name-rev", "for-each-ref", "show-ref",
 ]
 
 // `gh` reads are a command group and a verb; `status` and `api` stand

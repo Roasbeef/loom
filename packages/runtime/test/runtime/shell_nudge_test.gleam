@@ -94,6 +94,11 @@ pub fn mutating_git_and_gh_commands_are_not_lookups_test() {
   assert !shell_nudge.is_lookup(bash("m4", "gh pr create --fill"))
   assert !shell_nudge.is_lookup(bash("m5", "gh pr merge 1"))
   assert !shell_nudge.is_lookup(bash("m6", "git worktree add ../x -b y"))
+  // The verbs that write with a flag are out of the table entirely.
+  assert !shell_nudge.is_lookup(bash("m7", "git branch -D x"))
+  assert !shell_nudge.is_lookup(bash("m8", "git tag v1"))
+  assert !shell_nudge.is_lookup(bash("m9", "git reflog expire --all"))
+  assert !shell_nudge.is_lookup(bash("m10", "git branch"))
   // The flags before the subcommand are skipped, so the verb still decides.
   assert shell_nudge.is_lookup(bash("r1", "git -C ../repo status"))
   assert shell_nudge.is_lookup(bash("r2", "git -C ../repo commit -m x"))
