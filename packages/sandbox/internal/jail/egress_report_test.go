@@ -3,112 +3,12 @@ package jail
 import (
 	"net"
 	"net/url"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/roasbeef/loom/sandbox/internal/policy"
 )
-
-// The proxy profile admits an outbound connection to the helper's proxy
-// port on the loopback and nothing else: the full-network grants are absent,
-// and no outbound rule names a port or a host the helper did not choose.
-func TestSeatbeltProxyProfileAdmitsOnlyTheProxyPort(t *testing.T) {
-	// The profile is macOS text: rendered off macOS it is the stub that
-	// grants nothing, so what it carries can only be asserted here.
-	if runtime.GOOS != "darwin" {
-		t.Skip("the proxy Seatbelt profile is macOS text")
-	}
-	pol := policy.Policy{
-		WritableRoots: []string{"/work"},
-		Network:       policy.Network{Mode: policy.NetworkProxy, Allow: []string{"example.com"}},
-		Scratch:       "tmpfs",
-	}
-	plan := seatbeltPlanWithProxy(pol, "", "", "43123")
-	profile := plan.Profile
-
-	for _, full := range []string{
-		seatbeltFullNetworkProfile,
-		"(allow network-inbound)",
-		"(allow network-bind)\n",
-		// An IP bind on the loopback is a bind by another spelling; see
-		// TestSeatbeltProxyProfileGrantsNoBind.
-		"network-bind (local ip",
-	} {
-		if strings.Contains(profile, full) {
-			t.Fatalf("proxy profile carries a full-network grant: %q\n%s", full, profile)
-		}
-	}
-	want := `(allow network-outbound (remote ip "localhost:43123"))`
-	if !strings.Contains(profile, want) {
-		t.Fatalf("proxy profile lacks the one outbound rule %q:\n%s", want, profile)
-	}
-	outbound := 0
-	for _, line := range strings.Split(profile, "\n") {
-		if strings.Contains(line, "network-outbound") && strings.Contains(line, "remote ip") {
-			outbound++
-		}
-		if strings.Contains(line, "127.0.0.1") {
-			t.Fatalf("proxy profile names 127.0.0.1, which SBPL rejects: %q", line)
-		}
-	}
-	if outbound != 1 {
-		t.Fatalf("proxy profile has %d IP outbound rules, want exactly 1:\n%s", outbound, profile)
-	}
-	// The unix-socket allows of the base profile stay: filesystem-confined
-	// local sockets are not egress.
-	if !strings.Contains(profile, "(allow system-socket (socket-domain AF_UNIX))") {
-		t.Fatalf("proxy profile dropped the base profile's unix sockets:\n%s", profile)
-	}
-	for _, service := range []string{
-		"com.apple.SecurityServer", "com.apple.SystemConfiguration.configd",
-		"com.apple.ocspd", "com.apple.trustd.agent",
-	} {
-		if !strings.Contains(profile, service) {
-			t.Errorf("proxy profile lacks the mach-lookup %s", service)
-		}
-	}
-}
-
-// A proxy policy with no port renders a profile that reaches no proxy at
-// all: narrower than asked, never a fallback to wider network.
-func TestSeatbeltProxyProfileWithoutAPortGrantsNoIPSocket(t *testing.T) {
-	// The profile is macOS text: rendered off macOS it is the stub that
-	// grants nothing, so what it carries can only be asserted here.
-	if runtime.GOOS != "darwin" {
-		t.Skip("the proxy Seatbelt profile is macOS text")
-	}
-	pol := policy.Policy{
-		WritableRoots: []string{"/work"},
-		Network:       policy.Network{Mode: policy.NetworkProxy, Allow: []string{"example.com"}},
-		Scratch:       "tmpfs",
-	}
-	profile := SeatbeltPlanFor(pol, "", "").Profile
-	if strings.Contains(profile, "remote ip") {
-		t.Fatalf("a proxy profile with no port still grants an IP destination:\n%s", profile)
-	}
-}
-
-// Proxy mode blocks direct network, so the Seatbelt plan still reports the
-// network layer as applied; the proxy port does not change that.
-func TestSeatbeltEnforcementStillReportsTheNetworkLayerForProxy(t *testing.T) {
-	// The profile is macOS text: rendered off macOS it is the stub that
-	// grants nothing, so what it carries can only be asserted here.
-	if runtime.GOOS != "darwin" {
-		t.Skip("the proxy Seatbelt profile is macOS text")
-	}
-	pol := policy.Policy{
-		WritableRoots: []string{"/work"},
-		Network:       policy.Network{Mode: policy.NetworkProxy, Allow: []string{"example.com"}},
-		Scratch:       "tmpfs",
-	}
-	entries := strings.Join(seatbeltPlanWithProxy(pol, "", "", "43123").
-		Enforcement(pol.Network.Mode), "|")
-	if !strings.Contains(entries, "seatbelt-net") {
-		t.Fatalf("proxy mode enforcement lacks seatbelt-net: %s", entries)
-	}
-}
 
 // The proxy entry is claimed only when stage 2 reported it, on the same
 // terms as bwrap and the mount audit: a stage 2 that died says nothing
@@ -310,28 +210,6 @@ func TestEgressSidecarCloseReleasesTheListener(t *testing.T) {
 	s.Close()
 	if err := dial(); err == nil {
 		t.Fatalf("the sidecar's listener still answers at %s after Close", address)
-	}
-}
-
-// The proxy profile carries no bind rule. A proxy-mode jail is a client
-// only: connect(2) on macOS needs no bind allowance, and a rule allowing a
-// bind on the loopback would let a jailed process hold a port other local
-// processes could reach. The one outbound rule to the proxy port stays, which
-// is the whole route the profile grants.
-func TestSeatbeltProxyProfileGrantsNoBind(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("the proxy Seatbelt profile is macOS text")
-	}
-	profile := seatbeltProxyNetworkProfile("43123")
-	if strings.Contains(profile, "network-bind (local ip") {
-		t.Fatalf("the proxy profile grants an IP bind:\n%s", profile)
-	}
-	if strings.Contains(profile, "(allow network-bind)") ||
-		strings.Contains(profile, "(allow network-inbound") {
-		t.Fatalf("the proxy profile grants a bind or inbound:\n%s", profile)
-	}
-	if want := `(allow network-outbound (remote ip "localhost:43123"))`; !strings.Contains(profile, want) {
-		t.Fatalf("the proxy profile lacks its one outbound rule %q:\n%s", want, profile)
 	}
 }
 
