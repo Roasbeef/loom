@@ -830,7 +830,9 @@ pub fn clamp_strand_tools(
   Ok(list.filter_map(narrowed, option.to_result(_, Nil)))
 }
 
-// Narrows one named strand, naming it when its list was written.
+/// Narrows one named strand's active tools to the session's ceiling and
+/// names it when its list had to be written. A strand that holds no tool
+/// outside the ceiling is `None`, so a caller reports only real changes.
 fn clamp_strand(
   session: Session,
   strand: String,
@@ -838,6 +840,8 @@ fn clamp_strand(
   always: String,
 ) -> Result(option.Option(String), SessionError) {
   use found <- result.try(strand_configuration(session, strand))
+
+  // True means the stored list named a tool the ceiling excludes.
   case clamp_cell(session, strand, found, ceiling, always) {
     Ok(True) -> Ok(Some(strand))
     Ok(False) -> Ok(None)
@@ -845,8 +849,11 @@ fn clamp_strand(
   }
 }
 
-// Writes one strand's narrowed list back when it holds a tool the ceiling
-// excludes. `True` when the list was written.
+/// Writes one strand's narrowed list back when it holds a tool the ceiling
+/// excludes (`true` when the list was written). The strand's own always-on
+/// tool is kept even when the ceiling omits it, so the strand can still
+/// advise or report; a list already inside the ceiling is left alone and
+/// keeps the order its operator left it.
 fn clamp_cell(
   session: Session,
   strand: String,
@@ -854,6 +861,7 @@ fn clamp_cell(
   ceiling: List(String),
   always: String,
 ) -> Result(Bool, SessionError) {
+  // A strand with no stored configuration holds no list to narrow.
   case found {
     None -> Ok(False)
     Some(cell) -> {
