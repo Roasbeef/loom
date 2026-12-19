@@ -1232,12 +1232,22 @@ fn with_hint(result: AgentMessage, hint: String) -> AgentMessage {
   case hint, result {
     "", _ -> result
     _, ToolResultMessage(content:, ..) ->
-      ToolResultMessage(
-        ..result,
-        content: list.append(content, [
-          ToolResultText(text: hint, text_signature: None),
-        ]),
-      )
+      case content {
+        // One text block, appended in place. A second block would be a
+        // shape nothing else produces: a result carries one text block in
+        // this tree, and a reader that pins the first block's signature
+        // would have to be taught about a trailing one.
+        [ToolResultText(text:, text_signature:), ..rest] ->
+          ToolResultMessage(..result, content: [
+            ToolResultText(text: text <> "\n\n" <> hint, text_signature:),
+            ..rest
+          ])
+        [] ->
+          ToolResultMessage(..result, content: [
+            ToolResultText(text: hint, text_signature: None),
+          ])
+        _ -> result
+      }
     _, _ -> result
   }
 }

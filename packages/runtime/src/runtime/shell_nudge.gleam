@@ -14,14 +14,25 @@
 ////
 //// # Where the line lands, and how often
 ////
-//// The hint rides at the end of the next *settled tool result*, beside the
-//// call it belongs to, as one trailing text block — the tool's own output is
-//// left byte for byte as the tool wrote it. No second model and no strand is
-//// involved, which is what makes this affordable on every settlement. The
-//// result is in the branch, so the next clearance finds the marker text there
-//// and stays silent: a hint is said once per bounded window, never once per
-//// call. A session that keeps the habit long enough for the marker to age out
-//// of the window is told again.
+//// The hint is appended to the next *settled tool result*: one text block
+//// with the tool's own output, so the result's shape does not change. No
+//// second model and no strand is involved, which is what makes this
+//// affordable on every settlement. The result is in the branch, so the next
+//// clearance finds the marker text there and stays silent: a hint is said
+//// once per bounded window, never once per call. A session that keeps the
+//// habit long enough for the marker to age out of the window is told again.
+////
+//// # What is not exact
+////
+//// The branch is the record for repeating the hint, but the decision is taken
+//// when the call is cleared, not when it settles, and two things follow that
+//// the branch alone cannot say. A call that settles from an *orphan recovery*
+//// carries whatever its live effect held, which after a restart is nothing —
+//// so a recovered call can settle without a hint it would have got. And a
+//// *replayed* call is decided against a branch that has grown since the first
+//// attempt, so it can see a hint where the first saw none. Both are rare,
+//// neither misleads the model, and neither is worth a durable cell: the hint
+//// is an aside beside the result, not part of the result.
 ////
 //// # What counts
 ////
