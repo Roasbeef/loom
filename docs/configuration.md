@@ -234,7 +234,7 @@ session owner may switch
 | --- | --- | --- | --- | --- |
 | `roles` | table | required | see below | The roles this profile replaces. It must name at least one. |
 | `sandbox` | table | none (the file's own values) | a [`[profiles.<name>.sandbox]`](#profilesnamesandbox) table | The sandbox a session on this profile starts in. Each key present replaces the file-level value of the same name; each key absent inherits it. It reaches the sessions composed on this machine. |
-| `tools` | array of strings | none (no ceiling) | tool names, no duplicates | The most tools a session on this profile may hold active. It starts with exactly these tools, and an `active_tools` change may not name a tool outside the list. A name this host does not offer refuses the session at open, naming the tool. |
+| `tools` | array of strings | none (no ceiling) | tool names, no duplicates | The most tools a session on this profile may hold active. It starts with exactly these tools, every later open narrows the strands the session already holds to them, and an `active_tools` change may not name a tool outside the list. A name this host does not offer refuses the session at open, naming the tool. |
 | `approval_ceiling` | table | none (no ceiling) | a table with the keys of [`[profiles.<name>.approval_ceiling]`](#profilesnameapproval_ceiling) | What an operator may approve when a call on this session is refused. With no table every approval of a shown request is decided as it always was. |
 
 ## `[profiles.<name>.roles]`
@@ -288,12 +288,22 @@ may approve when a call is refused.
 
 Without the table, a refused call is shown to the operator and any approval of
 it is committed, as it always was. With it, the request is still shown and may
-be approved or denied. The record carries the part of the request the ceiling
-admits, `admitted`, as a child's record carries the spawner's part, so a client
-can offer only approvals that will stand. An approval naming a grant outside the
-ceiling is refused with `bad_request` and a message that names the profile, and
-the record stays pending; an approval inside it is committed and honoured for the
-call or for the session, as the operator chose. Denying is never bounded.
+be approved or denied. A grant whose path is a symlink, or is not its own
+canonical path on the machine, is never inside the ceiling, whatever its text.
+An approval naming a grant outside the ceiling is refused with `bad_request` and
+a message that names the profile, and the record stays pending; an approval
+inside it is committed and honoured for the call or for the session, as the
+operator chose. Denying is never bounded.
+
+The record sent on the wire carries the part of the request the ceiling admits,
+`admitted`, as a child's record carries the spawner's part. A page deciding a
+request filed from another orchestrator reads that field and offers only the
+admitted grants. The terminal and the web view draw a local request from the
+stored record and do not read it: they offer what the card asked for, a local
+approval sends that, and the gateway refuses anything outside the ceiling. A
+decision from a spawner's operator, or from the page that started a relayed
+session, is held to this ceiling as well as to the spawner's own: a grant has to
+be inside both.
 
 The ceiling is read at every open and bounds every approval decided after that. A
 session approval remembered under a wider table is not withdrawn when the table is

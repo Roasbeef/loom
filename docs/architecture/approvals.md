@@ -324,9 +324,15 @@ handles both in its hub actor:
    grants are then judged against it, before anything is committed. An
    approval carrying a grant the ceiling does not admit answers `bad_request`
    with a message naming the profile, and the record stays pending. The
-   question is still shown; under a ceiling the record's `admitted` field
-   holds the part of `denial.wanted` the ceiling admits, as a child's record
-   holds the spawner's part. A denial is never bounded. With no table on the
+   question is still shown. Under a ceiling the wire record's `admitted`
+   field holds the part of `denial.wanted` the ceiling admits, as a child's
+   record holds the spawner's part; a local client draws its review from the
+   stored record instead and does not read it, so a local card offers what was
+   asked for and this step is what keeps a local approval inside the ceiling.
+   A path grant that is a symlink is refused first, whatever its text. A
+   spawner's decision, and the decision of the page that started a relayed
+   session, is judged against the spawner's ceiling and then this one. A
+   denial is never bounded. With no table on the
    profile the step does nothing, which is every session before profiles had
    one. The ceiling is read from the file at each open and bounds every
    approval decided after it. Unlike a spawner's ceiling it does not yet
@@ -427,7 +433,10 @@ An operator adds a directory with `/add-dir PATH` (read) or
 an `add_directory` object, which must be the only setting and must not name
 a strand. The gateway admits it only from the owner or an `Operator`
 participant. `client/directories` resolves the path to its canonical
-target, refuses a write addition at or under a `protected` entry, requires
+target, refuses a write addition at or under a `protected` entry, holds the
+canonical path to the session's profile approval ceiling when it has one
+(`[profiles.<name>.approval_ceiling]`, so a read addition needs a readable or
+writable root and a write addition a writable root), requires
 an existing directory, and commits the updated list to the reserved fact
 `client/directory_access` under a compare-and-set, recording the
 operator's origin. Adding write access to a directory that already has read
