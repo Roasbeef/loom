@@ -667,9 +667,10 @@ belongs to `Invoking` rather than to the node, which lets
 per-call.
 
 **`net.request` is served on this path.** `cap/net` has declared it from
-the start, and nothing ever answered it: `broker/policy` narrows
-`NetworkProxy` to `NetworkOff` on every call, because the egress proxy
-sidecar it was written for does not exist. ADR-007 observes that a jailed
+the start, and nothing ever answered it: the helper's egress proxy
+(`broker/policy` `NetworkProxy`, enforced since `protocol-change/137`)
+routes a jailed process's own sockets to allowed hosts and hands the
+proxy no credential. ADR-007 observes that a jailed
 extension does not need a socket; it needs a request made and the
 response handed back. So the arm is a `ServedHere` plan that calls
 `broker/egress` in the harness VM under a policy composed from the

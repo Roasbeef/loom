@@ -407,7 +407,8 @@ set is skipped with one warning line, not a boot failure. `PATH`, `HOME`, `TMPDI
 `[tools.set]`. The author names are set only on an executor whose session owner
 sent an identity, and they are refused everywhere so that a table does not start
 failing on a machine that has one to pin. A name may be in `env` or `[tools.set]`, not both.
-`loomd --network` overrides `network`. See
+`loomd --network` overrides `network`; a flag's `proxy` keeps the host lists the
+file's `[tools]` table set, since a flag carries none. See
 [effects](architecture/effects.md#the-shell-tools-the-operators-tools-table).
 
 `[tools.set]` is a subtable whose keys are variable names and whose values are
@@ -417,7 +418,9 @@ fixed key list.
 
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
-| `network` | string | `full` | `off`, `full` | `full` gives every jailed shell unrestricted egress, which `gh`, `git fetch` and `curl` need. `off` disables shell egress. Native search is always offline. There is no host allowlist. |
+| `network` | string | `full` | `off`, `proxy`, `full` | `full` gives every jailed shell unrestricted egress, which `gh`, `git fetch` and `curl` need. `off` disables shell egress. `proxy` lets egress out only through the helper's per-execution proxy, to the hosts `allow` names and not the hosts `deny` names, while direct sockets stay blocked; on its own, with neither list, it admits nothing. Native search is always offline. |
+| `allow` | array of strings | none | host globs, only with `network = "proxy"` | Hosts a proxy-postured shell may reach: a bare lowercase hostname, `*.domain.tld`, or `*` for any host. Refused with another posture, a scheme, a port, a path, an uppercase letter, or a wildcard over a whole top-level domain. |
+| `deny` | array of strings | none | host globs, only with `network = "proxy"` | Hosts a proxy-postured shell may not reach, in the same vocabulary, carved out of `allow`. With `allow = ["*"]` the posture is default-allow with exceptions. |
 | `env` | array of strings | none | non-empty variable names, no duplicates | Host variables passed into every jailed tool shell. |
 | `set` | table | none | variable name to string | Literal variables set in every jailed tool shell. |
 | `path` | array of strings | none | absolute directories, no duplicates | Appended to the shell's `PATH` after the server's own entries, which stay in front. |
@@ -1706,6 +1709,17 @@ mounts = [{ path = "/srv/datasets", access = "ro" }]
 
 [tools]
 network = "off"
+```
+
+To let the shell reach named hosts and nothing else, route egress through the
+helper's proxy. The two lists are one mechanism: a named `allow` is
+default-deny, and `allow = ["*"]` with a `deny` is default-allow with exceptions.
+
+```toml
+[tools]
+network = "proxy"
+allow = ["github.com", "*.githubusercontent.com"]
+deny = ["gist.github.com"]
 ```
 
 For the default posture with `gh` working inside the jail, keep `network = "full"`,
