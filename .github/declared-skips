@@ -64,4 +64,4 @@ declared|linux|SKIP project_template: git-cow is not installed|git-cow is not in
 # needs a helper whose jail can run network mode proxy. A plain Linux host
 # without bubblewrap prints this line and passes; the jail job runs the same
 # fixture for real.
-declared|linux|SKIP egress_proxy_e2e: helper has no filesystem enforcement|The ordinary conformance bucket cannot enforce a proxy-mode jail without bubblewrap; the jail job runs the same fixture against a bwrap-bearing helper.
+declared|linux|SKIP egress_proxy_e2e: helper has no filesystem enforcement for proxy mode|The ordinary conformance bucket cannot enforce a proxy-mode jail without bubblewrap; the jail job runs the same fixture against a bwrap-bearing helper.
