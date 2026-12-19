@@ -635,6 +635,19 @@ memory, tools, secret declarations, workspace, and advisor. Each table's
 `@internal` document reader shares its validation with the standalone text
 parser, whose TOML error wording is unchanged.
 
+A profile is also how a session starts narrow and is widened
+(`[profiles.<name>]` `sandbox`, `tools`, `approval_ceiling`). `resolve`
+records them on `serve.Settings` (`profile_sandbox`, `tool_ceiling`,
+`approval_ceiling`) without applying the sandbox; `serve.under_profile`
+applies it at the top of `assemble_in`, after `seat_project` has cleared all
+three for a project's router and workers, whose mandate decides their jail. A
+profile's tool ceiling names a tool this host did not register, the open is
+refused (`serve.check_tool_ceiling`). `serve.with_profile_limits` hands both
+ceilings to the hub: `gateway.with_tool_ceiling`, and
+`gateway.with_approval_ceiling`, which bounds what an attached operator may
+approve and sets `admitted` on the records it shows. The profile's sandbox
+reaches a session composed on this machine only: `executor_plane` reads the
+file-level tables for a session placed on a registered executor.
 This is reuse within one load, not a cache. Domain admission still validates
 its own configuration before constructing shared services; every session open
 rereads its file and reevaluates secret commands. The populated configuration,
@@ -4684,7 +4697,10 @@ eight pooled children placed three, three and two) and `catalogue_test` (the key
   those names from the **built-in** contribution only, which is the whole
   of how an extension's tool comes to stand in for a built-in one: an
   active built-in still collides, a deactivated one leaves its name free.
-  `serve.Settings.deactivated_tools` fills it from `LOOM_DISABLE_TOOLS`. What a
+  `serve.Settings.deactivated_tools` fills it from `LOOM_DISABLE_TOOLS` and
+  the `[tools] disabled` key of `loom.toml` (`serve.deactivated_union`), to
+  which a profile's `[profiles.<name>.sandbox] disabled` adds at assembly.
+  What a
   registry produces reaches a session once: the prompt index and
   `active_tool_names` are both fixed at session creation, so an
   extension installed later is seen by the next session, not this one.
