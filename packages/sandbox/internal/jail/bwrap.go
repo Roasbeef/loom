@@ -59,22 +59,15 @@ const MaskSource = "/dev/null"
 // to deny direct socket access. NetworkOff blocks by definition.
 // NetworkLoopback blocks too: it reaches only the jail's own loopback
 // inside the fresh namespace, never a host or external address.
-// NetworkProxy blocks too: the egress sidecar that would carry
-// allowlisted traffic is not implemented in phase 1, so proxy mode
-// fails closed to no direct network rather than silently widening to
-// unrestricted egress — the one failure mode the design forbids. Only
-// NetworkFull leaves the host network reachable.
+// NetworkProxy blocks too: the payload's only way out is the helper's
+// CONNECT proxy, so a direct socket to any other destination stays
+// denied. Blocking is the half that keeps egress behind the allowlist; the
+// proxy itself is the egress_proxy.go half. Only NetworkFull leaves the
+// host network reachable.
 func BlocksDirectNetwork(m policy.NetworkMode) bool {
 	return m == policy.NetworkOff || m == policy.NetworkLoopback ||
 		m == policy.NetworkProxy
 }
-
-// ProxyUnenforcedSkip is the enforcement-report entry stage 2 emits for
-// a proxy-mode policy: the allowlist was NOT enforced (there is no
-// sidecar to enforce it); direct network was disabled instead. Surfaced
-// to the broker as "skip:" + this string, which fails a
-// full-enforcement demand.
-const ProxyUnenforcedSkip = "network-proxy: egress sidecar not implemented in phase 1; direct network disabled, allowlist not enforced"
 
 // BwrapArgs computes the bubblewrap argument list (excluding the bwrap
 // executable itself and the command to run) for a policy.
@@ -230,9 +223,9 @@ func bwrapArgsForPlan(p policy.Policy, plan []MountOp) []string {
 		// denies non-AF_UNIX socket creation, except that loopback mode
 		// admits IPv4 TCP sockets, which then reach only this namespace's
 		// own `lo`; two layers, either alone sufficient for egress
-		// denial. Proxy mode lands here too: with no egress sidecar in
-		// phase 1 it fails closed to no direct network (see
-		// BlocksDirectNetwork).
+		// denial. Proxy mode lands here too: the only sockets it admits
+		// reach this namespace's own `lo`, where stage 2's relay to the
+		// helper's proxy listens (see BlocksDirectNetwork).
 		args = append(args, "--unshare-net")
 	}
 	for _, op := range plan {
@@ -287,6 +280,15 @@ const (
 	ClassMountReadWrite
 	// ClassMountReadOnly is an explicit `mounts` entry bound read-only.
 	ClassMountReadOnly
+	// ClassHelperMount is a read-only bind the helper itself supplies:
+	// a path the policy did not name and the broker never sent, bound so
+	// the jail can reach something of the helper's. It sorts with the
+	// explicit mounts, after every mask, for the same reason they do: what
+	// it binds has to be visible past the masks and the scratch tmpfs. It
+	// is its own class so the mount audit, which counts the policy's own
+	// mounts for the broker to check against the list it sent, does not
+	// count a mount nobody asked for.
+	ClassHelperMount
 )
 
 // IsMask reports whether operations of this class subtract from the
@@ -312,7 +314,7 @@ const (
 // without being masks.
 func (c MountClass) phase() int {
 	switch c {
-	case ClassMountReadWrite, ClassMountReadOnly:
+	case ClassMountReadWrite, ClassMountReadOnly, ClassHelperMount:
 		return phaseExplicit
 	}
 	if c.IsMask() {
@@ -341,8 +343,10 @@ func MountPlan(p policy.Policy, kinds map[string]PathKind, helper string) []Moun
 // mountPlanWithSystemRoots keeps host discovery outside the precedence model.
 // A whole-host view supplies symlinks absent from the minimal root, so its
 // caller supplies the resolved system destinations before grants are sorted.
+// extra names mounts the helper supplies on its own behalf, which ride in
+// the explicit phase after every mask.
 func mountPlanWithSystemRoots(p policy.Policy, kinds map[string]PathKind,
-	helper string, systemRoots []string) []MountOp {
+	helper string, systemRoots []string, extra ...MountOp) []MountOp {
 	// Grants, keyed by region, so two grants naming the same path
 	// resolve by class instead of being emitted twice and overwritten.
 	grants := make(map[string]MountOp)
@@ -396,7 +400,7 @@ func mountPlanWithSystemRoots(p policy.Policy, kinds map[string]PathKind,
 		grant(writableOp(p.Scratch))
 	}
 
-	plan := make([]MountOp, 0, len(grants)+2+len(p.Protected))
+	plan := make([]MountOp, 0, len(grants)+2+len(p.Protected)+len(extra))
 	for _, op := range grants {
 		plan = append(plan, op)
 	}
@@ -444,6 +448,12 @@ func mountPlanWithSystemRoots(p policy.Policy, kinds map[string]PathKind,
 			plan = append(plan, op)
 		}
 	}
+
+	// The helper's own mounts join the explicit phase. They are ClassHelperMount,
+	// which sorts there without being a policy mount, so the proxy's socket
+	// is visible past the masks and the scratch tmpfs and the audit still
+	// counts only the mounts the broker sent.
+	plan = append(plan, extra...)
 
 	// Rule 1, rule 1a, then rule 2: grants, masks, explicit mounts, and
 	// within each phase a parent before every descendant of it.

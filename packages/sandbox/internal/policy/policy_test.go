@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -83,6 +84,156 @@ func TestDecodeProxyMode(t *testing.T) {
 	if p.Network.Mode != NetworkProxy || p.Network.Proxy != "127.0.0.1:3128" ||
 		len(p.Network.Allow) != 1 || p.Network.Allow[0] != "*.npmjs.org" {
 		t.Fatalf("proxy network mismatch: %#v", p.Network)
+	}
+}
+
+// A `deny` list decodes beside `allow`, and an absent one is nil rather
+// than an empty list, so a policy without it round-trips to the same
+// value it had before the key existed.
+func TestDecodeProxyModeDeny(t *testing.T) {
+	m := validMap()
+	m["network"] = map[string]any{
+		"mode": "proxy", "allow": []any{"*.npmjs.org"}, "proxy": "",
+		"deny": []any{"evil.npmjs.org"},
+	}
+	p, err := Decode(mustPack(t, m))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if p.Network.Mode != NetworkProxy || p.Network.Proxy != "" ||
+		len(p.Network.Allow) != 1 || len(p.Network.Deny) != 1 ||
+		p.Network.Deny[0] != "evil.npmjs.org" {
+		t.Fatalf("proxy network mismatch: %#v", p.Network)
+	}
+
+	// Absent and nil both mean no deny list.
+	for _, absent := range []map[string]any{
+		{"mode": "proxy", "allow": []any{"a.example"}, "proxy": ""},
+		{"mode": "proxy", "allow": []any{"a.example"}, "proxy": "", "deny": nil},
+	} {
+		p, err := Decode(mustPack(t, map[string]any{
+			"v": 2, "writable_roots": []any{"/work"}, "readable_roots": []any{},
+			"protected": []any{}, "network": absent,
+			"limits": validMap()["limits"], "env_allow": []any{"PATH"},
+			"scratch": "tmpfs", "mounts": []any{},
+		}))
+		if err != nil {
+			t.Fatalf("Decode without deny: %v", err)
+		}
+		if p.Network.Deny != nil {
+			t.Fatalf("deny = %#v, want nil", p.Network.Deny)
+		}
+	}
+}
+
+// The deny list is read strictly. A value of the wrong shape is refused
+// naming the key, and a non-proxy mode still refuses the key, because a
+// deny list on a mode with no proxy is a restriction nothing enforces.
+func TestDecodeProxyModeDenyIsStrict(t *testing.T) {
+	network := func(deny any) map[string]any {
+		return map[string]any{
+			"mode": "proxy", "allow": []any{"a.example"}, "proxy": "", "deny": deny,
+		}
+	}
+	cases := []struct {
+		name string
+		net  map[string]any
+		want string
+	}{
+		{"deny is a string", network("a.example"), "network.deny"},
+		{"deny holds a number", network([]any{1}), "network.deny"},
+		{"deny holds a map", network([]any{map[string]any{"a": 1}}), "network.deny"},
+		{"deny is a map", network(map[string]any{"a": 1}), "network.deny"},
+		{"deny on loopback", map[string]any{"mode": "loopback", "deny": []any{"a"}},
+			`unexpected key "deny" for mode "loopback"`},
+		{"deny on full", map[string]any{"mode": "full", "deny": []any{"a"}},
+			`unexpected key "deny" for mode "full"`},
+		{"deny on off", map[string]any{"mode": "off", "deny": []any{"a"}},
+			`unexpected key "deny" for mode "off"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := validMap()
+			m["network"] = tc.net
+			_, err := Decode(mustPack(t, m))
+			if err == nil {
+				t.Fatal("accepted a malformed or misplaced deny list")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not name %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A proxy policy with no deny list must encode to the bytes it encoded
+// before the key existed, because the Gleam golden fixtures carry those
+// bytes and nothing about a policy without a deny list has changed. The
+// reference is the pre-137 network value, which carried no deny field at
+// all; an empty and a nil deny list must both leave it out.
+func TestEncodeProxyWithoutDenyOmitsTheKey(t *testing.T) {
+	base := func() Policy {
+		return Policy{
+			WritableRoots: []string{"/work"}, ReadableRoots: []string{"/usr"},
+			Protected: []string{"/work/.git"},
+			Network: Network{Mode: NetworkProxy, Allow: []string{"*.npmjs.org"},
+				Proxy: "127.0.0.1:3128"},
+			Limits: Limits{CPUSeconds: 60, WallSeconds: 300, MemBytes: 1 << 30,
+				Pids: 256, FsizeBytes: 1 << 28, OutputBytes: 1 << 20},
+			EnvAllow: []string{"PATH", "HOME"}, Scratch: "tmpfs", Mounts: nil,
+		}
+	}
+	reference, err := Encode(base())
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if bytes.Contains(reference, []byte("deny")) {
+		t.Fatalf("a policy with no deny list encodes the key: %x", reference)
+	}
+
+	empty := base()
+	empty.Network.Deny = []string{}
+	emptyRaw, err := Encode(empty)
+	if err != nil {
+		t.Fatalf("Encode empty deny: %v", err)
+	}
+	if !bytes.Equal(emptyRaw, reference) {
+		t.Fatalf("an empty deny list changed the bytes:\n got %x\nwant %x",
+			emptyRaw, reference)
+	}
+
+	// And the golden fixtures, which predate the key, still decode.
+	dir := filepath.Join("..", "..", "..", "..", "protocol", "msgpack-fixtures")
+	for _, name := range []string{"sandbox_policy_1.bin", "sandbox_policy_3_mounts.bin"} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Skipf("no fixture %s: %v", name, err)
+		}
+		p, err := Decode(raw)
+		if err != nil {
+			t.Fatalf("fixture %s does not decode: %v", name, err)
+		}
+		if p.Network.Deny != nil {
+			t.Fatalf("fixture %s decoded a deny list: %#v", name, p.Network.Deny)
+		}
+	}
+
+	// With a deny list the round trip keeps it.
+	withDeny := base()
+	withDeny.Network.Deny = []string{"evil.npmjs.org"}
+	raw, err := Encode(withDeny)
+	if err != nil {
+		t.Fatalf("Encode with deny: %v", err)
+	}
+	if !bytes.Contains(raw, []byte("deny")) {
+		t.Fatalf("a deny list was dropped on encode: %x", raw)
+	}
+	back, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if !reflect.DeepEqual(back.Network, withDeny.Network) {
+		t.Fatalf("roundtrip network = %#v, want %#v", back.Network, withDeny.Network)
 	}
 }
 

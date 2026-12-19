@@ -64,13 +64,31 @@ only Go module.
   reproduces the pre-020 view, which is what a harness that has not
   dropped that entry still sends, and `BaseViewName` renders the answer
   for the `base=` field of both platforms' audits.
+- `internal/jail.{EgressSidecar, EgressProxy, EgressRules, HostGlob}` —
+  network mode `proxy`, enforced by a CONNECT proxy the helper runs per
+  execution ([protocol-change/137](../../protocol-change/137-network-proxy-egress-sidecar.md)).
+  `CompileEgress` turns the policy's `allow` and `deny` host globs into an
+  `EgressRules` whose `Admits` is the single decision: allowlist matches and
+  deny list does not, with an empty allowlist admitting nothing and an
+  invalid glob refusing the execution. `EgressProxy` serves only
+  `CONNECT host:443`, tunnels bytes both ways with a half-close, and logs
+  the destination and the verdict and nothing else. `EgressSidecar` owns
+  the listener for one execution: on Linux an AF_UNIX socket outside the
+  jail, bound in as a `ClassHelperMount` and reached through a relay stage 2
+  forks (the same binary in its `--egress-relay` role, inheriting the loopback
+  seccomp program); on macOS a loopback port the Seatbelt profile names as the
+  one outbound destination. `Start` refuses the mode without bwrap and seccomp
+  on Linux or without Seatbelt on macOS, and for a non-empty `proxy` address,
+  because the helper owns that address. The applied entry
+  `network-proxy:port=<P>,mode=unix-relay|loopback-listener` is claimed only
+  when stage 2 reported.
 - `internal/jail.{MountPlan, MountOp, MountClass}` — the mount precedence
   model. `MountPlan` turns a policy into the ordered operations
   `BwrapArgs` renders; `MountClass` says whether an op widens the jail's
   view or subtracts from it, and settles which of two ops naming the same
   path takes it. Pure, and the thing to read before changing any mount
   behaviour. `PathKind` and `MaskSource` are its protected-path half,
-  `ClassMountReadOnly`/`ClassMountReadWrite` are the explicit mounts, and
+  `ClassMountReadOnly`/`ClassMountReadWrite` are the explicit mounts, `ClassHelperMount` is a mount the helper supplies on its own behalf (the proxy socket), and
   `ClassRootTmpfs` is the empty tmpfs at `/` the minimal base view
   starts from. Before planning a whole-host bind from a readable root,
   writable root or scratch, `systemRootsFor` resolves the automatic system

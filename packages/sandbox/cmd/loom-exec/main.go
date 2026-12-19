@@ -20,6 +20,12 @@
 //	                report; the self-test's network-off witness.
 //	--probe-loopback (internal) the Linux witness for network mode
 //	                loopback: raw socket calls reporting their errno.
+//	--probe-egress  (internal) the witness for network mode proxy: issue
+//	                one CONNECT for localhost:443 through the proxy and
+//	                report the proxy's answer.
+//	--egress-relay --listen ADDR --connect SOCKET
+//	                (internal) the jail-side relay of network mode proxy
+//	                on Linux, started by --exec inside the jail.
 //	--probe-setsid  (internal) leave the process group with setsid(2) and
 //	                then hold stdout open; the self-test's witness that a
 //	                session escape does not outlive the jail.
@@ -29,10 +35,13 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/roasbeef/loom/sandbox/internal/cgroup"
@@ -84,6 +93,10 @@ func main() {
 		probeSocket()
 	case args[0] == "--probe-loopback":
 		probeLoopback(args[1:])
+	case args[0] == jail.EgressRelayFlag:
+		runEgressRelay(args[1:])
+	case args[0] == "--probe-egress":
+		probeEgress(args[1:])
 	case args[0] == "--probe-setsid":
 		probeSetsid()
 	case args[0] == "--probe-fork":
@@ -99,8 +112,9 @@ func main() {
 
 const usage = `usage: loom-exec [--self-test] [--allow-unenforced] [--cgroup-base DIR]
 Server mode (no arguments) expects a SandboxPolicyV1 on fd 3 and the
-framing protocol on stdin/stdout. --exec, --probe-socket and
---probe-setsid and --probe-fork and --probe-loopback are internal. --allow-unenforced serves anyway on a
+framing protocol on stdin/stdout. --exec, --probe-socket,
+--probe-setsid, --probe-fork, --probe-loopback, --probe-egress and
+--egress-relay are internal. --allow-unenforced serves anyway on a
 platform with no jail (Windows and unknown targets); without it such a build refuses
 to serve at all. --cgroup-base names a delegated, process-empty cgroup v2
 directory to create per-exec cgroups under (` + cgroup.BaseEnvVar + ` does
@@ -210,28 +224,135 @@ func sweepStaleCgroups(feat jail.Features) {
 }
 
 func runStage2(rest []string) {
-	var cfg jail.Stage2Config
-	i := 0
-	for i < len(rest) {
-		switch rest[i] {
-		case "--cwd":
-			if i+1 >= len(rest) {
-				stage2Fail("--cwd requires a value")
-			}
-			cfg.Cwd = rest[i+1]
-			i += 2
-		case jail.ScratchMountedFlag:
-			cfg.ScratchMounted = true
-			i++
-		case "--":
-			cfg.Argv = rest[i+1:]
-			i = len(rest)
-		default:
-			stage2Fail(fmt.Sprintf("unknown stage-2 argument %q", rest[i]))
-		}
+	cfg, err := parseStage2Args(rest)
+	if err != nil {
+		stage2Fail(err.Error())
 	}
 	if err := jail.RunStage2(cfg); err != nil {
 		stage2Fail(err.Error())
+	}
+}
+
+// parseStage2Args reads the stage-2 command line the supervising helper
+// built: its own flags, then `--`, then the payload's argv, which is taken
+// verbatim so nothing in it is ever read as a flag. An unknown flag before
+// `--` is an error, because a helper that sent one would expect it honoured.
+func parseStage2Args(rest []string) (jail.Stage2Config, error) {
+	var cfg jail.Stage2Config
+	var err error
+	i := 0
+	for i < len(rest) {
+		flag := rest[i]
+		value := func(what string) (string, error) {
+			if i+1 >= len(rest) {
+				return "", fmt.Errorf("%s requires a value", what)
+			}
+			i++
+			return rest[i], nil
+		}
+		switch flag {
+		case "--cwd":
+			if cfg.Cwd, err = value(flag); err != nil {
+				return cfg, err
+			}
+		case jail.ScratchMountedFlag:
+			cfg.ScratchMounted = true
+		case jail.EgressRelayFlag:
+			// The relay's two flags follow, in the order the helper writes
+			// them; one missing is a usage error rather than a relay started
+			// with half a destination.
+			if i+4 >= len(rest) || rest[i+1] != jail.EgressRelayListen ||
+				rest[i+3] != jail.EgressRelayConnect {
+				return cfg, fmt.Errorf("%s requires %s ADDR %s SOCKET",
+					jail.EgressRelayFlag, jail.EgressRelayListen, jail.EgressRelayConnect)
+			}
+			cfg.EgressRelay = &jail.EgressRelayConfig{
+				Listen: rest[i+2], Connect: rest[i+4],
+			}
+			i += 4
+		case jail.EgressAppliedFlag:
+			if cfg.EgressPort, err = value(flag); err != nil {
+				return cfg, err
+			}
+		case "--":
+			cfg.Argv = rest[i+1:]
+			return cfg, nil
+		default:
+			return cfg, fmt.Errorf("unknown stage-2 argument %q", flag)
+		}
+		i++
+	}
+	return cfg, nil
+}
+
+// runEgressRelay is the relay role of network mode proxy on Linux. It is
+// started by stage 2 inside the jail with its standard streams on the null
+// device, so its exit code is its only report: 126 says it could not listen
+// or could not accept, which stage 2 turns into a refusal of the execution.
+func runEgressRelay(args []string) {
+	if err := jail.RunEgressRelayFlags(args); err != nil {
+		os.Exit(126)
+	}
+}
+
+// probeEgress is the self-test's witness for network mode proxy. It opens
+// a TCP connection to the proxy the environment names, sends one CONNECT for
+// localhost on the proxy's fixed port, and prints what the proxy answered.
+// It reads no tunnelled byte and sends nothing after the request head.
+//
+// The target is always localhost:443, the one port a CONNECT may name. The
+// proxy dials from the host, so "localhost" is the host's loopback and not the
+// jail's own, on either platform.
+//
+// The answers it tells apart are the evidence:
+//
+//	tunnel-open    the proxy admitted the host and a tunnel opened.
+//	proxy-refused  the proxy refused the CONNECT (403: not allowed, or
+//	               not a 443 target).
+//	proxy-dialed   the proxy admitted the host and dialled it from the
+//	               host, and nothing answered there (502). This is the
+//	               proof of the allowlist decision and the host-side dial
+//	               when no listener is privileged enough to hold 443.
+//	proxy-other    any other status line.
+//	proxy-unreachable  no proxy could be reached from inside the jail.
+func probeEgress(args []string) {
+	if len(args) != 0 {
+		fmt.Println("usage: --probe-egress")
+		os.Exit(2)
+	}
+	proxy := os.Getenv("HTTPS_PROXY")
+	if proxy == "" {
+		proxy = os.Getenv("https_proxy")
+	}
+	addr := strings.TrimPrefix(strings.TrimPrefix(proxy, "http://"), "https://")
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		fmt.Println("proxy-unreachable: no proxy address in the environment")
+		os.Exit(1)
+	}
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), 5*time.Second)
+	if err != nil {
+		fmt.Printf("proxy-unreachable: %v\n", err)
+		os.Exit(1)
+	}
+	defer conn.Close()
+	fmt.Fprint(conn, "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n")
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		fmt.Printf("proxy-unreachable: %v\n", err)
+		os.Exit(1)
+	}
+	switch {
+	case strings.Contains(line, " 200 "):
+		fmt.Println("tunnel-open")
+	case strings.Contains(line, " 403 "):
+		fmt.Println("proxy-refused")
+	case strings.Contains(line, " 502 "):
+		fmt.Println("proxy-dialed")
+	default:
+		fmt.Printf("proxy-other: %s\n", strings.TrimSpace(line))
+		os.Exit(2)
 	}
 }
 
