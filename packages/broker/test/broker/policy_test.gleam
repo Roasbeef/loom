@@ -15,6 +15,7 @@ fn proxy_policy() -> policy.SandboxPolicy {
     protected: ["/work/.git", "/work/.env"],
     network: policy.NetworkProxy(
       allow: ["registry.npmjs.org", "*.github.com"],
+      deny: [],
       proxy: "127.0.0.1:3128",
     ),
     limits: policy.Limits(
@@ -122,6 +123,148 @@ pub fn golden_sandbox_policy_fixture_test() {
     }
     Error(_) -> panic as "fixture directory unreadable"
   }
+}
+
+// A policy with a deny list round-trips, and the deny key is written
+// only when it says something: the same policy with no denies encodes
+// exactly as it did before the key existed, which is the golden fixture.
+pub fn roundtrip_proxy_with_deny_test() {
+  let denied =
+    policy.SandboxPolicy(
+      ..proxy_policy(),
+      network: policy.NetworkProxy(
+        allow: ["registry.npmjs.org", "*.github.com"],
+        deny: ["evil.github.com"],
+        proxy: "",
+      ),
+    )
+  let assert Ok(bytes) = policy.encode(denied)
+  assert policy.decode(bytes) == Ok(denied)
+}
+
+pub fn encoding_omits_an_empty_deny_list_test() {
+  let assert Ok(plain) = policy.encode(proxy_policy())
+  let assert Ok(stored) =
+    simplifile.read_bits("../../protocol/msgpack-fixtures/sandbox_policy_1.bin")
+  assert plain == stored
+  let spelled =
+    policy.SandboxPolicy(
+      ..proxy_policy(),
+      network: policy.NetworkProxy(
+        allow: ["registry.npmjs.org", "*.github.com"],
+        deny: [],
+        proxy: "127.0.0.1:3128",
+      ),
+    )
+  let assert Ok(same) = policy.encode(spelled)
+  assert same == stored
+}
+
+// A proxy map that carries the optional deny key decodes with it, and
+// the same map without the key is the policy with no denies.
+pub fn decoding_proxy_with_deny_test() {
+  let network = fn(
+    deny_entries: List(#(msgpack.MsgPackValue, msgpack.MsgPackValue)),
+  ) {
+    msgpack.MapValue(
+      list.flatten([
+        [
+          #(
+            msgpack.StringValue("allow"),
+            msgpack.ArrayValue([msgpack.StringValue("a.example")]),
+          ),
+          #(msgpack.StringValue("mode"), msgpack.StringValue("proxy")),
+          #(msgpack.StringValue("proxy"), msgpack.StringValue("p")),
+        ],
+        deny_entries,
+      ]),
+    )
+  }
+  let assert Ok(decoded) =
+    policy.decode(with_entry(
+      "network",
+      network([
+        #(
+          msgpack.StringValue("deny"),
+          msgpack.ArrayValue([msgpack.StringValue("x.example")]),
+        ),
+      ]),
+    ))
+  assert decoded.network
+    == policy.NetworkProxy(["a.example"], ["x.example"], "p")
+  let assert Ok(undecoded) = policy.decode(with_entry("network", network([])))
+  assert undecoded.network == policy.NetworkProxy(["a.example"], [], "p")
+}
+
+// A deny list that is not an array of strings is refused, and an unknown
+// key beside it still is: the key is optional, the shape is not loose.
+// The Go encoder writes an empty deny list as msgpack nil, which reads
+// as no deny list, the same as an absent key.
+pub fn decoding_a_nil_deny_list_test() {
+  let assert Ok(decoded) =
+    policy.decode(with_entry(
+      "network",
+      msgpack.MapValue([
+        #(
+          msgpack.StringValue("allow"),
+          msgpack.ArrayValue([msgpack.StringValue("a.example")]),
+        ),
+        #(msgpack.StringValue("deny"), msgpack.NilValue),
+        #(msgpack.StringValue("mode"), msgpack.StringValue("proxy")),
+        #(msgpack.StringValue("proxy"), msgpack.StringValue("p")),
+      ]),
+    ))
+  assert decoded.network == policy.NetworkProxy(["a.example"], [], "p")
+}
+
+// The proxy map's keys stand in alphabetical order, deny between allow and
+// mode, wherever the decoder reads them.
+pub fn proxy_keys_are_alphabetical_test() {
+  let assert Ok(bytes) =
+    policy.encode(
+      policy.SandboxPolicy(
+        ..proxy_policy(),
+        network: policy.NetworkProxy(
+          allow: ["registry.npmjs.org"],
+          deny: ["evil.npmjs.org"],
+          proxy: "p",
+        ),
+      ),
+    )
+  let assert Ok(msgpack.MapValue(root)) = msgpack.decode(bytes)
+  let assert Ok(msgpack.MapValue(network)) =
+    list.key_find(root, msgpack.StringValue("network"))
+  let keys =
+    list.filter_map(network, fn(entry) {
+      case entry.0 {
+        msgpack.StringValue(key) -> Ok(key)
+        _ -> Error(Nil)
+      }
+    })
+  assert keys == ["allow", "deny", "mode", "proxy"]
+}
+
+pub fn a_malformed_deny_list_is_refused_test() {
+  let assert Error(_) =
+    policy.decode(with_entry(
+      "network",
+      msgpack.MapValue([
+        #(msgpack.StringValue("allow"), msgpack.ArrayValue([])),
+        #(msgpack.StringValue("deny"), msgpack.StringValue("x.example")),
+        #(msgpack.StringValue("mode"), msgpack.StringValue("proxy")),
+        #(msgpack.StringValue("proxy"), msgpack.StringValue("p")),
+      ]),
+    ))
+  let assert Error(_) =
+    policy.decode(with_entry(
+      "network",
+      msgpack.MapValue([
+        #(msgpack.StringValue("allow"), msgpack.ArrayValue([])),
+        #(msgpack.StringValue("mode"), msgpack.StringValue("proxy")),
+        #(msgpack.StringValue("proxy"), msgpack.StringValue("p")),
+        #(msgpack.StringValue("denied"), msgpack.ArrayValue([])),
+      ]),
+    ))
 }
 
 pub fn golden_sandbox_policy_off_fixture_test() {
@@ -649,19 +792,19 @@ pub fn a_granted_writable_root_under_a_read_only_mount_fails_validation_test() {
     ))
 }
 
-// --- phase-1 unenforceable narrowing ------------------------------------
+// --- unenforceable narrowing --------------------------------------------
 
-pub fn narrow_unenforceable_downgrades_proxy_test() {
-  // No egress sidecar exists in phase 1: proxy mode fails closed to
-  // off, and the downgrade is reported as an ordinary narrowing
-  // carrying the wanted proxy policy.
+pub fn narrow_unenforceable_leaves_proxy_alone_test() {
+  // The helper enforces proxy mode, so nothing is downgraded and no
+  // narrowing is reported: the policy reaches dispatch as requested.
   let wanted =
-    policy.NetworkProxy(allow: ["registry.npmjs.org"], proxy: "127.0.0.1:3128")
+    policy.NetworkProxy(
+      allow: ["registry.npmjs.org"],
+      deny: ["evil.npmjs.org"],
+      proxy: "127.0.0.1:3128",
+    )
   let asking = policy.SandboxPolicy(..base(), network: wanted)
-  let #(narrowed, narrowings) = policy.narrow_unenforceable(asking)
-  assert narrowed == policy.SandboxPolicy(..base(), network: policy.NetworkOff)
-  assert narrowings
-    == [policy.NarrowedNetwork(wanted:, granted: policy.NetworkOff)]
+  assert policy.narrow_unenforceable(asking) == #(asking, [])
 }
 
 pub fn narrow_unenforceable_leaves_off_alone_test() {
@@ -742,6 +885,7 @@ pub fn compose_proxy_intersection_test() {
       ..base(),
       network: policy.NetworkProxy(
         allow: ["a.example", "b.example"],
+        deny: ["x.example"],
         proxy: "p",
       ),
     )
@@ -750,14 +894,20 @@ pub fn compose_proxy_intersection_test() {
       ..base(),
       network: policy.NetworkProxy(
         allow: ["b.example", "c.example"],
+        deny: ["x.example", "y.example"],
         proxy: "rogue",
       ),
     )
   let #(composed, narrowings) =
     policy.compose(base: proxy_base, requirements:, grants: [])
-  // Intersection of allowlists; the harness-owned proxy address wins.
+  // Intersection of allowlists, the union of deny lists, and the
+  // harness-owned proxy address wins.
   assert composed.network
-    == policy.NetworkProxy(allow: ["b.example"], proxy: "p")
+    == policy.NetworkProxy(
+      allow: ["b.example"],
+      deny: ["x.example", "y.example"],
+      proxy: "p",
+    )
   // c.example was wanted and not granted.
   assert narrowings
     == [
@@ -772,15 +922,143 @@ pub fn compose_grant_widens_network_test() {
   let wants_proxy =
     policy.SandboxPolicy(
       ..base(),
-      network: policy.NetworkProxy(allow: ["r.example"], proxy: "p"),
+      network: policy.NetworkProxy(allow: ["r.example"], deny: [], proxy: "p"),
     )
   let grant =
-    policy.GrantNetwork(policy.NetworkProxy(allow: ["r.example"], proxy: "p"))
+    policy.GrantNetwork(policy.NetworkProxy(
+      allow: ["r.example"],
+      deny: [],
+      proxy: "p",
+    ))
   let #(composed, narrowings) =
     policy.compose(base: base(), requirements: wants_proxy, grants: [grant])
   assert composed.network
-    == policy.NetworkProxy(allow: ["r.example"], proxy: "p")
+    == policy.NetworkProxy(allow: ["r.example"], deny: [], proxy: "p")
   assert narrowings == []
+}
+
+// A grant widens a proxy policy: allow lists are united, a deny glob
+// stays held unless the other side allows that exact glob, and an
+// unconfigured proxy address takes the grant's.
+pub fn compose_grant_widens_a_proxy_policy_test() {
+  let current =
+    policy.NetworkProxy(
+      allow: ["a.example"],
+      deny: ["x.example", "y.example"],
+      proxy: "",
+    )
+  let granted =
+    policy.NetworkProxy(
+      allow: ["a.example", "b.example"],
+      deny: ["y.example", "z.example"],
+      proxy: "p",
+    )
+  let asking = policy.SandboxPolicy(..base(), network: current)
+  let #(composed, _) =
+    policy.compose(base: asking, requirements: asking, grants: [
+      policy.GrantNetwork(granted),
+    ])
+  assert composed.network
+    == policy.NetworkProxy(
+      allow: ["a.example", "b.example"],
+      deny: ["x.example", "y.example", "z.example"],
+      proxy: "p",
+    )
+}
+
+// Approving a grant for one host must not drop the base's deny list. The
+// deny lists used to be intersected, so a grant with no denies erased
+// every base deny and admitted a host neither side permitted.
+pub fn a_grant_keeps_the_base_denies_test() {
+  let base_policy =
+    policy.SandboxPolicy(
+      ..base(),
+      network: policy.NetworkProxy(
+        allow: ["*"],
+        deny: ["payroll.corp.com"],
+        proxy: "",
+      ),
+    )
+  let grant =
+    policy.GrantNetwork(policy.NetworkProxy(
+      allow: ["registry.npmjs.org"],
+      deny: [],
+      proxy: "",
+    ))
+  let #(composed, narrowings) =
+    policy.compose(base: base_policy, requirements: base_policy, grants: [grant])
+  assert composed.network
+    == policy.NetworkProxy(
+      allow: ["*", "registry.npmjs.org"],
+      deny: ["payroll.corp.com"],
+      proxy: "",
+    )
+  assert narrowings == []
+}
+
+// The exception: a grant that names the exact denied host in its allow
+// list opens that host, and nothing else.
+pub fn a_grant_opens_a_host_it_names_exactly_test() {
+  let base_policy =
+    policy.SandboxPolicy(
+      ..base(),
+      network: policy.NetworkProxy(
+        allow: ["*.corp.com"],
+        deny: ["payroll.corp.com"],
+        proxy: "",
+      ),
+    )
+  let grant =
+    policy.GrantNetwork(policy.NetworkProxy(
+      allow: ["payroll.corp.com"],
+      deny: [],
+      proxy: "",
+    ))
+  let #(composed, _) =
+    policy.compose(base: base_policy, requirements: base_policy, grants: [grant])
+  assert composed.network
+    == policy.NetworkProxy(
+      allow: ["*.corp.com", "payroll.corp.com"],
+      deny: [],
+      proxy: "",
+    )
+}
+
+// A meet never hands out what either side refused: a host the tool allows
+// but the base does not is outside the meet, and both sides' denies are
+// kept, so a host the base denies stays denied whatever the tool asks for.
+pub fn meet_network_keeps_every_refusal_test() {
+  // The tool asks for the base's lists and one deny of its own, as a
+  // caller that repeats the base policy and adds a refusal does.
+  let base_network =
+    policy.NetworkProxy(
+      allow: ["a.example", "b.example"],
+      deny: ["x.example"],
+      proxy: "p",
+    )
+  let asking =
+    policy.NetworkProxy(
+      allow: ["a.example", "b.example"],
+      deny: ["x.example", "b.example"],
+      proxy: "rogue",
+    )
+  let policy_with = fn(network) {
+    policy.SandboxPolicy(..base(), network: network)
+  }
+  let #(composed, _) =
+    policy.compose(
+      base: policy_with(base_network),
+      requirements: policy_with(asking),
+      grants: [],
+    )
+  // b.example is allowed by both and denied by the tool; x.example is
+  // denied by the base. Both refusals survive the meet.
+  assert composed.network
+    == policy.NetworkProxy(
+      allow: ["a.example", "b.example"],
+      deny: ["x.example", "b.example"],
+      proxy: "p",
+    )
 }
 
 pub fn compose_limits_meet_and_join_test() {
@@ -1231,7 +1509,7 @@ fn lattice_modes() -> List(policy.NetworkPolicy) {
   [
     policy.NetworkOff,
     policy.NetworkLoopback,
-    policy.NetworkProxy(allow: ["r.example"], proxy: "p"),
+    policy.NetworkProxy(allow: ["r.example"], deny: [], proxy: "p"),
     policy.NetworkFull,
   ]
 }
@@ -1306,7 +1584,7 @@ pub fn loopback_is_narrowed_to_off_by_an_off_base_test() {
 // still reported as exceeding what was granted.
 pub fn loopback_exceeds_a_proxy_grant_test() {
   let wants = policy.SandboxPolicy(..base(), network: policy.NetworkLoopback)
-  let proxy = policy.NetworkProxy(allow: ["r.example"], proxy: "p")
+  let proxy = policy.NetworkProxy(allow: ["r.example"], deny: [], proxy: "p")
   let #(composed, narrowings) =
     policy.compose(base: wants, requirements: wants, grants: [
       policy.GrantNetwork(proxy),
@@ -1314,6 +1592,56 @@ pub fn loopback_exceeds_a_proxy_grant_test() {
   assert composed.network == proxy
   assert narrowings
     == [policy.NarrowedNetwork(wanted: policy.NetworkLoopback, granted: proxy)]
+}
+
+// Proxy against proxy, through `compose` with no grant: the meet
+// keeps the allow entries both sides list and every deny entry either
+// side lists, and the requirement is reported as exceeding what it got
+// exactly when the grant refuses a host the requirement admits. Lists
+// are compared as exact strings, so the comparison is cautious.
+pub fn proxy_exceeds_proxy_by_allow_and_deny_test() {
+  // Whether the base narrows the requirement's network.
+  let exceeds = fn(
+    wanted: #(List(String), List(String)),
+    granted: #(List(String), List(String)),
+  ) {
+    let proxy = fn(lists: #(List(String), List(String))) {
+      policy.NetworkProxy(lists.0, lists.1, "p")
+    }
+    let #(_, narrowings) =
+      policy.compose(
+        base: policy.SandboxPolicy(..base(), network: proxy(granted)),
+        requirements: policy.SandboxPolicy(..base(), network: proxy(wanted)),
+        grants: [],
+      )
+    !list.is_empty(narrowings)
+  }
+
+  // The same lists reach the same hosts.
+  assert !exceeds(
+    #(["a.example", "b.example"], []),
+    #(["a.example", "b.example"], []),
+  )
+  assert !exceeds(
+    #(["a.example"], ["x.example"]),
+    #(["a.example"], ["x.example"]),
+  )
+
+  // An allow entry the base does not list is reach the requirement wants
+  // and did not get.
+  assert exceeds(#(["a.example", "b.example"], []), #(["a.example"], []))
+  assert exceeds(#(["*"], []), #(["a.example"], []))
+
+  // A host the base denies out from under a matching allow is refused
+  // there, however the requirement spells its own deny.
+  assert exceeds(#(["a.example"], []), #(["a.example"], ["a.example"]))
+  assert exceeds(#(["*.example"], []), #(["*.example"], ["evil.example"]))
+
+  // A longer wanted deny reaches less and is never an excess.
+  assert !exceeds(
+    #(["a.example", "b.example"], ["b.example"]),
+    #(["a.example", "b.example"], []),
+  )
 }
 
 pub fn loopback_does_not_exceed_a_loopback_grant_test() {
@@ -1324,7 +1652,7 @@ pub fn loopback_does_not_exceed_a_loopback_grant_test() {
 }
 
 pub fn a_proxy_base_never_yields_loopback_without_a_grant_test() {
-  let proxy = policy.NetworkProxy(allow: ["r.example"], proxy: "p")
+  let proxy = policy.NetworkProxy(allow: ["r.example"], deny: [], proxy: "p")
   let proxied = policy.SandboxPolicy(..base(), network: proxy)
   let wants = policy.SandboxPolicy(..base(), network: policy.NetworkLoopback)
   let #(composed, narrowings) =

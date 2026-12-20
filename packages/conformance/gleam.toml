@@ -21,5 +21,6 @@ weft = "== 0.4.6"
 simplifile = ">= 2.0.0 and < 3.0.0"
 
 [dev_dependencies]
+host = { path = "../host" }
 gleeunit = ">= 1.0.0 and < 2.0.0"
 envoy = ">= 1.0.0 and < 2.0.0"

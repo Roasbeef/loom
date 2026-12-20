@@ -320,7 +320,7 @@ pub fn enforcement(
 pub fn posture(network: policy.NetworkPolicy) -> pack.NetworkPosture {
   case network {
     policy.NetworkOff | policy.NetworkLoopback -> pack.NetworkBlocked
-    policy.NetworkProxy(allow:, proxy: _) -> pack.NetworkProxied(allow:)
+    policy.NetworkProxy(allow:, deny: _, ..) -> pack.NetworkProxied(allow:)
     policy.NetworkFull -> pack.NetworkOpen
   }
 }

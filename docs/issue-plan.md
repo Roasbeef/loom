@@ -880,7 +880,7 @@ was.
 
 | Body of work | Where it is recorded | Why it stays out |
 |---|---|---|
-| **The egress proxy sidecar** | spec Part 5 track 10, §5.1 | Track 10 hardens a sidecar that does not exist. `Proxy(allowlist)` fails closed today — jailed exactly as network-off, with a skipped `network-proxy` entry saying the allowlist was not enforced. Correct behaviour, no release dependency. |
+| **The egress proxy sidecar** | spec Part 5 track 10, §5.1 | Track 10 hardens the sidecar, which the host jail path has enforced since protocol-change/137. `Proxy(allowlist)` fails closed today only on the microVM guest path — jailed exactly as network-off, with a skipped `network-proxy` entry saying the allowlist was not enforced. Correct behaviour, no release dependency. |
 | **The MCP adapter** | spec-gaps WP-G 9 | Widening to M6 makes the case *against* it stronger, not weaker: the promotion ladder is Loom's own answer to the problem MCP solves, and the design says outright that the persistent-actor mode is something "nothing MCP-shaped can express". Shipping both in one release would ship two extension stories. Wants a Part 5 track number. |
 | **Compaction stages C1 and C2** | `compaction-and-memory.md` Part 5 | C0 (#3) is the bar for "runs at all". C1 makes it good — file-operation tracking, blob-ref carry-forward, branch summaries through the navigation host, the TUI divider — and C2 is explicitly gated on measurements C0 has not produced yet. No acceptance row names either. |
 | **Memory stage M3** | `compaction-and-memory.md` Part 5 | The note is explicit: judged later, on M2 evidence. Each item is an extension of a running system, which is the only position worth designing them from. |

@@ -2,6 +2,7 @@ package jail
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"runtime"
@@ -30,6 +31,25 @@ type Stage2Config struct {
 	// in degraded mode the same path is the host's shared /tmp, which no
 	// policy granted.
 	ScratchMounted bool
+
+	// EgressRelay is the proxy relay to start inside the jail before the
+	// execve, in network mode proxy on Linux. Nil in every other case. The
+	// supervising helper chose both values: the TCP address the relay
+	// listens on and the AF_UNIX socket it carries connections to.
+	EgressRelay *EgressRelayConfig
+
+	// EgressPort is the port of the helper's proxy listener on a platform
+	// with no relay, where that listener is the whole of the wire and only a
+	// stage 2 that got past the profile can report it. Empty in every other
+	// case; stage 2 builds the applied entry from it.
+	EgressPort string
+}
+
+// EgressRelayConfig is where the jail-side relay listens and what it
+// connects to. See Stage2Config.EgressRelay.
+type EgressRelayConfig struct {
+	Listen  string
+	Connect string
 }
 
 const (
@@ -142,7 +162,14 @@ func RunStage2(cfg Stage2Config) error {
 		if BlocksDirectNetwork(pol.Network.Mode) {
 			if seccompf.Supported() {
 				install := seccompf.Install
-				if pol.Network.Mode == policy.NetworkLoopback {
+				if pol.Network.Mode == policy.NetworkLoopback ||
+					pol.Network.Mode == policy.NetworkProxy {
+					// Proxy mode admits the same sockets loopback does, for
+					// the relay's sake: AF_UNIX to reach the proxy's socket
+					// outside the jail and IPv4 TCP to offer the jail's own
+					// loopback a port to connect to. The namespace is fresh
+					// and holds only `lo`, so those sockets reach nothing on
+					// the host.
 					install = seccompf.InstallLoopback
 				}
 				if err := install(); err != nil {
@@ -153,6 +180,34 @@ func RunStage2(cfg Stage2Config) error {
 				rep.Skipped = append(rep.Skipped,
 					"seccomp: kernel lacks seccomp filter support")
 			}
+		}
+
+		// The relay is started after the filter and Landlock above are
+		// applied and before the execve below, so the forked child inherits
+		// both. It is started before the report is written, because the
+		// applied entry is the claim that the jail can reach the proxy, and
+		// the relay listening is the only thing that makes it true.
+		if cfg.EgressRelay != nil {
+			// fd 4 is the helper's report pipe, the write end, and the
+			// helper reads its EOF as "the report is complete". It is
+			// handed to stage 2 without close-on-exec so that execve below
+			// can carry it to nothing, but the relay is forked before that
+			// execve. The relay lives as long as the jail, so a relay that
+			// inherited fd 4 would hold the write end open for that whole
+			// time and the helper would never see EOF. Marking it here is
+			// what keeps the fork below from inheriting it; stage 2 itself
+			// still holds it for the report a few lines down.
+			syscall.CloseOnExec(reportFD)
+			selfExe, err := os.Executable()
+			if err != nil {
+				return fmt.Errorf("stage2: egress relay: resolve own executable: %w", err)
+			}
+			if err := startRelay(selfExe, cfg.EgressRelay.Listen,
+				cfg.EgressRelay.Connect); err != nil {
+				return err
+			}
+			rep.Applied = append(rep.Applied, egressAppliedEntry(
+				portOf(cfg.EgressRelay.Listen), EgressModeUnixRelay))
 		}
 
 	case "darwin":
@@ -209,10 +264,13 @@ func RunStage2(cfg Stage2Config) error {
 			"platform-restrictions: no in-process driver for "+runtime.GOOS)
 	}
 
-	// Proxy mode remains narrowed to network-off on every platform until
-	// the harness-owned allowlisting sidecar exists.
-	if pol.Network.Mode == policy.NetworkProxy {
-		rep.Skipped = append(rep.Skipped, ProxyUnenforcedSkip)
+	// On macOS the helper's listener is the whole wire and stage 2 has no
+	// relay to start, so the applied entry is the helper's claim restated
+	// from inside the profile: only a stage 2 that got past the profile can
+	// report, so the report cannot arrive unless the jail was built.
+	if cfg.EgressPort != "" {
+		rep.Applied = append(rep.Applied, egressAppliedEntry(
+			cfg.EgressPort, EgressModeLoopbackListener))
 	}
 
 	// Report, then sever the plumbing: fds 3 and 4 must not leak into
@@ -265,6 +323,16 @@ func landlockView(pol policy.Policy, scratchMounted bool) llock.PolicyView {
 		view.ScratchPath = ScratchMount
 	}
 	return view
+}
+
+// portOf reads the port of a host:port address, for the proxy's applied
+// entry. The address is one the helper built, so it is always well formed;
+// an address without a port yields the whole string rather than a panic.
+func portOf(addr string) string {
+	if _, port, err := net.SplitHostPort(addr); err == nil {
+		return port
+	}
+	return addr
 }
 
 // defaultSoftNofile is the descriptor soft ceiling stage 2 raises low inherited

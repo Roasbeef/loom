@@ -609,7 +609,7 @@ pub fn a_ceiling_may_state_every_key_test() {
     ceiling_of(
       "writable_roots = [\"/srv/work\", \"/var/tmp/\"]
 readable_roots = [\"/usr/share\"]
-network = [\"registry.npmjs.org:443\"]
+network = [\"registry.npmjs.org\"]
 env = [\"NPM_TOKEN\"]
 scratch = [\"tmpfs\", \"/srv/scratch\"]
 limits = { wall_s = 600, mem_bytes = 1073741824 }
@@ -619,7 +619,7 @@ limits = { wall_s = 600, mem_bytes = 1073741824 }
     == approval_ceiling.Ceiling(
       writable_roots: ["/srv/work", "/var/tmp"],
       readable_roots: ["/usr/share"],
-      network: approval_ceiling.Hosts(["registry.npmjs.org:443"]),
+      network: approval_ceiling.Hosts(["registry.npmjs.org"]),
       env: ["NPM_TOKEN"],
       limits: [#(policy.MemBytes, 1_073_741_824), #(policy.WallSeconds, 600)],
       scratch: [
@@ -652,8 +652,9 @@ pub fn a_malformed_ceiling_is_refused_with_the_key_it_names_test() {
   bad("writable_roots = [\"/srv/../etc\"]", "must not contain a .. segment")
   bad("readable_roots = [\"/srv//x\"]", "must not contain a . segment")
   bad("network = \"all\"", place <> ".network must be \"any\" or an array")
-  bad("network = [\"example.com\"]", "entry example.com is not host:port")
-  bad("network = [\"example.com:0\"]", "is not host:port")
+  bad("network = [\"example.com:8443\"]", "is not a bare host name")
+  bad("network = [\"example.com:0\"]", "is not a bare host name")
+  bad("network = [\"*.com\"]", "entry \"*.com\" is not a bare host name")
   bad("env = [\"\"]", place <> ".env must not hold an empty name")
   bad("limits = { speed = 3 }", "unknown key `speed` in " <> place <> ".limits")
   bad("limits = { wall_s = 0 }", place <> ".limits.wall_s must be positive")
@@ -674,7 +675,7 @@ pub fn a_ceiling_admits_a_grant_inside_it_and_refuses_one_outside_it_test() {
     ceiling_of(
       "writable_roots = [\"/srv/work\"]
 readable_roots = [\"/usr/share\"]
-network = [\"registry.npmjs.org:443\"]
+network = [\"registry.npmjs.org\"]
 env = [\"NPM_TOKEN\"]
 scratch = [\"tmpfs\"]
 limits = { wall_s = 600 }
@@ -694,22 +695,34 @@ limits = { wall_s = 600 }
   assert admits(policy.GrantReadableRoot("/srv/work/x"))
   assert !admits(policy.GrantReadableRoot("/usr"))
 
-  // A proxy grant is admitted when every host it lists is listed; full network
-  // and an unlisted host are not.
+  // A proxy grant is admitted when every host it lists is listed; full
+  // network and an unlisted host are not. Hosts are compared in their
+  // normalized spelling, so a grant spelled with a trailing dot matches.
   assert admits(
     policy.GrantNetwork(policy.NetworkProxy(
-      allow: ["registry.npmjs.org:443"],
+      allow: ["registry.npmjs.org"],
+      deny: [],
       proxy: "p",
     )),
   )
   assert !admits(
     policy.GrantNetwork(policy.NetworkProxy(
-      allow: ["registry.npmjs.org:443", "evil.example:443"],
+      allow: ["registry.npmjs.org", "evil.example"],
+      deny: [],
       proxy: "p",
     )),
   )
   assert !admits(policy.GrantNetwork(policy.NetworkFull))
   assert admits(policy.GrantNetwork(policy.NetworkOff))
+
+  // The same host spelled with capitals and a trailing dot is one host.
+  assert admits(
+    policy.GrantNetwork(policy.NetworkProxy(
+      allow: ["Registry.NPMJS.org."],
+      deny: [],
+      proxy: "p",
+    )),
+  )
 
   assert admits(policy.GrantEnv("NPM_TOKEN"))
   assert !admits(policy.GrantEnv("AWS_SECRET_ACCESS_KEY"))
@@ -733,7 +746,36 @@ pub fn any_network_admits_every_network_grant_test() {
   )
   assert approval_ceiling.admits(
     ceiling,
-    policy.GrantNetwork(policy.NetworkProxy(allow: ["a:1"], proxy: "p")),
+    policy.GrantNetwork(policy.NetworkProxy(
+      allow: ["a.example"],
+      deny: [],
+      proxy: "p",
+    )),
+  )
+}
+
+// A deny list only removes reach, so a ceiling does not consult it: a
+// grant whose allow list is listed is admitted whatever it denies.
+pub fn a_ceiling_ignores_the_deny_list_test() {
+  let ceiling = ceiling_of("network = [\"registry.npmjs.org\"]")
+  assert approval_ceiling.admits(
+    ceiling,
+    policy.GrantNetwork(policy.NetworkProxy(
+      ["registry.npmjs.org"],
+      ["evil.example"],
+      "p",
+    )),
+  )
+}
+
+// A table written when entries carried a port still names the same host:
+// a trailing `:443` is dropped. Any other port is refused.
+pub fn a_legacy_ported_entry_reads_as_its_host_test() {
+  let ceiling = ceiling_of("network = [\"registry.npmjs.org:443\"]")
+  assert ceiling.network == approval_ceiling.Hosts(["registry.npmjs.org"])
+  assert approval_ceiling.admits(
+    ceiling,
+    policy.GrantNetwork(policy.NetworkProxy(["registry.npmjs.org"], [], "p")),
   )
 }
 

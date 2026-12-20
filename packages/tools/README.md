@@ -144,7 +144,7 @@ flowchart TD
     G["Ctx.grants<br/>approvals consumed for this call"]
     SPEC["broker.CallSpec { op_id, step_id, base_policy,<br/>requirements, grants, response, demand,<br/>argv, env, cwd, budget }"]
     C["policy.compose(base, requirements, grants)<br/>meet of base and requirements, then grants widen"]
-    N["policy.narrow_unenforceable<br/>NetworkProxy has no sidecar in phase 1"]
+    N["policy.narrow_unenforceable<br/>every network mode is enforced, so nothing narrows"]
     Q{"any narrowings left"}
     RESP{"CallSpec.response"}
     REF["Error(PolicyRefused(denial))<br/>denial.wanted is the exact grant diff"]

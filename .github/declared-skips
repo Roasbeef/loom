@@ -59,3 +59,9 @@ declared|darwin|SKIP shipped microvm executor: LOOM_VM is unset|The hosted macOS
 # (`a_program_that_cannot_run_falls_back_to_the_plain_copy_test`). Remove this
 # line once the container installs a pinned git-cow.
 declared|linux|SKIP project_template: git-cow is not installed|git-cow is not installed in the signoff container or on hosted runners; the plain-copy fallback runs in the same module.
+
+# The egress-proxy conformance fixture (`conformance/egress_proxy_e2e_test`)
+# needs a helper whose jail can run network mode proxy. A plain Linux host
+# without bubblewrap prints this line and passes; the jail job runs the same
+# fixture for real.
+declared|linux|SKIP egress_proxy_e2e: helper has no filesystem enforcement for proxy mode|The ordinary conformance bucket cannot enforce a proxy-mode jail without bubblewrap; the jail job runs the same fixture against a bwrap-bearing helper.

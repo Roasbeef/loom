@@ -173,6 +173,7 @@ fn authority() -> wiring.Authority {
       policy.GrantScratch(scratch: policy.ScratchTmpfs),
       policy.GrantNetwork(network: policy.NetworkProxy(
         allow: ["example.com"],
+        deny: [],
         proxy: "p:1",
       )),
     ],

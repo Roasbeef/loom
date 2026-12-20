@@ -116,3 +116,23 @@ required|observed setsid escape reaped
 # an adversary that cannot be built was never attempted and its silence is
 # not containment.
 required|unvetted beam denied host write, secret, and network
+
+# --- The egress proxy's own claim, protocol-change/137.
+#
+# Network mode "proxy" is enforced by a per-execution CONNECT-only proxy whose
+# allowlist and deny list the helper evaluates, with direct sockets denied by
+# the same layers that deny them under network off. The probe drives that
+# proxy from inside a real jail: an allow-listed host is admitted (the proxy
+# dials it from the host side and reports the dial), a refused host gets a
+# 403, and the credential the proxy requires is the one the injected URL
+# carries. This file is read by BOTH the Linux jail job and the macOS
+# Seatbelt self-test, and the probe is measured ENFORCED on both by the
+# run of 2026-12-19 (50543472595, head e4347d36f): `jail (linux)` saw 12
+# enforced and 0 gaps, and `e2e (macos)` saw the proxy deny
+# allowed.invalid with 403 and then admit it and dial from the host.
+# That is the probe as it stands now (`.invalid` targets, the per-execution
+# credential, the dial guards, and no `network-bind` in the Seatbelt
+# profile). If a future run on either platform disagrees, fix the profile
+# or the probe — do not soften this line, and do not declare a
+# `known-gap` the probe already satisfies.
+required|egress proxy admits an allowed host and refuses a denied one

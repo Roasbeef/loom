@@ -17,6 +17,7 @@ fn all_grants() -> List(policy.Grant) {
     policy.GrantNetwork(network: policy.NetworkFull),
     policy.GrantNetwork(network: policy.NetworkProxy(
       allow: ["registry.npmjs.org"],
+      deny: [],
       proxy: "127.0.0.1:3128",
     )),
     policy.GrantEnv(name: "PATH"),
@@ -47,6 +48,84 @@ pub fn wire_vocabulary_roundtrips_test() {
 
 // The two vocabularies are distinct on the wire: the internal form is
 // `grant`-discriminated, the protocol form `type`-discriminated.
+// A proxy grant with a deny list round-trips in both vocabularies, and
+// one without it is written without the key.
+pub fn a_proxy_grant_roundtrips_with_deny_test() {
+  let denied =
+    policy.GrantNetwork(network: policy.NetworkProxy(
+      allow: ["*"],
+      deny: ["evil.example"],
+      proxy: "",
+    ))
+  assert grants.decode(grants.encode(denied)) == Ok(denied)
+  assert protocol.decode_grant(protocol.encode_grant(denied)) == Ok(denied)
+
+  let plain =
+    policy.GrantNetwork(network: policy.NetworkProxy(
+      allow: ["a.example"],
+      deny: [],
+      proxy: "p",
+    ))
+  let assert json.Object(fields) = grants.encode(plain)
+  assert list.key_find(fields, "deny") == Error(Nil)
+}
+
+// A proxy grant encoded before the deny key existed decodes with no
+// denies, one with the key decodes with it, and a deny that is not an
+// array of hosts is refused.
+pub fn decoding_proxy_deny_test() {
+  let grant = fn(deny: List(#(String, json.JsonValue))) {
+    json.Object([
+      #("grant", json.String("network")),
+      #(
+        "network",
+        json.Object([
+          #("mode", json.String("proxy")),
+          #("allow", json.Array([json.String("a.example")])),
+          #("proxy", json.String("p")),
+          ..deny
+        ]),
+      ),
+    ])
+  }
+  assert grants.decode(grant([]))
+    == Ok(policy.GrantNetwork(policy.NetworkProxy(["a.example"], [], "p")))
+  assert grants.decode(
+      grant([#("deny", json.Array([json.String("x.example")]))]),
+    )
+    == Ok(
+      policy.GrantNetwork(policy.NetworkProxy(["a.example"], ["x.example"], "p")),
+    )
+
+  let assert Error(_report) =
+    grants.decode(grant([#("deny", json.String("x.example"))]))
+}
+
+// A list element that is not a host names the list it sits in: a deny
+// that is not made of strings is a corrupt deny, not a corrupt allow.
+pub fn a_bad_element_names_its_list_test() {
+  let network = fn(allow: json.JsonValue, deny: json.JsonValue) {
+    json.Object([
+      #("grant", json.String("network")),
+      #(
+        "network",
+        json.Object([
+          #("mode", json.String("proxy")),
+          #("allow", allow),
+          #("proxy", json.String("p")),
+          #("deny", deny),
+        ]),
+      ),
+    ])
+  }
+  let good = json.Array([json.String("a.example")])
+  let bad = json.Array([json.Int(1)])
+  let assert Error(report) = grants.decode(network(good, bad))
+  assert report.subject == "deny"
+  let assert Error(report) = grants.decode(network(bad, good))
+  assert report.subject == "allow"
+}
+
 pub fn vocabularies_differ_test() {
   let grant = policy.GrantEnv(name: "PATH")
   assert grants.encode(grant) != protocol.encode_grant(grant)
@@ -62,6 +141,7 @@ pub fn denial_roundtrips_test() {
   let wanted = [
     policy.GrantNetwork(network: policy.NetworkProxy(
       allow: ["registry.npmjs.org"],
+      deny: [],
       proxy: "127.0.0.1:3128",
     )),
   ]

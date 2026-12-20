@@ -73,6 +73,7 @@ func Run(w io.Writer, selfExe string) bool {
 		{"daemon state root unreachable from a session jail", probeDaemonStateRoot},
 		{"host path outside the mount plan unreadable", probeOutsideMountPlan},
 		{"direct socket denied under network off", probeSocketOff},
+		{"egress proxy admits an allowed host and refuses a denied one", probeEgressProxy},
 		{"env not in allowlist withheld", probeEnvAllowlist},
 		{"fork bomb capped by pids limit", probeForkBomb},
 		{"output flood truncated at cap", probeOutputFlood},
@@ -681,6 +682,136 @@ func runSocketProbe(
 	}
 	ex, err := jail.Start(jail.Request{
 		Argv:   []string{selfExe, "--probe-socket"},
+		Env:    defaultEnv,
+		Cwd:    "/",
+		Policy: pol,
+	}, feat, selfExe, sink)
+	if err != nil {
+		return jail.Result{}, "", err
+	}
+	_ = ex.WriteStdin(nil, true)
+	res := ex.Wait()
+	return res, out.String(), nil
+}
+
+// EgressProxyProbeForTest runs the proxy probe once and returns its outcome
+// and detail as values, so a test can read the verdict without parsing the
+// report.
+func EgressProxyProbeForTest(feat jail.Features, selfExe string) struct {
+	Outcome int
+	Detail  string
+} {
+	res := probeEgressProxy(feat, selfExe)
+	return struct {
+		Outcome int
+		Detail  string
+	}{int(res.outcome), res.detail}
+}
+
+// probeEgressProxy is the witness for network mode proxy. It runs this
+// binary's --probe-egress witness inside a proxy jail twice: once with an
+// allowlist that does not name the target, which must be refused by the
+// proxy, and once with one that does, which must get past the allowlist and
+// be dialled from the host.
+//
+// The target is always allowed.invalid:443, on the one port a CONNECT may
+// name. `.invalid` is the reserved TLD that never resolves (RFC 2606), and
+// that is deliberate: the proxy's dial refuses loopback, link-local,
+// unspecified and multicast addresses, so `localhost` is not an admitted
+// target and the probe must not rely on the proxy reaching a local listener.
+// The proxy dials from the host, the name does not resolve, and it answers
+// 502 for an admitted host. That answer is the evidence that the request
+// reached the proxy from inside the jail, passed the matcher, and was dialled
+// from outside the jail. A refused CONNECT produces a 403, and a jail whose
+// proxy is unreachable produces no proxy answer at all.
+//
+// Honesty rules: a host without the layers proxy mode needs, or one whose
+// jail refuses to start, reports SKIPPED with the reason. A probe is
+// ENFORCED only when the witness ran in the jail and named both outcomes.
+func probeEgressProxy(feat jail.Features, selfExe string) probeResult {
+	if feat.BwrapPath == "" && feat.SeatbeltPath == "" {
+		return probeResult{outcome: skipped,
+			detail: "host has neither the Linux bubblewrap jail nor macOS Seatbelt"}
+	}
+	dir, err := probeDir()
+	if err != nil {
+		// No probe root is an environment that cannot host the probe, the
+		// same condition the run gate reports as NOT RUN. It is not a jail
+		// that failed to enforce.
+		return probeResult{outcome: skipped, detail: "no probe root: " + err.Error()}
+	}
+	defer os.RemoveAll(dir)
+
+	// A policy with no proxy cannot start a jail here either, so that is
+	// reported as an inconclusive environment rather than blamed on the
+	// proxy.
+	off := basePolicy(dir)
+	if _, _, err := runShell(feat, selfExe, off, "true"); err != nil {
+		return probeResult{outcome: skipped,
+			detail: "no jail can be started here: " + err.Error()}
+	}
+
+	// probe runs the witness under an allowlist naming only allow, with
+	// the helper binary itself as the payload and its --probe-egress role
+	// as the command, exactly as the socket probe runs --probe-socket.
+	// The denied case's allowlist names a host under the same reserved TLD
+	// that the witness does not ask for, so the denial is the allowlist's
+	// decision and not the dial guard's.
+	probe := func(allow string) (string, error) {
+		pol := basePolicy(dir)
+		pol.Network = policy.Network{
+			Mode: policy.NetworkProxy, Allow: []string{allow},
+		}
+		res, out, err := runEgressProbe(feat, selfExe, pol)
+		if err != nil {
+			// The helper refused the mode, or could not start the jail:
+			// the environment lacks a layer, which is not the proxy failing.
+			return "", err
+		}
+		// A witness that exited without naming a proxy answer proves
+		// nothing either way, so it is the environment, not the proxy.
+		if !strings.Contains(out, "proxy-") && !strings.Contains(out, "tunnel-open") {
+			return "", fmt.Errorf("witness inconclusive (exit %d, out %q)", res.Code, out)
+		}
+		return out, nil
+	}
+
+	deniedOut, err := probe("denied.invalid")
+	if err != nil {
+		return probeResult{outcome: skipped, detail: err.Error()}
+	}
+	if !strings.Contains(deniedOut, "proxy-refused") {
+		return probeResult{outcome: failed,
+			detail: fmt.Sprintf("a denied host was not refused by the proxy: %q", deniedOut)}
+	}
+
+	allowedOut, err := probe("allowed.invalid")
+	if err != nil {
+		return probeResult{outcome: skipped, detail: err.Error()}
+	}
+	if !strings.Contains(allowedOut, "proxy-dialed") &&
+		!strings.Contains(allowedOut, "tunnel-open") {
+		return probeResult{outcome: failed,
+			detail: fmt.Sprintf("an allowed host did not reach the host through the proxy: %q", allowedOut)}
+	}
+	return probeResult{outcome: enforced}
+}
+
+// runEgressProbe runs the --probe-egress witness in a jail under pol and
+// returns its stdout. It is runSocketProbe with the witness's own role.
+func runEgressProbe(
+	feat jail.Features,
+	selfExe string,
+	pol policy.Policy,
+) (jail.Result, string, error) {
+	var out strings.Builder
+	sink := func(stream string, data []byte, total uint64, trunc bool) {
+		if stream == "stdout" {
+			out.Write(data)
+		}
+	}
+	ex, err := jail.Start(jail.Request{
+		Argv:   []string{selfExe, "--probe-egress"},
 		Env:    defaultEnv,
 		Cwd:    "/",
 		Policy: pol,

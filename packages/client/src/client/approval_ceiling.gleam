@@ -17,7 +17,7 @@
 //// | --- | --- |
 //// | `writable_roots` | a writable root equal to, or under, a listed path |
 //// | `readable_roots` | a readable root equal to, or under, a listed path; a writable root admits reading as well |
-//// | `network` | `"any"` for unrestricted network, or a list of `host:port` entries, each of which a proxy grant's allowlist may use |
+//// | `network` | `"any"` for unrestricted network, or a list of host globs, each of which a proxy grant's allowlist may use |
 //// | `env` | an environment variable by name |
 //// | `limits` | a limit up to the listed maximum; a grant of `0` (unlimited) is never admitted |
 //// | `scratch` | `"tmpfs"`, or a scratch path equal to, or under, a listed path |
@@ -46,9 +46,9 @@
 ////    `admits_all` says whether that is all of them.
 
 import broker/policy.{type Grant, type LimitField}
+import client/host_glob
 import client/workspaces
 import gleam/dict.{type Dict}
-import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
@@ -62,7 +62,8 @@ pub type NetworkCeiling {
 
   /// Any proxy grant whose every allowlist entry is listed here.
   Hosts(
-    /// The `host:port` entries, as written in the table.
+    /// The host globs, normalized as the `[tools]` lists are: lowercase, with
+    /// a trailing `:443` from an older table removed.
     allow: List(String),
   )
 
@@ -192,8 +193,17 @@ fn admits_network(
     // is admitted only where any network is, like full.
     policy.NetworkLoopback, NoNetwork | policy.NetworkLoopback, Hosts(..) ->
       False
+
+    // A proxy grant is admitted when every host glob its allow list names
+    // is listed, compared in their normalized spellings. The deny list only
+    // removes reach, so it is not consulted.
     policy.NetworkProxy(allow:, ..), Hosts(allow: listed) ->
-      list.all(allow, list.contains(listed, _))
+      list.all(allow, fn(glob) {
+        case host_glob.normalize(glob) {
+          Ok(name) -> list.contains(listed, name)
+          Error(_) -> False
+        }
+      })
     policy.NetworkProxy(..), NoNetwork -> False
   }
 }
@@ -237,7 +247,7 @@ fn under(path: String, root: String) -> Bool {
 ///
 /// Every key is optional and a key that is absent admits nothing of its kind.
 /// The decoder refuses a key it does not know, a path that is not absolute or
-/// that holds a `..` segment, a network entry that is not `host:port`, a limit
+/// that holds a `..` segment, a network entry that is not a host glob, a limit
 /// that is not a positive integer or that names no limit, and a value of the
 /// wrong type, each with the key's full name.
 ///
@@ -348,8 +358,14 @@ fn strings_of(
   }
 }
 
-/// Decodes the network ceiling, either "any", absent, or an array of host:port strings.
-/// The entry is the allowlist text a proxy grant carries, so a ceiling can only admit what a grant can say.
+/// Decodes the network ceiling: `"any"`, absent, or an array of host globs.
+///
+/// The entry is the allowlist text a proxy grant carries, so a ceiling can
+/// only admit what a grant can say. A proxy grant names hosts without a
+/// port, because the helper's proxy connects to port 443 only. A table
+/// written before that rule may still end an entry with `:443`; that suffix
+/// is dropped and the host is read, so an existing ceiling keeps admitting
+/// the grants it did. Any other port is refused.
 fn network_of(
   fields: Dict(String, tom.Toml),
   place: String,
@@ -361,29 +377,26 @@ fn network_of(
     Error(Nil) -> Ok(NoNetwork)
     Ok(tom.String("any")) -> Ok(AnyNetwork)
     Ok(tom.String(_)) ->
-      Error(key <> " must be \"any\" or an array of host:port entries")
+      Error(key <> " must be \"any\" or an array of host globs")
     Ok(tom.Array(_)) -> {
       use entries <- result.try(strings_of(fields, place, "network"))
-      use Nil <- result.map(list.try_each(entries, host_port(_, key)))
-      Hosts(allow: entries)
+      use hosts <- result.try(list.try_map(entries, ceiling_host(_, key)))
+      Ok(Hosts(allow: hosts))
     }
-    Ok(_) -> Error(key <> " must be \"any\" or an array of host:port entries")
+    Ok(_) -> Error(key <> " must be \"any\" or an array of host globs")
   }
 }
 
-/// Validates that an entry string matches the host:port format with a valid port number.
-fn host_port(entry: String, key: String) -> Result(Nil, String) {
-  let words = key <> " entry " <> entry <> " is not host:port"
-
-  // Verify host:port shape and valid port range.
-  case string.split(entry, ":") {
-    [host, port] ->
-      case host != "", int.parse(port) {
-        True, Ok(number) if number >= 1 && number <= 65_535 -> Ok(Nil)
-        _, _ -> Error(words)
-      }
-    _ -> Error(words)
+/// Reads one network entry as the `[tools]` lists read a host glob.
+fn ceiling_host(entry: String, key: String) -> Result(String, String) {
+  // Only the proxy's own port is a legacy spelling of the bare host.
+  let host = case string.ends_with(entry, ":443") {
+    True -> string.drop_end(entry, 4)
+    False -> entry
   }
+
+  host_glob.normalize(host)
+  |> result.map_error(fn(reason) { key <> " " <> reason })
 }
 
 /// Decodes resource limit maxima from table or inline table format.

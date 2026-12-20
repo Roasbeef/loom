@@ -1562,7 +1562,8 @@ const usage =
   [--helper <path>]        loom-exec binary (default: beside this server, then PATH, then ./bin)
   [--config <loom.toml>]   model catalogue file (default: LOOM_* env vars)
   [--read-scope <scope>]   host (default) or workspace; protected paths remain masked
-  [--network <mode>]       full (default) or off for jailed tools
+  [--network <mode>]       off, proxy or full for jailed tools (default full;
+                           a flag's proxy keeps the host lists in the config file's [tools])
   [--codemode-seed <dir>]  code-mode build seed (default <workspace>/build/codemode-seed, then the bundled one)
   [--codemode-seams <s>]   code-mode seams: workspace, orchestration, both (default both)
   [--full-enforcement]     require every requested resource and lifecycle layer
@@ -1778,7 +1779,7 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
     memory:,
     tools: catalog.ToolsConfig(
       ..tools,
-      network: option.unwrap(flags.network, tools.network),
+      network: catalog.network_under_flag(flags.network, tools.network),
     ),
     advisor: advisor_settings(gateway, advisor_config),
     go_caches: case placement {
@@ -9314,8 +9315,11 @@ pub fn trial_settings(
     base_policy: evolution_trial_policy(base, private_trials, workspace),
     tools: catalog.ToolsConfig(..settings.tools, network: case base.network {
       policy.NetworkFull -> catalog.ToolNetworkFull
-      policy.NetworkOff | policy.NetworkLoopback | policy.NetworkProxy(_, _) ->
-        catalog.ToolNetworkOff
+      policy.NetworkOff | policy.NetworkLoopback -> catalog.ToolNetworkOff
+
+      // The trial inherits the base's host lists with its posture.
+      policy.NetworkProxy(allow:, deny:, ..) ->
+        catalog.ToolNetworkProxy(allow:, deny:)
     }),
     helper_pool_size: 2,
     session_id: "trial-" <> tag,

@@ -522,7 +522,11 @@ read_scope = "host"
 
 # network = "full" is the default, including when [tools] is absent.
 # network = "off" disables shell egress. Native search is always offline.
-# There is no host allowlist: the helper does not implement an egress proxy.
+# network = "proxy" routes shell egress through the helper's per-execution
+# proxy, to the hosts `allow` names and not the hosts `deny` names; with
+# neither list it admits nothing.
+#   allow = ["github.com", "*.githubusercontent.com"]
+#   deny = ["gist.github.com"]
 #
 # `env` names host environment variables passed into every jailed tool
 # shell. The NAMES live here; the values are read from the server's own

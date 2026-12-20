@@ -873,7 +873,7 @@ deadline. `HookResult` (`broker/framing.gleam:232`) carries the
 `CapOutcome` that answers it, correlated by the same frame id. Spec
 §1.4's frozen `kinds` list gained both names. They cross the *capability*
 socket and nothing else. A helper on the exec channel that sends one is
-marked dead as a protocol violation (`framing.HookCall` at `broker/exec.gleam:2021`), because the two channels are two protocols,
+marked dead as a protocol violation (`framing.HookCall` at `broker/exec.gleam:2044`), because the two channels are two protocols,
 and a peer that confuses them is a peer whose next frame cannot be
 trusted either.
 
@@ -964,8 +964,8 @@ the next wave, described under "Phases 3 to 5" below.
 
 `cap/net` exists and refuses everything, because the design's egress
 plan was a proxy sidecar that was never built.
-`policy.narrow_unenforceable` turns `NetworkProxy` into `NetworkOff` on
-every clearance, so a proxy-mode call fails closed. A sidecar is the
+The helper's egress proxy enforces `NetworkProxy` for a jailed process's
+own sockets; it never sees a credential. A sidecar is the
 general answer for a jailed process that opens sockets itself. **An
 extension does not need to open a socket. It needs a request made and the
 response handed back.**

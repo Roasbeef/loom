@@ -11,7 +11,6 @@ import core/ids
 import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option.{None, Some}
-import gleam/string
 import weft/actor
 
 fn op() -> ids.OpId {
@@ -436,13 +435,17 @@ pub fn relay_death_reclaims_slot_and_helper_test() {
   broker.stop(started)
 }
 
-// --- network proxy mode fails closed (phase 1) --------------------------
+// --- network proxy mode is dispatched as requested ---------------------
 
 fn proxy_network() -> policy.NetworkPolicy {
-  policy.NetworkProxy(allow: ["registry.npmjs.org"], proxy: "127.0.0.1:3128")
+  policy.NetworkProxy(
+    allow: ["registry.npmjs.org"],
+    deny: [],
+    proxy: "127.0.0.1:3128",
+  )
 }
 
-pub fn proxy_mode_refused_with_structured_denial_test() {
+pub fn proxy_mode_is_cleared_without_a_narrowing_test() {
   let #(started, _helper, _checkins) =
     broker_with(fake_helper.EchoNetwork, at: 1000)
   let asking =
@@ -450,48 +453,22 @@ pub fn proxy_mode_refused_with_structured_denial_test() {
       ..policy.workspace_default("/work"),
       network: proxy_network(),
     )
-  let refusing =
+  let spec =
     broker.CallSpec(..spec(op()), base_policy: asking, requirements: asking)
   let events = process.new_subject()
-  let assert Error(broker.PolicyRefused(denial)) =
-    broker.clear_call(started, refusing, events:, waiting: 2000)
-  // The denial names the unimplemented capability and carries the
-  // exact unenforceable grant.
-  assert string.contains(denial.reason, "phase 1")
-  assert denial.wanted == [policy.GrantNetwork(network: proxy_network())]
-  // Nothing was dispatched.
-  assert process.receive(events, 200) == Error(Nil)
-  broker.stop(started)
-}
-
-pub fn proxy_mode_proceeds_with_network_off_test() {
-  let #(started, _helper, _checkins) =
-    broker_with(fake_helper.EchoNetwork, at: 1000)
-  let asking =
-    policy.SandboxPolicy(
-      ..policy.workspace_default("/work"),
-      network: proxy_network(),
-    )
-  let proceeding =
-    broker.CallSpec(
-      ..spec(op()),
-      base_policy: asking,
-      requirements: asking,
-      response: broker.ProceedNarrowed,
-    )
-  let events = process.new_subject()
   let assert Ok(_handle) =
-    broker.clear_call(started, proceeding, events:, waiting: 2000)
-  // The execution's effective network is off — never the unrestricted
-  // egress a phase-1 proxy jail would silently have.
-  let assert Ok(broker.CallOutput(data: <<"off\n":utf8>>, ..)) =
+    broker.clear_call(started, spec, events:, waiting: 2000)
+
+  // The execution sees the proxy posture it asked for: nothing is
+  // downgraded to off, and no denial is raised for the mode itself.
+  let assert Ok(broker.CallOutput(data: <<"proxy\n":utf8>>, ..)) =
     process.receive(events, 1000)
   let assert Ok(broker.CallSettled(broker.CallExited(_))) =
     process.receive(events, 1000)
   broker.stop(started)
 }
 
-pub fn full_mode_unaffected_by_proxy_downgrade_test() {
+pub fn full_mode_is_cleared_unaffected_test() {
   let #(started, _helper, _checkins) =
     broker_with(fake_helper.EchoNetwork, at: 1000)
   let open =
@@ -511,7 +488,7 @@ pub fn full_mode_unaffected_by_proxy_downgrade_test() {
   broker.stop(started)
 }
 
-pub fn off_mode_unaffected_by_proxy_downgrade_test() {
+pub fn off_mode_is_cleared_unaffected_test() {
   let #(started, _helper, _checkins) =
     broker_with(fake_helper.EchoNetwork, at: 1000)
   let events = process.new_subject()

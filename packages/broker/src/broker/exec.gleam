@@ -1706,9 +1706,11 @@ pub const skip_prefix = "skip:"
 ///
 /// | policy                    | tag            |
 /// |---------------------------|----------------|
-/// | Linux network off/proxy   | `seccomp-net`  |
-/// | Linux network loopback    | `seccomp-net`  |
-/// | macOS network off/proxy   | `seatbelt-net` |
+/// | Linux network off        | `seccomp-net`  |
+/// | Linux network proxy      | `seccomp-net`, `network-proxy` |
+/// | Linux network loopback   | `seccomp-net`  |
+/// | macOS network off        | `seatbelt-net` |
+/// | macOS network proxy      | `seatbelt-net`, `network-proxy` |
 /// | Linux memory/pids > 0     | `cgroup-v2`    |
 /// | macOS memory > 0          | `rlimit-address-space` |
 /// | macOS pids > 0            | `rlimit-processes` |
@@ -1810,13 +1812,15 @@ fn network_layers_for(
   network: policy.NetworkPolicy,
   os_name: String,
 ) -> List(String) {
+  // A proxy jail is a network-off jail plus the proxy: direct sockets
+  // are blocked by the same layer that enforces off, and every allowed
+  // connection leaves through the proxy, which reports its own layer
+  // with the address and mode as detail. Both tags are demanded, so a
+  // report that blocked direct egress but never started the proxy is
+  // refused rather than read as a proxy jail with no way out.
   case network {
     policy.NetworkOff | policy.NetworkProxy(..) ->
-      case os_name {
-        "darwin" -> ["seatbelt-net"]
-        "linux" -> ["seccomp-net"]
-        _ -> []
-      }
+      list.append(direct_network_layer(os_name), proxy_layers(network))
 
     // Loopback is enforced by the same seccomp layer, with a different
     // program. On Darwin it is demanded through that Linux layer, which
@@ -1828,6 +1832,25 @@ fn network_layers_for(
         _ -> []
       }
     policy.NetworkFull -> []
+  }
+}
+
+/// The layer that blocks direct sockets for a network-off or proxy
+/// policy on one platform.
+fn direct_network_layer(os_name: String) -> List(String) {
+  case os_name {
+    "darwin" -> ["seatbelt-net"]
+    "linux" -> ["seccomp-net"]
+    _ -> []
+  }
+}
+
+/// The layers the per-execution egress proxy adds to a policy that
+/// routes egress through it, and none for any other mode.
+fn proxy_layers(network: policy.NetworkPolicy) -> List(String) {
+  case network {
+    policy.NetworkProxy(..) -> ["network-proxy"]
+    policy.NetworkOff | policy.NetworkLoopback | policy.NetworkFull -> []
   }
 }
 

@@ -3,6 +3,7 @@
 package jail_test
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -601,51 +602,145 @@ func TestNetworkOffSocketDenied(t *testing.T) {
 	}
 }
 
-// Phase 1 has no egress sidecar, so proxy mode must deny direct
-// sockets exactly like off — never unrestricted egress.
-func TestNetworkProxySocketDenied(t *testing.T) {
-	feat := jail.DetectFeatures()
-	if !feat.Seccomp {
-		t.Skip("kernel lacks seccomp filter support")
-	}
+// proxyPolicy is testPolicy with the proxy network mode, an allowlist and
+// the helper-chosen proxy address.
+func proxyPolicy(t *testing.T, allow ...string) policy.Policy {
 	pol := testPolicy(t)
-	pol.Network = policy.Network{
-		Mode:  policy.NetworkProxy,
-		Allow: []string{"registry.npmjs.org"},
-		Proxy: "127.0.0.1:3128",
-	}
-	c := newCollector()
-	ex := start(t, pol, []string{testbin.Helper(t), "--probe-socket"}, c.sink)
-	_ = ex.WriteStdin(nil, true)
-	res := ex.Wait()
-	if !strings.Contains(c.out(), "socket-denied") {
-		t.Fatalf("expected socket-denied under proxy mode, got %q (exit %d)", c.out(), res.Code)
+	pol.Network = policy.Network{Mode: policy.NetworkProxy, Allow: allow}
+	return pol
+}
+
+// needEgressJail skips where proxy mode cannot run: it needs bwrap's fresh
+// network namespace and the seccomp loopback program, and Start refuses it
+// otherwise.
+func needEgressJail(t *testing.T) {
+	t.Helper()
+	feat := jail.DetectFeatures()
+	if feat.BwrapPath == "" || !feat.Seccomp {
+		t.Skip("proxy mode needs bwrap's network namespace and the seccomp filter")
 	}
 }
 
-// A proxy-mode execution must say in its enforcement report that the
-// allowlist was not enforced; the skip entry is what lets the broker
-// refuse the result under a full-enforcement demand.
-func TestNetworkProxyReportsSkip(t *testing.T) {
-	pol := testPolicy(t)
-	pol.Network = policy.Network{
-		Mode:  policy.NetworkProxy,
-		Allow: []string{"registry.npmjs.org"},
-		Proxy: "127.0.0.1:3128",
+// A payload cannot reach a host listener under proxy mode, because the
+// proxy is the only way out and a direct connection would bypass the
+// allowlist. The loopback seccomp program admits AF_INET stream sockets for
+// the relay's sake, so merely creating one proves nothing; the claim is that
+// a connection cannot leave the jail's own network namespace. The test holds
+// a listener on the host's loopback and has the jailed payload dial it: the
+// dial must fail, and the payload must still be unable to bind a port of its
+// own that a host process could reach.
+func TestNetworkProxySocketDenied(t *testing.T) {
+	needEgressJail(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("no loopback listener on the host: %v", err)
 	}
+	defer listener.Close()
+	go func() {
+		for {
+			if c, err := listener.Accept(); err != nil {
+				return
+			} else {
+				c.Close()
+			}
+		}
+	}()
+
+	pol := proxyPolicy(t, "registry.npmjs.org")
+	c := newCollector()
+	ex := start(t, pol, []string{testbin.Helper(t), "--probe-connect", listener.Addr().String()}, c.sink)
+	_ = ex.WriteStdin(nil, true)
+	res := ex.Wait()
+	out := c.out()
+	if strings.Contains(out, "connected") {
+		t.Fatalf("the jailed payload reached a host listener under proxy mode: %q", out)
+	}
+	if !strings.Contains(out, "connect-failed") {
+		t.Fatalf("probe inconclusive under proxy mode (exit %d, out %q)", res.Code, out)
+	}
+
+	// The sockets the proxy does not need stay refused by the filter. A
+	// bind inside the jail is not host-reachable (the namespace is fresh,
+	// which the dial above proved), so the second claim is the one the
+	// filter can actually make: every socket family but the relay's two is
+	// EPERM, and a destination off the jail's own loopback is unreachable.
+	c = newCollector()
+	ex = start(t, pol, []string{testbin.Helper(t), "--probe-loopback", "battery"}, c.sink)
+	_ = ex.WriteStdin(nil, true)
+	res = ex.Wait()
+	got := parseProbe(c.out())
+	if len(got) == 0 {
+		t.Fatalf("the loopback probe produced nothing under proxy mode (exit %d, out %q)",
+			res.Code, c.out())
+	}
+	for _, key := range []string{"socket-inet6-stream", "socket-inet-dgram",
+		"socket-packet", "socket-netlink-audit"} {
+		if got[key] != "EPERM" {
+			t.Errorf("under proxy mode %s = %q, want EPERM", key, got[key])
+		}
+	}
+	if got["connect-private"] != "ENETUNREACH" {
+		t.Errorf("under proxy mode connect-private = %q, want ENETUNREACH", got["connect-private"])
+	}
+}
+
+// A proxy-mode execution reports the proxy layer as applied, with the port
+// and the relay mode, and no longer as skipped: the helper enforces the
+// allowlist, so there is nothing unenforced to report.
+func TestNetworkProxyReportsApplied(t *testing.T) {
+	needEgressJail(t)
+	pol := proxyPolicy(t, "registry.npmjs.org")
 	c := newCollector()
 	ex := start(t, pol, []string{"/bin/sh", "-c", "true"}, c.sink)
 	_ = ex.WriteStdin(nil, true)
 	res := ex.Wait()
-	want := "skip:" + jail.ProxyUnenforcedSkip
-	found := false
-	for _, e := range res.Enforcement {
-		if e == want {
-			found = true
+	joined := strings.Join(res.Enforcement, "|")
+	if !strings.Contains(joined, jail.EgressAppliedPrefix) ||
+		!strings.Contains(joined, ",mode="+jail.EgressModeUnixRelay) {
+		t.Fatalf("enforcement %v lacks the applied proxy entry", res.Enforcement)
+	}
+	if strings.Contains(joined, "skip:network-proxy") {
+		t.Fatalf("proxy mode is still reported as skipped: %v", res.Enforcement)
+	}
+	for _, want := range []string{"bwrap", "seccomp-net"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("enforcement %v lacks %s", res.Enforcement, want)
 		}
 	}
-	if !found {
-		t.Fatalf("enforcement %v missing %q", res.Enforcement, want)
+}
+
+// Inside a proxy jail the payload reaches the helper's proxy on its own
+// loopback, through the socket the relay carries out of the namespace. A
+// host the allowlist does not name is refused by the proxy, and one it does
+// name is dialled from the host: with nothing listening on the host's 443
+// the proxy answers 502, which is the proof of the matcher's decision and
+// the host-side dial, since a CONNECT that never reached the proxy could
+// produce no proxy answer at all.
+func TestNetworkProxyDecidesByTheAllowlist(t *testing.T) {
+	needEgressJail(t)
+	c := newCollector()
+	ex := start(t, proxyPolicy(t, "allowed.example"),
+		[]string{testbin.Helper(t), "--probe-egress"}, c.sink)
+	_ = ex.WriteStdin(nil, true)
+	res := ex.Wait()
+	if out := c.out(); !strings.Contains(out, "proxy-refused") {
+		t.Fatalf("a host outside the allowlist was not refused by the proxy: %q (exit %d)",
+			out, res.Code)
+	}
+
+	// The allowed case names the host the witness asks for: the probe sends
+	// CONNECT allowed.invalid:443, so an allowlist naming anything else is a
+	// denial rather than an allowance. `.invalid` never resolves, so the
+	// proxy's 502 is the evidence of the matcher's decision and the dial.
+	c = newCollector()
+	ex = start(t, proxyPolicy(t, "allowed.invalid"),
+		[]string{testbin.Helper(t), "--probe-egress"}, c.sink)
+	_ = ex.WriteStdin(nil, true)
+	res = ex.Wait()
+	out := c.out()
+	if !strings.Contains(out, "proxy-dialed") && !strings.Contains(out, "tunnel-open") {
+		t.Fatalf("an allowed host was neither dialled from the host nor tunnelled: %q (exit %d)",
+			out, res.Code)
 	}
 }
 

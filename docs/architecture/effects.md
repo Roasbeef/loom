@@ -239,15 +239,17 @@ command, the validation and how the two kinds of authority are kept apart.
 
 Network access has two routes. Jailed extensions and the extension
 installer get HTTPS requests made on their behalf by the broker. Shell
-tools get either no network or all of it, as the operator configures.
+tools get no network, a host allowlist enforced by the helper's proxy,
+or all of it, as the operator configures.
 
 ### Brokered requests for extensions
 
-The `Proxy` rung of the network lattice has never been enforceable.
-`policy.narrow_unenforceable` turns every `NetworkProxy` into
-`NetworkOff` and records a `NarrowedNetwork`. The egress proxy sidecar
-the design described was never built, and the jail's own layers refuse a
-socket either way.
+The helper enforces `NetworkProxy`: it blocks direct sockets the way
+`NetworkOff` does and routes allowed egress through a per-execution proxy
+holding the policy's `allow` and `deny` lists (`protocol-change/137`), and
+the broker refuses an execution whose report does not show both layers.
+`policy.narrow_unenforceable` still runs before dispatch and downgrades
+nothing. ADR-007, which predates it, does not build the proxy for sockets.
 
 ADR-007 does not build the sidecar either. The programs Loom needs to
 give the network to are a jailed extension serving `net.request` and
@@ -316,9 +318,11 @@ raised for both.
 ### The shell tools: the operator's `[tools]` table
 
 The `Full` rung of the lattice is the default for a session's shell. A
-`[tools]` table in `loom.toml` sets `network = "off" | "full"`, and an
-operator narrows the shell with `off` (or `loomd --network off`). The
-default is `full`, and so is the absence of the table. `full` puts
+`[tools]` table in `loom.toml` sets `network = "off" | "proxy" | "full"`,
+and an operator narrows the shell with `off` (or `loomd --network off`) or
+with `proxy` and its `allow` and `deny` host lists, described under "The
+shell tools" below. The default is `full`, and so is the absence of the
+table. `full` puts
 `NetworkFull` on the session base, and `bash` asks for whatever the base
 allows rather than stating a network of its own
 (`tool.asking_base_network`). The meet is why that indirection exists: a
@@ -438,13 +442,14 @@ Repository-local and worktree-local overrides still win, and cherry-picks
 retain their authors. Imported operator hooks use their original HOME and
 global configuration.
 
-There is deliberately no host allowlist. A host-level
-`allow = ["github.com"]` needs the egress proxy this phase does not
-build, and a config key that accepted hosts would promise filtering that
-nothing enforces. That is the same reason `NetworkProxy` is a wire
-variant nothing here can select. So the operator gets the two choices the
-enforcement layers can actually honor: no egress, or all of it, per
-catalogue, set by the person who stood the server up.
+A host allowlist is `[tools] allow` and `[tools] deny` with
+`network = "proxy"`. The helper enforces it per execution: direct sockets
+are blocked and every allowed connection leaves through the proxy it
+starts, which reports its own layer so the broker can tell an enforced
+allowlist from a jail with no way out. Before the helper could do that,
+a config key accepting hosts would have promised filtering nothing
+enforced, so the operator had only no egress or all of it. The three
+postures are set per catalogue by the person who stood the server up.
 
 ## The wire
 
