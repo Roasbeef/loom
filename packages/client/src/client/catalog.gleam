@@ -2201,6 +2201,8 @@ fn profile_sandbox(
         [
           "read_scope",
           "network",
+          "allow",
+          "deny",
           "disabled",
           "mounts",
         ],
@@ -2228,16 +2230,36 @@ fn profile_scope(
 }
 
 /// The profile's `network`, absent when the key is. The vocabulary is the
-/// `[tools]` table's two words: `proxy` is not among them on this branch, which
-/// ships no egress proxy, so a profile that accepted the word would promise host
-/// filtering nothing enforces.
+/// `[tools]` table's, proxy included, and so are its host lists: `allow` and
+/// `deny` are read beside `network = "proxy"` from the same table, so a
+/// profile may name a narrower egress than the file's instead of only a
+/// posture. An `allow` or `deny` naming hosts beside `full` or `off` is
+/// refused, as it is in `[tools]`.
 fn profile_network(
   place: String,
   fields: Dict(String, tom.Toml),
 ) -> Result(Option(ToolNetwork), String) {
+  // Absent means the profile names no posture, and no host list either.
   case optional_string(fields, place, "network") {
-    Ok(Ok(word)) -> parse_tool_network(word) |> result.map(Some)
-    Ok(Error(Nil)) -> Ok(None)
+    Ok(Ok(word)) -> {
+      use posture <- result.try(parse_tool_network(word))
+      network_lists(fields, place, posture) |> result.map(Some)
+    }
+    Ok(Error(Nil)) -> {
+      // A host list with no posture beside it is the same mistake `[tools]`
+      // refuses: nothing would read it. What a list is waiting for is a
+      // posture, so its refusal names the key and the word it needs.
+      let stray = case
+        list.find(["allow", "deny"], fn(key) { dict.has_key(fields, key) })
+      {
+        Error(Nil) -> Ok(None)
+        Ok(key) ->
+          Error(place <> "." <> key <> " is only read with network = \"proxy\"")
+      }
+
+      use _ <- result.try(stray)
+      Ok(None)
+    }
     Error(reason) -> Error(reason)
   }
 }
@@ -3171,11 +3193,24 @@ fn tool_network_lists(
   fields: Dict(String, tom.Toml),
   posture: ToolNetwork,
 ) -> Result(ToolNetwork, String) {
+  network_lists(fields, "tools", posture)
+}
+
+/// The host lists a `network` posture carries, read from the table at
+/// `place` (`"tools"` for the shell's egress, a profile's `sandbox` table
+/// for a profile's). `allow` and `deny` are read only beside
+/// `network = "proxy"`; under any other posture they are refused, because a
+/// table naming hosts beside `full` or `off` says something nothing reads.
+fn network_lists(
+  fields: Dict(String, tom.Toml),
+  place: String,
+  posture: ToolNetwork,
+) -> Result(ToolNetwork, String) {
   // The proxy posture takes the lists; any other posture refuses them.
   case posture {
     ToolNetworkProxy(..) -> {
-      use allow <- result.try(host_globs(fields, "allow"))
-      use deny <- result.try(host_globs(fields, "deny"))
+      use allow <- result.try(host_globs(fields, place, "allow"))
+      use deny <- result.try(host_globs(fields, place, "deny"))
       Ok(ToolNetworkProxy(allow:, deny:))
     }
 
@@ -3183,17 +3218,20 @@ fn tool_network_lists(
       case list.find(["allow", "deny"], fn(key) { dict.has_key(fields, key) }) {
         Error(Nil) -> Ok(posture)
         Ok(key) ->
-          Error("tools." <> key <> " is only read with network = \"proxy\"")
+          Error(place <> "." <> key <> " is only read with network = \"proxy\"")
       }
   }
 }
 
-/// Reads one host list of the `[tools]` table, empty when the key is absent.
+/// Reads one host list (`allow` or `deny`) of the table at `place`, empty
+/// when the key is absent. `place` is `"tools"` for the shell's egress and a
+/// profile's `sandbox` table for a profile's.
 fn host_globs(
   fields: Dict(String, tom.Toml),
+  place: String,
   key: String,
 ) -> Result(List(String), String) {
-  let place = "tools." <> key
+  let place = place <> "." <> key
 
   // An absent key is an empty list; any other shape is refused.
   use items <- result.try(case dict.get(fields, key) {

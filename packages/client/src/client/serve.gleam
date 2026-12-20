@@ -1973,9 +1973,17 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
           Some(_) -> None
           None -> sandbox.read_scope
         },
-        network: case flags.network {
-          Some(_) -> None
-          None -> sandbox.network
+        // A `--network` flag still outranks the profile, and a plain word
+        // (`off`, `full`) drops the profile's key whole. A `proxy` flag
+        // names a posture and no hosts, so over a profile that already
+        // named a proxy it keeps the profile's lists, through the same
+        // helper the file-level value goes through.
+        network: case flags.network, sandbox.network {
+          Some(catalog.ToolNetworkProxy(allow: [], deny: [])),
+            Some(catalog.ToolNetworkProxy(..) as network)
+          -> Some(catalog.network_under_flag(flags.network, network))
+          Some(_), _ -> None
+          None, _ -> sandbox.network
         },
       )
     }),

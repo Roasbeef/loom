@@ -2713,7 +2713,7 @@ pub fn a_profile_sandbox_refuses_what_it_cannot_read_test() {
       "[profiles.narrow.sandbox]\nread = \"host\"\n",
     ))
     == Error(
-      "unknown key `read` in profiles.narrow.sandbox (allowed: read_scope, network, disabled, mounts)",
+      "unknown key `read` in profiles.narrow.sandbox (allowed: read_scope, network, allow, deny, disabled, mounts)",
     )
   assert catalog.parse(with_profile("mounts = []\n"))
     == Error(
@@ -2731,10 +2731,14 @@ pub fn a_profile_sandbox_refuses_what_it_cannot_read_test() {
       "[profiles.narrow.sandbox]\nread_scope = true\n",
     ))
     == Error("profiles.narrow.sandbox.read_scope must be a string")
+  // A proxy profile takes its host lists from beside `network`, as the
+  // `[tools]` table does; a list named beside any other posture is refused.
   assert catalog.parse(with_profile(
-      "[profiles.narrow.sandbox]\nnetwork = \"proxy\"\n",
+      "[profiles.narrow.sandbox]\nnetwork = \"full\"\nallow = [\"example.com\"]\n",
     ))
-    == Error("tools.network must be \"off\" or \"full\", got \"proxy\"")
+    == Error(
+      "profiles.narrow.sandbox.allow is only read with network = \"proxy\"",
+    )
   assert catalog.parse(with_profile(
       "[profiles.narrow.sandbox]\ndisabled = \"ask\"\n",
     ))
@@ -2749,6 +2753,21 @@ pub fn a_profile_sandbox_refuses_what_it_cannot_read_test() {
   // A path mounted twice has two answers to whether it may be written.
   assert catalog.parse(with_profile(mounted_twice))
     == Error("profiles.narrow.sandbox.mounts names /srv/data more than once")
+}
+
+pub fn a_profile_proxy_network_carries_its_host_lists_test() {
+  let assert Ok(parsed) =
+    catalog.parse(with_profile(
+      "[profiles.narrow.sandbox]\nnetwork = \"proxy\"\nallow = [\"*.github.com\"]\ndeny = [\"gist.github.com\"]\n",
+    ))
+  let assert Ok(profile) = catalog.chosen(parsed, "narrow")
+  let assert Some(sandbox) = profile.sandbox
+  assert sandbox.network
+    == Some(
+      catalog.ToolNetworkProxy(allow: ["*.github.com"], deny: [
+        "gist.github.com",
+      ]),
+    )
 }
 
 pub fn a_profile_tools_ceiling_is_a_list_of_names_test() {

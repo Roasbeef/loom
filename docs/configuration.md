@@ -266,13 +266,17 @@ widened; an edit to this table reopens it on the new values.
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
 | `read_scope` | string | the `[workspace]` value (`host`) | `host`, `workspace` | Replaces `[workspace] read_scope` for a session on this profile. |
-| `network` | string | the `[tools]` value (`full`) | `off`, `full` | Replaces `[tools] network`. `proxy` is refused, as it is there. |
+| `network` | string | the `[tools]` value (`full`) | `off`, `proxy`, `full` | Replaces `[tools] network`. `proxy`, with its host lists below, lets a profile name a narrower egress than the file's; with neither list it admits nothing, exactly as in `[tools]`. |
+| `allow` | array of strings | none | host globs, only with `network = "proxy"` | Hosts the session's proxy-postured shells may reach, in the `[tools] allow` vocabulary. Refused beside `off` or `full`. |
+| `deny` | array of strings | none | host globs, only with `network = "proxy"` | Hosts they may not reach, carved out of `allow`, as in `[tools] deny`. |
 | `disabled` | array of strings | none | non-empty tool names, no duplicates | Built-in tools deactivated for a session on this profile, in addition to `LOOM_DISABLE_TOOLS` and `[tools] disabled`. |
 | `mounts` | array of tables | none | `{ path = "/abs", access = "ro" or "rw" }` | Host regions bound into the session's jails, in addition to `[workspace] mounts`. A path that table also names, or that appears twice here, refuses the session at open. |
 
 A daemon flag outranks the profile for the two values that have one:
 `--read-scope` and `--network` replace the profile's key, as they replace the
-file's. The preset is applied where a session is composed on this machine. A
+file's. A `proxy` flag names a posture and no hosts, so over a profile that
+already named a proxy it keeps that profile's `allow` and `deny` lists; a
+plain `off` or `full` flag drops the profile's `network` whole. The preset is applied where a session is composed on this machine. A
 session placed on a registered executor is composed there from the file's
 tables, so a profile's `read_scope`, `network`, `disabled` and `mounts` do not
 reach it yet; its two ceilings below do, because they are held by the session's
