@@ -263,6 +263,46 @@ pub fn ensure_strand_seeds_once_test() {
   assert second_seq == first_seq
 }
 
+// Clamping at open narrows a strand's stored tools to the ceiling and leaves
+// the strand the advisor alone uses alone: its one tool is withheld from every
+// other strand and is kept whatever the ceiling says.
+pub fn clamp_strand_tools_narrows_stored_lists_and_keeps_the_advisor_test() {
+  let assert Ok(sess) = session.open_memory(clock.fixed(at: 1000))
+  let with_tools = fn(names) {
+    StrandConfiguration(..configuration(), active_tool_names: names)
+  }
+  let assert Ok(Nil) =
+    session.ensure_strand(sess, "main", with_tools(["bash", "fs_read"]))
+  let assert Ok(Nil) =
+    session.ensure_strand(sess, "advisor", with_tools(["advise"]))
+  let assert Ok(Nil) =
+    session.ensure_strand(sess, "settled", with_tools(["fs_read"]))
+
+  let assert Ok([name]) =
+    session.clamp_strand_tools(sess, ["fs_read"], "advise")
+  assert name == "main"
+
+  // The narrowed list is the ceiling's part of the old one, sorted.
+  let assert Ok(Some(session.Cell(value: main, ..))) =
+    session.strand_configuration(sess, "main")
+  assert main.active_tool_names == ["fs_read"]
+  assert main.model == configuration().model
+  assert main.thinking_level == ThinkingOff
+
+  // A strand already inside the ceiling is not named and not rewritten.
+  let assert Ok(Some(session.Cell(seq: before, ..))) =
+    session.strand_configuration(sess, "settled")
+  let assert Ok([]) = session.clamp_strand_tools(sess, ["fs_read"], "advise")
+  let assert Ok(Some(session.Cell(seq: after, ..))) =
+    session.strand_configuration(sess, "settled")
+  assert before == after
+
+  // The advisor keeps the tool only it holds.
+  let assert Ok(Some(session.Cell(value: advisor, ..))) =
+    session.strand_configuration(sess, "advisor")
+  assert advisor.active_tool_names == ["advise"]
+}
+
 pub fn project_context_reads_the_branch_test() {
   let assert Ok(sess) = session.open_memory(clock.fixed(at: 1000))
   let attributed =

@@ -213,6 +213,9 @@ when it is created (`loom --model-profile <name>`, or the new-session form on th
 web) and keeps it when resumed. Every profile is validated when the file is read,
 so a typo in a profile nobody has selected still refuses the file.
 
+A profile is also the unit for starting a session narrow and widening it on
+purpose: it may carry a [`sandbox`](#profilesnamesandbox) preset, the `tools`
+the session may hold and an [`approval_ceiling`](#profilesnameapproval_ceiling).
 `default` is reserved: it is the word `/profile default` uses for the `[roles]`
 table, so a `[profiles.default]` table is refused.
 
@@ -230,6 +233,9 @@ session owner may switch
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
 | `roles` | table | required | see below | The roles this profile replaces. It must name at least one. |
+| `sandbox` | table | none (the file's own values) | a [`[profiles.<name>.sandbox]`](#profilesnamesandbox) table | The sandbox a session on this profile starts in. Each key present replaces the file-level value of the same name; each key absent inherits it. It reaches the sessions composed on this machine. |
+| `tools` | array of strings | none (no ceiling) | tool names, no duplicates | The most tools a session on this profile may hold active. It starts with exactly these tools, every later open narrows the strands the session already holds to them, and an `active_tools` change may not name a tool outside the list. A name this host does not offer refuses the session at open, naming the tool. |
+| `approval_ceiling` | table | none (no ceiling) | a table with the keys of [`[profiles.<name>.approval_ceiling]`](#profilesnameapproval_ceiling) | What an operator may approve when a call on this session is refused. With no table every approval of a shown request is decided as it always was. |
 
 ## `[profiles.<name>.roles]`
 
@@ -246,6 +252,76 @@ names replaces the default chain whole. A role it omits keeps the default chain.
 | `vision` | array of strings | the `[roles]` chain | model names, each reading images | Replacement chain for `vision`. |
 | `advisor` | array of strings | the `[roles]` chain | model names | Replacement chain for `advisor`. |
 | `router` | array of strings | the `[roles]` chain | model names | Replacement chain for `router`. |
+
+## `[profiles.<name>.sandbox]`
+
+Optional, inside a `[profiles.<name>]` table. A profile is also how an operator
+starts a session narrow and widens it one key at a time: the session is created
+with the profile, and each key here replaces the file-level value of the same
+name for that session. A key that is absent inherits the file's value, so a
+profile may change the network and leave reads and mounts alone. A `/profile`
+switch restarts the session, so switching to a wider profile is how a session is
+widened; an edit to this table reopens it on the new values.
+
+| Key | Type | Required, default | Allowed values | Meaning |
+| --- | --- | --- | --- | --- |
+| `read_scope` | string | the `[workspace]` value (`host`) | `host`, `workspace` | Replaces `[workspace] read_scope` for a session on this profile. |
+| `network` | string | the `[tools]` value (`full`) | `off`, `proxy`, `full` | Replaces `[tools] network`. `proxy`, with its host lists below, lets a profile name a narrower egress than the file's; with neither list it admits nothing, exactly as in `[tools]`. |
+| `allow` | array of strings | none | host globs, only with `network = "proxy"` | Hosts the session's proxy-postured shells may reach, in the `[tools] allow` vocabulary. Refused beside `off` or `full`. |
+| `deny` | array of strings | none | host globs, only with `network = "proxy"` | Hosts they may not reach, carved out of `allow`, as in `[tools] deny`. |
+| `disabled` | array of strings | none | non-empty tool names, no duplicates | Built-in tools deactivated for a session on this profile, in addition to `LOOM_DISABLE_TOOLS` and `[tools] disabled`. |
+| `mounts` | array of tables | none | `{ path = "/abs", access = "ro" or "rw" }` | Host regions bound into the session's jails, in addition to `[workspace] mounts`. A path that table also names, or that appears twice here, refuses the session at open. |
+
+A daemon flag outranks the profile for the two values that have one:
+`--read-scope` and `--network` replace the profile's key, as they replace the
+file's. A `proxy` flag names a posture and no hosts, so over a profile that
+already named a proxy it keeps that profile's `allow` and `deny` lists; a
+plain `off` or `full` flag drops the profile's `network` whole. The preset is applied where a session is composed on this machine. A
+session placed on a registered executor is composed there from the file's
+tables, so a profile's `read_scope`, `network`, `disabled` and `mounts` do not
+reach it yet; its two ceilings below do, because they are held by the session's
+gateway here. A project's router and workers take their sandbox from the
+project's mandate, and a profile chosen for them changes their models alone.
+
+## `[profiles.<name>.approval_ceiling]`
+
+Optional, inside a `[profiles.<name>]` table, with the keys of
+[`[spawners.<name>.approval_ceiling]`](#spawnersnameapproval_ceiling) and the
+same decoder. It bounds what an operator attached to a session on this profile
+may approve when a call is refused.
+
+Without the table, a refused call is shown to the operator and any approval of
+it is committed, as it always was. With it, the request is still shown and may
+be approved or denied. A grant whose path is a symlink, or is not its own
+canonical path on the machine, is never inside the ceiling, whatever its text.
+An approval naming a grant outside the ceiling is refused with `bad_request` and
+a message that names the profile, and the record stays pending; an approval
+inside it is committed and honoured for the call or for the session, as the
+operator chose. Denying is never bounded.
+
+The record sent on the wire carries the part of the request the ceiling admits,
+`admitted`, as a child's record carries the spawner's part. A page deciding a
+request filed from another orchestrator reads that field and offers only the
+admitted grants. The terminal and the web view draw a local request from the
+stored record and do not read it: they offer what the card asked for, a local
+approval sends that, and the gateway refuses anything outside the ceiling. A
+decision from a spawner's operator, or from the page that started a relayed
+session, is held to this ceiling as well as to the spawner's own: a grant has to
+be inside both.
+
+The ceiling is read at every open and bounds every approval decided after that. A
+session approval remembered under a wider table is not withdrawn when the table is
+narrowed; a spawner's ceiling does withdraw those (`withdraw_outside_the_ceiling`),
+and the profile's does not yet.
+
+| Key | Type | Required, default | Allowed values | Meaning |
+| --- | --- | --- | --- | --- |
+| `writable_roots` | array of strings | none | absolute paths with no `..` or `.` segment | A writable root may be granted if it is one of these paths or under one. |
+| `readable_roots` | array of strings | none | absolute paths with no `..` or `.` segment | A readable root may be granted under one of these paths, or under a writable one. |
+| `network` | string or array of strings | none | `"any"`, or `host:port` entries | `"any"` admits unrestricted network. A list admits a proxy grant whose every entry is in it. |
+| `env` | array of strings | none | environment variable names | These variables may be added to the allowlist. |
+| `limits` | table | none | any of `cpu_s`, `wall_s`, `mem_bytes`, `pids`, `fsize_bytes`, `output_bytes`, each a positive integer | A limit may be raised up to the value listed. Unlimited (`0`) is never admitted. |
+| `scratch` | array of strings | none | `"tmpfs"`, or absolute paths | The scratch choices that may be granted. |
 
 ### Choosing a model for one session
 
@@ -425,6 +501,7 @@ fixed key list.
 | `set` | table | none | variable name to string | Literal variables set in every jailed tool shell. |
 | `path` | array of strings | none | absolute directories, no duplicates | Appended to the shell's `PATH` after the server's own entries, which stay in front. |
 | `lsp_tools` | string | `off` | `off`, `on` | `on` registers five top-level language-server tools for a host whose agents call tools directly rather than through code mode: `lsp_definition`, `lsp_references`, `lsp_hover`, `lsp_symbols` (a file's outline) and `lsp_diagnostics`. Each takes `symbol`, optionally narrowed by `path` and the 1-based `line` `fs_read` prints, except `lsp_symbols` (`path`) and `lsp_diagnostics` (optional `path`). They ask the session's one language-server door, so they exist only with a configured `[lsp.<name>]` server, and a file no server owns answers "language server unavailable". Their answers are bounded and say when they cut. `off` leaves the tool array unchanged. See [lsp](architecture/lsp.md#the-opt-in-query-tools). |
+| `disabled` | array of strings | none | non-empty tool names, no duplicates, no whitespace | Built-in tools this file deactivates for every session that loads it, so an extension may register a tool of the same name. The names add to those in `LOOM_DISABLE_TOOLS`, which is read first. Naming a tool this host does not build is not an error. A profile may add more with [`[profiles.<name>.sandbox] disabled`](#profilesnamesandbox). It is not a capability control: dropping `fs_edit` removes the tool, and `code_mode` programs still edit files through `cap/fs`. |
 
 ## `[secrets]`
 

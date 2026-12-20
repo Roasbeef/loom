@@ -26,8 +26,10 @@
 //// use most, and every other setter has the same one-field shape, roughly in
 //// the order of how many call sites set them when the module was written.
 
+import gleam/option.{None}
 import session_view/generation_rate
-import session_view/model.{type Shared, Shared} as _
+import session_view/model.{type Shared, Shared, Unasked}
+import session_view/worktree_view
 
 /// Replaces `Shared.notice`; the record documents the field.
 ///
@@ -560,6 +562,37 @@ pub fn remembered(
   Shared(..shared, remembered:)
 }
 
+/// Replaces `Shared.remembered_listed`, the board the last typed listing
+/// printed; the record documents the field.
+///
+/// ## Examples
+///
+/// ```gleam
+/// shared_set.remembered_listed(model.shared, Some(board))
+/// ```
+@internal
+pub fn remembered_listed(
+  shared: Shared(a, b, c, d),
+  remembered_listed,
+) -> Shared(a, b, c, d) {
+  Shared(..shared, remembered_listed:)
+}
+
+/// Replaces `Shared.remembered_ask`; the record documents the field.
+///
+/// ## Examples
+///
+/// ```gleam
+/// shared_set.remembered_ask(model.shared, session_model.Listing)
+/// ```
+@internal
+pub fn remembered_ask(
+  shared: Shared(a, b, c, d),
+  remembered_ask,
+) -> Shared(a, b, c, d) {
+  Shared(..shared, remembered_ask:)
+}
+
 /// Replaces `Shared.remembered_refresh`; the record documents the field.
 ///
 /// ## Examples
@@ -573,6 +606,25 @@ pub fn remembered_refresh(
   remembered_refresh,
 ) -> Shared(a, b, c, d) {
   Shared(..shared, remembered_refresh:)
+}
+
+/// Clears everything the session remembered listed: both boards, the
+/// pending refresh and the outstanding ask. Called when the host leaves a
+/// session or adopts another, because another session's rows are not rows the
+/// operator saw and its pending read cannot answer a question typed here.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let shared = shared_set.remembered_reset(model.shared)
+/// ```
+@internal
+pub fn remembered_reset(shared: Shared(a, b, c, d)) -> Shared(a, b, c, d) {
+  shared
+  |> remembered(None)
+  |> remembered_listed(None)
+  |> remembered_refresh(worktree_view.Settled)
+  |> remembered_ask(Unasked)
 }
 
 /// Replaces `Shared.proposals`; the record documents the field.

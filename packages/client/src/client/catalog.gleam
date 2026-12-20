@@ -30,7 +30,11 @@
 //// 4. `parse_profiles` reads the optional `[profiles.<name>.roles]` tables. Each
 ////    is checked with the same `parse_role_table` as `[roles]`, then laid over
 ////    the default role set by `override_roles`, so a profile in the result is a
-////    complete role set.
+////    complete role set. A profile may also carry a sandbox preset
+////    (`profile_sandbox`), a tool ceiling (`profile_tools`) and an approval
+////    ceiling (`profile_ceiling`), each replacing or bounding the file-level
+////    value for a session on that profile; `chosen` finds the profile again
+////    where a session is composed.
 //// 5. `parse_mcp_servers` reads the optional server tables, and
 ////    `mcp_server_name` holds each key to the import grammar.
 //// 6. `parse_tools`, `parse_workspace` and `parse_advisor` keep standalone
@@ -169,6 +173,7 @@
 //// the bearer key this format already carries.
 
 import broker/policy.{type MountAccess, MountReadOnly, MountReadWrite}
+import client/approval_ceiling
 import client/daemon/limits as daemon_limits
 import client/directory/settings as directory_settings
 import client/distribution
@@ -455,6 +460,11 @@ pub type ToolsConfig {
     /// sits here because this is the table that decides which tools a
     /// session's operator wants.
     lsp_tools: LspTools,
+    /// Built-in tools this file deactivates for the sessions that load it, in
+    /// file order, each named once. They add to the names `LOOM_DISABLE_TOOLS`
+    /// lists; see `client/serve` for the union. A name this host does not
+    /// build is not an error, the same as in the environment variable.
+    disabled: List(String),
   )
 }
 
@@ -462,6 +472,15 @@ pub type ToolsConfig {
 /// roles a `[profiles.<name>.roles]` table names replaced, whole entry for whole
 /// entry. A profile in a parsed `Catalog` is already complete, so choosing one
 /// is a replacement of `Catalog.roles` and needs no merge at the point of use.
+///
+/// A profile is also the unit an operator starts a session narrow under and
+/// widens deliberately. Beside its roles it may carry a sandbox preset
+/// (`ProfileSandbox`), the most tools the session may hold (`tools`) and the
+/// grants an approval may carry (`approval_ceiling`). Each is optional, and an
+/// absent one leaves the session on the file-level table, exactly as a session
+/// with no profile runs. `client/serve` applies them where the session is
+/// composed, on every open, so a profile switch widens or narrows the session
+/// the next time it is built.
 ///
 /// ## Examples
 ///
@@ -476,6 +495,47 @@ pub type Profile {
     /// The complete role table this profile routes, in the same canonical
     /// order and with the same invariants as `Catalog.roles`.
     roles: List(#(model.Role, List(String))),
+    /// The `[profiles.<name>.sandbox]` table, or `None` when the profile has
+    /// none. A key it holds replaces the file-level value of the same name for a
+    /// session on this profile.
+    sandbox: Option(ProfileSandbox),
+    /// The `[profiles.<name>] tools` array: the most tools a session on this
+    /// profile may hold active, or `None` for no ceiling. The session starts
+    /// with exactly these tools active, and an operator's `active_tools` change
+    /// may only narrow the set.
+    tools: Option(List(String)),
+    /// The `[profiles.<name>.approval_ceiling]` table, or `None` when the
+    /// profile has none. An approval of a refused call may then carry only the
+    /// grants it admits.
+    approval_ceiling: Option(approval_ceiling.Ceiling),
+  )
+}
+
+/// The sandbox a profile starts its sessions in, from a
+/// `[profiles.<name>.sandbox]` table. Every key is optional: one that is present
+/// replaces the file-level value of the same name, and one that is absent
+/// inherits it. A profile may therefore widen one thing and leave the rest
+/// alone, which is what lets an operator start a session narrow and widen it
+/// one key at a time.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // catalog.ProfileSandbox(read_scope: Some(catalog.WorkspaceReads), ..)
+/// ```
+///
+pub type ProfileSandbox {
+  ProfileSandbox(
+    /// The readable filesystem scope, replacing `[workspace] read_scope`.
+    read_scope: Option(ReadScope),
+    /// Whether jailed tool shells reach the network, replacing `[tools] network`.
+    network: Option(ToolNetwork),
+    /// Built-in tools deactivated for the session, added to the deactivations
+    /// the file and the environment already name.
+    disabled: List(String),
+    /// Host regions bound into the session's jails, added to the mounts
+    /// `[workspace] mounts` names.
+    mounts: List(WorkspaceMount),
   )
 }
 
@@ -2059,7 +2119,21 @@ fn parse_profile(
     _ -> Error(place <> " must be a table")
   })
 
-  use Nil <- result.try(known_keys(dict.keys(fields), ["roles"], place))
+  use Nil <- result.try(known_keys(
+    dict.keys(fields),
+    ["roles", "sandbox", "tools", "approval_ceiling"],
+    place,
+  ))
+
+  use sandbox <- result.try(profile_sandbox(place, fields))
+  use ceiling <- result.try(profile_ceiling(place, fields))
+  use tools <- result.try(profile_tools(place, fields))
+
+  // A tool the profile both holds and deactivates is a contradiction the
+  // session could not open cleanly: the ceiling seeds the strand with a tool
+  // the sandbox then refuses. The file is a trust decision, so it is refused
+  // here, naming both keys and the tool.
+  use Nil <- result.try(disjoint_tools(place, tools, sandbox))
 
   // Parse role assignments declared under the profile's roles table.
   use entries <- result.try(case dict.get(fields, "roles") {
@@ -2080,7 +2154,297 @@ fn parse_profile(
     entries,
     models,
   ))
-  Ok(Profile(name:, roles: override_roles(defaults, replaced)))
+  Ok(Profile(
+    name:,
+    roles: override_roles(defaults, replaced),
+    sandbox:,
+    tools:,
+    approval_ceiling: ceiling,
+  ))
+}
+
+/// The profile's optional `[profiles.<name>.sandbox]` table, or `None` when the
+/// profile has no `sandbox` key. `read_scope` and `network` reuse the two-word
+/// decoders the file-level tables use, so a profile cannot spell a scope or a
+/// network posture the rest of the file could not; `mounts` reuses the
+/// `[workspace] mounts` entry decoder, and a path named there and in
+/// `[workspace] mounts` is refused at session open, where both lists are in
+/// hand (`client/serve`). The profile's own `mounts` may not repeat a path.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // catalog.profile_sandbox("profiles.narrow", dict.new())
+/// // -> Ok(option.None)
+/// ```
+fn profile_sandbox(
+  profile: String,
+  fields: Dict(String, tom.Toml),
+) -> Result(Option(ProfileSandbox), String) {
+  let place = profile <> ".sandbox"
+
+  // An absent key is the ordinary profile: nothing of the file is replaced.
+  use table <- result.try(case dict.get(fields, "sandbox") {
+    Error(Nil) -> Ok(None)
+    Ok(tom.Table(fields)) | Ok(tom.InlineTable(fields)) -> Ok(Some(fields))
+    Ok(_) -> Error(place <> " must be a table")
+  })
+
+  // An absent table inherits the file's values; a present one is decoded.
+  case table {
+    None -> Ok(None)
+    Some(fields) -> {
+      // Every key the sandbox accepts is listed here, and the configuration
+      // reference is checked against this list.
+      use Nil <- result.try(known_keys(
+        dict.keys(fields),
+        [
+          "read_scope",
+          "network",
+          "allow",
+          "deny",
+          "disabled",
+          "mounts",
+        ],
+        place,
+      ))
+      use read_scope <- result.try(profile_scope(place, fields))
+      use network <- result.try(profile_network(place, fields))
+      use disabled <- result.try(disabled_names(place, fields))
+      use mounts <- result.try(profile_mounts(place, fields))
+      Ok(Some(ProfileSandbox(read_scope:, network:, disabled:, mounts:)))
+    }
+  }
+}
+
+/// The profile's `read_scope`, absent when the key is.
+fn profile_scope(
+  place: String,
+  fields: Dict(String, tom.Toml),
+) -> Result(Option(ReadScope), String) {
+  case optional_string(fields, place, "read_scope") {
+    Ok(Ok(word)) -> parse_read_scope(word) |> result.map(Some)
+    Ok(Error(Nil)) -> Ok(None)
+    Error(reason) -> Error(reason)
+  }
+}
+
+/// The profile's `network`, absent when the key is. The vocabulary is the
+/// `[tools]` table's, proxy included, and so are its host lists: `allow` and
+/// `deny` are read beside `network = "proxy"` from the same table, so a
+/// profile may name a narrower egress than the file's instead of only a
+/// posture. An `allow` or `deny` naming hosts beside `full` or `off` is
+/// refused, as it is in `[tools]`.
+fn profile_network(
+  place: String,
+  fields: Dict(String, tom.Toml),
+) -> Result(Option(ToolNetwork), String) {
+  // Absent means the profile names no posture, and no host list either.
+  case optional_string(fields, place, "network") {
+    Ok(Ok(word)) -> {
+      use posture <- result.try(parse_tool_network(word))
+      network_lists(fields, place, posture) |> result.map(Some)
+    }
+    Ok(Error(Nil)) -> {
+      // A host list with no posture beside it is the same mistake `[tools]`
+      // refuses: nothing would read it. What a list is waiting for is a
+      // posture, so its refusal names the key and the word it needs.
+      let stray = case
+        list.find(["allow", "deny"], fn(key) { dict.has_key(fields, key) })
+      {
+        Error(Nil) -> Ok(None)
+        Ok(key) ->
+          Error(place <> "." <> key <> " is only read with network = \"proxy\"")
+      }
+
+      use _ <- result.try(stray)
+      Ok(None)
+    }
+    Error(reason) -> Error(reason)
+  }
+}
+
+/// The profile's `mounts`, added to the `[workspace] mounts` entries at session
+/// open. An array or an array of tables, as `[workspace] mounts` accepts both.
+fn profile_mounts(
+  place: String,
+  fields: Dict(String, tom.Toml),
+) -> Result(List(WorkspaceMount), String) {
+  let shape =
+    place
+    <> ".mounts must be an array of { path = \"/abs\", access = \"ro\"|\"rw\" } tables"
+
+  // An array, or an array of tables; anything else is not a mount list.
+  use items <- result.try(case dict.get(fields, "mounts") {
+    Error(Nil) -> Ok([])
+    Ok(tom.Array(items)) -> Ok(items)
+
+    // `[[profiles.<name>.sandbox.mounts]]` states the same list one table
+    // per entry, and arrives already split into tables.
+    Ok(tom.ArrayOfTables(tables)) -> Ok(list.map(tables, tom.InlineTable))
+    Ok(_) -> Error(shape)
+  })
+
+  use mounts <- result.try(
+    list.try_map(items, fn(item) {
+      workspace_mount(item) |> result.map_error(fn(_) { shape })
+    }),
+  )
+
+  // One path bound twice has two answers to whether it may be written.
+  list.try_fold(mounts, [], fn(seen, mount) {
+    case list.contains(seen, mount.path) {
+      True ->
+        Error(place <> ".mounts names " <> mount.path <> " more than once")
+      False -> Ok([mount.path, ..seen])
+    }
+  })
+  |> result.replace(mounts)
+}
+
+/// The profile's optional `[profiles.<name>.approval_ceiling]` table, read by the
+/// one decoder every ceiling has (`approval_ceiling.from_table`), so a profile
+/// and a spawner cannot come to accept different keys. `None` when the profile
+/// has no `approval_ceiling` key, which is a session with no ceiling.
+fn profile_ceiling(
+  profile: String,
+  fields: Dict(String, tom.Toml),
+) -> Result(Option(approval_ceiling.Ceiling), String) {
+  let place = profile <> ".approval_ceiling"
+
+  // An absent key is a profile with no ceiling; a present one is a table
+  // the shared ceiling decoder reads, and anything else is refused.
+  case dict.get(fields, "approval_ceiling") {
+    Error(Nil) -> Ok(None)
+    Ok(tom.Table(table)) | Ok(tom.InlineTable(table)) ->
+      approval_ceiling.from_table(table, place) |> result.map(Some)
+    Ok(_) -> Error(place <> " must be a table")
+  }
+}
+
+/// The profile's optional `tools` array: the ceiling on the session's active
+/// tools. A name must be non-empty and free of whitespace and control
+/// characters, the same shape the comma list `LOOM_DISABLE_TOOLS` reads, and
+/// each may appear once. Whether the host builds a tool of that name is asked
+/// at session open, against the registry, because the catalogue is parsed
+/// before anything is registered.
+fn profile_tools(
+  profile: String,
+  fields: Dict(String, tom.Toml),
+) -> Result(Option(List(String)), String) {
+  let place = profile <> ".tools"
+
+  // An absent key is a profile with no ceiling; a present one is an array
+  // of tool names, and anything else is refused.
+  case dict.get(fields, "tools") {
+    Error(Nil) -> Ok(None)
+    Ok(tom.Array(_)) ->
+      name_array(place, fields, "tools")
+      |> result.try(unique_names(_, place))
+    Ok(_) -> Error(place <> " must be an array of tool names")
+  }
+}
+
+/// Refuses a profile whose `tools` ceiling names a tool its own `sandbox`
+/// disabled. A profile with either key absent has nothing to contradict.
+fn disjoint_tools(
+  profile: String,
+  tools: Option(List(String)),
+  sandbox: Option(ProfileSandbox),
+) -> Result(Nil, String) {
+  case tools, sandbox {
+    Some(tools), Some(ProfileSandbox(disabled:, ..)) ->
+      case list.find(disabled, fn(name) { list.contains(tools, name) }) {
+        Ok(name) ->
+          Error(
+            profile
+            <> " names \""
+            <> name
+            <> "\" in both .tools and .sandbox.disabled: a deactivated tool"
+            <> " cannot be one the profile holds active",
+          )
+        Error(Nil) -> Ok(Nil)
+      }
+    _, _ -> Ok(Nil)
+  }
+}
+
+/// Refuses a name repeated in a profile's tool ceiling or deactivation list: two
+/// lines naming one tool is a file the operator meant to edit, not a list to
+/// quietly shorten.
+fn unique_names(
+  names: List(String),
+  place: String,
+) -> Result(Option(List(String)), String) {
+  list.fold(names, Ok([]), fn(seen, name) {
+    use seen <- result.try(seen)
+
+    // A name already written is a repeat; the first occurrence stays.
+    case list.contains(seen, name) {
+      True -> Error(place <> " names " <> name <> " more than once")
+      False -> Ok([name, ..seen])
+    }
+  })
+  |> result.map(fn(seen) { Some(list.reverse(seen)) })
+}
+
+/// The built-in tools a table deactivates: an array of non-empty tool names
+/// with no whitespace in them, each named once. A tool name is an identifier the
+/// registry answers to, so a name with a space in it can name nothing. Whether
+/// this host builds a tool of that name is not asked here: the catalogue is
+/// parsed before anything registers, and `LOOM_DISABLE_TOOLS` already allows a
+/// name this host does not build.
+fn disabled_names(
+  place: String,
+  fields: Dict(String, tom.Toml),
+) -> Result(List(String), String) {
+  use names <- result.try(name_array(place <> ".disabled", fields, "disabled"))
+  use named <- result.try(unique_names(names, place <> ".disabled"))
+  Ok(option.unwrap(named, []))
+}
+
+// Whether a name holds an ASCII whitespace or control character, or a
+// space anywhere: the characters a tool name is an identifier without.
+fn control_inside(name: String) -> Bool {
+  list.any(string.to_utf_codepoints(name), fn(point) {
+    let code = string.utf_codepoint_to_int(point)
+    code == 0x20 || code < 0x21 || code == 0x7f
+  })
+}
+
+/// An array of tool names under `key`, each non-empty and free of whitespace
+/// and control characters. `label` is the key's full name, for the messages,
+/// because a name with a space in it is a typo an operator needs to find.
+fn name_array(
+  label: String,
+  fields: Dict(String, tom.Toml),
+  key: String,
+) -> Result(List(String), String) {
+  let words = label <> " must be an array of tool names"
+
+  // An absent key names no tools; an array of strings is read; the rest is not.
+  use items <- result.try(case dict.get(fields, key) {
+    Error(Nil) -> Ok([])
+    Ok(tom.Array(items)) -> Ok(items)
+    Ok(_) -> Error(words)
+  })
+
+  list.try_map(items, fn(item) {
+    // Only a non-empty string free of ASCII whitespace and control
+    // characters is a tool name. `trim` strips the ends only, so a tab or a
+    // newline inside a name is asked of every character.
+    case item {
+      tom.String(name) if name != "" ->
+        case string.trim(name) == name && !control_inside(name) {
+          True -> Ok(name)
+          False ->
+            Error(
+              label <> " holds \"" <> name <> "\", which is not a tool name",
+            )
+        }
+      _ -> Error(words)
+    }
+  })
 }
 
 // The default role set with `replaced` laid over it: a role the profile names
@@ -2273,6 +2637,7 @@ pub fn default_tools() -> ToolsConfig {
     set: [],
     path: [],
     lsp_tools: LspToolsOff,
+    disabled: [],
   )
 }
 
@@ -2448,6 +2813,7 @@ fn workspace_table(
   )
 
   // Decide how dict.get(fields, "mounts") determines workspace_table validation.
+  // An array, or an array of tables; anything else is not a mount list.
   use items <- result.try(case dict.get(fields, "mounts") {
     Ok(tom.Array(items)) -> Ok(items)
 
@@ -2682,17 +3048,14 @@ pub fn tools_from_document(
 // `[tools.set]` is a sub-table of `[tools]`, so `set` arrives as an
 // ordinary key here and belongs in the allowed list beside the two
 // scalars.
-
-// `[tools.set]` is a sub-table of `[tools]`, so `set` arrives as an
-// ordinary key here and belongs in the allowed list beside the two
-// scalars.
 /// Parses [tools] configuration table.
 fn tools_table(fields: Dict(String, tom.Toml)) -> Result(ToolsConfig, String) {
   use Nil <- result.try(known_keys(
     dict.keys(fields),
-    ["network", "env", "set", "path", "lsp_tools", "allow", "deny"],
+    ["network", "env", "set", "path", "lsp_tools", "allow", "deny", "disabled"],
     "[tools]",
   ))
+  use disabled <- result.try(disabled_names("[tools]", fields))
 
   // Decide how optional_string(fields, "tools", "network") determines tools_table validation.
   use posture <- result.try(case optional_string(fields, "tools", "network") {
@@ -2735,7 +3098,7 @@ fn tools_table(fields: Dict(String, tom.Toml)) -> Result(ToolsConfig, String) {
       }
     }),
   )
-  Ok(ToolsConfig(network:, env:, set:, path:, lsp_tools:))
+  Ok(ToolsConfig(network:, env:, set:, path:, lsp_tools:, disabled:))
 }
 
 // Exactly two words, for the reason `network` has two: a typo must not
@@ -2830,11 +3193,24 @@ fn tool_network_lists(
   fields: Dict(String, tom.Toml),
   posture: ToolNetwork,
 ) -> Result(ToolNetwork, String) {
+  network_lists(fields, "tools", posture)
+}
+
+/// The host lists a `network` posture carries, read from the table at
+/// `place` (`"tools"` for the shell's egress, a profile's `sandbox` table
+/// for a profile's). `allow` and `deny` are read only beside
+/// `network = "proxy"`; under any other posture they are refused, because a
+/// table naming hosts beside `full` or `off` says something nothing reads.
+fn network_lists(
+  fields: Dict(String, tom.Toml),
+  place: String,
+  posture: ToolNetwork,
+) -> Result(ToolNetwork, String) {
   // The proxy posture takes the lists; any other posture refuses them.
   case posture {
     ToolNetworkProxy(..) -> {
-      use allow <- result.try(host_globs(fields, "allow"))
-      use deny <- result.try(host_globs(fields, "deny"))
+      use allow <- result.try(host_globs(fields, place, "allow"))
+      use deny <- result.try(host_globs(fields, place, "deny"))
       Ok(ToolNetworkProxy(allow:, deny:))
     }
 
@@ -2842,17 +3218,20 @@ fn tool_network_lists(
       case list.find(["allow", "deny"], fn(key) { dict.has_key(fields, key) }) {
         Error(Nil) -> Ok(posture)
         Ok(key) ->
-          Error("tools." <> key <> " is only read with network = \"proxy\"")
+          Error(place <> "." <> key <> " is only read with network = \"proxy\"")
       }
   }
 }
 
-/// Reads one host list of the `[tools]` table, empty when the key is absent.
+/// Reads one host list (`allow` or `deny`) of the table at `place`, empty
+/// when the key is absent. `place` is `"tools"` for the shell's egress and a
+/// profile's `sandbox` table for a profile's.
 fn host_globs(
   fields: Dict(String, tom.Toml),
+  place: String,
   key: String,
 ) -> Result(List(String), String) {
-  let place = "tools." <> key
+  let place = place <> "." <> key
 
   // An absent key is an empty list; any other shape is refused.
   use items <- result.try(case dict.get(fields, key) {
@@ -3282,7 +3661,9 @@ pub fn profile_names(catalog: Catalog) -> List(String) {
 
 /// The catalogue a session using the named profile routes by: the same
 /// entries, servers and profiles, with `roles` replaced by the profile's
-/// complete role set. Every consumer of roles reads `Catalog.roles` (or the
+/// complete role set. The profile itself stays in `profiles`, so `chosen`
+/// below still finds its sandbox, tool ceiling and approval ceiling afterwards.
+/// Every consumer of roles reads `Catalog.roles` (or the
 /// gateway `gateway` builds from it), so a catalogue returned here is all a
 /// session needs to be consistent: the gateway's chains, the `models` listing's
 /// role columns, the main model a new strand starts on and the vision
@@ -3311,6 +3692,21 @@ pub fn select_profile(
     Ok(Profile(roles:, ..)) -> Ok(Catalog(..catalog, roles:))
     Error(Nil) -> Error(unknown_profile(profile_names(catalog), name))
   }
+}
+
+/// The profile a session on `name` is run under, from a catalogue that has
+/// already applied it or not: `select_profile` changes the roles and keeps the
+/// profile tables, so a session that stored only the name reads the rest of the
+/// profile at every open. `Error(Nil)` when the catalogue defines no such
+/// profile.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // catalog.chosen(catalogue, "deepseek") -> Ok(catalog.Profile(..))
+/// ```
+pub fn chosen(catalog: Catalog, name: String) -> Result(Profile, Nil) {
+  list.find(catalog.profiles, fn(named) { named.name == name })
 }
 
 /// The word that stands for "no profile" wherever a person types one: the

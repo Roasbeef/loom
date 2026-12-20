@@ -178,6 +178,7 @@ fn admit(
       seq,
       decider(),
       1000,
+      fn(_) { Ok(Nil) },
     )
   answer
 }
@@ -228,6 +229,56 @@ pub fn an_approval_outside_the_ceiling_is_refused_and_stays_pending_test() {
   // The record is untouched, so the box's owner can still answer it.
   assert status_of(runtime, "policy-1") == durable.Pending
   assert seq_of(runtime, "policy-1") == seq
+  let assert Ok(Nil) = api.close(runtime)
+}
+
+// A grant inside the spawner's ceiling and outside the session's own
+// profile ceiling is refused: a grant has to be inside both. The refusal is
+// the profile's own words, so the operator knows which table to widen, and
+// the record stays pending. A grant inside both is committed.
+pub fn an_approval_above_the_profile_ceiling_is_refused_and_stays_pending_test() {
+  let root = workspace("profile")
+  let runtime = session(root)
+  child_of(runtime, "^main")
+  let wanted = [policy.GrantWritableRoot(root <> "/work/out")]
+  let seq = raise(runtime, "policy-1", wanted)
+  let profile = fn(grants) {
+    case list.contains(grants, policy.GrantEnv("HOME")) {
+      True -> Ok(Nil)
+      False -> Error("outside the approval ceiling of profile \"narrow\"")
+    }
+  }
+  let assert Ok(Refused(reason:)) =
+    remote_decision.admit(
+      runtime,
+      link(Some(ceiling_over(root))),
+      parent(),
+      "policy-1",
+      Approve(grants: wanted, action: action, scope: Once),
+      seq,
+      decider(),
+      1000,
+      profile,
+    )
+  assert reason == "outside the approval ceiling of profile \"narrow\""
+  assert status_of(runtime, "policy-1") == durable.Pending
+  assert seq_of(runtime, "policy-1") == seq
+
+  // Inside both ceilings the same approval is committed.
+  let assert Ok(Decided(record)) =
+    remote_decision.admit(
+      runtime,
+      link(Some(ceiling_over(root))),
+      parent(),
+      "policy-1",
+      Approve(grants: wanted, action: action, scope: Once),
+      seq,
+      decider(),
+      1000,
+      fn(_) { Ok(Nil) },
+    )
+  assert record.status == "approved"
+  assert status_of(runtime, "policy-1") == durable.Approved
   let assert Ok(Nil) = api.close(runtime)
 }
 
@@ -532,6 +583,7 @@ fn admit_relayed(
       runtime,
       spawner_name,
       ceiling,
+      fn(_) { Ok(Nil) },
       id,
       decision,
       seq,
@@ -695,6 +747,7 @@ pub fn a_committed_relayed_decision_with_an_unreadable_record_is_not_a_refusal_t
       runtime,
       spawner_name,
       Some(ceiling_over(root)),
+      fn(_) { Ok(Nil) },
       "readback",
       Deny,
       seq,
@@ -724,6 +777,7 @@ pub fn a_committed_relayed_decision_with_an_unreadable_record_is_not_a_refusal_t
       child_seq,
       decider(),
       1000,
+      fn(_) { Ok(Nil) },
     )
   let assert Ok(Some(child_stored)) =
     store.get_register(

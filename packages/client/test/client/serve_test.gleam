@@ -8,6 +8,7 @@ import broker/exec
 import broker/policy
 import broker/token
 import client/advisor
+import client/approval_ceiling
 import client/catalog
 import client/codemode
 import client/daemon/domain as domain_service
@@ -244,6 +245,9 @@ pub fn settings_under(root: String) -> serve.Settings {
     advisor: None,
     go_caches: None,
     released: None,
+    profile_sandbox: option.None,
+    tool_ceiling: option.None,
+    approval_ceiling: option.None,
   )
 }
 
@@ -1131,6 +1135,107 @@ pub fn boot_pins_the_system_prompt_and_reuses_it_test() {
   serve.shutdown(second)
 }
 
+// The gate `/add-dir` is held to is the profile's approval ceiling, read on
+// the canonical path the addition would record: a readable root admits a read
+// addition, only a writable root admits a write addition, and with no ceiling
+// every addition is admitted.
+pub fn directory_addmissions_follow_the_profile_approval_ceiling_test() {
+  let assert Ok(Nil) = serve.directory_admission(None)("/any/where", "write")
+  let ceiling =
+    approval_ceiling.Ceiling(..approval_ceiling.nothing(), writable_roots: [
+      "/srv/work",
+    ])
+  let gate = serve.directory_admission(Some(#("narrow", ceiling)))
+
+  let assert Ok(Nil) = gate("/srv/work/lib", "write")
+  let assert Ok(Nil) = gate("/srv/work/lib", "read")
+  let assert Error(reason) = gate("/srv/elsewhere", "read")
+  assert string.contains(reason, "profile \"narrow\"")
+  assert string.contains(reason, "/add-dir")
+
+  // Reading is not implied by writing's opposite: a table of readable roots
+  // alone admits no write addition.
+  let reads_only =
+    approval_ceiling.Ceiling(..approval_ceiling.nothing(), readable_roots: [
+      "/srv/read",
+    ])
+  let assert Ok(Nil) =
+    serve.directory_admission(Some(#("narrow", reads_only)))(
+      "/srv/read",
+      "read",
+    )
+  let assert Error(_) =
+    serve.directory_admission(Some(#("narrow", reads_only)))(
+      "/srv/read",
+      "write",
+    )
+}
+
+const ceiling_root = "build/serve-test-tool-ceiling"
+
+// Reads one strand's stored active tools.
+fn active_tools(booted: serve.Booted, strand: String) -> List(String) {
+  let assert Ok(Some(cell)) =
+    session.strand_configuration(booted.instance.runtime.session, strand)
+  cell.value.active_tool_names
+}
+
+// A profile's `tools` ceiling is put to the strands a session already holds,
+// at every open. The seed is written once, so a session opened under no
+// ceiling and reopened under a narrow one would otherwise keep every tool its
+// wider list held, while the hub's ceiling only bounds later changes.
+pub fn a_reopened_session_narrows_its_strands_to_the_profiles_tools_test() {
+  let _stale = simplifile.delete(ceiling_root)
+  let assert Ok(Nil) = simplifile.create_directory_all(ceiling_root <> "/work")
+    as "the workspace must exist"
+
+  // With no ceiling the main strand is seeded with what the host registered.
+  let assert Ok(first) = serve.boot(settings_under(ceiling_root))
+    as "a session with no ceiling boots"
+  let wide = active_tools(first, "main")
+  assert list.contains(wide, "bash")
+  assert list.contains(wide, "fs_read")
+  assert !list.contains(wide, "advise")
+  serve.shutdown(first)
+
+  // The same session under a narrower profile: the stored list is the part
+  // of the old one the profile names, in sorted order.
+  let narrow =
+    serve.Settings(
+      ..settings_under(ceiling_root),
+      tool_ceiling: Some(["fs_read", "bash", "grep"]),
+    )
+  let assert Ok(second) = serve.boot(narrow)
+    as "a session reopens under a narrower ceiling"
+  assert active_tools(second, "main") == ["bash", "fs_read", "grep"]
+  serve.shutdown(second)
+
+  // A third open under a wider profile does not widen the narrowed list back:
+  // the hub's ceiling bounds later changes and the stored list is the one left.
+  let assert Ok(third) = serve.boot(settings_under(ceiling_root))
+    as "a session reopens under no ceiling"
+  assert active_tools(third, "main") == ["bash", "fs_read", "grep"]
+  serve.shutdown(third)
+}
+
+// A fresh session under a ceiling seeds its main strand with exactly the
+// profile's tools, in sorted order: the order a provider cache prefixes on.
+pub fn a_fresh_session_seeds_its_strand_sorted_under_a_ceiling_test() {
+  let root = ceiling_root <> "-fresh"
+  let _stale = simplifile.delete(root)
+  let assert Ok(Nil) = simplifile.create_directory_all(root <> "/work")
+    as "the workspace must exist"
+  let ceiling =
+    serve.Settings(
+      ..settings_under(root),
+      tool_ceiling: Some(["grep", "fs_read", "bash"]),
+    )
+  let assert Ok(booted) = serve.boot(ceiling)
+    as "a session under a ceiling boots"
+  assert active_tools(booted, "main") == ["bash", "fs_read", "grep"]
+  serve.shutdown(booted)
+}
+
 const profile_pin_root = "build/serve-test-profile-pin"
 
 /// A session with no evolution wiring has no profile to choose from, so it
@@ -1974,6 +2079,7 @@ fn networked_tools() -> catalog.ToolsConfig {
       #("GH_CONFIG_DIR", "/home/me/.config/gh"),
     ],
     lsp_tools: catalog.LspToolsOff,
+    disabled: [],
   )
 }
 
@@ -3418,4 +3524,21 @@ main = [\"gemini\"]
     )
   assert provider_gateway.attempt_timeout_ms(overridden.gateway) == 900_000
   let _cleanup = simplifile.delete(root)
+}
+
+// --- a profile's tool ceiling (PR 2, gradual escalation) --------------------
+
+pub fn deactivated_tools_are_the_environment_then_the_file_test() {
+  assert serve.deactivated_union(["bash"], ["bash", "ask"]) == ["bash", "ask"]
+  assert serve.deactivated_union([], ["ask"]) == ["ask"]
+  assert serve.deactivated_union(["bash"], []) == ["bash"]
+}
+
+pub fn a_tool_ceiling_naming_an_unregistered_tool_refuses_the_open_test() {
+  assert serve.check_tool_ceiling(None, ["bash", "grep"]) == Ok(Nil)
+  assert serve.check_tool_ceiling(Some(["bash"]), ["bash", "grep"]) == Ok(Nil)
+  let assert Error(reason) =
+    serve.check_tool_ceiling(Some(["bash", "fs_edit"]), ["bash", "grep"])
+  assert string.contains(reason, "\"fs_edit\"")
+  assert string.contains(reason, "registered tools are: bash, grep")
 }

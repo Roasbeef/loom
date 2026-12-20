@@ -63,6 +63,7 @@ packages/client/src/client/catalog.gleam|parse_pricing|call|[models.<name>.prici
 packages/client/src/client/catalog.gleam|parse_role|arms|[roles]|
 packages/client/src/client/catalog.gleam|parse_role|arms|[profiles.<name>.roles]|
 packages/client/src/client/catalog.gleam|parse_profile|call|[profiles.<name>]|
+packages/client/src/client/catalog.gleam|profile_sandbox|call|[profiles.<name>.sandbox]|
 packages/client/src/client/catalog.gleam|parse_mcp_server|call|[mcp.<name>]|
 packages/client/src/client/catalog.gleam|tools_table|call|[tools]|
 packages/client/src/client/catalog.gleam|workspace_table|call|[workspace]|

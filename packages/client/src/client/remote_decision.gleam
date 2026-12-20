@@ -25,7 +25,9 @@
 //// 4. For an approval: the echoed action is the record's, and every grant is in
 ////    the record's wanted list (`Stale` otherwise, as for a local operator), and
 ////    every grant names a canonical path that is inside the ceiling (`Refused`,
-////    and the record stays pending for the owner of this machine). A path is
+////    and the record stays pending for the owner of this machine), and inside
+////    the delegate session's own profile ceiling when it has one (`Refused`,
+////    naming the profile). A grant has to be inside both ceilings. A path is
 ////    canonical when resolving it on this machine gives the same path, so a
 ////    symlink under the ceiling that leads outside it is not inside it.
 //// 5. The commit is one compare-and-set at the `seq` read in step 3. A session
@@ -44,17 +46,18 @@
 //// judgement with the descent test taken out. Every other check, the ceiling,
 //// the echoed action, the subset of the wanted list, the canonical paths and the
 //// compare-and-set, is the one function, so a decision from a page and a
-//// decision about a child cannot drift apart.
+//// decision about a child cannot drift apart. Both are held to the session's
+//// profile ceiling the same way.
 ////
 //// ## Flow
 ////
-//// `admit` → `admit_relayed` → `forget` → `decide` → `approve` → `answered`
+//// `admit` → `admit_relayed` → `forget` → `decide` → `approve` → `commit_approval` → `answered`
 ////
 //// 1. `admit` applies the ceiling check and routes by decision, and
 ////    `admit_relayed` does the same for a session the spawner's page started.
 //// 2. `forget` withdraws a remembered grant this spawner approved.
-//// 3. `decide` reads the record and applies steps 2 and 3 above, and `canonical`
-////    is the path test of step 4.
+//// 3. `decide` reads the record and applies steps 2 and 3 above, and
+////    `approval_ceiling.uncanonical_path` is the path test of step 4.
 //// 4. `approve` and `deny` commit the two decisions on the record that `decide`
 ////    read, and `answered` tells the child and reads the record back as the box
 ////    now has it.
@@ -88,7 +91,6 @@ import gleam/result
 import runtime/api
 import runtime/escalation as durable
 import runtime/lineage
-import tools/fs
 
 /// The longest chain of lineage cells the descent test follows. A child's chain
 /// ends at a reference after a few hops, and the bound only keeps a damaged
@@ -101,10 +103,15 @@ const lineage_limit = 32
 /// `Error` means the decision committed but its current record could not be
 /// read back; validation and rejected commits remain answers in `Ok`.
 ///
+/// `also_within` is the session's own profile ceiling, as a test of the grants
+/// of an approval: a grant has to be inside the spawner's ceiling and inside
+/// this one, and a refusal from it is the operator's answer word for word.
+/// `fn(_) { Ok(Nil) }` is a session with no profile ceiling.
+///
 /// ## Examples
 ///
 /// ```gleam
-/// // remote_decision.admit(runtime, link, parent, "policy-ab", escalation.Deny, 3, decider, now)
+/// // remote_decision.admit(runtime, link, parent, "policy-ab", escalation.Deny, 3, decider, now, fn(_) { Ok(Nil) })
 /// ```
 pub fn admit(
   runtime: api.Runtime,
@@ -115,6 +122,7 @@ pub fn admit(
   expected_seq: Int,
   decider: Decider,
   now_ms: Int,
+  also_within: fn(List(Grant)) -> Result(Nil, String),
 ) -> Result(Answer, String) {
   judge(
     runtime,
@@ -122,6 +130,7 @@ pub fn admit(
     link.ceiling,
     fn(record) { raised_under(runtime, record, parent) },
     "that request is not from a child of this parent",
+    also_within,
     escalation_id,
     decision,
     expected_seq,
@@ -136,16 +145,18 @@ pub fn admit(
 /// this session for `spawner`, and the record needs no ancestry because every
 /// request of the session is the spawner's to answer. A committed decision
 /// whose record cannot be read back returns `Error` for the transport to report.
+/// `also_within` is the session's own profile ceiling, as in `admit`.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // remote_decision.admit_relayed(runtime, "laptop", Some(ceiling), "policy-ab", escalation.Deny, 3, decider, now)
+/// // remote_decision.admit_relayed(runtime, "laptop", Some(ceiling), fn(_) { Ok(Nil) }, "policy-ab", escalation.Deny, 3, decider, now)
 /// ```
 pub fn admit_relayed(
   runtime: api.Runtime,
   spawner: String,
   ceiling: Option(Ceiling),
+  also_within: fn(List(Grant)) -> Result(Nil, String),
   escalation_id: String,
   decision: Decision,
   expected_seq: Int,
@@ -158,6 +169,7 @@ pub fn admit_relayed(
     ceiling,
     fn(_record) { True },
     "that request is not this session's",
+    also_within,
     escalation_id,
     decision,
     expected_seq,
@@ -167,7 +179,8 @@ pub fn admit_relayed(
 }
 
 // The judgement both doors share. `within` says whether the record is one the
-// decider may answer, and `outside` is the refusal when it is not.
+// decider may answer, `outside` is the refusal when it is not, and
+// `also_within` is the profile ceiling an approval is held to as well.
 /// Judge keeps this client operation’s decoding or state decision in one place.
 fn judge(
   runtime: api.Runtime,
@@ -175,6 +188,7 @@ fn judge(
   ceiling: Option(Ceiling),
   within: fn(durable.Escalation) -> Bool,
   outside: String,
+  also_within: fn(List(Grant)) -> Result(Nil, String),
   escalation_id: String,
   decision: Decision,
   expected_seq: Int,
@@ -210,6 +224,7 @@ fn judge(
                 runtime,
                 spawner,
                 ceiling,
+                also_within,
                 cell,
                 approved,
                 action,
@@ -333,12 +348,14 @@ fn deny(
 // An approval is the local operator's approval with the ceiling put in. The
 // ceiling is checked after the echoes, so a stale approval is told it is stale
 // whatever it asked for, and before the commit, so that nothing outside the
-// ceiling is ever written.
+// ceiling is ever written. `also_within` is the session's profile ceiling and
+// is judged the same way, right after this one.
 /// Approve keeps this client operation’s decoding or state decision in one place.
 fn approve(
   runtime: api.Runtime,
   spawner: String,
   ceiling: Ceiling,
+  also_within: fn(List(Grant)) -> Result(Nil, String),
   cell: api.EscalationCell,
   approved: List(Grant),
   action: String,
@@ -369,10 +386,35 @@ fn approve(
   )
   use <- bool.lazy_guard(
     when: approved == []
-      || !canonical(approved)
+      || approval_ceiling.uncanonical_path(approved) |> result.is_error
       || !approval_ceiling.admits_all(ceiling, approved),
     return: fn() { Ok(Refused(reason: remote_escalation.outside_the_ceiling)) },
   )
+
+  // The session's own profile ceiling is judged on the same grants, after
+  // the spawner's: a grant has to be inside both, and this refusal names the
+  // profile, so the operator knows which table to widen.
+  case also_within(approved) {
+    Ok(Nil) ->
+      commit_approval(runtime, spawner, cell, approved, scope, decider, now_ms)
+    Error(reason) -> Ok(Refused(reason:))
+  }
+}
+
+/// The commit half of an approval, once both ceilings have admitted its
+/// grants: a once approval writes the decision alone, and a session approval
+/// writes it in the same transaction as the remembered grant, with the
+/// provenance of the spawner that decided it.
+fn commit_approval(
+  runtime: api.Runtime,
+  spawner: String,
+  cell: api.EscalationCell,
+  approved: List(Grant),
+  scope: remote_escalation.Scope,
+  decider: Decider,
+  now_ms: Int,
+) -> Result(Answer, String) {
+  let record = cell.record
   let origin = Some(remote_escalation.origin_of(decider))
   let payloads = list.map(approved, grants.encode)
 
@@ -408,30 +450,6 @@ fn approve(
   |> answered(runtime, cell, case scope {
     Once -> escalate.ApprovedOnce
     Session -> escalate.ApprovedForSession
-  })
-}
-
-// Whether every path a grant names is already its own canonical path on this
-// machine. The ceiling compares text, and a path under the ceiling can be a
-// symlink whose target is outside it, so a grant that is not canonical is not
-// judged inside the ceiling. This is the rule `permissions.revalidate` applies
-// to a remembered grant. A path that cannot be resolved is not canonical.
-/// Canonical keeps this client operation’s decoding or state decision in one place.
-fn canonical(approved: List(Grant)) -> Bool {
-  let filesystem = fs.real_filesystem()
-  list.all(approved, fn(grant) {
-    // This match resolves grant before the surrounding protocol step continues.
-    // This match resolves grant before the enclosing validation continues.
-    case grant {
-      policy.GrantWritableRoot(path:)
-      | policy.GrantReadableRoot(path:)
-      | policy.GrantScratch(policy.ScratchPath(path:)) ->
-        fs.resolve_real(filesystem, "/", path) == Ok(path)
-      policy.GrantNetwork(_)
-      | policy.GrantEnv(_)
-      | policy.GrantLimit(..)
-      | policy.GrantScratch(policy.ScratchTmpfs) -> True
-    }
   })
 }
 

@@ -769,6 +769,25 @@ pub type Settings {
     /// (protocol-change/133). `None` for every other session, which leaves
     /// nothing behind.
     released: Option(fn() -> Nil),
+    /// The sandbox preset of the profile this session runs under (`[profiles.
+    /// <name>.sandbox]`), or `None` for a session with no profile or a
+    /// profile without one. `resolve` records it without applying it;
+    /// `under_profile` applies it when the session is assembled, which is
+    /// after a project seat is known, because a router's and a worker's jail,
+    /// tools and approvals are the ticket's to decide and a profile chosen for
+    /// one of them changes its models alone.
+    profile_sandbox: Option(catalog.ProfileSandbox),
+    /// The most tools this session may hold active, from a profile's `tools`
+    /// array, or `None` for no ceiling. `api.open` seeds the main strand with
+    /// exactly these tools, every open narrows the strands the session already
+    /// holds to them, and the hub refuses an `active_tools` change that names a
+    /// tool above it.
+    tool_ceiling: Option(List(String)),
+    /// The grants an approval may carry, from `[profiles.<name>.
+    /// approval_ceiling]`, with the profile's name for the refusal, or `None`
+    /// when the profile names none. With a ceiling a refused call is still
+    /// shown and may be approved, but only with grants the ceiling admits.
+    approval_ceiling: Option(#(String, approval_ceiling.Ceiling)),
   )
 }
 
@@ -1603,6 +1622,165 @@ type Placement {
 // facts all come from the main route's head entry, so one catalogue is
 // the single source for everything model-shaped.
 
+/// The profile a session is being opened under, as the configuration now
+/// defines it. It is looked up on every open, never remembered from the one
+/// before, so a `/profile` switch, which restarts the session, and an edit to
+/// the profile's sandbox or ceiling, which reopens it, are both read from the
+/// file as it stands. The catalogue has already refused a profile the file does
+/// not define, so a name it does not hold is the default role table, which
+/// adds no limit.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // serve.chosen_profile(catalogue, Some("narrow"))
+/// ```
+fn chosen_profile(
+  catalogue: catalog.Catalog,
+  profile: Option(String),
+) -> Result(catalog.Profile, String) {
+  let name = option.unwrap(profile, catalog.default_profile)
+
+  // The catalogue has already refused a name the file does not define.
+  case catalog.chosen(catalogue, name) {
+    Ok(found) -> Ok(found)
+    Error(Nil) -> Ok(profile_without_limits(name))
+  }
+}
+
+/// A profile that adds no limit, in the shape a profile has.
+fn profile_without_limits(name: String) -> catalog.Profile {
+  catalog.Profile(
+    name: name,
+    roles: [],
+    sandbox: None,
+    tools: None,
+    approval_ceiling: None,
+  )
+}
+
+/// The tools deactivated for a session: the names the environment lists and the
+/// names `[tools] disabled` lists, the environment first, each named once.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert serve.deactivated_union(["bash"], ["bash", "ask"]) == ["bash", "ask"]
+/// ```
+@internal
+pub fn deactivated_union(
+  from_environment: List(String),
+  disabled: List(String),
+) -> List(String) {
+  list.unique(list.append(from_environment, disabled))
+}
+
+/// Applies the chosen profile's sandbox preset to a session's settings, or
+/// returns them untouched when the profile has none. It runs at assembly, after
+/// `seat_project`, so a router or a worker, whose jail and tools the ticket
+/// decides, never receives a profile's preset: `seat_project` has cleared it.
+///
+/// This is where a session composed on this machine takes its profile's
+/// sandbox. A session placed on a registered executor is composed there by
+/// `executor_plane`, which reads the file-level tables and not the session's
+/// profile, so the profile's sandbox does not reach it yet: `network`, `mounts`
+/// and the deactivated tools reach only a local session, while the hub's two
+/// ceilings still do, because the hub is here.
+///
+/// `read_scope` rebuilds the base policy under the profile's scope, or the
+/// scope the file and the launch flags already resolved when the profile names
+/// none, because the scope decides the readable roots the whole base is built
+/// on. `mounts` are then admitted over that base, the file's `[workspace]
+/// mounts` and the profile's together; a path named by both is refused here,
+/// naming the path, where both lists are in hand, the way the file's own parser
+/// refuses a repeat within its list. `network` and `disabled` replace and
+/// extend the `[tools]` values the same way.
+@internal
+pub fn under_profile(settings: Settings) -> Result(Settings, String) {
+  // A session with no preset, or one a project seat cleared, is assembled
+  // as resolved.
+  case settings.profile_sandbox {
+    None -> Ok(settings)
+    Some(sandbox) -> {
+      use mounts <- result.try(joined_mounts(settings.base_policy, sandbox))
+      let inherited = inherited_scope(settings.base_policy)
+      let scope = option.unwrap(sandbox.read_scope, inherited)
+      let rebuilt = workspace_policy.base_policy_for(settings.workspace, scope)
+      Ok(
+        Settings(
+          ..settings,
+          base_policy: carried_protection(settings.base_policy, rebuilt, mounts),
+          tools: catalog.ToolsConfig(
+            ..settings.tools,
+            network: option.unwrap(sandbox.network, settings.tools.network),
+          ),
+          deactivated_tools: deactivated_union(
+            settings.deactivated_tools,
+            sandbox.disabled,
+          ),
+        ),
+      )
+    }
+  }
+}
+
+/// The read scope a session's current base policy was built under, which is
+/// the value the profile's key inherits when the profile names none. Host reads
+/// are the one root `/`; every other scope is the workspace's.
+fn inherited_scope(base: policy.SandboxPolicy) -> catalog.ReadScope {
+  case base.readable_roots {
+    ["/"] -> catalog.HostReads
+    _ -> catalog.WorkspaceReads
+  }
+}
+
+/// The mounts a session under a profile is given: the ones its current base
+/// policy admits because an operator wrote them down (`MountRequired`, which
+/// is how `admitting_config_mounts` marks them, and nothing derived carries),
+/// followed by the profile's. A path in both is refused.
+fn joined_mounts(
+  base: policy.SandboxPolicy,
+  sandbox: catalog.ProfileSandbox,
+) -> Result(List(catalog.WorkspaceMount), String) {
+  let written =
+    list.filter_map(base.mounts, fn(mount) {
+      case mount.requirement {
+        policy.MountRequired ->
+          Ok(catalog.WorkspaceMount(mount.path, mount.access))
+        _ -> Error(Nil)
+      }
+    })
+
+  let configured = list.map(written, fn(each) { each.path })
+  list.try_each(sandbox.mounts, fn(mount) {
+    case list.contains(configured, mount.path) {
+      True ->
+        Error(
+          "the profile mounts "
+          <> mount.path
+          <> ", which [workspace] mounts also names; a path may be bound once",
+        )
+      False -> Ok(Nil)
+    }
+  })
+  |> result.replace(list.append(written, sandbox.mounts))
+}
+
+/// A base rebuilt under a profile's read scope, with the session's written
+/// mounts admitted over it and the protections the daemon laid over the earlier
+/// base carried across. They are masks rather than mounts or roots, so a
+/// rebuilt base leaves them behind unless they are put back.
+fn carried_protection(
+  before: policy.SandboxPolicy,
+  rebuilt: policy.SandboxPolicy,
+  mounts: List(catalog.WorkspaceMount),
+) -> policy.SandboxPolicy {
+  policy.SandboxPolicy(
+    ..workspace_policy.admitting_config_mounts(rebuilt, mounts),
+    protected: before.protected,
+  )
+}
+
 /// Establishes resolve for the caller, keeping its validation and result policy at this boundary.
 fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
   // Decide how to handle use session_path <- result.try( flags.session {.
@@ -1667,6 +1845,7 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
     |> result.replace_error("the catalogue routes no usable main model"),
   )
   use codemode_seams <- result.try(parse_codemode_seams(flags.codemode_seams))
+  use profile <- result.try(chosen_profile(catalogue, flags.profile))
 
   // Every `[secrets]` entry run here, because the gateway built a few
   // lines down closes over the store and every later reader of a
@@ -1775,12 +1954,43 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
     jobs_policy:,
     retry_policy:,
     persistent_limits:,
-    deactivated_tools: named_tools(env_text_or("LOOM_DISABLE_TOOLS", "")),
+    deactivated_tools: deactivated_union(
+      named_tools(env_text_or("LOOM_DISABLE_TOOLS", "")),
+      tools.disabled,
+    ),
     memory:,
     tools: catalog.ToolsConfig(
       ..tools,
       network: catalog.network_under_flag(flags.network, tools.network),
     ),
+    profile_sandbox: option.map(profile.sandbox, fn(sandbox) {
+      catalog.ProfileSandbox(
+        ..sandbox,
+        // A launch flag is the operator speaking to this one run, so it
+        // outranks the profile: the key is dropped and the file-level value,
+        // which the flag above has already replaced, stands.
+        read_scope: case flags.read_scope {
+          Some(_) -> None
+          None -> sandbox.read_scope
+        },
+        // A `--network` flag still outranks the profile, and a plain word
+        // (`off`, `full`) drops the profile's key whole. A `proxy` flag
+        // names a posture and no hosts, so over a profile that already
+        // named a proxy it keeps the profile's lists, through the same
+        // helper the file-level value goes through.
+        network: case flags.network, sandbox.network {
+          Some(catalog.ToolNetworkProxy(allow: [], deny: [])),
+            Some(catalog.ToolNetworkProxy(..) as network)
+          -> Some(catalog.network_under_flag(flags.network, network))
+          Some(_), _ -> None
+          None, _ -> sandbox.network
+        },
+      )
+    }),
+    tool_ceiling: profile.tools,
+    approval_ceiling: option.to_result(profile.approval_ceiling, Nil)
+      |> result.map(fn(ceiling) { #(profile.name, ceiling) })
+      |> option.from_result,
     advisor: advisor_settings(gateway, advisor_config),
     go_caches: case placement {
       LocalWorkspace ->
@@ -3927,6 +4137,11 @@ fn assemble_in(
 ) -> Result(Instance, String) {
   // Extract ownership custody and self reference.
   let owner = option.map(ownership, fn(pair) { pair.0 })
+
+  // The profile's sandbox is applied here and no earlier: a project's router
+  // and worker are seated before this function runs, and `seat_project`
+  // clears the preset for them.
+  use settings <- result.try(under_profile(settings))
   let builder = process.self()
 
   // The search index is protected before the policy is validated,
@@ -4899,6 +5114,33 @@ fn assemble_in(
     |> result.map_error(contributions.collision_message),
   )
 
+  // A profile's tool ceiling names tools the operator expects this session to
+  // hold. One this host did not register (no toolchain, so no `code_mode`)
+  // would make the ceiling silently smaller than the file says, so the
+  // session refuses to open naming the tool, as an unknown profile is.
+  use Nil <- result.try(check_tool_ceiling(
+    settings.tool_ceiling,
+    list.filter(tool.names(tool_registry), fn(name) { name != advise.name }),
+  ))
+
+  // The same ceiling is put to every strand the session already holds, at
+  // every open. The seed below is written once, when a strand is first created,
+  // and a strand's stored list is what every request reads, so a session
+  // reopened under a narrower profile (a `/profile` switch restarts and
+  // reopens it) would otherwise keep the tools the profile now excludes. The
+  // narrowed lists are written back before the runtime opens, and the hub's
+  // own ceiling bounds any later change.
+  use _ <- result.try(case settings.tool_ceiling {
+    Some(ceiling) ->
+      session.clamp_strand_tools(opened, ceiling, advise.name)
+      |> result.map_error(fn(error) {
+        "the profile's tools ceiling could not be applied to the session's"
+        <> " strands: "
+        <> string.inspect(error)
+      })
+    None -> Ok([])
+  })
+
   // Naming the registered tools here is what lets a release smoke assert
   // on registration rather than on a proxy for it: which tools this
   // server actually offers is decided by the planes above rather than by
@@ -4979,9 +5221,24 @@ fn assemble_in(
       // `advise` preserves that order, and it is the primary's half of
       // the one-way channel: the advisor may reach the primary, and the
       // primary cannot answer back.
-      active_tool_names: list.filter(tool.names(tool_registry), fn(name) {
-        name != advise.name
-      }),
+      // A profile's tool ceiling seeds the main strand with exactly the tools
+      // it names, less `advise`, which the advisor alone holds, in sorted
+      // order. The seed is written once, when the strand is first created
+      // (`session.ensure_strand`), so a session reopened with a wider profile
+      // keeps the active set its operator left it with, and the hub's ceiling
+      // is what bounds a later change. A narrower profile narrows the stored
+      // lists at open (`session.clamp_strand_tools`, above). Only the main
+      // strand is seeded here; a subagent inherits its parent's active set, so
+      // it starts inside the ceiling too.
+      active_tool_names: case settings.tool_ceiling {
+        Some(ceiling) ->
+          list.filter(ceiling, fn(name) { name != advise.name })
+          |> list.sort(string.compare)
+        None ->
+          list.filter(tool.names(tool_registry), fn(name) {
+            name != advise.name
+          })
+      },
     )
 
   use chosen_profiles <- result.try(evolution_profiles(
@@ -5389,6 +5646,11 @@ fn assemble_in(
   // Read here so the hub's closure holds the seat and not the whole settings.
   let project_seat = settings.project
 
+  // The same for a profile's two ceilings: the hub's closure holds the lists
+  // and not the whole settings, which the startup diagnostics briefly hold.
+  let profile_tools = settings.tool_ceiling
+  let profile_approvals = settings.approval_ceiling
+
   // Project profile, spawner, remote reach, and memory settings for the hub.
   let profile_desk = settings.profile_desk
   let spawner_link = settings.spawner
@@ -5619,10 +5881,11 @@ fn assemble_in(
       supervision.worker(fn() {
         hub.start(
           hub.default_options(hub_session_id, runtime)
-            |> hub.with_directories(directories.admin_over(
+            |> hub.with_directories(directories.admin_over_within(
               opened,
               fn() { Ok(directory_facts) },
               resolve_directory,
+              directory_admission(profile_approvals),
             ))
             |> hub.with_bus(event_bus)
             |> with_summary_demand(summary_route, summary_name)
@@ -5639,6 +5902,7 @@ fn assemble_in(
             |> hub.with_remote_reach(hub_remote_reach)
             |> hub.with_registry(tool_registry)
             |> with_project_ceiling(project_seat, tool.names(tool_registry))
+            |> with_profile_limits(profile_tools, profile_approvals)
             |> hub.with_extension_refusals(extension_refusals)
             |> hub.with_skills(skills)
             |> with_evolution_control(evolution_wiring, core_control)
@@ -7140,6 +7404,109 @@ fn with_project_ceiling(
   }
 }
 
+/// Gives the hub the limits a profile puts on an ordinary session: its tool
+/// ceiling, so an operator's `active_tools` cannot widen past the tools the
+/// profile names, and its approval ceiling, so an approval cannot carry a grant
+/// the profile does not admit. A session seated in a project has had both
+/// cleared, and the project's own ceiling above stands alone.
+@internal
+pub fn with_profile_limits(
+  options: hub.Options,
+  ceiling: Option(List(String)),
+  approvals: Option(#(String, approval_ceiling.Ceiling)),
+) -> hub.Options {
+  // A profile with no tool ceiling leaves the options as they are.
+  let bounded = case ceiling {
+    Some(names) -> hub.with_tool_ceiling(options, names)
+    None -> options
+  }
+
+  // The approval ceiling is set beside the tool ceiling, never instead of it.
+  case approvals {
+    Some(#(profile, limit)) ->
+      hub.with_approval_ceiling(
+        bounded,
+        hub.ApprovalCeiling(profile:, ceiling: limit),
+      )
+    None -> bounded
+  }
+}
+
+/// The ceiling an operator's `/add-dir` is held to: the session's profile
+/// approval ceiling, judged on the canonical directory the addition would
+/// record, as a grant for it. A profile with no ceiling admits every
+/// addition; with one, an addition outside it is refused naming the profile,
+/// and the stored additions are not touched.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // serve.directory_admission(None)("/srv/lib", "read") == Ok(Nil)
+/// ```
+pub fn directory_admission(
+  ceiling: Option(#(String, approval_ceiling.Ceiling)),
+) -> fn(String, String) -> Result(Nil, String) {
+  // A session with no ceiling admits every addition; one with a ceiling is
+  // asked per addition.
+  case ceiling {
+    None -> fn(_path, _mode) { Ok(Nil) }
+
+    // A readable root is also admitted under a writable one, as `admits` reads
+    // the table, so a write addition needs a writable root and a read addition
+    // either.
+    Some(#(profile, limit)) -> fn(path, mode) {
+      // The addition is the grant it would amount to, judged as a ceiling
+      // judges one.
+      let grant = case mode {
+        "write" -> policy.GrantWritableRoot(path)
+        _ -> policy.GrantReadableRoot(path)
+      }
+
+      // The path is the resolver's canonical answer, so it is judged as it
+      // is recorded.
+      case approval_ceiling.admits(limit, grant) {
+        True -> Ok(Nil)
+        False ->
+          Error(
+            "outside the approval ceiling of profile \""
+            <> profile
+            <> "\": /add-dir may add only a directory that table admits, and"
+            <> " the session's directories are unchanged",
+          )
+      }
+    }
+  }
+}
+
+/// Refuses to open a session whose profile tool ceiling names a tool this host
+/// did not register. The ceiling is the set of tools the session holds, so a
+/// name missing from the registry is a profile promising something the session
+/// cannot deliver.
+@internal
+pub fn check_tool_ceiling(
+  ceiling: Option(List(String)),
+  registered: List(String),
+) -> Result(Nil, String) {
+  // Only a session with a ceiling has a name to check.
+  case ceiling {
+    None -> Ok(Nil)
+    Some(names) ->
+      list.try_each(names, fn(name) {
+        // A name the registry answers to is a tool this session will hold.
+        case list.contains(registered, name) {
+          True -> Ok(Nil)
+          False ->
+            Error(
+              "the profile's tools name \""
+              <> name
+              <> "\", which this host does not offer; the registered tools are: "
+              <> string.join(registered, ", "),
+            )
+        }
+      })
+  }
+}
+
 /// The tool ceiling of a worker's seat. A worker seated with no jail never
 /// comes from the daemon, whose seat step derives one or builds no session, and
 /// the three readings here fail closed for it anyway: the worker ceiling,
@@ -7196,7 +7563,17 @@ pub fn seat_project(
   settings: Settings,
   seat: project_standing.Seat,
 ) -> Settings {
-  let seated = Settings(..settings, project: Some(seat))
+  // A profile chosen for a router or a worker changes its models and nothing
+  // else: its jail, tools, approvals and network are its mandate's to decide.
+  // The preset and both ceilings are cleared before either seat is shaped.
+  let seated =
+    Settings(
+      ..settings,
+      project: Some(seat),
+      profile_sandbox: None,
+      tool_ceiling: None,
+      approval_ceiling: None,
+    )
 
   // An ordinary session keeps its settings untouched, even though a seat was
   // offered. A router also changes its model and a worker only its pack.
@@ -9302,6 +9679,12 @@ pub fn trial_settings(
     first_prompt: None,
     attention_report: None,
     insights: insight_host.unwired,
+    // A trial's tools, approvals and sandbox are the evolution plane's to
+    // decide, judged on its own registry, so the source session's profile
+    // limits do not follow it into the trial.
+    profile_sandbox: None,
+    tool_ceiling: None,
+    approval_ceiling: None,
     profile_desk: None,
     // The trial binds under the source's own socket root, not a directory
     // below it. The inherited protected list masks that root, and

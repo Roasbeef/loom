@@ -13,7 +13,7 @@ behaviour that I did not run, and the owner should treat it as a question.
 
 The distributed daemon runs on a Linux box on the owner's tailnet and is
 served over Tailscale Serve at an `https://<node>.<tailnet>.ts.net` origin
-listed in `[daemon] ui_origins` (`docs/configuration.md:461`,
+listed in `[daemon] ui_origins` (`docs/configuration.md:473`,
 `docs/architecture/web-view.md:1888-1940`). A browser on the phone can
 reach that origin. It cannot get in, because every way into the web view
 starts from a credential the daemon has already issued:

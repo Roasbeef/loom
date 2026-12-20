@@ -18,6 +18,14 @@
 //// result through `tui_model.run_shared` and applies what it recorded with
 //// `inbound.settle_surfaces`, at the point of the call.
 ////
+//// The remembered permissions are the one listing a typed command asks
+//// for. `/permissions` marks the operator's read with `RememberedAsk`, so
+//// `event_fold` writes the board it answers with to the transcript where a
+//// page's own read of the same board is kept for the host alone. A forget is
+//// resolved against the board as it was listed, which is the sequence it
+//// echoes, and `lane_fold` gives a refused forget its sentence and a fresh
+//// listing.
+////
 //// `act` is the entry: it carries out one `msg.Command`. A submitted draft
 //// that parsed as a `command.Session` command is dispatched here too
 //// (`submit`), exhaustively over the session's commands; the host has
@@ -70,6 +78,7 @@ import session_view/operator
 import session_view/outbound
 import session_view/pasted_image
 import session_view/protocol
+import session_view/remembered
 import session_view/remote_transcript
 import session_view/session_channel
 import session_view/shared_set
@@ -652,6 +661,27 @@ fn dispatch(
     command.Approvals(Some(id)) ->
       session_model.record_surface(cleared, LookupRequested(id))
       |> lane_fold.request_decisions([id])
+
+    // The listing is the operator's read, so its answer and its refusal are
+    // written to the transcript; a page's own read of the same board is not.
+    command.PermissionsShow -> ask_listing(cleared)
+    command.PermissionsForget(row) -> forget_row(cleared, row)
+    command.PermissionsForgetAll -> forget_all(cleared)
+    command.PermissionsRowInvalid(word) ->
+      session_model.append_error(
+        cleared,
+        "/permissions forget needs the number of a row the last /permissions"
+          <> " listing printed, not \""
+          <> word
+          <> "\"",
+      )
+    command.PermissionsArgument(word) ->
+      session_model.append_error(
+        cleared,
+        "/permissions takes forget <row> or forget-all, not \""
+          <> word
+          <> "\" · /permissions lists what the session remembers",
+      )
     command.AddDirectory(path, access) ->
       outbound.send_frame(
         cleared,
@@ -778,6 +808,140 @@ fn dispatch(
   }
 }
 
+/// Sends the operator's listing, or says why it is not sent.
+///
+/// With no channel the read has nowhere to go, and arming the ask anyway would
+/// leave it `Listing` for a reply that cannot come: every later silent board
+/// would print into the transcript as if it were this command's answer. So
+/// the ask is armed only when there is a lane to send on.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let shared = ask_listing(shared)
+/// ```
+fn ask_listing(
+  shared: Shared(socket, recorder, source, replay_source),
+) -> Shared(socket, recorder, source, replay_source) {
+  case shared.channel {
+    Some(_) ->
+      shared_set.remembered_ask(shared, session_model.Listing)
+      |> outbound.send_frame(protocol.permissions(shared.next_id))
+    None ->
+      session_model.append_system(
+        shared,
+        "/permissions needs a connected session; connect to list what it"
+          <> " remembers",
+      )
+  }
+}
+
+/// Forgets one row of the listing the operator last read, or refuses it here.
+///
+/// The row is resolved against the board as it was printed, so the request
+/// echoes that board's sequence and the daemon refuses it when the list has
+/// moved. That is the last listing this terminal printed and not the newer
+/// board a page's silent poll may have brought in: the operator typed a
+/// number against rows they saw. With no listing read there is no row to
+/// name, and a row past the end of the listing is refused with its count; the
+/// daemon is asked to guess neither.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let shared = forget_row(shared, 2)
+/// ```
+fn forget_row(
+  shared: Shared(socket, recorder, source, replay_source),
+  row: Int,
+) -> Shared(socket, recorder, source, replay_source) {
+  case shared.remembered_listed {
+    None ->
+      session_model.append_error(
+        shared,
+        "/permissions forget names a row of a /permissions listing; run"
+          <> " /permissions first",
+      )
+
+    Some(board) ->
+      case remembered.at(board, row) {
+        Error(Nil) ->
+          session_model.append_error(
+            shared,
+            "/permissions forget: the last /permissions listing printed "
+              <> int.to_string(remembered.count(board))
+              <> " rows, and "
+              <> int.to_string(row)
+              <> " is not one of them · /permissions lists them again",
+          )
+        Ok(forget) -> send_forget(shared, forget)
+      }
+  }
+}
+
+/// Forgets everything the session remembers, at the sequence of the listing
+/// the operator last read.
+///
+/// `ForgetEverything` is the target that covers the permissions and the
+/// exact-action consents alike, which is what "all a session remembered"
+/// means. With no listing read the request carries no sequence: the daemon
+/// accepts an unguarded forget, and the operator named everything, so there
+/// is no row whose identity could have moved.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let shared = forget_all(shared)
+/// ```
+fn forget_all(shared: Shared(socket, recorder, source, replay_source)) {
+  // The sequence is the listing's when one was read, and nothing otherwise.
+  let seq = case shared.remembered_listed {
+    Some(board) -> board.seq
+    None -> None
+  }
+
+  send_forget(shared, remembered.ForgetEverything(seq))
+}
+
+/// Hands one forget to the lane. Forgetting needs what an approval needs, so
+/// the same admission that refuses an approval an attachment may not make
+/// refuses it here; a submitted draft has already met that admission in
+/// `submit`, which words a refusal for the forget in `outbound`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let shared = send_forget(shared, remembered.ForgetEverything(None))
+/// ```
+fn send_forget(
+  shared: Shared(socket, recorder, source, replay_source),
+  forget: remembered.Forget,
+) -> Shared(socket, recorder, source, replay_source) {
+  case outbound.mutation_refusal(shared, command.PermissionsForgetAll) {
+    Some(reason) -> session_model.append_error(shared, reason)
+    None -> send_forget_on_lane(shared, forget)
+  }
+}
+
+/// The forget on a lane that has a channel, arming the ask its reply spends.
+/// Without one the frame goes nowhere, so nothing is armed: the operator is
+/// told, as the refusal above tells them.
+fn send_forget_on_lane(
+  shared: Shared(socket, recorder, source, replay_source),
+  forget: remembered.Forget,
+) -> Shared(socket, recorder, source, replay_source) {
+  case shared.channel {
+    Some(_) ->
+      shared_set.remembered_ask(shared, session_model.Forgetting)
+      |> outbound.send_frame(protocol.permission_forget(shared.next_id, forget))
+    None ->
+      session_model.append_error(
+        shared,
+        "/permissions forget needs a connected session; nothing was forgotten",
+      )
+  }
+}
+
 // Images are new prompt content, never live-turn steering, and
 // `prompt_content` is the only frame that carries them. A session command
 // therefore has nowhere to put an attachment; refusing before the draft is
@@ -803,6 +967,11 @@ fn submit_with_images(
     | command.Schedules
     | command.Unschedule(..)
     | command.Approvals(_)
+    | command.PermissionsShow
+    | command.PermissionsForget(..)
+    | command.PermissionsForgetAll
+    | command.PermissionsRowInvalid(_)
+    | command.PermissionsArgument(_)
     | command.AddDirectory(..)
     | command.Approve(_)
     | command.Deny(_)

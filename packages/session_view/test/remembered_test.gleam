@@ -2,6 +2,7 @@
 //// the words both hosts use for a row, and the frames a forget becomes.
 
 import core/json
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
@@ -179,6 +180,46 @@ pub fn a_forget_frame_names_its_target_and_echoes_the_sequence_test() {
   assert string.contains(consent, "\"kind\":\"action\"")
   assert string.contains(consent, "\"id\":\"ab12\"")
   assert string.contains(consent, "\"expected_seq\":4")
+}
+
+// The two forgets `/permissions` sends: one row of a listing, as the grant
+// the board carried and at the board's sequence, and forget-all, at the
+// sequence of the listing it was typed against.
+pub fn a_row_and_forget_all_encode_the_targets_the_command_sends_test() {
+  let board =
+    remembered.Board(
+      seq: Some(7),
+      grants: [
+        remembered.Permission(
+          kind: remembered.Readable("/repo"),
+          wire: path("readable_root", "/repo"),
+          provenance: remembered.Unknown,
+        ),
+      ],
+      actions: [],
+    )
+  let assert Ok(one) = remembered.at(board, 1)
+  let assert Ok(json.Object(fields)) =
+    json.parse(protocol.permission_forget(11, one))
+  let assert Ok(json.Object(body)) = list.key_find(fields, "body")
+  let assert Ok(json.Object(target)) = list.key_find(body, "target")
+  assert list.key_find(target, "kind") == Ok(json.String("grant"))
+  assert list.key_find(target, "grant") == Ok(path("readable_root", "/repo"))
+  assert list.key_find(body, "expected_seq") == Ok(json.Int(7))
+
+  let assert Ok(json.Object(all)) =
+    json.parse(protocol.permission_forget(
+      12,
+      remembered.ForgetEverything(board.seq),
+    ))
+  let assert Ok(json.Object(body)) = list.key_find(all, "body")
+  assert list.key_find(body, "target")
+    == Ok(
+      json.Object([
+        #("kind", json.String("all")),
+      ]),
+    )
+  assert list.key_find(body, "expected_seq") == Ok(json.Int(7))
 }
 
 pub fn the_read_is_an_empty_bodied_command_test() {

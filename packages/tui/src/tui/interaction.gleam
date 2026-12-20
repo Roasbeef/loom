@@ -427,6 +427,13 @@ pub fn candidate_outcome(model: Model, candidate, outcome) -> Model {
             note_board: None,
             notes_requested: None,
             approvals: [],
+            // Another session's listing is not one the operator read here, and
+            // the read the previous session owed cannot answer a row typed
+            // against this one.
+            remembered: None,
+            remembered_listed: None,
+            remembered_refresh: worktree_view.Settled,
+            remembered_ask: session_model.Unasked,
             active_strand: target_strand,
             agent_rows: case
               model.shared.session == cut.attachment.expected.session

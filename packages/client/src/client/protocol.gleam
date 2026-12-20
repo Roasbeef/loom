@@ -675,7 +675,9 @@ pub type EscalationRecord {
     placement: Option(String),
     /// For a record with a placement: the part of `denial.wanted` that the
     /// spawner's approval ceiling admits, which is all an approval may carry.
-    /// `None` on a record raised here.
+    /// `None` on a record raised here when the session's
+    /// profile has no `approval_ceiling`; with one it is the part the
+    /// profile's ceiling admits.
     admitted: Option(List(Grant)),
   )
 }

@@ -243,8 +243,18 @@ pub type Shared(socket, recorder, source, replay_source) {
     /// (protocol-change/073), as the daemon last listed it. `None` is "not
     /// read", never "nothing remembered".
     remembered: Option(remembered.Board),
+    /// The board the last `/permissions` listing printed, the one a typed
+    /// `forget <row>` names a row of. A page's own silent read replaces
+    /// `remembered` and never this, so a row number is resolved against the
+    /// rows the operator saw, at that board's sequence.
+    remembered_listed: Option(remembered.Board),
     /// One remembered-permissions read waiting for a free command lane.
     remembered_refresh: worktree_view.Refresh,
+    /// What the operator typed about the remembered permissions and this
+    /// host is still owed, which tells a reply or a refusal that the
+    /// operator is waiting for it. A page's own periodic read sets nothing
+    /// here, so its refusal stays silent.
+    remembered_ask: RememberedAsk,
     /// The standing-rule proposals the daemon last listed
     /// (protocol-change/086). `None` is "not read", never "no proposals";
     /// only a daemon's board says that.
@@ -538,6 +548,35 @@ pub type Shared(socket, recorder, source, replay_source) {
 // deliberately drains queued steer entries. Holding one instruction here until
 // the durable operation settles preserves the operator's intent without racing
 // a steer admission against cancellation.
+/// What the operator typed about the remembered permissions and this host
+/// is still owed (protocol-change/073).
+///
+/// It answers one question for the fold: when a `permissions` reply or
+/// refusal arrives, is an operator waiting for it? A page reads the board on
+/// its own schedule and never sets this, so a daemon that refuses or does not
+/// know that read says nothing there. A typed command is the operator's own,
+/// and its answer is written to the transcript.
+@internal
+pub type RememberedAsk {
+  /// Nothing is owed: no page read is the operator's, and so its replies and
+  /// refusals change no transcript.
+  Unasked
+
+  /// `/permissions` is outstanding. Its reply is the listing, and its refusal
+  /// is the operator's to read.
+  Listing
+
+  /// A forget is outstanding. Its reply is the list that remains, drawn under
+  /// a line that says something was forgotten.
+  Forgetting
+
+  /// The daemon refused a forget, which means the list it was made from has
+  /// moved. The list is read again, and that reply is the operator's to see:
+  /// the rows printed last are no longer the rows the daemon holds, and a row
+  /// number typed against the old listing must not reach the new one unseen.
+  Relisting
+}
+
 /// Where this client's commands go, and what stands in for a server when
 /// they go nowhere.
 ///

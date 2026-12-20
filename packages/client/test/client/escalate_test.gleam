@@ -2132,6 +2132,7 @@ fn spawner_decides(
       seq,
       remote_escalation.Decider(principal: "ab12cd", name: "Ola"),
       1000,
+      fn(_) { Ok(Nil) },
     )
   answer
 }

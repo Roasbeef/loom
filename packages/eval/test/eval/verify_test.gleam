@@ -1098,5 +1098,8 @@ pub fn settings(root: String) -> serve.Settings {
     project: None,
     go_caches: None,
     released: None,
+    profile_sandbox: option.None,
+    tool_ceiling: option.None,
+    approval_ceiling: option.None,
   )
 }

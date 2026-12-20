@@ -64,6 +64,7 @@ import gleam/erlang/process.{type Pid}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import machine/codec
 import machine/operation.{
   type LastResult, type Operation, type OperationState, type PendingEntry,
@@ -791,6 +792,120 @@ pub fn strand_configuration(
     strand_name,
     codec.decode_configuration,
   )
+}
+
+/// Narrows every stored strand's active tools to a ceiling, at each open.
+///
+/// A strand's active list is read for every request, so a list written under a
+/// wider profile than the session is opened under now would keep tools the
+/// profile's `tools` ceiling excludes. This writes back the part of each
+/// stored list the ceiling names, in sorted order (the order a provider cache
+/// prefixes on), and leaves a strand alone whose list is already inside it. A
+/// name in `always` is kept whatever the ceiling says: the advisor's one tool
+/// is withheld from every other strand and granted to the advisor alone.
+///
+/// The write is one compare-and-set per changed strand, so a list that moved
+/// between the read and the write is reported rather than overwritten. The
+/// strands that changed are named in the answer.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // session.clamp_strand_tools(session, ["fs_read"], "advise")
+/// ```
+pub fn clamp_strand_tools(
+  session: Session,
+  ceiling: List(String),
+  always: String,
+) -> Result(List(String), SessionError) {
+  use names <- result.try(register_keys(session, register.StrandConfig, ""))
+
+  // One strand may refuse the whole read: a list that cannot be decoded or
+  // written is a session that must not open under the ceiling.
+  use narrowed <- result.try(
+    list.try_map(names, fn(name) {
+      clamp_strand(session, name, ceiling, always)
+    }),
+  )
+  Ok(list.filter_map(narrowed, option.to_result(_, Nil)))
+}
+
+/// Narrows one named strand's active tools to the session's ceiling and
+/// names it when its list had to be written. A strand that holds no tool
+/// outside the ceiling is `None`, so a caller reports only real changes.
+fn clamp_strand(
+  session: Session,
+  strand: String,
+  ceiling: List(String),
+  always: String,
+) -> Result(option.Option(String), SessionError) {
+  use found <- result.try(strand_configuration(session, strand))
+
+  // True means the stored list named a tool the ceiling excludes.
+  case clamp_cell(session, strand, found, ceiling, always) {
+    Ok(True) -> Ok(Some(strand))
+    Ok(False) -> Ok(None)
+    Error(reason) -> Error(reason)
+  }
+}
+
+/// Writes one strand's narrowed list back when it holds a tool the ceiling
+/// excludes (`true` when the list was written). The strand's own always-on
+/// tool is kept even when the ceiling omits it, so the strand can still
+/// advise or report; a list already inside the ceiling is left alone and
+/// keeps the order its operator left it.
+fn clamp_cell(
+  session: Session,
+  strand: String,
+  found: Option(Cell(StrandConfiguration)),
+  ceiling: List(String),
+  always: String,
+) -> Result(Bool, SessionError) {
+  // A strand with no stored configuration holds no list to narrow.
+  case found {
+    None -> Ok(False)
+    Some(cell) -> {
+      let kept =
+        list.filter(cell.value.active_tool_names, fn(name) {
+          list.contains(ceiling, name) || name == always
+        })
+
+      // A list already inside the ceiling keeps the order its operator left it.
+      case kept == cell.value.active_tool_names {
+        True -> Ok(False)
+        False -> {
+          let narrowed =
+            strand.StrandConfiguration(
+              ..cell.value,
+              active_tool_names: list.sort(kept, string.compare),
+            )
+          let write =
+            Tx(
+              writes: [
+                SetRegister(
+                  ns: register.StrandConfig,
+                  key: strand,
+                  value: register.value(codec.encode_configuration(narrowed)),
+                ),
+              ],
+              expected: [
+                Expect(
+                  ns: register.StrandConfig,
+                  key: strand,
+                  seq: Some(cell.seq),
+                ),
+              ],
+            )
+
+          // A concurrent write to the same strand loses its expectation, and
+          // the strand exists with some list either way.
+          storage.commit(session.store, write)
+          |> seed_commit_result
+          |> result.map(fn(_) { True })
+        }
+      }
+    }
+  }
 }
 
 /// Reads and decodes a strand's operation-ownership state.

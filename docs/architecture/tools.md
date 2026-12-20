@@ -265,6 +265,11 @@ Deactivation reaches built-ins only, and it is not a capability
 control: dropping `fs_edit` removes the tool name, but `code_mode`
 programs can still edit files through `cap/fs`. Narrowing what a
 session may do is the base policy's job.
+The list is the union of two sources an operator writes: the
+`LOOM_DISABLE_TOOLS` environment variable, read first, and the `[tools]
+disabled` key of `loom.toml`. A profile may add names for its sessions with
+`[profiles.<name>.sandbox] disabled`. Each name appears once whichever list it
+came from.
 
 After a successful build, `client/serve` logs the registered names as
 `server.tools`.

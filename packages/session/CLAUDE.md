@@ -68,6 +68,9 @@ the rewrite exists for. WP-C plus WP-C-full.
   `StoreFailure(BackendFault(..))`, `tx.LeaseLost` included: this layer
   owns no tree to reopen, so the value it could carry has nowhere to go
   and the reason string (`tx.describe_lease_loss`) is what a caller gets.
+- `session/session.clamp_strand_tools` — narrows every stored strand's
+  `active_tool_names` to a ceiling at each open, one compare-and-set per
+  changed strand, keeping a name the caller always keeps (the advisor's).
 - `session/session.Projection` — an opaque projection policy built with
   `projection()` then `with_projector(custom_type, ...)` and
   `with_transform(...)`; `CustomView` is what a custom-entry projector
