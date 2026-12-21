@@ -448,10 +448,16 @@ pub fn the_work_rules_never_start_earlier_on_an_earlier_clock_test() {
       let earlier = int.max(later - back, 0)
 
       // A request that starts on the earlier reading also starts on the
-      // later one.
+      // later one. An extraction stays an extraction. A brief may become an
+      // extraction, because a short tail that has since gone quiet is read
+      // first: extraction goes before a brief when both are due.
       case ask(book.new(), make(earlier)) {
-        Start(kind) -> {
-          assert ask(book.new(), make(later)) == Start(kind)
+        Start(Extract) -> {
+          assert ask(book.new(), make(later)) == Start(Extract)
+        }
+        Start(Brief) -> {
+          let later_start = ask(book.new(), make(later))
+          assert later_start == Start(Brief) || later_start == Start(Extract)
         }
         Wait(_) -> Nil
       }
