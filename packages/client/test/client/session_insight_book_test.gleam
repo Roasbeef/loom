@@ -107,7 +107,7 @@ pub fn a_new_fact_is_briefed_after_quiet_test() {
   assert ask(book.new(), facts(160_000)) == Start(Brief)
 }
 
-pub fn a_running_session_with_ten_facts_is_briefed_after_an_hour_test() {
+pub fn a_running_session_with_ten_facts_is_briefed_after_fifteen_minutes_test() {
   // Activity is continuous, so quiet never comes: only the refresh rule can
   // start the brief, and only with at least ten facts.
   let running = fn(now, facts) {
@@ -118,12 +118,12 @@ pub fn a_running_session_with_ten_facts_is_briefed_after_an_hour_test() {
       refresh_from_ms: 1000,
     )
   }
-  assert ask(book.new(), running(hour + 999, 10)) == Wait(NotYet)
-  assert ask(book.new(), running(hour + 1000, 10)) == Start(Brief)
-  assert ask(book.new(), running(hour + 1000, 9)) == Wait(NotYet)
+  assert ask(book.new(), running(15 * minute + 999, 10)) == Wait(NotYet)
+  assert ask(book.new(), running(15 * minute + 1000, 10)) == Start(Brief)
+  assert ask(book.new(), running(15 * minute + 1000, 9)) == Wait(NotYet)
 }
 
-pub fn two_briefs_are_at_least_thirty_minutes_apart_test() {
+pub fn two_briefs_are_at_least_ten_minutes_apart_test() {
   let after = fn(now) {
     book.Sight(
       ..sight(now),
@@ -133,8 +133,8 @@ pub fn two_briefs_are_at_least_thirty_minutes_apart_test() {
       refresh_from_ms: 10 * hour,
     )
   }
-  assert ask(book.new(), after(10 * hour + 30 * minute - 1)) == Wait(NotYet)
-  assert ask(book.new(), after(10 * hour + 30 * minute)) == Start(Brief)
+  assert ask(book.new(), after(10 * hour + 10 * minute - 1)) == Wait(NotYet)
+  assert ask(book.new(), after(10 * hour + 10 * minute)) == Start(Brief)
 }
 
 pub fn extraction_goes_before_a_brief_test() {
@@ -143,7 +143,8 @@ pub fn extraction_goes_before_a_brief_test() {
 }
 
 pub fn a_brief_may_start_while_a_short_tail_still_waits_test() {
-  // The tail is not yet quiet, but a brief of ten facts is due by the hour.
+  // The tail is not yet quiet, but a brief of ten facts is due by the
+  // refresh time.
   let s =
     book.Sight(
       ..sight(2 * hour),
