@@ -84,14 +84,14 @@ pub fn body_with_options(
   encode_body(resolved, request, PublicApi, access, tier)
 }
 
-/// Builds a subscription body with the operator's explicit access program.
+/// Builds a subscription body with the operator's access program, if any.
 ///
-/// Omission is a selection, not neutrality: with no `access_programs` the API
-/// resolves the program from the model's Cyber tier, and a Blue-tier model such
-/// as `gpt-daybreak-blue-latest` falls back to Standard safeguards. Daybreak's
-/// permissive classification is precisely what an omitted selection discards,
-/// so a defensive-security request then fails with `cyber_policy`. The explicit
-/// program therefore travels on this path exactly as it does on the API-key one.
+/// Omission is the way to Daybreak on this route. Measured on 2026-12-21 with a
+/// grant whose account holds Daybreak Blue: a body that names `daybreak_blue`
+/// is served `standard`, and one that omits `access_programs` is served
+/// `daybreak_blue` (`docs/codex-subscription.md` has the table). The selection
+/// is still forwarded as configured, so an entry says what it sends; an entry
+/// that wants the account's own program leaves `cyber_access` out.
 ///
 /// ## Examples
 ///
