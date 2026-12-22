@@ -692,9 +692,10 @@ attaches it through `provider/gateway.with_cyber_access`; the opaque gateway
 indexes selections by provider name, and each actual attempt passes that
 entry's option into the Responses request encoder. API-key requests send an
 explicit bounded `access_programs.cyber` value or omit the field when unset.
-Subscription requests always omit it, including for existing configured entries:
-the private endpoint can downgrade explicit selections to standard access, so
-its entitlement-aware default owns selection. A 403 denial remains terminal;
+Subscription requests do the same, but a subscription entry should leave the key
+unset: the endpoint has answered an explicit `daybreak_blue` with `standard`, and
+an omitted program with the account's own (`docs/codex-subscription.md`).
+A 403 denial remains terminal;
 retryable fallback uses the target entry's dialect and options. The frozen
 resolved identity and request types keep their existing shape.
 

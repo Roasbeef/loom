@@ -266,11 +266,28 @@ for current availability and billing.
 
 ## Observe the served model and access program
 
-Subscription requests omit `access_programs`, including when an existing model
-entry sets `cyber_access`. The private endpoint has returned standard access
-when sent an explicit Daybreak selection; omitting the override preserves its
-entitlement-aware default. Model selection and cybersecurity approval remain
-separate, and omission does not grant access.
+Leave `cyber_access` out of a `codex-subscription` entry. The request then omits
+`access_programs`, and the endpoint applies the program the signed-in account
+holds for that model. An entry that names a program has it forwarded, and the
+endpoint has answered an explicit `daybreak_blue` with `standard`.
+
+Measured on 2026-12-21 through `loom run`, on one account that holds Daybreak
+Blue, reading the program the response reports:
+
+| Model | `cyber_access` omitted | `cyber_access = "daybreak_blue"` |
+|---|---|---|
+| `gpt-6-sol` | `daybreak_blue` (5 of 5) | `standard` (4 of 4) |
+| `gpt-6-luna` | `daybreak_blue` (1 of 1) | `standard` (1 of 1) |
+| `gpt-5.6-sol` | `daybreak_blue` (1 of 1) | `standard` (1 of 1) |
+| `gpt-6.1-sol` | `standard` (1 of 1) | `standard` (1 of 1) |
+| `gpt-6-astra` | `standard` (1 of 1) | `standard` (1 of 1) |
+
+`gpt-daybreak-blue-latest` was refused with `model_not_found` on the same day
+and is not in the list `loomd codex models` returns. The Codex app offers
+Daybreak on `gpt-6.1-sol` and `gpt-6-astra` to this account, so the program an
+account gets here can be narrower than in Codex. The endpoint's rule is not
+documented and has changed before: check the reported program, below, after a
+model change. Omission does not grant access the account lacks.
 
 API-key `openai-responses` entries can still select `standard`, `daybreak_blue`
 or `daybreak_red` with `cyber_access`. Unsupported dialects and invalid values

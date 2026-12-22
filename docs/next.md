@@ -842,6 +842,12 @@ ADR-022's "developer path" addendum. Neither has a hosted CI run.
 
 ## Correction: a Blue-tier entry must name its cyber access program
 
+**Superseded on 2026-12-21.** The comparison this section says was never made
+has been made, and it shows the opposite: on `codex-subscription`, omitting the
+program is served `daybreak_blue` and naming it is served `standard`
+(`docs/codex-subscription.md`, "Observe the served model and access program").
+Subscription entries should drop `cyber_access`.
+
 A `codex-subscription` session against `gpt-daybreak-blue-latest` began failing
 with `provider stream error (cyber_policy)` at `seq=3` after several days of
 working. The failing session's header read `codex-daybreak-blue`, and
