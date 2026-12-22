@@ -276,16 +276,17 @@ Blue, reading the program the response reports:
 
 | Model | `cyber_access` omitted | `cyber_access = "daybreak_blue"` |
 |---|---|---|
-| `gpt-6-sol` | `daybreak_blue` (5 of 5) | `standard` (4 of 4) |
+| `gpt-6-sol` | `daybreak_blue` (7 of 7) | `standard` (4 of 4) |
 | `gpt-6-luna` | `daybreak_blue` (1 of 1) | `standard` (1 of 1) |
 | `gpt-5.6-sol` | `daybreak_blue` (1 of 1) | `standard` (1 of 1) |
-| `gpt-6.1-sol` | `standard` (1 of 1) | `standard` (1 of 1) |
-| `gpt-6-astra` | `standard` (1 of 1) | `standard` (1 of 1) |
+| `gpt-6.1-sol` | `standard` (7 of 7) | `standard` (3 of 3) |
+| `gpt-6-astra` | `standard` (5 of 5) | `standard` (3 of 3) |
 
 `gpt-daybreak-blue-latest` was refused with `model_not_found` on the same day
 and is not in the list `loomd codex models` returns. The Codex app offers
-Daybreak on `gpt-6.1-sol` and `gpt-6-astra` to this account, so the program an
-account gets here can be narrower than in Codex. The endpoint's rule is not
+Daybreak on `gpt-6.1-sol` and `gpt-6-astra` to this account, and signing in to
+Loom again did not change the result, so the program an account gets here can be
+narrower than in Codex. The endpoint's rule is not
 documented and has changed before: check the reported program, below, after a
 model change. Omission does not grant access the account lacks.
 
