@@ -1,4 +1,4 @@
-//// The shell-only investigation hint: what counts as a lookup, when a run
+//// The investigation hint: what counts as a search or a read, when a run
 //// of them becomes a batch worth a word, and that the word is said once per
 //// window. The driven half sends three `grep` calls one at a time through a
 //// real session and checks the third result carries the line and the fourth
@@ -18,7 +18,7 @@ import gleam/string
 import machine/operation.{ReplaySafe}
 import machine/strand.{StrandConfiguration}
 import runtime/api
-import runtime/shell_nudge
+import runtime/shell_nudge.{Read, Search, Work}
 import runtime/supervisor
 import session/session
 import support/fake
@@ -65,52 +65,90 @@ fn result(id: String, text: String) -> AgentMessage {
   )
 }
 
-// --- what counts as a lookup ------------------------------------------------
-
-pub fn grep_and_a_bare_git_gh_or_rg_command_are_lookups_test() {
-  assert shell_nudge.is_lookup(grep("g"))
-  assert shell_nudge.is_lookup(bash("b1", "git log --oneline -5"))
-  assert shell_nudge.is_lookup(bash("b2", "gh pr view 4912"))
-  assert shell_nudge.is_lookup(bash("b3", "  rg -l SERAPH_USERS ."))
+fn read(id: String) -> ToolCall {
+  call(id, "fs_read", json.Object([#("path", json.String("src/a.gleam"))]))
 }
 
-pub fn a_build_a_pipe_and_any_other_command_are_not_lookups_test() {
-  assert !shell_nudge.is_lookup(bash("b1", "make check"))
-  assert !shell_nudge.is_lookup(bash("b2", "git log | head -5"))
-  assert !shell_nudge.is_lookup(bash("b3", "gh pr list > out.txt"))
-  assert !shell_nudge.is_lookup(bash("b4", "cd ../repo && git status"))
-  assert !shell_nudge.is_lookup(bash("b5", "gleam test"))
-  assert !shell_nudge.is_lookup(bash("b6", ""))
-  // A second line is a script, not a lookup.
-  assert !shell_nudge.is_lookup(bash("b7", "git status\nmake test"))
+fn edit(id: String) -> ToolCall {
+  call(id, "fs_edit", json.Object([#("path", json.String("src/a.gleam"))]))
 }
 
-// A mutation stays in the shell: the hint is about reads, and the prompt
-// says mutations do not move.
-pub fn mutating_git_and_gh_commands_are_not_lookups_test() {
-  assert !shell_nudge.is_lookup(bash("m1", "git add ."))
-  assert !shell_nudge.is_lookup(bash("m2", "git commit -m x"))
-  assert !shell_nudge.is_lookup(bash("m3", "git push"))
-  assert !shell_nudge.is_lookup(bash("m4", "gh pr create --fill"))
-  assert !shell_nudge.is_lookup(bash("m5", "gh pr merge 1"))
-  assert !shell_nudge.is_lookup(bash("m6", "git worktree add ../x -b y"))
-  // The verbs that write with a flag are out of the table entirely.
-  assert !shell_nudge.is_lookup(bash("m7", "git branch -D x"))
-  assert !shell_nudge.is_lookup(bash("m8", "git tag v1"))
-  assert !shell_nudge.is_lookup(bash("m9", "git reflog expire --all"))
-  assert !shell_nudge.is_lookup(bash("m10", "git branch"))
-  // The flags before the subcommand are skipped, so the verb still decides.
-  assert shell_nudge.is_lookup(bash("r1", "git -C ../repo status"))
-  assert shell_nudge.is_lookup(bash("r2", "git -C ../repo commit -m x"))
-    == False
-  assert shell_nudge.is_lookup(bash("r3", "gh pr view 4912"))
-  assert shell_nudge.is_lookup(bash("r4", "gh api repos/o/r/commits"))
-  assert !shell_nudge.is_lookup(bash("r5", "gh api -X POST /repos"))
+fn probe(command: String) -> shell_nudge.Probe {
+  shell_nudge.probe_of(bash("b", command))
 }
 
-pub fn other_tools_are_never_lookups_test() {
-  assert !shell_nudge.is_lookup(call("c", "fs_read", json.Object([])))
-  assert !shell_nudge.is_lookup(call("c", "code_mode", json.Object([])))
+// --- what counts ------------------------------------------------------------
+
+pub fn a_search_is_grep_or_one_read_only_query_test() {
+  assert shell_nudge.probe_of(grep("g")) == Search
+  list.each(
+    [
+      "git log --oneline -5", "git -C ../repo status", "gh pr view 4912",
+      "gh api repos/o/r/commits", "  rg -l SERAPH_USERS .", "grep -rn foo src",
+      "find . -name '*.gleam'",
+    ],
+    fn(command) {
+      assert probe(command) == Search as command
+    },
+  )
+}
+
+pub fn a_read_is_fs_read_or_a_command_that_only_prints_test() {
+  assert shell_nudge.probe_of(read("r")) == Read
+  list.each(
+    ["cat README.md", "ls -la src", "head -50 a.txt", "sed -n '1,80p' a.txt"],
+    fn(command) {
+      assert probe(command) == Read as command
+    },
+  )
+}
+
+pub fn a_pipe_that_only_filters_is_what_it_starts_with_test() {
+  assert probe("git log | head -5") == Search
+  assert probe("rg -n foo src 2>/dev/null | sort | uniq -c") == Search
+  assert probe("cat a.txt | grep foo") == Read
+  assert probe("rg foo | xargs rm") == Work
+  assert probe("cat a.py | python3") == Work
+  assert probe("make check | tail") == Work
+  assert probe("rg foo || make") == Work
+}
+
+// The shell does not see a metacharacter inside quotes, and neither does the
+// classifier; a substitution inside double quotes still runs a command.
+pub fn quoted_text_is_not_read_as_shell_syntax_test() {
+  assert probe("rg \"foo|bar\" src") == Search
+  assert probe("rg 'a -> b; c' src") == Search
+  assert probe("rg foo\\|bar src") == Search
+  assert probe("rg \"$(make list)\" src") == Work
+  assert probe("rg \"`make list`\" src") == Work
+  assert probe("rg '$(literal)' src") == Search
+}
+
+pub fn a_build_a_script_and_a_mutation_are_work_test() {
+  list.each(
+    [
+      "", "make check", "gleam test", "gh pr list > out.txt",
+      "cd ../repo && git status", "git status\nmake test", "git status & make",
+      "find . -name x -delete", "sed -i s/a/b/ a.txt", "sed -n -i p a.txt",
+      "git add .", "git commit -m x", "git -C ../repo commit -m x", "git push",
+      "git worktree add ../x -b y", "gh pr create --fill", "gh pr merge 1",
+      "gh api -X POST /repos",
+      // The verbs that write with a flag are out of the table entirely.
+      "git branch", "git branch -D x", "git tag v1", "git reflog expire --all",
+    ],
+    fn(command) {
+      assert probe(command) == Work as command
+    },
+  )
+}
+
+// Reading a capability's page is how a code_mode program begins.
+pub fn other_tools_and_capability_pages_are_work_test() {
+  let page =
+    call("c", "fs_read", json.Object([#("path", json.String("cap://search"))]))
+  assert shell_nudge.probe_of(page) == Work
+  assert shell_nudge.probe_of(edit("c")) == Work
+  assert shell_nudge.probe_of(call("c", "code_mode", json.Object([]))) == Work
 }
 
 // --- when the hint is said --------------------------------------------------
@@ -201,6 +239,46 @@ pub fn the_call_being_cleared_is_not_counted_twice_test() {
       [result("r1", "one"), turn([grep("c1")])],
     ])
   assert shell_nudge.line(current, history) == ""
+}
+
+/// A history, newest first, of one settled turn per call.
+fn settled(calls: List(ToolCall)) -> List(AgentMessage) {
+  list.flat_map(list.reverse(calls), fn(made) {
+    [result(made.id, "ok"), turn([made])]
+  })
+}
+
+pub fn a_fifth_probe_in_an_unbroken_run_says_it_test() {
+  let four = [read("1"), bash("2", "ls src"), grep("3"), read("4")]
+  assert shell_nudge.line(read("5"), settled(list.drop(four, 1))) == ""
+  assert shell_nudge.line(read("5"), settled(four)) != ""
+}
+
+// Reading a file and then editing it is the work itself, however many files
+// it goes on for.
+pub fn an_edit_between_reads_ends_the_run_test() {
+  let history =
+    settled([
+      read("1"),
+      read("2"),
+      read("3"),
+      edit("4"),
+      read("5"),
+      read("6"),
+      edit("7"),
+    ])
+  assert shell_nudge.line(read("8"), history) == ""
+}
+
+pub fn a_new_user_message_ends_the_run_test() {
+  let four = settled([read("1"), read("2"), read("3"), read("4")])
+  assert shell_nudge.line(read("5"), [fake.user("and this?"), ..four]) == ""
+}
+
+// Two searches and a read are three probes and neither kind of batch.
+pub fn a_read_does_not_complete_a_batch_of_searches_test() {
+  let history = settled([grep("1"), grep("2"), grep("3")])
+  assert shell_nudge.line(read("4"), history) == ""
 }
 
 // --- the same thing, driven through a real session --------------------------
