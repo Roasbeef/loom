@@ -4073,7 +4073,7 @@ pub fn project_standing(
 ) -> Result(ProjectStanding, Error) {
   use rows <- result.try(query(
     catalogue,
-    sql.project_standing_of_session(session_id, session_id),
+    sql.project_standing_of_session(session_id),
   ))
 
   // Each table holds at most one row for a session, so one row is the answer.
