@@ -478,9 +478,9 @@ pub fn a_project_is_described_joined_archived_and_restored_test() {
   let assert json.Object(fields) = first as "the record is an object"
   assert list.map(fields, fn(each) { each.0 }) |> list.sort(string.compare)
     == [
-      "created_ms", "description", "id", "instructions", "name", "revision",
-      "router_session", "running", "session_count", "sessions", "state",
-      "workspace",
+      "created_ms", "decision_service", "description", "id", "instructions",
+      "name", "revision", "router_session", "routing_note", "running",
+      "session_count", "sessions", "state", "workspace",
     ]
   assert field(first, "name") == json.String("Loom")
   assert field(first, "state") == json.String("active")

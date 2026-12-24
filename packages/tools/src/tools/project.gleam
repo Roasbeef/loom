@@ -641,7 +641,7 @@ fn read_tool(read: fn(Ctx, Resource) -> Result(JsonValue, Refusal)) -> Tool {
   tool.Tool(
     name: read_tool_name,
     description: "Read one record of the project. `resource` is one of "
-      <> "`project` (its name, description and agents), "
+      <> "`project` (its name, description, what belongs in it and its agents), "
       <> "`candidates` (what you were shown), `board` or `board:N` (a page "
       <> "of tickets), `ticket:ID`, `trigger:ID` or `thread:ID`. Every id a "
       <> "page shows can be read the same way, so you expand one step at a "

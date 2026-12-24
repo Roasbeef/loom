@@ -191,6 +191,8 @@ pub type About {
     name: String,
     /// The owner's description of it, or empty.
     description: String,
+    /// What the owner says belongs in it, or empty.
+    routing_note: String,
   )
 }
 
@@ -5741,8 +5743,8 @@ fn serve_resource(
   }
 }
 
-/// What the project is, for the router: the owner's name and description of it,
-/// and the agents a new ticket may start with. Everything in it is the owner's
+/// What the project is, for the router: the owner's name and description of it, what
+/// belongs in it, and the agents a new ticket may start with. Everything in it is the owner's
 /// own words.
 fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
   use about <- result.map(
@@ -5751,6 +5753,7 @@ fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
   json.Object([
     #("name", json.String(about.name)),
     #("description", json.String(about.description)),
+    #("routing_note", json.String(about.routing_note)),
     #(
       "agents",
       json.Array(

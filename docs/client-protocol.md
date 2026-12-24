@@ -1858,7 +1858,7 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.create` | no | `workspace` (string, required), `name` (string, required) | `projects.create` |
 | `projects.list` | yes | `state` (`active` or `archived`, optional, `active` by default) | `projects.list` |
 | `projects.get` | yes | `project` (string, required) | `projects.get` |
-| `projects.update` | no | `project` (string), `revision` (integer, required), and any of `name` (at most 256 bytes), `description` (at most 2048), `instructions` (at most 16384) | `projects.update` |
+| `projects.update` | no | `project` (string), `revision` (integer, required), and any of `name` (at most 256 bytes), `description` (at most 2048), `instructions` (at most 16384), `routing_note` (at most 500) | `projects.update` |
 | `projects.archive` | no | `project` (string, required) | `projects.archive` |
 | `projects.restore` | no | `project` (string, required) | `projects.restore` |
 | `projects.add_session` | no | `project`, `session` (strings, required) | `projects.add_session` |
@@ -1932,9 +1932,14 @@ post or stop), `forbidden` (a member principal), `unavailable`.
 
 `projects.get`, `projects.update`, `projects.archive` and `projects.restore` reply the
 project's record: the members of a list row but `needs_person` and `counts`, and
-`instructions`, `revision` and `sessions`, the newest 200 member sessions as
-`{session, added_ms}`. `projects.update` changes the fields it is sent; an empty
-`description` or `instructions` clears it, and a `revision` that is not the one in force is
+`instructions`, `routing_note`, `decision_service`, `revision` and `sessions`, the newest 200
+member sessions as `{session, added_ms}`. `routing_note` is what the owner says belongs in the
+project. The router reads it, and `decision_service` says where else it goes with the messages it
+is about: `null` when `[project] router` is `"model"` and the router decides alone, and `"hosted"`
+when Jev's service is asked first. It is the daemon's configuration, so it is the same for every
+project, an archived one too, and it does not say that there is a key or that the service answers.
+A client labels the note by it. `projects.update` changes the fields it is sent; an empty
+`description`, `instructions` or `routing_note` clears it, and a `revision` that is not the one in force is
 `conflict` and writes nothing. Instructions are carried in the prompt of every session of the
 project that starts afterwards. `projects.archive` is `bad_request`, in words, while a ticket is
 being worked; otherwise it stops the project's actor and router and leaves its members as they

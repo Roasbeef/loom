@@ -198,7 +198,13 @@ says that no model reads the description, and this changes that for the router.
 When the note is not empty, an inferred message gets one more Noul, whether it
 falls within the note, and a low answer declines it as `off_topic`; a middling
 one falls back to the router. When it is empty, neither that question nor the
-`off_topic` option is asked. Clients label the field as sent to Jev.
+`off_topic` option is asked.
+
+A client has to say truthfully where the note goes, so the project's record carries
+`decision_service`: `null` when `[project] router` is `"model"`, `"hosted"` when
+messages go to Jev's service, and `"local"` when they go to the service on this
+machine. It is the daemon's configuration and the same for every project, archived
+ones too, and it says nothing about whether a key is present or the service answers.
 
 An explicit ticket's description gains the first 300 code points of its opening
 message. Where Jev routed that message, it has already been sent it; a ticket

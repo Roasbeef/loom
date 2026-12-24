@@ -64,6 +64,7 @@ import client/project_poller
 import client/project_publish
 import client/project_repo
 import client/project_scan
+import client/project_settings
 import client/project_standing
 import client/project_template
 import client/projectseam
@@ -354,6 +355,7 @@ fn make_project(
             name:,
             description: "",
             instructions: "",
+            routing_note: "",
             revision: 0,
           ),
         )
@@ -559,7 +561,11 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     router_pin: fn() { Some(router_pin_of(env, project)) },
     about: fn() {
       use details <- result.map(details_of(env.registry, project.id))
-      project_host.About(details.name, details.description)
+      project_host.About(
+        name: details.name,
+        description: details.description,
+        routing_note: details.routing_note,
+      )
     },
     logger: env.logger,
   )
@@ -1301,7 +1307,18 @@ pub fn places(env: Env) -> project_places.Places {
       |> result.map_error(fn(error) { string.inspect(error) })
     },
     now_ms: env.now_ms,
+    decision_service: decision_service(env.policy.router),
   ))
+}
+
+/// Where a message is sent for a decision before the router sees it, as a
+/// project's record names it. It is the daemon's configuration and says nothing
+/// about whether there is a key or the service answers.
+fn decision_service(router: project_settings.Router) -> Option(String) {
+  case router {
+    project_settings.ModelRouter -> None
+    project_settings.JevRouter -> Some("hosted")
+  }
 }
 
 /// A worker's jail, derived from the Mandate its ticket holds. The project's

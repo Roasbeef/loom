@@ -55,8 +55,9 @@ opens a ticket, `attach` adds the message to a ticket that is open,
 explicit message, and `ignore` declines it. Give a batch in one call. You
 write nothing for the worker: it reads the original message itself. Use
 `project_read` to look at a ticket, a message or a thread before you
-decide. Its `project` resource says what the project is and which agents
-suit what work; name one in `agent` when you accept, if one fits.
+decide. Its `project` resource says what the project is, what the owner
+says belongs in it (`routing_note`), and which agents suit what work; name
+one in `agent` when you accept, if one fits.
 
 The owner may also ask you something. When a post of the owner's from the
 composer asks for information and for no work, answer it with `reply` and
