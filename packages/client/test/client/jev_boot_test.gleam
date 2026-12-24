@@ -98,7 +98,18 @@ fn evaluation() -> jevelin.Request(jevelin.Evaluation(jev.Answers)) {
       attention_limit: 1,
       policy_version: "v1",
     )
-  let shape = jev.shape(state.start(config), model.Explicit, [])
+  let trigger =
+    model.Trigger(
+      id: model.TriggerId("t1"),
+      source: model.SourceId("github"),
+      thread: model.ThreadId("t1"),
+      actor: model.ActorId("alice"),
+      inputs: model.Inputs(model.Person, model.Addressed, None),
+      generation: 0,
+      at_ms: 1,
+    )
+  let known = jev.Known(agents: [], note: "", text_of: fn(_) { "" })
+  let shape = jev.shape(state.start(config), trigger, model.Explicit, known)
   let message = jev.Message(text: "hello", source: jev.FromOwner)
   let assert Ok(built) = jev.request(shape, message, "jev-1.14.0")
     as "the request builds"

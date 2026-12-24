@@ -57,6 +57,10 @@ const seed_offered = 20_261_134
 
 const seed_json = 20_261_135
 
+const seed_question = 20_261_136
+
+const seed_unseen = 20_261_137
+
 fn config(seed: Int) -> qcheck.Config {
   qcheck.default_config() |> qcheck.with_seed(qcheck.seed(seed))
 }
@@ -103,7 +107,25 @@ fn shape_of(
   strength: model.Strength,
   agents: List(String),
 ) -> Shape {
-  jev.shape(world_of(kinds), strength, agents)
+  let from = case strength {
+    Explicit -> world.addressed("q", "th-q", "pat")
+    Inferred -> world.overheard("q", "th-q")
+  }
+  jev.shape(world_of(kinds), from, strength, knowing(agents, ""))
+}
+
+/// What the host knows: these agents, this note, and for each trigger a text of
+/// two lines that names it.
+fn knowing(agents: List(String), note: String) -> jev.Known {
+  jev.Known(agents:, note:, text_of: fn(id) {
+    "opened by " <> id.value <> "\nand more of " <> id.value
+  })
+}
+
+/// An unaddressed message of someone other than `pat`, who opened every inferred
+/// ticket of a fixture state.
+fn overheard_from(actor: String) -> model.Trigger {
+  model.Trigger(..world.overheard("q", "th-q"), actor: model.ActorId(actor))
 }
 
 /// The ids of the tickets a shape lists.
@@ -111,9 +133,17 @@ fn ids(found: Shape) -> List(model.TicketId) {
   list.map(jev.tickets(found), fn(entry) { entry.ticket })
 }
 
-/// Every fixture shape the properties draw from: five states, both strengths
-/// and three catalogues.
-fn shapes() -> List(Shape) {
+/// A fixture shape with what the test knows of it and the shape keeps to
+/// itself.
+type Case {
+  Case(shape: Shape, owners: Bool, noted: Bool, unseen: Bool)
+}
+
+/// Every fixture the properties draw from: five states, three catalogues, and
+/// five senders. They are a listed person who addresses the agent, the owner, and
+/// for an inferred message the sender of the inferred tickets without and with a
+/// note, and someone else.
+fn cases() -> List(Case) {
   let states = [
     [],
     [ExplicitOpen],
@@ -122,15 +152,33 @@ fn shapes() -> List(Shape) {
     [InferredOpen, ExplicitOpen, InferredEnded],
   ]
   let catalogues = [[], ["a"], ["a", "b", "c"]]
-  list.flat_map(states, fn(kinds) {
-    list.flat_map([Explicit, Inferred], fn(strength) {
-      list.map(catalogues, fn(agents) { shape_of(kinds, strength, agents) })
-    })
-  })
+  use kinds <- list.flat_map(states)
+  use agents <- list.flat_map(catalogues)
+  let current = world_of(kinds)
+  let of = fn(from, strength, note) {
+    jev.shape(current, from, strength, knowing(agents, note))
+  }
+  let same = world.overheard("q", "th-q")
+  [
+    Case(shape_of(kinds, Explicit, agents), False, False, False),
+    Case(of(owner("q"), Explicit, "the docs"), True, False, False),
+    Case(of(same, Inferred, ""), False, False, False),
+    Case(of(same, Inferred, "the docs"), False, True, False),
+    Case(
+      of(overheard_from("sam"), Inferred, ""),
+      False,
+      False,
+      list.contains(kinds, InferredOpen),
+    ),
+  ]
+}
+
+fn a_case() -> Generator(Case) {
+  gen.one_of(cases())
 }
 
 fn a_shape() -> Generator(Shape) {
-  gen.one_of(shapes())
+  qcheck.map(a_case(), fn(each) { each.shape })
 }
 
 /// The ids a fixture answer may name: the fixture tickets and one that no
@@ -183,20 +231,26 @@ fn ranked(options: List(a)) -> Generator(Ranked(a)) {
 /// Answers for any shape, with any field present or missing.
 fn answers() -> Generator(Answers) {
   qcheck.map6(
-    qcheck.option_from(bp()),
+    qcheck.tuple3(
+      qcheck.option_from(bp()),
+      qcheck.option_from(bp()),
+      qcheck.option_from(bp()),
+    ),
     bp(),
     qcheck.option_from(bp()),
     qcheck.option_from(ranked(pool())),
     qcheck.option_from(ranked([jev.OffTopic, jev.NothingToDo])),
     qcheck.option_from(ranked([-1, 0, 1, 2, 3])),
-    fn(asks, clear, continues, which, reason, agent) {
+    fn(first, clear, continues, which, reason, agent) {
       Answers(
-        asks_for_work: asks,
+        asks_for_work: first.0,
         clear_alone: clear,
         continues:,
         which_ticket: which,
         decline_reason: reason,
         agent:,
+        wants_answer: first.1,
+        within_note: first.2,
       )
     },
   )
@@ -224,6 +278,8 @@ fn said(asks: Option(Int), clear: Int, continues: Option(Int)) -> Answers {
     which_ticket: None,
     decline_reason: None,
     agent: None,
+    wants_answer: None,
+    within_note: None,
   )
 }
 
@@ -258,27 +314,42 @@ pub fn the_combination_is_total_and_single_valued_test() {
 }
 
 pub fn every_decision_meets_the_conditions_of_its_rule_test() {
-  use #(found, bar, said) <- qcheck.run(
+  use #(from, bar, said) <- qcheck.run(
     config(seed_sound),
-    qcheck.tuple3(a_shape(), bars(), answers()),
+    qcheck.tuple3(a_case(), bars(), answers()),
   )
+  let found = from.shape
   let b = jev.attach_points(bar)
   let tickets = jev.tickets(found)
   let inferred = jev.strength(found) == Inferred
   let continues = option.unwrap(said.continues, -1)
   let asks = option.unwrap(said.asks_for_work, -1)
-  let asking = !inferred || asks >= 7000
+  let within = option.unwrap(said.within_note, -1)
+  let belongs = !from.noted || within >= 7000
+  let asking = !inferred || { asks >= 7000 && belongs && !from.unseen }
   let continuing = tickets != [] && continues >= b
   let decision = jev.decide(found, bar, said)
 
   case decision {
-    // An inferred message that asks for no work and continues nothing.
+    // An inferred message that continues nothing, and asks for no work or for
+    // work that the note leaves out. Off topic needs a note to be off.
     jev.Decline(reason) -> {
       assert inferred
-      assert asks >= 0 && asks <= 3000
       assert !continuing
-      let assert Some(Ranked(selected:, ..)) = said.decline_reason
-      assert selected == reason
+      assert reason == jev.NothingToDo || from.noted
+      case asks >= 0 && asks <= 3000, from.noted {
+        True, False -> {
+          assert reason == jev.NothingToDo
+        }
+        True, True -> {
+          assert option.map(said.decline_reason, fn(each) { each.selected })
+            == Some(reason)
+        }
+        False, _ -> {
+          assert reason == jev.OffTopic
+          assert within >= 0 && within <= 3000
+        }
+      }
     }
 
     // Work that continues nothing listed.
@@ -322,18 +393,76 @@ pub fn every_decision_meets_the_conditions_of_its_rule_test() {
     jev.Fallback(jev.LowClarity) -> {
       assert said.clear_alone < 5000
     }
+
+    // Only the owner is answered, and only an inferred message that asks for
+    // work can be about a ticket the request did not show.
+    jev.Fallback(jev.WantsAnswer) -> {
+      assert from.owners
+    }
+    jev.Fallback(jev.UnseenTickets) -> {
+      assert from.unseen
+      assert asks >= 7000
+    }
     jev.Fallback(_) -> Nil
   }
 }
 
 pub fn an_unclear_message_always_falls_back_and_only_it_does_test() {
-  use #(found, bar, said) <- qcheck.run(
+  use #(from, bar, said) <- qcheck.run(
     config(seed_clarity),
-    qcheck.tuple3(a_shape(), bars(), answers()),
+    qcheck.tuple3(a_case(), bars(), answers()),
   )
-  let decision = jev.decide(found, bar, said)
-  assert { said.clear_alone < 5000 }
+  let decision = jev.decide(from.shape, bar, said)
+
+  // A possible question of the owner's is left to the router before that, so its
+  // reason is not the clarity.
+  let sure_no_question = case from.owners, said.wants_answer {
+    False, _ -> True
+    True, Some(wants) -> wants < 3000
+    True, None -> False
+  }
+  assert { said.clear_alone < 5000 && sure_no_question }
     == { decision == jev.Fallback(jev.LowClarity) }
+}
+
+pub fn an_owners_question_never_opens_or_joins_a_ticket_test() {
+  use #(from, bar, said, wants) <- qcheck.run(
+    config(seed_question),
+    qcheck.tuple4(a_case(), bars(), answers(), qcheck.bounded_int(3000, 10_000)),
+  )
+  let asked = Answers(..said, wants_answer: Some(wants))
+  case from.owners {
+    True -> {
+      assert jev.decide(from.shape, bar, asked) == jev.Fallback(jev.WantsAnswer)
+
+      // An answer that is missing is no sign that work was asked for.
+      assert kind(jev.decide(
+          from.shape,
+          bar,
+          Answers(..said, wants_answer: None),
+        ))
+        == "fallback"
+    }
+    False -> Nil
+  }
+}
+
+pub fn an_open_ticket_the_request_could_not_show_never_loses_its_work_test() {
+  use #(from, bar, said) <- qcheck.run(
+    config(seed_unseen),
+    qcheck.tuple3(a_case(), bars(), answers()),
+  )
+
+  // The router can read that ticket, so it chooses. A decline is unaffected.
+  case from.unseen {
+    True -> {
+      assert list.contains(
+        ["decline", "fallback"],
+        kind(jev.decide(from.shape, bar, said)),
+      )
+    }
+    False -> Nil
+  }
 }
 
 pub fn an_explicit_trigger_is_never_declined_test() {
@@ -412,7 +541,7 @@ pub fn clarity_falls_back_just_below_five_thousand_test() {
 }
 
 pub fn a_message_that_asks_for_no_work_is_declined_at_three_thousand_test() {
-  let found = shape_of([], Inferred, [])
+  let found = noted([])
   let nothing =
     Some(
       Ranked(jev.NothingToDo, 9000, [
@@ -442,6 +571,73 @@ pub fn a_message_that_asks_for_no_work_is_declined_at_three_thousand_test() {
   // A reason Jev did not give leaves a decline undecided.
   assert jev.decide(found, a_bar(), Answers(..declined, decline_reason: None))
     == jev.Fallback(jev.LowProbability)
+}
+
+/// The shape of an inferred message judged under a note.
+fn noted(kinds: List(Kind)) -> Shape {
+  let from = world.overheard("q", "th-q")
+  jev.shape(world_of(kinds), from, Inferred, knowing([], "the docs"))
+}
+
+pub fn without_a_note_a_decline_is_for_nothing_to_do_test() {
+  // No reason was asked for, and one that arrives anyway changes nothing.
+  let found = shape_of([], Inferred, [])
+  let off = Some(Ranked(jev.OffTopic, 9000, [#(jev.OffTopic, 9900)]))
+  let asks_nothing = said(Some(3000), 9000, None)
+  assert jev.decide(found, a_bar(), asks_nothing)
+    == jev.Decline(jev.NothingToDo)
+  assert jev.decide(
+      found,
+      a_bar(),
+      Answers(..asks_nothing, decline_reason: off),
+    )
+    == jev.Decline(jev.NothingToDo)
+}
+
+pub fn work_outside_the_note_is_declined_and_doubtful_work_is_not_test() {
+  let within = fn(points) {
+    Answers(..said(Some(9000), 9000, None), within_note: points)
+  }
+  assert jev.decide(noted([]), a_bar(), within(Some(3000)))
+    == jev.Decline(jev.OffTopic)
+  assert jev.decide(noted([]), a_bar(), within(Some(3001)))
+    == jev.Fallback(jev.LowProbability)
+  assert jev.decide(noted([]), a_bar(), within(Some(6999)))
+    == jev.Fallback(jev.LowProbability)
+  assert jev.decide(noted([]), a_bar(), within(Some(7000))) == jev.New(None)
+  assert jev.decide(noted([]), a_bar(), within(None))
+    == jev.Fallback(jev.LowProbability)
+
+  // Work that also continues a ticket is not declined on one answer.
+  let continuing = Answers(..within(Some(1000)), continues: Some(9500))
+  assert jev.decide(noted([InferredOpen]), a_bar(), continuing)
+    == jev.Fallback(jev.LowProbability)
+}
+
+pub fn a_question_of_the_owners_starts_at_three_thousand_test() {
+  let found = jev.shape(fresh(), owner("q"), Explicit, knowing([], "the docs"))
+  let wants = fn(points) {
+    Answers(..said(None, 9000, None), wants_answer: Some(points))
+  }
+  assert jev.decide(found, a_bar(), wants(2999)) == jev.New(None)
+  assert jev.decide(found, a_bar(), wants(3000))
+    == jev.Fallback(jev.WantsAnswer)
+}
+
+pub fn work_beside_another_senders_open_ticket_goes_to_the_router_test() {
+  let of = fn(kinds) {
+    jev.shape(world_of(kinds), overheard_from("sam"), Inferred, knowing([], ""))
+  }
+  let asks = said(Some(9000), 9000, None)
+  assert jev.tickets(of([InferredOpen])) == []
+  assert jev.decide(of([InferredOpen]), a_bar(), asks)
+    == jev.Fallback(jev.UnseenTickets)
+  assert jev.decide(of([InferredOpen]), a_bar(), said(Some(1000), 9000, None))
+    == jev.Decline(jev.NothingToDo)
+
+  // An ended ticket and an explicit one are nothing the message could join.
+  assert jev.decide(of([InferredEnded, ExplicitOpen]), a_bar(), asks)
+    == jev.New(None)
 }
 
 pub fn new_work_needs_the_message_to_ask_at_seven_thousand_test() {
@@ -575,6 +771,20 @@ pub fn an_inferred_trigger_is_never_offered_an_explicit_ticket_test() {
   }
 }
 
+pub fn a_message_is_never_offered_the_ticket_it_opened_test() {
+  // A verdict asks about a recorded trigger again, after it opened a ticket.
+  let current = world_of([InferredOpen])
+  let assert Ok(stored) = state.record(current, TriggerId("k0"))
+  let offered = fn(trigger) {
+    ids(jev.shape(current, trigger, Inferred, knowing([], "")))
+  }
+  assert offered(stored.trigger) == []
+
+  // The sender's next message is.
+  let next = model.Trigger(..stored.trigger, id: TriggerId("next"))
+  assert offered(next) == [ticket_of("k0")]
+}
+
 pub fn a_stopped_ticket_is_never_listed_test() {
   let found = shape_of([ExplicitOpen, Stopped, ExplicitOpen], Explicit, [])
   assert ids(found) == [ticket_of("k2"), ticket_of("k0")]
@@ -588,12 +798,40 @@ pub fn the_listing_stops_at_forty_tickets_newest_first_test() {
   assert list.last(listed) == Ok(ticket_of("k5"))
 }
 
-pub fn a_title_is_listed_only_for_an_explicit_ticket_test() {
-  let found = shape_of([ExplicitOpen, InferredOpen], Explicit, [])
-  let assert [inferred, explicit] = jev.tickets(found)
-  assert option.is_some(explicit.title)
+pub fn a_ticket_shows_its_text_only_where_it_may_test() {
+  let kinds = [ExplicitOpen, InferredOpen]
+  let of = fn(from, strength) {
+    let assert [inferred, ..rest] =
+      jev.tickets(jev.shape(world_of(kinds), from, strength, knowing([], "")))
+    #(inferred, rest)
+  }
+
+  // Someone else sees that the inferred ticket exists and none of its text. The
+  // explicit one shows its title and how its message began.
+  let assert #(inferred, [explicit]) =
+    of(world.addressed("q", "th-q", "sam"), Explicit)
   assert inferred.title == None
+  assert inferred.opening == None
+  assert explicit.title == Some("t")
+  assert explicit.opening == Some("opened by k0\nand more of k0")
   assert explicit.stage != ""
+
+  // Its own sender sees the first line they wrote, and not the title `t`, which
+  // the model router chose.
+  let #(own, _) = of(world.overheard("q", "th-q"), Inferred)
+  assert own.title == Some("opened by k1")
+  assert own.opening == None
+}
+
+pub fn an_opening_message_is_cut_and_a_lost_one_is_left_out_test() {
+  let opening = fn(text) {
+    let known = jev.Known(agents: [], note: "", text_of: fn(_) { text })
+    let found = jev.shape(world_of([ExplicitOpen]), owner("q"), Explicit, known)
+    let assert [only] = jev.tickets(found)
+    only.opening
+  }
+  assert opening("") == None
+  assert opening(string.repeat("x", 301)) == Some(string.repeat("x", 300))
 }
 
 pub fn a_rotation_keeps_every_element_test() {
@@ -653,12 +891,15 @@ pub fn the_fallback_batch_is_exactly_the_triggers_still_offered_test() {
 
 // --- the request and its decoding --------------------------------------------
 
-/// A shape that asks every question: inferred, two tickets, two agents.
+/// A shape that asks everything an inferred message can be asked: two tickets,
+/// two agents and a note.
 fn full_shape() -> Shape {
-  shape_of([InferredOpen, InferredEnded], Inferred, [
-    "small fixes",
-    "refactors",
-  ])
+  jev.shape(
+    world_of([InferredOpen, InferredEnded]),
+    world.overheard("q", "th-q"),
+    Inferred,
+    knowing(["small fixes", "refactors"], "the docs"),
+  )
 }
 
 fn message(text: String) -> jev.Message {
@@ -678,9 +919,11 @@ pub fn the_questions_asked_follow_the_shape_test() {
   let asked = fn(found: Shape) {
     let body = jevelin.http_request(built(found, "hello")).body
     [
+      "wants_answer",
       "asks_for_work",
       "clear_alone",
       "continues_listed_ticket",
+      "within_note",
       "which_ticket",
       "decline_reason",
       "agent",
@@ -692,10 +935,16 @@ pub fn the_questions_asked_follow_the_shape_test() {
       "asks_for_work",
       "clear_alone",
       "continues_listed_ticket",
+      "within_note",
       "which_ticket",
       "decline_reason",
       "agent",
     ]
+
+  // Only a post of the owner's is asked whether it wants an answer, and it is
+  // never judged by the note.
+  let posted = jev.shape(fresh(), owner("q"), Explicit, knowing([], "the docs"))
+  assert asked(posted) == ["wants_answer", "clear_alone"]
 
   // An explicit trigger has nothing to decline with.
   assert asked(shape_of([InferredOpen, ExplicitEnded], Explicit, ["a", "b"]))
@@ -706,6 +955,87 @@ pub fn the_questions_asked_follow_the_shape_test() {
   assert asked(shape_of([ExplicitOpen], Explicit, ["only"]))
     == ["clear_alone", "continues_listed_ticket"]
   assert asked(shape_of([], Explicit, [])) == ["clear_alone"]
+}
+
+pub fn an_empty_note_sends_nothing_and_offers_no_off_topic_test() {
+  let body_of = fn(note) {
+    let from = world.overheard("q", "th-q")
+    jev.shape(world_of([InferredOpen]), from, Inferred, knowing([], note))
+    |> built("hello")
+    |> jevelin.http_request
+    |> fn(sent) { sent.body }
+  }
+  let words = ["routing_note", "within_note", "off_topic", "decline_reason"]
+  list.each(["", " \n "], fn(note) {
+    list.each(words, fn(word) {
+      assert !string.contains(body_of(note), word)
+    })
+  })
+  list.each(words, fn(word) {
+    assert string.contains(body_of("the docs"), word)
+  })
+  assert string.contains(body_of("the docs"), "\"routing_note\":\"the docs\"")
+}
+
+pub fn a_note_is_sent_only_with_an_inferred_message_test() {
+  let sent =
+    jev.shape(fresh(), owner("q"), Explicit, knowing([], "the docs"))
+    |> built("hello")
+    |> jevelin.http_request
+  assert !string.contains(sent.body, "the docs")
+}
+
+pub fn no_strangers_text_enters_another_senders_request_test() {
+  // Three people open one inferred ticket each, and each text names its writer.
+  // The router titles every ticket with all three names, as a model that read
+  // all three messages could.
+  let writers = ["ann", "bob", "cyd"]
+  let all = string.join(writers, " ")
+  let current =
+    list.fold(writers, automated(), fn(so_far, name) {
+      let id = "k-" <> name
+      let arrived =
+        model.Trigger(
+          ..world.overheard(id, "th-" <> id),
+          actor: model.ActorId(name),
+        )
+      let routing =
+        model.Routing(
+          ..accept_routing(id),
+          kind: model.Accept(model.title(all)),
+        )
+      run(so_far, [
+        arrival(arrived),
+        event.Routed(routing, None),
+        event.RouterTurnEnded,
+      ])
+    })
+  let known =
+    jev.Known(agents: ["a", "b"], note: "the docs", text_of: fn(id) {
+      "words of " <> string.replace(id.value, "k-", "")
+    })
+  assert list.length(current.order) == 3
+
+  // Every sender's request, inferred and explicit, the owner's included, holds
+  // no other writer's words.
+  list.each(["ann", "bob", "cyd", "dee", "owner"], fn(sender) {
+    list.each([Explicit, Inferred], fn(strength) {
+      let from = case sender {
+        "owner" -> owner("q")
+        _ -> overheard_from(sender)
+      }
+      let sent =
+        jevelin.http_request(built(
+          jev.shape(current, from, strength, known),
+          "hello",
+        ))
+      list.each(writers, fn(name) {
+        assert string.contains(sent.body, "words of " <> name)
+          == { name == sender }
+        assert !string.contains(sent.body, all)
+      })
+    })
+  })
 }
 
 pub fn adversarial_text_appears_only_in_the_message_field_test() {
@@ -732,9 +1062,15 @@ pub fn the_source_is_a_fixed_phrase_and_never_a_login_test() {
 }
 
 pub fn a_ticket_description_uses_one_template_in_both_places_test() {
-  // An explicit trigger sees both kinds of ticket: the inferred one with its
-  // stage alone, the explicit one with its title too.
-  let found = shape_of([ExplicitOpen, InferredOpen], Explicit, [])
+  // Someone who opened neither ticket sees the inferred one with its stage
+  // alone, and the explicit one with its title and opening message too.
+  let found =
+    jev.shape(
+      world_of([ExplicitOpen, InferredOpen]),
+      world.addressed("q", "th-q", "sam"),
+      Explicit,
+      knowing([], ""),
+    )
   let body = jevelin.http_request(built(found, "hi")).body
   let assert [state_text, questions_text] = string.split(body, "\"questions\"")
   let described =
@@ -743,12 +1079,18 @@ pub fn a_ticket_description_uses_one_template_in_both_places_test() {
         Some(text) -> ",\"title\":\"" <> text <> "\""
         None -> ""
       }
+      let opening = case entry.opening {
+        Some(text) ->
+          ",\"opening_message\":\"" <> string.replace(text, "\n", "\\n") <> "\""
+        None -> ""
+      }
       "\"ticket_"
       <> int.to_string(index + 1)
       <> "\":{\"stage\":\""
       <> entry.stage
       <> "\""
       <> title
+      <> opening
       <> "}"
     })
   assert list.length(described) == 2
@@ -798,6 +1140,8 @@ fn full_response(model_name: String) -> jevelin.HttpResponse {
       <> noul("0.95")
       <> ",\"continues_listed_ticket\":"
       <> noul("0.1")
+      <> ",\"within_note\":"
+      <> noul("0.9")
       <> ",\"which_ticket\":"
       <> choice("ticket_1", "ticket_2", "0.75", "0.25")
       <> ",\"decline_reason\":"
@@ -892,6 +1236,8 @@ pub fn the_ledger_words_of_a_fallback_are_distinct_test() {
       [
         jev.LowClarity,
         jev.LowProbability,
+        jev.WantsAnswer,
+        jev.UnseenTickets,
         jev.Unavailable,
         jev.Invalid,
         jev.NoKey,
@@ -900,7 +1246,7 @@ pub fn the_ledger_words_of_a_fallback_are_distinct_test() {
       jev.why_word,
     )
   assert list.unique(words) == words
-  assert list.length(words) == 6
+  assert list.length(words) == 8
 }
 
 pub fn the_request_is_valid_json_for_every_shape_test() {
@@ -924,11 +1270,27 @@ fn kept() -> model.Judgement {
     which: [],
     decline: [],
     agent: [model.Share("agent_2", 7000)],
+    wants_answer: None,
+    within_note: None,
     offered: [],
     attach_bar: 8000,
     input_tokens: 410,
     output_tokens: 30,
   )
+}
+
+pub fn a_decline_is_told_by_the_answer_it_rested_on_test() {
+  let off = [model.Share("off_topic", 9000), model.Share("nothing_to_do", 1000)]
+  let none = model.Judgement(..kept(), asks_for_work: Some(1000))
+
+  // A message that asks for no work rests on that, with the reason it was given.
+  assert jev.declined_for(none) == #("nothing_to_do", Some(9000))
+  assert jev.declined_for(model.Judgement(..none, decline: off))
+    == #("off_topic", Some(9000))
+
+  // Work that was declined rests on the note.
+  assert jev.declined_for(model.Judgement(..kept(), within_note: Some(500)))
+    == #("off_topic", Some(9500))
 }
 
 fn accept_routing(id: String) -> model.Routing {
@@ -1003,6 +1365,14 @@ pub fn a_snapshot_keeps_the_judgement_and_the_agent_test() {
     ])
   assert snapshot.decode(world.config(), snapshot.encode(settled))
     == Ok(settled)
+}
+
+pub fn a_judgement_without_the_newer_answers_reads_and_writes_as_before_test() {
+  let line = codec.encode(event.RoutedIgnore(TriggerId("c1"), Some(kept())))
+  assert !string.contains(line, "\"wants\"")
+  assert !string.contains(line, "\"within\"")
+  assert codec.decode(line)
+    == Ok(event.RoutedIgnore(TriggerId("c1"), Some(kept())))
 }
 
 pub fn the_ledger_reads_an_event_written_without_a_judgement_test() {

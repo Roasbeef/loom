@@ -580,20 +580,38 @@ fn judgement_field(
 /// ledger holds no floats and reads the same on either target.
 @internal
 pub fn judgement_json(found: model.Judgement) -> Json {
-  json.object([
-    #("model", json.string(found.model)),
-    #("shape", json.int(found.shape_version)),
-    #("asks", json.nullable(found.asks_for_work, json.int)),
-    #("clear", json.int(found.clear_alone)),
-    #("continues", json.nullable(found.continues, json.int)),
-    #("which", json.array(found.which, share_json)),
-    #("decline", json.array(found.decline, share_json)),
-    #("agent", json.array(found.agent, share_json)),
-    #("offered", json.array(found.offered, fn(id) { json.string(id.value) })),
-    #("bar", json.int(found.attach_bar)),
-    #("in", json.int(found.input_tokens)),
-    #("out", json.int(found.output_tokens)),
-  ])
+  json.object(
+    list.flatten([
+      asked("wants", found.wants_answer),
+      asked("within", found.within_note),
+      [
+        #("model", json.string(found.model)),
+        #("shape", json.int(found.shape_version)),
+        #("asks", json.nullable(found.asks_for_work, json.int)),
+        #("clear", json.int(found.clear_alone)),
+        #("continues", json.nullable(found.continues, json.int)),
+        #("which", json.array(found.which, share_json)),
+        #("decline", json.array(found.decline, share_json)),
+        #("agent", json.array(found.agent, share_json)),
+        #(
+          "offered",
+          json.array(found.offered, fn(id) { json.string(id.value) }),
+        ),
+        #("bar", json.int(found.attach_bar)),
+        #("in", json.int(found.input_tokens)),
+        #("out", json.int(found.output_tokens)),
+      ],
+    ]),
+  )
+}
+
+/// An answer of request shape 2. It is written only when its question was asked,
+/// so an older line reads as one that did not ask.
+fn asked(name: String, answer: Option(Int)) -> List(#(String, Json)) {
+  case answer {
+    Some(points) -> [#(name, json.int(points))]
+    None -> []
+  }
 }
 
 fn share_json(share: model.Share) -> Json {
@@ -625,6 +643,16 @@ pub fn judgement_decoder() -> Decoder(model.Judgement) {
   use attach_bar <- decode.field("bar", points())
   use input_tokens <- decode.field("in", count())
   use output_tokens <- decode.field("out", count())
+  use wants_answer <- decode.optional_field(
+    "wants",
+    None,
+    decode.map(points(), Some),
+  )
+  use within_note <- decode.optional_field(
+    "within",
+    None,
+    decode.map(points(), Some),
+  )
   decode.success(model.Judgement(
     model: model_name,
     shape_version:,
@@ -634,6 +662,8 @@ pub fn judgement_decoder() -> Decoder(model.Judgement) {
     which:,
     decline:,
     agent:,
+    wants_answer:,
+    within_note:,
     offered:,
     attach_bar:,
     input_tokens:,
@@ -652,6 +682,8 @@ fn empty_judgement() -> model.Judgement {
     which: [],
     decline: [],
     agent: [],
+    wants_answer: None,
+    within_note: None,
     offered: [],
     attach_bar: 0,
     input_tokens: 0,

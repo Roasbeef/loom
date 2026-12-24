@@ -81,14 +81,23 @@ pub type Setup {
 }
 
 /// The decider a run measures: Jev first, the router for what Jev leaves. The
-/// limits are the router's, since its sessions are the slow part.
+/// limits are the router's, since its sessions are the slow part. `note` and
+/// `text_of` are the project's routing note and its triggers' texts, as a live
+/// pass reads them.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // project_jev_judge.judge(setup, engine).limits == setup.router.limits
+/// // project_jev_judge.judge(setup, engine, note, text_of).limits == setup.router.limits
 /// ```
-pub fn judge(setup: Setup, current: State) -> Judge {
+pub fn judge(
+  setup: Setup,
+  current: State,
+  note: String,
+  text_of: fn(model.TriggerId) -> String,
+) -> Judge {
+  let known = jev.Known(agents: setup.setting.agents, note:, text_of:)
+
   // The setting bounds the percent to what `jev.bars` accepts, so the default
   // answers a case the file cannot produce.
   let bars = case jev.bars(setup.setting.percent) {
@@ -98,7 +107,7 @@ pub fn judge(setup: Setup, current: State) -> Judge {
 
   Judge(
     decide: fn(frame, index, custody) {
-      decide(setup, current, bars, frame, index, custody)
+      decide(setup, current, known, bars, frame, index, custody)
     },
     limits: setup.router.limits,
   )
@@ -126,13 +135,14 @@ pub fn why_of(failure: transport.Failure) -> jev.Why {
 fn decide(
   setup: Setup,
   current: State,
+  known: jev.Known,
   bars: jev.Bars,
   frame: Frame,
   index: Int,
   custody: Custody,
 ) -> Result(Decision, Failure) {
   let shape =
-    jev.shape(current, strength_of(current, frame), setup.setting.agents)
+    jev.shape(current, frame.trigger, strength_of(current, frame), known)
     |> jev.rotate(index)
   let message =
     jev.Message(text: frame.text, source: jev.source_of(frame.trigger.inputs))

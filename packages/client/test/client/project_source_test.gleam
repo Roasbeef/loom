@@ -999,14 +999,14 @@ fn should_take(id: String) -> Bool {
 
 // --- a verdict over Jev --------------------------------------------------------
 
-// A response for an inferred trigger with no ticket listed: the three questions
-// it is asked are `asks_for_work`, `clear_alone` and `decline_reason`.
+// A response for an inferred trigger with no ticket listed: the two questions
+// it is asked are `asks_for_work` and `clear_alone`.
 fn jev_body(asks: String, clear: String) -> String {
   "{\"model\":\"jev-1.14.0\",\"answers\":{\"asks_for_work\":{\"type\":\"noul\",\"noul\":"
   <> asks
   <> "},\"clear_alone\":{\"type\":\"noul\",\"noul\":"
   <> clear
-  <> "},\"decline_reason\":{\"type\":\"choice\",\"choice\":\"nothing_to_do\",\"confidence\":0.8,\"probabilities\":{\"nothing_to_do\":0.9,\"off_topic\":0.1}}},\"usage\":{\"input_tokens\":100,\"output_tokens\":5}}"
+  <> "}},\"usage\":{\"input_tokens\":100,\"output_tokens\":5}}"
 }
 
 // Jev takes the first two bumps on, declines most of the rest, leaves bump 5 in

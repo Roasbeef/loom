@@ -165,6 +165,11 @@ stale and returns its `auto` rules to `observe`, as 106 rules.
   `unseen_tickets`, and the router, which can read them, decides between a new
   ticket and an existing one. A decline is unaffected.
 
+  The title shown is the first line of the sender's own opening message, and not
+  the ticket's stored title. The model router may have written the stored one, and
+  the router reads everybody's messages, so it is not certain to be the sender's
+  text. A ticket whose opening message is no longer kept is listed by its stage.
+
 ### What Jev is told, and what leaves the machine
 
 With `router = "jev"` this already leaves the machine for each message: the
@@ -198,7 +203,16 @@ says that no model reads the description, and this changes that for the router.
 When the note is not empty, an inferred message gets one more Noul, whether it
 falls within the note, and a low answer declines it as `off_topic`; a middling
 one falls back to the router. When it is empty, neither that question nor the
-`off_topic` option is asked.
+`off_topic` option is asked. A decline can then have one reason, `nothing_to_do`,
+so `decline_reason` is not asked at all. An owner's post is not judged by the note,
+so the note is not sent with one.
+
+When the note cannot be read, nothing is sent and the router decides, because a
+request without it could take on work that the note declines.
+
+The note is not part of the verdict's pin, as the project's instructions and the
+agents' descriptions are not. Changing it leaves an `auto` rule in `auto`, which is
+an owner's own act on their own project.
 
 A client has to say truthfully where the note goes, so the project's record carries
 `decision_service`: `null` when `[project] router` is `"model"`, `"hosted"` when

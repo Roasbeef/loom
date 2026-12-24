@@ -15,11 +15,11 @@ import project/model
 import project/state
 import project/tape
 
-// An inferred trigger with no ticket listed is asked three things.
+// An inferred trigger with no ticket listed is asked two things.
 fn body(asks: String) -> String {
   "{\"model\":\"jev-1.14.0\",\"answers\":{\"asks_for_work\":{\"type\":\"noul\",\"noul\":"
   <> asks
-  <> "},\"clear_alone\":{\"type\":\"noul\",\"noul\":0.95},\"decline_reason\":{\"type\":\"choice\",\"choice\":\"nothing_to_do\",\"confidence\":0.8,\"probabilities\":{\"nothing_to_do\":0.9,\"off_topic\":0.1}}},\"usage\":{\"input_tokens\":100,\"output_tokens\":5}}"
+  <> "},\"clear_alone\":{\"type\":\"noul\",\"noul\":0.95}},\"usage\":{\"input_tokens\":100,\"output_tokens\":5}}"
 }
 
 fn frame() -> tape.Frame {
@@ -90,6 +90,8 @@ fn composed(
       recording: project_jev_judge.Records,
     ),
     engine(),
+    "",
+    fn(_) { "" },
   )
 }
 

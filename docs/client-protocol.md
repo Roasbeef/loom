@@ -2000,7 +2000,7 @@ prompt and the router model changed, and how many of the thirty labels a verdict
 On page zero `projects.board` also carries `would_have_done`, the
 newest 50 inferred messages that an `observe` rule recorded as work it would have done and did not,
 each `{trigger, source, actor, rule, text, link, at_ms}` (`link` is the issue, pull request or checks
-page, or `null`, and `text` is external), `decisions`, the newest 20 routing decisions, each `{trigger, decision, at_ms, decider, ..}` where `decision` is `accepted`, `attached`, `resumed`, `ignored`, `answered` or `would_accept`, `decider` is `model` or `jev`, a Jev decision adds `model`, `probability` (basis points, or `null`), `reason` (the likeliest decline reason of an `ignored`, else `null`) and `agent`, and a model decision adds `fallback`, the reason Jev left the trigger or `null`, and `sources`, one record per configured source,
+page, or `null`, and `text` is external), `decisions`, the newest 20 routing decisions, each `{trigger, decision, at_ms, decider, ..}` where `decision` is `accepted`, `attached`, `resumed`, `ignored`, `answered` or `would_accept`, `decider` is `model` or `jev`, a Jev decision adds `model`, `probability` (basis points, or `null`), `reason` (why an `ignored` was declined, `off_topic` or `nothing_to_do`, else `null`) and `agent`, and a model decision adds `fallback`, the reason Jev left the trigger or `null`, and `sources`, one record per configured source,
 `{source, interval_s, last_poll_ms, next_poll_ms, note, shed, rules:[{name, mode, verdict}]}`. `verdict`
 is `{state, words, labelled, needed, lane}`: `state` is `none`, `failing`, `stale` or `current`, `words`
 is a sentence saying what a passing verdict claims or what is missing, `labelled` is the triggers of

@@ -890,6 +890,11 @@ pub type Judgement {
     /// `agent_N`, where N is the agent's position in the catalogue as the
     /// request listed it.
     agent: List(Share),
+    /// Whether an owner's post wants an answer, when the request asked.
+    wants_answer: Option(Int),
+    /// Whether the work belongs in the project by the owner's routing note, when
+    /// the request asked.
+    within_note: Option(Int),
     /// The tickets the request offered, in the order it listed them.
     offered: List(TicketId),
     /// The attach bar in force, in basis points.

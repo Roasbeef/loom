@@ -237,18 +237,20 @@ fn recorded_word(recorded: tape.Recorded) -> String {
 /// carries the event that records it and the reply body. A live run is checked
 /// and returned as a `Plan`, with nothing spent. `Error` is a sentence for the
 /// owner, and it comes before any model call: too few labels is refused
-/// whichever lane was asked for.
+/// whichever lane was asked for. `note` is the project's routing note, which only
+/// a Jev run reads here.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // project_verdict.start(engine, source, rule, ReplayLane, fn(_) { "" })
+/// // project_verdict.start(engine, source, rule, ReplayLane, "", fn(_) { "" })
 /// ```
 pub fn start(
   current: State,
   source: SourceId,
   rule: RuleId,
   lane: Lane,
+  note: String,
   text_of: fn(TriggerId) -> String,
 ) -> Result(Started, String) {
   let found = tape.record(current, source, rule, text_of)
@@ -287,7 +289,7 @@ pub fn start(
         source:,
         rule:,
         work:,
-        judge: project_jev_judge.judge(setup, current),
+        judge: project_jev_judge.judge(setup, current, note, text_of),
         pin: state.pin_of(current),
         jev: Some(JevPlan(
           recorded: recorded_targets(current, work),

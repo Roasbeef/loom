@@ -399,8 +399,12 @@ pub fn judgement() -> Generator(model.Judgement) {
     qcheck.tuple2(shares(), shares()),
     qcheck.list_from(ticket_id()),
     qcheck.tuple2(points(), qcheck.bounded_int(0, 5000)),
-    qcheck.bounded_int(0, 400),
-    fn(head, middle, more, offered, bar_and_in, out) {
+    qcheck.tuple3(
+      qcheck.bounded_int(0, 400),
+      qcheck.option_from(points()),
+      qcheck.option_from(points()),
+    ),
+    fn(head, middle, more, offered, bar_and_in, last) {
       model.Judgement(
         model: head.0,
         shape_version: head.1,
@@ -410,10 +414,12 @@ pub fn judgement() -> Generator(model.Judgement) {
         which: middle.2,
         decline: more.0,
         agent: more.1,
+        wants_answer: last.1,
+        within_note: last.2,
         offered:,
         attach_bar: bar_and_in.0,
         input_tokens: bar_and_in.1,
-        output_tokens: out,
+        output_tokens: last.0,
       )
     },
   )

@@ -4570,12 +4570,31 @@ fn offer_with_jev(
 /// The candidates of a batch that Jev is asked about, each with its request.
 /// A trigger is asked about on its first offer only, since a second offer
 /// means the first pass failed to settle it. A request that cannot be built is
-/// a defect of ours and is logged, and its trigger goes to the router.
+/// a defect of ours and is logged, and its trigger goes to the router. So does
+/// every trigger when the project's routing note cannot be read, because a
+/// request without it could take on work that the note would decline.
 fn jev_candidates(
   host: Host,
   triggers: List(String),
 ) -> List(#(Candidate, jevelin.Request(jevelin.Evaluation(jev.Answers)))) {
-  let texts = list.map(host.config.policy.agents, fn(agent) { agent.use_for })
+  case routing_note(host) {
+    Ok(note) -> candidates_under(host, triggers, note)
+    Error(_) -> []
+  }
+}
+
+/// The candidates of a batch, judged under this routing note.
+fn candidates_under(
+  host: Host,
+  triggers: List(String),
+  note: String,
+) -> List(#(Candidate, jevelin.Request(jevelin.Evaluation(jev.Answers)))) {
+  let known =
+    jev.Known(
+      agents: list.map(host.config.policy.agents, fn(agent) { agent.use_for }),
+      note:,
+      text_of: texts_of(host),
+    )
 
   list.filter_map(triggers, fn(trigger) {
     let id = model.TriggerId(trigger)
@@ -4591,7 +4610,7 @@ fn jev_candidates(
     {
       False -> Error(Nil)
       True -> {
-        let shape = jev.shape(host.engine, strength, texts)
+        let shape = jev.shape(host.engine, stored.trigger, strength, known)
         let message =
           jev.Message(
             text: held.body,
@@ -4779,7 +4798,7 @@ fn decision_events(
     ]
     jev.Decline(_) -> [event.RoutedIgnore(id, judgement)]
     jev.New(agent:) -> {
-      let title = model.title(first_line(candidate.message.text))
+      let title = model.title(jev.first_line(candidate.message.text))
       let accept = event.Routed(jev_routing(id, model.Accept(title)), judgement)
 
       // An agent is committed first, so a restart that finds the routing finds
@@ -4804,16 +4823,6 @@ fn jev_routing(id: model.TriggerId, kind: model.RouteKind) -> model.Routing {
     prior_hand_back: None,
     agent: None,
   )
-}
-
-/// The first non-empty line of a trigger's text, which is the ticket's title
-/// before `model.title` caps it. The title is text a stranger may have written
-/// and is handled as the router's titles are.
-fn first_line(text: String) -> String {
-  string.split(text, "\n")
-  |> list.map(string.trim)
-  |> list.find(fn(line) { line != "" })
-  |> result.unwrap("")
 }
 
 /// The catalogue entry's name for the index Jev's request numbered.
@@ -5270,15 +5279,15 @@ fn decision_json(host: Host, stored: state.TriggerRecord) -> JsonValue {
 
 /// The probability, in basis points, that Jev's decision rested on: that the
 /// message continues a ticket for an attach or a resume, that it does not for
-/// new work, and that it asks for no work for a decline. A Noul the request did
+/// new work, and that it asks for no work, or for none that belongs here, for a
+/// decline. A Noul the request did
 /// not ask has no value, and the answer is then the clarity of the message.
 fn decisive_points(fate: state.Fate, found: model.Judgement) -> Option(Int) {
   // Each decision rests on the question that separates it from the others.
   case fate {
     state.Decided(state.Attached(_)) | state.Decided(state.Resumed(_)) ->
       found.continues
-    state.Decided(state.Ignored) ->
-      option.map(found.asks_for_work, fn(asks) { 10_000 - asks })
+    state.Decided(state.Ignored) -> jev.declined_for(found).1
     _ ->
       case found.continues {
         Some(continues) -> Some(10_000 - continues)
@@ -5287,16 +5296,16 @@ fn decisive_points(fate: state.Fate, found: model.Judgement) -> Option(Int) {
   }
 }
 
-/// The reason of a Jev decision: the likeliest decline reason of an ignore, and
-/// nothing for a decision that has none.
+/// The reason of a Jev decision: why an ignore was declined, and nothing for a
+/// decision that has none.
 fn reason_json(
   stored: state.TriggerRecord,
   found: model.Judgement,
 ) -> JsonValue {
-  // Only a decline carries a reason, and its shares are largest first.
-  case stored.fate, found.decline {
-    state.Decided(state.Ignored), [top, ..] -> json.String(top.label)
-    _, _ -> json.Null
+  // Only a decline carries a reason.
+  case stored.fate {
+    state.Decided(state.Ignored) -> json.String(jev.declined_for(found).0)
+    _ -> json.Null
   }
 }
 
@@ -6535,9 +6544,15 @@ fn verdict_now(
 ) -> #(Host, Result(JsonValue, String)) {
   let judged = {
     use found <- result.try(configured_rule(host, rule))
-    project_verdict.start(host.engine, found.0, found.1, lane, fn(id) {
-      text_body(host, id.value)
-    })
+    use note <- result.try(routing_note(host))
+    project_verdict.start(
+      host.engine,
+      found.0,
+      found.1,
+      lane,
+      note,
+      texts_of(host),
+    )
   }
 
   // A replay finding is in hand and is recorded now. A live run still has to
@@ -6897,10 +6912,24 @@ fn configured_rule(
 
 /// The stored text of a trigger, or empty when the host holds none.
 fn text_body(host: Host, trigger: String) -> String {
-  case dict.get(host.texts, trigger) {
-    Ok(found) -> found.body
-    Error(Nil) -> ""
+  texts_of(host)(model.TriggerId(trigger))
+}
+
+/// Reads the stored text of a trigger from the texts held now. It holds the
+/// texts and not the host, so a task that is handed it copies no more than it
+/// reads.
+fn texts_of(host: Host) -> fn(model.TriggerId) -> String {
+  let texts = host.texts
+  fn(id: model.TriggerId) {
+    dict.get(texts, id.value)
+    |> result.map(fn(found) { found.body })
+    |> result.unwrap("")
   }
+}
+
+/// What the owner says belongs in the project, or empty.
+fn routing_note(host: Host) -> Result(String, String) {
+  host.ports.about() |> result.map(fn(about) { about.routing_note })
 }
 
 /// Announces the router's prompt revision and model to the engine. Announcing
