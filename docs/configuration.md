@@ -691,6 +691,7 @@ A person sets a project up without opening `loom.toml`:
 ```sh
 loom project init                    # proposes setup and check from the repository, asks you to confirm
 loom project init --check "make unit" --setup "go mod download"
+loom project restore                 # brings back this directory's archived project
 loom project settings                # each key, its value, and where the value came from
 loom project set check "make check"  # takes effect with no restart
 loom project unset check             # back to loom.toml's value

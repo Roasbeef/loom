@@ -3736,6 +3736,14 @@ pub fn prepare_startup(
           seated(config, directory, registration.id, settings)
           |> diagnose_start(logger, identity, SettingsResolution),
         )
+
+        // Every session of a project carries its instructions, a member
+        // included, and a session of none carries nothing.
+        use project_instructions <- result.try(
+          project_start.instructions(directory, registration.id)
+          |> diagnose_start(logger, identity, SettingsResolution),
+        )
+        let settings = serve.Settings(..settings, project_instructions:)
         use tick <- result.try(
           deadline_tick_of(directory, registration.id)
           |> diagnose_start(logger, identity, SettingsResolution),
@@ -5136,6 +5144,7 @@ fn project_control(
         Ok(env) ->
           Some(project_start.Control(
             book:,
+            places: project_start.places(env),
             create: fn(workspace, name) {
               project_start.create(env, workspace, name)
             },

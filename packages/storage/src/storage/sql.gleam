@@ -1971,22 +1971,19 @@ pub type ProjectStandingOfSession {
   )
 }
 
-pub fn project_standing_of_session(
-  router_session router_session: String,
-  session_id session_id: String,
-) {
+pub fn project_standing_of_session(session_id session_id: String) {
   let sql =
     "SELECT CAST('router' AS TEXT) AS role, project_id, CAST('' AS TEXT) AS ticket_id,
        CAST(0 AS INTEGER) AS assignment_seq
-FROM catalogue_projects WHERE router_session = ?
+FROM catalogue_projects WHERE router_session = ?1
 UNION ALL
 SELECT CAST('worker' AS TEXT) AS role, project_id, ticket_id, assignment_seq
-FROM catalogue_project_workers WHERE session_id = ?"
-  #(
-    sql,
-    [dev.ParamString(router_session), dev.ParamString(session_id)],
-    project_standing_of_session_decoder(),
-  )
+FROM catalogue_project_workers WHERE catalogue_project_workers.session_id = ?1
+UNION ALL
+SELECT CAST('member' AS TEXT) AS role, project_id, CAST('' AS TEXT) AS ticket_id,
+       CAST(0 AS INTEGER) AS assignment_seq
+FROM catalogue_project_sessions WHERE catalogue_project_sessions.session_id = ?1"
+  #(sql, [dev.ParamString(session_id)], project_standing_of_session_decoder())
 }
 
 pub fn project_standing_of_session_decoder() -> decode.Decoder(
@@ -2002,6 +1999,92 @@ pub fn project_standing_of_session_decoder() -> decode.Decoder(
     ticket_id:,
     assignment_seq:,
   ))
+}
+
+pub type ProjectDetails {
+  ProjectDetails(
+    name: String,
+    description: String,
+    instructions: String,
+    revision: Int,
+  )
+}
+
+pub fn project_details(project_id project_id: String) {
+  let sql =
+    "SELECT name, description, instructions, revision
+FROM catalogue_project_details WHERE project_id = ?"
+  #(sql, [dev.ParamString(project_id)], project_details_decoder())
+}
+
+pub fn project_details_decoder() -> decode.Decoder(ProjectDetails) {
+  use name <- decode.field(0, decode.string)
+  use description <- decode.field(1, decode.string)
+  use instructions <- decode.field(2, decode.string)
+  use revision <- decode.field(3, decode.int)
+  decode.success(ProjectDetails(name:, description:, instructions:, revision:))
+}
+
+pub fn set_project_details(
+  project_id project_id: String,
+  name name: String,
+  description description: String,
+  instructions instructions: String,
+  revision revision: Int,
+) {
+  let sql =
+    "INSERT INTO catalogue_project_details (project_id, name, description, instructions, revision)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(project_id) DO UPDATE SET
+  name = excluded.name,
+  description = excluded.description,
+  instructions = excluded.instructions,
+  revision = excluded.revision"
+  #(sql, [
+    dev.ParamString(project_id),
+    dev.ParamString(name),
+    dev.ParamString(description),
+    dev.ParamString(instructions),
+    dev.ParamInt(revision),
+  ])
+}
+
+pub type ProjectMembers {
+  ProjectMembers(session_id: String, added_ms: Int)
+}
+
+pub fn project_members(project_id project_id: String) {
+  let sql =
+    "SELECT session_id, added_ms
+FROM catalogue_project_sessions WHERE project_id = ?
+ORDER BY added_ms DESC, session_id DESC"
+  #(sql, [dev.ParamString(project_id)], project_members_decoder())
+}
+
+pub fn project_members_decoder() -> decode.Decoder(ProjectMembers) {
+  use session_id <- decode.field(0, decode.string)
+  use added_ms <- decode.field(1, decode.int)
+  decode.success(ProjectMembers(session_id:, added_ms:))
+}
+
+pub fn insert_project_member(
+  session_id session_id: String,
+  project_id project_id: String,
+  added_ms added_ms: Int,
+) {
+  let sql =
+    "INSERT INTO catalogue_project_sessions (session_id, project_id, added_ms)
+VALUES (?, ?, ?)"
+  #(sql, [
+    dev.ParamString(session_id),
+    dev.ParamString(project_id),
+    dev.ParamInt(added_ms),
+  ])
+}
+
+pub fn delete_project_member(session_id session_id: String) {
+  let sql = "DELETE FROM catalogue_project_sessions WHERE session_id = ?"
+  #(sql, [dev.ParamString(session_id)])
 }
 
 pub type SessionAgencyLimits {

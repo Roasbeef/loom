@@ -394,6 +394,7 @@ pub fn tui_daemon_encoders_agree_with_server_decoder_test() {
         domain.WorkspacePrivate,
         agency_limits.empty,
         None,
+        None,
       ),
     ),
     #(protocol.OpenSession(id), server_protocol.OpenSession(id, "epoch")),

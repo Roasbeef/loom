@@ -1,8 +1,8 @@
 # Project mode
 
-Project mode lets one long-lived router session decide what becomes work for a repository, and runs each piece of work in its own ordinary session. This document describes who owns which state, which process touches it, and how a request moves from a post or a GitHub comment to a durable result. It reflects the code on `project/super-agent-mode` as of draft PR #1164.
+Project mode lets one long-lived router session decide what becomes work for a repository, and runs each piece of work in its own ordinary session. This document describes who owns which state, which process touches it, and how a request moves from a post or a GitHub comment to a durable result. It reflects the code on `project/super-agent-mode` as of draft PR #1164, and what [protocol-change/138](../../protocol-change/138-first-class-projects.md) added since.
 
-For why the design has this shape, see the [design note](../design-notes/project-mode.md). For the wire formats, see [protocol-change/106](../../protocol-change/106-project-mode.md) and section 3.32 of [client-protocol.md](../client-protocol.md). For the sessions a project is built from, see [sessions.md](sessions.md), and for the instrument behind a verdict, see [evaluation.md](evaluation.md).
+For why the design has this shape, see the [design note](../design-notes/project-mode.md). For the wire formats, see [protocol-change/106](../../protocol-change/106-project-mode.md), 138 and section 3.32 of [client-protocol.md](../client-protocol.md). For the sessions a project is built from, see [sessions.md](sessions.md), and for the instrument behind a verdict, see [evaluation.md](evaluation.md).
 
 ## Components
 
@@ -30,12 +30,13 @@ flowchart TB
     end
 
     Ledger[("project_ledger<br/>ledger.db")]
-    Registry["manager registry<br/>catalogue_projects, catalogue_project_workers"]
+    Registry["manager registry<br/>catalogue_projects and its workers,<br/>details and members"]
     Router["router session<br/>route, project_read, reply"]
     Worker["worker session<br/>workspace tickets/name"]
     Scan["project_scan<br/>one per worker"]
 
     Cmd -- "project_book.get, then ask" --> Host
+    Cmd -- "project_places, with_catalogue" --> Registry
     Sup -- "start_child" --> Host
     Host -- "Event" --> Engine
     Engine --> Gate
@@ -52,7 +53,7 @@ flowchart TB
     Table -- "SessionGone" --> Host
 ```
 
-A project is a catalogue row and a role over ordinary sessions, with no session kind of its own. `client/project_standing` lifts a session's catalogue row to `Ordinary`, `Router(project)` or `Worker(project, ticket, seq)`, and `serve.seat_project` applies the `Seat` that goes with it: prompt pack, tool ceiling, jail and scan feed.
+A project is a catalogue row and a role over ordinary sessions, with no session kind of its own. `client/project_standing` lifts a session's catalogue row to `Ordinary`, `Router(project)`, `Worker(project, ticket, seq)` or `Member(project)`, and `serve.seat_project` applies the `Seat` that goes with it: prompt pack, tool ceiling, jail and scan feed. A member has no `Seat`: it is an ordinary session the owner put in the project, and only its prompt differs.
 
 | Type or module | Owns | Does not own |
 | --- | --- | --- |
@@ -62,13 +63,57 @@ A project is a catalogue row and a role over ordinary sessions, with no session 
 | `project/policy` | `WorkerPolicy` derived from a `Mandate` by type | The broker policy, which `client/project_jail` maps it onto |
 | `project_host` (`Host`) | The engine state in memory, the ledger connection, `Watcher`, the in-memory `runs` | The catalogue, sessions, Git and GitHub, reached through `Ports` |
 | `project_book` | A table of each project's `Handle` and each ticket's `Mandate` | Any decision: the table never calls into an actor |
-| `project_start` | Making a project, `ports_for`, `seat`, `reopen` | Ticket state |
+| `project_start` | Making a project, `ports_for`, `seat`, `instructions`, `reopen` | Ticket state |
+| `project_places` | The project record, the list, `update`, `archive`, `restore` and membership, over a `Reach` of closures | Tickets, and the catalogue connection, which it borrows for a turn |
 | `client/project_overrides`, `project_presets`, `project_proposal` | The eight keys a project holds (five settings, the GitHub source switch, its allow list and the rule presets), their precedence over `[project]`, and the table that proposes `setup` and `check` | Persistence, which `project_host` does, and any command run |
 | `storage/project_ledger` | The SQLite file's schema and its transactions | A process: it runs in the actor |
 | `client/project_repo`, `project_publish` | `host.git`, the template, per-ticket clones, check trees, the push and the pull request | Whether a commit may be published, which the engine decides |
 | `client/project_template`, `template_state` | A template build (cut, `setup`, base check, swap) and the pure state of where the template stands | When a build runs, which the actor decides, and the sandbox, which `worktrees` provides |
 | `client/project_poller`, `project_watcher`, `project_github` | One bounded pass over GitHub, its schedule, and translation to triggers | Admission, which the gate decides |
 | `project/tape`, `judge`, `standing`, `client/project_judge`, `project_judge_session` | Recorded tapes, verdict arithmetic, scratch judgement sessions | The `auto` decision, which `state.verdict_of` reads from the engine |
+
+## A project as a place to work
+
+Beside its tickets a project has a name, a description, instructions and member sessions (protocol-change/138). They live in the catalogue and not in the ledger, for two reasons. A session's builder runs while the project's actor waits for it, so it can't ask the actor for the instructions, and the catalogue still answers for a project whose actor is down or archived.
+
+- **Details.** `catalogue_project_details` has a row only once something was said about the project. Without one, the project reads as the last component of its workspace path at revision 0. `projects.create` writes the name it is given, so such a project starts at revision 1. `projects.update` echoes the revision it read, and a stale one is `conflict` and writes nothing.
+- **Members.** `catalogue_project_sessions` is keyed by session, so a session is in at most one project, and adding it to another moves it in one transaction. A router or a worker can't be a member. A member may work in any folder, and membership changes no tool, jail, approval, model or memory scope. A listed member carries `project` and never `standing`, because a client leaves a session with a standing out of the list a person picks from.
+- **Joining at creation.** `sessions.create` with a `project` checks that the project is active, reserves the session, adds the membership and only then opens it, so the first prompt has the instructions. An unknown or archived project is refused before anything is reserved.
+- **Instructions.** `project_start.instructions` reads them on every build of a member, a worker or the router, and [the prompt](prompt.md) carries them in an `origin=project` block. A prompt is pinned when a session first starts, so a change reaches only sessions started afterwards.
+
+`projects.archive` and `projects.restore` cross the catalogue and the actor, and the order of their steps is what keeps a failure readable.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant P as project_places
+    participant Host as project_host
+    participant Book as project_book
+    participant Cat as catalogue
+
+    P->>Book: take the project
+    P->>Host: retire
+    alt a ticket is being worked
+        Host-->>P: refused in words, nothing changed
+    else none is
+        Host-->>P: the actor ends in the same turn
+        P->>Book: drop, so the table does not restart it
+        P->>Cat: archive_project
+        alt the mark cannot be written
+            P->>Host: start again from the ledger
+        else marked
+            P->>P: stop the router session
+        end
+    end
+    P->>Book: let the project go
+    Note over P,Cat: restore takes the project, marks it active, then starts it
+```
+
+Only the actor knows whether a ticket is being worked, so its answer and its end are one turn. An archived project has no handle in the table, so its board and its posts are `not_found`, and `reopen` starts only active projects. Members keep running and stay members. Creating over the workspace of an archived project answers that project with `state: "archived"` and starts nothing, and the web page and `loom project init` say so and name `loom project restore`. An actor that does not answer within the ask's 10 s has refused nothing, since it may read the request later and end, so the reply is `unavailable` and archiving again finishes it. A restore that starts the actor but can't open the router yet, such as one still closing, succeeds as a boot does, and the next offer opens the router. A restore whose start fails leaves the project active and not running, which the list shows and the next boot tries again.
+
+**One request at a time.** Finding that a project has no actor and starting one are two steps, and an archive has a gap between the actor's end and the mark. So `create`, `restore`, `archive` and `reopen` each take the project first (`project_book.holding`) and read its state after they have it. The table grants a project to one process at a time and the rest wait in order, up to 20 s. It monitors the holder, so one that dies lets go. The held work runs in a process that outlives the request, because a request that ended during a start would leave an actor nobody recorded. Only requests for the same project wait: the table keeps answering lookups, and each project's actors run under a supervisor of their own, since a supervisor runs its child's initialiser, and so the replay, in its own turn.
+
+**Archiving a project whose actor is down.** The ledger decides, as the actor would have. `project_host.working_at_rest` replays it without an actor, because starting one performs what fell due while the project was down, and that can open the router and the workers' sessions. If no ticket is being worked the project is archived and nothing was started. If one is, the archive is refused and the actor is started, because the refusal asks a person to stop or close the ticket and only the actor can. A ledger that can't be read, or an actor that won't start, doesn't keep the project: it is archived all the same, so that a project broken in either way can still be put away. An actor that starts and crashes later does not count: stop or close its tickets first. A worker session of such a project stays open until a person stops it. Archiving an archived project answers its record and starts nothing. If the registry was too busy to answer the mark in time, the project is started again and the mark may still land, which leaves an archived project with an actor; archiving it again ends that actor.
 
 ## Boot
 
@@ -521,7 +566,21 @@ erDiagram
         TEXT ticket_id
         INTEGER assignment_seq
     }
+    catalogue_project_details {
+        TEXT project_id PK
+        TEXT name "1 to 256 bytes"
+        TEXT description "at most 2048 bytes"
+        TEXT instructions "at most 16384 bytes"
+        INTEGER revision "counts changes, from 1"
+    }
+    catalogue_project_sessions {
+        TEXT session_id PK
+        TEXT project_id FK
+        INTEGER added_ms
+    }
     catalogue_projects ||--o{ catalogue_project_workers : holds
+    catalogue_projects ||--o| catalogue_project_details : describes
+    catalogue_projects ||--o{ catalogue_project_sessions : gathers
 ```
 
 `append_with_effects` and `compact_before` each run in one `BEGIN IMMEDIATE` transaction with `synchronous = FULL`, and single-row `settle`, `defer` and `set_cursor` each run as their own. Some pairs are two writes on purpose: `TriggerText` then `TriggerArrived`, and `CheckRecorded` then `CheckFinished`. A crash between them leaves a harmless record, and the same key repeats the rest. `catalogue_project_workers` holds `UNIQUE(project_id, ticket_id, assignment_seq)`. The engine state isn't stored apart from its events, except that `compact_before` writes a snapshot and deletes the events below it, keeping the newest so `seq` never repeats.

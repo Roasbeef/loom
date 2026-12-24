@@ -82,6 +82,7 @@ fn settings(root: String, file: String) -> serve.Settings {
     evolution_role: serve.Source,
     pack: None,
     project: None,
+    project_instructions: None,
     codemode_sockets: None,
     secrets: secret.env(),
     secret_failures: [],

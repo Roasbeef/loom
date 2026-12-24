@@ -896,6 +896,11 @@ pub type GuidanceOrigin {
   /// workspace's.
   UserDefaultFile
 
+  /// The instructions the operator wrote for the project this session belongs
+  /// to (protocol-change/138). They are the operator's words, held in the
+  /// daemon's catalogue and not in a file, so `path` names the project.
+  ProjectInstructions
+
   /// The rules file the host owns (`client/proposals`), whose text a person
   /// approved one proposal at a time. It is carried after every other file,
   /// and framed as rules a reviewer accepted, not as the operator's own words
@@ -1084,7 +1089,7 @@ pub fn render_file(file: GuidanceFile) -> String {
 }
 
 /// How an origin reads in the fence the model sees. The pack's framing
-/// prose is written against exactly these three words, so they are part of
+/// prose is written against exactly these four words, so they are part of
 /// the prompt's contract rather than a label anyone may reword.
 ///
 /// ## Examples
@@ -1100,6 +1105,7 @@ pub fn origin_name(origin: GuidanceOrigin) -> String {
   case origin {
     WorkspaceFile -> "workspace"
     UserDefaultFile -> "user-default"
+    ProjectInstructions -> "project"
     ApprovedRule -> "approved-proposal"
   }
 }

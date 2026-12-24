@@ -3996,10 +3996,10 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           // made is still to be listed, so the boards are read all the same.
           case made {
             feed.Made(..) -> reading_boards(model)
-            feed.Existing(_) | feed.NotMade(_) | feed.MakeFailed(_) -> #(
-              model,
-              effect.none(),
-            )
+            feed.Existing(_)
+            | feed.Archived(_)
+            | feed.NotMade(_)
+            | feed.MakeFailed(_) -> #(model, effect.none())
           }
       }
 

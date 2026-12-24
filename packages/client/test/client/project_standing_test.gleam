@@ -78,8 +78,8 @@ pub fn neither_project_pack_tells_its_session_to_use_ask_test() {
   assert !string.contains(project_packs.router(), "ask with `ask`")
   assert !string.contains(project_packs.worker(), "ask with `ask`")
   assert string.contains(project_packs.worker(), "ask one specific question")
-  assert string.contains(project_packs.router(), "loom-router-19")
-  assert string.contains(project_packs.worker(), "loom-worker-19")
+  assert string.contains(project_packs.router(), "loom-router-20")
+  assert string.contains(project_packs.worker(), "loom-worker-20")
 }
 
 // A worker keeps `notice` and is refused `ask`, named exactly so an extension

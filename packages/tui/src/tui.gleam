@@ -307,6 +307,9 @@ pub type ProjectCommand {
     setup: Option(String),
   )
 
+  /// Bring the working directory's archived project back.
+  ProjectRestore
+
   /// Show the project's settings, each with where its value came from.
   ProjectSettings
 
@@ -2043,7 +2046,8 @@ fn parse_directory(arguments: List(String)) -> Launch {
 
 /// Establishes and coordinates directory usage operations for the TUI runtime.
 fn project_usage() -> String {
-  "usage: loom project init [--check <cmd>] [--setup <cmd>] | settings "
+  "usage: loom project init [--check <cmd>] [--setup <cmd>] | restore "
+  <> "| settings "
   <> "| set <key> <value>... [--publish-to <url>] | unset <key> "
   <> "| post <text> | board [--watch] "
   <> "| publish|retry|recheck|close|stop <ticket> | answer <ticket> <text> "
@@ -2053,7 +2057,8 @@ fn project_usage() -> String {
   <> "  a router session that decides what each message becomes, and sets its\n"
   <> "  check and setup: from --check and --setup, or from what the repository\n"
   <> "  suggests, which it asks you to confirm. Where no one can be asked it\n"
-  <> "  prints what it would use and the command that sets it. settings shows\n"
+  <> "  prints what it would use and the command that sets it. restore brings\n"
+  <> "  back the working directory's archived project. settings shows\n"
   <> "  each of check, setup, publish, max_workers and protected_paths with\n"
   <> "  where its value came from; set and unset change them for this project\n"
   <> "  only, with no restart, over the [project] table of loom.toml. Turning\n"
@@ -2087,6 +2092,7 @@ fn parse_project(arguments: List(String)) -> Launch {
       let #(setup, rest) = take_flag(rest, "--setup")
       project_launch(rest, ProjectInit(non_empty(check), non_empty(setup)))
     }
+    ["restore", ..flags] -> project_launch(flags, ProjectRestore)
     ["settings", ..flags] -> project_launch(flags, ProjectSettings)
     ["unset", key, ..flags] -> project_launch(flags, ProjectUnset(key))
     ["set", key, ..rest] -> parse_project_set(key, rest)
@@ -2364,6 +2370,9 @@ fn project_outcome(
         ]),
       )
 
+      // An archived project was not started and takes no settings.
+      use Nil <- result.try(project_made_active(made))
+
       // Then the project's own check and setup: given, or proposed and
       // confirmed by the person at the terminal.
       use settled <- result.map(project_settings_cli.init_settings(
@@ -2374,6 +2383,15 @@ fn project_outcome(
         setup,
       ))
       project_reply_text(command, made) <> "\n" <> settled
+    }
+    ProjectRestore -> {
+      use id <- result.try(project_archived_here(host, here))
+      use restored <- result.map(
+        project_request(host, "projects.restore", [
+          #("project", json.String(id)),
+        ]),
+      )
+      project_reply_text(command, restored)
     }
     ProjectSettings -> {
       use id <- result.try(project_here(host, here))
@@ -2615,6 +2633,12 @@ pub fn project_reply_text(
       <> "; router session "
       <> project_text(reply, "router_session")
 
+    ProjectRestore ->
+      "project "
+      <> project_text(reply, "id")
+      <> " restored for "
+      <> project_text(reply, "workspace")
+
     // The settings verbs print the daemon's account of the settings in force,
     // which `project_settings_cli` builds, so the generic reply says nothing.
     ProjectSettings | ProjectSet(..) | ProjectUnset(..) -> ""
@@ -2640,6 +2664,31 @@ pub fn project_reply_text(
   }
 }
 
+/// Whether the project `projects.create` answered is one it started. The daemon
+/// answers a directory whose project is archived with that project and leaves it
+/// alone, so the person is told so and how to bring it back. A daemon that
+/// sends no state has no archived projects.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert tui.project_made_active(json.Object([#("state", json.String("active"))]))
+///   == Ok(Nil)
+/// ```
+@internal
+pub fn project_made_active(made: json.JsonValue) -> Result(Nil, String) {
+  case project_text(made, "state") {
+    "archived" ->
+      Error(
+        "this directory's project, "
+        <> project_text(made, "project")
+        <> ", is archived. It has not been started and its settings were not "
+        <> "changed. Run `loom project restore` here to bring it back.",
+      )
+    _ -> Ok(Nil)
+  }
+}
+
 /// Sends one `projects.*` command and returns the reply body.
 fn project_request(
   host: daemon_selection.Host,
@@ -2654,7 +2703,36 @@ fn project_here(
   host: daemon_selection.Host,
   here: String,
 ) -> Result(String, String) {
-  use listed <- result.try(project_request(host, "projects.list", []))
+  project_listed(
+    host,
+    here,
+    [],
+    "no project for this directory; run `loom project init` here",
+  )
+}
+
+/// The archived project whose workspace is the working directory.
+fn project_archived_here(
+  host: daemon_selection.Host,
+  here: String,
+) -> Result(String, String) {
+  project_listed(
+    host,
+    here,
+    [#("state", json.String("archived"))],
+    "no archived project for this directory",
+  )
+}
+
+/// The project of a directory in the list the fields select, or the words for
+/// having none.
+fn project_listed(
+  host: daemon_selection.Host,
+  here: String,
+  fields: List(#(String, json.JsonValue)),
+  missing: String,
+) -> Result(String, String) {
+  use listed <- result.try(project_request(host, "projects.list", fields))
 
   // A project is found by its workspace path. Any other shape of reply is
   // reported as not understood.
@@ -2668,9 +2746,7 @@ fn project_here(
               False -> Error(Nil)
             }
           })
-          |> result.replace_error(
-            "no project for this directory; run `loom project init` here",
-          )
+          |> result.replace_error(missing)
         _ -> Error("the project list was not understood")
       }
     _ -> Error("the project list was not understood")

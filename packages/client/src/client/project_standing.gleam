@@ -40,6 +40,13 @@ pub type Standing {
     /// Which assignment of the ticket this session serves.
     seq: Int,
   )
+
+  /// An ordinary session the owner put in a project (protocol-change/138). It
+  /// works as any ordinary session does and carries the project's instructions.
+  Member(
+    /// The project's identity.
+    project: String,
+  )
 }
 
 /// A session's standing together with the tool seam it was built with, which
@@ -96,13 +103,14 @@ pub fn from_catalogue(found: catalogue.ProjectStanding) -> Standing {
     catalogue.RouterOf(project:) -> Router(project:)
     catalogue.WorkerOf(project:, ticket:, seq:) ->
       Worker(project:, ticket:, seq:)
+    catalogue.MemberOf(project:) -> Member(project:)
   }
 }
 
 /// Whether the session may move or be archived while its project lives. A
 /// router and a worker hold their places: the router is the project's
 /// resident, and a worker's worktree and assignment are bound to this
-/// machine.
+/// machine. A member holds no place, so it is as free as an ordinary session.
 ///
 /// ## Examples
 ///
@@ -112,7 +120,7 @@ pub fn from_catalogue(found: catalogue.ProjectStanding) -> Standing {
 /// ```
 pub fn mobility(standing: Standing) -> Mobility {
   case standing {
-    Ordinary -> Free
+    Ordinary | Member(..) -> Free
     Router(project:) ->
       Held("this session is the router of project " <> project)
     Worker(project:, ticket:, seq:) ->
@@ -137,7 +145,7 @@ pub fn mobility(standing: Standing) -> Mobility {
 pub fn project_of(standing: Standing) -> Option(String) {
   case standing {
     Ordinary -> None
-    Router(project:) | Worker(project:, ..) -> Some(project)
+    Router(project:) | Worker(project:, ..) | Member(project:) -> Some(project)
   }
 }
 
@@ -154,7 +162,7 @@ pub fn project_of(standing: Standing) -> Option(String) {
 /// ```
 pub fn tool_ceiling(standing: Standing) -> Result(List(String), Nil) {
   case standing {
-    Ordinary -> Error(Nil)
+    Ordinary | Member(..) -> Error(Nil)
     Router(..) -> Ok(project_tools.router_tool_names)
     Worker(..) -> Error(Nil)
   }
@@ -169,7 +177,7 @@ pub fn tool_ceiling(standing: Standing) -> Result(List(String), Nil) {
 /// ```
 pub fn project_tool_names(standing: Standing) -> List(String) {
   case standing {
-    Ordinary -> []
+    Ordinary | Member(..) -> []
     Router(..) -> project_tools.router_tool_names
     Worker(..) -> project_tools.worker_tool_names
   }

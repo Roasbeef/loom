@@ -419,7 +419,7 @@ carries the daemon epoch that most control commands must echo.
 | `ui.origins` | array of strings | optional | Present only when the daemon serves the view and `[daemon] ui_origins` lists at least one origin: each listed `https` origin as a browser writes it, the host lowercased and port 443 left out ([protocol-change/052](../protocol-change/052-web-view-remote-origin.md)). `loom ui --origin` and `--device` build their link on one of them. A client that does not know the field ignores it. |
 
 Source: (`client/daemon/server.gleam:577-617`); the `ui` field is
-`hello_view` (`client/daemon/server.gleam:3155`).
+`hello_view` (`client/daemon/server.gleam:3156`).
 
 The epoch changes when the daemon restarts. A client MUST discard
 ephemeral state and re-select a session on reconnecting to a different
@@ -545,7 +545,8 @@ Each session record:
 | `created_at` | integer | required | Creation time in milliseconds. |
 | `status` | object | required | Lifecycle status, described below. |
 | `subtitle` | string | optional | The first line of the first prompt a person sent the session, at most 60 characters, derived once by the daemon and never changed ([protocol-change/067](../protocol-change/067-session-subtitle.md)). Omitted when the session has none. A client that does not know the member ignores it; a client that does treats a value that is not a nonblank string of at most 60 characters as absent. |
-| `standing` | object | optional | Present on a session that belongs to a project (protocol-change/106): `{"kind":"router","project"}` for the project's router, `{"kind":"worker","project","ticket"}` for a ticket's worker. Omitted for every other session, so an ordinary record is unchanged. `sessions.list` returns every session; a client that offers a list of conversations to pick from leaves the sessions that carry it out, and reaches a worker from its ticket's `session`. The terminal's picker and `loom sessions list` do, and so do the web home's lists, its sidebar and its remembered folders. The web home's inbox is the exception: it reads them, and lists one as a thread only while it waits on an approval or its feed holds an ask or a stuck strand. A client that does not know the member ignores it. |
+| `standing` | object | optional | Present on a session that a project runs (protocol-change/106): `{"kind":"router","project"}` for the project's router, `{"kind":"worker","project","ticket"}` for a ticket's worker. Omitted for every other session, so an ordinary record is unchanged. `sessions.list` returns every session; a client that offers a list of conversations to pick from leaves the sessions that carry it out, and reaches a worker from its ticket's `session`. The terminal's picker and `loom sessions list` do, and so do the web home's lists, its sidebar and its remembered folders. The web home's inbox is the exception: it reads them, and lists one as a thread only while it waits on an approval or its feed holds an ask or a stuck strand. A client that does not know the member ignores it. |
+| `project` | string | optional | The id of the project the owner put this session in (protocol-change/138). Such a session is an ordinary conversation, so it carries no `standing` and a client lists it like any other. |
 | `executor` | string | optional | The executor the session's `workspace` is registered on ([protocol-change/078](../protocol-change/078-distributed-runtime.md)). Present only for a session created with an `executor`, so the record of a local session is unchanged. When it is present `workspace` is a name and not a path on the daemon's host. A client that does not know the member ignores it. |
 | `pool` | string | optional | The executor pool the session was created in ([protocol-change/078](../protocol-change/078-distributed-runtime.md), the addendum on pools). Present only for a session created with a `pool`. Such a session has no `executor` member until its first open chooses one, and carries both afterwards. A client that does not know the member ignores it. |
 | `moving` | object | optional | While a move to another orchestrator is in flight: `op` and `to`, as section 3.5 gives them. The session is stopped and still reads `saved`, and it cannot be opened here. |
@@ -569,7 +570,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:5984`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6026`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -683,6 +684,7 @@ Owner-only. Reserves a durable identity and initializes the session.
 | `profile` | string | optional | A model profile of the session's configuration (`[profiles.<name>.roles]`): a lowercase letter, then lowercase letters, numbers, `_` or `-`, at most 32 characters. Absent means the configuration's default roles. A present value that is not a profile name, including the empty string, is refused as malformed. The server stores the name with the session and resolves it again at every open. See [protocol-change/076](../protocol-change/076-config-profiles.md). |
 | `model` | string | optional | A `[models.<key>]` key of the session's configuration to pin the `main` role to, 1 to 64 bytes. Absent means the chain the profile or configuration gives. A present value that is not a key of that length, including the empty string and a non-string, is refused as malformed. The server stores the key with the session and resolves it again at every open, after the profile. See [protocol-change/080](../protocol-change/080-session-model-choice.md). |
 | `worktree` | object | optional | Create the session in its own Git worktree of `workspace`, on a branch `loom/<session id>`. The object holds one optional member, `base`, the commit-ish the branch starts from (default `HEAD`; not empty, at most 255 bytes, not starting with `-`, no space or control character). `{}` asks for a worktree from `HEAD`. Only a path on the daemon's host has one: with `executor` or `pool` the request is malformed. The folder must be the top of a primary checkout, a directory with a `.git` directory, or the daemon refuses `not_a_repository`. A retry under the same `request_key` must repeat it. The reply, `sessions.get` and each `sessions.list` record then carry `"worktree":{"base","branch"}`, and `workspace` stays the folder. See [protocol-change/133](../protocol-change/133-session-worktree.md). |
+| `project` | string | optional | The project the session joins before it first opens, so that its first prompt carries the project's instructions ([protocol-change/138](../protocol-change/138-first-class-projects.md)). An unknown or archived project is `bad_request`, and no session is made. The reply then carries `project`, as the session's `sessions.list` record does. |
 | `agency` | object | optional | Per-session subagent limits (`fan_out` integer in `1..10000`, `session_strands` integer in `1..10000` with `fan_out <= session_strands`, `depth_cap` integer in `1..256` or `"unlimited"`). Omitted keys inherit the daemon/Agency defaults (`100`, `256`, `1`). Unknown keys or out-of-range values are refused as `bad_request`. See [protocol-change/113](../protocol-change/113-session-agency-limits.md). |
 
 Source: (`client/daemon/protocol.gleam:227-234`) and
@@ -1085,7 +1087,7 @@ While the daemon is draining, an existing control socket may still issue
 the read commands `status`, `sessions.list`, `sessions.get`,
 `sessions.default`, `operations.get`, `peers.inspect`, `sessions.activity`, `sessions.attention`, `sessions.saved_attention`, `attention.read`, `approval.read`, `session.brief`, `sessions.timeline`, `sessions.span`, `sessions.review`,
 `principals.list`, `principals.memberships`, and `ui.link`. Every mutating control command is refused. Source:
-`control_use` (`client/daemon/server.gleam:3530-1130`).
+`control_use` (`client/daemon/server.gleam:3531-1130`).
 
 That includes `sessions.delete`, which is a mutation like any other.
 
@@ -1261,7 +1263,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:1985`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2075`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1846,14 +1848,21 @@ prints it, as text or, with `--json`, as the daemon sent it.
 ### 3.32 `projects.*`
 
 Project mode's control commands (protocol-change/106, design note
-`docs/design-notes/project-mode.md`). All eleven are owner-only, and a daemon that
+`docs/design-notes/project-mode.md`) and what makes a project a place to work
+(protocol-change/138). All are owner-only, and a daemon that
 started no project table answers every one `not_found`. A reply carries the
 engine's own spelling of a stage, and a client displays it and never derives it.
 
 | Command | Read | Body fields | Reply event |
 |---|---|---|---|
 | `projects.create` | no | `workspace` (string, required), `name` (string, required) | `projects.create` |
-| `projects.list` | yes | none | `projects.list` |
+| `projects.list` | yes | `state` (`active` or `archived`, optional, `active` by default) | `projects.list` |
+| `projects.get` | yes | `project` (string, required) | `projects.get` |
+| `projects.update` | no | `project` (string), `revision` (integer, required), and any of `name` (at most 256 bytes), `description` (at most 2048), `instructions` (at most 16384) | `projects.update` |
+| `projects.archive` | no | `project` (string, required) | `projects.archive` |
+| `projects.restore` | no | `project` (string, required) | `projects.restore` |
+| `projects.add_session` | no | `project`, `session` (strings, required) | `projects.add_session` |
+| `projects.remove_session` | no | `project`, `session` (strings, required) | `projects.remove_session` |
 | `projects.board` | yes | `project` (string, required), `page` (integer, optional, zero-based) | `projects.board` |
 | `projects.post` | no | `project`, `request_id` (at most 64 of letters, digits, `_`, `-`, `.`), `text` (string, required) | `projects.post` |
 | `projects.stop` | no | `project`, `ticket` (strings, required) | `projects.stop` |
@@ -1875,10 +1884,15 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 {"v":2,"id":9,"cmd":"projects.create","body":{"workspace":"/src/loom","name":"loom"}}
 ```
 
-`projects.create` replies `{"project","workspace","router_session"}`. The project
+`projects.create` replies `{"project","workspace","router_session","state"}`. The project
 id is a function of the canonical workspace, so creating twice answers the first
-project. `projects.list` replies `{"projects":[{"id","workspace","router_session",
-"counts":{"<stage>":n}}]}`. `projects.board` replies `{"project","revision","page",
+project. An archived one is answered too, with `state` `archived`, and is not started: only `projects.restore`
+brings it back. `projects.list` replies `{"projects":[{"id","name","description","state",
+"running","workspace","router_session","created_ms","session_count","needs_person",
+"counts":{"<stage>":n}}]}`, a row for every project in the state, whether or not it
+is running. `session_count` is always sent. `needs_person` is how many tickets wait
+on a person by the engine's own rule. For a project that is not running it is zero and
+`counts` is empty. `projects.board` replies `{"project","revision","page",
 "total","tickets":[...],"replies":[...],"unrouted":[...]}` with at most 20 tickets a page,
 needs-a-person first, and `revision` is the project ledger's newest sequence number.
 A ticket is the record of protocol-change/106, `{id, project, title, stage, session,
@@ -1914,6 +1928,20 @@ this record. `projects.post` replies
 `{"trigger","repeated"}`; posting a `request_id` again changes nothing and answers
 `repeated: true`. Errors: `not_found` (no such project), `bad_request` (a refused
 post or stop), `forbidden` (a member principal), `unavailable`.
+
+`projects.get`, `projects.update`, `projects.archive` and `projects.restore` reply the
+project's record: the members of a list row but `needs_person` and `counts`, and
+`instructions`, `revision` and `sessions`, the newest 200 member sessions as
+`{session, added_ms}`. `projects.update` changes the fields it is sent; an empty
+`description` or `instructions` clears it, and a `revision` that is not the one in force is
+`conflict` and writes nothing. Instructions are carried in the prompt of every session of the
+project that starts afterwards. `projects.archive` is `bad_request`, in words, while a ticket is
+being worked; otherwise it stops the project's actor and router and leaves its members as they
+are. A project whose actor is down is judged by its ledger, and one whose ledger can't be read,
+or whose actor can't be started, is archived all the same. Archiving an archived project replies
+its record and starts nothing. `projects.add_session` moves an ordinary session into an active project, out of any other,
+and is `bad_request` for a router or a worker. `projects.remove_session` is `not_found` for a
+session that is not a member of that project. Both reply `{project, session}`.
 
 ```json
 {"v":2,"id":10,"cmd":"projects.ticket","body":{"project":"p1","ticket":"t-a"}}
@@ -5181,7 +5209,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:794`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:823`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one

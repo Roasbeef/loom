@@ -290,6 +290,15 @@ pub fn settled(
               <> ". Its settings were not changed.",
             )),
           )
+        projects.Archived(project:) ->
+          Creation(
+            Choosing(Some(
+              "That folder's project, "
+              <> project
+              <> ", is archived. It has not been started. To bring it back, "
+              <> "run `loom project restore` in that folder.",
+            )),
+          )
         projects.NotMade(reason:) ->
           again(
             workspace,

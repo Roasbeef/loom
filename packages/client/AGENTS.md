@@ -11742,13 +11742,31 @@ ordinary top-level worker session per ticket assignment
 ([design note](../../docs/design-notes/project-mode.md)).
 
 - `client/project_standing.Standing` is `Ordinary | Router(project) |
-  Worker(project, ticket, seq)`, lifted from `catalogue.project_standing`. The
+  Worker(project, ticket, seq) | Member(project)`, lifted from `catalogue.project_standing`. The
   deciding sites match it with no catch-all: `manager.project_free` (move and
   archive, and the delegate sweeps) goes through `mobility`, `serve.project_shaped`
   through the standing, and the gateway ceiling through `tool_ceiling`. It is
   separate from `spawners.Standing` and `session_directory.Standing`, and delegates
   are not on it. `Seat` pairs a standing with the tool seam built for the session
-  and, for a worker, its `client/project_jail.Jail`.
+  and, for a worker, its `client/project_jail.Jail`. A `Member`
+  (protocol-change/138) is an ordinary session the owner put in a project: it has no
+  seat, it may move and be archived, and it is listed with `project` and never with
+  `standing`, which clients read as "not a conversation to pick".
+- `client/daemon/project_places` answers `projects.list`, `get`, `update`, `archive`,
+  `restore`, `add_session` and `remove_session` over a `Reach` of closures, so
+  `project_places_test` runs it with a real catalogue and no daemon. An archive ends
+  the actor first (`project_host.retire` refuses while a ticket is worked), drops it
+  from the table, marks the row and stops the router; a mark that fails starts the
+  project again. `create`, `restore`, `archive` and `reopen` each run whole inside
+  `project_book.holding`, which gives a project to one request at a time and lets go
+  when the holder dies; `ensure_running` relies on it. An archive of a project with no
+  actor asks `project_host.working_at_rest`, a replay that performs nothing. The record lists at most `listed_members` (200) members, which keeps
+  it under the 60,000-byte reply frame at every other bound.
+  `project_start.instructions` reads the project's instructions from the catalogue for
+  each build of a member, a worker or the router, and `serve.Settings.project_instructions`
+  carries them into the prompt. `server.create_session_in` reserves, joins and then opens
+  a session created with a `project`, so its first prompt has them. `project_start.create`
+  over an archived project answers it with its state and starts nothing.
 - `client/project_jail` maps `project/policy.WorkerPolicy` and the owner's session
   policy onto what a worker runs under: `sandbox` (the owner's policy for an
   explicit Mandate, `NetworkOff` for an inferred one, because nothing enforces a
@@ -12046,7 +12064,9 @@ ordinary top-level worker session per ticket assignment
   control commands over a socket, and only the model scripted. It found that
   `open_router` re-created the router under a different name than `make_project`
   reserved it with, which the registry refuses as a conflicting request, so no
-  project could be created; it now reads the name from the registration.
+  project could be created; it now reads the name from the registration. Its
+  `a_project_is_described_joined_archived_and_restored_test` drives protocol-change/138
+  whole, down to the instructions in a member's first model request.
 - Not built in this slice: the host check, pull requests, outbound delivery of
   replies, a Mandate-enforced broker policy.
 

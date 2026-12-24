@@ -10,6 +10,7 @@
 
 import client/daemon/project_book
 import client/daemon/project_host
+import client/daemon/project_places
 import client/daemon/project_start
 import client/daemon/project_verdict
 import client/daemon/protocol
@@ -27,6 +28,7 @@ import host/bootstrap
 import project/model
 import session_view/project_settings_view as settings_view
 import simplifile
+import storage/catalogue
 import support/project_ports
 import tools/project as tools
 import web_view/projects as page_projects
@@ -122,6 +124,76 @@ pub fn the_four_request_frames_decode_to_their_commands_test() {
       "{\"v\":2,\"id\":8,\"cmd\":\"projects.set_mode\",\"body\":{\"project\":\"p1\",\"rule\":\"ci\",\"mode\":\"observe\"}}",
     )
     == Ok(protocol.Request(8, protocol.SetProjectMode("p1", "ci", "observe")))
+}
+
+pub fn the_place_frames_decode_to_their_commands_test() {
+  let decoded = fn(command: String, body: String) {
+    protocol.decode(
+      "{\"v\":2,\"id\":3,\"cmd\":\"" <> command <> "\",\"body\":" <> body <> "}",
+    )
+    |> result.map(fn(request) { request.command })
+    |> result.replace_error(Nil)
+  }
+  let pair = "{\"project\":\"p1\",\"session\":\"s1\"}"
+  assert decoded("projects.get", "{\"project\":\"p1\"}")
+    == Ok(protocol.GetProject("p1"))
+  assert decoded("projects.archive", "{\"project\":\"p1\"}")
+    == Ok(protocol.ArchiveProject("p1"))
+  assert decoded("projects.restore", "{\"project\":\"p1\"}")
+    == Ok(protocol.RestoreProject("p1"))
+  assert decoded("projects.add_session", pair)
+    == Ok(protocol.AddProjectSession("p1", "s1"))
+  assert decoded("projects.remove_session", pair)
+    == Ok(protocol.RemoveProjectSession("p1", "s1"))
+
+  // The list is of active projects until a reader asks for the archived ones.
+  assert decoded("projects.list", "{}")
+    == Ok(protocol.ListProjects(catalogue.ProjectActive))
+  assert decoded("projects.list", "{\"state\":\"archived\"}")
+    == Ok(protocol.ListProjects(catalogue.ProjectArchived))
+  assert decoded("projects.list", "{\"state\":\"gone\"}") == Error(Nil)
+}
+
+pub fn an_update_tells_a_field_left_out_from_one_cleared_test() {
+  let decoded = fn(fields: List(#(String, json.JsonValue))) {
+    protocol.decode(
+      json.to_string(
+        json.Object([
+          #("v", json.Int(2)),
+          #("id", json.Int(3)),
+          #("cmd", json.String("projects.update")),
+          #("body", json.Object([#("project", json.String("p1")), ..fields])),
+        ]),
+      ),
+    )
+    |> result.map(fn(request) { request.command })
+    |> result.replace_error(Nil)
+  }
+  let revision = #("revision", json.Int(4))
+  assert decoded([revision])
+    == Ok(protocol.UpdateProject("p1", 4, None, None, None))
+  assert decoded([
+      revision,
+      #("name", json.String("Loom")),
+      #("description", json.String("")),
+      #("instructions", json.String("one\ntwo")),
+    ])
+    == Ok(protocol.UpdateProject(
+      "p1",
+      4,
+      Some("Loom"),
+      Some(""),
+      Some("one\ntwo"),
+    ))
+
+  // A name cannot be cleared, a write must say what it read, and each field
+  // holds its bound.
+  let long = fn(limit) { json.String(string.repeat("a", limit + 1)) }
+  assert decoded([revision, #("name", json.String(""))]) == Error(Nil)
+  assert decoded([#("name", json.String("Loom"))]) == Error(Nil)
+  assert decoded([revision, #("name", long(256))]) == Error(Nil)
+  assert decoded([revision, #("description", long(2048))]) == Error(Nil)
+  assert decoded([revision, #("instructions", long(16_384))]) == Error(Nil)
 }
 
 pub fn the_label_and_verdict_frames_decode_to_their_commands_test() {
@@ -330,6 +402,7 @@ fn controlled(handle: project_host.Handle) -> project_start.Control {
   project_book.put(book, handle)
   project_start.Control(
     book:,
+    places: project_places.none(),
     create: fn(_, _) { Error("not used") },
     judge: fn(_) { Error("not used") },
     jev: project_verdict.jev_off(),
@@ -423,11 +496,13 @@ fn creating(handle: project_host.Handle) -> project_start.Control {
   project_book.put(book, handle)
   project_start.Control(
     book:,
+    places: project_places.none(),
     create: fn(workspace, _) {
       Ok(project_start.Created(
         project: "p-made",
         workspace:,
         router_session: "router-1",
+        state: catalogue.ProjectActive,
       ))
     },
     judge: fn(_) { Error("not used") },
@@ -443,11 +518,13 @@ fn creating_for_a_new_folder(
   project_book.put(book, project_host.Handle(..handle, project: "p-made"))
   project_start.Control(
     book:,
+    places: project_places.none(),
     create: fn(workspace, _) {
       Ok(project_start.Created(
         project: "p-made",
         workspace:,
         router_session: "router-1",
+        state: catalogue.ProjectActive,
       ))
     },
     judge: fn(_) { Error("not used") },
@@ -507,6 +584,29 @@ pub fn a_folder_that_has_a_project_keeps_its_settings_test() {
 
   assert feed.create("/work/repo", Some("make check"), Some("make deps"))
     == page_projects.Existing("p1")
+  let assert Ok(after) = project_host.settings(handle)
+  assert after.revision == before.revision
+  assert held_check(handle) == []
+  stop(handle)
+}
+
+// A folder whose project is archived: nothing is stored for it, and the page is
+// not told that a project was made.
+pub fn a_folder_with_an_archived_project_is_reported_as_archived_test() {
+  let handle = start("make-archived")
+  let control = creating_for_a_new_folder(handle)
+  let archived =
+    project_start.Control(..control, create: fn(workspace, name) {
+      control.create(workspace, name)
+      |> result.map(fn(created) {
+        project_start.Created(..created, state: catalogue.ProjectArchived)
+      })
+    })
+  let assert Some(feed) = ui_projects.feed(Some(archived))
+  let assert Ok(before) = project_host.settings(handle)
+
+  assert feed.create("/work/new", Some("make check"), None)
+    == page_projects.Archived("p-made")
   let assert Ok(after) = project_host.settings(handle)
   assert after.revision == before.revision
   assert held_check(handle) == []

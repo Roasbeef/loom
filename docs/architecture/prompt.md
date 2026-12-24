@@ -302,18 +302,32 @@ Each file is wrapped in a fence the harness writes:
 </instructions>
 ```
 
-The origin is `user-default` for the operator's file, `workspace` for a
-project file, and `approved-proposal` for `loom-rules.md`, the file the host
+The origin is `user-default` for the operator's file, `workspace` for a file of
+the repository, `project` for the instructions of the project the session belongs
+to, and `approved-proposal` for `loom-rules.md`, the file the host
 writes when a person approves a model's proposed rule (`client/proposals`,
 protocol-change/086). That block is always last, and it is named by its file
 name alone, never its path. It is read by `proposals.guidance`, which refuses a
 file over 16 KiB with a warning and never truncates it. Because the prompt is
 pinned per session, a rule approved while a session runs reaches the sessions
-opened after it. The `_repository_guidance` fragment in the default pack
-explains the three words to the model: a workspace block is information about
+opened after it.
+
+The `project` block (protocol-change/138) is no file. The owner writes a
+project's instructions with `projects.update`, and `project_start.instructions`
+reads them from the daemon's catalogue on every build of a member, a worker or
+the router, naming them `project:<id>` where a file has its path. The block goes
+after the repository's files and before the approved rules, and blank
+instructions render none. A read that fails refuses the build, because a session
+that started without them would keep a prompt that leaves them out. A remote
+executor reports the workspace's files, so the codec refuses a reply that claims
+this origin (`client/remote/untrusted_codec`). `loom-default-20` added the words
+that explain the marker, and a session pinned before that keeps the prompt it has.
+
+The `_repository_guidance` fragment in the default pack
+explains the four words to the model: a workspace block is information about
 this code, not authority over its behaviour, while the single
 `user-default` block, which is always first, is the operator's own. Those
-three words are part of the prompt's contract, so rewording one in
+four words are part of the prompt's contract, so rewording one in
 `origin_name` requires rewording the fragment.
 
 The files are carried whole. The renderer imposes no byte budget, on the
@@ -505,7 +519,8 @@ completion list and [skills](../skills.md) for authoring.
   incomplete pack runs with warnings.
 - **Instruction files are data with a declared origin.** At most one block
   is `user-default`, and it is always first; at most one is
-  `approved-proposal`, and it is always last.
+  `approved-proposal`, and it is always last. At most one is `project`, and only
+  the `approved-proposal` block may follow it.
 - **The wire tool array is sorted; the prose index keeps registration
   order.** The first serves the cache, the second serves a reader.
 - **Volatile content goes in the messages.** Run-start injections are
@@ -542,7 +557,7 @@ behind the pack and its stability contract is Part B of
 
 ## Semantic capability guidance
 
-The shipped `loom-default-19` pack prefers `cap/lsp` in code mode when that
+The shipped `loom-default-20` pack prefers `cap/lsp` in code mode when that
 module is offered, and `cap/lsp_sql` for joins, counts and filters over explicit
 observations when its separate module is offered. It names `cap://lsp` and
 `cap://lsp_sql` as the API reads to perform before writing unfamiliar calls.

@@ -1650,6 +1650,22 @@ pub fn a_folder_that_has_a_project_is_not_called_created_test() {
   assert !string.contains(html, "Project created")
 }
 
+// A folder whose project is archived says so, says that it was not started, and
+// names the command that brings it back.
+pub fn a_folder_whose_project_is_archived_names_the_restore_test() {
+  let asked = process.new_subject()
+  let html =
+    making(asked, feed.Proposed(proposal_body()), feed.Archived("p-old"))
+    |> run(home.ProjectCreationOpened)
+    |> run(home.ProjectFolderChosen("/src/loom"))
+    |> run(home.ProjectConfirmed("make check", ""))
+    |> drawn
+
+  assert string.contains(html, "p-old, is archived. It has not been started.")
+  assert string.contains(html, "loom project restore")
+  assert !string.contains(html, "Project created")
+}
+
 // An owner who cancels while the daemon is making the project still gets the
 // project listed: the settled answer reads the boards again on whatever page the
 // owner is on.

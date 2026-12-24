@@ -151,6 +151,13 @@ pub type Creation {
     project: String,
   )
 
+  /// The folder's project is archived. It was not started and nothing was
+  /// written to it.
+  Archived(
+    /// The project's id.
+    project: String,
+  )
+
   /// The folder was refused before anything was made.
   NotMade(
     /// Why, in the fixed vocabulary of `creations`.

@@ -928,6 +928,7 @@ pub fn mutates(command: Command) -> Bool {
     | ProjectsCommand("projects.board", _)
     | ProjectsCommand("projects.ticket", _)
     | ProjectsCommand("projects.list", _)
+    | ProjectsCommand("projects.get", _)
     | AttentionCommand(ReadAttentionFeed(..))
     | AttentionCommand(ReadAttentionRecord(..))
     | ProjectsCommand("projects.settings", _)
@@ -1588,6 +1589,12 @@ fn decode_reply(event: String, body: json.JsonValue) {
   case event {
     "projects.create"
     | "projects.list"
+    | "projects.get"
+    | "projects.update"
+    | "projects.archive"
+    | "projects.restore"
+    | "projects.add_session"
+    | "projects.remove_session"
     | "projects.board"
     | "projects.post"
     | "projects.stop"

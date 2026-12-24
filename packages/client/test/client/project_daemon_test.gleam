@@ -54,7 +54,7 @@ import gleam/bit_array
 import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import host/bootstrap
@@ -93,6 +93,9 @@ type Seen {
 
   /// A worker was handed the harness's recovery note.
   Recovered(ticket: String)
+
+  /// A request carried a project's instructions, and here is all of it.
+  Instructed(body: String)
 }
 
 type Daemon {
@@ -439,6 +442,402 @@ pub fn a_graceful_stop_with_a_client_attached_fails_no_worker_test() {
   process.trap_exits(False)
 }
 
+// A project as a place to work (protocol-change/138), over the real daemon and
+// its control socket. One scenario, because what matters is one project's state
+// moving: it is described, sessions join it, it is archived with its member
+// left alone, and it comes back from its ledger.
+pub fn a_project_is_described_joined_archived_and_restored_test() {
+  let helper = here() <> "/../sandbox/loom-exec"
+  let assert Ok(True) = simplifile.is_file(helper)
+    as "packages/sandbox/loom-exec is missing: run make sandbox"
+
+  process.trap_exits(True)
+  let scratch = scratch("project-place")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let seen = process.new_subject()
+  let daemon = boot(scratch <> "/state", seen)
+  let made = [
+    #("workspace", json.String(repository)),
+    #("name", json.String("Loom")),
+  ]
+
+  // A blank name is refused before anything is reserved under it, so the next
+  // try with a real one is not a conflicting request.
+  assert refused(daemon, "projects.create", [
+      #("workspace", json.String(repository)),
+      #("name", json.String(" ")),
+    ])
+    == "bad_request"
+  let created = command(daemon, "projects.create", made)
+  let project = text_of(created, "project")
+  let router = text_of(created, "router_session")
+  let id = #("project", json.String(project))
+
+  // The record is the one 138 draws, member for member.
+  let first = command(daemon, "projects.get", [id])
+  let assert json.Object(fields) = first as "the record is an object"
+  assert list.map(fields, fn(each) { each.0 }) |> list.sort(string.compare)
+    == [
+      "created_ms", "description", "id", "instructions", "name", "revision",
+      "router_session", "running", "session_count", "sessions", "state",
+      "workspace",
+    ]
+  assert field(first, "name") == json.String("Loom")
+  assert field(first, "state") == json.String("active")
+  assert field(first, "running") == json.Bool(True)
+  assert field(first, "router_session") == json.String(router)
+  assert field(first, "sessions") == json.Array([])
+  let revision = field(first, "revision")
+
+  // An update writes the fields it names over the revision it read.
+  let described =
+    command(daemon, "projects.update", [
+      id,
+      #("revision", revision),
+      #("description", json.String("the harness")),
+      #("instructions", json.String("Say PLACEWORD.\nThen stop.")),
+    ])
+  assert field(described, "name") == json.String("Loom")
+  assert field(described, "description") == json.String("the harness")
+  assert field(described, "revision") != revision
+
+  // A writer who read the older revision overwrites nothing.
+  assert refused(daemon, "projects.update", [
+      id,
+      #("revision", revision),
+      #("name", json.String("Other")),
+    ])
+    == "conflict"
+  assert command(daemon, "projects.get", [id]) == described
+  assert refused(daemon, "projects.get", [
+      #("project", json.String("p-000000000000")),
+    ])
+    == "not_found"
+
+  // A session created in the project says so in the reply and in the list, by
+  // `project` alone. A `standing` would hide it from the lists people pick from.
+  let member =
+    command(
+      daemon,
+      "sessions.create",
+      creation(repository, "in", Some(project)),
+    )
+  let joined = text_of(member, "session_id")
+  assert field(member, "project") == json.String(project)
+  assert field(member, "standing") == json.Null
+  let listed = listed_session(daemon, joined)
+  assert field(listed, "project") == json.String(project)
+  assert field(listed, "standing") == json.Null
+  assert field(field(listed_session(daemon, router), "standing"), "kind")
+    == json.String("router")
+
+  // The retry of a creation is the same session, still a member once.
+  let again =
+    command(
+      daemon,
+      "sessions.create",
+      creation(repository, "in", Some(project)),
+    )
+  assert text_of(again, "session_id") == joined
+  assert members_of(daemon, project) == [joined]
+
+  // It joined before it first opened, so its first prompt carries the
+  // instructions whole.
+  say(daemon, joined, "hello")
+  let body = until_instructed(seen)
+  assert string.contains(body, "Say PLACEWORD.")
+  assert string.contains(body, "path=project:" <> project)
+
+  // An unknown project makes no session.
+  let before = session_count(daemon)
+  assert refused(
+      daemon,
+      "sessions.create",
+      creation(repository, "nowhere", Some("p-000000000000")),
+    )
+    == "bad_request"
+  assert session_count(daemon) == before
+
+  // An ordinary session joins and leaves. The router's place is not a person's
+  // to change, and what is not a member cannot leave.
+  let plain =
+    command(daemon, "sessions.create", creation(repository, "plain", None))
+  let other = text_of(plain, "session_id")
+  assert field(plain, "project") == json.Null
+  let pair = [id, #("session", json.String(other))]
+  let moved = command(daemon, "projects.add_session", pair)
+  assert field(moved, "project") == json.String(project)
+  assert field(moved, "session") == json.String(other)
+  assert list.sort(members_of(daemon, project), string.compare)
+    == list.sort([joined, other], string.compare)
+  let left = command(daemon, "projects.remove_session", pair)
+  assert field(left, "session") == json.String(other)
+  assert members_of(daemon, project) == [joined]
+  assert refused(daemon, "projects.remove_session", pair) == "not_found"
+  assert refused(daemon, "projects.add_session", [
+      id,
+      #("session", json.String(router)),
+    ])
+    == "bad_request"
+
+  // A ticket is being worked, waiting on a person. The list counts it by the
+  // engine's rule, and the project cannot be archived under it.
+  let _ = post(daemon, project, "a", "fix a")
+  let tickets =
+    await_tickets(daemon, project, fn(tickets) {
+      stage_of(tickets, "fix a") == "person/answer"
+    })
+  let assert [row] = projects_in(daemon, []) as "one project is listed"
+  assert field(row, "id") == json.String(project)
+  assert field(row, "name") == json.String("Loom")
+  assert field(row, "description") == json.String("the harness")
+  assert field(row, "running") == json.Bool(True)
+  assert field(row, "session_count") == json.Int(1)
+  assert field(row, "needs_person") == json.Int(1)
+  let refusal = command(daemon, "projects.archive", [id])
+  assert text_of(refusal, "code") == "bad_request"
+  assert string.contains(text_of(refusal, "message"), "still being worked")
+  assert field(command(daemon, "projects.get", [id]), "running")
+    == json.Bool(True)
+
+  // Closed, it holds nothing, and the archive goes through.
+  let assert [ticket] = tickets
+  let _ =
+    command(daemon, "projects.close", [
+      id,
+      #("ticket", json.String(text_of(ticket, "id"))),
+    ])
+  let archived = command(daemon, "projects.archive", [id])
+  assert field(archived, "state") == json.String("archived")
+  assert field(archived, "running") == json.Bool(False)
+  assert field(archived, "session_count") == json.Int(1)
+
+  // It is in the other list now, takes nothing, and its member runs on.
+  assert projects_in(daemon, []) == []
+  let assert [retired] =
+    projects_in(daemon, [#("state", json.String("archived"))])
+  assert field(retired, "id") == json.String(project)
+  assert field(retired, "counts") == json.Object([])
+  assert refused(daemon, "projects.board", [id]) == "not_found"
+  assert text_of(post(daemon, project, "late", "fix b"), "code") == "not_found"
+  assert refused(daemon, "projects.add_session", pair) == "not_found"
+  assert is_resident(session_status(daemon, joined))
+  let before = session_count(daemon)
+  assert refused(
+      daemon,
+      "sessions.create",
+      creation(repository, "late", Some(project)),
+    )
+    == "bad_request"
+  assert session_count(daemon) == before
+
+  // Creating over its folder answers the project it has and wakes nothing.
+  assert field(created, "state") == json.String("active")
+  let again = command(daemon, "projects.create", made)
+  assert field(again, "state") == json.String("archived")
+  assert text_of(again, "project") == project
+  assert text_of(again, "router_session") == text_of(created, "router_session")
+  assert field(command(daemon, "projects.get", [id]), "running")
+    == json.Bool(False)
+
+  // Restored, it is running, and its board came back from the ledger.
+  let restored = command(daemon, "projects.restore", [id])
+  assert field(restored, "state") == json.String("active")
+  assert field(restored, "running") == json.Bool(True)
+  assert ticket_titles(tickets_of(daemon, project)) == ["fix a"]
+  assert members_of(daemon, project) == [joined]
+  stop(daemon)
+  process.trap_exits(False)
+}
+
+// Overlapping requests over the real catalogue, registry and table. The ports
+// of a project's actor ask for its worktrees once, in the actor's own
+// initialiser, so counting that question counts the actors that were started,
+// and leaving it unanswered makes a start as slow as the test likes.
+pub fn overlapping_requests_start_one_actor_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-overlap")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let other = worktree_rig.repository(scratch <> "/other")
+  let daemon = boot(scratch <> "/state", process.new_subject())
+  let asked = process.new_subject()
+  let slow =
+    project_start.Env(..daemon.env, worktrees_for: fn(_) {
+      let go = process.new_subject()
+      process.send(asked, go)
+      let _ = process.receive(go, 3000)
+      Error("this test has no worktrees")
+    })
+
+  let answers = process.new_subject()
+  let four_requests = fn(env) {
+    list.each([1, 2, 3, 4], fn(_) {
+      process.spawn(fn() {
+        process.send(answers, project_start.create(env, repository, "repo"))
+      })
+    })
+  }
+  let four_answers = fn() {
+    list.map([1, 2, 3, 4], fn(_) {
+      let assert Ok(Ok(found)) = process.receive(answers, 20_000)
+        as "each request is answered"
+      found
+    })
+  }
+
+  // Four requests make one project of a folder that had none.
+  four_requests(daemon.env)
+  let assert [first, ..] as made = four_answers()
+  assert list.unique(made) == [first]
+  assert first.state == catalogue.ProjectActive
+  bring_down(daemon, first.project)
+
+  // Its actor is down now. Four requests find it so, and the first start is
+  // held where it is.
+  four_requests(slow)
+  let assert Ok(go) = process.receive(asked, 10_000) as "an actor starts"
+
+  // Another project starts meanwhile, so neither the table, the registry nor a
+  // supervisor waits for the slow one.
+  let elsewhere = process.new_subject()
+  process.spawn(fn() {
+    process.send(elsewhere, project_start.create(daemon.env, other, "other"))
+  })
+  let assert Ok(Ok(_)) = process.receive(elsewhere, 5000)
+    as "a slow project does not block another"
+  assert process.receive(answers, 0) == Error(Nil)
+
+  // Let go, every request answers the same running project, and no second actor
+  // was started.
+  process.send(go, Nil)
+  assert list.unique(four_answers()) == [first]
+  assert process.receive(asked, 0) == Error(Nil)
+    as "one actor was started for four requests"
+
+  // Archived while its actor is down, the project is read from its ledger. No
+  // actor is started for it, and its router stays closed.
+  bring_down(daemon, first.project)
+  let _ = manager.stop_session(daemon.ready.registry, first.router_session)
+  let places = project_start.places(slow)
+  let assert Ok(archived) = places.archive(first.project)
+    as "the project is archived"
+  assert field(archived, "state") == json.String("archived")
+  assert process.receive(asked, 0) == Error(Nil)
+  assert !is_resident(session_status(daemon, first.router_session))
+  stop(daemon)
+  process.trap_exits(False)
+}
+
+// Ends a project's actor as an archive would, and leaves the project active.
+fn bring_down(daemon: Daemon, project: String) -> Nil {
+  let assert Ok(handle) = project_book.get(daemon.book, project)
+    as "the project runs"
+  assert project_host.retire(handle) == Ok(Nil)
+  let assert poll.Answered(Nil) =
+    poll.until(within: 5000, every: 10, attempt: fn() {
+      case project_book.get(daemon.book, project) {
+        Error(Nil) -> poll.Done(Nil)
+        Ok(_) -> poll.Retry
+      }
+    })
+    as "the project is down"
+  Nil
+}
+
+// The body of a `sessions.create`, in a project or in none.
+fn creation(
+  workspace: String,
+  key: String,
+  project: Option(String),
+) -> List(#(String, JsonValue)) {
+  let fields = [
+    #("request_key", json.String("place-" <> key)),
+    #("workspace", json.String(workspace)),
+    #("name", json.String("session " <> key)),
+    #("configuration", json.String("")),
+  ]
+  case project {
+    Some(id) -> [#("project", json.String(id)), ..fields]
+    None -> fields
+  }
+}
+
+// One session as `sessions.list` shows it.
+fn listed_session(daemon: Daemon, session: String) -> JsonValue {
+  let assert json.Array(rows) =
+    field(
+      command(daemon, "sessions.list", [#("after", json.String(""))]),
+      "sessions",
+    )
+    as "the list holds sessions"
+  let assert Ok(found) =
+    list.find(rows, fn(row) { field(row, "session_id") == json.String(session) })
+    as "the session is listed"
+  found
+}
+
+fn members_of(daemon: Daemon, project: String) -> List(String) {
+  let record =
+    command(daemon, "projects.get", [#("project", json.String(project))])
+  let assert json.Array(rows) = field(record, "sessions")
+    as "the record lists its members"
+  assert field(record, "session_count") == json.Int(list.length(rows))
+  list.map(rows, text_of(_, "session"))
+}
+
+fn projects_in(
+  daemon: Daemon,
+  fields: List(#(String, JsonValue)),
+) -> List(JsonValue) {
+  let assert json.Array(rows) =
+    field(command(daemon, "projects.list", fields), "projects")
+    as "the reply lists projects"
+  rows
+}
+
+// A person's message to a session, as a terminal sends one.
+fn say(daemon: Daemon, session: String, text: String) -> Nil {
+  let assert poll.Answered(Nil) =
+    poll.until(within: 20_000, every: 50, attempt: fn() {
+      case is_resident(session_status(daemon, session)) {
+        True -> poll.Done(Nil)
+        False -> poll.Retry
+      }
+    })
+    as "the session opens"
+  let #(socket, _) =
+    wire.connect(
+      daemon.port,
+      daemon.credential,
+      "/v2/sessions/" <> session <> "/ws",
+    )
+  let _ = wire.subscribe(socket, 1, session, within_ms: 10_000)
+  let answer =
+    wire.reply(
+      socket,
+      2,
+      "prompt",
+      json.Object([
+        #("strand", json.String("main")),
+        #("text", json.String(text)),
+      ]),
+      within_ms: 10_000,
+    )
+  assert field(answer, "event") != json.String("error")
+  let _ = ffi_ws.tcp_close(socket)
+  Nil
+}
+
+// The next request that carried a project's instructions.
+fn until_instructed(seen: Subject(Seen)) -> String {
+  case process.receive(seen, 30_000) {
+    Ok(Instructed(body:)) -> body
+    Ok(Advertised(..)) | Ok(Refused(_)) | Ok(Recovered(_)) ->
+      until_instructed(seen)
+    Error(Nil) -> panic as "no request carried the project's instructions"
+  }
+}
+
 // Follows the board until every worker has been told of the restart, and fails
 // the moment a ticket reads failed. A worker's note arrives when its session
 // opens and the worker answers, so this waits on the scripted model's record.
@@ -461,7 +860,7 @@ fn watch_recovery(
       case process.receive(seen, 250) {
         Ok(Recovered(ticket)) ->
           watch_recovery(daemon, project, seen, [ticket, ..found], turns - 1)
-        Ok(Advertised(..)) | Ok(Refused(_)) | Error(Nil) ->
+        Ok(Advertised(..)) | Ok(Refused(_)) | Ok(Instructed(_)) | Error(Nil) ->
           watch_recovery(daemon, project, seen, found, turns - 1)
       }
   }
@@ -578,6 +977,7 @@ fn boot(state: String, seen: Subject(Seen)) -> Daemon {
   let control =
     project_start.Control(
       book:,
+      places: project_start.places(env),
       create: fn(workspace, name) { project_start.create(env, workspace, name) },
       judge: fn(_) { Error("not used") },
       jev: project_verdict.jev_off(),
@@ -596,7 +996,12 @@ fn boot(state: String, seen: Subject(Seen)) -> Daemon {
       deployment: deployment.alone("nonode@nohost"),
       ledger: None,
       executors_reload: None,
-      generator: fn() { ids.generator(clock.fixed(1_700_000_000_000), 123) },
+      generator: fn() {
+        ids.generator(
+          clock.from_function(ffi_os.system_time_ms),
+          ffi_os.unique_positive_integer(),
+        )
+      },
       session_upgrade: fn(
         request,
         attachment: server.Attachment(serve.Resident),
@@ -716,6 +1121,11 @@ fn assemble(
         )),
         base_policy: workspace_policy.base_policy(record.workspace),
       )
+    use project_instructions <- result.try(project_start.instructions(
+      directory,
+      record.id,
+    ))
+    let settings = serve.Settings(..settings, project_instructions:)
     use seat <- result.try(project_start.seat(
       directory,
       book,
@@ -749,6 +1159,8 @@ fn settings(seen: Subject(Seen)) -> serve.Settings {
   let catalogue = scripted_catalog()
   serve.Settings(
     ..base,
+    // The shipped pack, since a fixed prompt has no place for instructions.
+    system: None,
     catalog: catalogue,
     model: strand.ModelIdentity(provider: "worker", model_id: worker_model),
     gateway: catalog.gateway(
@@ -826,6 +1238,10 @@ type Request {
 fn respond(body: String, seen: Subject(Seen)) -> String {
   let request = read(body)
   process.send(seen, Advertised(request.model, request.tools))
+  case string.contains(body, "<instructions origin=project path=project:p-") {
+    True -> process.send(seen, Instructed(body))
+    False -> Nil
+  }
   case request.model == router_model {
     True -> route_turn(request)
     False -> worker_turn(request, seen)
@@ -1039,6 +1455,15 @@ fn command(
   field(answer, "body")
 }
 
+// The code a refused command answers with.
+fn refused(
+  daemon: Daemon,
+  name: String,
+  fields: List(#(String, JsonValue)),
+) -> String {
+  text_of(command(daemon, name, fields), "code")
+}
+
 fn post(daemon: Daemon, project: String, request: String, text: String) {
   command(daemon, "projects.post", [
     #("project", json.String(project)),
@@ -1131,7 +1556,7 @@ fn advertised(evidence: List(Seen), model_id: String) -> List(List(String)) {
   |> list.filter_map(fn(each) {
     case each {
       Advertised(model:, tools:) if model == model_id -> Ok(tools)
-      Advertised(..) | Refused(_) | Recovered(_) -> Error(Nil)
+      Advertised(..) | Refused(_) | Recovered(_) | Instructed(_) -> Error(Nil)
     }
   })
   |> list.unique
@@ -1141,7 +1566,7 @@ fn refusals(evidence: List(Seen)) -> List(String) {
   list.filter_map(evidence, fn(each) {
     case each {
       Refused(result:) -> Ok(result)
-      Advertised(..) | Recovered(_) -> Error(Nil)
+      Advertised(..) | Recovered(_) | Instructed(_) -> Error(Nil)
     }
   })
 }
@@ -1167,7 +1592,8 @@ fn recovered(seen: Subject(Seen), found: List(String)) -> List(String) {
     False ->
       case process.receive(seen, 20_000) {
         Ok(Recovered(ticket)) -> recovered(seen, [ticket, ..found])
-        Ok(Advertised(..)) | Ok(Refused(_)) -> recovered(seen, found)
+        Ok(Advertised(..)) | Ok(Refused(_)) | Ok(Instructed(_)) ->
+          recovered(seen, found)
         Error(Nil) -> list.unique(found)
       }
   }

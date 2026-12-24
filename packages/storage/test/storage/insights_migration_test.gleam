@@ -94,7 +94,7 @@ fn version_24(name: String) -> #(String, List(catalogue.Registration)) {
   let assert Ok(Nil) =
     raw(
       path,
-      "DROP TABLE catalogue_insight_marks; DROP TABLE catalogue_insight_caught_up; DROP TABLE catalogue_insight_copies; PRAGMA user_version=24",
+      "DROP TABLE catalogue_project_sessions; DROP TABLE catalogue_project_details; DROP TABLE catalogue_insight_marks; DROP TABLE catalogue_insight_caught_up; DROP TABLE catalogue_insight_copies; PRAGMA user_version=24",
     )
     as "the fixture is reduced to version 24"
   #(path, records)
@@ -110,8 +110,8 @@ pub fn a_migrated_catalogue_has_exactly_the_schema_a_fresh_one_has_test() {
   let assert Ok(migrated) = catalogue.open(old)
   assert catalogue.close(migrated) == Ok(Nil)
 
-  assert user_version(old) == 25
-  assert user_version(fresh) == 25
+  assert user_version(old) == catalogue.current_version
+  assert user_version(fresh) == catalogue.current_version
   assert schema_of(old) == schema_of(fresh)
   assert tables_present(fresh) == insight_tables
 }
@@ -162,7 +162,7 @@ pub fn a_step_that_fails_leaves_version_24_test() {
     let assert Ok(Nil) = raw(path, drop_all())
     let assert Ok(store) = catalogue.open(path)
     assert catalogue.close(store) == Ok(Nil)
-    assert user_version(path) == 25
+    assert user_version(path) == catalogue.current_version
   })
   |> list.length
   |> fn(n) {
@@ -170,15 +170,16 @@ pub fn a_step_that_fails_leaves_version_24_test() {
   }
 }
 
-pub fn a_build_that_does_not_know_version_26_refuses_it_and_writes_nothing_test() {
+pub fn a_build_that_does_not_know_the_next_version_refuses_it_and_writes_nothing_test() {
   let path = fx.path("migration-newer")
   let #(store, _) = fx.open_with_sessions(path, 1, 6000)
   assert catalogue.close(store) == Ok(Nil)
-  let assert Ok(Nil) = raw(path, "PRAGMA user_version=26")
+  let next = catalogue.current_version + 1
+  let assert Ok(Nil) = raw(path, "PRAGMA user_version=" <> int.to_string(next))
   let before = schema_of(path)
 
   assert catalogue.open(path) == Error(catalogue.Unsupported)
-  assert user_version(path) == 26
+  assert user_version(path) == next
   assert schema_of(path) == before
 }
 

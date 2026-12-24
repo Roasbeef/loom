@@ -64,6 +64,7 @@ import client/daemon/manager
 import client/daemon/profiles
 import client/daemon/project_book
 import client/daemon/project_host
+import client/daemon/project_places
 import client/daemon/project_settings_wire
 import client/daemon/project_start
 import client/daemon/project_verdict
@@ -3576,7 +3577,13 @@ fn control(
             | protocol.DeviceLink(..)
             | protocol.ListSessions(..)
             | protocol.CreateProject(..)
-            | protocol.ListProjects
+            | protocol.ListProjects(..)
+            | protocol.GetProject(..)
+            | protocol.UpdateProject(..)
+            | protocol.ArchiveProject(..)
+            | protocol.RestoreProject(..)
+            | protocol.AddProjectSession(..)
+            | protocol.RemoveProjectSession(..)
             | protocol.ProjectBoard(..)
             | protocol.PostToProject(..)
             | protocol.StopTicket(..)
@@ -4086,7 +4093,8 @@ fn control_use(command: protocol.Command) {
     | protocol.ListArchivedSessions(..)
     | protocol.GetSession(_)
     | protocol.WorkspaceDefault(_)
-    | protocol.ListProjects
+    | protocol.ListProjects(..)
+    | protocol.GetProject(..)
     | protocol.ProjectBoard(..)
     | protocol.ProjectTicket(..)
     | protocol.ProjectSettings(..)
@@ -4116,6 +4124,11 @@ fn control_use(command: protocol.Command) {
     | protocol.RenamePrincipal(..)
     | protocol.CreateSession(..)
     | protocol.CreateProject(..)
+    | protocol.UpdateProject(..)
+    | protocol.ArchiveProject(..)
+    | protocol.RestoreProject(..)
+    | protocol.AddProjectSession(..)
+    | protocol.RemoveProjectSession(..)
     | protocol.PostToProject(..)
     | protocol.StopTicket(..)
     | protocol.AnswerQuestion(..)
@@ -4241,6 +4254,7 @@ fn dispatch(
       configuration,
       profile,
       model,
+      _,
       _,
       _,
       _,
@@ -4482,7 +4496,38 @@ fn dispatch(
       project_command(config, principal, fn(control) {
         project_create(control, workspace, name)
       })
-    protocol.ListProjects -> project_command(config, principal, project_list)
+    protocol.ListProjects(wanted) ->
+      project_command(config, principal, fn(control) {
+        control.places.listed(wanted)
+        |> result.map(fn(body) { #("projects.list", body) })
+      })
+    protocol.GetProject(project) ->
+      place_command(config, principal, "projects.get", fn(places) {
+        places.record(project)
+      })
+    protocol.UpdateProject(project, revision, name, description, instructions) ->
+      place_command(config, principal, "projects.update", fn(places) {
+        places.update(
+          project,
+          project_places.Change(revision:, name:, description:, instructions:),
+        )
+      })
+    protocol.ArchiveProject(project) ->
+      place_command(config, principal, "projects.archive", fn(places) {
+        places.archive(project)
+      })
+    protocol.RestoreProject(project) ->
+      place_command(config, principal, "projects.restore", fn(places) {
+        places.restore(project)
+      })
+    protocol.AddProjectSession(project, session) ->
+      place_command(config, principal, "projects.add_session", fn(places) {
+        places.add_session(project, session)
+      })
+    protocol.RemoveProjectSession(project, session) ->
+      place_command(config, principal, "projects.remove_session", fn(places) {
+        places.remove_session(project, session)
+      })
     protocol.ProjectBoard(project, page) ->
       project_command(config, principal, fn(control) {
         project_board(control, project, page)
@@ -4588,33 +4633,31 @@ fn project_create(
         #("project", json.String(created.project)),
         #("workspace", json.String(created.workspace)),
         #("router_session", json.String(created.router_session)),
+        #("state", json.String(project_places.state_word(created.state))),
       ]),
     )
   })
 }
 
-/// `projects.list`: every running project with its ticket count per stage. A
-/// project whose actor does not answer the count lists with no counts.
-fn project_list(
-  control: project_start.Control,
-) -> Result(#(String, JsonValue), String) {
-  let rows =
-    project_book.all(control.book)
-    |> list.map(fn(handle) {
-      let counts = result.unwrap(project_host.counts(handle), [])
-      json.Object([
-        #("id", json.String(handle.project)),
-        #("workspace", json.String(handle.workspace)),
-        #("router_session", json.String(handle.router_session)),
-        #(
-          "counts",
-          json.Object(
-            list.map(counts, fn(entry) { #(entry.0, json.Int(entry.1)) }),
-          ),
-        ),
-      ])
+/// One of the commands on a project as a place (protocol-change/138): the owner
+/// gate, the daemon's project control, and the refusal carried in its own words
+/// when it has some.
+fn place_command(
+  config: Config(instance),
+  principal: access.Principal,
+  event: String,
+  run: fn(project_places.Places) -> Result(JsonValue, project_places.Refusal),
+) -> Result(#(String, JsonValue), Refused) {
+  project_command_in_words(config, principal, fn(control) {
+    run(control.places)
+    |> result.map(fn(body) { #(event, body) })
+    |> result.map_error(fn(refusal) {
+      case refusal {
+        project_places.Coded(code) -> control_refusal(code)
+        project_places.InWords(code, words) -> Refused(code, words, [])
+      }
     })
-  Ok(#("projects.list", json.Object([#("projects", json.Array(rows))])))
+  })
 }
 
 /// `projects.board`: one page of a project's tickets with the revision they
@@ -6071,12 +6114,14 @@ fn dispatch_class(
       scope,
       agency,
       worktree,
+      project,
     ) ->
-      create_session(
+      create_session_in(
         config,
         state.registry,
         state.sessions_directory,
         principal,
+        project,
         manager.Creation(
           key,
           workspace,
@@ -6092,7 +6137,7 @@ fn dispatch_class(
         scope,
       )
       |> result.map(fn(view) {
-        #("sessions.create", created_json(view, worktree))
+        #("sessions.create", created_json(view, worktree, project))
       })
     protocol.OpenSession(id, supplied) -> {
       use Nil <- result.try(epoch(state, supplied))
@@ -6220,7 +6265,13 @@ fn dispatch_class(
 
     // The project commands are served by `dispatch` and never reach here.
     protocol.CreateProject(..)
-    | protocol.ListProjects
+    | protocol.ListProjects(..)
+    | protocol.GetProject(..)
+    | protocol.UpdateProject(..)
+    | protocol.ArchiveProject(..)
+    | protocol.RestoreProject(..)
+    | protocol.AddProjectSession(..)
+    | protocol.RemoveProjectSession(..)
     | protocol.ProjectBoard(..)
     | protocol.PostToProject(..)
     | protocol.StopTicket(..)
@@ -7031,7 +7082,34 @@ pub fn create_session(
   request: manager.Creation,
   scope: domain.Scope,
 ) -> Result(manager.View, String) {
+  create_session_in(
+    config,
+    registry,
+    directory,
+    principal,
+    None,
+    request,
+    scope,
+  )
+}
+
+/// `create_session` for a session that may join a project as it is made
+/// (protocol-change/138). A project that is unknown or archived is
+/// `bad_request`, and nothing is reserved. Otherwise the session is reserved,
+/// joined and only then opened, so the prompt its first open renders carries
+/// the project's instructions. A retry under the same request key finds the
+/// reservation and the membership and repeats neither.
+fn create_session_in(
+  config: Config(instance),
+  registry: manager.Manager(instance),
+  directory: String,
+  principal: access.Principal,
+  project: Option(String),
+  request: manager.Creation,
+  scope: domain.Scope,
+) -> Result(manager.View, String) {
   use Nil <- result.try(owner(principal))
+  use Nil <- result.try(joinable(registry, project))
 
   // A local workspace is a path on this host and is canonicalized here. A
   // registered one is a name that only the executor can resolve, so it is kept
@@ -7103,6 +7181,27 @@ pub fn create_session(
     manager.Creation(..request, workspace:, configuration:),
     scope,
   ))
+
+  // A session created in a project is reserved and joined before it opens,
+  // because its first open renders the prompt that carries the instructions.
+  use Nil <- result.try(case project {
+    None -> Ok(Nil)
+    Some(joining) -> {
+      use reserved <- result.try(
+        manager.reserve(
+          registry,
+          manager.Creation(..request, workspace:, configuration:),
+          directory:,
+          generator: config.generator(),
+          scope:,
+          configuration: config.domain_configuration,
+        )
+        |> result.map_error(error_code),
+      )
+      joined(registry, joining, reserved.id)
+    }
+  })
+
   use created <- result.map(
     manager.create_scoped(
       registry,
@@ -7131,6 +7230,71 @@ pub fn create_session(
   }
 
   created
+}
+
+/// Checks, before anything is reserved, that the project a new session names is
+/// there and active.
+fn joinable(
+  registry: manager.Manager(instance),
+  project: Option(String),
+) -> Result(Nil, String) {
+  case project {
+    None -> Ok(Nil)
+    Some(id) ->
+      case
+        manager.with_catalogue(registry, fn(store) {
+          catalogue.project(store, id)
+        })
+      {
+        Ok(Ok(Some(catalogue.Project(state: catalogue.ProjectActive, ..)))) ->
+          Ok(Nil)
+        Ok(Ok(Some(catalogue.Project(state: catalogue.ProjectArchived, ..))))
+        | Ok(Ok(None)) -> Error("bad_request")
+        Ok(Error(_)) | Error(_) -> Error("unavailable")
+      }
+  }
+}
+
+/// Makes a reserved session a member of the project it was created in. A retry
+/// whose session is already in another project is a different request under the
+/// same key, so it is a conflict and moves nothing.
+fn joined(
+  registry: manager.Manager(instance),
+  project: String,
+  session: String,
+) -> Result(Nil, String) {
+  let answer =
+    manager.with_catalogue(registry, fn(store) {
+      catalogue.atomic(store, fn() {
+        use standing <- result.try(catalogue.project_standing(store, session))
+
+        // Adding would move a member of another project, which a creation
+        // must not do.
+        case standing {
+          catalogue.MemberOf(project: held) if held != project ->
+            Error(catalogue.Conflict)
+          catalogue.MemberOf(..)
+          | catalogue.NotProject
+          | catalogue.RouterOf(..)
+          | catalogue.WorkerOf(..) ->
+            catalogue.add_project_member(
+              store,
+              project,
+              session,
+              ffi_os.system_time_ms(),
+            )
+        }
+      })
+    })
+
+  // The project was there when the creation was admitted, so a miss now means
+  // it was archived in between.
+  case answer {
+    Ok(Ok(Nil)) -> Ok(Nil)
+    Ok(Error(catalogue.Conflict)) -> Error("conflict")
+    Ok(Error(catalogue.Missing)) -> Error("bad_request")
+    Ok(Error(_)) | Error(_) -> Error("unavailable")
+  }
 }
 
 /// The code `sessions.create` answers when a worktree is asked of a folder that
@@ -7402,22 +7566,37 @@ fn listed_json(
     // record is byte for byte what it was.
     case list.key_find(standings, view.registration.id), plain {
       Ok(held), json.Object(fields) ->
-        json.Object(list.append(fields, [#("standing", standing_json(held))]))
+        json.Object(list.append(fields, belonging(held)))
       Ok(_), _ | Error(Nil), _ -> plain
     }
   }
 }
 
 /// The record `sessions.create` answers: the session's view, and for a creation
-/// that asked for a worktree the `worktree` member that says the daemon
+/// that asked for a worktree or a project the member that says the daemon
 /// honoured it.
-fn created_json(view: manager.View, worktree: Option(String)) -> JsonValue {
+fn created_json(
+  view: manager.View,
+  worktree: Option(String),
+  project: Option(String),
+) -> JsonValue {
   let record = view_json(view)
 
   // Only a creation that asked for a tree has a base to report.
-  case worktree {
+  let placed = case worktree {
     Some(base) -> with_worktree(record, view.registration.id, base)
     None -> record
+  }
+
+  // A session that joined a project says so as it does in the list, which is
+  // how a client tells that this daemon honoured the member.
+  case project, placed {
+    Some(joined), json.Object(fields) ->
+      json.Object(list.append(
+        fields,
+        belonging(project_standing.Member(joined)),
+      ))
+    Some(_), other | None, other -> other
   }
 }
 
@@ -7454,24 +7633,35 @@ pub fn with_worktree(
   }
 }
 
-/// The `standing` member of a listed session that belongs to a project:
-/// `{"kind":"router","project"}` or `{"kind":"worker","project","ticket"}`. An
-/// ordinary session carries no such member.
-fn standing_json(held: project_standing.Standing) -> JsonValue {
+/// What a session record says of the project the session belongs to. A router
+/// carries `standing` `{"kind":"router","project"}` and a worker
+/// `{"kind":"worker","project","ticket"}`. A member carries `project`, the
+/// project's id, and no `standing`: a client leaves a session with a standing
+/// out of the list a person picks a conversation from, and a member is one of
+/// those conversations. An ordinary session carries neither.
+fn belonging(held: project_standing.Standing) -> List(#(String, JsonValue)) {
   case held {
-    project_standing.Router(project:) ->
-      json.Object([
-        #("kind", json.String("router")),
-        #("project", json.String(project)),
-      ])
-    project_standing.Worker(project:, ticket:, ..) ->
-      json.Object([
-        #("kind", json.String("worker")),
-        #("project", json.String(project)),
-        #("ticket", json.String(ticket)),
-      ])
-    project_standing.Ordinary ->
-      json.Object([#("kind", json.String("ordinary"))])
+    project_standing.Router(project:) -> [
+      #(
+        "standing",
+        json.Object([
+          #("kind", json.String("router")),
+          #("project", json.String(project)),
+        ]),
+      ),
+    ]
+    project_standing.Worker(project:, ticket:, ..) -> [
+      #(
+        "standing",
+        json.Object([
+          #("kind", json.String("worker")),
+          #("project", json.String(project)),
+          #("ticket", json.String(ticket)),
+        ]),
+      ),
+    ]
+    project_standing.Member(project:) -> [#("project", json.String(project))]
+    project_standing.Ordinary -> []
   }
 }
 

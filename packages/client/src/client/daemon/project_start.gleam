@@ -15,7 +15,8 @@
 ////    router session's open. The project id is a function of the workspace,
 ////    so creating twice is the same project.
 //// 2. `ensure_running` starts a project's actor once and records it in the
-////    table, so a session built afterwards can find its handle.
+////    table, so a session built afterwards can find its handle. Its callers
+////    hold the project, so overlapping requests cannot start two.
 //// 3. `ports_for` builds the closures the actor performs effects with.
 //// 4. `start_worker` makes a worker session in a clone of the project's
 ////    checkout. The registration is reserved first and bound to its
@@ -47,6 +48,7 @@ import broker/policy
 import client/daemon/manager
 import client/daemon/project_book.{type Book}
 import client/daemon/project_host
+import client/daemon/project_places
 import client/daemon/project_verdict
 import client/goalcheck
 import client/goalstate
@@ -66,11 +68,13 @@ import client/project_standing
 import client/project_template
 import client/projectseam
 import client/serve
+import client/system_prompt
 import client/workspaces
 import client/worktrees.{type Worktrees}
 import core/agency_limits
 import core/ids
 import gleam/bit_array
+import gleam/bool
 import gleam/crypto
 import gleam/int
 import gleam/list
@@ -137,6 +141,9 @@ pub type Control {
     /// What a verdict needs to measure Jev: the setting in force and the
     /// transport with its key.
     jev: project_verdict.Jev,
+    /// What a person holds of a project beyond its board: its details, its
+    /// member sessions, and archive and restore (protocol-change/138).
+    places: project_places.Places,
   )
 }
 
@@ -149,6 +156,9 @@ pub type Created {
     workspace: String,
     /// The router's session id.
     router_session: String,
+    /// Whether the project is active or archived. An archived one was answered
+    /// as it is and not started.
+    state: catalogue.ProjectState,
   )
 }
 
@@ -170,7 +180,9 @@ pub fn project_id(workspace: String) -> String {
 }
 
 /// Creates the project for a workspace, or finds the one it has, and makes
-/// sure its actor and router session are running.
+/// sure its actor and router session are running. An archived project is
+/// answered as it is and not started: only `projects.restore` brings one back
+/// (protocol-change/138).
 ///
 /// ## Examples
 ///
@@ -187,26 +199,49 @@ pub fn create(
     |> result.replace_error("the workspace is not a directory"),
   )
   let id = project_id(canonical)
-  use existing <- result.try(
-    in_catalogue(env, fn(store) {
-      catalogue.project_of_workspace(store, canonical)
+
+  // Everything from the look at the catalogue to the router's open is one held
+  // step, so an overlapping create, restore or archive of the same workspace
+  // happens wholly before it or wholly after it.
+  project_book.holding(env.book, id, fn() {
+    use existing <- result.try(project_of(env, canonical))
+
+    // A workspace that already has a project keeps it.
+    use found <- result.try(case existing {
+      Some(found) -> Ok(found)
+      None -> make_project(env, id, canonical, name)
     })
-    |> result.map_error(catalogue_text),
-  )
 
-  // A workspace that already has a project keeps it.
-  use found <- result.try(case existing {
-    Some(found) -> Ok(found)
-    None -> make_project(env, id, canonical, name)
+    let created =
+      Created(
+        project: found.id,
+        workspace: found.workspace,
+        router_session: found.router_session,
+        state: found.state,
+      )
+
+    // An actor started for an archived project would take posts while the
+    // catalogue says the project takes none.
+    case found.state {
+      catalogue.ProjectArchived -> Ok(created)
+      catalogue.ProjectActive -> {
+        use _handle <- result.try(ensure_running(env, found))
+        open_router(env, found) |> result.replace(created)
+      }
+    }
   })
+  |> result.flatten
+}
 
-  use handle <- result.try(ensure_running(env, found))
-  use Nil <- result.map(open_router(env, found))
-  Created(
-    project: handle.project,
-    workspace: found.workspace,
-    router_session: found.router_session,
-  )
+/// The project of a canonical workspace, as the catalogue has it now.
+fn project_of(
+  env: Env,
+  workspace: String,
+) -> Result(Option(catalogue.Project), String) {
+  in_catalogue(env, fn(store) {
+    catalogue.project_of_workspace(store, workspace)
+  })
+  |> result.map_error(catalogue_text)
 }
 
 /// The judge a live verdict of a project runs. It reads the router
@@ -259,6 +294,14 @@ fn make_project(
   name: String,
 ) -> Result(catalogue.Project, String) {
   let directory = env.state_root <> "/projects/" <> id
+
+  // The details refuse a blank name, but only after the router is reserved, and
+  // a reservation holds its name: the next try under a real name would then be
+  // refused as a conflicting request. So a blank one stops here.
+  use <- bool.guard(
+    when: string.trim(name) == "",
+    return: Error("a project's name may not be blank"),
+  )
   use Nil <- result.try(
     bootstrap.ensure_private_directory(env.state_root <> "/projects")
     |> result.try(fn(_) { bootstrap.ensure_private_directory(directory) })
@@ -297,21 +340,34 @@ fn make_project(
       state: catalogue.ProjectActive,
       created_ms: env.now_ms(),
     )
-  use Nil <- result.map(
-    in_catalogue(env, fn(store) { catalogue.create_project(store, row) })
+
+  // The row and its name are one transaction, so a project is never seen
+  // without the name it was made with.
+  use _named <- result.map(
+    in_catalogue(env, fn(store) {
+      catalogue.atomic(store, fn() {
+        use Nil <- result.try(catalogue.create_project(store, row))
+        catalogue.set_project_details(
+          store,
+          row,
+          catalogue.ProjectDetails(
+            name:,
+            description: "",
+            instructions: "",
+            revision: 0,
+          ),
+        )
+      })
+    })
     |> result.map_error(catalogue_text),
   )
   row
 }
 
-/// Starts a project's actor if it is not running and records its handle.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // project_start.ensure_running(env, project)
-/// ```
-pub fn ensure_running(
+/// Starts a project's actor if it is not running and records its handle. The
+/// caller holds the project (`project_book.holding`) and has read there that it
+/// is active, because the look at the table and the start are two steps.
+fn ensure_running(
   env: Env,
   project: catalogue.Project,
 ) -> Result(project_host.Handle, String) {
@@ -323,22 +379,23 @@ pub fn ensure_running(
   // projects, and either may end abnormally while the project goes on.
   case project_book.get(env.book, project.id) {
     Ok(running) -> Ok(running)
-    Error(Nil) ->
-      project_book.launch(
-        env.book,
-        project_host.Config(
-          project: project.id,
-          workspace: project.workspace,
-          router_session: project.router_session,
-          ledger_path: project.ledger_path,
-          max_workers: env.max_workers,
-          tick_ms: 2000,
-          router_turn_ms: 120_000,
-          policy: env.policy,
-          ports: fn() { ports_for(env, project) },
-        ),
-      )
+    Error(Nil) -> project_book.launch(env.book, config_of(env, project))
   }
+}
+
+/// What a project's actor is started with.
+fn config_of(env: Env, project: catalogue.Project) -> project_host.Config {
+  project_host.Config(
+    project: project.id,
+    workspace: project.workspace,
+    router_session: project.router_session,
+    ledger_path: project.ledger_path,
+    max_workers: env.max_workers,
+    tick_ms: 2000,
+    router_turn_ms: 120_000,
+    policy: env.policy,
+    ports: fn() { ports_for(env, project) },
+  )
 }
 
 /// The router prompt and model a project's actor runs, so a verdict can be
@@ -991,16 +1048,34 @@ pub fn reopen(env: Env) -> Nil {
 /// best-effort basis: a session that cannot open stays closed, and the board
 /// still shows its ticket.
 fn reopen_one(env: Env, project: catalogue.Project) -> Nil {
+  // The state is read again under the hold, since a request may have archived
+  // the project after the list was read.
+  let started =
+    project_book.holding(env.book, project.id, fn() {
+      use found <- result.try(project_of(env, project.workspace))
+
+      // Only an active project runs.
+      case found {
+        Some(catalogue.Project(state: catalogue.ProjectActive, ..) as active) -> {
+          use handle <- result.map(ensure_running(env, active))
+          let _router = open_router(env, active)
+          Some(handle)
+        }
+        Some(_) | None -> Ok(None)
+      }
+    })
+    |> result.flatten
+
   // A project whose actor will not start is logged and skipped, so one
   // damaged ledger does not stop the others from reopening.
-  case ensure_running(env, project) {
+  case started {
+    Ok(None) -> Nil
     Error(reason) ->
       log.warn(env.logger, "project.start_failed", [
         field.ident(key: "project", value: project.id),
         field.text(key: "reason", value: reason),
       ])
-    Ok(handle) -> {
-      let _router = open_router(env, project)
+    Ok(Some(handle)) -> {
       let live = result.unwrap(project_host.live_sessions(handle), [])
       list.each(live, fn(session) { reopen_worker(env, handle, session) })
     }
@@ -1063,24 +1138,19 @@ pub fn seat(
   session: String,
   owner: policy.SandboxPolicy,
 ) -> Result(Option(project_standing.Seat), String) {
-  // The catalogue is read in the registry's own turn, and an unanswering
-  // registry is a failure of the read, not an ordinary session.
-  use found <- result.try(
-    case
-      manager.with_catalogue(registry, fn(store) {
-        catalogue.project_standing(store, session)
-      })
-    {
-      Ok(answer) -> answer |> result.map_error(catalogue_text)
-      Error(_) -> Error("the session registry is not answering")
-    },
-  )
+  use standing <- result.try(standing_of(registry, session))
 
-  let standing = project_standing.from_catalogue(found)
+  // A session with no project gets no seat, and neither does a member: it
+  // carries no project tool, so its project need not be running. A router or a
+  // worker needs that project's handle to carry its tools.
+  let seated = case standing {
+    project_standing.Ordinary | project_standing.Member(..) -> None
+    project_standing.Router(..) | project_standing.Worker(..) ->
+      project_standing.project_of(standing)
+  }
 
-  // A session with no project is ordinary and gets no seat. One with a
-  // project needs that project's handle to carry its tools.
-  case project_standing.project_of(standing) {
+  // Without a project to look up there is nothing to seat.
+  case seated {
     None -> Ok(None)
     Some(project) -> {
       use Nil <- result.try(sound_workspace(registry, standing, session))
@@ -1108,6 +1178,120 @@ pub fn seat(
   }
 }
 
+/// Reads a session's standing in the registry's own turn. An unanswering
+/// registry is a failure of the read, not an ordinary session.
+fn standing_of(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+) -> Result(project_standing.Standing, String) {
+  case
+    manager.with_catalogue(registry, fn(store) {
+      catalogue.project_standing(store, session)
+    })
+  {
+    Ok(answer) ->
+      answer
+      |> result.map(project_standing.from_catalogue)
+      |> result.map_error(catalogue_text)
+    Error(_) -> Error("the session registry is not answering")
+  }
+}
+
+/// The instructions of the project a session belongs to, as a block of its
+/// prompt, or `None` for a session with no project or a project that says
+/// nothing (protocol-change/138). They come from the catalogue and not from the
+/// project's actor, because a worker's builder runs while that actor waits for
+/// it. A read that fails refuses the build: a session that started without them
+/// would keep a prompt that leaves them out for good.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_start.instructions(registry, session_id) == Ok(None)
+/// ```
+pub fn instructions(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+) -> Result(Option(system_prompt.GuidanceFile), String) {
+  use standing <- result.try(standing_of(registry, session))
+
+  // Every standing but an ordinary one names the project whose words apply.
+  case project_standing.project_of(standing) {
+    None -> Ok(None)
+    Some(id) -> {
+      let read =
+        manager.with_catalogue(registry, fn(store) {
+          use found <- result.try(catalogue.project(store, id))
+          use project <- result.try(option.to_result(found, catalogue.Missing))
+          catalogue.project_details(store, project)
+        })
+
+      // Text of blanks alone says nothing and renders no block.
+      case read {
+        Error(_) -> Error("the session registry is not answering")
+        Ok(Error(error)) -> Error(catalogue_text(error))
+        Ok(Ok(details)) ->
+          case string.trim(details.instructions) {
+            "" -> Ok(None)
+            text ->
+              Ok(
+                Some(system_prompt.GuidanceFile(
+                  path: "project:" <> id,
+                  origin: system_prompt.ProjectInstructions,
+                  text:,
+                )),
+              )
+          }
+      }
+    }
+  }
+}
+
+/// What the control commands may do with a project beyond its board, over this
+/// environment's registry and table.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_start.places(env)
+/// ```
+pub fn places(env: Env) -> project_places.Places {
+  project_places.over(project_places.Reach(
+    book: env.book,
+    in_catalogue: fn(run) {
+      manager.with_catalogue(env.registry, run)
+      |> result.replace_error("unavailable")
+    },
+    start: fn(project) {
+      use _handle <- result.map(ensure_running(env, project))
+
+      // The project runs without its router, which the next offer opens, so a
+      // router that will not open now is no failed start. A boot says the same.
+      // One that an archive just stopped may still be closing.
+      case open_router(env, project) {
+        Ok(Nil) -> Nil
+        Error(reason) ->
+          log.warn(env.logger, "project.router_not_opened", [
+            field.ident(key: "project", value: project.id),
+            field.text(key: "reason", value: reason),
+          ])
+      }
+    },
+    working: fn(project) {
+      // The replay reads the ledger alone. An environment that gives no
+      // worktrees keeps the ports from starting Git for it.
+      let resting = Env(..env, worktrees_for: fn(_) { Error("not running") })
+      project_host.working_at_rest(config_of(resting, project))
+    },
+    stop_router: fn(project) {
+      manager.stop_session(env.registry, project.router_session)
+      |> result.replace(Nil)
+      |> result.map_error(fn(error) { string.inspect(error) })
+    },
+    now_ms: env.now_ms,
+  ))
+}
+
 /// A worker's jail, derived from the Mandate its ticket holds. The project's
 /// actor told the book that Mandate from its ledger, and the jail is derived on
 /// every build of the session and never read back from what the session stored,
@@ -1128,7 +1312,9 @@ fn jail_of(
       |> result.map(fn(mandate) {
         Some(project_jail.jail_for(project_policy.for_mandate(mandate), owner))
       })
-    project_standing.Router(..) | project_standing.Ordinary -> Ok(None)
+    project_standing.Router(..)
+    | project_standing.Ordinary
+    | project_standing.Member(..) -> Ok(None)
   }
 }
 
@@ -1154,7 +1340,9 @@ fn sound_workspace(
       )
       project_repo.sound_clone(view.registration.workspace)
     }
-    project_standing.Router(..) | project_standing.Ordinary -> Ok(Nil)
+    project_standing.Router(..)
+    | project_standing.Ordinary
+    | project_standing.Member(..) -> Ok(Nil)
   }
 }
 
@@ -1175,7 +1363,9 @@ fn router_signal(
           Error(Nil) -> Nil
         }
       })
-    project_standing.Worker(..) | project_standing.Ordinary -> None
+    project_standing.Worker(..)
+    | project_standing.Ordinary
+    | project_standing.Member(..) -> None
   }
 }
 
@@ -1224,6 +1414,8 @@ fn scan_feed(
 ) -> Option(project_scan.Feed) {
   case standing {
     project_standing.Worker(..) -> Some(projectseam.feed(find, session))
-    project_standing.Router(..) | project_standing.Ordinary -> None
+    project_standing.Router(..)
+    | project_standing.Ordinary
+    | project_standing.Member(..) -> None
   }
 }

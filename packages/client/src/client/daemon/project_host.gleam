@@ -506,6 +506,8 @@ pub opaque type Message {
   ReadBoard(page: Int, reply: Subject(Board))
   ReadCounts(reply: Subject(List(#(String, Int))))
   ReadLive(reply: Subject(List(String)))
+  CountNeeding(reply: Subject(Int))
+  Retire(reply: Subject(Result(Nil, String)))
   StopTicket(ticket: String, by: String, reply: Subject(Result(Nil, String)))
   CloseTicket(ticket: String, by: String, reply: Subject(Result(Nil, String)))
   RouterRunEnded(at_ms: Int)
@@ -929,6 +931,52 @@ pub fn live_sessions(handle: Handle) -> Result(List(String), String) {
   ask(handle, ReadLive)
 }
 
+/// How many tickets wait on a person, by the engine's own rule.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.needing(handle)
+/// ```
+pub fn needing(handle: Handle) -> Result(Int, String) {
+  ask(handle, CountNeeding)
+}
+
+/// Ends the project's actor so that the project can be archived. It is refused,
+/// in words a person can act on, while a ticket holds a worker slot. The ledger
+/// keeps everything, so an actor started later resumes from it. The caller
+/// drops the handle (`project_book.drop`) before it starts another.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.retire(handle)
+/// ```
+pub fn retire(handle: Handle) -> Result(Nil, String) {
+  ask(handle, Retire)
+  |> result.flatten
+}
+
+/// How many tickets hold a worker slot in a project that has no actor, read
+/// from its ledger by the replay an actor starts with. Starting an actor to ask
+/// it would perform everything that fell due while the project was down, such
+/// as opening its router and its workers' sessions. The caller holds the
+/// project, so that no actor starts to write the ledger during the read.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.working_at_rest(config)
+/// ```
+pub fn working_at_rest(config: Config) -> Result(Int, String) {
+  use ledger <- result.try(open_ledger(config))
+  let counted =
+    rebuilt(config, process.new_subject(), ledger)
+    |> result.map(working_now)
+  let _closed = project_ledger.close(ledger)
+  counted
+}
+
 /// A person's stop of one ticket.
 ///
 /// ## Examples
@@ -1080,12 +1128,35 @@ fn ask(handle: Handle, make: fn(Subject(a)) -> Message) -> Result(a, String) {
 /// Opens the ledger, rebuilds the state from it and performs what is queued.
 /// The inbox is the actor's own address, which the tasks it starts answer to.
 fn boot(config: Config, inbox: Subject(Message)) -> Result(Host, String) {
-  use ledger <- result.try(
-    project_ledger.open(config.ledger_path)
-    |> result.map_error(fn(error) {
-      "the project ledger did not open: " <> string.inspect(error)
-    }),
+  use ledger <- result.try(open_ledger(config))
+  use replayed <- result.map(rebuilt(config, inbox, ledger))
+  perform_due(
+    queue_template(
+      pin_router_at_boot(
+        configure_rules(
+          remember_mandates(
+            queue_reopens(recover_interrupted(rearm_router_clock(replayed))),
+          ),
+        ),
+      ),
+    ),
   )
+}
+
+fn open_ledger(config: Config) -> Result(Ledger, String) {
+  project_ledger.open(config.ledger_path)
+  |> result.map_error(fn(error) {
+    "the project ledger did not open: " <> string.inspect(error)
+  })
+}
+
+/// Rebuilds the state from the ledger. It writes nothing, queues nothing and
+/// performs nothing, so it can also answer for a project with no actor.
+fn rebuilt(
+  config: Config,
+  inbox: Subject(Message),
+  ledger: Ledger,
+) -> Result(Host, String) {
   let fresh =
     Host(
       config:,
@@ -1144,20 +1215,7 @@ fn boot(config: Config, inbox: Subject(Message)) -> Result(Host, String) {
 
   // A compacted ledger starts from its snapshot and replays what follows.
   use restored <- result.try(restore_snapshot(fresh))
-  use replayed <- result.try(replay(restored, restored.last_seq))
-  Ok(
-    perform_due(
-      queue_template(
-        pin_router_at_boot(
-          configure_rules(
-            remember_mandates(
-              queue_reopens(recover_interrupted(rearm_router_clock(replayed))),
-            ),
-          ),
-        ),
-      ),
-    ),
-  )
+  replay(restored, restored.last_seq)
 }
 
 /// Applies the router's pin the daemon computes, once the rules are set. The
@@ -1348,6 +1406,24 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       process.send(reply, live_now(host))
       actor.continue(host)
     }
+    CountNeeding(reply) -> {
+      process.send(reply, needing_now(host))
+      actor.continue(host)
+    }
+
+    // The refusal and the end are one turn, so no assignment can start between
+    // the check that found none and the stop.
+    Retire(reply) ->
+      case working_now(host) {
+        0 -> {
+          process.send(reply, Ok(Nil))
+          actor.stop()
+        }
+        working -> {
+          process.send(reply, Error(still_working(working)))
+          actor.continue(host)
+        }
+      }
     StopTicket(ticket, by, reply) -> {
       let #(next, answer) = stop_now(host, ticket, by)
       process.send(reply, answer)
@@ -5056,6 +5132,35 @@ fn live_now(host: Host) -> List(String) {
       None -> Error(Nil)
     }
   })
+}
+
+/// How many tickets wait on a person.
+fn needing_now(host: Host) -> Int {
+  state.tickets_oldest_first(host.engine)
+  |> list.count(fn(ticket) { stage.needs_person(state.stage_of(ticket)) })
+}
+
+/// How many tickets hold a worker slot, whether or not a session is bound yet.
+fn working_now(host: Host) -> Int {
+  state.tickets_oldest_first(host.engine)
+  |> list.count(fn(ticket) { option.is_some(state.active_assignment(ticket)) })
+}
+
+/// Why a project with working tickets is not archived.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_host.still_working(1)
+///   == "a ticket is still being worked; stop or close it first"
+/// ```
+pub fn still_working(count: Int) -> String {
+  case count {
+    1 -> "a ticket is still being worked; stop or close it first"
+    many ->
+      int.to_string(many)
+      <> " tickets are still being worked; stop or close them first"
+  }
 }
 
 /// Needs-a-person tickets first, each group newest first.

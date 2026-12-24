@@ -49,7 +49,7 @@ fn phrases(enforcement: pack.Enforcement) -> String {
 
 pub fn shipped_pack_decodes_test() {
   let assert Ok(decoded) = pack.decode(default.source)
-  assert decoded.version == "loom-default-19"
+  assert decoded.version == "loom-default-20"
 }
 
 // The conduct section already says to ask one specific question when a task is
