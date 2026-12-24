@@ -57,6 +57,34 @@ pub fn init_prints_the_project_and_its_router_test() {
     == "project p-1a2b3c ready for /work/repo; router session 01a1-router"
 }
 
+// The daemon answers a directory whose project is archived without starting it.
+// `init` then stops before any setting and names the command to run.
+pub fn init_over_an_archived_project_names_the_restore_test() {
+  let assert Error(words) =
+    tui.project_made_active(
+      reply([#("project", "p-1a2b3c"), #("state", "archived")]),
+    )
+  assert string.contains(words, "p-1a2b3c, is archived")
+  assert string.contains(words, "has not been started")
+  assert string.contains(words, "loom project restore")
+
+  assert tui.project_made_active(reply([#("state", "active")])) == Ok(Nil)
+
+  // A daemon from before the state was sent.
+  assert tui.project_made_active(reply([#("project", "p-1a2b3c")])) == Ok(Nil)
+}
+
+pub fn restore_parses_and_prints_the_project_test() {
+  assert tui.launch_project(["restore"]) == Ok(tui.ProjectRestore)
+  assert tui.launch_project(["restore", "--config", "loom.toml"])
+    == Ok(tui.ProjectRestore)
+  assert tui.project_reply_text(
+      tui.ProjectRestore,
+      reply([#("id", "p-1a2b3c"), #("workspace", "/work/repo")]),
+    )
+    == "project p-1a2b3c restored for /work/repo"
+}
+
 pub fn post_prints_the_trigger_it_made_test() {
   assert tui.project_reply_text(
       tui.ProjectPost("fix a"),
