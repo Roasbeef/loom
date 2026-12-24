@@ -290,8 +290,9 @@ pub fn ignore(current: State, trigger: TriggerId) -> Step {
 pub fn answer(current: State, trigger: TriggerId) -> Step {
   use stored <- result.try(state.record(current, trigger))
 
-  // Only an offered candidate can be answered, and only when the owner sent it.
-  case stored.fate, model.from_owner(stored.trigger) {
+  // Only an offered candidate can be answered, and only when it is a post. An
+  // answer to anything else would be shown nowhere.
+  case stored.fate, model.is_post(stored.trigger) {
     Offered, True -> Ok(#(settle(current, trigger, state.Answered), []))
     Offered, False -> Error(event.NotTheOwnersPost(trigger))
     Decided(_), _ | state.Awaiting, _ -> Error(event.NotOffered(trigger))

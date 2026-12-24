@@ -269,6 +269,10 @@ has no Jev judgement, because it was left by a pass whose routing was refused, a
 old ledgers replay by that rule. A ticket's worker starts the same way whoever
 chose its agent.
 
+Only a post is answered: a trigger of the owner's that starts its own thread. What the
+owner types into an ended ticket's session reaches the router as well, and an answer
+there would appear in no conversation, so the engine refuses it.
+
 ## What stays as ruled
 
 Routing is typed, and no text of the router's or Jev's reaches a worker. Jev

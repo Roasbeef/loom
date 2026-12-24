@@ -5839,7 +5839,7 @@ fn refusal_text(refusal: Refusal) -> String {
     event.NotTheOwnersPost(trigger:) ->
       "message "
       <> trigger.value
-      <> " is not a post of the owner's, and only the owner is answered; route it"
+      <> " is not a post the owner made to the project, and only those are answered; route it"
     event.InferredOntoExplicit(trigger:, ticket:) ->
       "message "
       <> trigger.value

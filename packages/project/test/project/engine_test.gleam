@@ -181,9 +181,9 @@ pub fn an_unlisted_sender_is_recorded_and_never_delivered_test() {
       event.AssignmentLive(ticket_of("c1"), 1),
     ])
   let #(next, effects) =
-    step(subscribed, world.arrival(world.stranger("s1", "th-c1")))
+    step(subscribed, world.arrival(world.stranger("s1", "c1")))
   assert effects == []
-  let assert Ok(thread) = dict.get(next.threads, model.ThreadId("th-c1"))
+  let assert Ok(thread) = dict.get(next.threads, model.ThreadId("c1"))
     as "thread"
   assert list.contains(
     thread.entries,
@@ -195,7 +195,7 @@ pub fn an_unlisted_sender_is_recorded_and_never_delivered_test() {
 
 pub fn a_follow_up_goes_straight_to_the_ticket_that_owns_the_thread_test() {
   let #(next, effects) =
-    step(working(), arrival(world.addressed("f1", "th-c1", "me")))
+    step(working(), arrival(world.addressed("f1", "c1", "me")))
   assert effects == [Deliver(ticket_of("c1"), 1, TriggerId("f1"))]
   assert next.router == state.RouterBusy
   assert next.queue == []
@@ -205,7 +205,7 @@ pub fn a_follow_up_goes_straight_to_the_ticket_that_owns_the_thread_test() {
 fn bot_comment(id: String) -> model.Trigger {
   world.trigger(
     id,
-    "th-c1",
+    "c1",
     "ci",
     model.ListedBot,
     model.Unaddressed,
@@ -274,7 +274,7 @@ pub fn an_explicit_ticket_does_not_take_an_inferred_comment_under_auto_test() {
 
   // The thread records the message as received, so a person reading it sees
   // what the system saw.
-  let assert Ok(thread) = dict.get(next.threads, model.ThreadId("th-c1"))
+  let assert Ok(thread) = dict.get(next.threads, model.ThreadId("c1"))
     as "thread"
   assert list.contains(
     thread.entries,
@@ -286,7 +286,7 @@ pub fn an_explicit_ticket_does_not_take_an_inferred_comment_under_auto_test() {
 // the pair in `Auto` as well.
 pub fn an_explicit_follow_up_still_reaches_the_explicit_worker_under_auto_test() {
   let #(_, effects) =
-    step(armed(working()), arrival(world.addressed("f1", "th-c1", "me")))
+    step(armed(working()), arrival(world.addressed("f1", "c1", "me")))
   assert effects == [Deliver(ticket_of("c1"), 1, TriggerId("f1"))]
 }
 
@@ -417,7 +417,7 @@ pub fn a_persons_stop_withdraws_the_mandate_and_the_ticket_never_resumes_test() 
   let wants =
     run(stopped, [
       event.RouterTurnEnded,
-      arrival(world.addressed("r1", "th-c1", "me")),
+      arrival(world.addressed("r1", "c1", "me")),
     ])
   assert engine.apply(wants, step_resume("r1"))
     == Error(event.TicketWithdrawn(ticket_of("c1")))
@@ -828,7 +828,7 @@ pub fn a_resumed_worker_rests_only_once_its_head_is_read_test() {
 pub fn a_message_to_a_ticket_in_review_starts_a_new_assignment_test() {
   let rested = run(working(), [rests_in_review("c1")])
   let #(woken, effects) =
-    step(rested, arrival(world.addressed("f1", "th-c1", "me")))
+    step(rested, arrival(world.addressed("f1", "c1", "me")))
   assert list.any(effects, fn(effect) {
     case effect {
       StartSession(ticket, 2, _, _) -> ticket == ticket_of("c1")
@@ -1423,7 +1423,7 @@ pub fn a_merged_ticket_resumes_when_someone_comments_test() {
     ])
   assert state.stage_of(ticket(merged, ticket_of("c1")))
     == stage.StageEnded(model.Merged)
-  let asked = run(merged, [arrival(world.addressed("r1", "th-c1", "me"))])
+  let asked = run(merged, [arrival(world.addressed("r1", "c1", "me"))])
   let #(resumed, effects) = step(asked, step_resume("r1"))
   assert list.any(effects, fn(effect) {
     case effect {
@@ -1899,6 +1899,14 @@ pub fn only_the_owner_is_answered_test() {
   let overheard = run(automated(), [arrival(world.overheard("o1", "th"))])
   assert engine.apply(overheard, event.RoutedAnswer(TriggerId("o1")))
     == Error(event.NotTheOwnersPost(TriggerId("o1")))
+
+  // What the owner types into a worker's session joins the ticket's thread. No
+  // conversation shows an answer there, so it is refused as well.
+  let turn =
+    world.trigger("h1", "th", "owner", model.Owner, model.Addressed, None, 0)
+  let typed = run(automated(), [arrival(turn)])
+  assert engine.apply(typed, event.RoutedAnswer(TriggerId("h1")))
+    == Error(event.NotTheOwnersPost(TriggerId("h1")))
 }
 
 // Three candidates wait behind a busy router: a comment, a listed person and

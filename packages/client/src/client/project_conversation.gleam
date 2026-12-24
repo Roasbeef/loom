@@ -96,20 +96,6 @@ pub type Page {
 
 // --- what is kept -------------------------------------------------------------
 
-/// Whether a trigger is a post of the owner's to the project. A turn that a
-/// person typed into a worker's session is the owner's as well and joins the
-/// thread of its ticket. It was said to the worker, so it is not one.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // project_conversation.is_post(stored) == True
-/// ```
-pub fn is_post(stored: state.TriggerRecord) -> Bool {
-  model.from_owner(stored.trigger)
-  && stored.trigger.thread.value == stored.trigger.id.value
-}
-
 /// The entry for a reply the router wrote, or nothing for one to anybody but the
 /// owner.
 ///
@@ -127,7 +113,7 @@ pub fn reply(
 ) -> List(Said) {
   case dict.get(current.triggers, model.TriggerId(trigger)) {
     Ok(stored) ->
-      case is_post(stored) {
+      case model.is_post(stored.trigger) {
         True -> [Replied(seq:, at_ms:, trigger:, text:)]
         False -> []
       }
@@ -219,7 +205,7 @@ pub fn page(
 ) -> Page {
   let posts =
     dict.values(current.triggers)
-    |> list.filter(is_post)
+    |> list.filter(fn(stored) { model.is_post(stored.trigger) })
     |> list.filter_map(fn(stored) {
       arrived(stored.trigger.id.value)
       |> result.map(fn(seq) {

@@ -175,6 +175,13 @@ fn arrival() -> Generator(Event) {
     ),
     gen.one_of(["github", "slack"]),
     fn(id, thread, actor, who, rule, source) {
+      // Some of what the owner says is a post, which starts its own thread. The
+      // rest is typed into a ticket's.
+      let thread = case who.0 == model.Owner && rule.1 < 2 {
+        True -> id
+        False -> thread
+      }
+
       event.TriggerArrived(
         model.Trigger(
           id: TriggerId(id),
@@ -207,7 +214,7 @@ fn routed(current: State) -> Generator(Event) {
             )),
           ),
           [
-            #(3, qcheck.return(route(trigger, model.Attach(ticket), judgement))),
+            #(6, qcheck.return(route(trigger, model.Attach(ticket), judgement))),
             #(2, qcheck.return(route(trigger, model.Resume(ticket), judgement))),
             #(3, qcheck.return(event.RoutedStop(trigger, ticket))),
             #(2, qcheck.return(event.RoutedIgnore(trigger, judgement))),
@@ -709,7 +716,8 @@ fn check_step(
   check_inferred_delivery(sut, incoming, next, effects)
 }
 
-// An answer settles an offered post of the owner's and does nothing else.
+// An answer settles an offered post of the owner's and does nothing else. A turn
+// typed into a ticket's thread is no post.
 fn check_answer(
   sut: Sut,
   incoming: Event,
@@ -722,6 +730,7 @@ fn check_answer(
         Ok(stored) ->
           stored.fate == state.Offered
           && stored.trigger.inputs.sender == model.Owner
+          && stored.trigger.thread.value == trigger.value
         Error(_) -> False
       }
       let settled = case state.record(next, trigger) {

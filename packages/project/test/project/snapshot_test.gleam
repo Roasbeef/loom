@@ -122,7 +122,7 @@ pub fn retention_drops_what_no_later_event_can_name_and_keeps_the_decision_test(
   assert dict.size(kept.tickets) == 0
   assert kept.subscriptions == []
   assert dict.keys(kept.triggers) == [model.TriggerId("c2")]
-  assert dict.keys(kept.threads) == [model.ThreadId("th-c2")]
+  assert dict.keys(kept.threads) == [model.ThreadId("c2")]
 
   // Each dropped trigger keeps what became of it.
   let decisions =

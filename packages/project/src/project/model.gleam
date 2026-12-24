@@ -513,8 +513,8 @@ pub type Trigger {
   )
 }
 
-/// Whether a trigger is a post of the owner's. The sender comes from the source
-/// that classified it, so a comment cannot claim it.
+/// Whether the owner wrote a trigger. The sender comes from the source that
+/// classified it, so a comment cannot claim it.
 ///
 /// ## Examples
 ///
@@ -523,6 +523,20 @@ pub type Trigger {
 /// ```
 pub fn from_owner(trigger: Trigger) -> Bool {
   trigger.inputs.sender == Owner
+}
+
+/// Whether a trigger is the owner's post to the project, which starts a thread
+/// of its own. What the owner types into a worker's session joins the thread of
+/// its ticket. It was said to the worker, so it is not a post, and the router
+/// cannot answer it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> False for a turn typed into a worker's session
+/// ```
+pub fn is_post(trigger: Trigger) -> Bool {
+  from_owner(trigger) && trigger.thread.value == trigger.id.value
 }
 
 /// Why a trigger was admitted, in the words of the authority table.

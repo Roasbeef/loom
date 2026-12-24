@@ -64,7 +64,7 @@ pub fn matched() -> option.Option(RuleMatch) {
 
 /// The owner typing in the composer: explicit.
 pub fn owner(id: String) -> Trigger {
-  trigger(id, "th-" <> id, "me", model.Owner, Addressed, None, 0)
+  trigger(id, id, "me", model.Owner, Addressed, None, 0)
 }
 
 /// A listed person addressing the agent on a thread: explicit.
