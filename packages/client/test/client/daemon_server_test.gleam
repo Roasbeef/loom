@@ -849,10 +849,12 @@ pub fn member_authority_is_checked_again_on_each_control_request_test() {
         as "session membership cannot mutate peer communication authority"
     })
 
-    // A project's settings are the owner's alone: a member is refused before
-    // the project is looked up, for the read, the write and the proposal.
+    // A project's settings, its record and its sessions are the owner's alone: a
+    // member is refused before the project is looked up, for the reads and the
+    // writes alike.
     let project_fields = [
       #("project", json.String("p-0123456789ab")),
+      #("session", json.String("0198f000-0000-7000-8000-000000000001")),
       #("revision", json.Int(0)),
       #(
         "changes",
@@ -865,7 +867,11 @@ pub fn member_authority_is_checked_again_on_each_control_request_test() {
       ),
     ]
     list.each(
-      ["projects.settings", "projects.set_settings", "projects.propose"],
+      [
+        "projects.settings", "projects.set_settings", "projects.propose",
+        "projects.list", "projects.get", "projects.update", "projects.archive",
+        "projects.restore", "projects.add_session", "projects.remove_session",
+      ],
       fn(command) {
         let denied =
           send(
@@ -876,7 +882,7 @@ pub fn member_authority_is_checked_again_on_each_control_request_test() {
             within_ms: 1000,
           )
         assert field(field(denied, "body"), "code") == json.String("forbidden")
-          as "a member cannot read or change a project's settings"
+          as "a member cannot read or change a project"
       },
     )
     assert access.revoke_credential(store, digest) == Ok(Nil)

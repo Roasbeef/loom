@@ -42,6 +42,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import project/model as project_model
+import storage/catalogue
 import web_view/creations
 import web_view/projects
 
@@ -317,6 +318,8 @@ fn proposal_for(workspace: String) -> projects.Proposal {
 /// that already has a running project is reported as it is, with nothing made
 /// and nothing written, because the commands the owner confirmed were proposed
 /// for a new project and must not replace the ones a project already holds.
+/// A folder whose project is archived is reported the same way, since the
+/// control answers it without starting it.
 /// Otherwise the two are separate writes, as they are for `loom project init`,
 /// so the project is reported as made when its settings were refused, with the
 /// daemon's words. The name is the folder's, which is what the catalogue lists
@@ -341,10 +344,14 @@ fn made(
       case control.create(workspace, creations.folder(workspace)) {
         Error(words) -> projects.MakeFailed(words)
         Ok(created) ->
-          projects.Made(
-            project: created.project,
-            settled: settled(control, created.project, check, setup),
-          )
+          case created.state {
+            catalogue.ProjectArchived -> projects.Archived(created.project)
+            catalogue.ProjectActive ->
+              projects.Made(
+                project: created.project,
+                settled: settled(control, created.project, check, setup),
+              )
+          }
       }
   }
 }

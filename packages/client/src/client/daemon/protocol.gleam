@@ -232,8 +232,34 @@ pub type Command {
   /// (protocol-change/106). Owner-only.
   CreateProject(workspace: String, name: String)
 
-  /// Lists the projects with their counts by stage. Owner-only.
-  ListProjects
+  /// Lists the projects in one state with their counts by stage. Owner-only.
+  ListProjects(state: catalogue.ProjectState)
+
+  /// Reads a project's record: its details, its state and its member sessions
+  /// (protocol-change/138). Owner-only.
+  GetProject(project: String)
+
+  /// Changes a project's details at the revision the writer read. A field left
+  /// out is unchanged. Owner-only.
+  UpdateProject(
+    project: String,
+    revision: Int,
+    name: Option(String),
+    description: Option(String),
+    instructions: Option(String),
+  )
+
+  /// Stops a project's actor and router and marks it archived. Owner-only.
+  ArchiveProject(project: String)
+
+  /// Marks an archived project active and starts it again. Owner-only.
+  RestoreProject(project: String)
+
+  /// Puts an ordinary session in a project. Owner-only.
+  AddProjectSession(project: String, session: String)
+
+  /// Takes a member session out of a project. Owner-only.
+  RemoveProjectSession(project: String, session: String)
 
   /// One page of a project's board, needs-a-person first. Owner-only.
   ProjectBoard(project: String, page: Int)
@@ -481,6 +507,9 @@ pub type Command {
     /// session that works in the folder itself. Present only beside a path on
     /// this host (protocol-change/133).
     worktree: Option(String),
+    /// The project the session joins before it first opens, or `None`
+    /// (protocol-change/138).
+    project: Option(String),
   )
 
   /// Explicitly requests execution in the named daemon epoch.
@@ -890,7 +919,43 @@ fn decode_fields(
       use name <- result.map(text_field(fields, "name", 256))
       CreateProject(workspace, name)
     }
-    "projects.list" -> Ok(ListProjects)
+    "projects.list" -> project_state_field(fields) |> result.map(ListProjects)
+    "projects.get" ->
+      text_field(fields, "project", 64) |> result.map(GetProject)
+    "projects.archive" ->
+      text_field(fields, "project", 64) |> result.map(ArchiveProject)
+    "projects.restore" ->
+      text_field(fields, "project", 64) |> result.map(RestoreProject)
+    "projects.update" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use revision <- result.try(revision_field(fields))
+      use name <- result.try(optional_text_field(
+        fields,
+        "name",
+        catalogue.project_name_limit,
+      ))
+      use description <- result.try(optional_prose_field(
+        fields,
+        "description",
+        catalogue.project_description_limit,
+      ))
+      use instructions <- result.map(optional_prose_field(
+        fields,
+        "instructions",
+        catalogue.project_instructions_limit,
+      ))
+      UpdateProject(project, revision, name, description, instructions)
+    }
+    "projects.add_session" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use session <- result.map(text_field(fields, "session", 64))
+      AddProjectSession(project, session)
+    }
+    "projects.remove_session" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use session <- result.map(text_field(fields, "session", 64))
+      RemoveProjectSession(project, session)
+    }
     "projects.board" -> {
       use project <- result.try(text_field(fields, "project", 64))
       use page <- result.map(page_field(fields))
@@ -1141,7 +1206,8 @@ fn decode_fields(
       use model <- result.try(model_field(fields))
       use scope <- result.try(domain_scope(fields, placed))
       use agency <- result.try(agency_field(fields))
-      use worktree <- result.map(worktree_field(fields, placed))
+      use worktree <- result.try(worktree_field(fields, placed))
+      use project <- result.map(optional_text_field(fields, "project", 64))
       CreateSession(
         key,
         workspace,
@@ -1154,6 +1220,7 @@ fn decode_fields(
         scope,
         agency,
         worktree,
+        project,
       )
     }
     "sessions.open" -> {
@@ -1580,6 +1647,29 @@ fn optional_text_field(
   case list.key_find(fields, key) {
     Error(Nil) -> Ok(None)
     Ok(_) -> text_field(fields, key, limit) |> result.map(Some)
+  }
+}
+
+/// Extracts optional text that may be empty, which is how a writer clears it.
+fn optional_prose_field(
+  fields: List(#(String, JsonValue)),
+  key: String,
+  limit: Int,
+) -> Result(Option(String), String) {
+  case list.key_find(fields, key) {
+    Ok(json.String("")) -> Ok(Some(""))
+    Ok(_) | Error(Nil) -> optional_text_field(fields, key, limit)
+  }
+}
+
+/// The state whose projects are listed, `active` when the reader names none.
+fn project_state_field(
+  fields: List(#(String, JsonValue)),
+) -> Result(catalogue.ProjectState, String) {
+  case list.key_find(fields, "state") {
+    Error(Nil) | Ok(json.String("active")) -> Ok(catalogue.ProjectActive)
+    Ok(json.String("archived")) -> Ok(catalogue.ProjectArchived)
+    Ok(_other) -> Error("state must be active or archived")
   }
 }
 
