@@ -7402,7 +7402,7 @@ fn listed_json(
     // record is byte for byte what it was.
     case list.key_find(standings, view.registration.id), plain {
       Ok(held), json.Object(fields) ->
-        json.Object(list.append(fields, [#("standing", standing_json(held))]))
+        json.Object(list.append(fields, belonging(held)))
       Ok(_), _ | Error(Nil), _ -> plain
     }
   }
@@ -7454,24 +7454,35 @@ pub fn with_worktree(
   }
 }
 
-/// The `standing` member of a listed session that belongs to a project:
-/// `{"kind":"router","project"}` or `{"kind":"worker","project","ticket"}`. An
-/// ordinary session carries no such member.
-fn standing_json(held: project_standing.Standing) -> JsonValue {
+/// What a session record says of the project the session belongs to. A router
+/// carries `standing` `{"kind":"router","project"}` and a worker
+/// `{"kind":"worker","project","ticket"}`. A member carries `project`, the
+/// project's id, and no `standing`: a client leaves a session with a standing
+/// out of the list a person picks a conversation from, and a member is one of
+/// those conversations. An ordinary session carries neither.
+fn belonging(held: project_standing.Standing) -> List(#(String, JsonValue)) {
   case held {
-    project_standing.Router(project:) ->
-      json.Object([
-        #("kind", json.String("router")),
-        #("project", json.String(project)),
-      ])
-    project_standing.Worker(project:, ticket:, ..) ->
-      json.Object([
-        #("kind", json.String("worker")),
-        #("project", json.String(project)),
-        #("ticket", json.String(ticket)),
-      ])
-    project_standing.Ordinary ->
-      json.Object([#("kind", json.String("ordinary"))])
+    project_standing.Router(project:) -> [
+      #(
+        "standing",
+        json.Object([
+          #("kind", json.String("router")),
+          #("project", json.String(project)),
+        ]),
+      ),
+    ]
+    project_standing.Worker(project:, ticket:, ..) -> [
+      #(
+        "standing",
+        json.Object([
+          #("kind", json.String("worker")),
+          #("project", json.String(project)),
+          #("ticket", json.String(ticket)),
+        ]),
+      ),
+    ]
+    project_standing.Member(project:) -> [#("project", json.String(project))]
+    project_standing.Ordinary -> []
   }
 }
 

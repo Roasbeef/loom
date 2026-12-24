@@ -56,8 +56,12 @@
 //// 14. `create_project` and `bind_worker` record a project (protocol-change/106)
 ////     and its worker sessions in the caller's transaction, `project`,
 ////     `project_of_workspace` and `projects` read them, `archive_project`
-////     retires one, and `project_standing` answers what a session is to
-////     project mode as a typed `ProjectStanding`.
+////     retires one, `restore_project` brings it back, and `project_standing`
+////     answers what a session is to project mode as a typed
+////     `ProjectStanding`. `project_details` and `set_project_details` hold a
+////     project's name, description and instructions (protocol-change/138),
+////     and `add_project_member`, `remove_project_member` and
+////     `project_members` hold the ordinary sessions the owner put in it.
 
 import core/agency_limits.{
   type AgencyLimits, AgencyLimits, BoundedDepth, UnlimitedDepth,
@@ -87,6 +91,7 @@ import storage/catalogue_names_schema
 import storage/catalogue_passkeys_schema
 import storage/catalogue_pools_schema
 import storage/catalogue_profiles_schema
+import storage/catalogue_project_details_schema
 import storage/catalogue_projects_schema
 import storage/catalogue_recent_folders_schema
 import storage/catalogue_relayed_schema
@@ -314,7 +319,7 @@ fn initialize_schema(connection: sqlight.Connection) -> Result(Nil, Error) {
 /// raise this fails `migrations_end_at_the_current_version_test` rather than
 /// leaving a catalogue that claims a version whose migration never ran.
 @internal
-pub const current_version = 25
+pub const current_version = 26
 
 /// The migration schemas in version order, each applied to a catalogue that
 /// lacks its version.
@@ -345,6 +350,7 @@ pub fn migrations() -> List(#(Int, String)) {
     #(23, catalogue_passkeys_schema.schema),
     #(24, catalogue_worktrees_schema.schema),
     #(25, catalogue_insights_schema.schema),
+    #(26, catalogue_project_details_schema.schema),
   ]
 }
 
@@ -3114,6 +3120,10 @@ pub fn delete(catalogue: Catalogue, id: String) -> Result(Registration, Error) {
       sql.delete_session_worktree_base(id),
     ))
 
+    // A session's place in a project (version 26) names the registration, and a
+    // later session that reuses the identity must not inherit the project.
+    use Nil <- result.try(statement(catalogue, sql.delete_project_member(id)))
+
     // The attention summary (version 22) names the registration too, and a
     // later session that reuses the identity must not inherit its counts.
     use Nil <- result.try(statement(catalogue, sql.delete_session_attention(id)))
@@ -3844,6 +3854,37 @@ pub type ProjectStanding {
     /// Which assignment of the ticket the session is.
     seq: Int,
   )
+
+  /// The session is an ordinary one the owner put in a project.
+  MemberOf(
+    /// The project's identity.
+    project: String,
+  )
+}
+
+/// What the owner says about a project (protocol-change/138).
+pub type ProjectDetails {
+  ProjectDetails(
+    /// The project's name, one line of 1 to 256 bytes.
+    name: String,
+    /// A description for people, at most 2048 bytes. No model reads it.
+    description: String,
+    /// Standing guidance carried in the prompt of the project's sessions, at
+    /// most 16384 bytes.
+    instructions: String,
+    /// How many times these were changed. A project nobody described is at 0.
+    revision: Int,
+  )
+}
+
+/// One member session of a project.
+pub type ProjectMember {
+  ProjectMember(
+    /// The registered session.
+    session_id: String,
+    /// When the owner added it, in Unix milliseconds.
+    added_ms: Int,
+  )
 }
 
 /// The most bytes a project id holds.
@@ -3851,6 +3892,15 @@ pub const project_id_limit = 64
 
 /// The most bytes a ticket id holds in a worker binding.
 pub const project_ticket_limit = 128
+
+/// The most bytes a project's name holds.
+pub const project_name_limit = 256
+
+/// The most bytes a project's description holds.
+pub const project_description_limit = 2048
+
+/// The most bytes a project's instructions hold.
+pub const project_instructions_limit = 16_384
 
 /// The most bytes a workspace or ledger path holds in a project row.
 pub const project_path_limit = 4096
@@ -3897,7 +3947,7 @@ pub fn create_project(
           project.created_ms,
         ),
       )
-    RouterOf(..) | WorkerOf(..) -> Error(Conflict)
+    RouterOf(..) | WorkerOf(..) | MemberOf(..) -> Error(Conflict)
   }
 }
 
@@ -3988,9 +4038,8 @@ pub fn projects(catalogue: Catalogue) -> Result(List(Project), Error) {
 }
 
 /// Marks a project archived, in one immediate transaction. Archiving an
-/// archived project changes nothing, and there is no way back: a project that
-/// should work again is a new project over a free workspace. An unknown project
-/// is `Missing`.
+/// archived project changes nothing, and `restore_project` undoes it. An
+/// unknown project is `Missing`.
 ///
 /// ## Examples
 ///
@@ -3998,20 +4047,273 @@ pub fn projects(catalogue: Catalogue) -> Result(List(Project), Error) {
 /// // catalogue.archive_project(store, "proj-1")
 /// ```
 pub fn archive_project(catalogue: Catalogue, id: String) -> Result(Nil, Error) {
+  set_project_state(catalogue, id, ProjectArchived)
+}
+
+/// Marks an archived project active again, in one immediate transaction. The
+/// workspace stayed the project's while it was archived, because the row holds
+/// it, so nothing can have taken its place. An active project is left as it is,
+/// and an unknown one is `Missing`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // catalogue.restore_project(store, "proj-1")
+/// ```
+pub fn restore_project(catalogue: Catalogue, id: String) -> Result(Nil, Error) {
+  set_project_state(catalogue, id, ProjectActive)
+}
+
+/// Moves a project to a state it may already be in.
+fn set_project_state(
+  catalogue: Catalogue,
+  id: String,
+  state: ProjectState,
+) -> Result(Nil, Error) {
   transaction(catalogue.connection, fn() {
     use found <- result.try(project(catalogue, id))
 
-    // Only an active project has anything to change.
+    // A project already in the state has nothing to change.
     case found {
       None -> Error(Missing)
-      Some(Project(state: ProjectArchived, ..)) -> Ok(Nil)
-      Some(Project(state: ProjectActive, ..)) ->
+      Some(found) if found.state == state -> Ok(Nil)
+      Some(_) ->
         statement(
           catalogue,
-          sql.set_project_state(project_state_text(ProjectArchived), id),
+          sql.set_project_state(project_state_text(state), id),
         )
     }
   })
+}
+
+/// Reads what the owner says about a project. A project nobody described, and
+/// one made before catalogue version 26, reads as the last component of its
+/// workspace path with nothing else said, at revision 0. A stored row outside
+/// its bounds is `Invalid`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // catalogue.project_details(store, project)
+/// //   == Ok(catalogue.ProjectDetails("repo", "", "", 0))
+/// ```
+pub fn project_details(
+  catalogue: Catalogue,
+  project: Project,
+) -> Result(ProjectDetails, Error) {
+  use rows <- result.try(query(catalogue, sql.project_details(project.id)))
+
+  // The table holds at most one row for a project, and none until its first
+  // words.
+  case rows {
+    [] ->
+      Ok(ProjectDetails(
+        name: unnamed(project.workspace),
+        description: "",
+        instructions: "",
+        revision: 0,
+      ))
+    [row] -> {
+      let details =
+        ProjectDetails(
+          name: row.name,
+          description: row.description,
+          instructions: row.instructions,
+          revision: row.revision,
+        )
+      validate_details(details) |> result.replace(details)
+    }
+    [_, _, ..] -> Error(Invalid("duplicate project details"))
+  }
+}
+
+/// The name a project reads as until a person gives it one. The root directory
+/// has no last component, so its path stands in, and a component longer than a
+/// name may be is the path's problem and never the reader's.
+fn unnamed(workspace: String) -> String {
+  let last =
+    string.split(workspace, "/")
+    |> list.filter(fn(part) { part != "" })
+    |> list.last
+    |> result.unwrap(workspace)
+
+  // The stand-in obeys the bounds of a name that a person gives.
+  case printable_text(last, project_name_limit) {
+    True -> last
+    False -> "project"
+  }
+}
+
+/// Writes a project's details over the ones at `details.revision`, in the
+/// caller's transaction, and answers them at the next revision.
+///
+/// `details.revision` is the revision the writer read. Any other revision in
+/// force is `Conflict` and writes nothing, so two writers cannot each overwrite
+/// words the other has not seen. A field outside its bounds is `Invalid`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // catalogue.atomic(store, fn() {
+/// //   catalogue.set_project_details(store, project, details)
+/// // })
+/// ```
+pub fn set_project_details(
+  catalogue: Catalogue,
+  project: Project,
+  details: ProjectDetails,
+) -> Result(ProjectDetails, Error) {
+  use Nil <- result.try(validate_details(details))
+  use held <- result.try(project_details(catalogue, project))
+
+  // The revision is compared inside the transaction that writes, so nothing
+  // can change it between the two.
+  case held.revision == details.revision {
+    False -> Error(Conflict)
+    True -> {
+      let next = ProjectDetails(..details, revision: details.revision + 1)
+      statement(
+        catalogue,
+        sql.set_project_details(
+          project.id,
+          next.name,
+          next.description,
+          next.instructions,
+          next.revision,
+        ),
+      )
+      |> result.replace(next)
+    }
+  }
+}
+
+/// Checks a project's details against the bounds the table's CHECKs also hold.
+/// The name is one printable line. The other two are the owner's prose, which
+/// keeps its line breaks and tabs and may hold no other control character. The
+/// daemon's reply frame depends on that: a line break costs two bytes in JSON
+/// and any other control character six.
+fn validate_details(details: ProjectDetails) -> Result(Nil, Error) {
+  case
+    printable_text(details.name, project_name_limit)
+    && string.trim(details.name) != ""
+    && prose(details.description, project_description_limit)
+    && prose(details.instructions, project_instructions_limit)
+    && details.revision >= 0
+  {
+    True -> Ok(Nil)
+    False -> Error(Invalid("invalid project details"))
+  }
+}
+
+/// Whether text of any number of lines fits in `limit` bytes and holds no
+/// control character but a tab, a line feed and a carriage return.
+fn prose(text: String, limit: Int) -> Bool {
+  string.byte_size(text) <= limit
+  && list.all(string.to_utf_codepoints(text), fn(codepoint) {
+    case string.utf_codepoint_to_int(codepoint) {
+      9 | 10 | 13 -> True
+      code -> !control(code)
+    }
+  })
+}
+
+/// Puts an ordinary session in a project, in the caller's transaction. A
+/// session that is a member of another project moves, and one already in this
+/// project keeps the time it was added.
+///
+/// A router or a worker is `Conflict`, because its place is the project's to
+/// decide. The project must be active and both must exist, or the answer is
+/// `Missing`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // catalogue.atomic(store, fn() {
+/// //   catalogue.add_project_member(store, "p-1", session_id, now_ms)
+/// // })
+/// ```
+pub fn add_project_member(
+  catalogue: Catalogue,
+  project_id: String,
+  session_id: String,
+  added_ms: Int,
+) -> Result(Nil, Error) {
+  use found <- result.try(project(catalogue, project_id))
+
+  // An archived project takes no members, so it reads as one that is not there.
+  use Nil <- result.try(case found {
+    Some(Project(state: ProjectActive, ..)) -> Ok(Nil)
+    Some(Project(state: ProjectArchived, ..)) | None -> Error(Missing)
+  })
+
+  use _registered <- result.try(get(catalogue, session_id))
+  use standing <- result.try(project_standing(catalogue, session_id))
+  let insert = fn() {
+    statement(
+      catalogue,
+      sql.insert_project_member(session_id, project_id, added_ms),
+    )
+  }
+
+  // A move is the removal and the insertion in the one transaction, so no
+  // reader sees the session in neither project or in both.
+  case standing {
+    NotProject -> insert()
+    MemberOf(project:) if project == project_id -> Ok(Nil)
+    MemberOf(..) -> {
+      use Nil <- result.try(statement(
+        catalogue,
+        sql.delete_project_member(session_id),
+      ))
+      insert()
+    }
+    RouterOf(..) | WorkerOf(..) -> Error(Conflict)
+  }
+}
+
+/// Takes a session out of a project, in the caller's transaction. A session
+/// that is not a member of this project is `Missing`. An archived project gives
+/// its members up like any other.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // catalogue.atomic(store, fn() {
+/// //   catalogue.remove_project_member(store, "p-1", session_id)
+/// // })
+/// ```
+pub fn remove_project_member(
+  catalogue: Catalogue,
+  project_id: String,
+  session_id: String,
+) -> Result(Nil, Error) {
+  use standing <- result.try(project_standing(catalogue, session_id))
+
+  // Only membership of the named project is this call's to end.
+  case standing {
+    MemberOf(project:) if project == project_id ->
+      statement(catalogue, sql.delete_project_member(session_id))
+    MemberOf(..) | NotProject | RouterOf(..) | WorkerOf(..) -> Error(Missing)
+  }
+}
+
+/// The member sessions of a project, newest first.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // catalogue.project_members(store, "p-1") == Ok([])
+/// ```
+pub fn project_members(
+  catalogue: Catalogue,
+  project_id: String,
+) -> Result(List(ProjectMember), Error) {
+  query(catalogue, sql.project_members(project_id))
+  |> result.map(
+    list.map(_, fn(row) {
+      ProjectMember(session_id: row.session_id, added_ms: row.added_ms)
+    }),
+  )
 }
 
 /// Binds a worker session to a ticket's assignment in the caller's
@@ -4049,7 +4351,7 @@ pub fn bind_worker(
           worker.seq,
         ),
       )
-    RouterOf(..) | WorkerOf(..) -> Error(Conflict)
+    RouterOf(..) | WorkerOf(..) | MemberOf(..) -> Error(Conflict)
   }
 }
 
@@ -4106,6 +4408,7 @@ fn decode_standing(
   case role, named, assigned {
     "router", True, _ -> Ok(RouterOf(project:))
     "worker", True, True -> Ok(WorkerOf(project:, ticket:, seq:))
+    "member", True, _ -> Ok(MemberOf(project:))
     _, _, _ -> Error(Invalid("invalid project standing metadata"))
   }
 }

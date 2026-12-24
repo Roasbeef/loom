@@ -1128,7 +1128,9 @@ fn jail_of(
       |> result.map(fn(mandate) {
         Some(project_jail.jail_for(project_policy.for_mandate(mandate), owner))
       })
-    project_standing.Router(..) | project_standing.Ordinary -> Ok(None)
+    project_standing.Router(..)
+    | project_standing.Ordinary
+    | project_standing.Member(..) -> Ok(None)
   }
 }
 
@@ -1154,7 +1156,9 @@ fn sound_workspace(
       )
       project_repo.sound_clone(view.registration.workspace)
     }
-    project_standing.Router(..) | project_standing.Ordinary -> Ok(Nil)
+    project_standing.Router(..)
+    | project_standing.Ordinary
+    | project_standing.Member(..) -> Ok(Nil)
   }
 }
 
@@ -1175,7 +1179,9 @@ fn router_signal(
           Error(Nil) -> Nil
         }
       })
-    project_standing.Worker(..) | project_standing.Ordinary -> None
+    project_standing.Worker(..)
+    | project_standing.Ordinary
+    | project_standing.Member(..) -> None
   }
 }
 
@@ -1224,6 +1230,8 @@ fn scan_feed(
 ) -> Option(project_scan.Feed) {
   case standing {
     project_standing.Worker(..) -> Some(projectseam.feed(find, session))
-    project_standing.Router(..) | project_standing.Ordinary -> None
+    project_standing.Router(..)
+    | project_standing.Ordinary
+    | project_standing.Member(..) -> None
   }
 }

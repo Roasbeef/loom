@@ -9758,7 +9758,12 @@ pub fn entries_with_standings(
           sessions.ProjectRouter(project:)
         Ok(project_standing.Worker(project:, ticket:, ..)) ->
           sessions.ProjectWorker(project:, ticket:)
-        Ok(project_standing.Ordinary) | Error(Nil) -> sessions.Ordinary
+
+        // A member is a session a person started and reads, so the page lists
+        // it with the ordinary ones.
+        Ok(project_standing.Member(..))
+        | Ok(project_standing.Ordinary)
+        | Error(Nil) -> sessions.Ordinary
       },
     )
   })

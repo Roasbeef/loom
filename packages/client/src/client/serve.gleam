@@ -7349,7 +7349,7 @@ fn project_shaped(
     None -> found
     Some(project_standing.Seat(standing:, seam:, ..)) ->
       case standing {
-        project_standing.Ordinary -> found
+        project_standing.Ordinary | project_standing.Member(..) -> found
         project_standing.Router(..) -> [
           contributions.Contribution(
             contributions.BuiltIn,
@@ -7383,6 +7383,7 @@ fn project_role(project: Option(project_standing.Seat)) -> model.Role {
       catalog.router_role
     Some(project_standing.Seat(standing: project_standing.Worker(..), ..))
     | Some(project_standing.Seat(standing: project_standing.Ordinary, ..))
+    | Some(project_standing.Seat(standing: project_standing.Member(..), ..))
     | None -> model.Main
   }
 }
@@ -7586,7 +7587,7 @@ pub fn seat_project(
   // An ordinary session keeps its settings untouched, even though a seat was
   // offered. A router also changes its model and a worker only its pack.
   case seat.standing {
-    project_standing.Ordinary -> settings
+    project_standing.Ordinary | project_standing.Member(..) -> settings
     project_standing.Router(..) ->
       Settings(
         ..seated,

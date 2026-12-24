@@ -14,6 +14,7 @@ import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
+import gleam/string
 import sqlight
 import storage/catalogue
 import support/fixtures
@@ -102,11 +103,11 @@ fn user_version(path: String) -> List(Int) {
   result.unwrap(versions, [])
 }
 
-pub fn the_catalogue_is_at_version_twenty_five_test() {
-  assert catalogue.current_version == 25
+pub fn the_catalogue_is_at_version_twenty_six_test() {
+  assert catalogue.current_version == 26
   let #(path, store, _) = catalogue_with("project-version", [])
   assert catalogue.close(store) == Ok(Nil)
-  assert user_version(path) == [25]
+  assert user_version(path) == [26]
 }
 
 pub fn version_nineteen_catalogue_gains_the_project_tables_test() {
@@ -120,7 +121,7 @@ pub fn version_nineteen_catalogue_gains_the_project_tables_test() {
   let assert Ok(Nil) =
     raw(
       path,
-      "DROP TABLE catalogue_insight_marks; DROP TABLE catalogue_insight_caught_up; DROP TABLE catalogue_insight_copies; DROP TABLE catalogue_session_worktrees; DROP TABLE access_passkeys; DROP TABLE catalogue_session_attention; DROP TABLE catalogue_session_agency; DROP TABLE catalogue_project_workers; DROP TABLE catalogue_projects; PRAGMA user_version=19",
+      "DROP TABLE catalogue_project_sessions; DROP TABLE catalogue_project_details; DROP TABLE catalogue_insight_marks; DROP TABLE catalogue_insight_caught_up; DROP TABLE catalogue_insight_copies; DROP TABLE catalogue_session_worktrees; DROP TABLE access_passkeys; DROP TABLE catalogue_session_attention; DROP TABLE catalogue_session_agency; DROP TABLE catalogue_project_workers; DROP TABLE catalogue_projects; PRAGMA user_version=19",
     )
     |> result.replace_error(Nil)
   assert user_version(path) == [19]
@@ -378,5 +379,119 @@ pub fn a_damaged_project_row_is_invalid_not_absent_test() {
     == Error(catalogue.Invalid("unknown project state"))
   assert catalogue.projects(store)
     == Error(catalogue.Invalid("unknown project state"))
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+// --- a project as a place (protocol-change/138) ------------------------------
+
+fn made(store, id: String, workspace: String, router: String) {
+  let row = project(id, workspace, router)
+  let assert Ok(Nil) =
+    catalogue.atomic(store, fn() { catalogue.create_project(store, row) })
+    as "the project is made"
+  row
+}
+
+fn added(store, id: String, session: String, at: Int) {
+  catalogue.atomic(store, fn() {
+    catalogue.add_project_member(store, id, session, at)
+  })
+}
+
+pub fn a_project_nobody_named_reads_as_its_folder_test() {
+  let assert #(_, store, [router]) = catalogue_with("place-unnamed", [1])
+  let row = made(store, "p1", "/work/repo", router)
+  assert catalogue.project_details(store, row)
+    == Ok(catalogue.ProjectDetails("repo", "", "", 0))
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn details_are_written_only_over_the_revision_that_was_read_test() {
+  let assert #(_, store, [router]) = catalogue_with("place-details", [1])
+  let row = made(store, "p1", "/work/repo", router)
+  let write = fn(details) {
+    catalogue.atomic(store, fn() {
+      catalogue.set_project_details(store, row, details)
+    })
+  }
+  let first =
+    catalogue.ProjectDetails("Loom", "the harness", "Run make check.\n", 0)
+  let held = catalogue.ProjectDetails(..first, revision: 1)
+  assert write(first) == Ok(held)
+
+  // A second writer who read revision 0 overwrites nothing.
+  assert write(catalogue.ProjectDetails(..first, name: "Other"))
+    == Error(catalogue.Conflict)
+  assert catalogue.project_details(store, row) == Ok(held)
+
+  // A name is one printable line, and prose is bounded and carries no control
+  // character but its line breaks and tabs.
+  let refused = fn(details) {
+    let assert Error(catalogue.Invalid(_)) = write(details)
+      as "details outside their bounds are refused"
+    Nil
+  }
+  refused(catalogue.ProjectDetails(..held, name: "two\nlines"))
+  refused(catalogue.ProjectDetails(..held, name: "  "))
+  refused(catalogue.ProjectDetails(..held, instructions: "a\u{1}b"))
+  refused(
+    catalogue.ProjectDetails(
+      ..held,
+      instructions: string.repeat("a", catalogue.project_instructions_limit + 1),
+    ),
+  )
+  assert catalogue.project_details(store, row) == Ok(held)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_session_is_a_member_of_one_project_at_a_time_test() {
+  let assert #(_, store, [one, two, session]) =
+    catalogue_with("place-members", [1, 2, 3])
+  let _ = made(store, "p1", "/work/one", one)
+  let _ = made(store, "p2", "/work/two", two)
+  assert added(store, "p1", session, 10) == Ok(Nil)
+  assert catalogue.project_standing(store, session)
+    == Ok(catalogue.MemberOf("p1"))
+
+  // Adding it again keeps the time it was first added.
+  assert added(store, "p1", session, 20) == Ok(Nil)
+  assert catalogue.project_members(store, "p1")
+    == Ok([catalogue.ProjectMember(session, 10)])
+
+  // Adding it elsewhere moves it.
+  assert added(store, "p2", session, 30) == Ok(Nil)
+  assert catalogue.project_members(store, "p1") == Ok([])
+  assert catalogue.project_members(store, "p2")
+    == Ok([catalogue.ProjectMember(session, 30)])
+
+  // Only its own project can let it go, and once.
+  let remove = fn(id) {
+    catalogue.atomic(store, fn() {
+      catalogue.remove_project_member(store, id, session)
+    })
+  }
+  assert remove("p1") == Error(catalogue.Missing)
+  assert remove("p2") == Ok(Nil)
+  assert remove("p2") == Error(catalogue.Missing)
+  assert catalogue.project_standing(store, session) == Ok(catalogue.NotProject)
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+pub fn a_router_is_never_a_member_and_an_archived_project_takes_none_test() {
+  let assert #(_, store, [one, two, session]) =
+    catalogue_with("place-refusals", [1, 2, 3])
+  let _ = made(store, "p1", "/work/one", one)
+  let _ = made(store, "p2", "/work/two", two)
+  assert added(store, "p1", two, 10) == Error(catalogue.Conflict)
+  assert added(store, "p-none", session, 10) == Error(catalogue.Missing)
+
+  assert catalogue.archive_project(store, "p1") == Ok(Nil)
+  assert added(store, "p1", session, 10) == Error(catalogue.Missing)
+
+  // A restored project is as it was before it was archived.
+  assert catalogue.restore_project(store, "p1") == Ok(Nil)
+  assert catalogue.restore_project(store, "p1") == Ok(Nil)
+  assert added(store, "p1", session, 10) == Ok(Nil)
+  assert catalogue.restore_project(store, "p-none") == Error(catalogue.Missing)
   assert catalogue.close(store) == Ok(Nil)
 }
