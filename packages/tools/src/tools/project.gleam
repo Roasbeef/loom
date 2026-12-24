@@ -736,13 +736,17 @@ fn reply_tool(reply: fn(Ctx, Reply) -> Result(Nil, Refusal)) -> Tool {
       <> "`clarify`, `decline` or `answer`. Keep the first three to at most "
       <> int.to_string(max_reply_words)
       <> " words; they are queued for delivery and not sent at once, and the "
-      <> "message still has to be routed. `answer` is for a question in a post "
-      <> "of the owner's that you were just shown: it holds at most "
+      <> "message still has to be routed. Use `answer` instead of `route` when "
+      <> "a post of the owner's from the composer, among the candidates you "
+      <> "were just shown, asks for information and for no work. It settles the "
+      <> "post: no ticket opens, and you do not route that one as well. Route a "
+      <> "post that asks for work, or for both. An answer holds at most "
       <> int.to_string(max_answer_chars)
-      <> " characters, the owner reads it in the project, and it settles the "
-      <> "post, so do not route that one as well.",
+      <> " characters and the owner reads it in the project. Read the project's "
+      <> "records before you answer, and say when they do not tell you.",
     prompt_snippet: Some(
-      "`reply` queues a short answer to the sender of a message.",
+      "`reply` answers a question of the owner's, or queues a few words to the "
+      <> "sender of a message.",
     ),
     schema: tool.object_schema(
       [

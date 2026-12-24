@@ -301,6 +301,10 @@ anyone running `auto` unattended.
 
 ## What it costs
 
+A router's prompt is pinned when its session is made, so the router of a project from
+before this keeps a prompt that says to route everything. The `reply` tool's own
+description therefore says when to use `answer` and that it settles the post.
+
 A daemon older than this refuses a ledger that holds `RoutedAnswer` or
 `OwnerPostsApart`, as with every new event tag. The second is in every ledger that
 this build has started, so a project does not go back to an older daemon. The
