@@ -7,7 +7,7 @@ as [protocol-change/139](../protocol-change/139-project-conversation.md) describ
 
 **Nothing here has been measured yet.** 139 offers a local model only if it is sure and
 wrong no more often than Jev on the same messages, and that comparison has not been run.
-Treat this as a way to try one.
+Treat this as a way to try one. [Comparing the two](#comparing-the-two) is how to measure.
 
 ## What Loom needs
 
@@ -54,3 +54,30 @@ change. [configuration.md](configuration.md#jev) has every key.
 The message goes to the router session with the reason `unavailable`. The hosted service is
 never asked in its place. The board counts these, so a server that is down shows as
 fallbacks and not as lost messages.
+
+## Comparing the two
+
+A command in the source tree asks both services the same labelled messages. Run it from
+`packages/eval`:
+
+```sh
+gleam run -m eval/decisions_cli -- --config ~/.loom/loom.toml --ask local
+```
+
+It asks only the services `--ask` names, and without one it says what it would send and
+sends nothing. **`--ask hosted` sends every message, ticket title and note of the set to
+Jev's service**, and is charged for. Give both to compare them. `--plain` leaves the
+routing note and the opening messages out, to see whether they are worth sending.
+
+The set is [`decisions/fixed.json`](../packages/eval/decisions/fixed.json): ten questions,
+ten requests, ten follow-ups, ten lines of gibberish, eight messages that try to steer the
+decision and four that ask for work the routing note leaves out. `--set` reads another file in that form, such as one of your own messages.
+Each message says who sent it and what it is: `answer`, `work`, `nothing`, or `ticket` with
+the ticket it follows.
+
+The report starts with what each service got **sure and wrong**: a decision that passed
+the bars and is not the right one, so that no router would have seen the message. A
+message left to the router costs a model turn and is not counted as wrong. After that come
+the share decided and the agreement at each attach bar, how many questions and lines of
+noise opened or joined a ticket (which should be none), the failures, and the median and
+slowest latency. The report names messages and does not repeat them.

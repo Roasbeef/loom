@@ -96,6 +96,7 @@ gleam_stdlib = { version = ">= 1.0.0 and < 2.0.0" }
 gleeunit = { version = ">= 1.0.0 and < 2.0.0" }
 host = { path = "../host" }
 machine = { path = "../machine" }
+project = { path = "../project" }
 prompt = { path = "../prompt" }
 provider = { path = "../provider" }
 qcheck = { version = ">= 1.0.5 and < 2.0.0" }
@@ -104,5 +105,6 @@ session = { path = "../session" }
 simplifile = { version = ">= 2.0.0 and < 3.0.0" }
 storage = { path = "../storage" }
 telemetry = { path = "../telemetry" }
+tom = { version = ">= 2.1.0 and < 3.0.0" }
 tools = { path = "../tools" }
 weft = { version = "== 0.4.6" }

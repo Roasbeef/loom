@@ -79,6 +79,21 @@ keyed by path and decode sorted by path.
 - `eval validate <file>` (`src/eval.gleam`) runs these decoders and exits
   nonzero on refusal, using `client/internal/ffi_os.halt`.
 
+## Decision services
+
+`eval/decisions` and `eval/decisions_cli` compare the services project mode can ask where a
+message goes (protocol-change/139): `gleam run -m eval/decisions_cli -- [--config loom.toml]
+[--set FILE] [--plain] [--ask hosted] [--ask local]`.
+
+- Nothing is sent to a service no `--ask` names, and no key is looked up without `--ask
+  hosted`. That flag sends the whole set to another company, so never run it unasked. Every test
+  uses a fake fetch.
+- The request, the bars and the decision are `project/jev`'s over a real engine state. Do not
+  restate them here, or the figures stop describing the daemon.
+- *Sure and wrong* is a decision past the bars that is not the labelled one. It is printed first,
+  one by one. A message left to the router is never wrong and only lowers the coverage.
+- `decisions/fixed.json` is the fixed set. Its text is invented; keep real messages out of it.
+
 ## Miner
 
 `eval/mine_cli` (`gleam run -m eval/mine_cli -- [--repo <name>=<path>]...

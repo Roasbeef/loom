@@ -336,6 +336,18 @@ command. A verdict does not offer a message the ticket it opened itself.
 
 ## Before it is called done
 
+`eval/decisions_cli` is the comparison below, and `packages/eval/decisions/fixed.json` is the
+fixed set. It sends to a service only when `--ask` names it. It builds its requests with
+`project/jev` over a real engine state and decides them with the same bars. Noise from the
+owner has no right decision, because a post of the owner's cannot be declined: leaving it to
+the router is what is wanted, and a new ticket is sure and wrong. The live check is this
+command with both services, and it has not been run.
+
+The set also holds four requests for work the note leaves out, so that the plain and the
+told request can differ. Every unaddressed message comes from the one sender whose
+ticket is open. From anybody else it would always go to the router (`unseen_tickets`), and
+no service could get it wrong.
+
 No record was found of project routing calling the live service, and every test
 uses a fake fetch. The live check of the routing note (section 8) therefore runs
 with this shape, on a throwaway daemon.

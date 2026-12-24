@@ -13,6 +13,7 @@ runtime = { path = "../runtime" }
 provider = { path = "../provider" }
 tools = { path = "../tools" }
 client = { path = "../client" }
+project = { path = "../project" }
 prompt = { path = "../prompt" }
 evalstat = { path = "../evalstat" }
 gepa = { path = "../gepa" }
@@ -20,6 +21,7 @@ telemetry = { path = "../telemetry" }
 machine = { path = "../machine" }
 broker = { path = "../broker" }
 weft = "== 0.4.6"
+tom = ">= 2.1.0 and < 3.0.0"
 simplifile = ">= 2.0.0 and < 3.0.0"
 argv = ">= 1.1.0 and < 2.0.0"
 
