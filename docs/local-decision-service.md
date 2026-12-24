@@ -80,4 +80,5 @@ the bars and is not the right one, so that no router would have seen the message
 message left to the router costs a model turn and is not counted as wrong. After that come
 the share decided and the agreement at each attach bar, how many questions and lines of
 noise opened or joined a ticket (which should be none), the failures, and the median and
-slowest latency. The report names messages and does not repeat them.
+slowest latency. The report names messages and does not repeat them. `--save FILE` also
+writes every probability, the tokens and the time of each answer.

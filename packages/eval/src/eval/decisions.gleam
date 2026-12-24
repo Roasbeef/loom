@@ -481,6 +481,94 @@ pub fn report(asked: List(Asked)) -> String {
   string.join(list.append(wrong, figures), "\n\n")
 }
 
+/// Every trial of a run as JSON lines: what was decided at the default bar, each
+/// probability in basis points, the tokens and the time. It names the messages
+/// and repeats none of them.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // simplifile.write(path, decisions.lines([hosted, local]))
+/// ```
+pub fn lines(asked: List(Asked)) -> String {
+  list.flat_map(asked, fn(each) {
+    list.map(each.trials, fn(trial) {
+      json.to_string(trial_json(each.service, trial)) <> "\n"
+    })
+  })
+  |> string.concat
+}
+
+/// One trial of a service as an object.
+fn trial_json(service: String, trial: Trial) -> JsonValue {
+  let prepared = trial.prepared
+
+  // The words are the report's, so a saved line and the report agree.
+  let #(ended, decision) = case finding(trial, jev.default_bars()) {
+    Right(decision) -> #("right", decision_words(prepared, decision))
+    SureAndWrong(decision) -> #(
+      "sure_and_wrong",
+      decision_words(prepared, decision),
+    )
+    Left(why) -> #("left", jev.why_word(why))
+    Failed(why) -> #("failed", jev.why_word(why))
+  }
+
+  // A trial that failed has no answers and no tokens to show.
+  let answered = case trial.answered {
+    Ok(accepted) -> [
+      #("model", json.String(accepted.model)),
+      #("input_tokens", json.Int(accepted.input_tokens)),
+      #("output_tokens", json.Int(accepted.output_tokens)),
+      #("answers", answers_json(prepared, accepted.answers)),
+    ]
+    Error(_) -> []
+  }
+
+  json.Object([
+    #("service", json.String(service)),
+    #("message", json.String(prepared.message.name)),
+    #("ended", json.String(ended)),
+    #("decision", json.String(decision)),
+    #("should_be", json.String(expected_words(prepared.message.expect))),
+    #("elapsed_ms", json.Int(trial.elapsed_ms)),
+    ..answered
+  ])
+}
+
+/// The probabilities of the questions that were asked, in basis points.
+fn answers_json(prepared: Prepared, answers: jev.Answers) -> JsonValue {
+  let share = fn(name, value) {
+    option.map(value, fn(points) { #(name, json.Int(points)) })
+  }
+  let ranked = fn(name, value: Option(jev.Ranked(a)), word: fn(a) -> String) {
+    option.map(value, fn(found) {
+      let shares =
+        list.map(found.shares, fn(pair) { #(word(pair.0), json.Int(pair.1)) })
+      #(name, json.Object(shares))
+    })
+  }
+
+  [
+    share("wants_answer", answers.wants_answer),
+    share("clear_alone", Some(answers.clear_alone)),
+    share("asks_for_work", answers.asks_for_work),
+    share("within_note", answers.within_note),
+    share("continues", answers.continues),
+    ranked("which_ticket", answers.which_ticket, key_of(prepared, _)),
+    ranked("decline_reason", answers.decline_reason, reason_word),
+  ]
+  |> list.filter_map(option.to_result(_, Nil))
+  |> json.Object
+}
+
+fn reason_word(reason: jev.DeclineReason) -> String {
+  case reason {
+    jev.OffTopic -> "off_topic"
+    jev.NothingToDo -> "nothing_to_do"
+  }
+}
+
 /// The sure and wrong decisions of a service at the default bar, one a line.
 fn wrong_section(asked: Asked) -> String {
   let lines =

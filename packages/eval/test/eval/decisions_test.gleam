@@ -358,6 +358,28 @@ fn asked_of(sent: http.HttpRequest) -> List(#(String, json.JsonValue)) {
   list.filter(fields, fn(field) { field.0 != "model" })
 }
 
+pub fn the_saved_answers_hold_every_trial_and_no_message_test() {
+  let seen = process.new_subject()
+  let path = "build/decisions-saved.jsonl"
+  let local =
+    Options(..decisions_cli.defaults, ask: [model.Local], save: Some(path))
+  let assert Ok(text) =
+    decisions_cli.run(
+      local,
+      seams(fake(seen, ["clear_alone"]), Error(Nil)),
+      zero,
+    )
+  assert string.ends_with(text, "Every answer is in " <> path)
+  let assert Ok(written) = simplifile.read(path)
+  let lines = string.split(string.trim(written), "\n")
+  assert list.length(lines) == 52
+  let assert Ok(first) = list.first(lines)
+  assert string.contains(first, "\"message\":\"question-1\"")
+  assert string.contains(first, "\"clear_alone\":9700")
+  assert string.contains(first, "\"input_tokens\":1")
+  assert !string.contains(written, "installer?")
+}
+
 pub fn a_missing_key_asks_nobody_test() {
   let seen = process.new_subject()
   let both = Options(..decisions_cli.defaults, ask: [model.Local, model.Hosted])

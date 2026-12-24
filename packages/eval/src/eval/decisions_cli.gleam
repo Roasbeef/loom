@@ -1,13 +1,14 @@
 //// The comparison of two decision services on the command line:
 //// `gleam run -m eval/decisions_cli -- [--config <loom.toml>] [--set <file>]
-//// [--plain] [--ask hosted] [--ask local]`.
+//// [--plain] [--save <file>] [--ask hosted] [--ask local]`.
 ////
 //// Nothing is sent to a service that no `--ask` names, so a run without one
 //// says what a run would send and to where, and sends nothing. The hosted
 //// service is another company's machine: `--ask hosted` sends it every message,
 //// title and note of the set. `--config` is needed for `[jev]`, and with
 //// `--ask hosted` for the `[secrets]` entry of its key. Without `--config` both
-//// services have their defaults.
+//// services have their defaults. `--save` writes every answer's probabilities,
+//// tokens and time to a file, so a figure can be worked out again without asking.
 ////
 //// ## Flow
 ////
@@ -45,6 +46,8 @@ pub type Options {
     set: String,
     /// Whether the note and the opening messages are sent.
     variant: decisions.Variant,
+    /// Where every answer is written, if anywhere.
+    save: option.Option(String),
     /// The services to ask, in the order they were named.
     ask: List(DecisionService),
   )
@@ -56,6 +59,7 @@ pub const defaults =
     config: None,
     set: "decisions/fixed.json",
     variant: decisions.Told,
+    save: None,
     ask: [],
   )
 
@@ -74,7 +78,7 @@ pub fn main() -> Nil {
     Error(reason) -> {
       io.println_error("eval/decisions_cli: " <> reason)
       io.println_error(
-        "usage: [--config <loom.toml>] [--set <file>] [--plain] [--ask hosted] [--ask local]",
+        "usage: [--config <loom.toml>] [--set <file>] [--plain] [--save <file>] [--ask hosted] [--ask local]",
       )
       ffi_os.halt(2)
     }
@@ -108,6 +112,8 @@ pub fn options(
     ["--config", path, ..rest] ->
       options(rest, Options(..so_far, config: Some(path)))
     ["--set", path, ..rest] -> options(rest, Options(..so_far, set: path))
+    ["--save", path, ..rest] ->
+      options(rest, Options(..so_far, save: Some(path)))
     ["--plain", ..rest] ->
       options(rest, Options(..so_far, variant: decisions.Plain))
     ["--ask", "hosted", ..rest] ->
@@ -144,19 +150,40 @@ pub fn run(
 
   // Every client is made first, so a missing key costs no request to the other
   // service.
-  use clients <- result.map(
+  use clients <- result.try(
     list.try_map(asked.ask, client_of(_, services, document, seams)),
   )
 
   // With nobody to ask there is no report, only what one would take.
   case clients {
-    [] -> unsent(list.length(prepared), services)
-    _ ->
-      list.map(clients, fn(entry) {
-        let #(client, model_name) = entry
-        decisions.ask(client, model_name, prepared, now_ms)
-      })
-      |> decisions.report
+    [] -> Ok(unsent(list.length(prepared), services))
+    _ -> {
+      let answers =
+        list.map(clients, fn(entry) {
+          let #(client, model_name) = entry
+          decisions.ask(client, model_name, prepared, now_ms)
+        })
+
+      // The report is still printed when the file can't be written, since the
+      // answers may have been paid for.
+      Ok(decisions.report(answers) <> saved(asked.save, answers))
+    }
+  }
+}
+
+/// Writes the answers where `--save` says, and says so under the report.
+fn saved(
+  path: option.Option(String),
+  answers: List(decisions.Asked),
+) -> String {
+  case path {
+    None -> ""
+    Some(path) ->
+      case simplifile.write(path, decisions.lines(answers)) {
+        Ok(Nil) -> "\n\nEvery answer is in " <> path
+        Error(error) ->
+          "\n\n" <> path <> ": " <> simplifile.describe_error(error)
+      }
   }
 }
 
