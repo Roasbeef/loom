@@ -155,6 +155,17 @@ it is pinned for release.
   ticket, a trigger that is queued, offered, awaiting or unrouted, or one a
   remaining ticket names. A dropped trigger's id is unknown to later events, which
   refuse it as `UnknownTrigger`.
+- **Batches are recomputed on replay, so a change to them is an event.** The
+  ledger holds what was routed and not what was offered. `OwnerPostsApart` is the
+  line from which an owner's posts go out in a batch of their own, ahead of the
+  rest (`State.offering`, statem tag `apart`); lines before it replay under the
+  old batches. The host commits it once, at boot. Never change `queue.batch`
+  without such an event: a routing recorded from the old batch would be refused
+  as `NotOffered` and the project would not start.
+- **Only the owner is answered.** `RoutedAnswer` needs an offered trigger whose
+  sender is `model.Owner`, settles it as `state.Answered` and has no effects
+  (statem tag `answer`). `Requeued` takes it back when work was wanted. The answer's
+  text is a host record.
 - **Slots.** `max_workers` general slots plus one reserved for a ticket whose
   demand is `ByPerson`. `schedule.run` is the only place an assignment is
   made, and it skips withdrawn and ended tickets.

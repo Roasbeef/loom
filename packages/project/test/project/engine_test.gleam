@@ -1861,3 +1861,89 @@ pub fn a_new_head_clears_the_failure_and_is_checked_test() {
   assert ticket(fixed, ticket_of("c1")).rejected == None
   assert stage_of_c1(fixed) == stage.Idle
 }
+
+// --- answers and the owner's own batches ---------------------------------------------
+
+pub fn the_router_answers_an_owners_post_and_nothing_starts_test() {
+  let offered = run(fresh(), [arrival(owner("c1"))])
+  let #(answered, effects) = step(offered, event.RoutedAnswer(TriggerId("c1")))
+  assert effects == []
+  assert fate_of(answered, "c1") == state.Decided(state.Answered)
+  assert answered.offered == []
+  assert dict.size(answered.tickets) == 0
+
+  // It is settled, so neither a second answer nor a routing is taken.
+  let settled = Error(event.NotOffered(TriggerId("c1")))
+  assert engine.apply(answered, event.RoutedAnswer(TriggerId("c1"))) == settled
+  assert engine.apply(answered, accept("c1")) == settled
+
+  // An owner who wanted work queues it again, and it can then open a ticket.
+  let requeued =
+    run(answered, [
+      event.RouterTurnEnded,
+      event.Requeued(TriggerId("c1"), world_principal()),
+      accept("c1"),
+    ])
+  assert dict.size(requeued.tickets) == 1
+}
+
+// A listed person who addresses the agent is explicit too, and an answer to them
+// would leave the machine, so only the owner's sender passes.
+pub fn only_the_owner_is_answered_test() {
+  let offered = run(automated(), [arrival(world.addressed("p1", "th", "pat"))])
+  assert engine.apply(offered, event.RoutedAnswer(TriggerId("p1")))
+    == Error(event.NotTheOwnersPost(TriggerId("p1")))
+  let overheard = run(automated(), [arrival(world.overheard("o1", "th"))])
+  assert engine.apply(overheard, event.RoutedAnswer(TriggerId("o1")))
+    == Error(event.NotTheOwnersPost(TriggerId("o1")))
+}
+
+// Three candidates wait behind a busy router: a comment, a listed person and
+// the owner, in that order.
+fn three_waiting() -> List(event.Event) {
+  [
+    arrival(owner("c0")),
+    arrival(world.overheard("o1", "th-o")),
+    arrival(world.addressed("p1", "th-p", "pat")),
+    arrival(owner("c1")),
+  ]
+}
+
+pub fn the_owners_posts_are_offered_apart_and_first_test() {
+  let waiting = run(automated(), [event.OwnerPostsApart, ..three_waiting()])
+  let #(first, effects) =
+    step(run(waiting, [accept("c0")]), event.RouterTurnEnded)
+  assert effects == [OfferCandidates([TriggerId("c1")])]
+  let #(_, rest) =
+    step(
+      run(first, [event.RoutedAnswer(TriggerId("c1"))]),
+      event.RouterTurnEnded,
+    )
+  assert rest == [OfferCandidates([TriggerId("p1"), TriggerId("o1")])]
+}
+
+// A ledger from before the rule holds routings out of a mixed batch. They must
+// replay as they were written, and the rule holds from its own line on.
+pub fn a_ledger_from_before_the_rule_replays_its_mixed_batches_test() {
+  let old =
+    list.flatten([
+      [
+        world.verdict(world.source, world.rule, "v1", model.VerdictPassed),
+        event.ModeSet(world.source, world.rule, model.Auto),
+      ],
+      three_waiting(),
+      [accept("c0"), event.RouterTurnEnded, accept("o1"), accept("p1")],
+    ])
+  let assert Ok(replayed) = engine.replay(world.config(), old)
+    as "the mixed batch replays"
+  assert dict.size(replayed.tickets) == 3
+  assert replayed.offering == state.OffersTogether
+
+  let assert Error(_) =
+    engine.replay(world.config(), [event.OwnerPostsApart, ..old])
+    as "the same routings are not from the new batches"
+  let assert Ok(after) =
+    engine.replay(world.config(), list.append(old, [event.OwnerPostsApart]))
+    as "the rule may follow them"
+  assert after.offering == state.OwnerPostsFirst
+}

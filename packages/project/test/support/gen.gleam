@@ -247,6 +247,8 @@ pub fn event() -> Generator(Event) {
       event.RoutedIgnore,
     ),
     qcheck.map2(trigger_id(), ident("agent"), event.AgentChosen),
+    qcheck.map(trigger_id(), event.RoutedAnswer),
+    qcheck.return(event.OwnerPostsApart),
     qcheck.map2(trigger_id(), principal(), event.Requeued),
     qcheck.map3(
       qcheck.map(text(), SourceId),

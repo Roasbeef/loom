@@ -64,6 +64,9 @@ pub fn apply(current: State, incoming: Event) -> Step {
     event.RoutedIgnore(trigger, judgement) ->
       route.ignore(current, trigger)
       |> keep_judgement(current, trigger, judgement)
+    event.RoutedAnswer(trigger) -> route.answer(current, trigger)
+    event.OwnerPostsApart ->
+      Ok(#(state.State(..current, offering: state.OwnerPostsFirst), []))
     event.AgentChosen(trigger, agent) ->
       route.choose_agent(current, trigger, agent)
     event.RouterTurnEnded -> Ok(queue.turn_ended(current))

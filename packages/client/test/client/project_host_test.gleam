@@ -1786,3 +1786,75 @@ pub fn a_session_that_dies_before_it_is_bound_fails_its_assignment_test() {
     poll_until(fn() { string.contains(board_json(handle), failed_stage) })
   assert string.contains(board_json(handle), "the session died on start")
 }
+
+// A post of the owner's or of a listed person, as a ledger line.
+fn arrived(id: String, sender: model.Sender) -> event.Event {
+  event.TriggerArrived(
+    model.Trigger(
+      id: model.TriggerId(id),
+      source: model.SourceId("composer"),
+      thread: model.ThreadId(id),
+      actor: model.ActorId(id),
+      inputs: model.Inputs(sender, model.Addressed, None),
+      generation: 0,
+      at_ms: 1,
+    ),
+    model.ActorId("loom"),
+  )
+}
+
+fn ignored(id: String) -> event.Event {
+  event.RoutedIgnore(model.TriggerId(id), None)
+}
+
+// How often the rule that sets the owner's posts apart is in the ledger.
+fn rules_recorded(path: String) -> Int {
+  let assert Ok(ledger) = project_ledger.open(path) as "the ledger opens"
+  let assert Ok(lines) =
+    project_ledger.replay(ledger, 0, project_ledger.replay_page_limit)
+    as "the lines read"
+  let assert Ok(Nil) = project_ledger.close(ledger) as "the ledger closes"
+  list.count(lines, fn(line) {
+    line.event_json == project_records.encode_event(event.OwnerPostsApart)
+  })
+}
+
+// A ledger from before the rule was written by a router that was offered a
+// listed person's message and the owner's in one batch. The engine recomputes
+// batches on replay, so it must still start, and it says once that the owner's
+// posts are apart from here on.
+pub fn a_ledger_with_mixed_batches_still_starts_and_records_the_rule_once_test() {
+  let rig = rig("mixed-batches")
+  let assert Ok(ledger) = project_ledger.open(rig.config.ledger_path)
+    as "the ledger opens"
+  list.each(
+    [
+      arrived("c0", model.Owner),
+      arrived("p1", model.Person),
+      arrived("c1", model.Owner),
+      ignored("c0"),
+      event.RouterTurnEnded,
+      ignored("p1"),
+      ignored("c1"),
+      event.RouterTurnEnded,
+    ],
+    fn(line) {
+      let assert Ok(_) =
+        project_ledger.append_with_effects(
+          ledger,
+          project_records.encode_event(line),
+          1,
+          [],
+        )
+        as "the line is written"
+    },
+  )
+  let assert Ok(Nil) = project_ledger.close(ledger) as "the ledger closes"
+
+  let handle = start(rig)
+  stop(handle)
+  assert rules_recorded(rig.config.ledger_path) == 1
+  let again = start(rig)
+  stop(again)
+  assert rules_recorded(rig.config.ledger_path) == 1
+}

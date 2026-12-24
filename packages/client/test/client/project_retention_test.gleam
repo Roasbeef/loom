@@ -1,7 +1,8 @@
 //// The snapshot document's version, which is what keeps a build that does not
-//// know the catalogue agent from loading a state that carries one.
+//// know the catalogue agent, or the owner's own batches, from loading a state
+//// that depends on them.
 
-import client/project_retention.{Original, WithAgents}
+import client/project_retention.{Original, WithAgents, WithOwnerPostsApart}
 import gleam/dict
 import gleam/option.{None, Some}
 import gleam/string
@@ -70,9 +71,18 @@ pub fn a_state_that_carries_an_agent_is_written_as_version_two_test() {
   assert project_retention.decode(text) == Ok(document(WithAgents))
 }
 
+pub fn a_state_that_offers_the_owners_posts_apart_is_version_three_test() {
+  let apart =
+    state.State(..holding(Some("small")), offering: state.OwnerPostsFirst)
+  assert project_retention.layout_of(apart) == WithOwnerPostsApart
+  let text = project_retention.encode(document(WithOwnerPostsApart))
+  assert string.starts_with(text, "{\"v\":3,")
+  assert project_retention.decode(text) == Ok(document(WithOwnerPostsApart))
+}
+
 pub fn a_version_this_build_does_not_know_is_refused_test() {
-  let text = project_retention.encode(document(WithAgents))
-  let future = string.replace(text, "{\"v\":2,", "{\"v\":3,")
+  let text = project_retention.encode(document(WithOwnerPostsApart))
+  let future = string.replace(text, "{\"v\":3,", "{\"v\":4,")
   assert future != text
   let assert Error(_) = project_retention.decode(future)
   Nil

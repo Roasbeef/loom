@@ -513,6 +513,18 @@ pub type Trigger {
   )
 }
 
+/// Whether a trigger is a post of the owner's. The sender comes from the source
+/// that classified it, so a comment cannot claim it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> True for what the owner typed in the composer
+/// ```
+pub fn from_owner(trigger: Trigger) -> Bool {
+  trigger.inputs.sender == Owner
+}
+
 /// Why a trigger was admitted, in the words of the authority table.
 pub type Basis {
   /// The owner typed it in the composer.

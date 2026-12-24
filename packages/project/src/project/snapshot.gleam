@@ -128,6 +128,7 @@ pub fn encode(current: State) -> String {
       }),
     ),
     #("router", word(routers, current.router)),
+    #("offering", word(offerings, current.offering)),
     #(
       "modes",
       json.array(sorted(dict.to_list(current.modes)), fn(entry) {
@@ -208,6 +209,14 @@ fn state_decoder(config: state.Config) -> Decoder(State) {
     "router",
     word_decoder(routers, state.RouterIdle, "RouterPhase"),
   )
+
+  // A document from before the owner's posts were set apart does not have the
+  // field, and the events after it were written under the old batches.
+  use offering <- decode.optional_field(
+    "offering",
+    state.OffersTogether,
+    word_decoder(offerings, state.OffersTogether, "Offering"),
+  )
   use modes_list <- decode.field("modes", decode.list(mode_entry_decoder()))
   use verdicts_list <- decode.field(
     "verdicts",
@@ -250,6 +259,7 @@ fn state_decoder(config: state.Config) -> Decoder(State) {
     offered:,
     offers: dict.from_list(offers),
     router:,
+    offering:,
     modes: dict.from_list(modes_list),
     verdicts: dict.from_list(verdicts_list),
     prompt_revision:,
@@ -434,6 +444,7 @@ fn decision_json(decision: Decision) -> Json {
     state.Resumed(ticket) -> with_ticket("resumed", ticket)
     state.StoppedTicket(ticket) -> with_ticket("stopped_ticket", ticket)
     state.Ignored -> json.object([#("k", json.string("ignored"))])
+    state.Answered -> json.object([#("k", json.string("answered"))])
     state.Shed -> json.object([#("k", json.string("shed"))])
     state.WouldAccept -> json.object([#("k", json.string("would_accept"))])
     state.Held(hold) ->
@@ -467,6 +478,7 @@ fn decision_decoder() -> Decoder(Decision) {
     "resumed" -> ticketed(state.Resumed)
     "stopped_ticket" -> ticketed(state.StoppedTicket)
     "ignored" -> decode.success(state.Ignored)
+    "answered" -> decode.success(state.Answered)
     "shed" -> decode.success(state.Shed)
     "would_accept" -> decode.success(state.WouldAccept)
     "held" -> {
@@ -1111,6 +1123,7 @@ fn decision_word(decision: Decision) -> #(String, Option(TicketId)) {
     state.Resumed(ticket) -> #("resumed", Some(ticket))
     state.StoppedTicket(ticket) -> #("stopped_ticket", Some(ticket))
     state.Ignored -> #("ignored", None)
+    state.Answered -> #("answered", None)
     state.Shed -> #("shed", None)
     state.WouldAccept -> #("would_accept", None)
     state.Held(_) -> #("held", None)
@@ -1219,6 +1232,11 @@ const receptions: List(#(String, model.Reception)) = [
 const routers: List(#(String, state.RouterPhase)) = [
   #("idle", state.RouterIdle),
   #("busy", state.RouterBusy),
+]
+
+const offerings: List(#(String, state.Offering)) = [
+  #("together", state.OffersTogether),
+  #("owner_first", state.OwnerPostsFirst),
 ]
 
 const modes: List(#(String, model.Mode)) = [

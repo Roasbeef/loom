@@ -1129,7 +1129,8 @@ fn ask(handle: Handle, make: fn(Subject(a)) -> Message) -> Result(a, String) {
 /// The inbox is the actor's own address, which the tasks it starts answer to.
 fn boot(config: Config, inbox: Subject(Message)) -> Result(Host, String) {
   use ledger <- result.try(open_ledger(config))
-  use replayed <- result.map(rebuilt(config, inbox, ledger))
+  use rebuilt <- result.map(rebuilt(config, inbox, ledger))
+  let replayed = set_owner_posts_apart(rebuilt)
   perform_due(
     queue_template(
       pin_router_at_boot(
@@ -1141,6 +1142,17 @@ fn boot(config: Config, inbox: Subject(Message)) -> Result(Host, String) {
       ),
     ),
   )
+}
+
+/// Records, once for a ledger, that the owner's posts go to the router in a batch
+/// of their own. The engine recomputes batches on replay, so the rule has to be
+/// in the history: what was routed from a mixed batch before it must replay from
+/// that batch.
+fn set_owner_posts_apart(host: Host) -> Host {
+  case host.engine.offering {
+    state.OwnerPostsFirst -> host
+    state.OffersTogether -> committed_or_same(host, event.OwnerPostsApart)
+  }
 }
 
 fn open_ledger(config: Config) -> Result(Ledger, String) {
@@ -4971,12 +4983,13 @@ fn decisions_json(host: Host) -> List(JsonValue) {
 
 /// The word for a fate that a router or Jev chose, or nothing for any other.
 fn routed_word(fate: state.Fate) -> Option(String) {
-  // Only a choice between the five routing outcomes is a decision of a decider.
+  // Only a choice between the six routing outcomes is a decision of a decider.
   case fate {
     state.Decided(state.Accepted(_)) -> Some("accepted")
     state.Decided(state.Attached(_)) -> Some("attached")
     state.Decided(state.Resumed(_)) -> Some("resumed")
     state.Decided(state.Ignored) -> Some("ignored")
+    state.Decided(state.Answered) -> Some("answered")
     state.Decided(state.WouldAccept) -> Some("would_accept")
     _ -> None
   }
@@ -5007,6 +5020,7 @@ fn decision_json(host: Host, stored: state.TriggerRecord) -> JsonValue {
       | state.Decided(state.Delivered(_))
       | state.Decided(state.StoppedTicket(_))
       | state.Decided(state.Ignored)
+      | state.Decided(state.Answered)
       | state.Decided(state.Shed)
       | state.Decided(state.WouldAccept)
       | state.Decided(state.Held(_))
@@ -5584,6 +5598,10 @@ fn refusal_text(refusal: Refusal) -> String {
     event.AcceptRefused(..) -> "the gate refuses to accept that message"
     event.NotAPersonsMessage(trigger:) ->
       "message " <> trigger.value <> " is not a person's explicit message"
+    event.NotTheOwnersPost(trigger:) ->
+      "message "
+      <> trigger.value
+      <> " is not a post of the owner's, and only the owner is answered; route it"
     event.InferredOntoExplicit(trigger:, ticket:) ->
       "message "
       <> trigger.value

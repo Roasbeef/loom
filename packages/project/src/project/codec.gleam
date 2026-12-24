@@ -110,6 +110,9 @@ fn to_json(incoming: Event) -> Json {
         #("trigger", json.string(trigger.value)),
         ..judgement_field(judgement)
       ])
+    event.RoutedAnswer(trigger) ->
+      tagged("routed_answer", [#("trigger", json.string(trigger.value))])
+    event.OwnerPostsApart -> tagged("owner_posts_apart", [])
     event.AgentChosen(trigger, agent) ->
       tagged("agent_chosen", [
         #("trigger", json.string(trigger.value)),
@@ -280,6 +283,11 @@ fn event_decoder() -> Decoder(Event) {
       )
       decode.success(event.RoutedIgnore(trigger, judgement))
     }
+    "routed_answer" -> {
+      use trigger <- decode.field("trigger", trigger_id())
+      decode.success(event.RoutedAnswer(trigger))
+    }
+    "owner_posts_apart" -> decode.success(event.OwnerPostsApart)
     "agent_chosen" -> {
       use trigger <- decode.field("trigger", trigger_id())
       use agent <- decode.field("agent", decode.string)

@@ -90,6 +90,10 @@ pub type Decision {
   /// The router ignored it.
   Ignored
 
+  /// The router answered it, and it asked for no work. Only an owner's post is
+  /// ever answered.
+  Answered
+
   /// Overload shed it. Only inferred triggers are ever shed.
   Shed
 
@@ -306,6 +310,16 @@ pub type RouterPhase {
   RouterBusy
 }
 
+/// How a batch for the router is made up.
+pub type Offering {
+  /// Everything together, explicit candidates first. Ledgers from before the
+  /// owner's posts were set apart replay under this.
+  OffersTogether
+
+  /// The owner's posts in a batch of their own, ahead of the rest.
+  OwnerPostsFirst
+}
+
 /// A verdict as the state remembers it.
 pub type Verdict {
   Verdict(
@@ -344,6 +358,8 @@ pub type State {
     offers: Dict(TriggerId, Int),
     /// Whether a batch is out.
     router: RouterPhase,
+    /// How the next batch is made up.
+    offering: Offering,
     /// The mode of each source and rule pair; absent means `Off`.
     modes: Dict(#(SourceId, RuleId), Mode),
     /// The latest verdict of each pair.
@@ -393,6 +409,7 @@ pub fn start(config: Config) -> State {
     offered: [],
     offers: dict.new(),
     router: RouterIdle,
+    offering: OffersTogether,
     modes: dict.new(),
     verdicts: dict.new(),
     prompt_revision: "",

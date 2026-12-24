@@ -186,3 +186,25 @@ pub fn a_stopped_ticket_is_retired_with_the_rest_and_never_resumes_test() {
   assert dict.size(kept.tickets) == 0
   assert list.length(retired) == 1
 }
+
+// A document from before the owner's posts were set apart has no such field, and
+// the events after it replay under the old batches.
+pub fn a_document_without_the_offering_reads_as_the_old_batches_test() {
+  let text = snapshot.encode(rich())
+  let older = string.replace(text, "\"offering\":\"together\",", "")
+  assert older != text
+  assert snapshot.decode(world.config(), older) == Ok(rich())
+}
+
+pub fn an_answered_post_is_retired_as_answered_test() {
+  let answered =
+    run(fresh(), [
+      event.OwnerPostsApart,
+      arrival(owner("c1")),
+      event.RoutedAnswer(model.TriggerId("c1")),
+    ])
+  let #(kept, retired) = snapshot.retire(answered, 2000)
+  assert kept.offering == state.OwnerPostsFirst
+  assert dict.size(kept.triggers) == 0
+  assert list.map(retired, fn(each) { each.decision }) == ["answered"]
+}

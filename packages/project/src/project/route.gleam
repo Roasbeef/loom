@@ -1,5 +1,5 @@
-//// What the router may do with a candidate: accept, attach, resume, stop or
-//// ignore.
+//// What the router may do with a candidate: accept, attach, resume, stop,
+//// answer or ignore.
 ////
 //// The router reads hostile text by design, so this module assumes it can be
 //// turned and bounds what that buys. A router can only route a trigger it was
@@ -276,5 +276,24 @@ pub fn ignore(current: State, trigger: TriggerId) -> Step {
     Offered -> Ok(#(settle(current, trigger, state.Ignored), []))
     Decided(_) -> Error(event.NotOffered(trigger))
     state.Awaiting -> Error(event.NotOffered(trigger))
+  }
+}
+
+/// The router answered a post of the owner's. The post is settled, no ticket
+/// opens and no worker starts. The owner can requeue it when work was wanted.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> Error(NotTheOwnersPost(id)) for a comment, whoever wrote it
+/// ```
+pub fn answer(current: State, trigger: TriggerId) -> Step {
+  use stored <- result.try(state.record(current, trigger))
+
+  // Only an offered candidate can be answered, and only when the owner sent it.
+  case stored.fate, model.from_owner(stored.trigger) {
+    Offered, True -> Ok(#(settle(current, trigger, state.Answered), []))
+    Offered, False -> Error(event.NotTheOwnersPost(trigger))
+    Decided(_), _ | state.Awaiting, _ -> Error(event.NotOffered(trigger))
   }
 }
