@@ -185,6 +185,27 @@ pub fn corrupt_directory_authority_is_refused_test() {
   assert result.is_error(directories.decode(unknown))
 }
 
+pub fn stored_directory_is_judged_by_its_slash_bytes_test() {
+  let stored = fn(path) {
+    directories.decode(
+      json.Object([
+        #(
+          "directories",
+          json.Array([
+            json.Object([
+              #("path", json.String(path)),
+              #("access", json.String("read")),
+            ]),
+          ]),
+        ),
+      ]),
+    )
+  }
+  assert result.is_ok(stored("/work/\u{301}x"))
+  assert result.is_error(stored("/work/../\u{301}x"))
+  assert result.is_error(stored("/work//\u{301}x"))
+}
+
 pub fn stored_directory_cannot_be_retargeted_through_a_symlink_test() {
   let assert Ok(here) = simplifile.current_directory()
     as "the test directory must be known"

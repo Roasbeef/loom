@@ -87,6 +87,7 @@
 import broker/policy
 import core/json.{type JsonValue}
 import core/message.{ToolResultImage}
+import core/path_segments
 import gleam/bit_array
 import gleam/bool
 import gleam/int
@@ -694,7 +695,7 @@ fn walk(filesystem: FileSystem, path: String) -> Result(String, String) {
   walk_loop(
     filesystem,
     stack: [],
-    remaining: string.split(path, on: "/"),
+    remaining: path_segments.split(path),
     missing: False,
     budget: max_link_follows,
   )
@@ -797,7 +798,7 @@ fn walk_link_target(
   case budget < 1 {
     True -> Error("too many symlinks (loop?)")
     False -> {
-      let target_segments = string.split(target, on: "/")
+      let target_segments = path_segments.split(target)
 
       // Absolute symlink targets reset the accumulated stack to the root.
       let #(stack, remaining) = case target {
@@ -857,7 +858,7 @@ fn check_under(
 /// under-workspace check rejects the escape).
 fn normalize(path: String) -> String {
   let segments =
-    string.split(path, on: "/")
+    path_segments.split(path)
     |> list.fold([], fn(stack, segment) {
       case segment {
         "" | "." -> stack
@@ -2109,7 +2110,7 @@ fn written_anchor_text(content: String, size: Int) -> String {
 // The directory part of an absolute path ("/" for top-level entries).
 /// Returns the directory containing path, or root if top-level.
 fn parent_directory(path: String) -> String {
-  case string.split(path, on: "/") |> list.reverse {
+  case path_segments.split(path) |> list.reverse {
     [_name, ..rest] ->
       case list.reverse(rest) |> string.join(with: "/") {
         "" -> "/"

@@ -96,6 +96,12 @@ pub fn a_root_must_be_one_absolute_unambiguous_path_test() {
     distribution <> "[workspaces.loom]\nroot = \"/srv/../etc\"\n",
     "workspaces.loom.root must not contain a .. segment",
   )
+
+  // The mark after the slash must not hide the segment before it.
+  refused(
+    distribution <> "[workspaces.loom]\nroot = \"/srv/../\u{301}etc\"\n",
+    "workspaces.loom.root must not contain a .. segment",
+  )
 }
 
 pub fn names_keys_and_types_are_checked_with_the_full_key_test() {

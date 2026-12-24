@@ -188,6 +188,7 @@ import client/untrusted_config
 import client/workspaces
 import codemode/vet/policy as vet_policy
 import core/clock.{type Clock}
+import core/path_segments
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/float
@@ -2881,7 +2882,7 @@ fn mirror_path(path: String) -> Result(String, String) {
   }
 
   let dotted =
-    list.any(string.split(trimmed, "/"), fn(segment) {
+    list.any(path_segments.split(trimmed), fn(segment) {
       segment == ".." || segment == "."
     })
 
