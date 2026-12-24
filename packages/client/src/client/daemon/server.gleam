@@ -3585,6 +3585,7 @@ fn control(
             | protocol.AddProjectSession(..)
             | protocol.RemoveProjectSession(..)
             | protocol.ProjectBoard(..)
+            | protocol.ProjectConversation(..)
             | protocol.PostToProject(..)
             | protocol.StopTicket(..)
             | protocol.ProjectTicket(..)
@@ -4096,6 +4097,7 @@ fn control_use(command: protocol.Command) {
     | protocol.ListProjects(..)
     | protocol.GetProject(..)
     | protocol.ProjectBoard(..)
+    | protocol.ProjectConversation(..)
     | protocol.ProjectTicket(..)
     | protocol.ProjectSettings(..)
     | protocol.ProposeProject(..)
@@ -4532,6 +4534,10 @@ fn dispatch(
       project_command(config, principal, fn(control) {
         project_board(control, project, page)
       })
+    protocol.ProjectConversation(project, before) ->
+      project_command(config, principal, fn(control) {
+        project_conversation(control, project, before)
+      })
     protocol.PostToProject(project, request, text) ->
       project_command(config, principal, fn(control) {
         project_post(control, project, request, text)
@@ -4676,6 +4682,24 @@ fn project_board(
     project_host.board(handle, page) |> result.replace_error("unavailable"),
   )
   #("projects.board", ui_projects.board_body(project, shown))
+}
+
+/// `projects.conversation`: a page of what the owner and the router said. It
+/// answers as the board does for an unknown project and a silent actor.
+fn project_conversation(
+  control: project_start.Control,
+  project: String,
+  before: Option(Int),
+) -> Result(#(String, JsonValue), String) {
+  use handle <- result.try(
+    project_book.get(control.book, project)
+    |> result.replace_error("not_found"),
+  )
+  use shown <- result.map(
+    project_host.conversation(handle, before)
+    |> result.replace_error("unavailable"),
+  )
+  #("projects.conversation", ui_projects.conversation_body(project, shown))
 }
 
 /// `projects.post`: the owner's text as an explicit trigger. The request id is
@@ -6273,6 +6297,7 @@ fn dispatch_class(
     | protocol.AddProjectSession(..)
     | protocol.RemoveProjectSession(..)
     | protocol.ProjectBoard(..)
+    | protocol.ProjectConversation(..)
     | protocol.PostToProject(..)
     | protocol.StopTicket(..)
     | protocol.ProjectTicket(..)

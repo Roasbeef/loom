@@ -1,0 +1,210 @@
+//// Pages of a project's conversation: what an entry says of a post, which
+//// changes of a ticket are entries, and that the pages of a long one hold every
+//// entry once and fit a reply frame.
+
+import client/project_conversation.{type Said, Changed, Replied}
+import core/json.{type JsonValue}
+import gleam/dict
+import gleam/int
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/string
+import project/engine
+import project/event.{type Event}
+import project/model
+import project/state.{type State}
+
+fn config() -> state.Config {
+  state.Config(
+    project: model.ProjectId("p1"),
+    workspace: "/work/repo",
+    max_workers: 2,
+    queue_limit: 100,
+    attention_limit: 5,
+    policy_version: "v1",
+  )
+}
+
+fn arrived(id: String, thread: String, sender: model.Sender) -> Event {
+  event.TriggerArrived(
+    model.Trigger(
+      id: model.TriggerId(id),
+      source: model.SourceId("composer"),
+      thread: model.ThreadId(thread),
+      actor: model.ActorId("someone"),
+      inputs: model.Inputs(sender, model.Addressed, None),
+      generation: 0,
+      at_ms: 5,
+    ),
+    model.ActorId("loom"),
+  )
+}
+
+fn accepted(id: String) -> Event {
+  event.Routed(
+    model.Routing(
+      trigger: model.TriggerId(id),
+      kind: model.Accept(model.title("work on " <> id)),
+      holds: [],
+      related: [],
+      prior_hand_back: None,
+      agent: None,
+    ),
+    None,
+  )
+}
+
+fn ran(events: List(Event)) -> State {
+  let assert Ok(current) = engine.replay(config(), events)
+    as "the engine takes the events"
+  current
+}
+
+// Every page of a conversation, newest page first, by following `next`.
+fn pages(
+  current: State,
+  said: List(Said),
+  lines: dict.Dict(String, Int),
+  text: String,
+  before: Option(Int),
+) -> List(List(JsonValue)) {
+  let page =
+    project_conversation.page(
+      current,
+      said,
+      dict.get(lines, _),
+      fn(_) { text },
+      before,
+    )
+  case page.next {
+    None -> [page.entries]
+    Some(_) -> [page.entries, ..pages(current, said, lines, text, page.next)]
+  }
+}
+
+fn field(entry: JsonValue, key: String) -> JsonValue {
+  let assert json.Object(fields) = entry as "an entry is an object"
+  let assert Ok(found) = list.key_find(fields, key) as "the entry has the field"
+  found
+}
+
+fn seqs(entries: List(JsonValue)) -> List(Int) {
+  list.map(entries, fn(entry) {
+    let assert json.Int(seq) = field(entry, "seq") as "the line is a number"
+    seq
+  })
+}
+
+fn numbers(last: Int) -> List(Int) {
+  int.range(from: last, to: 0, with: [], run: fn(all, n) { [n, ..all] })
+}
+
+pub fn the_pages_hold_every_entry_once_and_fit_a_frame_test() {
+  // A hundred and thirty posts, every third one replied to, at two texts: a
+  // short one, where the count ends a page, and one of a thousand line breaks,
+  // where the bytes do.
+  let ids = list.map(numbers(130), fn(n) { "r-" <> int.to_string(n) })
+  let current = ran(list.map(ids, fn(id) { arrived(id, id, model.Owner) }))
+  let lines =
+    list.index_map(ids, fn(id, index) { #(id, index * 2 + 1) })
+    |> dict.from_list
+  let said =
+    list.index_map(ids, fn(id, index) { #(id, index) })
+    |> list.filter(fn(pair) { pair.1 % 3 == 0 })
+    |> list.map(fn(pair) { Replied(pair.1 * 2 + 2, 5, pair.0, "ok") })
+  let expected =
+    list.append(dict.values(lines), list.map(said, fn(each) { each.seq }))
+    |> list.sort(int.compare)
+
+  list.each(["short", string.repeat("a\n", 1000)], fn(text) {
+    let read = pages(current, said, lines, text, None)
+    assert list.length(read) > 3
+    assert read |> list.reverse |> list.flatten |> seqs == expected
+    list.each(read, fn(entries) {
+      assert list.length(entries) <= project_conversation.page_entries
+      assert string.byte_size(json.to_string(json.Array(entries)))
+        <= project_conversation.page_bytes + 2
+    })
+  })
+}
+
+// The longest post the daemon takes is 32,768 bytes, and a control character
+// encodes to six. It is cut and says so, and the page is still one frame.
+pub fn a_post_too_long_for_a_page_is_cut_and_says_so_test() {
+  let current = ran([arrived("r-1", "r-1", model.Owner)])
+  let lines = dict.from_list([#("r-1", 1)])
+  let read = fn(text) {
+    let assert [[entry]] = pages(current, [], lines, text, None)
+      as "one page holds the post"
+    entry
+  }
+  let whole = string.repeat("a", 32_768)
+  assert field(read(whole), "text") == json.String(whole)
+  assert field(read(whole), "truncated") == json.Bool(False)
+
+  let cut = read(string.repeat("\u{0001}", 32_768))
+  assert field(cut, "truncated") == json.Bool(True)
+  assert string.byte_size(json.to_string(cut))
+    <= project_conversation.page_bytes
+}
+
+// A person's message from elsewhere, and the owner's turn in a worker's own
+// session, are not posts to the project.
+pub fn only_the_owners_posts_to_the_project_are_posts_test() {
+  let current =
+    ran([
+      arrived("r-1", "r-1", model.Owner),
+      arrived("gh-1", "gh-1", model.Person),
+      arrived("h-1", "r-1", model.Owner),
+    ])
+  let lines = dict.from_list([#("r-1", 1), #("gh-1", 2), #("h-1", 3)])
+  assert pages(current, [], lines, "", None) |> list.flatten |> seqs == [1]
+  assert project_conversation.reply(current, 4, 0, "r-1", "yes")
+    == [Replied(4, 0, "r-1", "yes")]
+  assert project_conversation.reply(current, 4, 0, "gh-1", "yes") == []
+}
+
+pub fn a_post_says_what_became_of_it_test() {
+  let start = arrived("r-1", "r-1", model.Owner)
+  let outcome = fn(events) {
+    let assert [[entry]] =
+      pages(ran([start, ..events]), [], dict.from_list([#("r-1", 1)]), "", None)
+      as "one page holds the post"
+    #(field(entry, "outcome"), field(entry, "ticket"))
+  }
+  let id = model.TriggerId("r-1")
+  assert outcome([]) == #(json.String("waiting"), json.Null)
+  assert outcome([event.RoutedAnswer(id)])
+    == #(json.String("answered"), json.Null)
+  assert outcome([event.RoutedIgnore(id, None)])
+    == #(json.String("ignored"), json.Null)
+  assert outcome([accepted("r-1")])
+    == #(json.String("ticket"), json.String("t-r-1"))
+}
+
+// Work that goes on is no entry. A question, an end and nothing else are.
+pub fn a_ticket_is_an_entry_when_it_needs_a_person_or_ends_test() {
+  let ticket = model.TicketId("t-r-1")
+  let working = [
+    arrived("r-1", "r-1", model.Owner),
+    accepted("r-1"),
+    event.SessionBound(ticket, 1, model.SessionId("s1")),
+    event.AssignmentLive(ticket, 1),
+  ]
+  let asked =
+    list.append(working, [
+      event.Reported(ticket, 1, model.Waiting(model.Asking(7)), model.NoHead),
+    ])
+  let ended =
+    list.append(asked, [
+      event.PersonStopped(ticket, model.PrincipalId("owner")),
+    ])
+  let between = fn(before, after) {
+    project_conversation.changes(ran(before), ran(after), 9, 30)
+  }
+  assert between([], working) == []
+  assert between(working, asked) == [Changed(9, 30, "t-r-1", "person/answer")]
+  assert between(asked, asked) == []
+  let assert [Changed(stage: "ended/" <> _, ..)] = between(asked, ended)
+    as "the end is an entry"
+}

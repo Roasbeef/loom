@@ -1967,3 +1967,61 @@ pub fn the_router_may_name_an_agent_of_the_catalogue_test() {
   assert json.to_string(about)
     == "{\"name\":\"repo\",\"description\":\"\",\"agents\":[{\"name\":\"small\",\"use_for\":\"small fixes\"}]}"
 }
+
+fn conversation_json(handle: project_host.Handle) -> String {
+  let assert Ok(shown) = project_host.conversation(handle, None)
+    as "the conversation reads"
+  json.to_string(json.Array(shown.page.entries))
+}
+
+// The conversation is the owner's posts, what the router replied and what became
+// of the tickets, each at its ledger line. It reads the same after a restart,
+// after the ledger is compacted, and after a restart from the snapshot.
+pub fn a_conversation_survives_a_restart_and_a_compaction_test() {
+  let rig = rig("conversation")
+  let handle = start(rig)
+  let assert Ok(_) = project_host.post(handle, "q", "what is left?")
+  let assert Ok(Nil) =
+    project_host.queue_reply(handle, answer("q", "Nothing is left."))
+  let assert Ok(_) = project_host.post(handle, "w", "fix it")
+  let assert Ok(Nil) =
+    project_host.queue_reply(
+      handle,
+      tools.Reply(model.TriggerId("w"), tools.Acknowledge, "On it."),
+    )
+  let assert Ok([tools.Applied]) = project_host.route(handle, [accept("w")])
+  let assert Ok(Nil) =
+    project_host.report(
+      handle,
+      "session-" <> first_key("t-w"),
+      tools.WorkerReport(tools.Waiting, Some("which one?")),
+    )
+
+  let assert Ok(shown) = project_host.conversation(handle, None)
+    as "the conversation reads"
+  assert shown.page.next == None
+  let said =
+    list.map(shown.page.entries, fn(entry) {
+      let assert json.Object(fields) = entry as "an entry is an object"
+      list.filter(fields, fn(each) { each.0 != "seq" && each.0 != "at_ms" })
+      |> json.Object
+      |> json.to_string
+    })
+  assert said
+    == [
+      "{\"kind\":\"post\",\"trigger\":\"q\",\"outcome\":\"answered\",\"ticket\":null,\"text\":\"what is left?\",\"truncated\":false}",
+      "{\"kind\":\"answer\",\"trigger\":\"q\",\"text\":\"Nothing is left.\",\"truncated\":false}",
+      "{\"kind\":\"post\",\"trigger\":\"w\",\"outcome\":\"ticket\",\"ticket\":\"t-w\",\"text\":\"fix it\",\"truncated\":false}",
+      "{\"kind\":\"answer\",\"trigger\":\"w\",\"text\":\"On it.\",\"truncated\":false}",
+      "{\"kind\":\"ticket\",\"ticket\":\"t-w\",\"title\":\"work on w\",\"change\":\"needs_person\",\"stage\":\"person/answer\"}",
+    ]
+  let before = conversation_json(handle)
+
+  stop(handle)
+  let again = start(rig)
+  assert conversation_json(again) == before
+  let assert Ok(_) = project_host.compact(again) as "the ledger compacts"
+  assert conversation_json(again) == before
+  stop(again)
+  assert conversation_json(start(rig)) == before
+}

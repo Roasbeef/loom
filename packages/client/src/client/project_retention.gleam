@@ -37,6 +37,7 @@
 //// first to go, so even a project that never stops receiving comments does
 //// not grow without bound.
 
+import client/project_conversation.{type Said}
 import client/project_records.{type Record}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
@@ -138,6 +139,10 @@ pub type Document {
     arrivals: List(#(String, Int)),
     /// What became of the triggers dropped so far.
     gone: List(Gone),
+    /// The replies to the owner and the changes of tickets that the project's
+    /// conversation shows, newest first. A document from before it reads as
+    /// having none.
+    said: List(Said),
   )
 }
 
@@ -222,7 +227,10 @@ fn stays(record: Record, kept: State) -> Bool {
     project_records.Recovered(ticket:, ..) -> ticket_stays(ticket, kept)
     project_records.CheckRecorded(ticket:, ..) -> ticket_stays(ticket, kept)
     project_records.TreeKept(ticket:, ..) -> ticket_stays(ticket, kept)
-    project_records.ReplyQueued(..) -> True
+
+    // An answer to the owner is in the conversation and nowhere else.
+    project_records.ReplyQueued(purpose:, ..) ->
+      purpose != project_records.answer_purpose
     project_records.SourceNote(..) -> True
     project_records.TemplateBuilt(..) -> True
     project_records.TemplateFailed(..) -> True
@@ -377,7 +385,7 @@ fn keep_newest(entries: List(Gone), count: Int) -> List(Gone) {
 /// ## Examples
 ///
 /// ```gleam
-/// let document = project_retention.Document(Original, "{}", [], [], [])
+/// let document = project_retention.Document(Original, "{}", [], [], [], [])
 /// assert project_retention.decode(project_retention.encode(document)) == Ok(document)
 /// ```
 pub fn encode(document: Document) -> String {
@@ -395,6 +403,7 @@ pub fn encode(document: Document) -> String {
       }),
     ),
     #("gone", json.array(document.gone, gone_json)),
+    #("said", json.array(document.said, project_conversation.encode)),
   ])
   |> json.to_string
 }
@@ -432,27 +441,33 @@ pub fn decode(text: String) -> Result(Document, String) {
   |> result.replace_error("the snapshot is not a project snapshot")
 }
 
-/// The document's decoder. Every field is required, and only versions 1 to 3 are
-/// read.
+/// The document's decoder. Every field but `said` is required, and only versions
+/// 1 to 3 are read.
 fn document_decoder() -> decode.Decoder(Document) {
   use version <- decode.field("v", decode.int)
   use state <- decode.field("state", decode.string)
   use records <- decode.field("records", decode.list(decode.string))
   use arrivals <- decode.field("arrivals", decode.list(arrival_decoder()))
   use gone <- decode.field("gone", decode.list(gone_decoder()))
+  use said <- decode.optional_field(
+    "said",
+    [],
+    decode.list(project_conversation.decoder()),
+  )
+
+  let read = fn(layout) {
+    decode.success(Document(layout, state:, records:, arrivals:, gone:, said:))
+  }
 
   // A document of a version this build does not know fails the decode, so a
   // downgrade cannot misread a newer layout.
-  let read = fn(layout) {
-    decode.success(Document(layout, state:, records:, arrivals:, gone:))
-  }
   case version {
     1 -> read(Original)
     2 -> read(WithAgents)
     3 -> read(WithOwnerPostsApart)
     _ ->
       decode.failure(
-        Document(Original, "", [], [], []),
+        Document(Original, "", [], [], [], []),
         "a version 1 to 3 snapshot",
       )
   }

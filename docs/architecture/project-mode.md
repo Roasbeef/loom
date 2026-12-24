@@ -245,6 +245,8 @@ The other paths that put thread text in front of a worker were checked and hold 
 5. **End the turn.** A router run that ends after the batch was delivered posts `RouterRunEnded`, and `tick` also ends a turn past `router_turn_ms` (120 s). `queue.turn_ended` returns undecided candidates to the queue, and a candidate offered `max_offers` (3) times settles `Unrouted` for a person.
 6. **Schedule.** `work.open` builds the immutable `Mandate`, and `schedule.run` gives a worker slot, with one reserved slot that only a person's demand can take. `start_worker` tells the book the Mandate, cuts or adopts the clone, reserves, binds and calls `manager.create_scoped`. `project_jail.jail_for` then derives the worker's base policy, approval seam and tool ceiling while its session is built.
 
+`projects.conversation` reads all of this back for the owner (`client/project_conversation`). A post comes from the engine's trigger, its text and its arrival line. The router's replies to the owner, and each time a ticket comes to need a person or ends, are in `Host.said`, which `moved` and `keep_line` extend for every line that is committed or replayed. `project_conversation.changes` finds the ticket entries by comparing the tickets before and after an event, so no line records them. A compaction deletes the lines, so the snapshot document carries `said`.
+
 An inferred Mandate gets `NetworkOff`, since the broker refuses every allowlist, and approvals are refused with `escalate.none` unless its rule grants them. No worker holds a credential at either strength, and `set_config` takes no key that names a network, an approval route or a sandbox.
 
 ## Done means verified

@@ -870,7 +870,8 @@ pub fn member_authority_is_checked_again_on_each_control_request_test() {
       [
         "projects.settings", "projects.set_settings", "projects.propose",
         "projects.list", "projects.get", "projects.update", "projects.archive",
-        "projects.restore", "projects.add_session", "projects.remove_session",
+        "projects.conversation", "projects.restore", "projects.add_session",
+        "projects.remove_session",
       ],
       fn(command) {
         let denied =

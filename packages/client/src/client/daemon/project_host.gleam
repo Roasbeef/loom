@@ -60,6 +60,7 @@ import client/jev as transport
 import client/jev_meter
 import client/notes
 import client/peer_mail
+import client/project_conversation
 import client/project_github
 import client/project_jev_judge
 import client/project_judge
@@ -497,6 +498,16 @@ pub type Board {
   )
 }
 
+/// A page of what the owner and the router said (protocol-change/139).
+pub type Conversation {
+  Conversation(
+    /// The ledger's newest sequence number, as on the board.
+    revision: Int,
+    /// The entries and where the page above starts.
+    page: project_conversation.Page,
+  )
+}
+
 /// The requests the actor serves.
 pub opaque type Message {
   Post(request: String, text: String, reply: Subject(Result(Posted, String)))
@@ -517,6 +528,7 @@ pub opaque type Message {
     reply: Subject(Result(Nil, tools.Refusal)),
   )
   ReadBoard(page: Int, reply: Subject(Board))
+  ReadConversation(before: Option(Int), reply: Subject(Conversation))
   ReadCounts(reply: Subject(List(#(String, Int))))
   ReadLive(reply: Subject(List(String)))
   CountNeeding(reply: Subject(Int))
@@ -648,6 +660,7 @@ type Host {
     replying: Dict(String, Int),
     arrivals: Dict(String, Int),
     gone: List(project_retention.Gone),
+    said: List(project_conversation.Said),
     compacted_ms: Int,
     compacted_seq: Int,
     /// The live verdict run of each rule that has had one since the actor
@@ -919,6 +932,21 @@ pub fn hand_back(
 /// ```
 pub fn board(handle: Handle, page: Int) -> Result(Board, String) {
   ask(handle, ReadBoard(page, _))
+}
+
+/// Reads a page of the project's conversation: the newest entries before the
+/// ledger line `before`, or the newest of all.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.conversation(handle, None)
+/// ```
+pub fn conversation(
+  handle: Handle,
+  before: Option(Int),
+) -> Result(Conversation, String) {
+  ask(handle, ReadConversation(before, _))
 }
 
 /// The number of tickets at each stage, in stage order.
@@ -1207,6 +1235,7 @@ fn rebuilt(
       replying: dict.new(),
       arrivals: dict.new(),
       gone: [],
+      said: [],
       compacted_ms: 0,
       compacted_seq: 0,
       runs: dict.new(),
@@ -1359,17 +1388,12 @@ fn replay_line(
   case project_records.decode_line(stored.event_json) {
     Error(reason) ->
       Error("ledger line " <> int.to_string(stored.seq) <> ": " <> reason)
-    Ok(HostLine(record)) -> Ok(keep_record(host, record))
+    Ok(HostLine(record)) ->
+      Ok(keep_line(host, record, stored.seq, stored.at_ms))
     Ok(EngineLine(incoming)) ->
       case engine.apply(host.engine, incoming) {
         Ok(#(next, _)) ->
-          Ok(
-            Host(
-              ..host,
-              engine: next,
-              arrivals: note_arrival(host.arrivals, incoming, stored.seq),
-            ),
-          )
+          Ok(moved(host, next, incoming, stored.seq, stored.at_ms))
         Error(refusal) ->
           Error(
             "ledger line "
@@ -1420,6 +1444,10 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       let #(next, answer) = hand_back_now(host, session, handback)
       process.send(reply, answer)
       actor.continue(next)
+    }
+    ReadConversation(before, reply) -> {
+      process.send(reply, conversation_page(host, before))
+      actor.continue(host)
     }
     ReadBoard(page, reply) -> {
       process.send(reply, board_page(host, page))
@@ -1683,12 +1711,13 @@ type NotCommitted {
 /// the append succeeded. A write that fails leaves the old state, so memory
 /// never runs ahead of the ledger.
 fn commit(host: Host, incoming: Event) -> Result(Host, NotCommitted) {
-  use #(next, drafts) <- result.try(judged(host, incoming, 1))
+  let now = host.ports.now_ms()
+  use #(next, drafts) <- result.try(judged(host, incoming, 1, now))
   use seq <- result.map(
     project_ledger.append_with_effects(
       host.ledger,
       project_records.encode_event(incoming),
-      host.ports.now_ms(),
+      now,
       drafts,
     )
     |> result.map_error(fn(error) { WriteFailed(string.inspect(error)) }),
@@ -1696,24 +1725,43 @@ fn commit(host: Host, incoming: Event) -> Result(Host, NotCommitted) {
   Host(..next, last_seq: seq)
 }
 
-/// The host after an event that will be the ledger's `ahead`th next line, with
-/// the outbox rows of its effects, or the engine's refusal. Nothing is written.
+/// The host after an event that will be the ledger's `ahead`th next line, written
+/// at `now`, with the outbox rows of its effects, or the engine's refusal.
+/// Nothing is written.
 fn judged(
   host: Host,
   incoming: Event,
   ahead: Int,
+  now: Int,
 ) -> Result(#(Host, List(project_ledger.EffectDraft)), NotCommitted) {
   use #(next, effects) <- result.map(
     engine.apply(host.engine, incoming) |> result.map_error(Refused),
   )
   let seq = host.last_seq + ahead
   #(
-    Host(
-      ..host,
-      engine: next,
-      arrivals: note_arrival(host.arrivals, incoming, seq),
+    moved(host, next, incoming, seq, now),
+    project_records.drafts(seq, now, effects),
+  )
+}
+
+/// The host at the state an event led to, with what the event adds to the
+/// host's own tables. Committing an event and replaying it both come through
+/// here, so the tables after a restart match the tables before it.
+fn moved(
+  host: Host,
+  next: State,
+  incoming: Event,
+  seq: Int,
+  at_ms: Int,
+) -> Host {
+  Host(
+    ..host,
+    engine: next,
+    arrivals: note_arrival(host.arrivals, incoming, seq),
+    said: list.append(
+      project_conversation.changes(host.engine, next, seq, at_ms),
+      host.said,
     ),
-    project_records.drafts(seq, host.ports.now_ms(), effects),
   )
 }
 
@@ -1724,15 +1772,10 @@ fn write_pair(
   next: Host,
   first: String,
   second: String,
+  now: Int,
   drafts: List(project_ledger.EffectDraft),
 ) -> Result(Host, NotCommitted) {
-  project_ledger.append_all(
-    host.ledger,
-    first,
-    [second],
-    host.ports.now_ms(),
-    drafts,
-  )
+  project_ledger.append_all(host.ledger, first, [second], now, drafts)
   |> result.map(fn(seq) { Host(..next, last_seq: seq) })
   |> result.map_error(fn(error) { WriteFailed(string.inspect(error)) })
 }
@@ -1775,6 +1818,26 @@ fn record(host: Host, written: Record) -> Result(Host, String) {
   Host(..keep_record(host, written), last_seq: seq)
 }
 
+/// Keeps a record with the ledger line it is at. Only the router's replies need
+/// the line, for the conversation. The records a snapshot carries have lost
+/// theirs, and the snapshot holds the conversation's replies itself.
+fn keep_line(host: Host, written: Record, seq: Int, at_ms: Int) -> Host {
+  let kept = keep_record(host, written)
+
+  // Every other record means the same wherever it is.
+  case written {
+    project_records.ReplyQueued(subject:, body:, ..) ->
+      Host(
+        ..kept,
+        said: list.append(
+          project_conversation.reply(host.engine, seq, at_ms, subject, body),
+          host.said,
+        ),
+      )
+    _ -> kept
+  }
+}
+
 /// Folds one host record into the in-memory tables. Writing a record and
 /// replaying it both come through here, so the tables after a restart match
 /// the tables before it.
@@ -1790,8 +1853,14 @@ fn keep_record(host: Host, written: Record) -> Host {
         ..host,
         questions: dict.insert(host.questions, #(ticket, question), body),
       )
+
+    // The board lists the replies that are drafts, and an answer is not one.
     project_records.ReplyQueued(subject:, purpose:, body:) ->
-      Host(..host, replies: [#(subject, purpose, body), ..host.replies])
+      case purpose == project_records.answer_purpose {
+        True -> host
+        False ->
+          Host(..host, replies: [#(subject, purpose, body), ..host.replies])
+      }
     project_records.HandedBack(..) -> host
     project_records.CheckRecorded(
       ticket:,
@@ -2294,12 +2363,14 @@ fn answer_owner(
     )
   let settles = event.RoutedAnswer(queued.subject)
   let outcome = {
-    use #(next, drafts) <- result.try(judged(host, settles, 2))
+    let now = host.ports.now_ms()
+    use #(next, drafts) <- result.try(judged(host, settles, 2, now))
     write_pair(
       host,
-      keep_record(next, written),
+      keep_line(next, written, host.last_seq + 1, now),
       project_records.encode_record(written),
       project_records.encode_event(settles),
+      now,
       drafts,
     )
   }
@@ -2374,17 +2445,22 @@ fn write_reply(
       )
   }
 
-  // The record and its row are written together, and the in-memory table
-  // changes only when the write did.
+  let now = host.ports.now_ms()
+
+  // The record and its row are written together, and the in-memory tables
+  // change only when the write did.
   case
     project_ledger.append_with_effects(
       host.ledger,
       project_records.encode_record(written),
-      host.ports.now_ms(),
+      now,
       [draft],
     )
   {
-    Ok(seq) -> #(Host(..keep_record(host, written), last_seq: seq), Ok(Nil))
+    Ok(seq) -> #(
+      Host(..keep_line(host, written, seq, now), last_seq: seq),
+      Ok(Nil),
+    )
     Error(error) -> #(host, Error(tools.Unavailable(string.inspect(error))))
   }
 }
@@ -5041,7 +5117,7 @@ fn board_page(host: Host, page: Int) -> Board {
     total: list.length(all),
     tickets: list.map(window, fn(ticket) { ticket_json(host, ticket) }),
     replies: case page {
-      0 -> list.map(queued_replies(host), reply_json)
+      0 -> list.map(list.reverse(host.replies), reply_json)
       _ -> []
     },
     unrouted: case page {
@@ -5065,6 +5141,24 @@ fn board_page(host: Host, page: Int) -> Board {
       0 -> jev_use_json(host)
       _ -> json.Null
     },
+  )
+}
+
+/// One page of the conversation, stamped with the revision it was read at.
+fn conversation_page(host: Host, before: Option(Int)) -> Conversation {
+  Conversation(
+    revision: host.last_seq,
+    page: project_conversation.page(
+      host.engine,
+      host.said,
+      dict.get(host.arrivals, _),
+      fn(trigger) {
+        dict.get(host.texts, trigger)
+        |> result.map(fn(found) { found.body })
+        |> result.unwrap("")
+      },
+      before,
+    ),
   )
 }
 
@@ -5315,15 +5409,6 @@ fn stage_counts(host: Host) -> List(#(String, Int)) {
   })
   |> dict.to_list
   |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
-}
-
-/// The replies the board shows, oldest first. An answer is not one of them: it
-/// is not a draft, and the owner reads it in the conversation.
-fn queued_replies(host: Host) -> List(#(String, String, String)) {
-  list.filter(host.replies, fn(entry) {
-    entry.1 != project_records.answer_purpose
-  })
-  |> list.reverse
 }
 
 /// The board's form of one queued reply.
@@ -7546,6 +7631,7 @@ fn compacted(
         marked.last_seq,
         marked.gone,
       ),
+      said: project_conversation.kept(marked.said, kept),
     )
   use Nil <- result.try(
     project_ledger.compact_before(
@@ -7675,6 +7761,7 @@ fn from_document(
       kept_trees: dict.new(),
       arrivals: dict.from_list(document.arrivals),
       gone: document.gone,
+      said: document.said,
     )
   list.fold(document.records, emptied, fn(acc, line) {
     case project_records.decode_line(line) {

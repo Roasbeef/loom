@@ -11752,6 +11752,12 @@ ordinary top-level worker session per ticket assignment
   (protocol-change/138) is an ordinary session the owner put in a project: it has no
   seat, it may move and be archived, and it is listed with `project` and never with
   `standing`, which clients read as "not a conversation to pick".
+- `client/project_conversation` is `projects.conversation` (protocol-change/139): the
+  owner's posts, the router's replies to them and the changes of tickets, in ledger
+  order. A line's entries are added in `project_host.moved` (engine events) and
+  `keep_line` (records), which live commits and replay share, and `Host.said` goes in
+  the snapshot document because a compaction deletes the lines. An answer
+  (`project_records.answer_purpose`) is kept there and never among the board's drafts.
 - `client/daemon/project_places` answers `projects.list`, `get`, `update`, `archive`,
   `restore`, `add_session` and `remove_session` over a `Reach` of closures, so
   `project_places_test` runs it with a real catalogue and no daemon. An archive ends

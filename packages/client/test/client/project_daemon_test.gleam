@@ -580,6 +580,34 @@ pub fn a_project_is_described_joined_archived_and_restored_test() {
     ])
     == "bad_request"
 
+  // The owner asks what the project is. The router reads its record, answers,
+  // and starts no work, and the owner reads both in the conversation.
+  let _ = post(daemon, project, "q", "what is this project?")
+  let outcome =
+    poll.until(within: 60_000, every: 250, attempt: fn() {
+      case field(command(daemon, "projects.conversation", [id]), "entries") {
+        json.Array([_, _] as entries) -> poll.Done(entries)
+        _ -> poll.Retry
+      }
+    })
+  let assert poll.Answered([asked, answered]) = outcome
+    as "the question is answered"
+  assert text_of(asked, "kind") == "post"
+  assert text_of(asked, "outcome") == "answered"
+  assert text_of(answered, "kind") == "answer"
+  assert text_of(answered, "trigger") == "q"
+  assert text_of(answered, "text") == "It is the harness."
+  let page = command(daemon, "projects.conversation", [id])
+  assert field(page, "project") == json.String(project)
+  assert field(page, "next") == json.Null
+  assert tickets_of(daemon, project) == []
+  let above =
+    command(daemon, "projects.conversation", [
+      id,
+      #("before", field(answered, "seq")),
+    ])
+  assert field(above, "entries") == json.Array([asked])
+
   // A ticket is being worked, waiting on a person. The list counts it by the
   // engine's rule, and the project cannot be archived under it.
   let _ = post(daemon, project, "a", "fix a")
@@ -619,6 +647,7 @@ pub fn a_project_is_described_joined_archived_and_restored_test() {
   assert field(retired, "id") == json.String(project)
   assert field(retired, "counts") == json.Object([])
   assert refused(daemon, "projects.board", [id]) == "not_found"
+  assert refused(daemon, "projects.conversation", [id]) == "not_found"
   assert text_of(post(daemon, project, "late", "fix b"), "code") == "not_found"
   assert refused(daemon, "projects.add_session", pair) == "not_found"
   assert is_resident(session_status(daemon, joined))
@@ -1270,7 +1299,27 @@ fn route_turn(request: Request) -> String {
   // the engine kept it offered, the board stayed at one ticket, and the test
   // waited out its deadline. A message that shows a candidate is routed
   // whether or not it also carries a result.
+  let asked = string.contains(request.last_text, "what is this project?")
+  let reads = string.contains(request.last_raw, "the harness")
   case items, request.last_was_result {
+    // A question is answered from the project's own record, which the script
+    // reads first and then quotes.
+    [], False if asked ->
+      tool_turn(
+        "about-" <> string.inspect(request.results),
+        "project_read",
+        json.Object([#("resource", json.String("project"))]),
+      )
+    [], True if reads ->
+      tool_turn(
+        "answer-" <> string.inspect(request.results),
+        "reply",
+        json.Object([
+          #("subject", json.String("q")),
+          #("purpose", json.String("answer")),
+          #("text", json.String("It is the harness.")),
+        ]),
+      )
     [], True -> text_turn("routed.")
     _, _ ->
       tool_turn(
