@@ -1,0 +1,6 @@
+name = "loom_formal"
+defaultTargets = ["LoomFormal"]
+
+[[lean_lib]]
+name = "LoomFormal"
+roots = ["GleamPrelude", "Queue", "Stdlib", "QueueProofs"]
