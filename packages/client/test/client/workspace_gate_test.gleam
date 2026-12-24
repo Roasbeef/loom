@@ -155,8 +155,7 @@ pub fn a_concurrent_write_cannot_land_inside_a_capture_test() {
     })
   let assert Ok(#(before, after)) = seen
   assert before == after
-  assert before != "0"
-    as "writers were running when the capture asked"
+  assert before != "0" as "writers were running when the capture asked"
 }
 
 // A call in flight that outlasts the drain refuses the capture and does not
