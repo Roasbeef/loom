@@ -13,7 +13,6 @@ import client/workspace_gate.{type Gate}
 import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/list
-import gleam/string
 import host/bootstrap
 import simplifile
 import weft/poll
@@ -136,10 +135,12 @@ pub fn a_concurrent_write_cannot_land_inside_a_capture_test() {
 
   // The capture asks once a write has landed, so writers are running when it
   // does. A fixed pause was the guess here, and a loaded machine could ask
-  // before any writer had been scheduled.
+  // before any writer had been scheduled. The question is whether the text
+  // moved, not whether it grew: the writers share the gate, so one can read the
+  // file while another has truncated it and put back a single character.
   let assert poll.Answered(Nil) =
     poll.until(within: 5000, every: 1, attempt: fn() {
-      case string.length(read()) > 1 {
+      case read() != "0" {
         True -> poll.Done(Nil)
         False -> poll.Retry
       }
@@ -154,8 +155,7 @@ pub fn a_concurrent_write_cannot_land_inside_a_capture_test() {
     })
   let assert Ok(#(before, after)) = seen
   assert before == after
-  assert string.length(before) > 1
-    as "writers were running when the capture asked"
+  assert before != "0" as "writers were running when the capture asked"
 }
 
 // A call in flight that outlasts the drain refuses the capture and does not

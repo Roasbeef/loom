@@ -17,7 +17,6 @@ import broker/token
 import client/blocksummary
 import client/catalog
 import client/escalate
-import client/vision as client_vision
 import client/wiring
 import core/clock
 import core/entry.{MessageEntry}
@@ -32,6 +31,7 @@ import gleam/erlang/process
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
+import harness/vision
 import machine/codec as machine_codec
 import machine/operation
 import machine/planner
@@ -365,7 +365,7 @@ pub fn later_text_request_keeps_the_older_image_on_vision_test() {
   let context = [image_user(), assistant_answer(), text_user("and in prose?")]
   let request =
     wiring.provider_request(config_with(vision_gateway()), generation(context))
-  assert request.target == client_vision.routed_target(Some(model.ThinkingOff))
+  assert request.target == vision.routed_target(Some(model.ThinkingOff))
   assert request.messages == context
 }
 
@@ -541,7 +541,7 @@ pub fn admission_refuses_a_blind_vision_route_test() {
 // tests ride on.
 pub fn no_route_refusal_names_model_and_route_test() {
   let refusal =
-    client_vision.no_route_refusal(ModelIdentity(
+    vision.no_route_refusal(ModelIdentity(
       provider: "acme",
       model_id: "loom-text",
     ))
@@ -552,7 +552,7 @@ pub fn no_route_refusal_names_model_and_route_test() {
 }
 
 pub fn blind_route_refusal_names_the_blind_entry_test() {
-  let refusal = client_vision.blind_route_refusal(resolved("loom-eyes", 64_000))
+  let refusal = vision.blind_route_refusal(resolved("loom-eyes", 64_000))
   let assert planner.AdmissionUnavailable(error:) = refusal
   assert error.code == "vision_misconfigured"
   assert string.contains(error.message, "loom-eyes")
@@ -678,12 +678,12 @@ pub fn catalogue_refuses_a_non_boolean_vision_test() {
 pub fn a_run_start_injection_does_not_mask_the_image_test() {
   let digest = text_user("Your own notes for strand `main`, newest first.")
   let reminder = text_user("[loom] Your context window is nearly full.")
-  assert client_vision.image_bearing([image_user(), digest, reminder])
+  assert vision.image_bearing([image_user(), digest, reminder])
 }
 
 // A reminder after an answer still carries the earlier image context.
 pub fn a_reminder_does_not_hide_retained_images_test() {
-  assert client_vision.image_bearing([
+  assert vision.image_bearing([
     image_user(),
     assistant_answer(),
     text_user("[loom] Your context window is nearly full."),
@@ -692,7 +692,7 @@ pub fn a_reminder_does_not_hide_retained_images_test() {
 
 // An answer does not discard the image a follow-up may ask about.
 pub fn an_answered_image_remains_available_test() {
-  assert client_vision.image_bearing([
+  assert vision.image_bearing([
     image_user(),
     assistant_answer(),
     text_user("and in prose?"),
@@ -703,7 +703,7 @@ pub fn an_answered_image_remains_available_test() {
 // image with a tool call; the request that carries the result back is
 // the same turn, so it must route to the model that saw the image.
 pub fn a_tool_step_in_an_image_turn_is_still_image_bearing_test() {
-  assert client_vision.image_bearing([
+  assert vision.image_bearing([
     image_user(),
     assistant_tool_call(),
     tool_result(),
@@ -712,14 +712,14 @@ pub fn a_tool_step_in_an_image_turn_is_still_image_bearing_test() {
 
 // Tool continuations and later answers retain the same projected pixels.
 pub fn answers_and_tool_calls_keep_retained_images_available_test() {
-  assert client_vision.image_bearing([
+  assert vision.image_bearing([
     image_user(),
     assistant_tool_call(),
     tool_result(),
     assistant_tool_call(),
     tool_result(),
   ])
-  assert client_vision.image_bearing([
+  assert vision.image_bearing([
     image_user(),
     assistant_tool_call(),
     tool_result(),
@@ -737,13 +737,13 @@ pub fn a_strand_message_does_not_hide_retained_images_test() {
       timestamp: 0,
       origin: Some(message.StrandOrigin("main")),
     )
-  assert client_vision.image_bearing([image_user(), sibling])
-  assert client_vision.image_bearing([sibling, image_user()])
+  assert vision.image_bearing([image_user(), sibling])
+  assert vision.image_bearing([sibling, image_user()])
 }
 
 pub fn text_only_projection_classifies_imageless_test() {
-  assert !client_vision.image_bearing([text_user("hello")])
-  assert !client_vision.image_bearing([])
+  assert !vision.image_bearing([text_user("hello")])
+  assert !vision.image_bearing([])
 }
 
 fn model_catalogue(model_id: String, declaration: String) -> catalog.Catalog {
@@ -829,8 +829,8 @@ pub fn text_prompt_after_failure_retains_historical_images_test() {
   assert list.length(context) == 16
     as "the failed response was removed by the production projection"
   assert request.messages == context
-  assert request.target == client_vision.routed_target(Some(model.ThinkingOff))
-  assert client_vision.image_bearing(context)
+  assert request.target == vision.routed_target(Some(model.ThinkingOff))
+  assert vision.image_bearing(context)
 }
 
 pub fn new_image_prompt_after_failure_stays_on_vision_through_tools_test() {
@@ -844,8 +844,8 @@ pub fn new_image_prompt_after_failure_stays_on_vision_through_tools_test() {
       config_with(vision_gateway()),
       generation(with_tools),
     )
-  assert client_vision.image_bearing(with_tools)
-  assert request.target == client_vision.routed_target(Some(model.ThinkingOff))
+  assert vision.image_bearing(with_tools)
+  assert request.target == vision.routed_target(Some(model.ThinkingOff))
   assert request.messages == with_tools
 }
 
@@ -871,8 +871,7 @@ pub fn default_glm_routes_image_followups_through_vision_test() {
     )
   let spec = effects.GenerationRequest(..spec, configuration:)
   let image_request = wiring.provider_request(config, spec)
-  assert image_request.target
-    == client_vision.routed_target(Some(model.ThinkingOff))
+  assert image_request.target == vision.routed_target(Some(model.ThinkingOff))
   assert image_request.messages == [image_user()]
 
   let context =
@@ -952,7 +951,7 @@ pub fn an_image_then_a_sibling_message_stays_on_vision_through_admission_test() 
   let config = config_on(vision_gateway(), opened)
 
   // Both projected context and the admitted batch retain this image.
-  assert client_vision.image_bearing([image_user(), sibling])
+  assert vision.image_bearing([image_user(), sibling])
 
   // Admission accounts against the vision model all the same.
   let assert planner.Admitted(context_window: 64_000, ..) =
@@ -969,7 +968,7 @@ pub fn an_image_then_a_sibling_message_stays_on_vision_through_admission_test() 
     as "the fixture is a generation"
   let spec = effects.GenerationRequest(..spec, operation: operation_id)
   let request = wiring.provider_request(config, spec)
-  assert request.target == client_vision.routed_target(Some(model.ThinkingOff))
+  assert request.target == vision.routed_target(Some(model.ThinkingOff))
     as "the admitted image still routes the request to the vision chain"
   assert request.messages == [image_user(), sibling]
   assert wiring.request_image_classifier(config)(operation_id, [
@@ -1040,7 +1039,7 @@ pub fn held_image_and_text_batch_routes_admission_and_dispatch_test() {
     as "the fixture is a generation"
   let spec = effects.GenerationRequest(..spec, operation: operation_id)
   let request = wiring.provider_request(config, spec)
-  assert request.target == client_vision.routed_target(Some(model.ThinkingOff))
+  assert request.target == vision.routed_target(Some(model.ThinkingOff))
   assert request.messages == [image_user(), text]
 
   // A run-end continuation retains the image model for this admitted run.
@@ -1138,8 +1137,7 @@ pub fn held_image_and_text_batch_routes_admission_and_dispatch_test() {
         next_prompt,
       ]),
     )
-  assert recovered.target
-    == client_vision.routed_target(Some(model.ThinkingOff))
+  assert recovered.target == vision.routed_target(Some(model.ThinkingOff))
   assert recovered.messages == [image_user(), text, next_prompt]
 }
 
@@ -1252,7 +1250,7 @@ pub fn disk_image_read_routes_to_vision_and_preserves_pixels_test() {
   assert error.code == "image_unsupported"
 
   let request = wiring.provider_request(config, generation(context))
-  assert request.target == client_vision.routed_target(Some(model.ThinkingOff))
+  assert request.target == vision.routed_target(Some(model.ThinkingOff))
   assert request.messages == context
   let wire =
     openai.build_request(
@@ -1307,13 +1305,13 @@ pub fn historical_tool_image_placeholder_preserves_result_metadata_test() {
         None,
       ),
     ])
-  assert client_vision.placeholdered([original]) == [expected]
-  assert client_vision.image_bearing([
+  assert vision.placeholdered([original]) == [expected]
+  assert vision.image_bearing([
     text_user("look"),
     assistant_tool_call(),
     original,
   ])
-  assert client_vision.image_bearing([original, assistant_answer()])
+  assert vision.image_bearing([original, assistant_answer()])
 }
 
 // The gateway protects a whole admitted batch, then releases that protection

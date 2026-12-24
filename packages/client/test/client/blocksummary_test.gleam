@@ -14,7 +14,6 @@ import client/auxiliary
 import client/blocksummary
 import client/blocksummarybook
 import client/catalog
-import client/vision
 import core/accounting
 import core/clock
 import core/entry
@@ -29,6 +28,7 @@ import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
+import harness/vision
 import machine/codec
 import machine/operation
 import machine/strand as machine_strand

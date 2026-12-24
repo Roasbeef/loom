@@ -55,7 +55,7 @@ placement across machines and the holder process.
   `run_registry`.
 - `harness/vision` — the image-bearing classification, the placeholders and
   the two refusals. Every retained projected image participates, including
-  images before an answer or stopped run; `client/vision` delegates here.
+  images before an answer or stopped run.
 - `harness/session_read` — `strand_of` and `strand_identity`, the two durable
   reads routing needs. `client/notes.strand_of` delegates here.
 

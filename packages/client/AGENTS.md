@@ -1103,9 +1103,7 @@ the holder.
   handed over, because a Gleam alias does not re-export constructors and
   `catalog.TextOnly` is the spelling of the `vision` key throughout the parser
   and the tests.
-- **`client/vision` delegates.** The rule moved to `harness/vision`; this
-  module keeps its names so `vision_test` is unchanged. `client/notes.strand_of`
-  delegates to `harness/session_read`.
+- **`client/notes.strand_of` delegates** to `harness/session_read`.
 - **Compaction hooks call `harness/admission.admit` and
   `harness/routing.resolution`** where they called private copies, so admission
   cannot drift between a daemon session and an embedded one.
@@ -4585,7 +4583,7 @@ eight pooled children placed three, three and two) and `catalogue_test` (the key
   because a grant that cannot be attributed to the call in hand must
   widen nothing.
 - `client/wiring.{run_tool, terminates}` — the tool-dispatch boundary and
-- `harness/vision`, exposed through `client/vision`, keeps requests with images
+- `harness/vision` keeps requests with images
   through the `vision` chain when the strand's configured identity is text-only.
   Admission uses the vision head's accounting facts and refuses an unavailable
   or blind route before dispatch. The shared classifier examines this strand's

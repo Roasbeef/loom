@@ -2,8 +2,7 @@
 //// model that cannot read it (issue #358).
 ////
 //// The rule lives in `harness` because it is part of provider routing, which
-//// an embedder needs as much as the daemon does; `client/vision` delegates
-//// here so its callers and tests are untouched.
+//// an embedder needs as much as the daemon does.
 ////
 //// `image_bearing` classifies through `is_image`; `placeholdered` rewrites
 //// through `replace_image`.
