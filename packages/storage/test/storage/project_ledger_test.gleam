@@ -130,6 +130,33 @@ pub fn malformed_input_is_refused_and_writes_nothing_test() {
   assert ledger.close(store) == Ok(Nil)
 }
 
+pub fn several_events_are_written_together_or_not_at_all_test() {
+  let #(path, store) = open_in("pl-all")
+  assert ledger.append_all(store, event(1), [event(2)], 10, [
+      draft("reply", "a", 100),
+    ])
+    == Ok(2)
+  let assert Ok(written) = ledger.replay(store, 0, 10)
+  assert seqs(written) == [1, 2]
+
+  // A line that is no document is refused before anything is written.
+  assert result.is_error(
+    ledger.append_all(store, event(3), ["not json"], 11, []),
+  )
+  assert count(path, "ledger_event") == 2
+
+  // The database fails on the second line, after the first is written, and the
+  // first goes with it.
+  let assert Ok(Nil) =
+    raw(
+      path,
+      "CREATE TRIGGER inject_fault BEFORE INSERT ON ledger_event WHEN json_extract(NEW.event_json, '$.n') = 4 BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    )
+  assert result.is_error(ledger.append_all(store, event(3), [event(4)], 11, []))
+  assert count(path, "ledger_event") == 2
+  assert ledger.close(store) == Ok(Nil)
+}
+
 pub fn an_event_and_its_effects_are_written_together_test() {
   let #(path, store) = open_in("pl-together")
   assert ledger.append_with_effects(store, event(1), 10, [
