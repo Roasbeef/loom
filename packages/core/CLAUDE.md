@@ -117,6 +117,12 @@ wire boundary. WP-A, and the root of the dependency DAG — `core` depends on
   effect-plane framing protocol uses (ADR-003).
 - `core/corruption.CorruptionReport` — the single error type every total
   decoder returns.
+- `core/path_segments` — `split` cuts a path at every slash byte, which
+  `string.split` does not: on Erlang that matches grapheme clusters, so a
+  combining mark after a slash hides the `..` in front of it. Every check that
+  judges a path's segments goes through it (`broker/policy`, `tools/fs`, and
+  the client's stored and configured paths). `has_empty_segment` finds a
+  doubled slash the same way.
 - `core/clock.Clock` — the injected time capability; reading returns
   `#(now_ms, successor_clock)`.
 

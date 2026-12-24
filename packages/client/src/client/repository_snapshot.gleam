@@ -44,6 +44,7 @@ import client/git_identity
 import client/internal/ffi_os
 import client/state_object
 import client/worktree_git
+import core/path_segments
 import gleam/bit_array
 import gleam/bool
 import gleam/int
@@ -1242,7 +1243,7 @@ pub fn working_entries(
       use _ <- result.try(validate_path(path))
       use size <- result.try(inspect_components(
         workspace,
-        string.split(path, "/"),
+        path_segments.split(path),
         scope.protected,
       ))
 
@@ -1595,7 +1596,7 @@ fn nul_fields(output: String) -> Result(List(String), String) {
 
 /// Refuses path components that can escape the working tree.
 fn validate_path(path: String) -> Result(String, String) {
-  let components = string.split(path, "/")
+  let components = path_segments.split(path)
 
   // Every entry must be a nonempty relative path with ordinary components.
   case
@@ -1772,7 +1773,7 @@ fn private_source_paths(
     // Do not resolve a Git-supplied path before checking its parent grant.
     use Nil <- result.try(
       case
-        !list.contains(string.split(path, "/"), "..")
+        !list.contains(path_segments.split(path), "..")
         && list.any(scope.readable_roots, fn(root) {
           policy.covers(root:, path:)
         })

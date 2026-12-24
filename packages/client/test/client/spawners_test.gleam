@@ -650,6 +650,10 @@ pub fn a_malformed_ceiling_is_refused_with_the_key_it_names_test() {
     place <> ".writable_roots must be an absolute",
   )
   bad("writable_roots = [\"/srv/../etc\"]", "must not contain a .. segment")
+  bad(
+    "writable_roots = [\"/srv/../\u{301}etc\"]",
+    "must not contain a .. segment",
+  )
   bad("readable_roots = [\"/srv//x\"]", "must not contain a . segment")
   bad("network = \"all\"", place <> ".network must be \"any\" or an array")
   bad("network = [\"example.com:8443\"]", "is not a bare host name")
@@ -688,6 +692,7 @@ limits = { wall_s = 600 }
   assert admits(policy.GrantWritableRoot("/srv/work/a/b"))
   assert !admits(policy.GrantWritableRoot("/srv/workshop"))
   assert !admits(policy.GrantWritableRoot("/srv/work/../etc"))
+  assert !admits(policy.GrantWritableRoot("/srv/work/../\u{301}etc"))
   assert !admits(policy.GrantWritableRoot("/etc"))
 
   // Reading is implied by writing, and not the other way round.

@@ -118,6 +118,7 @@
 //// ```
 
 import codemode/vet/policy as vet_policy
+import core/path_segments
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode.{type Decoder}
 import gleam/json.{type Json}
@@ -771,7 +772,7 @@ fn paths(
 /// Coordinates the one path result while preserving this module’s validation boundary.
 fn one_path(at: String, written: String) -> Result(LspPath, String) {
   // one_path handles the the selected value outcomes here before continuing.
-  use Nil <- result.try(case list.contains(string.split(written, "/"), "..") {
+  use Nil <- result.try(case list.contains(path_segments.split(written), "..") {
     True ->
       Error(
         at
@@ -1283,7 +1284,7 @@ fn one_cache_env(
 // The recorded form is re-read through this same rule.
 /// Coordinates the cache directory fault result while preserving this module’s validation boundary.
 fn cache_directory_fault(directory: String) -> Result(Nil, String) {
-  let components = string.split(directory, "/")
+  let components = path_segments.split(directory)
 
   // cache_directory_fault handles the the selected value outcomes here before continuing.
   case

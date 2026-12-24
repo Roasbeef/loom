@@ -21,6 +21,7 @@
 import client/evolution/rollout
 import client/mcp
 import core/json
+import core/path_segments
 import core/register
 import gleam/bit_array
 import gleam/list
@@ -369,7 +370,7 @@ fn file_map(value: json.JsonValue) -> Result(List(#(String, String)), String) {
 
 /// Validates that a fixture path does not escape the workspace or access forbidden paths.
 fn safe_path(path: String) -> Bool {
-  let pieces = string.split(path, "/")
+  let pieces = path_segments.split(path)
   path != ""
   && bytes(path) <= 256
   && !string.contains(path, "\\")

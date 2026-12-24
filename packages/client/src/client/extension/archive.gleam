@@ -101,6 +101,7 @@
 //// re-verified later against a tree staged under a different name.
 
 import client/internal/ffi_zlib
+import core/path_segments
 import gleam/bit_array
 import gleam/bool
 import gleam/int
@@ -583,7 +584,7 @@ fn path_components(raw: String) -> Result(List(String), ArchiveError) {
   let components =
     raw
     |> trim_trailing_slashes
-    |> string.split("/")
+    |> path_segments.split
 
   use <- bool.lazy_guard(when: list.contains(components, ""), return: fn() {
     Error(IllegalPath(
@@ -1364,7 +1365,7 @@ fn trim_trailing_slashes(path: String) -> String {
 
 fn last_component(path: String) -> String {
   path
-  |> string.split("/")
+  |> path_segments.split
   |> list.last
   |> result.unwrap("")
 }

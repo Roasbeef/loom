@@ -44,6 +44,7 @@
 
 import client/distribution
 import client/untrusted_config
+import core/path_segments
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{None, Some}
@@ -302,7 +303,7 @@ pub fn usable_base(text: String) -> Result(String, String) {
 pub fn absolute(root: String) -> Result(Nil, String) {
   case
     string.starts_with(root, "/"),
-    list.contains(string.split(root, "/"), "..")
+    list.contains(path_segments.split(root), "..")
   {
     False, _ -> Error("must be an absolute path")
     True, True -> Error("must not contain a .. segment")
