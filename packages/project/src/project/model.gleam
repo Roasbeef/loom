@@ -831,6 +831,10 @@ pub type Routing {
     related: List(#(TicketId, Relation)),
     /// A trigger that handed the work back earlier.
     prior_hand_back: Option(TriggerId),
+    /// The catalogue agent the router named for the work, or none for the
+    /// `[roles]` default. Jev's choice is on `AgentChosen` instead, beside its
+    /// judgement.
+    agent: Option(String),
   )
 }
 

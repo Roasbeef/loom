@@ -15,6 +15,7 @@ import client/internal/ffi_os
 import client/peer_mail
 import client/project_records
 import client/project_repo
+import client/project_settings
 import client/projectseam
 import client/worktrees
 import core/json
@@ -109,7 +110,7 @@ fn drain(seen: Subject(Seen)) -> List(Seen) {
 fn accept(trigger: String) -> tools.Item {
   tools.Item(
     trigger: model.TriggerId(trigger),
-    action: tools.Accept(model.title("work on " <> trigger)),
+    action: tools.Accept(model.title("work on " <> trigger), None),
     holds: [],
     related: [],
     prior_hand_back: None,
@@ -639,6 +640,7 @@ fn routed(trigger: String) -> event.Event {
       holds: [],
       related: [],
       prior_hand_back: None,
+      agent: None,
     ),
     None,
   )
@@ -1857,4 +1859,111 @@ pub fn a_ledger_with_mixed_batches_still_starts_and_records_the_rule_once_test()
   let again = start(rig)
   stop(again)
   assert rules_recorded(rig.config.ledger_path) == 1
+}
+
+fn answer(trigger: String, text: String) -> tools.Reply {
+  tools.Reply(model.TriggerId(trigger), tools.Answer, text)
+}
+
+// The sessions the host started, by key.
+fn started(rig: Rig) -> List(String) {
+  list.filter_map(drain(rig.seen), fn(each) {
+    case each {
+      Started(key) -> Ok(key)
+      Sent(..) -> Error(Nil)
+    }
+  })
+}
+
+// An answer settles its post: no worker starts, the next post is offered at
+// once, the board lists the decision and shows no draft, and a restart holds the
+// same history without offering the post again.
+pub fn an_answer_settles_the_post_and_starts_no_worker_test() {
+  let rig = rig("answer")
+  let handle = start(rig)
+  let assert Ok(_) = project_host.post(handle, "q", "what is left?")
+  let assert Ok(_) = project_host.post(handle, "w", "fix it")
+  assert project_host.queue_reply(handle, answer("q", "Nothing is left."))
+    == Ok(Nil)
+  assert started(rig) == []
+
+  let assert Ok(shown) = project_host.board(handle, 0) as "the board reads"
+  assert shown.replies == []
+  assert shown.tickets == []
+  assert string.contains(
+    json.to_string(json.Array(shown.decisions)),
+    "\"decision\":\"answered\"",
+  )
+
+  // The router's turn ended with the answer, so the next post is out already.
+  let assert Ok([tools.Applied]) = project_host.route(handle, [accept("w")])
+  assert started(rig) == [first_key("t-w")]
+
+  // An answer that is given twice, or for a post that was routed, is refused.
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.queue_reply(handle, answer("q", "Again."))
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.queue_reply(handle, answer("w", "Again."))
+
+  stop(handle)
+  let again = start(rig)
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.queue_reply(again, answer("q", "Again."))
+  assert started(rig) == []
+}
+
+fn accept_with(trigger: String, agent: String) -> tools.Item {
+  tools.Item(
+    ..accept(trigger),
+    action: tools.Accept(model.title("work on " <> trigger), Some(agent)),
+  )
+}
+
+// The model router picks a worker's agent from the catalogue, as Jev does. A
+// name the catalogue does not hold refuses that item and leaves no agent behind
+// for a later accept to start with.
+pub fn the_router_may_name_an_agent_of_the_catalogue_test() {
+  let rig = rig("agent")
+  let asked: Subject(#(String, option.Option(String))) = process.new_subject()
+  let ports =
+    project_host.Ports(
+      ..rig.config.ports(),
+      start_session: fn(request: project_host.StartRequest) {
+        process.send(asked, #(
+          request.key,
+          option.map(request.agent, fn(agent) { agent.name }),
+        ))
+        Ok("session-" <> request.key)
+      },
+    )
+  let agent =
+    project_settings.Agent(
+      name: "small",
+      use_for: "small fixes",
+      profile: Some("quick"),
+      model: None,
+    )
+  let config =
+    project_host.Config(
+      ..rig.config,
+      policy: project_host.Policy(..rig.config.policy, agents: [agent]),
+      ports: fn() { ports },
+    )
+  let assert Ok(handle) = project_host.start(config) as "the actor starts"
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let assert Ok([tools.Declined(reason)]) =
+    project_host.route(handle, [accept_with("a", "large")])
+  assert string.contains(reason, "no agent of that name")
+  let assert Ok([tools.Applied]) = project_host.route(handle, [accept("a")])
+  assert process.receive(asked, 1000) == Ok(#(first_key("t-a"), None))
+
+  let assert Ok(_) = project_host.post(handle, "b", "fix b")
+  let assert Ok([tools.Applied]) =
+    project_host.route(handle, [accept_with("b", "small")])
+  assert process.receive(asked, 1000) == Ok(#(first_key("t-b"), Some("small")))
+
+  // The router reads the names it may give with what the project is.
+  let assert Ok(about) = project_host.read(handle, tools.About)
+  assert json.to_string(about)
+    == "{\"name\":\"repo\",\"description\":\"\",\"agents\":[{\"name\":\"small\",\"use_for\":\"small fixes\"}]}"
 }

@@ -52,6 +52,7 @@ pub fn inert() -> project_host.Ports {
     remote_url: fn() { None },
     jev: transport.client_with(None, 3000, fn(_, _, _) { Error("no network") }),
     router_pin: fn() { None },
+    about: fn() { Ok(project_host.About("repo", "")) },
     logger: log.discard(),
   )
 }

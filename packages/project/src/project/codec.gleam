@@ -689,6 +689,13 @@ fn count() -> Decoder(Int) {
 /// worker.
 @internal
 pub fn routing_json(routing: Routing) -> Json {
+  // The agent is written only when there is one, so a routing without it reads
+  // the same as those from before routings could name one.
+  let agent = case routing.agent {
+    Some(name) -> [#("agent", json.string(name))]
+    None -> []
+  }
+
   json.object([
     #("trigger", json.string(routing.trigger.value)),
     #("kind", route_kind_json(routing.kind)),
@@ -698,6 +705,7 @@ pub fn routing_json(routing: Routing) -> Json {
       "prior_hand_back",
       json.nullable(routing.prior_hand_back, fn(id) { json.string(id.value) }),
     ),
+    ..agent
   ])
 }
 
@@ -719,7 +727,19 @@ pub fn routing_decoder() -> Decoder(Routing) {
     "prior_hand_back",
     decode.optional(trigger_id()),
   )
-  decode.success(Routing(trigger:, kind:, holds:, related:, prior_hand_back:))
+  use agent <- decode.optional_field(
+    "agent",
+    None,
+    decode.map(decode.string, Some),
+  )
+  decode.success(Routing(
+    trigger:,
+    kind:,
+    holds:,
+    related:,
+    prior_hand_back:,
+    agent:,
+  ))
 }
 
 /// Read one related ticket and its relation.

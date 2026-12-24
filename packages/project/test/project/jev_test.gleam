@@ -938,6 +938,7 @@ fn accept_routing(id: String) -> model.Routing {
     holds: [],
     related: [],
     prior_hand_back: None,
+    agent: None,
   )
 }
 
@@ -1133,4 +1134,24 @@ pub fn the_jev_pin_changes_with_either_decider_test() {
   let assert Ok(other_bar) = jev.bars(85)
   assert base != jev.pin_of("v1", "jev-1.14.0", "rev-a", "model-a", other_bar)
   assert base != world.pin("v1")
+}
+
+// The model router names an agent on its own routing. It replaces one that an
+// earlier Jev pass left on the trigger, and the wire form of a routing that names
+// none is what it was before a routing could.
+pub fn an_agent_the_model_router_names_is_the_tickets_test() {
+  let offered = run(fresh(), [arrival(owner("c1"))])
+  let named =
+    event.Routed(
+      model.Routing(..accept_routing("c1"), agent: Some("refactors")),
+      None,
+    )
+  let settled =
+    run(offered, [event.AgentChosen(TriggerId("c1"), "small fixes"), named])
+  assert state.agent_of(settled, world.ticket(settled, ticket_of("c1")))
+    == Some("refactors")
+  assert codec.decode(codec.encode(named)) == Ok(named)
+  assert !string.contains(codec.encode(accept("c1")), "agent")
+  assert snapshot.decode(world.config(), snapshot.encode(settled))
+    == Ok(settled)
 }

@@ -153,6 +153,7 @@ pub fn a_title_longer_than_the_cap_is_cut_on_the_way_in_test() {
         holds: [],
         related: [],
         prior_hand_back: None,
+        agent: None,
       ),
       None,
     ))

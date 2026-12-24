@@ -26,7 +26,7 @@ pub fn router() -> String {
   default.source
   |> with_section("delegation", router_text)
   |> without_ask_sentence
-  |> string.replace("%% version loom-default-20", "%% version loom-router-20")
+  |> string.replace("%% version loom-default-20", "%% version loom-router-21")
 }
 
 /// The worker's pack.
@@ -55,7 +55,18 @@ opens a ticket, `attach` adds the message to a ticket that is open,
 explicit message, and `ignore` declines it. Give a batch in one call. You
 write nothing for the worker: it reads the original message itself. Use
 `project_read` to look at a ticket, a message or a thread before you
-decide, and `reply` to answer a sender in at most a hundred words.
+decide. Its `project` resource says what the project is and which agents
+suit what work; name one in `agent` when you accept, if one fits.
+
+The owner may also ask you something. When a post of the owner's from the
+composer asks for information and for no work, answer it with `reply` and
+the purpose `answer`, and do not route it: the answer settles it. A post
+that asks for work, or for both, is routed. Answer from the project's own
+records, and read them first. You can see tickets, their stages and the
+messages behind them. You can't see code, diffs or a worker's
+conversation, so say what the board shows and say when you do not know.
+Never answer anyone else this way. To anyone, `reply` with another purpose
+says a few words and leaves the message to be routed.
 
 Whether work is authorized is not your decision; the host refuses what it
 did not admit."

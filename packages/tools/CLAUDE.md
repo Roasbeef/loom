@@ -1241,7 +1241,9 @@ The router's `route`, `project_read` and `reply`, and a worker's `project_report
 `project_handback`. The module owns schemas and wording and takes a `Projects` seam of
 closures like `tools/schedule`; `client/projectseam` fills it. `route` decodes one to
 twenty items into `project/model` values (a capped `TicketTitle`, `TriggerId`s, no free
-text for a worker), and each item is judged alone by the host. `parse_resource` is a
-closed grammar (`candidates`, `board[:N]`, `ticket:ID`, `trigger:ID`, `thread:ID`).
+text for a worker), and each item is judged alone by the host. An `accept` may name a
+catalogue `agent`, which the host checks. `reply` with the purpose `answer` settles a
+post of the owner's (at most `max_answer_chars`); the other three leave the message to
+be routed. `parse_resource` is a closed grammar (`project`, `candidates`, `board[:N]`, `ticket:ID`, `trigger:ID`, `thread:ID`).
 `router_tool_names` is the router's tool ceiling. This package depends on the pure
 `project` package for its types.

@@ -13,8 +13,9 @@
 //// A routing decision carries references and no text a worker will read. The
 //// decoder therefore builds `project/model` values directly: a trigger id, a
 //// ticket id, a capped title. Free text appears in three places only, a
-//// ticket title (capped by `model.title`), a reply (capped in words), and a
-//// worker's report question (capped in characters). Strength never appears,
+//// ticket title (capped by `model.title`), a reply (capped in words, or in
+//// characters for an answer to the owner), and a worker's report question
+//// (capped in characters). Strength never appears,
 //// because the gate sets it, and no argument names a branch or a destination,
 //// because the host derives both.
 ////
@@ -26,6 +27,15 @@
 //// `project_read` serves a fixed set of resources, each a ledger record or a
 //// card, and takes no path. `reply` records an outbox row and names a trigger
 //// as its subject; the host resolves where it goes.
+////
+//// ## Flow
+////
+//// `router_tools`, `worker_tools` → `run_route`, `run_read`, `run_reply` →
+//// `decode_items`, `parse_resource`, `decode_purpose` → the seam → the outcome
+////
+//// Each tool decodes its arguments into the types below and refuses the call
+//// when they do not decode. What did decode goes to the seam's closure, and the
+//// answer or the refusal comes back as words for the model.
 
 import broker/policy.{type SandboxPolicy}
 import core/json.{type JsonValue}
@@ -55,8 +65,11 @@ pub const handback_tool_name = "project_handback"
 /// The most items one `route` call takes.
 pub const max_route_items = 20
 
-/// The most words a reply holds.
+/// The most words a reply holds, whose purpose is not to answer the owner.
 pub const max_reply_words = 100
+
+/// The most characters an answer to the owner holds.
+pub const max_answer_chars = 4000
 
 /// The most characters a worker's question or hand-back reason holds.
 pub const max_note_chars = 500
@@ -88,6 +101,9 @@ pub type Action {
   Accept(
     /// The title, capped by `model.title`.
     title: model.TicketTitle,
+    /// The name of the catalogue agent whose profile or model the worker
+    /// starts with, or none for the `[roles]` default.
+    agent: Option(String),
   )
 
   /// Add the trigger to an open ticket.
@@ -144,6 +160,9 @@ pub type ItemOutcome {
 /// A resource `project_read` can serve. Each is a ledger record or a card;
 /// none is a transcript or a file.
 pub type Resource {
+  /// What the project is: its name, its description and its agents.
+  About
+
   /// The candidates offered to the router now.
   Candidates
 
@@ -182,6 +201,9 @@ pub type Purpose {
 
   /// Tell the sender why nothing will happen.
   Decline
+
+  /// Answer the owner's question. It settles the post, so no ticket opens.
+  Answer
 }
 
 /// One decoded reply.
@@ -191,7 +213,8 @@ pub type Reply {
     subject: model.TriggerId,
     /// What it is for.
     purpose: Purpose,
-    /// The text, at most `max_reply_words` words.
+    /// The text, at most `max_reply_words` words, or `max_answer_chars`
+    /// characters for an `Answer`.
     text: String,
   )
 }
@@ -318,7 +341,8 @@ fn route_tool(
     description: "Route the candidates you were shown. Give one to "
       <> int.to_string(max_route_items)
       <> " items in a single call, each naming a candidate `trigger` and one "
-      <> "`action`: `accept` opens a ticket (give a short `title`), `attach` "
+      <> "`action`: `accept` opens a ticket (give a short `title`, and an "
+      <> "`agent` when one of the project's suits the work), `attach` "
       <> "adds the candidate to an open `ticket`, `resume` reopens an ended "
       <> "`ticket` with it, `stop` stops a `ticket` on a person's explicit "
       <> "message, and `ignore` declines it. Each item is judged alone, so a "
@@ -380,6 +404,13 @@ fn item_schema() -> JsonValue {
           "for `accept` only: a short title for the board, at most "
           <> int.to_string(model.max_title_codepoints)
           <> " characters. The worker never sees it",
+        ),
+      ),
+      #(
+        "agent",
+        tool.string_property(
+          "for `accept` only, and optional: the name of the agent that suits "
+          <> "the work, from `project_read` of `project`",
         ),
       ),
       #(
@@ -516,11 +547,13 @@ fn decode_item(raw: JsonValue) -> Result(Item, String) {
   use trigger <- result.try(tool.required_string(raw, "trigger"))
   use action_word <- result.try(tool.required_string(raw, "action"))
   use title <- result.try(tool.optional_string(raw, "title"))
+  use agent <- result.try(tool.optional_string(raw, "agent"))
   use ticket <- result.try(tool.optional_string(raw, "ticket"))
   use holds <- result.try(tool.optional_string_list(raw, "holds"))
   use hand_back <- result.try(tool.optional_string(raw, "prior_hand_back"))
   use related <- result.try(decode_related(raw))
   use action <- result.try(decode_action(action_word, title, ticket))
+  use action <- result.try(with_agent(action, agent))
 
   Ok(Item(
     trigger: model.TriggerId(trigger),
@@ -541,7 +574,7 @@ fn decode_action(
   ticket: Option(String),
 ) -> Result(Action, String) {
   case word, title, ticket {
-    "accept", Some(text), None -> Ok(Accept(model.title(text)))
+    "accept", Some(text), None -> Ok(Accept(model.title(text), None))
     "accept", None, _ -> Error("`accept` needs a `title`")
     "accept", Some(_), Some(_) -> Error("`accept` takes no `ticket`")
     "attach", None, Some(id) -> Ok(Attach(model.TicketId(id)))
@@ -556,6 +589,16 @@ fn decode_action(
     "ignore", None, None -> Ok(Ignore)
     "ignore", _, _ -> Error("`ignore` takes no `title` or `ticket`")
     other, _, _ -> Error("unknown action `" <> other <> "`")
+  }
+}
+
+/// Puts the item's `agent` on an accept. No other action starts a worker of its
+/// own choosing, so an agent on one is refused.
+fn with_agent(action: Action, agent: Option(String)) -> Result(Action, String) {
+  case action, agent {
+    Accept(title:, ..), _ -> Ok(Accept(title:, agent:))
+    _, None -> Ok(action)
+    _, Some(_) -> Error("only `accept` takes an `agent`")
   }
 }
 
@@ -598,6 +641,7 @@ fn read_tool(read: fn(Ctx, Resource) -> Result(JsonValue, Refusal)) -> Tool {
   tool.Tool(
     name: read_tool_name,
     description: "Read one record of the project. `resource` is one of "
+      <> "`project` (its name, description and agents), "
       <> "`candidates` (what you were shown), `board` or `board:N` (a page "
       <> "of tickets), `ticket:ID`, `trigger:ID` or `thread:ID`. Every id a "
       <> "page shows can be read the same way, so you expand one step at a "
@@ -605,7 +649,8 @@ fn read_tool(read: fn(Ctx, Resource) -> Result(JsonValue, Refusal)) -> Tool {
       <> "not serve conversations or files, and there is nothing else to "
       <> "read.",
     prompt_snippet: Some(
-      "`project_read` reads one ticket, trigger, thread or page of the board.",
+      "`project_read` reads what the project is, or one ticket, trigger, "
+      <> "thread or page of the board.",
     ),
     schema: tool.object_schema(
       [#("resource", tool.string_property("which record to read"))],
@@ -646,6 +691,7 @@ fn run_read(
 /// ```
 pub fn parse_resource(text: String) -> Result(Resource, String) {
   case text, string.split_once(text, ":") {
+    "project", _ -> Ok(About)
     "candidates", _ -> Ok(Candidates)
     "board", _ -> Ok(Board(0))
     _, Ok(#("board", page)) ->
@@ -661,7 +707,7 @@ pub fn parse_resource(text: String) -> Result(Resource, String) {
       named(id, fn(value) { ThreadCard(model.ThreadId(value)) })
     _, _ ->
       Error(
-        "unknown resource; use candidates, board, ticket:ID, trigger:ID or thread:ID",
+        "unknown resource; use project, candidates, board, ticket:ID, trigger:ID or thread:ID",
       )
   }
 }
@@ -687,9 +733,14 @@ fn reply_tool(reply: fn(Ctx, Reply) -> Result(Nil, Refusal)) -> Tool {
     description: "Answer the sender of a message. `subject` is the id of the "
       <> "message you are answering, and the host works out where the reply "
       <> "goes: you cannot choose a destination. `purpose` is `acknowledge`, "
-      <> "`clarify` or `decline`. Keep it to at most "
+      <> "`clarify`, `decline` or `answer`. Keep the first three to at most "
       <> int.to_string(max_reply_words)
-      <> " words. The reply is queued for delivery and is not sent at once.",
+      <> " words; they are queued for delivery and not sent at once, and the "
+      <> "message still has to be routed. `answer` is for a question in a post "
+      <> "of the owner's that you were just shown: it holds at most "
+      <> int.to_string(max_answer_chars)
+      <> " characters, the owner reads it in the project, and it settles the "
+      <> "post, so do not route that one as well.",
     prompt_snippet: Some(
       "`reply` queues a short answer to the sender of a message.",
     ),
@@ -699,7 +750,7 @@ fn reply_tool(reply: fn(Ctx, Reply) -> Result(Nil, Refusal)) -> Tool {
         #(
           "purpose",
           tool.enum_property(
-            ["acknowledge", "clarify", "decline"],
+            ["acknowledge", "clarify", "decline", "answer"],
             "what the reply is for",
           ),
         ),
@@ -724,10 +775,42 @@ fn run_reply(
   use subject <- tool.with_arg(tool.required_string(args, "subject"))
   use purpose <- tool.with_arg(decode_purpose(args))
   use text <- tool.with_arg(tool.required_string(args, "text"))
-  use text <- tool.with_arg(within_words(text))
+  use text <- tool.with_arg(within_cap(purpose, text))
   let request = Reply(subject: model.TriggerId(subject), purpose:, text:)
   use Nil <- tool.or_outcome(reply(ctx, request), refusal_outcome)
-  tool.success("queued the reply to " <> subject <> ".")
+
+  // Only an answer settles its message, and the model is told so.
+  case purpose {
+    Answer ->
+      tool.success(
+        "answered " <> subject <> ". It is settled and opens no ticket.",
+      )
+    Acknowledge | Clarify | Decline ->
+      tool.success("queued the reply to " <> subject <> ".")
+  }
+}
+
+/// Holds a reply to the cap of its purpose.
+fn within_cap(purpose: Purpose, text: String) -> Result(String, String) {
+  case purpose {
+    Answer -> within_characters(text)
+    Acknowledge | Clarify | Decline -> within_words(text)
+  }
+}
+
+/// Refuses an answer that says nothing or is over the character cap. The count
+/// is of code points, so the cap also bounds the answer's bytes.
+fn within_characters(text: String) -> Result(String, String) {
+  case string.trim(text), list.length(string.to_utf_codepoints(text)) {
+    "", _ -> Error("the answer has no text")
+    _, size if size > max_answer_chars ->
+      Error(
+        "an answer holds at most "
+        <> int.to_string(max_answer_chars)
+        <> " characters; shorten it",
+      )
+    _, _ -> Ok(text)
+  }
 }
 
 /// Decodes the purpose of a reply.
@@ -740,6 +823,7 @@ fn decode_purpose(args: JsonValue) -> Result(Purpose, String) {
     "acknowledge" -> Ok(Acknowledge)
     "clarify" -> Ok(Clarify)
     "decline" -> Ok(Decline)
+    "answer" -> Ok(Answer)
     other -> Error("unknown purpose `" <> other <> "`")
   }
 }

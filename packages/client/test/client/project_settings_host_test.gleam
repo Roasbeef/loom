@@ -246,7 +246,7 @@ fn builds(seen: Subject(Seen), count: Int) -> Int {
 fn accept(trigger: String) -> tools.Item {
   tools.Item(
     trigger: model.TriggerId(trigger),
-    action: tools.Accept(model.title("work on " <> trigger)),
+    action: tools.Accept(model.title("work on " <> trigger), None),
     holds: [],
     related: [],
     prior_hand_back: None,

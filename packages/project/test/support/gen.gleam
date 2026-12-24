@@ -171,9 +171,19 @@ pub fn routing() -> Generator(Routing) {
       ticket_id(),
       one_of([model.Duplicate, model.Blocks, model.Follows]),
     )),
-    qcheck.option_from(trigger_id()),
-    fn(trigger, kind, holds, related, prior_hand_back) {
-      Routing(trigger:, kind:, holds:, related:, prior_hand_back:)
+    qcheck.tuple2(
+      qcheck.option_from(trigger_id()),
+      qcheck.option_from(ident("agent")),
+    ),
+    fn(trigger, kind, holds, related, last) {
+      Routing(
+        trigger:,
+        kind:,
+        holds:,
+        related:,
+        prior_hand_back: last.0,
+        agent: last.1,
+      )
     },
   )
 }

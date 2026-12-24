@@ -97,6 +97,7 @@ pub fn accept(id: String) -> Event {
       holds: [],
       related: [],
       prior_hand_back: None,
+      agent: None,
     ),
     None,
   )
@@ -111,6 +112,7 @@ pub fn attach(id: String, ticket: model.TicketId) -> Event {
       holds: [],
       related: [],
       prior_hand_back: None,
+      agent: None,
     ),
     None,
   )

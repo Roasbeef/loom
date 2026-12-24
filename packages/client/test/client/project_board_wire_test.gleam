@@ -78,7 +78,7 @@ fn asking(handle: project_host.Handle) -> Int {
   let item =
     tools.Item(
       trigger: model.TriggerId("a"),
-      action: tools.Accept(model.title("work on a")),
+      action: tools.Accept(model.title("work on a"), None),
       holds: [],
       related: [],
       prior_hand_back: None,

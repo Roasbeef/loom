@@ -236,7 +236,7 @@ fn route(
   kind: model.RouteKind,
   judgement: Option(model.Judgement),
 ) -> Event {
-  event.Routed(model.Routing(trigger, kind, [], [], None), judgement)
+  event.Routed(model.Routing(trigger, kind, [], [], None, None), judgement)
 }
 
 // Project-level controls, leaning towards getting a pair into `Auto` so that

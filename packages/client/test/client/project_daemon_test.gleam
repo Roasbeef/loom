@@ -236,7 +236,7 @@ pub fn a_project_runs_two_tickets_and_survives_a_restart_test() {
     project_host.route(handle, [
       tools.Item(
         trigger: project_model.TriggerId("inferred-1"),
-        action: tools.Accept(project_model.title("take it")),
+        action: tools.Accept(project_model.title("take it"), None),
         holds: [],
         related: [],
         prior_hand_back: None,

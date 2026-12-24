@@ -436,6 +436,7 @@ fn step_resume(id: String) -> event.Event {
       holds: [],
       related: [],
       prior_hand_back: None,
+      agent: None,
     ),
     None,
   )
@@ -974,6 +975,7 @@ pub fn a_closed_ticket_can_be_resumed_and_a_stopped_one_cannot_test() {
         [],
         [],
         None,
+        None,
       ),
       None,
     )
@@ -1507,6 +1509,7 @@ fn resume_c1(trigger: String) -> event.Event {
       model.Resume(ticket_of("c1")),
       [],
       [],
+      None,
       None,
     ),
     None,
