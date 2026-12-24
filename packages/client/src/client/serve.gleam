@@ -661,6 +661,11 @@ pub type Settings {
     /// tools and gains its two, and the router's tool ceiling reaches the
     /// gateway so `set_config` cannot widen it.
     project: Option(project_standing.Seat),
+    /// The instructions of the project the session belongs to, whichever part
+    /// it has there, or `None` when it belongs to none or the project has said
+    /// nothing (protocol-change/138). They reach the prompt when it is first
+    /// rendered, and the pinned prompt keeps them from then on.
+    project_instructions: Option(system_prompt.GuidanceFile),
     /// The operator's home directory, where the global `AGENTS.md`
     /// default is looked for when the workspace has none of its own.
     /// `resolve` fills it from `HOME`, and `None` records that `HOME`
@@ -1921,6 +1926,7 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
     evolution_role: Source,
     pack: None,
     project: None,
+    project_instructions: None,
     catalog: catalogue,
     secrets: secret_store,
     insights: insight_host.Wiring(
@@ -7284,14 +7290,16 @@ fn render_prompt(
 
   // The approved-rules file is read here, on the owner, because it is the
   // owner's file, and it goes last: it follows the operator's and the
-  // project's files so that nothing a person approved can displace them.
+  // project's files so that nothing a person approved can displace them. The
+  // instructions of the project the session belongs to go just before it, after
+  // the repository's files, so they too cannot be displaced by those.
   let #(approved, approved_notes) = proposals.guidance(rules_path)
   let #(guidance, notes) =
     system_prompt.render_guidance(
       list.flatten([
         option.values([standing]),
         facts.guidance,
-        option.values([approved]),
+        option.values([settings.project_instructions, approved]),
       ]),
       list.flatten([standing_notes, facts.guidance_notes, approved_notes]),
     )

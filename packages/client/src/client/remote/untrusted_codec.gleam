@@ -2064,11 +2064,15 @@ fn encode_guidance_origin(origin: system_prompt.GuidanceOrigin) -> JsonValue {
   json.String(case origin {
     system_prompt.WorkspaceFile -> "workspace_file"
     system_prompt.UserDefaultFile -> "user_default_file"
+    system_prompt.ProjectInstructions -> "project_instructions"
     system_prompt.ApprovedRule -> "approved_rule"
   })
 }
 
-/// Reads where a guidance file came from.
+/// Reads where a guidance file came from. An executor has no part in a
+/// project's instructions, which the owner's daemon reads from its catalogue, so
+/// a reply that claims that origin is refused as corrupt. Accepting it would let
+/// an executor's text stand in the prompt as the operator's.
 fn decode_guidance_origin(
   value: JsonValue,
 ) -> Result(system_prompt.GuidanceOrigin, CorruptionReport) {

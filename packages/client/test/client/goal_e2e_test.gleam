@@ -1143,6 +1143,7 @@ fn settings(root: String, script: Subject(ScriptMessage)) -> serve.Settings {
     evolution_role: serve.Source,
     pack: None,
     project: None,
+    project_instructions: None,
     peer_directory: None,
     peer_defaults: None,
     remote_reach: None,

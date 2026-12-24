@@ -214,7 +214,7 @@ pub fn the_shipped_prompt_is_complete_test() {
   // Nothing to warn about: the shipped pack carries every canonical
   // section and every fragment, and spells every placeholder right.
   assert rendered.warnings == []
-  assert rendered.version == "loom-default-19"
+  assert rendered.version == "loom-default-20"
   assert rendered.digest == pack.fingerprint(default.source)
   // The rendered pack must contain substantive content as well as metadata.
   assert byte_size(rendered.text) > 1000
@@ -978,4 +978,16 @@ pub fn guidance_renders_files_gathered_from_elsewhere_test() {
   assert system_prompt.render_guidance([], ["a note"]) == #(None, ["a note"])
   assert system_prompt.render_guidance([file], [])
     == #(Some(system_prompt.render_file(file)), [])
+}
+
+// The pack frames a project's instructions by this marker, and only the host
+// writes the fence, so the exact words are the contract (protocol-change/138).
+pub fn a_projects_instructions_render_under_their_own_origin_test() {
+  assert system_prompt.render_file(system_prompt.GuidanceFile(
+      path: "project:p-0123456789ab",
+      origin: system_prompt.ProjectInstructions,
+      text: "Run make check.",
+    ))
+    == "<instructions origin=project path=project:p-0123456789ab>\nRun make check.\n</instructions>"
+  assert string.contains(default.source, "A block marked origin=project holds")
 }

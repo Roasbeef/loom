@@ -617,6 +617,7 @@ pub fn settings(root: String, url: String) -> serve.Settings {
     evolution_role: serve.Source,
     pack: None,
     project: None,
+    project_instructions: None,
     catalog: catalogue,
     system: None,
     home: Some(root <> "/empty-home"),
