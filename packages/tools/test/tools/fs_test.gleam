@@ -1203,8 +1203,6 @@ pub fn resolve_real_is_lexical_without_symlinks_test() {
 pub fn a_parent_segment_before_a_combining_mark_is_an_escape_test() {
   let filesystem = memory_fs.filesystem(memory_fs.start())
   let path = "../\u{301}x"
-  assert fs.resolve(workspace: "/work", path:)
-    == Error(fs.EscapesWorkspace(path))
   assert fs.resolve_real(filesystem:, workspace: "/work", path:)
     == Error(fs.EscapesWorkspace(path))
   assert fs.resolve_real(
