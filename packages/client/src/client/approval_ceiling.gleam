@@ -50,6 +50,7 @@
 import broker/policy.{type Grant, type LimitField}
 import client/host_glob
 import client/workspaces
+import core/path_segments
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/result
@@ -288,7 +289,7 @@ fn under_any(path: String, roots: List(String)) -> Bool {
 /// Tests whether a path sits beneath a given root on segment boundaries.
 /// A path with a `..` segment is refused outright, because the comparison is of text.
 fn under(path: String, root: String) -> Bool {
-  case list.contains(string.split(path, "/"), "..") {
+  case list.contains(path_segments.split(path), "..") {
     True -> False
     False ->
       case root {
@@ -363,10 +364,10 @@ fn root_of(path: String, key: String) -> Result(String, String) {
   use Nil <- result.try(
     workspaces.absolute(path) |> result.map_error(fn(why) { key <> " " <> why }),
   )
-  let segments = string.split(path, "/")
+  let segments = path_segments.split(path)
 
   // Ensure path contains no dot or empty segments and normalize trailing slashes.
-  case list.contains(segments, "."), string.contains(path, "//") {
+  case list.contains(segments, "."), path_segments.has_empty_segment(path) {
     True, _ | _, True ->
       Error(key <> " must not contain a . segment or an empty one")
     False, False ->

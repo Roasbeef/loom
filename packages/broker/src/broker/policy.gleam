@@ -75,7 +75,7 @@
 
 import core/corruption.{type CorruptionReport}
 import core/msgpack.{type MsgPackValue}
-import gleam/bit_array
+import core/path_segments
 import gleam/int
 import gleam/list
 import gleam/result
@@ -560,11 +560,11 @@ fn refuse_scratch_root(scratch: Scratch) -> Result(Nil, PolicyError) {
   }
 }
 
-// Whether any segment of the path is neither empty nor ".". The walk
-// reads bytes, as the meet's prefix test and the helper's cleaning do.
+// Whether any segment of the path is neither empty nor ".". The split is at
+// slash bytes, as the meet's prefix test and the helper's cleaning are.
 fn has_named_segment(path: String) -> Bool {
-  list.any(byte_segments(path), fn(segment) {
-    segment != <<>> && segment != <<".">>
+  list.any(path_segments.split(path), fn(segment) {
+    segment != "" && segment != "."
   })
 }
 
@@ -573,29 +573,7 @@ fn has_named_segment(path: String) -> Bool {
 // combining mark is one cluster, so a ".." segment before such a mark
 // would pass while the helper cleans it away.
 fn has_parent_segment(path: String) -> Bool {
-  list.contains(byte_segments(path), <<"..">>)
-}
-
-// The path's segments as byte strings, split at every slash byte.
-fn byte_segments(path: String) -> List(BitArray) {
-  segment_bytes(bit_array.from_string(path), <<>>, [])
-}
-
-/// Accumulates the bytes of the current segment and closes it at a slash.
-fn segment_bytes(
-  bytes: BitArray,
-  segment: BitArray,
-  done: List(BitArray),
-) -> List(BitArray) {
-  case bytes {
-    <<>> -> [segment, ..done]
-
-    <<"/", rest:bits>> -> segment_bytes(rest, <<>>, [segment, ..done])
-
-    <<byte, rest:bits>> -> segment_bytes(rest, <<segment:bits, byte>>, done)
-
-    _unaligned -> [segment, ..done]
-  }
+  list.contains(path_segments.split(path), "..")
 }
 
 /// A root that spells ".." is kept by the meet's text prefix test under

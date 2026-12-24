@@ -1198,6 +1198,21 @@ pub fn resolve_real_is_lexical_without_symlinks_test() {
     == Error(fs.EmptyPath)
 }
 
+// A text split reads a slash and a combining mark as one character, so the
+// `..` in front of it went unseen here while the kernel climbed through it.
+pub fn a_parent_segment_before_a_combining_mark_is_an_escape_test() {
+  let filesystem = memory_fs.filesystem(memory_fs.start())
+  let path = "../\u{301}x"
+  assert fs.resolve_real(filesystem:, workspace: "/work", path:)
+    == Error(fs.EscapesWorkspace(path))
+  assert fs.resolve_real(
+      filesystem:,
+      workspace: "/work",
+      path: "/work/" <> path,
+    )
+    == Error(fs.EscapesWorkspace("/work/" <> path))
+}
+
 // --- protected paths -----------------------------------------------------
 
 fn write_call(path: String, content: String) -> json.JsonValue {
