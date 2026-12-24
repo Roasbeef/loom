@@ -56,6 +56,7 @@ import core/ids.{type Seq}
 import core/json
 import core/message
 import core/origin
+import core/path_segments
 import core/register
 import gleam/bool
 import gleam/list
@@ -425,9 +426,11 @@ fn validate(grant: policy.Grant) -> Result(Nil, String) {
 /// Returns the canonical representation of a permission grant.
 fn canonical(path: String) -> Bool {
   string.starts_with(path, "/")
-  && !list.any(string.split(path, "/"), fn(part) { part == "." || part == ".." })
+  && !list.any(path_segments.split(path), fn(part) {
+    part == "." || part == ".."
+  })
   && { path == "/" || !string.ends_with(path, "/") }
-  && !string.contains(path, "//")
+  && !path_segments.has_empty_segment(path)
   && !string.contains(path, "\u{0}")
 }
 

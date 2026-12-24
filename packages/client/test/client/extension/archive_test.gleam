@@ -226,6 +226,20 @@ pub fn dot_dot_path_test() {
   assert string.contains(reason, "..")
 }
 
+pub fn dot_dot_before_a_combining_mark_test() {
+  let bytes =
+    tarball([
+      entry("repo/", directory, <<>>),
+      entry("repo/../\u{301}escape", regular, utf8("x")),
+    ])
+
+  let assert Error(archive.IllegalPath(path: _, reason:)) =
+    archive.extract(bytes, archive.default_caps())
+    as "a .. component is refused whatever character follows its slash"
+
+  assert string.contains(reason, "..")
+}
+
 pub fn absolute_path_test() {
   let bytes = tarball([entry("/etc/passwd", regular, utf8("x"))])
 

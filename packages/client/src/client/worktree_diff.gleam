@@ -47,6 +47,7 @@ import client/daemon/transfer
 import core/clock
 import core/ids
 import core/json
+import core/path_segments
 import gleam/bit_array
 import gleam/bool
 import gleam/erlang/process
@@ -1062,7 +1063,7 @@ fn status_character(byte: Int) -> Result(String, Error) {
 fn valid_path(path: String) -> Bool {
   path != ""
   && !string.starts_with(path, "/")
-  && list.all(string.split(path, "/"), fn(component) {
+  && list.all(path_segments.split(path), fn(component) {
     component != ".." && component != "."
   })
 }

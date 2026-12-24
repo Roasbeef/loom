@@ -54,6 +54,7 @@ import core/attention.{
   Recommended,
 }
 import core/json.{type JsonValue}
+import core/path_segments
 import gleam/bool
 import gleam/int
 import gleam/list
@@ -931,7 +932,7 @@ const max_path_bytes = 512
 /// space cannot hide a leading slash, and the trimmed text is what is kept.
 fn relative_path(given: String) -> Result(String, String) {
   let path = string.trim(given)
-  let segments = string.split(path, on: "/")
+  let segments = path_segments.split(path)
   let oversize = string.byte_size(path) > max_path_bytes
 
   // Empty, absolute and parent-escaping paths are refused, each with its own

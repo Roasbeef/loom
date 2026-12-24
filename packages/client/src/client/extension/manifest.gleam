@@ -74,6 +74,7 @@
 
 import client/extension/live_contract
 import client/lsp/profile.{type LspServer}
+import core/path_segments
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/int
@@ -752,7 +753,7 @@ fn relative_path(
   // Check for leading slashes and illegitimate path components.
   case
     string.starts_with(written, "/"),
-    list.any(string.split(written, "/"), odd)
+    list.any(path_segments.split(written), odd)
   {
     True, _ ->
       Error(
