@@ -17,6 +17,10 @@ It starts from the functions it is given and follows everything they reach.
   the theorems. `recovery_safe`, `no_lost_update`, `abort_conserves` and
   `abort_idempotent` are the ones to read first.
 
+`EffectSketch.lean` stands apart. It sketches the effect language for
+`runtime/writer`, with the handler transcribed by hand, and proves that an
+acknowledged commit is durable whatever crashes happen.
+
 Regenerate with `./generate.sh`, then check with `cd lean && lake build`.
 
 What the theorems rest on:

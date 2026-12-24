@@ -3,4 +3,4 @@ defaultTargets = ["LoomFormal"]
 
 [[lean_lib]]
 name = "LoomFormal"
-roots = ["GleamPrelude", "Queue", "Stdlib", "QueueProofs"]
+roots = ["GleamPrelude", "Queue", "Stdlib", "QueueProofs", "EffectSketch"]
