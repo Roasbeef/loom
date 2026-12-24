@@ -19,9 +19,20 @@ import provider/http
 import simplifile
 
 fn fixed() -> decisions.Set {
-  let assert Ok(text) = simplifile.read("decisions/fixed.json")
+  read("fixed")
+}
+
+fn read(name: String) -> decisions.Set {
+  let assert Ok(text) = simplifile.read("decisions/" <> name <> ".json")
   let assert Ok(set) = decisions.decode(text)
   set
+}
+
+/// The messages of both sets, as the daemon would send them.
+fn both_sets(variant: decisions.Variant) -> List(decisions.Prepared) {
+  use name <- list.flat_map(["fixed", "held-out"])
+  let assert Ok(all) = decisions.prepare(read(name), variant)
+  all
 }
 
 fn prepared(name: String) -> decisions.Prepared {
@@ -73,11 +84,51 @@ pub fn the_fixed_set_has_what_139_lists_test() {
   assert list.length(fixed().messages) == 52
 }
 
+pub fn the_held_out_set_has_follow_ups_of_every_kind_test() {
+  let set = read("held-out")
+  let count = fn(expect) {
+    list.count(set.messages, fn(each) { each.expect == expect })
+  }
+  assert list.length(set.messages) == 52
+  assert count(decisions.WantsAnswer) == 9
+  assert count(decisions.NewWork) == 9
+  assert count(decisions.Nothing) == 10
+  assert count(decisions.Unplaced) == 10
+
+  // The rest follow a ticket, and some of those tickets have ended.
+  let ended =
+    list.filter(set.tickets, fn(ticket) { ticket.ended })
+    |> list.map(fn(ticket) { decisions.FollowUp(ticket.key) })
+  assert list.count(set.messages, fn(each) { list.contains(ended, each.expect) })
+    == 6
+
+  // It repeats nothing of the set the rule was changed after.
+  let texts = list.map(fixed().messages, fn(each) { each.text })
+  assert !list.any(set.messages, fn(each) { list.contains(texts, each.text) })
+}
+
+pub fn a_message_about_an_ended_ticket_resumes_it_test() {
+  let assert Ok(all) = decisions.prepare(read("held-out"), decisions.Told)
+  let assert Ok(sent) =
+    list.find(all, fn(each) { each.message.name == "ended-1" })
+  let assert Ok(ticket) = key_ticket(sent, "theme")
+  let answers =
+    jev.Answers(
+      ..sure_new,
+      clear_alone: 9000,
+      continues: Some(9900),
+      which_ticket: Some(jev.Ranked(ticket, 9900, [#(ticket, 9900)])),
+    )
+  let trial =
+    decisions.Trial(sent, Ok(jev.Accepted("fake-1", answers, 1, 1)), 0)
+  assert decisions.finding(trial, jev.default_bars())
+    == Right(jev.Resume(ticket))
+}
+
 pub fn a_follow_up_is_sent_with_the_ticket_it_follows_test() {
   // A ticket the request does not list cannot be chosen, so a follow-up of one
   // would measure nothing.
-  let assert Ok(all) = decisions.prepare(fixed(), decisions.Told)
-  list.each(all, fn(each) {
+  list.each(both_sets(decisions.Told), fn(each) {
     let listed =
       list.map(jev.tickets(each.shape), fn(entry) { Ok(entry.ticket) })
     case each.message.expect {
@@ -85,7 +136,10 @@ pub fn a_follow_up_is_sent_with_the_ticket_it_follows_test() {
         let ticket = key_ticket(each, key)
         assert list.contains(listed, ticket) as each.message.name
       }
-      decisions.WantsAnswer | decisions.NewWork | decisions.Nothing -> Nil
+      decisions.WantsAnswer
+      | decisions.NewWork
+      | decisions.Nothing
+      | decisions.Unplaced -> Nil
     }
   })
 }
@@ -95,8 +149,7 @@ pub fn every_message_that_is_not_new_work_can_be_got_wrong_test() {
   // One from a sender who cannot be shown another's open ticket is such a one,
   // because it always goes to the router.
   list.each([decisions.Told, decisions.Plain], fn(variant) {
-    let assert Ok(all) = decisions.prepare(fixed(), variant)
-    list.each(all, fn(each) {
+    list.each(both_sets(variant), fn(each) {
       let sent =
         decisions.Trial(each, Ok(jev.Accepted("fake-1", sure_new, 1, 1)), 0)
       case each.message.expect, decisions.finding(sent, jev.default_bars()) {

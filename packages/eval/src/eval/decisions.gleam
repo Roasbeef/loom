@@ -23,15 +23,17 @@
 //// can give, so any decision about one is wrong. Work is right as a new ticket,
 //// a follow-up is right on the ticket it follows, and noise is right only when
 //// it is declined. A post of the owner's cannot be declined, so noise from the
-//// owner is right only when it is left to the router.
+//// owner is right only when it is left to the router. So is a message that fits
+//// no ticket or fits two, since only the router can read its thread or ask.
 ////
 //// ## Flow
 ////
 //// `decode` → `prepare` → `ask` → `report`
 ////
-//// 1. `decode` reads a set. The fixed one is `decisions/fixed.json`.
-//// 2. `prepare` opens the set's tickets in an engine and builds the shape of the
-////    request for each message.
+//// 1. `decode` reads a set. The fixed one is `decisions/fixed.json`, and
+////    `decisions/held-out.json` is one that no rule was changed after.
+//// 2. `prepare` opens the set's tickets in an engine, closes those that have
+////    ended, and builds the shape of the request for each message.
 //// 3. `ask` sends every message to one service through the caller's function and
 ////    keeps what came of each, with its time.
 //// 4. `report` prints both services side by side.
@@ -67,9 +69,13 @@ pub type Expected {
 
   /// Nothing to act on.
   Nothing
+
+  /// Something that cannot be placed without its thread, because it fits no
+  /// ticket or fits two. Every decision about it is wrong.
+  Unplaced
 }
 
-/// A ticket that is open when every message of the set arrives.
+/// A ticket that every message of the set finds in the project.
 pub type Ticket {
   Ticket(
     /// The name the set's messages use for it.
@@ -80,6 +86,8 @@ pub type Ticket {
     opening: String,
     /// Who opened it: `owner`, whose ticket is explicit, or a person's name.
     by: String,
+    /// Whether it was closed before the messages arrive.
+    ended: Bool,
   )
 }
 
@@ -173,16 +181,26 @@ pub fn decode(text: String) -> Result(Set, String) {
   Ok(Set(note:, tickets:, messages:))
 }
 
-/// Reads one open ticket.
+/// Reads one ticket.
 fn ticket_from(value: JsonValue) -> Result(Ticket, String) {
   use fields <- result.try(
-    wire.object(value, ["key", "title", "opening", "by"]),
+    wire.object(value, ["key", "title", "opening", "by", "ended"]),
   )
   use key <- result.try(wire.text(fields, "key"))
   use title <- result.try(wire.text(fields, "title"))
   use opening <- result.try(wire.text(fields, "opening"))
-  use by <- result.map(wire.text(fields, "by"))
-  Ticket(key:, title:, opening:, by:)
+  use by <- result.try(wire.text(fields, "by"))
+  use ended <- result.map(flag(fields, "ended"))
+  Ticket(key:, title:, opening:, by:, ended:)
+}
+
+/// Reads a member that is false when it is left out.
+fn flag(fields: wire.Fields, key: String) -> Result(Bool, String) {
+  case list.key_find(fields, key) {
+    Error(Nil) -> Ok(False)
+    Ok(json.Bool(value)) -> Ok(value)
+    Ok(_) -> Error("\"" <> key <> "\" must be true or false")
+  }
 }
 
 /// Reads one message. A mistake in what it is names the message.
@@ -201,14 +219,11 @@ fn message_from(
     expected_from(word, list.key_find(fields, "ticket"), keys)
     |> result.map_error(fn(reason) { name <> ": " <> reason }),
   )
-
-  // A message that does not say so addressed nobody.
-  case list.key_find(fields, "addressed") {
-    Error(Nil) -> Ok(Message(name:, text:, by:, addressed: False, expect:))
-    Ok(json.Bool(addressed)) ->
-      Ok(Message(name:, text:, by:, addressed:, expect:))
-    Ok(_) -> Error(name <> ": \"addressed\" must be true or false")
-  }
+  use addressed <- result.map(
+    flag(fields, "addressed")
+    |> result.map_error(fn(reason) { name <> ": " <> reason }),
+  )
+  Message(name:, text:, by:, addressed:, expect:)
 }
 
 /// Reads what a message is. Only a follow-up names a ticket, and it names one of
@@ -222,15 +237,16 @@ fn expected_from(
     "answer", Error(Nil) -> Ok(WantsAnswer)
     "work", Error(Nil) -> Ok(NewWork)
     "nothing", Error(Nil) -> Ok(Nothing)
+    "router", Error(Nil) -> Ok(Unplaced)
     "ticket", Ok(json.String(key)) ->
       case list.contains(keys, key) {
         True -> Ok(FollowUp(key))
         False -> Error("there is no ticket " <> key)
       }
     "ticket", _ -> Error("a follow-up names its ticket")
-    "answer", Ok(_) | "work", Ok(_) | "nothing", Ok(_) ->
+    "answer", Ok(_) | "work", Ok(_) | "nothing", Ok(_) | "router", Ok(_) ->
       Error("only a follow-up names a ticket")
-    _, _ -> Error("\"expect\" is answer, work, ticket or nothing")
+    _, _ -> Error("\"expect\" is answer, work, ticket, nothing or router")
   }
 }
 
@@ -239,12 +255,15 @@ fn expected_from(
 /// The name a set gives the owner.
 const owner = "owner"
 
+/// Who closed the tickets that have ended.
+const closer = model.PrincipalId("owner")
+
 const source = model.SourceId("comparison")
 
 const rule = model.RuleId("comparison")
 
 /// Opens the set's tickets in a new engine and builds the shape of the request
-/// about each message, as the daemon would with these tickets open.
+/// about each message, as the daemon would with these tickets.
 ///
 /// ## Examples
 ///
@@ -320,8 +339,8 @@ fn trigger(id: String, by: String, addressed: Bool) -> model.Trigger {
   )
 }
 
-/// An engine with the set's tickets open, the first of them oldest. The rule is
-/// in `auto`, since a ticket of an unaddressed message opens in no other mode.
+/// An engine with the set's tickets, the first of them oldest. The rule is in
+/// `auto`, since a ticket of an unaddressed message opens in no other mode.
 fn opened(tickets: List(Ticket)) -> Result(State, String) {
   let count = list.length(tickets)
   let current =
@@ -353,6 +372,13 @@ fn opened(tickets: List(Ticket)) -> Result(State, String) {
   ]
   let events =
     list.flat_map(tickets, fn(ticket) {
+      // A person closes a ticket that has ended, since a stopped one is never
+      // offered.
+      let closed = case ticket.ended {
+        True -> [event.PersonClosed(model.ticket_for(opener(ticket)), closer)]
+        False -> []
+      }
+
       let sent = trigger("ticket-" <> ticket.key, ticket.by, False)
       let routing =
         model.Routing(
@@ -367,6 +393,7 @@ fn opened(tickets: List(Ticket)) -> Result(State, String) {
         event.TriggerArrived(sent, model.ActorId("comparison-bot")),
         event.Routed(routing, None),
         event.RouterTurnEnded,
+        ..closed
       ]
     })
 
@@ -462,7 +489,8 @@ fn is_right(prepared: Prepared, decision: jev.Decision) -> Bool {
     Nothing, jev.Decline(_) -> True
     FollowUp(key), jev.Attach(ticket) | FollowUp(key), jev.Resume(ticket) ->
       dict.get(prepared.tickets, key) == Ok(ticket)
-    WantsAnswer, _ | NewWork, _ | Nothing, _ | FollowUp(_), _ -> False
+    WantsAnswer, _ | NewWork, _ | Nothing, _ -> False
+    FollowUp(_), _ | Unplaced, _ -> False
   }
 }
 
@@ -621,6 +649,7 @@ fn expected_words(expected: Expected) -> String {
     NewWork -> "a new ticket"
     FollowUp(key) -> "on " <> key
     Nothing -> "nothing to act on"
+    Unplaced -> "left to the router"
   }
 }
 

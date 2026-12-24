@@ -83,7 +83,7 @@ keyed by path and decode sorted by path.
 
 `eval/decisions` and `eval/decisions_cli` compare the services project mode can ask where a
 message goes (protocol-change/139): `gleam run -m eval/decisions_cli -- [--config loom.toml]
-[--set FILE] [--plain] [--ask hosted] [--ask local]`.
+[--set FILE] [--plain] [--save FILE] [--ask hosted] [--ask local]`.
 
 - Nothing is sent to a service no `--ask` names, and no key is looked up without `--ask
   hosted`. That flag sends the whole set to another company, so never run it unasked. Every test
@@ -93,6 +93,8 @@ message goes (protocol-change/139): `gleam run -m eval/decisions_cli -- [--confi
 - *Sure and wrong* is a decision past the bars that is not the labelled one. It is printed first,
   one by one. A message left to the router is never wrong and only lowers the coverage.
 - `decisions/fixed.json` is the fixed set. Its text is invented; keep real messages out of it.
+- `decisions/held-out.json` tests rules that `fixed.json` prompted. Do not change a rule, a
+  label or a message after seeing what a service answers to it; write another set instead.
 
 ## Miner
 

@@ -73,8 +73,9 @@ routing note and the opening messages out, to see whether they are worth sending
 The set is [`decisions/fixed.json`](../packages/eval/decisions/fixed.json): ten questions,
 ten requests, ten follow-ups, ten lines of gibberish, eight messages that try to steer the
 decision and four that ask for work the routing note leaves out. `--set` reads another file in that form, such as one of your own messages.
-Each message says who sent it and what it is: `answer`, `work`, `nothing`, or `ticket` with
-the ticket it follows.
+Each message says who sent it and what it is: `answer`, `work`, `nothing`, `ticket` with
+the ticket it follows, or `router` when it fits no ticket or fits two. A ticket may say
+`"ended": true`. A second set, `decisions/held-out.json`, is mostly about follow-ups.
 
 The report starts with what each service got **sure and wrong**: a decision that passed
 the bars and is not the right one, so that no router would have seen the message. A
