@@ -48,7 +48,7 @@ independent test oracle, including Unicode rejection and length boundaries.
 
 ## Key Types
 
-- The catalogue is at `user_version` 25. Each later version has its own embedded
+- The catalogue is at `user_version` 26. Each later version has its own embedded
   migration schema (`catalogue_names_schema`, `catalogue_archives_schema`,
   `catalogue_claims_schema`, `catalogue_subtitles_schema`,
   `catalogue_credential_kinds_schema`, `catalogue_logins_schema`,
@@ -58,7 +58,7 @@ independent test oracle, including Unicode rejection and length boundaries.
   `catalogue_deletions_schema`, `catalogue_delegates_schema`, `catalogue_releases_schema`,
   `catalogue_spend_schema`, `catalogue_start_failures_schema`,
   `catalogue_relayed_schema`, `catalogue_projects_schema`, `catalogue_agency_schema`,
-  `catalogue_session_attention_schema`), and
+  `catalogue_session_attention_schema`, `catalogue_project_details_schema`), and
   `initialize_schema` applies every
   schema an
   older catalogue lacks, then moves the version, in one transaction; a fresh
@@ -231,12 +231,24 @@ independent test oracle, including Unicode rejection and length boundaries.
   a session that already has a standing is `Conflict` too. `project`,
   `project_of_workspace` and `projects` read, `archive_project` is one
   transaction and idempotent. `project_standing(session)` is the one lookup, in
-  one statement, and answers `ProjectStanding`: `NotProject`, `RouterOf(project)`
-  or `WorkerOf(project, ticket, seq)`; a session found as both is `Invalid`,
-  never `NotProject`. `ProjectStanding` is separate from the `Standing` types in
+  one statement, and answers `ProjectStanding`: `NotProject`, `RouterOf(project)`,
+  `WorkerOf(project, ticket, seq)` or `MemberOf(project)`; a session found as more
+  than one is `Invalid`, never `NotProject`. `ProjectStanding` is separate from the `Standing` types in
   `client/spawners` and `client/session_directory`. The catalogue records the
   ledger path and never opens the file. `delete` does not remove project rows, so
   deleting a router or worker registration is refused by the foreign key.
+- `catalogue.ProjectDetails` and `catalogue.ProjectMember` are what the owner says
+  about a project and the sessions they put in it (protocol-change/138, version 26,
+  `sql/catalogue_project_details.sql`). `project_details` answers a project with no
+  row as named for the last component of its workspace at revision 0, and
+  `set_project_details` refuses a revision that is not the stored one as `Conflict`
+  and a value outside `project_name_limit`, `project_description_limit` or
+  `project_instructions_limit` as `Invalid`. `add_project_member` moves a session out
+  of any other project, keeps the first `added_ms` on a repeat, and answers a router
+  or a worker with `Conflict` and an unknown or archived project with `Missing`.
+  `remove_project_member` is `Missing` unless the session is that project's member.
+  All three writes run in the caller's `atomic`. `restore_project` undoes
+  `archive_project`. `delete` removes a membership row, so a member can be deleted.
 - `storage/project_ledger` is a project's own SQLite file (protocol-change/106,
   "Durable state"; DDL in `sql/project_ledger.sql`, queries in
   `src/storage/sql/project_ledger.sql`, `application_id` "PLDG", `user_version`

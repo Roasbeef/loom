@@ -358,6 +358,22 @@ immediate transactions. A contention test holds an independent write
 reservation and verifies that metadata reads still succeed while a
 mutation reports `Busy`.
 
+### A project's details and members (version 26)
+
+Catalogue version 26 (`protocol-change/138`) adds two tables beside the project
+rows of version 20. `catalogue_project_details` holds a project's name,
+description, instructions and a `revision` that counts their changes, and has no
+row until something was said. `catalogue_project_sessions` holds one row for
+each session the owner put in a project, keyed by the session. Both are the only
+record of what they hold. They are here and not in the project's ledger because
+a session's builder reads them while the project's actor waits for that build.
+
+A write of the details compares the revision the writer read with the stored one
+in the same immediate transaction, so a stale write is refused and replaces
+nothing. Moving a session between projects removes one row and inserts the other
+in one transaction. Deleting a session removes its membership with it, while the
+rows of a router or a worker still refuse the deletion.
+
 ### The insights copy in the catalogue (version 25)
 
 Catalogue version 25 (`protocol-change/135`) adds three tables beside the

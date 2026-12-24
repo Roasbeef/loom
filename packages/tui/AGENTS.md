@@ -4026,6 +4026,10 @@ line cells), `draw` (flowcharts) and `sequence`.
 
 ## `loom project`
 
+`restore` brings back the working directory's archived project, which it finds in
+`projects.list` with `state: "archived"`. `init` stops before any setting when the reply to
+`projects.create` says `archived` (`project_made_active`) and names `restore`.
+
 `init`, `post <text>` and `board` for the repository in the working directory. They share
 one `ProjectsCommand`/`ProjectsReply` pair in `tui/daemon/protocol` and
 `daemon_selection.projects`, and the subcommand finds its project in `projects.list` by
