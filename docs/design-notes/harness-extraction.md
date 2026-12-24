@@ -49,6 +49,7 @@ of them is daemon-specific.
    placeholders, the refusals. It imports nothing from `client`. It moves to
    `harness/vision` unchanged, and `client/vision` becomes a set of one-line
    delegations so `vision_test` and every other caller compile as they did.
+   (The delegations were removed once their callers were re-pointed, #1035.)
 3. **`client/notes.strand_of`.** Two lines which read the strand an operation
    belongs to from `op.meta`. It moves to `harness/session_read`, and
    `client/notes.strand_of` calls it.
