@@ -96,6 +96,7 @@ import storage/catalogue_projects_schema
 import storage/catalogue_recent_folders_schema
 import storage/catalogue_relayed_schema
 import storage/catalogue_releases_schema
+import storage/catalogue_routing_note_schema
 import storage/catalogue_session_attention_schema
 import storage/catalogue_spend_schema
 import storage/catalogue_start_failures_schema
@@ -319,7 +320,7 @@ fn initialize_schema(connection: sqlight.Connection) -> Result(Nil, Error) {
 /// raise this fails `migrations_end_at_the_current_version_test` rather than
 /// leaving a catalogue that claims a version whose migration never ran.
 @internal
-pub const current_version = 26
+pub const current_version = 27
 
 /// The migration schemas in version order, each applied to a catalogue that
 /// lacks its version.
@@ -351,6 +352,7 @@ pub fn migrations() -> List(#(Int, String)) {
     #(24, catalogue_worktrees_schema.schema),
     #(25, catalogue_insights_schema.schema),
     #(26, catalogue_project_details_schema.schema),
+    #(27, catalogue_routing_note_schema.schema),
   ]
 }
 
@@ -4180,6 +4182,7 @@ pub fn set_project_details(
           next.name,
           next.description,
           next.instructions,
+          "",
           next.revision,
         ),
       )

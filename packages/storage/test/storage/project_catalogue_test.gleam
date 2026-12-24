@@ -103,11 +103,11 @@ fn user_version(path: String) -> List(Int) {
   result.unwrap(versions, [])
 }
 
-pub fn the_catalogue_is_at_version_twenty_six_test() {
-  assert catalogue.current_version == 26
+pub fn the_catalogue_is_at_version_twenty_seven_test() {
+  assert catalogue.current_version == 27
   let #(path, store, _) = catalogue_with("project-version", [])
   assert catalogue.close(store) == Ok(Nil)
-  assert user_version(path) == [26]
+  assert user_version(path) == [27]
 }
 
 pub fn version_nineteen_catalogue_gains_the_project_tables_test() {
