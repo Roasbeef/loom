@@ -299,10 +299,39 @@ VALUES (?, ?, ?, ?);
 -- name: ProjectStandingOfSession :many
 SELECT CAST('router' AS TEXT) AS role, project_id, CAST('' AS TEXT) AS ticket_id,
        CAST(0 AS INTEGER) AS assignment_seq
-FROM catalogue_projects WHERE router_session = ?
+FROM catalogue_projects WHERE router_session = @session_id
 UNION ALL
 SELECT CAST('worker' AS TEXT) AS role, project_id, ticket_id, assignment_seq
-FROM catalogue_project_workers WHERE session_id = ?;
+FROM catalogue_project_workers WHERE catalogue_project_workers.session_id = @session_id
+UNION ALL
+SELECT CAST('member' AS TEXT) AS role, project_id, CAST('' AS TEXT) AS ticket_id,
+       CAST(0 AS INTEGER) AS assignment_seq
+FROM catalogue_project_sessions WHERE catalogue_project_sessions.session_id = @session_id;
+
+-- name: ProjectDetails :many
+SELECT name, description, instructions, revision
+FROM catalogue_project_details WHERE project_id = ?;
+
+-- name: SetProjectDetails :exec
+INSERT INTO catalogue_project_details (project_id, name, description, instructions, revision)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(project_id) DO UPDATE SET
+  name = excluded.name,
+  description = excluded.description,
+  instructions = excluded.instructions,
+  revision = excluded.revision;
+
+-- name: ProjectMembers :many
+SELECT session_id, added_ms
+FROM catalogue_project_sessions WHERE project_id = ?
+ORDER BY added_ms DESC, session_id DESC;
+
+-- name: InsertProjectMember :exec
+INSERT INTO catalogue_project_sessions (session_id, project_id, added_ms)
+VALUES (?, ?, ?);
+
+-- name: DeleteProjectMember :exec
+DELETE FROM catalogue_project_sessions WHERE session_id = ?;
 
 -- name: SessionAgencyLimits :many
 SELECT fan_out, session_strands, depth_mode, depth_cap
