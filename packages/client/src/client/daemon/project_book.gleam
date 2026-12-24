@@ -24,6 +24,26 @@
 //// supervisor guarantees is that an actor lives as long as the daemon, whoever
 //// asked for it.
 ////
+//// A supervisor runs a child's initialiser in its own turn, and a project's
+//// initialiser replays its ledger. So each project has a supervisor of its own
+//// under the daemon's one, and a project that is slow to start delays only the
+//// next start of that project.
+////
+//// ## Who may start or end one
+////
+//// Finding that a project has no actor and starting one are two steps, and two
+//// requests between them would put two writers on one ledger. An archive has
+//// the same gap between the actor's end and the catalogue's mark. So a request
+//// that starts or ends an actor first takes the project, with `holding`, and
+//// everything it decided on stays true until it lets go.
+////
+//// The table grants the hold to one process at a time and the others wait in
+//// the order they asked. It monitors the holder, so one that dies gives the
+//// project to the next. Only the requests for that project wait: the table
+//// answers lookups throughout, which matters because a session's builder makes
+//// them inside the registry's turn. A crash's restart needs no hold, because
+//// the dead actor's handle stays in the table until the new one replaces it.
+////
 //// ## When an actor crashes
 ////
 //// The children are temporary, so the supervisor never restarts one itself. A
@@ -52,12 +72,14 @@
 import broker/internal/call
 import client/daemon/project_host.{type Handle}
 import client/internal/ffi_os
+import client/outliving
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
 import gleam/list
+import gleam/otp/actor as otp_actor
 import gleam/otp/factory_supervisor
 import gleam/otp/supervision
 import gleam/result
@@ -68,13 +90,14 @@ import telemetry/log.{type Logger}
 import weft
 import weft/actor
 
-/// The table's address, and the supervisor the actors it lists run under.
+/// The table's address.
 pub opaque type Book {
-  Book(
-    inbox: Subject(Message),
-    actors: factory_supervisor.Supervisor(project_host.Config, Handle),
-  )
+  Book(inbox: Subject(Message))
 }
+
+/// The supervisor one project's actors run under.
+type Home =
+  factory_supervisor.Supervisor(project_host.Config, Handle)
 
 /// How many times the table starts a project's crashed actor again before it
 /// gives the project up.
@@ -92,11 +115,25 @@ pub type Restarts {
 /// crashing on what its ledger holds, which another replay will not change.
 pub const default_restarts = Restarts(budget: 3, window_ms: 300_000)
 
+/// How long a request waits for a project that another request holds, in
+/// milliseconds. A holder may be starting an actor, which is bounded at ten
+/// seconds, after asking one to retire, which is bounded at ten more. The
+/// terminal gives a command thirty seconds, so it still hears that it waited.
+const hold_wait_ms = 20_000
+
+/// How long a request waits for its turn and its own work together, in
+/// milliseconds. The work goes on when the wait ends.
+const held_work_ms = 90_000
+
 type Message {
   Put(handle: Handle)
+  Take(project: String, by: Pid, reply: Subject(Nil))
+  Release(project: String, by: Pid)
+  FindHome(project: String, reply: Subject(Result(Home, String)))
   Watch(config: project_host.Config, pid: Pid, handle: Handle)
   Get(project: String, reply: Subject(Result(Handle, Nil)))
   All(reply: Subject(List(Handle)))
+  Drop(project: String, reply: Subject(Nil))
   Remember(
     project: String,
     ticket: String,
@@ -123,7 +160,9 @@ type Table {
     handles: Dict(String, Handle),
     mandates: Dict(String, model.Mandate),
     watched: Dict(String, Watched),
-    actors: factory_supervisor.Supervisor(project_host.Config, Handle),
+    holds: Dict(String, Hold),
+    homes: Dict(String, Home),
+    supervisor: factory_supervisor.Supervisor(Nil, Home),
     inbox: Subject(Message),
     logger: Logger,
     restarts: Restarts,
@@ -135,6 +174,12 @@ type Table {
 /// crashed lately, newest first.
 type Watched {
   Watched(config: project_host.Config, pid: Pid, crashes: List(Int))
+}
+
+/// A project one process holds, and the processes waiting for it, first come
+/// first.
+type Hold {
+  Hold(by: Pid, monitor: process.Monitor, waiting: List(#(Pid, Subject(Nil))))
 }
 
 /// Starts the table and the supervisor for the project actors, linked to the
@@ -160,7 +205,7 @@ pub fn start() -> Result(Book, String) {
 /// ```
 pub fn start_with(logger: Logger, restarts: Restarts) -> Result(Book, String) {
   use supervisor <- result.try(
-    factory_supervisor.worker_child(project_host.start_child)
+    factory_supervisor.worker_child(start_home)
     |> factory_supervisor.restart_strategy(supervision.Temporary)
     |> factory_supervisor.start
     |> result.map_error(fn(error) {
@@ -178,7 +223,9 @@ pub fn start_with(logger: Logger, restarts: Restarts) -> Result(Book, String) {
         handles: dict.new(),
         mandates: dict.new(),
         watched: dict.new(),
-        actors: supervisor.data,
+        holds: dict.new(),
+        homes: dict.new(),
+        supervisor: supervisor.data,
         inbox:,
         logger:,
         restarts:,
@@ -191,7 +238,14 @@ pub fn start_with(logger: Logger, restarts: Restarts) -> Result(Book, String) {
     |> actor.start
     |> result.map_error(fn(_) { "the project table did not start" }),
   )
-  Book(table.data, supervisor.data)
+  Book(table.data)
+}
+
+/// Starts the supervisor for one project's actors, with nothing under it.
+fn start_home(_: Nil) -> otp_actor.StartResult(Home) {
+  factory_supervisor.worker_child(project_host.start_child)
+  |> factory_supervisor.restart_strategy(supervision.Temporary)
+  |> factory_supervisor.start
 }
 
 /// Starts a project's actor under the supervisor and records its handle. The
@@ -199,6 +253,9 @@ pub fn start_with(logger: Logger, restarts: Restarts) -> Result(Book, String) {
 /// run left queued, and its own ending afterwards, abnormal or not, changes
 /// nothing for the actor. The table watches the actor from here on, and starts
 /// it again from `config` if it crashes.
+///
+/// It starts an actor whether or not the project has one, so the caller holds
+/// the project (`holding`) and has found that it has none.
 ///
 /// ## Examples
 ///
@@ -209,14 +266,68 @@ pub fn launch(
   book: Book,
   config: project_host.Config,
 ) -> Result(Handle, String) {
+  use home <- result.try(
+    call.try_call(book.inbox, waiting: 2000, sending: FindHome(
+      config.project,
+      _,
+    ))
+    |> result.replace_error("the project table is not answering")
+    |> result.flatten,
+  )
   use started <- result.map(
-    factory_supervisor.start_child(book.actors, config)
+    factory_supervisor.start_child(home, config)
     |> result.map_error(fn(error) {
       "the project actor did not start: " <> string.inspect(error)
     }),
   )
   process.send(book.inbox, Watch(config, started.pid, started.data))
   started.data
+}
+
+/// Runs `run` while this request alone may start or end the project's actor,
+/// and answers what it returned. Requests for one project run one after the
+/// other in the order they asked, and requests for others are not delayed. The
+/// project need not exist yet.
+///
+/// `run` runs in a process of its own that outlives the caller. A request's
+/// handler can be ended while an actor starts, and the supervisor would finish
+/// that start with nobody left to record the handle. This way the work reaches
+/// its end and lets go of the project whoever is still listening. A `run` that
+/// panics lets go as well.
+///
+/// The error is a sentence for the caller: the project was still held when the
+/// wait ended, in which case nothing ran, or `run` has not finished. `run` must
+/// not take the same project again, since it would wait for itself.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_book.holding(book, "p-1a2b3c", fn() { project_book.get(book, "p-1a2b3c") })
+/// ```
+pub fn holding(
+  book: Book,
+  project: String,
+  run: fn() -> a,
+) -> Result(a, String) {
+  outliving.wait_for(fn() { held(book, project, run) }, held_work_ms)
+  |> result.flatten
+  |> result.replace_error("the project is still being started or archived")
+}
+
+/// Waits for the project, runs the work and lets go. The release also follows a
+/// wait that ended, because the grant may be on its way.
+fn held(book: Book, project: String, run: fn() -> a) -> Result(a, Nil) {
+  let by = process.self()
+  let answer =
+    call.try_call(book.inbox, waiting: hold_wait_ms, sending: Take(
+      project,
+      by,
+      _,
+    ))
+    |> result.map(fn(_) { run() })
+    |> result.replace_error(Nil)
+  process.send(book.inbox, Release(project, by))
+  answer
 }
 
 /// The table's message handler. It never waits on a project's actor, so a
@@ -235,6 +346,17 @@ fn handle(table: Table, message: Message) -> actor.Next(Table, Message) {
         ),
       )
 
+    Take(project, by, reply) ->
+      actor.continue(take(table, project, #(by, reply)))
+    Release(project, by) -> actor.continue(release(table, project, by))
+
+    // Starting an empty supervisor does not wait on any project's actor.
+    FindHome(project, reply) -> {
+      let #(next, home) = home_of(table, project)
+      process.send(reply, home)
+      actor.continue(next)
+    }
+
     // A launched actor is a fresh start of its project, so its crash history
     // starts empty and the table begins to watch its process.
     Watch(config, pid, found) ->
@@ -246,6 +368,13 @@ fn handle(table: Table, message: Message) -> actor.Next(Table, Message) {
     All(reply) -> {
       process.send(reply, dict.values(table.handles))
       actor.continue(table)
+    }
+
+    // The project was retired. Dropping what the table watched with the handle
+    // is what makes the actor's end, which arrives later, change nothing.
+    Drop(project, reply) -> {
+      process.send(reply, Nil)
+      actor.continue(forget(table, project))
     }
 
     // The actor waits for the acknowledgement, so a Mandate it has told the
@@ -289,10 +418,14 @@ fn handle(table: Table, message: Message) -> actor.Next(Table, Message) {
       actor.stop()
     }
 
-    // A watched actor ended. Only the process the table holds for a project
-    // counts, so the end of an actor it already replaced changes nothing.
+    // A watched actor or a holder ended. Only the process the table has for a
+    // project counts, so the end of an actor it already replaced changes
+    // nothing.
     ActorDown(process.ProcessDown(pid: pid, reason: reason, ..)) ->
-      actor.continue(actor_ended(table, pid, reason))
+      actor.continue(
+        holder_ended(table, pid)
+        |> actor_ended(pid, reason),
+      )
 
     // A monitor on a pid is never a port's, so no port ends here.
     ActorDown(process.PortDown(..)) -> actor.continue(table)
@@ -313,6 +446,97 @@ fn handle(table: Table, message: Message) -> actor.Next(Table, Message) {
     // and another try meets the same.
     RestartFailed(project, reason) ->
       actor.continue(give_up(table, project, "the restart failed: " <> reason))
+  }
+}
+
+/// Gives a project to the process that asks, or puts it behind the ones that
+/// asked before.
+fn take(table: Table, project: String, asker: #(Pid, Subject(Nil))) -> Table {
+  // A project nobody holds is the asker's at once.
+  case dict.get(table.holds, project) {
+    Error(Nil) -> grant(table, project, [asker])
+    Ok(hold) -> {
+      let waiting = list.append(hold.waiting, [asker])
+      Table(
+        ..table,
+        holds: dict.insert(table.holds, project, Hold(..hold, waiting:)),
+      )
+    }
+  }
+}
+
+/// Gives a project to the first of the waiting processes, or to nobody. One
+/// that has died since it asked is reported by its monitor at once, and the
+/// next one gets the project then.
+fn grant(
+  table: Table,
+  project: String,
+  waiting: List(#(Pid, Subject(Nil))),
+) -> Table {
+  // With nobody waiting the project is free.
+  case waiting {
+    [] -> Table(..table, holds: dict.delete(table.holds, project))
+    [#(by, reply), ..rest] -> {
+      let monitor = process.monitor(by)
+      process.send(reply, Nil)
+      Table(
+        ..table,
+        holds: dict.insert(
+          table.holds,
+          project,
+          Hold(by:, monitor:, waiting: rest),
+        ),
+      )
+    }
+  }
+}
+
+/// A process is done with a project: it held it, or it stopped waiting for it.
+fn release(table: Table, project: String, by: Pid) -> Table {
+  // Only the holder's release passes the project on. Any other is a waiter
+  // that gave up its place.
+  case dict.get(table.holds, project) {
+    Error(Nil) -> table
+    Ok(hold) if hold.by == by -> {
+      process.demonitor_process(hold.monitor)
+      grant(table, project, hold.waiting)
+    }
+    Ok(hold) -> {
+      let waiting = list.filter(hold.waiting, fn(asker) { asker.0 != by })
+      Table(
+        ..table,
+        holds: dict.insert(table.holds, project, Hold(..hold, waiting:)),
+      )
+    }
+  }
+}
+
+/// Passes on every project the ended process held.
+fn holder_ended(table: Table, pid: Pid) -> Table {
+  dict.filter(table.holds, fn(_project, hold) { hold.by == pid })
+  |> dict.fold(table, fn(so_far, project, hold) {
+    grant(so_far, project, hold.waiting)
+  })
+}
+
+/// The supervisor for a project's actors, started the first time it is asked
+/// for.
+fn home_of(table: Table, project: String) -> #(Table, Result(Home, String)) {
+  case dict.get(table.homes, project) {
+    Ok(home) -> #(table, Ok(home))
+    Error(Nil) ->
+      case factory_supervisor.start_child(table.supervisor, Nil) {
+        Error(error) -> #(
+          table,
+          Error(
+            "the project's supervisor did not start: " <> string.inspect(error),
+          ),
+        )
+        Ok(started) -> #(
+          Table(..table, homes: dict.insert(table.homes, project, started.data)),
+          Ok(started.data),
+        )
+      }
   }
 }
 
@@ -409,15 +633,23 @@ fn crashed(
 /// mid-call would send no answer and leave a running actor nobody holds.
 fn restart(table: Table, config: project_host.Config) -> Nil {
   let inbox = table.inbox
-  let actors = table.actors
+
+  // The project was launched, so its supervisor is there.
+  let #(_, home) = home_of(table, config.project)
   let _witnessed =
     weft.new([
       fn() {
+        let started = {
+          use home <- result.try(home)
+          factory_supervisor.start_child(home, config)
+          |> result.map_error(string.inspect)
+        }
+
         // Either answer reaches the table, which owns what happens next: the
         // new handle replaces the dead one, or the project is given up.
-        let answer = case factory_supervisor.start_child(actors, config) {
+        let answer = case started {
           Ok(started) -> Restarted(config, started.pid, started.data)
-          Error(error) -> RestartFailed(config.project, string.inspect(error))
+          Error(reason) -> RestartFailed(config.project, reason)
         }
 
         process.send(inbox, answer)
@@ -492,6 +724,19 @@ pub fn get(book: Book, project: String) -> Result(Handle, Nil) {
   call.try_call(book.inbox, waiting: 2000, sending: Get(project, _))
   |> result.replace_error(Nil)
   |> result.flatten
+}
+
+/// Forgets a project whose actor was retired, and returns once it has, so that
+/// a start that follows finds no stale handle and makes a new actor.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_book.drop(book, "p-1a2b3c")
+/// ```
+pub fn drop(book: Book, project: String) -> Nil {
+  call.try_call(book.inbox, waiting: 2000, sending: Drop(project, _))
+  |> result.unwrap(Nil)
 }
 
 /// Every running project's handle, in no order.
