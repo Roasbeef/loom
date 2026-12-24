@@ -402,7 +402,7 @@ pub fn a_project_nobody_named_reads_as_its_folder_test() {
   let assert #(_, store, [router]) = catalogue_with("place-unnamed", [1])
   let row = made(store, "p1", "/work/repo", router)
   assert catalogue.project_details(store, row)
-    == Ok(catalogue.ProjectDetails("repo", "", "", 0))
+    == Ok(catalogue.ProjectDetails("repo", "", "", "", 0))
   assert catalogue.close(store) == Ok(Nil)
 }
 
@@ -415,7 +415,13 @@ pub fn details_are_written_only_over_the_revision_that_was_read_test() {
     })
   }
   let first =
-    catalogue.ProjectDetails("Loom", "the harness", "Run make check.\n", 0)
+    catalogue.ProjectDetails(
+      "Loom",
+      "the harness",
+      "Run make check.\n",
+      "Requests about loom.",
+      0,
+    )
   let held = catalogue.ProjectDetails(..first, revision: 1)
   assert write(first) == Ok(held)
 
@@ -440,8 +446,51 @@ pub fn details_are_written_only_over_the_revision_that_was_read_test() {
       instructions: string.repeat("a", catalogue.project_instructions_limit + 1),
     ),
   )
+  let noted = fn(bytes) {
+    catalogue.ProjectDetails(..held, routing_note: string.repeat("a", bytes))
+  }
+  refused(noted(catalogue.project_routing_note_limit + 1))
   assert catalogue.project_details(store, row) == Ok(held)
+
+  // The table's own CHECK holds the same bound, so a note at it is written.
+  let assert Ok(_) = write(noted(catalogue.project_routing_note_limit))
+    as "a note at its bound is kept"
   assert catalogue.close(store) == Ok(Nil)
+}
+
+// A project described before the routing note existed keeps its words and has no
+// note, and can be given one.
+pub fn a_version_twenty_six_project_opens_with_no_routing_note_test() {
+  let assert #(path, store, [router]) = catalogue_with("place-note", [1])
+  let row = made(store, "p1", "/work/repo", router)
+  let first = catalogue.ProjectDetails("Loom", "the harness", "", "", 0)
+  let assert Ok(held) =
+    catalogue.atomic(store, fn() {
+      catalogue.set_project_details(store, row, first)
+    })
+    as "the project is described"
+  assert catalogue.close(store) == Ok(Nil)
+  let assert Ok(Nil) =
+    raw(
+      path,
+      "ALTER TABLE catalogue_project_details DROP COLUMN routing_note; PRAGMA user_version=26",
+    )
+    |> result.replace_error(Nil)
+
+  let assert Ok(migrated) = catalogue.open(path)
+    as "version twenty-six migrates"
+  assert catalogue.project_details(migrated, row) == Ok(held)
+  let assert Ok(noted) =
+    catalogue.atomic(migrated, fn() {
+      catalogue.set_project_details(
+        migrated,
+        row,
+        catalogue.ProjectDetails(..held, routing_note: "Requests about loom."),
+      )
+    })
+    as "the note is written"
+  assert catalogue.project_details(migrated, row) == Ok(noted)
+  assert catalogue.close(migrated) == Ok(Nil)
 }
 
 pub fn a_session_is_a_member_of_one_project_at_a_time_test() {
