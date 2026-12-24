@@ -23,6 +23,10 @@
 //// - `reserved`: only a ticket a person's message reached holds the reserved
 ////   slot.
 //// - `offer`: a batch holds at most twenty candidates, explicit first.
+//// - `apart`: once the ledger sets the owner's posts apart, a batch holds only
+////   them or none of them, and none of them only when none was waiting.
+//// - `answer`: only an offered post of the owner's is answered, it is settled
+////   by it, and an answer opens no ticket and has no effect.
 //// - `check`: a check is requested exactly when a worker reports `Waiting`
 ////   with no question and an unchecked head free of protected paths.
 //// - `inferred`: inferred work is accepted, attached or resumed only when
@@ -171,6 +175,13 @@ fn arrival() -> Generator(Event) {
     ),
     gen.one_of(["github", "slack"]),
     fn(id, thread, actor, who, rule, source) {
+      // Some of what the owner says is a post, which starts its own thread. The
+      // rest is typed into a ticket's.
+      let thread = case who.0 == model.Owner && rule.1 < 2 {
+        True -> id
+        False -> thread
+      }
+
       event.TriggerArrived(
         model.Trigger(
           id: TriggerId(id),
@@ -203,10 +214,11 @@ fn routed(current: State) -> Generator(Event) {
             )),
           ),
           [
-            #(3, qcheck.return(route(trigger, model.Attach(ticket), judgement))),
+            #(6, qcheck.return(route(trigger, model.Attach(ticket), judgement))),
             #(2, qcheck.return(route(trigger, model.Resume(ticket), judgement))),
             #(3, qcheck.return(event.RoutedStop(trigger, ticket))),
             #(2, qcheck.return(event.RoutedIgnore(trigger, judgement))),
+            #(1, qcheck.return(event.RoutedAnswer(trigger))),
             #(
               2,
               qcheck.map(gen.ident("agent"), fn(agent) {
@@ -231,7 +243,7 @@ fn route(
   kind: model.RouteKind,
   judgement: Option(model.Judgement),
 ) -> Event {
-  event.Routed(model.Routing(trigger, kind, [], [], None), judgement)
+  event.Routed(model.Routing(trigger, kind, [], [], None, None), judgement)
 }
 
 // Project-level controls, leaning towards getting a pair into `Auto` so that
@@ -496,6 +508,7 @@ fn command(current: State) -> Generator(Event) {
       }),
     ),
     #(10, project_controls(current)),
+    #(1, qcheck.return(event.OwnerPostsApart)),
     ..case ticketed {
       0 -> []
       weight -> [#(weight, ticket_events(current))]
@@ -699,7 +712,50 @@ fn check_step(
   use _ <- result.try(check_effects(sut, incoming, next, effects))
   use _ <- result.try(check_check_rule(sut, incoming, effects))
   use _ <- result.try(check_routing(sut, incoming, next))
+  use _ <- result.try(check_answer(sut, incoming, next, effects))
   check_inferred_delivery(sut, incoming, next, effects)
+}
+
+// An answer settles an offered post of the owner's and does nothing else. A turn
+// typed into a ticket's thread is no post.
+fn check_answer(
+  sut: Sut,
+  incoming: Event,
+  next: State,
+  effects: List(Effect),
+) -> Result(Nil, statem.Violation) {
+  case incoming {
+    event.RoutedAnswer(trigger) -> {
+      let offered = case state.record(sut.state, trigger) {
+        Ok(stored) ->
+          stored.fate == state.Offered
+          && stored.trigger.inputs.sender == model.Owner
+          && stored.trigger.thread.value == trigger.value
+        Error(_) -> False
+      }
+      let settled = case state.record(next, trigger) {
+        Ok(stored) -> stored.fate == state.Decided(state.Answered)
+        Error(_) -> False
+      }
+      holds(
+        ok: offered
+          && settled
+          && effects == []
+          && next.tickets == sut.state.tickets
+          && !list.contains(next.offered, trigger),
+        tag: "answer",
+        detail: "an answer did more or less than settle an owner's offered post",
+      )
+    }
+    _ -> Ok(Nil)
+  }
+}
+
+fn owned_in(current: State, id: TriggerId) -> Bool {
+  case state.record(current, id) {
+    Ok(stored) -> stored.trigger.inputs.sender == model.Owner
+    Error(_) -> False
+  }
 }
 
 fn check_effects(
@@ -787,6 +843,18 @@ fn check_offer(
     ok: list.all(triggers, fn(id) { admitted_in(next, id) }),
     tag: "deliver",
     detail: "offered a trigger the gate did not admit",
+  ))
+
+  // A batch that holds any of the owner's posts holds nothing else, and one that
+  // holds none leaves none of them waiting.
+  let owned = list.filter(triggers, owned_in(next, _))
+  let left = list.filter(next.queue, owned_in(next, _))
+  use _ <- result.try(holds(
+    ok: next.offering == state.OffersTogether
+      || owned == triggers
+      || { owned == [] && left == [] },
+    tag: "apart",
+    detail: "an owner's post shared a batch or waited behind one",
   ))
 
   // Explicit first: once an inferred candidate appears, no explicit follows.
@@ -1387,7 +1455,7 @@ pub fn the_engine_keeps_every_invariant_over_random_event_sequences_test() {
 // The generator must reach the states the invariants are about, or the check
 // above could pass without ever testing them.
 pub fn the_generator_reaches_the_states_the_invariants_guard_test() {
-  let runs = counted(1800)
+  let runs = counted(2400)
   let finals =
     list.flat_map(runs, fn(run) {
       let commands = statem.commands(spec(), config(), run)
@@ -1493,6 +1561,23 @@ pub fn the_generator_reaches_the_states_the_invariants_guard_test() {
   })
     as "a failed check handed to its worker"
   assert any_state(fn(s) { state.unrouted(s) != [] }) as "an unrouted candidate"
+  assert any_state(fn(s) {
+    list.any(dict.values(s.triggers), fn(r) {
+      r.fate == state.Decided(state.Answered)
+    })
+  })
+    as "an answered post"
+  assert list.any(finals, fn(pair) {
+    { pair.0 }.offering == state.OwnerPostsFirst
+    && { pair.0 }.queue != []
+    && list.any(pair.1, fn(e) {
+      case e {
+        event.OfferCandidates([first, ..]) -> owned_in(pair.0, first)
+        _ -> False
+      }
+    })
+  })
+    as "a batch of the owner's posts with others left waiting"
   assert any_state(fn(s) {
     tickets(s, fn(t) {
       list.any(t.assignments, fn(each) {

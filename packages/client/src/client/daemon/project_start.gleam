@@ -557,6 +557,10 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     remote_url: fn() { option.from_result(project_repo.pinned_url(layout)) },
     jev: env.jev,
     router_pin: fn() { Some(router_pin_of(env, project)) },
+    about: fn() {
+      use details <- result.map(details_of(env.registry, project.id))
+      project_host.About(details.name, details.description)
+    },
     logger: env.logger,
   )
 }
@@ -1219,31 +1223,39 @@ pub fn instructions(
   case project_standing.project_of(standing) {
     None -> Ok(None)
     Some(id) -> {
-      let read =
-        manager.with_catalogue(registry, fn(store) {
-          use found <- result.try(catalogue.project(store, id))
-          use project <- result.try(option.to_result(found, catalogue.Missing))
-          catalogue.project_details(store, project)
-        })
+      use details <- result.map(details_of(registry, id))
 
       // Text of blanks alone says nothing and renders no block.
-      case read {
-        Error(_) -> Error("the session registry is not answering")
-        Ok(Error(error)) -> Error(catalogue_text(error))
-        Ok(Ok(details)) ->
-          case string.trim(details.instructions) {
-            "" -> Ok(None)
-            text ->
-              Ok(
-                Some(system_prompt.GuidanceFile(
-                  path: "project:" <> id,
-                  origin: system_prompt.ProjectInstructions,
-                  text:,
-                )),
-              )
-          }
+      case string.trim(details.instructions) {
+        "" -> None
+        text ->
+          Some(system_prompt.GuidanceFile(
+            path: "project:" <> id,
+            origin: system_prompt.ProjectInstructions,
+            text:,
+          ))
       }
     }
+  }
+}
+
+/// What the owner says about a project, read from the catalogue.
+fn details_of(
+  registry: manager.Manager(serve.Resident),
+  project: String,
+) -> Result(catalogue.ProjectDetails, String) {
+  let read =
+    manager.with_catalogue(registry, fn(store) {
+      use found <- result.try(catalogue.project(store, project))
+      use held <- result.try(option.to_result(found, catalogue.Missing))
+      catalogue.project_details(store, held)
+    })
+
+  // The registry not answering and the catalogue refusing are both words.
+  case read {
+    Error(_) -> Error("the session registry is not answering")
+    Ok(Error(error)) -> Error(catalogue_text(error))
+    Ok(Ok(details)) -> Ok(details)
   }
 }
 

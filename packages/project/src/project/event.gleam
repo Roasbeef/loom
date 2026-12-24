@@ -76,6 +76,19 @@ pub type Event {
     judgement: Option(Judgement),
   )
 
+  /// The router answered an offered post of the owner's, and no work follows.
+  /// The answer's text is the host's record, written beside this event.
+  RoutedAnswer(
+    /// The owner's post.
+    trigger: TriggerId,
+  )
+
+  /// From here on an owner's posts are offered in a batch of their own, ahead of
+  /// the rest. Batches are not recorded, only recomputed, so a ledger from before
+  /// this rule must replay under the one it was written with. The host records
+  /// this once, and every line before it keeps the old batches.
+  OwnerPostsApart
+
   /// Jev chose the catalogue agent for the work an offered candidate may open.
   /// It is its own event, committed before the routing, because the agent
   /// decides which models a worker uses and a build that did not know it must
@@ -421,6 +434,9 @@ pub type Refusal {
 
   /// The trigger is not a person's explicit message, so it cannot stop work.
   NotAPersonsMessage(trigger: TriggerId)
+
+  /// The trigger is not a post of the owner's, and only the owner is answered.
+  NotTheOwnersPost(trigger: TriggerId)
 
   /// An inferred trigger cannot join a ticket whose mandate is explicit. The
   /// router may accept it instead, which opens an inferred ticket of its own.

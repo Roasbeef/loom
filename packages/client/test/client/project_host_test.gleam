@@ -15,6 +15,7 @@ import client/internal/ffi_os
 import client/peer_mail
 import client/project_records
 import client/project_repo
+import client/project_settings
 import client/projectseam
 import client/worktrees
 import core/json
@@ -109,7 +110,7 @@ fn drain(seen: Subject(Seen)) -> List(Seen) {
 fn accept(trigger: String) -> tools.Item {
   tools.Item(
     trigger: model.TriggerId(trigger),
-    action: tools.Accept(model.title("work on " <> trigger)),
+    action: tools.Accept(model.title("work on " <> trigger), None),
     holds: [],
     related: [],
     prior_hand_back: None,
@@ -639,6 +640,7 @@ fn routed(trigger: String) -> event.Event {
       holds: [],
       related: [],
       prior_hand_back: None,
+      agent: None,
     ),
     None,
   )
@@ -1785,4 +1787,241 @@ pub fn a_session_that_dies_before_it_is_bound_fails_its_assignment_test() {
   let assert Ok(Nil) =
     poll_until(fn() { string.contains(board_json(handle), failed_stage) })
   assert string.contains(board_json(handle), "the session died on start")
+}
+
+// A post of the owner's or of a listed person, as a ledger line.
+fn arrived(id: String, sender: model.Sender) -> event.Event {
+  event.TriggerArrived(
+    model.Trigger(
+      id: model.TriggerId(id),
+      source: model.SourceId("composer"),
+      thread: model.ThreadId(id),
+      actor: model.ActorId(id),
+      inputs: model.Inputs(sender, model.Addressed, None),
+      generation: 0,
+      at_ms: 1,
+    ),
+    model.ActorId("loom"),
+  )
+}
+
+fn ignored(id: String) -> event.Event {
+  event.RoutedIgnore(model.TriggerId(id), None)
+}
+
+// How often the rule that sets the owner's posts apart is in the ledger.
+fn rules_recorded(path: String) -> Int {
+  let assert Ok(ledger) = project_ledger.open(path) as "the ledger opens"
+  let assert Ok(lines) =
+    project_ledger.replay(ledger, 0, project_ledger.replay_page_limit)
+    as "the lines read"
+  let assert Ok(Nil) = project_ledger.close(ledger) as "the ledger closes"
+  list.count(lines, fn(line) {
+    line.event_json == project_records.encode_event(event.OwnerPostsApart)
+  })
+}
+
+// A ledger from before the rule was written by a router that was offered a
+// listed person's message and the owner's in one batch. The engine recomputes
+// batches on replay, so it must still start, and it says once that the owner's
+// posts are apart from here on.
+pub fn a_ledger_with_mixed_batches_still_starts_and_records_the_rule_once_test() {
+  let rig = rig("mixed-batches")
+  let assert Ok(ledger) = project_ledger.open(rig.config.ledger_path)
+    as "the ledger opens"
+  list.each(
+    [
+      arrived("c0", model.Owner),
+      arrived("p1", model.Person),
+      arrived("c1", model.Owner),
+      ignored("c0"),
+      event.RouterTurnEnded,
+      ignored("p1"),
+      ignored("c1"),
+      event.RouterTurnEnded,
+    ],
+    fn(line) {
+      let assert Ok(_) =
+        project_ledger.append_with_effects(
+          ledger,
+          project_records.encode_event(line),
+          1,
+          [],
+        )
+        as "the line is written"
+    },
+  )
+  let assert Ok(Nil) = project_ledger.close(ledger) as "the ledger closes"
+
+  let handle = start(rig)
+  stop(handle)
+  assert rules_recorded(rig.config.ledger_path) == 1
+  let again = start(rig)
+  stop(again)
+  assert rules_recorded(rig.config.ledger_path) == 1
+}
+
+fn answer(trigger: String, text: String) -> tools.Reply {
+  tools.Reply(model.TriggerId(trigger), tools.Answer, text)
+}
+
+// The sessions the host started, by key.
+fn started(rig: Rig) -> List(String) {
+  list.filter_map(drain(rig.seen), fn(each) {
+    case each {
+      Started(key) -> Ok(key)
+      Sent(..) -> Error(Nil)
+    }
+  })
+}
+
+// An answer settles its post: no worker starts, the next post is offered at
+// once, the board lists the decision and shows no draft, and a restart holds the
+// same history without offering the post again.
+pub fn an_answer_settles_the_post_and_starts_no_worker_test() {
+  let rig = rig("answer")
+  let handle = start(rig)
+  let assert Ok(_) = project_host.post(handle, "q", "what is left?")
+  let assert Ok(_) = project_host.post(handle, "w", "fix it")
+  assert project_host.queue_reply(handle, answer("q", "Nothing is left."))
+    == Ok(Nil)
+  assert started(rig) == []
+
+  let assert Ok(shown) = project_host.board(handle, 0) as "the board reads"
+  assert shown.replies == []
+  assert shown.tickets == []
+  assert string.contains(
+    json.to_string(json.Array(shown.decisions)),
+    "\"decision\":\"answered\"",
+  )
+
+  // The router's turn ended with the answer, so the next post is out already.
+  let assert Ok([tools.Applied]) = project_host.route(handle, [accept("w")])
+  assert started(rig) == [first_key("t-w")]
+
+  // An answer that is given twice, or for a post that was routed, is refused.
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.queue_reply(handle, answer("q", "Again."))
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.queue_reply(handle, answer("w", "Again."))
+
+  stop(handle)
+  let again = start(rig)
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.queue_reply(again, answer("q", "Again."))
+  assert started(rig) == []
+}
+
+fn accept_with(trigger: String, agent: String) -> tools.Item {
+  tools.Item(
+    ..accept(trigger),
+    action: tools.Accept(model.title("work on " <> trigger), Some(agent)),
+  )
+}
+
+// The model router picks a worker's agent from the catalogue, as Jev does. A
+// name the catalogue does not hold refuses that item and leaves no agent behind
+// for a later accept to start with.
+pub fn the_router_may_name_an_agent_of_the_catalogue_test() {
+  let rig = rig("agent")
+  let asked: Subject(#(String, option.Option(String))) = process.new_subject()
+  let ports =
+    project_host.Ports(
+      ..rig.config.ports(),
+      start_session: fn(request: project_host.StartRequest) {
+        process.send(asked, #(
+          request.key,
+          option.map(request.agent, fn(agent) { agent.name }),
+        ))
+        Ok("session-" <> request.key)
+      },
+    )
+  let agent =
+    project_settings.Agent(
+      name: "small",
+      use_for: "small fixes",
+      profile: Some("quick"),
+      model: None,
+    )
+  let config =
+    project_host.Config(
+      ..rig.config,
+      policy: project_host.Policy(..rig.config.policy, agents: [agent]),
+      ports: fn() { ports },
+    )
+  let assert Ok(handle) = project_host.start(config) as "the actor starts"
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let assert Ok([tools.Declined(reason)]) =
+    project_host.route(handle, [accept_with("a", "large")])
+  assert string.contains(reason, "no agent of that name")
+  let assert Ok([tools.Applied]) = project_host.route(handle, [accept("a")])
+  assert process.receive(asked, 1000) == Ok(#(first_key("t-a"), None))
+
+  let assert Ok(_) = project_host.post(handle, "b", "fix b")
+  let assert Ok([tools.Applied]) =
+    project_host.route(handle, [accept_with("b", "small")])
+  assert process.receive(asked, 1000) == Ok(#(first_key("t-b"), Some("small")))
+
+  // The router reads the names it may give with what the project is.
+  let assert Ok(about) = project_host.read(handle, tools.About)
+  assert json.to_string(about)
+    == "{\"name\":\"repo\",\"description\":\"\",\"agents\":[{\"name\":\"small\",\"use_for\":\"small fixes\"}]}"
+}
+
+fn conversation_json(handle: project_host.Handle) -> String {
+  let assert Ok(shown) = project_host.conversation(handle, None)
+    as "the conversation reads"
+  json.to_string(json.Array(shown.page.entries))
+}
+
+// The conversation is the owner's posts, what the router replied and what became
+// of the tickets, each at its ledger line. It reads the same after a restart,
+// after the ledger is compacted, and after a restart from the snapshot.
+pub fn a_conversation_survives_a_restart_and_a_compaction_test() {
+  let rig = rig("conversation")
+  let handle = start(rig)
+  let assert Ok(_) = project_host.post(handle, "q", "what is left?")
+  let assert Ok(Nil) =
+    project_host.queue_reply(handle, answer("q", "Nothing is left."))
+  let assert Ok(_) = project_host.post(handle, "w", "fix it")
+  let assert Ok(Nil) =
+    project_host.queue_reply(
+      handle,
+      tools.Reply(model.TriggerId("w"), tools.Acknowledge, "On it."),
+    )
+  let assert Ok([tools.Applied]) = project_host.route(handle, [accept("w")])
+  let assert Ok(Nil) =
+    project_host.report(
+      handle,
+      "session-" <> first_key("t-w"),
+      tools.WorkerReport(tools.Waiting, Some("which one?")),
+    )
+
+  let assert Ok(shown) = project_host.conversation(handle, None)
+    as "the conversation reads"
+  assert shown.page.next == None
+  let said =
+    list.map(shown.page.entries, fn(entry) {
+      let assert json.Object(fields) = entry as "an entry is an object"
+      list.filter(fields, fn(each) { each.0 != "seq" && each.0 != "at_ms" })
+      |> json.Object
+      |> json.to_string
+    })
+  assert said
+    == [
+      "{\"kind\":\"post\",\"trigger\":\"q\",\"outcome\":\"answered\",\"ticket\":null,\"text\":\"what is left?\",\"truncated\":false}",
+      "{\"kind\":\"answer\",\"trigger\":\"q\",\"text\":\"Nothing is left.\",\"truncated\":false}",
+      "{\"kind\":\"post\",\"trigger\":\"w\",\"outcome\":\"ticket\",\"ticket\":\"t-w\",\"text\":\"fix it\",\"truncated\":false}",
+      "{\"kind\":\"answer\",\"trigger\":\"w\",\"text\":\"On it.\",\"truncated\":false}",
+      "{\"kind\":\"ticket\",\"ticket\":\"t-w\",\"title\":\"work on w\",\"change\":\"needs_person\",\"stage\":\"person/answer\"}",
+    ]
+  let before = conversation_json(handle)
+
+  stop(handle)
+  let again = start(rig)
+  assert conversation_json(again) == before
+  let assert Ok(_) = project_host.compact(again) as "the ledger compacts"
+  assert conversation_json(again) == before
+  stop(again)
+  assert conversation_json(start(rig)) == before
 }

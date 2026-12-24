@@ -257,28 +257,63 @@ pub fn append_with_effects(
   at_ms: Int,
   effects: List(EffectDraft),
 ) -> Result(Int, Error) {
-  use Nil <- result.try(valid_document(event_json, event_limit, "event"))
+  append_all(ledger, event_json, [], at_ms, effects)
+}
+
+/// Appends `first` and then `rest` in order, with their effects, in one
+/// transaction, and returns the last one's sequence number. It is for lines that
+/// mean nothing apart, such as an answer's text and the event that settles the
+/// message it answers: either every line and every effect is written or none is.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_ledger.append_all(ledger, reply, [answered], now, [])
+/// ```
+pub fn append_all(
+  ledger: Ledger,
+  first: String,
+  rest: List(String),
+  at_ms: Int,
+  effects: List(EffectDraft),
+) -> Result(Int, Error) {
+  use Nil <- result.try(
+    list.try_each([first, ..rest], valid_document(_, event_limit, "event")),
+  )
   use Nil <- result.try(valid_time(at_ms))
   use Nil <- result.try(list.try_each(effects, valid_draft))
   transaction(ledger.connection, fn() {
-    use rows <- result.try(rows(
-      ledger.connection,
-      sql.project_ledger_append(at_ms, event_json),
-    ))
+    use seq <- result.try(insert_event(ledger, first, at_ms))
+    use seq <- result.try(
+      list.try_fold(rest, seq, fn(_, line) { insert_event(ledger, line, at_ms) }),
+    )
 
-    // The insert returns the row it wrote, so any other count is a fault.
-    use seq <- result.try(case rows {
-      [row] -> Ok(row.seq)
-      [] | [_, _, ..] -> Error(MalformedRow("an append returned no sequence"))
-    })
-
-    // The effects join the event's transaction, so a failure here takes the
-    // event back out with them.
+    // The effects join the events' transaction, so a failure here takes the
+    // events back out with them.
     use Nil <- result.map(
       list.try_each(effects, fn(draft) { put_effect(ledger.connection, draft) }),
     )
     seq
   })
+}
+
+/// Inserts one event in the caller's transaction and returns its sequence
+/// number.
+fn insert_event(
+  ledger: Ledger,
+  event_json: String,
+  at_ms: Int,
+) -> Result(Int, Error) {
+  use rows <- result.try(rows(
+    ledger.connection,
+    sql.project_ledger_append(at_ms, event_json),
+  ))
+
+  // The insert returns the row it wrote, so any other count is a fault.
+  case rows {
+    [row] -> Ok(row.seq)
+    [] | [_, _, ..] -> Error(MalformedRow("an append returned no sequence"))
+  }
 }
 
 /// Reads the events after `after_seq` in order, at most `limit` of them (and

@@ -3867,7 +3867,8 @@ pub type ProjectDetails {
   ProjectDetails(
     /// The project's name, one line of 1 to 256 bytes.
     name: String,
-    /// A description for people, at most 2048 bytes. No model reads it.
+    /// A description, at most 2048 bytes. Of the project's models only its
+    /// router reads it.
     description: String,
     /// Standing guidance carried in the prompt of the project's sessions, at
     /// most 16384 bytes.

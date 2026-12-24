@@ -199,7 +199,7 @@ The row's key makes a repeat harmless. `start` carries `request_key`, `project:<
 | `publish` | `start_publish` | 3 failed pushes, or 5 starts of a task that never answers, then a review. A failed push counts two on the row, one for the start and one for the deferral that brings its time forward |
 | `github_reply` | `start_reply` | `max_reply_attempts` of 5, leaving a draft |
 | `stop` | `stop_worker` | 5 attempts to release the clone, leaving the tree |
-| `reply` | none | Due at `never_ms`, so it stays a draft on the board |
+| `reply` | none | Due at `never_ms`, so it stays a draft on the board. An answer to the owner has no row |
 
 Upserting a row that is still due resets its `attempts` to 0.
 
@@ -222,7 +222,7 @@ flowchart TD
     Consider -- "attention or ceiling" --> HeldLoad["Held(HeldByAttention, HeldByCeiling)"]
     Consider -- "rate cap, or queue full and inferred" --> Shed["Decided(Shed)"]
     Consider -- "room" --> Offered["Offered: OfferCandidates to the router"]
-    Offered --> Route["route.route, route.stop, route.ignore"]
+    Offered --> Route["route.route, route.stop,<br/>route.ignore, route.answer"]
 ```
 
 | Sender and relation | `gate.classify` | Needs `auto` |
@@ -238,11 +238,14 @@ Inferred text never reaches a worker with wider authority than an inferred Manda
 
 The other paths that put thread text in front of a worker were checked and hold the rule without a change. A worker is handed text by `Deliver` effects and by the inbox `schedule.run` emits when a session starts. The effects come from `work.deliver_to`, which only `intake` and `route.hand_over` call, and from `work.answered`, which carries a person's answer. The inbox is filled by `work.open`, `work.deliver_to`, `work.answered` and `work.retry`. The host's recovery note and its check-failure note are the host's own fixed or fenced text and not thread text, and a person's turn typed into a worker is an `Owner` trigger, which is explicit. `project_read` is one of the router's three tools and a worker session does not hold it, and the board's thread view is the owner's. One consequence follows from the rule. A CI failure on an explicit ticket's pull request is inferred, so under `auto` it no longer reaches that ticket's worker through the thread and becomes a candidate for the router, which may accept it as a new inferred ticket. The worker still hears of its own failing check from the host's check-failure note.
 
-1. **Offer.** `queue.offer` sends at most `max_offer` (20) candidates, explicit first, when the router is `RouterIdle`, and sets it `RouterBusy`. `offer_to_router` delivers each under a receipt holding its offer count, so a re-offer wakes the session.
-2. **Route.** The router's `route` tool carries a trigger id, a capped title and typed relations, and no free text for a worker. `route_now` commits each item alone, so a refused item doesn't undo the others. `route.route` refuses a trigger that isn't `Offered`, a reference it doesn't hold, and anything the gate refuses.
-3. **Accept under `observe`.** `gate.acceptance` returns `RecordOnly`, the trigger settles `WouldAccept`, and no ticket opens. These fill the board's "would have done" list, which `would_limit` caps at 50.
-4. **End the turn.** A router run that ends after the batch was delivered posts `RouterRunEnded`, and `tick` also ends a turn past `router_turn_ms` (120 s). `queue.turn_ended` returns undecided candidates to the queue, and a candidate offered `max_offers` (3) times settles `Unrouted` for a person.
-5. **Schedule.** `work.open` builds the immutable `Mandate`, and `schedule.run` gives a worker slot, with one reserved slot that only a person's demand can take. `start_worker` tells the book the Mandate, cuts or adopts the clone, reserves, binds and calls `manager.create_scoped`. `project_jail.jail_for` then derives the worker's base policy, approval seam and tool ceiling while its session is built.
+1. **Offer.** `queue.offer` sends at most `max_offer` (20) candidates, explicit first, when the router is `RouterIdle`, and sets it `RouterBusy`. While any post of the owner's waits, the batch holds only the owner's (`queue.batch`), so no stranger's text is in the turn that answers one. That rule starts at the `OwnerPostsApart` line the host writes once at boot, because a replay makes the batches again and the routings before it came from mixed ones. `offer_to_router` delivers each under a receipt holding its offer count, so a re-offer wakes the session.
+2. **Route.** The router's `route` tool carries a trigger id, a capped title and typed relations, and no free text for a worker. An accept may name an `agent` of `[[project.agent]]`, which the host checks and the `routed` event carries. `route_now` commits each item alone, so a refused item doesn't undo the others. `route.route` refuses a trigger that isn't `Offered`, a reference it doesn't hold, and anything the gate refuses.
+3. **Answer.** A post of the owner's that asks for information is settled by `reply` with the purpose `answer`. `answer_owner` writes the text and `RoutedAnswer` in one append, so a crash between them cannot have the post answered twice. `route.answer` refuses anyone's message but the owner's. No ticket opens, no outbox row is written, and `projects.requeue` takes the post back when work was wanted. The router answers from `project_read`, whose `project` resource gives the name, the description and the agents.
+4. **Accept under `observe`.** `gate.acceptance` returns `RecordOnly`, the trigger settles `WouldAccept`, and no ticket opens. These fill the board's "would have done" list, which `would_limit` caps at 50.
+5. **End the turn.** A router run that ends after the batch was delivered posts `RouterRunEnded`, and `tick` also ends a turn past `router_turn_ms` (120 s). `queue.turn_ended` returns undecided candidates to the queue, and a candidate offered `max_offers` (3) times settles `Unrouted` for a person.
+6. **Schedule.** `work.open` builds the immutable `Mandate`, and `schedule.run` gives a worker slot, with one reserved slot that only a person's demand can take. `start_worker` tells the book the Mandate, cuts or adopts the clone, reserves, binds and calls `manager.create_scoped`. `project_jail.jail_for` then derives the worker's base policy, approval seam and tool ceiling while its session is built.
+
+`projects.conversation` reads all of this back for the owner (`client/project_conversation`). A post comes from the engine's trigger, its text and its arrival line. The router's replies to the owner, and each time a ticket comes to need a person or ends, are in `Host.said`, which `moved` and `keep_line` extend for every line that is committed or replayed. `project_conversation.changes` finds the ticket entries by comparing the tickets before and after an event, so no line records them. A compaction deletes the lines, so the snapshot document carries `said`.
 
 An inferred Mandate gets `NetworkOff`, since the broker refuses every allowlist, and approvals are refused with `escalate.none` unless its rule grants them. No worker holds a credential at either strength, and `set_config` takes no key that names a network, an approval route or a sandbox.
 

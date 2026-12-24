@@ -513,6 +513,32 @@ pub type Trigger {
   )
 }
 
+/// Whether the owner wrote a trigger. The sender comes from the source that
+/// classified it, so a comment cannot claim it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> True for what the owner typed in the composer
+/// ```
+pub fn from_owner(trigger: Trigger) -> Bool {
+  trigger.inputs.sender == Owner
+}
+
+/// Whether a trigger is the owner's post to the project, which starts a thread
+/// of its own. What the owner types into a worker's session joins the thread of
+/// its ticket. It was said to the worker, so it is not a post, and the router
+/// cannot answer it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> False for a turn typed into a worker's session
+/// ```
+pub fn is_post(trigger: Trigger) -> Bool {
+  from_owner(trigger) && trigger.thread.value == trigger.id.value
+}
+
 /// Why a trigger was admitted, in the words of the authority table.
 pub type Basis {
   /// The owner typed it in the composer.
@@ -819,6 +845,10 @@ pub type Routing {
     related: List(#(TicketId, Relation)),
     /// A trigger that handed the work back earlier.
     prior_hand_back: Option(TriggerId),
+    /// The catalogue agent the router named for the work, or none for the
+    /// `[roles]` default. Jev's choice is on `AgentChosen` instead, beside its
+    /// judgement.
+    agent: Option(String),
   )
 }
 

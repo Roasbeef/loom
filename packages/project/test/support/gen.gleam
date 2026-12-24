@@ -171,9 +171,19 @@ pub fn routing() -> Generator(Routing) {
       ticket_id(),
       one_of([model.Duplicate, model.Blocks, model.Follows]),
     )),
-    qcheck.option_from(trigger_id()),
-    fn(trigger, kind, holds, related, prior_hand_back) {
-      Routing(trigger:, kind:, holds:, related:, prior_hand_back:)
+    qcheck.tuple2(
+      qcheck.option_from(trigger_id()),
+      qcheck.option_from(ident("agent")),
+    ),
+    fn(trigger, kind, holds, related, last) {
+      Routing(
+        trigger:,
+        kind:,
+        holds:,
+        related:,
+        prior_hand_back: last.0,
+        agent: last.1,
+      )
     },
   )
 }
@@ -247,6 +257,8 @@ pub fn event() -> Generator(Event) {
       event.RoutedIgnore,
     ),
     qcheck.map2(trigger_id(), ident("agent"), event.AgentChosen),
+    qcheck.map(trigger_id(), event.RoutedAnswer),
+    qcheck.return(event.OwnerPostsApart),
     qcheck.map2(trigger_id(), principal(), event.Requeued),
     qcheck.map3(
       qcheck.map(text(), SourceId),

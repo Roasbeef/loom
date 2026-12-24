@@ -4,7 +4,8 @@
 **Affects**: the control protocol by one new command, `projects.conversation`,
 and one new word in the board's `decisions`; the router's `reply` tool by a
 fourth purpose, `answer`; the router's `route` tool by an optional `agent` on
-`accept`; `project_read` by one resource; the project ledger by one event tag;
+`accept`; `project_read` by one resource; the project ledger by two event tags and one
+optional field;
 the Jev request, whose shape version moves from 1 to 2; the router's prompt
 pack; the `[jev]` table of `loom.toml` by `service` and `[jev.local]`. No Part 1
 interface changes.
@@ -91,7 +92,14 @@ say that a ticket waits on a review and cannot say whether the code is good. Its
 pack is told so, and is told to say when it does not know.
 
 An owner's posts are offered in a batch of their own, ahead of the rest. The
-answer is then not held up behind nineteen comments, and no stranger's message is
+engine makes its batches again when it replays a ledger, so an older ledger with a
+routing out of a mixed batch would be refused under the new rule and its project
+would not start. The rule is therefore an event, `OwnerPostsApart`, which the host
+writes once when a project first starts under this build. The lines before it replay
+from the old batches. A snapshot taken after it is version 3, which an older build
+refuses.
+
+The answer is then not held up behind nineteen comments, and no stranger's message is
 delivered in the turn that writes it. The router's session is long-lived and has
 read strangers' text in earlier turns, so an answer is drawn as untrusted text:
 no image is fetched and no link is opened without a click.
@@ -104,8 +112,10 @@ optional `before`, a ledger sequence number.
 ```json
 {"project":"p-0123456789ab","revision":91,"next":40,"entries":[
   {"kind":"post","seq":41,"at_ms":1767312000000,"trigger":"r-7",
-   "text":"what is left before we can release?","outcome":"answered","ticket":null},
-  {"kind":"answer","seq":43,"at_ms":1767312009000,"trigger":"r-7","text":"..."},
+   "text":"what is left before we can release?","truncated":false,
+   "outcome":"answered","ticket":null},
+  {"kind":"answer","seq":43,"at_ms":1767312009000,"trigger":"r-7","text":"...",
+   "truncated":false},
   {"kind":"ticket","seq":88,"at_ms":1767312600000,"ticket":"t-r-5",
    "title":"Fix the flaky sweep","change":"needs_person","stage":"person/review"}]}
 ```
@@ -115,15 +125,24 @@ optional `before`, a ledger sequence number.
   what to send as `before` for the page above, or `null` at the start.
 - A `post` is an owner's message. `outcome` is `waiting`, `answered`, `ticket`,
   `stopped`, `ignored` or `unrouted`, and `ticket` names the ticket it opened,
-  joined, reopened or stopped.
+  joined, reopened or stopped. A turn the owner types into a worker's own session
+  is a trigger too, and it is not a post: it was said to the worker.
 - An `answer` is any reply to an owner's post, so the acknowledgements and
   clarifications that are drafts on the board today appear here as well.
 - A `ticket` entry is written by the host from the engine's own events when a
   ticket comes to need a person (`needs_person`) or ends (`ended`). No model
-  writes it and no model turn is spent on it.
+  writes it and no model turn is spent on it. A ticket that goes from one need to
+  another, such as from a question to a review, has an entry for each.
+- `truncated` is true for a text that was cut. The daemon takes a post of 32,768
+  bytes, and control characters can make that six times as long in JSON.
 
-Everything in it is in the ledger already, apart from the answer. Retention is
-unchanged, so a settled post leaves the conversation after 30 days.
+Everything in it is in the ledger already, apart from the answer. A ticket entry is
+no line of its own: the host finds it by comparing the tickets before and after each
+event, and a replay finds the same ones. A compaction deletes the lines, so the
+snapshot document carries the answers and the ticket entries, and a conversation
+starts, for a project an older daemon compacted, at that compaction for all but the
+posts. Retention is unchanged, so a settled post leaves the conversation after 30
+days, and its answers with it.
 
 ### Jev is told more, and decides less
 
@@ -242,9 +261,17 @@ router cannot catch is an answer that is wrong and sure.
 
 An `accept` item of `route` may carry `agent`, a name from the catalogue. The
 names and what each is for are in the `project` resource. A name that is not in
-the catalogue is that item's refusal. The host commits the existing
-`AgentChosen` event before the routing, as it does for Jev, so a ticket's worker
-starts the same way whoever chose it. An item without one uses `[roles]`, as now.
+the catalogue is that item's refusal. An item without one uses `[roles]`, as now.
+
+The name goes in the `routed` event itself, as an optional field. `AgentChosen`
+stays Jev's: the engine drops an agent chosen that way when the routing after it
+has no Jev judgement, because it was left by a pass whose routing was refused, and
+old ledgers replay by that rule. A ticket's worker starts the same way whoever
+chose its agent.
+
+Only a post is answered: a trigger of the owner's that starts its own thread. What the
+owner types into an ended ticket's session reaches the router as well, and an answer
+there would appear in no conversation, so the engine refuses it.
 
 ## What stays as ruled
 
@@ -268,8 +295,10 @@ anyone running `auto` unattended.
 
 ## What it costs
 
-A daemon older than this refuses a ledger that holds `RoutedAnswer`, as with
-every new event tag. The router's pack changes, which makes the model router's
+A daemon older than this refuses a ledger that holds `RoutedAnswer` or
+`OwnerPostsApart`, as with every new event tag. The second is in every ledger that
+this build has started, so a project does not go back to an older daemon. The
+catalogue of 138 already refuses one. The router's pack changes, which makes the model router's
 verdicts stale as well. More messages fall back from Jev to the router than
 before, and each is a model turn that a wrong guess used to save.
 

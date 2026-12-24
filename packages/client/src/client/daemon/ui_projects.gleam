@@ -164,6 +164,28 @@ pub fn board_body(project: String, shown: project_host.Board) -> JsonValue {
   ])
 }
 
+/// The `projects.conversation` reply body.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ui_projects.conversation_body("p1", shown)
+/// ```
+pub fn conversation_body(
+  project: String,
+  shown: project_host.Conversation,
+) -> JsonValue {
+  json.Object([
+    #("project", json.String(project)),
+    #("revision", json.Int(shown.revision)),
+    #("next", case shown.page.next {
+      Some(seq) -> json.Int(seq)
+      None -> json.Null
+    }),
+    #("entries", json.Array(shown.page.entries)),
+  ])
+}
+
 /// Every running project and its first page. A project whose actor does not
 /// answer is left out of this read, and the page keeps what it last drew for it.
 fn boards(control: project_start.Control) -> projects.Read {

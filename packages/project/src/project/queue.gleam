@@ -15,7 +15,10 @@
 ////
 //// The router is offered at most `max_offer` candidates per turn, explicit
 //// first, and only one batch is out at a time. Candidates that arrive during
-//// a turn wait, and drain together at the next checkpoint.
+//// a turn wait, and drain together at the next checkpoint. An owner's posts go
+//// out in a batch of their own, ahead of the rest, once the ledger says so
+//// (`event.OwnerPostsApart`): an answer is then not held up behind a queue of
+//// comments, and no stranger's text arrives in the turn that writes it.
 
 import gleam/dict
 import gleam/list
@@ -303,9 +306,32 @@ fn offer_batch(current: State, ids: List(TriggerId)) -> #(State, List(Effect)) {
   }
 }
 
-/// The next batch: explicit candidates in arrival order, then inferred ones
-/// while the ceiling is clear, at most `max_offer` in all.
+/// The next batch, at most `max_offer` candidates: the owner's posts alone when
+/// there are any and they are offered apart, and everything eligible otherwise.
 fn batch(current: State) -> List(TriggerId) {
+  // A ledger from before the rule has no owner's batch, however many posts wait.
+  let owned = case current.offering {
+    state.OwnerPostsFirst -> list.filter(current.queue, is_owned(current, _))
+    state.OffersTogether -> []
+  }
+
+  // Whatever waits behind the owner's posts goes out when their turn ends.
+  case owned {
+    [_, ..] -> list.take(owned, max_offer)
+    [] -> list.take(eligible(current), max_offer)
+  }
+}
+
+fn is_owned(current: State, id: TriggerId) -> Bool {
+  case state.record(current, id) {
+    Ok(stored) -> model.from_owner(stored.trigger)
+    Error(_) -> False
+  }
+}
+
+/// What may be offered now: explicit candidates in arrival order, then inferred
+/// ones while the ceiling is clear.
+fn eligible(current: State) -> List(TriggerId) {
   let #(explicit, inferred) =
     list.partition(current.queue, fn(id) {
       case state.record(current, id) {
@@ -315,12 +341,10 @@ fn batch(current: State) -> List(TriggerId) {
     })
 
   // The ceiling removes inferred candidates from the next batch.
-  let eligible = case current.ceiling {
+  case current.ceiling {
     CeilingReached -> explicit
     model.CeilingClear -> list.append(explicit, inferred)
   }
-
-  list.take(eligible, max_offer)
 }
 
 /// End the router's turn: candidates it left unrouted go to the back of the
@@ -354,8 +378,8 @@ pub fn turn_ended(current: State) -> #(State, List(Effect)) {
   offer(state.State(..settled, offered: [], router: RouterIdle))
 }
 
-/// Queue a stored trigger the router ignored, shed, never decided or was never
-/// offered, for a fresh evaluation. Triggers still queued, offered or already
+/// Queue a stored trigger the router ignored, answered, never decided, or that
+/// was shed or never offered, for a fresh evaluation. Triggers still queued, offered or already
 /// routed to work are refused. A requeued trigger starts its count of offers
 /// again, because a person asked for it, and it is not held to the actor's
 /// rate cap a second time: the actor's other triggers in the window are what
@@ -378,10 +402,11 @@ pub fn requeue(current: State, id: TriggerId) -> state.Step {
       id,
     )
 
-  // Only a trigger that was ignored, shed, held, left unrouted or merely
-  // recorded as would-accept can be evaluated again.
+  // Only a trigger that was ignored, answered, shed, held, left unrouted or
+  // merely recorded as would-accept can be evaluated again.
   case stored.fate {
     Decided(state.Ignored) -> Ok(consider_under(fresh, id, CapWaived))
+    Decided(state.Answered) -> Ok(consider_under(fresh, id, CapWaived))
     Decided(state.Shed) -> Ok(consider_under(fresh, id, CapWaived))
     Decided(state.Held(_)) -> Ok(consider_under(fresh, id, CapWaived))
     Decided(state.WouldAccept) -> Ok(consider_under(fresh, id, CapWaived))

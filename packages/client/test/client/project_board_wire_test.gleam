@@ -78,7 +78,7 @@ fn asking(handle: project_host.Handle) -> Int {
   let item =
     tools.Item(
       trigger: model.TriggerId("a"),
-      action: tools.Accept(model.title("work on a")),
+      action: tools.Accept(model.title("work on a"), None),
       holds: [],
       related: [],
       prior_hand_back: None,
@@ -124,6 +124,23 @@ pub fn the_four_request_frames_decode_to_their_commands_test() {
       "{\"v\":2,\"id\":8,\"cmd\":\"projects.set_mode\",\"body\":{\"project\":\"p1\",\"rule\":\"ci\",\"mode\":\"observe\"}}",
     )
     == Ok(protocol.Request(8, protocol.SetProjectMode("p1", "ci", "observe")))
+}
+
+pub fn a_conversation_frame_decodes_with_or_without_a_position_test() {
+  let decoded = fn(body) {
+    protocol.decode(
+      "{\"v\":2,\"id\":4,\"cmd\":\"projects.conversation\",\"body\":"
+      <> body
+      <> "}",
+    )
+  }
+  let newest = Ok(protocol.Request(4, protocol.ProjectConversation("p1", None)))
+  assert decoded("{\"project\":\"p1\"}") == newest
+  assert decoded("{\"project\":\"p1\",\"before\":null}") == newest
+  assert decoded("{\"project\":\"p1\",\"before\":40}")
+    == Ok(protocol.Request(4, protocol.ProjectConversation("p1", Some(40))))
+  let assert Error(_) = decoded("{\"project\":\"p1\",\"before\":0}")
+  let assert Error(_) = decoded("{\"project\":\"p1\",\"before\":\"40\"}")
 }
 
 pub fn the_place_frames_decode_to_their_commands_test() {

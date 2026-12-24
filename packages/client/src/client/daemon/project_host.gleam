@@ -60,6 +60,7 @@ import client/jev as transport
 import client/jev_meter
 import client/notes
 import client/peer_mail
+import client/project_conversation
 import client/project_github
 import client/project_jev_judge
 import client/project_judge
@@ -175,8 +176,21 @@ pub type Ports {
     /// actor the table starts again after a crash is pinned as the first one
     /// was: in `jev` mode the pin is held in memory only.
     router_pin: fn() -> Option(#(String, String)),
+    /// What the owner says the project is, read from the catalogue each time so
+    /// that a change needs no restart, or why it cannot be read.
+    about: fn() -> Result(About, String),
     /// Where the actor reports.
     logger: Logger,
+  )
+}
+
+/// What the owner says a project is (protocol-change/138), for the router.
+pub type About {
+  About(
+    /// The project's name.
+    name: String,
+    /// The owner's description of it, or empty.
+    description: String,
   )
 }
 
@@ -484,6 +498,16 @@ pub type Board {
   )
 }
 
+/// A page of what the owner and the router said (protocol-change/139).
+pub type Conversation {
+  Conversation(
+    /// The ledger's newest sequence number, as on the board.
+    revision: Int,
+    /// The entries and where the page above starts.
+    page: project_conversation.Page,
+  )
+}
+
 /// The requests the actor serves.
 pub opaque type Message {
   Post(request: String, text: String, reply: Subject(Result(Posted, String)))
@@ -504,6 +528,7 @@ pub opaque type Message {
     reply: Subject(Result(Nil, tools.Refusal)),
   )
   ReadBoard(page: Int, reply: Subject(Board))
+  ReadConversation(before: Option(Int), reply: Subject(Conversation))
   ReadCounts(reply: Subject(List(#(String, Int))))
   ReadLive(reply: Subject(List(String)))
   CountNeeding(reply: Subject(Int))
@@ -635,6 +660,7 @@ type Host {
     replying: Dict(String, Int),
     arrivals: Dict(String, Int),
     gone: List(project_retention.Gone),
+    said: List(project_conversation.Said),
     compacted_ms: Int,
     compacted_seq: Int,
     /// The live verdict run of each rule that has had one since the actor
@@ -908,6 +934,21 @@ pub fn board(handle: Handle, page: Int) -> Result(Board, String) {
   ask(handle, ReadBoard(page, _))
 }
 
+/// Reads a page of the project's conversation: the newest entries before the
+/// ledger line `before`, or the newest of all.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.conversation(handle, None)
+/// ```
+pub fn conversation(
+  handle: Handle,
+  before: Option(Int),
+) -> Result(Conversation, String) {
+  ask(handle, ReadConversation(before, _))
+}
+
 /// The number of tickets at each stage, in stage order.
 ///
 /// ## Examples
@@ -1129,7 +1170,8 @@ fn ask(handle: Handle, make: fn(Subject(a)) -> Message) -> Result(a, String) {
 /// The inbox is the actor's own address, which the tasks it starts answer to.
 fn boot(config: Config, inbox: Subject(Message)) -> Result(Host, String) {
   use ledger <- result.try(open_ledger(config))
-  use replayed <- result.map(rebuilt(config, inbox, ledger))
+  use rebuilt <- result.map(rebuilt(config, inbox, ledger))
+  let replayed = set_owner_posts_apart(rebuilt)
   perform_due(
     queue_template(
       pin_router_at_boot(
@@ -1141,6 +1183,17 @@ fn boot(config: Config, inbox: Subject(Message)) -> Result(Host, String) {
       ),
     ),
   )
+}
+
+/// Records, once for a ledger, that the owner's posts go to the router in a batch
+/// of their own. The engine recomputes batches on replay, so the rule has to be
+/// in the history: what was routed from a mixed batch before it must replay from
+/// that batch.
+fn set_owner_posts_apart(host: Host) -> Host {
+  case host.engine.offering {
+    state.OwnerPostsFirst -> host
+    state.OffersTogether -> committed_or_same(host, event.OwnerPostsApart)
+  }
 }
 
 fn open_ledger(config: Config) -> Result(Ledger, String) {
@@ -1182,6 +1235,7 @@ fn rebuilt(
       replying: dict.new(),
       arrivals: dict.new(),
       gone: [],
+      said: [],
       compacted_ms: 0,
       compacted_seq: 0,
       runs: dict.new(),
@@ -1334,17 +1388,12 @@ fn replay_line(
   case project_records.decode_line(stored.event_json) {
     Error(reason) ->
       Error("ledger line " <> int.to_string(stored.seq) <> ": " <> reason)
-    Ok(HostLine(record)) -> Ok(keep_record(host, record))
+    Ok(HostLine(record)) ->
+      Ok(keep_line(host, record, stored.seq, stored.at_ms))
     Ok(EngineLine(incoming)) ->
       case engine.apply(host.engine, incoming) {
         Ok(#(next, _)) ->
-          Ok(
-            Host(
-              ..host,
-              engine: next,
-              arrivals: note_arrival(host.arrivals, incoming, stored.seq),
-            ),
-          )
+          Ok(moved(host, next, incoming, stored.seq, stored.at_ms))
         Error(refusal) ->
           Error(
             "ledger line "
@@ -1362,8 +1411,8 @@ fn replay_line(
 /// performing the effects the message made due, so a caller never waits on a
 /// slow session start.
 fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
-  // Writes that commit engine events end in `perform_due`. Reads, a queued
-  // reply and a hand-back leave nothing due and skip it.
+  // Writes that commit engine events end in `perform_due`. Reads and a
+  // hand-back leave nothing due and skip it.
   case message {
     Post(request, text, reply) -> {
       let #(next, answer) = post_now(host, request, text)
@@ -1382,7 +1431,9 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
     QueueReply(queued, reply) -> {
       let #(next, answer) = reply_now(host, queued)
       process.send(reply, answer)
-      actor.continue(next)
+
+      // An answer can be the last of a batch, and then the next one is due.
+      actor.continue(perform_due(next))
     }
     WorkerReported(session, report, reply) -> {
       let #(next, answer) = report_now(host, session, report)
@@ -1393,6 +1444,10 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       let #(next, answer) = hand_back_now(host, session, handback)
       process.send(reply, answer)
       actor.continue(next)
+    }
+    ReadConversation(before, reply) -> {
+      process.send(reply, conversation_page(host, before))
+      actor.continue(host)
     }
     ReadBoard(page, reply) -> {
       process.send(reply, board_page(host, page))
@@ -1656,11 +1711,8 @@ type NotCommitted {
 /// the append succeeded. A write that fails leaves the old state, so memory
 /// never runs ahead of the ledger.
 fn commit(host: Host, incoming: Event) -> Result(Host, NotCommitted) {
-  use #(next, effects) <- result.try(
-    engine.apply(host.engine, incoming) |> result.map_error(Refused),
-  )
   let now = host.ports.now_ms()
-  let drafts = project_records.drafts(host.last_seq + 1, now, effects)
+  use #(next, drafts) <- result.try(judged(host, incoming, 1, now))
   use seq <- result.map(
     project_ledger.append_with_effects(
       host.ledger,
@@ -1670,12 +1722,62 @@ fn commit(host: Host, incoming: Event) -> Result(Host, NotCommitted) {
     )
     |> result.map_error(fn(error) { WriteFailed(string.inspect(error)) }),
   )
+  Host(..next, last_seq: seq)
+}
+
+/// The host after an event that will be the ledger's `ahead`th next line, written
+/// at `now`, with the outbox rows of its effects, or the engine's refusal.
+/// Nothing is written.
+fn judged(
+  host: Host,
+  incoming: Event,
+  ahead: Int,
+  now: Int,
+) -> Result(#(Host, List(project_ledger.EffectDraft)), NotCommitted) {
+  use #(next, effects) <- result.map(
+    engine.apply(host.engine, incoming) |> result.map_error(Refused),
+  )
+  let seq = host.last_seq + ahead
+  #(
+    moved(host, next, incoming, seq, now),
+    project_records.drafts(seq, now, effects),
+  )
+}
+
+/// The host at the state an event led to, with what the event adds to the
+/// host's own tables. Committing an event and replaying it both come through
+/// here, so the tables after a restart match the tables before it.
+fn moved(
+  host: Host,
+  next: State,
+  incoming: Event,
+  seq: Int,
+  at_ms: Int,
+) -> Host {
   Host(
     ..host,
     engine: next,
-    last_seq: seq,
     arrivals: note_arrival(host.arrivals, incoming, seq),
+    said: list.append(
+      project_conversation.changes(host.engine, next, seq, at_ms),
+      host.said,
+    ),
   )
+}
+
+/// Writes two lines in one append and answers `next` at the second one's
+/// sequence number. A write that fails leaves the caller with its old host.
+fn write_pair(
+  host: Host,
+  next: Host,
+  first: String,
+  second: String,
+  now: Int,
+  drafts: List(project_ledger.EffectDraft),
+) -> Result(Host, NotCommitted) {
+  project_ledger.append_all(host.ledger, first, [second], now, drafts)
+  |> result.map(fn(seq) { Host(..next, last_seq: seq) })
+  |> result.map_error(fn(error) { WriteFailed(string.inspect(error)) })
 }
 
 /// Remembers the ledger entry a trigger arrived at, the first time it does.
@@ -1716,6 +1818,26 @@ fn record(host: Host, written: Record) -> Result(Host, String) {
   Host(..keep_record(host, written), last_seq: seq)
 }
 
+/// Keeps a record with the ledger line it is at. Only the router's replies need
+/// the line, for the conversation. The records a snapshot carries have lost
+/// theirs, and the snapshot holds the conversation's replies itself.
+fn keep_line(host: Host, written: Record, seq: Int, at_ms: Int) -> Host {
+  let kept = keep_record(host, written)
+
+  // Every other record means the same wherever it is.
+  case written {
+    project_records.ReplyQueued(subject:, body:, ..) ->
+      Host(
+        ..kept,
+        said: list.append(
+          project_conversation.reply(host.engine, seq, at_ms, subject, body),
+          host.said,
+        ),
+      )
+    _ -> kept
+  }
+}
+
 /// Folds one host record into the in-memory tables. Writing a record and
 /// replaying it both come through here, so the tables after a restart match
 /// the tables before it.
@@ -1731,8 +1853,14 @@ fn keep_record(host: Host, written: Record) -> Host {
         ..host,
         questions: dict.insert(host.questions, #(ticket, question), body),
       )
+
+    // The board lists the replies that are drafts, and an answer is not one.
     project_records.ReplyQueued(subject:, purpose:, body:) ->
-      Host(..host, replies: [#(subject, purpose, body), ..host.replies])
+      case purpose == project_records.answer_purpose {
+        True -> host
+        False ->
+          Host(..host, replies: [#(subject, purpose, body), ..host.replies])
+      }
     project_records.HandedBack(..) -> host
     project_records.CheckRecorded(
       ticket:,
@@ -2109,34 +2237,56 @@ fn route_now(
 
       // An accepted item advances the host. A refused one leaves it as it was
       // and reports the reason to the router.
-      case commit(so_far, routed_event(item)) {
+      case routed_item(so_far, item) {
         Ok(next) -> #(next, [tools.Applied, ..done])
-        Error(failure) -> #(so_far, [
-          tools.Declined(not_committed_text(failure)),
-          ..done
-        ])
+        Error(reason) -> #(so_far, [tools.Declined(reason), ..done])
       }
     })
 
-  // A batch with nothing left offered ends the router's turn at once, so the
-  // next batch need not wait for the deadline.
-  let settled = case after.engine.offered {
-    [] ->
-      case after.engine.router {
-        state.RouterBusy -> committed_or_same(after, event.RouterTurnEnded)
-        state.RouterIdle -> after
-      }
-    [_, ..] -> after
-  }
-
-  #(settled, list.reverse(outcomes))
+  #(turn_settled(after), list.reverse(outcomes))
 }
 
-/// The engine event one routing item asks for. Every field is an id or a kind,
-/// and the only text is the capped title of an accept.
+/// Ends the router's turn when nothing of its batch is left to decide, so the
+/// next batch need not wait for the deadline.
+fn turn_settled(host: Host) -> Host {
+  case host.engine.offered, host.engine.router {
+    [], state.RouterBusy -> committed_or_same(host, event.RouterTurnEnded)
+    [], state.RouterIdle | [_, ..], _ -> host
+  }
+}
+
+/// Commits one routing item, or says why not. An agent has to be one of the
+/// catalogue's, because the engine records any name.
+fn routed_item(host: Host, item: tools.Item) -> Result(Host, String) {
+  let known =
+    option.map(named_agent(item), fn(name) {
+      list.any(host.config.policy.agents, fn(each) { each.name == name })
+    })
+
+  // The refusal names no agent the router did not write.
+  case known {
+    Some(False) ->
+      Error(
+        "the project has no agent of that name; `project_read` of `project` lists them",
+      )
+    Some(True) | None ->
+      commit(host, routed_event(item)) |> result.map_error(not_committed_text)
+  }
+}
+
+/// The agent an item names, which only an accept can.
+fn named_agent(item: tools.Item) -> Option(String) {
+  case item.action {
+    tools.Accept(agent:, ..) -> agent
+    tools.Attach(_) | tools.Resume(_) | tools.Stop(_) | tools.Ignore -> None
+  }
+}
+
+/// The engine event one routing item asks for. Every field is an id, a kind or
+/// a name of the catalogue, and the only text is the capped title of an accept.
 fn routed_event(item: tools.Item) -> Event {
   case item.action {
-    tools.Accept(title:) ->
+    tools.Accept(title:, ..) ->
       event.Routed(routing(item, model.Accept(title)), None)
     tools.Attach(ticket:) ->
       event.Routed(routing(item, model.Attach(ticket)), None)
@@ -2156,14 +2306,16 @@ fn routing(item: tools.Item, kind: model.RouteKind) -> model.Routing {
     holds: item.holds,
     related: item.related,
     prior_hand_back: item.prior_hand_back,
+    agent: named_agent(item),
   )
 }
 
 // --- replies, reports, hand-backs --------------------------------------------
 
-/// Writes a router reply as a host record plus an outbox row in one
-/// transaction. The subject must be a trigger the engine knows, so the router
-/// cannot address a message that is not in this project.
+/// Takes a router's reply. An answer settles the owner's post. Every other
+/// reply is a host record plus an outbox row in one transaction. The subject
+/// must be a trigger the engine knows, so the router cannot address a message
+/// that is not in this project.
 fn reply_now(
   host: Host,
   queued: tools.Reply,
@@ -2181,15 +2333,59 @@ fn reply_now(
       )),
     )
     Ok(stored) ->
-      case acknowledges_inferred_work(stored, queued.purpose) {
-        True -> #(
+      case queued.purpose, acknowledges_inferred_work(stored, queued.purpose) {
+        tools.Answer, _ -> answer_owner(host, queued)
+        _, True -> #(
           host,
           Error(tools.NotPermitted(
             "an acknowledgement is not sent for inferred work; use clarify or decline if the sender needs an answer",
           )),
         )
-        False -> write_reply(host, queued)
+        _, False -> write_reply(host, queued)
       }
+  }
+}
+
+/// Writes an answer and settles the post it answers, in one append: an answer
+/// whose post was still waiting after a crash would be given twice. The engine
+/// judges first, and it takes only an offered post of the owner's. There is no
+/// outbox row, because the owner reads the answer in the project and it goes
+/// nowhere else.
+fn answer_owner(
+  host: Host,
+  queued: tools.Reply,
+) -> #(Host, Result(Nil, tools.Refusal)) {
+  let written =
+    project_records.ReplyQueued(
+      queued.subject.value,
+      project_records.answer_purpose,
+      queued.text,
+    )
+  let settles = event.RoutedAnswer(queued.subject)
+  let outcome = {
+    let now = host.ports.now_ms()
+    use #(next, drafts) <- result.try(judged(host, settles, 2, now))
+    write_pair(
+      host,
+      keep_line(next, written, host.last_seq + 1, now),
+      project_records.encode_record(written),
+      project_records.encode_event(settles),
+      now,
+      drafts,
+    )
+  }
+
+  // A refusal is about this message, and a failed write about the ledger.
+  case outcome {
+    Ok(next) -> #(turn_settled(next), Ok(Nil))
+    Error(Refused(refusal)) -> #(
+      host,
+      Error(tools.NotPermitted(refusal_text(refusal))),
+    )
+    Error(WriteFailed(_) as failure) -> #(
+      host,
+      Error(tools.Unavailable(not_committed_text(failure))),
+    )
   }
 }
 
@@ -2202,7 +2398,11 @@ fn acknowledges_inferred_work(
 ) -> Bool {
   case purpose, stored.admission {
     tools.Acknowledge, gate.Admitted(model.Inferred, _, _) -> True
-    tools.Acknowledge, _ | tools.Clarify, _ | tools.Decline, _ -> False
+    tools.Acknowledge, _
+    | tools.Clarify, _
+    | tools.Decline, _
+    | tools.Answer, _
+    -> False
   }
 }
 
@@ -2216,6 +2416,7 @@ fn write_reply(
     tools.Acknowledge -> "acknowledge"
     tools.Clarify -> "clarify"
     tools.Decline -> "decline"
+    tools.Answer -> project_records.answer_purpose
   }
 
   let written =
@@ -2244,17 +2445,22 @@ fn write_reply(
       )
   }
 
-  // The record and its row are written together, and the in-memory table
-  // changes only when the write did.
+  let now = host.ports.now_ms()
+
+  // The record and its row are written together, and the in-memory tables
+  // change only when the write did.
   case
     project_ledger.append_with_effects(
       host.ledger,
       project_records.encode_record(written),
-      host.ports.now_ms(),
+      now,
       [draft],
     )
   {
-    Ok(seq) -> #(Host(..keep_record(host, written), last_seq: seq), Ok(Nil))
+    Ok(seq) -> #(
+      Host(..keep_line(host, written, seq, now), last_seq: seq),
+      Ok(Nil),
+    )
     Error(error) -> #(host, Error(tools.Unavailable(string.inspect(error))))
   }
 }
@@ -4594,6 +4800,7 @@ fn jev_routing(id: model.TriggerId, kind: model.RouteKind) -> model.Routing {
     holds: [],
     related: [],
     prior_hand_back: None,
+    agent: None,
   )
 }
 
@@ -4937,6 +5144,24 @@ fn board_page(host: Host, page: Int) -> Board {
   )
 }
 
+/// One page of the conversation, stamped with the revision it was read at.
+fn conversation_page(host: Host, before: Option(Int)) -> Conversation {
+  Conversation(
+    revision: host.last_seq,
+    page: project_conversation.page(
+      host.engine,
+      host.said,
+      dict.get(host.arrivals, _),
+      fn(trigger) {
+        dict.get(host.texts, trigger)
+        |> result.map(fn(found) { found.body })
+        |> result.unwrap("")
+      },
+      before,
+    ),
+  )
+}
+
 /// How long a board read waits for the meter, in milliseconds. The meter holds
 /// a few integers, so a longer wait means it is wedged, and the board is drawn
 /// without the counts rather than held.
@@ -4971,12 +5196,13 @@ fn decisions_json(host: Host) -> List(JsonValue) {
 
 /// The word for a fate that a router or Jev chose, or nothing for any other.
 fn routed_word(fate: state.Fate) -> Option(String) {
-  // Only a choice between the five routing outcomes is a decision of a decider.
+  // Only a choice between the six routing outcomes is a decision of a decider.
   case fate {
     state.Decided(state.Accepted(_)) -> Some("accepted")
     state.Decided(state.Attached(_)) -> Some("attached")
     state.Decided(state.Resumed(_)) -> Some("resumed")
     state.Decided(state.Ignored) -> Some("ignored")
+    state.Decided(state.Answered) -> Some("answered")
     state.Decided(state.WouldAccept) -> Some("would_accept")
     _ -> None
   }
@@ -5007,6 +5233,7 @@ fn decision_json(host: Host, stored: state.TriggerRecord) -> JsonValue {
       | state.Decided(state.Delivered(_))
       | state.Decided(state.StoppedTicket(_))
       | state.Decided(state.Ignored)
+      | state.Decided(state.Answered)
       | state.Decided(state.Shed)
       | state.Decided(state.WouldAccept)
       | state.Decided(state.Held(_))
@@ -5469,6 +5696,7 @@ fn serve_resource(
   // No resource serves a transcript or a file, so the private data the
   // router could leak stays out of its reach.
   case resource {
+    tools.About -> about_json(host)
     tools.Candidates ->
       Ok(
         json.Object([
@@ -5511,6 +5739,30 @@ fn serve_resource(
         tools.NotFound("there is no thread " <> thread.value)
       })
   }
+}
+
+/// What the project is, for the router: the owner's name and description of it,
+/// and the agents a new ticket may start with. Everything in it is the owner's
+/// own words.
+fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
+  use about <- result.map(
+    host.ports.about() |> result.map_error(tools.Unavailable),
+  )
+  json.Object([
+    #("name", json.String(about.name)),
+    #("description", json.String(about.description)),
+    #(
+      "agents",
+      json.Array(
+        list.map(host.config.policy.agents, fn(agent) {
+          json.Object([
+            #("name", json.String(agent.name)),
+            #("use_for", json.String(agent.use_for)),
+          ])
+        }),
+      ),
+    ),
+  ])
 }
 
 /// A thread's entries, oldest first, each with whether the trigger was
@@ -5584,6 +5836,10 @@ fn refusal_text(refusal: Refusal) -> String {
     event.AcceptRefused(..) -> "the gate refuses to accept that message"
     event.NotAPersonsMessage(trigger:) ->
       "message " <> trigger.value <> " is not a person's explicit message"
+    event.NotTheOwnersPost(trigger:) ->
+      "message "
+      <> trigger.value
+      <> " is not a post the owner made to the project, and only those are answered; route it"
     event.InferredOntoExplicit(trigger:, ticket:) ->
       "message "
       <> trigger.value
@@ -7375,6 +7631,7 @@ fn compacted(
         marked.last_seq,
         marked.gone,
       ),
+      said: project_conversation.kept(marked.said, kept),
     )
   use Nil <- result.try(
     project_ledger.compact_before(
@@ -7504,6 +7761,7 @@ fn from_document(
       kept_trees: dict.new(),
       arrivals: dict.from_list(document.arrivals),
       gone: document.gone,
+      said: document.said,
     )
   list.fold(document.records, emptied, fn(acc, line) {
     case project_records.decode_line(line) {

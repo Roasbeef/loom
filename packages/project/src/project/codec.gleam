@@ -110,6 +110,9 @@ fn to_json(incoming: Event) -> Json {
         #("trigger", json.string(trigger.value)),
         ..judgement_field(judgement)
       ])
+    event.RoutedAnswer(trigger) ->
+      tagged("routed_answer", [#("trigger", json.string(trigger.value))])
+    event.OwnerPostsApart -> tagged("owner_posts_apart", [])
     event.AgentChosen(trigger, agent) ->
       tagged("agent_chosen", [
         #("trigger", json.string(trigger.value)),
@@ -280,6 +283,11 @@ fn event_decoder() -> Decoder(Event) {
       )
       decode.success(event.RoutedIgnore(trigger, judgement))
     }
+    "routed_answer" -> {
+      use trigger <- decode.field("trigger", trigger_id())
+      decode.success(event.RoutedAnswer(trigger))
+    }
+    "owner_posts_apart" -> decode.success(event.OwnerPostsApart)
     "agent_chosen" -> {
       use trigger <- decode.field("trigger", trigger_id())
       use agent <- decode.field("agent", decode.string)
@@ -681,6 +689,13 @@ fn count() -> Decoder(Int) {
 /// worker.
 @internal
 pub fn routing_json(routing: Routing) -> Json {
+  // The agent is written only when there is one, so a routing without it reads
+  // the same as those from before routings could name one.
+  let agent = case routing.agent {
+    Some(name) -> [#("agent", json.string(name))]
+    None -> []
+  }
+
   json.object([
     #("trigger", json.string(routing.trigger.value)),
     #("kind", route_kind_json(routing.kind)),
@@ -690,6 +705,7 @@ pub fn routing_json(routing: Routing) -> Json {
       "prior_hand_back",
       json.nullable(routing.prior_hand_back, fn(id) { json.string(id.value) }),
     ),
+    ..agent
   ])
 }
 
@@ -711,7 +727,19 @@ pub fn routing_decoder() -> Decoder(Routing) {
     "prior_hand_back",
     decode.optional(trigger_id()),
   )
-  decode.success(Routing(trigger:, kind:, holds:, related:, prior_hand_back:))
+  use agent <- decode.optional_field(
+    "agent",
+    None,
+    decode.map(decode.string, Some),
+  )
+  decode.success(Routing(
+    trigger:,
+    kind:,
+    holds:,
+    related:,
+    prior_hand_back:,
+    agent:,
+  ))
 }
 
 /// Read one related ticket and its relation.

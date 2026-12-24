@@ -1683,6 +1683,7 @@ pub fn decision_words(each: Decision) -> String {
     "attached" -> "Attached to a ticket"
     "resumed" -> "Resumed a ticket"
     "ignored" -> "Ignored"
+    "answered" -> "Answered"
     "would_accept" -> "Would have been accepted (observe mode)"
     other -> other
   }

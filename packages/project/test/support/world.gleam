@@ -64,7 +64,7 @@ pub fn matched() -> option.Option(RuleMatch) {
 
 /// The owner typing in the composer: explicit.
 pub fn owner(id: String) -> Trigger {
-  trigger(id, "th-" <> id, "me", model.Owner, Addressed, None, 0)
+  trigger(id, id, "me", model.Owner, Addressed, None, 0)
 }
 
 /// A listed person addressing the agent on a thread: explicit.
@@ -97,6 +97,7 @@ pub fn accept(id: String) -> Event {
       holds: [],
       related: [],
       prior_hand_back: None,
+      agent: None,
     ),
     None,
   )
@@ -111,6 +112,7 @@ pub fn attach(id: String, ticket: model.TicketId) -> Event {
       holds: [],
       related: [],
       prior_hand_back: None,
+      agent: None,
     ),
     None,
   )

@@ -217,6 +217,7 @@ fn recorded_of(fate: state.Fate) -> Recorded {
     state.Decided(state.Delivered(_)) -> Took
     state.Decided(state.WouldAccept) -> Took
     state.Decided(state.Ignored) -> Declined
+    state.Decided(state.Answered) -> NotAsked
     state.Decided(state.OwnMessage) -> NotAsked
     state.Decided(state.RecordedOnly) -> NotAsked
     state.Decided(state.Shed) -> NotAsked

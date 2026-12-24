@@ -264,6 +264,10 @@ pub type Command {
   /// One page of a project's board, needs-a-person first. Owner-only.
   ProjectBoard(project: String, page: Int)
 
+  /// The newest entries of a project's conversation before a ledger line, or the
+  /// newest of all. Owner-only.
+  ProjectConversation(project: String, before: Option(Int))
+
   /// Adds the owner's text to a project as an explicit trigger, keyed by a
   /// request id so a repeat changes nothing. Owner-only.
   PostToProject(project: String, request: String, text: String)
@@ -960,6 +964,11 @@ fn decode_fields(
       use project <- result.try(text_field(fields, "project", 64))
       use page <- result.map(page_field(fields))
       ProjectBoard(project, page)
+    }
+    "projects.conversation" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use before <- result.map(before_field(fields))
+      ProjectConversation(project, before)
     }
     "projects.post" -> {
       use project <- result.try(text_field(fields, "project", 64))
@@ -2205,6 +2214,19 @@ fn page_field(fields: List(#(String, JsonValue))) -> Result(Int, String) {
     Error(Nil) -> Ok(0)
     Ok(json.Int(page)) if page >= 0 && page <= 100_000 -> Ok(page)
     Ok(_) -> Error("expected a nonnegative page number")
+  }
+}
+
+/// Where a `projects.conversation` page ends: the `next` of the page below it.
+/// Absent and `null` both ask for the newest page, since `next` is `null` at the
+/// start.
+fn before_field(
+  fields: List(#(String, JsonValue)),
+) -> Result(Option(Int), String) {
+  case list.key_find(fields, "before") {
+    Error(Nil) | Ok(json.Null) -> Ok(None)
+    Ok(json.Int(seq)) if seq > 0 -> Ok(Some(seq))
+    Ok(_) -> Error("expected a positive sequence number")
   }
 }
 

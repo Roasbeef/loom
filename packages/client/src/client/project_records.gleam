@@ -34,6 +34,10 @@ pub type Line {
   Host(record: Record)
 }
 
+/// The purpose a `ReplyQueued` carries when it answers a post of the owner's.
+/// Its text is for the project's conversation and has no outbox row.
+pub const answer_purpose = "answer"
+
 /// What the host records beside the engine's events.
 pub type Record {
   /// The body of a trigger and the attribution its source gave. The engine

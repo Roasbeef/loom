@@ -570,7 +570,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6026`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6051`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1263,7 +1263,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2075`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2085`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1864,6 +1864,7 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.add_session` | no | `project`, `session` (strings, required) | `projects.add_session` |
 | `projects.remove_session` | no | `project`, `session` (strings, required) | `projects.remove_session` |
 | `projects.board` | yes | `project` (string, required), `page` (integer, optional, zero-based) | `projects.board` |
+| `projects.conversation` | yes | `project` (string, required), `before` (positive integer or `null`, optional) | `projects.conversation` |
 | `projects.post` | no | `project`, `request_id` (at most 64 of letters, digits, `_`, `-`, `.`), `text` (string, required) | `projects.post` |
 | `projects.stop` | no | `project`, `ticket` (strings, required) | `projects.stop` |
 | `projects.close` | no | `project`, `ticket` (strings, required) | `projects.close` |
@@ -1994,7 +1995,7 @@ prompt and the router model changed, and how many of the thirty labels a verdict
 On page zero `projects.board` also carries `would_have_done`, the
 newest 50 inferred messages that an `observe` rule recorded as work it would have done and did not,
 each `{trigger, source, actor, rule, text, link, at_ms}` (`link` is the issue, pull request or checks
-page, or `null`, and `text` is external), `decisions`, the newest 20 routing decisions, each `{trigger, decision, at_ms, decider, ..}` where `decision` is `accepted`, `attached`, `resumed`, `ignored` or `would_accept`, `decider` is `model` or `jev`, a Jev decision adds `model`, `probability` (basis points, or `null`), `reason` (the likeliest decline reason of an `ignored`, else `null`) and `agent`, and a model decision adds `fallback`, the reason Jev left the trigger or `null`, and `sources`, one record per configured source,
+page, or `null`, and `text` is external), `decisions`, the newest 20 routing decisions, each `{trigger, decision, at_ms, decider, ..}` where `decision` is `accepted`, `attached`, `resumed`, `ignored`, `answered` or `would_accept`, `decider` is `model` or `jev`, a Jev decision adds `model`, `probability` (basis points, or `null`), `reason` (the likeliest decline reason of an `ignored`, else `null`) and `agent`, and a model decision adds `fallback`, the reason Jev left the trigger or `null`, and `sources`, one record per configured source,
 `{source, interval_s, last_poll_ms, next_poll_ms, note, shed, rules:[{name, mode, verdict}]}`. `verdict`
 is `{state, words, labelled, needed, lane}`: `state` is `none`, `failing`, `stale` or `current`, `words`
 is a sentence saying what a passing verdict claims or what is missing, `labelled` is the triggers of
@@ -2007,6 +2008,46 @@ counts triggers that overload shed, which a person can queue again with `project
 `busy`, `queued` the candidates waiting to be offered and `offered` those the router holds). A client that
 predates the field ignores it, and one that finds it absent treats the router's state as unknown. The
 `decisions` above are what the web view's project page lists.
+
+`projects.conversation` is what the owner and the project's router said to each other, with what
+became of the tickets between.
+
+```json
+{"v":2,"id":11,"cmd":"projects.conversation","body":{"project":"p1","before":90}}
+{"v":2,"event":"projects.conversation","reply_to":11,"body":{
+  "project":"p1","revision":91,"next":41,"entries":[
+    {"kind":"post","seq":41,"at_ms":1767312000000,"trigger":"r-7","outcome":"answered",
+     "ticket":null,"text":"what is left before we can release?","truncated":false},
+    {"kind":"answer","seq":43,"at_ms":1767312009000,"trigger":"r-7",
+     "text":"One ticket waits for your review.","truncated":false},
+    {"kind":"ticket","seq":88,"at_ms":1767312600000,"ticket":"t-r-5",
+     "title":"Fix the flaky sweep","change":"needs_person","stage":"person/review"}]}}
+```
+
+`entries` are oldest first, each with its `seq`, the ledger's sequence number, and `at_ms`. A page is
+the newest entries whose `seq` is below `before`, or the newest of all without it, at most 50 and at
+most 48,000 encoded bytes. `next` is what to send as `before` for the page above, or `null` when this
+page holds the start. `revision` is the ledger's newest sequence number, as on the board, so a client
+that sees it move reads the newest page again. An entry does not change once written, except a
+`post`, whose `outcome` and `ticket` are read as they are now.
+
+- A `post` is a message the owner sent with `projects.post`. `outcome` is `waiting` (the router has not
+  decided), `answered`, `ticket` (it opened, joined or reopened `ticket`), `stopped` (it stopped
+  `ticket`), `ignored`, or `unrouted` (the router was offered it several times and decided nothing).
+  `projects.requeue` with the `trigger` gives a post that was answered, ignored or left unrouted back to
+  the router, and the post then reads `waiting`. What the owner types into a worker's own session is
+  not a post.
+- An `answer` is a reply of the router's to the post that `trigger` names. A post can have more than one,
+  and one that was acknowledged or asked about still has an outcome of its own.
+- A `ticket` entry says that a ticket came to need a person for a reason it did not have before, or ended:
+  `change` is `needs_person` or `ended`, and `stage` is the stage it came to. The daemon writes it, and
+  `title` may be text a stranger wrote.
+
+`text` is external text and so is an answer, because the router has read what strangers wrote: draw it
+as untrusted text, fetch no image in it and open no link without a click. `truncated` is true for a text
+too long for a page, which is cut. A post leaves the conversation with its answers thirty days after it
+settles, and a ticket's entries leave with the ticket. The command is owner-only and a read. An unknown
+project and an archived one are `not_found`.
 
 `projects.close` records that the owner accepted a ticket's work. It is not a stop. A stop
 withdraws the ticket's mandate, so the ticket can never resume; a close ends the ticket as

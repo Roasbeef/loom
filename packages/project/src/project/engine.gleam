@@ -59,11 +59,14 @@ pub fn apply(current: State, incoming: Event) -> Step {
     event.TriggerArrived(trigger, bot) -> intake.arrive(current, trigger, bot)
     event.Routed(routing, judgement) ->
       route.route(current, routing)
-      |> keep_judgement(current, routing.trigger, judgement)
+      |> keep_judgement(current, routing.trigger, judgement, routing.agent)
     event.RoutedStop(trigger, ticket) -> route.stop(current, trigger, ticket)
     event.RoutedIgnore(trigger, judgement) ->
       route.ignore(current, trigger)
-      |> keep_judgement(current, trigger, judgement)
+      |> keep_judgement(current, trigger, judgement, option.None)
+    event.RoutedAnswer(trigger) -> route.answer(current, trigger)
+    event.OwnerPostsApart ->
+      Ok(#(state.State(..current, offering: state.OwnerPostsFirst), []))
     event.AgentChosen(trigger, agent) ->
       route.choose_agent(current, trigger, agent)
     event.RouterTurnEnded -> Ok(queue.turn_ended(current))
@@ -116,15 +119,16 @@ pub fn apply(current: State, incoming: Event) -> Step {
 /// offered before the event takes it, so a repeated routing, which the engine
 /// accepts as a no-op, does not overwrite the first judgement.
 ///
-/// A settlement with no judgement is the model router's. It also drops any
-/// agent an earlier Jev pass chose for the trigger: that choice was committed
-/// before a routing which was then refused, or never arrived, and the model
-/// router must not inherit it.
+/// A settlement with no judgement is the model router's, and its agent is the
+/// one its own routing names. An agent an earlier Jev pass chose for the
+/// trigger is dropped: that choice was committed before a routing which was
+/// then refused, or never arrived, and the model router must not inherit it.
 fn keep_judgement(
   step: Step,
   before: State,
   trigger: TriggerId,
   judgement: option.Option(model.Judgement),
+  agent: option.Option(String),
 ) -> Step {
   use #(settled, effects) <- result.map(step)
 
@@ -134,9 +138,16 @@ fn keep_judgement(
       let judged = state.set_judgement(settled, trigger, judgement)
 
       // No judgement means the model router decided, so no Jev choice stays.
-      case judgement {
-        option.Some(_) -> #(judged, effects)
-        option.None -> #(state.clear_agent(judged, trigger), effects)
+      case judgement, agent {
+        option.Some(_), _ -> #(judged, effects)
+        option.None, option.Some(name) -> #(
+          state.set_agent(judged, trigger, name),
+          effects,
+        )
+        option.None, option.None -> #(
+          state.clear_agent(judged, trigger),
+          effects,
+        )
       }
     }
 
