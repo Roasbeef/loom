@@ -341,7 +341,9 @@ fixed set. It sends to a service only when `--ask` names it. It builds its reque
 `project/jev` over a real engine state and decides them with the same bars. Noise from the
 owner has no right decision, because a post of the owner's cannot be declined: leaving it to
 the router is what is wanted, and a new ticket is sure and wrong. The live check is this
-command with both services, and it has not been run.
+command with both services. It was run once, on the fixed set and with Kev 0.8B
+([the result](../docs/review/decision-services-2026-12-24.md)). Kev was never sure and wrong
+and settled one message of 52, so it is not recommended.
 
 The set also holds four requests for work the note leaves out, so that the plain and the
 told request can differ. Every unaddressed message comes from the one sender whose

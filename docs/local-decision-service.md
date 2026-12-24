@@ -5,9 +5,10 @@ router session sees it (`[project] router = "jev"`). By default that is Jev's ow
 which is another company's machine. This guide is about asking one on this machine instead,
 as [protocol-change/139](../protocol-change/139-project-conversation.md) describes.
 
-**Nothing here has been measured yet.** 139 offers a local model only if it is sure and
-wrong no more often than Jev on the same messages, and that comparison has not been run.
-Treat this as a way to try one. [Comparing the two](#comparing-the-two) is how to measure.
+**No local model is recommended yet.** The smallest candidate, Kev 0.8B, was
+[measured beside Jev](review/decision-services-2026-12-24.md) on 52 invented messages. It
+settled one of them, so nearly everything would still go to the router. On a CPU it also
+took 13 seconds a message. Larger models have not been tried. Treat this as a way to try one. [Comparing the two](#comparing-the-two) is how to measure.
 
 ## What Loom needs
 
