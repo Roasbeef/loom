@@ -1,13 +1,18 @@
 # runtime
 
-## Shell-only investigation hint
+## One-call-at-a-time investigation hint
 
-After a run has sent `after` (three) single read-only lookups — the `grep`
-tool, or a `bash` whose whole command is one `rg`, a read-only `git`
-subcommand or a read-only `gh` verb, with no pipe, redirect, `;`, `&&` or
-second line — the next *lookup's* settled result carries one line naming
-`code_mode` and `cap/lsp` (`runtime/shell_nudge`). A mutation (`git commit`,
-`gh pr create`) and a build are not lookups and never carry it. The count is
+The hint is due at either of two counts (`runtime/shell_nudge`). A *search* is
+the `grep` tool, or a `bash` that runs `rg`, `grep`, `find` or a read-only
+`git` or `gh` verb; `after` (three) of them anywhere in the window are a batch.
+A *read* is `fs_read` of a workspace path or a `bash` that only prints; reads
+and searches together are a batch only as an unbroken run of `run_after`
+(five), which any other call or a user message ends, because a session that
+reads and edits in turn is working as intended. A pipe whose later stages only
+filter counts as its first stage. The search or read that completes a batch
+settles with one line naming `code_mode` and `cap/lsp`. A mutation
+(`git commit`, `gh pr create`), a build, a redirect to a file and a script of
+several commands never count and never carry it. The count is
 a pure function of the branch's newest `window` (64) messages plus the call
 being cleared, skipping the call's own turn by id; the hint is also
 suppressed while another live effect of this batch already holds it, and on

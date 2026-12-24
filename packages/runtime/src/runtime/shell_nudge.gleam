@@ -1,6 +1,14 @@
-//// The shell-only investigation hint: after a run has asked for several
-//// read-only lookups through `bash` or `grep` one at a time, the next
-//// settled result carries one line naming `code_mode` and `cap/lsp`.
+//// The one-call-at-a-time investigation hint: after a run has asked for
+//// several searches, or made a longer unbroken run of searches and file
+//// reads, one call at a time, the next settled result carries one line naming
+//// `code_mode` and `cap/lsp`.
+////
+//// ## Flow
+////
+//// `line_for` asks `probe_of` what the call is, then counts: `count_searches`
+//// over the whole window, and `unbroken_run` back to the last call that did
+//// something else. `shell_probe` classifies a shell command by blanking its
+//// quotes (`blank_quotes`) and judging each stage of the pipe that is left.
 ////
 //// # Why the harness says it and not the tool description
 ////
@@ -36,29 +44,62 @@
 ////
 //// # What counts
 ////
-//// Only a tool call that is plainly a read-only lookup: the `grep` tool, or
-//// `bash` whose command starts with `git`, `gh` or `rg`. A build, a test run,
-//// an edit-then-test loop and anything with a pipe or a redirect is *not* a
-//// lookup and never counts, which is what keeps the hint off a session that
-//// is actually doing work. The decision is a pure function of the call and
-//// the newest messages, so every rule here is asserted without a session.
+//// Two kinds of call, with a threshold each. A **search** is the `grep` tool,
+//// or a `bash` that runs `rg`, `grep`, `find` or a read-only `git` or `gh`
+//// verb. Three of them anywhere in the window are a batch, because nothing
+//// but the answer was wanted from any of them.
+////
+//// A **read** is `fs_read` of a workspace path, or a `bash` that only prints
+//// (`cat`, `ls`, `head`, `sed -n`). A read is weaker evidence: `fs_read` is
+//// where an edit's anchors come from, so a session that reads and edits in
+//// turn is working as intended. Reads therefore count only in an unbroken
+//// run, and five calls long: an edit, a build or a `code_mode` program ends
+//// the run, and so does a new message from the user.
+////
+//// A pipe whose later stages only filter (`rg -n foo src | head`) is still
+//// the search it starts with. A build, a redirect to a file, a mutation and a
+//// script of several commands are none of these and never carry the hint,
+//// which is what keeps it off a session that is actually doing work. The
+//// decision is a pure function of the call and the newest messages, so every
+//// rule here is asserted without a session.
 
 import core/json
 import core/message.{
   type AgentMessage, type ToolCall, AssistantMessage, AssistantToolCall,
-  ToolResultImage, ToolResultMessage, ToolResultText,
+  ToolResultImage, ToolResultMessage, ToolResultText, UserMessage,
 }
+import gleam/bool
+import gleam/int
 import gleam/list
+import gleam/result
 import gleam/string
 
 /// The text every hint carries, which is also what the guard looks for in
 /// the branch to know it has already spoken in this window.
 pub const marker = "loom code-mode hint:"
 
-/// How many lookup calls make a batch. Three: one lookup is an answer, two
+/// What a call asks of the workspace, as far as the hint is concerned.
+pub type Probe {
+  /// Looks something up: a text search, a file search, or a read-only `git`
+  /// or `gh` query.
+  Search
+
+  /// Prints a file or a directory, which may be the first half of an edit.
+  Read
+
+  /// Anything else: a build, an edit, a mutation, a script, `code_mode`.
+  Work
+}
+
+/// How many searches make a batch. Three: one lookup is an answer, two
 /// is a second look, and a third is a pattern the model would have written
 /// as one program had it looked at the run instead of the call.
 pub const after = 3
+
+/// How many searches and reads in an unbroken run make a batch. Five, because
+/// an edit that touches a few files opens with that many reads for its anchors
+/// and is not an investigation.
+pub const run_after = 5
 
 /// How many of the branch's newest messages the guard counts over. The same
 /// bound `runtime/repeat_guard` reads, and for the same reason: a long
@@ -99,24 +140,33 @@ pub fn line_for(
 ) -> String {
   let recent = list.take(newest_first, window)
 
-  // Only a lookup carries the line. A batch of lookups followed by a build,
-  // an edit or a `code_mode` program is a run that has left lookups behind,
-  // and telling the `code_mode` program to use `code_mode` would be absurd.
-  // The hint is also already in the branch in this window, or another call
-  // of this batch already took it: either way it is said once.
-  case
-    !is_lookup(call),
-    already_pending || already_said(recent),
-    count_lookups(call, recent) >= after
-  {
-    True, _, _ | _, True, _ -> ""
-    False, False, True -> hint
-    False, False, False -> ""
+  // Only a probe carries the line: telling the `code_mode` program that
+  // follows a batch of searches to use `code_mode` would be absurd. The hint is
+  // also said once, so a line already in the window, or taken by another call
+  // of this batch, leaves nothing to say.
+  let probe = probe_of(call)
+  use <- bool.guard(
+    probe == Work || already_pending || already_said(recent),
+    "",
+  )
+
+  // A read never completes a batch of searches by itself. The two counts are
+  // separate so that a file opened between edits stays quiet.
+  let searches = case probe {
+    Search -> count_searches(call, recent)
+    Read | Work -> 0
+  }
+
+  // Either count makes a batch. The run is counted for a search too, so that a
+  // search which ends a run of reads carries the line.
+  case searches >= after || unbroken_run(call, recent) >= run_after {
+    True -> hint
+    False -> ""
   }
 }
 
 const hint =
-  "loom code-mode hint: several of your last calls were single read-only lookups through bash or grep. Those belong in one code_mode program, which runs them together and keeps each probe's own failure (`cap/git`, `cap/proc`, `cap/search`); where a language server is configured, a question about a symbol - its definition, references, callers or diagnostics - is one `cap/lsp` call, which answers from the server rather than from a grep."
+  "loom code-mode hint: your last several calls were single read-only searches or file reads, one at a time. Those belong in one code_mode program, which runs them together and keeps each probe's own failure (`cap/search`, `cap/fs`, `cap/git`, `cap/proc`); where a language server is configured, a question about a symbol - its definition, references, callers or diagnostics - is one `cap/lsp` call, which answers from the server rather than from a grep. `fs_read` is still right for a file you are about to edit, because its anchors are what `fs_edit` needs."
 
 /// The branch says it already, in a settled result, wherever the model is
 /// looking. Only the one line is searched for, which is the marker itself.
@@ -135,72 +185,90 @@ fn already_said(messages: List(AgentMessage)) -> Bool {
   })
 }
 
-/// Counts the lookup calls among the recent messages, plus `call` itself.
-/// Results decide nothing here — a lookup that failed was still a lookup the
-/// model sent one call at a time.
-fn count_lookups(call: ToolCall, messages: List(AgentMessage)) -> Int {
-  let counted =
-    list.fold(messages, 0, fn(total, message) {
-      case message {
-        AssistantMessage(content:, ..) ->
-          total
-          + list.fold(content, 0, fn(inner, block) {
-            case block {
-              AssistantToolCall(call: made) ->
-                case made.id == call.id, is_lookup(made) {
-                  True, _ -> inner
-                  False, True -> inner + 1
-                  False, False -> inner
-                }
-              _ -> inner
-            }
-          })
-        _ -> total
-      }
-    })
+/// Counts the searches among the recent messages, plus `call` itself, which
+/// its caller has already found to be one. Results decide nothing here: a
+/// search that failed was still a search the model sent on its own.
+fn count_searches(call: ToolCall, messages: List(AgentMessage)) -> Int {
+  let earlier =
+    messages
+    |> list.flat_map(calls_of)
+    |> list.count(fn(made) { made.id != call.id && probe_of(made) == Search })
 
-  // The call being cleared counts as one more, only when it is itself a
-  // lookup.
-  case is_lookup(call) {
-    True -> counted + 1
-    False -> counted
+  earlier + 1
+}
+
+/// Counts the probes since the last call that was something else, plus `call`
+/// itself. A message from the user ends the run too, because reads for a new
+/// question do not continue the ones made for the last.
+fn unbroken_run(call: ToolCall, newest_first: List(AgentMessage)) -> Int {
+  newest_first
+  |> list.take_while(fn(message) {
+    case message {
+      UserMessage(..) -> False
+      _ -> True
+    }
+  })
+  |> list.flat_map(fn(message) { list.reverse(calls_of(message)) })
+  |> list.filter(fn(made) { made.id != call.id })
+  |> list.take_while(fn(made) { probe_of(made) != Work })
+  |> list.length
+  |> int.add(1)
+}
+
+/// The tool calls one message made, in the order the model wrote them.
+fn calls_of(message: AgentMessage) -> List(ToolCall) {
+  case message {
+    AssistantMessage(content:, ..) ->
+      list.filter_map(content, fn(block) {
+        case block {
+          AssistantToolCall(call:) -> Ok(call)
+          _ -> Error(Nil)
+        }
+      })
+    _ -> []
   }
 }
 
-/// Whether this call is a single read-only lookup: the `grep` tool, or a
-/// `bash` running one `rg`, one read-only `git` subcommand or one read-only
-/// `gh` verb.
-///
-/// A mutation (`git add`, `git commit`, `git push`, `gh pr create`), a
-/// pipeline, a redirect or a second line is not a lookup: the hint points
-/// at `code_mode` for reads, and the prompt keeps mutations in the shell.
+/// What `call` is to the hint. `fs_read` of a `cap://` page or any other
+/// scheme is `Work`: reading a capability's page is how a `code_mode` program
+/// begins, and the hint must not interrupt the thing it asks for.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // shell_nudge.is_lookup(bash_call("rg -n foo src")) == True
-/// // shell_nudge.is_lookup(bash_call("git commit -m x")) == False
-/// // shell_nudge.is_lookup(bash_call("make check | tail")) == False
+/// // shell_nudge.probe_of(bash_call("rg -n foo src | head")) == Search
+/// // shell_nudge.probe_of(bash_call("cat README.md")) == Read
+/// // shell_nudge.probe_of(bash_call("make check | tail")) == Work
 /// ```
 ///
-pub fn is_lookup(call: ToolCall) -> Bool {
+pub fn probe_of(call: ToolCall) -> Probe {
   case call.name {
-    "grep" -> True
-    "bash" ->
-      case bash_command(call.arguments) {
-        Ok(command) -> is_lookup_command(command)
-        Error(_) -> False
+    "grep" -> Search
+    "fs_read" ->
+      case string_argument(call.arguments, "path") {
+        Ok(path) ->
+          case string.contains(path, "://") {
+            True -> Work
+            False -> Read
+          }
+        Error(Nil) -> Work
       }
-    _ -> False
+    "bash" ->
+      string_argument(call.arguments, "command")
+      |> result.map(shell_probe)
+      |> result.unwrap(Work)
+    _ -> Work
   }
 }
 
-/// The `command` string of a `bash` call, which is the only argument shape
-/// a lookup can have.
-fn bash_command(arguments: json.JsonValue) -> Result(String, Nil) {
+/// A string argument of a call, by name.
+fn string_argument(
+  arguments: json.JsonValue,
+  name: String,
+) -> Result(String, Nil) {
   case arguments {
     json.Object(fields:) ->
-      case list.key_find(fields, "command") {
+      case list.key_find(fields, name) {
         Ok(json.String(text)) -> Ok(text)
         _ -> Error(Nil)
       }
@@ -208,35 +276,144 @@ fn bash_command(arguments: json.JsonValue) -> Result(String, Nil) {
   }
 }
 
-/// A command with a pipeline, a redirect or a second line is a shell
-/// composition, not a lookup, and the cue for those is the `bash`
-/// description's own.
-fn is_lookup_command(command: String) -> Bool {
-  let trimmed = string.trim(command)
+/// Classifies a shell command by its first stage, provided every later stage
+/// of the pipe only filters.
+///
+/// Quoted text is blanked first, so the alternation in `rg "a|b"` is not read
+/// as a pipe. What is left is refused on any character that composes commands
+/// or writes a file. This is advice and not a permission check: a command it
+/// misjudges costs one sentence, never authority.
+fn shell_probe(command: String) -> Probe {
+  let plain =
+    blank_quotes(string.to_graphemes(string.trim(command)), Bare, "")
+    |> string.replace("2>/dev/null", "")
+    |> string.replace("2>&1", "")
 
-  // One read-only command, with no shell composition after it.
-  case
-    string.contains(trimmed, "|")
-    || string.contains(trimmed, ">")
-    || string.contains(trimmed, ";")
-    || string.contains(trimmed, "&&")
-    || string.contains(trimmed, "\n")
-  {
-    True -> False
-    False -> {
-      let words = list.filter(string.split(trimmed, on: " "), fn(w) { w != "" })
+  // Everything here either starts a second command or writes somewhere. `||`
+  // is caught below, where it leaves an empty stage.
+  use <- bool.guard(
+    list.any([">", "<", ";", "&", "\n", "`", "$("], string.contains(plain, _)),
+    Work,
+  )
 
-      // `rg` is always a lookup; `git` and `gh` are one only for the
-      // read-only verbs below.
-      case words {
-        ["rg", ..] -> True
-        ["git", ..rest] -> git_is_read_only(rest)
-        ["gh", ..rest] -> gh_is_read_only(rest)
-        _ -> False
+  let stages =
+    string.split(plain, on: "|")
+    |> list.map(fn(stage) {
+      list.filter(string.split(stage, on: " "), fn(word) { word != "" })
+    })
+
+  // The first stage says what was asked for; the rest may only narrow it.
+  case stages {
+    [first, ..rest] ->
+      case list.all(rest, only_filters) {
+        True -> command_probe(first)
+        False -> Work
       }
-    }
+    [] -> Work
   }
 }
+
+/// Where a scan of a shell command stands.
+type Quoting {
+  /// Outside quotes, where metacharacters mean something.
+  Bare
+
+  /// Inside single quotes, where nothing does.
+  Single
+
+  /// Inside double quotes, where a substitution still runs.
+  Double
+}
+
+/// Replaces quoted text with one `q` per character, so that words and stages
+/// can be split on what the shell itself would split on. A backtick or `$`
+/// survives double quotes, because a substitution there runs a command.
+fn blank_quotes(
+  graphemes: List(String),
+  quoting: Quoting,
+  done: String,
+) -> String {
+  case graphemes, quoting {
+    [], _ -> done
+
+    // An escaped character is itself and never a delimiter, except in single
+    // quotes, where a backslash is ordinary.
+    ["\\", _, ..rest], Bare | ["\\", _, ..rest], Double ->
+      blank_quotes(rest, quoting, done <> "q")
+
+    ["'", ..rest], Bare -> blank_quotes(rest, Single, done)
+    ["'", ..rest], Single -> blank_quotes(rest, Bare, done)
+    ["\"", ..rest], Bare -> blank_quotes(rest, Double, done)
+    ["\"", ..rest], Double -> blank_quotes(rest, Bare, done)
+
+    ["`", ..rest], Double -> blank_quotes(rest, Double, done <> "`")
+    ["$", "(", ..rest], Double -> blank_quotes(rest, Double, done <> "$(")
+
+    [grapheme, ..rest], Bare -> blank_quotes(rest, Bare, done <> grapheme)
+    [_, ..rest], Single | [_, ..rest], Double ->
+      blank_quotes(rest, quoting, done <> "q")
+  }
+}
+
+/// What one command, already split into words, asks for.
+fn command_probe(words: List(String)) -> Probe {
+  case words {
+    ["rg", ..] | ["grep", ..] -> Search
+    ["find", ..arguments] ->
+      case list.any(arguments, list.contains(find_actions, _)) {
+        True -> Work
+        False -> Search
+      }
+    ["git", ..rest] ->
+      case git_is_read_only(rest) {
+        True -> Search
+        False -> Work
+      }
+    ["gh", ..rest] ->
+      case gh_is_read_only(rest) {
+        True -> Search
+        False -> Work
+      }
+
+    // `sed` prints with `-n` and rewrites its file with `-i`.
+    ["sed", "-n", ..rest] ->
+      case list.any(rest, string.starts_with(_, "-i")) {
+        True -> Work
+        False -> Read
+      }
+    [program, ..] ->
+      case list.contains(printers, program) {
+        True -> Read
+        False -> Work
+      }
+    [] -> Work
+  }
+}
+
+/// Whether one stage of a pipe does nothing but narrow or count what reaches
+/// it. An empty stage is what `||` leaves behind, and is refused.
+fn only_filters(words: List(String)) -> Bool {
+  case words {
+    ["sed", "-n", ..] -> True
+    [program, ..] -> list.contains(filters, program)
+    [] -> False
+  }
+}
+
+// The programs that print a file or a directory and do nothing else.
+const printers = ["cat", "head", "tail", "ls", "wc", "stat", "file", "tree"]
+
+// The programs that narrow a stream. `sort` is here although `-o` writes a
+// file, because nobody ends an investigation with it. `awk`, `xargs` and
+// `python` are absent: each can run a program of its own.
+const filters = [
+  "head", "tail", "wc", "sort", "uniq", "cut", "tr", "grep", "rg", "jq", "cat",
+]
+
+// The `find` expressions that act on what they match.
+const find_actions = [
+  "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls",
+]
 
 // The `git` subcommands that only read: a commit, a push or an `add` is an
 // edit and stays in the shell, where the prompt puts mutations. The verbs

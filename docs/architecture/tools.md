@@ -551,13 +551,16 @@ The tool reports the actual invocation `TMPDIR` so agents can create temporary
 files across calls without guessing a path under the owner's home. Directory
 selection does not widen authority. Protocol-change/068 records the contract.
 
-## The shell-only investigation hint
+## The one-call-at-a-time investigation hint
 
 `runtime/shell_nudge` decides, from the branch's newest 64 messages plus the
-call being cleared, whether a run has been asking for single read-only lookups
-one at a time: the `grep` tool, or a `bash` whose whole command is one `rg`, a
-read-only `git` subcommand or a read-only `gh` verb, with no pipe, redirect,
-`;`, `&&` or second line. At three of them the next *lookup*'s settled result
+call being cleared, whether a run has been investigating one call at a time.
+Three searches in that window are enough: the `grep` tool, or a `bash` running
+`rg`, `grep`, `find` or a read-only `git` or `gh` verb. File reads (`fs_read`,
+`cat`, `ls`, `sed -n`) count only with the searches around them, in an unbroken
+run of five, because a read is also how an edit begins. A pipe that only
+filters counts as the command it starts with; a redirect to a file, `;`, `&&`
+or a second line does not count at all. The call that reaches either number
 carries one line naming `code_mode` and `cap/lsp`, folded onto the result's
 own `ToolResultText` block. The result is the record — a hint already in the
 window is not repeated — and the tool's own output is untouched. The decision
