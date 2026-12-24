@@ -1055,12 +1055,14 @@ pub fn accept(
   }
 }
 
-/// Whether a reported model name is safe to keep and to show.
+/// Whether a reported model name is safe to keep and to show. A slash is
+/// allowed, because an open model is often named `owner/model`.
 ///
 /// ## Examples
 ///
 /// ```gleam
 /// assert jev.valid_model("jev-1.14.0")
+/// assert jev.valid_model("jaredpalmer/kev-0.8b")
 /// assert !jev.valid_model("jev 1.14")
 /// ```
 pub fn valid_model(name: String) -> Bool {
@@ -1080,6 +1082,7 @@ fn model_character(character: String) -> Bool {
       || { code >= 65 && code <= 90 }
       || { code >= 97 && code <= 122 }
       || code == 46
+      || code == 47
       || code == 95
       || code == 45
     }
@@ -1102,12 +1105,13 @@ const kept_agents = 3
 /// ## Examples
 ///
 /// ```gleam
-/// // jev.judgement(shape, bars, accepted).offered == the listed ticket ids
+/// // jev.judgement(shape, bars, accepted, service).offered == the listed ticket ids
 /// ```
 pub fn judgement(
   shape: Shape,
   bars: Bars,
   accepted: Accepted,
+  service: model.DecisionService,
 ) -> model.Judgement {
   let answers = accepted.answers
   model.Judgement(
@@ -1121,6 +1125,7 @@ pub fn judgement(
     }),
     decline: shares(answers.decline_reason, 2, reason_word),
     agent: shares(answers.agent, kept_agents, agent_label),
+    service:,
     wants_answer: answers.wants_answer,
     within_note: answers.within_note,
     offered: list.map(shape.tickets, fn(entry) { entry.ticket }),
@@ -1150,16 +1155,19 @@ fn shares(
 /// The pin a verdict is measured under when Jev decides first.
 ///
 /// The pin's two free fields carry the Jev form: the request-shape version and
-/// the attach bar, then the router's own prompt revision, and the resolved Jev
-/// model, then the router's model key. The router's parts stay because the
+/// the attach bar, then the router's own prompt revision, and the service that
+/// answers with its resolved model, then the router's model key. A verdict
+/// measured with one service says nothing about another. A slash in the model's
+/// name is written as a colon, which no model name holds, so the parts of the
+/// pin stay apart. The router's parts stay because the
 /// model router still decides every fallback, so a change to either decider
 /// makes a verdict stale. Switching the setting changes both fields too.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // jev.pin_of("v1", "jev-1.14.0", "rev", "model", bars).model
-/// //   == "jev/jev-1.14.0/model"
+/// // jev.pin_of("v1", "jev-1.14.0", "rev", "model", bars, model.Hosted).model
+/// //   == "jev/hosted/jev-1.14.0/model"
 /// ```
 pub fn pin_of(
   policy_version: String,
@@ -1167,6 +1175,7 @@ pub fn pin_of(
   router_prompt_revision: String,
   router_model: String,
   bars: Bars,
+  service: model.DecisionService,
 ) -> model.Pin {
   model.Pin(
     policy_version:,
@@ -1176,8 +1185,22 @@ pub fn pin_of(
       <> int.to_string(bars.attach)
       <> "/"
       <> router_prompt_revision,
-    model: "jev/" <> resolved_model <> "/" <> router_model,
+    model: pin_prefix(service)
+      <> string.replace(resolved_model, "/", ":")
+      <> "/"
+      <> router_model,
   )
+}
+
+/// How the model part of every Jev pin of this service begins.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert jev.pin_prefix(model.Local) == "jev/local/"
+/// ```
+pub fn pin_prefix(service: model.DecisionService) -> String {
+  "jev/" <> model.service_word(service) <> "/"
 }
 
 // --- the decision ------------------------------------------------------------

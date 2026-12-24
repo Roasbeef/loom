@@ -1206,7 +1206,7 @@ pub fn a_response_naming_an_unsafe_model_is_invalid_test() {
 pub fn a_model_name_is_valid_exactly_when_its_characters_and_length_are_test() {
   let allowed =
     string.to_graphemes(
-      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-",
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/",
     )
   use #(name, bad) <- qcheck.run(
     config(seed_model_name),
@@ -1221,7 +1221,7 @@ pub fn a_model_name_is_valid_exactly_when_its_characters_and_length_are_test() {
         })
         |> string.concat
       }),
-      gen.one_of([" ", "/", "\"", "\n", "<", "é", "😀", "\u{0}"]),
+      gen.one_of([" ", ":", "\"", "\n", "<", "é", "😀", "\u{0}"]),
     ),
   )
   assert jev.valid_model(name)
@@ -1270,6 +1270,7 @@ fn kept() -> model.Judgement {
     which: [],
     decline: [],
     agent: [model.Share("agent_2", 7000)],
+    service: model.Hosted,
     wants_answer: None,
     within_note: None,
     offered: [],
@@ -1467,7 +1468,7 @@ pub fn a_judgement_keeps_the_largest_shares_under_ticket_ids_test() {
       input_tokens: 5,
       output_tokens: 6,
     )
-  let kept_answers = jev.judgement(found, a_bar(), accepted)
+  let kept_answers = jev.judgement(found, a_bar(), accepted, model.Local)
 
   // Five shares of the tickets, largest first and labelled by id, and three of
   // the agents, labelled as the request numbered them.
@@ -1497,12 +1498,30 @@ fn result_or(found: Result(a, Nil), default: a) -> a {
 
 pub fn the_jev_pin_changes_with_either_decider_test() {
   let bar = a_bar()
-  let base = jev.pin_of("v1", "jev-1.14.0", "rev-a", "model-a", bar)
-  assert base != jev.pin_of("v1", "jev-1.15.0", "rev-a", "model-a", bar)
-  assert base != jev.pin_of("v1", "jev-1.14.0", "rev-b", "model-a", bar)
-  assert base != jev.pin_of("v1", "jev-1.14.0", "rev-a", "model-b", bar)
+  let base =
+    jev.pin_of("v1", "jev-1.14.0", "rev-a", "model-a", bar, model.Hosted)
+  assert base
+    != jev.pin_of("v1", "jev-1.14.0", "rev-a", "model-a", bar, model.Local)
+
+  // A slash in either name cannot move a part of one into the other.
+  assert jev.pin_of("v1", "a/b", "rev-a", "c", bar, model.Local)
+    != jev.pin_of("v1", "a", "rev-a", "b/c", bar, model.Local)
+  assert base
+    != jev.pin_of("v1", "jev-1.15.0", "rev-a", "model-a", bar, model.Hosted)
+  assert base
+    != jev.pin_of("v1", "jev-1.14.0", "rev-b", "model-a", bar, model.Hosted)
+  assert base
+    != jev.pin_of("v1", "jev-1.14.0", "rev-a", "model-b", bar, model.Hosted)
   let assert Ok(other_bar) = jev.bars(85)
-  assert base != jev.pin_of("v1", "jev-1.14.0", "rev-a", "model-a", other_bar)
+  assert base
+    != jev.pin_of(
+      "v1",
+      "jev-1.14.0",
+      "rev-a",
+      "model-a",
+      other_bar,
+      model.Hosted,
+    )
   assert base != world.pin("v1")
 }
 

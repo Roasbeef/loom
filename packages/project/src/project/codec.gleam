@@ -582,6 +582,12 @@ fn judgement_field(
 pub fn judgement_json(found: model.Judgement) -> Json {
   json.object(
     list.flatten([
+      case found.service {
+        model.Hosted -> []
+        model.Local -> [
+          #("service", json.string(model.service_word(model.Local))),
+        ]
+      },
       asked("wants", found.wants_answer),
       asked("within", found.within_note),
       [
@@ -648,6 +654,14 @@ pub fn judgement_decoder() -> Decoder(model.Judgement) {
     None,
     decode.map(points(), Some),
   )
+
+  // A line without the field was answered by the hosted service, the only one
+  // there was.
+  use service <- decode.optional_field(
+    "service",
+    model.Hosted,
+    decision_service(),
+  )
   use within_note <- decode.optional_field(
     "within",
     None,
@@ -662,6 +676,7 @@ pub fn judgement_decoder() -> Decoder(model.Judgement) {
     which:,
     decline:,
     agent:,
+    service:,
     wants_answer:,
     within_note:,
     offered:,
@@ -669,6 +684,19 @@ pub fn judgement_decoder() -> Decoder(model.Judgement) {
     input_tokens:,
     output_tokens:,
   ))
+}
+
+/// Read the word for a service. Another word is a decode failure, since a
+/// decision has to say who made it.
+fn decision_service() -> Decoder(model.DecisionService) {
+  use word <- decode.then(decode.string)
+
+  // The words are the ones `model.service_word` writes.
+  case word {
+    "hosted" -> decode.success(model.Hosted)
+    "local" -> decode.success(model.Local)
+    _ -> decode.failure(model.Hosted, "hosted or local")
+  }
 }
 
 /// The value a failed judgement decode names while it reports the failure.
@@ -682,6 +710,7 @@ fn empty_judgement() -> model.Judgement {
     which: [],
     decline: [],
     agent: [],
+    service: model.Hosted,
     wants_answer: None,
     within_note: None,
     offered: [],

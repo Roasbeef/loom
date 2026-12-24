@@ -1935,10 +1935,12 @@ project's record: the members of a list row but `needs_person` and `counts`, and
 `instructions`, `routing_note`, `decision_service`, `revision` and `sessions`, the newest 200
 member sessions as `{session, added_ms}`. `routing_note` is what the owner says belongs in the
 project. The router reads it, and `decision_service` says where else it goes with the messages it
-is about: `null` when `[project] router` is `"model"` and the router decides alone, and `"hosted"`
-when Jev's service is asked first. It is the daemon's configuration, so it is the same for every
+is about: `null` when `[project] router` is `"model"` and the router decides alone, `"hosted"`
+when Jev's service is asked first, and `"local"` when a service on the daemon's own machine is. It is the daemon's configuration, so it is the same for every
 project, an archived one too, and it does not say that there is a key or that the service answers.
-A client labels the note by it. `projects.update` changes the fields it is sent; an empty
+A client labels the note by it.
+One command goes past it: `projects.verdict` with `router` `"jev"` sends the labelled messages
+and the note to the service `[jev]` names, also when this is `null`. `projects.update` changes the fields it is sent; an empty
 `description`, `instructions` or `routing_note` clears it, and a `revision` that is not the one in force is
 `conflict` and writes nothing. Instructions are carried in the prompt of every session of the
 project that starts afterwards. `projects.archive` is `bad_request`, in words, while a ticket is
@@ -2000,7 +2002,7 @@ prompt and the router model changed, and how many of the thirty labels a verdict
 On page zero `projects.board` also carries `would_have_done`, the
 newest 50 inferred messages that an `observe` rule recorded as work it would have done and did not,
 each `{trigger, source, actor, rule, text, link, at_ms}` (`link` is the issue, pull request or checks
-page, or `null`, and `text` is external), `decisions`, the newest 20 routing decisions, each `{trigger, decision, at_ms, decider, ..}` where `decision` is `accepted`, `attached`, `resumed`, `ignored`, `answered` or `would_accept`, `decider` is `model` or `jev`, a Jev decision adds `model`, `probability` (basis points, or `null`), `reason` (why an `ignored` was declined, `off_topic` or `nothing_to_do`, else `null`) and `agent`, and a model decision adds `fallback`, the reason Jev left the trigger or `null`, and `sources`, one record per configured source,
+page, or `null`, and `text` is external), `decisions`, the newest 20 routing decisions, each `{trigger, decision, at_ms, decider, ..}` where `decision` is `accepted`, `attached`, `resumed`, `ignored`, `answered` or `would_accept`, `decider` is `model` or `jev`, a Jev decision adds `service` (`hosted`, or `local` for the service on the daemon's machine), `model`, `probability` (basis points, or `null`), `reason` (why an `ignored` was declined, `off_topic` or `nothing_to_do`, else `null`) and `agent`, and a model decision adds `fallback`, the reason Jev left the trigger or `null`, and `sources`, one record per configured source,
 `{source, interval_s, last_poll_ms, next_poll_ms, note, shed, rules:[{name, mode, verdict}]}`. `verdict`
 is `{state, words, labelled, needed, lane}`: `state` is `none`, `failing`, `stale` or `current`, `words`
 is a sentence saying what a passing verdict claims or what is missing, `labelled` is the triggers of

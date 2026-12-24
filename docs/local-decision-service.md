@@ -1,0 +1,56 @@
+# A local decision service
+
+Project mode can ask a typed decision service where an incoming message goes before the
+router session sees it (`[project] router = "jev"`). By default that is Jev's own service,
+which is another company's machine. This guide is about asking one on this machine instead,
+as [protocol-change/139](../protocol-change/139-project-conversation.md) describes.
+
+**Nothing here has been measured yet.** 139 offers a local model only if it is sure and
+wrong no more often than Jev on the same messages, and that comparison has not been run.
+Treat this as a way to try one.
+
+## What Loom needs
+
+A server that listens on `127.0.0.1` and answers `POST /v1/systemone` in Jev's own form.
+Loom sends it the same questions, applies the same bars to its answers and refuses the same
+malformed replies. Extra members at the top level of a reply, such as a latency, are
+ignored.
+
+Loom does not start the server, download weights or check at startup that it is up. You run
+it and stop it. The first candidate is [Kev](https://github.com/jaredpalmer/kev); its README
+has the install and run commands, the licence of the weights and the sizes it comes in.
+
+## Settings
+
+```toml
+[project]
+router = "jev"
+
+[jev]
+service = "local"
+
+[jev.local]
+port = 8009
+model = "kev-latest"
+timeout_ms = 3000
+```
+
+The address cannot be set, so a file cannot send these messages to another machine. A model
+on the CPU may need a longer `timeout_ms`; 30000 is the most. Restart the daemon after a
+change. [configuration.md](configuration.md#jev) has every key.
+
+## What changes
+
+- No message, ticket title or routing note leaves the machine for a decision. The router
+  session still uses its own model provider for what the service leaves to it.
+- No key is looked up or sent, whatever `JEV_API_KEY` holds.
+- A project's record says `decision_service: "local"`, and the board names the service in
+  each decision it made.
+- Every rule in `auto` returns to `observe`, because its verdict was measured with another
+  service.
+
+## When it does not answer
+
+The message goes to the router session with the reason `unavailable`. The hosted service is
+never asked in its place. The board counts these, so a server that is down shows as
+fallbacks and not as lost messages.

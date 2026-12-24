@@ -258,7 +258,9 @@ timeout_ms = 3000
   send text the owner had chosen to keep.
 - **The pin names the service.** A verdict measured with one decider says nothing
   about another, so changing `service` returns `auto` rules to `observe`. The
-  board's decision and a verdict report say which service answered.
+  board's decision and a verdict report say which service answered, as `service`.
+  A model name may hold a slash, as `owner/model` does, and the pin writes it as a
+  colon so that its own parts stay apart.
 - **Loom does not start the server or fetch weights.** The owner runs it. A setup
   guide covers the one that is measured.
 
@@ -325,6 +327,12 @@ this build has started, so a project does not go back to an older daemon. The
 catalogue of 138 already refuses one. The router's pack changes, which makes the model router's
 verdicts stale as well. More messages fall back from Jev to the router than
 before, and each is a model turn that a wrong guess used to save.
+
+A live verdict over Jev is the one way messages reach the hosted service while
+`decision_service` is `null`: the owner may ask for `projects.verdict` with `router`
+`jev` when `[project] router` is `"model"`, and it sends the labelled messages and, for
+those that are not the owner's, the note. The field describes routing and not that
+command. A verdict does not offer a message the ticket it opened itself.
 
 ## Before it is called done
 

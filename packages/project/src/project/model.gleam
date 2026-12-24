@@ -14,6 +14,15 @@
 //// are system-time milliseconds that the caller passes in, never read from
 //// the monotonic clock, so a ledger written on one boot replays on the next.
 ////
+//// ## Flow
+////
+//// `ticket_for` → `title` → `title_text`
+////
+//// A trigger names itself and its sender. `ticket_for` derives the ticket's id
+//// from it, so opening the same trigger twice cannot make two tickets, and
+//// `title` caps the text a routing gives the ticket, which `title_text` reads
+//// back. Everything else here is a type.
+////
 //// What a catalogue row calls a session's standing (`Router`, `Worker`) is
 //// not here. It belongs to the catalogue layer, and this package never
 //// imports it.
@@ -513,6 +522,29 @@ pub type Trigger {
   )
 }
 
+/// Where a request for a decision goes.
+pub type DecisionService {
+  /// Jev's own service, on another machine.
+  Hosted
+
+  /// A service on this machine that answers the same request.
+  Local
+}
+
+/// The word for a service in the ledger, a pin and a reply.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert model.service_word(model.Local) == "local"
+/// ```
+pub fn service_word(service: DecisionService) -> String {
+  case service {
+    Hosted -> "hosted"
+    Local -> "local"
+  }
+}
+
 /// Whether the owner wrote a trigger. The sender comes from the source that
 /// classified it, so a comment cannot claim it.
 ///
@@ -890,6 +922,8 @@ pub type Judgement {
     /// `agent_N`, where N is the agent's position in the catalogue as the
     /// request listed it.
     agent: List(Share),
+    /// Which service answered.
+    service: DecisionService,
     /// Whether an owner's post wants an answer, when the request asked.
     wants_answer: Option(Int),
     /// Whether the work belongs in the project by the owner's routing note, when

@@ -1307,17 +1307,29 @@ pub fn places(env: Env) -> project_places.Places {
       |> result.map_error(fn(error) { string.inspect(error) })
     },
     now_ms: env.now_ms,
-    decision_service: decision_service(env.policy.router),
+    decision_service: decision_service(env.policy.router, env.jev),
   ))
 }
 
 /// Where a message is sent for a decision before the router sees it, as a
 /// project's record names it. It is the daemon's configuration and says nothing
 /// about whether there is a key or the service answers.
-fn decision_service(router: project_settings.Router) -> Option(String) {
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_start.decision_service(project_settings.ModelRouter, client)
+///   == None
+/// ```
+@internal
+pub fn decision_service(
+  router: project_settings.Router,
+  asked: transport.Client,
+) -> Option(String) {
   case router {
     project_settings.ModelRouter -> None
-    project_settings.JevRouter -> Some("hosted")
+    project_settings.JevRouter ->
+      Some(model.service_word(transport.service(asked)))
   }
 }
 

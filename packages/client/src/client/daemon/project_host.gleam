@@ -4754,7 +4754,8 @@ fn decide_candidate(
   accepted: jev.Accepted,
 ) -> Host {
   let id = model.TriggerId(candidate.trigger)
-  let judgement = Some(jev.judgement(candidate.shape, bars, accepted))
+  let service = transport.service(host.ports.jev)
+  let judgement = Some(jev.judgement(candidate.shape, bars, accepted, service))
 
   // A fallback is the answers' own, and anything else is committed.
   case jev.decide(candidate.shape, bars, accepted.answers) {
@@ -4874,6 +4875,7 @@ fn announce_jev_pin(host: Host, resolved: String, bars: jev.Bars) -> Host {
           revision,
           router_model,
           bars,
+          transport.service(host.ports.jev),
         )
       pin_now(host, pin.prompt_revision, pin.model)
     }
@@ -4936,14 +4938,15 @@ fn router_pinned(
   }
 }
 
-/// Whether the engine's pin is the Jev form over this router's prompt and
-/// model and this bar, whatever model Jev resolved to.
+/// Whether the engine's pin is the Jev form over this service, this router's
+/// prompt and model and this bar, whatever model the service resolved to.
 fn jev_pin_held(
   host: Host,
   prompt_revision: String,
   router_model: String,
   bars: jev.Bars,
 ) -> Bool {
+  let service = transport.service(host.ports.jev)
   let wanted =
     jev.pin_of(
       host.engine.policy_version,
@@ -4951,8 +4954,9 @@ fn jev_pin_held(
       prompt_revision,
       router_model,
       bars,
+      service,
     )
-  string.starts_with(host.engine.router_model, "jev/")
+  string.starts_with(host.engine.router_model, jev.pin_prefix(service))
   && string.ends_with(host.engine.router_model, "/" <> router_model)
   && host.engine.prompt_revision == wanted.prompt_revision
 }
@@ -5220,7 +5224,7 @@ fn routed_word(fate: state.Fate) -> Option(String) {
 }
 
 /// One decision of the board: the trigger, what became of it, who decided and,
-/// for Jev, the model it reported, the probability that decided it and the
+/// for Jev, the service that answered, the model it reported, the probability that decided it and the
 /// reason. The entry carries no trigger text. A decision that opened, joined or
 /// resumed a ticket also names it, so the page can say which ticket it was.
 fn decision_json(host: Host, stored: state.TriggerRecord) -> JsonValue {
@@ -5255,6 +5259,7 @@ fn decision_json(host: Host, stored: state.TriggerRecord) -> JsonValue {
     Some(found) ->
       list.append(common, [
         #("decider", json.String("jev")),
+        #("service", json.String(model.service_word(found.service))),
         #("model", json.String(found.model)),
         #("probability", case decisive_points(stored.fate, found) {
           Some(points) -> json.Int(points)

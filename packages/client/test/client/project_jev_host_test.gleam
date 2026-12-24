@@ -257,7 +257,46 @@ pub fn the_jev_pin_is_announced_before_the_decisions_it_measures_test() {
   assert pinned < routed
 
   // The pin names the model the response reported, in the Jev form.
-  assert list.any(lines, string.contains(_, "jev/jev-1.14.0/"))
+  assert list.any(lines, string.contains(_, "jev/hosted/jev-1.14.0/"))
+}
+
+pub fn a_local_service_is_named_in_the_pin_and_on_the_board_test() {
+  let rig = rig("local", Answers(clear_body), [])
+  let answered =
+    string.replace(clear_body, "jev-1.14.0", "jaredpalmer/kev-0.8b")
+  let ports =
+    project_host.Ports(
+      ..rig.config.ports(),
+      jev: transport.local_with(8009, 3000, fn(request, _, _) {
+        process.send(
+          rig.seen,
+          Fetching(authorization_of(request), request.body),
+        )
+        Ok(network.Response(200, answered))
+      }),
+    )
+  let rig =
+    Rig(..rig, config: project_host.Config(..rig.config, ports: fn() { ports }))
+  let handle = start(rig)
+  project_host.pin_router(handle, "sha256:one", "profile:default model:a")
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let seen = drain(rig.seen)
+  assert list.any(seen, fn(each) {
+    case each {
+      Fetching(authorization, _) -> authorization == ""
+      _ -> False
+    }
+  })
+  assert list.length(started(seen)) == 1
+  let assert Ok(shown) = project_host.board(handle, 0)
+  let decided = json.to_string(json.Array(shown.decisions))
+  assert string.contains(decided, "\"service\":\"local\"")
+  assert string.contains(decided, "\"model\":\"jaredpalmer/kev-0.8b\"")
+
+  // The slash of the model's name is not one of the pin's own.
+  let lines = ledger_lines(rig)
+  assert list.any(lines, string.contains(_, "jev/local/jaredpalmer:kev-0.8b/"))
+  assert !list.any(lines, string.contains(_, "jev/hosted/"))
 }
 
 pub fn a_second_batch_reaches_jev_once_the_first_is_settled_test() {
@@ -289,6 +328,7 @@ pub fn the_board_names_who_decided_and_why_jev_left_a_trigger_test() {
   let text = json.to_string(json.Array(shown.decisions))
   assert string.contains(text, "\"decider\":\"jev\"")
   assert string.contains(text, "\"model\":\"jev-1.14.0\"")
+  assert string.contains(text, "\"service\":\"hosted\"")
   assert string.contains(text, "\"decision\":\"accepted\"")
 
   // The probability is the clarity of the message, since no ticket was listed
