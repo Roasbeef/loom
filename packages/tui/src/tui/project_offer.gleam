@@ -12,9 +12,9 @@
 //// and `setup` as typed lines, and those questions already live there.
 ////
 //// Launching comes first. Anything that stops the offer from being judged (a
-//// daemon with no project table, a refused read, a directory that cannot be
-//// resolved) means no question and an ordinary launch. Only a failure the
-//// person caused by saying yes, or a no that could not be saved, is said.
+//// daemon with no project table, a refused read, a memory file that cannot be
+//// read) means no question and an ordinary launch. Only a failure the person
+//// caused by saying yes, or a no that could not be saved, is said.
 ////
 //// ## Flow
 ////
@@ -26,12 +26,15 @@
 ////    is somewhere else. The home directory is not offered either: a person
 ////    who versions their dotfiles has not made a project of everything in it.
 //// 2. The memory (`load`) is read next. It is a local file, so a repository
-////    already declined costs the daemon nothing.
+////    already declined costs the daemon nothing. When it exists and cannot be
+////    read, this repository may be one it names, so nobody is asked.
 //// 3. `has_project` looks for a project of the repository, or of a directory
 ////    in it, among the active and then the archived ones. An archived project
 ////    is one somebody put away, which is an answer too.
 //// 4. `put` asks, and asks again when the reply is neither yes nor no. An end
-////    of input answers nothing and is not remembered.
+////    of input (Ctrl-D) answers nothing and is not remembered. It also ends
+////    the launch, because the runtime's terminal reader stops with it and the
+////    full screen cannot start afterwards.
 ////
 //// ## What is stored
 ////
@@ -62,11 +65,9 @@ import tui/project_settings_cli.{type Ask, type Request}
 /// The shape of the file this release writes and reads.
 const version = 1
 
-/// The most repositories the file keeps, most recently declined first.
-const max_declined = 1024
-
-/// The largest file `load` reads. A full file is under 70 kilobytes.
-const max_bytes = 131_072
+/// The largest file `load` reads, which is room for some 15,000 answers. There
+/// is no limit on the number, because dropping one would ask it again.
+const max_bytes = 1_048_576
 
 /// What one launch needs to make the offer.
 pub type Setting {
@@ -89,8 +90,11 @@ pub type Setting {
 
 /// How the offer ended.
 pub type Outcome {
-  /// Nothing was asked, or the person gave no answer. Nothing is printed.
+  /// Nothing was asked. Nothing is printed.
   NotOffered
+
+  /// The input ended at the question, so the terminal can't be used any more.
+  InputEnded
 
   /// The person said no, and it is remembered.
   Declined
@@ -121,9 +125,6 @@ pub type Answer {
 
   /// Do not, and do not ask again for this repository.
   No
-
-  /// Neither, so the question is put again.
-  Unclear
 }
 
 /// Makes the offer when the launch's repository has no project and nobody has
@@ -138,10 +139,10 @@ pub fn offer(setting: Setting) -> Outcome {
   let found = {
     use root <- result.try(candidate(setting.directory, setting.home))
     let key = layout_memory.workspace_key(root)
-    use <- bool.guard(
-      list.contains(load(setting.memory), key),
-      return: Error(Nil),
+    use declined <- result.try(
+      load(setting.memory) |> result.replace_error(Nil),
     )
+    use <- bool.guard(list.contains(declined, key), return: Error(Nil))
 
     // A read that fails is not evidence that there is no project.
     case has_project(setting.request, root) {
@@ -155,9 +156,9 @@ pub fn offer(setting: Setting) -> Outcome {
     Error(Nil) -> NotOffered
     Ok(#(root, key)) ->
       case put(setting.ask, root) {
-        None | Some(Unclear) -> NotOffered
-        Some(Yes) -> made(setting.create(root))
-        Some(No) -> declined(save(setting.memory, key))
+        Error(Nil) -> InputEnded
+        Ok(Yes) -> made(setting.create(root))
+        Ok(No) -> declined(save(setting.memory, key))
       }
   }
 }
@@ -179,6 +180,10 @@ fn declined(saved: Result(Nil, String)) -> Outcome {
 /// The repository a launch in `directory` could make a project of, by its
 /// resolved path, which is how the daemon names a project's workspace.
 ///
+/// A directory given through a link or as a relative path is refused. The
+/// terminal's `/project` looks its project up by the directory as given, so a
+/// project made here would be one it then says does not exist.
+///
 /// ## Examples
 ///
 /// ```gleam
@@ -192,6 +197,7 @@ pub fn candidate(
   use resolved <- result.try(
     bootstrap.canonical_directory(directory) |> result.replace_error(Nil),
   )
+  use <- bool.guard(resolved != directory, return: Error(Nil))
   use root <- result.try(repository(resolved))
 
   // Home is resolved too, since it may be reached through a link.
@@ -249,16 +255,14 @@ fn covered(
   })
 }
 
-/// Puts the question until it gets a yes or a no. Nothing is answered when
-/// there is no one to ask or the input ends.
-fn put(ask: Ask, root: String) -> Option(Answer) {
+/// Puts the question until it gets a yes or a no, or the input ends.
+fn put(ask: Ask, root: String) -> Result(Answer, Nil) {
   case ask(question(root)) {
-    Error(_) -> None
+    Error(_) -> Error(Nil)
     Ok(reply) ->
       case answer_of(reply) {
-        Unclear -> put(ask, root)
-        Yes -> Some(Yes)
-        No -> Some(No)
+        Ok(answer) -> Ok(answer)
+        Error(Nil) -> put(ask, root)
       }
   }
 }
@@ -277,24 +281,25 @@ pub fn question(root: String) -> String {
   <> text_hygiene.single_line(root)
   <> " a project?\n"
   <> "You post work to a project, and it opens tickets and runs a session on "
-  <> "each.\nIf you say no, loom won't ask again here; `loom project init` "
-  <> "makes one later.\n[y/N] "
+  <> "each.\nIf you say no, loom won't ask again; `loom project init` in "
+  <> "that directory makes one later.\n[y/N] "
 }
 
-/// Reads a reply. An empty line is the no the prompt shows as the default, so
-/// a stray Enter never makes a project.
+/// Reads a reply, with an error for one that is neither yes nor no. An empty
+/// line is the no the prompt shows as the default, so a stray Enter never makes
+/// a project.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert project_offer.answer_of("y\n") == project_offer.Yes
+/// assert project_offer.answer_of("y\n") == Ok(project_offer.Yes)
 /// ```
 @internal
-pub fn answer_of(reply: String) -> Answer {
+pub fn answer_of(reply: String) -> Result(Answer, Nil) {
   case string.lowercase(string.trim(reply)) {
-    "y" | "yes" -> Yes
-    "" | "n" | "no" -> No
-    _ -> Unclear
+    "y" | "yes" -> Ok(Yes)
+    "" | "n" | "no" -> Ok(No)
+    _ -> Error(Nil)
   }
 }
 
@@ -308,7 +313,7 @@ pub fn answer_of(reply: String) -> Answer {
 /// ```
 pub fn report(outcome: Outcome) -> Option(String) {
   case outcome {
-    NotOffered | Declined -> None
+    NotOffered | InputEnded | Declined -> None
     DeclinedUnsaved(reason) ->
       Some(
         "Your answer could not be saved, so loom will ask again next time: "
@@ -319,7 +324,7 @@ pub fn report(outcome: Outcome) -> Option(String) {
       Some(
         "The project was not fully set up: "
         <> reason
-        <> "\nRun `loom project init` here to try again.",
+        <> "\nRun `loom project init` in the repository's top directory to try again.",
       )
   }
 }
@@ -337,35 +342,40 @@ pub fn memory_path(state_directory: String) -> String {
   |> filepath.join("project-offers.json")
 }
 
-/// The keys of the declined repositories. A file that is missing, unreadable,
-/// somebody else's, too large or not this shape holds none, so the worst a bad
-/// file does is ask again.
+/// The keys of the declined repositories. No file means none. A file that is
+/// there and cannot be read is an error: it may be somebody else's, too large,
+/// damaged or a newer release's, and calling it empty would forget every no.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert project_offer.load("/no/such/file") == []
+/// assert project_offer.load("/no/such/file") == Ok([])
 /// ```
 @internal
-pub fn load(path: String) -> List(String) {
-  bootstrap.read_private_bounded(path, max_bytes)
-  |> result.replace_error(Nil)
-  |> result.try(bit_array.to_string)
-  |> result.map(decode)
-  |> result.unwrap([])
+pub fn load(path: String) -> Result(List(String), String) {
+  // Only a missing file is an empty memory.
+  case simplifile.link_info(path) {
+    Error(simplifile.Enoent) -> Ok([])
+    Error(reason) -> Error(simplifile.describe_error(reason))
+    Ok(_) -> {
+      use bytes <- result.try(bootstrap.read_private_bounded(path, max_bytes))
+      bit_array.to_string(bytes)
+      |> result.try(decode)
+      |> result.map_error(fn(_) { path <> " was not understood" })
+    }
+  }
 }
 
-/// The keys in the file's text, none when it is another version or shape. A
-/// key that is not text is dropped and its neighbours are kept.
-fn decode(text: String) -> List(String) {
+/// The keys in the file's text, an error when it is another version or shape.
+fn decode(text: String) -> Result(List(String), Nil) {
   case json.parse(text) {
     Ok(json.Object(fields)) ->
       case list.key_find(fields, "version"), list.key_find(fields, "declined") {
         Ok(json.Int(found)), Ok(json.Array(keys)) if found == version ->
-          list.filter_map(keys, key_in)
-        _, _ -> []
+          list.try_map(keys, key_in)
+        _, _ -> Error(Nil)
       }
-    Ok(_) | Error(_) -> []
+    Ok(_) | Error(_) -> Error(Nil)
   }
 }
 
@@ -378,6 +388,7 @@ fn key_in(value: JsonValue) -> Result(String, Nil) {
 
 /// Adds a repository to the file. The file is read again here, so a no given
 /// in another terminal since the launch is kept, and it is replaced atomically.
+/// A file that cannot be read is left alone.
 ///
 /// ## Examples
 ///
@@ -389,8 +400,8 @@ pub fn save(path: String, key: String) -> Result(Nil, String) {
   use Nil <- result.try(
     bootstrap.ensure_private_directory(filepath.directory_name(path)),
   )
-  let others = list.filter(load(path), fn(each) { each != key })
-  let keys = list.take([key, ..others], max_declined)
+  use held <- result.try(load(path))
+  let keys = [key, ..list.filter(held, fn(each) { each != key })]
 
   // Only digests are written, never the path they stand for.
   json.Object([

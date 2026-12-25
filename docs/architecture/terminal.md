@@ -863,11 +863,12 @@ A plain `loom` in a repository with no project asks once whether to make one
 the alternate screen, and yes runs what `loom project init` runs, including its
 questions about `check` and `setup`. No, which is also what Enter means, is kept
 in `<state-dir>/tui/project-offers.json` as a digest of the repository's path,
-so it is this machine's terminal that remembers it and not the daemon. Nothing
-is asked for `--session`, `project board --watch`, an executor's or a pool's
+so it is this machine's terminal that remembers it and not the daemon. Ctrl-D at
+the question leaves loom. Nothing is asked for `--session`, `project board --watch`, an executor's or a pool's
 workspace, a linked worktree or submodule, the home directory, a repository
-whose project is archived or covers one of its directories, or when the project
-list cannot be read.
+whose project is archived or covers one of its directories, a `--workspace` given
+as a relative path or through a link, or when the project list or that file cannot
+be read.
 
 `/access` (protocol-change/053, phase 3) is the owner's view of who can reach the
 daemon. It needs the daemon control connection and no attached session.

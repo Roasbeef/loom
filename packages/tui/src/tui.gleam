@@ -4885,6 +4885,9 @@ fn local_launch(
 /// already exists, `project board --watch` is about a project already, and an
 /// executor's workspace is a name with no directory here to look at.
 ///
+/// The offer has a connection of its own. A request that times out closes the
+/// connection it was sent on, and the launch goes on to use `host`.
+///
 /// What the offer did is printed and waits for Enter, because the alternate
 /// screen that follows would cover it at once.
 fn offer_project(
@@ -4900,28 +4903,59 @@ fn offer_project(
     ToCatalogue(""), placement.OnThisHost, Ok(root)
     | ToCatalogue(""), placement.InWorktree(..), Ok(root)
     ->
-      project_offer.offer(
-        project_offer.Setting(
-          directory: local.view.workspace.path,
-          home: host_bootstrap.getenv("HOME") |> option.from_result,
-          memory: project_offer.memory_path(root),
-          request: fn(name, fields) { project_request(host, name, fields) },
-          ask: ffi_terminal.read_console_reply,
-          create: fn(repository) { init_project(host, repository, None, None) },
-        ),
-      )
+      case daemon_selection.reconnect(host, process.self()) {
+        Error(_) -> project_offer.NotOffered
+        Ok(owned) -> {
+          let outcome =
+            project_offer.offer(offer_setting(
+              owned,
+              local.view.workspace.path,
+              root,
+            ))
+          daemon.close(daemon_selection.control(owned))
+          outcome
+        }
+      }
     ToCatalogue(_), _, _ | ToProjectBoard, _, _ -> project_offer.NotOffered
   }
 
-  // The reply to the pause is not a choice, so whatever it is, loom opens.
-  case project_offer.report(outcome) {
-    None -> Nil
-    Some(words) -> {
+  // The reply to the pause is not a choice, so any line opens loom.
+  case outcome, project_offer.report(outcome) {
+    project_offer.InputEnded, _ -> input_ended()
+    _, None -> Nil
+    _, Some(words) -> {
       io.println(words)
-      let _ = ffi_terminal.read_console_reply("Press Enter to open loom. ")
-      Nil
+
+      // A line opens loom, and the end of input leaves it.
+      case ffi_terminal.read_console_reply("Press Enter to open loom. ") {
+        Ok(_) -> Nil
+        Error(_) -> input_ended()
+      }
     }
   }
+}
+
+/// What the offer needs, over the connection it was given.
+fn offer_setting(
+  host: daemon_selection.Host,
+  directory: String,
+  state: String,
+) -> project_offer.Setting {
+  project_offer.Setting(
+    directory:,
+    home: host_bootstrap.getenv("HOME") |> option.from_result,
+    memory: project_offer.memory_path(state),
+    request: fn(name, fields) { project_request(host, name, fields) },
+    ask: ffi_terminal.read_console_reply,
+    create: fn(repository) { init_project(host, repository, None, None) },
+  )
+}
+
+/// Leaves, as Ctrl-D at a prompt asks. The runtime's terminal reader has
+/// stopped with the input, and entering raw mode without it crashes the VM.
+fn input_ended() -> Nil {
+  io.println("")
+  ffi_terminal.halt(0)
 }
 
 /// Attaches a local launch to the daemon it resolved, opening `selected` when

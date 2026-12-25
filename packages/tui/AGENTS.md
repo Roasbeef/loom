@@ -4090,7 +4090,11 @@ and before the first page is requested; `local_launch` passes `offer_project` th
 before `image_support.probe_terminal`, because the question is a cooked-mode line read. Yes goes
 through `init_project`, the same function as `loom project init`. A no is a
 `layout_memory.workspace_key` digest in `<state-dir>/tui/project-offers.json`; it is not in
-`layout.json`, which evicts at 64 workspaces and would lead to asking twice. An unreadable
+`layout.json`, which evicts at 64 workspaces and would lead to asking twice, and a file that is
+there but can't be read means no question and is never replaced. The offer runs on a connection
+of its own (`selection.reconnect`), because a timed-out request closes the one it used. An end of
+input at any of its prompts must exit: OTP's terminal reader stops with it, and
+`shell:start_interactive({noshell, raw})` then crashes the VM. An unreadable
 project list, on either the active or the archived read, means no question
 (`project_board.workspaces` is an error for any row it can't read). Tests: `project_offer_test`.
 

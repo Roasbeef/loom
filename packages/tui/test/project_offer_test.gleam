@@ -108,7 +108,7 @@ pub fn yes_makes_the_project_of_the_repository_root_test() {
   let #(repo, memory) = repository("yes")
   assert project_offer.offer(launch(repo, memory, "y\n"))
     == project_offer.Made("made " <> repo)
-  assert project_offer.load(memory) == [] as "a yes is not a remembered no"
+  assert project_offer.load(memory) == Ok([]) as "a yes is not a remembered no"
 }
 
 pub fn no_is_remembered_and_not_asked_again_test() {
@@ -143,8 +143,8 @@ pub fn an_end_of_input_is_not_an_answer_test() {
     Setting(..never_creates(launch(repo, memory, "")), ask: fn(_) {
       Error("no reply on standard input")
     })
-  assert project_offer.offer(setting) == project_offer.NotOffered
-  assert project_offer.load(memory) == []
+  assert project_offer.offer(setting) == project_offer.InputEnded
+  assert project_offer.load(memory) == Ok([])
 }
 
 pub fn a_failed_creation_is_said_and_not_remembered_test() {
@@ -153,7 +153,7 @@ pub fn a_failed_creation_is_said_and_not_remembered_test() {
     Setting(..launch(repo, memory, "y"), create: fn(_) { Error("busy") })
   let outcome = project_offer.offer(setting)
   assert outcome == project_offer.NotMade("busy")
-  assert project_offer.load(memory) == []
+  assert project_offer.load(memory) == Ok([])
 
   let assert Some(words) = project_offer.report(outcome)
     as "a failure after a yes is said"
@@ -164,9 +164,12 @@ pub fn a_failed_creation_is_said_and_not_remembered_test() {
 pub fn a_no_that_cannot_be_saved_says_so_test() {
   let #(repo, _) = repository("unsaved")
 
-  // The state directory is a file, so nothing can be made under it.
+  // The state directory is a link to nothing, so no file is there and none can
+  // be made. Permissions would not do, since a test may run as root.
   let blocked = repo <> "/blocked"
-  let assert Ok(Nil) = simplifile.write(blocked, "") as "the file is written"
+  let assert Ok(Nil) =
+    simplifile.create_symlink(to: repo <> "/nowhere", from: blocked)
+    as "the dangling link is made"
   let outcome =
     project_offer.offer(launch(repo, project_offer.memory_path(blocked), "n"))
   let assert project_offer.DeclinedUnsaved(_) = outcome
@@ -176,13 +179,13 @@ pub fn a_no_that_cannot_be_saved_says_so_test() {
 
 pub fn only_a_clear_reply_answers_test() {
   list.each(["y", "Y\n", " yes \n", "YES"], fn(reply) {
-    assert project_offer.answer_of(reply) == project_offer.Yes
+    assert project_offer.answer_of(reply) == Ok(project_offer.Yes)
   })
   list.each(["", "\n", "n", "No\n"], fn(reply) {
-    assert project_offer.answer_of(reply) == project_offer.No
+    assert project_offer.answer_of(reply) == Ok(project_offer.No)
   })
   list.each(["yep", "maybe", "loom", "yn"], fn(reply) {
-    assert project_offer.answer_of(reply) == project_offer.Unclear
+    assert project_offer.answer_of(reply) == Error(Nil)
   })
 }
 
@@ -231,6 +234,12 @@ pub fn only_a_main_checkout_outside_home_is_a_candidate_test() {
   assert project_offer.candidate(repo, Some(repo)) == Error(Nil)
   assert project_offer.candidate(repo <> "/missing", None) == Error(Nil)
 
+  // A link to it is refused, since `/project` would look up the link's path.
+  let link = repo <> "-link"
+  let assert Ok(Nil) = simplifile.create_symlink(to: repo, from: link)
+    as "the link is made"
+  assert project_offer.candidate(link, None) == Error(Nil)
+
   // A linked worktree inside the repository is not the repository.
   let tree = repo <> "/tree"
   make(tree)
@@ -241,17 +250,23 @@ pub fn only_a_main_checkout_outside_home_is_a_candidate_test() {
 
 // ------------------------------------------------------------- the file
 
-pub fn a_bad_file_holds_nothing_test() {
-  let #(_, memory) = repository("bad")
+// A file that can't be read may hold a no for this very repository, so it asks
+// nothing, and it is not replaced by one that forgets the rest.
+pub fn a_bad_file_asks_nothing_and_is_left_alone_test() {
+  let #(repo, memory) = repository("bad")
   assert project_offer.save(memory, "a") == Ok(Nil)
+  let quiet = silent(launch(repo, memory, ""))
   let bad = [
     "", "[]", "{}", "{\"version\":2,\"declined\":[\"a\"]}",
-    "{\"version\":1,\"declined\":\"a\"}",
+    "{\"version\":1,\"declined\":\"a\"}", "{\"version\":1,\"declined\":[1]}",
   ]
   list.each(bad, fn(text) {
     let assert Ok(Nil) = simplifile.write(memory, text)
       as "the bad file is written"
-    assert project_offer.load(memory) == []
+    assert project_offer.offer(quiet) == project_offer.NotOffered
+    let assert Error(_) = project_offer.save(memory, "b")
+      as "a file that was not understood is not replaced"
+    assert simplifile.read(memory) == Ok(text)
   })
 }
 
@@ -260,5 +275,5 @@ pub fn saving_keeps_the_others_and_repeats_none_test() {
   assert project_offer.save(memory, "a") == Ok(Nil)
   assert project_offer.save(memory, "b") == Ok(Nil)
   assert project_offer.save(memory, "a") == Ok(Nil)
-  assert project_offer.load(memory) == ["a", "b"]
+  assert project_offer.load(memory) == Ok(["a", "b"])
 }
