@@ -637,6 +637,10 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
       use trees <- result.try(trees)
       observe(layout, trees, request)
     },
+    compare_heads: fn(heads) {
+      use trees <- result.map(trees)
+      project_repo.compare_heads(trees, layout, heads)
+    },
     run_check: fn(request) {
       run_check_from(
         env.now_ms,

@@ -61,6 +61,7 @@ A project is a catalogue row and a role over ordinary sessions, with no session 
 | `project/gate` | A trigger's strength, and whether a rule's mode lets inferred work proceed | Any model output, which it never reads |
 | `project/readiness`, `project/host` | The `Ready` state, buildable only from the opaque `CheckPassed` | Running a check |
 | `project/policy` | `WorkerPolicy` derived from a `Mandate` by type | The broker policy, which `client/project_jail` maps it onto |
+| `project/overlap` | Which open tickets' commits to compare, when, and what the board may say of the answer | Git, which `project_repo.compare_heads` runs, and any effect on a ticket |
 | `project_host` (`Host`) | The engine state in memory, the ledger connection, `Watcher`, the in-memory `runs` | The catalogue, sessions, Git and GitHub, reached through `Ports` |
 | `project_book` | A table of each project's `Handle` and each ticket's `Mandate` | Any decision: the table never calls into an actor |
 | `project_start` | Making a project, `ports_for`, `seat`, `instructions`, `reopen` | Ticket state |
@@ -313,6 +314,18 @@ stateDiagram-v2
 ```
 
 A later report with no head goes through `ObserveHead` again, and a new commit returns readiness to `InProgress`.
+
+## Tickets that change the same files
+
+Two workers can't see each other's clones, so only the host can tell that they rewrite one file (protocol-change/140). On each `Tick` the actor asks `overlap.next` whether the open tickets' latest commits are the ones it last compared. When they aren't, it runs `Ports.compare_heads` in a weft task and keeps the answer in memory.
+
+`project_repo.compare_heads` works only in `host.git`, which holds every commit `intake` accepted. It diffs each commit from where it left `refs/base/head`, pairs the tickets that share a path, and tries each pair's merge with `git merge-tree`, which needs no working tree. It fetches nothing, so it can't contend with an `intake` for the base ref.
+
+- **One comparison at a time.** Commits that arrive while one runs are compared when it ends. A task that dies counts as a failure when its lease of three minutes is over, and a failure is tried again ten minutes after it began.
+- **A finding is about two commits.** `overlap.visible` drops it as soon as either ticket ends or its commit moves, without waiting for the next comparison.
+- **Nothing acts on it.** It isn't an engine event, isn't in the ledger and reaches no worker. A restart compares again.
+
+A finding comes when a worker stops, because that is when the host takes its commit in. Work in progress isn't compared.
 
 ## A ticket's life
 
@@ -600,7 +613,7 @@ Everything mutable in a project has one owning process, and every other process 
 | Project actor (`project_host`) | Engine state, ledger connection, `Watcher`, `runs`, `replying` | `ask` with a 10 s wait, casts, a `Tick` every `tick_ms` (2 s) |
 | `project_book` table | `handles`, `mandates` | Calls with a 2 s wait, casts |
 | Registry (`manager`) | Catalogue connection, sessions | `manager.with_catalogue`, run in the registry's turn |
-| Check, publish, reply, poll tasks | A subprocess or an HTTP call | Each answers the actor by message and never touches the ledger |
+| Check, publish, reply, poll, comparison tasks | A subprocess or an HTTP call | Each answers the actor by message and never touches the ledger |
 | `project_scan`, one per worker | Its read position | Sends `HumanTurn`, `ReplayReport`, `ScanCheckpoint` to the actor |
 | Live run task and custodians | Trial sessions | Sends `VerdictProgress`, `VerdictMeasured` to the actor |
 

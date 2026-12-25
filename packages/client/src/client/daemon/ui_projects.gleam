@@ -143,7 +143,7 @@ pub fn feed(control: Option(project_start.Control)) -> Option(Feed) {
 /// The `projects.board` reply body: the project, the ledger's newest sequence
 /// number as `revision`, the page, the total, the tickets, the router's
 /// queued replies, the newest routing decisions and, on the first page, the
-/// daemon's Jev counts. The control command and the page read the same body.
+/// daemon's Jev counts and the tickets that change the same files. The control command and the page read the same body.
 ///
 /// ## Examples
 ///
@@ -164,6 +164,7 @@ pub fn board_body(project: String, shown: project_host.Board) -> JsonValue {
     #("decisions", json.Array(shown.decisions)),
     #("router", shown.router),
     #("jev", shown.jev),
+    #("overlaps", shown.overlaps),
   ])
 }
 

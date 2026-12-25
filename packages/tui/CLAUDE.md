@@ -3073,7 +3073,8 @@ answer and a close carry its code (`project_jobs.refusal`).
 Four things break if changed carelessly.
 
 - The poll reads `projects.board` and compares `revision`. `observe` keeps the
-  held board when the revision is unchanged, `same_picture` ignores the poll
+  held board when the revision is unchanged, apart from `rules`, `notes` and
+  `overlaps`, which the daemon holds beside its ledger, `same_picture` ignores the poll
   state, and `project_control.finish` then skips `invalidate_frame`, so an
   unchanged board causes no repaint. The poll state is `Poll` (`PollDue` or
   `PollResting`) and not a time of zero, because the terminal's monotonic clock

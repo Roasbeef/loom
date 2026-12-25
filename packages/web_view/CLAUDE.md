@@ -2452,6 +2452,9 @@ Things that break if changed carelessly:
   whose question is no longer listed for the ticket, and the daemon's own refusal
   of a stale one comes back as `Refused("conflict")`, drawn in words with the box
   keeping its text.
+- `view/project_page` draws `Board.overlaps` above the tickets. A ticket of a pair is a
+  button only when the board's first page holds it, since a press for any other is
+  ignored.
 - The worker link is the row's own press (`Opening` for a live session, `Resuming`
   for a saved one) and exists only when `listing.entries` holds the row; otherwise
   the page says the session is not in the list and draws no button.
