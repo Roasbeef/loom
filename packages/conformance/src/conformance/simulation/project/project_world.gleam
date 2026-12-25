@@ -173,7 +173,7 @@ fn serve(inbox: World, state: State) -> Nil {
     Deliver(delivery, reply) ->
       done(
         inbox,
-        State(..state, delivered: [delivery, ..state.delivered]),
+        State(..state, delivered: admitted(state.delivered, delivery)),
         reply,
       )
     ReadDelivered(reply) -> {
@@ -181,6 +181,15 @@ fn serve(inbox: World, state: State) -> Nil {
       serve(inbox, state)
     }
     Stop -> Nil
+  }
+}
+
+/// The deliveries with one more. A session takes a message once for each
+/// receipt, so a repeat reaches nobody.
+fn admitted(so_far: List(Delivery), next: Delivery) -> List(Delivery) {
+  case list.contains(so_far, next) {
+    True -> so_far
+    False -> [next, ..so_far]
   }
 }
 

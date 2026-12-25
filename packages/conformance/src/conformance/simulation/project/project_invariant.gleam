@@ -59,6 +59,8 @@ pub type Context {
     pass: List(Asked),
     /// Every delivery so far.
     delivered: List(Delivery),
+    /// The ledger line that offered each trigger last.
+    offers: Dict(String, Int),
     /// The service in force.
     service: Service,
   )
@@ -390,18 +392,33 @@ fn own_unshown(
 fn turn_ended(entry: Entry, context: Context) -> List(Violation) {
   list.filter(entry.before.offered, fn(id) { offered(entry.before, id.value) })
   |> list.flat_map(fn(id) {
-    let receipt =
-      id.value <> "~" <> int.to_string(state.offer_count(entry.before, id))
-    let told =
-      list.any(context.delivered, fn(each) {
-        each.session == project_world.router_session && each.receipt == receipt
-      })
+    let told = told_of(context.delivered, context.offers, id.value)
     broken(
       !told,
       "router/no-turn-ends-untold",
       id.value <> " was never put in front of the router",
     )
   })
+}
+
+/// Whether the router took delivery of the last offer of a trigger. A receipt
+/// names the ledger line of its offer. One made from anything that can come
+/// round again, such as a count of offers, would be refused as a repeat.
+pub fn told_of(
+  delivered: List(Delivery),
+  offers: Dict(String, Int),
+  trigger: String,
+) -> Bool {
+  // A trigger that was never offered was never told of.
+  case dict.get(offers, trigger) {
+    Error(Nil) -> False
+    Ok(seq) -> {
+      let receipt = trigger <> "~" <> int.to_string(seq)
+      list.any(delivered, fn(each) {
+        each.session == project_world.router_session && each.receipt == receipt
+      })
+    }
+  }
 }
 
 /// What must hold once the faults have stopped and the router has answered.
@@ -412,6 +429,32 @@ pub fn at_rest(current: State, delivered: List(Delivery)) -> List(Violation) {
     "the last turn never ended",
   )
   |> list.append(triggers_at_rest(current, delivered))
+  |> list.append(told_in_order(current, delivered))
+}
+
+/// The router hears of a trigger's offers in the order they were made. A
+/// message for an earlier offer after a later one's comes from a row whose
+/// batch had ended, and wakes the router for nothing.
+fn told_in_order(current: State, delivered: List(Delivery)) -> List(Violation) {
+  dict.keys(current.triggers)
+  |> list.flat_map(fn(id) {
+    // The line of the offer is what follows the trigger in a receipt. The
+    // router reading for itself has none.
+    let lines =
+      list.filter(delivered, fn(each) {
+        each.session == project_world.router_session && each.trigger == id.value
+      })
+      |> list.filter_map(fn(each) {
+        string.replace(each.receipt, id.value <> "~", "") |> int.parse
+      })
+      |> list.reverse
+
+    broken(
+      lines != list.sort(lines, int.compare),
+      "router/hears-offers-in-order",
+      id.value <> " was offered at " <> string.inspect(lines),
+    )
+  })
 }
 
 /// What must have become of every trigger by then.
