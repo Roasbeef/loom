@@ -4494,9 +4494,9 @@ fn dispatch(
 
     // The project commands answer with project facts rather than session ones
     // (protocol-change/106) and are the owner's alone.
-    protocol.CreateProject(workspace, name) ->
-      project_command(config, principal, fn(control) {
-        project_create(control, workspace, name)
+    protocol.CreateProject(workspace:, name:, profile:) ->
+      project_command_in_words(config, principal, fn(control) {
+        project_create(control, workspace, name, profile)
       })
     protocol.ListProjects(wanted) ->
       project_command(config, principal, fn(control) {
@@ -4637,14 +4637,27 @@ fn project_command(
 }
 
 /// `projects.create`: makes the project row, its ledger and its router session
-/// for a workspace, and answers their ids. Any failure answers `bad_request`.
+/// for a workspace, and answers their ids with the profile the router is on. A
+/// profile the configuration does not define is refused with the code and the
+/// sentence a session's creation gets, and any other failure is `bad_request`.
 fn project_create(
   control: project_start.Control,
   workspace: String,
   name: String,
-) -> Result(#(String, JsonValue), String) {
-  control.create(workspace, name)
-  |> result.map_error(fn(_) { "bad_request" })
+  profile: Option(String),
+) -> Result(#(String, JsonValue), Refused) {
+  control.create(workspace, name, profile)
+  |> result.map_error(fn(failure) {
+    case failure {
+      project_start.ProfileRefused(refusal:) ->
+        Refused(
+          choice_refusal_code(refusal),
+          profiles.refusal_message(refusal),
+          [],
+        )
+      project_start.NotMade(_) -> control_refusal("bad_request")
+    }
+  })
   |> result.map(fn(created) {
     #(
       "projects.create",
@@ -4653,6 +4666,10 @@ fn project_create(
         #("workspace", json.String(created.workspace)),
         #("router_session", json.String(created.router_session)),
         #("state", json.String(project_places.state_word(created.state))),
+        #("profile", case created.profile {
+          Some(name) -> json.String(name)
+          None -> json.Null
+        }),
       ]),
     )
   })
@@ -5533,6 +5550,16 @@ pub const pool_unknown_code = "pool_unknown"
 /// and the configuration it would load cannot be read or parsed. Nothing was
 /// looked up, so `unknown_profile` would blame the name for the file.
 pub const unusable_configuration_code = "unusable_configuration"
+
+/// The code for a refused profile or model, the same for a session's creation
+/// and a project's.
+fn choice_refusal_code(refusal: profiles.Refusal) -> String {
+  case refusal {
+    profiles.UnknownProfile(_) -> unknown_profile_code
+    profiles.UnknownModel(_) -> unknown_model_code
+    profiles.UnusableConfiguration(_) -> unusable_configuration_code
+  }
+}
 
 /// A refused creation's code and message. An unknown profile, an unknown model,
 /// an unusable configuration, an unknown executor and an unknown pool are the
@@ -7203,14 +7230,7 @@ fn create_session_in(
       request.profile,
       request.model,
     )
-    |> result.map_error(fn(refusal) {
-      // This branch resolves refusal before the operation continues.
-      case refusal {
-        profiles.UnknownProfile(_) -> unknown_profile_code
-        profiles.UnknownModel(_) -> unknown_model_code
-        profiles.UnusableConfiguration(_) -> unusable_configuration_code
-      }
-    }),
+    |> result.map_error(choice_refusal_code),
   )
   use Nil <- result.try(recorded(
     config,

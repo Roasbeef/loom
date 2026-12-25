@@ -691,6 +691,7 @@ A person sets a project up without opening `loom.toml`:
 ```sh
 loom project init                    # proposes setup and check from the repository, asks you to confirm
 loom project init --check "make unit" --setup "go mod download"
+loom project init --model-profile codex  # the router and its workers start on [profiles.codex]
 loom project show                    # its name, description, instructions and sessions
 loom project edit --instructions-file GUIDE.md --description "the harness"
 loom project add-session <id>        # moves a session here; remove-session takes one out
@@ -711,6 +712,11 @@ loom project set publish pull_request --publish-to https://github.com/o/r
   proposes only the table's own strings, never text from a file. It applies nothing until you answer
   yes or type your own command. Without a terminal it prints what it would use and the command that
   sets it.
+- `--model-profile` names a [`[profiles.<name>]`](#profilesname) table, and the web home's new-project
+  form offers the same names. The profile's `router` role is the router's model and its `main` role is
+  the workers'. Only its roles apply: a project's sandbox, tools and approvals come from the ticket's
+  mandate. A project that exists keeps the profile it has. `/profile <name>` in the router's session
+  changes it, for the router and for workers started afterwards.
 - A value is refused for the same reasons, in the same words, as the same value in this file.
 - Each change is recorded in the project's ledger with who made it and when, and survives a restart.
 - A changed `check` or `setup` rebuilds the project's template and proves the base check again.
@@ -802,12 +808,14 @@ further. The owner's composer needs no rule and works in every mode.
 
 (From protocol-change 106.) An entry of the catalogue that Jev chooses among when a message
 opens a new ticket under `router = "jev"`. The ticket's worker then starts with the entry's
-profile or model in place of the `[roles]` chain. Choosing an agent changes which models a
+profile or model in place of the project's own chain, which is the `[roles]` chain unless the project
+was made on a profile. An entry that names only a `model` leaves the worker's other roles to the
+project's profile. Choosing an agent changes which models a
 worker uses and nothing about its jail, tools, approvals or network, which the ticket's
-mandate decides. With no entry, new work uses the `[roles]` chain. With one entry, that entry
+mandate decides. With no entry, new work uses the project's chain. With one entry, that entry
 is used for all new work Jev opens and Jev is not asked. A ticket the router session opens
-uses the `[roles]` chain. With two or more, Jev is asked, and below a
-fixed confidence the `[roles]` chain is used.
+uses the project's chain. With two or more, Jev is asked, and below a
+fixed confidence the project's chain is used.
 
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |

@@ -11859,7 +11859,11 @@ ordinary top-level worker session per ticket assignment
   `create` (project id is `p-` and twelve hex of the workspace's SHA-256),
   `ensure_running`, `start_worker` (clone named from `<ticket>-<seq>`, then
   `manager.reserve`, `catalogue.bind_worker`, `manager.create_scoped`, in that order
-  so the session's builder reads its standing), and `reopen` at boot. `reopen`
+  so the session's builder reads its standing), and `reopen` at boot. `create` takes the
+  model profile the router is registered on and checks it first (`NotCreated.ProfileRefused`).
+  The project's profile is its router's registration and is stored nowhere else:
+  `worker_roles` starts a worker on it unless the agent names one, and `open_router` repeats
+  the registration's profile, because a repeat that differs is refused as a conflict. `reopen`
   also installs the registry's end bell (`manager.on_session_ended`, rung when a
   running slot faults, with the fault's text, and again when any slot drains, but
   never while the registry shuts down); the bell casts to `project_book`, which

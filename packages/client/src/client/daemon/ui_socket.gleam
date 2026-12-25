@@ -1452,7 +1452,7 @@ pub fn upgrade_home(
               )
             })
           },
-          create: fn(folder, check, setup, deliver) {
+          create: fn(folder, check, setup, profile, deliver) {
             read_task(deliver, fn() {
               create_project_for(
                 standing,
@@ -1462,6 +1462,7 @@ pub fn upgrade_home(
                 folder,
                 check,
                 setup,
+                profile,
               )
             })
           },
@@ -6613,7 +6614,7 @@ pub fn propose_for(
 /// ## Examples
 ///
 /// ```gleam
-/// // ui_socket.create_project_for(standing, open, new_folder.check(_, state_root), feed, "/work/loom", None, None)
+/// // ui_socket.create_project_for(standing, open, new_folder.check(_, state_root), feed, "/work/loom", None, None, None)
 /// ```
 @internal
 pub fn create_project_for(
@@ -6624,6 +6625,7 @@ pub fn create_project_for(
   text: String,
   check: Option(String),
   setup: Option(String),
+  profile: Option(String),
 ) -> page_projects.Creation {
   let judged = {
     use _ <- result.try(authorized_owner(standing, open))
@@ -6633,7 +6635,7 @@ pub fn create_project_for(
   // As for a proposal: only a judged folder reaches the feed, and nothing is
   // made or written for one that failed.
   case judged {
-    Ok(workspace) -> feed.create(workspace, check, setup)
+    Ok(workspace) -> feed.create(workspace, check, setup, profile)
     Error(reason) -> page_projects.NotMade(reason)
   }
 }

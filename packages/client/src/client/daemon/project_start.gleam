@@ -46,6 +46,7 @@
 
 import broker/policy
 import client/daemon/manager
+import client/daemon/profiles
 import client/daemon/project_book.{type Book}
 import client/daemon/project_host
 import client/daemon/project_places
@@ -132,8 +133,9 @@ pub type Control {
   Control(
     /// The running projects.
     book: Book,
-    /// Creates a project for a workspace and a name, or finds the existing one.
-    create: fn(String, String) -> Result(Created, String),
+    /// Creates a project for a workspace and a name on a model profile, or finds
+    /// the existing one, which keeps the profile it has.
+    create: fn(String, String, Option(String)) -> Result(Created, NotCreated),
     /// The judge a live verdict of a project runs: how a scratch session of its
     /// router's prompt and model decides a trial, and what bounds the run. It
     /// is asked for only when a live verdict is, and answers a sentence when
@@ -160,7 +162,22 @@ pub type Created {
     /// Whether the project is active or archived. An archived one was answered
     /// as it is and not started.
     state: catalogue.ProjectState,
+    /// The model profile the project is on, which is its router's, or `None`
+    /// for the `[roles]` default. A project that already existed answers its
+    /// own and not the one asked for, so a client can say which it was.
+    profile: Option(String),
   )
+}
+
+/// Why a project was not created. A profile that cannot be used is the person's
+/// to correct and is told in the words a session's creation uses, so it is kept
+/// apart from every other failure.
+pub type NotCreated {
+  /// The configuration does not define the profile, or cannot be read.
+  ProfileRefused(refusal: profiles.Refusal)
+
+  /// Anything else that stopped the creation, in words.
+  NotMade(words: String)
 }
 
 /// The project id for a canonical workspace: `p-` and twelve hex digits of
@@ -185,15 +202,35 @@ pub fn project_id(workspace: String) -> String {
 /// answered as it is and not started: only `projects.restore` brings one back
 /// (protocol-change/138).
 ///
+/// The router is registered on `profile`, and `start_worker` starts the
+/// project's workers on whatever profile the router is on. A profile the
+/// configuration does not define is refused before anything is made, because a
+/// router reserved on it could never open and its request key would stay taken.
+///
 /// ## Examples
 ///
 /// ```gleam
-/// // project_start.create(env, "/work/repo", "repo")
+/// // project_start.create(env, "/work/repo", "repo", Some("codex"))
 /// ```
 pub fn create(
   env: Env,
   workspace: String,
   name: String,
+  profile: Option(String),
+) -> Result(Created, NotCreated) {
+  use Nil <- result.try(
+    profiles.check_choice(env.domain_configuration, profile, None)
+    |> result.map_error(ProfileRefused),
+  )
+  create_checked(env, workspace, name, profile) |> result.map_error(NotMade)
+}
+
+/// The creation, once the profile is known to be one the configuration defines.
+fn create_checked(
+  env: Env,
+  workspace: String,
+  name: String,
+  profile: Option(String),
 ) -> Result(Created, String) {
   use canonical <- result.try(
     bootstrap.canonical_directory(workspace)
@@ -210,8 +247,12 @@ pub fn create(
     // A workspace that already has a project keeps it.
     use found <- result.try(case existing {
       Some(found) -> Ok(found)
-      None -> make_project(env, id, canonical, name)
+      None -> make_project(env, id, canonical, name, profile)
     })
+
+    // The registration is read back, since a project that already existed is on
+    // its own profile and not on the one this call named.
+    use router <- result.try(router_registration(env, found))
 
     let created =
       Created(
@@ -219,6 +260,7 @@ pub fn create(
         workspace: found.workspace,
         router_session: found.router_session,
         state: found.state,
+        profile: router.profile,
       )
 
     // An actor started for an archived project would take posts while the
@@ -232,6 +274,18 @@ pub fn create(
     }
   })
   |> result.flatten
+}
+
+/// The registration of a project's router as the registry has it now. Its
+/// profile is the project's: it is the one `create` was given until the owner
+/// switches the router's session with `/profile`.
+fn router_registration(
+  env: Env,
+  project: catalogue.Project,
+) -> Result(catalogue.Registration, String) {
+  manager.get(env.registry, project.router_session)
+  |> result.map(fn(view) { view.registration })
+  |> result.map_error(fn(error) { string.inspect(error) })
 }
 
 /// The project of a canonical workspace, as the catalogue has it now.
@@ -293,12 +347,12 @@ fn make_project(
   id: String,
   workspace: String,
   name: String,
+  profile: Option(String),
 ) -> Result(catalogue.Project, String) {
   let directory = env.state_root <> "/projects/" <> id
 
   // The details refuse a blank name, but only after the router is reserved, and
-  // a reservation holds its name: the next try under a real name would then be
-  // refused as a conflicting request. So a blank one stops here.
+  // the router is named for the project. So a blank one stops here.
   use <- bool.guard(
     when: string.trim(name) == "",
     return: Error("a project's name may not be blank"),
@@ -310,28 +364,13 @@ fn make_project(
       "the project directory was not made: " <> string.inspect(reason)
     }),
   )
-  use registration <- result.try(
-    manager.reserve(
-      env.registry,
-      manager.Creation(
-        request_key: "project-router:" <> id,
-        workspace:,
-        name: "project " <> name,
-        configuration: "",
-        profile: None,
-        model: None,
-        executor: "",
-        pool: "",
-        agency: agency_limits.empty,
-        worktree: None,
-      ),
-      directory: env.sessions,
-      generator: env.generator(),
-      scope: domain.WorkspacePrivate,
-      configuration: env.domain_configuration,
-    )
-    |> result.map_error(fn(error) { string.inspect(error) }),
-  )
+  use registration <- result.try(reserve_router(
+    env,
+    id,
+    workspace,
+    name,
+    profile,
+  ))
   let row =
     catalogue.Project(
       id:,
@@ -364,6 +403,55 @@ fn make_project(
     |> result.map_error(catalogue_text),
   )
   row
+}
+
+/// Reserves the router session of a project that has no row yet.
+///
+/// The reservation and the row are two writes, so an attempt that stopped
+/// between them left a reserved router behind. This attempt takes that one over
+/// and moves it to the profile asked for now. Reserving again would be refused
+/// as a conflicting request whenever the person chose differently this time.
+fn reserve_router(
+  env: Env,
+  id: String,
+  workspace: String,
+  name: String,
+  profile: Option(String),
+) -> Result(catalogue.Registration, String) {
+  let key = router_key(id)
+  let held =
+    in_catalogue(env, fn(store) { catalogue.by_request_key(store, key) })
+
+  // The caller holds the project and found no row for it, so a held key can
+  // only be what an unfinished attempt left.
+  case held {
+    Ok(left) ->
+      manager.set_profile(env.registry, left.id, profile)
+      |> result.replace(left)
+      |> result.map_error(fn(error) { string.inspect(error) })
+    Error(catalogue.Missing) ->
+      manager.reserve(
+        env.registry,
+        manager.Creation(
+          request_key: key,
+          workspace:,
+          name: "project " <> name,
+          configuration: "",
+          profile:,
+          model: None,
+          executor: "",
+          pool: "",
+          agency: agency_limits.empty,
+          worktree: None,
+        ),
+        directory: env.sessions,
+        generator: env.generator(),
+        scope: domain.WorkspacePrivate,
+        configuration: env.domain_configuration,
+      )
+      |> result.map_error(fn(error) { string.inspect(error) })
+    Error(error) -> Error(catalogue_text(error))
+  }
 }
 
 /// Starts a project's actor if it is not running and records its handle. The
@@ -428,27 +516,44 @@ fn router_pin_of(env: Env, project: catalogue.Project) -> #(String, String) {
   #("sha256:" <> revision, router_model)
 }
 
-/// Opens the project's router session. The request key reserves the session
-/// when the project is created, so this resumes it and never makes another.
+/// Opens the project's router session, and never makes another.
+///
+/// A router that has run is opened by its id, which compares nothing, so a name
+/// or a profile its owner has changed since cannot refuse it. Only a router
+/// that was reserved and never opened needs its creation repeated.
 fn open_router(env: Env, project: catalogue.Project) -> Result(Nil, String) {
-  use found <- result.try(
-    manager.get(env.registry, project.router_session)
-    |> result.map_error(fn(error) { string.inspect(error) }),
+  case manager.open(env.registry, project.router_session) {
+    Ok(_status) -> Ok(Nil)
+    Error(manager.NotInitialized) -> initialize_router(env, project)
+    Error(error) -> Error(string.inspect(error))
+  }
+}
+
+/// Opens a reserved router for the first time, by repeating the creation that
+/// reserved it.
+///
+/// The registry refuses a repeat that differs from the first, and it compares
+/// the name the session was created with, not the one it is displayed under. So
+/// the registration is read by its key, which answers the creation name.
+fn initialize_router(
+  env: Env,
+  project: catalogue.Project,
+) -> Result(Nil, String) {
+  let key = router_key(project.id)
+  use reserved <- result.try(
+    in_catalogue(env, fn(store) { catalogue.by_request_key(store, key) })
+    |> result.map_error(catalogue_text),
   )
 
-  // Creating under the reserving request key opens the router, and repeating
-  // it finds the registration it made. A repeat must carry what the
-  // reservation carried, the name `make_project` gave it included, or the
-  // registry refuses it as a conflicting request.
   manager.create_scoped(
     env.registry,
     manager.Creation(
-      request_key: "project-router:" <> project.id,
+      request_key: key,
       workspace: project.workspace,
-      name: found.registration.name,
+      name: reserved.name,
       configuration: "",
-      profile: None,
-      model: None,
+      profile: reserved.profile,
+      model: reserved.model,
       executor: "",
       pool: "",
       agency: agency_limits.empty,
@@ -461,6 +566,11 @@ fn open_router(env: Env, project: catalogue.Project) -> Result(Nil, String) {
   )
   |> result.replace(Nil)
   |> result.map_error(fn(error) { string.inspect(error) })
+}
+
+/// The request key a project's router session is created under.
+fn router_key(project: String) -> String {
+  "project-router:" <> project
 }
 
 // --- ports -------------------------------------------------------------------
@@ -853,6 +963,9 @@ fn published(
 /// as a conflict that is accepted when the standing already is this assignment,
 /// and creating twice finds the session. A restart anywhere in the sequence
 /// therefore ends with one session and one clone.
+///
+/// The worker is on the project's profile unless its ticket's agent names
+/// another (`worker_roles`).
 fn start_worker(
   env: Env,
   project: catalogue.Project,
@@ -862,14 +975,18 @@ fn start_worker(
   seed: project_repo.Seed,
 ) -> Result(String, String) {
   use clone <- result.try(worker_clone_from(trees, layout, request, seed))
+  use #(profile, model) <- result.try(worker_roles(env, project, request))
+
+  // The reservation and the creation carry the same request, so the second
+  // finds what the first made.
   let creation =
     manager.Creation(
       request_key: request.key,
       workspace: clone,
       name: request.title,
       configuration: "",
-      profile: option.then(request.agent, fn(agent) { agent.profile }),
-      model: option.then(request.agent, fn(agent) { agent.model }),
+      profile:,
+      model:,
       executor: "",
       pool: "",
       agency: agency_limits.empty,
@@ -906,6 +1023,37 @@ fn start_worker(
     |> result.map_error(fn(error) { string.inspect(error) }),
   )
   registration.id
+}
+
+/// The profile and the model a worker's session is created with.
+///
+/// A registration this assignment already has is repeated as it stands. The
+/// router's profile can change between an interrupted start and its retry, and
+/// a retry that named the new one would be refused as a conflicting request.
+///
+/// Otherwise the ticket's agent decides what it names, and the project's
+/// profile fills in the rest. An agent that names only a model pins the
+/// worker's `main` role to it and leaves the other roles to the project.
+fn worker_roles(
+  env: Env,
+  project: catalogue.Project,
+  request: project_host.StartRequest,
+) -> Result(#(Option(String), Option(String)), String) {
+  let held =
+    in_catalogue(env, fn(store) { catalogue.by_request_key(store, request.key) })
+
+  // Only an assignment with no registration yet chooses. A catalogue that
+  // cannot be read is no choice at all, and the start fails with its words.
+  case held {
+    Ok(registration) -> Ok(#(registration.profile, registration.model))
+    Error(catalogue.Missing) -> {
+      use router <- result.map(router_registration(env, project))
+      let named = option.then(request.agent, fn(agent) { agent.profile })
+      let model = option.then(request.agent, fn(agent) { agent.model })
+      #(option.or(named, router.profile), model)
+    }
+    Error(error) -> Error(catalogue_text(error))
+  }
 }
 
 /// Makes the clone an assignment's worker works in, or adopts the one an

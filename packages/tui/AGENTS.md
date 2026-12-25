@@ -4070,7 +4070,8 @@ line cells), `draw` (flowcharts) and `sequence`.
 
 `restore` brings back the working directory's archived project, which it finds in
 `projects.list` with `state: "archived"`. `init` stops before any setting when the reply to
-`projects.create` says `archived` (`project_made_active`) and names `restore`.
+`projects.create` says `archived` (`project_made_active`) and names `restore`. `--model-profile` on `init` is sent as
+`profile`, and `init_profile_words` says so when the reply names another profile or none.
 
 `show`, `edit`, `add-session`, `remove-session`, `archive` and `conversation` are one
 `ProjectPlace(verb)`, which `tui/project_place_cli` parses and runs. `show` also finds an archived

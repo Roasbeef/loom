@@ -308,6 +308,9 @@ pub type ProjectCommand {
     check: Option(String),
     /// The setup command from `--setup`, if given.
     setup: Option(String),
+    /// The model profile from `--model-profile`, if given. The project's router
+    /// and its workers start on it.
+    profile: Option(String),
   )
 
   /// Bring the working directory's archived project back.
@@ -2057,7 +2060,8 @@ fn parse_directory(arguments: List(String)) -> Launch {
 
 /// Establishes and coordinates directory usage operations for the TUI runtime.
 fn project_usage() -> String {
-  "usage: loom project init [--check <cmd>] [--setup <cmd>] | restore "
+  "usage: loom project init [--check <cmd>] [--setup <cmd>] "
+  <> "[--model-profile <name>] | restore "
   <> "| show | edit [--name <text>] [--description <text>] "
   <> "[--instructions <text> | --instructions-file <path>] "
   <> "[--routing-note <text>] | add-session|remove-session <session> "
@@ -2071,7 +2075,10 @@ fn project_usage() -> String {
   <> "  a router session that decides what each message becomes, and sets its\n"
   <> "  check and setup: from --check and --setup, or from what the repository\n"
   <> "  suggests, which it asks you to confirm. Where no one can be asked it\n"
-  <> "  prints what it would use and the command that sets it. restore brings\n"
+  <> "  prints what it would use and the command that sets it.\n"
+  <> "  --model-profile makes the project on a [profiles.<name>] table of the\n"
+  <> "  daemon's configuration: its router and its workers start on it. A\n"
+  <> "  project that exists keeps the profile it has. restore brings\n"
   <> "  back the working directory's archived project. show prints\n"
   <> "  its name, description, instructions and sessions, and edit writes them; an\n"
   <> "  empty text clears one, except the name. add-session moves a session here\n"
@@ -2109,7 +2116,7 @@ fn parse_project(arguments: List(String)) -> Launch {
       // The two commands are optional flags, and an empty value is no value.
       let #(check, rest) = take_flag(flags, "--check")
       let #(setup, rest) = take_flag(rest, "--setup")
-      project_launch(rest, ProjectInit(non_empty(check), non_empty(setup)))
+      init_launch(rest, non_empty(check), non_empty(setup))
     }
     ["restore", ..flags] -> project_launch(flags, ProjectRestore)
     ["settings", ..flags] -> project_launch(flags, ProjectSettings)
@@ -2191,6 +2198,28 @@ fn parse_project_set(key: String, rest: List(String)) -> Launch {
 fn watch_launch(flags: List(String)) -> Launch {
   case parse_local_options(flags, default_bootstrap_options()) {
     Ok(options) -> ProjectWatch(options)
+    Error(reason) -> Invalid(reason <> "\n" <> project_usage())
+  }
+}
+
+/// `loom project init`. `--model-profile` is one of the flags every local
+/// command takes, where it names the profile of a session the launch creates.
+/// Here what is created is a project, so the command carries it.
+fn init_launch(
+  flags: List(String),
+  check: Option(String),
+  setup: Option(String),
+) -> Launch {
+  case parse_local_options(flags, default_bootstrap_options()) {
+    Ok(options) ->
+      Project(
+        options:,
+        command: ProjectInit(
+          check:,
+          setup:,
+          profile: non_empty(options.profile),
+        ),
+      )
     Error(reason) -> Invalid(reason <> "\n" <> project_usage())
   }
 }
@@ -2385,7 +2414,8 @@ fn project_outcome(
 
   // Each subcommand ends in one line of text for the terminal.
   case command {
-    ProjectInit(check, setup) -> init_project(host, here, check, setup)
+    ProjectInit(check:, setup:, profile:) ->
+      init_project(host, here, check, setup, profile)
     ProjectRestore -> {
       use id <- result.try(project_archived_here(host, here))
       use restored <- result.map(
@@ -2484,6 +2514,7 @@ fn init_project(
   workspace: String,
   check: Option(String),
   setup: Option(String),
+  profile: Option(String),
 ) -> Result(String, String) {
   // The project is named for the directory, or "project" at the root.
   let name = case list.last(string.split(workspace, "/")) {
@@ -2495,6 +2526,10 @@ fn init_project(
     project_request(host, "projects.create", [
       #("workspace", json.String(workspace)),
       #("name", json.String(name)),
+      ..case profile {
+        Some(wanted) -> [#("profile", json.String(wanted))]
+        None -> []
+      }
     ]),
   )
 
@@ -2510,7 +2545,9 @@ fn init_project(
     check,
     setup,
   ))
-  project_reply_text(ProjectInit(check, setup), made) <> "\n" <> settled
+  project_reply_text(ProjectInit(check:, setup:, profile:), made)
+  <> "\n"
+  <> settled
 }
 
 /// Does one thing to one ticket and says what it did. A publish reads the
@@ -2673,13 +2710,14 @@ pub fn project_reply_text(
 ) -> String {
   // Each subcommand prints one text built from its reply alone.
   case command {
-    ProjectInit(..) ->
+    ProjectInit(profile:, ..) ->
       "project "
       <> project_text(reply, "project")
       <> " ready for "
       <> project_text(reply, "workspace")
       <> "; router session "
       <> project_text(reply, "router_session")
+      <> init_profile_words(profile, reply)
 
     ProjectRestore ->
       "project "
@@ -2710,6 +2748,39 @@ pub fn project_reply_text(
         project_board.Replay -> words
       }
     }
+  }
+}
+
+/// What `init` says about the profile. The reply names the profile the project
+/// is on, which is not the one asked for when the project already existed, and
+/// a daemon from before projects had profiles names none at all. Both would
+/// otherwise look like the flag had worked.
+fn init_profile_words(wanted: Option(String), reply: json.JsonValue) -> String {
+  // A missing member is an older daemon, and a null one is the default roles.
+  let held = case reply {
+    json.Object(fields) -> list.key_find(fields, "profile")
+    _ -> Error(Nil)
+  }
+
+  // The profile is named when the project is on one, and explained when it is
+  // not the one the flag asked for.
+  case wanted, held {
+    None, Ok(json.String(_)) ->
+      "; model profile " <> project_text(reply, "profile")
+    None, _ -> ""
+    Some(name), Ok(json.String(found)) if found == name ->
+      "; model profile " <> project_text(reply, "profile")
+    Some(name), Ok(found) ->
+      "\nThis project already existed and stays on "
+      <> case found {
+        json.String(_) -> "model profile " <> project_text(reply, "profile")
+        _ -> "the default roles"
+      }
+      <> ". To change it, run `/profile "
+      <> text_hygiene.single_line(name)
+      <> "` in its router session."
+    Some(_), Error(Nil) ->
+      "\nThis daemon does not support a project profile, so --model-profile was ignored."
   }
 }
 
@@ -4911,6 +4982,7 @@ fn offer_project(
               owned,
               local.view.workspace.path,
               root,
+              non_empty(options.profile),
             ))
           daemon.close(daemon_selection.control(owned))
           outcome
@@ -4935,11 +5007,14 @@ fn offer_project(
   }
 }
 
-/// What the offer needs, over the connection it was given.
+/// What the offer needs, over the connection it was given. A launch that names
+/// a `--model-profile` offers a project on it, as `loom project init` with the
+/// same flag would make.
 fn offer_setting(
   host: daemon_selection.Host,
   directory: String,
   state: String,
+  profile: Option(String),
 ) -> project_offer.Setting {
   project_offer.Setting(
     directory:,
@@ -4947,7 +5022,9 @@ fn offer_setting(
     memory: project_offer.memory_path(state),
     request: fn(name, fields) { project_request(host, name, fields) },
     ask: ffi_terminal.read_console_reply,
-    create: fn(repository) { init_project(host, repository, None, None) },
+    create: fn(repository) {
+      init_project(host, repository, None, None, profile)
+    },
   )
 }
 

@@ -230,7 +230,15 @@ pub type Command {
 
   /// Creates a project for a workspace, with its router session
   /// (protocol-change/106). Owner-only.
-  CreateProject(workspace: String, name: String)
+  CreateProject(
+    /// The workspace the project is for.
+    workspace: String,
+    /// The name the project is made with.
+    name: String,
+    /// The model profile the project is made on, or `None` for the `[roles]`
+    /// default (protocol-change/138, the addendum on a project's profile).
+    profile: Option(String),
+  )
 
   /// Lists the projects in one state with their counts by stage. Owner-only.
   ListProjects(state: catalogue.ProjectState)
@@ -921,8 +929,9 @@ fn decode_fields(
     }
     "projects.create" -> {
       use workspace <- result.try(text_field(fields, "workspace", 4096))
-      use name <- result.map(text_field(fields, "name", 256))
-      CreateProject(workspace, name)
+      use name <- result.try(text_field(fields, "name", 256))
+      use profile <- result.map(profile_field(fields))
+      CreateProject(workspace:, name:, profile:)
     }
     "projects.list" -> project_state_field(fields) |> result.map(ListProjects)
     "projects.get" ->

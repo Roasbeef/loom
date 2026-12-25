@@ -2,12 +2,14 @@
 //// which presses a step takes, which answers it drops, and what a refusal keeps.
 
 import core/json
+import gleam/list
 import gleam/option.{None, Some}
 import web_view/creations
 import web_view/project_create.{
   Choosing, Creating, Creation, Done, Reading, Reviewing,
 }
 import web_view/projects
+import web_view/view/project_create as view
 
 fn proposal() -> projects.Proposal {
   projects.Proposed(
@@ -85,14 +87,19 @@ pub fn a_body_that_does_not_decode_returns_to_the_choice_test() {
 // refused before the daemon is asked, keeping both boxes as typed.
 pub fn confirming_trims_blanks_and_bounds_commands_test() {
   let assert Ok(#(Creation(Creating(check:, ..)), Some("make test"), None)) =
-    project_create.confirmed(reviewing(), " make test ", "  ")
+    project_create.confirmed(reviewing(), " make test ", "  ", Some("codex"))
   assert check == " make test "
 
   let long = string_of(project_create.command_limit + 1)
   let assert Error(Creation(Reviewing(notice: Some(_), ..))) =
-    project_create.confirmed(reviewing(), long, "")
+    project_create.confirmed(reviewing(), long, "", Some("codex"))
 
-  assert project_create.confirmed(project_create.open(), "a", "b")
+  assert project_create.confirmed(
+      project_create.open(),
+      "a",
+      "b",
+      Some("codex"),
+    )
     == Error(project_create.open())
 }
 
@@ -106,7 +113,12 @@ fn string_of(count: Int) -> String {
 // A refusal keeps what was typed; an answer for another folder changes nothing.
 pub fn a_refused_creation_keeps_what_was_typed_test() {
   let assert Ok(#(creating, _, _)) =
-    project_create.confirmed(reviewing(), "make verify", "make deps")
+    project_create.confirmed(
+      reviewing(),
+      "make verify",
+      "make deps",
+      Some("codex"),
+    )
 
   assert project_create.settled(
       creating,
@@ -115,8 +127,33 @@ pub fn a_refused_creation_keeps_what_was_typed_test() {
     )
     == creating
 
-  let assert Creation(Reviewing(check:, setup:, notice: Some("no"), ..)) =
-    project_create.settled(creating, "/work/loom", projects.MakeFailed("no"))
+  let assert Creation(Reviewing(
+    check:,
+    setup:,
+    profile:,
+    notice: Some("no"),
+    ..,
+  )) = project_create.settled(creating, "/work/loom", projects.MakeFailed("no"))
   assert check == "make verify"
   assert setup == "make deps"
+  assert profile == Some("codex")
+}
+
+// The profile arrives as a position in the list the page drew, so a browser can
+// name only a profile that was offered, and none where no select was drawn.
+pub fn the_confirmation_names_only_an_offered_profile_test() {
+  let typed = [#("check", "a"), #("setup", "b")]
+  let with = fn(value) { list.append(typed, [#("profile", value)]) }
+  let offered = ["codex", "gemini"]
+
+  assert view.confirmed_fields(typed, []) == Ok(#("a", "b", None))
+  assert view.confirmed_fields(with(""), offered) == Ok(#("a", "b", None))
+  assert view.confirmed_fields(with("1"), offered)
+    == Ok(#("a", "b", Some("gemini")))
+
+  assert view.confirmed_fields(with("2"), offered) == Error(Nil)
+  assert view.confirmed_fields(with("-1"), offered) == Error(Nil)
+  assert view.confirmed_fields(with("codex"), offered) == Error(Nil)
+  assert view.confirmed_fields(with("0"), []) == Error(Nil)
+  assert view.confirmed_fields(typed, offered) == Error(Nil)
 }
