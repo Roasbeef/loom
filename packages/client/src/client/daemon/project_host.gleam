@@ -1357,7 +1357,7 @@ fn ask_for_build(host: Host) -> Host {
 /// ends, and the batch, with everything queued behind it, waits for good, so
 /// the deadline starts again from the restart.
 ///
-/// A batch whose offer is still queued was not delivered. Its row does that, or
+/// A batch whose own offer is still queued was not delivered. Its row does that, or
 /// asks Jev first, and sets the clock then. A clock started here could end the
 /// turn before the row runs, and the row would then speak for a batch that the
 /// router no longer has.
@@ -1372,12 +1372,23 @@ fn rearm_router_clock(host: Host) -> Host {
 /// less than two minutes.
 const queued_horizon_ms = 3_600_000
 
-/// Whether a batch waits in the queue to be offered. Only the first page of the
-/// queue is read, and a batch behind a hundred other rows is taken as delivered.
+/// Whether the batch that is out waits in the queue to be offered. A row whose
+/// triggers were all decided is an older batch's and says nothing about this
+/// one. Only the first page of the queue is read, and a batch behind a hundred
+/// other rows is taken as delivered.
 fn offer_queued(host: Host) -> Bool {
   let until = host.ports.now_ms() + queued_horizon_ms
   project_ledger.effects_due(host.ledger, until, project_ledger.due_page_limit)
-  |> result.map(list.any(_, fn(row) { row.kind == "offer" }))
+  |> result.map(
+    list.any(_, fn(row) {
+      case project_records.job(row) {
+        Ok(OfferJob(triggers:)) ->
+          jev.still_offered(host.engine, list.map(triggers, model.TriggerId))
+          != []
+        Ok(_) | Error(_) -> False
+      }
+    }),
+  )
   |> result.unwrap(False)
 }
 
@@ -4783,17 +4794,17 @@ fn settle_candidate(
   candidate: Candidate,
   attempt: transport.Attempt(jev.Answers),
 ) -> Host {
-  let id = model.TriggerId(candidate.trigger)
+  let id = candidate.trigger.id
   use <- bool.guard(jev.still_offered(host.engine, [id]) == [], host)
 
   // An answer is decided on, and a failure only leaves the reason.
   case attempt {
     transport.Skipped -> host
     transport.Failed(failure) ->
-      fell_back(host, candidate.trigger, project_jev_judge.why_of(failure))
+      fell_back(host, id.value, project_jev_judge.why_of(failure))
     transport.Answered(evaluation) ->
       case jev.accept(evaluation) {
-        Error(why) -> fell_back(host, candidate.trigger, why)
+        Error(why) -> fell_back(host, id.value, why)
         Ok(accepted) -> {
           // The pin names the model this very call reported, and it is
           // committed before the decisions the call produced.
