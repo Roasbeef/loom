@@ -1595,7 +1595,7 @@ fn note_lines(held: board.Board, width: Int) -> List(Row) {
 /// The open tickets that change the same files, each pair's titles and then what
 /// it means for them. Only a pair that conflicts is drawn in the signal style:
 /// one that merges cleanly is worth knowing and needs nothing done.
-fn overlap_lines(found: board.Overlaps, width: Int) -> List(Drawn) {
+fn overlap_lines(found: board.Overlaps, width: Int) -> List(Row) {
   let pairs =
     list.flat_map(found.pairs, fn(each) {
       // Two that merge cleanly are only worth knowing about.
@@ -1605,27 +1605,27 @@ fn overlap_lines(found: board.Overlaps, width: Int) -> List(Drawn) {
       }
 
       list.append(
-        wrapped(
+        project_rows.wrapped(
           board.party_words(each.left)
             <> " and "
             <> board.party_words(each.right),
           theme.overlay_plain(),
           width,
         ),
-        wrapped("  " <> board.overlap_words(each), look, width),
+        project_rows.wrapped("  " <> board.overlap_words(each), look, width),
       )
     })
   let gaps =
     list.flat_map(board.overlap_gaps(found), fn(each) {
-      wrapped(each, theme.overlay_quiet(), width)
+      project_rows.wrapped(each, theme.overlay_quiet(), width)
     })
 
   // A project with nothing to report has no heading either.
   case list.append(pairs, gaps) {
     [] -> []
     rows -> [
-      plain("", theme.overlay_plain()),
-      plain(
+      project_rows.plain("", theme.overlay_plain()),
+      project_rows.plain(
         "SAME FILES (" <> int.to_string(found.total) <> ")",
         theme.overlay_quiet(),
       ),
