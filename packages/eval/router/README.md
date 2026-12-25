@@ -14,7 +14,10 @@ real tools over a real project actor, and compares what the router did.
 The runs that chose `shipped` are in `docs/review/router-prompts-2026-12-24.md`, and
 `docs/review/router-prompts-held-out-2026-12-24.md` for the held-out set. There
 `today` is `before.pack` with the instruction files, `no-files` is `before.pack`,
-`short` is `short.pack` and `rules` has the text of `shipped`.
+`short` is `short.pack` and `rules` is a draft of `shipped`, without the sentences about
+not asking twice. `docs/review/router-prompts-once-2026-12-25.md` and
+`docs/review/router-prompts-once-held-out-2026-12-25.md` have the runs of the text that
+ships, as `once`.
 
 To try another wording, copy a pack, change it and name the file. Give changed text a
 new prompt name and another set a new `--out`: a run is resumed by those names, and

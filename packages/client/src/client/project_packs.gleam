@@ -9,7 +9,8 @@
 //// a command or compacts a context, so the default's sections about those are
 //// replaced by the few sentences that apply, or emptied. What is left is mostly
 //// the rules of routing. `docs/review/router-prompts-2026-12-24.md` and its
-//// held-out companion compare this pack with the one before it.
+//// held-out companion compare a draft of this pack with the one before it, and
+//// `docs/review/router-prompts-once-2026-12-25.md` and its companion measure this one.
 ////
 //// The packs are derived from `prompt/default` at call time instead of copied, so
 //// a later edit to a section they keep reaches them and they cannot drift from
