@@ -7294,13 +7294,21 @@ fn render_prompt(
   // instructions of the project the session belongs to go just before it, after
   // the repository's files, so they too cannot be displaced by those.
   let #(approved, approved_notes) = proposals.guidance(rules_path)
+
+  // A router edits nothing, so the operator's and the repository's files, which
+  // say how to work on the code, are left out of its prompt. What the owner wrote
+  // for the project and approved stays.
+  let files = case project_role(settings.project) == catalog.router_role {
+    True -> []
+    False -> list.append(option.values([standing]), facts.guidance)
+  }
+
   let #(guidance, notes) =
     system_prompt.render_guidance(
-      list.flatten([
-        option.values([standing]),
-        facts.guidance,
+      list.append(
+        files,
         option.values([settings.project_instructions, approved]),
-      ]),
+      ),
       list.flatten([standing_notes, facts.guidance_notes, approved_notes]),
     )
 

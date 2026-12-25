@@ -457,6 +457,9 @@ pub fn a_project_is_described_joined_archived_and_restored_test() {
   process.trap_exits(True)
   let scratch = scratch("project-place")
   let repository = worktree_rig.repository(scratch <> "/repo")
+  let assert Ok(Nil) =
+    simplifile.write(repository <> "/AGENTS.md", "Indent with FILEWORD.\n")
+    as "the repository's instruction file is written"
   let seen = process.new_subject()
   let daemon = boot(scratch <> "/state", seen)
   let made = [
@@ -550,6 +553,7 @@ pub fn a_project_is_described_joined_archived_and_restored_test() {
   let body = until_instructed(seen)
   assert string.contains(body, "Say PLACEWORD.")
   assert string.contains(body, "path=project:" <> project)
+  assert string.contains(body, "FILEWORD")
 
   // An unknown project makes no session.
   let before = session_count(daemon)
@@ -600,6 +604,10 @@ pub fn a_project_is_described_joined_archived_and_restored_test() {
   assert text_of(answered, "kind") == "answer"
   assert text_of(answered, "trigger") == "q"
   assert text_of(answered, "text") == "It is the harness."
+
+  // The router edits nothing, so the repository's file, which the member above
+  // was given, is not in its prompt.
+  assert !string.contains(until_prompted(seen), "FILEWORD")
   let page = command(daemon, "projects.conversation", [id])
   assert field(page, "project") == json.String(project)
   assert field(page, "next") == json.Null

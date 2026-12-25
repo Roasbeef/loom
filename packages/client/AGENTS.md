@@ -11882,8 +11882,11 @@ ordinary top-level worker session per ticket assignment
   gains `project`; a router's registry is exactly `route`, `project_read` and
   `reply` (no `bash`, no `code_mode`, no extension), a worker's loses the peer and
   `agent_*` tools, and `gateway.Options.tool_ceiling` makes `set_config` refuse a
-  name above the router's list. `client/project_packs` derives the router and
-  worker packs from `prompt/default` by replacing the `delegation` section.
+  name above the router's list. `client/project_packs` derives both packs
+  from `prompt/default`: the worker's replaces the `delegation` section, and the
+  router's also shortens `identity`, `tool_discipline` and `conduct` and empties
+  `environment` and `sandbox`. `serve.render_prompt` leaves the operator's and the
+  workspace's instruction files out of a router's prompt.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with
   the router's pack and resolved model (`serve.routed_identity`) and the one tool

@@ -113,7 +113,7 @@ pub fn the_session_offers_only_route_with_the_routers_model_and_pack_test() {
   let assert Ok(first) = process.receive(seen, 1000)
   assert first.tools == ["route"]
   assert first.model == scripted_router.router_model
-  assert string.contains(first.system, "You are the router of a project")
+  assert string.contains(first.system, "You are the router of one project")
 
   // The call that named the candidate ended the run, so no second request.
   assert process.receive(seen, 300) == Error(Nil)
