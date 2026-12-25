@@ -96,6 +96,18 @@ message goes (protocol-change/139): `gleam run -m eval/decisions_cli -- [--confi
 - `decisions/held-out.json` tests rules that `fixed.json` prompted. Do not change a rule, a
   label or a message after seeing what a service answers to it; write another set instead.
 
+`eval/router_cli` compares router prompts on the same sets: `gleam run -m eval/router_cli --
+run|report --model NAME --prompt NAME=shipped|FILE [--guided-prompt ...] [--guidance FILE]...
+--max-dollars N --out DIR` (`router/README.md`). `eval/router_trial` runs one message through a
+fresh session with the router's three tools over a real `client/daemon/project_host` actor, whose
+ledger it writes first and whose ports start nothing. `eval/router_bench` is pure: `Act`, `Row`,
+the grading and the report.
+
+- The names in a set say what each message is. A trial gives tickets and the message numbered
+  ids, so keep names out of anything a model reads.
+- A failed trial is in no share and runs again on resume. The dollar limit counts every row in the
+  directory, failed ones included.
+
 ## Miner
 
 `eval/mine_cli` (`gleam run -m eval/mine_cli -- [--repo <name>=<path>]...
