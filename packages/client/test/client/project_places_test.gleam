@@ -103,6 +103,7 @@ fn reach(store: catalogue.Catalogue) -> project_places.Reach {
     working: fn(project) { project_host.working_at_rest(config(project)) },
     stop_router: fn(_) { Ok(Nil) },
     now_ms: fn() { 100 },
+    decision_service: None,
   )
 }
 
@@ -141,6 +142,7 @@ fn change(revision: Int) -> project_places.Change {
     name: None,
     description: None,
     instructions: None,
+    routing_note: None,
   )
 }
 
@@ -197,18 +199,49 @@ pub fn an_update_changes_only_the_fields_it_names_test() {
   assert field(cleared, "instructions") == json.String("")
   assert field(cleared, "name") == json.String("Loom")
 
+  // The note is written and read like the others.
+  let assert Ok(cleared) =
+    places.update(
+      "p1",
+      project_places.Change(..change(3), routing_note: Some("Loom only.")),
+    )
+    as "the note is written"
+  assert field(cleared, "routing_note") == json.String("Loom only.")
+  assert field(cleared, "name") == json.String("Loom")
+
   // A stale revision and a value outside its bounds both write nothing.
   let assert Error(project_places.InWords("conflict", _)) =
     places.update("p1", project_places.Change(..change(1), name: Some("Late")))
     as "a stale revision is a conflict"
   assert places.update(
       "p1",
-      project_places.Change(..change(3), name: Some("two\nlines")),
+      project_places.Change(..change(4), name: Some("two\nlines")),
     )
     == Error(project_places.Coded("bad_request"))
   assert places.record("p1") == Ok(cleared)
   assert places.update("p-none", change(0))
     == Error(project_places.Coded("not_found"))
+  assert catalogue.close(store) == Ok(Nil)
+}
+
+// A client labels the routing note by where it goes, so the record says which
+// service is asked first. It is the daemon's setting, the same whatever the
+// project's state.
+pub fn a_record_names_the_service_that_decides_first_test() {
+  let #(_, store, project) = placed("service")
+  let read = fn(service) {
+    let assert Ok(record) =
+      project_places.over(
+        project_places.Reach(..reach(store), decision_service: service),
+      ).record("p1")
+      as "the record reads"
+    field(record, "decision_service")
+  }
+  assert read(None) == json.Null
+  assert read(Some("hosted")) == json.String("hosted")
+  let assert Ok(Nil) = catalogue.archive_project(store, project.id)
+    as "the project is archived"
+  assert read(Some("hosted")) == json.String("hosted")
   assert catalogue.close(store) == Ok(Nil)
 }
 
@@ -237,6 +270,10 @@ pub fn the_largest_record_fits_one_reply_frame_test() {
           instructions: string.repeat(
             "\n",
             catalogue.project_instructions_limit,
+          ),
+          routing_note: string.repeat(
+            "\n",
+            catalogue.project_routing_note_limit,
           ),
           revision: 0,
         ),

@@ -4507,11 +4507,24 @@ fn dispatch(
       place_command(config, principal, "projects.get", fn(places) {
         places.record(project)
       })
-    protocol.UpdateProject(project, revision, name, description, instructions) ->
+    protocol.UpdateProject(
+      project:,
+      revision:,
+      name:,
+      description:,
+      instructions:,
+      routing_note:,
+    ) ->
       place_command(config, principal, "projects.update", fn(places) {
         places.update(
           project,
-          project_places.Change(revision:, name:, description:, instructions:),
+          project_places.Change(
+            revision:,
+            name:,
+            description:,
+            instructions:,
+            routing_note:,
+          ),
         )
       })
     protocol.ArchiveProject(project) ->

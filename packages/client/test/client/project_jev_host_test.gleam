@@ -57,19 +57,19 @@ type Service {
   SlowFor(text: String, ms: Int)
 }
 
-// A response to the question set of an explicit trigger with no listed ticket
-// and no catalogue: only `clear_alone` is asked.
+// A response to the question set of an owner's post with no listed ticket and no
+// catalogue: `wants_answer` and `clear_alone` are asked.
 const clear_body =
-  "{\"model\":\"jev-1.14.0\",\"answers\":{\"clear_alone\":{\"type\":\"noul\",\"noul\":0.95}},\"usage\":{\"input_tokens\":100,\"output_tokens\":5}}"
+  "{\"model\":\"jev-1.14.0\",\"answers\":{\"wants_answer\":{\"type\":\"noul\",\"noul\":0.05},\"clear_alone\":{\"type\":\"noul\",\"noul\":0.95}},\"usage\":{\"input_tokens\":100,\"output_tokens\":5}}"
+
+// The same when a ticket is listed: the continues Noul is asked as well.
+const listed_body =
+  "{\"model\":\"jev-1.14.0\",\"answers\":{\"wants_answer\":{\"type\":\"noul\",\"noul\":0.05},\"clear_alone\":{\"type\":\"noul\",\"noul\":0.95},\"continues_listed_ticket\":{\"type\":\"noul\",\"noul\":0.05}},\"usage\":{\"input_tokens\":110,\"output_tokens\":6}}"
 
 // The same with a two-agent catalogue: the `agent` Choice is asked as well, and
 // answers `agent_2`.
-// The same when a ticket is listed: the continues Noul is asked as well.
-const listed_body =
-  "{\"model\":\"jev-1.14.0\",\"answers\":{\"clear_alone\":{\"type\":\"noul\",\"noul\":0.95},\"continues_listed_ticket\":{\"type\":\"noul\",\"noul\":0.05}},\"usage\":{\"input_tokens\":110,\"output_tokens\":6}}"
-
 const agent_body =
-  "{\"model\":\"jev-1.14.0\",\"answers\":{\"clear_alone\":{\"type\":\"noul\",\"noul\":0.95},\"agent\":{\"type\":\"choice\",\"choice\":\"agent_2\",\"confidence\":0.8,\"probabilities\":{\"agent_2\":0.75,\"agent_1\":0.25}}},\"usage\":{\"input_tokens\":120,\"output_tokens\":7}}"
+  "{\"model\":\"jev-1.14.0\",\"answers\":{\"wants_answer\":{\"type\":\"noul\",\"noul\":0.05},\"clear_alone\":{\"type\":\"noul\",\"noul\":0.95},\"agent\":{\"type\":\"choice\",\"choice\":\"agent_2\",\"confidence\":0.8,\"probabilities\":{\"agent_2\":0.75,\"agent_1\":0.25}}},\"usage\":{\"input_tokens\":120,\"output_tokens\":7}}"
 
 fn agents() -> List(project_settings.Agent) {
   [
@@ -257,12 +257,51 @@ pub fn the_jev_pin_is_announced_before_the_decisions_it_measures_test() {
   assert pinned < routed
 
   // The pin names the model the response reported, in the Jev form.
-  assert list.any(lines, string.contains(_, "jev/jev-1.14.0/"))
+  assert list.any(lines, string.contains(_, "jev/hosted/jev-1.14.0/"))
+}
+
+pub fn a_local_service_is_named_in_the_pin_and_on_the_board_test() {
+  let rig = rig("local", Answers(clear_body), [])
+  let answered =
+    string.replace(clear_body, "jev-1.14.0", "jaredpalmer/kev-0.8b")
+  let ports =
+    project_host.Ports(
+      ..rig.config.ports(),
+      jev: transport.local_with(8009, 3000, fn(request, _, _) {
+        process.send(
+          rig.seen,
+          Fetching(authorization_of(request), request.body),
+        )
+        Ok(network.Response(200, answered))
+      }),
+    )
+  let rig =
+    Rig(..rig, config: project_host.Config(..rig.config, ports: fn() { ports }))
+  let handle = start(rig)
+  project_host.pin_router(handle, "sha256:one", "profile:default model:a")
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let seen = drain(rig.seen)
+  assert list.any(seen, fn(each) {
+    case each {
+      Fetching(authorization, _) -> authorization == ""
+      _ -> False
+    }
+  })
+  assert list.length(started(seen)) == 1
+  let assert Ok(shown) = project_host.board(handle, 0)
+  let decided = json.to_string(json.Array(shown.decisions))
+  assert string.contains(decided, "\"service\":\"local\"")
+  assert string.contains(decided, "\"model\":\"jaredpalmer/kev-0.8b\"")
+
+  // The slash of the model's name is not one of the pin's own.
+  let lines = ledger_lines(rig)
+  assert list.any(lines, string.contains(_, "jev/local/jaredpalmer:kev-0.8b/"))
+  assert !list.any(lines, string.contains(_, "jev/hosted/"))
 }
 
 pub fn a_second_batch_reaches_jev_once_the_first_is_settled_test() {
   let pick = fn(body: String) {
-    case string.contains(body, "ticket_") || string.contains(body, "tickets") {
+    case string.contains(body, "continues_listed_ticket") {
       True -> listed_body
       False -> clear_body
     }
@@ -289,6 +328,7 @@ pub fn the_board_names_who_decided_and_why_jev_left_a_trigger_test() {
   let text = json.to_string(json.Array(shown.decisions))
   assert string.contains(text, "\"decider\":\"jev\"")
   assert string.contains(text, "\"model\":\"jev-1.14.0\"")
+  assert string.contains(text, "\"service\":\"hosted\"")
   assert string.contains(text, "\"decision\":\"accepted\"")
 
   // The probability is the clarity of the message, since no ticket was listed
@@ -340,6 +380,46 @@ pub fn an_unavailable_service_leaves_the_trigger_to_the_router_test() {
   assert list.any(ledger_lines(rig), fn(line) {
     string.contains(line, "jev_fallback")
     && string.contains(line, "unavailable")
+  })
+}
+
+pub fn an_owners_question_is_left_to_the_router_test() {
+  let question = string.replace(clear_body, "0.05", "0.3")
+  let rig = rig("question", Answers(question), [])
+  let handle = start(rig)
+  let assert Ok(_) = project_host.post(handle, "a", "what is left to do?")
+  let seen = drain(rig.seen)
+
+  // Jev was asked, no ticket opened on its word, and the router has the post.
+  assert list.any(seen, fn(each) {
+    case each {
+      Fetching(_, body) -> string.contains(body, "wants_answer")
+      _ -> False
+    }
+  })
+  assert to_router(seen) != []
+  assert started(seen) == []
+  assert list.any(ledger_lines(rig), fn(line) {
+    string.contains(line, "jev_fallback")
+    && string.contains(line, "wants_answer")
+  })
+}
+
+pub fn a_post_goes_to_the_router_unsent_when_the_note_cannot_be_read_test() {
+  let rig = rig("no-note", Answers(clear_body), [])
+  let ports =
+    project_host.Ports(..rig.config.ports(), about: fn() { Error("gone") })
+  let rig =
+    Rig(..rig, config: project_host.Config(..rig.config, ports: fn() { ports }))
+  let handle = start(rig)
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let seen = drain(rig.seen)
+  assert to_router(seen) != []
+  assert !list.any(seen, fn(each) {
+    case each {
+      Fetching(..) -> True
+      _ -> False
+    }
   })
 }
 

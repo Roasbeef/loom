@@ -163,7 +163,21 @@ stale and returns its `auto` rules to `observe`, as 106 rules.
   titles, because that text is the sender's own. When other inferred tickets are
   open and the message asks for work, the result is a fallback with the reason
   `unseen_tickets`, and the router, which can read them, decides between a new
-  ticket and an existing one. A decline is unaffected.
+  ticket and an existing one. The tickets that count are the ones open when the
+  decision is made, since an earlier message of the same batch may have opened one
+  that the request did not show. Another sender's ticket does not stop a decline.
+
+  The title shown is the first line of the sender's own opening message, and not
+  the ticket's stored title. The model router may have written the stored one, and
+  the router reads everybody's messages, so it is not certain to be the sender's
+  text. A ticket whose opening message is no longer kept is listed by its stage.
+
+  Our GitHub source puts a heading such as `Comment on #12:` before a comment, and
+  the first line would otherwise be that heading for every ticket a comment opened.
+  The title leaves it out, and so does the title of a ticket that Jev opens. Whether
+  there is a heading is read from the trigger's id, which our source makes, so
+  nothing a sender writes can pass for one. A new issue's first line holds the
+  sender's own title and stays. The message itself is sent as before.
 
 ### What Jev is told, and what leaves the machine
 
@@ -196,9 +210,27 @@ model provider. Both come through a new `project_read` resource, `project`. 138
 says that no model reads the description, and this changes that for the router.
 
 When the note is not empty, an inferred message gets one more Noul, whether it
-falls within the note, and a low answer declines it as `off_topic`; a middling
-one falls back to the router. When it is empty, neither that question nor the
-`off_topic` option is asked. Clients label the field as sent to Jev.
+falls within the note, and a low answer declines it as `off_topic` when it surely
+continues no listed ticket. A follow-up read alone can look like work for another
+project, so one that may continue a ticket goes to the router, and so does one
+whose sender has an open ticket that the request did not show. A middling one
+falls back to the router. When it is empty, neither that question nor the
+`off_topic` option is asked. A decline can then have one reason, `nothing_to_do`,
+so `decline_reason` is not asked at all. An owner's post is not judged by the note,
+so the note is not sent with one.
+
+When the note cannot be read, nothing is sent and the router decides, because a
+request without it could take on work that the note declines.
+
+The note is not part of the verdict's pin, as the project's instructions and the
+agents' descriptions are not. Changing it leaves an `auto` rule in `auto`, which is
+an owner's own act on their own project.
+
+A client has to say truthfully where the note goes, so the project's record carries
+`decision_service`: `null` when `[project] router` is `"model"`, `"hosted"` when
+messages go to Jev's service, and `"local"` when they go to the service on this
+machine. It is the daemon's configuration and the same for every project, archived
+ones too, and it says nothing about whether a key is present or the service answers.
 
 An explicit ticket's description gains the first 300 code points of its opening
 message. Where Jev routed that message, it has already been sent it; a ticket
@@ -238,7 +270,9 @@ timeout_ms = 3000
   send text the owner had chosen to keep.
 - **The pin names the service.** A verdict measured with one decider says nothing
   about another, so changing `service` returns `auto` rules to `observe`. The
-  board's decision and a verdict report say which service answered.
+  board's decision and a verdict report say which service answered, as `service`.
+  A model name may hold a slash, as `owner/model` does, and the pin writes it as a
+  colon so that its own parts stay apart.
 - **Loom does not start the server or fetch weights.** The owner runs it. A setup
   guide covers the one that is measured.
 
@@ -295,6 +329,10 @@ anyone running `auto` unattended.
 
 ## What it costs
 
+A router's prompt is pinned when its session is made, so the router of a project from
+before this keeps a prompt that says to route everything. The `reply` tool's own
+description therefore says when to use `answer` and that it settles the post.
+
 A daemon older than this refuses a ledger that holds `RoutedAnswer` or
 `OwnerPostsApart`, as with every new event tag. The second is in every ledger that
 this build has started, so a project does not go back to an older daemon. The
@@ -302,7 +340,38 @@ catalogue of 138 already refuses one. The router's pack changes, which makes the
 verdicts stale as well. More messages fall back from Jev to the router than
 before, and each is a model turn that a wrong guess used to save.
 
+A live verdict over Jev is the one way messages reach the hosted service while
+`decision_service` is `null`: the owner may ask for `projects.verdict` with `router`
+`jev` when `[project] router` is `"model"`, and it sends the labelled messages and, for
+those that are not the owner's, the note. The field describes routing and not that
+command. A verdict does not offer a message the ticket it opened itself.
+
 ## Before it is called done
+
+`eval/decisions_cli` is the comparison below, and `packages/eval/decisions/fixed.json` is the
+fixed set. It sends to a service only when `--ask` names it. It builds its requests with
+`project/jev` over a real engine state and decides them with the same bars. Noise from the
+owner has no right decision, because a post of the owner's cannot be declined: leaving it to
+the router is what is wanted, and a new ticket is sure and wrong. The live check is this
+command with both services. It was run once, on the fixed set and with Kev 0.8B
+([the result](../docs/review/decision-services-2026-12-24.md)). Kev was never sure and wrong
+and settled one message of 52, so it is not recommended.
+
+Jev left nine of the ten follow-ups to the router as unclear, although it was at least
+89% sure that each continued a ticket. **Letting a sure follow-up join its ticket whatever
+its clarity was tried and rejected.** On a second set, `packages/eval/decisions/held-out.json`,
+written and labelled before any service saw it, that rule put three more follow-ups on their
+ticket and caused three confident mistakes. The rule kept here made none. A follow-up that
+goes to the router costs a turn, and one on the wrong ticket gives a worker the wrong work.
+
+Two of the three mistakes seem to come from the request calling its tickets `ticket_1`,
+`ticket_2` and so on, which a message can echo ("the second one"). A later idea, not built,
+is to give the tickets labels a message cannot refer to, and to test that on another new set.
+
+The set also holds four requests for work the note leaves out, so that the plain and the
+told request can differ. Every unaddressed message comes from the one sender whose
+ticket is open. From anybody else it would always go to the router (`unseen_tickets`), and
+no service could get it wrong.
 
 No record was found of project routing calling the live service, and every test
 uses a fake fetch. The live check of the routing note (section 8) therefore runs

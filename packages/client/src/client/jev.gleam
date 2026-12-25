@@ -1,4 +1,5 @@
-//// The daemon's one transport to the Jev service.
+//// The daemon's one transport to the Jev service, or to a service on this machine
+//// that answers the same request.
 ////
 //// Jev answers typed questions about a message with probabilities. The pure
 //// half of routing with it, the request to build and the rule that turns the
@@ -39,7 +40,10 @@
 ////
 //// The key is a header value built inside `send` and nowhere else. It is
 //// not in a log line, an error, a ledger record or the `Client`'s printed
-//// form, and the origin it is sent to is `jevelin.origin`, fixed in code. The
+//// form, and the origin it is sent to is `jevelin.origin`, fixed in code. A
+//// client of a local service holds a port and has no place for a key, and its
+//// address is `127.0.0.1`, fixed here. A client asks one service and never the
+//// other: a local one that does not answer is `Unavailable`. The
 //// fetch is `client/codex/network`'s, which adopts the request into a managed
 //// scope, so a cancellation waits for the connection to drain, and the
 //// transport refuses redirects, so the header cannot follow one to another
@@ -60,9 +64,11 @@ import client/jev_settings
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 import host/bootstrap
 import jevelin
+import project/model
 import provider/http
 
 /// The most response bytes the transport reads. A response is a few hundred
@@ -97,7 +103,14 @@ pub type Failure {
 pub type Fetch =
   fn(http.HttpRequest, Int, Int) -> Result(network.Response, String)
 
-/// A way to find the key, a bound and a way to fetch. The key is found by a
+/// Where a client's requests go. The key belongs to the hosted service alone, so
+/// a client of a local one cannot send it.
+type Destination {
+  ToHosted(key: fn() -> jev_key.Key)
+  ToLocal(port: Int)
+}
+
+/// Where the requests go, a bound and a way to fetch. The key is found by a
 /// function and handed out as a function that returns it, so printing a
 /// `Client`, or a process's state that holds one, shows a function and not the
 /// key. Only `send` reveals it. A client built with a key answers from memory;
@@ -105,7 +118,7 @@ pub type Fetch =
 /// use and not before.
 pub opaque type Client {
   Client(
-    key: fn() -> jev_key.Key,
+    to: Destination,
     timeout_ms: Int,
     fetch: Fetch,
     meter: Option(jev_meter.Meter),
@@ -145,14 +158,55 @@ pub fn key_from(
 /// // jev.client(Some(key), 3000)
 /// ```
 pub fn client(key: Option(String), timeout_ms: Int) -> Client {
-  client_with(key, timeout_ms, fn(request, limit, timeout) {
-    network.fetch_within(
-      http.httpc_transport_with_timeout(timeout),
-      request,
-      limit,
-      timeout,
-    )
-  })
+  client_with(key, timeout_ms, over_network)
+}
+
+/// The production fetch, over the shared transport.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev.over_network(request, jev.response_limit_bytes, 3000)
+/// ```
+pub fn over_network(
+  request: http.HttpRequest,
+  limit: Int,
+  timeout_ms: Int,
+) -> Result(network.Response, String) {
+  network.fetch_within(
+    http.httpc_transport_with_timeout(timeout_ms),
+    request,
+    limit,
+    timeout_ms,
+  )
+}
+
+/// A client of the service on this machine at `port`. It has no key and sends
+/// none.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev.local_with(8009, 3000, jev.over_network)
+/// ```
+pub fn local_with(port: Int, timeout_ms: Int, fetch: Fetch) -> Client {
+  Client(..client_with(None, timeout_ms, fetch), to: ToLocal(port:))
+}
+
+/// Which service this client asks. Whatever has to name the service reads it
+/// here, from the client that sends, so the name cannot differ from where the
+/// messages went.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert jev.service(jev.client(None, 3000)) == model.Hosted
+/// ```
+pub fn service(from: Client) -> model.DecisionService {
+  case from.to {
+    ToHosted(_) -> model.Hosted
+    ToLocal(_) -> model.Local
+  }
 }
 
 /// A client that fetches with `fetch`, for a test with no network.
@@ -168,7 +222,7 @@ pub fn client_with(
   fetch: Fetch,
 ) -> Client {
   Client(
-    key: fn() { hidden(key) },
+    to: ToHosted(key: fn() { hidden(key) }),
     timeout_ms:,
     fetch:,
     meter: None,
@@ -191,7 +245,8 @@ pub fn metered(from: Client, meter: jev_meter.Meter) -> Client {
 /// The same client with its key taken from `holder`, which resolves it at the
 /// first use and answers every later use the same. A use waits at most
 /// `within_ms` for the answer and says `NoKey` when none comes, so a key that
-/// is slow to resolve fails that use and no other.
+/// is slow to resolve fails that use and no other. A client of a local service
+/// is unchanged, since it uses no key.
 ///
 /// ## Examples
 ///
@@ -203,7 +258,11 @@ pub fn keyed_by(
   holder: jev_key.Holder,
   within_ms: Int,
 ) -> Client {
-  Client(..from, key: fn() { jev_key.ask(holder, within_ms) })
+  case from.to {
+    ToHosted(_) ->
+      Client(..from, to: ToHosted(fn() { jev_key.ask(holder, within_ms) }))
+    ToLocal(_) -> from
+  }
 }
 
 /// The same client with `timeout_ms` as the bound on each request, for a
@@ -274,7 +333,7 @@ fn hidden(key: Option(String)) -> jev_key.Key {
 
 /// Sends one prepared evaluation and decodes the answer, counting the use.
 ///
-/// A client with no key sends nothing and says `NoKey`. Every failure to get
+/// A client of the hosted service with no key sends nothing and says `NoKey`. Every failure to get
 /// an answer, whether the connection, the bound, an oversized body or any
 /// status but 200, is `Unavailable`. A 200 whose body is not a valid answer to
 /// this request is `Invalid`: the service answered, and the answer is
@@ -291,23 +350,37 @@ pub fn evaluate(
 ) -> Result(jevelin.Evaluation(a), Failure) {
   // The key is found before the clock starts, so the first use's latency does
   // not include running a `[secrets]` command.
-  let key = from.key()
+  let target = target_of(from)
   let started = from.clock()
-  let outcome = call_with(from, key, request)
+  let outcome = result.try(target, send(from, _, request))
   count(from, outcome, from.clock() - started)
   outcome
 }
 
-/// Sends the request with the key already found, or says `NoKey`.
-fn call_with(
-  from: Client,
-  key: jev_key.Key,
-  request: jevelin.Request(a),
-) -> Result(a, Failure) {
-  // A client with no key never builds the request.
-  case key {
-    None -> Error(NoKey)
-    Some(reveal) -> send(from, reveal(), request)
+/// An origin, and the headers that go to it and to no other.
+type Target {
+  Target(origin: String, headers: List(#(String, String)))
+}
+
+/// Where a request goes, with the key when the service there takes one.
+fn target_of(from: Client) -> Result(Target, Failure) {
+  case from.to {
+    ToLocal(port:) ->
+      Ok(
+        Target(origin: "http://127.0.0.1:" <> int.to_string(port), headers: []),
+      )
+
+    // A client with no key never builds the request.
+    ToHosted(key:) ->
+      case key() {
+        None -> Error(NoKey)
+        Some(reveal) ->
+          Ok(
+            Target(origin: jevelin.origin, headers: [
+              #("authorization", "Bearer " <> reveal()),
+            ]),
+          )
+      }
   }
 }
 
@@ -344,18 +417,18 @@ fn sample_of(
   }
 }
 
-/// Sends the request with the key as its bearer header and reads the answer.
+/// Sends the request to its target and reads the answer.
 fn send(
   from: Client,
-  key: String,
+  target: Target,
   request: jevelin.Request(a),
 ) -> Result(a, Failure) {
   let prepared = jevelin.http_request(request)
   let sent =
     http.HttpRequest(
       method: method_word(prepared.method),
-      url: jevelin.origin <> prepared.path,
-      headers: [#("authorization", "Bearer " <> key), ..prepared.headers],
+      url: target.origin <> prepared.path,
+      headers: list.append(target.headers, prepared.headers),
       body: prepared.body,
     )
 
