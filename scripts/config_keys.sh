@@ -81,7 +81,8 @@ packages/client/src/client/lsp/profile.gleam|table_keys|const|[lsp.<name>]|
 ?packages/client/src/client/peer_defaults.gleam|from_fields|arms|[peers]|peers
 packages/client/src/client/project_settings.gleam|from_fields|arms|[project]|
 packages/client/src/client/project_settings.gleam|agent_from|arms|[[project.agent]]|
-packages/client/src/client/jev_settings.gleam|from_fields|arms|[jev]|
+packages/client/src/client/jev_settings.gleam|services|call|[jev]|
+packages/client/src/client/jev_settings.gleam|local_from|call|[jev.local]|
 packages/client/src/client/insights_settings.gleam|from_fields|arms|[insights]|
 packages/client/src/client/project_sources.gleam|parse_source|call|[[project.source]]|
 packages/client/src/client/project_sources.gleam|parse_rule|call|[[project.rule]]|

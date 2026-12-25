@@ -2,7 +2,9 @@
 //// reaches the network.
 
 import client/codex/network
+import client/daemon/project_start
 import client/jev as transport
+import client/jev_key
 import client/jev_meter
 import client/jev_settings
 import client/project_jev_judge
@@ -33,7 +35,18 @@ fn request() -> jevelin.Request(jevelin.Evaluation(jev.Answers)) {
       attention_limit: 1,
       policy_version: "v1",
     )
-  let shape = jev.shape(state.start(config), Explicit, [])
+  let trigger =
+    model.Trigger(
+      id: model.TriggerId("t1"),
+      source: model.SourceId("github"),
+      thread: model.ThreadId("t1"),
+      actor: model.ActorId("alice"),
+      inputs: model.Inputs(model.Person, model.Addressed, None),
+      generation: 0,
+      at_ms: 1,
+    )
+  let known = jev.Known(agents: [], note: "", text_of: fn(_) { "" })
+  let shape = jev.shape(state.start(config), trigger, Explicit, known)
   let message = jev.Message(text: "hello", source: jev.FromOwner)
   let assert Ok(built) = jev.request(shape, message, "jev-1.14.0")
     as "the request builds"
@@ -74,6 +87,51 @@ pub fn the_key_is_a_bearer_header_and_nowhere_else_test() {
   assert string.starts_with(sent.url, jevelin.origin)
   assert limit == transport.response_limit_bytes
   assert timeout == 3000
+}
+
+pub fn a_local_client_asks_this_machine_and_holds_no_key_test() {
+  let seen = process.new_subject()
+  let fetch = fn(sent: http.HttpRequest, _, _) {
+    process.send(seen, sent)
+    Ok(network.Response(200, clear_body))
+  }
+  let assert Ok(holder) =
+    jev_key.start(fn() { Some(fn() { "sekret" }) }, within: 1000)
+
+  // Handing it a key's holder changes nothing, because there is no place in it
+  // for a key.
+  let local =
+    transport.local_with(8009, 3000, fetch)
+    |> transport.keyed_by(holder, 1000)
+  assert transport.service(local) == model.Local
+  assert transport.service(client(fetch)) == model.Hosted
+  let assert Ok(_) = transport.evaluate(local, request())
+  let assert Ok(sent) = process.receive(seen, 0)
+  assert sent.url == "http://127.0.0.1:8009/v1/systemone"
+  assert list.key_find(sent.headers, "authorization") == Error(Nil)
+  assert !string.contains(string.inspect(sent), "sekret")
+}
+
+pub fn an_answer_with_more_members_and_an_owner_in_its_model_is_read_test() {
+  // An open server may add members of its own to the reply, and names its model
+  // as `owner/model`. The answers themselves are still held to the request.
+  let body =
+    "{\"id\":\"r1\",\"latency_ms\":41.5,\"timings\":{\"decode\":3},\"model\":\"jaredpalmer/kev-0.8b\",\"answers\":{\"clear_alone\":{\"type\":\"noul\",\"noul\":0.9}},\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}"
+  let local = transport.local_with(8009, 3000, answering(200, body))
+  let assert Ok(evaluation) = transport.evaluate(local, request())
+  let assert Ok(accepted) = jev.accept(evaluation)
+  assert accepted.model == "jaredpalmer/kev-0.8b"
+  assert accepted.answers.clear_alone == 9000
+}
+
+pub fn a_projects_record_names_the_service_messages_go_to_test() {
+  let hosted = client(answering(200, clear_body))
+  let local = transport.local_with(8009, 3000, answering(200, clear_body))
+  let of = project_start.decision_service
+  assert of(project_settings.JevRouter, hosted) == Some("hosted")
+  assert of(project_settings.JevRouter, local) == Some("local")
+  assert of(project_settings.ModelRouter, hosted) == None
+  assert of(project_settings.ModelRouter, local) == None
 }
 
 pub fn a_printed_client_does_not_show_the_key_test() {
@@ -199,7 +257,12 @@ pub fn the_jev_table_defaults_and_bounds_its_keys_test() {
   assert jev_settings.from_document(parsed(
       "[jev]\napi_key_env = \"MY_KEY\"\nmodel = \"jev-1.14.0\"\ntimeout_ms = 500\n",
     ))
-    == Ok(jev_settings.Settings("MY_KEY", "jev-1.14.0", 500))
+    == Ok(jev_settings.Settings(
+      jev_settings.Hosted,
+      "MY_KEY",
+      "jev-1.14.0",
+      500,
+    ))
   list.each(
     [
       "timeout_ms = 499",
@@ -215,6 +278,52 @@ pub fn the_jev_table_defaults_and_bounds_its_keys_test() {
       let assert Error(_) =
         jev_settings.from_document(parsed("[jev]\n" <> line <> "\n"))
         as line
+      Nil
+    },
+  )
+}
+
+pub fn a_local_service_is_chosen_by_name_and_has_only_a_port_test() {
+  let read = fn(text) { jev_settings.from_document(parsed(text)) }
+  assert read("[jev]\nservice = \"hosted\"\n") == Ok(jev_settings.defaults)
+  assert read("[jev]\nservice = \"local\"\n")
+    == Ok(jev_settings.Settings(
+      jev_settings.Local(8009),
+      "JEV_API_KEY",
+      "kev-latest",
+      3000,
+    ))
+
+  // The local service has its own model and bound, and the hosted service's are
+  // not taken for it.
+  let both =
+    "[jev]\nservice = \"local\"\nmodel = \"jev-1.14.0\"\ntimeout_ms = 500\n[jev.local]\nport = 9000\nmodel = \"jaredpalmer/kev-0.8b\"\ntimeout_ms = 8000\n"
+  assert read(both)
+    == Ok(jev_settings.Settings(
+      jev_settings.Local(9000),
+      "JEV_API_KEY",
+      "jaredpalmer/kev-0.8b",
+      8000,
+    ))
+
+  // A table for a service that is not in force is checked and changes nothing.
+  assert read("[jev.local]\nport = 9000\n") == Ok(jev_settings.defaults)
+  list.each(
+    [
+      "[jev]\nservice = \"both\"\n",
+      "[jev]\nservice = 1\n",
+      "[jev]\nlocal = 8009\n",
+      "[jev.local]\nport = 0\n",
+      "[jev.local]\nport = 65536\n",
+      "[jev.local]\nport = \"8009\"\n",
+      "[jev.local]\ntimeout_ms = 499\n",
+      "[jev.local]\nmodel = \"two words\"\n",
+      "[jev.local]\nbase_url = \"https://example.test\"\n",
+      "[jev.local]\nhost = \"10.0.0.2\"\n",
+      "[jev.local]\napi_key_env = \"MY_KEY\"\n",
+    ],
+    fn(text) {
+      let assert Error(_) = read(text) as text
       Nil
     },
   )
@@ -329,7 +438,12 @@ pub fn the_jev_table_is_not_a_project_setting_test() {
   assert project_settings.from_document(parsed(file))
     == Ok(project_settings.defaults)
   assert jev_settings.from_document(parsed(file))
-    == Ok(jev_settings.Settings("JEV_API_KEY", "jev-1.14.0", 3000))
+    == Ok(jev_settings.Settings(
+      jev_settings.Hosted,
+      "JEV_API_KEY",
+      "jev-1.14.0",
+      3000,
+    ))
 }
 
 pub fn a_metered_client_counts_each_use_by_its_outcome_test() {

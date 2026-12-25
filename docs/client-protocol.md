@@ -570,7 +570,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6051`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6064`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1263,7 +1263,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2085`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2098`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1858,7 +1858,7 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.create` | no | `workspace` (string, required), `name` (string, required) | `projects.create` |
 | `projects.list` | yes | `state` (`active` or `archived`, optional, `active` by default) | `projects.list` |
 | `projects.get` | yes | `project` (string, required) | `projects.get` |
-| `projects.update` | no | `project` (string), `revision` (integer, required), and any of `name` (at most 256 bytes), `description` (at most 2048), `instructions` (at most 16384) | `projects.update` |
+| `projects.update` | no | `project` (string), `revision` (integer, required), and any of `name` (at most 256 bytes), `description` (at most 2048), `instructions` (at most 16384), `routing_note` (at most 500) | `projects.update` |
 | `projects.archive` | no | `project` (string, required) | `projects.archive` |
 | `projects.restore` | no | `project` (string, required) | `projects.restore` |
 | `projects.add_session` | no | `project`, `session` (strings, required) | `projects.add_session` |
@@ -1932,9 +1932,16 @@ post or stop), `forbidden` (a member principal), `unavailable`.
 
 `projects.get`, `projects.update`, `projects.archive` and `projects.restore` reply the
 project's record: the members of a list row but `needs_person` and `counts`, and
-`instructions`, `revision` and `sessions`, the newest 200 member sessions as
-`{session, added_ms}`. `projects.update` changes the fields it is sent; an empty
-`description` or `instructions` clears it, and a `revision` that is not the one in force is
+`instructions`, `routing_note`, `decision_service`, `revision` and `sessions`, the newest 200
+member sessions as `{session, added_ms}`. `routing_note` is what the owner says belongs in the
+project. The router reads it, and `decision_service` says where else it goes with the messages it
+is about: `null` when `[project] router` is `"model"` and the router decides alone, `"hosted"`
+when Jev's service is asked first, and `"local"` when a service on the daemon's own machine is. It is the daemon's configuration, so it is the same for every
+project, an archived one too, and it does not say that there is a key or that the service answers.
+A client labels the note by it.
+One command goes past it: `projects.verdict` with `router` `"jev"` sends the labelled messages
+and the note to the service `[jev]` names, also when this is `null`. `projects.update` changes the fields it is sent; an empty
+`description`, `instructions` or `routing_note` clears it, and a `revision` that is not the one in force is
 `conflict` and writes nothing. Instructions are carried in the prompt of every session of the
 project that starts afterwards. `projects.archive` is `bad_request`, in words, while a ticket is
 being worked; otherwise it stops the project's actor and router and leaves its members as they
@@ -1995,7 +2002,7 @@ prompt and the router model changed, and how many of the thirty labels a verdict
 On page zero `projects.board` also carries `would_have_done`, the
 newest 50 inferred messages that an `observe` rule recorded as work it would have done and did not,
 each `{trigger, source, actor, rule, text, link, at_ms}` (`link` is the issue, pull request or checks
-page, or `null`, and `text` is external), `decisions`, the newest 20 routing decisions, each `{trigger, decision, at_ms, decider, ..}` where `decision` is `accepted`, `attached`, `resumed`, `ignored`, `answered` or `would_accept`, `decider` is `model` or `jev`, a Jev decision adds `model`, `probability` (basis points, or `null`), `reason` (the likeliest decline reason of an `ignored`, else `null`) and `agent`, and a model decision adds `fallback`, the reason Jev left the trigger or `null`, and `sources`, one record per configured source,
+page, or `null`, and `text` is external), `decisions`, the newest 20 routing decisions, each `{trigger, decision, at_ms, decider, ..}` where `decision` is `accepted`, `attached`, `resumed`, `ignored`, `answered` or `would_accept`, `decider` is `model` or `jev`, a Jev decision adds `service` (`hosted`, or `local` for the service on the daemon's machine), `model`, `probability` (basis points, or `null`), `reason` (why an `ignored` was declined, `off_topic` or `nothing_to_do`, else `null`) and `agent`, and a model decision adds `fallback`, the reason Jev left the trigger or `null`, and `sources`, one record per configured source,
 `{source, interval_s, last_poll_ms, next_poll_ms, note, shed, rules:[{name, mode, verdict}]}`. `verdict`
 is `{state, words, labelled, needed, lane}`: `state` is `none`, `failing`, `stale` or `current`, `words`
 is a sentence saying what a passing verdict claims or what is missing, `labelled` is the triggers of
@@ -5250,7 +5257,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:823`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:829`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one

@@ -309,16 +309,17 @@ SELECT CAST('member' AS TEXT) AS role, project_id, CAST('' AS TEXT) AS ticket_id
 FROM catalogue_project_sessions WHERE catalogue_project_sessions.session_id = @session_id;
 
 -- name: ProjectDetails :many
-SELECT name, description, instructions, revision
+SELECT name, description, instructions, routing_note, revision
 FROM catalogue_project_details WHERE project_id = ?;
 
 -- name: SetProjectDetails :exec
-INSERT INTO catalogue_project_details (project_id, name, description, instructions, revision)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO catalogue_project_details (project_id, name, description, instructions, routing_note, revision)
+VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(project_id) DO UPDATE SET
   name = excluded.name,
   description = excluded.description,
   instructions = excluded.instructions,
+  routing_note = excluded.routing_note,
   revision = excluded.revision;
 
 -- name: ProjectMembers :many

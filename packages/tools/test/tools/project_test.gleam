@@ -174,3 +174,23 @@ fn dead_filesystem() -> tool.FileSystem {
     rename: fn(from, _to) { Error(tool.FsNotFound(path: from)) },
   )
 }
+
+// A router keeps the prompt its session was made with, so one made before
+// answers existed learns of them here and nowhere else.
+pub fn the_reply_tool_says_when_to_answer_and_what_it_settles_test() {
+  let assert Ok(reply) =
+    list.find(project.router_tools(seam(process.new_subject())), fn(each) {
+      each.name == "reply"
+    })
+    as "the router holds the tool"
+  list.each(
+    [
+      "`answer` instead of `route`", "a post of the owner's",
+      "asks for information and for no work", "settles the post",
+      "no ticket opens",
+    ],
+    fn(words) {
+      assert string.contains(reply.description, words) as words
+    },
+  )
+}
