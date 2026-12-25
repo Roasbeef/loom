@@ -58,6 +58,7 @@
 //// a `refs/replace` entry in a clone changes nothing the host sees.
 
 import client/internal/ffi_os
+import client/remote/protocol
 import client/worktree_git
 import client/worktrees.{type Closed, type Worktrees}
 import gleam/int
@@ -1450,14 +1451,22 @@ fn confirm_commit(
 
 /// The paths the commit changed against the base, cut at the NUL bytes Git
 /// puts between them and never at a newline or a space.
+///
+/// A list Git's output did not carry whole is an error. The protected-path rule
+/// and the comparison both decide from what the list lacks, so a commit that
+/// touches enough files to have its list cut, or names one in bytes that are
+/// not UTF-8, must not read as one that left a protected path alone.
 fn changed_paths(
   trees: Worktrees,
   layout: Layout,
   base: String,
   commit: String,
 ) -> Result(List(String), String) {
-  use names <- result.map(
-    query(trees, host_path(layout), [
+  use output <- result.try(worktrees.git_output(
+    trees,
+    host_path(layout),
+    [],
+    [
       "diff",
       "--name-only",
       "-z",
@@ -1465,9 +1474,27 @@ fn changed_paths(
       "--no-ext-diff",
       base <> "..." <> commit,
       "--",
-    ]),
-  )
-  string.split(names, "\u{0}") |> list.filter(fn(path) { path != "" })
+    ],
+    worktree_git.query_within_ms,
+  ))
+
+  // Only a list that arrived whole can say that a path is absent from it.
+  case output.code, output.extent {
+    0, worktree_git.Whole ->
+      string.split(output.stdout, "\u{0}")
+      |> list.filter(fn(path) { path != "" })
+      |> Ok
+    0, worktree_git.Partial ->
+      Error(
+        "the commit changes too many files to list, or one whose name is not"
+        <> " UTF-8",
+      )
+    _, _ ->
+      Error(worktree_git.printable(
+        "git diff failed: " <> output.stderr,
+        protocol.max_worktree_reason,
+      ))
+  }
 }
 
 /// Finds which of the tickets' commits change the same files, and whether each

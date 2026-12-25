@@ -591,6 +591,27 @@ fn read(path: String) -> String {
   text
 }
 
+// A worker chooses its file names, and Git's output is cut at a megabyte. The
+// protected-path rule reads this list, so a list with its end missing must
+// stop the commit and not pass for one that changed nothing protected.
+pub fn a_commit_with_too_many_names_to_list_is_declined_test() {
+  let rig = worktree_rig.rig("intake-names")
+  let layout = project_rig.started(rig)
+  let clone = project_rig.cloned(rig, layout, "t-a-1")
+  let deep = string.join(list.repeat(string.repeat("d", 200), 3), "/")
+  let files =
+    int.range(from: 0, to: 1800, with: [], run: fn(acc, n) {
+      [#(deep <> "/" <> int.to_string(n), ""), ..acc]
+    })
+  let commit = project_rig.commit(clone, [#("zz/protected", "x\n"), ..files])
+
+  let assert Ok(project_repo.Declined(commit: declined, why:)) =
+    project_repo.intake(rig.trees, layout, "t-a", "t-a-1")
+    as "the host declines the commit"
+  assert declined == commit
+  assert string.contains(why, "too many files to list")
+}
+
 // --- comparing tickets ----------------------------------------------------------------
 
 /// Commits the files as a ticket's first assignment and takes the commit into
