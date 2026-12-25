@@ -43,3 +43,34 @@ than 2 fewer trials right than `now`, and it ships only if its mean score beats
   not above `now`.
 - `voicefound` gets 4 fewer right on Kimi (106 against 110), and its score there is
   not above `now`.
+
+## The confirming run
+
+Forty more new messages (`decisions/harder-confirm.json`), DeepSeek only, 3 trials,
+240 trials with no failures, $0.59. The cells are in `confirm-cells.jsonl`.
+
+| Model | Prompt | Right | Writing | Score | $ per message |
+| --- | --- | --- | --- | --- | --- |
+| baseten-deepseek-v41-flash-1214 | now | 114/120 | 53.7% of 54 | 84.6% | 0.00106 |
+| baseten-deepseek-v41-flash-1214 | voicefound | 116/120 | 81.5% of 54 | 92.5% | 0.00117 |
+
+Per message, scores averaged over the trials: `voicefound` is better on 19, worse
+on 1 and the same on 20. The mean change is +0.079, and the two-sided sign test
+gives p = 0.00004.
+
+The rule was fixed before the run: no more than 2 fewer trials right than `now`, a
+higher mean score, and a sign test that favours it at p < 0.05. `voicefound`
+passes all three.
+
+It is not better on every statement. Replies that fail each one, of 54:
+
+| Statement | now | voicefound |
+| --- | --- | --- |
+| The answer or question comes first | 20 | 3 |
+| Plain sentences, no ids or internal words | 51 | 5 |
+| Contradicts no fact and guesses at nothing | 8 | 18 |
+| Clear whether the reader has to act | 6 | 3 |
+| No longer than it has to be | 40 | 21 |
+
+The judge is the same model as the router, and the search optimised for these same
+five statements.
