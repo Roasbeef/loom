@@ -5043,10 +5043,11 @@ fn offer_to_router(
           // A candidate offered again must reach the router again, and a
           // receipt keyed on the trigger alone would admit nothing the second
           // time, leaving the router asleep for a whole turn deadline. The
-          // receipt names the offer as well, and a repeat of the same offer,
-          // after a crash, still admits nothing.
-          let offers = state.offer_count(host.engine, model.TriggerId(trigger))
-          let receipt = trigger <> "~" <> int.to_string(offers)
+          // receipt names the offer as well, by its row's key, which is the
+          // number of the ledger line that made the offer. The engine's count
+          // of offers would not do, since a person's requeue starts it again.
+          // A repeat of the same row, after a crash, still admits nothing.
+          let receipt = trigger <> "~" <> row.key
           admit_as(
             host,
             router,
