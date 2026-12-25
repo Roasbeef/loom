@@ -192,7 +192,7 @@ pub fn opening(page: Page) -> parts.Opening {
 }
 
 /// The left pane: the heading and its way back, the router's line, the request
-/// box and the tickets.
+/// box, the tickets that change the same files and the tickets.
 fn list_pane(offer: Offer(message)) -> Element(message) {
   html.div(
     [attribute.class("inbox-list"), attribute.class("project-list")],
@@ -219,6 +219,7 @@ fn list_pane(offer: Offer(message)) -> Element(message) {
         router_line(offer),
       ],
       composer(offer),
+      overlaps(offer),
       tickets(offer),
     ]),
   )
@@ -491,6 +492,69 @@ fn noted(note: project_page.Note) -> Element(message) {
         html.text(words),
       ])
   }
+}
+
+/// The open tickets that change the same files, above the tickets, because two
+/// that conflict are best settled before either is merged. A board with nothing
+/// to report draws nothing.
+fn overlaps(offer: Offer(message)) -> List(Element(message)) {
+  let found =
+    option.map(offer.loaded.board, fn(held) { held.overlaps })
+    |> option.unwrap(board.Overlaps([], 0, 0))
+  let rows =
+    list.append(
+      list.map(found.pairs, overlap_row(offer, _)),
+      list.map(board.overlap_gaps(found), fn(each) {
+        html.p([attribute.class("inbox-empty")], [html.text(each)])
+      }),
+    )
+
+  // The heading counts the pairs found, which may exceed the ones listed.
+  case rows {
+    [] -> []
+    [_, ..] -> [
+      parts.group(
+        parts.band("SAME FILES", Some(found.total), "", parts.Plain),
+        rows,
+      ),
+    ]
+  }
+}
+
+/// One pair: a button for each ticket, and what the two do to each other. File
+/// names are a worker's words, so they are text and never an address. A ticket
+/// past the board's first page can't be opened from here, so it is only named.
+fn overlap_row(offer: Offer(message), pair: board.Overlap) -> Element(message) {
+  let listed =
+    option.map(offer.loaded.board, fn(held) { held.tickets })
+    |> option.unwrap([])
+  let link = fn(party: board.Party) {
+    let words = html.text(board.party_words(party))
+
+    // The page honours a press only for a ticket the board holds.
+    case list.any(listed, fn(each) { each.id == party.id }) {
+      True ->
+        html.button(
+          [
+            attribute.type_("button"),
+            attribute.class("inbox-btn"),
+            event.on_click(offer.choose(project_page.Ticket(party.id))),
+          ],
+          [words],
+        )
+      False -> html.span([], [words])
+    }
+  }
+
+  html.div([attribute.class("project-block")], [
+    html.div([attribute.class("inbox-acts")], [
+      link(pair.left),
+      link(pair.right),
+    ]),
+    html.p([attribute.class("inbox-meta")], [
+      html.text(board.overlap_words(pair)),
+    ]),
+  ])
 }
 
 /// The tickets by stage, most urgent first, each as a row that chooses the
