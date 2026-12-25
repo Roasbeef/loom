@@ -7,6 +7,18 @@ on November 29 against `8434e7522`. The session hot-path section was re-baseline
 against source `3e28c16f4`. Other sections retain their upstream baselines;
 this scoped update does not revalidate their hosted CI or live status.
 
+## Projects in the terminal (2026-12-25)
+
+The terminal now has the rest of a project (protocol-change/138 and 139). On the
+`/project` board, `i` opens the project's page, with its texts, its sessions and
+archiving, and `t` opens its conversation with the router. `loom project show`,
+`edit`, `add-session`, `remove-session`, `archive` and `conversation` do the same
+from a shell. The routing note of the follow-up to 139 appears by itself once the
+daemon sends the field. Two things are left. A post the router could not decide
+says so but can't be asked about again from the terminal, and the web page has its
+own decoders for the same two replies instead of the shared ones in
+`session_view`.
+
 ## Concurrent Code Mode searches
 
 The [fixed replay](review/codemode-concurrent-replay.md) runs three real

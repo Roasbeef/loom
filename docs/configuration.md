@@ -691,6 +691,11 @@ A person sets a project up without opening `loom.toml`:
 ```sh
 loom project init                    # proposes setup and check from the repository, asks you to confirm
 loom project init --check "make unit" --setup "go mod download"
+loom project show                    # its name, description, instructions and sessions
+loom project edit --instructions-file GUIDE.md --description "the harness"
+loom project add-session <id>        # moves a session here; remove-session takes one out
+loom project conversation            # what you posted and what the router answered
+loom project archive                 # puts it away
 loom project restore                 # brings back this directory's archived project
 loom project settings                # each key, its value, and where the value came from
 loom project set check "make check"  # takes effect with no restart
