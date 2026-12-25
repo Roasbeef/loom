@@ -192,7 +192,21 @@ pub type Output {
     stdout: String,
     /// Standard error as text, with invalid UTF-8 replaced.
     stderr: String,
+    /// Whether `stdout` is all of what Git printed, as Git printed it.
+    extent: Extent,
   )
+}
+
+/// Whether a call's standard output can be read as the whole answer. A caller
+/// that decides from what a list does *not* hold must ask for `Whole`: a name
+/// lost off the end of a list looks the same as a name that was never in it.
+pub type Extent {
+  /// Every byte arrived and the text is exactly those bytes.
+  Whole
+
+  /// The helper cut the output at its cap, or it held bytes that are not UTF-8
+  /// and were replaced.
+  Partial
 }
 
 /// How long a call may take unless the caller says otherwise: ten minutes,
@@ -935,8 +949,16 @@ fn skipped_words(enforcement: List(String)) -> String {
 // A cleared call's account. A cancellation or timeout is not an exit, so it is
 // an error; everything else carries the exit code the caller will judge.
 
-/// Establishes settled for the caller, keeping its validation and result policy at this boundary.
-fn settled(collected: tool.Collected) -> Result(Output, String) {
+/// Reads a finished call's report. It is public so that a test can hand it the
+/// output of a Git that printed too much or printed bytes that are not text.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // worktree_git.settled(collected)
+/// // -> Ok(Output(code: 0, stdout: "", stderr: "", extent: Whole))
+/// ```
+pub fn settled(collected: tool.Collected) -> Result(Output, String) {
   case collected.outcome {
     broker.CallFailed(failure) -> Error(failure_words(failure))
     broker.CallExited(report) ->
@@ -947,8 +969,21 @@ fn settled(collected: tool.Collected) -> Result(Output, String) {
             code: report.code,
             stdout: text_of(collected.stdout),
             stderr: text_of(collected.stderr),
+            extent: extent_of(report, collected),
           ))
       }
+  }
+}
+
+/// Whether the output arrived whole. The helper reports a cut in its exit
+/// report and the collector reports one of its own.
+fn extent_of(report: exec.ExecResult, collected: tool.Collected) -> Extent {
+  let cut = report.stdout_truncated || collected.stdout_truncated
+
+  // Text that isn't UTF-8 is replaced by `text_of`, so it is lost as well.
+  case cut, bit_array.is_utf8(collected.stdout) {
+    False, True -> Whole
+    True, _ | False, False -> Partial
   }
 }
 

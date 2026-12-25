@@ -371,6 +371,90 @@ pub fn the_would_have_done_list_decodes_totally_and_cuts_its_text_test() {
   assert without.would == []
 }
 
+fn overlapping(fields: List(#(String, json.JsonValue))) -> board.Overlaps {
+  let assert Ok(decoded) =
+    board.decode_board(
+      json.Object([
+        #("project", json.String("p1")),
+        #("revision", json.Int(1)),
+        ..fields
+      ]),
+    )
+    as "a board with an overlap report decodes"
+  decoded.overlaps
+}
+
+pub fn overlapping_tickets_decode_totally_test() {
+  let party = fn(id, title) {
+    json.Object([#("id", json.String(id)), #("title", title)])
+  }
+  let pair = fn(tickets, merge) {
+    json.Object([
+      #("tickets", json.Array(tickets)),
+      #("files", json.Array([json.String("src/a\u{1b}[31m"), json.Int(3)])),
+      #("file_count", json.Int(4)),
+      #("merge", json.String(merge)),
+    ])
+  }
+  let one = party("t-1", json.String("One"))
+  let two = party("t-2", json.Null)
+  let found =
+    overlapping([
+      #(
+        "overlaps",
+        json.Object([
+          #(
+            "pairs",
+            json.Array([
+              pair([one, two], "conflict"),
+              pair([one, two], "a later word"),
+              pair([one], "clean"),
+              pair([one, party("no such/id", json.Null)], "clean"),
+              json.Null,
+            ]),
+          ),
+          #("total", json.Int(7)),
+          #("unread", json.Int(1)),
+        ]),
+      ),
+    ])
+
+  let assert [first, second] = found.pairs as "only whole pairs are kept"
+  assert first.left == board.Party("t-1", Some("One"))
+  assert board.party_words(first.right) == "t-2"
+  assert first.merge == board.Conflicts
+  assert second.merge == board.MergeUnknown
+  assert !string.contains(board.overlap_words(first), "\u{1b}")
+  assert string.ends_with(board.overlap_words(first), " and 3 more files.")
+  assert board.overlap_gaps(found)
+    == [
+      "Showing 2 of 7 pairs.",
+      "1 ticket could not be compared with the others.",
+    ]
+
+  // A daemon that predates the read, and a later page, report nothing.
+  assert overlapping([]) == board.Overlaps([], 0, 0)
+  assert overlapping([#("overlaps", json.Null)]) == board.Overlaps([], 0, 0)
+}
+
+pub fn an_overlap_says_whether_the_two_merge_test() {
+  let pair = fn(files, count, merge) {
+    board.overlap_words(board.Overlap(
+      left: board.Party("t-1", None),
+      right: board.Party("t-2", None),
+      files:,
+      file_count: count,
+      merge:,
+    ))
+  }
+
+  assert pair(["a"], 1, board.Conflicts)
+    == "Conflict when merged. Both change a."
+  assert pair(["a", "b"], 3, board.MergesCleanly)
+    == "Merge cleanly. Both change a, b and 1 more file."
+  assert pair(["a"], 1, board.MergeUnknown) == "Both change a."
+}
+
 pub fn the_rule_list_carries_each_rules_mode_and_verdict_test() {
   let rule = fn(name, mode, verdict) {
     json.Object([

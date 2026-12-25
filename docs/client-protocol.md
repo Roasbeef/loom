@@ -2016,6 +2016,14 @@ counts triggers that overload shed, which a person can queue again with `project
 predates the field ignores it, and one that finds it absent treats the router's state as unknown. The
 `decisions` above are what the web view's project page lists.
 
+Page zero carries `overlaps` too (protocol-change/140), the open tickets that change the same files:
+`{pairs, total, unread}`, where each of at most ten `pairs` is `{tickets:[{id, title}, {id, title}],
+files, file_count, merge}`. `merge` is `clean`, `conflict` or `unknown`, and pairs that conflict come
+first. `files` names at most three of the `file_count` paths both change, each at most 80 characters and
+external text. `unread` counts the tickets whose commit could not be compared. The daemon compares beside
+its ledger, so `overlaps` changes with no change of `revision`, and a client takes it from every read. It
+is `null` on later pages and absent from a daemon that predates it.
+
 `projects.conversation` is what the owner and the project's router said to each other, with what
 became of the tickets between.
 
