@@ -206,10 +206,10 @@ fn lookup_of(
   }
 }
 
-/// The router's pack rendered for a session that holds one tool. The router's
-/// own prompt names its three tools and the operator's instruction files, and
-/// this one names `route` alone and carries no instruction files, so the model
-/// is never told of a tool the scratch session lacks.
+/// The router's pack rendered for a session that holds one tool. The list of
+/// tools names `route` alone. The pack's own text is the router's, so it still
+/// says to read with `project_read` and to ask with `reply`, which this session
+/// refuses as unknown tools (protocol-change/106).
 fn rendered_pack(settings: serve.Settings) -> Result(String, String) {
   let registry = tool.registry(project_tools.judge_tools(unused_route))
   system_prompt.render_pack(

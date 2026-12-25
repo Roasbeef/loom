@@ -607,7 +607,9 @@ pub fn a_project_is_described_joined_archived_and_restored_test() {
 
   // The router edits nothing, so the repository's file, which the member above
   // was given, is not in its prompt.
-  assert !string.contains(until_prompted(seen), "FILEWORD")
+  let system = until_prompted(seen)
+  assert string.contains(system, "You are the router of one project")
+  assert !string.contains(system, "FILEWORD")
   let page = command(daemon, "projects.conversation", [id])
   assert field(page, "project") == json.String(project)
   assert field(page, "next") == json.Null
@@ -1869,7 +1871,7 @@ a decision. Use `reply` to answer a sender in at most a hundred words."
   // The router really did run on the older words.
   let system = until_prompted(seen)
   assert string.contains(system, "at most a hundred words")
-  assert !string.contains(system, "the answer settles it")
+  assert !string.contains(system, "Settle each candidate once")
   stop(daemon)
 }
 

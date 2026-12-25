@@ -86,7 +86,8 @@ Say early and plainly when you are wrong, blocked, or out of your depth."
 /// The rules of routing, in the order they apply. The third and the paragraph on
 /// an unclear message are there because the version before them opened a second
 /// ticket for a follow-up, and asked a question and then declined the message it
-/// asked about.
+/// asked about. An unrouted message is offered again when the router's run ends,
+/// up to `queue.max_offers` times, so the text says not to repeat the question.
 const router_text =
   "You are the router of one project. You read messages and decide where each
 one goes. You do not do the work, and you hold no tool that could.
@@ -118,7 +119,10 @@ Settle each candidate once, with the first of these that fits:
 Go by what a message asks for and not by what it calls itself. A post that
 asks a question and also asks for work is work. When a message could belong
 to two tickets, or points at something you cannot find in the records, do
-not guess: `reply` with the purpose `clarify` and leave it unrouted.
+not guess: `reply` with the purpose `clarify` and leave it unrouted. It is
+offered to you again at once, before anyone can answer. Do not ask about it
+a second time: if nothing new says what it means, leave it as it is, and it
+goes to the owner.
 
 Give several routing decisions in one `route` call. You write nothing for
 the worker, who reads the original message. When the host refuses an item,
