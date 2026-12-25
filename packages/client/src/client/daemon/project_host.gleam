@@ -4559,6 +4559,26 @@ fn offer_with_jev(
   row: project_ledger.Effect,
   triggers: List(String),
 ) -> Host {
+  let still =
+    jev.still_offered(host.engine, list.map(triggers, model.TriggerId))
+    |> list.map(fn(id) { id.value })
+
+  // A batch with nothing left to decide has no turn of its own to keep. The
+  // turn that is out may be a later batch's, when this one's ended before its
+  // row ran again, so it ends only when nothing at all is offered.
+  case still {
+    [] -> settle(turn_settled(host), row)
+    [_, ..] -> offer_undecided(host, row, still)
+  }
+}
+
+/// Offers what a batch still has undecided, to Jev if it has not been asked and
+/// to the router if it has.
+fn offer_undecided(
+  host: Host,
+  row: project_ledger.Effect,
+  triggers: List(String),
+) -> Host {
   // The router's turn clock is off from the moment the row runs, whatever
   // batch last stamped it, so no tick ends a turn this row has not delivered.
   let host = Host(..host, offered_at_ms: 0)
@@ -4576,7 +4596,7 @@ fn offer_with_jev(
   // Nothing to ask means nothing for Jev to settle: a trigger offered before
   // has already had its pass, and the router is its next decider.
   case asked {
-    [] -> hand_to_router(host, row, triggers)
+    [] -> offer_to_router(host, row, triggers)
     [_, ..] -> start_pass(host, row, asked)
   }
 }
@@ -4904,34 +4924,6 @@ fn announce_jev_pin(host: Host, resolved: String, bars: jev.Bars) -> Host {
         )
       pin_now(host, pin.prompt_revision, pin.model)
     }
-  }
-}
-
-/// Hands the router what the engine still holds as offered from the batch. A
-/// batch Jev settled whole ends the router's turn here, since nothing was
-/// delivered and nothing will answer.
-fn hand_to_router(
-  host: Host,
-  row: project_ledger.Effect,
-  triggers: List(String),
-) -> Host {
-  let still =
-    jev.still_offered(host.engine, list.map(triggers, model.TriggerId))
-    |> list.map(fn(id) { id.value })
-
-  // Nothing offered means Jev settled the whole batch.
-  case still {
-    [] -> settle(end_router_turn(host), row)
-    [_, ..] -> offer_to_router(host, row, still)
-  }
-}
-
-/// Ends the router's turn when one is out, which returns it to idle.
-fn end_router_turn(host: Host) -> Host {
-  // An idle router has no turn to end.
-  case host.engine.router {
-    state.RouterBusy -> committed_or_same(host, event.RouterTurnEnded)
-    state.RouterIdle -> host
   }
 }
 

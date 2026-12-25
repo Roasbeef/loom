@@ -8,7 +8,8 @@ import conformance/simulation/project/project_runner
 import conformance/simulation/project/project_script.{
   type Script, type Step, Act, Alice, Bob, Closes, Comments, DiesWithin,
   FollowUp, Hosted, Local, LosesNote, Message, Noise, Offside, Passes, Posts,
-  Restart, Retries, Routes, Script, Stranger, Weather, Work,
+  Question, Restart, Retries, Routes, RoutesAhead, Script, Stranger, Weather,
+  Work,
 }
 import gleam/list
 import gleam/option.{None, Some}
@@ -22,6 +23,7 @@ fn pinned() -> List(#(String, String, Script)) {
   [
     #("two-senders", "fallback/unseen_tickets", two_senders()),
     #("follow-up", "fallback/low_probability", follow_up_outside_the_note()),
+    #("batch-decided-ahead", "router/decides-during-a-pass", decided_ahead()),
     #("late-answer", "note/lost-during-a-pass", late_answer()),
     #("own-ticket", "decision/attach-inferred", own_ticket()),
     #("two-answers", "pass/answered-twice", two_answers()),
@@ -69,6 +71,24 @@ fn follow_up_outside_the_note() -> Script {
 
 pub fn a_follow_up_the_note_seems_to_exclude_is_not_declined_test() {
   holds("follow-up")
+}
+
+/// The router reads the candidates and decides them while a pass asks about
+/// them, so their row outlives their turn.
+fn decided_ahead() -> Script {
+  script([
+    comments([
+      Message(1, Some(Stranger), Question, 423),
+      Message(2, Some(Alice), FollowUp(1), 731),
+    ]),
+    Act(RoutesAhead),
+    Act(Posts(Message(3, None, Work, 814))),
+    Weather(Passes(90_000)),
+  ])
+}
+
+pub fn a_batch_decided_during_its_pass_does_not_end_the_next_turn_test() {
+  holds("batch-decided-ahead")
 }
 
 /// The router decides a trigger that a pass is still asking about, and the
