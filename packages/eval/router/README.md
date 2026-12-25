@@ -7,18 +7,26 @@ real tools over a real project actor, and compares what the router did.
 
 | Pack | What it is |
 | --- | --- |
-| `shipped` | `loom-router-22`: the routing decisions as ordered rules, without the sections about files, code mode, the sandbox and compaction. |
-| `before.pack` | `loom-router-21`, which `shipped` replaced: the coding agent's default pack with its `delegation` section replaced. |
-| `voice.pack` | `shipped` with a `conduct` section about how to write to people. A search starts from it. |
+| `shipped` | `loom-router-23`: the routing rules of `terse.pack`, with the `conduct` section a search found. |
+| `terse.pack` | `loom-router-22`, which `shipped` replaced: the routing decisions as ordered rules, without the sections about files, code mode, the sandbox and compaction. |
+| `before.pack` | `loom-router-21`, which `terse.pack` replaced: the coding agent's default pack with its `delegation` section replaced. |
+| `voice.pack` | `terse.pack` with a hand-written `conduct` section about how to write to people. A search starts from it. |
 | `short.pack` | The routing text of `before.pack` without those sections. |
 
-The runs that chose `shipped` are in `docs/review/router-prompts-2026-12-24.md`, and
+The runs that chose the routing rules are in `docs/review/router-prompts-2026-12-24.md`, and
 `docs/review/router-prompts-held-out-2026-12-24.md` for the held-out set. There
 `today` is `before.pack` with the instruction files, `no-files` is `before.pack`,
-`short` is `short.pack` and `rules` is a draft of `shipped`, without the sentences about
+`short` is `short.pack` and `rules` is a draft of `terse.pack`, without the sentences about
 not asking twice. `docs/review/router-prompts-once-2026-12-25.md` and
-`docs/review/router-prompts-once-held-out-2026-12-25.md` have the runs of the text that
-ships, as `once`.
+`docs/review/router-prompts-once-held-out-2026-12-25.md` have the runs of
+`terse.pack`, as `once`.
+
+`docs/review/router-search-2026-12-25/` has the search and the runs that chose the
+`conduct` section. There `now` is `terse.pack`, `voice` is `voice.pack`, `found` is that
+directory's `found.pack` and `voicefound` is `shipped`. On DeepSeek `shipped` wrote
+better in two sets of new messages and routed no worse. On Kimi it got 106 of 120 right
+against 110. It also gets a small fact about the board wrong more often than
+`terse.pack`, which is the first thing to work on next.
 
 To try another wording, copy a pack, change it and name the file. Give changed text a
 new prompt name and another set a new `--out`: a run is resumed by those names, and
@@ -32,7 +40,7 @@ From `packages/eval`, with keys read as a session reads them, from `[secrets]` o
 ```
 gleam run -m eval/router_cli -- run --config ~/.loom/loom.toml \
   --model <catalogue name> \
-  --prompt before=router/before.pack --prompt now=shipped \
+  --prompt before=router/terse.pack --prompt now=shipped \
   --max-dollars 5 --out <directory>
 ```
 
@@ -67,6 +75,10 @@ gleam run -m eval/router_search_cli -- compare --config ~/.loom/loom.toml \
 ```
 
 The rewriter reads the trials on the `--tune` sets only. `harder-validate.json` decides
-which rewrites are kept, and `harder-test.json` is for the comparison at the end. The
-three harder sets are three projects with no message in common. One person wrote them
+which rewrites are kept, and `harder-test.json` is for the comparison at the end. `harder-last.json`
+and `harder-confirm.json` were each used once more, to choose the text that ships, so
+the next search needs new sets for its end. When the search ends without a comparison on
+new trials, `best.pack` is the candidate with the highest mean on the deciding set, and
+only `compare` can say that it is better. The five harder sets are five projects with no
+message in common. One person wrote them
 all, so they agree with each other more than real messages would.
