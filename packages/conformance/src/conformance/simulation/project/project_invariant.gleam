@@ -94,11 +94,14 @@ fn destination(asked: Asked) -> List(Violation) {
       request.url,
       "http://127.0.0.1:" <> int.to_string(project_world.port) <> "/",
     )
+
+  // Each service has one right destination, and a daemon with no key has none.
   let right = case asked.service {
     Hosted -> hosted && has_key
     Local -> local && !has_key
     Keyless -> False
   }
+
   broken(
     !right,
     "request/its-own-service",
@@ -196,10 +199,13 @@ fn judged(
   judgement: model.Judgement,
 ) -> List(Violation) {
   let asked = list.find(context.pass, fn(each) { each.trigger == trigger })
+
+  // The pin has a word for a service and none for a missing key.
   let service = case context.service {
     Local -> model.Local
     Hosted | Keyless -> model.Hosted
   }
+
   let #(prompt_revision, router_model) = project_world.router_pin
   let pin =
     jev.pin_of(
@@ -210,6 +216,9 @@ fn judged(
       jev.default_bars(),
       service,
     )
+
+  // A question is the owner's when no writer is named. Its bar is the rule's
+  // own.
   let question = case asked {
     Ok(each) ->
       each.message.writer == None
@@ -217,6 +226,7 @@ fn judged(
       >= 3000
     Error(Nil) -> False
   }
+
   list.flatten([
     broken(
       !list.contains(
@@ -255,13 +265,16 @@ fn judged(
 
 /// A stopped ticket takes nothing.
 fn joined(entry: Entry, routing: model.Routing) -> List(Violation) {
+  // New work joins nothing.
   case routing.kind {
     model.Accept(_) -> []
     model.Attach(ticket) | model.Resume(ticket) -> {
+      // A ticket the engine does not know cannot take a message either.
       let stopped = case state.ticket(entry.before, ticket) {
         Ok(found) -> found.authority != state.Granted
         Error(_) -> True
       }
+
       broken(
         stopped,
         "ticket/a-stopped-one-takes-nothing",
@@ -274,6 +287,8 @@ fn joined(entry: Entry, routing: model.Routing) -> List(Violation) {
 /// Inferred work acts only when its request showed every open inferred ticket.
 fn unseen(entry: Entry, context: Context, trigger: String) -> List(Violation) {
   let asked = list.find(context.pass, fn(each) { each.trigger == trigger })
+
+  // An explicit decision may be made beside any ticket.
   case strength_of(entry.before, trigger), asked {
     Some(model.Inferred), Ok(asked) ->
       state.tickets_oldest_first(entry.before)
@@ -283,10 +298,12 @@ fn unseen(entry: Entry, context: Context, trigger: String) -> List(Violation) {
         && ticket.mandate.strength == model.Inferred
       })
       |> list.flat_map(fn(ticket) {
+        // A ticket whose message is unknown cannot have been shown.
         let shown = case dict.get(context.messages, ticket.origin.value) {
           Ok(message) -> holds(asked, message.number)
           Error(Nil) -> False
         }
+
         broken(
           !shown,
           "inferred/saw-every-open-ticket",
@@ -304,14 +321,19 @@ fn declined(
   trigger: String,
   judgement: model.Judgement,
 ) -> List(Violation) {
+  // A decline that asked about work and heard no rests on that, and any other
+  // on the note.
   let by_note = case judgement.asks_for_work {
     Some(asks) -> asks > 3000
     None -> True
   }
+
+  // Nothing was listed when the question was not asked.
   let may_follow = case judgement.continues {
     Some(continues) -> continues > 3000
     None -> False
   }
+
   list.append(
     broken(
       strength_of(entry.before, trigger) != Some(model.Inferred),
@@ -377,6 +399,7 @@ pub fn at_rest(current: State, delivered: List(Delivery)) -> List(Violation) {
       | state.Decided(state.Shed)
       | state.Decided(state.Held(_)) -> False
     }
+
     let owners = model.from_owner(stored.trigger)
     list.flatten([
       broken(

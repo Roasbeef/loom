@@ -233,6 +233,7 @@ fn draw_acts(
   written: List(Message),
   so_far: List(Act),
 ) -> #(List(Act), Rng) {
+  // The acts are drawn newest first.
   case left {
     0 -> #(list.reverse(so_far), rng)
     _ -> {
@@ -259,6 +260,7 @@ fn draw_acts(
   }
 }
 
+/// Draws the details of an act, and adds the messages it writes to `written`.
 fn draw_act(
   rng: Rng,
   kind: Kind,
@@ -295,12 +297,14 @@ fn draw_act(
   }
 }
 
+/// Draws a batch of comments and whether each addresses the agent.
 fn draw_comments(
   rng: Rng,
   left: Int,
   written: List(Message),
   so_far: List(#(Message, Bool)),
 ) -> #(List(#(Message, Bool)), List(Message), Rng) {
+  // Each comment may follow the one before it.
   case left {
     0 -> #(list.reverse(so_far), written, rng)
     _ -> {
@@ -320,6 +324,7 @@ fn draw_comments(
   }
 }
 
+/// Draws a message by this writer. A follow-up needs an earlier message.
 fn draw_message(
   rng: Rng,
   writer: Option(Writer),
@@ -331,10 +336,13 @@ fn draw_message(
   // A follow-up is usually to the writer's own message.
   let own = list.filter(written, fn(each) { each.writer == writer })
   let #(stays, rng) = random.chance(rng, 80)
+
+  // A writer with no message yet follows somebody else's.
   let earlier = case stays, own {
     True, [_, ..] -> own
     _, _ -> written
   }
+
   let #(of, rng) =
     random.pick(rng, list.map(earlier, fn(each) { each.number }), 0)
 
@@ -367,6 +375,7 @@ fn weave(
   rng: Rng,
   so_far: List(Step),
 ) -> List(Step) {
+  // The weather of an act is drawn when its turn comes.
   case acts {
     [] -> list.reverse(so_far)
     [first, ..rest] -> {
@@ -386,14 +395,18 @@ fn weave(
   }
 }
 
+/// Draws a step that comes after an act.
 fn draw_answer_or_weather(rng: Rng, climate: Climate) -> #(Weather, Rng) {
   let #(answers, rng) = random.chance(rng, climate.answers)
+
+  // An answer is not weather, but it comes when it comes.
   case answers {
     True -> draw_answer(rng)
     False -> draw_weather(rng, climate)
   }
 }
 
+/// Draws an answer, which is usually a good one.
 fn draw_answer(rng: Rng) -> #(Weather, Rng) {
   let #(pick, rng) = random.int_between(rng, 0, 3)
   let #(how, rng) =
@@ -422,6 +435,7 @@ type Sky {
   ToFindNote
 }
 
+/// Draws weather other than an answer.
 fn draw_weather(rng: Rng, climate: Climate) -> #(Weather, Rng) {
   let #(sky, rng) =
     random.weighted(
@@ -529,10 +543,12 @@ pub fn describe(script: Script) -> String {
 /// // project_script.text(message, False) == "m7x please look at this"
 /// ```
 pub fn text(message: Message, addressed: Bool) -> String {
+  // Addressing the agent is what makes a comment explicit.
   let call = case addressed {
     True -> " @loom-bot"
     False -> ""
   }
+
   marker(message.number) <> call <> " please look at this"
 }
 

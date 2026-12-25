@@ -59,10 +59,13 @@ pub fn answer(
       decline_reason(message, body),
       agent(message, body),
     ])
+
+  // The client must refuse an answer that leaves a question out.
   let kept = case incomplete {
     True -> list.drop(answered, 1)
     False -> answered
   }
+
   "{\"model\":\""
   <> model
   <> "\",\"answers\":{"
@@ -92,6 +95,7 @@ pub fn asks(body: String, question: String) -> Bool {
 /// // project_service.points(question_of_the_owners, "wants_answer", body) >= 3000
 /// ```
 pub fn points(message: Message, question: String, body: String) -> Int {
+  // The truth about a message follows from its meaning.
   let holds = case question, message.meaning {
     "wants_answer", Question -> True
     "wants_answer", _ -> False
@@ -109,10 +113,13 @@ pub fn points(message: Message, question: String, body: String) -> Int {
     "within_note", FollowUp(_) -> message.mood % 2 == 0
     _, _ -> True
   }
+
   let rng =
     random.from_seed(message.mood * 1000 + string.byte_size(question) * 7)
   let #(unsure, rng) = random.chance(rng, 25)
   use <- bool.lazy_guard(unsure, fn() { random.pick(rng, doubtful, 5000).0 })
+
+  // The rest are as sure as the service gets.
   case holds {
     True -> 9500
     False -> 500
@@ -144,6 +151,7 @@ pub fn tickets(body: String) -> List(#(String, String)) {
     Ok(#(state, _)) -> state
     Error(Nil) -> body
   }
+
   string.split(state, "\"ticket_")
   |> list.drop(1)
   |> list.filter_map(fn(part) {
@@ -154,9 +162,13 @@ pub fn tickets(body: String) -> List(#(String, String)) {
   })
 }
 
+/// The ticket the message continues, when the request asks.
 fn which_ticket(message: Message, body: String) -> List(#(String, String)) {
   use <- bool.guard(!asks(body, "which_ticket"), [])
   let listed = tickets(body)
+
+  // A follow-up names its ticket when that is listed. Any other message has
+  // none to name.
   let named = case message.meaning {
     FollowUp(of:) ->
       list.find(listed, fn(each) {
@@ -164,7 +176,10 @@ fn which_ticket(message: Message, body: String) -> List(#(String, String)) {
       })
     _ -> list.first(listed)
   }
+
   let labels = list.map(listed, fn(each) { each.0 })
+
+  // The answer must be one of the labels, whatever the message is about.
   let selected = case named, labels {
     Ok(found), _ -> found.0
     Error(Nil), [first, ..] -> first
@@ -176,26 +191,35 @@ fn which_ticket(message: Message, body: String) -> List(#(String, String)) {
     0 -> 7900
     _ -> 9400
   }
+
   [#("which_ticket", choice(selected, labels, share))]
 }
 
+/// Why there is nothing to do, when the request asks.
 fn decline_reason(message: Message, body: String) -> List(#(String, String)) {
   use <- bool.guard(!asks(body, "decline_reason"), [])
+
+  // The reason follows from the meaning too.
   let selected = case message.meaning {
     Offside -> "off_topic"
     _ -> "nothing_to_do"
   }
+
   [
     #("decline_reason", choice(selected, ["off_topic", "nothing_to_do"], 9000)),
   ]
 }
 
+/// The agent for the message, when the request asks.
 fn agent(message: Message, body: String) -> List(#(String, String)) {
   use <- bool.guard(!asks(body, "agent"), [])
+
+  // Either agent will do, so the mood picks one.
   let selected = case message.mood % 2 {
     0 -> "agent_1"
     _ -> "agent_2"
   }
+
   [#("agent", choice(selected, ["agent_1", "agent_2"], 8000))]
 }
 
@@ -209,10 +233,13 @@ fn choice(selected: String, labels: List(String), share: Int) -> String {
         _ -> #(label, 0)
       }
     })
+
+  // The shares must add up to one.
   let shares = case others {
     [] -> [#(selected, 10_000)]
     [_, ..] -> [#(selected, share), ..shares]
   }
+
   "{\"type\":\"choice\",\"choice\":\""
   <> selected
   <> "\",\"confidence\":0.9,\"probabilities\":{"

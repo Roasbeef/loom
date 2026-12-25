@@ -4783,6 +4783,7 @@ fn settle_candidate(
   let id = model.TriggerId(candidate.trigger)
   use <- bool.guard(jev.still_offered(host.engine, [id]) == [], host)
 
+  // An answer is decided on, and a failure only leaves the reason.
   case attempt {
     transport.Skipped -> host
     transport.Failed(failure) ->
@@ -6592,6 +6593,7 @@ fn verdict_now(
       project_verdict.JevLane(_) -> routing_note(host)
       project_verdict.ReplayLane | project_verdict.LiveLane(_) -> Ok("")
     })
+
     project_verdict.start(
       host.engine,
       found.0,

@@ -10,11 +10,11 @@
 ////
 //// ## Flow
 ////
-//// `run` → `step` → `settle` → `heal` → `project_invariant.at_rest`
+//// `run` → `guarded` → `settle` → `heal` → `project_invariant.at_rest`
 ////
 //// 1. `run` writes the rule's verdict into a fresh ledger, starts the actor and
 ////    walks the script.
-//// 2. `step` performs one act or one piece of weather. A death that was armed
+//// 2. `guarded` performs one act or one piece of weather. A death that was armed
 ////    kills the actor inside the step, and the runner starts it again.
 //// 3. `settle` brings the actor to rest and judges every ledger line written
 ////    since the last one.
@@ -135,6 +135,9 @@ pub fn run(script: Script, name: String) -> Outcome {
   let _removed = simplifile.delete(directory)
   let assert Ok(Nil) = simplifile.create_directory_all(directory)
     as "the run's directory is made"
+
+  // The runner reads the ledger through a connection of its own, and the rule's
+  // verdict is there before the actor opens it.
   let path = directory <> "/ledger.db"
   let world = project_world.start(begins_at, note_text(0))
   let waiting = process.new_subject()
@@ -168,6 +171,7 @@ pub fn run(script: Script, name: String) -> Outcome {
     )
   }
 
+  // An actor that does not start is a finding, and nothing else can be run.
   let outcome = case started {
     Error(reason) -> Outcome([Violation("run/starts", reason)], set.new(), [])
     Ok(run) -> {
@@ -188,6 +192,7 @@ pub fn run(script: Script, name: String) -> Outcome {
       )
     }
   }
+
   let _closed = project_ledger.close(reader)
   project_world.stop(world)
   let _removed = simplifile.delete(directory)
@@ -207,6 +212,8 @@ pub fn twice(script: Script, name: String) -> List(Violation) {
   let differs =
     list.zip(first.trace, second.trace)
     |> list.find(fn(pair) { pair.0 != pair.1 })
+
+  // The lines are compared first, because the first that differs says the most.
   case differs, list.length(first.trace) == list.length(second.trace) {
     Error(Nil), True -> first.violations
     Error(Nil), False -> [
@@ -238,6 +245,8 @@ pub fn minimize(
 ) -> Script {
   let #(smaller, left) =
     first_failing(project_script.shrink(script), name, check, budget)
+
+  // A smaller script that still fails is tried again until the budget is spent.
   case smaller {
     Some(found) if left > 0 -> minimize(found, name, check, left)
     Some(found) -> found
@@ -245,12 +254,15 @@ pub fn minimize(
   }
 }
 
+/// The first candidate that breaks the same check, and what is left of the
+/// budget.
 fn first_failing(
   candidates: List(Script),
   name: String,
   check: String,
   budget: Int,
 ) -> #(Option(Script), Int) {
+  // The search ends with the candidates or with the budget.
   case candidates, budget {
     [], _ | _, 0 -> #(None, budget)
     [first, ..rest], _ -> {
@@ -258,6 +270,8 @@ fn first_failing(
         list.any(run(first, name <> "-shrink").violations, fn(each) {
           each.check == check
         })
+
+      // The same check must break, or the shrink would drift to another bug.
       case broke {
         True -> #(Some(first), budget - 1)
         False -> first_failing(rest, name, check, budget - 1)
@@ -284,12 +298,15 @@ pub fn check_seed(seed: Int) -> Result(Set(String), String) {
     [], 0 -> twice(script, name)
     found, _ -> found
   }
+
+  // The first violation is reported. Later ones often follow from it.
   case violations {
     [] -> Ok(outcome.reached)
     [first, ..] -> Error(report(seed, script, name, first))
   }
 }
 
+/// The text of a failure, with the smallest script that still fails.
 fn report(seed: Int, script: Script, name: String, broke: Violation) -> String {
   broke.check
   <> " — "
@@ -302,6 +319,7 @@ fn report(seed: Int, script: Script, name: String, broke: Violation) -> String {
 
 // --- starting ----------------------------------------------------------------
 
+/// The engine's state for a new ledger, under the settings the actor has.
 fn fresh_engine() -> State {
   state.start(state.Config(
     project: model.ProjectId(project_world.project),
@@ -354,6 +372,7 @@ fn measure(ledger: Ledger, service: Service, now: Int) -> Nil {
   )
 }
 
+/// Starts the actor over the run's ledger and unlinks it.
 fn come_alive(
   world: World,
   waiting: Subject(Fetching),
@@ -399,6 +418,8 @@ fn guarded(run: Run, step: Step) -> Run {
       let after = settle(perform(run, step))
       project_world.arm(run.world, None)
       let after = Run(..after, armed: None)
+
+      // The step may have ended before the count of reads did.
       case process.is_alive(after.life.pid) {
         True -> after
         False -> restart(killed(run, after), then)
@@ -416,11 +437,15 @@ fn killed(before: Run, after: Run) -> Run {
   let ended = after.ended != None || before.held != after.held
   let written = after.last_seq > before.last_seq
   let last = newest(after)
+
+  // An agent as the last line means that the routing it is for was not written.
   let after = case last {
     Ok(project_records.Engine(event.AgentChosen(..))) ->
       reach(after, "killed/between-agent-and-routing")
     _ -> after
   }
+
+  // A pass that ended with nothing written died before its first commit.
   case ended, written {
     True, True -> reach(after, "killed/between-commits-of-a-pass")
     True, False -> reach(after, "killed/before-a-pass-commits")
@@ -428,6 +453,7 @@ fn killed(before: Run, after: Run) -> Run {
   }
 }
 
+/// The last line of the ledger.
 fn newest(run: Run) -> Result(project_records.Line, Nil) {
   project_ledger.replay(run.reader, run.last_seq - 1, 1)
   |> result.replace_error(Nil)
@@ -437,16 +463,22 @@ fn newest(run: Run) -> Result(project_records.Line, Nil) {
   })
 }
 
+/// Performs a step. What the step before it ended is forgotten.
 fn perform(run: Run, step: Step) -> Run {
   let run = Run(..run, ended: None)
+
+  // The two halves of a script are performed alike from here on.
   case step {
     project_script.Act(act) -> perform_act(run, act)
     project_script.Weather(weather) -> perform_weather(run, weather)
   }
 }
 
+/// Performs what a person, the router or a worker does.
 fn perform_act(run: Run, act: Act) -> Run {
   let handle = run.life.handle
+
+  // Each act goes through the call a person, the router or GitHub would use.
   case act {
     project_script.Posts(message) -> {
       let id = "o" <> int.to_string(message.number)
@@ -522,6 +554,8 @@ fn on_ticket(
 ) -> Run {
   let able = list.filter(state.tickets_oldest_first(run.engine), can)
   let count = list.length(able)
+
+  // A pick counts round the tickets there are.
   case list.drop(able, pick % int.max(1, count)) {
     [] -> run
     [ticket, ..] -> {
@@ -536,6 +570,7 @@ fn note_text(edits: Int) -> String {
   "work on the parser, edition " <> int.to_string(edits)
 }
 
+/// Performs what goes wrong or only takes time.
 fn perform_weather(run: Run, weather: Weather) -> Run {
   case weather {
     project_script.Answers(pick:, how:) -> answer(run, pick, how)
@@ -568,12 +603,15 @@ fn remember(run: Run, trigger: String, message: Message) -> Run {
 /// Adds a comment to what GitHub answers, on an issue of its own.
 fn write(run: Run, message: Message, addressed: Bool) -> Run {
   let id = 1000 + message.number
+
+  // The logins are the ones the project's settings list, except the last.
   let login = case message.writer {
     Some(project_script.Alice) -> "alice"
     Some(project_script.Bob) -> "bob"
     Some(project_script.Robot) -> "dependabot[bot]"
     Some(project_script.Stranger) | None -> "mallory"
   }
+
   let comment =
     json.Object([
       #("id", json.Int(id)),
@@ -627,6 +665,8 @@ fn poll(run: Run) -> Run {
 /// stuck.
 fn awaiting(run: Run, what: String, waited: Int, holds: fn() -> Bool) -> Run {
   use <- bool.guard(!process.is_alive(run.life.pid) || holds(), run)
+
+  // The bound names a run that is stuck.
   case waited > backstop_ms {
     True -> break_check(run, "run/moves-on", "nothing came of " <> what)
     False -> {
@@ -661,10 +701,13 @@ fn route(run: Run, leaving: Int) -> Run {
   })
 }
 
+/// The router's decision about one message, as its tools would carry it.
 fn route_one(run: Run, id: String, message: Message) -> Run {
   let handle = run.life.handle
   let subject = model.TriggerId(id)
   let run = during_pass(run, "router/decides-during-a-pass")
+
+  // The router does with a message what its meaning calls for.
   case message.meaning, message.writer {
     project_script.Question, None -> {
       let _queued =
@@ -696,6 +739,8 @@ fn join(run: Run, id: String, message: Message, of: Int) -> tools.Action {
     })
   let inferred =
     project_invariant.strength_of(run.engine, id) == Some(model.Inferred)
+
+  // The followed message may have opened no ticket.
   case holder {
     Ok(ticket) ->
       case
@@ -714,6 +759,7 @@ fn join(run: Run, id: String, message: Message, of: Int) -> tools.Action {
 /// A new ticket. The title of an inferred one holds the words of every message
 /// so far, as the title of a model that read them all could.
 fn accept(run: Run, id: String, message: Message) -> tools.Action {
+  // An explicit ticket is named by its own message.
   let words = case project_invariant.strength_of(run.engine, id) {
     Some(model.Inferred) ->
       dict.values(run.messages)
@@ -723,6 +769,7 @@ fn accept(run: Run, id: String, message: Message) -> tools.Action {
       |> string.join(" ")
     _ -> project_script.marker(message.number)
   }
+
   tools.Accept(model.title(words), None)
 }
 
@@ -738,16 +785,21 @@ fn act_on(run: Run, trigger: model.TriggerId, action: tools.Action) -> Run {
 /// Answers one of the requests that wait, and waits until the pass that sent it
 /// has asked again or ended.
 fn answer(run: Run, pick: Int, how: Answer) -> Run {
+  // A pick counts round the requests that wait.
   case list.drop(run.held, pick % int.max(1, list.length(run.held))) {
     [] -> run
     [chosen, ..] -> {
       let held = list.filter(run.held, fn(each) { each != chosen })
       let asked = list.find(run.asked, fn(each) { each.pass == chosen.pass })
       let monitor = process.monitor(chosen.pass)
+
+      // A request is kept before it can be held, so one is always found.
       case asked {
         Ok(asked) -> process.send(chosen.answer, reply_to(asked, how))
         Error(Nil) -> Nil
       }
+
+      // The monitor was set before the answer, so an end cannot be missed.
       let heard =
         process.new_selector()
         |> process.select_specific_monitor(monitor, fn(_) { Ended })
@@ -755,6 +807,8 @@ fn answer(run: Run, pick: Int, how: Answer) -> Run {
         |> process.selector_receive(backstop_ms)
       process.demonitor_process(monitor)
       let run = Run(..run, held:) |> reach("answer/" <> string.inspect(how))
+
+      // The pass either asks about its next candidate or has ended.
       case heard {
         Ok(Ended) -> end_pass(run, chosen.pass)
         Ok(AsksAgain(next)) -> hold(run, next)
@@ -775,6 +829,8 @@ fn end_pass(run: Run, pass: Pid) -> Run {
   let repeated = !set.is_disjoint(about, run.answered)
   let run =
     Run(..run, ended: Some(pass), answered: set.union(run.answered, about))
+
+  // The second answer about a batch is the one that must be ignored.
   case repeated {
     True -> reach(run, "pass/answered-twice")
     False -> run
@@ -786,6 +842,7 @@ type Heard {
   AsksAgain(Fetching)
 }
 
+/// What a fetch returns for an answer of this kind.
 fn reply_to(asked: Asked, how: Answer) -> Result(network.Response, String) {
   let says = fn(model: String, incomplete: Bool) {
     Ok(network.Response(
@@ -798,6 +855,8 @@ fn reply_to(asked: Asked, how: Answer) -> Result(network.Response, String) {
       ),
     ))
   }
+
+  // Each fault is what the network or the service would hand the client.
   case how {
     project_script.Truth -> says(project_service.model, False)
     project_script.NewerModel -> says(project_service.newer_model, False)
@@ -820,6 +879,8 @@ fn hold(run: Run, fetching: Fetching) -> Run {
     |> list.find(fn(each) {
       string.contains(own_words(body), project_script.marker(each.1.number))
     })
+
+  // A request that holds no message's words is about nothing the script wrote.
   case about {
     Error(Nil) -> break_check(run, "request/names-its-message", body)
     Ok(#(trigger, message)) -> {
@@ -841,6 +902,8 @@ fn hold(run: Run, fetching: Fetching) -> Run {
           trace: ["asked " <> trigger <> " " <> body, ..run.trace],
         )
         |> reach("service/" <> string.inspect(run.service))
+
+      // Two requests wait only when two passes are out.
       case run.held {
         [_, _, ..] -> reach(run, "pass/two-at-once")
         _ -> run
@@ -871,11 +934,14 @@ fn settle(run: Run) -> Run {
   settle_within(run, 60)
 }
 
+/// Settles in at most this many rounds.
 fn settle_within(run: Run, left: Int) -> Run {
   let answered = project_host.counts(run.life.handle)
   let found = new_pass(run)
   let before = run.last_seq
   let run = ingest(run)
+
+  // A dead actor writes nothing more, so its run is as settled as it gets.
   case process.is_alive(run.life.pid), left, answered, found {
     False, _, _, _ -> run
     True, 0, _, _ ->
@@ -885,10 +951,14 @@ fn settle_within(run: Run, left: Int) -> Run {
     True, _, _, Some(#(key, attempts)) -> {
       let met = set.insert(run.met, #(key, attempts, run.lives))
       let run = Run(..run, met:)
+
+      // The third attempt is the last before the batch goes to the router
+      // unasked.
       let run = case attempts >= 3 {
         True -> reach(run, "pass/given-up")
         False -> run
       }
+
       settle_within(first_request(run, key, attempts), left - 1)
     }
   }
@@ -926,6 +996,8 @@ fn first_request(run: Run, key: String, attempts: Int) -> Run {
   }
 }
 
+/// Waits for a request of this life. One left over from a dead actor is
+/// dropped.
 fn next_request(run: Run, waited: Int) -> Run {
   case process.receive(run.waiting, 5) {
     Ok(fetching) if fetching.life == run.lives -> hold(run, fetching)
@@ -944,18 +1016,24 @@ fn next_request(run: Run, waited: Int) -> Run {
 fn ingest(run: Run) -> Run {
   let assert Ok(lines) = project_ledger.replay(run.reader, run.last_seq, 100)
     as "the ledger is read"
+
+  // A full page may have more behind it.
   case lines {
     [] -> run
     [_, ..] -> ingest(list.fold(lines, run, take_line))
   }
 }
 
+/// Judges one line, notes what it reached, and applies it to the engine's
+/// state.
 fn take_line(run: Run, stored: project_ledger.StoredEvent) -> Run {
   let run =
     Run(..run, last_seq: stored.seq, trace: [
       int.to_string(stored.at_ms) <> " " <> stored.event_json,
       ..run.trace
     ])
+
+  // A line that cannot be read back is a restart that would fail.
   case project_records.decode_line(stored.event_json) {
     Error(reason) -> break_check(run, "ledger/reads-back", reason)
     Ok(line) -> {
@@ -977,6 +1055,8 @@ fn take_line(run: Run, stored: project_ledger.StoredEvent) -> Run {
         Run(..run, violations: list.append(list.reverse(broke), run.violations))
         |> spoke_once(line)
         |> note_line(line)
+
+      // Only the engine's own lines change its state.
       case line {
         project_records.Host(_) -> run
         project_records.Engine(incoming) ->
@@ -994,6 +1074,7 @@ fn take_line(run: Run, stored: project_ledger.StoredEvent) -> Run {
 /// batch may be answered too, and that answer is for nobody. A death forgets
 /// which passes were answered, so a new life may ask again.
 fn spoke_once(run: Run, line: project_records.Line) -> Run {
+  // A decision by the router carries no judgement and is not Jev's.
   let about = case line {
     project_records.Host(project_records.JevFallback(trigger:, ..)) ->
       Some(trigger)
@@ -1003,12 +1084,16 @@ fn spoke_once(run: Run, line: project_records.Line) -> Run {
       Some(trigger.value)
     _ -> None
   }
+
+  // Lines that decide nothing say nothing about an offer.
   case about {
     None -> run
     Some(trigger) -> {
       let offers = state.offer_count(run.engine, model.TriggerId(trigger))
       let key = #(trigger, offers, run.lives)
       let next = Run(..run, spoken: set.insert(run.spoken, key))
+
+      // The key is new the first time.
       case set.contains(run.spoken, key) {
         True -> break_check(next, "trigger/one-answer-per-offer", trigger)
         False -> next
@@ -1019,23 +1104,28 @@ fn spoke_once(run: Run, line: project_records.Line) -> Run {
 
 /// Names the decision a line records.
 fn note_line(run: Run, line: project_records.Line) -> Run {
+  // Only what a sweep must reach is named.
   case line {
     project_records.Host(project_records.JevFallback(why:, ..)) ->
       reach(run, "fallback/" <> why)
     project_records.Engine(event.RoutedIgnore(_, Some(_))) ->
       reach(run, "decision/decline")
     project_records.Engine(event.Routed(routing, Some(_))) -> {
+      // The strength decides which rules applied.
       let strength = case
         project_invariant.strength_of(run.engine, routing.trigger.value)
       {
         Some(model.Inferred) -> "inferred"
         _ -> "explicit"
       }
+
+      // The three ways to take work on are reached separately.
       let kind = case routing.kind {
         model.Accept(_) -> "new-"
         model.Attach(_) -> "attach-"
         model.Resume(_) -> "resume-"
       }
+
       reach(run, "decision/" <> kind <> strength)
     }
     project_records.Engine(event.RouterPinSet(model:, ..)) ->
@@ -1057,6 +1147,8 @@ fn die(run: Run, then: Restart) -> Run {
   let before = shown(run)
   let after = restart(run, then)
   let now = shown(after)
+
+  // The two are compared as text, so a difference can be read.
   case before == now {
     True -> after
     False ->
@@ -1081,13 +1173,17 @@ fn shown(run: Run) -> String {
   }
 }
 
+/// Starts a new life over the ledger that the last one left.
 fn restart(run: Run, then: Restart) -> Run {
   kill(run.life.pid)
   let run = ingest(run)
+
+  // Without a new verdict the rule waits in `observe` under the new pin.
   case then.measured {
     True -> measure(run.reader, then.service, project_world.now(run.world))
     False -> Nil
   }
+
   let lives = run.lives + 1
 
   // The row of a pass that died with its actor is still due when that pass would
@@ -1107,6 +1203,8 @@ fn restart(run: Run, then: Restart) -> Run {
       service: then.service,
       armed: None,
     )
+
+  // A ledger the actor cannot start from is a finding.
   case come_alive(run.world, run.waiting, run.path, then.service, lives) {
     Ok(life) -> settle(Run(..run, life:))
     Error(reason) -> break_check(run, "restart/starts", reason)
@@ -1123,6 +1221,9 @@ fn heal(run: Run, left: Int) -> Run {
     |> list.any(fn(stored) {
       stored.fate == state.Offered || stored.fate == state.Awaiting
     })
+
+  // The budget is far above what any script needs. `at_rest` finds what is
+  // left.
   case run.held, unsettled, left {
     _, _, 0 -> run
     [], False, _ -> run
@@ -1131,6 +1232,9 @@ fn heal(run: Run, left: Int) -> Run {
     [], True, _ -> {
       project_world.set_note(run.world, Ok(note_text(run.notes)))
       let run = settle(route(Run(..run, ended: None), 4))
+
+      // The router's decisions may have led to a new pass, which is answered
+      // first.
       case run.held {
         [_, ..] -> heal(run, left - 1)
         [] ->

@@ -480,6 +480,7 @@ pub fn sender_words(trigger: String, text: String) -> String {
   let headed =
     string.starts_with(trigger, "gh-c-") || string.starts_with(trigger, "gh-r-")
 
+  // A headed text with no blank line is not one this module wrote.
   case headed, string.split_once(text, heading_end) {
     True, Ok(#(_heading, words)) -> words
     True, Error(Nil) | False, _ -> text

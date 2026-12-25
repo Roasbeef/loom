@@ -139,14 +139,18 @@ pub fn start(now: Int, note: String) -> World {
   process.receive_forever(ready)
 }
 
+/// Serves the closures until the run ends.
 fn serve(inbox: World, state: State) -> Nil {
+  // Every request is answered from memory and in order.
   case process.receive_forever(inbox) {
     ReadClock(reply) -> {
+      // The armed count is spent by the actor's reads alone.
       let #(reading, reads_left) = case state.reads_left {
         None -> #(Now(state.now), None)
         Some(left) if left <= 1 -> #(Fatal, None)
         Some(left) -> #(Now(state.now), Some(left - 1))
       }
+
       process.send(reply, reading)
       serve(inbox, State(..state, reads_left:))
     }
@@ -285,6 +289,7 @@ pub fn config(
   )
 }
 
+/// What the actor can reach. Nothing in it leaves this process.
 fn ports(
   world: World,
   waiting: Subject(Fetching),
@@ -334,7 +339,9 @@ fn ports(
   )
 }
 
+/// The actor's read of the clock, where an armed death strikes.
 fn read_clock(world: World) -> Int {
+  // An armed death ends the process that read the clock.
   case process.call(world, answer_ms, ReadClock) {
     Now(ms) -> ms
     Fatal -> {
@@ -346,11 +353,13 @@ fn read_clock(world: World) -> Int {
   }
 }
 
+/// Notes a trigger that a session was sent.
 fn take_delivery(
   world: World,
   session: String,
   command: peer_mail.Command,
 ) -> Result(json.JsonValue, peer_mail.Failure) {
+  // Only a trigger counts as told. The rest is the session's own business.
   case command {
     peer_mail.Trigger(from:, message_id:, ..) -> {
       let delivery =
@@ -359,6 +368,7 @@ fn take_delivery(
     }
     _ -> Nil
   }
+
   Ok(json.Null)
 }
 
@@ -371,6 +381,7 @@ fn client_of(service: Service, fetch: transport.Fetch) -> transport.Client {
   }
 }
 
+/// A fetch that waits until the runner answers it.
 fn held_fetch(waiting: Subject(Fetching), life: Int) -> transport.Fetch {
   fn(request, _limit, _timeout) {
     let answer = process.new_subject()
@@ -392,11 +403,14 @@ fn gh(
     list.find(arguments, string.starts_with(_, "repos/"))
     |> option.from_result
     |> option.unwrap("")
+
+  // Every path that is not named has nothing in it.
   let body = case path {
     "repos/o/r/issues/comments" -> comments
     "repos/o/r" -> "{\"default_branch\":\"main\"}"
     "repos/o/r/commits/main/check-runs" -> "{\"check_runs\":[]}"
     _ -> "[]"
   }
+
   Ok(#(0, "HTTP/2.0 200 OK\r\n\r\n" <> body))
 }
