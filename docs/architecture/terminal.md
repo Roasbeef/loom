@@ -161,7 +161,7 @@ model.
 
 The whole of `tui.update` is
 `runtime.settle(step(runtime.message(event, model), runtime.receive(model)))`
-(`update` at `packages/tui/src/tui.gleam:3968`). Everything inside the
+(`update` at `packages/tui/src/tui.gleam:3979`). Everything inside the
 box below is pure; everything outside it is the host.
 
 ```mermaid
@@ -857,6 +857,17 @@ failed send keeps for the same text, so that one whose reply was lost is not pos
 twice. A text that meets a `conflict` stays in the editor while the record is read
 again, and saving it a second time is the person's decision to replace the other
 change.
+
+A plain `loom` in a repository with no project asks once whether to make one
+(`tui/project_offer`). The question is a line on the ordinary terminal, before
+the alternate screen, and yes runs what `loom project init` runs, including its
+questions about `check` and `setup`. No, which is also what Enter means, is kept
+in `<state-dir>/tui/project-offers.json` as a digest of the repository's path,
+so it is this machine's terminal that remembers it and not the daemon. Nothing
+is asked for `--session`, `project board --watch`, an executor's or a pool's
+workspace, a linked worktree or submodule, the home directory, a repository
+whose project is archived or covers one of its directories, or when the project
+list cannot be read.
 
 `/access` (protocol-change/053, phase 3) is the owner's view of who can reach the
 daemon. It needs the daemon control connection and no attached session.
