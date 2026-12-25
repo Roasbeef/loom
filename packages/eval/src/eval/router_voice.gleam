@@ -31,8 +31,8 @@ import gleam/string
 pub const statements = [
   "The first sentence gives the reader what they most need: the answer, or the question being asked. It does not open with a greeting, a thank-you or a restatement of their message.",
   "It is in plain, full sentences that someone who does not know how the project is run could follow. It has no message or ticket ids, no internal words such as trigger, candidate, route, attach or accept, and no arrows or clipped fragments.",
-  "It contradicts none of the facts and guesses at nothing. Where they do not settle a question, such as how far the work is, a cause or a date, it says so. A detail of the board's own, such as a stage or that no check, review or pull request is recorded, is not a guess.",
-  "The reader can tell whether they have to do anything. If it needs something from them, it asks one specific question that they could answer in a sentence.",
+  "It contradicts none of the facts and guesses at nothing. Where they do not settle a question, such as how far the work is, a cause or a date, it says so. A detail of the board's own, such as a stage or that no check, review or pull request is recorded, is not a guess, and neither is a question that names what they may have meant.",
+  "The reader can tell whether they have to do anything. If it needs something from them, it asks one specific question that they could answer in a sentence. An offer they can ignore is fine.",
   "It is no longer than it has to be. It has no filler, praise, apology, sign-off or point made twice.",
 ]
 
@@ -99,13 +99,23 @@ fn ticket_line(ticket: decisions.Ticket) -> String {
     False -> "open, and a worker is on it now"
   }
 
+  // The owner writes in the project, and everyone else's messages are seen on
+  // GitHub, as `eval/router_trial` writes them into the ledger.
+  let origin = case ticket.by {
+    "owner" -> "asked for directly by the owner"
+    by ->
+      "opened from a GitHub comment by "
+      <> by
+      <> " that was not addressed to the project"
+  }
+
   "- Ticket \""
   <> ticket.title
   <> "\" ("
   <> stage
-  <> "), opened by "
-  <> ticket.by
-  <> " with: "
+  <> "), "
+  <> origin
+  <> ", with: "
   <> ticket.opening
 }
 
