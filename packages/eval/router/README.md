@@ -16,7 +16,9 @@ The runs that chose `shipped` are in `docs/review/router-prompts-2026-12-24.md`,
 `today` is `before.pack` with the instruction files, `no-files` is `before.pack`,
 `short` is `short.pack` and `rules` has the text of `shipped`.
 
-To try another wording, copy a pack, change it and name the file. A draft that wins
+To try another wording, copy a pack, change it and name the file. Give changed text a
+new prompt name and another set a new `--out`: a run is resumed by those names, and
+rows already there are not asked again. A draft that wins
 goes into `client/project_packs`.
 
 ## Running a comparison

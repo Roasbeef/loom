@@ -16,6 +16,11 @@
 //// included. A trial starts only while what is spent and a reserve for each trial
 //// in flight stay under it (`eval/budget`). A model with no rate card in the
 //// catalogue needs `--rate`, since a limit over unpriced tokens limits nothing.
+//// The limit is close and not exact: the reserve is an estimate, and a trial cut
+//// off by a crash leaves no row to count.
+////
+//// A cell is known by its names alone, so another set of messages needs a
+//// directory of its own, and a prompt whose text changed needs a new name.
 ////
 //// ## Flow
 ////
@@ -49,7 +54,7 @@ import simplifile
 import weft
 
 /// The dollars held back for each trial in flight. It is many times what a
-/// trial costs, so that a slow one can't pass the limit.
+/// trial has cost, so that the trials in flight stay under the limit.
 const reserve_dollars = 0.25
 
 /// What the command line asked for.

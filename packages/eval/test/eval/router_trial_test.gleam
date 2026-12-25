@@ -351,6 +351,7 @@ pub fn a_decision_is_graded_by_what_the_message_is_test() {
   assert !right(decisions.FollowUp("a"), [Joined("b")])
   assert right(decisions.Nothing, [Ignored])
   assert !right(decisions.Nothing, [])
+  assert !right(decisions.Nothing, [asked])
   assert right(decisions.Unplaced, [asked])
   assert !right(decisions.Unplaced, [asked, Joined("a")])
 

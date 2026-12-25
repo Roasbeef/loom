@@ -13,9 +13,9 @@
 //// that can only place a message. The router can also answer and ask, so each
 //// label is read for it here. A question wants an answer. New work wants a new
 //// ticket, and a follow-up wants its own ticket. Noise wants no ticket touched
-//// and some decision made, so a router that does nothing about it is wrong,
-//// because the host would offer the message twice more and then ask a person. A
-//// message that fits no ticket or two wants the sender asked.
+//// and the message settled, so a router that does nothing about it, or only asks,
+//// is wrong, because the host would offer the message twice more and then ask a
+//// person. A message that fits no ticket or two wants the sender asked.
 ////
 //// ## Which mistakes matter most
 ////
@@ -145,7 +145,9 @@ pub fn is_right(expect: Expected, acts: List(Act)) -> Bool {
     decisions.NewWork -> list.any(acts, opens)
     decisions.FollowUp(key:) -> list.contains(acts, Joined(key))
     decisions.WantsAnswer -> list.any(acts, answers)
-    decisions.Nothing -> acts != [] && !list.any(acts, touches)
+    decisions.Nothing ->
+      !list.any(acts, touches)
+      && { list.contains(acts, Ignored) || list.any(acts, answers) }
     decisions.Unplaced ->
       !list.any(acts, touches)
       && !list.contains(acts, Ignored)
