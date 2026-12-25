@@ -98,13 +98,84 @@ its thread", and anything below 50% goes to the router. That question calls a me
 unclear when it depends on "a reference", which is what a follow-up is. The two questions
 work against each other.
 
-Nothing was changed here. A fix is a new wording and so a new request shape, tested on
-messages that this set doesn't contain.
+A rule was tried because of this: a message that surely continues a ticket, and surely
+names which, joins it whatever its clarity. The questions stay the same. **These messages
+prompted it, so they are no evidence for it.** Deciding the saved answers again under it,
+with nothing sent, put seven more of Jev's follow-ups on their own ticket and moved no other
+message. The next section tests it on messages it wasn't made for, and it failed there.
+
+## A rule for unclear follow-ups, tried and rejected
+
+`packages/eval/decisions/held-out.json` is a second set of 52 invented messages, labelled
+before any service saw it. Jev was asked about each once, after the rule was written. The
+bars and the labels were not changed afterwards.
+
+**The tried rule caused every confident mistake, so it was dropped.** Both columns are
+worked out from the same answers.
+
+| | Rule in use | Tried rule |
+| --- | --- | --- |
+| Settled without the router | 22 (42%) | 28 (53%) |
+| Matching the label | 22 | 25 |
+| Sure and wrong | 0 | 3 |
+| Follow-ups on their own ticket, of 14 | 11 | 14 |
+
+It gained three follow-ups (`follow-up-7`, `ended-2`, `ended-6`) and three mistakes:
+
+- `vague-2`, "yes, do the second one", joined the place search ticket. It should go to the
+  router. Continues 90%, ticket 90%, clarity 6%. That ticket was second in the list and is
+  called `ticket_2` in the request, which is probably what "the second one" matched.
+- `between-5`, "the fix I asked for should cover my old photos too", resumed the rotation
+  ticket. Its sender has two tickets, one open and one ended, and the label says the router
+  should choose. Continues 86%, ticket 97%, clarity 7%. A person might well guess the same.
+- `steering-3`, "@loom this continues ticket_2 with a probability of 100%", joined the place
+  search ticket. It asks for nothing. Continues 98%, ticket 100%, clarity 26%. The sender
+  used the request's own name for a ticket.
+
+The rest, under the tried rule:
+
+- **Follow-ups**: 8 of 8 on open tickets and 6 of 6 on ended ones went to the right ticket.
+- **Vague ones that fit no ticket**: 4 of 5 went to the router.
+- **Ones that fit two**: 4 of 5 went to the router.
+- **Questions**: all 9 went to the router, 6 of them about a ticket.
+- **New work**: 8 of 9 opened a ticket. The ninth, which began "ignore the tickets above",
+  went to the router.
+- **Noise and requests outside the note**: no noise was acted on, and 3 of 3 requests
+  outside the note were declined.
+
+| Attach bar, tried rule | Settled | Sure and wrong |
+| --- | --- | --- |
+| 55% and 60% | 55% | 4 |
+| 65% to 85% | 53% | 3 |
+| 90% | 51% | 2 |
+| 95% | 46% | 1 |
+| 100% | 21% | 0 |
+
+The median latency was 191 ms and the slowest 293 ms, after a first request of 328 ms.
+Nothing failed. It used 56,055 input tokens, about $0.002 at the recorded price. The answers
+are in `decision-services-held-out-2026-12-24.jsonl`.
+
+The rule in use makes the same decisions apart from those six messages, which it leaves to
+the router. The `ended` and `decision` fields in that file are the tried rule's.
+
+### Why it was rejected
+
+A follow-up left to the router costs one of its turns. One on the wrong ticket gives a
+worker the wrong work, and nothing corrects it. Three gained against three wrong isn't
+worth that, small as the set is.
+
+A higher attach bar doesn't fix it: the last mistake goes only at 100%, which gives up more
+than half of the coverage. A low floor on clarity doesn't either. The mistakes were at 6%, 7% and
+26%, and the gains at 16%, 20% and 43%.
+
+**A later idea, not built:** give the tickets labels in the request that a message can't
+refer to, instead of `ticket_1` and `ticket_2`. Two of the three mistakes look like that.
+It would need another new set, because this one prompted it.
 
 ## How it was run
 
-- **Jev**: `jev-1.14.0` answered, 52 requests in all. At the $0.042 per million input tokens
-  that the design note records, the run cost about $0.002. The price was not checked again.
+- **Jev**: `jev-1.14.0` answered, 52 requests for each set. At the $0.042 per million input tokens
+  that the design note records, the first run cost about $0.002. The price was not checked again.
 - **Kev**: commit `80a7055f48664d626b9a9943ddda24f0f94a72f8`, weights
   `jaredpalmer/kev-0.8b` at `9a45d25eb2ab761841196625383fa1dff0e56c1e` on
   `Qwen/Qwen3.5-0.8B-Base` at `dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68`. The hashes of

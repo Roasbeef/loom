@@ -345,6 +345,17 @@ command with both services. It was run once, on the fixed set and with Kev 0.8B
 ([the result](../docs/review/decision-services-2026-12-24.md)). Kev was never sure and wrong
 and settled one message of 52, so it is not recommended.
 
+Jev left nine of the ten follow-ups to the router as unclear, although it was at least
+89% sure that each continued a ticket. **Letting a sure follow-up join its ticket whatever
+its clarity was tried and rejected.** On a second set, `packages/eval/decisions/held-out.json`,
+written and labelled before any service saw it, that rule put three more follow-ups on their
+ticket and caused three confident mistakes. The rule kept here made none. A follow-up that
+goes to the router costs a turn, and one on the wrong ticket gives a worker the wrong work.
+
+Two of the three mistakes seem to come from the request calling its tickets `ticket_1`,
+`ticket_2` and so on, which a message can echo ("the second one"). A later idea, not built,
+is to give the tickets labels a message cannot refer to, and to test that on another new set.
+
 The set also holds four requests for work the note leaves out, so that the plain and the
 told request can differ. Every unaddressed message comes from the one sender whose
 ticket is open. From anybody else it would always go to the router (`unseen_tickets`), and
