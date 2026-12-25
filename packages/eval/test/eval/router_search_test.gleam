@@ -37,11 +37,12 @@ fn cell(acts, marks) -> router_search.Cell {
 
 pub fn the_harder_sets_share_no_message_test() {
   let texts =
-    list.flat_map(["harder-tune", "harder-validate", "harder-test"], fn(name) {
+    ["harder-tune", "harder-validate", "harder-test", "harder-last"]
+    |> list.flat_map(fn(name) {
       list.map(set(name).messages, fn(message) { message.text })
     })
-  assert list.length(texts) == 120
-  assert list.length(list.unique(texts)) == 120
+  assert list.length(texts) == 160
+  assert list.length(list.unique(texts)) == 160
 }
 
 pub fn a_pack_comes_back_with_its_slots_replaced_test() {
