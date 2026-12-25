@@ -20,6 +20,7 @@ import gleam/set
 /// takes it tests nothing, and fails.
 fn pinned() -> List(#(String, String, Script)) {
   [
+    #("two-senders", "fallback/unseen_tickets", two_senders()),
     #("two-answers", "pass/answered-twice", two_answers()),
     #("resumes", "decision/resume-explicit", resumes()),
     #("retried", "ticket/retried-during-a-pass", retried_under_a_pass()),
@@ -30,6 +31,23 @@ fn pinned() -> List(#(String, String, Script)) {
     ),
     #("answer-then-death", "killed/before-a-pass-commits", dies_after(1, Local)),
   ]
+}
+
+/// Two people ask for work in one batch, while an earlier one is out. The first
+/// message opens a ticket, which the request about the second did not show.
+fn two_senders() -> Script {
+  script([
+    comments([Message(9, Some(Stranger), Noise, 300)]),
+    comments([
+      Message(1, Some(Bob), Work, 427),
+      Message(2, Some(Alice), Work, 420),
+      Message(3, Some(Bob), Work, 420),
+    ]),
+  ])
+}
+
+pub fn two_senders_in_one_batch_do_not_both_open_a_ticket_test() {
+  holds("two-senders")
 }
 
 /// A pass is out so long that its row starts a second, and both are answered.

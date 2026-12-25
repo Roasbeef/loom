@@ -396,17 +396,33 @@ pub fn shape(
   strength: Strength,
   known: Known,
 ) -> Shape {
+  let tickets = listing(current, trigger, strength, known.text_of)
   Shape(
     strength:,
     owners: model.from_owner(trigger),
-    tickets: listing(current, trigger, strength, known.text_of),
-    unseen: strength == Inferred && any_unseen(current, trigger),
+    tickets:,
+    unseen: any_unseen(current, trigger.id, strength, tickets),
     note: case strength, string.trim(known.note) {
       Explicit, _ | Inferred, "" -> None
       Inferred, note -> Some(note)
     },
     agents: known.agents,
   )
+}
+
+/// The shape as its answers must be judged, when `current` is the state they are
+/// about to change. Tickets open while a request is out, and the candidates of
+/// one pass are decided one after another, so a ticket the request did not show
+/// may be open by now. What the request showed does not change.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev.decide(jev.judged_in(shape, host.engine, trigger.id), bars, answers)
+/// ```
+pub fn judged_in(shape: Shape, current: State, trigger: TriggerId) -> Shape {
+  let unseen = any_unseen(current, trigger, shape.strength, shape.tickets)
+  Shape(..shape, unseen:)
 }
 
 /// The tickets a shape offers.
@@ -495,14 +511,23 @@ fn same_sender(ticket: state.Ticket, trigger: Trigger) -> Bool {
   && ticket.mandate.actor == trigger.actor
 }
 
-/// Whether an open inferred ticket was opened by somebody else.
-fn any_unseen(current: State, trigger: Trigger) -> Bool {
-  dict.values(current.tickets)
-  |> list.any(fn(ticket) {
+/// Whether an inferred message may be about an open inferred ticket that its
+/// request did not show: another sender's, one opened since, or one past
+/// `max_listed`. The ticket the message itself opened is not one, for a verdict
+/// that asks about it again.
+fn any_unseen(
+  current: State,
+  trigger: TriggerId,
+  strength: Strength,
+  shown: List(Listed),
+) -> Bool {
+  strength == Inferred
+  && list.any(dict.values(current.tickets), fn(ticket) {
     ticket.authority == state.Granted
     && ticket.outcome == None
     && ticket.mandate.strength == Inferred
-    && !same_sender(ticket, trigger)
+    && ticket.origin != trigger
+    && !list.any(shown, fn(entry) { entry.ticket == ticket.id })
   })
 }
 

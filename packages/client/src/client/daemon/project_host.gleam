@@ -4769,10 +4769,14 @@ fn decide_candidate(
 ) -> Host {
   let id = model.TriggerId(candidate.trigger)
   let service = transport.service(host.ports.jev)
-  let judgement = Some(jev.judgement(candidate.shape, bars, accepted, service))
+
+  // The request showed the state of its own time. The candidates before this
+  // one, the router and the poller may have opened tickets since.
+  let shape = jev.judged_in(candidate.shape, host.engine, id)
+  let judgement = Some(jev.judgement(shape, bars, accepted, service))
 
   // A fallback is the answers' own, and anything else is committed.
-  case jev.decide(candidate.shape, bars, accepted.answers) {
+  case jev.decide(shape, bars, accepted.answers) {
     jev.Fallback(why) -> fell_back(host, candidate.trigger, why)
     decision -> {
       let events = decision_events(host, candidate, id, decision, judgement)

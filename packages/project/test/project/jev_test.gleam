@@ -8,6 +8,7 @@
 //// implications from the decision, so a decision the rules do not allow
 //// fails whichever rule was changed to produce it.
 
+import gleam/dict
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json
@@ -637,6 +638,68 @@ pub fn work_beside_another_senders_open_ticket_goes_to_the_router_test() {
 
   // An ended ticket and an explicit one are nothing the message could join.
   assert jev.decide(of([InferredEnded, ExplicitOpen]), a_bar(), asks)
+    == jev.New(None)
+}
+
+pub fn a_ticket_opened_since_the_request_goes_to_the_router_test() {
+  let asks = said(Some(9000), 9000, Some(500))
+  let later = fn(before, from: model.Trigger, after) {
+    let shape = jev.shape(before, from, Inferred, knowing([], ""))
+    jev.decide(jev.judged_in(shape, after, from.id), a_bar(), asks)
+  }
+  let pat = world.overheard("q", "th-q")
+  let sam = overheard_from("sam")
+  let one = world_of([InferredOpen])
+  let two = world_of([InferredOpen, InferredOpen])
+
+  // Another sender's ticket and the sender's own are both ones that the request
+  // did not show.
+  assert later(fresh(), sam, one) == jev.Fallback(jev.UnseenTickets)
+  assert later(fresh(), pat, one) == jev.Fallback(jev.UnseenTickets)
+  assert later(one, pat, two) == jev.Fallback(jev.UnseenTickets)
+
+  // One it did show is not, and neither is one that has ended since.
+  assert later(one, pat, one) == jev.New(None)
+  assert later(one, sam, world_of([InferredEnded])) == jev.New(None)
+}
+
+pub fn an_open_ticket_past_the_longest_list_goes_to_the_router_test() {
+  // One sender opens at most a few tickets an hour, so the others are copies.
+  let current = world_of([InferredOpen])
+  let assert [first] = state.tickets_oldest_first(current)
+  let of = fn(count) {
+    let copies =
+      list.map(
+        list.repeat(Nil, count - 1) |> list.index_map(fn(_, i) { i }),
+        fn(index) {
+          let id = "c" <> int.to_string(index)
+          state.Ticket(..first, id: ticket_of(id), origin: model.TriggerId(id))
+        },
+      )
+    let many =
+      state.State(
+        ..current,
+        tickets: list.fold(copies, current.tickets, fn(held, each) {
+          dict.insert(held, each.id, each)
+        }),
+        order: list.append(
+          current.order,
+          list.map(copies, fn(each) { each.id }),
+        ),
+      )
+    jev.shape(many, world.overheard("q", "th-q"), Inferred, knowing([], ""))
+    |> jev.decide(a_bar(), said(Some(9000), 9000, Some(500)))
+  }
+  assert of(jev.max_listed) == jev.New(None)
+  assert of(jev.max_listed + 1) == jev.Fallback(jev.UnseenTickets)
+}
+
+pub fn a_message_judged_again_has_seen_the_ticket_it_opened_test() {
+  let from =
+    model.Trigger(..world.overheard("k0", "th-k0"), id: model.TriggerId("k0"))
+  let current = world_of([InferredOpen])
+  let shape = jev.shape(current, from, Inferred, knowing([], ""))
+  assert jev.decide(shape, a_bar(), said(Some(9000), 9000, None))
     == jev.New(None)
 }
 
