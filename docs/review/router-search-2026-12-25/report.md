@@ -6,3 +6,40 @@
 | baseten-kimi-k31-pro | now | 116/120 | 69.6% of 52 | 90.1% | 0.0081 |
 | baseten-kimi-k31-pro | voice | 117/120 | 86.8% of 59 | 94.3% | 0.00856 |
 | baseten-kimi-k31-pro | found | 116/120 | 89.8% of 51 | 94.5% | 0.01025 |
+
+## The last comparison
+
+Forty new messages (`decisions/harder-last.json`), 3 trials, 720 trials with no
+failures, $4.65. `voicefound` is `router/voice-found.pack`: the shipped routing
+rules with the `conduct` section of `found.pack`. The cells are in
+`last-cells.jsonl`.
+
+| Model | Prompt | Right | Writing | Score | $ per message |
+| --- | --- | --- | --- | --- | --- |
+| baseten-deepseek-v41-flash-1214 | now | 115/120 | 58.5% of 54 | 86.5% | 0.00113 |
+| baseten-deepseek-v41-flash-1214 | voice | 109/120 | 78.8% of 52 | 86.3% | 0.00136 |
+| baseten-deepseek-v41-flash-1214 | voicefound | 117/120 | 82.6% of 53 | 93.7% | 0.00125 |
+| baseten-kimi-k31-pro | now | 110/120 | 75.8% of 48 | 86.8% | 0.00851 |
+| baseten-kimi-k31-pro | voice | 108/120 | 85.7% of 49 | 87.1% | 0.00916 |
+| baseten-kimi-k31-pro | voicefound | 106/120 | 87.5% of 48 | 85.8% | 0.00933 |
+
+Per message, scores averaged over the trials, two-sided sign test, not corrected
+for the number of comparisons:
+
+| Model | Comparison | Better | Worse | Same | Mean change | p |
+| --- | --- | --- | --- | --- | --- | --- |
+| DeepSeek | voice vs now | 14 | 8 | 18 | -0.002 | 0.29 |
+| DeepSeek | voicefound vs now | 19 | 1 | 20 | +0.072 | 0.00004 |
+| DeepSeek | voicefound vs voice | 14 | 5 | 21 | +0.074 | 0.064 |
+| Kimi | voice vs now | 11 | 6 | 23 | +0.003 | 0.33 |
+| Kimi | voicefound vs now | 12 | 9 | 19 | -0.010 | 0.66 |
+| Kimi | voicefound vs voice | 10 | 11 | 19 | -0.012 | 1.0 |
+
+The rule was fixed before the run. A prompt is out if on either model it gets more
+than 2 fewer trials right than `now`, and it ships only if its mean score beats
+`now` on both models. Neither prompt passes:
+
+- `voice` gets 6 fewer right on DeepSeek (109 against 115), and its score there is
+  not above `now`.
+- `voicefound` gets 4 fewer right on Kimi (106 against 110), and its score there is
+  not above `now`.
