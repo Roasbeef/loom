@@ -734,7 +734,7 @@ type Host {
 /// request offered, and the message the request carried. The shape travels
 /// with the answer so the decision is read against the list the request had.
 type Candidate {
-  Candidate(trigger: String, shape: jev.Shape, message: jev.Message)
+  Candidate(trigger: model.Trigger, shape: jev.Shape, message: jev.Message)
 }
 
 /// The latest check the host ran for a ticket, as the ledger recorded it.
@@ -1089,6 +1089,20 @@ pub fn router_run_ended(handle: Handle, at_ms: Int) -> Nil {
   process.send(handle.commands, RouterRunEnded(at_ms))
 }
 
+/// Asks the actor for what a tick does: end a router's turn that has gone on too
+/// long, poll a source that is due, and perform the rows whose time has come.
+/// The actor ticks by itself every `tick_ms`, and a caller that owns its clock
+/// asks for one after moving it, which is how the simulation drives a run.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.tick_now(handle)
+/// ```
+pub fn tick_now(handle: Handle) -> Nil {
+  process.send(handle.commands, Tick)
+}
+
 /// Tells the actor that a session is no longer running, with the reason the
 /// registry has for it. It is a cast, sent from the registry's end bell and from
 /// the boot step that finds a live assignment's session deleted.
@@ -1364,11 +1378,40 @@ fn ask_for_build(host: Host) -> Host {
 /// clock that ends its turn was in memory only. Without a clock the turn never
 /// ends, and the batch, with everything queued behind it, waits for good, so
 /// the deadline starts again from the restart.
+///
+/// A batch whose own offer is still queued was not delivered. Its row does that, or
+/// asks Jev first, and sets the clock then. A clock started here could end the
+/// turn before the row runs, and the row would then speak for a batch that the
+/// router no longer has.
 fn rearm_router_clock(host: Host) -> Host {
-  case host.engine.router {
-    state.RouterBusy -> Host(..host, offered_at_ms: host.ports.now_ms())
-    state.RouterIdle -> host
+  case host.engine.router, offer_queued(host) {
+    state.RouterBusy, False -> Host(..host, offered_at_ms: host.ports.now_ms())
+    state.RouterBusy, True | state.RouterIdle, _ -> host
   }
+}
+
+/// How far ahead `offer_queued` looks, in milliseconds. An offer is deferred by
+/// less than two minutes.
+const queued_horizon_ms = 3_600_000
+
+/// Whether the batch that is out waits in the queue to be offered. A row whose
+/// triggers were all decided is an older batch's and says nothing about this
+/// one. Only the first page of the queue is read, and a batch behind a hundred
+/// other rows is taken as delivered.
+fn offer_queued(host: Host) -> Bool {
+  let until = host.ports.now_ms() + queued_horizon_ms
+  project_ledger.effects_due(host.ledger, until, project_ledger.due_page_limit)
+  |> result.map(
+    list.any(_, fn(row) {
+      case project_records.job(row) {
+        Ok(OfferJob(triggers:)) ->
+          jev.still_offered(host.engine, list.map(triggers, model.TriggerId))
+          != []
+        Ok(_) | Error(_) -> False
+      }
+    }),
+  )
+  |> result.unwrap(False)
 }
 
 /// Tells the daemon every ticket's Mandate before the actor performs anything,
@@ -4570,6 +4613,26 @@ fn offer_with_jev(
   row: project_ledger.Effect,
   triggers: List(String),
 ) -> Host {
+  let still =
+    jev.still_offered(host.engine, list.map(triggers, model.TriggerId))
+    |> list.map(fn(id) { id.value })
+
+  // A batch with nothing left to decide has no turn of its own to keep. The
+  // turn that is out may be a later batch's, when this one's ended before its
+  // row ran again, so it ends only when nothing at all is offered.
+  case still {
+    [] -> settle(turn_settled(host), row)
+    [_, ..] -> offer_undecided(host, row, still)
+  }
+}
+
+/// Offers what a batch still has undecided, to Jev if it has not been asked and
+/// to the router if it has.
+fn offer_undecided(
+  host: Host,
+  row: project_ledger.Effect,
+  triggers: List(String),
+) -> Host {
   // The router's turn clock is off from the moment the row runs, whatever
   // batch last stamped it, so no tick ends a turn this row has not delivered.
   let host = Host(..host, offered_at_ms: 0)
@@ -4587,7 +4650,7 @@ fn offer_with_jev(
   // Nothing to ask means nothing for Jev to settle: a trigger offered before
   // has already had its pass, and the router is its next decider.
   case asked {
-    [] -> hand_to_router(host, row, triggers)
+    [] -> offer_to_router(host, row, triggers)
     [_, ..] -> start_pass(host, row, asked)
   }
 }
@@ -4618,7 +4681,7 @@ fn candidates_under(
     jev.Known(
       agents: list.map(host.config.policy.agents, fn(agent) { agent.use_for }),
       note:,
-      text_of: texts_of(host),
+      text_of: project_github.words_of(texts_of(host)),
     )
 
   list.filter_map(triggers, fn(trigger) {
@@ -4641,7 +4704,10 @@ fn candidates_under(
             text: held.body,
             source: jev.source_of(stored.trigger.inputs),
           )
-        built_candidate(host, Candidate(trigger:, shape:, message:))
+        built_candidate(
+          host,
+          Candidate(trigger: stored.trigger, shape:, message:),
+        )
       }
     }
   })
@@ -4745,19 +4811,25 @@ fn configured_bars(host: Host) -> jev.Bars {
 
 /// What one candidate's attempt comes to. A trigger Jev did not settle stays
 /// offered and is recorded with the reason; one the pass never reached is not.
+/// The router or a person may have decided the trigger while the request was
+/// out, and an answer that comes after that says nothing about it.
 fn settle_candidate(
   host: Host,
   bars: jev.Bars,
   candidate: Candidate,
   attempt: transport.Attempt(jev.Answers),
 ) -> Host {
+  let id = candidate.trigger.id
+  use <- bool.guard(jev.still_offered(host.engine, [id]) == [], host)
+
+  // An answer is decided on, and a failure only leaves the reason.
   case attempt {
     transport.Skipped -> host
     transport.Failed(failure) ->
-      fell_back(host, candidate.trigger, project_jev_judge.why_of(failure))
+      fell_back(host, id.value, project_jev_judge.why_of(failure))
     transport.Answered(evaluation) ->
       case jev.accept(evaluation) {
-        Error(why) -> fell_back(host, candidate.trigger, why)
+        Error(why) -> fell_back(host, id.value, why)
         Ok(accepted) -> {
           // The pin names the model this very call reported, and it is
           // committed before the decisions the call produced.
@@ -4778,13 +4850,17 @@ fn decide_candidate(
   candidate: Candidate,
   accepted: jev.Accepted,
 ) -> Host {
-  let id = model.TriggerId(candidate.trigger)
+  let id = candidate.trigger.id
   let service = transport.service(host.ports.jev)
-  let judgement = Some(jev.judgement(candidate.shape, bars, accepted, service))
+
+  // The request showed the state of its own time. The candidates before this
+  // one, the router and the poller may have opened tickets since.
+  let shape = jev.judged_in(candidate.shape, host.engine, candidate.trigger)
+  let judgement = Some(jev.judgement(shape, bars, accepted, service))
 
   // A fallback is the answers' own, and anything else is committed.
-  case jev.decide(candidate.shape, bars, accepted.answers) {
-    jev.Fallback(why) -> fell_back(host, candidate.trigger, why)
+  case jev.decide(shape, bars, accepted.answers) {
+    jev.Fallback(why) -> fell_back(host, id.value, why)
     decision -> {
       let events = decision_events(host, candidate, id, decision, judgement)
       commit_decision(host, candidate, events)
@@ -4802,7 +4878,8 @@ fn commit_decision(
   // Whether the engine took every event decides if the trigger was settled.
   case commit_each(host, events) {
     Ok(next) -> next
-    Error(partial) -> fell_back(partial, candidate.trigger, jev.Refused)
+    Error(partial) ->
+      fell_back(partial, candidate.trigger.id.value, jev.Refused)
   }
 }
 
@@ -4824,7 +4901,8 @@ fn decision_events(
     ]
     jev.Decline(_) -> [event.RoutedIgnore(id, judgement)]
     jev.New(agent:) -> {
-      let title = model.title(jev.first_line(candidate.message.text))
+      let words = project_github.sender_words(id.value, candidate.message.text)
+      let title = model.title(jev.first_line(words))
       let accept = event.Routed(jev_routing(id, model.Accept(title)), judgement)
 
       // An agent is committed first, so a restart that finds the routing finds
@@ -4904,34 +4982,6 @@ fn announce_jev_pin(host: Host, resolved: String, bars: jev.Bars) -> Host {
         )
       pin_now(host, pin.prompt_revision, pin.model)
     }
-  }
-}
-
-/// Hands the router what the engine still holds as offered from the batch. A
-/// batch Jev settled whole ends the router's turn here, since nothing was
-/// delivered and nothing will answer.
-fn hand_to_router(
-  host: Host,
-  row: project_ledger.Effect,
-  triggers: List(String),
-) -> Host {
-  let still =
-    jev.still_offered(host.engine, list.map(triggers, model.TriggerId))
-    |> list.map(fn(id) { id.value })
-
-  // Nothing offered means Jev settled the whole batch.
-  case still {
-    [] -> settle(end_router_turn(host), row)
-    [_, ..] -> offer_to_router(host, row, still)
-  }
-}
-
-/// Ends the router's turn when one is out, which returns it to idle.
-fn end_router_turn(host: Host) -> Host {
-  // An idle router has no turn to end.
-  case host.engine.router {
-    state.RouterBusy -> committed_or_same(host, event.RouterTurnEnded)
-    state.RouterIdle -> host
   }
 }
 
@@ -5368,9 +5418,10 @@ fn routed_word(fate: state.Fate) -> Option(String) {
 }
 
 /// One decision of the board: the trigger, what became of it, who decided and,
-/// for Jev, the service that answered, the model it reported, the probability that decided it and the
-/// reason. The entry carries no trigger text. A decision that opened, joined or
-/// resumed a ticket also names it, so the page can say which ticket it was.
+/// for Jev, the service that answered, the model it reported, the probability
+/// that decided it and the reason. The entry carries no trigger text. A decision
+/// that opened, joined or resumed a ticket also names it, so the page can say
+/// which ticket it was.
 fn decision_json(host: Host, stored: state.TriggerRecord) -> JsonValue {
   let id = stored.trigger.id.value
   let decided = option.unwrap(routed_word(stored.fate), "")
@@ -5429,8 +5480,8 @@ fn decision_json(host: Host, stored: state.TriggerRecord) -> JsonValue {
 /// The probability, in basis points, that Jev's decision rested on: that the
 /// message continues a ticket for an attach or a resume, that it does not for
 /// new work, and that it asks for no work, or for none that belongs here, for a
-/// decline. A Noul the request did
-/// not ask has no value, and the answer is then the clarity of the message.
+/// decline. A Noul the request did not ask has no value, and the answer is then
+/// the clarity of the message.
 fn decisive_points(fate: state.Fate, found: model.Judgement) -> Option(Int) {
   // Each decision rests on the question that separates it from the others.
   case fate {
@@ -5901,9 +5952,9 @@ fn serve_resource(
   }
 }
 
-/// What the project is, for the router: the owner's name and description of it, what
-/// belongs in it, and the agents a new ticket may start with. Everything in it is the owner's
-/// own words.
+/// What the project is, for the router: the owner's name and description of it,
+/// what belongs in it, and the agents a new ticket may start with. Everything in
+/// it is the owner's own words.
 fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
   use about <- result.map(
     host.ports.about() |> result.map_error(tools.Unavailable),
@@ -6693,7 +6744,14 @@ fn verdict_now(
 ) -> #(Host, Result(JsonValue, String)) {
   let judged = {
     use found <- result.try(configured_rule(host, rule))
-    use note <- result.try(routing_note(host))
+
+    // Only a run that asks Jev judges by the note, so an unreadable one stops no
+    // other.
+    use note <- result.try(case lane {
+      project_verdict.JevLane(_) -> routing_note(host)
+      project_verdict.ReplayLane | project_verdict.LiveLane(_) -> Ok("")
+    })
+
     project_verdict.start(
       host.engine,
       found.0,

@@ -172,6 +172,22 @@ than half of the coverage. A low floor on clarity doesn't either. The mistakes w
 refer to, instead of `ticket_1` and `ticket_2`. Two of the three mistakes look like that.
 It would need another new set, because this one prompted it.
 
+## After a review of the rules
+
+Two rules changed after these runs. The note declines a message only when it surely continues
+no ticket and the sender has no open one that the request did not show, and new tickets are
+counted when a decision is made instead of when the request was built. The questions are the same, so both saved sets were worked out again under the final
+rules, without asking a service. **No figure moved**: Jev settles 19 of 52 with 18 right on the
+first set, and 22 of 52 with all 22 right on the second.
+
+Neither change could show here. Every message was sent by itself, so nothing opened a ticket
+in the meantime, and in every decline that was saved the message plainly continued nothing (at
+most 9% for Jev and 27% for Kev).
+
+**Neither set has a GitHub heading.** The daemon puts `Comment on #12:` before a comment, and these
+messages and the tickets' opening messages have no such line. So neither run measured what
+that heading did to the titles Jev was shown, or what removing it from them gains.
+
 ## How it was run
 
 - **Jev**: `jev-1.14.0` answered, 52 requests for each set. At the $0.042 per million input tokens

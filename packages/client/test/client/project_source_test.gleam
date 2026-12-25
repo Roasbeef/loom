@@ -1074,6 +1074,29 @@ pub fn a_verdict_over_jev_reports_coverage_the_sweep_and_the_router_record_test(
   assert string.contains(row, "Against the router's own record")
 }
 
+pub fn an_unreadable_note_stops_only_the_verdict_that_judges_by_it_test() {
+  let rig = watching("jev-note")
+  let ports =
+    project_host.Ports(..rig.config.ports(), about: fn() { Error("gone") })
+  let rig =
+    Rig(..rig, config: project_host.Config(..rig.config, ports: fn() { ports }))
+  let #(_rig, handle, _triggers) = labelled(rig)
+  let assert Ok(_) =
+    project_host.run_verdict(
+      handle,
+      "deps",
+      project_verdict.ReplayLane,
+      "owner",
+    )
+  let assert Error(_) =
+    project_host.run_verdict(
+      handle,
+      "deps",
+      jev_lane(project_jev_judge.MeasuresOnly),
+      "owner",
+    )
+}
+
 pub fn a_verdict_over_jev_is_recorded_under_the_jev_pin_when_the_daemon_routes_with_jev_test() {
   let rig =
     rig(
@@ -1178,7 +1201,10 @@ fn agreeing(request: scripted_router.Request) -> scripted_router.Reply {
 
 // A rule with thirty labelled triggers, ready for a verdict.
 fn labelled_rig(name: String) -> #(Rig, project_host.Handle, List(String)) {
-  let rig = watching(name)
+  labelled(watching(name))
+}
+
+fn labelled(rig: Rig) -> #(Rig, project_host.Handle, List(String)) {
   let handle = start(rig)
   project_host.pin_router(handle, "sha256:one", "profile:default model:a")
   first_pass(handle)

@@ -8,6 +8,7 @@
 //// implications from the decision, so a decision the rules do not allow
 //// fails whichever rule was changed to produce it.
 
+import gleam/dict
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json
@@ -348,6 +349,7 @@ pub fn every_decision_meets_the_conditions_of_its_rule_test() {
         False, _ -> {
           assert reason == jev.OffTopic
           assert within >= 0 && within <= 3000
+          assert tickets == [] || { continues >= 0 && continues <= 3000 }
         }
       }
     }
@@ -614,6 +616,22 @@ pub fn work_outside_the_note_is_declined_and_doubtful_work_is_not_test() {
     == jev.Fallback(jev.LowProbability)
 }
 
+pub fn work_outside_the_note_that_may_follow_up_is_not_declined_test() {
+  let reads = fn(continues) {
+    let shape = noted([InferredOpen])
+    let answers =
+      Answers(..said(Some(9000), 9000, continues), within_note: Some(1000))
+    jev.decide(shape, a_bar(), answers)
+  }
+
+  // A sender's follow-up can read as work for another project when it is read
+  // alone, so only a message that surely continues nothing is declined.
+  assert reads(Some(3000)) == jev.Decline(jev.OffTopic)
+  assert reads(Some(3001)) == jev.Fallback(jev.LowProbability)
+  assert reads(Some(7900)) == jev.Fallback(jev.LowProbability)
+  assert reads(None) == jev.Fallback(jev.LowProbability)
+}
+
 pub fn a_question_of_the_owners_starts_at_three_thousand_test() {
   let found = jev.shape(fresh(), owner("q"), Explicit, knowing([], "the docs"))
   let wants = fn(points) {
@@ -637,6 +655,83 @@ pub fn work_beside_another_senders_open_ticket_goes_to_the_router_test() {
 
   // An ended ticket and an explicit one are nothing the message could join.
   assert jev.decide(of([InferredEnded, ExplicitOpen]), a_bar(), asks)
+    == jev.New(None)
+}
+
+pub fn the_note_declines_nothing_beside_a_ticket_of_the_senders_opened_since_test() {
+  // The message reads like work for another project, and the request listed no
+  // ticket because the sender's own opened only afterwards.
+  let outside = Answers(..said(Some(9000), 9000, None), within_note: Some(1000))
+  let later = fn(from: model.Trigger) {
+    let shape = jev.shape(fresh(), from, Inferred, knowing([], "the docs"))
+    jev.judged_in(shape, world_of([InferredOpen]), from)
+    |> jev.decide(a_bar(), outside)
+  }
+  assert later(world.overheard("q", "th-q")) == jev.Fallback(jev.UnseenTickets)
+
+  // Another sender's ticket is not one this message can be a follow-up of.
+  assert later(overheard_from("sam")) == jev.Decline(jev.OffTopic)
+}
+
+pub fn a_ticket_opened_since_the_request_goes_to_the_router_test() {
+  let asks = said(Some(9000), 9000, Some(500))
+  let later = fn(before, from: model.Trigger, after) {
+    let shape = jev.shape(before, from, Inferred, knowing([], ""))
+    jev.decide(jev.judged_in(shape, after, from), a_bar(), asks)
+  }
+  let pat = world.overheard("q", "th-q")
+  let sam = overheard_from("sam")
+  let one = world_of([InferredOpen])
+  let two = world_of([InferredOpen, InferredOpen])
+
+  // Another sender's ticket and the sender's own are both ones that the request
+  // did not show.
+  assert later(fresh(), sam, one) == jev.Fallback(jev.UnseenTickets)
+  assert later(fresh(), pat, one) == jev.Fallback(jev.UnseenTickets)
+  assert later(one, pat, two) == jev.Fallback(jev.UnseenTickets)
+
+  // One it did show is not, and neither is one that has ended since.
+  assert later(one, pat, one) == jev.New(None)
+  assert later(one, sam, world_of([InferredEnded])) == jev.New(None)
+}
+
+pub fn an_open_ticket_past_the_longest_list_goes_to_the_router_test() {
+  // One sender opens at most a few tickets an hour, so the others are copies.
+  let current = world_of([InferredOpen])
+  let assert [first] = state.tickets_oldest_first(current)
+  let of = fn(count) {
+    let copies =
+      list.map(
+        list.repeat(Nil, count - 1) |> list.index_map(fn(_, i) { i }),
+        fn(index) {
+          let id = "c" <> int.to_string(index)
+          state.Ticket(..first, id: ticket_of(id), origin: model.TriggerId(id))
+        },
+      )
+    let many =
+      state.State(
+        ..current,
+        tickets: list.fold(copies, current.tickets, fn(held, each) {
+          dict.insert(held, each.id, each)
+        }),
+        order: list.append(
+          current.order,
+          list.map(copies, fn(each) { each.id }),
+        ),
+      )
+    jev.shape(many, world.overheard("q", "th-q"), Inferred, knowing([], ""))
+    |> jev.decide(a_bar(), said(Some(9000), 9000, Some(500)))
+  }
+  assert of(jev.max_listed) == jev.New(None)
+  assert of(jev.max_listed + 1) == jev.Fallback(jev.UnseenTickets)
+}
+
+pub fn a_message_judged_again_has_seen_the_ticket_it_opened_test() {
+  let from =
+    model.Trigger(..world.overheard("k0", "th-k0"), id: model.TriggerId("k0"))
+  let current = world_of([InferredOpen])
+  let shape = jev.shape(current, from, Inferred, knowing([], ""))
+  assert jev.decide(shape, a_bar(), said(Some(9000), 9000, None))
     == jev.New(None)
 }
 
@@ -832,6 +927,15 @@ pub fn an_opening_message_is_cut_and_a_lost_one_is_left_out_test() {
   }
   assert opening("") == None
   assert opening(string.repeat("x", 301)) == Some(string.repeat("x", 300))
+}
+
+pub fn an_inferred_ticket_whose_message_is_lost_is_listed_by_its_stage_test() {
+  let known = jev.Known(agents: [], note: "", text_of: fn(_) { "" })
+  let from = world.overheard("q", "th-q")
+  let found = jev.shape(world_of([InferredOpen]), from, Inferred, known)
+  let assert [own] = jev.tickets(found)
+  assert own.title == None
+  assert own.opening == None
 }
 
 pub fn a_rotation_keeps_every_element_test() {
@@ -1393,6 +1497,16 @@ pub fn a_judgement_with_a_probability_out_of_range_does_not_decode_test() {
 pub fn a_judgement_naming_an_unsafe_model_does_not_decode_test() {
   let line = codec.encode(event.RoutedIgnore(TriggerId("c1"), Some(kept())))
   let forged = string.replace(line, "jev-1.14.0", "jev 1.14")
+  assert forged != line
+  let assert Error(_) = codec.decode(forged)
+  Nil
+}
+
+pub fn a_judgement_naming_an_unknown_service_does_not_decode_test() {
+  let kept = model.Judgement(..kept(), service: model.Local)
+  let line = codec.encode(event.RoutedIgnore(TriggerId("c1"), Some(kept)))
+  let forged =
+    string.replace(line, "\"service\":\"local\"", "\"service\":\"other\"")
   assert forged != line
   let assert Error(_) = codec.decode(forged)
   Nil
