@@ -2,6 +2,7 @@
 //// (`worktree_git.failure_words`), which `loomd executor release --worktrees`
 //// prints when the sandbox is degraded.
 
+import broker/broker
 import broker/exec
 import broker/policy
 import client/worktree_git
@@ -10,6 +11,7 @@ import gleam/bit_array
 import gleam/string
 import simplifile
 import support/worktree_rig
+import tools/tool
 
 fn degraded(enforcement: List(String)) -> exec.ExecFailure {
   exec.DegradedExecution(result: exec.ExecResult(
@@ -246,4 +248,46 @@ pub fn alternates_preserve_spaces_and_refuse_separators_test() {
   assert rejected == Error("invalid Git alternate path")
   let assert Ok(Nil) = worktree_git.stop(git)
   worktrees.stop(rig.trees)
+}
+
+/// A Git that exited zero and printed these bytes.
+fn printed(stdout: BitArray) -> tool.Collected {
+  tool.Collected(
+    stdout:,
+    stderr: <<>>,
+    stdout_truncated: False,
+    stderr_truncated: False,
+    outcome: broker.CallExited(exec.ExecResult(
+      code: 0,
+      signal: 0,
+      stdout_bytes: bit_array.byte_size(stdout),
+      stderr_bytes: 0,
+      stdout_truncated: False,
+      stderr_truncated: False,
+      enforcement: [],
+      degraded: False,
+      wall_ms: 1,
+      timed_out: False,
+      cancelled: False,
+    )),
+  )
+}
+
+// Git prints a file name as the bytes it holds. One byte that is not UTF-8
+// makes the whole text something Git did not print, and a cut list lacks
+// names. A caller that decides from a list has to be able to tell either.
+pub fn output_that_was_cut_or_is_not_text_is_partial_test() {
+  let assert Ok(whole) = worktree_git.settled(printed(<<"a\u{0}b\u{0}">>))
+    as "the report reads"
+  assert whole.stdout == "a\u{0}b\u{0}"
+  assert whole.extent == worktree_git.Whole
+
+  let assert Ok(bytes) =
+    worktree_git.settled(printed(<<"a\u{0}bad":utf8, 0xff, 0>>))
+    as "the report reads"
+  assert bytes.extent == worktree_git.Partial
+
+  let cut = tool.Collected(..printed(<<"a\u{0}">>), stdout_truncated: True)
+  let assert Ok(cut) = worktree_git.settled(cut) as "the report reads"
+  assert cut.extent == worktree_git.Partial
 }

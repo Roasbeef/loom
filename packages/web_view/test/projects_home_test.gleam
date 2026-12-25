@@ -2494,6 +2494,74 @@ pub fn the_page_lists_what_observe_would_have_done_and_labels_it_test() {
     == [Governing("p1", feed.Label("gh-c-5", "accept"))]
 }
 
+// Two tickets that change one file are drawn above the tickets, each a way to
+// its own page. The title and the file name are a worker's words, so they are
+// escaped text.
+pub fn the_page_flags_tickets_that_change_the_same_files_test() {
+  let party = fn(id, title) {
+    json.Object([#("id", json.String(id)), #("title", json.String(title))])
+  }
+  let board =
+    json.Object([
+      #("project", json.String("p1")),
+      #("revision", json.Int(3)),
+      #("total", json.Int(1)),
+      #("tickets", json.Array([ticket("t-1", "working", 1, "quiet")])),
+      #(
+        "overlaps",
+        json.Object([
+          #(
+            "pairs",
+            json.Array([
+              json.Object([
+                #(
+                  "tickets",
+                  json.Array([party("t-1", "<b>Login"), party("t-2", "Logout")]),
+                ),
+                #("files", json.Array([json.String("<i>auth.gleam")])),
+                #("file_count", json.Int(1)),
+                #("merge", json.String("conflict")),
+              ]),
+            ]),
+          ),
+          #("total", json.Int(1)),
+          #("unread", json.Int(1)),
+        ]),
+      ),
+    ])
+  let page = fn(document) {
+    run(
+      opened(
+        start_with(
+          Some(
+            projects_with(
+              asked_unused(),
+              fn() { listed(document) },
+              fn(_, _) { feed.TicketGone },
+              fn(_, _, _, _) { feed.Recorded },
+            ),
+          ),
+        ),
+      ),
+      home.ProjectOpened("p1"),
+    )
+    |> drawn
+  }
+  let html = page(board)
+
+  assert string.contains(html, "SAME FILES")
+  assert string.contains(html, "&lt;b&gt;Login</button>")
+
+  // The other ticket is past the board's first page, so it is only named.
+  assert string.contains(html, "<span>Logout</span>")
+  assert string.contains(
+    html,
+    "Conflict when merged. Both change &lt;i&gt;auth.gleam.",
+  )
+  assert string.contains(html, "1 ticket could not be compared")
+  assert !string.contains(page(ruled_board()), "SAME FILES")
+}
+
 // A live verdict is two presses: the first states the number of model calls and
 // sends nothing, a confirmation for another rule sends nothing, and the second
 // sends it once.

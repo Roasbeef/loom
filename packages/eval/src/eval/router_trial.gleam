@@ -505,6 +505,7 @@ fn ports(note: String) -> project_host.Ports {
       Ok(peer_mail.Endpoint(session, fn(_) { Ok(json.Null) }))
     },
     observe_head: fn(_) { Error(absent) },
+    compare_heads: fn(_) { Error(absent) },
     run_check: fn(request) {
       goalstate.CheckResult(
         command: request.command,

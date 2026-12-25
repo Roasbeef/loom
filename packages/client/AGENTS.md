@@ -11790,6 +11790,12 @@ ordinary top-level worker session per ticket assignment
   `peer_mail.Trigger` keyed on `trigger:session`. Triggers, questions and replies
   are host records (`client/project_records`, a `host` field no engine event has)
   in the same ordered history. Times are `Ports.now_ms`, system time.
+  Comparing tickets is not a job (protocol-change/140): `tick` ends in
+  `compare_when_due`, which runs `Ports.compare_heads` (`project_repo.compare_heads`
+  over `host.git`: a diff per commit, a `merge-tree` per pair that shares a path) in a
+  weft task and keeps the answer in `Host.overlaps`. It writes nothing to the ledger and
+  reaches only the board's `overlaps`, so it changes with no new `revision`.
+  `worktrees.git_output` is `run_git` for a command whose exit code is its answer.
   Finishing work is three jobs in order. `ObserveJob` reads an idle worker's head
   through `Ports.observe_head` and commits `HeadObserved`, with `project/protect`
   deciding the protected paths from the diff, so a touched head never gets a
