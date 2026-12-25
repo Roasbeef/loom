@@ -4734,12 +4734,17 @@ fn configured_bars(host: Host) -> jev.Bars {
 
 /// What one candidate's attempt comes to. A trigger Jev did not settle stays
 /// offered and is recorded with the reason; one the pass never reached is not.
+/// The router or a person may have decided the trigger while the request was
+/// out, and an answer that comes after that says nothing about it.
 fn settle_candidate(
   host: Host,
   bars: jev.Bars,
   candidate: Candidate,
   attempt: transport.Attempt(jev.Answers),
 ) -> Host {
+  let id = model.TriggerId(candidate.trigger)
+  use <- bool.guard(jev.still_offered(host.engine, [id]) == [], host)
+
   case attempt {
     transport.Skipped -> host
     transport.Failed(failure) ->

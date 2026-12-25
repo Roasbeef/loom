@@ -7,8 +7,8 @@
 import conformance/simulation/project/project_runner
 import conformance/simulation/project/project_script.{
   type Script, type Step, Act, Alice, Bob, Closes, Comments, DiesWithin,
-  FollowUp, Hosted, Local, Message, Noise, Offside, Passes, Posts, Restart,
-  Retries, Script, Stranger, Weather, Work,
+  FollowUp, Hosted, Local, LosesNote, Message, Noise, Offside, Passes, Posts,
+  Restart, Retries, Routes, Script, Stranger, Weather, Work,
 }
 import gleam/list
 import gleam/option.{None, Some}
@@ -22,6 +22,7 @@ fn pinned() -> List(#(String, String, Script)) {
   [
     #("two-senders", "fallback/unseen_tickets", two_senders()),
     #("follow-up", "fallback/low_probability", follow_up_outside_the_note()),
+    #("late-answer", "note/lost-during-a-pass", late_answer()),
     #("own-ticket", "decision/attach-inferred", own_ticket()),
     #("two-answers", "pass/answered-twice", two_answers()),
     #("resumes-own", "decision/resume-inferred", resumes_own()),
@@ -68,6 +69,21 @@ fn follow_up_outside_the_note() -> Script {
 
 pub fn a_follow_up_the_note_seems_to_exclude_is_not_declined_test() {
   holds("follow-up")
+}
+
+/// The router decides a trigger that a pass is still asking about, and the
+/// answer comes afterwards.
+fn late_answer() -> Script {
+  script([
+    comments([Message(1, Some(Alice), Work, 737)]),
+    Weather(LosesNote),
+    Weather(Passes(90_000)),
+    Act(Routes(4)),
+  ])
+}
+
+pub fn an_answer_about_a_decided_trigger_records_nothing_test() {
+  holds("late-answer")
 }
 
 /// A sender follows up on a ticket that their own GitHub comment opened.
