@@ -589,6 +589,24 @@ pub fn place_changed(
   State(..state, details:, notice: words)
 }
 
+/// Files the record that the daemon answered the save of a text with.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.text_saved(state, place, project_place.Name, "loom", "Saved.")
+/// ```
+pub fn text_saved(
+  state: State,
+  fresh: project_place.Place,
+  field: project_place.Field,
+  text: String,
+  words: String,
+) -> State {
+  let details = project_details.saved(state.details, fresh, field, text)
+  State(..state, details:, notice: words)
+}
+
 /// Files a session that was put in the project.
 ///
 /// ## Examples

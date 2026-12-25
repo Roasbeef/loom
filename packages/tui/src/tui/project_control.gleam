@@ -111,8 +111,8 @@ pub fn service(model: Model) -> Model {
   }
 }
 
-/// Files the outcome of a project job into the open screen. An outcome that
-/// arrives after the screen was closed changes nothing.
+/// Files the outcome of a project job into the open screen. After the screen was
+/// closed only the refusal of something the person wrote is still said.
 ///
 /// ## Examples
 ///
@@ -120,9 +120,9 @@ pub fn service(model: Model) -> Model {
 /// // project_control.finish(model, job.ProjectBoardLoaded(document))
 /// ```
 pub fn finish(model: Model, outcome: job.ControlOutcome) -> Model {
-  // An outcome for a screen that has been closed is dropped.
+  // A closed screen has no place to file anything.
   case open_screen(model) {
-    None -> model
+    None -> unfiled(model, outcome)
     Some(state) -> {
       let next =
         filed(state, outcome, model.shared.stamp.now_ms, model.shared.session)
@@ -134,6 +134,18 @@ pub fn finish(model: Model, outcome: job.ControlOutcome) -> Model {
         False -> shown(model, next)
       }
     }
+  }
+}
+
+/// An outcome that has no screen to go to. A read is dropped, and so is a change
+/// that was accepted. A message or a text that was refused is not anywhere, and
+/// the person who closed the screen would believe otherwise.
+fn unfiled(model: Model, outcome: job.ControlOutcome) -> Model {
+  case outcome {
+    job.ProjectPosted(_, Some(job.ProjectRefusal(code, message)))
+    | job.ProjectPlaceChanged(_, Error(job.ProjectRefusal(code, message))) ->
+      tui_model.append_error(model, project_place.refusal_words(code, message))
+    _ -> model
   }
 }
 
@@ -178,6 +190,7 @@ pub fn act(
     project_screen.Look(state) -> shown(model, state) |> service
     project_screen.Close ->
       Model(..model, view: view_set.overlay(model.view, NoOverlay))
+      |> unsent(open_screen(model))
       |> tui_model.invalidate_frame
     project_screen.Open(state, _) -> shown(model, state) |> service
     project_screen.Worker(session) -> open_worker(model, session)
@@ -223,6 +236,23 @@ pub fn act(
         Some(project) -> start_member(shown(model, state), project)
         None -> shown(model, state)
       }
+  }
+}
+
+/// Says that a message still waiting for its turn goes away with the screen that
+/// is being closed. One already on its way is answered by `finish` or `failed`.
+fn unsent(model: Model, closed: Option(project_screen.State)) -> Model {
+  case option.map(closed, fn(state) { state.talk.outgoing }) {
+    Some(project_talk.Queued(..)) ->
+      tui_model.append_error(
+        model,
+        "The project screen was closed before your message to the router was sent.",
+      )
+    Some(project_talk.NoMessage)
+    | Some(project_talk.Sending(..))
+    | Some(project_talk.Taken)
+    | Some(project_talk.Unsent(..))
+    | None -> model
   }
 }
 
@@ -691,7 +721,12 @@ fn place_filed(
       project_screen.session_added(state, session, words)
     job.RemoveMember(session:, ..) ->
       project_screen.session_removed(state, session, words)
-    job.WriteText(..) | job.ArchivePlace(..) | job.RestorePlace(..) ->
+    job.WriteText(field:, text:, ..) ->
+      case project_place.decode(reply) {
+        Ok(fresh) -> project_screen.text_saved(state, fresh, field, text, words)
+        Error(reason) -> project_screen.failed(state, reason)
+      }
+    job.ArchivePlace(..) | job.RestorePlace(..) ->
       case project_place.decode(reply) {
         Ok(fresh) -> project_screen.place_changed(state, fresh, words)
         Error(reason) -> project_screen.failed(state, reason)

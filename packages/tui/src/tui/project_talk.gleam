@@ -252,7 +252,13 @@ pub fn refreshed(state: State, page: Conversation) -> State {
     NoMessage | Queued(..) | Sending(..) | Unsent(..) -> state.outgoing
   }
 
-  let read = State(..state, held: Some(next), outgoing:)
+  // Entries can be dropped by the daemon until there is nothing older to read.
+  let older = case state.older, next.earlier {
+    Wanted, None -> Unasked
+    _, _ -> state.older
+  }
+
+  let read = State(..state, held: Some(next), outgoing:, older:)
 
   // At the end there is no place to keep, and new entries push the old ones up.
   case state.scroll {
@@ -419,7 +425,7 @@ pub fn help() -> String {
 fn status(state: State, notice: String) -> Row {
   // What went wrong is said before where a message stands, and that before how
   // far up the page is.
-  let #(words, look) = case notice, state.outgoing, state.older {
+  let #(words, look) = case notice, standing(state), state.older {
     "", Queued(..), _ | "", Sending(..), _ -> #(
       "Sending...",
       theme.overlay_quiet(),
@@ -438,6 +444,18 @@ fn status(state: State, notice: String) -> Row {
   }
 
   project_rows.fitted(words, look, state.width)
+}
+
+/// Where the message stands. One that failed is retried by Enter only while the
+/// input still holds it, and an edited one is a new message.
+fn standing(state: State) -> Outgoing {
+  let draft = string.trim(textarea.value(state.draft))
+
+  // Every other standing is about the message itself and not about the input.
+  case state.outgoing {
+    Unsent(text:, ..) if text != draft -> NoMessage
+    NoMessage | Queued(..) | Sending(..) | Taken | Unsent(..) -> state.outgoing
+  }
 }
 
 /// Where the page is, when that is not its end.
@@ -542,7 +560,7 @@ fn spoken(
   extent: conversation.Extent,
   width: Int,
 ) -> List(Row) {
-  let body = project_rows.wrapped(text, theme.overlay_plain(), width)
+  let body = project_rows.spaced(text, theme.overlay_plain(), width)
 
   // The daemon sends the start of a text that is too long for a page.
   let rest = case extent {

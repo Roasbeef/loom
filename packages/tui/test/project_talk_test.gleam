@@ -170,3 +170,18 @@ pub fn a_new_line_is_ctrl_j_and_the_page_keeps_its_height_test() {
   assert textarea.value(state.draft) == "a\nb"
   assert list.length(talk.rows(state, "", 0)) == 12
 }
+
+pub fn an_edited_message_is_not_called_a_retry_test() {
+  let state = press(holding(page(1, 2, None)), [keys.Char("h")])
+  let lost = talk.queued(state, "h", "tui-1") |> talk.started |> talk.failed
+  assert string.contains(text(lost), "Enter tries again")
+  assert !string.contains(
+    text(press(lost, [keys.Char("i")])),
+    "Enter tries again",
+  )
+}
+
+pub fn older_entries_that_are_gone_are_not_waited_for_test() {
+  let wanting = talk.State(..holding(page(5, 6, Some(5))), older: talk.Wanted)
+  assert talk.refreshed(wanting, page(20, 21, None)).older == talk.Unasked
+}

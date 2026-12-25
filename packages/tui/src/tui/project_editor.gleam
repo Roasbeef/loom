@@ -122,7 +122,7 @@ pub fn rows(
 ) -> List(project_rows.Row) {
   list.index_map(input.lines, fn(line, index) {
     case index == input.cursor_y {
-      False -> project_rows.wrapped(line, theme.overlay_plain(), width)
+      False -> project_rows.spaced(line, theme.overlay_plain(), width)
       True -> cursor_rows(line, input.cursor_x, width)
     }
   })
@@ -134,9 +134,9 @@ pub fn rows(
 fn cursor_rows(line: String, at: Int, width: Int) -> List(project_rows.Row) {
   let #(before, after) = at_cursor(line, at)
   let look = theme.overlay_current()
-  let row = list.length(project_rows.wrapped(before <> cursor, look, width)) - 1
+  let row = list.length(project_rows.spaced(before <> cursor, look, width)) - 1
 
-  project_rows.wrapped(before <> cursor <> after, look, width)
+  project_rows.spaced(before <> cursor <> after, look, width)
   |> list.index_map(fn(each, index) {
     project_rows.Row(..each, mark: project_rows.marked(index, row))
   })

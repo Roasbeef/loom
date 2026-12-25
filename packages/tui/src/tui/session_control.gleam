@@ -439,8 +439,11 @@ fn apply_control_reply(
     | weft.PulledOutcome(weft.NeverStarted(..))
     | weft.PulledOutcome(weft.CancellationUnconfirmed(..)) ->
       staged(model, run, Error("control request did not complete"))
+
+    // The overlay that asked holds a mark for what is on its way, so it has to
+    // hear that nothing will come.
     weft.RunLost(reason) ->
-      tui_model.append_error(
+      finish_control_failure(
         Model(..model, view: view_set.control_request(model.view, None)),
         string.inspect(reason),
       )

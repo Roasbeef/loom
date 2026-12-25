@@ -7,7 +7,7 @@
 ////
 //// ## Flow
 ////
-//// `plain`, `wrapped`, `indented`, `choice` → `window` or `lines`
+//// `plain`, `wrapped`, `spaced`, `indented`, `choice` → `window` or `lines`
 
 import etui/span
 import etui/style
@@ -115,6 +115,73 @@ pub fn indented(
   |> list.map(fn(row) {
     Row(..row, line: span.line_new([edge, ..row.line.spans]))
   })
+}
+
+/// Text wrapped to the width with its spaces kept, for text whose layout means
+/// something: an edited text, whose cursor has to stand where typing goes, and an
+/// answer with nested lists or code in it. `wrapped` puts one space between words
+/// and none before the first.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_rows.spaced("- one\n  - two", theme.overlay_plain(), 40)
+/// ```
+pub fn spaced(words: String, appearance: style.Style, width: Int) -> List(Row) {
+  text_hygiene.multiline(words)
+  |> string.split("\n")
+  |> list.flat_map(broken(_, int.max(1, width)))
+  |> list.map(fn(row) {
+    plain(text.truncate(row, int.max(1, width), ""), appearance)
+  })
+}
+
+/// One line broken between words. Each word keeps the space after it, so the
+/// rows joined together are the line.
+fn broken(line: String, width: Int) -> List(String) {
+  let #(rows, last) =
+    string.split(line, " ")
+    |> list.intersperse(" ")
+    |> list.fold(#([], ""), fn(held, piece) {
+      let #(rows, row) = held
+      let room = text.cell_width(row) + text.cell_width(piece) <= width
+
+      // A space may hang over the edge, where it is not drawn, because a row that
+      // began with it would look indented.
+      case room || piece == " " && row != "" {
+        True -> #(rows, row <> piece)
+        False -> cut(kept(rows, row), piece, width)
+      }
+    })
+
+  list.reverse([last, ..rows])
+}
+
+/// The rows with one more, unless it is empty.
+fn kept(rows: List(String), row: String) -> List(String) {
+  case row {
+    "" -> rows
+    _ -> [row, ..rows]
+  }
+}
+
+/// A word at the start of a row, cut at the edge as often as it takes.
+fn cut(
+  rows: List(String),
+  word: String,
+  width: Int,
+) -> #(List(String), String) {
+  // A character wider than the page is still taken, or this would not end.
+  let head = case text.truncate(word, width, "") {
+    "" -> string.slice(word, 0, 1)
+    head -> head
+  }
+
+  // What is left of the word goes on to the next row.
+  case string.drop_start(word, string.length(head)) {
+    "" -> #(rows, head)
+    rest -> cut([head, ..rows], rest, width)
+  }
 }
 
 /// One row of a list a person moves through: a label, and a short word at the

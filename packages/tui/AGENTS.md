@@ -3112,8 +3112,12 @@ starts a session through `session_control.create_member`, which carries the proj
 `View.pending_project` while the launch's configuration resolves, so that `sessions.create` names it
 and the first prompt has the instructions.
 
-- A text stays in its editor until the daemon has taken it. After a `conflict` the record is read
-  again under the open editor, and only the revision that the next save names has moved.
+- A text stays in its editor until the daemon has taken it, also when the reply to another change
+  arrives while it is open. Its save names the revision the text was read at (`ReadAt`), and not the
+  one the page shows, because a read can land under the open editor. After a `conflict` the person is
+  told, the record is read again, and the next save names what the page shows (`Newest`).
+- Edited texts and conversation entries are drawn with `project_rows.spaced`, which keeps their
+  spaces. `project_rows.wrapped` puts one space between words and none before the first.
 - A message stays in the input until `ProjectPosted` names its request id. A failed send keeps the id
   for the same text (`project_talk.queued`), because the daemon answers a repeated id with the message
   it already has. The id has to stay within `[A-Za-z0-9_.-]{1,64}`, so it is not built from

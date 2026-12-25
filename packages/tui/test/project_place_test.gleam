@@ -113,6 +113,11 @@ fn at_time(model: tui_model.Model, now_ms: Int) -> tui_model.Model {
   )
 }
 
+// The clock on the wall, which a message's id is made from.
+fn at_wall_time(model: tui_model.Model, wall_ms: Int) -> tui_model.Model {
+  tui_model.Model(..model, view: tui_model.View(..model.view, wall_ms:))
+}
+
 fn press(
   model: tui_model.Model,
   key: String,
@@ -400,7 +405,57 @@ pub fn a_message_whose_reply_was_lost_is_sent_under_the_same_id_test() {
   let #(sending, first) = press(presses(on_talk(), ["h"]), "enter")
   let lost = arrive(sending, weft.PulledOutcome(weft.Failed(0, "timed out")))
   assert string.contains(painted(lost), "timed out")
+
+  // Time has passed, so an id made now would be another one.
+  let later = at_wall_time(lost, 90_000)
+  assert press(later, "enter").1 == first
+  let assert [job.PostToProject(request: again, ..)] = first as "it was sent"
+  let assert [job.PostToProject(request:, text: "hi", ..)] =
+    press(presses(later, ["i"]), "enter").1
+    as "an edited message is another one"
+  assert request != again
+}
+
+// The run can end without an outcome. The page may not wait for it for ever.
+pub fn a_send_whose_run_was_lost_frees_the_input_test() {
+  let #(sending, first) = press(presses(on_talk(), ["h"]), "enter")
+  let lost = arrive(sending, weft.RunLost(process.Killed))
   assert press(lost, "enter").1 == first
+}
+
+pub fn a_message_that_was_refused_after_the_screen_closed_is_said_test() {
+  let #(sending, _) = press(presses(on_talk(), ["h"]), "enter")
+  let closed = presses(sending, ["esc", "esc"])
+  assert closed.view.overlay == tui_model.NoOverlay
+  let refused =
+    deliver(
+      closed,
+      job.ProjectPosted("r", Some(job.ProjectRefusal("busy", "try later"))),
+    )
+  assert string.contains(painted(refused), "try later")
+}
+
+pub fn closing_the_screen_says_that_a_waiting_message_was_not_sent_test() {
+  let #(reading, _) = tick(at_time(on_talk(), 60_000))
+  let closed = presses(reading, ["h", "enter", "esc", "esc"])
+  assert string.contains(painted(closed), "before your message to the router")
+}
+
+pub fn a_restore_that_lands_late_keeps_the_text_test() {
+  let shown =
+    deliver(opened(), job.ProjectArchivedHere("p1"))
+    |> fn(away) { tick(away).0 }
+    |> deliver(job.ProjectPlaceLoaded(record("loom", 4, "archived"), []))
+  let typing = presses(shown, ["R", "enter", "s"])
+  let back =
+    deliver(
+      typing,
+      job.ProjectPlaceChanged(
+        job.RestorePlace("p1"),
+        Ok(record("loom", 4, "active")),
+      ),
+    )
+  assert string.contains(painted(back), "looms")
 }
 
 pub fn a_draft_survives_a_look_at_the_board_test() {
