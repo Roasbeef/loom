@@ -11723,7 +11723,7 @@ pub fn a_ticket_stop_and_retry_run_the_owner_check_before_the_actor_test() {
           page_projects.SettingsDeclined("unused", "unused")
         },
         post: fn(_, _, _) { page_projects.NotPosted("unused") },
-        create: fn(_, _, _) { page_projects.NotMade(creations.Unavailable) },
+        create: fn(_, _, _, _) { page_projects.NotMade(creations.Unavailable) },
         boards: fn() { page_projects.Unread },
         ticket: fn(_, _) { page_projects.TicketUnread },
         answer: fn(_, _, _, _) { page_projects.Refused("unused") },
@@ -11793,7 +11793,7 @@ pub fn a_project_is_proposed_and_made_only_for_the_owner_and_a_usable_folder_tes
           process.send(reached, "propose " <> folder)
           page_projects.Proposed(json.Null)
         },
-        create: fn(folder, check, setup) {
+        create: fn(folder, check, setup, profile) {
           process.send(
             reached,
             "create "
@@ -11801,7 +11801,9 @@ pub fn a_project_is_proposed_and_made_only_for_the_owner_and_a_usable_folder_tes
               <> " "
               <> string.inspect(check)
               <> " "
-              <> string.inspect(setup),
+              <> string.inspect(setup)
+              <> " "
+              <> string.inspect(profile),
           )
           page_projects.Made("p-new", page_projects.SettingsHeld)
         },
@@ -11860,6 +11862,7 @@ pub fn a_project_is_proposed_and_made_only_for_the_owner_and_a_usable_folder_tes
             held,
             None,
             None,
+            None,
           )
           == page_projects.NotMade(creations.NotOwner)
       },
@@ -11890,6 +11893,7 @@ pub fn a_project_is_proposed_and_made_only_for_the_owner_and_a_usable_folder_tes
             refused.0,
             None,
             None,
+            None,
           )
           == page_projects.NotMade(refused.1)
       },
@@ -11908,10 +11912,11 @@ pub fn a_project_is_proposed_and_made_only_for_the_owner_and_a_usable_folder_tes
         held,
         Some("make check"),
         None,
+        Some("codex"),
       )
       == page_projects.Made("p-new", page_projects.SettingsHeld)
     assert process.receive(reached, 0)
-      == Ok("create " <> held <> " Some(\"make check\") None")
+      == Ok("create " <> held <> " Some(\"make check\") None Some(\"codex\")")
 
     // A typed path reaches the feed as the folder check canonicalizes it.
     assert ui_socket.propose_for(

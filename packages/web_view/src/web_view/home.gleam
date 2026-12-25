@@ -897,10 +897,16 @@ pub type Projects {
     /// session's folder before it reads anything, and the read runs nothing.
     propose: fn(String, fn(feed.Proposal) -> Nil) -> Nil,
     /// Makes the project for a folder, with the check and setup the owner
-    /// confirmed (none when blank), and answers what was made. The daemon judges
-    /// the folder again, and a folder that already has a project keeps it.
-    create: fn(String, Option(String), Option(String), fn(feed.Creation) -> Nil) ->
-      Nil,
+    /// confirmed (none when blank) and the model profile they chose (none for the
+    /// default), and answers what was made. The daemon judges the folder and the
+    /// profile again, and a folder that already has a project keeps it.
+    create: fn(
+      String,
+      Option(String),
+      Option(String),
+      Option(String),
+      fn(feed.Creation) -> Nil,
+    ) -> Nil,
   )
 }
 
@@ -1818,8 +1824,9 @@ pub type Msg {
   /// message, and no handler carries it.
   ProjectProposalRead(folder: String, read: feed.Proposal)
 
-  /// The confirmation form was submitted: the check and the setup as typed.
-  ProjectConfirmed(check: String, setup: String)
+  /// The confirmation form was submitted: the check and the setup as typed, and
+  /// the model profile, one of `Start.profiles` or `None` for the default.
+  ProjectConfirmed(check: String, setup: String, profile: Option(String))
 
   /// The daemon's word on the creation. It is the effect's own message.
   ProjectCreateSettled(folder: String, made: feed.Creation)
@@ -3954,10 +3961,10 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
 
     // The owner pressed Create. The daemon is asked once: the step that waits
     // for it takes no second confirmation.
-    ProjectConfirmed(check:, setup:) ->
+    ProjectConfirmed(check:, setup:, profile:) ->
       case model.pane, model.start.projects, model.status {
         ProjectCreating(creation), Some(Projects(create:, ..)), Connected ->
-          project_confirmed(model, creation, check, setup, create)
+          project_confirmed(model, creation, check, setup, profile, create)
         ProjectCreating(_), Some(_), Connecting
         | ProjectCreating(_), Some(_), Ended(_)
         | ProjectCreating(_), None, _
@@ -6384,24 +6391,38 @@ fn project_folder_chosen(
 }
 
 /// The owner pressed Create. The step either waits for the daemon and the
-/// daemon is asked, or it stays with a sentence about what is wrong.
+/// daemon is asked, or it stays with a sentence about what is wrong. The form's
+/// decoder reads a profile from the list the page drew, so one that is not in
+/// the list came from no form of this page and the press is dropped.
 fn project_confirmed(
   model: Model,
   creation: project_create.Creation,
   check: String,
   setup: String,
-  create: fn(String, Option(String), Option(String), fn(feed.Creation) -> Nil) ->
-    Nil,
+  profile: Option(String),
+  create: fn(
+    String,
+    Option(String),
+    Option(String),
+    Option(String),
+    fn(feed.Creation) -> Nil,
+  ) -> Nil,
 ) -> #(Model, Effect(Msg)) {
+  use <- bool.lazy_guard(
+    when: !offered(model.start.profiles, profile),
+    return: fn() { #(model, effect.none()) },
+  )
+
+  // Only a step that waits for the daemon asks it.
   case
-    project_create.confirmed(creation, check, setup),
+    project_create.confirmed(creation, check, setup, profile),
     project_create.workspace(creation)
   {
     Ok(#(next, checked, setup_found)), Some(workspace) -> #(
       Model(..model, pane: ProjectCreating(next)),
       {
         use dispatch <- effect.from
-        create(workspace, checked, setup_found, fn(made) {
+        create(workspace, checked, setup_found, profile, fn(made) {
           dispatch(ProjectCreateSettled(workspace, made))
         })
       },
@@ -9276,6 +9297,7 @@ fn centre_pane(model: Model) -> Element(Msg) {
       project_create_view.view(project_create_view.Offer(
         creation:,
         folders: project_folder_choices(model),
+        profiles: model.start.profiles,
         chose: ProjectFolderChosen,
         confirm: ProjectConfirmed,
         back: ProjectCreationClosed,

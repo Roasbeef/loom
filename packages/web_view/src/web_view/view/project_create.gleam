@@ -7,7 +7,8 @@
 //// the folder with the reason beside each, in two boxes the owner may edit, and
 //// last the project that was made. It decides nothing. Every button carries a
 //// message the server built, and each form accepts exactly the fields it was
-//// drawn with, so a browser event can name only a folder, a check and a setup.
+//// drawn with, so a browser event can name only a folder, a check, a setup and
+//// one of the model profiles the page offered.
 ////
 //// ## What is drawn
 ////
@@ -15,7 +16,8 @@
 //// is also the text of its button and never an attribute, a class or a key. The
 //// two command boxes are given the proposal as their initial value, which Lustre
 //// escapes as an attribute value, and nothing in this page is built into an
-//// address. The classes are fixed words from the home's stylesheet.
+//// address. A model profile's name is an option's text and its value is a
+//// position, as in the new-session form (`view/create`). The classes are fixed words from the home's stylesheet.
 ////
 //// ## Flow
 ////
@@ -30,6 +32,7 @@ import gleam/dynamic/decode
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import lustre/attribute
 import lustre/element.{type Element}
 import lustre/element/html
@@ -48,11 +51,15 @@ pub type Offer(message) {
     /// owner's recent folders and the folders of the sessions it lists, without
     /// those that already hold a project.
     folders: List(String),
+    /// The model profiles the daemon's configuration defines. With none, the
+    /// page draws no select.
+    profiles: List(String),
     /// The message a folder's button and the field for another folder send,
     /// given the folder.
     chose: fn(String) -> message,
-    /// The message the Create form sends, given the check and the setup.
-    confirm: fn(String, String) -> message,
+    /// The message the Create form sends, given the check, the setup and the
+    /// model profile, or none for the default.
+    confirm: fn(String, String, Option(String)) -> message,
     /// The message that closes the page.
     back: message,
   )
@@ -113,10 +120,35 @@ fn step(offer: Offer(message)) -> List(Element(message)) {
         html.text("Reading the folder for a proposal. Nothing is run."),
       ]),
     ]
-    project_create.Reviewing(workspace:, proposed:, check:, setup:, notice:) ->
-      reviewing(offer, workspace, proposed, check, setup, notice, Ready)
-    project_create.Creating(workspace:, proposed:, check:, setup:) ->
-      reviewing(offer, workspace, proposed, check, setup, None, Sending)
+    project_create.Reviewing(
+      workspace:,
+      proposed:,
+      check:,
+      setup:,
+      profile:,
+      notice:,
+    ) ->
+      reviewing(
+        offer,
+        workspace,
+        proposed,
+        check,
+        setup,
+        profile,
+        notice,
+        Ready,
+      )
+    project_create.Creating(workspace:, proposed:, check:, setup:, profile:) ->
+      reviewing(
+        offer,
+        workspace,
+        proposed,
+        check,
+        setup,
+        profile,
+        None,
+        Sending,
+      )
     project_create.Done(project:, workspace:, unsettled:) ->
       done(project, workspace, unsettled)
   }
@@ -211,7 +243,8 @@ fn typed_form(offer: Offer(message)) -> Element(message) {
 
 /// The proposal and the form that confirms it. The two boxes start as the
 /// daemon's commands, each with its reason beneath, and a blank box stores
-/// nothing for that key. While the daemon is making the project the form is
+/// nothing for that key. The model profile is a select beneath them, drawn when
+/// the configuration defines any. While the daemon is making the project the form is
 /// disabled and keeps what was sent.
 fn reviewing(
   offer: Offer(message),
@@ -219,6 +252,7 @@ fn reviewing(
   proposed: settings.Proposed,
   check: String,
   setup: String,
+  profile: Option(String),
   notice: Option(String),
   standing: Progress,
 ) -> List(Element(message)) {
@@ -242,12 +276,13 @@ fn reviewing(
           html.form(
             [
               attribute.class("place-composer"),
-              event.on("submit", two_fields(offer.confirm))
+              event.on("submit", confirmation(offer.profiles, offer.confirm))
                 |> event.prevent_default,
             ],
             [
               command_box("check", "Check", check, proposed.check),
               command_box("setup", "Setup", setup, proposed.setup),
+              profile_select(offer.profiles, profile),
               html.div([attribute.class("cbar")], [
                 html.button(
                   [
@@ -303,6 +338,54 @@ fn command_box(
       }),
     ]),
   ])
+}
+
+/// The select of model profiles, or nothing when the configuration defines none.
+/// The first option is the default with an empty value, and each other option's
+/// value is its position in the list, so the browser can name only a profile the
+/// page drew. The rows share the new-session form's classes.
+fn profile_select(
+  offered: List(String),
+  chosen: Option(String),
+) -> Element(message) {
+  case offered {
+    [] -> element.none()
+    _ ->
+      html.div([], [
+        html.label([attribute.class("home-create-profile")], [
+          html.span([attribute.class("home-create-profile-name")], [
+            html.text("Model profile"),
+          ]),
+          html.select(
+            [
+              attribute.name("profile"),
+              attribute.class("home-create-profile-select"),
+              attribute.aria_label("Model profile"),
+            ],
+            [
+              html.option(
+                [attribute.value(""), attribute.selected(chosen == None)],
+                "Default",
+              ),
+              ..list.index_map(offered, fn(name, position) {
+                html.option(
+                  [
+                    attribute.value(int.to_string(position)),
+                    attribute.selected(chosen == Some(name)),
+                  ],
+                  name,
+                )
+              })
+            ],
+          ),
+        ]),
+        html.p([attribute.class("home-empty")], [
+          html.text(
+            "The router and the project's workers start on this profile. Default uses the configuration's roles.",
+          ),
+        ]),
+      ])
+  }
 }
 
 /// The files the daemon saw and did not read, each as a line.
@@ -367,17 +450,58 @@ fn one_field(
   }
 }
 
-/// The confirmation's submit: the check, then the setup, and nothing else.
-fn two_fields(make: fn(String, String) -> message) -> decode.Decoder(message) {
+/// The confirmation's submit: the check, then the setup, then the model profile
+/// when the form drew its select, and nothing else.
+fn confirmation(
+  profiles: List(String),
+  make: fn(String, String, Option(String)) -> message,
+) -> decode.Decoder(message) {
   use fields <- decode.subfield(
     ["detail", "formData"],
     decode.list(form_field()),
   )
 
-  // The form has exactly these two fields, in this order.
-  case fields {
-    [#("check", check), #("setup", setup)] -> decode.success(make(check, setup))
-    _ -> decode.failure(make("", ""), "project form")
+  // Fields the form did not draw are a forged event, which sends no message.
+  case confirmed_fields(fields, profiles) {
+    Ok(#(check, setup, profile)) -> decode.success(make(check, setup, profile))
+    Error(Nil) -> decode.failure(make("", "", None), "project form")
+  }
+}
+
+/// What a submitted confirmation's fields stand for: the check, the setup and
+/// the model profile, whose value is a position in `profiles` or empty for the
+/// default. A profile field when none were offered, a position outside the list,
+/// and any other field or order is a forged event and is refused.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_create.confirmed_fields(
+///     [#("check", "a"), #("setup", ""), #("profile", "0")],
+///     ["codex"],
+///   )
+///   == Ok(#("a", "", Some("codex")))
+/// ```
+pub fn confirmed_fields(
+  fields: List(#(String, String)),
+  profiles: List(String),
+) -> Result(#(String, String, Option(String)), Nil) {
+  case fields, profiles {
+    [#("check", check), #("setup", setup)], [] -> Ok(#(check, setup, None))
+    [#("check", check), #("setup", setup), #("profile", "")], [_, ..] ->
+      Ok(#(check, setup, None))
+    [#("check", check), #("setup", setup), #("profile", position)], [_, ..] ->
+      named(position, profiles)
+      |> result.map(fn(name) { #(check, setup, Some(name)) })
+    _, _ -> Error(Nil)
+  }
+}
+
+/// The offered profile a position names.
+fn named(position: String, profiles: List(String)) -> Result(String, Nil) {
+  case int.parse(position) {
+    Ok(index) if index >= 0 -> list.drop(profiles, index) |> list.first
+    Ok(_) | Error(Nil) -> Error(Nil)
   }
 }
 

@@ -190,7 +190,7 @@ fn projects_with(
     propose: fn(_, deliver) {
       deliver(feed.ProposalRefused(creations.Unavailable))
     },
-    create: fn(_, _, _, deliver) {
+    create: fn(_, _, _, _, deliver) {
       deliver(feed.NotMade(creations.Unavailable))
     },
     boards: fn(deliver) {
@@ -840,7 +840,7 @@ pub fn a_refused_close_is_said_in_words_test() {
       propose: fn(_, deliver) {
         deliver(feed.ProposalRefused(creations.Unavailable))
       },
-      create: fn(_, _, _, deliver) {
+      create: fn(_, _, _, _, deliver) {
         deliver(feed.NotMade(creations.Unavailable))
       },
       boards: fn(deliver) {
@@ -900,7 +900,7 @@ pub fn a_failed_start_shows_the_reason_and_offers_what_is_listed_test() {
       propose: fn(_, deliver) {
         deliver(feed.ProposalRefused(creations.Unavailable))
       },
-      create: fn(_, _, _, deliver) {
+      create: fn(_, _, _, _, deliver) {
         deliver(feed.NotMade(creations.Unavailable))
       },
       boards: fn(deliver) { deliver(listed(board_body(12, [failed]))) },
@@ -950,7 +950,7 @@ pub fn an_ended_ticket_has_no_close_button_test() {
       propose: fn(_, deliver) {
         deliver(feed.ProposalRefused(creations.Unavailable))
       },
-      create: fn(_, _, _, deliver) {
+      create: fn(_, _, _, _, deliver) {
         deliver(feed.NotMade(creations.Unavailable))
       },
       boards: fn(deliver) { deliver(listed(board_body(12, [done]))) },
@@ -1318,7 +1318,7 @@ fn serving_check(output: String) -> home.Model {
       propose: fn(_, deliver) {
         deliver(feed.ProposalRefused(creations.Unavailable))
       },
-      create: fn(_, _, _, deliver) {
+      create: fn(_, _, _, _, deliver) {
         deliver(feed.NotMade(creations.Unavailable))
       },
       boards: fn(deliver) { deliver(listed(board_body(12, [ticket]))) },
@@ -1428,6 +1428,7 @@ type Making {
     folder: String,
     check: option.Option(String),
     setup: option.Option(String),
+    profile: option.Option(String),
   )
 }
 
@@ -1453,6 +1454,16 @@ fn making(
   proposal: feed.Proposal,
   made: feed.Creation,
 ) -> home.Model {
+  making_with(asked, proposal, made, [])
+}
+
+// The same page, over a configuration that defines these model profiles.
+fn making_with(
+  asked: Subject(Making),
+  proposal: feed.Proposal,
+  made: feed.Creation,
+  profiles: List(String),
+) -> home.Model {
   let projects =
     home.Projects(
       ..projects_with(
@@ -1465,13 +1476,13 @@ fn making(
         process.send(asked, Proposing(folder))
         deliver(proposal)
       },
-      create: fn(folder, check, setup, deliver) {
-        process.send(asked, Creating(folder, check, setup))
+      create: fn(folder, check, setup, profile, deliver) {
+        process.send(asked, Creating(folder, check, setup, profile))
         deliver(made)
       },
     )
 
-  opened(start_with(Some(projects)))
+  opened(home.Start(..start_with(Some(projects)), profiles:))
 }
 
 fn drain_making(asked: Subject(Making)) -> List(Making) {
@@ -1533,11 +1544,48 @@ pub fn a_project_is_made_from_a_folder_and_its_proposal_test() {
   assert string.contains(html, "go.mod was present and not read")
   assert string.contains(html, "Nothing in the folder suggests one.")
 
-  let model = run(model, home.ProjectConfirmed("make check", " "))
+  let model = run(model, home.ProjectConfirmed("make check", " ", None))
   assert drain_making(asked)
-    == [Creating("/src/loom", Some("make check"), None)]
+    == [Creating("/src/loom", Some("make check"), None, None)]
   assert string.contains(drawn(model), "Project created for /src/loom.")
   assert string.contains(drawn(model), "p-new")
+}
+
+// The form offers the configuration's profiles beside the default, sends the one
+// chosen, and drops a name the page never offered. With no profiles there is
+// nothing to choose and no select.
+pub fn a_project_is_made_on_a_profile_the_page_offered_test() {
+  let asked = process.new_subject()
+  let page = fn(profiles) {
+    making_with(
+      asked,
+      feed.Proposed(proposal_body()),
+      feed.MakeFailed("not this time"),
+      profiles,
+    )
+  }
+  let reviewed = fn(model) {
+    model
+    |> run(home.ProjectCreationOpened)
+    |> run(home.ProjectFolderChosen("/src/loom"))
+  }
+  assert !string.contains(drawn(reviewed(page([]))), "Model profile")
+
+  let model = reviewed(page(["codex", "gemini"]))
+  assert string.contains(drawn(model), "Model profile")
+  assert string.contains(drawn(model), "gemini")
+  let _ = drain_making(asked)
+
+  let forged = run(model, home.ProjectConfirmed("", "", Some("other")))
+  assert drain_making(asked) == []
+  assert forged == model
+
+  // A refused creation comes back to the form with the choice still made.
+  let refused = run(model, home.ProjectConfirmed("", "", Some("gemini")))
+  assert drain_making(asked)
+    == [Creating("/src/loom", None, None, Some("gemini"))]
+  assert string.contains(drawn(refused), "not this time")
+  assert string.contains(drawn(refused), "selected value=\"1\"")
 }
 
 // The folder text names a folder the owner may use only if the daemon says so,
@@ -1570,7 +1618,7 @@ pub fn a_refused_creation_keeps_the_typed_commands_test() {
     )
     |> run(home.ProjectCreationOpened)
     |> run(home.ProjectFolderChosen("/src/loom"))
-    |> run(home.ProjectConfirmed("make verify", "make deps"))
+    |> run(home.ProjectConfirmed("make verify", "make deps", None))
   let html = drawn(model)
 
   assert string.contains(html, "the workspace is not a directory")
@@ -1591,7 +1639,7 @@ pub fn a_project_made_with_refused_settings_is_shown_as_made_test() {
     )
     |> run(home.ProjectCreationOpened)
     |> run(home.ProjectFolderChosen("/src/loom"))
-    |> run(home.ProjectConfirmed("make check", ""))
+    |> run(home.ProjectConfirmed("make check", "", None))
     |> drawn
 
   assert string.contains(html, "Project created for /src/loom.")
@@ -1616,8 +1664,8 @@ pub fn a_repeated_press_asks_the_daemon_once_test() {
 
   // The step now holds a proposal; a confirmation moves it to Done, and a press
   // on Create after that finds no form to confirm.
-  let model = run(model, home.ProjectConfirmed("make check", ""))
-  let _ = run(model, home.ProjectConfirmed("make check", ""))
+  let model = run(model, home.ProjectConfirmed("make check", "", None))
+  let _ = run(model, home.ProjectConfirmed("make check", "", None))
 
   assert list.length(drain_making(asked)) == 1
 }
@@ -1643,7 +1691,7 @@ pub fn a_folder_that_has_a_project_is_not_called_created_test() {
     making(asked, feed.Proposed(proposal_body()), feed.Existing("p-old"))
     |> run(home.ProjectCreationOpened)
     |> run(home.ProjectFolderChosen("/src/loom"))
-    |> run(home.ProjectConfirmed("make check", ""))
+    |> run(home.ProjectConfirmed("make check", "", None))
     |> drawn
 
   assert string.contains(html, "That folder already has a project, p-old.")
@@ -1658,7 +1706,7 @@ pub fn a_folder_whose_project_is_archived_names_the_restore_test() {
     making(asked, feed.Proposed(proposal_body()), feed.Archived("p-old"))
     |> run(home.ProjectCreationOpened)
     |> run(home.ProjectFolderChosen("/src/loom"))
-    |> run(home.ProjectConfirmed("make check", ""))
+    |> run(home.ProjectConfirmed("make check", "", None))
     |> drawn
 
   assert string.contains(html, "p-old, is archived. It has not been started.")
@@ -1685,14 +1733,14 @@ pub fn a_creation_settled_after_cancel_still_reads_the_boards_test() {
         deliver(feed.Heard([]))
       },
       propose: fn(_, deliver) { deliver(feed.Proposed(proposal_body())) },
-      create: fn(_, _, _, _) { Nil },
+      create: fn(_, _, _, _, _) { Nil },
     )
   let _ = asked
   let model =
     opened(start_with(Some(projects)))
     |> run(home.ProjectCreationOpened)
     |> run(home.ProjectFolderChosen("/src/loom"))
-    |> run(home.ProjectConfirmed("make check", ""))
+    |> run(home.ProjectConfirmed("make check", "", None))
     |> run(home.ProjectCreationClosed)
   let _ = drain_reads(reads)
 

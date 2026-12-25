@@ -8,6 +8,7 @@
 //// nothing. The actor, the ledger and the engine are real; the daemon's side
 //// of session creation is replaced by a recorder, as in `project_host_test`.
 
+import client/daemon/profiles
 import client/daemon/project_book
 import client/daemon/project_host
 import client/daemon/project_places
@@ -420,7 +421,7 @@ fn controlled(handle: project_host.Handle) -> project_start.Control {
   project_start.Control(
     book:,
     places: project_places.none(),
-    create: fn(_, _) { Error("not used") },
+    create: fn(_, _, _) { Error(project_start.NotMade("not used")) },
     judge: fn(_) { Error("not used") },
     jev: project_verdict.jev_off(),
   )
@@ -514,12 +515,13 @@ fn creating(handle: project_host.Handle) -> project_start.Control {
   project_start.Control(
     book:,
     places: project_places.none(),
-    create: fn(workspace, _) {
+    create: fn(workspace, _, profile) {
       Ok(project_start.Created(
         project: "p-made",
         workspace:,
         router_session: "router-1",
         state: catalogue.ProjectActive,
+        profile:,
       ))
     },
     judge: fn(_) { Error("not used") },
@@ -536,12 +538,13 @@ fn creating_for_a_new_folder(
   project_start.Control(
     book:,
     places: project_places.none(),
-    create: fn(workspace, _) {
+    create: fn(workspace, _, profile) {
       Ok(project_start.Created(
         project: "p-made",
         workspace:,
         router_session: "router-1",
         state: catalogue.ProjectActive,
+        profile:,
       ))
     },
     judge: fn(_) { Error("not used") },
@@ -563,13 +566,13 @@ pub fn making_a_project_stores_the_confirmed_commands_through_the_files_rules_te
   let assert Ok(before) = project_host.settings(handle)
 
   // A blank pair stores nothing: the revision does not move.
-  assert feed.create("/work/new", None, None)
+  assert feed.create("/work/new", None, None, None)
     == page_projects.Made("p-made", page_projects.SettingsHeld)
   let assert Ok(unchanged) = project_host.settings(handle)
   assert unchanged.revision == before.revision
 
   // A valid check is stored and in force.
-  assert feed.create("/work/new", Some("make check"), None)
+  assert feed.create("/work/new", Some("make check"), None, None)
     == page_projects.Made("p-made", page_projects.SettingsHeld)
   assert held_check(handle) == ["make check"]
   stop(handle)
@@ -585,7 +588,7 @@ pub fn a_refused_command_leaves_the_project_made_and_nothing_stored_test() {
   // The check is refused by the file's rule, so the valid setup beside it is not
   // stored either: the write is checked whole before anything is written.
   let assert page_projects.Made("p-made", page_projects.SettingsRefused(_)) =
-    feed.create("/work/new", Some(too_long), Some("make deps"))
+    feed.create("/work/new", Some(too_long), Some("make deps"), None)
   let assert Ok(after) = project_host.settings(handle)
   assert after.revision == before.revision
   assert held_check(handle) == []
@@ -599,11 +602,38 @@ pub fn a_folder_that_has_a_project_keeps_its_settings_test() {
   let assert Some(feed) = ui_projects.feed(Some(creating(handle)))
   let assert Ok(before) = project_host.settings(handle)
 
-  assert feed.create("/work/repo", Some("make check"), Some("make deps"))
+  assert feed.create("/work/repo", Some("make check"), Some("make deps"), None)
     == page_projects.Existing("p1")
   let assert Ok(after) = project_host.settings(handle)
   assert after.revision == before.revision
   assert held_check(handle) == []
+  stop(handle)
+}
+
+// The page's profile reaches the control, and a profile the daemon refuses is a
+// refusal in the daemon's words, with no project reported.
+pub fn the_page_makes_a_project_on_the_profile_it_chose_test() {
+  let handle = start("make-profile")
+  let asked = process.new_subject()
+  let control = creating_for_a_new_folder(handle)
+  let choosy =
+    project_start.Control(..control, create: fn(workspace, name, profile) {
+      process.send(asked, profile)
+      case profile {
+        Some("gone") ->
+          Error(
+            project_start.ProfileRefused(profiles.UnknownProfile("no gone")),
+          )
+        _ -> control.create(workspace, name, profile)
+      }
+    })
+  let assert Some(feed) = ui_projects.feed(Some(choosy))
+
+  assert feed.create("/work/new", None, None, Some("codex"))
+    == page_projects.Made("p-made", page_projects.SettingsHeld)
+  assert process.receive(asked, 0) == Ok(Some("codex"))
+  assert feed.create("/work/new", None, None, Some("gone"))
+    == page_projects.MakeFailed("no gone")
   stop(handle)
 }
 
@@ -613,8 +643,8 @@ pub fn a_folder_with_an_archived_project_is_reported_as_archived_test() {
   let handle = start("make-archived")
   let control = creating_for_a_new_folder(handle)
   let archived =
-    project_start.Control(..control, create: fn(workspace, name) {
-      control.create(workspace, name)
+    project_start.Control(..control, create: fn(workspace, name, profile) {
+      control.create(workspace, name, profile)
       |> result.map(fn(created) {
         project_start.Created(..created, state: catalogue.ProjectArchived)
       })
@@ -622,7 +652,7 @@ pub fn a_folder_with_an_archived_project_is_reported_as_archived_test() {
   let assert Some(feed) = ui_projects.feed(Some(archived))
   let assert Ok(before) = project_host.settings(handle)
 
-  assert feed.create("/work/new", Some("make check"), None)
+  assert feed.create("/work/new", Some("make check"), None, None)
     == page_projects.Archived("p-made")
   let assert Ok(after) = project_host.settings(handle)
   assert after.revision == before.revision

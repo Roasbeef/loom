@@ -679,6 +679,110 @@ pub fn a_project_is_described_joined_archived_and_restored_test() {
   process.trap_exits(False)
 }
 
+// A project made on a profile: its router is registered on it, its workers start
+// on it, and the choice outlives a switch made in the router's own session.
+pub fn a_project_and_its_workers_are_on_the_profile_it_was_made_on_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-profile")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let configuration = scratch <> "/loom.toml"
+  let assert Ok(Nil) = simplifile.write(configuration, two_profiles)
+    as "the configuration is written"
+  let daemon =
+    boot_with(scratch <> "/state", process.new_subject(), configuration)
+  let made = fn(profile) {
+    [
+      #("workspace", json.String(repository)),
+      #("name", json.String("repo")),
+      ..case profile {
+        Some(name) -> [#("profile", json.String(name))]
+        None -> []
+      }
+    ]
+  }
+
+  // A name the file does not define, and one that is no name at all, are
+  // refused before anything is reserved, so the next try is not a conflict.
+  let before = session_count(daemon)
+  assert refused(daemon, "projects.create", made(Some("nope")))
+    == "unknown_profile"
+  assert refused(daemon, "projects.create", made(Some("Not A Name")))
+    == "bad_request"
+  assert session_count(daemon) == before
+
+  let created = command(daemon, "projects.create", made(Some("codex")))
+  let project = text_of(created, "project")
+  let router = text_of(created, "router_session")
+  assert field(created, "profile") == json.String("codex")
+  assert profile_of(daemon, router) == Some("codex")
+
+  // The first ticket's worker starts on the project's profile.
+  let _ = post(daemon, project, "a", "fix a")
+  let assert [first] =
+    await_tickets(daemon, project, fn(tickets) {
+      stage_of(tickets, "fix a") == "person/answer"
+    })
+    |> ticket_sessions
+  assert profile_of(daemon, first) == Some("codex")
+
+  // The owner switches the router, as `/profile gemini` in its session does.
+  // Making the project again finds it on the profile it has now and does not
+  // move it to the one asked for.
+  let assert Ok(Nil) =
+    manager.set_profile(daemon.ready.registry, router, Some("gemini"))
+    as "the router's profile is switched"
+  let again = command(daemon, "projects.create", made(Some("codex")))
+  assert text_of(again, "project") == project
+  assert field(again, "profile") == json.String("gemini")
+
+  // A worker started after the switch follows it, and the earlier one keeps the
+  // profile it was created with.
+  let _ = post(daemon, project, "b", "fix b")
+  let sessions =
+    await_tickets(daemon, project, fn(tickets) {
+      list.length(ticket_sessions(tickets)) == 2
+    })
+    |> ticket_sessions
+  let assert [second] = list.filter(sessions, fn(each) { each != first })
+  assert profile_of(daemon, second) == Some("gemini")
+  assert profile_of(daemon, first) == Some("codex")
+  stop(daemon)
+  process.trap_exits(False)
+}
+
+const two_profiles =
+  "
+[models.small]
+dialect = \"anthropic\"
+api_key_env = \"SMALL_KEY\"
+model_id = \"small-1\"
+context_window = 100000
+max_output_tokens = 4096
+
+[models.large]
+dialect = \"anthropic\"
+api_key_env = \"LARGE_KEY\"
+model_id = \"large-1\"
+context_window = 100000
+max_output_tokens = 4096
+
+[roles]
+main = [\"small\"]
+
+[profiles.codex.roles]
+main = [\"large\"]
+
+[profiles.gemini.roles]
+main = [\"small\"]
+router = [\"large\"]
+"
+
+fn profile_of(daemon: Daemon, session: String) -> Option(String) {
+  let assert Ok(view) = manager.get(daemon.ready.registry, session)
+    as "the session is registered"
+  view.registration.profile
+}
+
 // Overlapping requests over the real catalogue, registry and table. The ports
 // of a project's actor ask for its worktrees once, in the actor's own
 // initialiser, so counting that question counts the actors that were started,
@@ -702,7 +806,10 @@ pub fn overlapping_requests_start_one_actor_test() {
   let four_requests = fn(env) {
     list.each([1, 2, 3, 4], fn(_) {
       process.spawn(fn() {
-        process.send(answers, project_start.create(env, repository, "repo"))
+        process.send(
+          answers,
+          project_start.create(env, repository, "repo", None),
+        )
       })
     })
   }
@@ -730,7 +837,10 @@ pub fn overlapping_requests_start_one_actor_test() {
   // supervisor waits for the slow one.
   let elsewhere = process.new_subject()
   process.spawn(fn() {
-    process.send(elsewhere, project_start.create(daemon.env, other, "other"))
+    process.send(
+      elsewhere,
+      project_start.create(daemon.env, other, "other", None),
+    )
   })
   let assert Ok(Ok(_)) = process.receive(elsewhere, 5000)
     as "a slow project does not block another"
@@ -948,6 +1058,17 @@ fn clear_lease(path: String) -> Nil {
 // --- the daemon ---------------------------------------------------------------
 
 fn boot(state: String, seen: Subject(Seen)) -> Daemon {
+  boot_with(state, seen, "")
+}
+
+// The same daemon over a configuration file, which is where the profiles a
+// project may be made on are read from. The scripted sessions route by the
+// catalogue they are handed, so the file decides only what a name may be.
+fn boot_with(
+  state: String,
+  seen: Subject(Seen),
+  configuration: String,
+) -> Daemon {
   let assert Ok(Nil) = simplifile.create_directory_all(state)
     as "the daemon's state directory exists"
   let assert Ok(book) = project_book.start() as "the project table starts"
@@ -981,7 +1102,7 @@ fn boot(state: String, seen: Subject(Seen)) -> Daemon {
           ffi_os.unique_positive_integer(),
         )
       },
-      domain_configuration: "",
+      domain_configuration: configuration,
       worktrees_for: fn(workspace) {
         worktrees.start_with(
           worktrees.Config(
@@ -1007,7 +1128,9 @@ fn boot(state: String, seen: Subject(Seen)) -> Daemon {
     project_start.Control(
       book:,
       places: project_start.places(env),
-      create: fn(workspace, name) { project_start.create(env, workspace, name) },
+      create: fn(workspace, name, profile) {
+        project_start.create(env, workspace, name, profile)
+      },
       judge: fn(_) { Error("not used") },
       jev: project_verdict.jev_off(),
     )
@@ -1017,7 +1140,7 @@ fn boot(state: String, seen: Subject(Seen)) -> Daemon {
       strand_send: wire.refusing_strand_send,
       peer_endpoint: fn(resident: serve.Resident) { Some(resident.peer) },
       daemon:,
-      domain_configuration: "",
+      domain_configuration: configuration,
       executors: roster.fixed([]),
       pools: [],
       directory: session_directory.none(),
