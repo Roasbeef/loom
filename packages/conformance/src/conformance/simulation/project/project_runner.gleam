@@ -18,8 +18,8 @@
 ////    kills the actor inside the step, and the runner starts it again.
 //// 3. `settle` brings the actor to rest and judges every ledger line written
 ////    since the last one.
-//// 4. `heal` stops the faults, answers what waits, and has the router decide
-////    until nothing is left. A run that never gets there has lost a trigger.
+//// 4. `heal` stops the faults, answers what waits and lets the router's turns run
+////    out until nothing is left. A run that never gets there has lost a trigger.
 ////
 //// ## What a seed controls
 ////
@@ -178,7 +178,7 @@ pub fn run(script: Script, name: String) -> Outcome {
       // The first poll only sets where the source is read from.
       let run = settle(poll(run))
       let run = list.fold(script.steps, run, guarded)
-      let run = heal(guarded_reset(run), 40)
+      let run = heal(guarded_reset(run), 80)
       let at_rest =
         project_invariant.at_rest(
           run.engine,
@@ -434,7 +434,7 @@ fn guarded_reset(run: Run) -> Run {
 
 /// Names where the armed death landed, from what the step had written by then.
 fn killed(before: Run, after: Run) -> Run {
-  let ended = after.ended != None || before.held != after.held
+  let ended = after.ended != None
   let written = after.last_seq > before.last_seq
   let last = newest(after)
 
@@ -503,20 +503,17 @@ fn perform_act(run: Run, act: Act) -> Run {
     }
     project_script.Stops(pick) ->
       on_ticket(run, pick, is_open, "stopped", fn(ticket) {
-        let _stopped =
-          project_host.stop_ticket(handle, ticket.id.value, "owner")
-        Nil
+        project_host.stop_ticket(handle, ticket.id.value, "owner")
+        |> result.is_ok
       })
     project_script.Closes(pick) ->
       on_ticket(run, pick, is_open, "closed", fn(ticket) {
-        let _closed =
-          project_host.close_ticket(handle, ticket.id.value, "owner")
-        Nil
+        project_host.close_ticket(handle, ticket.id.value, "owner")
+        |> result.is_ok
       })
     project_script.Retries(pick) ->
       on_ticket(run, pick, fn(_) { True }, "retried", fn(ticket) {
-        let _retried = project_host.retry(handle, ticket.id.value, "owner")
-        Nil
+        project_host.retry(handle, ticket.id.value, "owner") |> result.is_ok
       })
     project_script.LosesWorker(pick) ->
       on_ticket(run, pick, has_worker, "lost", fn(ticket) {
@@ -527,6 +524,7 @@ fn perform_act(run: Run, act: Act) -> Run {
             None -> Nil
           }
         })
+        True
       })
     project_script.EditsNote -> {
       let notes = run.notes + 1
@@ -544,13 +542,14 @@ fn has_worker(ticket: state.Ticket) -> Bool {
   option.is_some(state.active_assignment(ticket))
 }
 
-/// Does something to one of the tickets it can be done to, if there is one.
+/// Does something to one of the tickets it can be done to, if there is one. `do`
+/// says whether the actor took it, and what it refused was not reached.
 fn on_ticket(
   run: Run,
   pick: Int,
   can: fn(state.Ticket) -> Bool,
   word: String,
-  do: fn(state.Ticket) -> Nil,
+  do: fn(state.Ticket) -> Bool,
 ) -> Run {
   let able = list.filter(state.tickets_oldest_first(run.engine), can)
   let count = list.length(able)
@@ -559,7 +558,7 @@ fn on_ticket(
   case list.drop(able, pick % int.max(1, count)) {
     [] -> run
     [ticket, ..] -> {
-      do(ticket)
+      use <- bool.guard(!do(ticket), run)
       reach(run, "ticket/" <> word)
       |> during_pass("ticket/" <> word <> "-during-a-pass")
     }
@@ -946,21 +945,35 @@ fn settle_within(run: Run, left: Int) -> Run {
     False, _, _, _ -> run
     True, 0, _, _ ->
       break_check(run, "run/moves-on", "the actor never came to rest")
-    True, _, Ok(_), None if before == run.last_seq -> run
+    True, _, Ok(_), None if before == run.last_seq -> given_up(run)
     True, _, _, None -> settle_within(run, left - 1)
     True, _, _, Some(#(key, attempts)) -> {
       let met = set.insert(run.met, #(key, attempts, run.lives))
       let run = Run(..run, met:)
-
-      // The third attempt is the last before the batch goes to the router
-      // unasked.
-      let run = case attempts >= 3 {
-        True -> reach(run, "pass/given-up")
-        False -> run
-      }
-
       settle_within(first_request(run, key, attempts), left - 1)
     }
+  }
+}
+
+/// Notes a batch the router was given although no pass about it was answered,
+/// which is what becomes of one whose passes never are.
+fn given_up(run: Run) -> Run {
+  let told = project_world.delivered(run.world)
+  let handed = fn(asked: Asked) {
+    let offers = state.offer_count(run.engine, model.TriggerId(asked.trigger))
+    let receipt = asked.trigger <> "~" <> int.to_string(offers)
+    !set.contains(run.answered, asked.trigger)
+    && list.any(told, fn(each) { each.receipt == receipt })
+  }
+  let out =
+    list.filter(run.asked, fn(asked) {
+      list.any(run.held, fn(each) { each.pass == asked.pass })
+    })
+
+  // Only a pass that is still out can have been given up.
+  case list.any(out, handed) {
+    True -> reach(run, "pass/given-up")
+    False -> run
   }
 }
 
@@ -1046,7 +1059,6 @@ fn take_line(run: Run, stored: project_ledger.StoredEvent) -> Run {
             Some(pass) -> list.filter(run.asked, fn(each) { each.pass == pass })
             None -> []
           },
-          passing: run.held != [] || run.ended != None,
           delivered: project_world.delivered(run.world),
           service: run.service,
         )
@@ -1214,35 +1226,28 @@ fn restart(run: Run, then: Restart) -> Run {
 // --- the end -----------------------------------------------------------------
 
 /// Stops the faults and lets everything end: the service answers, the note can
-/// be read, the router decides and time passes.
+/// be read and time passes. The router says nothing more. Its turns must then run
+/// out, one after another, until every trigger it left is given to a person. A
+/// router that went on deciding would hide a turn that never ends.
 fn heal(run: Run, left: Int) -> Run {
+  project_world.set_note(run.world, Ok(note_text(run.notes)))
   let unsettled =
     dict.values(run.engine.triggers)
     |> list.any(fn(stored) {
       stored.fate == state.Offered || stored.fate == state.Awaiting
     })
 
-  // The budget is far above what any script needs. `at_rest` finds what is
-  // left.
+  // The budget is far above what any script needs. `at_rest` finds what is left.
   case run.held, unsettled, left {
-    _, _, 0 -> run
-    [], False, _ -> run
+    _, _, 0 | [], False, _ -> run
     [_, ..], _, _ ->
       heal(settle(answer(run, 0, project_script.Truth)), left - 1)
     [], True, _ -> {
-      project_world.set_note(run.world, Ok(note_text(run.notes)))
-      let run = settle(route(Run(..run, ended: None), 4))
-
-      // The router's decisions may have led to a new pass, which is answered
-      // first.
-      case run.held {
-        [_, ..] -> heal(run, left - 1)
-        [] ->
-          heal(
-            settle(perform_weather(run, project_script.Passes(100_000))),
-            left - 1,
-          )
-      }
+      let run = Run(..run, ended: None)
+      heal(
+        settle(perform_weather(run, project_script.Passes(125_000))),
+        left - 1,
+      )
     }
   }
 }

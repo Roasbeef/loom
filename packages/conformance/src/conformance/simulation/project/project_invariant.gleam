@@ -57,8 +57,6 @@ pub type Context {
     messages: Dict(String, Message),
     /// The requests of the pass that ended just before the line, or none.
     pass: List(Asked),
-    /// Whether a pass is out, or ended just before the line.
-    passing: Bool,
     /// Every delivery so far.
     delivered: List(Delivery),
     /// The service in force.
@@ -169,7 +167,7 @@ pub fn line(entry: Entry, context: Context) -> List(Violation) {
     project_records.Engine(event.RoutedIgnore(trigger, Some(judgement))) ->
       list.append(
         judged(entry, context, trigger.value, judgement),
-        declined(entry, trigger.value, judgement),
+        declined(entry, context, trigger.value, judgement),
       )
     project_records.Engine(event.RouterTurnEnded) -> turn_ended(entry, context)
     project_records.Host(project_records.JevFallback(trigger:, why:)) ->
@@ -318,6 +316,7 @@ fn unseen(entry: Entry, context: Context, trigger: String) -> List(Violation) {
 /// about a ticket the request listed.
 fn declined(
   entry: Entry,
+  context: Context,
   trigger: String,
   judgement: model.Judgement,
 ) -> List(Violation) {
@@ -334,7 +333,14 @@ fn declined(
     None -> False
   }
 
-  list.append(
+  // Only a decline by the note rests on what the message was compared with.
+  let own = case by_note {
+    True -> own_unshown(entry, context, trigger)
+    False -> []
+  }
+
+  list.flatten([
+    own,
     broken(
       strength_of(entry.before, trigger) != Some(model.Inferred),
       "owner/never-declined",
@@ -347,14 +353,40 @@ fn declined(
         <> " may continue a ticket: "
         <> string.inspect(judgement.continues),
     ),
+  ])
+}
+
+/// The open tickets of the same writer that the request did not show, one of
+/// which the message may follow.
+fn own_unshown(
+  entry: Entry,
+  context: Context,
+  trigger: String,
+) -> List(Violation) {
+  let asked = list.find(context.pass, fn(each) { each.trigger == trigger })
+  use ticket <- list.flat_map(state.tickets_oldest_first(entry.before))
+  let origin = dict.get(context.messages, ticket.origin.value)
+
+  // A ticket nobody's message is known to have opened is nobody's own.
+  let hidden = case asked, origin {
+    Ok(asked), Ok(origin) ->
+      origin.writer == asked.message.writer && !holds(asked, origin.number)
+    _, _ -> False
+  }
+
+  broken(
+    hidden
+      && ticket.outcome == None
+      && ticket.authority == state.Granted
+      && ticket.mandate.strength == model.Inferred,
+    "note/declines-no-follow-up",
+    trigger <> " was not compared with " <> ticket.id.value,
   )
 }
 
-/// While a pass is out, the router's turn does not end with a candidate it was
-/// never told of. One that does was ended by a clock left running. After a death
-/// inside a pass there is no pass until its row is due again, and the turn may
-/// end before that: the batch is then offered a second time, and goes to the
-/// router.
+/// The router's turn does not end with a candidate it was never told of. One that
+/// does was ended by a clock left running, or by a row of another batch, while a
+/// pass was out or was waiting to run again.
 fn turn_ended(entry: Entry, context: Context) -> List(Violation) {
   list.filter(entry.before.offered, fn(id) { offered(entry.before, id.value) })
   |> list.flat_map(fn(id) {
@@ -365,8 +397,8 @@ fn turn_ended(entry: Entry, context: Context) -> List(Violation) {
         each.session == project_world.router_session && each.receipt == receipt
       })
     broken(
-      context.passing && !told,
-      "router/no-turn-ends-in-a-pass",
+      !told,
+      "router/no-turn-ends-untold",
       id.value <> " was never put in front of the router",
     )
   })

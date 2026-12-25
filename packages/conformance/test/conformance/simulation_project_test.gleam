@@ -10,9 +10,9 @@
 import conformance/simulation/project/project_runner
 import conformance/simulation/project/project_script.{
   type Script, type Step, Act, Alice, Bob, Closes, Comments, Dies, DiesWithin,
-  FollowUp, Hosted, Local, LosesNote, Message, Noise, Offside, Passes, Posts,
-  Question, Restart, Retries, Routes, RoutesAhead, RunEnds, Script, Stranger,
-  Weather, Work,
+  FollowUp, Hosted, Local, LosesNote, LosesWorker, Message, Noise, Offside,
+  Passes, Posts, Question, Restart, Retries, Robot, Routes, RoutesAhead, RunEnds,
+  Script, Stranger, Weather, Work,
 }
 import envoy
 import gleam/int
@@ -63,6 +63,8 @@ fn pinned() -> List(#(String, String, Script)) {
   [
     #("two-senders", "fallback/unseen_tickets", two_senders()),
     #("follow-up", "fallback/low_probability", follow_up_outside_the_note()),
+    #("follow-up-in-one-batch", "fallback/unseen_tickets", one_batch()),
+    #("death-after-ahead", "killed/during-a-pass", death_after_ahead()),
     #("batch-decided-ahead", "router/decides-during-a-pass", decided_ahead()),
     #("undelivered-batch", "killed/during-a-pass", undelivered_batch()),
     #("late-answer", "note/lost-during-a-pass", late_answer()),
@@ -112,6 +114,42 @@ fn follow_up_outside_the_note() -> Script {
 
 pub fn a_follow_up_the_note_seems_to_exclude_is_not_declined_test() {
   holds("follow-up")
+}
+
+/// A sender's first message opens a ticket, and their second, in the same batch,
+/// looks like work for another project. Its request listed no ticket.
+fn one_batch() -> Script {
+  script([
+    Act(Posts(Message(4, None, Work, 103))),
+    comments([
+      Message(5, Some(Alice), FollowUp(1), 544),
+      Message(6, Some(Alice), Offside, 241),
+    ]),
+  ])
+}
+
+pub fn a_follow_up_in_the_batch_of_its_ticket_is_not_declined_test() {
+  holds("follow-up-in-one-batch")
+}
+
+/// A batch decided ahead of its pass leaves its row behind. The next batch is
+/// with the router when the actor dies, and that row must not stand for it.
+fn death_after_ahead() -> Script {
+  script([
+    Act(
+      Comments([
+        #(Message(2, Some(Robot), Work, 327), True),
+        #(Message(3, Some(Bob), Noise, 859), False),
+      ]),
+    ),
+    Weather(LosesNote),
+    Act(RoutesAhead),
+    Weather(Dies(Restart(Hosted, True))),
+  ])
+}
+
+pub fn a_turn_ends_although_an_older_row_waits_after_a_death_test() {
+  holds("death-after-ahead")
 }
 
 /// The router reads the candidates and decides them while a pass asks about
@@ -241,7 +279,8 @@ fn closed_under_a_pass() -> Script {
   ])
 }
 
-/// A ticket is retried while a pass still asks about another message.
+/// A worker is lost, and its ticket is retried while a pass asks about another
+/// message.
 fn retried_under_a_pass() -> Script {
   script([
     comments([
@@ -249,6 +288,7 @@ fn retried_under_a_pass() -> Script {
       Message(2, Some(Stranger), Work, 521),
     ]),
     Weather(project_script.Answers(3, project_script.Truth)),
+    Act(LosesWorker(1)),
     Act(Retries(1)),
   ])
 }

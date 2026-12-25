@@ -576,7 +576,7 @@ by dropping steps from both halves.
 | `request/` | A request goes to the service in force, holds the message it is about, shows no other sender's text, and has the note only for an inferred message |
 | `decision/`, `pin/` | A decision by Jev follows its answer and its pin, and names a plain model |
 | `inferred/`, `note/`, `owner/` | Inferred work is taken on only when every open inferred ticket was shown, the note declines no possible follow-up, an owner's post is never declined, and an owner's question goes to the router |
-| `trigger/`, `fallback/`, `router/` | A trigger is decided once, answered once in each offer, and at the end is decided or with the router; nothing is recorded about one already decided; no router turn ends while a pass is out |
+| `trigger/`, `fallback/`, `router/` | A trigger is decided once, answered once in each offer, and at the end is decided or with the router; nothing is recorded about one already decided; no router turn ends with a candidate the router was never told of |
 | `ticket/`, `worker/` | A stopped ticket takes nothing, and a trigger starts one worker |
 
 `simulation_project_test` runs the pinned scripts and 150 seeds, and fails when a fault or a
@@ -584,11 +584,15 @@ decision on its list was reached by neither. `make soak-project-sim SOAK_PROJECT
 runs more, and `make replay-project-sim SIM_SEED=33` runs one. A failure prints its seed and the
 shrunk script, which can be pinned as it is printed.
 
+At the end the faults stop, every request is answered and time passes, but the router decides
+nothing more. Its turns must run out by themselves, so a turn whose clock was never set again
+is found instead of being rescued by a helpful router.
+
 It was built after a review found two faults by reading, and it was judged by whether it
-finds faults: nineteen were put back one at a time and each was caught. One
-fault, a turn clock set after a restart for a batch that was never delivered, needs
-several events close together. About one seed in a thousand reaches it, so the pinned script
-is what holds it in the fast run.
+finds faults: twenty-one were put back one at a time and each was caught, by the fast run and
+by a seed below 500. The rarest needs a batch decided ahead of its pass, the next batch
+delivered, and a death before the first row runs again. Only its pinned script reaches it in
+the fast run.
 
 What it leaves out:
 
