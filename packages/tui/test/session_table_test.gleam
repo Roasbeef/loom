@@ -19,6 +19,7 @@ fn session(id: String, status: control_protocol.Lifecycle, name: String) {
     subtitle: option.None,
     executor: option.None,
     worktree: option.None,
+    project: option.None,
   )
 }
 

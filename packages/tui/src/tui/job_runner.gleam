@@ -677,6 +677,7 @@ fn resolve(
       pool:,
       agency:,
       worktree:,
+      project:,
     ) ->
       with_control(running, control, fn(host) {
         fn() {
@@ -692,6 +693,7 @@ fn resolve(
             pool,
             agency,
             worktree,
+            project,
           )
         }
       })
@@ -702,6 +704,10 @@ fn resolve(
 fn control_deadline(request: job.ControlJob) -> Int {
   case request {
     job.Remove(..) -> 85_000
+
+    // Archiving waits for the project's actor and its router to end, and
+    // restoring for both to start.
+    job.ChangePlace(..) -> 35_000
     job.LoadPeerWorkspace(..) -> 15_000
     job.LoadPage(..)
     | job.Rename(..)
@@ -713,7 +719,10 @@ fn control_deadline(request: job.ControlJob) -> Int {
     | job.ReadProjectBoard(..)
     | job.ReadProjectTicket(..)
     | job.ReadProjectLabels(..)
+    | job.ReadProjectPlace(..)
+    | job.ReadProjectTalk(..)
     | job.ChangeProject(..)
+    | job.PostToProject(..)
     | job.ChangeRule(..)
     | job.AnswerAsk(..) -> 12_000
   }
@@ -749,6 +758,12 @@ fn control_work(
         project_jobs.read_labels(host, project, rule)
       job.ChangeProject(change:) -> project_jobs.change(host, change)
       job.ChangeRule(change:) -> project_jobs.change_rule(host, change)
+      job.ReadProjectPlace(project:) -> project_jobs.read_place(host, project)
+      job.ReadProjectTalk(project:, before:) ->
+        project_jobs.read_talk(host, project, before)
+      job.ChangePlace(change:) -> project_jobs.change_place(host, change)
+      job.PostToProject(project:, request:, text:) ->
+        project_jobs.post(host, project, request, text)
       job.AnswerAsk(session:, ask:, revision:, answer:) ->
         ask_jobs.answer(host, session, ask, revision, answer)
     }

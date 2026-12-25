@@ -46,6 +46,7 @@ fn row(status: protocol.Lifecycle) -> protocol.Session {
     subtitle: option.None,
     executor: option.None,
     worktree: option.None,
+    project: option.None,
   )
 }
 

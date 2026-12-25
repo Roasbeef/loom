@@ -1052,6 +1052,7 @@ pub fn new_model_with_clock(
       creation_key: None,
       configuring: None,
       pending_agency: agency_limits.empty,
+      pending_project: None,
       opening_image: None,
       prompted_approvals: [],
       inspecting_approval: None,

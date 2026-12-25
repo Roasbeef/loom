@@ -18,6 +18,7 @@ fn row(status) {
     option.None,
     option.None,
     option.None,
+    option.None,
   )
 }
 
