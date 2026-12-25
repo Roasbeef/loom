@@ -150,15 +150,28 @@ pub opaque type Shape {
     owners: Bool,
     /// The tickets offered, newest opened first.
     tickets: List(Listed),
-    /// Whether an inferred message could belong to an open ticket that the
-    /// request may not show, because someone else's message opened it.
-    unseen: Bool,
+    /// Whose open ticket an inferred message could belong to without the
+    /// request showing it.
+    unseen: Unseen,
     /// What belongs in the project, when the owner wrote it and the message is
     /// one that is judged by it.
     note: Option(String),
     /// What each catalogue agent is for, as `Known` gives them.
     agents: List(String),
   )
+}
+
+/// The open inferred tickets that a request about an inferred message did not
+/// show, by whose they are.
+type Unseen {
+  NoneUnseen
+
+  /// Only other senders' tickets, whose text the request may not hold.
+  OthersUnseen
+
+  /// One of the sender's own, opened since the request was built or past
+  /// `max_listed`. The message may well follow it.
+  OwnUnseen
 }
 
 /// Where a message came from, in the gate's own vocabulary. It is rendered to a
@@ -402,7 +415,7 @@ pub fn shape(
     strength:,
     owners: model.from_owner(trigger),
     tickets:,
-    unseen: any_unseen(current, trigger.id, strength, tickets),
+    unseen: unseen_by(current, trigger, strength, tickets),
     note: case strength, string.trim(known.note) {
       Explicit, _ | Inferred, "" -> None
       Inferred, note -> Some(note)
@@ -419,10 +432,10 @@ pub fn shape(
 /// ## Examples
 ///
 /// ```gleam
-/// // jev.decide(jev.judged_in(shape, host.engine, trigger.id), bars, answers)
+/// // jev.decide(jev.judged_in(shape, host.engine, trigger), bars, answers)
 /// ```
-pub fn judged_in(shape: Shape, current: State, trigger: TriggerId) -> Shape {
-  let unseen = any_unseen(current, trigger, shape.strength, shape.tickets)
+pub fn judged_in(shape: Shape, current: State, trigger: Trigger) -> Shape {
+  let unseen = unseen_by(current, trigger, shape.strength, shape.tickets)
   Shape(..shape, unseen:)
 }
 
@@ -512,24 +525,34 @@ fn same_sender(ticket: state.Ticket, trigger: Trigger) -> Bool {
   && ticket.mandate.actor == trigger.actor
 }
 
-/// Whether an inferred message may be about an open inferred ticket that its
-/// request did not show: another sender's, one opened since, or one past
+/// Which open inferred tickets an inferred message may be about although its
+/// request did not show them: another sender's, one opened since, or one past
 /// `max_listed`. The ticket the message itself opened is not one, for a verdict
 /// that asks about it again.
-fn any_unseen(
+fn unseen_by(
   current: State,
-  trigger: TriggerId,
+  trigger: Trigger,
   strength: Strength,
   shown: List(Listed),
-) -> Bool {
-  strength == Inferred
-  && list.any(dict.values(current.tickets), fn(ticket) {
-    ticket.authority == state.Granted
-    && ticket.outcome == None
-    && ticket.mandate.strength == Inferred
-    && ticket.origin != trigger
-    && !list.any(shown, fn(entry) { entry.ticket == ticket.id })
-  })
+) -> Unseen {
+  let hidden =
+    list.filter(dict.values(current.tickets), fn(ticket) {
+      ticket.authority == state.Granted
+      && ticket.outcome == None
+      && ticket.mandate.strength == Inferred
+      && ticket.origin != trigger.id
+      && !list.any(shown, fn(entry) { entry.ticket == ticket.id })
+    })
+
+  // An explicit message is work whatever else is open.
+  case strength, hidden {
+    Explicit, _ | Inferred, [] -> NoneUnseen
+    Inferred, [_, ..] ->
+      case list.any(hidden, same_sender(_, trigger)) {
+        True -> OwnUnseen
+        False -> OthersUnseen
+      }
+  }
 }
 
 /// A ticket as a request about `trigger` describes it. The text of an inferred
@@ -1243,11 +1266,13 @@ pub fn pin_prefix(service: model.DecisionService) -> String {
 /// 3. An inferred trigger that asks for work with at most `asks_at_most`, or for
 ///    work that belongs in the project with at most `within_at_most`, is
 ///    declined, unless it also continues a ticket, which contradicts it and
-///    falls back.
+///    falls back. The second needs the message to surely continue no listed
+///    ticket, and falls back while the sender has an open one that the request
+///    did not show, because a follow-up read alone can look like that.
 /// 4. Any other inferred trigger must ask for work with at least
 ///    `asks_at_least`, for work that belongs in the project with at least
-///    `within_at_least` when there is a note, and while no other sender's
-///    inferred ticket is open (`UnseenTickets`).
+///    `within_at_least` when there is a note, and while no
+///    inferred ticket is open that the request did not show (`UnseenTickets`).
 /// 5. It attaches to a listed ticket when it continues one with at least the
 ///    attach bar and, with two or more tickets listed, that ticket's own
 ///    probability is at least the bar.
@@ -1311,9 +1336,10 @@ fn inferred(shape: Shape, bars: Bars, answers: Answers) -> Decision {
     // surely continues nothing.
     False, Not, _ -> decline(shape, answers)
     False, _, Not ->
-      case apart(shape, answers) {
-        True -> Decline(OffTopic)
-        False -> Fallback(LowProbability)
+      case shape.unseen, apart(shape, answers) {
+        OwnUnseen, _ -> Fallback(UnseenTickets)
+        NoneUnseen, True | OthersUnseen, True -> Decline(OffTopic)
+        NoneUnseen, False | OthersUnseen, False -> Fallback(LowProbability)
       }
     True, _, Not | True, Not, _ -> Fallback(LowProbability)
 
@@ -1363,9 +1389,9 @@ fn work(
   continuing: Bool,
 ) -> Decision {
   case shape.unseen, continuing {
-    True, _ -> Fallback(UnseenTickets)
-    False, True -> attach(shape, bars, answers)
-    False, False -> new_work(shape, answers)
+    OthersUnseen, _ | OwnUnseen, _ -> Fallback(UnseenTickets)
+    NoneUnseen, True -> attach(shape, bars, answers)
+    NoneUnseen, False -> new_work(shape, answers)
   }
 }
 

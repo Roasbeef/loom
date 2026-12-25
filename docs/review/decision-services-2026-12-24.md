@@ -175,8 +175,8 @@ It would need another new set, because this one prompted it.
 ## After a review of the rules
 
 Two rules changed after these runs. The note declines a message only when it surely continues
-no ticket, and new tickets are counted when a decision is made instead of when the request was
-built. The questions are the same, so both saved sets were worked out again under the final
+no ticket and the sender has no open one that the request did not show, and new tickets are
+counted when a decision is made instead of when the request was built. The questions are the same, so both saved sets were worked out again under the final
 rules, without asking a service. **No figure moved**: Jev settles 19 of 52 with 18 right on the
 first set, and 22 of 52 with all 22 right on the second.
 

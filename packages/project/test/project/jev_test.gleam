@@ -658,11 +658,26 @@ pub fn work_beside_another_senders_open_ticket_goes_to_the_router_test() {
     == jev.New(None)
 }
 
+pub fn the_note_declines_nothing_beside_a_ticket_of_the_senders_opened_since_test() {
+  // The message reads like work for another project, and the request listed no
+  // ticket because the sender's own opened only afterwards.
+  let outside = Answers(..said(Some(9000), 9000, None), within_note: Some(1000))
+  let later = fn(from: model.Trigger) {
+    let shape = jev.shape(fresh(), from, Inferred, knowing([], "the docs"))
+    jev.judged_in(shape, world_of([InferredOpen]), from)
+    |> jev.decide(a_bar(), outside)
+  }
+  assert later(world.overheard("q", "th-q")) == jev.Fallback(jev.UnseenTickets)
+
+  // Another sender's ticket is not one this message can be a follow-up of.
+  assert later(overheard_from("sam")) == jev.Decline(jev.OffTopic)
+}
+
 pub fn a_ticket_opened_since_the_request_goes_to_the_router_test() {
   let asks = said(Some(9000), 9000, Some(500))
   let later = fn(before, from: model.Trigger, after) {
     let shape = jev.shape(before, from, Inferred, knowing([], ""))
-    jev.decide(jev.judged_in(shape, after, from.id), a_bar(), asks)
+    jev.decide(jev.judged_in(shape, after, from), a_bar(), asks)
   }
   let pat = world.overheard("q", "th-q")
   let sam = overheard_from("sam")

@@ -713,7 +713,7 @@ type Host {
 /// request offered, and the message the request carried. The shape travels
 /// with the answer so the decision is read against the list the request had.
 type Candidate {
-  Candidate(trigger: String, shape: jev.Shape, message: jev.Message)
+  Candidate(trigger: model.Trigger, shape: jev.Shape, message: jev.Message)
 }
 
 /// The latest check the host ran for a ticket, as the ledger recorded it.
@@ -4668,7 +4668,10 @@ fn candidates_under(
             text: held.body,
             source: jev.source_of(stored.trigger.inputs),
           )
-        built_candidate(host, Candidate(trigger:, shape:, message:))
+        built_candidate(
+          host,
+          Candidate(trigger: stored.trigger, shape:, message:),
+        )
       }
     }
   })
@@ -4811,17 +4814,17 @@ fn decide_candidate(
   candidate: Candidate,
   accepted: jev.Accepted,
 ) -> Host {
-  let id = model.TriggerId(candidate.trigger)
+  let id = candidate.trigger.id
   let service = transport.service(host.ports.jev)
 
   // The request showed the state of its own time. The candidates before this
   // one, the router and the poller may have opened tickets since.
-  let shape = jev.judged_in(candidate.shape, host.engine, id)
+  let shape = jev.judged_in(candidate.shape, host.engine, candidate.trigger)
   let judgement = Some(jev.judgement(shape, bars, accepted, service))
 
   // A fallback is the answers' own, and anything else is committed.
   case jev.decide(shape, bars, accepted.answers) {
-    jev.Fallback(why) -> fell_back(host, candidate.trigger, why)
+    jev.Fallback(why) -> fell_back(host, id.value, why)
     decision -> {
       let events = decision_events(host, candidate, id, decision, judgement)
       commit_decision(host, candidate, events)
@@ -4839,7 +4842,8 @@ fn commit_decision(
   // Whether the engine took every event decides if the trigger was settled.
   case commit_each(host, events) {
     Ok(next) -> next
-    Error(partial) -> fell_back(partial, candidate.trigger, jev.Refused)
+    Error(partial) ->
+      fell_back(partial, candidate.trigger.id.value, jev.Refused)
   }
 }
 
@@ -4861,8 +4865,7 @@ fn decision_events(
     ]
     jev.Decline(_) -> [event.RoutedIgnore(id, judgement)]
     jev.New(agent:) -> {
-      let words =
-        project_github.sender_words(candidate.trigger, candidate.message.text)
+      let words = project_github.sender_words(id.value, candidate.message.text)
       let title = model.title(jev.first_line(words))
       let accept = event.Routed(jev_routing(id, model.Accept(title)), judgement)
 
