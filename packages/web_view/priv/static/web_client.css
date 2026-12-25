@@ -79,7 +79,7 @@
    input 279aa19a31ed9e52c05da21f1365aac3076c6dcab075323fba44820c3de4fdaf  packages/web_view/src/web_view/folder_browse.gleam
    input 02bac196bc5131f605c53afb879ecd9f035ae12cb6835944f94f684198ac8759  packages/web_view/src/web_view/get_started.gleam
    input 777f62e6196e124c729e6beeb69f725ff04bc2857d635b9d6ba7bf4687563636  packages/web_view/src/web_view/grants.gleam
-   input acb5ca1733988fab3d93c36133faa503cbc4da01e0bb276ccd3814ed6b9c0463  packages/web_view/src/web_view/home.gleam
+   input 949705c5f7a66da31eed04b8e0ab7bd8f2b6668d21632887d199989245c52bea  packages/web_view/src/web_view/home.gleam
    input 4d9b80a99c6bfbc7b8dd091cf90a6b1dbb4d14c6ce2ab9681f9c67214a085301  packages/web_view/src/web_view/image.gleam
    input 203539cd9d172823f5d42117ab6bccccfc88be4c712f2b52f52f243e4a5271b4  packages/web_view/src/web_view/inbox_rule.gleam
    input 62c7321ea6a237d533bffbb64e562ba9b213f8490003120ac8149b5d70119ad4  packages/web_view/src/web_view/insights_feed.gleam
@@ -101,7 +101,7 @@
    input a0d3381b357f73e8b3c4764d8b3b9e35528daec47cc7246ff5fcbbf9d07193f1  packages/web_view/src/web_view/passkeys.gleam
    input cafee43aa7e96d45f0bbdf2db6ce66a56387fa305069abf14a18bc922529877f  packages/web_view/src/web_view/peer_links.gleam
    input 2c0c976886e3fd2fb904a631d5e69d9bf79ac96f240802afec151c54370c9ca0  packages/web_view/src/web_view/placements.gleam
-   input e1c9ea798aaac23290d36ba42d34069c8a426720b5fb2938aa460b18ef3ddb6b  packages/web_view/src/web_view/project_create.gleam
+   input 388a55e6d630ec39324313fa199353f8669ebf2f56ca0fb8b3804e81538297b6  packages/web_view/src/web_view/project_create.gleam
    input 5d7c0afaf39c0c245f03f1cc6bc37353cb370bb4a0a93972099ebb27064a034f  packages/web_view/src/web_view/project_page.gleam
    input 4b7bdcba6c06dcdea5a9abe83af515211fb6608d9efff3f5f8fe5afb38db95e2  packages/web_view/src/web_view/projects.gleam
    input cd898c02c1c25f57432b50c5db94f5430fb709ee16a2c5eafac414324cf41f3e  packages/web_view/src/web_view/proposals.gleam
@@ -174,7 +174,7 @@
    input 41652cae267f53e151547ea2b1987618597f42ea129aa8d221b2a5aa40eafb7f  packages/web_view/src/web_view/view/phrase.gleam
    input ba82058bc41fbbcb077195470b32444437d64555c005f28d90ac8b8b578cb91e  packages/web_view/src/web_view/view/placement.gleam
    input e758bf457e8415818c5039454fec92a2fcffc013c6dce47a4d9ca50a870efb12  packages/web_view/src/web_view/view/program_card.gleam
-   input d5f76aae3aecd1eba266646075c84a63766230a9be02dc1d4b41c6026bf5c83f  packages/web_view/src/web_view/view/project_create.gleam
+   input 23570f048b73ff36a215b923f4a1e7ebee8e61505059dc4f0e1c6f2d44e9123e  packages/web_view/src/web_view/view/project_create.gleam
    input dd80296fc3cc1b6d96168ceba18bab62285e4c178b1407254929c152ed510959  packages/web_view/src/web_view/view/project_page.gleam
    input 8817a04772660b13085984641354d83b379d30e00bbed96b8cfe47d31d28c6c3  packages/web_view/src/web_view/view/projects.gleam
    input bd57e6866537404151bb3dc1bc9f275d28008394df93c20509021207b6549b06  packages/web_view/src/web_view/view/proposals.gleam
