@@ -1068,6 +1068,20 @@ pub fn router_run_ended(handle: Handle, at_ms: Int) -> Nil {
   process.send(handle.commands, RouterRunEnded(at_ms))
 }
 
+/// Asks the actor for what a tick does: end a router's turn that has gone on too
+/// long, poll a source that is due, and perform the rows whose time has come.
+/// The actor ticks by itself every `tick_ms`, and a caller that owns its clock
+/// asks for one after moving it, which is how the simulation drives a run.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.tick_now(handle)
+/// ```
+pub fn tick_now(handle: Handle) -> Nil {
+  process.send(handle.commands, Tick)
+}
+
 /// Tells the actor that a session is no longer running, with the reason the
 /// registry has for it. It is a cast, sent from the registry's end bell and from
 /// the boot step that finds a live assignment's session deleted.

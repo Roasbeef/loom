@@ -1,0 +1,106 @@
+//// The project simulation: a Jev pass in the real project actor, by seed
+//// (docs/architecture/simulation.md, "The project script").
+////
+//// The pinned scripts each hold one bug that the simulation has found, or one path
+//// through a pass that a random run seldom takes.
+
+import conformance/simulation/project/project_runner
+import conformance/simulation/project/project_script.{
+  type Script, type Step, Act, Alice, Bob, Closes, Comments, DiesWithin,
+  FollowUp, Hosted, Local, Message, Noise, Passes, Posts, Restart, Retries,
+  Script, Stranger, Weather, Work,
+}
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/set
+
+// --- pinned ------------------------------------------------------------------
+
+/// Pinned scripts, each with the path it exists to take. One that no longer
+/// takes it tests nothing, and fails.
+fn pinned() -> List(#(String, String, Script)) {
+  [
+    #("two-answers", "pass/answered-twice", two_answers()),
+    #("resumes", "decision/resume-explicit", resumes()),
+    #("retried", "ticket/retried-during-a-pass", retried_under_a_pass()),
+    #(
+      "agent-then-death",
+      "killed/between-agent-and-routing",
+      dies_after(2, Hosted),
+    ),
+    #("answer-then-death", "killed/before-a-pass-commits", dies_after(1, Local)),
+  ]
+}
+
+/// A pass is out so long that its row starts a second, and both are answered.
+fn two_answers() -> Script {
+  script([
+    Act(Posts(Message(3, None, FollowUp(2), 695))),
+    Weather(Passes(90_000)),
+  ])
+}
+
+pub fn two_passes_over_one_batch_speak_once_test() {
+  holds("two-answers")
+}
+
+fn resumes() -> Script {
+  Script(Local, [
+    Act(Posts(Message(2, None, Noise, 478))),
+    Weather(project_script.Answers(0, project_script.Truth)),
+    Act(Closes(4)),
+    Act(
+      Comments([
+        #(Message(3, Some(Bob), FollowUp(2), 617), True),
+        #(Message(4, Some(Alice), Work, 658), False),
+      ]),
+    ),
+  ])
+}
+
+/// A ticket is retried while a pass still asks about another message.
+fn retried_under_a_pass() -> Script {
+  script([
+    comments([
+      Message(1, Some(Alice), Work, 910),
+      Message(2, Some(Stranger), Work, 521),
+    ]),
+    Weather(project_script.Answers(3, project_script.Truth)),
+    Act(Retries(1)),
+  ])
+}
+
+/// One post, and a death at this read of the clock while its answer is taken.
+fn dies_after(reads: Int, first: project_script.Service) -> Script {
+  Script(first, [
+    Act(Posts(Message(2, None, Noise, 384))),
+    Weather(DiesWithin(reads, Restart(Hosted, True))),
+    Weather(project_script.Answers(3, project_script.Truth)),
+  ])
+}
+
+pub fn the_other_pinned_scripts_hold_test() {
+  list.each(
+    ["resumes", "retried", "agent-then-death", "answer-then-death"],
+    holds,
+  )
+}
+
+fn script(steps: List(Step)) -> Script {
+  Script(Hosted, steps)
+}
+
+/// Comments that address nobody, which makes them inferred.
+fn comments(messages: List(project_script.Message)) -> Step {
+  Act(Comments(list.map(messages, fn(each) { #(each, False) })))
+}
+
+/// Runs a pinned script by name: it breaks nothing and still takes its path.
+fn holds(name: String) -> Nil {
+  let assert Ok(#(_, path, script)) =
+    list.find(pinned(), fn(each) { each.0 == name })
+    as "the script is pinned"
+  let outcome = project_runner.run(script, "pinned-" <> name)
+  assert outcome.violations == []
+  assert set.contains(outcome.reached, path) as path
+}

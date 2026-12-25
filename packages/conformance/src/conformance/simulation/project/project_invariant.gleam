@@ -1,0 +1,444 @@
+//// What must hold in every run of the project simulation, whatever the seed.
+////
+//// The checks read three things and none of the actor's own memory: the lines of
+//// the ledger, each with the engine's state just before it, rebuilt here by the
+//// real engine; the requests as they would have gone over the network; and what
+//// each session was sent. A check that needs to know what a request showed looks
+//// for the words of a message in the request's body. It does not ask the code
+//// that built the request.
+
+import client/project_records
+import conformance/simulation/project/project_script.{
+  type Message, type Service, Hosted, Keyless, Local,
+}
+import conformance/simulation/project/project_service
+import conformance/simulation/project/project_world.{type Delivery}
+import gleam/dict.{type Dict}
+import gleam/erlang/process.{type Pid}
+import gleam/int
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/string
+import project/event
+import project/gate
+import project/jev
+import project/model
+import project/state.{type State}
+import provider/http
+
+/// A broken property: the check's name and what broke it.
+pub type Violation {
+  Violation(check: String, detail: String)
+}
+
+/// One line of the ledger, with the engine's state before it.
+pub type Entry {
+  Entry(seq: Int, at_ms: Int, line: project_records.Line, before: State)
+}
+
+/// One request that was sent.
+pub type Asked {
+  Asked(
+    /// The process of the pass that sent it.
+    pass: Pid,
+    /// The trigger it is about, and the message that made it.
+    trigger: String,
+    message: Message,
+    /// The service in force when it was sent.
+    service: Service,
+    request: http.HttpRequest,
+  )
+}
+
+/// What a line is judged against.
+pub type Context {
+  Context(
+    /// The message each trigger came from.
+    messages: Dict(String, Message),
+    /// The requests of the pass that ended just before the line, or none.
+    pass: List(Asked),
+    /// Whether a pass is out, or ended just before the line.
+    passing: Bool,
+    /// Every delivery so far.
+    delivered: List(Delivery),
+    /// The service in force.
+    service: Service,
+  )
+}
+
+/// What a request must never hold, and where it must go. `current` is the
+/// engine's state when it was sent.
+pub fn request(
+  asked: Asked,
+  current: State,
+  messages: Dict(String, Message),
+) -> List(Violation) {
+  list.flatten([
+    destination(asked),
+    leaks(asked, current, messages),
+    note(asked, current),
+  ])
+}
+
+/// A hosted request goes to the hosted origin with the key, and a local one to
+/// this machine without it. One service never hears what the other was asked.
+fn destination(asked: Asked) -> List(Violation) {
+  let request = asked.request
+  let has_key =
+    list.any(request.headers, fn(each) {
+      string.contains(each.1, project_world.key)
+    })
+  let hosted = string.starts_with(request.url, "https://api.typesafe.ai/")
+  let local =
+    string.starts_with(
+      request.url,
+      "http://127.0.0.1:" <> int.to_string(project_world.port) <> "/",
+    )
+  let right = case asked.service {
+    Hosted -> hosted && has_key
+    Local -> local && !has_key
+    Keyless -> False
+  }
+  broken(
+    !right,
+    "request/its-own-service",
+    string.inspect(asked.service) <> " sent to " <> request.url,
+  )
+}
+
+/// Nobody's request carries the words of an inferred message by another sender.
+fn leaks(
+  asked: Asked,
+  current: State,
+  messages: Dict(String, Message),
+) -> List(Violation) {
+  dict.to_list(messages)
+  |> list.flat_map(fn(entry) {
+    let #(trigger, message) = entry
+    let foreign =
+      message.writer != asked.message.writer
+      && strength_of(current, trigger) == Some(model.Inferred)
+    broken(
+      foreign && holds(asked, message.number),
+      "request/no-strangers-text",
+      asked.trigger <> " carries the words of " <> trigger,
+    )
+  })
+}
+
+/// The owner's note goes only with a message that is judged by it.
+fn note(asked: Asked, current: State) -> List(Violation) {
+  broken(
+    strength_of(current, asked.trigger) != Some(model.Inferred)
+      && string.contains(asked.request.body, "routing_note"),
+    "request/note-only-when-inferred",
+    asked.trigger,
+  )
+}
+
+/// Whether a request holds the words of a message.
+fn holds(asked: Asked, number: Int) -> Bool {
+  string.contains(asked.request.body, project_script.marker(number))
+}
+
+/// The strength a trigger was admitted at.
+pub fn strength_of(
+  current: State,
+  trigger: String,
+) -> option.Option(model.Strength) {
+  case state.record(current, model.TriggerId(trigger)) {
+    Ok(state.TriggerRecord(admission: gate.Admitted(strength, _, _), ..)) ->
+      Some(strength)
+    Ok(state.TriggerRecord(admission: gate.NotAdmitted(_), ..)) | Error(_) ->
+      None
+  }
+}
+
+/// What must hold of one line of the ledger.
+pub fn line(entry: Entry, context: Context) -> List(Violation) {
+  case entry.line {
+    project_records.Engine(event.Routed(routing, Some(judgement))) ->
+      list.flatten([
+        judged(entry, context, routing.trigger.value, judgement),
+        joined(entry, routing),
+        unseen(entry, context, routing.trigger.value),
+      ])
+    project_records.Engine(event.RoutedIgnore(trigger, Some(judgement))) ->
+      list.append(
+        judged(entry, context, trigger.value, judgement),
+        declined(entry, trigger.value, judgement),
+      )
+    project_records.Engine(event.RouterTurnEnded) -> turn_ended(entry, context)
+    project_records.Host(project_records.JevFallback(trigger:, why:)) ->
+      broken(
+        !offered(entry.before, trigger),
+        "fallback/only-while-offered",
+        trigger <> " was settled and then left to the router: " <> why,
+      )
+    project_records.Engine(_) | project_records.Host(_) -> []
+  }
+}
+
+fn offered(current: State, trigger: String) -> Bool {
+  case state.record(current, model.TriggerId(trigger)) {
+    Ok(stored) -> stored.fate == state.Offered
+    Error(_) -> False
+  }
+}
+
+/// What holds of every decision Jev's answers made: the trigger was still
+/// undecided, the pass that ended asked about it, the pin names what answered,
+/// and an owner's question was not acted on.
+fn judged(
+  entry: Entry,
+  context: Context,
+  trigger: String,
+  judgement: model.Judgement,
+) -> List(Violation) {
+  let asked = list.find(context.pass, fn(each) { each.trigger == trigger })
+  let service = case context.service {
+    Local -> model.Local
+    Hosted | Keyless -> model.Hosted
+  }
+  let #(prompt_revision, router_model) = project_world.router_pin
+  let pin =
+    jev.pin_of(
+      entry.before.policy_version,
+      judgement.model,
+      prompt_revision,
+      router_model,
+      jev.default_bars(),
+      service,
+    )
+  let question = case asked {
+    Ok(each) ->
+      each.message.writer == None
+      && project_service.points(each.message, "wants_answer", each.request.body)
+      >= 3000
+    Error(Nil) -> False
+  }
+  list.flatten([
+    broken(
+      !list.contains(
+        [project_service.model, project_service.newer_model],
+        judgement.model,
+      ),
+      "decision/names-a-plain-model",
+      judgement.model,
+    ),
+    broken(
+      !offered(entry.before, trigger),
+      "trigger/decided-once",
+      trigger <> " was decided before",
+    ),
+    broken(
+      asked == Error(Nil),
+      "decision/after-its-answer",
+      trigger <> " was decided with no answer about it",
+    ),
+    broken(
+      state.pin_of(entry.before) != pin,
+      "pin/before-its-decisions",
+      trigger
+        <> " was decided by "
+        <> pin.model
+        <> " under "
+        <> entry.before.router_model,
+    ),
+    broken(
+      question,
+      "owner/question-goes-to-the-router",
+      trigger <> " wants an answer",
+    ),
+  ])
+}
+
+/// A stopped ticket takes nothing.
+fn joined(entry: Entry, routing: model.Routing) -> List(Violation) {
+  case routing.kind {
+    model.Accept(_) -> []
+    model.Attach(ticket) | model.Resume(ticket) -> {
+      let stopped = case state.ticket(entry.before, ticket) {
+        Ok(found) -> found.authority != state.Granted
+        Error(_) -> True
+      }
+      broken(
+        stopped,
+        "ticket/a-stopped-one-takes-nothing",
+        routing.trigger.value <> " joined " <> ticket.value,
+      )
+    }
+  }
+}
+
+/// Inferred work acts only when its request showed every open inferred ticket.
+fn unseen(entry: Entry, context: Context, trigger: String) -> List(Violation) {
+  let asked = list.find(context.pass, fn(each) { each.trigger == trigger })
+  case strength_of(entry.before, trigger), asked {
+    Some(model.Inferred), Ok(asked) ->
+      state.tickets_oldest_first(entry.before)
+      |> list.filter(fn(ticket) {
+        ticket.outcome == None
+        && ticket.authority == state.Granted
+        && ticket.mandate.strength == model.Inferred
+      })
+      |> list.flat_map(fn(ticket) {
+        let shown = case dict.get(context.messages, ticket.origin.value) {
+          Ok(message) -> holds(asked, message.number)
+          Error(Nil) -> False
+        }
+        broken(
+          !shown,
+          "inferred/saw-every-open-ticket",
+          trigger <> " was acted on beside " <> ticket.id.value,
+        )
+      })
+    _, _ -> []
+  }
+}
+
+/// Only inferred work is declined, and the note declines nothing that may be
+/// about a ticket the request listed.
+fn declined(
+  entry: Entry,
+  trigger: String,
+  judgement: model.Judgement,
+) -> List(Violation) {
+  let by_note = case judgement.asks_for_work {
+    Some(asks) -> asks > 3000
+    None -> True
+  }
+  let may_follow = case judgement.continues {
+    Some(continues) -> continues > 3000
+    None -> False
+  }
+  list.append(
+    broken(
+      strength_of(entry.before, trigger) != Some(model.Inferred),
+      "owner/never-declined",
+      trigger <> " was declined and is not inferred",
+    ),
+    broken(
+      by_note && may_follow,
+      "note/declines-no-follow-up",
+      trigger
+        <> " may continue a ticket: "
+        <> string.inspect(judgement.continues),
+    ),
+  )
+}
+
+/// While a pass is out, the router's turn does not end with a candidate it was
+/// never told of. One that does was ended by a clock left running. After a death
+/// inside a pass there is no pass until its row is due again, and the turn may
+/// end before that: the batch is then offered a second time, and goes to the
+/// router.
+fn turn_ended(entry: Entry, context: Context) -> List(Violation) {
+  list.filter(entry.before.offered, fn(id) { offered(entry.before, id.value) })
+  |> list.flat_map(fn(id) {
+    let receipt =
+      id.value <> "~" <> int.to_string(state.offer_count(entry.before, id))
+    let told =
+      list.any(context.delivered, fn(each) {
+        each.session == project_world.router_session && each.receipt == receipt
+      })
+    broken(
+      context.passing && !told,
+      "router/no-turn-ends-in-a-pass",
+      id.value <> " was never put in front of the router",
+    )
+  })
+}
+
+/// What must hold once the faults have stopped and the router has answered.
+pub fn at_rest(current: State, delivered: List(Delivery)) -> List(Violation) {
+  dict.values(current.triggers)
+  |> list.flat_map(fn(stored) {
+    let id = stored.trigger.id.value
+    let told =
+      list.any(delivered, fn(each) {
+        each.session == project_world.router_session && each.trigger == id
+      })
+
+    // The router, or a person after it, had what Jev did not settle.
+    let lost = case stored.fate {
+      state.Awaiting | state.Offered -> True
+      state.Decided(state.Accepted(_))
+      | state.Decided(state.Attached(_))
+      | state.Decided(state.Resumed(_))
+      | state.Decided(state.Ignored)
+      | state.Decided(state.Answered)
+      | state.Decided(state.WouldAccept)
+      | state.Decided(state.StoppedTicket(_))
+      | state.Decided(state.Unrouted(_)) -> stored.judgement == None && !told
+      state.Decided(state.OwnMessage)
+      | state.Decided(state.RecordedOnly)
+      | state.Decided(state.Delivered(_))
+      | state.Decided(state.Shed)
+      | state.Decided(state.Held(_)) -> False
+    }
+    let owners = model.from_owner(stored.trigger)
+    list.flatten([
+      broken(
+        lost,
+        "trigger/settled-or-with-the-router",
+        id <> " ended as " <> string.inspect(stored.fate),
+      ),
+      broken(
+        owners
+          && stored.fate == state.Decided(state.Ignored)
+          && stored.judgement != None,
+        "owner/never-declined",
+        id,
+      ),
+      one_worker(current, delivered, id),
+    ])
+  })
+}
+
+/// A trigger that was routed belongs to one ticket, and only that ticket's
+/// worker was given it.
+fn one_worker(
+  current: State,
+  delivered: List(Delivery),
+  id: String,
+) -> List(Violation) {
+  let holders =
+    state.tickets_oldest_first(current)
+    |> list.filter(fn(ticket) {
+      ticket.origin.value == id
+      || list.any(ticket.routings, fn(each) { each.trigger.value == id })
+    })
+    |> list.map(fn(ticket) { ticket.id.value })
+  let workers =
+    list.filter(delivered, fn(each) {
+      each.trigger == id && each.session != project_world.router_session
+    })
+    |> list.map(fn(each) { each.session })
+    |> list.unique
+    |> list.filter(fn(session) {
+      !list.any(holders, fn(ticket) {
+        string.contains(session, ":" <> ticket <> ":")
+      })
+    })
+  list.append(
+    broken(
+      list.length(holders) > 1,
+      "worker/one-ticket-per-trigger",
+      id <> " belongs to " <> string.join(holders, " and "),
+    ),
+    broken(
+      holders != [] && workers != [],
+      "worker/one-ticket-per-trigger",
+      id <> " also reached " <> string.join(workers, " and "),
+    ),
+  )
+}
+
+/// A violation when something is broken.
+pub fn broken(is: Bool, check: String, detail: String) -> List(Violation) {
+  case is {
+    True -> [Violation(check:, detail:)]
+    False -> []
+  }
+}
