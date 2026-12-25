@@ -2,11 +2,11 @@
 //// how they write.
 ////
 ////     gleam run -m eval/router_search_cli -- search --config loom.toml
-////       --model deepseek --reflector kimi --judge kimi --seed router/voice.pack
+////       --model deepseek --reflector kimi --judge deepseek --seed router/voice.pack
 ////       --tune decisions/fixed.json --validate decisions/harder-validate.json
 ////       --max-dollars 8 --out DIR
 ////     gleam run -m eval/router_search_cli -- compare --config loom.toml
-////       --model deepseek --model kimi --judge kimi --prompt now=shipped
+////       --model deepseek --model kimi --judge deepseek --prompt now=shipped
 ////       --prompt found=DIR/best.pack --set decisions/harder-test.json
 ////       --max-dollars 4 --out OTHER
 ////
@@ -26,7 +26,7 @@
 //// `main` → `options` → `search` or `compare`
 ////
 //// - `search` → `opened` → `drive` → `evaluated`, `reflected` → `keep` → `finished`
-//// - both → `cells_for` → `round` → `trial`, `judged`
+//// - both → `cells_for` → `round` → `trial` → `judged` → `asked_judge`
 
 import argv
 import client/auxiliary
@@ -52,7 +52,7 @@ import gleam/float
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import prompt/pack
@@ -72,7 +72,7 @@ const rewrite_dollars = 0.2
 const rounds = 4
 
 /// Output tokens for a judgement and for a rewrite, thinking included.
-const judge_tokens = 4096
+const judge_tokens = 8192
 
 const rewrite_tokens = 12_000
 
@@ -476,12 +476,34 @@ fn judged(bench: Bench, task: Task, row: router_bench.Row) -> Cell {
   case row.failure, router_search.to_judge(task, row) {
     Some(_), _ | None, [] -> unjudged
     None, replies -> {
-      let #(answer, dollars) =
-        bench.judge(router_voice.question(task.set, task.message, replies))
-      let marks =
-        result.try(answer, fn(reply) { router_voice.marks_from(reply.text) })
-        |> option.from_result
+      let question = router_voice.question(task.set, task.message, replies)
+      let #(marks, dollars) = asked_judge(bench.judge, question, judge_attempts)
       Cell(..unjudged, marks:, judged: dollars)
+    }
+  }
+}
+
+/// How often a judge that gave no readable answer is asked again. Asking it again
+/// is cheaper than another trial.
+const judge_attempts = 3
+
+/// The marks, or none after the last attempt, with the price of every attempt.
+fn asked_judge(
+  judge: Asker,
+  question: String,
+  left: Int,
+) -> #(Option(List(router_voice.Mark)), Float) {
+  let #(answer, dollars) = judge(question)
+  let marks =
+    result.try(answer, fn(reply) { router_voice.marks_from(reply.text) })
+
+  // A cut-off answer lacks its last lines and so has no marks.
+  case marks, left > 1 {
+    Ok(marks), _ -> #(Some(marks), dollars)
+    Error(_), False -> #(None, dollars)
+    Error(_), True -> {
+      let #(marks, more) = asked_judge(judge, question, left - 1)
+      #(marks, dollars +. more)
     }
   }
 }
