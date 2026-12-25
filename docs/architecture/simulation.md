@@ -551,6 +551,55 @@ the schedule drew a kill, so a seed count buys an unpredictable amount of
 lane time. The whole budget is spent in one run, which prints how many
 seeds it drew and where a reader resuming the range by hand should start.
 
+## The project script
+
+A third script drives one project actor through the pass that asks Jev before the router
+(`conformance/simulation/project/`, and
+[project-jev-routing.md](../design-notes/project-jev-routing.md)). The actor, its SQLite
+ledger and the engine are the real ones. The clock, the fetch, the owner's note, GitHub and
+the sessions are the test's. A request waits until the script answers it, and time moves only
+when the script says so, so nothing sleeps and a seed takes a few hundredths of a second.
+
+A script is one list of steps. The semantic half is posts, batches of comments, the router's
+decisions, the end of its runs, and a person who stops, closes or retries a ticket. The other
+half, drawn from its own stream, is what goes wrong: the service answers late, twice, out of
+order, with a new model, an unsafe model name, half an answer, something that is not JSON, a
+bad status, or not at all; time passes the end of a pass or of a router's turn; the note
+becomes unreadable; and the actor dies, between steps or at a drawn read of its clock, which
+it reads before every write. It may come back with another service or no key. Every step means
+nothing where it does not apply, so any part of a script is a script, and a failure is shrunk
+by dropping steps from both halves.
+
+| Checks | What they require |
+|---|---|
+| `run/`, `restart/`, `ledger/` | The actor starts and goes on, a restart rebuilds the same state, every line reads back and replays, and a seed run again writes the same ledger |
+| `request/` | A request goes to the service in force, holds the message it is about, shows no other sender's text, and has the note only for an inferred message |
+| `decision/`, `pin/` | A decision by Jev follows its answer and its pin, and names a plain model |
+| `inferred/`, `note/`, `owner/` | Inferred work is taken on only when every open inferred ticket was shown, the note declines no possible follow-up, an owner's post is never declined, and an owner's question goes to the router |
+| `trigger/`, `fallback/`, `router/` | A trigger is decided once, answered once in each offer, and at the end is decided or with the router; nothing is recorded about one already decided; no router turn ends while a pass is out |
+| `ticket/`, `worker/` | A stopped ticket takes nothing, and a trigger starts one worker |
+
+`simulation_project_test` runs the pinned scripts and 150 seeds, and fails when a fault or a
+decision on its list was reached by neither. `make soak-project-sim SOAK_PROJECT_SEEDS=5000`
+runs more, and `make replay-project-sim SIM_SEED=33` runs one. A failure prints its seed and the
+shrunk script, which can be pinned as it is printed.
+
+It was built after a review found two faults by reading, and it was judged by whether it
+finds faults: nineteen were put back one at a time and each was caught. One
+fault, a turn clock set after a restart for a batch that was never delivered, needs
+several events close together. About one seed in a thousand reaches it, so the pinned script
+is what holds it in the fast run.
+
+What it leaves out:
+
+- The 45 seconds a pass may take and the 55 of its task run on the machine's own clock, so
+  neither runs out here. A pass whose answer never comes stands for both.
+- Later comments on a thread that a ticket follows, and the limits on how many triggers wait,
+  are not drawn.
+- The rule's verdict is written into the ledger and not measured.
+- Probabilities are made up to cross the bars. Whether a real model gives good ones is the
+  subject of [the comparison](../review/decision-services-2026-12-24.md).
+
 ## What this does not cover
 
 **Message interleaving is not controlled.** The runner is deterministic
@@ -732,6 +781,8 @@ rather than tested, and a clock that jumps backwards is not simulated.
 | `conformance/simulation/invariant.gleam` | The named per-run checks |
 | `conformance/simulation/runner.gleam` | Seed to verdict: execute, compare, report, and `minimize`, the shrink search every runner shares |
 | `conformance/simulation/wire.gleam` | The framing properties |
+| `conformance/simulation/project/` | The project script, its service and world, its checks and its runner |
+| `conformance/test/conformance/simulation_project_test.gleam` | The project simulation's pinned scripts, fast sweep, coverage assertion and soak gate |
 | `conformance/test/conformance/simulation_shrink_test.gleam` | The two acceptance rules over staged probes, and the daemon shrink candidates |
 | `conformance/test/conformance/simulation_test.gleam` | The fast sweep, the coverage assertion, the pinned corpus, the soak gate |
 

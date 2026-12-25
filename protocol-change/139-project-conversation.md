@@ -163,12 +163,21 @@ stale and returns its `auto` rules to `observe`, as 106 rules.
   titles, because that text is the sender's own. When other inferred tickets are
   open and the message asks for work, the result is a fallback with the reason
   `unseen_tickets`, and the router, which can read them, decides between a new
-  ticket and an existing one. A decline is unaffected.
+  ticket and an existing one. The tickets that count are the ones open when the
+  decision is made, since an earlier message of the same batch may have opened one
+  that the request did not show. A decline is unaffected.
 
   The title shown is the first line of the sender's own opening message, and not
   the ticket's stored title. The model router may have written the stored one, and
   the router reads everybody's messages, so it is not certain to be the sender's
   text. A ticket whose opening message is no longer kept is listed by its stage.
+
+  Our GitHub source puts a heading such as `Comment on #12:` before a comment, and
+  the first line would otherwise be that heading for every ticket a comment opened.
+  The title leaves it out, and so does the title of a ticket that Jev opens. Whether
+  there is a heading is read from the trigger's id, which our source makes, so
+  nothing a sender writes can pass for one. A new issue's first line holds the
+  sender's own title and stays. The message itself is sent as before.
 
 ### What Jev is told, and what leaves the machine
 
@@ -201,7 +210,9 @@ model provider. Both come through a new `project_read` resource, `project`. 138
 says that no model reads the description, and this changes that for the router.
 
 When the note is not empty, an inferred message gets one more Noul, whether it
-falls within the note, and a low answer declines it as `off_topic`; a middling
+falls within the note, and a low answer declines it as `off_topic` when it surely
+continues no listed ticket. A follow-up read alone can look like work for another
+project, so one that may continue a ticket goes to the router. A middling
 one falls back to the router. When it is empty, neither that question nor the
 `off_topic` option is asked. A decline can then have one reason, `nothing_to_do`,
 so `decline_reason` is not asked at all. An owner's post is not judged by the note,
