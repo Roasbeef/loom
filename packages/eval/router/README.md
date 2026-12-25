@@ -9,6 +9,7 @@ real tools over a real project actor, and compares what the router did.
 | --- | --- |
 | `shipped` | `loom-router-22`: the routing decisions as ordered rules, without the sections about files, code mode, the sandbox and compaction. |
 | `before.pack` | `loom-router-21`, which `shipped` replaced: the coding agent's default pack with its `delegation` section replaced. |
+| `voice.pack` | `shipped` with a `conduct` section about how to write to people. A search starts from it. |
 | `short.pack` | The routing text of `before.pack` without those sections. |
 
 The runs that chose `shipped` are in `docs/review/router-prompts-2026-12-24.md`, and
@@ -43,3 +44,29 @@ writes `rows.jsonl` and `report.md`.
 
 `decisions/held-out.json` is for the last check of a prompt that has been chosen.
 Choosing a prompt by it uses it up.
+
+## Searching for a better prompt
+
+`eval/router_search_cli` runs a GEPA search (`packages/gepa`) over two sections of the
+pack: `delegation`, which says where a message goes, and `conduct`, which says how the
+router works and writes. A trial that did the wrong thing scores nothing. One that did
+the right thing scores half for that and half for its wording, which another model
+judges against the five statements in `eval/router_voice`.
+
+```
+gleam run -m eval/router_search_cli -- search --config ~/.loom/loom.toml \
+  --model <router model> --reflector <model> --judge <model> \
+  --seed router/voice.pack \
+  --tune decisions/fixed.json --tune decisions/held-out.json \
+  --tune decisions/harder-tune.json --validate decisions/harder-validate.json \
+  --max-dollars 8 --out <directory>
+gleam run -m eval/router_search_cli -- compare --config ~/.loom/loom.toml \
+  --model <router model> --judge <model> --prompt now=shipped \
+  --prompt voice=router/voice.pack --prompt found=<directory>/best.pack \
+  --set decisions/harder-test.json --max-dollars 4 --out <another directory>
+```
+
+The rewriter reads the trials on the `--tune` sets only. `harder-validate.json` decides
+which rewrites are kept, and `harder-test.json` is for the comparison at the end. The
+three harder sets are three projects with no message in common. One person wrote them
+all, so they agree with each other more than real messages would.
