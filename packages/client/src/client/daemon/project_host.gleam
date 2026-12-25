@@ -4616,7 +4616,11 @@ fn offer_newest(
   triggers: List(String),
 ) -> Host {
   case host.config.policy.router {
-    ModelRouter -> offer_to_router(host, row, triggers)
+    // The clock may still hold the time of the batch before. It is off until
+    // this batch is delivered, or a delivery that is deferred would have its
+    // turn ended, and an offer spent, for a batch the router never heard.
+    ModelRouter ->
+      offer_to_router(Host(..host, offered_at_ms: 0), row, triggers)
     JevRouter -> offer_with_jev(host, row, triggers)
   }
 }

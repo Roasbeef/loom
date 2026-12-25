@@ -994,6 +994,51 @@ pub fn a_requeued_candidate_reaches_the_router_under_new_receipts_test() {
   assert list.unique(list.append(before, after)) == list.append(before, after)
 }
 
+// A batch the router refuses is tried again later, on its own back-off. The
+// deadline of the turn before it has long passed by then, and must not end the
+// turn of a batch the router never heard. The clock stands still after the
+// second post, so the refused delivery is not due again and only that old
+// deadline could move the candidate.
+pub fn a_refused_batch_is_not_ended_by_the_turn_before_it_test() {
+  let rig = rig("old-deadline")
+  let world = spawn_world()
+  let ports =
+    project_host.Ports(
+      ..rig.config.ports(),
+      now_ms: fn() { process.call(world, 1000, GetNow) },
+      endpoint_of: fn(session) {
+        Ok(
+          peer_mail.Endpoint(session, fn(command) {
+            process.send(rig.seen, Sent(session, command))
+            case command {
+              peer_mail.Trigger(from:, ..) if from.trigger == "b" ->
+                Error(peer_mail.Refused("held elsewhere"))
+              _ -> Ok(json.Null)
+            }
+          }),
+        )
+      },
+    )
+  let config =
+    project_host.Config(
+      ..rig.config,
+      tick_ms: 50,
+      router_turn_ms: 1000,
+      ports: fn() { ports },
+    )
+  let assert Ok(handle) = project_host.start(config) as "the actor starts"
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let assert Ok([tools.Applied]) = project_host.route(handle, [accept("a")])
+
+  // The deadline the first batch was given passes, and the second is refused.
+  advance(world)
+  let assert Ok(_) = project_host.post(handle, "b", "fix b")
+  process.sleep(500)
+  assert list.length(receipts(drain(rig.seen), "b")) == 1
+  let assert Ok(shown) = project_host.board(handle, 0) as "the board reads"
+  assert shown.unrouted == []
+}
+
 // A batch the router held when the actor stopped is still its own after a
 // restart, and its turn ends on a deadline that starts again. Without one the
 // batch, and every message queued behind it, waited for good.
