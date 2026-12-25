@@ -28,9 +28,9 @@
 //// who may be a stranger, so its text goes only into a request about a message
 //// of the same sender's. What is sent is the first line of that sender's own
 //// opening message and never the ticket's title, because the model router may
-//// have written the title and it reads everybody's messages. When other
-//// senders' inferred tickets are open, the request cannot show them, so a
-//// message that asks for work is left to the router (`UnseenTickets`).
+//// have written the title and it reads everybody's messages. When an inferred
+//// ticket is open that the request did not show, a message that it may concern
+//// is left to the router (`UnseenTickets`).
 ////
 //// ## What authority this module has
 ////
@@ -263,8 +263,8 @@ pub type Why {
   /// The owner may be asking a question, which the router answers.
   WantsAnswer
 
-  /// The message asks for work and another sender's inferred ticket is open. The
-  /// request could not show it, and the router can read it.
+  /// An inferred ticket is open that the request did not show, and the message
+  /// may concern it. The router can read it.
   UnseenTickets
 
   /// The service did not answer in time or at all.

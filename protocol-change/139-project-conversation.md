@@ -165,7 +165,7 @@ stale and returns its `auto` rules to `observe`, as 106 rules.
   `unseen_tickets`, and the router, which can read them, decides between a new
   ticket and an existing one. The tickets that count are the ones open when the
   decision is made, since an earlier message of the same batch may have opened one
-  that the request did not show. A decline is unaffected.
+  that the request did not show. Another sender's ticket does not stop a decline.
 
   The title shown is the first line of the sender's own opening message, and not
   the ticket's stored title. The model router may have written the stored one, and
@@ -212,8 +212,9 @@ says that no model reads the description, and this changes that for the router.
 When the note is not empty, an inferred message gets one more Noul, whether it
 falls within the note, and a low answer declines it as `off_topic` when it surely
 continues no listed ticket. A follow-up read alone can look like work for another
-project, so one that may continue a ticket goes to the router. A middling
-one falls back to the router. When it is empty, neither that question nor the
+project, so one that may continue a ticket goes to the router, and so does one
+whose sender has an open ticket that the request did not show. A middling one
+falls back to the router. When it is empty, neither that question nor the
 `off_topic` option is asked. A decline can then have one reason, `nothing_to_do`,
 so `decline_reason` is not asked at all. An owner's post is not judged by the note,
 so the note is not sent with one.
