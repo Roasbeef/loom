@@ -336,6 +336,18 @@ pub fn the_project_of_a_workspace_comes_from_the_list_test() {
   assert board.project_for(json.Null, "/work/repo") == None
 }
 
+pub fn the_workspaces_of_a_list_are_all_or_an_error_test() {
+  let row = fn(fields) { json.Object(fields) }
+  let body = fn(rows) { json.Object([#("projects", json.Array(rows))]) }
+  let named = row([#("workspace", json.String("/work/repo"))])
+  assert board.workspaces(body([])) == Ok([])
+  assert board.workspaces(body([named])) == Ok(["/work/repo"])
+
+  // One unreadable row leaves the caller unable to say what is not there.
+  assert board.workspaces(body([named, row([])])) == Error(Nil)
+  assert board.workspaces(json.Null) == Error(Nil)
+}
+
 pub fn the_would_have_done_list_decodes_totally_and_cuts_its_text_test() {
   let long = string.repeat("x", 500)
   let row = fn(fields) { json.Object(fields) }

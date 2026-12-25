@@ -847,6 +847,26 @@ pub fn project_for(listed: JsonValue, workspace: String) -> Option(String) {
   }
 }
 
+/// The workspace of every project in a `projects.list` body. A body that is
+/// not a list, or a row that names no workspace, is an error rather than an
+/// empty answer, because a caller asks this to learn that there is no project.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_board.workspaces(json.Null) == Error(Nil)
+/// ```
+pub fn workspaces(listed: JsonValue) -> Result(List(String), Nil) {
+  case listed {
+    json.Object(fields) ->
+      case list.key_find(fields, "projects") {
+        Ok(json.Array(rows)) -> list.try_map(rows, row_workspace)
+        Ok(_) | Error(Nil) -> Error(Nil)
+      }
+    _ -> Error(Nil)
+  }
+}
+
 /// The tickets in the order a person reads them: needs-a-person stages first,
 /// most urgent first, then the rest. Within a stage the newest ticket comes
 /// first, and a ticket with no known age comes after those that have one.
@@ -1957,6 +1977,14 @@ fn project_row(row: JsonValue, workspace: String) -> Result(String, Nil) {
         Some(found), Some(id) if found == workspace -> Ok(id)
         _, _ -> Error(Nil)
       }
+    _ -> Error(Nil)
+  }
+}
+
+/// The workspace a `projects.list` row names.
+fn row_workspace(row: JsonValue) -> Result(String, Nil) {
+  case row {
+    json.Object(fields) -> text_in(fields, "workspace") |> option.to_result(Nil)
     _ -> Error(Nil)
   }
 }
