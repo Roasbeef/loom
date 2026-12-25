@@ -7561,7 +7561,8 @@ fn project_approvals(
 
 /// Settles a session's settings for its project standing: the seat itself, a
 /// router's model (the head of the `router` role, else `subagent`, else the
-/// model main routes), and the prompt pack of its kind.
+/// model main routes), and the prompt pack of its kind. A router has no
+/// advisor, and a worker keeps the one its owner configured.
 ///
 /// ## Examples
 ///
@@ -7593,6 +7594,9 @@ pub fn seat_project(
         ..seated,
         model: routed_identity(settings),
         pack: Some(project_packs.router()),
+        // An advisor speaks through `advise`, which is not one of the
+        // router's three tools, so one started here could never be heard.
+        advisor: None,
       )
     project_standing.Worker(..) ->
       Settings(

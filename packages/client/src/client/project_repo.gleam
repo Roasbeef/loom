@@ -58,6 +58,7 @@
 //// a `refs/replace` entry in a clone changes nothing the host sees.
 
 import client/internal/ffi_os
+import client/remote/protocol
 import client/worktree_git
 import client/worktrees.{type Closed, type Worktrees}
 import gleam/int
@@ -66,6 +67,8 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import host/bootstrap
+import project/model
+import project/overlap
 import simplifile
 
 /// Where one project's repositories are.
@@ -1369,18 +1372,26 @@ fn clone_head(trees: Worktrees, clone: String) -> Result(String, String) {
   commit
 }
 
-/// Fetches the owner's `HEAD` into the host repository as `refs/base/head` and
+/// The host repository's ref for the owner's `HEAD`, as it was last fetched.
+const base_ref = "refs/base/head"
+
+/// Fetches the owner's `HEAD` into the host repository as `base_ref` and
 /// answers its id. The owner's checkout is read and not written.
 fn refresh_base(trees: Worktrees, layout: Layout) -> Result(String, String) {
   let host = host_path(layout)
   use _fetched <- result.try(
     change(trees, host, [host], [
-      "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--",
-      layout.owner, "+HEAD:refs/base/head",
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "--no-write-fetch-head",
+      "--",
+      layout.owner,
+      "+HEAD:" <> base_ref,
     ]),
   )
   use text <- result.try(
-    query(trees, host, ["rev-parse", "--verify", "refs/base/head^{commit}"]),
+    query(trees, host, ["rev-parse", "--verify", base_ref <> "^{commit}"]),
   )
   let base = string.trim(text)
   use Nil <- result.map(commit_name(base))
@@ -1440,14 +1451,22 @@ fn confirm_commit(
 
 /// The paths the commit changed against the base, cut at the NUL bytes Git
 /// puts between them and never at a newline or a space.
+///
+/// A list Git's output did not carry whole is an error. The protected-path rule
+/// and the comparison both decide from what the list lacks, so a commit that
+/// touches enough files to have its list cut, or names one in bytes that are
+/// not UTF-8, must not read as one that left a protected path alone.
 fn changed_paths(
   trees: Worktrees,
   layout: Layout,
   base: String,
   commit: String,
 ) -> Result(List(String), String) {
-  use names <- result.map(
-    query(trees, host_path(layout), [
+  use output <- result.try(worktrees.git_output(
+    trees,
+    host_path(layout),
+    [],
+    [
       "diff",
       "--name-only",
       "-z",
@@ -1455,9 +1474,114 @@ fn changed_paths(
       "--no-ext-diff",
       base <> "..." <> commit,
       "--",
-    ]),
+    ],
+    worktree_git.query_within_ms,
+  ))
+
+  // Only a list that arrived whole can say that a path is absent from it.
+  case output.code, output.extent {
+    0, worktree_git.Whole ->
+      string.split(output.stdout, "\u{0}")
+      |> list.filter(fn(path) { path != "" })
+      |> Ok
+    0, worktree_git.Partial ->
+      Error(
+        "the commit changes too many files to list, or one whose name is not"
+        <> " UTF-8",
+      )
+    _, _ ->
+      Error(worktree_git.printable(
+        "git diff failed: " <> output.stderr,
+        protocol.max_worktree_reason,
+      ))
+  }
+}
+
+/// Finds which of the tickets' commits change the same files, and whether each
+/// such pair merges (`project/overlap`). Everything is read in the host
+/// repository, which holds every commit `intake` accepted, so no clone is
+/// touched and a worker that is writing is not disturbed.
+///
+/// Each commit is diffed from where it left the base, so a base that has moved
+/// on adds nothing to it. The base is the one the last `intake` fetched and is
+/// not fetched again: this runs beside the actor, and two fetches at once
+/// would contend for the one ref. A ticket whose commit can't be read is left
+/// out and named, and the others are still compared.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_repo.compare_heads(trees, layout, heads)
+/// ```
+pub fn compare_heads(
+  trees: Worktrees,
+  layout: Layout,
+  heads: List(overlap.Head),
+) -> overlap.Findings {
+  let #(changed, unread) =
+    list.map(heads, fn(head) {
+      let model.CommitId(commit) = head.commit
+      changed_paths(trees, layout, base_ref, commit)
+      |> result.map(overlap.Changed(head, _))
+      |> result.replace_error(head)
+    })
+    |> result.partition
+
+  // `partition` answers both lists in reverse, and the order says which
+  // ticket of a pair is the newer.
+  let #(tried, untried) =
+    list.reverse(changed)
+    |> overlap.pairs
+    |> list.split(overlap.max_merges)
+  let tried =
+    list.map(tried, fn(pair) {
+      overlap.Overlap(..pair, merge: try_merge(trees, layout, pair))
+    })
+
+  // The pairs past the limit are still pairs, so the board counts them.
+  overlap.Findings(
+    overlaps: list.append(tried, untried),
+    unread: list.reverse(unread),
   )
-  string.split(names, "\u{0}") |> list.filter(fn(path) { path != "" })
+}
+
+/// Merges a pair's commits without a working tree and says how it went. Git
+/// writes the merged files into the host repository as objects no ref names, so
+/// nothing can come to depend on them and Git's own clean-up may drop them.
+fn try_merge(
+  trees: Worktrees,
+  layout: Layout,
+  pair: overlap.Overlap,
+) -> overlap.Merge {
+  let host = host_path(layout)
+  let model.CommitId(left) = pair.left.commit
+  let model.CommitId(right) = pair.right.commit
+  let ran =
+    worktrees.git_output(
+      trees,
+      host,
+      [host],
+      [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        left,
+        right,
+      ],
+      worktree_git.query_within_ms,
+    )
+
+  // Zero and one are the two answers `merge-tree` documents, and either prints
+  // the tree it made. Git also exits one for a commit it can't find, with
+  // nothing printed, and that is no conflict. Anything else is a merge it could
+  // not try, which is also what a Git older than 2.38 gives.
+  case ran {
+    Ok(worktree_git.Output(code: 0, ..)) -> overlap.MergesCleanly
+    Ok(worktree_git.Output(code: 1, stdout: "", ..)) -> overlap.MergeUnknown
+    Ok(worktree_git.Output(code: 1, ..)) -> overlap.Conflicts
+    Ok(_) | Error(_) -> overlap.MergeUnknown
+  }
 }
 
 /// Cuts a fresh repository from the host repository at a commit, for the

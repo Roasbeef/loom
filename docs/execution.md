@@ -416,10 +416,10 @@ to be told apart from a concurrency effect. The hosted macOS full gate runs on
 four runners. Three run `make check-client` with `LOOM_CLIENT_TEST_PARALLEL=4` and
 `LOOM_CLIENT_TEST_SHARD=1/3`, `2/3` or `3/3`, and the fourth runs `make check` with
 `LOOM_CHECK_SKIP=client`, which leaves that one package out. `LOOM_TEST_SHARD=i/n`
-selects every nth module from the sorted full collection; the three client shards
+selects every nth module from the sorted full collection; the shards together
 cover each module once, including the isolated serial modules. Focused filters
 cannot be combined with a nondefault shard, and invalid or empty shards fail.
-`scripts/check.sh client` with no shard requested runs the same three shards
+`scripts/check.sh client` with no shard requested runs four shards, as Linux CI does,
 one after another, each under `scripts/test.sh`'s own 1200 s bound, because the
 whole package no longer fits one bound. That covers the signoff client lane,
 the affected gate, `make check-client` and `make check`. Naming a shard runs only that

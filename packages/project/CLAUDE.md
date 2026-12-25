@@ -43,6 +43,11 @@ it is pinned for release.
 - `project/protect` is the protected-path matcher: a literal path or a
   trailing `/**`, compared without case, plus `with_check`, which adds the
   words of the check command. The host feeds it the diff's paths.
+- `project/overlap` decides which open tickets' commits the host compares and
+  when (`Watch`, `next`, `settled`), pairs the ones that change the same files
+  (`pairs`) and drops a finding whose commits moved on (`visible`). It is not
+  an event and not in the ledger (protocol-change/140): the host runs Git and
+  the board shows the answer.
 - `project/stage` is the pure stage function with the wire spelling,
   including `ended/<outcome>`.
 - `project/policy` maps a `Mandate` to a `WorkerPolicy` of plain data, taking

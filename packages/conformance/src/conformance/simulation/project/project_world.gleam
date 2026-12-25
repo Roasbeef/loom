@@ -316,6 +316,7 @@ fn ports(
       Ok(peer_mail.Endpoint(session, take_delivery(world, session, _)))
     },
     observe_head: fn(_) { Error("the simulation has no worktree") },
+    compare_heads: fn(_) { Error("no simulated ticket has a commit") },
     run_check: fn(request) {
       goalstate.CheckResult(
         command: request.command,

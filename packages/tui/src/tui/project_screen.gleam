@@ -261,16 +261,24 @@ pub fn observe(state: State, fresh: board.Board, now_ms: Int) -> State {
   // A board with the revision already held replaces nothing, so the picture
   // stays as it was and the shell does not repaint. A new revision replaces the
   // board and keeps the highlight on the same ticket when it is still there.
-  // The one exception is the rules: a live verdict run is held in the daemon's
+  // The exceptions are held apart from the ledger. One is the rules: a live verdict run is held in the daemon's
   // memory and moves no ledger sequence, so the revision does not change while
   // a run progresses, and the rules are taken from every read. A source's note
-  // is held the same way, because a rate limit ends with no ledger sequence.
+  // is held the same way, because a rate limit ends with no ledger sequence,
+  // and so is the comparison of the tickets' commits.
   case state.board {
     Some(held) if held.revision == fresh.revision ->
       State(
         ..rested,
         project: Some(fresh.project),
-        board: Some(board.Board(..held, rules: fresh.rules, notes: fresh.notes)),
+        board: Some(
+          board.Board(
+            ..held,
+            rules: fresh.rules,
+            notes: fresh.notes,
+            overlaps: fresh.overlaps,
+          ),
+        ),
       )
     Some(_) | None -> {
       let highlighted = option.map(selected_ticket(state), fn(each) { each.id })
@@ -1173,6 +1181,7 @@ fn list_lines(state: State, width: Int, now_ms: Int) -> List(Drawn) {
         rows,
         health,
         note_lines(held, width),
+        overlap_lines(held.overlaps, width),
         unreadable_lines(held, width),
         would_lines(held, width),
         rule_lines(held, width),
@@ -1192,6 +1201,48 @@ fn note_lines(held: board.Board, width: Int) -> List(Drawn) {
       ..list.flat_map(notes, fn(each) {
         wrapped(each, theme.overlay_signal(), width)
       })
+    ]
+  }
+}
+
+/// The open tickets that change the same files, each pair's titles and then what
+/// it means for them. Only a pair that conflicts is drawn in the signal style:
+/// one that merges cleanly is worth knowing and needs nothing done.
+fn overlap_lines(found: board.Overlaps, width: Int) -> List(Drawn) {
+  let pairs =
+    list.flat_map(found.pairs, fn(each) {
+      // Two that merge cleanly are only worth knowing about.
+      let look = case each.merge {
+        board.Conflicts -> theme.overlay_signal()
+        board.MergesCleanly | board.MergeUnknown -> theme.overlay_quiet()
+      }
+
+      list.append(
+        wrapped(
+          board.party_words(each.left)
+            <> " and "
+            <> board.party_words(each.right),
+          theme.overlay_plain(),
+          width,
+        ),
+        wrapped("  " <> board.overlap_words(each), look, width),
+      )
+    })
+  let gaps =
+    list.flat_map(board.overlap_gaps(found), fn(each) {
+      wrapped(each, theme.overlay_quiet(), width)
+    })
+
+  // A project with nothing to report has no heading either.
+  case list.append(pairs, gaps) {
+    [] -> []
+    rows -> [
+      plain("", theme.overlay_plain()),
+      plain(
+        "SAME FILES (" <> int.to_string(found.total) <> ")",
+        theme.overlay_quiet(),
+      ),
+      ..rows
     ]
   }
 }
