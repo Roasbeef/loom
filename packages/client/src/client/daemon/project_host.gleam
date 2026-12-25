@@ -1688,7 +1688,7 @@ fn tick(host: Host) -> Host {
   }
 
   perform_due(poll_when_due(compact_when_due(template_when_due(relieved, now))))
-  |> compare_when_due
+  |> compare_when_due(now)
 }
 
 /// A router's run ended. The turn ends only if a batch is out, it was delivered
@@ -5205,8 +5205,7 @@ const compare_wall_ms = 120_000
 /// in a task, because Git may read a large repository, and answers with
 /// `OverlapsSettled`. A task that dies says nothing, and the watch counts that
 /// as a failure once its lease is over.
-fn compare_when_due(host: Host) -> Host {
-  let now = host.ports.now_ms()
+fn compare_when_due(host: Host, now: Int) -> Host {
   let #(watch, next) =
     overlap.next(host.overlaps, overlap.heads(host.engine), now)
   let host = Host(..host, overlaps: watch)
@@ -5251,8 +5250,7 @@ fn overlaps_settled(
       ])
   }
 
-  let now = host.ports.now_ms()
-  let watch = overlap.settled(host.overlaps, heads, began_ms, answer, now)
+  let watch = overlap.settled(host.overlaps, heads, began_ms, answer)
   Host(..host, overlaps: watch)
 }
 

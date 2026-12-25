@@ -50,8 +50,8 @@ pub const max_pairs = 20
 /// milliseconds. The host gives the task a shorter deadline than this.
 pub const lease_ms = 180_000
 
-/// How long after a comparison that failed or left a ticket unread the host
-/// tries the same commits again, in milliseconds.
+/// How long after the start of a comparison that failed or left a ticket unread
+/// the host tries the same commits again, in milliseconds.
 pub const retry_ms = 600_000
 
 /// An open ticket's latest commit.
@@ -200,7 +200,7 @@ pub fn next(watch: Watch, heads: List(Head), now_ms: Int) -> #(Watch, Next) {
 fn without_lost(watch: Watch, now_ms: Int) -> Watch {
   case watch.going {
     Some(#(heads, began_ms)) if now_ms - began_ms >= lease_ms ->
-      failed(watch, heads, now_ms)
+      failed(watch, heads, began_ms)
     Some(_) | None -> watch
   }
 }
@@ -208,11 +208,11 @@ fn without_lost(watch: Watch, now_ms: Int) -> Watch {
 /// The watch after a comparison that gave no answer. What the last one found
 /// is kept, since `visible` drops whatever no longer holds, and every commit
 /// asked about counts as unread until another try.
-fn failed(watch: Watch, heads: List(Head), now_ms: Int) -> Watch {
+fn failed(watch: Watch, heads: List(Head), began_ms: Int) -> Watch {
   Watch(
     compared: Some(heads),
     going: None,
-    retry_at_ms: Some(now_ms + retry_ms),
+    retry_at_ms: Some(began_ms + retry_ms),
     findings: Findings(..watch.findings, unread: heads),
   )
 }
@@ -243,19 +243,19 @@ fn start(watch: Watch, heads: List(Head), now_ms: Int) -> #(Watch, Next) {
 /// Files a comparison's answer. An answer to a comparison that is not the one
 /// out, because its lease ran out and another began, changes nothing.
 ///
-/// A comparison that failed is tried again after `retry_ms`.
+/// One that failed or left a ticket unread is tried again `retry_ms` after it
+/// began. Counting from there means the answer needs no time of its own.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // overlap.settled(watch, heads, began_ms, Ok(findings), now_ms)
+/// // overlap.settled(watch, heads, began_ms, Ok(findings))
 /// ```
 pub fn settled(
   watch: Watch,
   heads: List(Head),
   began_ms: Int,
   answer: Result(Findings, String),
-  now_ms: Int,
 ) -> Watch {
   case watch.going == Some(#(heads, began_ms)), answer {
     False, _ -> watch
@@ -263,18 +263,18 @@ pub fn settled(
       Watch(
         compared: Some(heads),
         going: None,
-        retry_at_ms: retry_after(findings, now_ms),
+        retry_at_ms: retry_after(findings, began_ms),
         findings:,
       )
-    True, Error(_) -> failed(watch, heads, now_ms)
+    True, Error(_) -> failed(watch, heads, began_ms)
   }
 }
 
 /// When findings are worth asking for again: when a ticket was left unread.
-fn retry_after(findings: Findings, now_ms: Int) -> Option(Int) {
+fn retry_after(findings: Findings, began_ms: Int) -> Option(Int) {
   case findings.unread {
     [] -> None
-    [_, ..] -> Some(now_ms + retry_ms)
+    [_, ..] -> Some(began_ms + retry_ms)
   }
 }
 

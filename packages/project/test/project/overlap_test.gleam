@@ -132,7 +132,7 @@ pub fn commits_are_compared_once_test() {
   assert overlap.next(watch, [head("c"), ..heads], 20) == #(watch, Rest)
 
   // Once it ends, the same commits are not compared again and new ones are.
-  let watch = overlap.settled(watch, heads, 10, Ok(overlap.nothing), 30)
+  let watch = overlap.settled(watch, heads, 10, Ok(overlap.nothing))
   assert overlap.next(watch, heads, 1_000_000_000).1 == Rest
   let more = [head("c"), ..heads]
   assert overlap.next(watch, more, 40).1 == Compare(more)
@@ -156,9 +156,8 @@ pub fn a_lost_comparison_is_a_failure_and_its_answer_ignored_test() {
   assert overlap.visible(watch, heads).unread == heads
 
   let late = Ok(overlap.nothing)
-  assert overlap.settled(watch, heads, 0, late, overlap.lease_ms + 1) == watch
-  let due = overlap.lease_ms + overlap.retry_ms
-  assert overlap.next(watch, heads, due).1 == Compare(heads)
+  assert overlap.settled(watch, heads, 0, late) == watch
+  assert overlap.next(watch, heads, overlap.retry_ms).1 == Compare(heads)
 }
 
 pub fn a_failure_keeps_the_findings_and_is_tried_again_later_test() {
@@ -171,11 +170,11 @@ pub fn a_failure_keeps_the_findings_and_is_tried_again_later_test() {
       retry_at_ms: None,
       findings: Findings(known, []),
     )
-  let watch = overlap.settled(watch, heads, 5, Error("no git"), 100)
+  let watch = overlap.settled(watch, heads, 5, Error("no git"))
 
   assert overlap.visible(watch, heads) == Findings(known, heads)
-  assert overlap.next(watch, heads, 99 + overlap.retry_ms).1 == Rest
-  assert overlap.next(watch, heads, 100 + overlap.retry_ms).1 == Compare(heads)
+  assert overlap.next(watch, heads, 4 + overlap.retry_ms).1 == Rest
+  assert overlap.next(watch, heads, 5 + overlap.retry_ms).1 == Compare(heads)
 }
 
 // A ticket that could not be read may be readable later, so an answer with one
@@ -183,11 +182,10 @@ pub fn a_failure_keeps_the_findings_and_is_tried_again_later_test() {
 pub fn an_unread_ticket_is_tried_again_test() {
   let heads = [head("a"), head("b")]
   let #(watch, _) = overlap.next(overlap.new(), heads, 0)
-  let watch =
-    overlap.settled(watch, heads, 0, Ok(Findings([], [head("a")])), 100)
+  let watch = overlap.settled(watch, heads, 0, Ok(Findings([], [head("a")])))
 
   assert overlap.visible(watch, heads).unread == [head("a")]
-  assert overlap.next(watch, heads, 100 + overlap.retry_ms).1 == Compare(heads)
+  assert overlap.next(watch, heads, overlap.retry_ms).1 == Compare(heads)
 }
 
 pub fn findings_about_commits_that_moved_on_are_not_shown_test() {
@@ -270,12 +268,12 @@ fn act(held: #(overlap.Watch, List(overlap.Head), Int), move: Move) {
     Commit(names), _ -> #(watch, list.map(names, head), now)
     Wait(ms), _ -> #(watch, heads, now + ms)
     Answer, Some(#(asked, began)) -> #(
-      overlap.settled(watch, asked, began, Ok(overlap.nothing), now),
+      overlap.settled(watch, asked, began, Ok(overlap.nothing)),
       heads,
       now,
     )
     Fail, Some(#(asked, began)) -> #(
-      overlap.settled(watch, asked, began, Error("failed"), now),
+      overlap.settled(watch, asked, began, Error("failed")),
       heads,
       now,
     )

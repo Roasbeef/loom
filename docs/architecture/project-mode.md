@@ -320,7 +320,7 @@ Two workers can't see each other's clones, so only the host can tell that they r
 
 `project_repo.compare_heads` works only in `host.git`, which holds every commit `intake` accepted. It diffs each commit from where it left `refs/base/head`, pairs the tickets that share a path, and tries each pair's merge with `git merge-tree`, which needs no working tree. It fetches nothing, so it can't contend with an `intake` for the base ref.
 
-- **One comparison at a time.** Commits that arrive while one runs are compared when it ends. A task that dies counts as a failure when its lease of three minutes is over, and a failure is tried again after ten.
+- **One comparison at a time.** Commits that arrive while one runs are compared when it ends. A task that dies counts as a failure when its lease of three minutes is over, and a failure is tried again ten minutes after it began.
 - **A finding is about two commits.** `overlap.visible` drops it as soon as either ticket ends or its commit moves, without waiting for the next comparison.
 - **Nothing acts on it.** It isn't an engine event, isn't in the ledger and reaches no worker. A restart compares again.
 
