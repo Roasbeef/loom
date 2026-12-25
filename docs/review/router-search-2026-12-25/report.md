@@ -10,8 +10,8 @@
 ## The last comparison
 
 Forty new messages (`decisions/harder-last.json`), 3 trials, 720 trials with no
-failures, $4.65. `voicefound` is `router/voice-found.pack`: the shipped routing
-rules with the `conduct` section of `found.pack`. The cells are in
+failures, $4.65. `voicefound` ships as `loom-router-23`: the routing
+rules of `loom-router-22`, which is `now`, with the `conduct` section of `found.pack`. The cells are in
 `last-cells.jsonl`.
 
 | Model | Prompt | Right | Writing | Score | $ per message |
