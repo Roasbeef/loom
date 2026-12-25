@@ -912,20 +912,34 @@ jobs:
   # job cancelled at its limit fails `gate (macos)` like any other. On main
   # the job took 8 to 28 minutes, and the distributed runtime (issue #697)
   # adds about ten shipped modules that boot two or three daemons each and
-  # run for real here, so the old 30-minute limit cancelled it. Three runners
-  # partition client modules at bounded concurrency; every other package and
-  # the default full-gate checks still run in each matrix member. Two became
-  # three in November 2026, when shard 1/2 reached the 50-minute limit (run
-  # 42286979562): each member spends about 30 minutes on the other packages
-  # and the rest on its part of the client suite, so add a shard rather than
-  # raise the limit.
+  # run for real here, so the old 30-minute limit cancelled it. Until December
+  # 2026 every member ran all the other packages as well as its part of the
+  # client suite. Those packages took 22 to 25 minutes of each member, and the
+  # members then reached the 50-minute limit with nothing failing (runs
+  # 51589865383 and 51689783988). Now `rest` runs them once, with the checks
+  # `make check` runs beside its packages, and three members run a third of the
+  # client suite each. When `client` outgrows its members, add a shard rather
+  # than raise the limit.
   check-macos:
-    name: check (macos, advisory, client shard ${{ matrix.client_shard }}/3)
+    name: check (macos, advisory, ${{ matrix.bucket }})
     needs: deps-macos
     strategy:
       fail-fast: false
       matrix:
-        client_shard: [1, 2, 3]
+        include:
+          - bucket: client-1
+            target: check-client
+            client_shard: 1/3
+          - bucket: client-2
+            target: check-client
+            client_shard: 2/3
+          - bucket: client-3
+            target: check-client
+            client_shard: 3/3
+          # A package that is added to scripts/check.sh runs here by default.
+          - bucket: rest
+            target: check
+            skip: client
     runs-on: macos-15
     timeout-minutes: 50
     outputs:
@@ -933,9 +947,10 @@ jobs:
       # ran to a real conclusion or aborted partway through, and a job
       # output is the only way that survives the boundary to another job.
       # Each matrix member writes its own output key so both must complete.
-      check_outcome_1: ${{ steps.check_outcomes.outputs.check_outcome_1 }}
-      check_outcome_2: ${{ steps.check_outcomes.outputs.check_outcome_2 }}
-      check_outcome_3: ${{ steps.check_outcomes.outputs.check_outcome_3 }}
+      check_outcome_client-1: ${{ steps.check_outcomes.outputs.check_outcome_client-1 }}
+      check_outcome_client-2: ${{ steps.check_outcomes.outputs.check_outcome_client-2 }}
+      check_outcome_client-3: ${{ steps.check_outcomes.outputs.check_outcome_client-3 }}
+      check_outcome_rest: ${{ steps.check_outcomes.outputs.check_outcome_rest }}
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1012,21 +1027,22 @@ jobs:
           # Bound client concurrency without changing other packages' scheduling.
           # Preserve the runner's serial exemptions and the full suite's budget.
           LOOM_CLIENT_TEST_PARALLEL: 4
-          LOOM_CLIENT_TEST_SHARD: ${{ matrix.client_shard }}/3
-        run: set -o pipefail; .github/scripts/hex_retry.sh make check 2>&1 | tee check-macos-${{ matrix.client_shard }}.log
+          LOOM_CLIENT_TEST_SHARD: ${{ matrix.client_shard }}
+          LOOM_CHECK_SKIP: ${{ matrix.skip }}
+        run: set -o pipefail; .github/scripts/hex_retry.sh make ${{ matrix.target }} 2>&1 | tee check-macos-${{ matrix.bucket }}.log
 
       # Unique outputs are combined across matrix members, without last-job wins.
       - name: Record package gate outcome
         id: check_outcomes
         if: always()
-        run: echo "check_outcome_${{ matrix.client_shard }}=${{ steps.check_macos.outcome }}" >> "$GITHUB_OUTPUT"
+        run: echo "check_outcome_${{ matrix.bucket }}=${{ steps.check_macos.outcome }}" >> "$GITHUB_OUTPUT"
 
       # actions/upload-artifact v7.0.1
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: check-macos-log-${{ matrix.client_shard }}
-          path: check-macos-${{ matrix.client_shard }}.log
+          name: check-macos-log-${{ matrix.bucket }}
+          path: check-macos-${{ matrix.bucket }}.log
           retention-days: 14
 
   # The Seatbelt self-test and enforcement report (hard, not advisory — a
@@ -1208,13 +1224,13 @@ jobs:
       # below reads exactly the files the old single job censused
       # together.
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        if: needs.check-macos.outputs.check_outcome_1 == 'success' && needs.check-macos.outputs.check_outcome_2 == 'success' && needs.check-macos.outputs.check_outcome_3 == 'success'
+        if: needs.check-macos.outputs.check_outcome_client-1 == 'success' && needs.check-macos.outputs.check_outcome_client-2 == 'success' && needs.check-macos.outputs.check_outcome_client-3 == 'success' && needs.check-macos.outputs.check_outcome_rest == 'success'
         with:
           pattern: check-macos-log-*
           merge-multiple: true
 
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        if: needs.check-macos.outputs.check_outcome_1 == 'success' && needs.check-macos.outputs.check_outcome_2 == 'success' && needs.check-macos.outputs.check_outcome_3 == 'success'
+        if: needs.check-macos.outputs.check_outcome_client-1 == 'success' && needs.check-macos.outputs.check_outcome_client-2 == 'success' && needs.check-macos.outputs.check_outcome_client-3 == 'success' && needs.check-macos.outputs.check_outcome_rest == 'success'
         with:
           name: e2e-macos-logs
 
@@ -1227,10 +1243,10 @@ jobs:
       # visible as `check-macos`'s own step outcome, carried here as the
       # `check_outcome` job output.
       - name: Skip census
-        if: needs.check-macos.outputs.check_outcome_1 == 'success' && needs.check-macos.outputs.check_outcome_2 == 'success' && needs.check-macos.outputs.check_outcome_3 == 'success'
+        if: needs.check-macos.outputs.check_outcome_client-1 == 'success' && needs.check-macos.outputs.check_outcome_client-2 == 'success' && needs.check-macos.outputs.check_outcome_client-3 == 'success' && needs.check-macos.outputs.check_outcome_rest == 'success'
         run: |
           .github/scripts/skip_census.sh "gate (macos)" \
-            check-macos-1.log check-macos-2.log check-macos-3.log e2e-macos.log e2e-codemode-macos.log
+            check-macos-client-1.log check-macos-client-2.log check-macos-client-3.log check-macos-rest.log e2e-macos.log e2e-codemode-macos.log
 
   # ------------------------------------------------------------- the jail
   #
