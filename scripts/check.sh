@@ -7,6 +7,28 @@ cd "$(dirname "$0")/.."
 packages=(host core json_codec storage session machine prompt statem statem_parallel evalstat gepa project session_view web_view web_client web_mermaid telemetry runtime provider broker executor mcp lsp tools cap ext codemode events harness client tui conformance eval lint sandbox vmm)
 targets=("${@:-${packages[@]}}")
 
+# LOOM_CHECK_SKIP names one package the full gate leaves out because another
+# job runs it; the hosted macOS lane skips `client` this way. The full gate
+# still runs everything else, so a new package can't be missed. A name that is
+# no package would skip nothing and say so nowhere, so it is refused, and with
+# packages named on the command line there is nothing to leave out.
+skip="${LOOM_CHECK_SKIP:-}"
+if [ -n "$skip" ]; then
+  if [ $# -ne 0 ]; then
+    echo "LOOM_CHECK_SKIP applies to the full gate, not to named packages" >&2
+    exit 2
+  fi
+  targets=()
+  for pkg in "${packages[@]}"; do
+    [ "$pkg" = "$skip" ] || targets+=("$pkg")
+  done
+  if [ "${#targets[@]}" -eq "${#packages[@]}" ]; then
+    echo "LOOM_CHECK_SKIP names no package: $skip" >&2
+    exit 2
+  fi
+  echo "==> leaving out $skip, which another job must run"
+fi
+
 if [ $# -eq 0 ]; then
   # Exercise deadlines and visible skip reporting before trusting package gates.
   # The deadline catches a hang, such as a gate script spinning on a missing
