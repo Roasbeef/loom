@@ -25,6 +25,7 @@ fn session(
     subtitle: option.None,
     executor: option.None,
     worktree: option.None,
+    project: option.None,
   )
 }
 

@@ -1805,6 +1805,21 @@ string goes through `text_hygiene`. `lines` and `proposal_lines` are the termina
 `source_words` the one phrase for where a value came from. Like the rest of the package it holds no
 `@external`.
 
+## A project as a place, and its conversation (protocol-change/138, 139)
+
+`session_view/project_place` decodes the record that `projects.get`, `update`, `archive` and
+`restore` answer. It keeps the four texts as the daemon sent them, unlike every other decoder here,
+because an editor that started from a cleaned copy would write the cleaning back; a host makes them
+safe where it draws them. `editable` lists the routing note only when the record has the field.
+`acceptable` applies the daemon's byte limits before a write, `reader_words` says who reads a text,
+and `refusal_words` keeps the daemon's sentence where there is one.
+
+`session_view/project_conversation` decodes `projects.conversation` and joins its pages. `refreshed`
+puts the newest page over what it covers and keeps what is above, and starts over when the page does
+not reach what is held, so that a conversation never has a hole in it. `extended` puts an older page
+on top, and drops one that was asked for before the conversation was read afresh. The terminal drives
+both modules, and the web view does not yet.
+
 ## Project board (protocol-change/106)
 
 `session_view/project_board` is the total decoder and the words for

@@ -142,6 +142,7 @@ pub fn creation_sends_the_executor_only_for_a_registered_workspace_test() {
           "",
           agency_limits.empty,
           None,
+          None,
         ),
         protocol.Epoch("current"),
       )
@@ -166,6 +167,7 @@ pub fn an_over_long_executor_name_is_refused_before_it_is_sent_test() {
         string.repeat("a", 65),
         "",
         agency_limits.empty,
+        None,
         None,
       ),
       protocol.Epoch("current"),
@@ -255,6 +257,7 @@ pub fn a_creation_carries_the_launch_executor_test() {
         "",
         agency_limits.empty,
         None,
+        None,
       ),
       90_000,
     )
@@ -273,6 +276,7 @@ fn row(
     protocol.Saved,
     None,
     executor,
+    None,
     None,
   )
 }
@@ -398,6 +402,7 @@ pub fn creation_sends_the_pool_only_for_a_pooled_workspace_test() {
           pool,
           agency_limits.empty,
           None,
+          None,
         ),
         protocol.Epoch("current"),
       )
@@ -423,6 +428,7 @@ pub fn an_over_long_pool_name_is_refused_before_it_is_sent_test() {
         "",
         string.repeat("a", 65),
         agency_limits.empty,
+        None,
         None,
       ),
       protocol.Epoch("current"),
@@ -468,6 +474,7 @@ pub fn a_creation_carries_the_launch_pool_test() {
         "",
         "builders",
         agency_limits.empty,
+        None,
         None,
       ),
       90_000,

@@ -107,6 +107,7 @@ pub fn the_creation_sends_the_base_only_for_a_worktree_test() {
           "",
           agency_limits.empty,
           worktree,
+          None,
         ),
         protocol.Epoch("current"),
       )
@@ -130,6 +131,7 @@ pub fn a_reply_without_the_worktree_stops_the_session_and_fails_the_launch_test(
       "Made",
       1,
       protocol.Saved,
+      None,
       None,
       None,
       None,

@@ -439,8 +439,11 @@ fn apply_control_reply(
     | weft.PulledOutcome(weft.NeverStarted(..))
     | weft.PulledOutcome(weft.CancellationUnconfirmed(..)) ->
       staged(model, run, Error("control request did not complete"))
+
+    // The overlay that asked holds a mark for what is on its way, so it has to
+    // hear that nothing will come.
     weft.RunLost(reason) ->
-      tui_model.append_error(
+      finish_control_failure(
         Model(..model, view: view_set.control_request(model.view, None)),
         string.inspect(reason),
       )
@@ -554,7 +557,12 @@ fn finish_control(model: Model, result) {
     | Some(Ok(job.ProjectTicketLoaded(..) as outcome))
     | Some(Ok(job.ProjectLabelsLoaded(..) as outcome))
     | Some(Ok(job.ProjectChanged(..) as outcome))
-    | Some(Ok(job.ProjectRuled(..) as outcome)) ->
+    | Some(Ok(job.ProjectRuled(..) as outcome))
+    | Some(Ok(job.ProjectArchivedHere(..) as outcome))
+    | Some(Ok(job.ProjectPlaceLoaded(..) as outcome))
+    | Some(Ok(job.ProjectTalkLoaded(..) as outcome))
+    | Some(Ok(job.ProjectPlaceChanged(..) as outcome))
+    | Some(Ok(job.ProjectPosted(..) as outcome)) ->
       project_control.finish(model, outcome)
     Some(Ok(job.AskAnswered(session:, ask:, delivery:))) ->
       ask_control.answered(model, session, ask, delivery)
@@ -618,6 +626,28 @@ pub fn create_session_with_limits(
   model: Model,
   agency: agency_limits.AgencyLimits,
 ) -> Model {
+  creating(model, agency, None)
+}
+
+/// Starts a session creation in a project, so that the session's first prompt has
+/// the project's instructions (protocol-change/138).
+///
+/// ## Examples
+///
+/// ```gleam
+/// // session_control.create_member(model, "p-1a2b3c")
+/// ```
+@internal
+pub fn create_member(model: Model, project: String) -> Model {
+  creating(model, agency_limits.empty, Some(project))
+}
+
+/// Resolves the configuration of a session creation and goes on to it.
+fn creating(
+  model: Model,
+  agency: agency_limits.AgencyLimits,
+  project: Option(String),
+) -> Model {
   // Resolve local paths before retaining a creation key: a local failure sent
   // nothing and must leave the operator free to correct the invocation.
   //
@@ -628,7 +658,7 @@ pub fn create_session_with_limits(
   // lost-reply window, and the operator sees a named conflict, not a session
   // created under a catalogue they did not ask for.
   case model.view.local_options, model.view.configuring {
-    None, _ -> create_session_configured(model, "", agency)
+    None, _ -> create_session_configured(model, "", agency, project)
 
     // A second press while the first resolution runs adds nothing: the
     // first creation continues when its configuration arrives.
@@ -637,9 +667,12 @@ pub fn create_session_with_limits(
       let #(model, key) = tui_model.start_job(model, job.Configure(options))
       Model(
         ..model,
-        view: model.view
-          |> view_set.configuring(Some(job.awaiting(key)))
-          |> view_set.pending_agency(agency),
+        view: View(
+          ..model.view,
+          configuring: Some(job.awaiting(key)),
+          pending_agency: agency,
+          pending_project: project,
+        ),
       )
     }
   }
@@ -688,10 +721,11 @@ fn apply_configuration_reply(
   reply: job.ConfigurationReply,
 ) -> Model {
   let agency = model.view.pending_agency
+  let project = model.view.pending_project
   let finished =
     Model(
       ..model,
-      view: model.view
+      view: View(..model.view, pending_project: None)
         |> view_set.configuring(None)
         |> view_set.pending_agency(agency_limits.empty),
     )
@@ -705,7 +739,7 @@ fn apply_configuration_reply(
     // picker and the creation notice need an invalidation of their own. The
     // failure arms below get theirs from `append_error`.
     weft.PulledOutcome(weft.Completed(value: config, ..)) ->
-      create_session_configured(finished, config, agency)
+      create_session_configured(finished, config, agency, project)
       |> tui_model.invalidate_frame
     weft.PulledOutcome(weft.Failed(error:, ..)) ->
       tui_model.append_error(finished, error)
@@ -788,6 +822,7 @@ fn create_session_configured(
   model: Model,
   config: String,
   agency: agency_limits.AgencyLimits,
+  project: Option(String),
 ) -> Model {
   let model =
     inbound.cancel_pending(model, "target change from " <> model.shared.session)
@@ -870,6 +905,7 @@ fn create_session_configured(
           pool,
           agency,
           worktree,
+          project,
         )
       let #(model, job_key) =
         tui_model.start_job(model, job.Attach(route, attach_timeout_ms))
