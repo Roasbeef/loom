@@ -105,6 +105,7 @@ import project/host as proof
 import project/jev
 import project/judge
 import project/model
+import project/overlap
 import project/protect
 import project/readiness
 import project/snapshot
@@ -148,6 +149,11 @@ pub type Ports {
     /// the worker's to write, so the daemon reads it only in the sandbox and
     /// trusts nothing but what the host repository then holds.
     observe_head: fn(ObserveRequest) -> Result(Intake, String),
+    /// Finds which of the tickets' commits change the same files and whether
+    /// each such pair merges, in the project's host repository. It runs Git
+    /// once for each commit and each pair, so the actor calls it only from a
+    /// task of its own.
+    compare_heads: fn(List(overlap.Head)) -> Result(overlap.Findings, String),
     /// Runs the project's check at a commit in a fresh worktree, in a sandbox
     /// the worker cannot reach, and answers how it ended. It blocks until the
     /// check ends, so the actor calls it only from a task of its own.
@@ -497,6 +503,10 @@ pub type Board {
     /// (`client/jev_meter`), shown on the first page, or `null` when the
     /// daemon's client is not metered or its meter did not answer.
     jev: JsonValue,
+    /// The open tickets that change the same files (`project/overlap`), shown
+    /// on the first page, or `null` on the others. It is compared beside the
+    /// ledger, so it changes with no change of `revision`.
+    overlaps: JsonValue,
   )
 }
 
@@ -581,6 +591,14 @@ pub opaque type Message {
     outcome: Published,
   )
   PollSettled(polled: project_poller.Polled)
+
+  /// A comparison of the tickets' commits ended: which it compared, when it
+  /// began, and what it found.
+  OverlapsSettled(
+    heads: List(overlap.Head),
+    began_ms: Int,
+    answer: Result(overlap.Findings, String),
+  )
 
   /// A template build's task ended: the commit it built, that the base had not
   /// moved, or what failed.
@@ -706,6 +724,9 @@ type Host {
     /// held while Jev decides first. The pin that goes to the engine is the
     /// Jev form, which names the model Jev reported, so it waits for a call.
     router_pin: Option(#(String, String)),
+    /// Which tickets' commits were last compared for shared files, and what
+    /// that found. Memory only: a restart compares again.
+    overlaps: overlap.Watch,
   )
 }
 
@@ -1267,6 +1288,7 @@ fn rebuilt(
       jev_done: set.new(),
       jev_why: dict.new(),
       router_pin: None,
+      overlaps: overlap.new(),
     )
 
   // A compacted ledger starts from its snapshot and replays what follows.
@@ -1552,6 +1574,8 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       )
     PollSettled(polled:) ->
       actor.continue(perform_due(poll_settled(host, polled)))
+    OverlapsSettled(heads:, began_ms:, answer:) ->
+      actor.continue(overlaps_settled(host, heads, began_ms, answer))
     TemplateSettled(outcome:, digest:) ->
       actor.continue(perform_due(template_settled(host, outcome, digest)))
     ReadSettings(reply:) -> {
@@ -1621,6 +1645,7 @@ fn tick(host: Host) -> Host {
   }
 
   perform_due(poll_when_due(compact_when_due(template_when_due(relieved, now))))
+  |> compare_when_due
 }
 
 /// A router's run ended. The turn ends only if a batch is out, it was delivered
@@ -5119,6 +5144,68 @@ fn delivered_text(text: Trigger, trigger: String) -> String {
   }
 }
 
+// --- comparing tickets ---------------------------------------------------------
+
+/// How long a comparison may run before its scope kills it, in milliseconds.
+/// It is shorter than `overlap.lease_ms`, so the task is gone before the watch
+/// gives up on it.
+const compare_wall_ms = 120_000
+
+/// Starts a comparison of the open tickets' commits when one is owed. It runs
+/// in a task, because Git may read a large repository, and answers with
+/// `OverlapsSettled`. A task that dies says nothing, and the watch counts that
+/// as a failure once its lease is over.
+fn compare_when_due(host: Host) -> Host {
+  let now = host.ports.now_ms()
+  let #(watch, next) =
+    overlap.next(host.overlaps, overlap.heads(host.engine), now)
+  let host = Host(..host, overlaps: watch)
+
+  // Most ticks owe nothing, and cost a walk over the tickets.
+  case next {
+    overlap.Rest -> host
+    overlap.Compare(heads) -> start_comparison(host, heads, now)
+  }
+}
+
+/// Runs the comparison in a task under a deadline.
+fn start_comparison(host: Host, heads: List(overlap.Head), now: Int) -> Host {
+  let inbox = host.inbox
+  let compare_heads = host.ports.compare_heads
+  let _witnessed =
+    weft.new([
+      fn() {
+        process.send(inbox, OverlapsSettled(heads, now, compare_heads(heads)))
+        Ok(Nil)
+      },
+    ])
+    |> weft.deadline(compare_wall_ms)
+    |> weft.start_witnessed
+  host
+}
+
+/// Keeps what a comparison found. It is not an engine event: nothing is
+/// written, queued or sent for it, and only a reader of the board sees it.
+fn overlaps_settled(
+  host: Host,
+  heads: List(overlap.Head),
+  began_ms: Int,
+  answer: Result(overlap.Findings, String),
+) -> Host {
+  // A failure is tried again later, so the log is all that says why.
+  case answer {
+    Ok(_) -> Nil
+    Error(reason) ->
+      log.warn(host.ports.logger, "project.compare_failed", [
+        field.text(key: "reason", value: reason),
+      ])
+  }
+
+  let now = host.ports.now_ms()
+  let watch = overlap.settled(host.overlaps, heads, began_ms, answer, now)
+  Host(..host, overlaps: watch)
+}
+
 // --- reading -----------------------------------------------------------------
 
 /// One page of the board, stamped with the revision it was read at. The queued
@@ -5156,6 +5243,10 @@ fn board_page(host: Host, page: Int) -> Board {
       0 -> jev_use_json(host)
       _ -> json.Null
     },
+    overlaps: case page {
+      0 -> overlaps_json(host)
+      _ -> json.Null
+    },
   )
 }
 
@@ -5188,6 +5279,59 @@ fn jev_use_json(host: Host) -> JsonValue {
     Some(totals) -> jev_meter.json_of(totals)
     None -> json.Null
   }
+}
+
+/// The most overlapping pairs the board lists, and the most files it names for
+/// one. The counts beside them say how many there are.
+const overlaps_limit = 10
+
+const overlap_files_limit = 3
+
+/// The open tickets that change the same files, conflicts first, with how many
+/// pairs there are and how many tickets could not be read. Only findings about
+/// the tickets' present commits are given.
+fn overlaps_json(host: Host) -> JsonValue {
+  let found = overlap.visible(host.overlaps, overlap.heads(host.engine))
+  json.Object([
+    #(
+      "pairs",
+      json.Array(
+        found.overlaps
+        |> list.take(overlaps_limit)
+        |> list.map(overlap_json(host.engine, _)),
+      ),
+    ),
+    #("total", json.Int(list.length(found.overlaps))),
+    #("unread", json.Int(list.length(found.unread))),
+  ])
+}
+
+/// One pair of the board. A file name is a worker's text, so each is cut and
+/// cleaned (`overlap.path_words`).
+fn overlap_json(engine: State, pair: overlap.Overlap) -> JsonValue {
+  let named = fn(head: overlap.Head) {
+    // Both tickets are open, or the finding would not be visible.
+    let title = case state.ticket(engine, head.ticket) {
+      Ok(ticket) -> json.String(model.title_text(ticket.title))
+      Error(_) -> json.Null
+    }
+
+    json.Object([#("id", json.String(head.ticket.value)), #("title", title)])
+  }
+
+  json.Object([
+    #("tickets", json.Array([named(pair.left), named(pair.right)])),
+    #(
+      "files",
+      json.Array(
+        pair.paths
+        |> list.take(overlap_files_limit)
+        |> list.map(fn(path) { json.String(overlap.path_words(path)) }),
+      ),
+    ),
+    #("file_count", json.Int(list.length(pair.paths))),
+    #("merge", json.String(overlap.merge_word(pair.merge))),
+  ])
 }
 
 /// The most routing decisions the board lists.

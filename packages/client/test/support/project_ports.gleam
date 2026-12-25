@@ -33,6 +33,7 @@ pub fn inert() -> project_host.Ports {
       Ok(peer_mail.Endpoint(session, fn(_) { Ok(json.Null) }))
     },
     observe_head: fn(_) { Error("this test has no worktree to read") },
+    compare_heads: fn(_) { Error("this test has no repository") },
     run_check: fn(request) {
       goalstate.CheckResult(
         command: request.command,
