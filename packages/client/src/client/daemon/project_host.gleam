@@ -5197,9 +5197,10 @@ fn delivered_text(text: Trigger, trigger: String) -> String {
 // --- comparing tickets ---------------------------------------------------------
 
 /// How long a comparison may run before its scope kills it, in milliseconds.
-/// It is shorter than `overlap.lease_ms`, so the task is gone before the watch
-/// gives up on it.
-const compare_wall_ms = 120_000
+/// The Git call that is out when the scope dies runs on for up to its own limit
+/// of a minute, so this is more than a minute shorter than `overlap.lease_ms`:
+/// all of it is over before the watch gives up on it.
+const compare_wall_ms = 110_000
 
 /// Starts a comparison of the open tickets' commits when one is owed. It runs
 /// in a task, because Git may read a large repository, and answers with
@@ -5329,14 +5330,12 @@ fn jev_use_json(host: Host) -> JsonValue {
   }
 }
 
-/// The most overlapping pairs the board lists, and the most files it names for
-/// one. The counts beside them say how many there are.
+/// The most overlapping pairs the board lists. The count beside them says how
+/// many there are.
 const overlaps_limit = 10
 
-const overlap_files_limit = 3
-
 /// The open tickets that change the same files, conflicts first, with how many
-/// pairs there are and how many tickets could not be read. Only findings about
+/// pairs there are and how many tickets were not compared. Only findings about
 /// the tickets' present commits are given.
 fn overlaps_json(host: Host) -> JsonValue {
   let found = overlap.visible(host.overlaps, overlap.heads(host.engine))
@@ -5350,7 +5349,10 @@ fn overlaps_json(host: Host) -> JsonValue {
       ),
     ),
     #("total", json.Int(list.length(found.overlaps))),
-    #("unread", json.Int(list.length(found.unread))),
+    #(
+      "unread",
+      json.Int(list.length(found.unread) + overlap.left_out(host.engine)),
+    ),
   ])
 }
 
@@ -5373,11 +5375,10 @@ fn overlap_json(engine: State, pair: overlap.Overlap) -> JsonValue {
       "files",
       json.Array(
         pair.paths
-        |> list.take(overlap_files_limit)
         |> list.map(fn(path) { json.String(overlap.path_words(path)) }),
       ),
     ),
-    #("file_count", json.Int(list.length(pair.paths))),
+    #("file_count", json.Int(pair.path_count)),
     #("merge", json.String(overlap.merge_word(pair.merge))),
   ])
 }

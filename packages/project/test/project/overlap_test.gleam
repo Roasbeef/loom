@@ -69,13 +69,26 @@ pub fn only_open_tickets_with_a_held_commit_are_compared_test() {
   assert overlap.heads(current) == [head("e"), head("a")]
 }
 
+// A project with more open tickets than one comparison takes says how many it
+// left out.
+pub fn tickets_past_the_limit_are_counted_test() {
+  let many =
+    int.range(from: 0, to: overlap.max_heads + 2, with: [], run: fn(acc, n) {
+      [#(int.to_string(n), committed), ..acc]
+    })
+  let current = with_tickets(many)
+
+  assert list.length(overlap.heads(current)) == overlap.max_heads
+  assert overlap.left_out(current) == list.length(many) - overlap.max_heads
+}
+
 pub fn a_pair_names_the_files_both_change_test() {
   let one = Changed(head("a"), ["src/b", "src/a", "only"])
   let two = Changed(head("b"), ["src/a", "src/b", "other"])
   let three = Changed(head("c"), ["elsewhere"])
 
   assert overlap.pairs([one, two, three])
-    == [Overlap(head("a"), head("b"), ["src/a", "src/b"], MergeUnknown)]
+    == [Overlap(head("a"), head("b"), ["src/a", "src/b"], 2, MergeUnknown)]
 }
 
 // One commit makes `lib` a file and the other writes beneath it, so they
@@ -86,25 +99,33 @@ pub fn a_file_meets_a_path_beneath_it_test() {
   let beside = Changed(head("c"), ["library/x"])
 
   assert overlap.pairs([file, beneath, beside])
-    == [Overlap(head("a"), head("b"), ["lib/deep/x"], MergeUnknown)]
+    == [Overlap(head("a"), head("b"), ["lib/deep/x"], 1, MergeUnknown)]
   assert overlap.pairs([beneath, file])
-    == [Overlap(head("b"), head("a"), ["lib/deep/x"], MergeUnknown)]
+    == [Overlap(head("b"), head("a"), ["lib/deep/x"], 1, MergeUnknown)]
 }
 
-pub fn pairs_that_share_the_most_come_first_and_are_bounded_test() {
+pub fn pairs_that_share_the_most_come_first_and_all_are_counted_test() {
   let all =
     int.range(from: 0, to: 10, with: [], run: fn(acc, n) {
       [Changed(head(int.to_string(n)), ["shared"]), ..acc]
     })
   let most = [
-    Changed(head("x"), ["one", "two"]),
-    Changed(head("y"), ["one", "two"]),
+    Changed(head("x"), ["one", "two", "three", "four"]),
+    Changed(head("y"), ["one", "two", "three", "four"]),
   ]
   let found = overlap.pairs(list.append(all, most))
 
-  assert list.length(found) == overlap.max_pairs
+  // Ten that share one file make forty-five pairs, and two more make another. A pair names a few of its
+  // files and counts them all.
+  assert list.length(found) == 46
   assert list.first(found)
-    == Ok(Overlap(head("x"), head("y"), ["one", "two"], MergeUnknown))
+    == Ok(Overlap(
+      head("x"),
+      head("y"),
+      ["four", "one", "three"],
+      4,
+      MergeUnknown,
+    ))
 }
 
 // Which of two tickets is named first can't change what they share.
@@ -162,7 +183,7 @@ pub fn a_lost_comparison_is_a_failure_and_its_answer_ignored_test() {
 
 pub fn a_failure_keeps_the_findings_and_is_tried_again_later_test() {
   let heads = [head("a"), head("b")]
-  let known = [Overlap(head("a"), head("b"), ["x"], Conflicts)]
+  let known = [Overlap(head("a"), head("b"), ["x"], 1, Conflicts)]
   let watch =
     Watch(
       compared: Some([head("b")]),
@@ -189,8 +210,8 @@ pub fn an_unread_ticket_is_tried_again_test() {
 }
 
 pub fn findings_about_commits_that_moved_on_are_not_shown_test() {
-  let clean = Overlap(head("a"), head("b"), ["x"], MergesCleanly)
-  let conflict = Overlap(head("b"), head("c"), ["y"], Conflicts)
+  let clean = Overlap(head("a"), head("b"), ["x"], 1, MergesCleanly)
+  let conflict = Overlap(head("b"), head("c"), ["y"], 1, Conflicts)
   let watch =
     Watch(..overlap.new(), findings: Findings([clean, conflict], [head("a")]))
 

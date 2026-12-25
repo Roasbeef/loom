@@ -1,5 +1,5 @@
 //// The project actor comparing its tickets' commits: when it asks, what the
-//// board then says, and that a commit that moves takes its finding with it.
+//// board then says, and that a ticket that ends takes its finding with it.
 ////
 //// The actor, the ledger and the engine are real. The port that would run Git
 //// tells the test which commits it was asked about, and answers that every
@@ -104,7 +104,8 @@ fn neighbours(heads: List(overlap.Head)) -> List(overlap.Overlap) {
     overlap.Overlap(
       pair.0,
       pair.1,
-      ["src/a", "src/b", "src/c", "src/d"],
+      ["src/a", "src/b", "src/c"],
+      4,
       overlap.Conflicts,
     )
   })
@@ -177,7 +178,7 @@ fn next_asked(asked: Subject(List(overlap.Head))) -> List(String) {
   |> list.map(fn(head) { head.ticket.value <> "@" <> head.commit.value })
 }
 
-pub fn the_board_flags_two_tickets_until_one_moves_test() {
+pub fn the_board_flags_two_tickets_until_one_ends_test() {
   let held = commits()
   let asked = process.new_subject()
   process.send(held, Put("t-a", "aaaaaaa"))

@@ -1529,13 +1529,20 @@ pub fn compare_heads(
 
   // `partition` answers both lists in reverse, and the order says which
   // ticket of a pair is the newer.
-  let overlaps =
+  let #(tried, untried) =
     list.reverse(changed)
     |> overlap.pairs
-    |> list.map(fn(pair) {
+    |> list.split(overlap.max_merges)
+  let tried =
+    list.map(tried, fn(pair) {
       overlap.Overlap(..pair, merge: try_merge(trees, layout, pair))
     })
-  overlap.Findings(overlaps:, unread: list.reverse(unread))
+
+  // The pairs past the limit are still pairs, so the board counts them.
+  overlap.Findings(
+    overlaps: list.append(tried, untried),
+    unread: list.reverse(unread),
+  )
 }
 
 /// Merges a pair's commits without a working tree and says how it went. Git

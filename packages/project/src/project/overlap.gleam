@@ -43,8 +43,13 @@ import project/state.{type State, type Ticket}
 /// the pairs grow with the square of it.
 pub const max_heads = 40
 
-/// The most pairs kept, and so the most merges tried in one comparison.
-pub const max_pairs = 20
+/// The most merges the host tries in one comparison. The pairs past it are
+/// kept with their merge unknown, so the board's count stays true.
+pub const max_merges = 20
+
+/// The most paths kept for a pair. Two tickets may share many thousands, and
+/// the board names a few and counts the rest.
+pub const max_paths = 3
 
 /// How long the host waits for a comparison before it takes it for lost, in
 /// milliseconds. The host gives the task a shorter deadline than this.
@@ -93,8 +98,10 @@ pub type Overlap {
     left: Head,
     /// The older ticket's commit.
     right: Head,
-    /// The paths both change, in order. Never empty.
+    /// The first paths both change, in order, at most `max_paths`. Never empty.
     paths: List(String),
+    /// How many paths both change.
+    path_count: Int,
     /// Whether the two merge.
     merge: Merge,
   )
@@ -155,10 +162,27 @@ pub fn new() -> Watch {
 /// // overlap.heads(engine)
 /// ```
 pub fn heads(current: State) -> List(Head) {
+  open_heads(current) |> list.take(max_heads)
+}
+
+/// How many open tickets have a commit that `heads` leaves out for want of
+/// room. The board counts them with the unread, since nothing is known of them.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // overlap.left_out(engine)
+/// // -> 0
+/// ```
+pub fn left_out(current: State) -> Int {
+  int.max(0, list.length(open_heads(current)) - max_heads)
+}
+
+/// Every open ticket's commit, newest ticket first.
+fn open_heads(current: State) -> List(Head) {
   state.tickets_oldest_first(current)
   |> list.reverse
   |> list.filter_map(head_of)
-  |> list.take(max_heads)
 }
 
 /// The commit a ticket is compared by. A ticket that ended, was withdrawn or
@@ -299,8 +323,8 @@ pub fn visible(watch: Watch, heads: List(Head)) -> Findings {
 }
 
 /// The pairs of tickets that change some of the same files, those that share
-/// the most first and at most `max_pairs`. The merge of each is unknown until
-/// the host tries it.
+/// the most first. The merge of each is unknown until the host tries it, which
+/// it does for the first `max_merges`.
 ///
 /// A path also meets one beneath it: a ticket that makes `a` a file and one
 /// that writes `a/b` can't both land.
@@ -309,20 +333,24 @@ pub fn visible(watch: Watch, heads: List(Head)) -> Findings {
 ///
 /// ```gleam
 /// // overlap.pairs([Changed(one, ["a", "b"]), Changed(two, ["b"])])
-/// // -> [Overlap(one, two, ["b"], MergeUnknown)]
+/// // -> [Overlap(one, two, ["b"], 1, MergeUnknown)]
 /// ```
 pub fn pairs(changed: List(Changed)) -> List(Overlap) {
   list.combination_pairs(changed)
   |> list.filter_map(fn(pair) {
     case shared(pair.0.paths, pair.1.paths) {
       [] -> Error(Nil)
-      paths -> Ok(Overlap(pair.0.head, pair.1.head, paths, MergeUnknown))
+      paths ->
+        Ok(Overlap(
+          left: pair.0.head,
+          right: pair.1.head,
+          paths: list.take(paths, max_paths),
+          path_count: list.length(paths),
+          merge: MergeUnknown,
+        ))
     }
   })
-  |> list.sort(fn(a, b) {
-    int.compare(list.length(b.paths), list.length(a.paths))
-  })
-  |> list.take(max_pairs)
+  |> list.sort(fn(a, b) { int.compare(b.path_count, a.path_count) })
 }
 
 /// The paths two commits both touch, in order. Where one commit's path is a

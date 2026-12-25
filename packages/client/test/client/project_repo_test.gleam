@@ -654,9 +654,9 @@ pub fn tickets_that_change_one_file_are_paired_and_merged_test() {
       string.compare(string.inspect(one), string.inspect(two))
     })
     == [
-      overlap.Overlap(b, a, ["shared.txt"], overlap.MergesCleanly),
-      overlap.Overlap(c, a, ["shared.txt"], overlap.Conflicts),
-      overlap.Overlap(c, b, ["shared.txt"], overlap.MergesCleanly),
+      overlap.Overlap(b, a, ["shared.txt"], 1, overlap.MergesCleanly),
+      overlap.Overlap(c, a, ["shared.txt"], 1, overlap.Conflicts),
+      overlap.Overlap(c, b, ["shared.txt"], 1, overlap.MergesCleanly),
     ]
 
   // Trying the merges moved nothing that anything reads.
@@ -664,18 +664,20 @@ pub fn tickets_that_change_one_file_are_paired_and_merged_test() {
     == refs
 }
 
-// The base's own new files belong to no ticket, whenever a ticket's clone was
-// cut.
+// The base's own new files belong to no ticket. Both tickets here were cut
+// before the base moved, so a plain diff against it would list `base.txt` for
+// each. The third brings the new base in, because `intake` is what fetches it.
 pub fn a_base_that_moved_on_is_not_an_overlap_test() {
   let rig = worktree_rig.rig("compare-base")
   let layout = project_rig.started(rig)
   let a = taken_in(rig, layout, "t-a", [#("a.txt", "a\n")])
+  let b = taken_in(rig, layout, "t-b", [#("b.txt", "b\n")])
   worktree_rig.write(rig.root <> "/base.txt", "base\n")
   worktree_rig.git(rig.root, ["add", "-A"])
   worktree_rig.git(rig.root, ["commit", "--quiet", "-m", "moved on"])
-  let b = taken_in(rig, layout, "t-b", [#("b.txt", "b\n")])
+  let c = taken_in(rig, layout, "t-c", [#("c.txt", "c\n")])
 
-  assert project_repo.compare_heads(rig.trees, layout, [b, a])
+  assert project_repo.compare_heads(rig.trees, layout, [c, b, a])
     == overlap.nothing
 }
 
@@ -691,9 +693,12 @@ pub fn a_commit_the_host_does_not_hold_is_named_and_left_out_test() {
     )
 
   assert project_repo.compare_heads(rig.trees, layout, [gone, b, a])
-    == overlap.Findings([overlap.Overlap(b, a, ["x.txt"], overlap.Conflicts)], [
-      gone,
-    ])
+    == overlap.Findings(
+      [overlap.Overlap(b, a, ["x.txt"], 1, overlap.Conflicts)],
+      [
+        gone,
+      ],
+    )
 }
 
 // --- what is checked and what is pushed come from the host repository ----------------

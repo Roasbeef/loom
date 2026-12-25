@@ -49,7 +49,7 @@ set of commits changes, and again after ten minutes when a ticket could not be
 read. `project/overlap` decides both. The comparison runs in a task beside the
 actor: one `git diff --name-only` for each commit, from where it left the base,
 and one `git merge-tree --write-tree` for each pair that shares a path. It
-compares at most 40 tickets, newest first, and keeps at most 20 pairs.
+compares at most 40 tickets, newest first, and tries at most 20 merges.
 
 `projects.board` carries the result on page zero:
 
@@ -70,7 +70,10 @@ compares at most 40 tickets, newest first, and keeps at most 20 pairs.
   from the front with `…`. `file_count` counts them all.
 - `merge` is `clean`, `conflict` or `unknown`. `unknown` covers a merge that
   could not be tried, as with a Git older than 2.38.
-- `unread` counts the tickets whose commit could not be compared, so that no
+- The host tries at most 20 merges in one comparison, for the pairs that share
+  the most files. The merge of any other pair is `unknown`.
+- `unread` counts the tickets whose commit was not compared: Git could not list
+  its files, or more than 40 tickets were open. It is there so that no
   mention of a ticket is not read as a clean answer.
 
 The field is `null` on later pages. It is held in memory and moves no ledger
@@ -86,6 +89,9 @@ at this moment are not seen until both have committed and come to rest.
 
 `merge-tree` writes the trees and files it merges into `host.git` as objects no
 ref names. They are small, and Git's own clean-up may remove them.
+
+The comparison uses the host's one sandboxed Git at a time, as intake does. In a
+repository where a diff takes seconds, a commit may wait behind it for its turn.
 
 A path in common is not always a problem: two tickets may each add a line to a
 changelog. The board says whether Git can merge the pair, and draws only a
