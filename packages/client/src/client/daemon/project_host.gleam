@@ -1356,11 +1356,29 @@ fn ask_for_build(host: Host) -> Host {
 /// clock that ends its turn was in memory only. Without a clock the turn never
 /// ends, and the batch, with everything queued behind it, waits for good, so
 /// the deadline starts again from the restart.
+///
+/// A batch whose offer is still queued was not delivered. Its row does that, or
+/// asks Jev first, and sets the clock then. A clock started here could end the
+/// turn before the row runs, and the row would then speak for a batch that the
+/// router no longer has.
 fn rearm_router_clock(host: Host) -> Host {
-  case host.engine.router {
-    state.RouterBusy -> Host(..host, offered_at_ms: host.ports.now_ms())
-    state.RouterIdle -> host
+  case host.engine.router, offer_queued(host) {
+    state.RouterBusy, False -> Host(..host, offered_at_ms: host.ports.now_ms())
+    state.RouterBusy, True | state.RouterIdle, _ -> host
   }
+}
+
+/// How far ahead `offer_queued` looks, in milliseconds. An offer is deferred by
+/// less than two minutes.
+const queued_horizon_ms = 3_600_000
+
+/// Whether a batch waits in the queue to be offered. Only the first page of the
+/// queue is read, and a batch behind a hundred other rows is taken as delivered.
+fn offer_queued(host: Host) -> Bool {
+  let until = host.ports.now_ms() + queued_horizon_ms
+  project_ledger.effects_due(host.ledger, until, project_ledger.due_page_limit)
+  |> result.map(list.any(_, fn(row) { row.kind == "offer" }))
+  |> result.unwrap(False)
 }
 
 /// Tells the daemon every ticket's Mandate before the actor performs anything,

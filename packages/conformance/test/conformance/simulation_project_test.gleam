@@ -6,10 +6,10 @@
 
 import conformance/simulation/project/project_runner
 import conformance/simulation/project/project_script.{
-  type Script, type Step, Act, Alice, Bob, Closes, Comments, DiesWithin,
+  type Script, type Step, Act, Alice, Bob, Closes, Comments, Dies, DiesWithin,
   FollowUp, Hosted, Local, LosesNote, Message, Noise, Offside, Passes, Posts,
-  Question, Restart, Retries, Routes, RoutesAhead, Script, Stranger, Weather,
-  Work,
+  Question, Restart, Retries, Routes, RoutesAhead, RunEnds, Script, Stranger,
+  Weather, Work,
 }
 import gleam/list
 import gleam/option.{None, Some}
@@ -24,6 +24,7 @@ fn pinned() -> List(#(String, String, Script)) {
     #("two-senders", "fallback/unseen_tickets", two_senders()),
     #("follow-up", "fallback/low_probability", follow_up_outside_the_note()),
     #("batch-decided-ahead", "router/decides-during-a-pass", decided_ahead()),
+    #("undelivered-batch", "killed/during-a-pass", undelivered_batch()),
     #("late-answer", "note/lost-during-a-pass", late_answer()),
     #("own-ticket", "decision/attach-inferred", own_ticket()),
     #("two-answers", "pass/answered-twice", two_answers()),
@@ -89,6 +90,35 @@ fn decided_ahead() -> Script {
 
 pub fn a_batch_decided_during_its_pass_does_not_end_the_next_turn_test() {
   holds("batch-decided-ahead")
+}
+
+/// The actor dies during a pass, and a run of the router ends before the row of
+/// that pass is due again.
+fn undelivered_batch() -> Script {
+  Script(Local, [
+    Act(
+      Comments([
+        #(Message(3, Some(Bob), Offside, 204), False),
+        #(Message(4, Some(Bob), Work, 293), False),
+        #(Message(5, Some(Alice), Offside, 88), True),
+      ]),
+    ),
+    comments([Message(6, Some(Bob), FollowUp(3), 23)]),
+    Weather(Dies(Restart(Hosted, True))),
+    comments([
+      Message(7, Some(Bob), Noise, 750),
+      Message(8, Some(Alice), Offside, 916),
+      Message(9, Some(Bob), FollowUp(4), 634),
+    ]),
+    Weather(Passes(30_000)),
+    Act(RunEnds),
+    Weather(Passes(30_000)),
+    Weather(Passes(125_000)),
+  ])
+}
+
+pub fn a_batch_not_delivered_before_a_death_keeps_its_turn_test() {
+  holds("undelivered-batch")
 }
 
 /// The router decides a trigger that a pass is still asking about, and the
