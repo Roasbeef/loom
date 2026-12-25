@@ -2,7 +2,7 @@
 //// prompts, and compares them.
 ////
 ////     gleam run -m eval/router_cli -- run --config loom.toml --model kimi
-////       --prompt today=shipped --prompt rules=router/rules.pack --out DIR
+////       --prompt before=router/before.pack --prompt now=shipped --out DIR
 ////       --max-dollars 5
 ////
 //// Every cell is one model, prompt, message and trial (`eval/router_trial`).
@@ -82,7 +82,7 @@ pub type Options {
 }
 
 /// Whether a prompt carries the project's instruction files, as a router's
-/// does today.
+/// did before `loom-router-22`.
 pub type Carries {
   /// It carries the files `--guidance` names.
   WithFiles

@@ -1,33 +1,37 @@
 # Router prompts under test
 
-A project's router reads `project_packs.router()`: the coding agent's default pack
-with its `delegation` section replaced. The packs here are alternatives to it.
-Nothing ships them. `eval/router_cli` puts the same labelled messages to each one,
-with the real tools over a real project actor, and compares what the router did.
+A project's router reads `project_packs.router()`, which the tools here call
+`shipped`. The packs in this directory are what it was compared with, and nothing
+ships them. `eval/router_cli` puts the same labelled messages to each one, with the
+real tools over a real project actor, and compares what the router did.
 
-| Pack | What it changes |
+| Pack | What it is |
 | --- | --- |
-| `short.pack` | Drops the sections about files, code mode, the sandbox and compaction. The routing text is the shipped one. |
-| `rules.pack` | `short.pack` with the routing text rewritten as ordered rules. |
+| `shipped` | `loom-router-22`: the routing decisions as ordered rules, without the sections about files, code mode, the sandbox and compaction. |
+| `before.pack` | `loom-router-21`, which `shipped` replaced: the coding agent's default pack with its `delegation` section replaced. |
+| `short.pack` | The routing text of `before.pack` without those sections. |
 
-`short.pack` holds a copy of the shipped routing text, so it goes stale when
-`project_packs` changes. Copy the text again before comparing.
+The runs that chose `shipped` are in `docs/review/router-prompts-2026-12-24.md`, and
+`docs/review/router-prompts-held-out-2026-12-24.md` for the held-out set. There
+`today` is `before.pack` with the instruction files, `no-files` is `before.pack`,
+`short` is `short.pack` and `rules` has the text of `shipped`.
+
+To try another wording, copy a pack, change it and name the file. A draft that wins
+goes into `client/project_packs`.
 
 ## Running a comparison
 
-From `packages/eval`, with the keys the settings file names in the environment:
+From `packages/eval`, with keys read as a session reads them, from `[secrets]` or the environment:
 
 ```
 gleam run -m eval/router_cli -- run --config ~/.loom/loom.toml \
   --model <catalogue name> \
-  --guided-prompt today=shipped --guidance AGENTS.md --guidance CLAUDE.md \
-  --prompt no-files=shipped --prompt short=router/short.pack \
-  --prompt rules=router/rules.pack \
+  --prompt before=router/before.pack --prompt now=shipped \
   --max-dollars 5 --out <directory>
 ```
 
-`--guided-prompt` carries the instruction files, as a router's prompt does today.
-Give files that fit the set's project: Loom's own describe another one. `--sample 10`
+`--guided-prompt NAME=PACK` adds the files named with `--guidance`, as a router's
+prompt carried them before `loom-router-22`. `--sample 10`
 runs ten cells of each arm, to see the cost first. The same command resumes a run,
 and `--max-dollars` covers the whole directory, earlier runs included. The run
 writes `rows.jsonl` and `report.md`.

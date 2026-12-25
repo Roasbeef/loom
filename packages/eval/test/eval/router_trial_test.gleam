@@ -293,9 +293,11 @@ pub fn a_router_that_only_talks_did_nothing_test() {
 }
 
 pub fn the_packs_render_with_the_three_tools_and_no_coding_rules_test() {
-  list.each(["short", "rules"], fn(name) {
-    let assert Ok(source) = simplifile.read("router/" <> name <> ".pack")
-      as "the pack is there"
+  let assert Ok(short) = simplifile.read("router/short.pack")
+    as "the pack is there"
+  let packs = [#("short", short), #("shipped", project_packs.router())]
+  list.each(packs, fn(pack) {
+    let #(name, source) = pack
     let file =
       system_prompt.GuidanceFile(
         "/home/dev/project/AGENTS.md",

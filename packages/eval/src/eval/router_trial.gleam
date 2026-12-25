@@ -114,7 +114,7 @@ pub type Prompt {
     name: String,
     /// The pack's source.
     source: String,
-    /// The instruction files the prompt carries, as the router's would.
+    /// The instruction files the prompt carries, which today's router has none of.
     guidance: List(system_prompt.GuidanceFile),
   )
 }

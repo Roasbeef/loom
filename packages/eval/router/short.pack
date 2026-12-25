@@ -1,6 +1,6 @@
 %% loom-prompt-pack 1
 %% version loom-router-short-1
-%% # The shipped router text without the coding agent's sections.
+%% # The text of before.pack without the coding agent's sections.
 %% # See packages/eval/router/README.md.
 
 %% section identity
