@@ -49,6 +49,7 @@ fn board_of(tickets: List(board.Ticket)) -> projects.Loaded {
       decisions: [],
       router: None,
       jev: None,
+      overlaps: board.Overlaps([], 0, 0),
     )),
   )
 }

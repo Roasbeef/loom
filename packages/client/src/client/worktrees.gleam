@@ -383,13 +383,11 @@ pub fn run_git(
   arguments: List(String),
   within_ms: Int,
 ) -> Result(String, String) {
-  use git <- result.try(option.to_result(
-    worktrees.git,
-    "the sandboxed Git is not running",
-  ))
-  use output <- result.try(worktree_git.run(
-    git,
-    worktree_git.Run(directory:, writable:, arguments:),
+  use output <- result.try(git_output(
+    worktrees,
+    directory,
+    writable,
+    arguments,
     within_ms,
   ))
 
@@ -407,6 +405,33 @@ pub fn run_git(
         protocol.max_worktree_reason,
       ))
   }
+}
+
+/// Runs a Git command as `run_git` does and answers its output whatever the exit
+/// code, for a command whose code is its answer: `merge-tree` exits 1 to say
+/// that two commits conflict. An `Error` is a command that could not be run.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // worktrees.git_output(worktrees, host_git, [host_git], ["merge-tree", a, b], 60_000)
+/// ```
+pub fn git_output(
+  worktrees: Worktrees,
+  directory: String,
+  writable: List(String),
+  arguments: List(String),
+  within_ms: Int,
+) -> Result(worktree_git.Output, String) {
+  use git <- result.try(option.to_result(
+    worktrees.git,
+    "the sandboxed Git is not running",
+  ))
+  worktree_git.run(
+    git,
+    worktree_git.Run(directory:, writable:, arguments:),
+    within_ms,
+  )
 }
 
 /// A runner for a command in a directory, cleared through the checking
