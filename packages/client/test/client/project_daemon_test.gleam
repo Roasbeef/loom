@@ -46,6 +46,7 @@ import client/session_directory
 import client/session_movers
 import client/workspace_policy
 import client/worktrees
+import core/agency_limits
 import core/clock
 import core/ids
 import core/json.{type JsonValue}
@@ -732,12 +733,18 @@ pub fn a_project_and_its_workers_are_on_the_profile_it_was_made_on_test() {
     |> ticket_sessions
   assert profile_of(daemon, first) == Some("codex")
 
-  // The owner switches the router, as `/profile gemini` in its session does.
+  // The owner switches the router, as `/profile gemini` in its session does,
+  // and renames its session.
   // Making the project again finds it on the profile it has now and does not
   // move it to the one asked for.
   let assert Ok(Nil) =
     manager.set_profile(daemon.ready.registry, router, Some("gemini"))
     as "the router's profile is switched"
+  let assert Ok(Ok(_)) =
+    manager.with_catalogue(daemon.ready.registry, fn(store) {
+      catalogue.rename(store, router, "my router")
+    })
+    as "the router's session is renamed"
   let again = command(daemon, "projects.create", made(Some("codex")))
   assert text_of(again, "project") == project
   assert field(again, "profile") == json.String("gemini")
@@ -755,6 +762,105 @@ pub fn a_project_and_its_workers_are_on_the_profile_it_was_made_on_test() {
   assert profile_of(daemon, first) == Some("codex")
   stop(daemon)
   process.trap_exits(False)
+}
+
+// The daemon stopped after it reserved a project's router and before it wrote
+// the project. The next try may name another profile, and gets it.
+pub fn an_interrupted_project_or_worker_is_made_on_the_next_try_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-interrupted")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let configuration = scratch <> "/loom.toml"
+  let assert Ok(Nil) = simplifile.write(configuration, two_profiles)
+    as "the configuration is written"
+  let daemon =
+    boot_configured(
+      scratch <> "/state",
+      settings(process.new_subject()),
+      configuration,
+    )
+  let assert Ok(canonical) = bootstrap.canonical_directory(repository)
+    as "the repository is a directory"
+  let left =
+    reserved(
+      daemon,
+      "project-router:" <> project_start.project_id(canonical),
+      canonical,
+      "project first",
+      Some("codex"),
+    )
+
+  let created =
+    command(daemon, "projects.create", [
+      #("workspace", json.String(repository)),
+      #("name", json.String("second")),
+      #("profile", json.String("gemini")),
+    ])
+  assert text_of(created, "router_session") == left
+  assert field(created, "profile") == json.String("gemini")
+  assert profile_of(daemon, left) == Some("gemini")
+  let project = text_of(created, "project")
+
+  // A start that stopped after its reservation left a worker's session on the
+  // profile of that time. The retry repeats it and does not ask for the
+  // router's, which the registry would refuse as a conflict.
+  let ticket = project_model.ticket_for(project_model.TriggerId("a"))
+  let layout =
+    project_repo.Layout(
+      state_root: daemon.env.state_root,
+      project:,
+      owner: canonical,
+    )
+  let worker =
+    reserved(
+      daemon,
+      project_model.request_key(project_model.ProjectId(project), ticket, 1),
+      project_repo.clone_path(layout, project_start.tree_name(ticket.value, 1)),
+      "fix a",
+      Some("codex"),
+    )
+  let _ = post(daemon, project, "a", "fix a")
+  let sessions =
+    await_tickets(daemon, project, fn(tickets) {
+      list.contains(ticket_sessions(tickets), worker)
+    })
+    |> ticket_sessions
+  assert sessions == [worker]
+  assert profile_of(daemon, worker) == Some("codex")
+  stop(daemon)
+  process.trap_exits(False)
+}
+
+// The session a creation leaves behind when it stops right after reserving.
+fn reserved(
+  daemon: Daemon,
+  key: String,
+  workspace: String,
+  name: String,
+  profile: Option(String),
+) -> String {
+  let assert Ok(registration) =
+    manager.reserve(
+      daemon.ready.registry,
+      manager.Creation(
+        request_key: key,
+        workspace:,
+        name:,
+        configuration: "",
+        profile:,
+        model: None,
+        executor: "",
+        pool: "",
+        agency: agency_limits.empty,
+        worktree: None,
+      ),
+      directory: daemon.env.sessions,
+      generator: daemon.env.generator(),
+      scope: storage_domain.WorkspacePrivate,
+      configuration: daemon.env.domain_configuration,
+    )
+    as "the session is reserved"
+  registration.id
 }
 
 const two_profiles =

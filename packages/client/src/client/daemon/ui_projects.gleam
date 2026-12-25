@@ -374,6 +374,11 @@ fn made(
         Ok(created) ->
           case created.state {
             catalogue.ProjectArchived -> projects.Archived(created.project)
+
+            // A project on another profile was there already, though its actor
+            // was not running, so nothing the owner confirmed is written to it.
+            catalogue.ProjectActive if created.profile != profile ->
+              projects.Existing(created.project)
             catalogue.ProjectActive ->
               projects.Made(
                 project: created.project,

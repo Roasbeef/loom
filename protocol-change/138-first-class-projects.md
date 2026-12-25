@@ -209,10 +209,12 @@ project's router was always registered with none, so only `[roles]` decided a ne
 - Only the roles of the profile apply. Its sandbox, tools and approval ceiling are cleared for a
   router and a worker, as they already were.
 
-**A fault this fixes.** Opening the router repeated its creation with no profile, and the registry
-refuses a repeat that differs. After `/profile` in a router's session, `projects.create` over its
+**A fault this fixes.** Opening the router repeated its creation, and the registry refuses a repeat
+that differs. After `/profile` in a router's session, or a rename of it, `projects.create` over its
 workspace answered `bad_request`, and a boot or a restore left the router closed until its next offer.
-The repeat now carries what the registration holds.
+A router that has run is now opened by its id. Its creation is repeated only while it is reserved, and
+then with what the registration holds. A creation that was interrupted after it reserved the router is
+taken over by the next one, on the profile that one names.
 
 **What it costs.** A `/profile` in a router's session now also decides the models of workers started
 afterwards, where they used `[roles]` before.

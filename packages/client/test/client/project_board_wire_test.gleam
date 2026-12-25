@@ -663,6 +663,26 @@ pub fn a_folder_with_an_archived_project_is_reported_as_archived_test() {
   stop(handle)
 }
 
+// A folder whose project was not running, and is on another profile than the
+// page chose, had its project already. Its settings are left as they were.
+pub fn a_folder_with_a_project_on_another_profile_keeps_its_settings_test() {
+  let handle = start("make-other-profile")
+  let control = creating_for_a_new_folder(handle)
+  let other =
+    project_start.Control(..control, create: fn(workspace, name, _profile) {
+      control.create(workspace, name, Some("codex"))
+    })
+  let assert Some(feed) = ui_projects.feed(Some(other))
+  let assert Ok(before) = project_host.settings(handle)
+
+  assert feed.create("/work/new", Some("make check"), None, Some("gemini"))
+    == page_projects.Existing("p-made")
+  let assert Ok(after) = project_host.settings(handle)
+  assert after.revision == before.revision
+  assert held_check(handle) == []
+  stop(handle)
+}
+
 // The project page's reads and writes over the real actor: the settings in force,
 // a write at the revision read, a stale write refused as `conflict`, a request
 // posted once under its id, and the board body carrying the router's state.
