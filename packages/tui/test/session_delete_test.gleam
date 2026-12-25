@@ -29,6 +29,7 @@ fn row(id: String) -> protocol.Session {
     option.None,
     option.None,
     None,
+    option.None,
   )
 }
 

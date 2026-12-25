@@ -1359,6 +1359,12 @@ the launcher's own command, for fetching the artifacts. `main`
   `projects.propose` and asks the person to confirm each key, and where no one can be asked prints
   what it would use and the `loom project set` that sets it. The decoders are
   `session_view/project_settings_view`. Tests: `project_settings_command_test`.
+- `tui/project_place_cli` is `loom project show`, `edit`, `add-session`, `remove-session`, `archive`
+  and `conversation` (protocol-change/138 and 139). `parse` makes a `Verb` and gives back the local
+  flags, and `run` carries it out through a `Request` function and a `ReadFile` function, so it is
+  tested against stand-ins. `edit` checks every text, reads the project for its `revision` and sends
+  all of them in one `projects.update`. An empty value clears a text, so `edits` tells it apart from
+  an absent flag. Tests: `project_place_command_test`.
 - `tui/frame` renders a `Buffer` as rows of text, folding a wide glyph's
   continuation cell into the glyph and dropping the trailing blanks a
   full-rectangle paint always leaves. It is what a golden file holds and what
@@ -3088,8 +3094,43 @@ Four things break if changed carelessly.
   know is drawn as its own word, and it counts as needing a person when it is
   spelled `person/...`.
 - An age comes only from the ticket's `opened_ms`. A ticket without one shows
-  `?`. `set_mode` and `publish` controls are not built; the ticket page has no
-  button for them.
+  `?`.
+
+### The project's own page and its conversation (protocol-change/138, 139)
+
+`i` on the board opens the project's page and `t` its conversation. Each is a pure module with the
+same shape as the screen (`tui/project_details`, `tui/project_talk`), and `project_screen.State`
+holds both states while the person is on another page, so a draft outlives a look at the board.
+`tui/project_rows` is the drawn row they share with the screen, and `tui/project_editor` the text
+input: etui's text area with a paste put in at the cursor in one step, and drawn wrapped. The
+decoders are `session_view/project_place` and `session_view/project_conversation`.
+
+`project_control.wanted` asks for one thing at a time by the open page: `job.ReadProjectPlace` once
+when `project_details.read` is `Due`, and on the conversation a queued message (`job.PostToProject`),
+then older entries, then the newest page on the board's poll (`job.ReadProjectTalk`). Changes go as
+`job.ChangePlace(PlaceChange)`. A refusal is an outcome (`ProjectRefusal`) and not a failed job. `n`
+starts a session through `session_control.create_member`, which carries the project in
+`View.pending_project` while the launch's configuration resolves, so that `sessions.create` names it
+and the first prompt has the instructions.
+
+- A text stays in its editor until the daemon has taken it, also when the reply to another change
+  arrives while it is open. Its save names the revision the text was read at (`ReadAt`), and not the
+  one the page shows, because a read can land under the open editor. After a `conflict` the person is
+  told, the record is read again, and the next save names what the page shows (`Newest`).
+- Edited texts and conversation entries are drawn with `project_rows.spaced`, which keeps their
+  spaces. `project_rows.wrapped` puts one space between words and none before the first.
+- A message stays in the input until `ProjectPosted` names its request id. A failed send keeps the id
+  for the same text (`project_talk.queued`), because the daemon answers a repeated id with the message
+  it already has. The id has to stay within `[A-Za-z0-9_.-]{1,64}`, so it is not built from
+  `View.terminal` as a whole.
+- An archived project has no board. `project_jobs.read_board` looks for it with
+  `state: "archived"` only when no active project has the workspace, and `ProjectArchivedHere` opens
+  its page, where `R` restores it.
+- The routing note is listed only when the record has the field, since an older daemon would ignore
+  it.
+
+Tests: `project_details_test`, `project_talk_test` and `project_editor_test` for the pages, and
+`project_place_test` for the shipped loop.
 
 ## Deep Docs
 
@@ -4030,6 +4071,10 @@ line cells), `draw` (flowcharts) and `sequence`.
 `restore` brings back the working directory's archived project, which it finds in
 `projects.list` with `state: "archived"`. `init` stops before any setting when the reply to
 `projects.create` says `archived` (`project_made_active`) and names `restore`.
+
+`show`, `edit`, `add-session`, `remove-session`, `archive` and `conversation` are one
+`ProjectPlace(verb)`, which `tui/project_place_cli` parses and runs. `show` also finds an archived
+project (`project_for`).
 
 `init`, `post <text>` and `board` for the repository in the working directory. They share
 one `ProjectsCommand`/`ProjectsReply` pair in `tui/daemon/protocol` and

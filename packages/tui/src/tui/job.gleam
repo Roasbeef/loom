@@ -44,6 +44,7 @@ import gleam/list
 import gleam/option.{type Option}
 import session_view/connection_event
 import session_view/project_board
+import session_view/project_place
 import session_view/snapshot
 import tui/bootstrap
 import tui/connection
@@ -280,6 +281,31 @@ pub type ControlOutcome {
   /// nothing about it; the screen shows it as sent.
   ProjectRuled(change: RuleChange, reply: Result(json.JsonValue, String))
 
+  /// The working directory's project is archived, so it has no board to read.
+  ProjectArchivedHere(project: String)
+
+  /// One project's record, and the sessions of the catalogue, newest first, for
+  /// the titles of its members and for the choice of another.
+  ProjectPlaceLoaded(
+    document: json.JsonValue,
+    sessions: List(control_protocol.Session),
+  )
+
+  /// One `projects.conversation` body, with the line it was asked for as
+  /// `before`, or none for the newest page.
+  ProjectTalkLoaded(document: json.JsonValue, before: Option(Int))
+
+  /// What the daemon said to a change of the project itself. A refusal is an
+  /// outcome here, because the screen shows it in words and keeps the text the
+  /// person wrote.
+  ProjectPlaceChanged(
+    change: PlaceChange,
+    reply: Result(json.JsonValue, ProjectRefusal),
+  )
+
+  /// What the daemon said to a message for the router, named by its request id.
+  ProjectPosted(request: String, refusal: Option(ProjectRefusal))
+
   /// What the daemon said to the owner's answer to an ask: the way the strand
   /// took it (`admitted` or `queued`), or the daemon's refusal. A refusal is an
   /// outcome here and not a failed job, because the card shows it in words and
@@ -302,6 +328,35 @@ pub type AsksRead {
 /// fixed word, and its message, which names the first failing key.
 pub type AskRefusal {
   AskRefusal(code: String, message: String)
+}
+
+/// Why the daemon refused something about a project: its error code, and its
+/// sentence, which for some codes is the only account of the reason.
+pub type ProjectRefusal {
+  ProjectRefusal(code: String, message: String)
+}
+
+/// A change a person asked for on a project itself.
+pub type PlaceChange {
+  /// Writes one of its texts over the revision that was read.
+  WriteText(
+    project: String,
+    revision: Int,
+    field: project_place.Field,
+    text: String,
+  )
+
+  /// Puts a session in it, out of any other project.
+  AddMember(project: String, session: String)
+
+  /// Takes a session out of it.
+  RemoveMember(project: String, session: String)
+
+  /// Puts the project away.
+  ArchivePlace(project: String)
+
+  /// Brings the project back.
+  RestorePlace(project: String)
 }
 
 /// A change a person asked for on one rule of a project.
@@ -431,6 +486,19 @@ pub type ControlJob {
   /// Sends a person's change on a rule: its mode, or a verdict run.
   ChangeRule(change: RuleChange)
 
+  /// Reads a project's record with the sessions of the catalogue.
+  ReadProjectPlace(project: String)
+
+  /// Reads a page of a project's conversation: the newest, or the one before a
+  /// line of the ledger.
+  ReadProjectTalk(project: String, before: Option(Int))
+
+  /// Sends a person's change of the project itself.
+  ChangePlace(change: PlaceChange)
+
+  /// Sends the router a message. The same request id sent twice is one message.
+  PostToProject(project: String, request: String, text: String)
+
   /// Sends the owner's answer to one ask, naming the revision it was read at.
   AnswerAsk(session: String, ask: String, revision: Int, answer: json.JsonValue)
 }
@@ -494,6 +562,9 @@ pub type AttachRoute {
     /// The commit-ish a worktree of `workspace` branches from, or `None` for a
     /// session that works in the directory itself (protocol-change/133).
     worktree: Option(String),
+    /// The project the session starts in, if it starts in one
+    /// (protocol-change/138).
+    project: Option(String),
   )
 }
 
