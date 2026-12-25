@@ -596,6 +596,9 @@ pub type View {
     configuring: Option(job.Awaiting(job.ConfigurationReply)),
     /// Per-session subagent limits carried while a local creation resolves its configuration.
     pending_agency: agency_limits.AgencyLimits,
+    /// The project the pending session creation starts the session in, set
+    /// together with `configuring`.
+    pending_project: Option(String),
     /// The open-image job, while one runs: `o` while reading hands the
     /// newest image to the platform's opener, and `image_open.drain` takes
     /// the reply into the notice.

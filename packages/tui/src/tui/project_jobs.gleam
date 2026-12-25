@@ -22,11 +22,17 @@
 ////    data.
 //// 4. `change_rule` sends a rule's mode or a verdict run and reports the
 ////    daemon's refusal as its sentence.
+//// 5. `read_place` reads the project's record with the catalogue's sessions, and
+////    `change_place` writes to it.
+//// 6. `read_talk` reads a page of the conversation, and `post` adds to it.
 
 import core/json
-import gleam/option.{None, Some}
+import gleam/int
+import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import session_view/project_board
+import session_view/project_place
 import tui/daemon
 import tui/daemon/protocol as control_protocol
 import tui/daemon/selection as daemon_selection
@@ -50,16 +56,175 @@ pub fn read_board(
 ) -> Result(job.ControlOutcome, String) {
   // A project already named by an earlier read is not looked up again; only
   // the first read of a workspace asks the daemon which project it belongs to.
-  use project <- result.try(case target {
-    job.ProjectId(id) -> Ok(id)
+  use found <- result.try(case target {
+    job.ProjectId(id) -> Ok(Running(id))
     job.InWorkspace(path) -> find_project(host, path)
   })
 
-  use document <- result.map(
-    ask(host, "projects.board", [#("project", json.String(project))]),
-  )
+  // An archived project has no board, and its own page is where it is restored.
+  case found {
+    PutAway(project:) -> Ok(job.ProjectArchivedHere(project))
+    Running(project:) -> {
+      use document <- result.map(
+        ask(host, "projects.board", [#("project", json.String(project))]),
+      )
 
-  job.ProjectBoardLoaded(document)
+      job.ProjectBoardLoaded(document)
+    }
+  }
+}
+
+/// Reads a project's record, and the sessions of the catalogue that give its
+/// members their titles.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_jobs.read_place(host, "p1")
+/// ```
+pub fn read_place(
+  host: daemon_selection.Host,
+  project: String,
+) -> Result(job.ControlOutcome, String) {
+  use document <- result.try(
+    ask(host, "projects.get", [#("project", json.String(project))]),
+  )
+  use sessions <- result.map(catalogue(host, "", [], catalogue_pages))
+
+  // The catalogue lists in the order of its ids, and a person looks for a recent
+  // session.
+  job.ProjectPlaceLoaded(
+    document,
+    list.sort(sessions, fn(a, b) { int.compare(b.created_at, a.created_at) }),
+  )
+}
+
+/// The most pages of the catalogue that are read for titles. A session past them
+/// is shown by its id.
+const catalogue_pages = 10
+
+/// The sessions of the catalogue, a page at a time.
+fn catalogue(
+  host: daemon_selection.Host,
+  after: String,
+  held: List(control_protocol.Session),
+  pages: Int,
+) -> Result(List(control_protocol.Session), String) {
+  use page <- result.try(daemon_selection.list(host, after))
+  let all = list.append(page.sessions, held)
+
+  // The daemon names the next page until there is none, and the bound ends a
+  // catalogue that is too long to read for its titles.
+  case page.after, pages > 1 {
+    Some(next), True -> catalogue(host, next, all, pages - 1)
+    Some(_), False | None, _ -> Ok(all)
+  }
+}
+
+/// Reads a page of a project's conversation.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_jobs.read_talk(host, "p1", Some(41))
+/// ```
+pub fn read_talk(
+  host: daemon_selection.Host,
+  project: String,
+  before: Option(Int),
+) -> Result(job.ControlOutcome, String) {
+  // Without a line the daemon answers the newest page.
+  let cursor = case before {
+    Some(line) -> [#("before", json.Int(line))]
+    None -> []
+  }
+
+  use document <- result.map(
+    ask(host, "projects.conversation", [
+      #("project", json.String(project)),
+      ..cursor
+    ]),
+  )
+  job.ProjectTalkLoaded(document, before)
+}
+
+/// Sends the router a message. A refusal is an outcome, so that the screen can say
+/// why and keep the text.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_jobs.post(host, "p1", "tui-1", "what is left?")
+/// ```
+pub fn post(
+  host: daemon_selection.Host,
+  project: String,
+  request: String,
+  text: String,
+) -> Result(job.ControlOutcome, String) {
+  let fields = [
+    #("project", json.String(project)),
+    #("request_id", json.String(request)),
+    #("text", json.String(text)),
+  ]
+
+  // A refusal is the daemon's answer. Any other failure leaves open whether it
+  // has the message.
+  case send(host, "projects.post", fields) {
+    Ok(_) -> Ok(job.ProjectPosted(request, None))
+    Error(daemon.Refused(code, message)) ->
+      Ok(job.ProjectPosted(request, Some(job.ProjectRefusal(code, message))))
+    Error(other) -> Error(daemon_selection.failure(other))
+  }
+}
+
+/// Sends a change of the project itself. A refusal is an outcome with the
+/// daemon's code and sentence, because a conflict and a ticket that is still being
+/// worked are things a person acts on.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_jobs.change_place(host, job.ArchivePlace("p1"))
+/// ```
+pub fn change_place(
+  host: daemon_selection.Host,
+  change: job.PlaceChange,
+) -> Result(job.ControlOutcome, String) {
+  // Each change is one command of its own.
+  let #(name, fields) = case change {
+    job.WriteText(project:, revision:, field:, text:) -> #("projects.update", [
+      #("project", json.String(project)),
+      #("revision", json.Int(revision)),
+      #(project_place.key(field), json.String(text)),
+    ])
+    job.AddMember(project:, session:) -> #("projects.add_session", [
+      #("project", json.String(project)),
+      #("session", json.String(session)),
+    ])
+    job.RemoveMember(project:, session:) -> #("projects.remove_session", [
+      #("project", json.String(project)),
+      #("session", json.String(session)),
+    ])
+    job.ArchivePlace(project:) -> #("projects.archive", [
+      #("project", json.String(project)),
+    ])
+    job.RestorePlace(project:) -> #("projects.restore", [
+      #("project", json.String(project)),
+    ])
+  }
+
+  // A refusal is the daemon's answer. Any other failure leaves open whether the
+  // change was made.
+  case send_within(host, name, fields, 30_000) {
+    Ok(reply) -> Ok(job.ProjectPlaceChanged(change, Ok(reply)))
+    Error(daemon.Refused(code, message)) ->
+      Ok(job.ProjectPlaceChanged(
+        change,
+        Error(job.ProjectRefusal(code, message)),
+      ))
+    Error(other) -> Error(daemon_selection.failure(other))
+  }
 }
 
 /// Reads one ticket.
@@ -216,15 +381,39 @@ pub fn change_rule(
   }
 }
 
-/// The project whose workspace is `path`, from the daemon's list.
+/// What the daemon has for a workspace.
+type Found {
+  /// A project in use.
+  Running(project: String)
+
+  /// A project that was archived.
+  PutAway(project: String)
+}
+
+/// The project whose workspace is `path`, from the daemon's lists. The archived
+/// ones are asked for only when none in use is found. A daemon from before
+/// projects could be archived ignores the state and answers the same list, which
+/// has no match either.
 fn find_project(
   host: daemon_selection.Host,
   path: String,
-) -> Result(String, String) {
+) -> Result(Found, String) {
   use listed <- result.try(ask(host, "projects.list", []))
 
-  project_board.project_for(listed, path)
-  |> option.to_result(no_project_words)
+  // The archived ones are a second request, made only when the first finds
+  // nothing.
+  case project_board.project_for(listed, path) {
+    Some(project) -> Ok(Running(project))
+    None -> {
+      use archived <- result.try(
+        ask(host, "projects.list", [#("state", json.String("archived"))]),
+      )
+
+      project_board.project_for(archived, path)
+      |> option.map(PutAway)
+      |> option.to_result(no_project_words)
+    }
+  }
 }
 
 /// One request, with a failure in words.
@@ -242,10 +431,20 @@ fn send(
   name: String,
   fields: List(#(String, json.JsonValue)),
 ) -> Result(json.JsonValue, daemon.Failure) {
+  send_within(host, name, fields, 5000)
+}
+
+/// `send` with a time of its own, for a command that stops or starts processes.
+fn send_within(
+  host: daemon_selection.Host,
+  name: String,
+  fields: List(#(String, json.JsonValue)),
+  within_ms: Int,
+) -> Result(json.JsonValue, daemon.Failure) {
   use reply <- result.try(daemon.request(
     daemon_selection.control(host),
     control_protocol.ProjectsCommand(name:, fields:),
-    5000,
+    within_ms,
   ))
 
   // Every other reply belongs to another command, and each is named so that a

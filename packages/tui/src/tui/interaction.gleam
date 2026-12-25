@@ -149,6 +149,7 @@ pub fn handle_paste(
         project_screen.update_pasted(text, state),
         model,
         session_control.open_chosen,
+        session_control.create_member,
       )
     AgentInspector(_)
     | ModelSelector(_)
@@ -634,6 +635,7 @@ fn update_normal_key(key: keys.Key, model: Model) -> Model {
             project_screen.update(key, state),
             model,
             session_control.open_chosen,
+            session_control.create_member,
           )
         ApprovalInspector(panel) ->
           case approval_panel.update(key, panel) {

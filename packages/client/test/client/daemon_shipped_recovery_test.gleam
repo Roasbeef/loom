@@ -128,6 +128,7 @@ fn exercise(server, directory, paths: endpoint.Paths) {
         "",
         agency_limits.empty,
         None,
+        None,
       ),
       5000,
     )
@@ -146,6 +147,7 @@ fn exercise(server, directory, paths: endpoint.Paths) {
       "",
       "",
       agency_limits.empty,
+      None,
       None,
     )
   let assert Error(daemon.Refused("capacity", _)) =

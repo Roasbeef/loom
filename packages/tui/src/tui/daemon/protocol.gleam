@@ -241,6 +241,9 @@ pub type Command {
     /// `{"worktree": {"base": ...}}`, and only beside a path on the daemon's
     /// host (protocol-change/133).
     worktree: Option(String),
+    /// The project the session joins before it first opens, so that its first
+    /// prompt has the project's instructions (protocol-change/138).
+    project: Option(String),
   )
 
   /// Explicitly starts the selected session in this connection's epoch.
@@ -610,6 +613,9 @@ pub type Session {
     /// have none, which is how a launch that asked for a worktree learns the
     /// daemon ignored it.
     worktree: Option(String),
+    /// The project a person put the session in (protocol-change/138). Absent
+    /// for a session in none, and from an older daemon's frames.
+    project: Option(String),
   )
 }
 
@@ -929,6 +935,7 @@ pub fn mutates(command: Command) -> Bool {
     | ProjectsCommand("projects.ticket", _)
     | ProjectsCommand("projects.list", _)
     | ProjectsCommand("projects.get", _)
+    | ProjectsCommand("projects.conversation", _)
     | AttentionCommand(ReadAttentionFeed(..))
     | AttentionCommand(ReadAttentionRecord(..))
     | ProjectsCommand("projects.settings", _)
@@ -1170,6 +1177,7 @@ fn command_fields(command: Command, epoch: Epoch) {
       pool,
       agency,
       worktree,
+      project,
     ) -> {
       use fields <- result.try(
         text_fields([
@@ -1202,9 +1210,15 @@ fn command_fields(command: Command, epoch: Epoch) {
 
       // A pool is absent for the same reason, and the daemon refuses a request
       // that carries both, so this client never sends one.
-      use pool <- result.map(case pool {
+      use pool <- result.try(case pool {
         "" -> Ok([])
         name -> text_fields([#("pool", name, 64)])
+      })
+
+      // A session in no project carries no `project` key either.
+      use project <- result.map(case project {
+        None -> Ok([])
+        Some(id) -> text_fields([#("project", id, 64)])
       })
 
       let agency_fields = encode_agency_field(agency)
@@ -1229,6 +1243,7 @@ fn command_fields(command: Command, epoch: Epoch) {
             pool,
             agency_fields,
             worktree_fields,
+            project,
           ]),
         )
       ]
@@ -1596,6 +1611,7 @@ fn decode_reply(event: String, body: json.JsonValue) {
     | "projects.add_session"
     | "projects.remove_session"
     | "projects.board"
+    | "projects.conversation"
     | "projects.post"
     | "projects.stop"
     | "projects.ticket"
@@ -1769,6 +1785,7 @@ fn session(body: json.JsonValue) {
     subtitle_of(body),
     executor_of(body),
     worktree_of(body),
+    text_at(body, "project", 64) |> option.from_result,
   )
 }
 

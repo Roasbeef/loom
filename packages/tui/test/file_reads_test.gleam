@@ -251,6 +251,7 @@ pub fn a_resolved_configuration_continues_the_creation_test() {
         "",
         agency_limits.empty,
         None,
+        None,
       ),
       90_000,
     )
@@ -267,6 +268,30 @@ pub fn a_resolved_configuration_continues_the_creation_test() {
     )
   let #(after, _effects) = stepping.step(backend.Tick, finished)
   assert failures(after) == []
+}
+
+// A session started from a project's page waits for the same job, and is still made
+// in that project when the job answers. The next creation is in none.
+pub fn a_creation_in_a_project_keeps_it_while_the_configuration_resolves_test() {
+  let asked = session_control.create_member(picker(absent_config()), "p-1")
+  let assert Some(slot) = asked.view.configuring
+    as "the creation waits for its configuration job"
+  assert asked.view.pending_project == Some("p-1")
+
+  let #(created, effects) =
+    asked
+    |> runtime.hold(job.ConfigurationArrived(
+      job.key(slot),
+      weft.PulledOutcome(weft.Completed(0, "/cfg/loom.toml")),
+    ))
+    |> stepping.step(backend.Tick, _)
+  let assert [
+    _,
+    effect.StartJob(_, job.Attach(job.CreateSession(project:, ..), _)),
+  ] = list.filter(effects, is_job)
+    as "the tick starts the attachment job"
+  assert project == Some("p-1")
+  assert created.view.pending_project == None
 }
 
 // A reply under another key belongs to no creation this terminal waits
@@ -420,6 +445,7 @@ pub fn a_creation_carries_the_launch_profile_test() {
         "",
         "",
         agency_limits.empty,
+        None,
         None,
       ),
       90_000,
