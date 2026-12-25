@@ -62,12 +62,12 @@ type Service {
 const clear_body =
   "{\"model\":\"jev-1.14.0\",\"answers\":{\"wants_answer\":{\"type\":\"noul\",\"noul\":0.05},\"clear_alone\":{\"type\":\"noul\",\"noul\":0.95}},\"usage\":{\"input_tokens\":100,\"output_tokens\":5}}"
 
-// The same with a two-agent catalogue: the `agent` Choice is asked as well, and
-// answers `agent_2`.
 // The same when a ticket is listed: the continues Noul is asked as well.
 const listed_body =
   "{\"model\":\"jev-1.14.0\",\"answers\":{\"wants_answer\":{\"type\":\"noul\",\"noul\":0.05},\"clear_alone\":{\"type\":\"noul\",\"noul\":0.95},\"continues_listed_ticket\":{\"type\":\"noul\",\"noul\":0.05}},\"usage\":{\"input_tokens\":110,\"output_tokens\":6}}"
 
+// The same with a two-agent catalogue: the `agent` Choice is asked as well, and
+// answers `agent_2`.
 const agent_body =
   "{\"model\":\"jev-1.14.0\",\"answers\":{\"wants_answer\":{\"type\":\"noul\",\"noul\":0.05},\"clear_alone\":{\"type\":\"noul\",\"noul\":0.95},\"agent\":{\"type\":\"choice\",\"choice\":\"agent_2\",\"confidence\":0.8,\"probabilities\":{\"agent_2\":0.75,\"agent_1\":0.25}}},\"usage\":{\"input_tokens\":120,\"output_tokens\":7}}"
 

@@ -1487,6 +1487,16 @@ pub fn a_judgement_naming_an_unsafe_model_does_not_decode_test() {
   Nil
 }
 
+pub fn a_judgement_naming_an_unknown_service_does_not_decode_test() {
+  let kept = model.Judgement(..kept(), service: model.Local)
+  let line = codec.encode(event.RoutedIgnore(TriggerId("c1"), Some(kept)))
+  let forged =
+    string.replace(line, "\"service\":\"local\"", "\"service\":\"other\"")
+  assert forged != line
+  let assert Error(_) = codec.decode(forged)
+  Nil
+}
+
 pub fn a_model_router_settlement_drops_an_agent_a_jev_pass_chose_test() {
   let offered = run(fresh(), [arrival(owner("c1"))])
   let settled =

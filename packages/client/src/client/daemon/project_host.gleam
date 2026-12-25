@@ -5259,9 +5259,10 @@ fn routed_word(fate: state.Fate) -> Option(String) {
 }
 
 /// One decision of the board: the trigger, what became of it, who decided and,
-/// for Jev, the service that answered, the model it reported, the probability that decided it and the
-/// reason. The entry carries no trigger text. A decision that opened, joined or
-/// resumed a ticket also names it, so the page can say which ticket it was.
+/// for Jev, the service that answered, the model it reported, the probability
+/// that decided it and the reason. The entry carries no trigger text. A decision
+/// that opened, joined or resumed a ticket also names it, so the page can say
+/// which ticket it was.
 fn decision_json(host: Host, stored: state.TriggerRecord) -> JsonValue {
   let id = stored.trigger.id.value
   let decided = option.unwrap(routed_word(stored.fate), "")
@@ -5320,8 +5321,8 @@ fn decision_json(host: Host, stored: state.TriggerRecord) -> JsonValue {
 /// The probability, in basis points, that Jev's decision rested on: that the
 /// message continues a ticket for an attach or a resume, that it does not for
 /// new work, and that it asks for no work, or for none that belongs here, for a
-/// decline. A Noul the request did
-/// not ask has no value, and the answer is then the clarity of the message.
+/// decline. A Noul the request did not ask has no value, and the answer is then
+/// the clarity of the message.
 fn decisive_points(fate: state.Fate, found: model.Judgement) -> Option(Int) {
   // Each decision rests on the question that separates it from the others.
   case fate {
@@ -5792,9 +5793,9 @@ fn serve_resource(
   }
 }
 
-/// What the project is, for the router: the owner's name and description of it, what
-/// belongs in it, and the agents a new ticket may start with. Everything in it is the owner's
-/// own words.
+/// What the project is, for the router: the owner's name and description of it,
+/// what belongs in it, and the agents a new ticket may start with. Everything in
+/// it is the owner's own words.
 fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
   use about <- result.map(
     host.ports.about() |> result.map_error(tools.Unavailable),
@@ -6584,7 +6585,13 @@ fn verdict_now(
 ) -> #(Host, Result(JsonValue, String)) {
   let judged = {
     use found <- result.try(configured_rule(host, rule))
-    use note <- result.try(routing_note(host))
+
+    // Only a run that asks Jev judges by the note, so an unreadable one stops no
+    // other.
+    use note <- result.try(case lane {
+      project_verdict.JevLane(_) -> routing_note(host)
+      project_verdict.ReplayLane | project_verdict.LiveLane(_) -> Ok("")
+    })
     project_verdict.start(
       host.engine,
       found.0,

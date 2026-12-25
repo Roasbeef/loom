@@ -433,6 +433,48 @@ pub fn the_saved_answers_hold_every_trial_and_no_message_test() {
   assert !string.contains(written, "installer?")
 }
 
+pub fn answers_that_cannot_be_saved_are_reported_and_still_shown_test() {
+  let seen = process.new_subject()
+  let path = "build/no-such-directory/saved.jsonl"
+  let local =
+    Options(..decisions_cli.defaults, ask: [model.Local], save: Some(path))
+  let assert Ok(text) =
+    decisions_cli.run(local, seams(fake(seen, []), Error(Nil)), zero)
+  assert string.contains(text, "local: 52 messages")
+  assert string.contains(text, path <> ": ")
+  assert !string.contains(text, "Every answer is in")
+}
+
+pub fn each_service_is_given_the_time_its_own_table_allows_test() {
+  let path = "build/decisions-config.toml"
+  let assert Ok(Nil) =
+    simplifile.write(
+      path,
+      "[jev]\ntimeout_ms = 700\n[jev.local]\ntimeout_ms = 8000\n",
+    )
+  let allowed = process.new_subject()
+  let fetch = fn(_, _, timeout) {
+    process.send(allowed, timeout)
+    Error("request_timed_out")
+  }
+  let both =
+    Options(..decisions_cli.defaults, config: Some(path), ask: [
+      model.Hosted,
+      model.Local,
+    ])
+  let assert Ok(_) = decisions_cli.run(both, seams(fetch, Ok("sekret")), zero)
+  let #(hosted, local) = list.split(received(allowed), 52)
+  assert list.unique(hosted) == [700]
+  assert list.unique(local) == [8000]
+}
+
+fn received(from: process.Subject(Int)) -> List(Int) {
+  case process.receive(from, 0) {
+    Ok(one) -> [one, ..received(from)]
+    Error(Nil) -> []
+  }
+}
+
 pub fn a_missing_key_asks_nobody_test() {
   let seen = process.new_subject()
   let both = Options(..decisions_cli.defaults, ask: [model.Local, model.Hosted])
