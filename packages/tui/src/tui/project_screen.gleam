@@ -35,6 +35,13 @@
 //// object, which the screen takes from every read because a run moves no
 //// ledger revision.
 ////
+//// Two pages are not about tickets, and are modules of their own. `i` opens the
+//// project's page (`tui/project_details`): its texts, its sessions, and archiving
+//// it. `t` opens its conversation (`tui/project_talk`). Both keep their state here
+//// while the person is on another page, so a half-written message or a send in
+//// flight outlives a look at the board. A project that is archived has no board,
+//// so the screen opens on its own page then, which is where it is restored.
+////
 //// All ticket text is external. `session_view/project_board` makes each string
 //// safe when it decodes, and this module draws it as text only.
 ////
@@ -47,9 +54,10 @@
 ////    `answer_refused` or `answered` the outcome of an answer.
 //// 3. `update` dispatches by page: `listing` for the board, `reading` for one
 ////    ticket, whose keys depend on whether the answer input or the actions
-////    have the focus.
-//// 4. `render` draws `list_lines` or `ticket_lines` under a frame and ends with
-////    `help_line`.
+////    have the focus, and `on_details` and `on_talk` for the two pages that are
+////    modules of their own.
+//// 4. `render` draws the page that `page_lines` gives, such as `list_lines` or
+////    `ticket_lines`, under a frame and ends with `help_line`.
 
 import etui/buffer
 import etui/geometry.{type Rect}
@@ -65,7 +73,12 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import session_view/project_board as board
+import session_view/project_conversation.{type Conversation}
+import session_view/project_place
 import session_view/text_hygiene
+import tui/project_details
+import tui/project_rows.{type Row}
+import tui/project_talk
 import tui/theme
 
 /// The most bytes of an answer the input accepts. The daemon takes more; this
@@ -74,6 +87,9 @@ const draft_limit = 4096
 
 /// The width of the age column. The largest real age is a few thousand days.
 const age_width = 6
+
+/// The most cells of the project's name in the title.
+const title_width = 40
 
 /// The most input messages a ticket page draws, each cut to a few rows.
 const inputs_shown = 5
@@ -130,6 +146,12 @@ pub type Page {
     /// The labelled triggers the run would measure.
     labelled: Int,
   )
+
+  /// The project's texts and sessions, whose state is `State.details`.
+  Details
+
+  /// The conversation with the router, whose state is `State.talk`.
+  Talking
 }
 
 /// Everything the screen knows. It holds what the daemon last said and what the
@@ -159,6 +181,10 @@ pub type State {
     /// labelled. None until the read answers, and again after a label so the
     /// list is read afresh.
     labels: Option(board.Labels),
+    /// The project's own page.
+    details: project_details.State,
+    /// The project's conversation.
+    talk: project_talk.State,
   )
 }
 
@@ -183,6 +209,10 @@ pub type Action {
 
   /// Leave the screen.
   Close
+
+  /// Keep the screen with this state, and read what it is due for now and not at
+  /// the next tick.
+  Look(state: State)
 
   /// Read this ticket, with the page already switched to it.
   Open(state: State, ticket: String)
@@ -220,6 +250,27 @@ pub type Action {
   /// Run a verdict for the rule. A live run is produced only after the
   /// owner confirmed it.
   RunVerdict(state: State, rule: String, lane: board.Lane)
+
+  /// Write one of the project's texts over the revision that was read.
+  Save(state: State, field: project_place.Field, text: String, revision: Int)
+
+  /// Put a session in the project.
+  AddSession(state: State, session: String)
+
+  /// Take a session out of the project.
+  RemoveSession(state: State, session: String)
+
+  /// Put the project away.
+  Archive(state: State)
+
+  /// Bring the project back.
+  Restore(state: State)
+
+  /// Start a session that is in the project from its first prompt.
+  NewSession(state: State)
+
+  /// Send the router a message. The shell gives it an id and queues it.
+  Post(state: State, text: String)
 }
 
 /// The screen for a workspace, before any read has answered.
@@ -241,6 +292,8 @@ pub fn new(workspace: String) -> State {
     notice: "",
     poll: PollDue,
     labels: None,
+    details: project_details.new(),
+    talk: project_talk.new(),
   )
 }
 
@@ -301,7 +354,12 @@ pub fn observed_ticket(state: State, detail: board.Detail) -> State {
   case state.page {
     Reading(ticket:, ..) if ticket == detail.ticket.id ->
       State(..state, detail: Some(detail))
-    Reading(..) | Listing | Labelling(..) | Confirming(..) -> state
+    Reading(..)
+    | Listing
+    | Labelling(..)
+    | Confirming(..)
+    | Details
+    | Talking -> state
   }
 }
 
@@ -318,7 +376,12 @@ pub fn observed_labels(state: State, found: board.Labels) -> State {
   case state.page {
     Labelling(rule:, ..) if rule == found.rule ->
       State(..state, labels: Some(found))
-    Labelling(..) | Reading(..) | Listing | Confirming(..) -> state
+    Labelling(..)
+    | Reading(..)
+    | Listing
+    | Confirming(..)
+    | Details
+    | Talking -> state
   }
 }
 
@@ -340,7 +403,7 @@ pub fn labelled(state: State) -> State {
         notice: "Labelled.",
         poll: PollDue,
       )
-    Reading(..) | Listing | Confirming(..) -> state
+    Reading(..) | Listing | Confirming(..) | Details | Talking -> state
   }
 }
 
@@ -368,7 +431,7 @@ pub fn settled(state: State, words: String) -> State {
 pub fn labelling_rule(state: State) -> Option(String) {
   case state.page {
     Labelling(rule:, ..) -> Some(rule)
-    Reading(..) | Listing | Confirming(..) -> None
+    Reading(..) | Listing | Confirming(..) | Details | Talking -> None
   }
 }
 
@@ -389,7 +452,7 @@ pub fn answered(state: State) -> State {
         notice: "Answer queued for the worker.",
         poll: PollDue,
       )
-    Listing | Labelling(..) | Confirming(..) -> state
+    Listing | Labelling(..) | Confirming(..) | Details | Talking -> state
   }
 }
 
@@ -432,7 +495,7 @@ pub fn published(state: State) -> State {
   // the publish has not yet changed.
   let past = case state.page {
     Reading(ticket:, ..) -> published_words(current(state, ticket))
-    Listing | Labelling(..) | Confirming(..) -> "Published."
+    Listing | Labelling(..) | Confirming(..) | Details | Talking -> "Published."
   }
 
   State(..state, notice: past, poll: PollDue)
@@ -463,6 +526,205 @@ fn published_words(shown: Option(board.Ticket)) -> String {
 /// ```
 pub fn failed(state: State, reason: String) -> State {
   State(..state, notice: text_hygiene.single_line(reason))
+}
+
+/// Records a job that did not complete. Whatever the two pages had in flight is
+/// theirs again: a message stays in its input, and a read can be asked for once
+/// more.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.lost(state, "daemon control timed out")
+/// ```
+pub fn lost(state: State, reason: String) -> State {
+  State(
+    ..state,
+    details: project_details.failed(state.details),
+    talk: project_talk.failed(state.talk),
+  )
+  |> failed(reason)
+}
+
+/// Opens the page of a project that is archived, in place of the board it does
+/// not have.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.put_away(state, "p-1a2b3c")
+/// ```
+pub fn put_away(state: State, project: String) -> State {
+  State(
+    ..state,
+    project: Some(project),
+    page: Details,
+    details: project_details.due(state.details),
+  )
+}
+
+/// Files a read of the project's record, with the sessions of the catalogue and
+/// the one the terminal is attached to.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.observed_place(state, place, known, session)
+/// ```
+pub fn observed_place(
+  state: State,
+  fresh: project_place.Place,
+  known: List(project_details.Known),
+  attached: String,
+) -> State {
+  let details = project_details.observed(state.details, fresh, known, attached)
+  State(..state, details:)
+}
+
+/// Files the record the daemon answered a change of the project with.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.place_changed(state, place, "Saved.")
+/// ```
+pub fn place_changed(
+  state: State,
+  fresh: project_place.Place,
+  words: String,
+) -> State {
+  let details = project_details.changed(state.details, fresh)
+  State(..state, details:, notice: words)
+}
+
+/// Files the record that the daemon answered the save of a text with.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.text_saved(state, place, project_place.Name, "loom", "Saved.")
+/// ```
+pub fn text_saved(
+  state: State,
+  fresh: project_place.Place,
+  field: project_place.Field,
+  text: String,
+  words: String,
+) -> State {
+  let details = project_details.saved(state.details, fresh, field, text)
+  State(..state, details:, notice: words)
+}
+
+/// Files a session that was put in the project.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.session_added(state, "s-1", "The session is in this project now.")
+/// ```
+pub fn session_added(state: State, session: String, words: String) -> State {
+  let details = project_details.added(state.details, session)
+  State(..state, details:, notice: words)
+}
+
+/// Files a session that was taken out of the project.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.session_removed(state, "s-1", "The session is out.")
+/// ```
+pub fn session_removed(state: State, session: String, words: String) -> State {
+  let details = project_details.removed(state.details, session)
+  State(..state, details:, notice: words)
+}
+
+/// Files a refused change of the project. A text being written stays where it is.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.place_refused(state, "conflict", "the project changed")
+/// ```
+pub fn place_refused(state: State, code: String, message: String) -> State {
+  let words = project_details.refusal_words(state.details, code, message)
+  State(..state, details: project_details.refused(state.details, code))
+  |> failed(words)
+}
+
+/// Files a page of the conversation: the newest, or the one before the line that
+/// was asked for.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.observed_talk(state, page, None, now_ms)
+/// ```
+pub fn observed_talk(
+  state: State,
+  page: Conversation,
+  before: Option(Int),
+  now_ms: Int,
+) -> State {
+  // Only the newest page is a poll, so only it starts a rest.
+  case before {
+    None ->
+      State(
+        ..state,
+        talk: project_talk.refreshed(state.talk, page),
+        poll: PollResting(until_ms: now_ms + board.refresh_ms),
+      )
+    Some(asked) ->
+      State(..state, talk: project_talk.extended(state.talk, asked, page))
+  }
+}
+
+/// Queues a message for the router. `fresh` is the id it is sent under.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.posting(state, "what is left?", "tui-1")
+/// ```
+pub fn posting(state: State, text: String, fresh: String) -> State {
+  State(..state, talk: project_talk.queued(state.talk, text, fresh))
+}
+
+/// Files a message the daemon took, and reads the conversation at once to show
+/// it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.posted(state, "tui-1")
+/// ```
+pub fn posted(state: State, request: String) -> State {
+  State(..state, talk: project_talk.sent(state.talk, request), poll: PollDue)
+}
+
+/// Files a message the daemon refused. It stays in the input.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.post_refused(state, "unavailable", "unavailable")
+/// ```
+pub fn post_refused(state: State, code: String, message: String) -> State {
+  State(..state, talk: project_talk.failed(state.talk))
+  |> failed(project_place.refusal_words(code, message))
+}
+
+/// Records the size of the terminal, which the conversation scrolls by.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_screen.resized(state, geometry.rect_new(0, 0, 120, 40))
+/// ```
+pub fn resized(state: State, screen: Rect) -> State {
+  let #(_, body, _) = areas(screen)
+  let talk = project_talk.resized(state.talk, body.size.width, body.size.height)
+  State(..state, talk:)
 }
 
 /// Whether two states draw the same picture. The poll state and nothing else
@@ -547,7 +809,7 @@ pub fn selected_ticket(state: State) -> Option(board.Ticket) {
 pub fn open_ticket(state: State) -> Option(String) {
   case state.page {
     Reading(ticket:, ..) -> Some(ticket)
-    Listing | Labelling(..) | Confirming(..) -> None
+    Listing | Labelling(..) | Confirming(..) | Details | Talking -> None
   }
 }
 
@@ -566,12 +828,13 @@ pub fn update(key: keys.Key, state: State) -> Action {
       reading(key, state, ticket, focus, draft)
     Labelling(rule:, skipped:) -> labelling(key, state, rule, skipped)
     Confirming(rule:, ..) -> confirming(key, state, rule)
+    Details -> on_details(project_details.update(key, state.details), state)
+    Talking -> on_talk(project_talk.update(key, state.talk), state)
   }
 }
 
-/// Handles pasted text. It goes into the answer input when that has the
-/// keyboard, and is ignored everywhere else, so that a paste cannot be read as
-/// a list key.
+/// Handles pasted text. It goes into the input that has the keyboard, and is
+/// ignored where there is none, so that a paste cannot be read as a list key.
 ///
 /// ## Examples
 ///
@@ -583,6 +846,9 @@ pub fn update_pasted(pasted: String, state: State) -> Action {
   case state.page {
     Reading(ticket:, focus: Answering, draft:) ->
       answering(keys.Char(pasted), state, ticket, draft)
+    Details ->
+      on_details(project_details.update_pasted(pasted, state.details), state)
+    Talking -> on_talk(project_talk.update_pasted(pasted, state.talk), state)
     Reading(focus: Acting, ..) | Listing | Labelling(..) | Confirming(..) ->
       Continue(state)
   }
@@ -612,8 +878,78 @@ fn listing(key: keys.Key, state: State) -> Action {
       Continue(State(..state, scope: other_scope(state.scope), selected: 0))
     keys.Char("r") -> Continue(State(..state, poll: PollDue))
     keys.Char("l") -> open_labelling(state)
+    keys.Char("i") -> open_page(state, Details)
+    keys.Char("t") -> open_page(state, Talking)
     _ -> Continue(state)
   }
+}
+
+/// Opens one of the project's two pages, which are read by the project's id. The
+/// board's first read finds the id, so before it there is nothing to open.
+fn open_page(state: State, page: Page) -> Action {
+  case state.project {
+    None -> Continue(State(..state, notice: "The project is still being read."))
+    Some(_) ->
+      Look(
+        State(
+          ..state,
+          page:,
+          notice: "",
+          poll: PollDue,
+          details: project_details.due(state.details),
+        ),
+      )
+  }
+}
+
+/// What a key on the project's page asks of the shell.
+fn on_details(action: project_details.Action, state: State) -> Action {
+  // The page's state goes back in with every answer, and a key that did what it
+  // was meant to clears the last notice.
+  let held = fn(details, notice) { State(..state, details:, notice:) }
+
+  // Each answer but the first four is a request of the daemon.
+  case action {
+    project_details.Continue(details) -> Look(held(details, ""))
+    project_details.Say(details, words) -> Continue(held(details, words))
+    project_details.Leave -> leave_details(state)
+    project_details.OpenSession(session) -> Worker(session)
+    project_details.NewSession(details) -> NewSession(held(details, ""))
+    project_details.Save(details, field, text, revision) ->
+      Save(held(details, ""), field, text, revision)
+    project_details.Add(details, session) ->
+      AddSession(held(details, ""), session)
+    project_details.Remove(details, session) ->
+      RemoveSession(held(details, ""), session)
+    project_details.Archive(details) -> Archive(held(details, ""))
+    project_details.Restore(details) -> Restore(held(details, ""))
+  }
+}
+
+/// Leaves the project's page for the board, or the screen when the project is
+/// archived and has no board.
+fn leave_details(state: State) -> Action {
+  case project_details.standing(state.details) {
+    project_place.Archived -> Close
+    project_place.Active -> to_board(state)
+  }
+}
+
+/// What a key on the conversation asks of the shell.
+fn on_talk(action: project_talk.Action, state: State) -> Action {
+  case action {
+    project_talk.Continue(talk) -> Look(State(..state, talk:, notice: ""))
+    project_talk.Say(talk, words) ->
+      Continue(State(..state, talk:, notice: words))
+    project_talk.Leave -> to_board(state)
+    project_talk.Post(talk, text) ->
+      Post(State(..state, talk:, notice: ""), text)
+  }
+}
+
+/// The board, read afresh, because it was not polled while another page was open.
+fn to_board(state: State) -> Action {
+  Look(State(..state, page: Listing, notice: "", poll: PollDue))
 }
 
 /// Opens the labelling page on the first rule that still wants labels, or on
@@ -936,21 +1272,42 @@ pub fn render(
   state: State,
   now_ms: Int,
 ) -> buffer.Buffer {
+  let #(area, body, footer) = areas(screen)
+  let lines = page_lines(state, body.size.width, body.size.height, now_ms)
+
+  buf
+  |> buffer.clear(screen)
+  |> buffer.set_style(area, theme.overlay_plain())
+  |> block.render(area, frame(title(state)))
+  |> paragraph.render_styled(body, lines)
+  |> paragraph.render_styled(footer, [
+    span.line_new([]),
+    help_line(state, body.size.width),
+  ])
+}
+
+/// The border the screen is drawn in.
+fn frame(title: String) -> block.Block {
+  block.block_new()
+  |> block.with_border(block.Rounded)
+  |> block.with_colors(theme.signal, theme.graphite)
+  |> block.with_bg_fill
+  |> block.with_title_styled(
+    [span.span_styled(title, theme.overlay_signal())],
+    block.Top,
+  )
+  |> block.with_padding(1, 0, 1, 1)
+}
+
+/// Where the screen's parts go: the whole of it, the page, and the hints.
+fn areas(screen: Rect) -> #(Rect, Rect, Rect) {
   let width = int.max(1, int.min(100, screen.size.width - 4))
   let area =
     geometry.centered_rect(width, int.max(1, screen.size.height - 4), screen)
-  let frame =
-    block.block_new()
-    |> block.with_border(block.Rounded)
-    |> block.with_colors(theme.signal, theme.graphite)
-    |> block.with_bg_fill
-    |> block.with_title_styled(
-      [span.span_styled(title(state), theme.overlay_signal())],
-      block.Top,
-    )
-    |> block.with_padding(1, 0, 1, 1)
-  let inside = block.inner(area, frame)
+  let inside = block.inner(area, frame(""))
   let body_height = int.max(0, inside.size.height - 2)
+
+  // The hints take the last two rows inside the border, one of them blank.
   let body =
     geometry.rect_new(
       inside.position.x,
@@ -965,29 +1322,26 @@ pub fn render(
       inside.size.width,
       2,
     )
-  let lines = body_lines(state, inside.size.width, now_ms)
 
-  buf
-  |> buffer.clear(screen)
-  |> buffer.set_style(area, theme.overlay_plain())
-  |> block.render(area, frame)
-  |> paragraph.render_styled(body, window(lines, body_height))
-  |> paragraph.render_styled(footer, [
-    span.line_new([]),
-    help_line(state, inside.size.width),
-  ])
+  #(area, body, footer)
 }
 
-/// A drawn line, tagged when it is the highlighted row so that the window can
-/// keep the highlight on screen.
-type Drawn {
-  Drawn(line: span.Line, highlighted: Marked)
-}
-
-/// Whether a drawn line is the highlighted row.
-type Marked {
-  Marked
-  Unmarked
+/// The lines of the page that fit. The conversation decides for itself what fits,
+/// because its input stays in place while the rest scrolls.
+fn page_lines(
+  state: State,
+  width: Int,
+  height: Int,
+  now_ms: Int,
+) -> List(span.Line) {
+  case state.page {
+    Talking ->
+      project_talk.resized(state.talk, width, height)
+      |> project_talk.rows(state.notice, now_ms)
+      |> project_rows.lines
+    Listing | Reading(..) | Labelling(..) | Confirming(..) | Details ->
+      body_lines(state, width, now_ms) |> project_rows.window(height)
+  }
 }
 
 /// The title, which says which project and whether it is a ticket.
@@ -997,11 +1351,22 @@ fn title(state: State) -> String {
     Reading(..) -> " PROJECT · ticket · Esc back "
     Labelling(..) -> " PROJECT · label · Esc back "
     Confirming(..) -> " PROJECT · live verdict · Esc cancel "
+    Details -> " " <> project_name(state) <> " · details "
+    Talking -> " " <> project_name(state) <> " · conversation · Esc back "
+  }
+}
+
+/// What the project is called, once its record has been read.
+fn project_name(state: State) -> String {
+  case state.details.place {
+    Some(place) ->
+      text.truncate(text_hygiene.single_line(place.name), title_width, "…")
+    None -> "PROJECT"
   }
 }
 
 /// The lines of the current page.
-fn body_lines(state: State, width: Int, now_ms: Int) -> List(Drawn) {
+fn body_lines(state: State, width: Int, now_ms: Int) -> List(Row) {
   case state.page {
     Listing -> list_lines(state, width, now_ms)
     Reading(ticket:, focus:, draft:) ->
@@ -1009,6 +1374,14 @@ fn body_lines(state: State, width: Int, now_ms: Int) -> List(Drawn) {
     Labelling(rule:, skipped:) -> labelling_lines(state, rule, skipped, width)
     Confirming(rule:, labelled:) ->
       confirming_lines(state, rule, labelled, width)
+    Details ->
+      list.append(
+        notice_lines(state, width),
+        project_details.rows(state.details, width, now_ms),
+      )
+
+    // `page_lines` draws the conversation, which has to know the height.
+    Talking -> []
   }
 }
 
@@ -1020,13 +1393,21 @@ fn confirming_lines(
   rule: String,
   labelled: Int,
   width: Int,
-) -> List(Drawn) {
+) -> List(Row) {
   list.flatten([
     notice_lines(state, width),
-    wrapped(board.live_warning_words(rule), theme.overlay_signal(), width),
-    wrapped(board.live_count_words(labelled), theme.overlay_signal(), width),
-    [plain("", theme.overlay_plain())],
-    wrapped(
+    project_rows.wrapped(
+      board.live_warning_words(rule),
+      theme.overlay_signal(),
+      width,
+    ),
+    project_rows.wrapped(
+      board.live_count_words(labelled),
+      theme.overlay_signal(),
+      width,
+    ),
+    [project_rows.plain("", theme.overlay_plain())],
+    project_rows.wrapped(
       "The run is bounded to twenty minutes. Enter starts it. Esc cancels.",
       theme.overlay_plain(),
       width,
@@ -1036,7 +1417,7 @@ fn confirming_lines(
 
 /// The rule's mode, verdict and live run as the board last read them, then the
 /// keys that change them. A rule not on the board draws nothing.
-fn rule_status_lines(state: State, rule: String, width: Int) -> List(Drawn) {
+fn rule_status_lines(state: State, rule: String, width: Int) -> List(Row) {
   // The status is drawn from the board, so a page opened before the first read
   // has none to show.
   let status = case rule_named(state, rule) {
@@ -1044,12 +1425,12 @@ fn rule_status_lines(state: State, rule: String, width: Int) -> List(Drawn) {
     Some(found) ->
       list.flatten([
         [
-          plain(
+          project_rows.plain(
             text.truncate(board.rule_words(found), width, "…"),
             theme.overlay_plain(),
           ),
         ],
-        wrapped("  " <> found.words, theme.overlay_quiet(), width),
+        project_rows.wrapped("  " <> found.words, theme.overlay_quiet(), width),
         run_lines(found, width),
       ])
   }
@@ -1057,7 +1438,7 @@ fn rule_status_lines(state: State, rule: String, width: Int) -> List(Drawn) {
   list.flatten([
     status,
     [
-      plain(
+      project_rows.plain(
         text.truncate(
           "Mode: 0 off · 1 observe · 2 auto. Verdict: r replay · L live.",
           width,
@@ -1065,18 +1446,22 @@ fn rule_status_lines(state: State, rule: String, width: Int) -> List(Drawn) {
         ),
         theme.overlay_quiet(),
       ),
-      plain("", theme.overlay_plain()),
+      project_rows.plain("", theme.overlay_plain()),
     ],
   ])
 }
 
 /// A rule's live run, when the daemon holds one: progress while it goes, then
 /// the outcome in the daemon's words.
-fn run_lines(each: board.Rule, width: Int) -> List(Drawn) {
+fn run_lines(each: board.Rule, width: Int) -> List(Row) {
   case each.run {
     None -> []
     Some(found) ->
-      wrapped("  " <> board.run_words(found), theme.overlay_quiet(), width)
+      project_rows.wrapped(
+        "  " <> board.run_words(found),
+        theme.overlay_quiet(),
+        width,
+      )
   }
 }
 
@@ -1087,7 +1472,7 @@ fn labelling_lines(
   rule: String,
   skipped: Int,
   width: Int,
-) -> List(Drawn) {
+) -> List(Row) {
   let notice = notice_lines(state, width)
 
   // The count is unknown until the candidates have been read.
@@ -1098,7 +1483,7 @@ fn labelling_lines(
   }
 
   let heading = [
-    plain(
+    project_rows.plain(
       text.truncate(
         "RULE " <> rule <> " · " <> count <> " LABELLED",
         width,
@@ -1106,14 +1491,16 @@ fn labelling_lines(
       ),
       theme.overlay_signal(),
     ),
-    plain("", theme.overlay_plain()),
+    project_rows.plain("", theme.overlay_plain()),
   ]
 
   // The page is reading, empty, or showing one trigger to judge.
   let body = case state.labels, shown_candidate(state, skipped) {
-    None, _ -> [plain("Reading the triggers...", theme.overlay_quiet())]
+    None, _ -> [
+      project_rows.plain("Reading the triggers...", theme.overlay_quiet()),
+    ]
     Some(_), None -> [
-      plain(
+      project_rows.plain(
         "Nothing is waiting for a label. Run the verdict when enough are labelled.",
         theme.overlay_quiet(),
       ),
@@ -1121,7 +1508,7 @@ fn labelling_lines(
     Some(_), Some(found) ->
       list.flatten([
         [
-          plain(
+          project_rows.plain(
             text.truncate(
               found.actor <> " · " <> recorded_words(found.recorded),
               width,
@@ -1130,10 +1517,10 @@ fn labelling_lines(
             theme.overlay_quiet(),
           ),
         ],
-        wrapped(found.text, theme.overlay_plain(), width),
+        project_rows.wrapped(found.text, theme.overlay_plain(), width),
         [
-          plain("", theme.overlay_plain()),
-          plain(
+          project_rows.plain("", theme.overlay_plain()),
+          project_rows.plain(
             "Should the project have taken this on as work?",
             theme.overlay_signal(),
           ),
@@ -1156,7 +1543,7 @@ fn recorded_words(recorded: String) -> String {
 
 /// The board: a notice if there is one, then the groups, then one line for
 /// everything that needs nobody.
-fn list_lines(state: State, width: Int, now_ms: Int) -> List(Drawn) {
+fn list_lines(state: State, width: Int, now_ms: Int) -> List(Row) {
   let notice = notice_lines(state, width)
 
   // Before the first read answers there is nothing to count, so the screen
@@ -1164,13 +1551,13 @@ fn list_lines(state: State, width: Int, now_ms: Int) -> List(Drawn) {
   case state.board {
     None ->
       list.append(notice, [
-        plain("Reading the project...", theme.overlay_quiet()),
+        project_rows.plain("Reading the project...", theme.overlay_quiet()),
       ])
     Some(held) -> {
       let rows = groups_lines(state, width, now_ms)
       let health = [
-        plain("", theme.overlay_plain()),
-        plain(
+        project_rows.plain("", theme.overlay_plain()),
+        project_rows.plain(
           text.truncate(board.health_words(held), width, "…"),
           theme.overlay_quiet(),
         ),
@@ -1193,13 +1580,13 @@ fn list_lines(state: State, width: Int, now_ms: Int) -> List(Drawn) {
 /// What each source said about itself, wrapped under the health line. A source
 /// that cannot be read leaves the board with nothing to count, and without
 /// this the line above would say only that nothing needs the owner.
-fn note_lines(held: board.Board, width: Int) -> List(Drawn) {
+fn note_lines(held: board.Board, width: Int) -> List(Row) {
   case held.notes {
     [] -> []
     notes -> [
-      plain("", theme.overlay_plain()),
+      project_rows.plain("", theme.overlay_plain()),
       ..list.flat_map(notes, fn(each) {
-        wrapped(each, theme.overlay_signal(), width)
+        project_rows.wrapped(each, theme.overlay_signal(), width)
       })
     ]
   }
@@ -1208,7 +1595,7 @@ fn note_lines(held: board.Board, width: Int) -> List(Drawn) {
 /// The open tickets that change the same files, each pair's titles and then what
 /// it means for them. Only a pair that conflicts is drawn in the signal style:
 /// one that merges cleanly is worth knowing and needs nothing done.
-fn overlap_lines(found: board.Overlaps, width: Int) -> List(Drawn) {
+fn overlap_lines(found: board.Overlaps, width: Int) -> List(Row) {
   let pairs =
     list.flat_map(found.pairs, fn(each) {
       // Two that merge cleanly are only worth knowing about.
@@ -1218,27 +1605,27 @@ fn overlap_lines(found: board.Overlaps, width: Int) -> List(Drawn) {
       }
 
       list.append(
-        wrapped(
+        project_rows.wrapped(
           board.party_words(each.left)
             <> " and "
             <> board.party_words(each.right),
           theme.overlay_plain(),
           width,
         ),
-        wrapped("  " <> board.overlap_words(each), look, width),
+        project_rows.wrapped("  " <> board.overlap_words(each), look, width),
       )
     })
   let gaps =
     list.flat_map(board.overlap_gaps(found), fn(each) {
-      wrapped(each, theme.overlay_quiet(), width)
+      project_rows.wrapped(each, theme.overlay_quiet(), width)
     })
 
   // A project with nothing to report has no heading either.
   case list.append(pairs, gaps) {
     [] -> []
     rows -> [
-      plain("", theme.overlay_plain()),
-      plain(
+      project_rows.plain("", theme.overlay_plain()),
+      project_rows.plain(
         "SAME FILES (" <> int.to_string(found.total) <> ")",
         theme.overlay_quiet(),
       ),
@@ -1251,20 +1638,27 @@ fn overlap_lines(found: board.Overlaps, width: Int) -> List(Drawn) {
 /// below each the daemon's sentence about what that verdict claims. A rule may
 /// run on its own only after a passing verdict, so the owner reads this beside
 /// what the rule would have done.
-fn rule_lines(held: board.Board, width: Int) -> List(Drawn) {
+fn rule_lines(held: board.Board, width: Int) -> List(Row) {
   case held.rules {
     [] -> []
     rows -> [
-      plain("", theme.overlay_plain()),
-      plain("RULES (l label, set a mode, run a verdict)", theme.overlay_quiet()),
+      project_rows.plain("", theme.overlay_plain()),
+      project_rows.plain(
+        "RULES (l label, set a mode, run a verdict)",
+        theme.overlay_quiet(),
+      ),
       ..list.flat_map(rows, fn(each) {
         [
-          plain(
+          project_rows.plain(
             text.truncate(board.rule_words(each), width, "…"),
             theme.overlay_plain(),
           ),
           ..list.append(
-            wrapped("  " <> each.words, theme.overlay_quiet(), width),
+            project_rows.wrapped(
+              "  " <> each.words,
+              theme.overlay_quiet(),
+              width,
+            ),
             run_lines(each, width),
           )
         ]
@@ -1276,24 +1670,24 @@ fn rule_lines(held: board.Board, width: Int) -> List(Drawn) {
 /// What `observe` rules recorded as work they would have done, under one
 /// heading, so the owner can judge a rule before it is allowed to act. The
 /// address of each message is drawn as text, like a pull request's.
-fn would_lines(held: board.Board, width: Int) -> List(Drawn) {
+fn would_lines(held: board.Board, width: Int) -> List(Row) {
   case held.would {
     [] -> []
     rows -> [
-      plain("", theme.overlay_plain()),
-      plain(
+      project_rows.plain("", theme.overlay_plain()),
+      project_rows.plain(
         "WOULD HAVE DONE (" <> int.to_string(list.length(rows)) <> ")",
         theme.overlay_quiet(),
       ),
       ..list.flat_map(rows, fn(each) {
         [
-          plain(
+          project_rows.plain(
             text.truncate(board.would_words(each), width, "…"),
             theme.overlay_plain(),
           ),
           ..case each.link {
             Some(link) -> [
-              plain(
+              project_rows.plain(
                 text.truncate("  " <> link, width, "…"),
                 theme.overlay_quiet(),
               ),
@@ -1307,7 +1701,7 @@ fn would_lines(held: board.Board, width: Int) -> List(Drawn) {
 }
 
 /// The visible tickets under a heading for each stage word.
-fn groups_lines(state: State, width: Int, now_ms: Int) -> List(Drawn) {
+fn groups_lines(state: State, width: Int, now_ms: Int) -> List(Row) {
   let rows = visible(state)
   let indexed = list.index_map(rows, fn(each, index) { #(each, index) })
 
@@ -1316,10 +1710,16 @@ fn groups_lines(state: State, width: Int, now_ms: Int) -> List(Drawn) {
     let #(lines, offset) = drawn
     let count = list.length(group.tickets)
     let members = list.take(list.drop(indexed, offset), count)
-    let heading = Drawn(heading_line(group, width), Unmarked)
+    let heading =
+      project_rows.Row(heading_line(group, width), project_rows.Unmarked)
     let each =
       list.map(members, fn(member) {
-        ticket_row(member.0, marked(member.1, state.selected), width, now_ms)
+        ticket_row(
+          member.0,
+          project_rows.marked(member.1, state.selected),
+          width,
+          now_ms,
+        )
       })
 
     #(list.append(lines, [heading, ..each]), offset + count)
@@ -1351,66 +1751,28 @@ fn heading_line(group: board.Group, width: Int) -> span.Line {
   ])
 }
 
-/// Whether the row at `index` is the highlighted one.
-fn marked(index: Int, selected: Int) -> Marked {
-  case index == selected {
-    True -> Marked
-    False -> Unmarked
-  }
-}
-
 /// One ticket: a marker, its title, and its age.
 fn ticket_row(
   ticket: board.Ticket,
-  mark: Marked,
+  mark: project_rows.Mark,
   width: Int,
   now_ms: Int,
-) -> Drawn {
-  let age = text.pad_left(board.age_words(ticket.opened_ms, now_ms), age_width)
-  let room = int.max(1, width - 2 - age_width - 1)
-  let title =
-    text.pad_right(text.truncate(board.title_words(ticket), room, "…"), room)
-
-  // The highlighted row carries its mark and a raised background, and the
-  // same text in the same columns as every other row.
-  case mark {
-    Marked ->
-      Drawn(
-        span.line_new([
-          span.span_styled(
-            "▸ ",
-            style.new(theme.signal, theme.raised, style.bold()),
-          ),
-          span.span_styled(
-            title <> " ",
-            style.new(theme.paper, theme.raised, style.bold()),
-          ),
-          span.span_styled(
-            age,
-            style.new(theme.quiet, theme.raised, style.none()),
-          ),
-        ]),
-        Marked,
-      )
-    Unmarked ->
-      Drawn(
-        span.line_new([
-          span.span_styled("  ", theme.overlay_plain()),
-          span.span_styled(title <> " ", theme.overlay_plain()),
-          span.span_styled(age, theme.overlay_quiet()),
-        ]),
-        Unmarked,
-      )
-  }
+) -> Row {
+  project_rows.choice(
+    board.title_words(ticket),
+    text.pad_left(board.age_words(ticket.opened_ms, now_ms), age_width),
+    mark,
+    width,
+  )
 }
 
 /// A line saying how many rows the daemon sent that this client could not
 /// address, when there were any.
-fn unreadable_lines(held: board.Board, width: Int) -> List(Drawn) {
+fn unreadable_lines(held: board.Board, width: Int) -> List(Row) {
   case held.unreadable {
     0 -> []
     count -> [
-      plain(
+      project_rows.plain(
         text.truncate(
           int.to_string(count) <> " tickets could not be read by this client.",
           width,
@@ -1430,11 +1792,14 @@ fn ticket_lines(
   draft: String,
   width: Int,
   now_ms: Int,
-) -> List(Drawn) {
+) -> List(Row) {
   case current(state, ticket) {
     None ->
       list.append(notice_lines(state, width), [
-        plain("This ticket is not on the board.", theme.overlay_quiet()),
+        project_rows.plain(
+          "This ticket is not on the board.",
+          theme.overlay_quiet(),
+        ),
       ])
     Some(found) ->
       list.flatten([
@@ -1449,7 +1814,7 @@ fn ticket_lines(
 }
 
 /// The title, the stage, the age, and why the ticket was allowed.
-fn head_lines(ticket: board.Ticket, width: Int, now_ms: Int) -> List(Drawn) {
+fn head_lines(ticket: board.Ticket, width: Int, now_ms: Int) -> List(Row) {
   let facts =
     board.stage_word(ticket.stage)
     <> " · "
@@ -1459,14 +1824,23 @@ fn head_lines(ticket: board.Ticket, width: Int, now_ms: Int) -> List(Drawn) {
 
   list.flatten([
     [
-      plain(
+      project_rows.plain(
         text.truncate(board.title_words(ticket), width, "…"),
         theme.overlay_current(),
       ),
     ],
-    [plain(text.truncate(facts, width, "…"), theme.overlay_quiet())],
-    wrapped(board.mandate_words(ticket.mandate), theme.overlay_plain(), width),
-    [plain("", theme.overlay_plain())],
+    [
+      project_rows.plain(
+        text.truncate(facts, width, "…"),
+        theme.overlay_quiet(),
+      ),
+    ],
+    project_rows.wrapped(
+      board.mandate_words(ticket.mandate),
+      theme.overlay_plain(),
+      width,
+    ),
+    [project_rows.plain("", theme.overlay_plain())],
   ])
 }
 
@@ -1478,7 +1852,7 @@ const check_output_lines = 14
 /// text. Each line of output is wrapped to the width and none is cut off: a
 /// long line takes more rows, and a long output keeps its end and says how much
 /// came before.
-fn check_lines(ticket: board.Ticket, width: Int, now_ms: Int) -> List(Drawn) {
+fn check_lines(ticket: board.Ticket, width: Int, now_ms: Int) -> List(Row) {
   // A ticket whose check has made nothing draws nothing.
   case ticket.check {
     None -> []
@@ -1490,13 +1864,13 @@ fn check_lines(ticket: board.Ticket, width: Int, now_ms: Int) -> List(Drawn) {
       }
 
       list.flatten([
-        wrapped(
+        project_rows.wrapped(
           board.check_words(check, now_ms),
           check_appearance(check.outcome),
           width,
         ),
         output,
-        [plain("", theme.overlay_plain())],
+        [project_rows.plain("", theme.overlay_plain())],
       ])
     }
   }
@@ -1516,7 +1890,7 @@ fn check_appearance(outcome: board.CheckOutcome) -> style.Style {
 
 /// The tail of a check's output, wrapped, with a line saying how much was left
 /// out when the output is longer than the page draws.
-fn output_lines(output: String, width: Int) -> List(Drawn) {
+fn output_lines(output: String, width: Int) -> List(Row) {
   let lines = string.split(output, "\n")
   let omitted = list.length(lines) - check_output_lines
   let kept = list.drop(lines, int.max(0, omitted))
@@ -1524,7 +1898,7 @@ fn output_lines(output: String, width: Int) -> List(Drawn) {
   // A log longer than the page keeps its end and says how much came before.
   let note = case omitted > 0 {
     True -> [
-      plain(
+      project_rows.plain(
         "  … " <> int.to_string(omitted) <> " earlier lines not shown",
         theme.overlay_quiet(),
       ),
@@ -1534,7 +1908,11 @@ fn output_lines(output: String, width: Int) -> List(Drawn) {
 
   list.append(
     note,
-    wrapped(indented(string.join(kept, "\n")), theme.overlay_quiet(), width),
+    project_rows.wrapped(
+      indented(string.join(kept, "\n")),
+      theme.overlay_quiet(),
+      width,
+    ),
   )
 }
 
@@ -1545,13 +1923,13 @@ fn question_lines(
   focus: Focus,
   draft: String,
   width: Int,
-) -> List(Drawn) {
+) -> List(Row) {
   // The answer input exists only for a ticket with an open question, because
   // the daemon refuses an answer that echoes no question's sequence number.
   case ticket.question {
     None -> [
-      plain("No open question.", theme.overlay_quiet()),
-      plain("", theme.overlay_plain()),
+      project_rows.plain("No open question.", theme.overlay_quiet()),
+      project_rows.plain("", theme.overlay_plain()),
     ]
     Some(question) -> {
       // The cursor shows where typing goes, and is absent while the keyboard
@@ -1565,7 +1943,7 @@ fn question_lines(
       let options = case question.options {
         [] -> []
         found ->
-          wrapped(
+          project_rows.wrapped(
             "Options: " <> string.join(found, " · "),
             theme.overlay_quiet(),
             width,
@@ -1574,22 +1952,26 @@ fn question_lines(
 
       list.flatten([
         [
-          plain(
+          project_rows.plain(
             "QUESTION " <> int.to_string(question.seq),
             theme.overlay_signal(),
           ),
         ],
-        wrapped(question.text, theme.overlay_plain(), width),
+        project_rows.wrapped(question.text, theme.overlay_plain(), width),
         options,
-        wrapped("Answer: " <> draft <> cursor, theme.overlay_current(), width),
-        [plain("", theme.overlay_plain())],
+        project_rows.wrapped(
+          "Answer: " <> draft <> cursor,
+          theme.overlay_current(),
+          width,
+        ),
+        [project_rows.plain("", theme.overlay_plain())],
       ])
     }
   }
 }
 
 /// The worker's session, and the actions that apply to the ticket.
-fn worker_lines(ticket: board.Ticket, state: State, width: Int) -> List(Drawn) {
+fn worker_lines(ticket: board.Ticket, state: State, width: Int) -> List(Row) {
   // The action is offered only when there is a session to open.
   let session = case ticket.session {
     Some(id) -> "Worker session " <> id <> " · o opens it"
@@ -1599,7 +1981,7 @@ fn worker_lines(ticket: board.Ticket, state: State, width: Int) -> List(Drawn) {
   // The pull request line appears once the host has opened one.
   let pull_request = case ticket.pull_request {
     Some(address) -> [
-      plain(
+      project_rows.plain(
         text.truncate("Pull request " <> address, width, "…"),
         theme.overlay_quiet(),
       ),
@@ -1611,7 +1993,7 @@ fn worker_lines(ticket: board.Ticket, state: State, width: Int) -> List(Drawn) {
   // never reported.
   let failure = case ticket.failure {
     Some(why) -> [
-      plain(
+      project_rows.plain(
         text.truncate("Failed: " <> why, width, "…"),
         theme.overlay_signal(),
       ),
@@ -1628,20 +2010,25 @@ fn worker_lines(ticket: board.Ticket, state: State, width: Int) -> List(Drawn) {
   }
 
   list.flatten([
-    [plain(text.truncate(session, width, "…"), theme.overlay_plain())],
+    [
+      project_rows.plain(
+        text.truncate(session, width, "…"),
+        theme.overlay_plain(),
+      ),
+    ],
     failure,
     pull_request,
     assignments,
-    [plain("", theme.overlay_plain())],
+    [project_rows.plain("", theme.overlay_plain())],
   ])
 }
 
 /// One line for the ticket's assignments, newest first.
-fn assignment_lines(detail: board.Detail, width: Int) -> List(Drawn) {
+fn assignment_lines(detail: board.Detail, width: Int) -> List(Row) {
   case detail.assignments {
     [] -> []
     found -> [
-      plain(
+      project_rows.plain(
         text.truncate(
           "Assignments: "
             <> string.join(
@@ -1660,7 +2047,7 @@ fn assignment_lines(detail: board.Detail, width: Int) -> List(Drawn) {
 }
 
 /// The messages the worker was given, newest last, each cut to two rows.
-fn input_lines(state: State, ticket: String, width: Int) -> List(Drawn) {
+fn input_lines(state: State, ticket: String, width: Int) -> List(Row) {
   case state.detail {
     Some(detail) if detail.ticket.id == ticket ->
       case detail.inputs {
@@ -1670,7 +2057,7 @@ fn input_lines(state: State, ticket: String, width: Int) -> List(Drawn) {
             list.drop(inputs, int.max(0, list.length(inputs) - inputs_shown))
 
           [
-            plain("MESSAGES", theme.overlay_signal()),
+            project_rows.plain("MESSAGES", theme.overlay_signal()),
             ..list.flat_map(shown, fn(each) { input_rows(each, width) })
           ]
         }
@@ -1680,7 +2067,7 @@ fn input_lines(state: State, ticket: String, width: Int) -> List(Drawn) {
 }
 
 /// One message: who sent it and where it stands, then its text.
-fn input_rows(input: board.Input, width: Int) -> List(Drawn) {
+fn input_rows(input: board.Input, width: Int) -> List(Row) {
   let who =
     option.unwrap(input.actor, "someone")
     <> " via "
@@ -1692,11 +2079,23 @@ fn input_rows(input: board.Input, width: Int) -> List(Drawn) {
   // line would read as an empty message.
   let body = case input.text {
     Some(found) ->
-      clipped(wrapped(indented(found), theme.overlay_plain(), width))
-    None -> [plain("  (the text is not in the ledger)", theme.overlay_quiet())]
+      clipped(project_rows.wrapped(
+        indented(found),
+        theme.overlay_plain(),
+        width,
+      ))
+    None -> [
+      project_rows.plain(
+        "  (the text is not in the ledger)",
+        theme.overlay_quiet(),
+      ),
+    ]
   }
 
-  [plain(text.truncate(who, width, "…"), theme.overlay_quiet()), ..body]
+  [
+    project_rows.plain(text.truncate(who, width, "…"), theme.overlay_quiet()),
+    ..body
+  ]
 }
 
 /// The most lines of one message the page shows.
@@ -1705,11 +2104,11 @@ const message_lines = 2
 /// The first lines of a message, and a line that says there is more when it was
 /// cut. A message cut at its line limit with nothing after it reads as though
 /// the sentence ended there.
-fn clipped(lines: List(Drawn)) -> List(Drawn) {
+fn clipped(lines: List(Row)) -> List(Row) {
   case list.length(lines) > message_lines {
     True ->
       list.append(list.take(lines, message_lines), [
-        plain("  …", theme.overlay_quiet()),
+        project_rows.plain("  …", theme.overlay_quiet()),
       ])
     False -> lines
   }
@@ -1724,12 +2123,12 @@ fn indented(words: String) -> String {
 }
 
 /// The notice, when there is one.
-fn notice_lines(state: State, width: Int) -> List(Drawn) {
+fn notice_lines(state: State, width: Int) -> List(Row) {
   case state.notice {
     "" -> []
     words ->
-      list.append(wrapped(words, theme.overlay_signal(), width), [
-        plain("", theme.overlay_plain()),
+      list.append(project_rows.wrapped(words, theme.overlay_signal(), width), [
+        project_rows.plain("", theme.overlay_plain()),
       ])
   }
 }
@@ -1745,10 +2144,12 @@ fn help_line(state: State, width: Int) -> span.Line {
         NeedsYou -> "show all"
         Everything -> "needs you only"
       }
-      <> " · r refresh · Esc back"
+      <> " · t talk · i project · r refresh · Esc back"
     Labelling(..) ->
       "y take it on · n not · s pass · 0/1/2 mode · r/L verdict · Esc back"
     Confirming(..) -> "Enter start the live run · Esc cancel"
+    Details -> project_details.help(state.details)
+    Talking -> project_talk.help()
     Reading(focus: Answering, ..) ->
       "type an answer · Enter send · Tab actions · Esc clear or back"
     Reading(focus: Acting, ..) ->
@@ -1758,41 +2159,4 @@ fn help_line(state: State, width: Int) -> span.Line {
   span.line_new([
     span.span_styled(text.truncate(words, width, "…"), theme.overlay_signal()),
   ])
-}
-
-/// The lines that fit, with the highlighted row kept on screen: the window
-/// starts at the first line when the highlight is in it, and otherwise ends at
-/// the highlight.
-fn window(lines: List(Drawn), height: Int) -> List(span.Line) {
-  let marked =
-    list.index_map(lines, fn(each, index) { #(each.highlighted, index) })
-    |> list.find(fn(pair) { pair.0 == Marked })
-
-  // The window scrolls only when the highlighted row would fall below it.
-  let start = case marked {
-    Ok(#(_, index)) -> int.max(0, index - height + 1)
-    Error(Nil) -> 0
-  }
-
-  lines
-  |> list.drop(start)
-  |> list.take(height)
-  |> list.map(fn(each) { each.line })
-}
-
-/// One unmarked line in one style, cut to the width by the caller.
-fn plain(words: String, appearance: style.Style) -> Drawn {
-  Drawn(span.line_new([span.span_styled(words, appearance)]), Unmarked)
-}
-
-/// Text wrapped to the width, one drawn line per row. The words are made safe
-/// again here, because a notice is built from the daemon's code.
-fn wrapped(words: String, appearance: style.Style, width: Int) -> List(Drawn) {
-  text_hygiene.multiline(words)
-  |> string.split("\n")
-  |> list.map(fn(line) { span.line_new([span.span_styled(line, appearance)]) })
-  |> span.text_new
-  |> span.wrap(int.max(1, width))
-  |> fn(done) { done.lines }
-  |> list.map(fn(line) { Drawn(line, Unmarked) })
 }

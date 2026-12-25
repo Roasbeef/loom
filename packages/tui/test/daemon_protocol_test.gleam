@@ -131,6 +131,7 @@ pub fn request_scalar_limits_and_stale_operation_epoch_test() {
         "",
         agency_limits.empty,
         None,
+        None,
       ),
       epoch,
     )
@@ -302,6 +303,7 @@ pub fn creation_allows_empty_configuration_but_bounds_explicit_paths_test() {
         "",
         agency_limits.empty,
         None,
+        None,
       ),
       epoch,
     )
@@ -319,6 +321,7 @@ pub fn creation_allows_empty_configuration_but_bounds_explicit_paths_test() {
         "",
         "",
         agency_limits.empty,
+        None,
         None,
       ),
       epoch,
@@ -689,6 +692,7 @@ pub fn creation_omits_default_agency_and_encodes_custom_agency_test() {
         "",
         agency_limits.empty,
         None,
+        None,
       ),
       epoch,
     )
@@ -709,6 +713,7 @@ pub fn creation_omits_default_agency_and_encodes_custom_agency_test() {
           session_strands: Some(512),
           depth_cap: Some(agency_limits.UnlimitedDepth),
         ),
+        None,
         None,
       ),
       epoch,
@@ -819,4 +824,59 @@ pub fn the_attention_replies_decode_as_one_kept_document_test() {
         ))
     },
   )
+}
+
+// A session in no project says nothing about one, in the request and in the list
+// (protocol-change/138).
+pub fn a_creation_and_a_row_carry_the_project_only_when_there_is_one_test() {
+  let encoded = fn(project) {
+    protocol.encode(
+      1,
+      protocol.CreateSession(
+        "key",
+        "/work",
+        "New",
+        "",
+        "",
+        "",
+        "",
+        agency_limits.empty,
+        None,
+        project,
+      ),
+      protocol.Epoch("current"),
+    )
+  }
+  let assert Ok(plain) = encoded(None) as "a creation in no project encodes"
+  assert !string.contains(plain, "\"project\"")
+  let assert Ok(member) = encoded(Some("p-1")) as "a creation in one encodes"
+  assert string.contains(member, "\"project\":\"p-1\"")
+
+  let assert Ok(protocol.Answer(_, _, protocol.SessionsReply(page))) =
+    protocol.decode(
+      "{\"v\":2,\"reply_to\":7,\"event\":\"sessions.list\",\"body\":{\"revision\":9,\"sessions\":["
+      <> row("00000000-0000-7000-8000-000000000001", ",\"project\":\"p-1\"")
+      <> ","
+      <> row("00000000-0000-7000-8000-000000000002", "")
+      <> "],\"after\":null}}",
+    )
+    as "a page with a member decodes"
+  assert list.map(page.sessions, fn(session) { session.project })
+    == [Some("p-1"), None]
+}
+
+// The conversation is a read, so a terminal may send it again.
+pub fn the_conversation_is_a_read_whose_body_is_kept_test() {
+  let ask =
+    protocol.ProjectsCommand("projects.conversation", [
+      #("project", json.String("p-1")),
+    ])
+  assert !protocol.mutates(ask)
+  assert protocol.mutates(protocol.ProjectsCommand("projects.archive", []))
+
+  let assert Ok(protocol.Answer(..)) =
+    protocol.decode(
+      "{\"v\":2,\"reply_to\":7,\"event\":\"projects.conversation\",\"body\":{\"entries\":[]}}",
+    )
+    as "the reply is one this client knows"
 }

@@ -219,6 +219,7 @@ pub fn tui_daemon_real_control_create_default_stop_lazy_open_test() {
         "",
         agency_limits.empty,
         option.None,
+        option.None,
       )
     let assert Ok(protocol.SessionReply(created)) =
       daemon.request(control, creation, 1000)
@@ -380,6 +381,7 @@ pub fn tui_daemon_encoders_agree_with_server_decoder_test() {
         "",
         "",
         agency_limits.empty,
+        option.None,
         option.None,
       ),
       server_protocol.CreateSession(
@@ -674,6 +676,7 @@ pub fn tui_daemon_disconnect_leaves_mutation_outcome_unknown_test() {
               "",
               "",
               agency_limits.empty,
+              option.None,
               option.None,
             ),
             1000,

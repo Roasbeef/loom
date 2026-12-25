@@ -375,16 +375,19 @@ pub fn create_named_with_agency(
     pool,
     agency,
     None,
+    None,
   )
 }
 
 /// `create_named_with_agency`, in a new Git worktree of the workspace when
-/// `worktree` names the commit-ish its branch starts from (protocol-change/133).
+/// `worktree` names the commit-ish its branch starts from (protocol-change/133),
+/// and in a project from its first prompt when `project` names one
+/// (protocol-change/138).
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // selection.create_named_in(host, key, project.path, name, config, "", "", "", agency_limits.empty, Some("HEAD"))
+/// // selection.create_named_in(host, key, project.path, name, config, "", "", "", agency_limits.empty, Some("HEAD"), None)
 /// ```
 pub fn create_named_in(
   host: Host,
@@ -397,6 +400,7 @@ pub fn create_named_in(
   pool: String,
   agency: agency_limits.AgencyLimits,
   worktree: Option(String),
+  project: Option(String),
 ) -> Result(Target, String) {
   use reply <- result.try(
     daemon.request(
@@ -411,6 +415,7 @@ pub fn create_named_in(
         pool,
         agency,
         worktree,
+        project,
       ),
       10_000,
     )

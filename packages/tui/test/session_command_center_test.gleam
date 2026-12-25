@@ -24,7 +24,17 @@ import tui/workspace
 import weft
 
 fn session(id: String, workspace: String, status) -> protocol.Session {
-  protocol.Session(id, workspace, id, 1, status, option.None, option.None, None)
+  protocol.Session(
+    id,
+    workspace,
+    id,
+    1,
+    status,
+    option.None,
+    option.None,
+    None,
+    option.None,
+  )
 }
 
 fn activity(id: String, state) -> protocol.Activity {

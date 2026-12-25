@@ -1,0 +1,187 @@
+//// `loom project show`, `edit`, `add-session`, `remove-session`, `archive` and
+//// `conversation`: what the launcher accepts, and what each verb sends and says
+//// against a stand-in daemon (protocol-change/138 and 139).
+
+import core/json
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/string
+import session_view/project_place as place
+import tui
+import tui/project_place_cli as cli
+
+fn parsed(words: List(String)) -> Result(cli.Verb, String) {
+  case tui.launch_project(words) {
+    Ok(tui.ProjectPlace(verb)) -> Ok(verb)
+    Ok(_) -> Error("another verb")
+    Error(reason) -> Error(reason)
+  }
+}
+
+pub fn the_verbs_parse_test() {
+  assert parsed(["show"]) == Ok(cli.Show)
+  assert parsed(["archive", "--config", "loom.toml"]) == Ok(cli.Archive)
+  assert parsed(["add-session", "s-1"]) == Ok(cli.AddSession("s-1"))
+  assert parsed(["remove-session", "s-1"]) == Ok(cli.RemoveSession("s-1"))
+  assert parsed(["conversation"]) == Ok(cli.Conversation(None))
+  assert parsed(["conversation", "--before", "41"])
+    == Ok(cli.Conversation(Some(41)))
+}
+
+// An empty value clears a text, so it is not the same as no flag.
+pub fn an_edit_keeps_an_empty_value_and_passes_other_flags_on_test() {
+  assert parsed([
+      "edit", "--config", "loom.toml", "--name", "loom", "--description", "",
+      "--instructions-file", "GUIDE.md",
+    ])
+    == Ok(
+      cli.Edit([
+        #(place.Name, cli.Words("loom")),
+        #(place.Description, cli.Words("")),
+        #(place.Instructions, cli.File("GUIDE.md")),
+      ]),
+    )
+}
+
+pub fn a_verb_written_wrongly_is_refused_with_the_usage_test() {
+  let refused = fn(words) {
+    let assert Error(reason) = parsed(words) as "the words are refused"
+    assert string.contains(reason, "usage: loom project")
+    reason
+  }
+  assert string.contains(refused(["edit"]), "at least one of --name")
+  assert string.contains(
+    refused(["conversation", "--before", "x"]),
+    "needs a number",
+  )
+  refused(["add-session"])
+  refused(["edit", "--name", "a", "--no-such-flag"])
+  refused(["edit", "--name"])
+}
+
+fn record(extra: List(#(String, json.JsonValue))) -> json.JsonValue {
+  json.Object(
+    list.append(extra, [
+      #("id", json.String("p-1")),
+      #("name", json.String("loom")),
+      #("revision", json.Int(4)),
+      #("workspace", json.String("/work")),
+      #("instructions", json.String("one\ntwo")),
+      #("session_count", json.Int(1)),
+      #(
+        "sessions",
+        json.Array([json.Object([#("session", json.String("s-1"))])]),
+      ),
+    ]),
+  )
+}
+
+// Answers every command and, for the one under test, echoes its fields back in the
+// error, which is how a test without processes sees what was sent.
+fn seen(watched: String) -> cli.Request {
+  fn(name, fields) {
+    case name == watched {
+      True -> Error(name <> " " <> json.to_string(json.Object(fields)))
+      False -> Ok(record([]))
+    }
+  }
+}
+
+fn no_file(_path: String) -> Result(String, String) {
+  Error("no such file")
+}
+
+pub fn an_edit_sends_every_text_in_one_update_test() {
+  let sent =
+    cli.run(
+      seen("projects.update"),
+      fn(_) { Ok("from a file\n") },
+      "p-1",
+      cli.Edit([
+        #(place.Description, cli.Words("")),
+        #(place.Instructions, cli.File("GUIDE.md")),
+      ]),
+    )
+  assert sent
+    == Error(
+      "projects.update {\"project\":\"p-1\",\"revision\":4,"
+      <> "\"description\":\"\",\"instructions\":\"from a file\"}",
+    )
+}
+
+pub fn an_edit_that_cannot_be_sent_whole_sends_nothing_test() {
+  let run = fn(changes) {
+    cli.run(seen("projects.update"), no_file, "p-1", cli.Edit(changes))
+  }
+  assert run([#(place.Name, cli.Words(" "))])
+    == Error("A project needs a name.")
+  assert run([
+      #(place.Name, cli.Words("a")),
+      #(place.Instructions, cli.File("gone")),
+    ])
+    == Error("no such file")
+
+  // The daemon of this record has no routing note.
+  assert run([#(place.RoutingNote, cli.Words("a"))])
+    == Error("this daemon's projects have no routing note")
+}
+
+pub fn the_membership_and_archive_verbs_name_the_project_test() {
+  let run = fn(name, verb) { cli.run(seen(name), no_file, "p-1", verb) }
+  assert run("projects.add_session", cli.AddSession("s-1"))
+    == Error("projects.add_session {\"project\":\"p-1\",\"session\":\"s-1\"}")
+  assert run("projects.remove_session", cli.RemoveSession("s-1"))
+    == Error(
+      "projects.remove_session {\"project\":\"p-1\",\"session\":\"s-1\"}",
+    )
+  assert run("projects.archive", cli.Archive)
+    == Error("projects.archive {\"project\":\"p-1\"}")
+  assert run("projects.conversation", cli.Conversation(Some(9)))
+    == Error("projects.conversation {\"project\":\"p-1\",\"before\":9}")
+
+  let assert Ok(words) = run("", cli.Archive) as "the archive is accepted"
+  assert string.contains(words, "loom project restore")
+}
+
+pub fn show_prints_the_texts_and_the_sessions_test() {
+  let assert Ok(words) = cli.run(seen(""), no_file, "p-1", cli.Show)
+    as "the project is shown"
+  assert words
+    == "project p-1\nFolder: /work\nName: loom\nDescription: none\n"
+    <> "Instructions:\n  one\n  two\nSessions: 1\n  s-1"
+}
+
+pub fn a_conversation_prints_who_said_what_test() {
+  let answer = fn(_, _) {
+    Ok(
+      json.Object([
+        #("next", json.Int(3)),
+        #(
+          "entries",
+          json.Array([
+            json.Object([
+              #("seq", json.Int(3)),
+              #("kind", json.String("post")),
+              #("trigger", json.String("r-3")),
+              #("text", json.String("fix it\u{1b}[2J")),
+              #("outcome", json.String("ticket")),
+              #("ticket", json.String("t-3")),
+            ]),
+            json.Object([
+              #("seq", json.Int(4)),
+              #("kind", json.String("answer")),
+              #("text", json.String("on it")),
+            ]),
+          ]),
+        ),
+      ]),
+    )
+  }
+  let assert Ok(words) = cli.run(answer, no_file, "p-1", cli.Conversation(None))
+    as "the page is printed"
+  assert string.contains(words, "conversation --before 3")
+  assert string.contains(words, "you:\n  fix it")
+  assert string.contains(words, "(work on t-3)")
+  assert string.ends_with(words, "router:\n  on it")
+  assert !string.contains(words, "\u{1b}")
+}

@@ -161,7 +161,7 @@ model.
 
 The whole of `tui.update` is
 `runtime.settle(step(runtime.message(event, model), runtime.receive(model)))`
-(`update` at `packages/tui/src/tui.gleam:3963`). Everything inside the
+(`update` at `packages/tui/src/tui.gleam:4035`). Everything inside the
 box below is pure; everything outside it is the host.
 
 ```mermaid
@@ -822,6 +822,8 @@ already have.
 | Memory overview | `Alt+m` (owner only) | The `memory_get` board, read-only (protocol-change/087): the `[memory] inject` mode and the size of each file a run reads, the newest typed notes, the approved rules and the pending proposal count; arrows and page keys scroll, `Esc` closes. The shared step reads it again once a minute while the overlay is open (`tick.watch_memory`) | `memory_overview` (in `session_view`), `memory_panel` |
 | Ask card | Automatically, as rows above the composer while the attached session has an open ask routed to the owner; `Alt+a` gives it the keyboard | The feed's count and the first two open asks read in full (`sessions.attention`, `attention.read`, protocol-change/120 and 128): who asked and since when, each question with the choices its kind offers, a recommended option marked, Other and fill text typed in place; `Ctrl+s` sends `attention.answer`, a refusal is worded on the card, and an observer sees the questions and no controls | `ask_board`, `ask_form`, `ask_panel`, `ask_control`, `ask_jobs` |
 | Project board | `/project`, `loom project board --watch` (owner only) | `projects.board` polled by `revision`, `projects.ticket`, `projects.answer`, `projects.close` and `projects.retry` (protocol-change/106): tickets that need a person grouped by stage word with title and age, one line for the rest, and a ticket page with its mandate in words, its question and an answer input, and the worker's session | `project_board` (in `session_view`), `project_screen`, `project_control`, `project_jobs` |
+| Project page | `i` on the board (owner only); opens by itself for an archived project | `projects.get` read once (protocol-change/138): the name, description, instructions and routing note, each edited in place and saved with `projects.update`, and the member sessions, which `Enter` opens, `+` adds, `x` takes out and `n` starts new. `A` archives after a question and `R` restores | `project_place` (in `session_view`), `project_details`, `project_editor`, `project_rows` |
+| Project conversation | `t` on the board (owner only) | `projects.conversation` polled while it is open, with older pages read from its top (protocol-change/139): posts with what became of them, the router's answers, and tickets that came to need a person or ended. The line at the bottom sends `projects.post` | `project_conversation` (in `session_view`), `project_talk` |
 
 The peer-link path starts in `tui/interaction`: `l` on a resident `/sessions`
 row passes that row to `tui/session_control` without attaching its session.
@@ -846,6 +848,15 @@ healthy project shows one line. The screen polls `projects.board` and compares
 `revision`, so an unchanged board is not repainted. An answer echoes the
 question's `seq`, and a stale one is refused by the daemon and said so in words
 with the draft kept. Opening the worker's session uses the picker's open path.
+
+The project's page and its conversation are two more pages of the same overlay. Each
+is a pure module, and `project_screen` holds both states, so a half-written message
+survives a look at the board. `project_control.wanted` decides from the open page
+what to read next, one request at a time. A message is sent under a request id that a
+failed send keeps for the same text, so that one whose reply was lost is not posted
+twice. A text that meets a `conflict` stays in the editor while the record is read
+again, and saving it a second time is the person's decision to replace the other
+change.
 
 `/access` (protocol-change/053, phase 3) is the owner's view of who can reach the
 daemon. It needs the daemon control connection and no attached session.

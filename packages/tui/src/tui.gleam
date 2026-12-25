@@ -67,6 +67,7 @@ import etui/buffer
 import etui/geometry
 import etui/widgets/textarea as text_area
 import gleam/bit_array
+import gleam/bool
 import gleam/dict
 import gleam/erlang/process.{type Subject}
 import gleam/int
@@ -155,6 +156,7 @@ import tui/note_panel
 import tui/pacing
 import tui/placement
 import tui/project_control
+import tui/project_place_cli
 import tui/project_settings_cli
 import tui/projection
 import tui/queue_editor
@@ -312,6 +314,13 @@ pub type ProjectCommand {
 
   /// Bring the working directory's archived project back.
   ProjectRestore
+
+  /// Read or change the project as a place to work: its texts, its sessions,
+  /// whether it is archived, and its conversation.
+  ProjectPlace(
+    /// What to do.
+    verb: project_place_cli.Verb,
+  )
 
   /// Show the project's settings, each with where its value came from.
   ProjectSettings
@@ -1055,6 +1064,7 @@ pub fn new_model_with_clock(
       creation_key: None,
       configuring: None,
       pending_agency: agency_limits.empty,
+      pending_project: None,
       opening_image: None,
       prompted_approvals: [],
       inspecting_approval: None,
@@ -2051,7 +2061,10 @@ fn parse_directory(arguments: List(String)) -> Launch {
 fn project_usage() -> String {
   "usage: loom project init [--check <cmd>] [--setup <cmd>] "
   <> "[--model-profile <name>] | restore "
-  <> "| settings "
+  <> "| show | edit [--name <text>] [--description <text>] "
+  <> "[--instructions <text> | --instructions-file <path>] "
+  <> "[--routing-note <text>] | add-session|remove-session <session> "
+  <> "| archive | conversation [--before <line>] | settings "
   <> "| set <key> <value>... [--publish-to <url>] | unset <key> "
   <> "| post <text> | board [--watch] "
   <> "| publish|retry|recheck|close|stop <ticket> | answer <ticket> <text> "
@@ -2065,7 +2078,12 @@ fn project_usage() -> String {
   <> "  --model-profile makes the project on a [profiles.<name>] table of the\n"
   <> "  daemon's configuration: its router and its workers start on it. A\n"
   <> "  project that exists keeps the profile it has. restore brings\n"
-  <> "  back the working directory's archived project. settings shows\n"
+  <> "  back the working directory's archived project. show prints\n"
+  <> "  its name, description, instructions and sessions, and edit writes them; an\n"
+  <> "  empty text clears one, except the name. add-session moves a session here\n"
+  <> "  from any other project, remove-session takes one out, and archive puts\n"
+  <> "  the project away. conversation prints what you posted and what the router\n"
+  <> "  answered. settings shows\n"
   <> "  each of check, setup, publish, max_workers and protected_paths with\n"
   <> "  where its value came from; set and unset change them for this project\n"
   <> "  only, with no restart, over the [project] table of loom.toml. Turning\n"
@@ -2145,7 +2163,17 @@ fn parse_project(arguments: List(String)) -> Launch {
         ProjectVerdict(rule, lane),
       )
     }
-    _unknown -> Invalid(project_usage())
+    _other -> parse_project_place(arguments)
+  }
+}
+
+/// The verbs that read and change the project itself, whose words
+/// `project_place_cli` reads.
+fn parse_project_place(arguments: List(String)) -> Launch {
+  case project_place_cli.parse(arguments) {
+    Ok(#(verb, flags)) -> project_launch(flags, ProjectPlace(verb))
+    Error(Some(reason)) -> Invalid(reason <> "\n" <> project_usage())
+    Error(None) -> Invalid(project_usage())
   }
 }
 
@@ -2426,6 +2454,15 @@ fn project_outcome(
       )
       project_reply_text(command, restored)
     }
+    ProjectPlace(verb) -> {
+      use id <- result.try(project_for(host, here, verb))
+      project_place_cli.run(
+        fn(name, fields) { project_request(host, name, fields) },
+        read_text_file,
+        id,
+        verb,
+      )
+    }
     ProjectSettings -> {
       use id <- result.try(project_here(host, here))
       project_settings_cli.show(
@@ -2675,7 +2712,8 @@ pub fn project_reply_text(
 
     // The settings verbs print the daemon's account of the settings in force,
     // which `project_settings_cli` builds, so the generic reply says nothing.
-    ProjectSettings | ProjectSet(..) | ProjectUnset(..) -> ""
+    // `project_place_cli` prints its own replies too.
+    ProjectSettings | ProjectSet(..) | ProjectUnset(..) | ProjectPlace(..) -> ""
     ProjectPost(_) -> "posted " <> project_text(reply, "trigger")
     ProjectBoard -> board_text(reply)
     ProjectTicket(ticket, _) -> "done " <> text_hygiene.single_line(ticket)
@@ -2765,17 +2803,49 @@ fn project_request(
   daemon_selection.projects(host, name, fields)
 }
 
-/// The project whose workspace is the working directory, from the list.
+/// The project whose workspace is the working directory, from the list. A
+/// directory whose project is archived is told so, because `init`, which is the
+/// answer for one that has none, would change nothing there.
 fn project_here(
   host: daemon_selection.Host,
   here: String,
 ) -> Result(String, String) {
-  project_listed(
-    host,
-    here,
-    [],
-    "no project for this directory; run `loom project init` here",
+  let missing = "no project for this directory; run `loom project init` here"
+  use reason <- result.try_recover(project_listed(host, here, [], missing))
+
+  // Any other failure is the daemon's, and a second request would meet it too.
+  use <- bool.guard(when: reason != missing, return: Error(reason))
+  use _archived <- result.try(
+    project_archived_here(host, here) |> result.replace_error(missing),
   )
+  Error("this directory's project is archived; run `loom project restore` here")
+}
+
+/// The project a verb is about. An archived one can still be shown, and every
+/// other verb needs one that is in use.
+fn project_for(
+  host: daemon_selection.Host,
+  here: String,
+  verb: project_place_cli.Verb,
+) -> Result(String, String) {
+  let active = project_here(host, here)
+
+  // The words for having no project at all are those of the first look.
+  case verb {
+    project_place_cli.Show ->
+      result.try_recover(active, fn(missing) {
+        project_archived_here(host, here) |> result.replace_error(missing)
+      })
+    _ -> active
+  }
+}
+
+/// A text file named on the command line, or why it can't be read.
+fn read_text_file(path: String) -> Result(String, String) {
+  simplifile.read(path)
+  |> result.map_error(fn(reason) {
+    "cannot read " <> path <> ": " <> simplifile.describe_error(reason)
+  })
 }
 
 /// The archived project whose workspace is the working directory.
