@@ -324,6 +324,9 @@ fn issue_decoder() -> decode.Decoder(Note) {
   well_formed(kind, id, number, login, created_at, text)
 }
 
+/// What separates a comment's heading from the comment.
+const heading_end = "\n\n"
+
 /// Reads one comment. `link` names the field that holds the address of the
 /// issue or pull request it belongs to, whose trailing number is its thread.
 fn comment_decoder(kind: Kind, link: String) -> decode.Decoder(Note) {
@@ -338,7 +341,8 @@ fn comment_decoder(kind: Kind, link: String) -> decode.Decoder(Note) {
   )
   let number = last_number(url)
 
-  // The heading says which kind of conversation the text came from.
+  // The heading says which kind of conversation the text came from. It has no
+  // blank line in it, so `sender_words` can tell where it ends.
   let heading = case kind {
     IssueComment -> "Comment on #"
     ReviewComment -> "Review comment on pull request #"
@@ -346,7 +350,11 @@ fn comment_decoder(kind: Kind, link: String) -> decode.Decoder(Note) {
   }
 
   let text =
-    heading <> int.to_string(number) <> ":\n\n" <> option.unwrap(body, "")
+    heading
+    <> int.to_string(number)
+    <> ":"
+    <> heading_end
+    <> option.unwrap(body, "")
   well_formed(kind, id, number, login, created_at, text)
 }
 
@@ -452,6 +460,44 @@ pub fn trigger_id(kind: Kind, id: Int) -> String {
     IssueComment -> "gh-c-" <> int.to_string(id)
     ReviewComment -> "gh-r-" <> int.to_string(id)
   }
+}
+
+/// What the sender wrote, out of a stored text: a comment without the heading
+/// this module puts before it, and any other text whole. A new issue's first
+/// line already holds its title, which is the sender's.
+///
+/// Whether there is a heading is read from the trigger's id, which `trigger_id`
+/// makes and no sender writes. The heading ends at the first blank line, and
+/// anything after that is the sender's, whatever it looks like.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_github.sender_words("gh-c-9", "Comment on #4:\n\nfix it")
+///   == "fix it"
+/// ```
+pub fn sender_words(trigger: String, text: String) -> String {
+  let headed =
+    string.starts_with(trigger, "gh-c-") || string.starts_with(trigger, "gh-r-")
+
+  // A headed text with no blank line is not one this module wrote.
+  case headed, string.split_once(text, heading_end) {
+    True, Ok(#(_heading, words)) -> words
+    True, Error(Nil) | False, _ -> text
+  }
+}
+
+/// `sender_words` of the text a reader finds for a trigger.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_github.words_of(text_of)(model.TriggerId("gh-c-9")) == "fix it"
+/// ```
+pub fn words_of(
+  text_of: fn(model.TriggerId) -> String,
+) -> fn(model.TriggerId) -> String {
+  fn(id: model.TriggerId) { sender_words(id.value, text_of(id)) }
 }
 
 /// The sender's class from the owner's literal lists. The comparison ignores

@@ -239,11 +239,11 @@ independent test oracle, including Unicode rejection and length boundaries.
   deleting a router or worker registration is refused by the foreign key.
 - `catalogue.ProjectDetails` and `catalogue.ProjectMember` are what the owner says
   about a project and the sessions they put in it (protocol-change/138, version 26,
-  `sql/catalogue_project_details.sql`). `project_details` answers a project with no
+  `sql/catalogue_project_details.sql`; version 27 adds `routing_note`). `project_details` answers a project with no
   row as named for the last component of its workspace at revision 0, and
   `set_project_details` refuses a revision that is not the stored one as `Conflict`
-  and a value outside `project_name_limit`, `project_description_limit` or
-  `project_instructions_limit` as `Invalid`. `add_project_member` moves a session out
+  and a value outside `project_name_limit`, `project_description_limit`,
+  `project_instructions_limit` or `project_routing_note_limit` as `Invalid`. `add_project_member` moves a session out
   of any other project, keeps the first `added_ms` on a repeat, and answers a router
   or a worker with `Conflict` and an unknown or archived project with `Missing`.
   `remove_project_member` is `Missing` unless the session is that project's member.

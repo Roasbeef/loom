@@ -77,6 +77,7 @@ A project is a catalogue row and a role over ordinary sessions, with no session 
 Beside its tickets a project has a name, a description, instructions and member sessions (protocol-change/138). They live in the catalogue and not in the ledger, for two reasons. A session's builder runs while the project's actor waits for it, so it can't ask the actor for the instructions, and the catalogue still answers for a project whose actor is down or archived.
 
 - **Details.** `catalogue_project_details` has a row only once something was said about the project. Without one, the project reads as the last component of its workspace path at revision 0. `projects.create` writes the name it is given, so such a project starts at revision 1. `projects.update` echoes the revision it read, and a stale one is `conflict` and writes nothing.
+- **Routing note.** `routing_note` says what belongs in the project (protocol-change/139). The router reads it in the `project` resource. The record's `decision_service` says whether a decision service is asked before the router, from `[project] router`.
 - **Members.** `catalogue_project_sessions` is keyed by session, so a session is in at most one project, and adding it to another moves it in one transaction. A router or a worker can't be a member. A member may work in any folder, and membership changes no tool, jail, approval, model or memory scope. A listed member carries `project` and never `standing`, because a client leaves a session with a standing out of the list a person picks from.
 - **Joining at creation.** `sessions.create` with a `project` checks that the project is active, reserves the session, adds the membership and only then opens it, so the first prompt has the instructions. An unknown or archived project is refused before anything is reserved.
 - **Instructions.** `project_start.instructions` reads them on every build of a member, a worker or the router, and [the prompt](prompt.md) carries them in an `origin=project` block. A prompt is pinned when a session first starts, so a change reaches only sessions started afterwards.
@@ -574,6 +575,7 @@ erDiagram
         TEXT name "1 to 256 bytes"
         TEXT description "at most 2048 bytes"
         TEXT instructions "at most 16384 bytes"
+        TEXT routing_note "at most 500 bytes"
         INTEGER revision "counts changes, from 1"
     }
     catalogue_project_sessions {

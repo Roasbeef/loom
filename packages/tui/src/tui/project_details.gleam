@@ -72,6 +72,17 @@ pub type Leaving {
   Warned
 }
 
+/// Which revision the save of an edited text names.
+pub type Base {
+  /// The one the text was read at. A read that lands while the editor is open
+  /// shows someone else's change, and the save has to meet it as a conflict.
+  ReadAt(revision: Int)
+
+  /// Whichever one the page shows. The daemon refused a save, the person was
+  /// told, and the next save replaces what is there.
+  Newest
+}
+
 /// What the person is doing on the page.
 pub type Mode {
   /// Moving through the list.
@@ -83,6 +94,8 @@ pub type Mode {
     field: Field,
     /// The text so far, with its cursor.
     input: textarea.TextAreaState,
+    /// The revision its save names.
+    base: Base,
     /// Whether Escape was pressed.
     leaving: Leaving,
   )
@@ -200,7 +213,7 @@ pub fn asked(state: State) -> State {
 }
 
 /// Files a read. The highlight stays inside the list, and a text being edited
-/// stays as it is: only the revision that its save will name has moved.
+/// stays as it is, with the revision its save names.
 ///
 /// ## Examples
 ///
@@ -232,8 +245,9 @@ pub fn failed(state: State) -> State {
   }
 }
 
-/// Files the record that the daemon answered a change with. The change is over,
-/// so the page goes back to its list.
+/// Files the record that the daemon answered archiving or restoring with. The
+/// change is over, so the page goes back to its list. A text that was opened
+/// while the change ran stays open.
 ///
 /// ## Examples
 ///
@@ -241,7 +255,53 @@ pub fn failed(state: State) -> State {
 /// // project_details.changed(state, place)
 /// ```
 pub fn changed(state: State, fresh: Place) -> State {
-  State(..state, place: Some(fresh), mode: Browsing) |> clamped
+  State(..state, place: Some(fresh), mode: over(state.mode)) |> clamped
+}
+
+/// Files the record that the daemon answered a save of `text` with. The editor
+/// closes if that is still the text it holds. What was typed since the save
+/// stays, over the revision the save made.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_details.saved(state, place, project_place.Name, "loom")
+/// ```
+pub fn saved(state: State, fresh: Place, field: Field, text: String) -> State {
+  // The page can show another text's editor by the time a save is answered.
+  let mode = case state.mode {
+    Editing(field: open, input:, base:, leaving:) ->
+      // Only an editor that holds exactly what was saved has nothing left to do.
+      case open == field && textarea.value(input) == text {
+        True -> Browsing
+        False ->
+          Editing(field: open, input:, leaving:, base: followed(base, fresh))
+      }
+
+    Browsing | Choosing(..) | Archiving -> Browsing
+  }
+
+  State(..state, place: Some(fresh), mode:) |> clamped
+}
+
+/// The base of an open text after this page's own save. The save was accepted
+/// over the revision before `fresh`, so a text read at that one has met every
+/// change but the save itself. An older base still has a conflict to meet.
+fn followed(base: Base, fresh: Place) -> Base {
+  case base {
+    ReadAt(revision:) if revision == fresh.revision - 1 -> ReadAt(fresh.revision)
+    ReadAt(..) -> base
+    Newest -> ReadAt(fresh.revision)
+  }
+}
+
+/// The mode after a change was accepted. A choice or a question has its answer,
+/// and a text being edited is the person's and stays.
+fn over(mode: Mode) -> Mode {
+  case mode {
+    Editing(..) -> mode
+    Browsing | Choosing(..) | Archiving -> Browsing
+  }
 }
 
 /// Files a session that was put in the project. The reply names only the two ids,
@@ -288,11 +348,11 @@ fn with_members(
       )
     })
 
-  State(..state, place:, mode: Browsing, read: Due) |> clamped
+  State(..state, place:, mode: over(state.mode), read: Due) |> clamped
 }
 
 /// Files a refusal. A text stays in the editor. After a conflict the record is
-/// read again, for the revision the next save needs.
+/// read again, and the next save names the revision that read brings.
 ///
 /// ## Examples
 ///
@@ -300,10 +360,13 @@ fn with_members(
 /// // project_details.refused(state, "conflict")
 /// ```
 pub fn refused(state: State, code: String) -> State {
-  // The question whether to archive has its answer. A text or a choice is kept.
-  let mode = case state.mode {
-    Archiving -> Browsing
-    Browsing | Editing(..) | Choosing(..) -> state.mode
+  // The question whether to archive has its answer. A text or a choice is kept,
+  // and the person is told that the next save replaces someone else's text.
+  let mode = case state.mode, code {
+    Archiving, _ -> Browsing
+    Editing(field:, input:, leaving:, ..), "conflict" ->
+      Editing(field:, input:, leaving:, base: Newest)
+    Browsing, _ | Editing(..), _ | Choosing(..), _ -> state.mode
   }
 
   // What was shown is out of date, so it is read again.
@@ -370,8 +433,8 @@ pub fn update(key: keys.Key, state: State) -> Action {
         _ -> Continue(state)
       }
     Some(shown), Browsing -> browsing(key, state, shown)
-    Some(shown), Editing(field:, input:, leaving:) ->
-      editing(key, state, shown, field, input, leaving)
+    Some(shown), Editing(field:, input:, base:, leaving:) ->
+      editing(key, state, shown, field, input, base, leaving)
     Some(shown), Choosing(selected:) -> choosing(key, state, shown, selected)
     Some(_), Archiving -> archiving(key, state)
   }
@@ -389,14 +452,14 @@ pub fn update(key: keys.Key, state: State) -> Action {
 pub fn update_pasted(pasted: String, state: State) -> Action {
   // The list and the question have no text for a paste to go into.
   case state.mode {
-    Editing(field:, input:, ..) -> {
+    Editing(field:, input:, base:, ..) -> {
       // A name is one line, and every other text keeps the lines of the paste.
       let words = case field {
         place.Name -> text_hygiene.single_line(pasted)
         place.Description | place.Instructions | place.RoutingNote -> pasted
       }
 
-      written(state, field, project_editor.pasted(input, words))
+      written(state, field, base, project_editor.pasted(input, words))
     }
     Browsing | Choosing(..) | Archiving -> Continue(state)
   }
@@ -440,6 +503,7 @@ fn activated(state: State, shown: Place) -> Action {
       written(
         state,
         field,
+        ReadAt(shown.revision),
         textarea.state_from_string(place.text_of(shown, field)),
       )
     Ok(Session(member)) -> OpenSession(member.session)
@@ -464,14 +528,15 @@ fn editing(
   shown: Place,
   field: Field,
   input: textarea.TextAreaState,
+  base: Base,
   leaving: Leaving,
 ) -> Action {
   case key, field {
     keys.Ctrl("s"), _ | keys.Enter, place.Name ->
-      saving(state, shown, field, textarea.value(input))
-    keys.Enter, _ -> written(state, field, project_editor.broken(input))
-    keys.Escape, _ -> escaping(state, shown, field, input, leaving)
-    _, _ -> written(state, field, project_editor.typed(key, input))
+      saving(state, shown, field, base, textarea.value(input))
+    keys.Enter, _ -> written(state, field, base, project_editor.broken(input))
+    keys.Escape, _ -> escaping(state, shown, field, input, base, leaving)
+    _, _ -> written(state, field, base, project_editor.typed(key, input))
   }
 }
 
@@ -479,21 +544,36 @@ fn editing(
 fn written(
   state: State,
   field: Field,
+  base: Base,
   input: textarea.TextAreaState,
 ) -> Action {
-  Continue(State(..state, mode: Editing(field:, input:, leaving: Staying)))
+  Continue(
+    State(..state, mode: Editing(field:, input:, base:, leaving: Staying)),
+  )
 }
 
 /// Sends a text the daemon would take. An unchanged one closes the editor and
 /// writes nothing.
-fn saving(state: State, shown: Place, field: Field, text: String) -> Action {
+fn saving(
+  state: State,
+  shown: Place,
+  field: Field,
+  base: Base,
+  text: String,
+) -> Action {
   let same = text == place.text_of(shown, field)
+
+  // Only a person who was told of a conflict writes over what the page shows.
+  let revision = case base {
+    ReadAt(revision:) -> revision
+    Newest -> shown.revision
+  }
 
   // A text the daemon would refuse is not sent, and neither is one it has.
   case place.acceptable(field, text), same {
     Error(words), _ -> Say(state, words)
     Ok(Nil), True -> Continue(State(..state, mode: Browsing))
-    Ok(Nil), False -> Save(state, field, text, shown.revision)
+    Ok(Nil), False -> Save(state, field, text, revision)
   }
 }
 
@@ -503,6 +583,7 @@ fn escaping(
   shown: Place,
   field: Field,
   input: textarea.TextAreaState,
+  base: Base,
   leaving: Leaving,
 ) -> Action {
   let same = textarea.value(input) == place.text_of(shown, field)
@@ -512,7 +593,7 @@ fn escaping(
     True, _ | False, Warned -> Continue(State(..state, mode: Browsing))
     False, Staying ->
       Say(
-        State(..state, mode: Editing(field:, input:, leaving: Warned)),
+        State(..state, mode: Editing(field:, input:, base:, leaving: Warned)),
         "Not saved. Esc again drops your changes, and Ctrl+S saves them.",
       )
   }
@@ -768,7 +849,7 @@ fn title_of(state: State, session: String) -> String {
     list.find(state.known, fn(each) { each.session == session })
     |> option.from_result
     |> option.map(fn(found) { found.title })
-    |> option.unwrap(session)
+    |> option.lazy_unwrap(fn() { text_hygiene.single_line(session) })
 
   attached_words(state, session, title)
 }

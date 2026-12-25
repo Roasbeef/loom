@@ -247,6 +247,7 @@ pub type Command {
     name: Option(String),
     description: Option(String),
     instructions: Option(String),
+    routing_note: Option(String),
   )
 
   /// Stops a project's actor and router and marks it archived. Owner-only.
@@ -943,12 +944,24 @@ fn decode_fields(
         "description",
         catalogue.project_description_limit,
       ))
-      use instructions <- result.map(optional_prose_field(
+      use instructions <- result.try(optional_prose_field(
         fields,
         "instructions",
         catalogue.project_instructions_limit,
       ))
-      UpdateProject(project, revision, name, description, instructions)
+      use routing_note <- result.map(optional_prose_field(
+        fields,
+        "routing_note",
+        catalogue.project_routing_note_limit,
+      ))
+      UpdateProject(
+        project:,
+        revision:,
+        name:,
+        description:,
+        instructions:,
+        routing_note:,
+      )
     }
     "projects.add_session" -> {
       use project <- result.try(text_field(fields, "project", 64))

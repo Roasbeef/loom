@@ -50,3 +50,21 @@ pub fn a_long_line_wraps_and_the_cursors_row_is_marked_test() {
     as "the editor draws rows"
   assert last.mark == project_rows.Marked
 }
+
+// The picture has to show the spaces, or the cursor stands left of where typing
+// goes.
+pub fn spaces_are_drawn_where_they_were_typed_test() {
+  let input = textarea.state_from_string("- one\n    - two  x")
+  assert drawn(input, 40) == ["- one", "    - two  x▏"]
+  assert drawn(textarea.state_from_string("a  "), 40) == ["a  ▏"]
+}
+
+pub fn a_word_longer_than_the_page_is_cut_and_not_lost_test() {
+  let rows = drawn(textarea.state_from_string("ab cdefghijkl"), 5)
+  assert rows == ["ab ", "cdefg", "hijkl", "▏"]
+}
+
+pub fn a_space_at_the_edge_does_not_start_the_next_row_test() {
+  let rows = drawn(textarea.state_from_string("abcde fgh"), 5)
+  assert rows == ["abcde", "fgh▏"]
+}

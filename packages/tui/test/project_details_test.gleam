@@ -217,3 +217,52 @@ pub fn the_highlight_stays_inside_a_list_that_got_shorter_test() {
   let rows = details.rows(details.observed(state, fewer, [], ""), 80, 0)
   assert list.any(rows, fn(row) { row.mark == project_rows.Marked })
 }
+
+// The restore of an archived project can take seconds, and the page is not locked
+// while it runs.
+pub fn a_text_opened_while_a_change_runs_stays_open_test() {
+  let edited = press(page(), [keys.Enter, keys.Char("s")])
+  assert details.changed(edited, project()).mode == edited.mode
+  assert details.removed(edited, "s-in").mode == edited.mode
+  assert details.added(edited, "s-free").mode == edited.mode
+}
+
+pub fn a_save_closes_the_editor_unless_more_was_typed_test() {
+  let edited = press(page(), [keys.Enter, keys.Char("s")])
+  let fresh = place.Place(..project(), name: "looms", revision: 5)
+  assert details.saved(edited, fresh, place.Name, "looms").mode
+    == details.Browsing
+
+  // What was typed since goes over the save that was just made.
+  let more = press(edited, [keys.Char("!")])
+  let assert details.Save(_, place.Name, "looms!", 5) =
+    details.update(keys.Enter, details.saved(more, fresh, place.Name, "looms"))
+    as "the text typed since the save is still there"
+
+  // The save of one text says nothing about another one's editor.
+  let other = press(page(), [keys.Down, keys.Enter, keys.Char("d")])
+  let assert details.Save(_, place.Description, "d", 5) =
+    details.update(
+      keys.Ctrl("s"),
+      details.saved(other, fresh, place.Name, "looms"),
+    )
+    as "the other text is still open"
+}
+
+// Without a refusal nobody told the person about the other change, so the save
+// has to name the revision its text was read at and be refused.
+pub fn a_read_that_lands_under_the_editor_does_not_move_its_revision_test() {
+  let edited = press(page(), [keys.Enter, keys.Char("s")])
+  let theirs = place.Place(..project(), name: "theirs", revision: 5)
+  let read = details.observed(edited, theirs, [], "s-here")
+  let assert details.Save(_, place.Name, "looms", 4) =
+    details.update(keys.Enter, read)
+    as "the save meets the other change as a conflict"
+
+  // Neither does a save of ours that was itself made over a newer revision.
+  let later = place.Place(..theirs, revision: 6)
+  let saved = details.saved(read, later, place.Description, "d")
+  let assert details.Save(_, place.Name, "looms", 4) =
+    details.update(keys.Enter, saved)
+    as "the older text still has a conflict to meet"
+}

@@ -731,6 +731,24 @@ soak-daemon-sim: ## Wall-clock-budgeted daemon simulation (SOAK_DAEMON_BUDGET_SE
 		bash scripts/test.sh conformance \
 		--match conformance@simulation_daemon_soak_test:
 
+# The project simulation drives a Jev pass in the real project actor. A seed
+# takes a few hundredths of a second, so the soak is a seed count.
+SOAK_PROJECT_SEEDS ?= 5000
+SOAK_PROJECT_FROM  ?= 1
+
+.PHONY: soak-project-sim
+soak-project-sim: ## Long project simulation run (SOAK_PROJECT_SEEDS=n SOAK_PROJECT_FROM=n)
+	@LOOM_PROJECT_SOAK_SEEDS=$(SOAK_PROJECT_SEEDS) \
+		LOOM_PROJECT_SOAK_FROM=$(SOAK_PROJECT_FROM) \
+		LOOM_TEST_TIMEOUT_SECONDS="$${LOOM_TEST_TIMEOUT_SECONDS:-$$(( $(SOAK_PROJECT_SEEDS) + 600 ))}" \
+		bash scripts/test.sh conformance \
+		--match conformance@simulation_project_test:soak_test
+
+.PHONY: replay-project-sim
+replay-project-sim: ## Replay one project simulation seed (SIM_SEED=n)
+	@$(MAKE) --no-print-directory soak-project-sim \
+		SOAK_PROJECT_SEEDS=1 SOAK_PROJECT_FROM=$(SIM_SEED)
+
 # ---------------------------------------------------------------- utilities
 
 .PHONY: deps

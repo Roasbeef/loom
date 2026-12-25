@@ -828,6 +828,15 @@ pub fn the_routers_decisions_and_state_decode_and_word_test() {
       #("reason", json.Null),
       #("agent", json.Null),
     ])
+  let local_row =
+    json.Object([
+      #("trigger", json.String("tr-4")),
+      #("decision", json.String("ignored")),
+      #("decider", json.String("jev")),
+      #("service", json.String("local")),
+      #("model", json.String("owner/kev")),
+      #("probability", json.Int(8100)),
+    ])
   let odd_row =
     json.Object([
       #("trigger", json.String("tr-3")),
@@ -844,6 +853,7 @@ pub fn the_routers_decisions_and_state_decode_and_word_test() {
           json.Array([
             model_row,
             jev_row,
+            local_row,
             odd_row,
             json.Object([#("decision", json.String("accepted"))]),
           ]),
@@ -864,6 +874,7 @@ pub fn the_routers_decisions_and_state_decode_and_word_test() {
     == [
       "Opened a ticket, decided by the router, which Jev left: abstained",
       "Attached to a ticket, decided by Jev (jev-3, 94%)",
+      "Ignored, decided by the local decision service (owner/kev, 81%)",
       "from-the-future, decided by the router",
     ]
   assert decoded.router == Some(board.Router("busy", 2, 1))
@@ -871,7 +882,7 @@ pub fn the_routers_decisions_and_state_decode_and_word_test() {
   // The ticket a decision named is kept when it is an address this client will
   // use, and left out when it is not, or when the daemon sent none.
   assert list.map(decoded.decisions, fn(each) { each.ticket })
-    == [Some("t-9"), None, None]
+    == [Some("t-9"), None, None, None]
 
   let assert Ok(older) = board.decode_board(body([]))
   assert older.decisions == []

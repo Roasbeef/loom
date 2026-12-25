@@ -311,6 +311,9 @@ pub type Decision {
     reason: Option(String),
     /// Why Jev left the trigger to the router, for a router decision after Jev.
     fallback: Option(String),
+    /// Which service answered, for a Jev decision: `hosted`, or `local` for one
+    /// on the daemon's machine. A daemon that predates the field sends none.
+    service: Option(String),
   )
 }
 
@@ -1585,6 +1588,7 @@ fn decision_row(value: JsonValue) -> Result(Decision, Nil) {
     probability: int_in(fields, "probability"),
     reason: option.map(text_in(fields, "reason"), text_hygiene.single_line),
     fallback: option.map(text_in(fields, "fallback"), text_hygiene.single_line),
+    service: option.map(text_in(fields, "service"), text_hygiene.single_line),
   )
 }
 
@@ -1692,7 +1696,7 @@ pub fn jev_words(seen: JevUse) -> String {
 /// ## Examples
 ///
 /// ```gleam
-/// let each = project_board.Decision("tr-1", None, "accepted", None, "model", None, None, None, None)
+/// let each = project_board.Decision("tr-1", None, "accepted", None, "model", None, None, None, None, None)
 /// assert project_board.decision_words(each) == "Opened a ticket, decided by the router"
 /// ```
 pub fn decision_words(each: Decision) -> String {
@@ -1714,11 +1718,18 @@ pub fn decision_words(each: Decision) -> String {
 /// Who decided, and for a Jev decision on what model and with what share, and for
 /// a router decision after Jev why Jev left it.
 fn decider_words(each: Decision) -> String {
+  // A local service answers Jev's questions and is not Jev.
+  let who = case each.service {
+    Some("local") -> "the local decision service"
+    _ -> "Jev"
+  }
+
+  // The model and the share are shown when the daemon sent them.
   case each.decider, each.model, each.probability, each.fallback {
     "jev", Some(model), Some(points), _ ->
-      "decided by Jev (" <> model <> ", " <> percent(points) <> ")"
-    "jev", Some(model), None, _ -> "decided by Jev (" <> model <> ")"
-    "jev", None, _, _ -> "decided by Jev"
+      "decided by " <> who <> " (" <> model <> ", " <> percent(points) <> ")"
+    "jev", Some(model), None, _ -> "decided by " <> who <> " (" <> model <> ")"
+    "jev", None, _, _ -> "decided by " <> who
     "model", _, _, Some(why) -> "decided by the router, which Jev left: " <> why
     "model", _, _, None -> "decided by the router"
     other, _, _, _ -> "decided by " <> other

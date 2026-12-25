@@ -9,16 +9,28 @@
 //// sends the request and hands the response back, which lets every rule here
 //// run under a property test with no process.
 ////
-//// ## Why six questions and no catch-all option
+//// ## Why eight questions and no catch-all option
 ////
 //// Jev's Choice always returns its closest option, so an `other`, `unclear`,
 //// `new` or `default` option competes for probability with the real ones.
 //// The documented remedy is a companion Noul in the same request. A message
-//// is therefore judged by three Nouls (does it ask for work, is it clear
-//// alone, does it continue a listed ticket) and by Choices that are read only
-//// when the matching Noul allows it: which ticket, which decline reason,
-//// which agent. Each action then has its own bar, and a middle band falls
-//// back to the model router.
+//// is therefore judged by Nouls (does it ask for work, is it clear alone, does
+//// it continue a listed ticket, does an owner's post want an answer, does the
+//// work belong in the project) and by Choices that are read only when the
+//// matching Noul allows it: which ticket, which decline reason, which agent.
+//// Each action then has its own bar, and a middle band falls back to the model
+//// router. No message is asked all of them.
+////
+//// ## Whose text a request carries
+////
+//// A request leaves the machine when the service is a hosted one, and its
+//// answers decide what a worker reads. An inferred ticket was opened by someone
+//// who may be a stranger, so its text goes only into a request about a message
+//// of the same sender's. What is sent is the first line of that sender's own
+//// opening message and never the ticket's title, because the model router may
+//// have written the title and it reads everybody's messages. When an inferred
+//// ticket is open that the request did not show, a message that it may concern
+//// is left to the router (`UnseenTickets`).
 ////
 //// ## What authority this module has
 ////
@@ -65,7 +77,8 @@ import jevelin/content.{type Content}
 import jevelin/probability
 import jevelin/question
 import project/model.{
-  type Inputs, type Strength, type TicketId, type TriggerId, Explicit, Inferred,
+  type Inputs, type Strength, type TicketId, type Trigger, type TriggerId,
+  Explicit, Inferred,
 }
 import project/stage
 import project/state.{type State}
@@ -77,6 +90,9 @@ pub const max_listed = 40
 
 /// The most code points of a message that a request carries.
 pub const max_message_codepoints = 4096
+
+/// The most code points of a ticket's opening message that a request carries.
+pub const max_opening_codepoints = 300
 
 /// The most characters of a model name that a response may report.
 pub const max_model_characters = 64
@@ -91,10 +107,26 @@ pub type Listed {
     /// Whether the ticket is still open. An open ticket takes an attach and an
     /// ended one a resume.
     standing: Standing,
-    /// The ticket's title, present only when its mandate is explicit. A title
-    /// derived from an inferred trigger is a stranger's text, and a request
-    /// about one stranger never carries another's.
+    /// What the ticket is called: its title when its mandate is explicit, and
+    /// for an inferred ticket the first line of the message that opened it, and
+    /// then only when the same sender wrote the message being judged.
     title: Option(String),
+    /// The start of the message that opened it, for an explicit ticket.
+    opening: Option(String),
+  )
+}
+
+/// What the host knows that the engine's state does not hold.
+pub type Known {
+  Known(
+    /// What each catalogue agent is for, in the operator's words and in the
+    /// order the labels number them.
+    agents: List(String),
+    /// What the owner says belongs in the project, or empty.
+    note: String,
+    /// What the sender of a trigger wrote, without a heading its source added,
+    /// or empty when the ledger no longer holds it.
+    text_of: fn(TriggerId) -> String,
   )
 }
 
@@ -108,18 +140,38 @@ pub type Standing {
 }
 
 /// What a request asked, and so what its answers can mean. It is built only by
-/// `shape`, from the engine's state and a strength, so a trigger of one
-/// strength never carries the list built for the other.
+/// `shape`, from the engine's state, the trigger and its strength, so a trigger
+/// never carries the list built for another strength or another sender.
 pub opaque type Shape {
   Shape(
     /// The trigger's strength, fixed by the gate when it arrived.
     strength: Strength,
+    /// Whether the owner posted the message, which may then be a question.
+    owners: Bool,
     /// The tickets offered, newest opened first.
     tickets: List(Listed),
-    /// What each catalogue agent is for, in the operator's words and in the
-    /// order the labels number them.
+    /// Whose open ticket an inferred message could belong to without the
+    /// request showing it.
+    unseen: Unseen,
+    /// What belongs in the project, when the owner wrote it and the message is
+    /// one that is judged by it.
+    note: Option(String),
+    /// What each catalogue agent is for, as `Known` gives them.
     agents: List(String),
   )
+}
+
+/// The open inferred tickets that a request about an inferred message did not
+/// show, by whose they are.
+type Unseen {
+  NoneUnseen
+
+  /// Only other senders' tickets, whose text the request may not hold.
+  OthersUnseen
+
+  /// One of the sender's own, opened since the request was built or past
+  /// `max_listed`. The message may well follow it.
+  OwnUnseen
 }
 
 /// Where a message came from, in the gate's own vocabulary. It is rendered to a
@@ -184,6 +236,10 @@ pub type Answers {
     decline_reason: Option(Ranked(DeclineReason)),
     /// Which catalogue agent fits new work, by its index in the catalogue.
     agent: Option(Ranked(Int)),
+    /// Whether an owner's post asks for information and for no work.
+    wants_answer: Option(Int),
+    /// Whether the work belongs in the project by the owner's note.
+    within_note: Option(Int),
   )
 }
 
@@ -203,6 +259,13 @@ pub type Why {
 
   /// The answers fall between the bars, or contradict one another.
   LowProbability
+
+  /// The owner may be asking a question, which the router answers.
+  WantsAnswer
+
+  /// An inferred ticket is open that the request did not show, and the message
+  /// may concern it. The router can read it.
+  UnseenTickets
 
   /// The service did not answer in time or at all.
   Unavailable
@@ -302,34 +365,78 @@ const asks_at_least = 7000
 /// work.
 const continues_at_most = 3000
 
+/// An owner's post that wants an answer with at least this probability goes to
+/// the router. The bar is low because a question taken for work costs a worker,
+/// and work taken for a question costs one turn of the router.
+const wants_at_least = 3000
+
+/// Work that belongs in the project with at most this probability is declined
+/// as off topic.
+const within_at_most = 3000
+
+/// Work that is acted on needs to belong in the project with at least this
+/// probability, when the owner wrote a note.
+const within_at_least = 7000
+
 /// The agent Choice's confidence needed to use its selection.
 const agent_confidence_least = 5000
 
 /// The version of the request's wording and of the bars above. It is part of
 /// the pin, so changing a question, a bar or the listing rule raises it.
-pub const request_shape_version = 1
+pub const request_shape_version = 2
 
 // --- the shape ---------------------------------------------------------------
 
-/// What a request about a trigger of `strength` asks, given the engine's state
-/// and the agent catalogue.
+/// What a request about a trigger admitted at `strength` asks, given the
+/// engine's state and what the host knows.
 ///
 /// The tickets are those whose mandate stands (no person's stop), newest
 /// opened first, at most `max_listed`. For an inferred trigger a ticket with an
 /// explicit mandate is left out, which is the test `intake.takes` applies, so
-/// Jev cannot pick a ticket the engine would refuse.
+/// Jev cannot pick a ticket the engine would refuse. A ticket that another
+/// sender's inferred message opened is left out too.
+///
+/// The note is carried only for an inferred trigger, the only kind judged by it,
+/// and a note of blanks says nothing and is not carried.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert jev.tickets(jev.shape(state.start(config), Inferred, [])) == []
+/// // jev.tickets(jev.shape(state.start(config), trigger, Inferred, known)) == []
 /// ```
 pub fn shape(
   current: State,
+  trigger: Trigger,
   strength: Strength,
-  agents: List(String),
+  known: Known,
 ) -> Shape {
-  Shape(strength:, tickets: listing(current, strength), agents:)
+  let tickets = listing(current, trigger, strength, known.text_of)
+  Shape(
+    strength:,
+    owners: model.from_owner(trigger),
+    tickets:,
+    unseen: unseen_by(current, trigger, strength, tickets),
+    note: case strength, string.trim(known.note) {
+      Explicit, _ | Inferred, "" -> None
+      Inferred, note -> Some(note)
+    },
+    agents: known.agents,
+  )
+}
+
+/// The shape as its answers must be judged, when `current` is the state they are
+/// about to change. Tickets open while a request is out, and the candidates of
+/// one pass are decided one after another, so a ticket the request did not show
+/// may be open by now. What the request showed does not change.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev.decide(jev.judged_in(shape, host.engine, trigger), bars, answers)
+/// ```
+pub fn judged_in(shape: Shape, current: State, trigger: Trigger) -> Shape {
+  let unseen = unseen_by(current, trigger, shape.strength, shape.tickets)
+  Shape(..shape, unseen:)
 }
 
 /// The tickets a shape offers.
@@ -337,7 +444,7 @@ pub fn shape(
 /// ## Examples
 ///
 /// ```gleam
-/// assert jev.tickets(jev.shape(state.start(config), Explicit, [])) == []
+/// // jev.tickets(jev.shape(state.start(config), trigger, Explicit, known)) == []
 /// ```
 pub fn tickets(shape: Shape) -> List(Listed) {
   shape.tickets
@@ -348,8 +455,7 @@ pub fn tickets(shape: Shape) -> List(Listed) {
 /// ## Examples
 ///
 /// ```gleam
-/// assert jev.strength(jev.shape(state.start(config), Explicit, []))
-///   == Explicit
+/// // jev.strength(jev.shape(state, trigger, Explicit, known)) == Explicit
 /// ```
 pub fn strength(shape: Shape) -> Strength {
   shape.strength
@@ -360,7 +466,7 @@ pub fn strength(shape: Shape) -> Strength {
 /// ## Examples
 ///
 /// ```gleam
-/// assert jev.agents(jev.shape(state.start(config), Explicit, ["a"])) == ["a"]
+/// // jev.agents(jev.shape(state, trigger, Explicit, known)) == known.agents
 /// ```
 pub fn agents(shape: Shape) -> List(String) {
   shape.agents
@@ -379,29 +485,103 @@ pub fn rotate(shape: Shape, by: Int) -> Shape {
   Shape(..shape, tickets: rotated(shape.tickets, by))
 }
 
-/// The tickets a request about a trigger of `strength` may list.
-fn listing(current: State, strength: Strength) -> List(Listed) {
+/// The tickets a request about a trigger may list.
+fn listing(
+  current: State,
+  trigger: Trigger,
+  strength: Strength,
+  text_of: fn(TriggerId) -> String,
+) -> List(Listed) {
   // The state keeps its tickets newest opened first.
   current.order
   |> list.filter_map(fn(id) { dict.get(current.tickets, id) })
-  |> list.filter(fn(ticket) { offerable(ticket, strength) })
+  |> list.filter(offerable(_, trigger, strength))
   |> list.take(max_listed)
-  |> list.map(listed)
+  |> list.map(listed(_, trigger, text_of))
 }
 
-/// Whether a ticket may be offered for a trigger of this strength.
-fn offerable(ticket: state.Ticket, strength: Strength) -> Bool {
+/// Whether a ticket may be offered for a trigger admitted at this strength. The
+/// ticket this trigger opened never is: a verdict asks about recorded triggers
+/// again, and a message always seems to continue its own ticket.
+fn offerable(
+  ticket: state.Ticket,
+  trigger: Trigger,
+  strength: Strength,
+) -> Bool {
   case ticket.authority, strength, ticket.mandate.strength {
+    _, _, _ if ticket.origin == trigger.id -> False
     state.Withdrawn(_), _, _ -> False
     state.Granted, Inferred, Explicit -> False
-    state.Granted, Inferred, Inferred -> True
+    state.Granted, Inferred, Inferred -> same_sender(ticket, trigger)
     state.Granted, Explicit, Explicit -> True
     state.Granted, Explicit, Inferred -> True
   }
 }
 
-/// A ticket as the request describes it.
-fn listed(ticket: state.Ticket) -> Listed {
+/// Whether the ticket was opened by a message of this trigger's sender. A name
+/// means something only within its source, so both must match.
+fn same_sender(ticket: state.Ticket, trigger: Trigger) -> Bool {
+  ticket.mandate.source == trigger.source
+  && ticket.mandate.actor == trigger.actor
+}
+
+/// Which open inferred tickets an inferred message may be about although its
+/// request did not show them: another sender's, one opened since, or one past
+/// `max_listed`. The ticket the message itself opened is not one, for a verdict
+/// that asks about it again.
+fn unseen_by(
+  current: State,
+  trigger: Trigger,
+  strength: Strength,
+  shown: List(Listed),
+) -> Unseen {
+  let hidden =
+    list.filter(dict.values(current.tickets), fn(ticket) {
+      ticket.authority == state.Granted
+      && ticket.outcome == None
+      && ticket.mandate.strength == Inferred
+      && ticket.origin != trigger.id
+      && !list.any(shown, fn(entry) { entry.ticket == ticket.id })
+    })
+
+  // An explicit message is work whatever else is open.
+  case strength, hidden {
+    Explicit, _ | Inferred, [] -> NoneUnseen
+    Inferred, [_, ..] ->
+      case list.any(hidden, same_sender(_, trigger)) {
+        True -> OwnUnseen
+        False -> OthersUnseen
+      }
+  }
+}
+
+/// A ticket as a request about `trigger` describes it. The text of an inferred
+/// ticket is its sender's, and nobody else's request carries it.
+fn listed(
+  ticket: state.Ticket,
+  trigger: Trigger,
+  text_of: fn(TriggerId) -> String,
+) -> Listed {
+  let opening = string.trim(text_of(ticket.origin))
+
+  // The title of an inferred ticket may be the model router's words, so its
+  // sender's own first line stands in for it.
+  let #(title, opening) = case
+    ticket.mandate.strength,
+    same_sender(ticket, trigger)
+  {
+    Explicit, _ -> #(
+      Some(model.title_text(ticket.title)),
+      said(cap(opening, max_opening_codepoints)),
+    )
+    Inferred, True -> #(
+      said(first_line(opening))
+        |> option.map(fn(line) { model.title_text(model.title(line)) }),
+      None,
+    )
+    Inferred, False -> #(None, None)
+  }
+
   Listed(
     ticket: ticket.id,
     stage: stage.to_string(state.stage_of(ticket)),
@@ -409,11 +589,32 @@ fn listed(ticket: state.Ticket) -> Listed {
       None -> OpenTicket
       Some(_) -> EndedTicket
     },
-    title: case ticket.mandate.strength {
-      Explicit -> Some(model.title_text(ticket.title))
-      Inferred -> None
-    },
+    title:,
+    opening:,
   )
+}
+
+/// A text, or nothing when it is empty.
+fn said(text: String) -> Option(String) {
+  case text {
+    "" -> None
+    _ -> Some(text)
+  }
+}
+
+/// The first line of a message that says something, or empty. A ticket that Jev
+/// opens is titled with it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert jev.first_line("\n fix it \nplease") == "fix it"
+/// ```
+pub fn first_line(text: String) -> String {
+  string.split(text, "\n")
+  |> list.map(string.trim)
+  |> list.find(fn(line) { line != "" })
+  |> result.unwrap("")
 }
 
 /// Rotate a list so that it starts `by` places later, wrapping around.
@@ -487,15 +688,19 @@ type Answer {
   Which(Ranked(TicketId))
   Reason(Ranked(DeclineReason))
   Agent(Ranked(Int))
+  Wants(Int)
+  Within(Int)
 }
 
 /// Build the one request for a message.
 ///
 /// Which questions are asked follows the shape: an inferred trigger is asked
 /// whether it asks for work and why not, and an explicit one is not, so there
-/// is nothing to decline with. The which-ticket question needs two or more
-/// tickets, since one gives no information, and the agent question needs two
-/// or more agents for the same reason.
+/// is nothing to decline with. A post of the owner's is asked whether it wants
+/// an answer. Whether work belongs in the project, and whether a message is off
+/// topic, are asked only when there is a note to judge by. The which-ticket
+/// question needs two or more tickets, since one gives no information, and the
+/// agent question needs two or more agents for the same reason.
 ///
 /// ## Examples
 ///
@@ -525,6 +730,8 @@ fn fold_answers(answers: List(Answer)) -> Answers {
       which_ticket: None,
       decline_reason: None,
       agent: None,
+      wants_answer: None,
+      within_note: None,
     )
   list.fold(answers, empty, fn(sofar, answer) {
     case answer {
@@ -534,6 +741,8 @@ fn fold_answers(answers: List(Answer)) -> Answers {
       Which(value) -> Answers(..sofar, which_ticket: Some(value))
       Reason(value) -> Answers(..sofar, decline_reason: Some(value))
       Agent(value) -> Answers(..sofar, agent: Some(value))
+      Wants(value) -> Answers(..sofar, wants_answer: Some(value))
+      Within(value) -> Answers(..sofar, within_note: Some(value))
     }
   })
 }
@@ -552,7 +761,19 @@ fn noul_batches(shape: Shape) -> List(Batch(Answer)) {
     [_, ..] -> [continues_question()]
   }
 
-  list.flatten([asks, [clear_question()], continues])
+  // Only the owner is answered, so only the owner's post is asked about.
+  let wants = case shape.owners {
+    True -> [wants_question()]
+    False -> []
+  }
+
+  // Without a note there is nothing to judge a topic by.
+  let within = case shape.note {
+    Some(_) -> [within_question()]
+    None -> []
+  }
+
+  list.flatten([wants, asks, [clear_question()], continues, within])
 }
 
 /// The Choices this shape asks.
@@ -564,10 +785,11 @@ fn choice_batches(shape: Shape) -> Result(List(Batch(Answer)), RequestError) {
     _ -> Ok([])
   })
 
-  // Only an inferred trigger can be declined, so only it is asked why not.
-  use reason <- result.try(case shape.strength {
-    Inferred -> reason_question() |> result.map(fn(b) { [b] })
-    Explicit -> Ok([])
+  // Off topic means outside the note. Without a note the one reason left is
+  // that nothing is to be done, which needs no question.
+  use reason <- result.try(case shape.note {
+    Some(_) -> reason_question() |> result.map(fn(b) { [b] })
+    None -> Ok([])
   })
 
   // One agent is used without a question, for the same reason.
@@ -592,7 +814,13 @@ fn state_of(shape: Shape, message: Message) -> Content {
     listed -> [#("tickets", tickets_json(listed))]
   }
 
-  content.Object(list.append(base, tickets))
+  // The Noul about the project reads the owner's note from the state.
+  let note = case shape.note {
+    None -> []
+    Some(text) -> [#("routing_note", json.string(text))]
+  }
+
+  content.Object(list.flatten([base, note, tickets]))
 }
 
 /// The listed tickets as one object keyed by label.
@@ -604,9 +832,9 @@ fn tickets_json(listed: List(Listed)) -> Json {
   )
 }
 
-/// The one template of a ticket's description: its stage, and its title when it
-/// has one to show. A ticket whose title is a stranger's has the stage word
-/// alone. The state object and the which-ticket options both use it, so the two
+/// The one template of a ticket's description: its stage, and its title and the
+/// start of its opening message when it has them to show. A ticket whose text is
+/// another sender's has the stage word alone. The state object and the which-ticket options both use it, so the two
 /// cannot drift, and the template is part of the pin.
 fn description_fields(entry: Listed) -> List(#(String, Json)) {
   // A title is present only when the ticket has one to show.
@@ -615,7 +843,13 @@ fn description_fields(entry: Listed) -> List(#(String, Json)) {
     None -> []
   }
 
-  [#("stage", json.string(entry.stage)), ..title]
+  // So is the opening message.
+  let opening = case entry.opening {
+    Some(text) -> [#("opening_message", json.string(text))]
+    None -> []
+  }
+
+  [#("stage", json.string(entry.stage)), ..list.append(title, opening)]
 }
 
 /// The first `max_message_codepoints` code points of a message.
@@ -627,9 +861,14 @@ fn description_fields(entry: Listed) -> List(#(String, Json)) {
 /// assert string.length(jev.cap_message(string.repeat("x", 5000))) == 4096
 /// ```
 pub fn cap_message(text: String) -> String {
+  cap(text, max_message_codepoints)
+}
+
+/// The first `most` code points of a text.
+fn cap(text: String, most: Int) -> String {
   text
   |> string.to_utf_codepoints
-  |> list.take(max_message_codepoints)
+  |> list.take(most)
   |> string.from_utf_codepoints
 }
 
@@ -661,6 +900,42 @@ fn asks_question() -> Batch(Answer) {
   )
   |> batch.question("asks_for_work", _)
   |> batch.map(fn(p) { Asks(basis_points(p)) })
+}
+
+/// Does the owner want an answer and no work?
+fn wants_question() -> Batch(Answer) {
+  question.noul_with_criteria(
+    content.Text(
+      "Does state.message ask for information, and for no work to be done?",
+    ),
+    Some(content.Text(
+      "The message is a question about the project or its tickets, such as what "
+      <> "is left, what waits or what was decided, and words are what it wants "
+      <> "back.",
+    )),
+    Some(content.Text(
+      "The message asks for some work to be done, also when it is phrased as a "
+      <> "question or asks for information as well.",
+    )),
+  )
+  |> batch.question("wants_answer", _)
+  |> batch.map(fn(p) { Wants(basis_points(p)) })
+}
+
+/// Does the work belong in the project?
+fn within_question() -> Batch(Answer) {
+  question.noul_with_criteria(
+    content.Text(
+      "Does what state.message asks for belong in the project that "
+      <> "state.routing_note describes?",
+    ),
+    Some(content.Text("It is something the note says belongs in the project.")),
+    Some(content.Text(
+      "It is something the note leaves out, or is for another project.",
+    )),
+  )
+  |> batch.question("within_note", _)
+  |> batch.map(fn(p) { Within(basis_points(p)) })
 }
 
 /// Can the message be acted on without its thread?
@@ -729,7 +1004,9 @@ fn reason_question() -> Result(Batch(Answer), RequestError) {
     question.Alternative(
       "off_topic",
       OffTopic,
-      Some(content.Text("The message is not about this project.")),
+      Some(content.Text(
+        "The message is not about the project that state.routing_note describes.",
+      )),
     ),
     question.Alternative(
       "nothing_to_do",
@@ -828,12 +1105,14 @@ pub fn accept(
   }
 }
 
-/// Whether a reported model name is safe to keep and to show.
+/// Whether a reported model name is safe to keep and to show. A slash is
+/// allowed, because an open model is often named `owner/model`.
 ///
 /// ## Examples
 ///
 /// ```gleam
 /// assert jev.valid_model("jev-1.14.0")
+/// assert jev.valid_model("jaredpalmer/kev-0.8b")
 /// assert !jev.valid_model("jev 1.14")
 /// ```
 pub fn valid_model(name: String) -> Bool {
@@ -853,6 +1132,7 @@ fn model_character(character: String) -> Bool {
       || { code >= 65 && code <= 90 }
       || { code >= 97 && code <= 122 }
       || code == 46
+      || code == 47
       || code == 95
       || code == 45
     }
@@ -875,12 +1155,13 @@ const kept_agents = 3
 /// ## Examples
 ///
 /// ```gleam
-/// // jev.judgement(shape, bars, accepted).offered == the listed ticket ids
+/// // jev.judgement(shape, bars, accepted, service).offered == the listed ticket ids
 /// ```
 pub fn judgement(
   shape: Shape,
   bars: Bars,
   accepted: Accepted,
+  service: model.DecisionService,
 ) -> model.Judgement {
   let answers = accepted.answers
   model.Judgement(
@@ -892,13 +1173,11 @@ pub fn judgement(
     which: shares(answers.which_ticket, kept_tickets, fn(ticket) {
       ticket.value
     }),
-    decline: shares(answers.decline_reason, 2, fn(reason) {
-      case reason {
-        OffTopic -> "off_topic"
-        NothingToDo -> "nothing_to_do"
-      }
-    }),
+    decline: shares(answers.decline_reason, 2, reason_word),
     agent: shares(answers.agent, kept_agents, agent_label),
+    service:,
+    wants_answer: answers.wants_answer,
+    within_note: answers.within_note,
     offered: list.map(shape.tickets, fn(entry) { entry.ticket }),
     attach_bar: bars.attach,
     input_tokens: accepted.input_tokens,
@@ -926,16 +1205,19 @@ fn shares(
 /// The pin a verdict is measured under when Jev decides first.
 ///
 /// The pin's two free fields carry the Jev form: the request-shape version and
-/// the attach bar, then the router's own prompt revision, and the resolved Jev
-/// model, then the router's model key. The router's parts stay because the
+/// the attach bar, then the router's own prompt revision, and the service that
+/// answers with its resolved model, then the router's model key. A verdict
+/// measured with one service says nothing about another. A slash in the model's
+/// name is written as a colon, which no model name holds, so the parts of the
+/// pin stay apart. The router's parts stay because the
 /// model router still decides every fallback, so a change to either decider
 /// makes a verdict stale. Switching the setting changes both fields too.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // jev.pin_of("v1", "jev-1.14.0", "rev", "model", bars).model
-/// //   == "jev/jev-1.14.0/model"
+/// // jev.pin_of("v1", "jev-1.14.0", "rev", "model", bars, model.Hosted).model
+/// //   == "jev/hosted/jev-1.14.0/model"
 /// ```
 pub fn pin_of(
   policy_version: String,
@@ -943,6 +1225,7 @@ pub fn pin_of(
   router_prompt_revision: String,
   router_model: String,
   bars: Bars,
+  service: model.DecisionService,
 ) -> model.Pin {
   model.Pin(
     policy_version:,
@@ -952,8 +1235,22 @@ pub fn pin_of(
       <> int.to_string(bars.attach)
       <> "/"
       <> router_prompt_revision,
-    model: "jev/" <> resolved_model <> "/" <> router_model,
+    model: pin_prefix(service)
+      <> string.replace(resolved_model, "/", ":")
+      <> "/"
+      <> router_model,
   )
+}
+
+/// How the model part of every Jev pin of this service begins.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert jev.pin_prefix(model.Local) == "jev/local/"
+/// ```
+pub fn pin_prefix(service: model.DecisionService) -> String {
+  "jev/" <> model.service_word(service) <> "/"
 }
 
 // --- the decision ------------------------------------------------------------
@@ -964,17 +1261,24 @@ pub fn pin_of(
 /// and an answer that the shape asked for but the record lacks is a
 /// `LowProbability` fallback and never a crash. In order:
 ///
-/// 1. A message that is not clear alone falls back (`LowClarity`).
-/// 2. It attaches to a listed ticket when it continues one with at least the
-///    attach bar and, with two or more tickets listed, that ticket's own
-///    probability is at least the bar. An inferred trigger also needs to ask
-///    for work with at least `asks_at_least`, as new work does.
-/// 3. An inferred trigger that asks for work with at most `asks_at_most` is
+/// 1. An owner's post that may want an answer falls back (`WantsAnswer`).
+/// 2. A message that is not clear alone falls back (`LowClarity`).
+/// 3. An inferred trigger that asks for work with at most `asks_at_most`, or for
+///    work that belongs in the project with at most `within_at_most`, is
 ///    declined, unless it also continues a ticket, which contradicts it and
-///    falls back.
-/// 4. New work needs the message to continue no listed ticket (or none to be
-///    listed) and, for an inferred trigger, to ask for work.
-/// 5. Anything else falls back (`LowProbability`).
+///    falls back. The second needs the message to surely continue no listed
+///    ticket, and falls back while the sender has an open one that the request
+///    did not show, because a follow-up read alone can look like that.
+/// 4. Any other inferred trigger must ask for work with at least
+///    `asks_at_least`, for work that belongs in the project with at least
+///    `within_at_least` when there is a note, and while no
+///    inferred ticket is open that the request did not show (`UnseenTickets`).
+/// 5. It attaches to a listed ticket when it continues one with at least the
+///    attach bar and, with two or more tickets listed, that ticket's own
+///    probability is at least the bar.
+/// 6. New work needs the message to continue no listed ticket, or none to be
+///    listed.
+/// 7. Anything else falls back (`LowProbability`).
 ///
 /// ## Examples
 ///
@@ -982,9 +1286,21 @@ pub fn pin_of(
 /// // jev.decide(shape, jev.default_bars(), answers) -> jev.New(None)
 /// ```
 pub fn decide(shape: Shape, bars: Bars, answers: Answers) -> Decision {
-  case answers.clear_alone < clear_least {
-    True -> Fallback(LowClarity)
-    False -> combine(shape, bars, answers)
+  case question_of(shape, answers), answers.clear_alone < clear_least {
+    Some(why), _ -> Fallback(why)
+    None, True -> Fallback(LowClarity)
+    None, False -> combine(shape, bars, answers)
+  }
+}
+
+/// Why a message is left to the router as a question that may want an answer, or
+/// nothing when it is not one. A post whose Noul has no answer may be one.
+fn question_of(shape: Shape, answers: Answers) -> Option(Why) {
+  case shape.owners, answers.wants_answer {
+    False, _ -> None
+    True, Some(wants) if wants >= wants_at_least -> Some(WantsAnswer)
+    True, Some(_) -> None
+    True, None -> Some(LowProbability)
   }
 }
 
@@ -1006,27 +1322,76 @@ fn combine(shape: Shape, bars: Bars, answers: Answers) -> Decision {
   }
 }
 
-/// An inferred trigger must also show that it asks for work.
+/// An inferred trigger must also show that it asks for work, and for work that
+/// belongs in the project.
 fn inferred(shape: Shape, bars: Bars, answers: Answers) -> Decision {
-  // The asks-for-work Noul decides between acting, declining and falling back.
-  case continues_a_ticket(shape, bars, answers), answers.asks_for_work {
-    // It continues a ticket and surely asks for work.
-    True, Some(asks) if asks >= asks_at_least -> attach(shape, bars, answers)
+  let continuing = continues_a_ticket(shape, bars, answers)
 
-    // It continues a ticket and does not clearly ask for work, which includes
-    // saying it asks for none. The answers disagree, so neither is acted on.
-    True, Some(_) -> Fallback(LowProbability)
-    True, None -> Fallback(LowProbability)
+  // Each answer is read as sure, surely not, or neither, and only a message
+  // that nothing contradicts is acted on.
+  case continuing, asking(answers.asks_for_work), belonging(shape, answers) {
+    // It surely asks for no work, or for work of another project, and continues
+    // nothing. A ticket it seems to continue contradicts that. A follow-up read
+    // alone can seem to be about another project, so the note declines only what
+    // surely continues nothing.
+    False, Not, _ -> decline(shape, answers)
+    False, _, Not ->
+      case shape.unseen, apart(shape, answers) {
+        OwnUnseen, _ -> Fallback(UnseenTickets)
+        NoneUnseen, True | OthersUnseen, True -> Decline(OffTopic)
+        NoneUnseen, False | OthersUnseen, False -> Fallback(LowProbability)
+      }
+    True, _, Not | True, Not, _ -> Fallback(LowProbability)
 
-    // It continues nothing and surely asks for no work.
-    False, Some(asks) if asks <= asks_at_most -> decline(answers)
+    // It surely asks for work that belongs here.
+    _, Sure, Sure -> work(shape, bars, answers, continuing)
 
-    // It continues nothing and surely asks for work.
-    False, Some(asks) if asks >= asks_at_least -> new_work(shape, answers)
+    _, Unsure, _ | _, _, Unsure -> Fallback(LowProbability)
+  }
+}
 
-    // It falls between the bars, or the question was not answered.
-    False, Some(_) -> Fallback(LowProbability)
-    False, None -> Fallback(LowProbability)
+/// How an answer stands against its two bars.
+type Reading {
+  Sure
+  Not
+  Unsure
+}
+
+/// Whether the message asks for work.
+fn asking(answer: Option(Int)) -> Reading {
+  read(answer, asks_at_most, asks_at_least)
+}
+
+/// Whether the work belongs in the project, which it does when no note says
+/// otherwise.
+fn belonging(shape: Shape, answers: Answers) -> Reading {
+  case shape.note {
+    None -> Sure
+    Some(_) -> read(answers.within_note, within_at_most, within_at_least)
+  }
+}
+
+/// Reads an answer against its bars. A missing one is neither.
+fn read(answer: Option(Int), at_most: Int, at_least: Int) -> Reading {
+  case answer {
+    Some(value) if value <= at_most -> Not
+    Some(value) if value >= at_least -> Sure
+    Some(_) | None -> Unsure
+  }
+}
+
+/// Work that is taken on, unless it could belong to a ticket the request did not
+/// show. The router can read that ticket, so the router chooses.
+fn work(
+  shape: Shape,
+  bars: Bars,
+  answers: Answers,
+  continuing: Bool,
+) -> Decision {
+  case shape.unseen, continuing {
+    OthersUnseen, _ | OwnUnseen, _ -> Fallback(UnseenTickets)
+    NoneUnseen, True -> attach(shape, bars, answers)
+    NoneUnseen, False -> new_work(shape, answers)
   }
 }
 
@@ -1082,29 +1447,61 @@ fn share_of(ranked: Ranked(a)) -> Int {
   list.key_find(ranked.shares, ranked.selected) |> result.unwrap(0)
 }
 
-/// A decline, with the reason Jev gives.
-fn decline(answers: Answers) -> Decision {
-  case answers.decline_reason {
-    Some(Ranked(selected: OffTopic, ..)) -> Decline(OffTopic)
-    Some(Ranked(selected: NothingToDo, ..)) -> Decline(NothingToDo)
-    None -> Fallback(LowProbability)
+/// A decline of a message that asks for no work, with the reason Jev gives.
+/// Without a note no reason is asked for, and nothing to do is the only one.
+fn decline(shape: Shape, answers: Answers) -> Decision {
+  case shape.note, answers.decline_reason {
+    None, _ -> Decline(NothingToDo)
+    Some(_), Some(Ranked(selected: reason, ..)) -> Decline(reason)
+    Some(_), None -> Fallback(LowProbability)
   }
 }
 
-/// New work, when the message continues nothing listed.
+/// The reason of a decline and the probability it rested on, from the judgement
+/// the ledger kept of it. A message that asks for no work has the likeliest
+/// reason, which is nothing to do when none was asked for. Any other was
+/// declined by the owner's note.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // jev.declined_for(judgement) == #("off_topic", Some(9100))
+/// ```
+pub fn declined_for(kept: model.Judgement) -> #(String, Option(Int)) {
+  let against = option.map(_, fn(points) { 10_000 - points })
+
+  // The first question that a decline can rest on is whether there is work.
+  case asking(kept.asks_for_work), kept.decline {
+    Not, [top, ..] -> #(top.label, against(kept.asks_for_work))
+    Not, [] -> #(reason_word(NothingToDo), against(kept.asks_for_work))
+    Sure, _ | Unsure, _ -> #(reason_word(OffTopic), against(kept.within_note))
+  }
+}
+
+/// The word the ledger keeps for a decline reason.
+fn reason_word(reason: DeclineReason) -> String {
+  case reason {
+    OffTopic -> "off_topic"
+    NothingToDo -> "nothing_to_do"
+  }
+}
+
+/// New work, when the message continues nothing listed. It opens a ticket with
+/// the agent the answers choose.
 fn new_work(shape: Shape, answers: Answers) -> Decision {
-  // The message is apart from the tickets when none is listed or the Noul is
-  // low.
-  let apart = case shape.tickets, answers.continues {
+  case apart(shape, answers) {
+    True -> New(agent: agent_of(shape.agents, answers.agent))
+    False -> Fallback(LowProbability)
+  }
+}
+
+/// Whether the message surely continues no ticket: none is listed, or the Noul
+/// is low.
+fn apart(shape: Shape, answers: Answers) -> Bool {
+  case shape.tickets, answers.continues {
     [], _ -> True
     [_, ..], Some(value) -> value <= continues_at_most
     [_, ..], None -> False
-  }
-
-  // New work opens a ticket with the agent the answers choose.
-  case apart {
-    True -> New(agent: agent_of(shape.agents, answers.agent))
-    False -> Fallback(LowProbability)
   }
 }
 
@@ -1164,6 +1561,8 @@ pub fn why_word(why: Why) -> String {
   case why {
     LowClarity -> "low_clarity"
     LowProbability -> "low_probability"
+    WantsAnswer -> "wants_answer"
+    UnseenTickets -> "unseen_tickets"
     Unavailable -> "unavailable"
     Invalid -> "invalid"
     NoKey -> "no_key"

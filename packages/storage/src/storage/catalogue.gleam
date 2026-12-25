@@ -96,6 +96,7 @@ import storage/catalogue_projects_schema
 import storage/catalogue_recent_folders_schema
 import storage/catalogue_relayed_schema
 import storage/catalogue_releases_schema
+import storage/catalogue_routing_note_schema
 import storage/catalogue_session_attention_schema
 import storage/catalogue_spend_schema
 import storage/catalogue_start_failures_schema
@@ -319,7 +320,7 @@ fn initialize_schema(connection: sqlight.Connection) -> Result(Nil, Error) {
 /// raise this fails `migrations_end_at_the_current_version_test` rather than
 /// leaving a catalogue that claims a version whose migration never ran.
 @internal
-pub const current_version = 26
+pub const current_version = 27
 
 /// The migration schemas in version order, each applied to a catalogue that
 /// lacks its version.
@@ -351,6 +352,7 @@ pub fn migrations() -> List(#(Int, String)) {
     #(24, catalogue_worktrees_schema.schema),
     #(25, catalogue_insights_schema.schema),
     #(26, catalogue_project_details_schema.schema),
+    #(27, catalogue_routing_note_schema.schema),
   ]
 }
 
@@ -3873,6 +3875,10 @@ pub type ProjectDetails {
     /// Standing guidance carried in the prompt of the project's sessions, at
     /// most 16384 bytes.
     instructions: String,
+    /// What belongs in the project and what does not, at most 500 bytes
+    /// (protocol-change/139). The router reads it, and with
+    /// `[project] router = "jev"` it is sent to the decision service.
+    routing_note: String,
     /// How many times these were changed. A project nobody described is at 0.
     revision: Int,
   )
@@ -3902,6 +3908,9 @@ pub const project_description_limit = 2048
 
 /// The most bytes a project's instructions hold.
 pub const project_instructions_limit = 16_384
+
+/// The most bytes a project's routing note holds.
+pub const project_routing_note_limit = 500
 
 /// The most bytes a workspace or ledger path holds in a project row.
 pub const project_path_limit = 4096
@@ -4096,7 +4105,7 @@ fn set_project_state(
 ///
 /// ```gleam
 /// // catalogue.project_details(store, project)
-/// //   == Ok(catalogue.ProjectDetails("repo", "", "", 0))
+/// //   == Ok(catalogue.ProjectDetails("repo", "", "", "", 0))
 /// ```
 pub fn project_details(
   catalogue: Catalogue,
@@ -4112,6 +4121,7 @@ pub fn project_details(
         name: unnamed(project.workspace),
         description: "",
         instructions: "",
+        routing_note: "",
         revision: 0,
       ))
     [row] -> {
@@ -4120,6 +4130,7 @@ pub fn project_details(
           name: row.name,
           description: row.description,
           instructions: row.instructions,
+          routing_note: row.routing_note,
           revision: row.revision,
         )
       validate_details(details) |> result.replace(details)
@@ -4180,6 +4191,7 @@ pub fn set_project_details(
           next.name,
           next.description,
           next.instructions,
+          next.routing_note,
           next.revision,
         ),
       )
@@ -4189,8 +4201,8 @@ pub fn set_project_details(
 }
 
 /// Checks a project's details against the bounds the table's CHECKs also hold.
-/// The name is one printable line. The other two are the owner's prose, which
-/// keeps its line breaks and tabs and may hold no other control character. The
+/// The name is one printable line. The others are the owner's prose, which keeps
+/// its line breaks and tabs and may hold no other control character. The
 /// daemon's reply frame depends on that: a line break costs two bytes in JSON
 /// and any other control character six.
 fn validate_details(details: ProjectDetails) -> Result(Nil, Error) {
@@ -4199,6 +4211,7 @@ fn validate_details(details: ProjectDetails) -> Result(Nil, Error) {
     && string.trim(details.name) != ""
     && prose(details.description, project_description_limit)
     && prose(details.instructions, project_instructions_limit)
+    && prose(details.routing_note, project_routing_note_limit)
     && details.revision >= 0
   {
     True -> Ok(Nil)

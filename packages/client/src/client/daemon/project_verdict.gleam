@@ -133,6 +133,8 @@ pub type JevPlan {
     recorded: dict.Dict(TriggerId, jev_verdict.Target),
     /// The attach bar the run was made under, as a percent.
     percent: Int,
+    /// The service the trials asked.
+    service: model.DecisionService,
     /// Whether the finding is written to the ledger.
     recording: project_jev_judge.Recording,
   )
@@ -237,18 +239,20 @@ fn recorded_word(recorded: tape.Recorded) -> String {
 /// carries the event that records it and the reply body. A live run is checked
 /// and returned as a `Plan`, with nothing spent. `Error` is a sentence for the
 /// owner, and it comes before any model call: too few labels is refused
-/// whichever lane was asked for.
+/// whichever lane was asked for. `note` is the project's routing note, which only
+/// a Jev run reads here.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // project_verdict.start(engine, source, rule, ReplayLane, fn(_) { "" })
+/// // project_verdict.start(engine, source, rule, ReplayLane, "", fn(_) { "" })
 /// ```
 pub fn start(
   current: State,
   source: SourceId,
   rule: RuleId,
   lane: Lane,
+  note: String,
   text_of: fn(TriggerId) -> String,
 ) -> Result(Started, String) {
   let found = tape.record(current, source, rule, text_of)
@@ -287,11 +291,12 @@ pub fn start(
         source:,
         rule:,
         work:,
-        judge: project_jev_judge.judge(setup, current),
+        judge: project_jev_judge.judge(setup, current, note, text_of),
         pin: state.pin_of(current),
         jev: Some(JevPlan(
           recorded: recorded_targets(current, work),
           percent: setup.setting.percent,
+          service: transport.service(setup.setting.client),
           recording: setup.recording,
         )),
       ))
@@ -652,6 +657,7 @@ fn jev_report(plan: Plan, measured: Measured) -> Option(#(JsonValue, String)) {
 
   let body =
     json.Object([
+      #("service", json.String(model.service_word(planned.service))),
       #("bar_percent", json.Int(planned.percent)),
       #("trials", json.Int(total)),
       #("decided", json.Int(counted.decided)),
@@ -664,7 +670,17 @@ fn jev_report(plan: Plan, measured: Measured) -> Option(#(JsonValue, String)) {
       #("uncompared", json.Int(list.length(entries) - compared.compared)),
       #("models", json.Array(list.map(models_of(entries), json.String))),
     ])
-  #(body, jev_words(planned.percent, counted, healthy, rows, compared))
+  #(
+    body,
+    jev_words(
+      planned.service,
+      planned.percent,
+      counted,
+      healthy,
+      rows,
+      compared,
+    ),
+  )
 }
 
 /// The labelled triggers with what each trial kept, in the plan's order.
@@ -741,6 +757,7 @@ fn silver_json(found: jev_verdict.Silver) -> JsonValue {
 /// The sentences of a Jev run's account. The shares are of trials, and the
 /// agreement of a bar is of the trials Jev settled at it.
 fn jev_words(
+  service: model.DecisionService,
   percent: Int,
   counted: jev_verdict.Health,
   healthy: Bool,
@@ -749,8 +766,17 @@ fn jev_words(
 ) -> String {
   let total = counted.decided + counted.abstained + counted.failed
   let share = fn(part) { percent_text(jev_verdict.points(part, total)) }
+
+  // The sentence names whose answers these are: a local service answers Jev's
+  // questions and is not Jev.
+  let who = case service {
+    model.Hosted -> "Jev"
+    model.Local -> "The local decision service"
+  }
+
   let first =
-    "Jev settled "
+    who
+    <> " settled "
     <> share(counted.decided)
     <> " of "
     <> int.to_string(total)
