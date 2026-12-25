@@ -4087,6 +4087,23 @@ is the parser's test seam and `project_reply_text` builds what each subcommand p
 from the reply alone, both `@internal` and tested in `project_command_test` without a
 daemon.
 
+### The offer at launch
+
+`project_offer` asks once, on a plain local launch, whether to make the launch's repository a
+project. `attach_landing` takes a `before` function, run once the daemon can be asked things
+and before the first page is requested; `local_launch` passes `offer_project` there and
+`attach_daemon` passes one that does nothing, so a scripted attach is never asked. It must stay
+before `image_support.probe_terminal`, because the question is a cooked-mode line read. Yes goes
+through `init_project`, the same function as `loom project init`. A no is a
+`layout_memory.workspace_key` digest in `<state-dir>/tui/project-offers.json`; it is not in
+`layout.json`, which evicts at 64 workspaces and would lead to asking twice, and a file that is
+there but can't be read means no question and is never replaced. The offer runs on a connection
+of its own (`selection.reconnect`), because a timed-out request closes the one it used. An end of
+input at any of its prompts must exit: OTP's terminal reader stops with it, and
+`shell:start_interactive({noshell, raw})` then crashes the VM. An unreadable
+project list, on either the active or the archived read, means no question
+(`project_board.workspaces` is an error for any row it can't read). Tests: `project_offer_test`.
+
 ## Subagent limits on session creation (`protocol-change/113`)
 
 `tui/daemon/protocol` carries optional `core/agency_limits.AgencyLimits` under the `"agency"` field of session `create` requests, `tui/daemon/selection` threads it through `CreateOptions` and `session_control.LaunchOptions`, and `tui/session_selector` renders an optional collapsed-by-default `"Subagent limits"` section on the New Session form with `fan_out`, `session_strands`, `depth_mode` (`default` / `bounded` / `unlimited`), and `depth_cap`. Empty inputs omit overrides so existing sessions inherit shipped defaults (`100` fan-out, `256` session strands, depth cap `1`).

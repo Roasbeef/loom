@@ -156,6 +156,7 @@ import tui/note_panel
 import tui/pacing
 import tui/placement
 import tui/project_control
+import tui/project_offer
 import tui/project_place_cli
 import tui/project_settings_cli
 import tui/projection
@@ -2413,38 +2414,8 @@ fn project_outcome(
 
   // Each subcommand ends in one line of text for the terminal.
   case command {
-    ProjectInit(check:, setup:, profile:) -> {
-      // The project is named for the directory, or "project" at the root.
-      let name = case list.last(string.split(here, "/")) {
-        Ok(last) if last != "" -> last
-        _ -> "project"
-      }
-
-      use made <- result.try(
-        project_request(host, "projects.create", [
-          #("workspace", json.String(here)),
-          #("name", json.String(name)),
-          ..case profile {
-            Some(wanted) -> [#("profile", json.String(wanted))]
-            None -> []
-          }
-        ]),
-      )
-
-      // An archived project was not started and takes no settings.
-      use Nil <- result.try(project_made_active(made))
-
-      // Then the project's own check and setup: given, or proposed and
-      // confirmed by the person at the terminal.
-      use settled <- result.map(project_settings_cli.init_settings(
-        fn(name, fields) { project_request(host, name, fields) },
-        ffi_terminal.read_console_reply,
-        project_text(made, "project"),
-        check,
-        setup,
-      ))
-      project_reply_text(command, made) <> "\n" <> settled
-    }
+    ProjectInit(check:, setup:, profile:) ->
+      init_project(host, here, check, setup, profile)
     ProjectRestore -> {
       use id <- result.try(project_archived_here(host, here))
       use restored <- result.map(
@@ -2533,6 +2504,50 @@ fn project_outcome(
       project_reply_text(command, measured)
     }
   }
+}
+
+/// Makes the project of a directory and sets its check and setup, given or
+/// proposed and confirmed by the person at the terminal. `loom project init`
+/// and the offer at launch both end here.
+fn init_project(
+  host: daemon_selection.Host,
+  workspace: String,
+  check: Option(String),
+  setup: Option(String),
+  profile: Option(String),
+) -> Result(String, String) {
+  // The project is named for the directory, or "project" at the root.
+  let name = case list.last(string.split(workspace, "/")) {
+    Ok(last) if last != "" -> last
+    _ -> "project"
+  }
+
+  use made <- result.try(
+    project_request(host, "projects.create", [
+      #("workspace", json.String(workspace)),
+      #("name", json.String(name)),
+      ..case profile {
+        Some(wanted) -> [#("profile", json.String(wanted))]
+        None -> []
+      }
+    ]),
+  )
+
+  // An archived project was not started and takes no settings.
+  use Nil <- result.try(project_made_active(made))
+
+  // Then the project's own check and setup: given, or proposed and
+  // confirmed by the person at the terminal.
+  use settled <- result.map(project_settings_cli.init_settings(
+    fn(name, fields) { project_request(host, name, fields) },
+    ffi_terminal.read_console_reply,
+    project_text(made, "project"),
+    check,
+    setup,
+  ))
+  project_reply_text(ProjectInit(check:, setup:, profile:), made)
+  <> "\n"
+  <> settled
 }
 
 /// Does one thing to one ticket and says what it did. A publish reads the
@@ -4930,8 +4945,94 @@ fn local_launch(
         endpoint.address(connected.record),
         connected.paths.token,
         landing,
+        fn(host) { offer_project(host, options, local, landing) },
       )
   }
+}
+
+/// Offers to make the launch's repository a project, on the ordinary terminal
+/// before the screen is drawn. Only a launch that lands on the catalogue of a
+/// directory on this machine is asked: `--session` opens something that
+/// already exists, `project board --watch` is about a project already, and an
+/// executor's workspace is a name with no directory here to look at.
+///
+/// The offer has a connection of its own. A request that times out closes the
+/// connection it was sent on, and the launch goes on to use `host`.
+///
+/// What the offer did is printed and waits for Enter, because the alternate
+/// screen that follows would cover it at once.
+fn offer_project(
+  host: daemon_selection.Host,
+  options: bootstrap.Options,
+  local: Model,
+  landing: Landing,
+) -> Nil {
+  let state = bootstrap.state_directory(options.state_directory)
+
+  // With no state directory a no could not be remembered, so nothing is asked.
+  let outcome = case landing, options.placement, state {
+    ToCatalogue(""), placement.OnThisHost, Ok(root)
+    | ToCatalogue(""), placement.InWorktree(..), Ok(root)
+    ->
+      case daemon_selection.reconnect(host, process.self()) {
+        Error(_) -> project_offer.NotOffered
+        Ok(owned) -> {
+          let outcome =
+            project_offer.offer(offer_setting(
+              owned,
+              local.view.workspace.path,
+              root,
+              non_empty(options.profile),
+            ))
+          daemon.close(daemon_selection.control(owned))
+          outcome
+        }
+      }
+    ToCatalogue(_), _, _ | ToProjectBoard, _, _ -> project_offer.NotOffered
+  }
+
+  // The reply to the pause is not a choice, so any line opens loom.
+  case outcome, project_offer.report(outcome) {
+    project_offer.InputEnded, _ -> input_ended()
+    _, None -> Nil
+    _, Some(words) -> {
+      io.println(words)
+
+      // A line opens loom, and the end of input leaves it.
+      case ffi_terminal.read_console_reply("Press Enter to open loom. ") {
+        Ok(_) -> Nil
+        Error(_) -> input_ended()
+      }
+    }
+  }
+}
+
+/// What the offer needs, over the connection it was given. A launch that names
+/// a `--model-profile` offers a project on it, as `loom project init` with the
+/// same flag would make.
+fn offer_setting(
+  host: daemon_selection.Host,
+  directory: String,
+  state: String,
+  profile: Option(String),
+) -> project_offer.Setting {
+  project_offer.Setting(
+    directory:,
+    home: host_bootstrap.getenv("HOME") |> option.from_result,
+    memory: project_offer.memory_path(state),
+    request: fn(name, fields) { project_request(host, name, fields) },
+    ask: ffi_terminal.read_console_reply,
+    create: fn(repository) {
+      init_project(host, repository, None, None, profile)
+    },
+  )
+}
+
+/// Leaves, as Ctrl-D at a prompt asks. The runtime's terminal reader has
+/// stopped with the input, and entering raw mode without it crashes the VM.
+fn input_ended() -> Nil {
+  io.println("")
+  ffi_terminal.halt(0)
 }
 
 /// Attaches a local launch to the daemon it resolved, opening `selected` when
@@ -4955,16 +5056,26 @@ pub fn attach_daemon(
   token_path: String,
   selected: String,
 ) -> Model {
-  attach_landing(base, control, address, token_path, ToCatalogue(selected))
+  attach_landing(
+    base,
+    control,
+    address,
+    token_path,
+    ToCatalogue(selected),
+    fn(_host) { Nil },
+  )
 }
 
-/// Adopts the daemon's control connection and lands on `landing`.
+/// Adopts the daemon's control connection and lands on `landing`. `before`
+/// runs once the daemon can be asked things and before the first request of
+/// the landing starts, so whatever it changes is in the first page read.
 fn attach_landing(
   base: Model,
   control: daemon.Connection,
   address: Result(String, String),
   token_path: String,
   landing: Landing,
+  before: fn(daemon_selection.Host) -> Nil,
 ) -> Model {
   let host = {
     use address <- result.try(address)
@@ -4984,6 +5095,7 @@ fn attach_landing(
       tui_model.append_error(base, reason)
     }
     Ok(host) -> {
+      before(host)
       let model = runtime.adopt_control(base, host)
       let model =
         Model(

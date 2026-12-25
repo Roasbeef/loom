@@ -704,6 +704,8 @@ loom project unset check             # back to loom.toml's value
 loom project set publish pull_request --publish-to https://github.com/o/r
 ```
 
+- `loom`, opened in a repository with no project, asks once whether to make one. Yes is
+  `loom project init`. No is remembered for that repository, and `init` still works later.
 - `init` reads the repository and proposes from a fixed table (a `Makefile` with a `check`, `test`,
   `unit` or `lint` target; `go.mod`; `gleam.toml`; `Cargo.toml`; `package.json` scripts;
   `pyproject.toml`). It runs nothing, follows no symbolic link, reads at most 256 KiB of a file, and
