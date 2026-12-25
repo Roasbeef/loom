@@ -68,6 +68,7 @@ fn pinned() -> List(#(String, String, Script)) {
     #("batch-decided-ahead", "router/decides-during-a-pass", decided_ahead()),
     #("undelivered-batch", "killed/during-a-pass", undelivered_batch()),
     #("late-answer", "note/lost-during-a-pass", late_answer()),
+    #("never-answered", "pass/given-up", never_answered()),
     #("own-ticket", "decision/attach-inferred", own_ticket()),
     #("two-answers", "pass/answered-twice", two_answers()),
     #("resumes-own", "decision/resume-inferred", resumes_own()),
@@ -199,6 +200,18 @@ pub fn a_batch_not_delivered_before_a_death_keeps_its_turn_test() {
   holds("undelivered-batch")
 }
 
+/// The service never answers. The third pass goes out, and the router is given the
+/// post when its row runs a fourth time.
+fn never_answered() -> Script {
+  script([
+    Act(Posts(Message(1, None, Work, 910))),
+    Weather(Passes(90_000)),
+    Weather(Passes(90_000)),
+    Weather(Passes(90_000)),
+    Weather(Passes(90_000)),
+  ])
+}
+
 /// The router decides a trigger that a pass is still asking about, and the
 /// answer comes afterwards.
 fn late_answer() -> Script {
@@ -306,7 +319,7 @@ pub fn the_other_pinned_scripts_hold_test() {
   list.each(
     [
       "resumes-own", "resumes", "refused", "retried", "agent-then-death",
-      "answer-then-death",
+      "answer-then-death", "never-answered",
     ],
     holds,
   )

@@ -406,6 +406,19 @@ fn turn_ended(entry: Entry, context: Context) -> List(Violation) {
 
 /// What must hold once the faults have stopped and the router has answered.
 pub fn at_rest(current: State, delivered: List(Delivery)) -> List(Violation) {
+  broken(
+    current.router != state.RouterIdle,
+    "router/idle-at-rest",
+    "the last turn never ended",
+  )
+  |> list.append(triggers_at_rest(current, delivered))
+}
+
+/// What must have become of every trigger by then.
+fn triggers_at_rest(
+  current: State,
+  delivered: List(Delivery),
+) -> List(Violation) {
   dict.values(current.triggers)
   |> list.flat_map(fn(stored) {
     let id = stored.trigger.id.value

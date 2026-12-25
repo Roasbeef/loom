@@ -949,14 +949,22 @@ fn settle_within(run: Run, left: Int) -> Run {
     True, _, _, None -> settle_within(run, left - 1)
     True, _, _, Some(#(key, attempts)) -> {
       let met = set.insert(run.met, #(key, attempts, run.lives))
-      let run = Run(..run, met:)
+      let run = Run(..run, met:) |> within_attempts(key, attempts)
       settle_within(first_request(run, key, attempts), left - 1)
     }
   }
 }
 
-/// Notes a batch the router was given although no pass about it was answered,
-/// which is what becomes of one whose passes never are.
+/// A batch is asked about in at most three passes, so a service that never
+/// answers cannot keep it from the router.
+fn within_attempts(run: Run, key: String, attempts: Int) -> Run {
+  use <- bool.guard(attempts <= 3, run)
+  break_check(run, "request/at-most-three-passes", key)
+}
+
+/// Notes a batch the router was given after its third pass went unanswered. A
+/// batch can also reach the router early, because the note could not be read, and
+/// that is not a pass given up.
 fn given_up(run: Run) -> Run {
   let told = project_world.delivered(run.world)
   let handed = fn(asked: Asked) {
@@ -970,8 +978,13 @@ fn given_up(run: Run) -> Run {
       list.any(run.held, fn(each) { each.pass == asked.pass })
     })
 
+  let third =
+    list.any(set.to_list(run.met), fn(each) {
+      each.1 >= 3 && each.2 == run.lives
+    })
+
   // Only a pass that is still out can have been given up.
-  case list.any(out, handed) {
+  case third && list.any(out, handed) {
     True -> reach(run, "pass/given-up")
     False -> run
   }
@@ -1231,9 +1244,11 @@ fn restart(run: Run, then: Restart) -> Run {
 /// router that went on deciding would hide a turn that never ends.
 fn heal(run: Run, left: Int) -> Run {
   project_world.set_note(run.world, Ok(note_text(run.notes)))
+
+  // A turn whose triggers were all settled late still has to reach its deadline.
   let unsettled =
-    dict.values(run.engine.triggers)
-    |> list.any(fn(stored) {
+    run.engine.router == state.RouterBusy
+    || list.any(dict.values(run.engine.triggers), fn(stored) {
       stored.fate == state.Offered || stored.fate == state.Awaiting
     })
 

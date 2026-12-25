@@ -573,7 +573,7 @@ by dropping steps from both halves.
 | Checks | What they require |
 |---|---|
 | `run/`, `restart/`, `ledger/` | The actor starts and goes on, a restart rebuilds the same state, every line reads back and replays, and a seed run again writes the same ledger |
-| `request/` | A request goes to the service in force, holds the message it is about, shows no other sender's text, and has the note only for an inferred message |
+| `request/` | A batch is asked about in at most three passes, and a request goes to the service in force, holds the message it is about, shows no other sender's text, and has the note only for an inferred message |
 | `decision/`, `pin/` | A decision by Jev follows its answer and its pin, and names a plain model |
 | `inferred/`, `note/`, `owner/` | Inferred work is taken on only when every open inferred ticket was shown, the note declines no possible follow-up, an owner's post is never declined, and an owner's question goes to the router |
 | `trigger/`, `fallback/`, `router/` | A trigger is decided once, answered once in each offer, and at the end is decided or with the router; nothing is recorded about one already decided; no router turn ends with a candidate the router was never told of |
@@ -589,7 +589,7 @@ nothing more. Its turns must run out by themselves, so a turn whose clock was ne
 is found instead of being rescued by a helpful router.
 
 It was built after a review found two faults by reading, and it was judged by whether it
-finds faults: twenty-one were put back one at a time and each was caught, by the fast run and
+finds faults: twenty-two were put back one at a time and each was caught, by the fast run and
 by a seed below 500. The rarest needs a batch decided ahead of its pass, the next batch
 delivered, and a death before the first row runs again. Only its pinned script reaches it in
 the fast run.
