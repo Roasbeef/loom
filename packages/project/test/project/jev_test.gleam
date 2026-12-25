@@ -914,6 +914,15 @@ pub fn an_opening_message_is_cut_and_a_lost_one_is_left_out_test() {
   assert opening(string.repeat("x", 301)) == Some(string.repeat("x", 300))
 }
 
+pub fn an_inferred_ticket_whose_message_is_lost_is_listed_by_its_stage_test() {
+  let known = jev.Known(agents: [], note: "", text_of: fn(_) { "" })
+  let from = world.overheard("q", "th-q")
+  let found = jev.shape(world_of([InferredOpen]), from, Inferred, known)
+  let assert [own] = jev.tickets(found)
+  assert own.title == None
+  assert own.opening == None
+}
+
 pub fn a_rotation_keeps_every_element_test() {
   use #(items, by) <- qcheck.run(
     config(seed_rotation),

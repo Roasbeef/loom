@@ -4607,7 +4607,7 @@ fn candidates_under(
     jev.Known(
       agents: list.map(host.config.policy.agents, fn(agent) { agent.use_for }),
       note:,
-      text_of: texts_of(host),
+      text_of: project_github.words_of(texts_of(host)),
     )
 
   list.filter_map(triggers, fn(trigger) {
@@ -4817,7 +4817,9 @@ fn decision_events(
     ]
     jev.Decline(_) -> [event.RoutedIgnore(id, judgement)]
     jev.New(agent:) -> {
-      let title = model.title(jev.first_line(candidate.message.text))
+      let words =
+        project_github.sender_words(candidate.trigger, candidate.message.text)
+      let title = model.title(jev.first_line(words))
       let accept = event.Routed(jev_routing(id, model.Accept(title)), judgement)
 
       // An agent is committed first, so a restart that finds the routing finds

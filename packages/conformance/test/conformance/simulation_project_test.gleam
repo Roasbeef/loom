@@ -22,8 +22,11 @@ fn pinned() -> List(#(String, String, Script)) {
   [
     #("two-senders", "fallback/unseen_tickets", two_senders()),
     #("follow-up", "fallback/low_probability", follow_up_outside_the_note()),
+    #("own-ticket", "decision/attach-inferred", own_ticket()),
     #("two-answers", "pass/answered-twice", two_answers()),
+    #("resumes-own", "decision/resume-inferred", resumes_own()),
     #("resumes", "decision/resume-explicit", resumes()),
+    #("refused", "fallback/refused", closed_under_a_pass()),
     #("retried", "ticket/retried-during-a-pass", retried_under_a_pass()),
     #(
       "agent-then-death",
@@ -67,6 +70,22 @@ pub fn a_follow_up_the_note_seems_to_exclude_is_not_declined_test() {
   holds("follow-up")
 }
 
+/// A sender follows up on a ticket that their own GitHub comment opened.
+fn own_ticket() -> Script {
+  script([
+    comments([Message(1, Some(Bob), Work, 539)]),
+    comments([
+      Message(3, Some(Bob), FollowUp(1), 674),
+      Message(4, Some(Stranger), Offside, 489),
+      Message(5, Some(Bob), Work, 712),
+    ]),
+  ])
+}
+
+pub fn a_comments_ticket_is_listed_by_its_senders_words_test() {
+  holds("own-ticket")
+}
+
 /// A pass is out so long that its row starts a second, and both are answered.
 fn two_answers() -> Script {
   script([
@@ -77,6 +96,18 @@ fn two_answers() -> Script {
 
 pub fn two_passes_over_one_batch_speak_once_test() {
   holds("two-answers")
+}
+
+fn resumes_own() -> Script {
+  script([
+    comments([
+      Message(1, Some(Alice), Work, 829),
+      Message(2, Some(Alice), Work, 427),
+    ]),
+    Weather(project_script.Answers(2, project_script.Truth)),
+    comments([Message(4, Some(Alice), FollowUp(1), 924)]),
+    Act(Closes(3)),
+  ])
 }
 
 fn resumes() -> Script {
@@ -90,6 +121,17 @@ fn resumes() -> Script {
         #(Message(4, Some(Alice), Work, 658), False),
       ]),
     ),
+  ])
+}
+
+fn closed_under_a_pass() -> Script {
+  Script(Local, [
+    comments([
+      Message(3, Some(Bob), Work, 347),
+      Message(4, Some(Bob), FollowUp(3), 912),
+    ]),
+    Weather(project_script.Answers(1, project_script.Truth)),
+    Act(Closes(7)),
   ])
 }
 
@@ -116,7 +158,10 @@ fn dies_after(reads: Int, first: project_script.Service) -> Script {
 
 pub fn the_other_pinned_scripts_hold_test() {
   list.each(
-    ["resumes", "retried", "agent-then-death", "answer-then-death"],
+    [
+      "resumes-own", "resumes", "refused", "retried", "agent-then-death",
+      "answer-then-death",
+    ],
     holds,
   )
 }

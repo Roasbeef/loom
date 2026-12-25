@@ -35,6 +35,7 @@
 //// takes a fake fetch.
 
 import client/jev as transport
+import client/project_github
 import client/project_judge.{
   type Custody, type Decision, type Failure, type Judge, type Spend, Decision,
   Failure, Judge, Spend,
@@ -96,6 +97,7 @@ pub fn judge(
   note: String,
   text_of: fn(model.TriggerId) -> String,
 ) -> Judge {
+  let text_of = project_github.words_of(text_of)
   let known = jev.Known(agents: setup.setting.agents, note:, text_of:)
 
   // The setting bounds the percent to what `jev.bars` accepts, so the default

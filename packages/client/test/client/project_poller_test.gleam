@@ -482,3 +482,21 @@ pub fn a_real_length_github_etag_is_kept_and_offered_back_test() {
   assert project_poller.opaque_tag(real) == Error(Nil)
   assert project_poller.opaque_tag("W/\"" <> real <> "0\"") == Error(Nil)
 }
+
+pub fn a_comments_heading_is_not_the_senders_words_test() {
+  let words = project_github.sender_words
+  assert words("gh-c-9", "Comment on #4:\n\nfix it") == "fix it"
+  assert words("gh-r-9", "Comment on #4:\n\nfix it") == "fix it"
+
+  // Only the first blank line ends the heading, so a sender who writes one of
+  // their own hides nothing.
+  assert words("gh-c-9", "Comment on #4:\n\nComment on #5:\n\nfix it")
+    == "Comment on #5:\n\nfix it"
+
+  // A text that this module put no heading before is the sender's whole, even
+  // when it starts like one.
+  let imitation = "Comment on #4:\n\nfix it"
+  assert words("r-7", imitation) == imitation
+  assert words("gh-i-9", "New issue #4: crash\n\nit crashes")
+    == "New issue #4: crash\n\nit crashes"
+}

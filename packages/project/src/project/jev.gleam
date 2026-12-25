@@ -124,7 +124,8 @@ pub type Known {
     agents: List(String),
     /// What the owner says belongs in the project, or empty.
     note: String,
-    /// The text of a trigger, or empty when the ledger no longer holds it.
+    /// What the sender of a trigger wrote, without a heading its source added,
+    /// or empty when the ledger no longer holds it.
     text_of: fn(TriggerId) -> String,
   )
 }
@@ -551,7 +552,8 @@ fn listed(
       said(cap(opening, max_opening_codepoints)),
     )
     Inferred, True -> #(
-      said(model.title_text(model.title(first_line(opening)))),
+      said(first_line(opening))
+        |> option.map(fn(line) { model.title_text(model.title(line)) }),
       None,
     )
     Inferred, False -> #(None, None)
