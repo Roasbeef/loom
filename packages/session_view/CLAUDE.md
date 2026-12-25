@@ -1834,7 +1834,10 @@ then newest first, and does not depend on the order the daemon sent. `groups`,
 counts since it started (`JevUse`, decoded totally: an absent or negative count is zero, and a
 board with none, or a page after the first, has `None`), worded by `jev_words`. No host draws it
 yet: the web view's router panel would add a line, which changes the stylesheet digest and so
-needs `make gen-client`. A ticket carries the daemon's
+needs `make gen-client`. `Board.overlaps` is the open
+tickets that change the same files (protocol-change/140), empty from an older daemon, worded by
+`overlap_words` and `overlap_gaps`; it changes with no new `revision`, so a host that skips an
+unchanged board must still take it. A ticket carries the daemon's
 `check` as a `Check` (commit, `CheckOutcome`, time, command, output, cause, who has it, note),
 with the output made safe as several lines; `check_words` and `check_words_untimed` are its
 sentence, and `person/check` and the `recheck` action are known words. `command.Surface`

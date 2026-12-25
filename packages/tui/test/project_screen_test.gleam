@@ -348,6 +348,56 @@ pub fn what_observe_would_have_done_is_listed_for_the_owner_test() {
   assert !string.contains(painted(showing(healthy())), "WOULD HAVE DONE")
 }
 
+// Two tickets that change one file are named together with whether they merge.
+// The daemon compares beside its ledger, so a finding that arrives or goes with
+// no new revision is drawn all the same.
+pub fn tickets_that_change_the_same_files_are_listed_test() {
+  let party = fn(id, title) {
+    json.Object([#("id", json.String(id)), #("title", json.String(title))])
+  }
+  let document = fn(overlaps) {
+    json.Object([
+      #("project", json.String("p1")),
+      #("revision", json.Int(4)),
+      #("total", json.Int(0)),
+      #("tickets", json.Array([])),
+      #("overlaps", overlaps),
+    ])
+  }
+  let conflict =
+    json.Object([
+      #(
+        "pairs",
+        json.Array([
+          json.Object([
+            #(
+              "tickets",
+              json.Array([party("t-1", "Login"), party("t-2", "Logout")]),
+            ),
+            #("files", json.Array([json.String("src/auth.gleam")])),
+            #("file_count", json.Int(1)),
+            #("merge", json.String("conflict")),
+          ]),
+        ]),
+      ),
+      #("total", json.Int(1)),
+      #("unread", json.Int(2)),
+    ])
+  let quiet = showing(document(json.Null))
+  assert !string.contains(painted(quiet), "SAME FILES")
+
+  let flagged =
+    deliver(
+      at_time(quiet, 60_000) |> ask_again,
+      job.ProjectBoardLoaded(document(conflict)),
+    )
+    |> painted
+  assert string.contains(flagged, "SAME FILES (1)")
+  assert string.contains(flagged, "Login and Logout")
+  assert string.contains(flagged, "Conflict when merged.")
+  assert string.contains(flagged, "2 tickets could not be compared")
+}
+
 // A source that cannot be read says so in its note, and the board draws it
 // under the health line so a person is not told only that nothing needs them.
 pub fn a_sources_note_is_drawn_under_the_health_line_test() {

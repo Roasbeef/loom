@@ -42,7 +42,7 @@
 ////    is what a host draws as headings.
 //// 4. `health_words` is the one line a healthy board shows, and
 ////    `mandate_words` and `age_words` are the sentences a row and a detail
-////    page add.
+////    page add. `overlap_words` says how two tickets meet.
 
 import core/json.{type JsonValue}
 import gleam/int
@@ -281,7 +281,62 @@ pub type Board {
     /// when a rate limit ends, in the order sent. A source with nothing to say
     /// adds none, so an empty list means every source is reading normally.
     notes: List(String),
+    /// The open tickets that change the same files. It is empty from a daemon
+    /// that predates the read. The daemon compares beside its ledger, so this
+    /// can change while `revision` does not.
+    overlaps: Overlaps,
   )
+}
+
+/// Which open tickets change the same files, as the daemon last compared them.
+pub type Overlaps {
+  Overlaps(
+    /// The pairs the daemon listed, those that conflict first.
+    pairs: List(Overlap),
+    /// All the pairs it found, which may exceed the ones listed.
+    total: Int,
+    /// How many tickets it could not compare, so that nothing said about them
+    /// is not read as nothing found.
+    unread: Int,
+  )
+}
+
+/// Two tickets that change some of the same files.
+pub type Overlap {
+  Overlap(
+    /// The newer ticket.
+    left: Party,
+    /// The older ticket.
+    right: Party,
+    /// Some of the files both change, as the daemon cut them.
+    files: List(String),
+    /// How many files both change.
+    file_count: Int,
+    /// Whether the two merge.
+    merge: Merge,
+  )
+}
+
+/// One ticket of an overlapping pair.
+pub type Party {
+  Party(
+    /// The ticket's id, which commands name.
+    id: String,
+    /// Its title, or none when the daemon sent none.
+    title: Option(String),
+  )
+}
+
+/// Whether two tickets' commits merge.
+pub type Merge {
+  /// Git merged them with nothing to resolve.
+  MergesCleanly
+
+  /// Git left conflicts.
+  Conflicts
+
+  /// The daemon did not say, or said a word this client does not know.
+  MergeUnknown
 }
 
 /// What was decided about one trigger, and by whom. It carries references and
@@ -1239,6 +1294,7 @@ fn board_of(fields: List(#(String, JsonValue))) -> Result(Board, String) {
         jev: jev_in(fields),
         rules: rules_in(fields),
         notes: notes_in(fields),
+        overlaps: overlaps_in(fields),
       ))
     }
     None, _ -> Error("the board named no project")
@@ -1566,6 +1622,146 @@ fn would_row(value: JsonValue) -> Result(Would, Nil) {
       |> string.slice(0, would_text_limit),
     link: option.map(text_in(fields, "link"), text_hygiene.single_line),
   )
+}
+
+/// The overlap report of a board. One that is missing, `null` or malformed is a
+/// report of nothing.
+fn overlaps_in(fields: List(#(String, JsonValue))) -> Overlaps {
+  let inner =
+    list.key_find(fields, "overlaps")
+    |> result.try(fields_of)
+    |> result.unwrap([])
+  let pairs = rows_in(inner, "pairs", overlap_row)
+  Overlaps(
+    pairs:,
+    total: option.lazy_unwrap(int_in(inner, "total"), fn() {
+      list.length(pairs)
+    }),
+    unread: option.unwrap(int_in(inner, "unread"), 0),
+  )
+}
+
+/// One overlapping pair. It needs two tickets it can address and a file.
+fn overlap_row(value: JsonValue) -> Result(Overlap, Nil) {
+  use fields <- result.try(fields_of(value))
+  let files =
+    rows_in(fields, "files", fn(each) {
+      case each {
+        json.String(path) -> Ok(text_hygiene.single_line(path))
+        json.Array(_)
+        | json.Object(_)
+        | json.Int(_)
+        | json.Float(_)
+        | json.Bool(_)
+        | json.Null -> Error(Nil)
+      }
+    })
+
+  // A pair is two tickets, so a row that names any other number is left out.
+  case rows_in(fields, "tickets", party_row), files {
+    [left, right], [_, ..] ->
+      Ok(
+        Overlap(
+          left:,
+          right:,
+          files:,
+          file_count: option.unwrap(int_in(fields, "file_count"), 0)
+            |> int.max(list.length(files)),
+          merge: case text_in(fields, "merge") {
+            Some("clean") -> MergesCleanly
+            Some("conflict") -> Conflicts
+            Some(_) | None -> MergeUnknown
+          },
+        ),
+      )
+    _, _ -> Error(Nil)
+  }
+}
+
+/// One ticket of a pair.
+fn party_row(value: JsonValue) -> Result(Party, Nil) {
+  use fields <- result.try(fields_of(value))
+  use id <- result.map(addressable_id(fields))
+  Party(
+    id:,
+    title: option.map(text_in(fields, "title"), text_hygiene.single_line),
+  )
+}
+
+/// The words for one ticket of a pair: its title, or its id when it has none.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_board.party_words(project_board.Party("t-1", None)) == "t-1"
+/// ```
+pub fn party_words(party: Party) -> String {
+  case party.title {
+    None | Some("") -> party.id
+    Some(title) -> title
+  }
+}
+
+/// What two overlapping tickets do to each other, in words that follow their
+/// names. Both hosts draw this line.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_board.overlap_words(pair)
+/// // "Conflict when merged. Both change src/a.gleam and 2 more files."
+/// ```
+pub fn overlap_words(pair: Overlap) -> String {
+  // A merge the daemon can't vouch for is left unsaid.
+  let lead = case pair.merge {
+    Conflicts -> "Conflict when merged. "
+    MergesCleanly -> "Merge cleanly. "
+    MergeUnknown -> ""
+  }
+
+  // The daemon names a few files and counts them all.
+  let more = case pair.file_count - list.length(pair.files) {
+    0 -> ""
+    1 -> " and 1 more file"
+    count -> " and " <> int.to_string(count) <> " more files"
+  }
+
+  lead <> "Both change " <> string.join(pair.files, ", ") <> more <> "."
+}
+
+/// What the report leaves out, a sentence each: pairs past the ones listed and
+/// tickets that could not be compared.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_board.overlap_gaps(project_board.Overlaps([], 0, 0)) == []
+/// ```
+pub fn overlap_gaps(found: Overlaps) -> List(String) {
+  let listed = list.length(found.pairs)
+
+  // The daemon lists only the first pairs and counts them all.
+  let unlisted = case found.total > listed {
+    True -> [
+      "Showing "
+      <> int.to_string(listed)
+      <> " of "
+      <> int.to_string(found.total)
+      <> " pairs.",
+    ]
+    False -> []
+  }
+
+  // One ticket or several, or nothing when every one was compared.
+  let unread = case found.unread {
+    0 -> []
+    1 -> ["1 ticket could not be compared with the others."]
+    count -> [
+      int.to_string(count) <> " tickets could not be compared with the others.",
+    ]
+  }
+
+  list.append(unlisted, unread)
 }
 
 /// One routing decision. It needs a trigger and a word.

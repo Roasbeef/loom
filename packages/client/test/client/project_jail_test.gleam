@@ -25,6 +25,7 @@ import broker/escalation
 import broker/exec
 import broker/policy as broker_policy
 import broker/token
+import client/advisor
 import client/escalate
 import client/owned_assembly_test
 import client/project_jail
@@ -36,6 +37,7 @@ import core/json
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import machine/strand
 import project/model
 import project/policy
 import qcheck
@@ -442,4 +444,25 @@ pub fn a_worker_session_is_built_on_its_jails_base_policy_test() {
   let router =
     serve.seat_project(owner, seat_with(project_standing.Router("p"), None))
   assert router.base_policy == owner.base_policy
+}
+
+// A router's registry is its three tools, so an advisor beside it would find no
+// `advise` to speak through. A worker is an ordinary session in this.
+pub fn a_router_is_seated_without_the_advisor_a_worker_keeps_test() {
+  let advisor =
+    Some(advisor.Settings(
+      model: strand.ModelIdentity(provider: "watch", model_id: "watch-1"),
+      thinking: strand.ThinkingOff,
+      tools: [],
+      feed_every_steps: 0,
+      block_cooldown_reviews: 0,
+    ))
+  let owner = serve.Settings(..owned_assembly_test.settings(), advisor:)
+  let seated = fn(standing) {
+    serve.seat_project(owner, seat_with(standing, None)).advisor
+  }
+
+  assert seated(project_standing.Router("p")) == None
+  assert seated(project_standing.Worker("p", "t-a", 1)) == advisor
+  assert seated(project_standing.Member("p")) == advisor
 }

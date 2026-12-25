@@ -29,6 +29,7 @@ import gleam/option.{None, Some}
 import gleam/string
 import host/bootstrap
 import project/model
+import project/overlap
 import project/protect
 import simplifile
 import support/project_rig
@@ -588,6 +589,116 @@ pub fn a_replace_ref_cannot_hide_a_protected_edit_from_the_host_test() {
 fn read(path: String) -> String {
   let assert Ok(text) = simplifile.read(path) as "the file is readable"
   text
+}
+
+// A worker chooses its file names, and Git's output is cut at a megabyte. The
+// protected-path rule reads this list, so a list with its end missing must
+// stop the commit and not pass for one that changed nothing protected.
+pub fn a_commit_with_too_many_names_to_list_is_declined_test() {
+  let rig = worktree_rig.rig("intake-names")
+  let layout = project_rig.started(rig)
+  let clone = project_rig.cloned(rig, layout, "t-a-1")
+  let deep = string.join(list.repeat(string.repeat("d", 200), 3), "/")
+  let files =
+    int.range(from: 0, to: 1800, with: [], run: fn(acc, n) {
+      [#(deep <> "/" <> int.to_string(n), ""), ..acc]
+    })
+  let commit = project_rig.commit(clone, [#("zz/protected", "x\n"), ..files])
+
+  let assert Ok(project_repo.Declined(commit: declined, why:)) =
+    project_repo.intake(rig.trees, layout, "t-a", "t-a-1")
+    as "the host declines the commit"
+  assert declined == commit
+  assert string.contains(why, "too many files to list")
+}
+
+// --- comparing tickets ----------------------------------------------------------------
+
+/// Commits the files as a ticket's first assignment and takes the commit into
+/// the host repository, as the host does when the worker stops.
+fn taken_in(
+  rig: worktree_rig.Rig,
+  layout: project_repo.Layout,
+  ticket: String,
+  files: List(#(String, String)),
+) -> overlap.Head {
+  let clone = project_rig.cloned(rig, layout, ticket <> "-1")
+  let _head = project_rig.commit(clone, files)
+  let assert Ok(project_repo.Accepted(commit:, changed: _)) =
+    project_repo.intake(rig.trees, layout, ticket, ticket <> "-1")
+    as "the host takes the commit in"
+  overlap.Head(model.TicketId(ticket), model.CommitId(commit))
+}
+
+pub fn tickets_that_change_one_file_are_paired_and_merged_test() {
+  let rig = worktree_rig.rig("compare")
+  let layout = project_rig.started(rig)
+  let lines = fn(first, last) {
+    first <> "\n1\n2\n3\n4\n5\n6\n7\n" <> last <> "\n"
+  }
+  worktree_rig.write(rig.root <> "/shared.txt", lines("top", "end"))
+  worktree_rig.git(rig.root, ["add", "-A"])
+  worktree_rig.git(rig.root, ["commit", "--quiet", "-m", "shared"])
+
+  // `a` and `b` edit opposite ends of one file, `c` edits the same end as `a`,
+  // and `d` touches a file of its own whose name holds a space.
+  let a = taken_in(rig, layout, "t-a", [#("shared.txt", lines("A", "end"))])
+  let b = taken_in(rig, layout, "t-b", [#("shared.txt", lines("top", "B"))])
+  let c = taken_in(rig, layout, "t-c", [#("shared.txt", lines("C", "end"))])
+  let d = taken_in(rig, layout, "t-d", [#("only d.txt", "d\n")])
+  let refs = worktree_rig.git(project_repo.host_path(layout), ["for-each-ref"])
+  let found = project_repo.compare_heads(rig.trees, layout, [d, c, b, a])
+
+  assert found.unread == []
+  assert list.sort(found.overlaps, fn(one, two) {
+      string.compare(string.inspect(one), string.inspect(two))
+    })
+    == [
+      overlap.Overlap(b, a, ["shared.txt"], 1, overlap.MergesCleanly),
+      overlap.Overlap(c, a, ["shared.txt"], 1, overlap.Conflicts),
+      overlap.Overlap(c, b, ["shared.txt"], 1, overlap.MergesCleanly),
+    ]
+
+  // Trying the merges moved nothing that anything reads.
+  assert worktree_rig.git(project_repo.host_path(layout), ["for-each-ref"])
+    == refs
+}
+
+// The base's own new files belong to no ticket. Both tickets here were cut
+// before the base moved, so a plain diff against it would list `base.txt` for
+// each. The third brings the new base in, because `intake` is what fetches it.
+pub fn a_base_that_moved_on_is_not_an_overlap_test() {
+  let rig = worktree_rig.rig("compare-base")
+  let layout = project_rig.started(rig)
+  let a = taken_in(rig, layout, "t-a", [#("a.txt", "a\n")])
+  let b = taken_in(rig, layout, "t-b", [#("b.txt", "b\n")])
+  worktree_rig.write(rig.root <> "/base.txt", "base\n")
+  worktree_rig.git(rig.root, ["add", "-A"])
+  worktree_rig.git(rig.root, ["commit", "--quiet", "-m", "moved on"])
+  let c = taken_in(rig, layout, "t-c", [#("c.txt", "c\n")])
+
+  assert project_repo.compare_heads(rig.trees, layout, [c, b, a])
+    == overlap.nothing
+}
+
+pub fn a_commit_the_host_does_not_hold_is_named_and_left_out_test() {
+  let rig = worktree_rig.rig("compare-unread")
+  let layout = project_rig.started(rig)
+  let a = taken_in(rig, layout, "t-a", [#("x.txt", "a\n")])
+  let b = taken_in(rig, layout, "t-b", [#("x.txt", "b\n")])
+  let gone =
+    overlap.Head(
+      model.TicketId("t-gone"),
+      model.CommitId(string.repeat("0", 39) <> "1"),
+    )
+
+  assert project_repo.compare_heads(rig.trees, layout, [gone, b, a])
+    == overlap.Findings(
+      [overlap.Overlap(b, a, ["x.txt"], 1, overlap.Conflicts)],
+      [
+        gone,
+      ],
+    )
 }
 
 // --- what is checked and what is pushed come from the host repository ----------------
