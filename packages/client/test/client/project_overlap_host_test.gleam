@@ -22,6 +22,7 @@ import host/bootstrap
 import project/model
 import project/overlap
 import session_view/project_board
+import simplifile
 import support/project_ports
 import tools/project as tools
 import weft/poll
@@ -61,6 +62,9 @@ fn config(
     <> name
     <> "-"
     <> int.to_string(ffi_os.unique_positive_integer())
+
+  // The number starts over with each run, so an earlier run's ledger may be here.
+  let _removed = simplifile.delete(directory)
   let assert Ok(Nil) = bootstrap.ensure_private_directory("build")
     as "the build directory exists"
   let assert Ok(Nil) = bootstrap.ensure_private_directory(directory)
