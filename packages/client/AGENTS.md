@@ -11929,7 +11929,10 @@ ordinary top-level worker session per ticket assignment
   reads it as the daemon's table into `main.Config.jev` (`main.Jev`, the settings and the shared
   client).
 - Jev is a shared client (protocol-change/106, "Jev is the daemon's, and it is counted").
-  `client/jev` is the one transport to the service (`key_from`, `client`, `keyed_by`, `bounded`,
+  `client/jev` is the one transport to a decision service: Jev's own, or with `[jev] service =
+  "local"` one at `127.0.0.1` (`local_with`), whose client holds a port and has no place for a
+  key. `jev.service` names it, and the pin, the board and a project's record read it there. The
+  transport (`key_from`, `client`, `keyed_by`, `bounded`,
   `evaluate`, `pass`) and knows nothing of routing: its failure type is `jev.Failure` (`NoKey`,
   `Unavailable`, `Invalid`), and `project_jev_judge.why_of` converts it to the ledger's
   `project/jev.Why`. `jev.bounded` is the same client with another per-request bound, clamped to

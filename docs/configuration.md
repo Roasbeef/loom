@@ -127,7 +127,7 @@ is not in this list is refused.
 | `retry` | table | Provider retry ladder. | [`[retry]`](#retry) |
 | `peers` | table | Default peer links (from protocol-change 077). | [`[peers]`](#peers) |
 | `project` | table with arrays of `[[project.source]]`, `[[project.rule]]` and `[[project.agent]]` | Worker limits, finished-work policy, event sources and who routes a project (from protocol-change 106). | [`[project]`](#project) |
-| `jev` | table | How the daemon reaches the Jev service that can route project messages first (from protocol-change 106). | [`[jev]`](#jev) |
+| `jev` | table | How the daemon reaches the decision service that can route project messages first: Jev's own, or one on this machine (from protocol-changes 106 and 139). | [`[jev]`](#jev) |
 | `insights` | table | Whether the daemon is in development mode for the Insights feed (from protocol-change 135). | [`[insights]`](#insights) |
 | `distribution` | table and array of `[[distribution.peers]]` | Trusted TLS Erlang distribution (from protocol-change 078). | [`[distribution]`](#distribution) |
 | `executors` | table of `[executors.<name>]` | Machines a session's workspace may be registered on (from protocol-change 078). | [`[executors.<name>]`](#executorsname) |
@@ -680,7 +680,7 @@ created, and opens a pull request through `gh api`. It never merges. A checkout 
 | `attention_limit` | integer | `5` | 0 to 1000 | A source stops inferring new work while more than this many of its open tickets wait on a person. |
 | `source` | array of tables | none | at most one, `kind = "github"` | An event source besides the composer. See [`[[project.source]]`](#projectsource). |
 | `rule` | array of tables | none | at most 32 | What an inferred trigger may become. See [`[[project.rule]]`](#projectrule). |
-| `router` | string | `model` | `model`, `jev` | Who decides where an incoming message goes first. `model` is the router session alone, as before. `jev` asks the Jev service first and leaves what it cannot place to the router session. It is the daemon's, not a project's, and it sends the message text to a third party, so it is the owner's act and off by default. See [`[jev]`](#jev). |
+| `router` | string | `model` | `model`, `jev` | Who decides where an incoming message goes first. `model` is the router session alone, as before. `jev` asks a typed decision service first and leaves what it cannot place to the router session. It is the daemon's, not a project's. The service is Jev's own unless `[jev] service` is `local`, and Jev's own is a third party that receives the message text, so this is the owner's act and off by default. See [`[jev]`](#jev). |
 | `jev_min_probability` | integer | `80` | 51 to 100 | With `router = "jev"`, how sure Jev must be, as a percent, to attach a message to an existing ticket. The other bars are fixed in code. |
 | `agent` | array of tables | none | at most 16 | The agents Jev may choose among for new work. See [`[[project.agent]]`](#projectagent). |
 
@@ -825,6 +825,18 @@ message. The table is the daemon's and not project mode's, so any part of the da
 calls Jev reads the same value. The service's address is fixed in code and is not a key, so a
 file cannot point the key at another host. The key is sent only as a bearer header.
 
+`service = "local"` (from protocol-change 139) asks a service on this machine instead, one
+that answers the same request, `POST /v1/systemone`. Its address is `127.0.0.1`, fixed in
+code, and [`[jev.local]`](#jevlocal) sets the port. With it no message, title or routing note
+leaves the machine for a decision, and the key is neither looked up nor sent, so the text
+below about the key is about the hosted service only. Neither service stands in for the
+other: when the local one does not answer, the message goes to the router session with the
+reason `unavailable`, and the hosted service is not asked. Loom does not start the local
+service, download its model or check at startup that it is up; the
+[local decision service guide](local-decision-service.md) covers that. A verdict is pinned to
+the service it was measured with, so changing `service` returns every `auto` rule to
+`observe`.
+
 The daemon sends nothing to the Jev service until a caller asks it a question, and it
 looks the key up only when something needs it. The one feature that uses Jev today is
 `[project] router = "jev"`, so with the default `router = "model"` startup runs no
@@ -861,9 +873,23 @@ are in memory and restart with the daemon. The project board shows them
 
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
+| `service` | string | `hosted` | `hosted`, `local` | Which service answers: Jev's own, or the one on this machine that `[jev.local]` describes. |
 | `api_key_env` | string | `JEV_API_KEY` | an environment variable name of at most 64 letters, digits and `_`, not starting with a digit | The variable, or `[secrets]` entry, the key is read from. A rotated key needs a daemon restart. |
-| `model` | string | `jev-latest` | at most 64 characters of letters, digits, `.`, `_` and `-` | The model or alias each request names. Jev moves `jev-latest` to each new release, which changes the model a verdict was measured under; a version id such as `jev-1.14.0` keeps it stable. |
+| `model` | string | `jev-latest` | at most 64 characters of letters, digits, `.`, `_`, `-` and `/` | The model or alias each request to the hosted service names. Jev moves `jev-latest` to each new release, which changes the model a verdict was measured under; a version id such as `jev-1.14.0` keeps it stable. |
 | `timeout_ms` | integer | `3000` | 500 to 30000 | The bound on one request. A whole pass over a batch is bounded to 45 seconds, and the first request that fails to answer ends it. |
+| `local` | table | none | see [`[jev.local]`](#jevlocal) | The service on this machine. |
+
+## `[jev.local]`
+
+(From protocol-change 139.) Optional. It describes the service on this machine that
+`[jev] service = "local"` asks. It is checked whichever service is in force. There is no
+address and no key in it: the address is `127.0.0.1` and no key is sent.
+
+| Key | Type | Required, default | Allowed values | Meaning |
+| --- | --- | --- | --- | --- |
+| `port` | integer | `8009` | 1 to 65535 | The port the service listens on. |
+| `model` | string | `kev-latest` | at most 64 characters of letters, digits, `.`, `_`, `-` and `/` | The model each request names. |
+| `timeout_ms` | integer | `3000` | 500 to 30000 | The bound on one request. |
 
 ## `[insights]`
 

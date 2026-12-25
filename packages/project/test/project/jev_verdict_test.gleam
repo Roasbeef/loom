@@ -21,13 +21,20 @@ fn answers(clear: Int, continues: option.Option(Int)) -> jev.Answers {
     which_ticket: None,
     decline_reason: None,
     agent: None,
+    wants_answer: Some(0),
+    within_note: None,
   )
 }
 
 // A shape that lists one explicit ticket, so the attach bar is in play.
 fn listed() -> jev.Shape {
   let current = run(fresh(), [arrival(owner("c1")), accept("c1")])
-  jev.shape(current, Explicit, [])
+  jev.shape(
+    current,
+    owner("c2"),
+    Explicit,
+    jev.Known(agents: [], note: "", text_of: fn(_) { "" }),
+  )
 }
 
 fn bars(percent: Int) -> jev.Bars {

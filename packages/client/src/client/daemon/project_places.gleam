@@ -3,7 +3,7 @@
 ////
 //// The board, the tickets and the settings of a project belong to its actor and
 //// its ledger. What is here does not. A project's name, description,
-//// instructions, members and state are rows of the catalogue, for two reasons.
+//// instructions, routing note, members and state are rows of the catalogue, for two reasons.
 //// A session's builder reads the instructions while the project's actor may be
 //// waiting for that very build. And an archived project, or one whose actor is
 //// down, still has a name and members to show.
@@ -64,6 +64,8 @@ pub type Change {
     description: Option(String),
     /// The new instructions, empty to clear them.
     instructions: Option(String),
+    /// The new routing note, empty to clear it.
+    routing_note: Option(String),
   )
 }
 
@@ -106,6 +108,9 @@ pub type Reach {
     stop_router: fn(Project) -> Result(Nil, String),
     /// The system clock in Unix milliseconds.
     now_ms: fn() -> Int,
+    /// Which service decides where a message goes before the router does, as the
+    /// record says it, or none when the router decides alone.
+    decision_service: Option(String),
   )
 }
 
@@ -221,6 +226,12 @@ fn record(reach: Reach, id: String) -> Result(JsonValue, Refusal) {
   json.Object(
     list.append(shared_fields(reach, entry), [
       #("instructions", json.String(entry.details.instructions)),
+      #("routing_note", json.String(entry.details.routing_note)),
+      #(
+        "decision_service",
+        option.map(reach.decision_service, json.String)
+          |> option.unwrap(json.Null),
+      ),
       #("revision", json.Int(entry.details.revision)),
       #("sessions", json.Array(members)),
     ]),
@@ -307,6 +318,7 @@ fn update(
           name: option.unwrap(change.name, held.name),
           description: option.unwrap(change.description, held.description),
           instructions: option.unwrap(change.instructions, held.instructions),
+          routing_note: option.unwrap(change.routing_note, held.routing_note),
           revision: change.revision,
         ),
       )

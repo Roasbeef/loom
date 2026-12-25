@@ -189,12 +189,13 @@ pub fn an_update_tells_a_field_left_out_from_one_cleared_test() {
   }
   let revision = #("revision", json.Int(4))
   assert decoded([revision])
-    == Ok(protocol.UpdateProject("p1", 4, None, None, None))
+    == Ok(protocol.UpdateProject("p1", 4, None, None, None, None))
   assert decoded([
       revision,
       #("name", json.String("Loom")),
       #("description", json.String("")),
       #("instructions", json.String("one\ntwo")),
+      #("routing_note", json.String("")),
     ])
     == Ok(protocol.UpdateProject(
       "p1",
@@ -202,6 +203,7 @@ pub fn an_update_tells_a_field_left_out_from_one_cleared_test() {
       Some("Loom"),
       Some(""),
       Some("one\ntwo"),
+      Some(""),
     ))
 
   // A name cannot be cleared, a write must say what it read, and each field
@@ -212,6 +214,7 @@ pub fn an_update_tells_a_field_left_out_from_one_cleared_test() {
   assert decoded([revision, #("name", long(256))]) == Error(Nil)
   assert decoded([revision, #("description", long(2048))]) == Error(Nil)
   assert decoded([revision, #("instructions", long(16_384))]) == Error(Nil)
+  assert decoded([revision, #("routing_note", long(500))]) == Error(Nil)
 }
 
 pub fn the_label_and_verdict_frames_decode_to_their_commands_test() {

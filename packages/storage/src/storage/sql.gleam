@@ -2006,13 +2006,14 @@ pub type ProjectDetails {
     name: String,
     description: String,
     instructions: String,
+    routing_note: String,
     revision: Int,
   )
 }
 
 pub fn project_details(project_id project_id: String) {
   let sql =
-    "SELECT name, description, instructions, revision
+    "SELECT name, description, instructions, routing_note, revision
 FROM catalogue_project_details WHERE project_id = ?"
   #(sql, [dev.ParamString(project_id)], project_details_decoder())
 }
@@ -2021,8 +2022,15 @@ pub fn project_details_decoder() -> decode.Decoder(ProjectDetails) {
   use name <- decode.field(0, decode.string)
   use description <- decode.field(1, decode.string)
   use instructions <- decode.field(2, decode.string)
-  use revision <- decode.field(3, decode.int)
-  decode.success(ProjectDetails(name:, description:, instructions:, revision:))
+  use routing_note <- decode.field(3, decode.string)
+  use revision <- decode.field(4, decode.int)
+  decode.success(ProjectDetails(
+    name:,
+    description:,
+    instructions:,
+    routing_note:,
+    revision:,
+  ))
 }
 
 pub fn set_project_details(
@@ -2030,21 +2038,24 @@ pub fn set_project_details(
   name name: String,
   description description: String,
   instructions instructions: String,
+  routing_note routing_note: String,
   revision revision: Int,
 ) {
   let sql =
-    "INSERT INTO catalogue_project_details (project_id, name, description, instructions, revision)
-VALUES (?, ?, ?, ?, ?)
+    "INSERT INTO catalogue_project_details (project_id, name, description, instructions, routing_note, revision)
+VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(project_id) DO UPDATE SET
   name = excluded.name,
   description = excluded.description,
   instructions = excluded.instructions,
+  routing_note = excluded.routing_note,
   revision = excluded.revision"
   #(sql, [
     dev.ParamString(project_id),
     dev.ParamString(name),
     dev.ParamString(description),
     dev.ParamString(instructions),
+    dev.ParamString(routing_note),
     dev.ParamInt(revision),
   ])
 }

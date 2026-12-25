@@ -999,14 +999,14 @@ fn should_take(id: String) -> Bool {
 
 // --- a verdict over Jev --------------------------------------------------------
 
-// A response for an inferred trigger with no ticket listed: the three questions
-// it is asked are `asks_for_work`, `clear_alone` and `decline_reason`.
+// A response for an inferred trigger with no ticket listed: the two questions
+// it is asked are `asks_for_work` and `clear_alone`.
 fn jev_body(asks: String, clear: String) -> String {
   "{\"model\":\"jev-1.14.0\",\"answers\":{\"asks_for_work\":{\"type\":\"noul\",\"noul\":"
   <> asks
   <> "},\"clear_alone\":{\"type\":\"noul\",\"noul\":"
   <> clear
-  <> "},\"decline_reason\":{\"type\":\"choice\",\"choice\":\"nothing_to_do\",\"confidence\":0.8,\"probabilities\":{\"nothing_to_do\":0.9,\"off_topic\":0.1}}},\"usage\":{\"input_tokens\":100,\"output_tokens\":5}}"
+  <> "}},\"usage\":{\"input_tokens\":100,\"output_tokens\":5}}"
 }
 
 // Jev takes the first two bumps on, declines most of the rest, leaves bump 5 in
@@ -1072,6 +1072,29 @@ pub fn a_verdict_over_jev_reports_coverage_the_sweep_and_the_router_record_test(
   assert string.contains(row, "under the service-health bar")
   assert string.contains(row, "By attach bar")
   assert string.contains(row, "Against the router's own record")
+}
+
+pub fn an_unreadable_note_stops_only_the_verdict_that_judges_by_it_test() {
+  let rig = watching("jev-note")
+  let ports =
+    project_host.Ports(..rig.config.ports(), about: fn() { Error("gone") })
+  let rig =
+    Rig(..rig, config: project_host.Config(..rig.config, ports: fn() { ports }))
+  let #(_rig, handle, _triggers) = labelled(rig)
+  let assert Ok(_) =
+    project_host.run_verdict(
+      handle,
+      "deps",
+      project_verdict.ReplayLane,
+      "owner",
+    )
+  let assert Error(_) =
+    project_host.run_verdict(
+      handle,
+      "deps",
+      jev_lane(project_jev_judge.MeasuresOnly),
+      "owner",
+    )
 }
 
 pub fn a_verdict_over_jev_is_recorded_under_the_jev_pin_when_the_daemon_routes_with_jev_test() {
@@ -1178,7 +1201,10 @@ fn agreeing(request: scripted_router.Request) -> scripted_router.Reply {
 
 // A rule with thirty labelled triggers, ready for a verdict.
 fn labelled_rig(name: String) -> #(Rig, project_host.Handle, List(String)) {
-  let rig = watching(name)
+  labelled(watching(name))
+}
+
+fn labelled(rig: Rig) -> #(Rig, project_host.Handle, List(String)) {
   let handle = start(rig)
   project_host.pin_router(handle, "sha256:one", "profile:default model:a")
   first_pass(handle)

@@ -63,7 +63,10 @@ it is pinned for release.
   state object with jevelin, `accept` validates the reported model name,
   `decide` combines the answers into a `Decision` under fixed bars and one
   configured bar, and `still_offered` names the candidates the model router
-  still receives. It sends nothing, holds no key and has no authority: a
+  still receives. A listed ticket carries text only where it may: an explicit
+  one its title and the start of its opening message, an inferred one its
+  sender's own first line and only in a request about that sender. It sends
+  nothing, holds no key and has no authority: a
   decision names a ticket the request listed, or new work, or a decline, or a
   fallback, and `route.route` still checks it. `jev.Why` is routing's reason in
   the ledger's words: `Unavailable`, `Invalid` and `NoKey` are the shared
@@ -78,7 +81,8 @@ it is pinned for release.
   points. `Routed` and `RoutedIgnore` carry it as an optional field, the engine
   keeps it on the stored trigger, and `AgentChosen` records the catalogue agent
   for an offered trigger under its own event tag, so an older build refuses it.
-  A ticket's agent is its origin trigger's (`state.agent_of`). No rule reads
+  `jev.declined_for` reads a decline's reason back from it. A ticket's agent is
+  its origin trigger's (`state.agent_of`). No rule reads
   either.
 - `project/codec` is the ledger's JSON form of an event, with total decoders.
 - `project/snapshot` is the engine's whole state as one JSON document, with total

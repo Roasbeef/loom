@@ -90,6 +90,7 @@ gleam_stdlib = { version = ">= 1.0.0 and < 2.0.0" }
 gleeunit = { version = ">= 1.0.0 and < 2.0.0" }
 host = { path = "../host" }
 machine = { path = "../machine" }
+project = { path = "../project" }
 prompt = { path = "../prompt" }
 provider = { path = "../provider" }
 runtime = { path = "../runtime" }

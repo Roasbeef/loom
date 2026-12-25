@@ -39,6 +39,13 @@
 //// table is not a reason to refuse to start, since nothing else at startup reads
 //// it.
 ////
+//// ## A local service
+////
+//// With `[jev] service = "local"` no key is looked up, by any use: the client
+//// has no place for one, no holder is started and no `[secrets]` command runs.
+//// Startup does not check that the service is up. One that is not answers each
+//// trigger with `unavailable`, and the model router decides.
+////
 //// ## The model
 ////
 //// Startup does not ask the service which model `[jev] model` names. A version
@@ -83,8 +90,8 @@ pub type Seams {
     run: secrets.Runner,
     /// Reads the daemon's environment.
     getenv: fn(String) -> Result(String, Nil),
-    /// Builds a client with no key from a bound in milliseconds.
-    client: fn(Int) -> transport.Client,
+    /// Carries a request to whichever service is in force.
+    fetch: transport.Fetch,
   )
 }
 
@@ -96,9 +103,11 @@ pub type Seams {
 /// // jev_boot.production().getenv("JEV_API_KEY")
 /// ```
 pub fn production() -> Seams {
-  Seams(run: secrets.host_runner(), getenv: bootstrap.getenv, client: fn(bound) {
-    transport.client(None, bound)
-  })
+  Seams(
+    run: secrets.host_runner(),
+    getenv: bootstrap.getenv,
+    fetch: transport.over_network,
+  )
 }
 
 /// A feature that sends requests to Jev.
@@ -127,6 +136,9 @@ pub type KeyState {
 
   /// No key was found. Jev is not asked, and every use says `NoKey`.
   KeyAbsent
+
+  /// The service is a local one, which takes no key, so none is looked up.
+  KeyUnneeded
 }
 
 /// How the router would be affected by the model's name.
@@ -177,7 +189,48 @@ pub fn boot(
   logger: Logger,
 ) -> #(transport.Client, Report) {
   let demand = demand_of(projects)
-  let base = seams.client(settings.timeout_ms)
+
+  // Only the hosted service takes a key, so only it has one looked up.
+  let #(client, key) = case settings.service {
+    jev_settings.Local(port:) -> #(
+      transport.local_with(port, settings.timeout_ms, seams.fetch),
+      KeyUnneeded,
+    )
+    jev_settings.Hosted -> hosted(settings, entries, demand, seams, logger)
+  }
+
+  // The owner runs a local model, so its name does not move under a verdict
+  // the way an alias of the hosted service does.
+  let naming = case settings.service {
+    jev_settings.Hosted -> naming_of(settings.model)
+    jev_settings.Local(_) -> Version
+  }
+
+  #(
+    counted(client),
+    Report(
+      demand:,
+      key:,
+      model: settings.model,
+      naming:,
+      routing: projects.router,
+      auto_rules: list.count(projects.sources.rules, fn(rule) {
+        rule.mode == model.Auto
+      }),
+    ),
+  )
+}
+
+/// The client of the hosted service, with a holder for its key, and what is
+/// known of the key.
+fn hosted(
+  settings: jev_settings.Settings,
+  entries: Result(List(secrets.Entry), String),
+  demand: Demand,
+  seams: Seams,
+  logger: Logger,
+) -> #(transport.Client, KeyState) {
+  let base = transport.client_with(None, settings.timeout_ms, seams.fetch)
   let held =
     jev_key.start(
       fn() { found(settings, entries, seams, logger) },
@@ -196,21 +249,7 @@ pub fn boot(
     _, _ -> None
   }
 
-  let naming = naming_of(settings.model)
-
-  #(
-    counted(keyed),
-    Report(
-      demand:,
-      key: key_state(demand, key),
-      model: settings.model,
-      naming:,
-      routing: projects.router,
-      auto_rules: list.count(projects.sources.rules, fn(rule) {
-        rule.mode == model.Auto
-      }),
-    ),
-  )
+  #(keyed, key_state(demand, key))
 }
 
 /// How long a use waits for the key's holder: the longest a `[secrets]` command

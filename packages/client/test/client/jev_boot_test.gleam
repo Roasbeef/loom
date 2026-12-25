@@ -44,9 +44,7 @@ fn seams(
   getenv: fn(String) -> Result(String, Nil),
   fetch: transport.Fetch,
 ) -> jev_boot.Seams {
-  jev_boot.Seams(run:, getenv:, client: fn(bound) {
-    transport.client_with(None, bound, fetch)
-  })
+  jev_boot.Seams(run:, getenv:, fetch:)
 }
 
 // A project whose router is the model, so no feature uses Jev.
@@ -98,7 +96,18 @@ fn evaluation() -> jevelin.Request(jevelin.Evaluation(jev.Answers)) {
       attention_limit: 1,
       policy_version: "v1",
     )
-  let shape = jev.shape(state.start(config), model.Explicit, [])
+  let trigger =
+    model.Trigger(
+      id: model.TriggerId("t1"),
+      source: model.SourceId("github"),
+      thread: model.ThreadId("t1"),
+      actor: model.ActorId("alice"),
+      inputs: model.Inputs(model.Person, model.Addressed, None),
+      generation: 0,
+      at_ms: 1,
+    )
+  let known = jev.Known(agents: [], note: "", text_of: fn(_) { "" })
+  let shape = jev.shape(state.start(config), trigger, model.Explicit, known)
   let message = jev.Message(text: "hello", source: jev.FromOwner)
   let assert Ok(built) = jev.request(shape, message, "jev-1.14.0")
     as "the request builds"
@@ -269,6 +278,47 @@ pub fn no_key_with_no_feature_is_not_a_failure_test() {
   let wired = seams(printing(""), no_environment, counting_none())
   let #(_, report) = booted(settings(), [], model_router(), wired)
   assert report.key == jev_boot.KeyUnread
+}
+
+pub fn a_local_service_looks_no_key_up_at_startup_or_at_a_use_test() {
+  let ran = process.new_subject()
+  let read = process.new_subject()
+  let sent = process.new_subject()
+  let wired =
+    seams(
+      recording(ran, "from-vault"),
+      fn(name) {
+        process.send(read, name)
+        Ok("from-env")
+      },
+      fn(request: http.HttpRequest, _, _) {
+        process.send(sent, request)
+        Error("request_transport_failed")
+      },
+    )
+  let local =
+    jev_settings.Settings(
+      ..settings(),
+      service: jev_settings.Local(8123),
+      model: "kev-latest",
+    )
+  let #(client, report) = booted(local, vault(), routed(), wired)
+  assert report.key == jev_boot.KeyUnneeded
+
+  // The name of a model the owner runs is not an alias somebody else can move.
+  assert report.naming == jev_boot.Version
+  assert transport.service(client) == model.Local
+
+  // A service that is down is unavailable, and that is the end of it: the one
+  // request went to this machine, and nothing asked the hosted service.
+  assert transport.evaluate(client, evaluation())
+    == Error(transport.Unavailable)
+  let assert Ok(only) = process.receive(sent, 0)
+  assert string.starts_with(only.url, "http://127.0.0.1:8123/")
+  assert list.key_find(only.headers, "authorization") == Error(Nil)
+  assert process.receive(sent, 0) == Error(Nil)
+  assert process.receive(ran, 0) == Error(Nil)
+  assert process.receive(read, 0) == Error(Nil)
 }
 
 pub fn a_bad_secrets_table_does_not_stop_a_daemon_that_does_not_use_jev_test() {

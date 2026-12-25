@@ -94,6 +94,9 @@ type Seen {
   /// A worker was handed the harness's recovery note.
   Recovered(ticket: String)
 
+  /// The router was asked, under this system prompt.
+  Prompted(system: String)
+
   /// A request carried a project's instructions, and here is all of it.
   Instructed(body: String)
 }
@@ -478,9 +481,9 @@ pub fn a_project_is_described_joined_archived_and_restored_test() {
   let assert json.Object(fields) = first as "the record is an object"
   assert list.map(fields, fn(each) { each.0 }) |> list.sort(string.compare)
     == [
-      "created_ms", "description", "id", "instructions", "name", "revision",
-      "router_session", "running", "session_count", "sessions", "state",
-      "workspace",
+      "created_ms", "decision_service", "description", "id", "instructions",
+      "name", "revision", "router_session", "routing_note", "running",
+      "session_count", "sessions", "state", "workspace",
     ]
   assert field(first, "name") == json.String("Loom")
   assert field(first, "state") == json.String("active")
@@ -689,7 +692,11 @@ pub fn a_project_and_its_workers_are_on_the_profile_it_was_made_on_test() {
   let assert Ok(Nil) = simplifile.write(configuration, two_profiles)
     as "the configuration is written"
   let daemon =
-    boot_with(scratch <> "/state", process.new_subject(), configuration)
+    boot_configured(
+      scratch <> "/state",
+      settings(process.new_subject()),
+      configuration,
+    )
   let made = fn(profile) {
     [
       #("workspace", json.String(repository)),
@@ -971,7 +978,7 @@ fn say(daemon: Daemon, session: String, text: String) -> Nil {
 fn until_instructed(seen: Subject(Seen)) -> String {
   case process.receive(seen, 30_000) {
     Ok(Instructed(body:)) -> body
-    Ok(Advertised(..)) | Ok(Refused(_)) | Ok(Recovered(_)) ->
+    Ok(Advertised(..)) | Ok(Refused(_)) | Ok(Recovered(_)) | Ok(Prompted(_)) ->
       until_instructed(seen)
     Error(Nil) -> panic as "no request carried the project's instructions"
   }
@@ -999,8 +1006,11 @@ fn watch_recovery(
       case process.receive(seen, 250) {
         Ok(Recovered(ticket)) ->
           watch_recovery(daemon, project, seen, [ticket, ..found], turns - 1)
-        Ok(Advertised(..)) | Ok(Refused(_)) | Ok(Instructed(_)) | Error(Nil) ->
-          watch_recovery(daemon, project, seen, found, turns - 1)
+        Ok(Advertised(..))
+        | Ok(Refused(_))
+        | Ok(Instructed(_))
+        | Ok(Prompted(_))
+        | Error(Nil) -> watch_recovery(daemon, project, seen, found, turns - 1)
       }
   }
 }
@@ -1058,21 +1068,24 @@ fn clear_lease(path: String) -> Nil {
 // --- the daemon ---------------------------------------------------------------
 
 fn boot(state: String, seen: Subject(Seen)) -> Daemon {
-  boot_with(state, seen, "")
+  boot_with(state, settings(seen))
+}
+
+fn boot_with(state: String, settings: serve.Settings) -> Daemon {
+  boot_configured(state, settings, "")
 }
 
 // The same daemon over a configuration file, which is where the profiles a
 // project may be made on are read from. The scripted sessions route by the
 // catalogue they are handed, so the file decides only what a name may be.
-fn boot_with(
+fn boot_configured(
   state: String,
-  seen: Subject(Seen),
+  settings: serve.Settings,
   configuration: String,
 ) -> Daemon {
   let assert Ok(Nil) = simplifile.create_directory_all(state)
     as "the daemon's state directory exists"
   let assert Ok(book) = project_book.start() as "the project table starts"
-  let settings = settings(seen)
   let assert Ok(daemon) =
     root.start(
       root.Config(state, "Owner", 8, limits.defaults),
@@ -1375,6 +1388,8 @@ type Request {
   Request(
     model: String,
     tools: List(String),
+    system: String,
+    reply_says: String,
     transcript: String,
     last_text: String,
     last_was_result: Bool,
@@ -1395,7 +1410,10 @@ fn respond(body: String, seen: Subject(Seen)) -> String {
     False -> Nil
   }
   case request.model == router_model {
-    True -> route_turn(request)
+    True -> {
+      process.send(seen, Prompted(request.system))
+      route_turn(request)
+    }
     False -> worker_turn(request, seen)
   }
 }
@@ -1422,7 +1440,15 @@ fn route_turn(request: Request) -> String {
   // the engine kept it offered, the board stayed at one ticket, and the test
   // waited out its deadline. A message that shows a candidate is routed
   // whether or not it also carries a result.
-  let asked = string.contains(request.last_text, "what is this project?")
+  // The script answers only because the tool's own description says to, so a
+  // router whose prompt predates answers is told as much as a new one is.
+  let asked =
+    string.contains(request.last_text, "what is this project?")
+    && string.contains(
+      request.reply_says,
+      "asks for information and for no work",
+    )
+    && string.contains(request.reply_says, "settles the post")
   let reads = string.contains(request.last_raw, "the harness")
   case items, request.last_was_result {
     // A question is answered from the project's own record, which the script
@@ -1514,6 +1540,16 @@ fn read(body: String) -> Request {
       _ -> ""
     },
     tools: list.sort(tool_names, string.compare),
+    system: json.to_string(field(parsed, "system")),
+    reply_says: case field(parsed, "tools") {
+      json.Array(items) ->
+        list.find(items, fn(item) {
+          field(item, "name") == json.String("reply")
+        })
+        |> result.map(text_of(_, "description"))
+        |> result.unwrap("")
+      _ -> ""
+    },
     transcript: blocks
       |> list.flatten
       |> list.map(block_text)
@@ -1728,7 +1764,11 @@ fn advertised(evidence: List(Seen), model_id: String) -> List(List(String)) {
   |> list.filter_map(fn(each) {
     case each {
       Advertised(model:, tools:) if model == model_id -> Ok(tools)
-      Advertised(..) | Refused(_) | Recovered(_) | Instructed(_) -> Error(Nil)
+      Advertised(..)
+      | Refused(_)
+      | Recovered(_)
+      | Instructed(_)
+      | Prompted(_) -> Error(Nil)
     }
   })
   |> list.unique
@@ -1738,7 +1778,7 @@ fn refusals(evidence: List(Seen)) -> List(String) {
   list.filter_map(evidence, fn(each) {
     case each {
       Refused(result:) -> Ok(result)
-      Advertised(..) | Recovered(_) | Instructed(_) -> Error(Nil)
+      Advertised(..) | Recovered(_) | Instructed(_) | Prompted(_) -> Error(Nil)
     }
   })
 }
@@ -1764,8 +1804,10 @@ fn recovered(seen: Subject(Seen), found: List(String)) -> List(String) {
     False ->
       case process.receive(seen, 20_000) {
         Ok(Recovered(ticket)) -> recovered(seen, [ticket, ..found])
-        Ok(Advertised(..)) | Ok(Refused(_)) | Ok(Instructed(_)) ->
-          recovered(seen, found)
+        Ok(Advertised(..))
+        | Ok(Refused(_))
+        | Ok(Instructed(_))
+        | Ok(Prompted(_)) -> recovered(seen, found)
         Error(Nil) -> list.unique(found)
       }
   }
@@ -1886,4 +1928,74 @@ fn project_events_arrival(arrived: project_model.Trigger) -> String {
     arrived,
     project_model.ActorId("loom"),
   ))
+}
+
+// A router's prompt is pinned when its session is made, so a project from before
+// answers existed keeps one that tells it to route everything. The first daemon
+// here gives the router that prompt, and the second is today's build over the
+// same state.
+pub fn a_router_with_an_older_prompt_answers_from_its_tools_alone_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-older-router")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let seen = process.new_subject()
+  let older =
+    "You are the router of a project. For each candidate call `route` once with
+a decision. Use `reply` to answer a sender in at most a hundred words."
+  let first =
+    boot_with(
+      scratch <> "/state",
+      serve.Settings(..settings(seen), system: Some(older)),
+    )
+  let created =
+    command(first, "projects.create", [
+      #("workspace", json.String(repository)),
+      #("name", json.String("Loom")),
+    ])
+  let project = text_of(created, "project")
+  let id = #("project", json.String(project))
+
+  // The prompt is pinned once the session is open.
+  assert project_start.open_and_wait(
+      first.ready.registry,
+      text_of(created, "router_session"),
+    )
+    == Ok(Nil)
+  let _ =
+    command(first, "projects.update", [
+      id,
+      #("revision", json.Int(1)),
+      #("description", json.String("the harness")),
+    ])
+  stop(first)
+
+  let daemon = boot(scratch <> "/state", seen)
+  project_start.reopen(daemon.env)
+  let _ = post(daemon, project, "q", "what is this project?")
+  let outcome =
+    poll.until(within: 60_000, every: 250, attempt: fn() {
+      case field(command(daemon, "projects.conversation", [id]), "entries") {
+        json.Array([_, _] as entries) -> poll.Done(entries)
+        _ -> poll.Retry
+      }
+    })
+  let assert poll.Answered([asked, answered]) = outcome
+    as "the question is answered"
+  assert text_of(asked, "outcome") == "answered"
+  assert text_of(answered, "text") == "It is the harness."
+  assert tickets_of(daemon, project) == []
+
+  // The router really did run on the older words.
+  let system = until_prompted(seen)
+  assert string.contains(system, "at most a hundred words")
+  assert !string.contains(system, "the answer settles it")
+  stop(daemon)
+}
+
+fn until_prompted(seen: Subject(Seen)) -> String {
+  case process.receive(seen, 1000) {
+    Ok(Prompted(system:)) -> system
+    Ok(_) -> until_prompted(seen)
+    Error(Nil) -> panic as "the router was never asked"
+  }
 }
