@@ -1,8 +1,11 @@
 //// The project simulation: a Jev pass in the real project actor, by seed
 //// (docs/architecture/simulation.md, "The project script").
 ////
-//// The pinned scripts each hold one bug that the simulation has found, or one path
-//// through a pass that a random run seldom takes.
+//// The pinned scripts each hold one bug that the simulation has found or that
+//// was put back to see it found. They are scripts and not seeds, so a change to
+//// the generator leaves them as they are. The sweep then runs a fixed range of
+//// seeds, and also fails when a fault or a decision was never reached, because a
+//// simulation that stopped exercising something would otherwise go on passing.
 
 import conformance/simulation/project/project_runner
 import conformance/simulation/project/project_script.{
@@ -11,9 +14,46 @@ import conformance/simulation/project/project_script.{
   Question, Restart, Retries, Routes, RoutesAhead, RunEnds, Script, Stranger,
   Weather, Work,
 }
+import envoy
+import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
-import gleam/set
+import gleam/result
+import gleam/set.{type Set}
+import gleam/string
+
+/// eunit's `{timeout, Seconds, Body}`, which gleeunit scales by ten.
+pub type EunitTest {
+  Timeout(seconds: Int, body: fn() -> Nil)
+}
+
+/// Seeds the fast sweep runs, from 1.
+const sweep_seeds = 150
+
+/// Seeds in one soak test, and the seconds one seed may take before its chunk is
+/// called hung. A seed takes a fraction of that.
+const soak_chunk = 200
+
+const seconds_per_seed = 5
+
+/// Everything a sweep must reach, together with the pinned scripts.
+const reached_by_all = [
+  "answer/Truth", "answer/NewerModel", "answer/Down", "answer/Refuses",
+  "answer/Garbage", "answer/Incomplete", "answer/UnsafeName", "service/Hosted",
+  "service/Local", "fallback/no_key", "fallback/unavailable", "fallback/invalid",
+  "fallback/refused", "fallback/low_clarity", "fallback/low_probability",
+  "fallback/unseen_tickets", "fallback/wants_answer", "decision/new-explicit",
+  "decision/new-inferred", "decision/attach-explicit",
+  "decision/attach-inferred", "decision/resume-explicit",
+  "decision/resume-inferred", "decision/decline", "pass/two-at-once",
+  "pass/answered-twice", "pass/given-up", "pin/follows-a-newer-model",
+  "killed/during-a-pass", "killed/before-a-pass-commits",
+  "killed/between-commits-of-a-pass", "killed/between-agent-and-routing",
+  "killed/outside-a-pass", "note/changed-during-a-pass",
+  "note/lost-during-a-pass", "router/decides-during-a-pass",
+  "ticket/closed-during-a-pass", "ticket/stopped-during-a-pass",
+  "ticket/retried-during-a-pass", "ticket/lost-during-a-pass",
+]
 
 // --- pinned ------------------------------------------------------------------
 
@@ -249,4 +289,80 @@ fn holds(name: String) -> Nil {
   let outcome = project_runner.run(script, "pinned-" <> name)
   assert outcome.violations == []
   assert set.contains(outcome.reached, path) as path
+}
+
+// --- the sweep ---------------------------------------------------------------
+
+/// The fast sweep, with what it and the pinned scripts reached.
+pub fn sweep_test_() -> EunitTest {
+  Timeout(60, fn() {
+    let swept = check(1, sweep_seeds)
+    let reached =
+      list.fold(pinned(), swept, fn(reached, each) {
+        let outcome = project_runner.run(each.2, "reached-" <> each.0)
+        set.union(reached, outcome.reached)
+      })
+    let missed =
+      list.filter(reached_by_all, fn(name) { !set.contains(reached, name) })
+    assert missed == []
+  })
+}
+
+/// Runs seeds and answers what they reached, or fails with every report.
+fn check(from: Int, count: Int) -> Set(String) {
+  let #(reached, reports) =
+    list.repeat(Nil, count)
+    |> list.index_map(fn(_, index) { project_runner.check_seed(from + index) })
+    |> result.partition
+  case reports {
+    [] -> list.fold(reached, set.new(), set.union)
+    [_, ..] ->
+      panic as {
+        "project simulation failures:\n" <> string.join(reports, "\n\n")
+      }
+  }
+}
+
+// --- the soak ----------------------------------------------------------------
+
+/// The opt-in soak, one test per chunk of seeds. `LOOM_PROJECT_SOAK_SEEDS` is
+/// how many seeds, and nothing runs without it. `LOOM_PROJECT_SOAK_FROM` is the
+/// first, 1 by default.
+///
+/// ## Examples
+///
+/// `make soak-project-sim SOAK_PROJECT_SEEDS=5000`, or
+/// `make replay-project-sim SIM_SEED=33` for one seed.
+pub fn soak_test_() -> List(#(String, EunitTest)) {
+  chunks(
+    environment("LOOM_PROJECT_SOAK_FROM", 1),
+    environment("LOOM_PROJECT_SOAK_SEEDS", 0),
+  )
+  |> list.map(fn(window) {
+    let #(from, count) = window
+    #(
+      "project seeds "
+        <> int.to_string(from)
+        <> ".."
+        <> int.to_string(from + count - 1),
+      Timeout(int.max(30, count * seconds_per_seed / 10), fn() {
+        let _reached = check(from, count)
+        Nil
+      }),
+    )
+  })
+}
+
+fn chunks(from: Int, count: Int) -> List(#(Int, Int)) {
+  case count <= 0 {
+    True -> []
+    False -> [
+      #(from, int.min(count, soak_chunk)),
+      ..chunks(from + soak_chunk, count - soak_chunk)
+    ]
+  }
+}
+
+fn environment(name: String, default: Int) -> Int {
+  envoy.get(name) |> result.try(int.parse) |> result.unwrap(default)
 }
