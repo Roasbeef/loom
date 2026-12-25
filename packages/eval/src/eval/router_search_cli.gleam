@@ -803,10 +803,19 @@ fn finished_search(
   search: Search,
   state: gepa.State,
 ) -> Result(String, String) {
-  // A search whose last comparison was never made still has an incumbent.
+  // The library puts a new prompt first only when it leads more messages, and it
+  // counts a message as led within one trial of the best. That is made for pass
+  // or fail. Here a score has steps in between, so a seed with no complete miss
+  // leads everywhere and can't be passed. The highest mean is the choice then.
   let best = case state.confirmation {
     Some(gepa.Confirmation(best:, ..)) -> best
-    None -> state.incumbent
+    None ->
+      list.fold(state.pool, state.seed, fn(best, candidate) {
+        case mean_of(state, candidate) >. mean_of(state, best) {
+          True -> candidate
+          False -> best
+        }
+      })
   }
 
   use source <- result.try(candidate_pack(search, state, best))
@@ -815,9 +824,13 @@ fn finished_search(
     |> result.map_error(simplifile.describe_error),
   )
 
-  // The comparison is made only when something other than the seed is best.
+  // Only a comparison on new trials says that the best one is better.
   let headline = case state.confirmation {
-    None -> "Nothing beat the prompt the search began with."
+    None if best == state.seed ->
+      "Nothing beat the prompt the search began with."
+    None ->
+      "The best prompt has the highest mean on the deciding set and was not "
+      <> "compared again. Run `compare` on other messages before trusting it."
     Some(gepa.Confirmation(acceptance: Some(found), ..)) ->
       "The best prompt against the first: " <> verdict.acceptance_name(found)
     Some(gepa.Confirmation(acceptance: None, ..)) ->
@@ -827,6 +840,10 @@ fn finished_search(
   string.join(
     [
       headline,
+      "Mean on the deciding set: "
+        <> float.to_string(float.to_precision(mean_of(state, best), 3))
+        <> ", and of the first prompt "
+        <> float.to_string(float.to_precision(mean_of(state, state.seed), 3)),
       "Candidates: " <> int.to_string(gepa.children(state)),
       "Spent: $" <> float.to_string(float.to_precision(gepa.spent(state), 4)),
       "",
@@ -834,6 +851,13 @@ fn finished_search(
     ],
     "\n",
   )
+}
+
+/// A candidate's mean on the deciding set, and zero for one never tried on it.
+fn mean_of(state: gepa.State, candidate: String) -> Float {
+  let scores = gepa.validate_scores(state, candidate)
+  let total = list.fold(scores, 0.0, fn(sum, score) { sum +. score.1 })
+  total /. int.to_float(int.max(1, list.length(scores)))
 }
 
 // --- the comparison ----------------------------------------------------------
