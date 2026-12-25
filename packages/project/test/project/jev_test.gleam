@@ -349,6 +349,7 @@ pub fn every_decision_meets_the_conditions_of_its_rule_test() {
         False, _ -> {
           assert reason == jev.OffTopic
           assert within >= 0 && within <= 3000
+          assert tickets == [] || { continues >= 0 && continues <= 3000 }
         }
       }
     }
@@ -613,6 +614,22 @@ pub fn work_outside_the_note_is_declined_and_doubtful_work_is_not_test() {
   let continuing = Answers(..within(Some(1000)), continues: Some(9500))
   assert jev.decide(noted([InferredOpen]), a_bar(), continuing)
     == jev.Fallback(jev.LowProbability)
+}
+
+pub fn work_outside_the_note_that_may_follow_up_is_not_declined_test() {
+  let reads = fn(continues) {
+    let shape = noted([InferredOpen])
+    let answers =
+      Answers(..said(Some(9000), 9000, continues), within_note: Some(1000))
+    jev.decide(shape, a_bar(), answers)
+  }
+
+  // A sender's follow-up can read as work for another project when it is read
+  // alone, so only a message that surely continues nothing is declined.
+  assert reads(Some(3000)) == jev.Decline(jev.OffTopic)
+  assert reads(Some(3001)) == jev.Fallback(jev.LowProbability)
+  assert reads(Some(7900)) == jev.Fallback(jev.LowProbability)
+  assert reads(None) == jev.Fallback(jev.LowProbability)
 }
 
 pub fn a_question_of_the_owners_starts_at_three_thousand_test() {

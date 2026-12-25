@@ -7,8 +7,8 @@
 import conformance/simulation/project/project_runner
 import conformance/simulation/project/project_script.{
   type Script, type Step, Act, Alice, Bob, Closes, Comments, DiesWithin,
-  FollowUp, Hosted, Local, Message, Noise, Passes, Posts, Restart, Retries,
-  Script, Stranger, Weather, Work,
+  FollowUp, Hosted, Local, Message, Noise, Offside, Passes, Posts, Restart,
+  Retries, Script, Stranger, Weather, Work,
 }
 import gleam/list
 import gleam/option.{None, Some}
@@ -21,6 +21,7 @@ import gleam/set
 fn pinned() -> List(#(String, String, Script)) {
   [
     #("two-senders", "fallback/unseen_tickets", two_senders()),
+    #("follow-up", "fallback/low_probability", follow_up_outside_the_note()),
     #("two-answers", "pass/answered-twice", two_answers()),
     #("resumes", "decision/resume-explicit", resumes()),
     #("retried", "ticket/retried-during-a-pass", retried_under_a_pass()),
@@ -48,6 +49,22 @@ fn two_senders() -> Script {
 
 pub fn two_senders_in_one_batch_do_not_both_open_a_ticket_test() {
   holds("two-senders")
+}
+
+/// A sender follows up on their own ticket in words that, alone, look like work
+/// for another project.
+fn follow_up_outside_the_note() -> Script {
+  script([
+    comments([
+      Message(4, Some(Alice), Work, 663),
+      Message(5, Some(Alice), Offside, 945),
+    ]),
+    comments([Message(7, Some(Alice), FollowUp(4), 89)]),
+  ])
+}
+
+pub fn a_follow_up_the_note_seems_to_exclude_is_not_declined_test() {
+  holds("follow-up")
 }
 
 /// A pass is out so long that its row starts a second, and both are answered.

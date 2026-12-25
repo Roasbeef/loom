@@ -1304,9 +1304,15 @@ fn inferred(shape: Shape, bars: Bars, answers: Answers) -> Decision {
   // that nothing contradicts is acted on.
   case continuing, asking(answers.asks_for_work), belonging(shape, answers) {
     // It surely asks for no work, or for work of another project, and continues
-    // nothing. A ticket it seems to continue contradicts that.
+    // nothing. A ticket it seems to continue contradicts that. A follow-up read
+    // alone can seem to be about another project, so the note declines only what
+    // surely continues nothing.
     False, Not, _ -> decline(shape, answers)
-    False, _, Not -> Decline(OffTopic)
+    False, _, Not ->
+      case apart(shape, answers) {
+        True -> Decline(OffTopic)
+        False -> Fallback(LowProbability)
+      }
     True, _, Not | True, Not, _ -> Fallback(LowProbability)
 
     // It surely asks for work that belongs here.
@@ -1452,20 +1458,22 @@ fn reason_word(reason: DeclineReason) -> String {
   }
 }
 
-/// New work, when the message continues nothing listed.
+/// New work, when the message continues nothing listed. It opens a ticket with
+/// the agent the answers choose.
 fn new_work(shape: Shape, answers: Answers) -> Decision {
-  // The message is apart from the tickets when none is listed or the Noul is
-  // low.
-  let apart = case shape.tickets, answers.continues {
+  case apart(shape, answers) {
+    True -> New(agent: agent_of(shape.agents, answers.agent))
+    False -> Fallback(LowProbability)
+  }
+}
+
+/// Whether the message surely continues no ticket: none is listed, or the Noul
+/// is low.
+fn apart(shape: Shape, answers: Answers) -> Bool {
+  case shape.tickets, answers.continues {
     [], _ -> True
     [_, ..], Some(value) -> value <= continues_at_most
     [_, ..], None -> False
-  }
-
-  // New work opens a ticket with the agent the answers choose.
-  case apart {
-    True -> New(agent: agent_of(shape.agents, answers.agent))
-    False -> Fallback(LowProbability)
   }
 }
 
