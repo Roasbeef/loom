@@ -570,7 +570,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6064`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6091`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1263,7 +1263,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2098`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2107`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1855,7 +1855,7 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 
 | Command | Read | Body fields | Reply event |
 |---|---|---|---|
-| `projects.create` | no | `workspace` (string, required), `name` (string, required) | `projects.create` |
+| `projects.create` | no | `workspace` (string, required), `name` (string, required), `profile` (a `[profiles.<name>]` name, optional) | `projects.create` |
 | `projects.list` | yes | `state` (`active` or `archived`, optional, `active` by default) | `projects.list` |
 | `projects.get` | yes | `project` (string, required) | `projects.get` |
 | `projects.update` | no | `project` (string), `revision` (integer, required), and any of `name` (at most 256 bytes), `description` (at most 2048), `instructions` (at most 16384), `routing_note` (at most 500) | `projects.update` |
@@ -1885,7 +1885,13 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 {"v":2,"id":9,"cmd":"projects.create","body":{"workspace":"/src/loom","name":"loom"}}
 ```
 
-`projects.create` replies `{"project","workspace","router_session","state"}`. The project
+`projects.create` replies `{"project","workspace","router_session","state","profile"}`. `profile` is
+the model profile the project is on, or `null` for the `[roles]` default: its router was registered on
+it, and its workers start on it unless their agent names another. A name the configuration does not
+define is `unknown_profile`, and a configuration that cannot be read is `unusable_configuration`, both
+in the words `sessions.create` uses, with nothing made. A project that already exists keeps its own
+profile and answers that one, and a daemon from before the member sends none, so a client that asked
+for a profile compares the two. The owner changes it with `profile_set` on the router's session. The project
 id is a function of the canonical workspace, so creating twice answers the first
 project. An archived one is answered too, with `state` `archived`, and is not started: only `projects.restore`
 brings it back. `projects.list` replies `{"projects":[{"id","name","description","state",
@@ -5265,7 +5271,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:829`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:837`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one

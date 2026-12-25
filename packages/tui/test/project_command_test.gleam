@@ -5,7 +5,7 @@
 
 import core/json
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import gleam/string
 import session_view/project_board as board
 import tui
@@ -20,7 +20,7 @@ fn ticket(stage: String, id: String, title: String) -> json.JsonValue {
 }
 
 pub fn the_three_subcommands_parse_test() {
-  assert tui.launch_project(["init"]) == Ok(tui.ProjectInit(None, None))
+  assert tui.launch_project(["init"]) == Ok(tui.ProjectInit(None, None, None))
   assert tui.launch_project(["board"]) == Ok(tui.ProjectBoard)
   assert tui.launch_project(["post", "fix the flaky test"])
     == Ok(tui.ProjectPost("fix the flaky test"))
@@ -28,7 +28,7 @@ pub fn the_three_subcommands_parse_test() {
 
 pub fn the_flags_every_local_command_takes_are_accepted_test() {
   assert tui.launch_project(["init", "--config", "loom.toml"])
-    == Ok(tui.ProjectInit(None, None))
+    == Ok(tui.ProjectInit(None, None, None))
   assert tui.launch_project(["post", "fix it", "--config", "loom.toml"])
     == Ok(tui.ProjectPost("fix it"))
 }
@@ -53,8 +53,47 @@ pub fn init_prints_the_project_and_its_router_test() {
       #("workspace", "/work/repo"),
       #("router_session", "01a1-router"),
     ])
-  assert tui.project_reply_text(tui.ProjectInit(None, None), created)
+  assert tui.project_reply_text(tui.ProjectInit(None, None, None), created)
     == "project p-1a2b3c ready for /work/repo; router session 01a1-router"
+}
+
+pub fn init_takes_a_model_profile_test() {
+  assert tui.launch_project(["init", "--model-profile", "codex"])
+    == Ok(tui.ProjectInit(None, None, Some("codex")))
+  let assert Error(words) =
+    tui.launch_project(["init", "--model-profile", "--check", "make"])
+  assert string.contains(words, "--model-profile")
+}
+
+// The reply names the profile the project is on. When that is not the one asked
+// for, the words say so, since the flag would otherwise look as if it worked.
+pub fn init_says_which_profile_the_project_is_on_test() {
+  let says = fn(wanted, profile) {
+    tui.project_reply_text(
+      tui.ProjectInit(None, None, wanted),
+      json.Object(profile),
+    )
+  }
+  let on = fn(name) { [#("profile", json.String(name))] }
+
+  assert string.ends_with(
+    says(Some("codex"), on("codex")),
+    "; model profile codex",
+  )
+  assert string.ends_with(says(None, on("codex")), "; model profile codex")
+  assert string.ends_with(
+    says(None, [#("profile", json.Null)]),
+    "router session ",
+  )
+
+  let kept = says(Some("codex"), on("gemini"))
+  assert string.contains(kept, "stays on model profile gemini")
+  assert string.contains(kept, "/profile codex")
+  assert string.contains(
+    says(Some("codex"), [#("profile", json.Null)]),
+    "stays on the default roles",
+  )
+  assert string.contains(says(Some("codex"), []), "was ignored")
 }
 
 // The daemon answers a directory whose project is archived without starting it.

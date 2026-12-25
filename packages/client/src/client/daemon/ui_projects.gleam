@@ -30,6 +30,7 @@
 ////    an answer, a close, and a stop or a retry, all named by ids the page took
 ////    from a board it holds.
 
+import client/daemon/profiles
 import client/daemon/project_book
 import client/daemon/project_host
 import client/daemon/project_settings_wire
@@ -71,8 +72,10 @@ pub type Feed {
     /// in `project_proposal` reads from the folder's own files. Nothing runs.
     propose: fn(String) -> projects.Proposal,
     /// A project for a folder the socket has already judged, with the check and
-    /// setup the owner confirmed. A folder that has a project keeps it.
-    create: fn(String, Option(String), Option(String)) -> projects.Creation,
+    /// setup the owner confirmed and the model profile they chose, or none for
+    /// the `[roles]` default. A folder that has a project keeps it.
+    create: fn(String, Option(String), Option(String), Option(String)) ->
+      projects.Creation,
     /// A project's settings in force.
     settings: fn(String) -> projects.SettingsRead,
     /// A change to a project's own settings at the revision the page read, with
@@ -130,8 +133,8 @@ pub fn feed(control: Option(project_start.Control)) -> Option(Feed) {
       post: fn(project, request, text) { posted(held, project, request, text) },
       govern: fn(project, request) { governed(held, project, request) },
       propose: proposal_for,
-      create: fn(workspace, check, setup) {
-        made(held, workspace, check, setup)
+      create: fn(workspace, check, setup, profile) {
+        made(held, workspace, check, setup, profile)
       },
     )
   })
@@ -352,6 +355,7 @@ fn made(
   workspace: String,
   check: Option(String),
   setup: Option(String),
+  profile: Option(String),
 ) -> projects.Creation {
   let held =
     list.find(project_book.all(control.book), fn(handle) {
@@ -364,11 +368,18 @@ fn made(
     Ok(handle) -> projects.Existing(handle.project)
     Error(Nil) ->
       // The control makes the project, or refuses in its own words.
-      case control.create(workspace, creations.folder(workspace)) {
-        Error(words) -> projects.MakeFailed(words)
+      case control.create(workspace, creations.folder(workspace), profile) {
+        Error(project_start.NotMade(words:)) -> projects.MakeFailed(words)
+        Error(project_start.ProfileRefused(refusal:)) ->
+          projects.MakeFailed(profiles.refusal_message(refusal))
         Ok(created) ->
           case created.state {
             catalogue.ProjectArchived -> projects.Archived(created.project)
+
+            // A project on another profile was there already, though its actor
+            // was not running, so nothing the owner confirmed is written to it.
+            catalogue.ProjectActive if created.profile != profile ->
+              projects.Existing(created.project)
             catalogue.ProjectActive ->
               projects.Made(
                 project: created.project,

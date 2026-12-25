@@ -175,3 +175,46 @@ A daemon older than catalogue version 26 refuses the catalogue, as with every
 version. The default pack's version moves by one, so new sessions miss the
 provider's prompt cache once. Deleting a session also deletes its membership row,
 which is one more statement on that path.
+
+## Addendum: a project's model profile (2026-12-25)
+
+**Affects**: `projects.create` by one optional body field and one reply member, and the home's project
+capability (`web_view/home.Projects`, `client/daemon/ui_projects.Feed`) by one argument of `create`.
+No new command, no catalogue version and no Part 1 interface.
+
+**The problem.** A session is created on a `[profiles.<name>]` table when its owner asks (076). A
+project's router was always registered with none, so only `[roles]` decided a new project's models.
+
+**What was considered.**
+
+- *A `profile` column on the project.* Rejected: the router's registration already stores one, and
+  `profile_set` (082) changes it, so a second copy would disagree after the first switch.
+- *The router alone.* Rejected: a profile is a whole set of roles, with `router` for the router and
+  `main` for its workers. A project made on `codex` whose tickets ran on the default roles would
+  surprise the person who chose it. A person who wants only another router sets the `router` role
+  of the profile.
+- *A profile in `projects.update`.* Left out: `profile_set` on the router's session already does it.
+
+**The decision.**
+
+- `projects.create` takes `profile`, judged as `sessions.create` judges one, before anything is
+  reserved: a malformed name is `bad_request`, an undefined one is `unknown_profile`, and a file that
+  cannot be read is `unusable_configuration`. Absent is the `[roles]` default, as before.
+- The reply gains `profile`, the name the project is on or `null`. Creating over a workspace that has
+  a project still answers that project unchanged, so its `profile` may not be the one asked for. An
+  older daemon ignores the field and sends no member.
+- The project's profile is its router's. A worker starts on it unless its agent names a profile, and
+  an agent that names only a model pins the worker's `main` role over it. A worker keeps the profile
+  it was created with.
+- Only the roles of the profile apply. Its sandbox, tools and approval ceiling are cleared for a
+  router and a worker, as they already were.
+
+**A fault this fixes.** Opening the router repeated its creation, and the registry refuses a repeat
+that differs. After `/profile` in a router's session, or a rename of it, `projects.create` over its
+workspace answered `bad_request`, and a boot or a restore left the router closed until its next offer.
+A router that has run is now opened by its id. Its creation is repeated only while it is reserved, and
+then with what the registration holds. A creation that was interrupted after it reserved the router is
+taken over by the next one, on the profile that one names.
+
+**What it costs.** A `/profile` in a router's session now also decides the models of workers started
+afterwards, where they used `[roles]` before.

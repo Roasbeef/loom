@@ -25,8 +25,8 @@
 //// 2. `chose` names a folder and waits for the daemon's proposal for it.
 //// 3. `proposal_heard` shows the proposal, or sends the person back to choose
 ////    with the daemon's reason.
-//// 4. `confirmed` takes the owner's check and setup, as typed, and waits for the
-////    daemon to make the project.
+//// 4. `confirmed` takes the owner's check and setup, as typed, with the model
+////    profile they chose, and waits for the daemon to make the project.
 //// 5. `settled` shows the project that was made, or returns to the confirmation
 ////    with the reason, keeping what the person typed.
 ////
@@ -80,6 +80,8 @@ pub type Step {
     check: String,
     /// The setup as the box holds it, on the same terms.
     setup: String,
+    /// The model profile chosen, or none for the configuration's default roles.
+    profile: Option(String),
     /// What went wrong with the last attempt to create, in words, or none.
     notice: Option(String),
   )
@@ -94,6 +96,8 @@ pub type Step {
     check: String,
     /// The setup that was sent, as typed.
     setup: String,
+    /// The model profile that was sent.
+    profile: Option(String),
   )
 
   /// The project exists.
@@ -183,6 +187,7 @@ pub fn proposal_heard(
             proposed:,
             check: commands(proposed.check),
             setup: commands(proposed.setup),
+            profile: None,
             notice: None,
           ))
         Error(_) ->
@@ -212,18 +217,20 @@ fn commands(found: Option(project_settings_view.Suggestion)) -> String {
 }
 
 /// What the owner confirmed: the check and the setup as typed, each of which is
-/// none when blank. The result is `Error` for a command past the limit, with the
+/// none when blank, and the model profile the home has checked is one it offered.
+/// The result is `Error` for a command past the limit, with the
 /// step that says so, and otherwise the step that waits for the daemon.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // project_create.confirmed(reviewing, "make test", "")
+/// // project_create.confirmed(reviewing, "make test", "", Some("codex"))
 /// ```
 pub fn confirmed(
   creation: Creation,
   check: String,
   setup: String,
+  profile: Option(String),
 ) -> Result(#(Creation, Option(String), Option(String)), Creation) {
   case creation.step {
     Reviewing(workspace:, proposed:, ..) ->
@@ -233,7 +240,7 @@ pub fn confirmed(
       {
         False, False ->
           Ok(#(
-            Creation(Creating(workspace:, proposed:, check:, setup:)),
+            Creation(Creating(workspace:, proposed:, check:, setup:, profile:)),
             blank_is_none(check),
             blank_is_none(setup),
           ))
@@ -244,6 +251,7 @@ pub fn confirmed(
               proposed:,
               check:,
               setup:,
+              profile:,
               notice: Some("A command is longer than the page sends."),
             )),
           )
@@ -276,7 +284,9 @@ pub fn settled(
   made: projects.Creation,
 ) -> Creation {
   case creation.step {
-    Creating(workspace: sent, proposed:, check:, setup:) if sent == workspace ->
+    Creating(workspace: sent, proposed:, check:, setup:, profile:)
+      if sent == workspace
+    ->
       case made {
         projects.Made(project:, settled: projects.SettingsHeld) ->
           Creation(Done(project:, workspace:, unsettled: None))
@@ -305,10 +315,11 @@ pub fn settled(
             proposed,
             check,
             setup,
+            profile,
             creations.reason_words(reason),
           )
         projects.MakeFailed(words:) ->
-          again(workspace, proposed, check, setup, words)
+          again(workspace, proposed, check, setup, profile, words)
       }
     Choosing(_) | Reading(_) | Reviewing(..) | Creating(..) | Done(..) ->
       creation
@@ -321,7 +332,15 @@ fn again(
   proposed: Proposed,
   check: String,
   setup: String,
+  profile: Option(String),
   why: String,
 ) -> Creation {
-  Creation(Reviewing(workspace:, proposed:, check:, setup:, notice: Some(why)))
+  Creation(Reviewing(
+    workspace:,
+    proposed:,
+    check:,
+    setup:,
+    profile:,
+    notice: Some(why),
+  ))
 }

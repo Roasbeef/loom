@@ -4070,7 +4070,8 @@ line cells), `draw` (flowcharts) and `sequence`.
 
 `restore` brings back the working directory's archived project, which it finds in
 `projects.list` with `state: "archived"`. `init` stops before any setting when the reply to
-`projects.create` says `archived` (`project_made_active`) and names `restore`.
+`projects.create` says `archived` (`project_made_active`) and names `restore`. `--model-profile` on `init` is sent as
+`profile`, and `init_profile_words` says so when the reply names another profile or none.
 
 `show`, `edit`, `add-session`, `remove-session`, `archive` and `conversation` are one
 `ProjectPlace(verb)`, which `tui/project_place_cli` parses and runs. `show` also finds an archived
@@ -4085,6 +4086,23 @@ so that `publish_text` can say what check a publish went past. The wire forms ar
 is the parser's test seam and `project_reply_text` builds what each subcommand prints
 from the reply alone, both `@internal` and tested in `project_command_test` without a
 daemon.
+
+### The offer at launch
+
+`project_offer` asks once, on a plain local launch, whether to make the launch's repository a
+project. `attach_landing` takes a `before` function, run once the daemon can be asked things
+and before the first page is requested; `local_launch` passes `offer_project` there and
+`attach_daemon` passes one that does nothing, so a scripted attach is never asked. It must stay
+before `image_support.probe_terminal`, because the question is a cooked-mode line read. Yes goes
+through `init_project`, the same function as `loom project init`. A no is a
+`layout_memory.workspace_key` digest in `<state-dir>/tui/project-offers.json`; it is not in
+`layout.json`, which evicts at 64 workspaces and would lead to asking twice, and a file that is
+there but can't be read means no question and is never replaced. The offer runs on a connection
+of its own (`selection.reconnect`), because a timed-out request closes the one it used. An end of
+input at any of its prompts must exit: OTP's terminal reader stops with it, and
+`shell:start_interactive({noshell, raw})` then crashes the VM. An unreadable
+project list, on either the active or the archived read, means no question
+(`project_board.workspaces` is an error for any row it can't read). Tests: `project_offer_test`.
 
 ## Subagent limits on session creation (`protocol-change/113`)
 
