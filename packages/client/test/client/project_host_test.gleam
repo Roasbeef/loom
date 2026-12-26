@@ -965,7 +965,78 @@ pub fn each_offer_of_a_candidate_reaches_the_router_under_its_own_receipt_test()
       let assert Ok(shown) = project_host.board(handle, 0)
       shown.unrouted != []
     })
-  assert receipts(drain(rig.seen), "a") == ["a~1", "a~2", "a~3"]
+  let told = receipts(drain(rig.seen), "a")
+  assert list.length(told) == 3
+  assert list.unique(told) == told
+}
+
+// A session admits nothing for a receipt it has seen. A person's requeue starts
+// the count of offers again, so the offers after it need receipts that none of
+// the offers before it had, or the router would never hear of them.
+pub fn a_requeued_candidate_reaches_the_router_under_new_receipts_test() {
+  let rig = rig("requeued-receipts")
+  let config =
+    project_host.Config(..rig.config, tick_ms: 50, router_turn_ms: 100)
+  let assert Ok(handle) = project_host.start(config) as "the actor starts"
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let unrouted = fn() {
+    let assert Ok(shown) = project_host.board(handle, 0)
+    shown.unrouted != []
+  }
+  let assert Ok(Nil) = poll_until(unrouted)
+  let before = receipts(drain(rig.seen), "a")
+
+  // The requeue takes it off the list, and three more offers put it back.
+  let assert Ok(Nil) = project_host.requeue(handle, "a", "owner")
+  let assert Ok(Nil) = poll_until(unrouted)
+  let after = receipts(drain(rig.seen), "a")
+  assert list.length(after) == 3
+  assert list.unique(list.append(before, after)) == list.append(before, after)
+}
+
+// A batch the router refuses is tried again later, on its own back-off. The
+// deadline of the turn before it has long passed by then, and must not end the
+// turn of a batch the router never heard. The clock stands still after the
+// second post, so the refused delivery is not due again and only that old
+// deadline could move the candidate.
+pub fn a_refused_batch_is_not_ended_by_the_turn_before_it_test() {
+  let rig = rig("old-deadline")
+  let world = spawn_world()
+  let ports =
+    project_host.Ports(
+      ..rig.config.ports(),
+      now_ms: fn() { process.call(world, 1000, GetNow) },
+      endpoint_of: fn(session) {
+        Ok(
+          peer_mail.Endpoint(session, fn(command) {
+            process.send(rig.seen, Sent(session, command))
+            case command {
+              peer_mail.Trigger(from:, ..) if from.trigger == "b" ->
+                Error(peer_mail.Refused("held elsewhere"))
+              _ -> Ok(json.Null)
+            }
+          }),
+        )
+      },
+    )
+  let config =
+    project_host.Config(
+      ..rig.config,
+      tick_ms: 50,
+      router_turn_ms: 1000,
+      ports: fn() { ports },
+    )
+  let assert Ok(handle) = project_host.start(config) as "the actor starts"
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let assert Ok([tools.Applied]) = project_host.route(handle, [accept("a")])
+
+  // The deadline the first batch was given passes, and the second is refused.
+  advance(world)
+  let assert Ok(_) = project_host.post(handle, "b", "fix b")
+  process.sleep(500)
+  assert list.length(receipts(drain(rig.seen), "b")) == 1
+  let assert Ok(shown) = project_host.board(handle, 0) as "the board reads"
+  assert shown.unrouted == []
 }
 
 // A batch the router held when the actor stopped is still its own after a
@@ -998,16 +1069,18 @@ pub fn a_router_run_that_routes_nothing_ends_its_turn_without_the_deadline_test(
   let began = ffi_os.system_time_ms()
   let assert Ok(_) = project_host.post(handle, "a", "fix a")
 
-  // Each offer is answered by a run that ends with no decision.
-  let answered = fn(round: Int) {
+  // Each offer is answered by a run that ends with no decision, and each comes
+  // under a receipt of its own.
+  let answered = fn() {
     let assert Ok(Sent("router-1", peer_mail.Trigger(message_id:, ..))) =
       process.receive(rig.seen, 2000)
-    assert message_id == "a~" <> int.to_string(round)
     project_host.router_run_ended(handle, ffi_os.system_time_ms())
+    message_id
   }
-  answered(1)
-  answered(2)
-  answered(3)
+  let first = answered()
+  let second = answered()
+  let third = answered()
+  assert list.unique([first, second, third]) == [first, second, third]
 
   let assert Ok(Nil) =
     poll_until(fn() {

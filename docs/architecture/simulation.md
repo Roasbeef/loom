@@ -561,14 +561,14 @@ the sessions are the test's. A request waits until the script answers it, and ti
 when the script says so, so nothing sleeps and a seed takes a few hundredths of a second.
 
 A script is one list of steps. The semantic half is posts, batches of comments, the router's
-decisions, the end of its runs, and a person who stops, closes or retries a ticket. The other
-half, drawn from its own stream, is what goes wrong: the service answers late, twice, out of
-order, with a new model, an unsafe model name, half an answer, something that is not JSON, a
-bad status, or not at all; time passes the end of a pass or of a router's turn; the note
-becomes unreadable; and the actor dies, between steps or at a drawn read of its clock, which
-it reads before every write. It may come back with another service or no key. Every step means
-nothing where it does not apply, so any part of a script is a script, and a failure is shrunk
-by dropping steps from both halves.
+decisions, the end of its runs, and a person who stops, closes or retries a ticket or queues
+a decided message again. The other half, drawn from its own stream, is what goes wrong: the
+service answers late, twice, out of order, with a new model, an unsafe model name, half an
+answer, something that is not JSON, a bad status, or not at all; time passes the end of a
+pass or of a router's turn; the note becomes unreadable; and the actor dies, between steps or
+at a drawn read of its clock, which it reads before every write. It may come back with
+another service or no key. Every step means nothing where it does not apply, so any part of a
+script is a script, and a failure is shrunk by dropping steps from both halves.
 
 | Checks | What they require |
 |---|---|
@@ -576,7 +576,7 @@ by dropping steps from both halves.
 | `request/` | A batch is asked about in at most three passes, and a request goes to the service in force, holds the message it is about, shows no other sender's text, and has the note only for an inferred message |
 | `decision/`, `pin/` | A decision by Jev follows its answer and its pin, and names a plain model |
 | `inferred/`, `note/`, `owner/` | Inferred work is taken on only when every open inferred ticket was shown, the note declines no possible follow-up, an owner's post is never declined, and an owner's question goes to the router |
-| `trigger/`, `fallback/`, `router/` | A trigger is decided once, answered once in each offer, and at the end is decided or with the router; nothing is recorded about one already decided; no router turn ends with a candidate the router was never told of |
+| `trigger/`, `fallback/`, `router/` | A trigger is decided once, answered once in each offer, and at the end is decided or with the router; nothing is recorded about one already decided; no router turn ends with a candidate the router was never told of, and the router hears of a trigger's offers in the order they were made |
 | `ticket/`, `worker/` | A stopped ticket takes nothing, and a trigger starts one worker |
 
 `simulation_project_test` runs the pinned scripts and 150 seeds, and fails when a fault or a
@@ -593,6 +593,11 @@ finds faults: twenty-two were put back one at a time and each was caught, by the
 by a seed below 500. The rarest needs a batch decided ahead of its pass, the next batch
 delivered, and a death before the first row runs again. Only its pinned script reaches it in
 the fast run.
+
+Requeues were added after a fault that the script could not reach: a requeued message's offers
+reused receipts that the router's session had already taken, so the router was not told. The
+sessions here now take a receipt once, as real ones do. The sweep then found a second fault, an
+answer to an ended offer that was applied to the message's new one.
 
 What it leaves out:
 
