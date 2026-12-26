@@ -24,7 +24,7 @@
 ////
 //// ## Flow
 ////
-//// `main` → `options` → `run_all` → `grounds` → `pending` → `measure` →
+//// `main` → `options` → `run_all` → `grounds` → `model_settings` → `pending` → `measure` →
 //// `summary`
 
 import argv
@@ -32,6 +32,7 @@ import client/catalog
 import client/internal/ffi_os
 import client/project_packs
 import client/secrets
+import client/serve
 import client/system_prompt
 import eval/budget
 import eval/decisions
@@ -280,25 +281,50 @@ fn run_all(asked: Options) -> Result(String, String) {
 /// paid for.
 fn grounds(asked: Options, out: String) -> Result(List(Ground), String) {
   use text <- result.try(read(asked.config))
-  use catalogue <- result.try(catalog.parse(text))
-  use entries <- result.try(secrets.parse(text))
   use files <- result.try(list.try_map(asked.guidance, guidance_file))
   use prompts <- result.try(list.try_map(asked.prompts, prompt_from(_, files)))
 
   list.try_map(asked.models, fn(name) {
-    use chosen <- result.try(router_trial.only(catalogue, name))
-    use card <- result.try(card_of(chosen, name, asked.rates))
-    use settings <- result.try(run_cli.base_settings(
-      chosen,
-      http.httpc_transport(),
-      keys_for(chosen, entries),
+    use #(settings, card) <- result.try(model_settings(
+      text,
+      name,
+      asked.rates,
       out,
-      "unused",
-      "unused",
     ))
     list.try_map(prompts, router_trial.ground(settings, name, card, _))
   })
   |> result.map(list.flatten)
+}
+
+/// A session's settings with one model for everything, and what its tokens cost.
+///
+/// `text` is the daemon's settings file. Only that model's key is read.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // router_cli.model_settings(text, "kimi", [], "/work/bench")
+/// //   -> Ok(#(settings, card))
+/// ```
+pub fn model_settings(
+  text: String,
+  name: String,
+  rates: List(#(String, Pricing)),
+  out: String,
+) -> Result(#(serve.Settings, Pricing), String) {
+  use catalogue <- result.try(catalog.parse(text))
+  use entries <- result.try(secrets.parse(text))
+  use chosen <- result.try(router_trial.only(catalogue, name))
+  use card <- result.try(card_of(chosen, name, rates))
+  use settings <- result.map(run_cli.base_settings(
+    chosen,
+    http.httpc_transport(),
+    keys_for(chosen, entries),
+    out,
+    "unused",
+    "unused",
+  ))
+  #(settings, card)
 }
 
 /// The key the model needs and no other, found as the daemon finds it: from the
@@ -503,7 +529,14 @@ fn read_rows(out: String) -> Result(List(Row), String) {
   }
 }
 
-fn read_set(path: String) -> Result(decisions.Set, String) {
+/// Reads a set of labelled messages.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // router_cli.read_set("decisions/fixed.json") -> Ok(set)
+/// ```
+pub fn read_set(path: String) -> Result(decisions.Set, String) {
   use text <- result.try(read(path))
   decisions.decode(text)
 }
@@ -517,7 +550,13 @@ fn read(path: String) -> Result(String, String) {
 
 /// Makes the output directory and answers its absolute path, which the
 /// project's ledger needs.
-fn directory(path: String) -> Result(String, String) {
+///
+/// ## Examples
+///
+/// ```gleam
+/// // router_cli.directory("build/bench") -> Ok("/work/loom/packages/eval/build/bench")
+/// ```
+pub fn directory(path: String) -> Result(String, String) {
   use Nil <- result.try(
     simplifile.create_directory_all(path)
     |> result.map_error(simplifile.describe_error),

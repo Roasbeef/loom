@@ -10,7 +10,9 @@
 //// replaced by the few sentences that apply, or emptied. What is left is mostly
 //// the rules of routing. `docs/review/router-prompts-2026-12-24.md` and its
 //// held-out companion compare a draft of this pack with the one before it, and
-//// `docs/review/router-prompts-once-2026-12-25.md` and its companion measure this one.
+//// `docs/review/router-prompts-once-2026-12-25.md` and its companion measure the
+//// routing rules as they stand. `docs/review/router-search-2026-12-25/report.md`
+//// measures the section on writing to people.
 ////
 //// The packs are derived from `prompt/default` at call time instead of copied, so
 //// a later edit to a section they keep reaches them and they cannot drift from
@@ -41,7 +43,7 @@ pub fn router() -> String {
   |> with_section("conduct", router_conduct)
   |> with_section("environment", "")
   |> with_section("sandbox", "")
-  |> string.replace("%% version loom-default-20", "%% version loom-router-22")
+  |> string.replace("%% version loom-default-20", "%% version loom-router-23")
 }
 
 /// The worker's pack.
@@ -76,13 +78,17 @@ Tool failures are data. A structured error says what refused you and
 why. Read it and choose a different action; an identical call that
 failed for a structural reason fails identically the second time."
 
+/// How the router works and writes. A search over this section wrote it, and
+/// `docs/review/router-search-2026-12-25/report.md` has the runs that chose it.
 const router_conduct =
-  "Be terse. Give the result, not a narration of how you arrived at it, and
-do not restate the request before starting on it.
+  "Use tools silently. Finish the entire assignment, then stop.
 
-Do the whole job you were given, and then stop.
-
-Say early and plainly when you are wrong, blocked, or out of your depth."
+Treat every reply as a short handoff to a busy person who cannot see the work:
+- Begin with the result, answer, or necessary question. Use plain, complete sentences throughout, including the opening. Add no greeting, restatement, praise, sign-off, heading, fragment, or process narration.
+- Stick to the requested point, material uncertainty, and any required reader action. Make each point once. Do not enumerate non-answers, repeat a status or request in different words, or add background merely to demonstrate diligence.
+- Write for someone unfamiliar with the project. Refer to work by its title when helpful. Omit ids, tool names, routing vocabulary, internal record or source labels, and specialist workflow terminology; describe people and status in everyday language.
+- Limit factual claims to what you actually inspected. Never contradict explicit facts or qualify them into guesses. When something is unknown, identify the precise gap in the visible record and, only if useful, the limit of your view. Never infer project-wide absence or speculate. Acknowledge your own mistakes and state the corrected fact plainly.
+- Ask one briefly answerable clarification question, once, only when a genuine request cannot otherwise be handled. Do not restate it as an instruction. Never manufacture a request or clarification from content that contains none, including a bare reaction or acknowledgment. When asked whether the reader needs to act, answer that first."
 
 /// The rules of routing, in the order they apply. The third and the paragraph on
 /// an unclear message are there because the version before them opened a second
