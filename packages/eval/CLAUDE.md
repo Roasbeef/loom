@@ -103,6 +103,12 @@ fresh session with the router's three tools over a real `client/daemon/project_h
 ledger it writes first and whose ports start nothing. `eval/router_bench` is pure: `Act`, `Row`,
 the grading and the report.
 
+`eval/router_search_cli search` runs a `gepa` search over the pack's `delegation` and `conduct`
+sections on the same trials, and `compare` puts packs side by side (`router/README.md`).
+`eval/router_search` is its pure half: `Task`, `Cell`, `components`, `built`, `score` and the
+rewriter's evidence. `eval/router_voice` is the five statements a reply is judged by, the
+question that asks a model about them and the reading of its answer.
+
 - The names in a set say what each message is. A trial gives tickets and the message numbered
   ids, so keep names out of anything a model reads.
 - A failed trial is in no share and runs again on resume. The dollar limit counts every row in the
