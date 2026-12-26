@@ -11,8 +11,8 @@ import conformance/simulation/project/project_runner
 import conformance/simulation/project/project_script.{
   type Script, type Step, Act, Alice, Bob, Closes, Comments, Dies, DiesWithin,
   FollowUp, Hosted, Local, LosesNote, LosesWorker, Message, Noise, Offside,
-  Passes, Posts, Question, Restart, Retries, Robot, Routes, RoutesAhead, RunEnds,
-  Script, Stranger, Weather, Work,
+  Passes, Posts, Question, Requeues, Restart, Retries, Robot, Routes,
+  RoutesAhead, RunEnds, Script, Stranger, Weather, Work,
 }
 import envoy
 import gleam/int
@@ -53,6 +53,8 @@ const reached_by_all = [
   "note/lost-during-a-pass", "router/decides-during-a-pass",
   "ticket/closed-during-a-pass", "ticket/stopped-during-a-pass",
   "ticket/retried-during-a-pass", "ticket/lost-during-a-pass",
+  "requeued/ignored", "requeued/answered", "requeued/unrouted",
+  "requeued/during-a-pass",
 ]
 
 // --- pinned ------------------------------------------------------------------
@@ -75,10 +77,14 @@ fn pinned() -> List(#(String, String, Script)) {
     #("resumes", "decision/resume-explicit", resumes()),
     #("refused", "fallback/refused", closed_under_a_pass()),
     #("retried", "ticket/retried-during-a-pass", retried_under_a_pass()),
+    #("requeued", "requeued/unrouted", requeued()),
+    #("requeued-early", "requeued/during-a-pass", requeued_during_its_pass()),
+    #("row-left-behind", "requeued/answered", row_left_behind()),
+    #("rows-due-together", "killed/between-commits-of-a-pass", due_together()),
     #(
       "agent-then-death",
       "killed/between-agent-and-routing",
-      dies_after(2, Hosted),
+      dies_after(3, Hosted),
     ),
     #("answer-then-death", "killed/before-a-pass-commits", dies_after(1, Local)),
   ]
@@ -304,6 +310,86 @@ fn retried_under_a_pass() -> Script {
     Act(LosesWorker(1)),
     Act(Retries(1)),
   ])
+}
+
+/// A post that the router never decides is given to a person after three offers,
+/// and the person queues it again. The router must hear of the offers after that
+/// as well, although the count of them starts again.
+fn requeued() -> Script {
+  let turn = [
+    Weather(project_script.Answers(0, project_script.Down)),
+    Weather(Passes(125_000)),
+  ]
+  script(
+    list.flatten([
+      [Act(Posts(Message(1, None, Question, 500)))],
+      turn,
+      turn,
+      turn,
+      [Act(Requeues(0))],
+    ]),
+  )
+}
+
+pub fn a_requeued_trigger_reaches_the_router_test() {
+  holds("requeued")
+}
+
+/// The router decides a batch ahead of its pass, and a person queues one of its
+/// triggers again before the pass has answered. The late answer is about an
+/// offer that has ended, and the new offer has a pass of its own.
+fn requeued_during_its_pass() -> Script {
+  script([
+    comments([
+      Message(2, Some(Alice), Work, 243),
+      Message(3, Some(Alice), Noise, 362),
+    ]),
+    Weather(project_script.Answers(3, project_script.Truth)),
+    Act(RoutesAhead),
+    Act(Requeues(3)),
+  ])
+}
+
+pub fn an_answer_for_an_earlier_offer_decides_nothing_test() {
+  holds("requeued-early")
+}
+
+/// The router answers a post ahead of its pass, whose answer never comes, and the
+/// owner queues the post again. The new offer reaches the router, and then the
+/// row of the first one falls due. It speaks for nothing any more.
+fn row_left_behind() -> Script {
+  script([
+    Act(Posts(Message(1, None, Question, 500))),
+    Act(RoutesAhead),
+    Act(Requeues(0)),
+    Weather(project_script.Answers(1, project_script.Truth)),
+    Weather(Passes(90_000)),
+  ])
+}
+
+pub fn a_row_of_an_earlier_offer_says_nothing_test() {
+  holds("row-left-behind")
+}
+
+/// A death leaves a batch's row waiting, the router decides that batch, and the
+/// next one is offered. When both rows fall due, only the newer may speak.
+fn due_together() -> Script {
+  Script(Local, [
+    comments([
+      Message(1, Some(Alice), Work, 613),
+      Message(2, Some(Stranger), Question, 876),
+      Message(3, Some(Alice), FollowUp(1), 586),
+    ]),
+    Weather(DiesWithin(4, Restart(Hosted, False))),
+    Weather(project_script.Answers(2, project_script.Truth)),
+    Weather(Passes(125_000)),
+    Act(RoutesAhead),
+    Act(Posts(Message(13, None, FollowUp(1), 163))),
+  ])
+}
+
+pub fn only_the_newest_of_two_rows_due_speaks_test() {
+  holds("rows-due-together")
 }
 
 /// One post, and a death at this read of the clock while its answer is taken.

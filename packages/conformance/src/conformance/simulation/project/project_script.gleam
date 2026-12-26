@@ -98,6 +98,10 @@ pub type Act {
   Retries(pick: Int)
   LosesWorker(pick: Int)
 
+  /// A person queues again a trigger that was ignored, answered or left to
+  /// them. The number picks among those it could be.
+  Requeues(pick: Int)
+
   /// The owner writes a new note.
   EditsNote
 }
@@ -221,6 +225,7 @@ type Kind {
   ToClose
   ToRetry
   ToLose
+  ToRequeue
   ToEdit
 }
 
@@ -250,6 +255,7 @@ fn draw_acts(
             #(2, ToClose),
             #(1, ToRetry),
             #(1, ToLose),
+            #(2, ToRequeue),
             #(1, ToEdit),
           ],
           ToPost,
@@ -293,6 +299,7 @@ fn draw_act(
     ToClose -> picked(Closes)
     ToRetry -> picked(Retries)
     ToLose -> picked(LosesWorker)
+    ToRequeue -> picked(Requeues)
     ToEdit -> #(EditsNote, written, rng)
   }
 }

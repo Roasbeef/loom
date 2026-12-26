@@ -106,6 +106,8 @@ type Run {
     met: Set(#(String, Int, Int)),
     /// The triggers a pass of the present life has answered about.
     answered: Set(String),
+    /// The ledger line that offered each trigger last.
+    offers: Dict(String, Int),
     /// What Jev settled or left to the router, as the trigger, its offer and the
     /// life it happened in.
     spoken: Set(#(String, Int, Int)),
@@ -157,6 +159,7 @@ pub fn run(script: Script, name: String) -> Outcome {
       asked: [],
       met: set.new(),
       answered: set.new(),
+      offers: dict.new(),
       spoken: set.new(),
       ended: None,
       engine: fresh_engine(),
@@ -526,6 +529,7 @@ fn perform_act(run: Run, act: Act) -> Run {
         })
         True
       })
+    project_script.Requeues(pick) -> requeue(run, pick)
     project_script.EditsNote -> {
       let notes = run.notes + 1
       project_world.set_note(run.world, Ok(note_text(notes)))
@@ -562,6 +566,45 @@ fn on_ticket(
       reach(run, "ticket/" <> word)
       |> during_pass("ticket/" <> word <> "-during-a-pass")
     }
+  }
+}
+
+/// Queues again one of the triggers the engine lets a person queue again.
+fn requeue(run: Run, pick: Int) -> Run {
+  let able =
+    dict.values(run.engine.triggers)
+    |> list.filter_map(fn(stored) {
+      requeueable(stored.fate)
+      |> result.map(fn(word) { #(stored.trigger.id.value, word) })
+    })
+    |> list.sort(fn(left, right) { string.compare(left.0, right.0) })
+  let count = list.length(able)
+
+  // A pick counts round the triggers there are.
+  case list.drop(able, pick % int.max(1, count)) {
+    [] -> run
+    [#(id, word), ..] ->
+      case project_host.requeue(run.life.handle, id, "owner") {
+        // An armed death may strike inside the call, and then nobody answers.
+        Error(reason) ->
+          case process.is_alive(run.life.pid) {
+            True -> break_check(run, "requeue/is-taken", reason)
+            False -> run
+          }
+        Ok(Nil) ->
+          reach(run, "requeued/" <> word)
+          |> during_pass("requeued/during-a-pass")
+      }
+  }
+}
+
+/// The word for a fate a person can undo, or nothing for any other.
+fn requeueable(fate: state.Fate) -> Result(String, Nil) {
+  case fate {
+    state.Decided(state.Ignored) -> Ok("ignored")
+    state.Decided(state.Answered) -> Ok("answered")
+    state.Decided(state.Unrouted(_)) -> Ok("unrouted")
+    _ -> Error(Nil)
   }
 }
 
@@ -968,10 +1011,8 @@ fn within_attempts(run: Run, key: String, attempts: Int) -> Run {
 fn given_up(run: Run) -> Run {
   let told = project_world.delivered(run.world)
   let handed = fn(asked: Asked) {
-    let offers = state.offer_count(run.engine, model.TriggerId(asked.trigger))
-    let receipt = asked.trigger <> "~" <> int.to_string(offers)
     !set.contains(run.answered, asked.trigger)
-    && list.any(told, fn(each) { each.receipt == receipt })
+    && project_invariant.told_of(told, run.offers, asked.trigger)
   }
   let out =
     list.filter(run.asked, fn(asked) {
@@ -1073,6 +1114,7 @@ fn take_line(run: Run, stored: project_ledger.StoredEvent) -> Run {
             None -> []
           },
           delivered: project_world.delivered(run.world),
+          offers: run.offers,
           service: run.service,
         )
       let broke = project_invariant.line(entry, context)
@@ -1086,13 +1128,33 @@ fn take_line(run: Run, stored: project_ledger.StoredEvent) -> Run {
         project_records.Host(_) -> run
         project_records.Engine(incoming) ->
           case engine.apply(run.engine, incoming) {
-            Ok(#(next, _)) -> Run(..run, engine: next)
+            Ok(#(next, effects)) ->
+              Run(..run, engine: next)
+              |> note_offers(stored.seq, effects)
             Error(refusal) ->
               break_check(run, "ledger/replays", string.inspect(refusal))
           }
       }
     }
   }
+}
+
+/// Keeps the line that offered each trigger. The count in the engine starts
+/// again when a person requeues one, and the line's number never comes round.
+fn note_offers(run: Run, seq: Int, effects: List(event.Effect)) -> Run {
+  let offered =
+    list.flat_map(effects, fn(effect) {
+      case effect {
+        event.OfferCandidates(triggers:) -> triggers
+        _ -> []
+      }
+    })
+  let offers =
+    list.fold(offered, run.offers, fn(so_far, id) {
+      dict.insert(so_far, id.value, seq)
+    })
+
+  Run(..run, offers:)
 }
 
 /// Jev speaks once about each offer of a trigger. A second pass over the same
@@ -1114,8 +1176,8 @@ fn spoke_once(run: Run, line: project_records.Line) -> Run {
   case about {
     None -> run
     Some(trigger) -> {
-      let offers = state.offer_count(run.engine, model.TriggerId(trigger))
-      let key = #(trigger, offers, run.lives)
+      let offer = dict.get(run.offers, trigger) |> result.unwrap(0)
+      let key = #(trigger, offer, run.lives)
       let next = Run(..run, spoken: set.insert(run.spoken, key))
 
       // The key is new the first time.

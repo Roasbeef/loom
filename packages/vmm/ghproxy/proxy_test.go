@@ -465,20 +465,47 @@ func TestLogsNeverCarryTheTokenOrPlaceholderOrHeaders(t *testing.T) {
 	h.do(c, http.MethodPost, "https://github.com/o/r/git-upload-pack?secret=1", basic("x-access-token", ph), "x")
 	h.do(h.clientTrusting(h.upCA.cert), http.MethodGet, "https://example.com/", "Bearer "+ph, "")
 
-	logs := h.logs.String()
+	// A request is logged after its response has been sent, so the client can
+	// be here before the last line is. The banned strings are looked for only
+	// once every line that could hold them has been written.
+	logs := h.logsWith(
+		"event=request", "host=api.github.com", "method=GET", "path=/user", "status=200", "injected=true",
+		"path=/o/r/git-upload-pack",
+	)
+
 	for _, banned := range []string{realToken, ph, "Authorization", "Bearer", "secret=1", base64.StdEncoding.EncodeToString([]byte("x-access-token:" + ph))} {
 		if strings.Contains(logs, banned) {
 			t.Fatalf("log contains %q:\n%s", banned, logs)
 		}
 	}
+}
 
-	for _, want := range []string{
-		"event=request", "host=api.github.com", "method=GET", "path=/user", "status=200", "injected=true",
-		"path=/o/r/git-upload-pack",
-	} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("log lacks %q:\n%s", want, logs)
+// logsWith waits until the log holds every wanted string and returns it, or
+// fails the test with the first one that never came.
+func (h *harness) logsWith(want ...string) string {
+	h.t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		logs := h.logs.String()
+
+		missing := ""
+		for _, each := range want {
+			if !strings.Contains(logs, each) {
+				missing = each
+				break
+			}
 		}
+
+		if missing == "" {
+			return logs
+		}
+
+		if time.Now().After(deadline) {
+			h.t.Fatalf("log lacks %q:\n%s", missing, logs)
+		}
+
+		time.Sleep(time.Millisecond)
 	}
 }
 

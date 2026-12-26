@@ -1399,19 +1399,36 @@ const queued_horizon_ms = 3_600_000
 /// one. Only the first page of the queue is read, and a batch behind a hundred
 /// other rows is taken as delivered.
 fn offer_queued(host: Host) -> Bool {
+  queued_offers(host)
+  |> result.unwrap([])
+  |> list.any(fn(row) {
+    case project_records.job(row) {
+      Ok(OfferJob(triggers:)) ->
+        jev.still_offered(host.engine, list.map(triggers, model.TriggerId))
+        != []
+      Ok(_) | Error(_) -> False
+    }
+  })
+}
+
+/// The offer rows in the queue, whenever they are due, as far as the first page
+/// of the queue goes.
+fn queued_offers(
+  host: Host,
+) -> Result(List(project_ledger.Effect), project_ledger.Error) {
   let until = host.ports.now_ms() + queued_horizon_ms
   project_ledger.effects_due(host.ledger, until, project_ledger.due_page_limit)
-  |> result.map(
-    list.any(_, fn(row) {
-      case project_records.job(row) {
-        Ok(OfferJob(triggers:)) ->
-          jev.still_offered(host.engine, list.map(triggers, model.TriggerId))
-          != []
-        Ok(_) | Error(_) -> False
-      }
-    }),
-  )
-  |> result.unwrap(False)
+  |> result.map(list.filter(_, fn(row) { row.kind == "offer" }))
+}
+
+/// The key of the newest offer row in the queue, or nothing when none is
+/// queued. A key is the number of a ledger line, so the newest is the largest.
+fn newest_offer(rows: List(project_ledger.Effect)) -> Option(String) {
+  let line = fn(key) { int.parse(key) |> result.unwrap(0) }
+  list.map(rows, fn(row) { row.key })
+  |> list.sort(fn(left, right) { int.compare(line(right), line(left)) })
+  |> list.first
+  |> option.from_result
 }
 
 /// Tells the daemon every ticket's Mandate before the actor performs anything,
@@ -4591,13 +4608,44 @@ fn delivered(
 /// the router session, as it always has. With `router = "jev"` the batch is
 /// first put to Jev (docs/design-notes/project-jev-routing.md, section 4), and
 /// what Jev leaves goes to the router.
+///
+/// One batch is out at a time, so a new offer means that the turn of every
+/// earlier one has ended. An earlier row can still be queued, for a pass that
+/// has not answered or a delivery that is tried again, and its triggers may be
+/// offered anew, by the engine or because a person queued one again. Only the
+/// newest row speaks for them, and it settles the earlier ones as it runs.
 fn offer(
   host: Host,
   row: project_ledger.Effect,
   triggers: List(String),
 ) -> Host {
+  case queued_offers(host) {
+    // The row stays due and is read again.
+    Error(_) -> host
+    Ok(rows) ->
+      case newest_offer(rows) == Some(row.key) {
+        False -> settle(host, row)
+        True -> {
+          let older = list.filter(rows, fn(each) { each.key != row.key })
+          let host = list.fold(older, host, settle)
+          offer_newest(host, row, triggers)
+        }
+      }
+  }
+}
+
+/// Offers the batch of the newest row, to whichever decider comes first.
+fn offer_newest(
+  host: Host,
+  row: project_ledger.Effect,
+  triggers: List(String),
+) -> Host {
   case host.config.policy.router {
-    ModelRouter -> offer_to_router(host, row, triggers)
+    // The clock may still hold the time of the batch before. It is off until
+    // this batch is delivered, or a delivery that is deferred would have its
+    // turn ended, and an offer spent, for a batch the router never heard.
+    ModelRouter ->
+      offer_to_router(Host(..host, offered_at_ms: 0), row, triggers)
     JevRouter -> offer_with_jev(host, row, triggers)
   }
 }
@@ -4787,6 +4835,12 @@ fn jev_settled(
   // A second answer for a key already settled is a pass the row started again
   // while the first answer waited in the mailbox. It decides nothing twice.
   use <- bool.guard(set.contains(host.jev_done, key), host)
+
+  // An answer for a row that is no longer the newest, or no longer queued, is
+  // about an offer that has ended. A trigger of it may be offered anew, and
+  // that offer has a pass of its own.
+  let newest = queued_offers(host) |> result.unwrap([]) |> newest_offer
+  use <- bool.guard(newest != Some(key), host)
 
   let bars = configured_bars(host)
 
@@ -5068,10 +5122,11 @@ fn offer_to_router(
           // A candidate offered again must reach the router again, and a
           // receipt keyed on the trigger alone would admit nothing the second
           // time, leaving the router asleep for a whole turn deadline. The
-          // receipt names the offer as well, and a repeat of the same offer,
-          // after a crash, still admits nothing.
-          let offers = state.offer_count(host.engine, model.TriggerId(trigger))
-          let receipt = trigger <> "~" <> int.to_string(offers)
+          // receipt names the offer as well, by its row's key, which is the
+          // number of the ledger line that made the offer. The engine's count
+          // of offers would not do, since a person's requeue starts it again.
+          // A repeat of the same row, after a crash, still admits nothing.
+          let receipt = trigger <> "~" <> row.key
           admit_as(
             host,
             router,

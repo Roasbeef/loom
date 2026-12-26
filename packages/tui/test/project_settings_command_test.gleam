@@ -13,7 +13,7 @@ pub fn init_takes_a_check_and_a_setup_test() {
   assert tui.launch_project([
       "init", "--check", "make unit", "--setup", "go mod download",
     ])
-    == Ok(tui.ProjectInit(Some("make unit"), Some("go mod download")))
+    == Ok(tui.ProjectInit(Some("make unit"), Some("go mod download"), None))
 }
 
 pub fn the_settings_verbs_parse_test() {

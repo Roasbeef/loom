@@ -5145,8 +5145,8 @@ fn project_control(
           Some(project_start.Control(
             book:,
             places: project_start.places(env),
-            create: fn(workspace, name) {
-              project_start.create(env, workspace, name)
+            create: fn(workspace, name, profile) {
+              project_start.create(env, workspace, name, profile)
             },
             judge: fn(project) {
               project_start.judge(
