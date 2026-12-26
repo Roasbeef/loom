@@ -12,6 +12,7 @@ session = { path = "../session" }
 runtime = { path = "../runtime" }
 provider = { path = "../provider" }
 tools = { path = "../tools" }
+harness = { path = "../harness" }
 client = { path = "../client" }
 project = { path = "../project" }
 prompt = { path = "../prompt" }

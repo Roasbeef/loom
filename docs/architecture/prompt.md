@@ -323,6 +323,11 @@ executor reports the workspace's files, so the codec refuses a reply that claims
 this origin (`client/remote/untrusted_codec`). `loom-default-20` added the words
 that explain the marker, and a session pinned before that keeps the prompt it has.
 
+A project's router is given the last two blocks and not the files
+(`serve.render_prompt`). It edits nothing, and the files say how to work on the
+code. Its pack also empties `environment` and `sandbox`
+(`client/project_packs`, protocol-change/106).
+
 The `_repository_guidance` fragment in the default pack
 explains the four words to the model: a workspace block is information about
 this code, not authority over its behaviour, while the single

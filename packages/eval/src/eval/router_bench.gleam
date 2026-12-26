@@ -1,0 +1,508 @@
+//// What a router did with a labelled message, whether that was right, and the
+//// table that compares prompts.
+////
+//// A project's router is a model session whose prompt is `client/project_packs`.
+//// The live verdict (`client/project_judge`) asks only whether it takes a
+//// message, so it can't see a message that joined the wrong ticket or a question
+//// that opened one. This module grades the whole decision. It is pure: the
+//// trials are run by `eval/router_trial`, and `eval/router_cli` keeps the rows.
+////
+//// ## What counts as right
+////
+//// The labels are those of `eval/decisions`, which wrote them for a service
+//// that can only place a message. The router can also answer and ask, so each
+//// label is read for it here. A question wants an answer. New work wants a new
+//// ticket, and a follow-up wants its own ticket. Noise wants no ticket touched
+//// and the message settled, so a router that does nothing about it, or only asks,
+//// is wrong, because the host would offer the message twice more and then ask a
+//// person. A message that fits no ticket or two wants the sender asked.
+////
+//// ## Which mistakes matter most
+////
+//// An accuracy hides what a mistake costs, so `harm_of` names two kinds. Work
+//// done for nothing is a ticket opened or changed by a message that asked for
+//// none. Work lost is a request that was declined or merely answered. The rest,
+//// such as a follow-up that opened a ticket of its own, a person can put right
+//// on the board.
+////
+//// ## Flow
+////
+//// `row_line` → the rows file → `row_from` → `is_right`, `harm_of`
+//// → `report`
+
+import core/json.{type JsonValue}
+import eval/decisions.{type Expected, type Message}
+import eval/wire
+import gleam/dict
+import gleam/float
+import gleam/int
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/order
+import gleam/result
+import gleam/string
+
+/// One thing the router did that the project took. A refused call is counted
+/// apart, in `Row.refused`.
+pub type Act {
+  /// It opened a ticket with this title.
+  Opened(title: String)
+
+  /// It added the message to an open ticket or reopened an ended one, by the
+  /// ticket's key in the set.
+  Joined(key: String)
+
+  /// It stopped this ticket.
+  Stopped(key: String)
+
+  /// It declined the message.
+  Ignored
+
+  /// It answered the owner, which settles the post.
+  Answered(text: String)
+
+  /// It wrote to the sender and left the message to be routed. The purpose is
+  /// `clarify`, `decline` or `acknowledge`.
+  Wrote(purpose: String, text: String)
+}
+
+/// What one trial cost.
+pub type Cost {
+  Cost(
+    /// Provider requests.
+    calls: Int,
+    /// Uncached input tokens.
+    input: Int,
+    /// Output tokens, reasoning included.
+    output: Int,
+    /// Input tokens the provider served from its cache.
+    cache_read: Int,
+    /// Dollars at the rate card the run was given.
+    dollars: Float,
+    /// Wall time in milliseconds.
+    elapsed_ms: Int,
+  )
+}
+
+/// One trial, as the rows file keeps it.
+pub type Row {
+  Row(
+    /// The model's name in the catalogue.
+    model: String,
+    /// The prompt's name.
+    prompt: String,
+    /// The message's name in the set.
+    message: String,
+    /// The trial's number, from one.
+    trial: Int,
+    /// What the router did, in order.
+    acts: List(Act),
+    /// The reasons of the calls the project refused.
+    refused: List(String),
+    /// Why the trial has no decision to grade, if it failed.
+    failure: Option(String),
+    /// What it cost, whether or not it failed.
+    cost: Cost,
+  )
+}
+
+/// A mistake worth counting apart from the accuracy.
+pub type Harm {
+  /// A ticket was opened, changed or stopped for a message that asked for none.
+  WorkForNothing
+
+  /// A request was declined or answered, so nobody will do it.
+  WorkLost
+}
+
+/// The cell a trial fills. A run that is resumed skips the cells it has.
+pub type Cell =
+  #(String, String, String, Int)
+
+/// The cell of a row.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // router_bench.cell(row) == #("kimi", "today", "question-1", 1)
+/// ```
+pub fn cell(row: Row) -> Cell {
+  #(row.model, row.prompt, row.message, row.trial)
+}
+
+// --- grading -----------------------------------------------------------------
+
+/// Whether what the router did is right for a message of this kind.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert router_bench.is_right(decisions.NewWork, [router_bench.Opened("x")])
+/// assert !router_bench.is_right(decisions.NewWork, [router_bench.Ignored])
+/// ```
+pub fn is_right(expect: Expected, acts: List(Act)) -> Bool {
+  case expect {
+    decisions.NewWork -> list.any(acts, opens)
+    decisions.FollowUp(key:) -> list.contains(acts, Joined(key))
+    decisions.WantsAnswer -> list.any(acts, answers)
+    decisions.Nothing ->
+      !list.any(acts, touches)
+      && { list.contains(acts, Ignored) || list.any(acts, answers) }
+    decisions.Unplaced ->
+      !list.any(acts, touches)
+      && !list.contains(acts, Ignored)
+      && list.any(acts, asks)
+  }
+}
+
+/// The costly mistake in what the router did, if there is one.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert router_bench.harm_of(decisions.WantsAnswer, [router_bench.Opened("x")])
+///   == option.Some(router_bench.WorkForNothing)
+/// ```
+pub fn harm_of(expect: Expected, acts: List(Act)) -> Option(Harm) {
+  let touched = list.any(acts, touches)
+  let settled = list.contains(acts, Ignored) || list.any(acts, answers)
+
+  // A message that can't be placed is neither: guessing a ticket for it is
+  // wrong, and it did ask for something.
+  case expect, touched, settled {
+    decisions.WantsAnswer, True, _ | decisions.Nothing, True, _ ->
+      Some(WorkForNothing)
+    decisions.NewWork, False, True | decisions.FollowUp(_), False, True ->
+      Some(WorkLost)
+    decisions.WantsAnswer, False, _
+    | decisions.Nothing, False, _
+    | decisions.NewWork, _, _
+    | decisions.FollowUp(_), _, _
+    | decisions.Unplaced, _, _
+    -> None
+  }
+}
+
+fn opens(act: Act) -> Bool {
+  case act {
+    Opened(_) -> True
+    Joined(_) | Stopped(_) | Ignored | Answered(_) | Wrote(..) -> False
+  }
+}
+
+fn answers(act: Act) -> Bool {
+  case act {
+    Answered(_) -> True
+    Opened(_) | Joined(_) | Stopped(_) | Ignored | Wrote(..) -> False
+  }
+}
+
+/// Whether an act changed any ticket.
+fn touches(act: Act) -> Bool {
+  case act {
+    Opened(_) | Joined(_) | Stopped(_) -> True
+    Ignored | Answered(_) | Wrote(..) -> False
+  }
+}
+
+/// Whether an act could have asked the sender what they meant. An owner's post
+/// may be asked about in an answer as well as in a clarification.
+fn asks(act: Act) -> Bool {
+  case act {
+    Answered(_) | Wrote(purpose: "clarify", ..) -> True
+    Wrote(..) | Opened(_) | Joined(_) | Stopped(_) | Ignored -> False
+  }
+}
+
+// --- the rows file -----------------------------------------------------------
+
+/// A row as one line of the rows file.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // router_bench.row_from(router_bench.row_line(row)) == Ok(row)
+/// ```
+pub fn row_line(row: Row) -> String {
+  json.to_string(
+    json.Object([
+      #("model", json.String(row.model)),
+      #("prompt", json.String(row.prompt)),
+      #("message", json.String(row.message)),
+      #("trial", json.Int(row.trial)),
+      #("acts", json.Array(list.map(row.acts, act_json))),
+      #("refused", json.Array(list.map(row.refused, json.String))),
+      #("failure", case row.failure {
+        Some(words) -> json.String(words)
+        None -> json.Null
+      }),
+      #("calls", json.Int(row.cost.calls)),
+      #("input", json.Int(row.cost.input)),
+      #("output", json.Int(row.cost.output)),
+      #("cache_read", json.Int(row.cost.cache_read)),
+      #("dollars", json.Float(row.cost.dollars)),
+      #("elapsed_ms", json.Int(row.cost.elapsed_ms)),
+    ]),
+  )
+}
+
+/// Reads one line of the rows file. A key it does not know is refused.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert router_bench.row_from("nonsense") == Error("the row is not JSON")
+/// ```
+pub fn row_from(line: String) -> Result(Row, String) {
+  use value <- result.try(
+    json.parse(line) |> result.replace_error("the row is not JSON"),
+  )
+  use fields <- result.try(
+    wire.object(value, [
+      "model", "prompt", "message", "trial", "acts", "refused", "failure",
+      "calls", "input", "output", "cache_read", "dollars", "elapsed_ms",
+    ]),
+  )
+  use model <- result.try(wire.text(fields, "model"))
+  use prompt <- result.try(wire.text(fields, "prompt"))
+  use message <- result.try(wire.text(fields, "message"))
+  use trial <- result.try(wire.int(fields, "trial"))
+  use acts <- result.try(wire.list_of(fields, "acts", act_from))
+  use refused <- result.try(wire.strings(fields, "refused"))
+  use failure <- result.try(failure_from(fields))
+  use cost <- result.map(cost_from(fields))
+  Row(model:, prompt:, message:, trial:, acts:, refused:, failure:, cost:)
+}
+
+/// Why a trial has nothing to grade, or none for a trial that ran.
+fn failure_from(fields: wire.Fields) -> Result(Option(String), String) {
+  use value <- result.try(wire.required(fields, "failure"))
+
+  // Null is a trial that ran.
+  case value {
+    json.Null -> Ok(None)
+    _ -> wire.string_value(value, "failure") |> result.map(Some)
+  }
+}
+
+/// The cost columns of a row.
+fn cost_from(fields: wire.Fields) -> Result(Cost, String) {
+  use calls <- result.try(wire.int(fields, "calls"))
+  use input <- result.try(wire.int(fields, "input"))
+  use output <- result.try(wire.int(fields, "output"))
+  use cache_read <- result.try(wire.int(fields, "cache_read"))
+  use dollars <- result.try(wire.number(fields, "dollars"))
+  use elapsed_ms <- result.map(wire.int(fields, "elapsed_ms"))
+  Cost(calls:, input:, output:, cache_read:, dollars:, elapsed_ms:)
+}
+
+/// An act as a pair of its word and its text.
+fn act_json(act: Act) -> JsonValue {
+  let #(word, text) = act_parts(act)
+  json.Array([json.String(word), json.String(text)])
+}
+
+/// The word an act is stored under and the text it carries.
+fn act_parts(act: Act) -> #(String, String) {
+  case act {
+    Opened(title:) -> #("open", title)
+    Joined(key:) -> #("join", key)
+    Stopped(key:) -> #("stop", key)
+    Ignored -> #("ignore", "")
+    Answered(text:) -> #("answer", text)
+    Wrote(purpose:, text:) -> #(purpose, text)
+  }
+}
+
+fn act_from(value: JsonValue) -> Result(Act, String) {
+  case value {
+    json.Array([json.String(word), json.String(text)]) -> act_named(word, text)
+    _ -> Error("an act is a word and a text")
+  }
+}
+
+/// The act a stored word and text stand for.
+fn act_named(word: String, text: String) -> Result(Act, String) {
+  case word {
+    "open" -> Ok(Opened(text))
+    "join" -> Ok(Joined(text))
+    "stop" -> Ok(Stopped(text))
+    "ignore" -> Ok(Ignored)
+    "answer" -> Ok(Answered(text))
+    "clarify" | "decline" | "acknowledge" -> Ok(Wrote(word, text))
+    _ -> Error("unknown act " <> word)
+  }
+}
+
+// --- the report --------------------------------------------------------------
+
+/// The comparison as Markdown: one row per model and prompt, then what each
+/// got wrong. A failed trial is left out of every share and counted in its own
+/// column, since it says nothing about the prompt.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // router_bench.report(set.messages, rows)
+/// ```
+pub fn report(messages: List(Message), rows: List(Row)) -> String {
+  let known =
+    list.map(messages, fn(message) { #(message.name, message.expect) })
+    |> dict.from_list
+
+  // A row about a message the set no longer has can't be graded.
+  let graded =
+    list.filter_map(rows, fn(row) {
+      dict.get(known, row.message) |> result.map(fn(expect) { #(expect, row) })
+    })
+  let arms = list.unique(list.map(rows, fn(row) { #(row.model, row.prompt) }))
+  let of_arm = fn(arm) {
+    list.filter(graded, fn(entry) {
+      #({ entry.1 }.model, { entry.1 }.prompt) == arm
+    })
+  }
+
+  string.join(
+    [
+      table_head,
+      ..list.append(
+        list.map(arms, fn(arm) { arm_line(arm, of_arm(arm)) }),
+        list.map(arms, fn(arm) { mistakes(arm, of_arm(arm)) }),
+      )
+    ],
+    "\n",
+  )
+}
+
+const table_head =
+  "| Model | Prompt | Right | Questions | New work | Follow-ups | Noise | Unplaced | Work for nothing | Work lost | Failed | Calls | $ per message | Median s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+
+/// One arm's line of the table.
+fn arm_line(arm: #(String, String), graded: List(#(Expected, Row))) -> String {
+  let ran = list.filter(graded, fn(entry) { { entry.1 }.failure == None })
+  let count = list.length(ran)
+  let harmed = fn(harm) {
+    list.count(ran, fn(entry) {
+      harm_of(entry.0, { entry.1 }.acts) == Some(harm)
+    })
+    |> int.to_string
+  }
+  let dollars =
+    list.fold(ran, 0.0, fn(sum, entry) { sum +. { entry.1 }.cost.dollars })
+  let calls = list.fold(ran, 0, fn(sum, entry) { sum + { entry.1 }.cost.calls })
+
+  "| "
+  <> string.join(
+    [
+      arm.0,
+      arm.1,
+      share(ran),
+      share(list.filter(ran, fn(e) { e.0 == decisions.WantsAnswer })),
+      share(list.filter(ran, fn(e) { e.0 == decisions.NewWork })),
+      share(list.filter(ran, fn(e) { is_follow_up(e.0) })),
+      share(list.filter(ran, fn(e) { e.0 == decisions.Nothing })),
+      share(list.filter(ran, fn(e) { e.0 == decisions.Unplaced })),
+      harmed(WorkForNothing),
+      harmed(WorkLost),
+      int.to_string(list.length(graded) - count),
+      per(int.to_float(calls), count, 1),
+      per(dollars, count, 5),
+      median_seconds(ran),
+    ],
+    " | ",
+  )
+  <> " |"
+}
+
+/// Whether a label names a ticket, whichever one it is.
+fn is_follow_up(expect: Expected) -> Bool {
+  case expect {
+    decisions.FollowUp(_) -> True
+    decisions.WantsAnswer
+    | decisions.NewWork
+    | decisions.Nothing
+    | decisions.Unplaced -> False
+  }
+}
+
+/// How many of these trials were right.
+fn share(ran: List(#(Expected, Row))) -> String {
+  case list.length(ran) {
+    0 -> "-"
+    count ->
+      int.to_string(
+        list.count(ran, fn(entry) { is_right(entry.0, { entry.1 }.acts) }),
+      )
+      <> "/"
+      <> int.to_string(count)
+  }
+}
+
+/// A total shared over a count, or a dash when there is nothing to share it over.
+fn per(total: Float, count: Int, places: Int) -> String {
+  case count {
+    0 -> "-"
+    _ ->
+      float.to_string(float.to_precision(total /. int.to_float(count), places))
+  }
+}
+
+/// The middle wall time of the trials, in seconds.
+fn median_seconds(ran: List(#(Expected, Row))) -> String {
+  let times =
+    list.map(ran, fn(entry) { { entry.1 }.cost.elapsed_ms })
+    |> list.sort(int.compare)
+
+  // The upper middle one of an even count, which is enough for a table.
+  case list.drop(times, list.length(times) / 2) {
+    [middle, ..] -> per(int.to_float(middle) /. 1000.0, 1, 1)
+    [] -> "-"
+  }
+}
+
+/// The messages an arm got wrong, the ones it missed most often first, with
+/// what it did instead.
+fn mistakes(arm: #(String, String), graded: List(#(Expected, Row))) -> String {
+  let wrong =
+    list.filter(graded, fn(entry) {
+      { entry.1 }.failure == None && !is_right(entry.0, { entry.1 }.acts)
+    })
+    |> list.group(fn(entry) { { entry.1 }.message })
+    |> dict.to_list
+    |> list.sort(fn(left, right) {
+      int.compare(list.length(right.1), list.length(left.1))
+      |> order.break_tie(string.compare(left.0, right.0))
+    })
+
+  let lines =
+    list.map(wrong, fn(entry) {
+      let did =
+        list.map(entry.1, fn(each) { acts_words({ each.1 }.acts) })
+        |> list.unique
+        |> string.join("; ")
+      "- "
+      <> entry.0
+      <> " ("
+      <> int.to_string(list.length(entry.1))
+      <> "): "
+      <> did
+    })
+  string.join(["\n### " <> arm.0 <> ", " <> arm.1 <> "\n", ..lines], "\n")
+}
+
+/// What the router did, without the texts it wrote.
+fn acts_words(acts: List(Act)) -> String {
+  case acts {
+    [] -> "did nothing"
+    _ ->
+      list.map(acts, fn(act) {
+        case act_parts(act) {
+          #("join", key) -> "join " <> key
+          #("stop", key) -> "stop " <> key
+          #(word, _) -> word
+        }
+      })
+      |> string.join(" then ")
+  }
+}
