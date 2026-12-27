@@ -123,6 +123,7 @@ import client/pools
 import client/profile_switch
 import client/project_jev_judge
 import client/project_overrides
+import client/project_place
 import client/project_settings
 import client/relayed_session
 import client/remote/address
@@ -1418,8 +1419,8 @@ pub fn start_executor(
 /// the one process that owns its state store, the endpoint the executor host and
 /// the orchestrator port both serve states through, a read handle on the store
 /// for senders, and the sandboxed Git that capture and apply run through. A
-/// daemon that is neither executor nor orchestrator, with no workspace to serve
-/// and no `[distribution]` table, keeps no store and answers `none`, so a node
+/// daemon that is neither executor nor orchestrator, with no workspace to serve,
+/// no `[distribution]` table and no executor when it starts, keeps no store and answers `none`, so a node
 /// that never moves states creates no process and runs no Git.
 ///
 /// The store is `<state root>/states` with the default limits, a directory the
@@ -1444,10 +1445,15 @@ pub fn start_states(
   config: Config,
   logger: Logger,
 ) -> Result(StateNode, String) {
-  // Only a node that can be asked for a state keeps a store.
-  case config.workspaces, config.membership {
-    [], None -> Ok(state_node.none())
-    _, _ -> {
+  // Only a node that can be asked for a state keeps a store, and one with an
+  // executor may be asked by its own projects.
+  case
+    config.workspaces,
+    config.membership,
+    roster.rows(executor_roster(config))
+  {
+    [], None, [] -> Ok(state_node.none())
+    _, _, _ -> {
       use absolute <- result.try(bootstrap.absolute_path(config.state_root))
       use Nil <- result.try(bootstrap.ensure_private_directory(absolute))
       use root <- result.try(bootstrap.canonical_directory(absolute))
@@ -5226,7 +5232,9 @@ pub fn project_env(
     },
     now_ms: ffi_os.system_time_ms,
     max_workers: config.projects.settings.max_workers,
+    states: config.state_node,
     policy: project_host.Policy(
+      place: project_place.Here,
       check: config.projects.settings.check,
       setup: config.projects.settings.setup,
       protected_paths: config.projects.settings.protected_paths,
