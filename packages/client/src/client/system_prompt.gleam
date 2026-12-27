@@ -103,8 +103,9 @@ pub const system_key = "prompt/system"
 
 /// The reserved key carrying the pinned prompt's provenance — where it
 /// came from, the pack's version, and the pack's digest. Written for
-/// attribution (a cache miss traced to a prompt change) and never read
-/// back for behaviour.
+/// attribution (a cache miss traced to a prompt change). One thing reads it
+/// back for behaviour: `client/serve` asks whether a project router's pack is an
+/// earlier one than this build ships (`pinned_version_in`).
 pub const pack_key = "prompt/pack"
 
 /// The reserved session pin for immutable exact-model prompt profiles.
@@ -586,6 +587,40 @@ fn explicit(override: Option(String)) -> Option(String) {
 }
 
 // --- the pinned cell ------------------------------------------------------
+
+/// The version of the pack the pinned prompt was rendered from, or `None` when
+/// the session has no such record or its prompt came from an operator's
+/// override, which has no version. A record of another shape reads as none: it
+/// is attribution, and a session must not fail to open over it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // system_prompt.pinned_version_in(opened) == Ok(Some("loom-router-23"))
+/// ```
+pub fn pinned_version_in(session: Session) -> Result(Option(String), String) {
+  use found <- result.map(
+    storage.get_register(session.store, register.FactCustom, pack_key)
+    |> result.map_error(fn(error) {
+      "the pinned prompt's version is unreadable: " <> string.inspect(error)
+    }),
+  )
+
+  // An empty version is what an override records.
+  case found {
+    Some(storage.Register(value:, ..)) ->
+      case value.payload {
+        json.Object(fields:) ->
+          case list.key_find(fields, "version") {
+            Ok(json.String(value: "")) -> None
+            Ok(json.String(value:)) -> Some(value)
+            Ok(_) | Error(Nil) -> None
+          }
+        _ -> None
+      }
+    None -> None
+  }
+}
 
 // The old release wrote the text as a bare JSON string. A bound value keeps
 // the text and the only mutable host fact that can make it untruthful in one

@@ -74,9 +74,8 @@ pub const max_answer_chars = 4000
 /// The most characters a worker's question or hand-back reason holds.
 pub const max_note_chars = 500
 
-/// The router's tools, in the order the prompt lists them. This list is the
-/// router's tool ceiling: nothing outside it may be activated on a router
-/// session.
+/// The project tools of a router, in the order the prompt lists them. The host
+/// gives a router the built-in tools it reads the code with beside these.
 ///
 /// ## Examples
 ///
@@ -645,9 +644,8 @@ fn read_tool(read: fn(Ctx, Resource) -> Result(JsonValue, Refusal)) -> Tool {
       <> "`candidates` (what you were shown), `board` or `board:N` (a page "
       <> "of tickets), `ticket:ID`, `trigger:ID` or `thread:ID`. Every id a "
       <> "page shows can be read the same way, so you expand one step at a "
-      <> "time. This serves the project's own records and cards. It does "
-      <> "not serve conversations or files, and there is nothing else to "
-      <> "read.",
+      <> "time. This serves the project's own records and cards, and not "
+      <> "conversations. The code is read with `fs_read` and `grep`.",
     prompt_snippet: Some(
       "`project_read` reads what the project is, or one ticket, trigger, "
       <> "thread or page of the board.",
@@ -735,15 +733,15 @@ fn reply_tool(reply: fn(Ctx, Reply) -> Result(Nil, Refusal)) -> Tool {
       <> "goes: you cannot choose a destination. `purpose` is `acknowledge`, "
       <> "`clarify`, `decline` or `answer`. Keep the first three to at most "
       <> int.to_string(max_reply_words)
-      <> " words; they are queued for delivery and not sent at once, and the "
+      <> " words; one to a person outside the project waits until the owner sends it, and the "
       <> "message still has to be routed. Use `answer` instead of `route` when "
       <> "a post of the owner's from the composer, among the candidates you "
       <> "were just shown, asks for information and for no work. It settles the "
       <> "post: no ticket opens, and you do not route that one as well. Route a "
       <> "post that asks for work, or for both. An answer holds at most "
       <> int.to_string(max_answer_chars)
-      <> " characters and the owner reads it in the project. Read the project's "
-      <> "records before you answer, and say when they do not tell you.",
+      <> " characters and the owner reads it in the project. Read what it rests "
+      <> "on before you answer, and say when that does not tell you.",
     prompt_snippet: Some(
       "`reply` answers a question of the owner's, or queues a few words to the "
       <> "sender of a message.",

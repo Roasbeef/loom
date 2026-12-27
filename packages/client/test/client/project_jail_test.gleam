@@ -31,6 +31,7 @@ import client/owned_assembly_test
 import client/project_jail
 import client/project_standing
 import client/serve
+import core/agency_limits
 import core/clock
 import core/ids
 import core/json
@@ -439,15 +440,39 @@ pub fn a_worker_session_is_built_on_its_jails_base_policy_test() {
   // A worker seated with no jail at all fails closed to the same base.
   let sealed = serve.seat_project(owner, seat_with(worker, None))
   assert sealed.base_policy == inferred_session.base_policy
-
-  // A router keeps the owner's policy, since the Mandate rules a worker's jail.
-  let router =
-    serve.seat_project(owner, seat_with(project_standing.Router("p"), None))
-  assert router.base_policy == owner.base_policy
 }
 
-// A router's registry is its three tools, so an advisor beside it would find no
-// `advise` to speak through. A worker is an ordinary session in this.
+// The owner's own sessions read the whole host. A router reads strangers'
+// messages, so it reads its workspace and nothing else, and it reaches no
+// network. The masks over the harness's own files stay.
+pub fn a_router_reads_its_workspace_and_nothing_else_test() {
+  let owner =
+    serve.Settings(
+      ..owned_assembly_test.settings(),
+      base_policy: broker_policy.SandboxPolicy(
+        ..owner_with(broker_policy.NetworkFull),
+        readable_roots: ["/"],
+        protected: ["/state"],
+      ),
+    )
+  let router =
+    serve.seat_project(owner, seat_with(project_standing.Router("p"), None))
+
+  assert router.base_policy
+    == broker_policy.SandboxPolicy(
+      ..owner.base_policy,
+      readable_roots: [owner.workspace],
+      network: broker_policy.NetworkOff,
+    )
+
+  // Its helpers are few, are its own, and never run on another machine.
+  assert router.remote_reach == None
+  assert router.agency_limits.fan_out == Some(project_standing.router_helpers)
+  assert router.agency_limits.depth_cap == Some(agency_limits.BoundedDepth(1))
+}
+
+// A router's registry has no `advise`, so an advisor beside it would have
+// nothing to speak through. A worker is an ordinary session in this.
 pub fn a_router_is_seated_without_the_advisor_a_worker_keeps_test() {
   let advisor =
     Some(advisor.Settings(

@@ -34,9 +34,12 @@ pub fn only_an_ordinary_session_may_move_test() {
     project_standing.mobility(project_standing.Worker("p", "t", 1))
 }
 
-pub fn the_router_ceiling_is_exactly_its_three_tools_test() {
+pub fn the_router_ceiling_is_its_project_tools_and_the_reading_ones_test() {
   assert project_standing.tool_ceiling(project_standing.Router("p"))
-    == Ok(["route", "project_read", "reply"])
+    == Ok([
+      "route", "project_read", "reply", "fs_read", "grep", "agent_spawn",
+      "agent_wait",
+    ])
 
   // No bash and no code_mode, so no program can start from a router.
   let assert Ok(ceiling) =
@@ -46,7 +49,13 @@ pub fn the_router_ceiling_is_exactly_its_three_tools_test() {
 
   // An ordinary session has no ceiling.
   assert project_standing.tool_ceiling(project_standing.Ordinary) == Error(Nil)
-  assert tools.router_tool_names == ceiling
+
+  // A helper is left with the two that read.
+  assert list.filter(ceiling, fn(name) {
+      !list.contains(project_standing.withheld_from_helpers(), name)
+    })
+    == project_standing.reading_tools
+  assert list.all(tools.router_tool_names, list.contains(ceiling, _))
 }
 
 pub fn a_worker_loses_peer_and_agent_tools_test() {
@@ -78,7 +87,7 @@ pub fn neither_project_pack_tells_its_session_to_use_ask_test() {
   assert !string.contains(project_packs.router(), "ask with `ask`")
   assert !string.contains(project_packs.worker(), "ask with `ask`")
   assert string.contains(project_packs.worker(), "ask one specific question")
-  assert string.contains(project_packs.router(), "loom-router-23")
+  assert string.contains(project_packs.router(), project_packs.router_version)
   assert string.contains(project_packs.worker(), "loom-worker-20")
 }
 
