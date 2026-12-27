@@ -38,11 +38,13 @@ import client/daemon/project_start
 import client/daemon/project_verdict
 import client/project_overrides
 import client/project_proposal
+import client/project_records
 import core/json.{type JsonValue}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import project/model as project_model
+import session_view/project_held
 import storage/catalogue
 import web_view/creations
 import web_view/projects
@@ -592,6 +594,17 @@ fn governed(
                 "a label is accept or reject",
               )
           }
+        projects.SettleReply(key:, ruling:) ->
+          project_host.settle_reply(
+            handle,
+            key,
+            case ruling {
+              project_held.Send -> project_records.SendReply
+              project_held.Discard -> project_records.DiscardReply
+            },
+            "owner",
+          )
+          |> told(json.Object([#("key", json.String(key))]))
         projects.Verdict(rule:) ->
           case
             project_verdict.lane_of(Some("live"), None, control.jev, fn() {

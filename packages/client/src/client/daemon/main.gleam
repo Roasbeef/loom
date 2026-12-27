@@ -122,6 +122,7 @@ import client/peers
 import client/pools
 import client/profile_switch
 import client/project_jev_judge
+import client/project_overrides
 import client/project_settings
 import client/relayed_session
 import client/remote/address
@@ -5229,6 +5230,7 @@ pub fn project_env(
       check: config.projects.settings.check,
       setup: config.projects.settings.setup,
       protected_paths: config.projects.settings.protected_paths,
+      replies: project_overrides.HoldEvery,
       publish: config.projects.settings.publish,
       check_wall_ms: project_host.idle_policy.check_wall_ms,
       setup_wall_ms: project_host.idle_policy.setup_wall_ms,

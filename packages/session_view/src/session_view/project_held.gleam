@@ -19,6 +19,7 @@ import core/json.{type JsonValue}
 import gleam/int
 import gleam/list
 import gleam/result
+import session_view/text_hygiene
 
 /// One reply waiting for the owner.
 pub type Held {
@@ -73,6 +74,63 @@ pub fn summary(waiting: List(Held)) -> Result(String, Nil) {
         int.to_string(list.length(waiting))
         <> " replies wait for you to send them",
       )
+  }
+}
+
+/// The line over one reply: what it does and where it would be posted.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_held.heading(project_held.Held("k", "#12", "clarify", "Which?"))
+///   == "Asks a question on #12"
+/// ```
+pub fn heading(waiting: Held) -> String {
+  // A purpose from a newer daemon still says that a reply is waiting.
+  let does = case waiting.purpose {
+    "acknowledge" -> "Acknowledges a message"
+    "clarify" -> "Asks a question"
+    "decline" -> "Declines a request"
+    _ -> "Replies"
+  }
+
+  does <> " on " <> text_hygiene.single_line(waiting.to)
+}
+
+/// The owner's word on a waiting reply.
+pub type Ruling {
+  /// Post it.
+  Send
+
+  /// Drop it.
+  Discard
+}
+
+/// The word `projects.settle_reply` takes for a ruling.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_held.ruling_word(project_held.Send) == "send"
+/// ```
+pub fn ruling_word(ruling: Ruling) -> String {
+  case ruling {
+    Send -> "send"
+    Discard -> "discard"
+  }
+}
+
+/// What a client says once the daemon took a ruling.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_held.ruled_words(project_held.Discard) == "The reply was dropped."
+/// ```
+pub fn ruled_words(ruling: Ruling) -> String {
+  case ruling {
+    Send -> "The reply is on its way."
+    Discard -> "The reply was dropped."
   }
 }
 

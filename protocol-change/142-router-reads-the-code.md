@@ -132,3 +132,26 @@ turned into "wait for your helper", no longer do.
   so a rule in `auto` returns to `observe` until its verdict is run again.
 - **A question costs more.** Reading files and helpers are model tokens, spent
   where a refusal used to be.
+
+## Addendum: replies to people on the allow list
+
+Every reply waits for the owner, and a project whose owner answers ten colleagues
+a day clicks Send ten times. A ninth key a project holds, `github_replies`, says
+what happens. `held` is the default and is the rule above. `allowed` posts a reply
+to somebody on the project's allow list without waiting, and holds the rest.
+
+Four conditions are read when the reply is written: the key is `allowed`,
+publishing is on, the sender is a person and not a program, and their login is in
+the allow list in force at that moment. An empty list names nobody. So taking a
+login off the list holds the next reply to them, even one that answers a message
+from before.
+
+The list says who may ask, and not who is watching. A reply goes to a thread that
+others may read, and the router that wrote it has read the project's code and
+strangers' messages. That is why the key is off until the owner sets it, why the
+web page says it beside the button, and why `loom.toml` has no such key: one line
+in a file would open every project on the machine.
+
+`projects.settle_reply` had no client. The terminal's project page now shows each
+waiting reply whole on a page of its own (`w`, then `y`, `d` or `s`), and the web
+page has a section above the tickets.

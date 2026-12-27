@@ -50,3 +50,13 @@ pub fn the_summary_counts_and_says_nothing_of_none_test() {
   assert project_held.summary([one, one])
     == Ok("2 replies wait for you to send them")
 }
+
+pub fn the_heading_says_what_the_reply_does_and_where_it_goes_test() {
+  let heading = fn(purpose) {
+    project_held.heading(project_held.Held("a", "#12", purpose, "text"))
+  }
+  assert heading("acknowledge") == "Acknowledges a message on #12"
+  assert heading("clarify") == "Asks a question on #12"
+  assert heading("decline") == "Declines a request on #12"
+  assert heading("later") == "Replies on #12"
+}

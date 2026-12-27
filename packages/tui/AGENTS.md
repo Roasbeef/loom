@@ -3074,13 +3074,15 @@ sentence and its output as wrapped text, the tail only with a count of the lines
 On a ticket page `k` runs the check again, `P` publishes (the notice says when that went past a
 failed check) and `x` stops, each only when the daemon lists the action. `job.RetryTicket`,
 `RecheckTicket`, `PublishTicket` and `StopTicket` carry the daemon's sentence in a refusal, where an
-answer and a close carry its code (`project_jobs.refusal`).
+answer and a close carry its code (`project_jobs.refusal`). `w` opens the replies that wait for the
+owner (`Page.Replying`), one whole at a time, and `y` or `d` sends `job.SettleReply` for the key of
+the one on the page.
 
 Four things break if changed carelessly.
 
 - The poll reads `projects.board` and compares `revision`. `observe` keeps the
-  held board when the revision is unchanged, apart from `rules`, `notes` and
-  `overlaps`, which the daemon holds beside its ledger, `same_picture` ignores the poll
+  held board when the revision is unchanged, apart from `rules`, `notes`,
+  `overlaps` and `held`, which the daemon holds beside its ledger, `same_picture` ignores the poll
   state, and `project_control.finish` then skips `invalidate_frame`, so an
   unchanged board causes no repaint. The poll state is `Poll` (`PollDue` or
   `PollResting`) and not a time of zero, because the terminal's monotonic clock

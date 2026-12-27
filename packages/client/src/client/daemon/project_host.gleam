@@ -321,6 +321,9 @@ pub type Policy {
     protected_paths: List(String),
     /// Whether the host may push and open pull requests.
     publish: project_settings.PublishMode,
+    /// Whether a reply to somebody on the source's allow list waits for the
+    /// owner. Only the project holds it, so a start gives `HoldEvery`.
+    replies: project_overrides.ReplyMode,
     /// The wall a check may take, in milliseconds.
     check_wall_ms: Int,
     /// The wall `setup` may take, in milliseconds.
@@ -348,6 +351,7 @@ pub const idle_policy =
     setup: None,
     protected_paths: protect.default_paths,
     publish: PublishOff,
+    replies: project_overrides.HoldEvery,
     check_wall_ms: 600_000,
     setup_wall_ms: project_template.default_setup_wall_ms,
     sources: project_sources.none,
@@ -1330,6 +1334,7 @@ fn rebuilt(
           None -> []
         },
         presets: [],
+        replies: config.policy.replies,
         sources: config.policy.sources,
       ),
       held: project_overrides.none,
@@ -2110,6 +2115,7 @@ fn in_force(host: Host) -> Host {
       setup: values.setup,
       publish: values.publish,
       protected_paths: values.protected_paths,
+      replies: values.replies,
       sources: project_overrides.sources_in_force(values),
     )
   let engine_config =
@@ -2570,8 +2576,9 @@ fn write_reply(
   let key = queued.subject.value <> ":" <> int.to_string(host.last_seq + 1)
 
   // A reply to a GitHub thread waits for the owner to send it: its row is one
-  // no scan reaches until `settle_reply` makes it due. A reply with nowhere to
-  // go is a draft that the board shows and nothing sends.
+  // no scan reaches until `settle_reply` makes it due. The owner may have said
+  // that one to somebody on the allow list need not wait. A reply with nowhere
+  // to go is a draft that the board shows and nothing sends.
   let draft = case github_destination(host, queued.subject) {
     Ok(number) ->
       project_records.github_reply_draft(
@@ -2582,7 +2589,12 @@ fn write_reply(
         queued.text,
         host.ports.now_ms(),
       )
-      |> held_for_owner
+      |> fn(draft) {
+        case goes_unread(host, queued.subject) {
+          True -> draft
+          False -> held_for_owner(draft)
+        }
+      }
     Error(Nil) ->
       project_ledger.EffectDraft(
         kind: "reply",
@@ -2609,6 +2621,36 @@ fn write_reply(
       Ok(Nil),
     )
     Error(error) -> #(host, Error(tools.Unavailable(string.inspect(error))))
+  }
+}
+
+/// Whether the owner lets the reply to this message go out before they read it:
+/// the project says so, it publishes, and the message is from a person who was
+/// on the allow list when it came in and still is. A stranger a rule let in, a
+/// bot and a failed check never qualify.
+fn goes_unread(host: Host, subject: model.TriggerId) -> Bool {
+  case
+    host.config.policy.replies,
+    host.config.policy.publish,
+    dict.get(host.engine.triggers, subject)
+  {
+    project_overrides.SendToAllowed, PublishPullRequest, Ok(stored) ->
+      stored.trigger.inputs.sender == model.Person
+      && still_allowed(host, stored.trigger.actor.value)
+    _, _, _ -> False
+  }
+}
+
+/// Whether a login is on the allow list in force. An empty list stands for the
+/// login `gh` is signed in as, which only the poller knows, so it names nobody
+/// here and their reply waits.
+fn still_allowed(host: Host, login: String) -> Bool {
+  case host.config.policy.sources.github {
+    Some(source) ->
+      list.any(source.allow, fn(each) {
+        string.lowercase(each) == string.lowercase(login)
+      })
+    None -> False
   }
 }
 

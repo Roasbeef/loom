@@ -32,6 +32,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import session_view/project_board
+import session_view/project_held
 import session_view/project_place
 import tui/daemon
 import tui/daemon/protocol as control_protocol
@@ -307,6 +308,11 @@ pub fn change(
       #("project", json.String(project)),
       #("ticket", json.String(ticket)),
     ])
+    job.SettleReply(project:, key:, ruling:) -> #("projects.settle_reply", [
+      #("project", json.String(project)),
+      #("key", json.String(key)),
+      #("ruling", json.String(project_held.ruling_word(ruling))),
+    ])
     job.LandTicket(project:, ticket:) -> #("projects.land", [
       #("project", json.String(project)),
       #("ticket", json.String(ticket)),
@@ -345,6 +351,7 @@ fn refusal(change: job.ProjectChange, code: String, message: String) -> String {
     | job.RecheckTicket(..)
     | job.PublishTicket(..)
     | job.LandTicket(..)
+    | job.SettleReply(..)
     | job.StopTicket(..) -> message
   }
 }

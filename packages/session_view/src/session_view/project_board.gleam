@@ -51,6 +51,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/order
 import gleam/result
 import gleam/string
+import session_view/project_held.{type Held}
 import session_view/text_hygiene
 
 /// How long a host that shows the board waits before reading it again, in
@@ -302,6 +303,10 @@ pub type Board {
     /// that predates the read. The daemon compares beside its ledger, so this
     /// can change while `revision` does not.
     overlaps: Overlaps,
+    /// The router's replies to people outside the project that wait for the
+    /// owner, oldest first. Like the comparison above it can change while
+    /// `revision` does not, because a ruling writes no ledger line.
+    held: List(Held),
   )
 }
 
@@ -1312,6 +1317,7 @@ fn board_of(fields: List(#(String, JsonValue))) -> Result(Board, String) {
         rules: rules_in(fields),
         notes: notes_in(fields),
         overlaps: overlaps_in(fields),
+        held: project_held.decode(json.Object(fields)),
       ))
     }
     None, _ -> Error("the board named no project")
@@ -1408,10 +1414,12 @@ fn landed_in(fields: List(#(String, JsonValue))) -> Option(Landed) {
 ///   == "On your branch project/t-a at 0123456789ab"
 /// ```
 pub fn landed_words(landed: Landed) -> String {
+  // A daemon that names no commit still names the branch.
   let at = case landed.commit {
     "" -> ""
     commit -> " at " <> string.slice(commit, 0, 12)
   }
+
   "On your branch " <> landed.branch <> at
 }
 

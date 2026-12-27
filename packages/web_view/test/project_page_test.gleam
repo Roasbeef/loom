@@ -240,6 +240,17 @@ pub fn the_source_is_switched_by_one_key_and_names_no_url_test() {
     == #([#("github", Some(["off"]))], None)
 }
 
+// The switch for replies sends the two words its key takes.
+pub fn the_replies_switch_sends_its_keys_words_test() {
+  let sent = fn(switch) {
+    project_page.source_changes(held(), project_page.RepliesUnread(switch))
+  }
+  assert sent(project_page.Switched)
+    == #([#("github_replies", Some(["allowed"]))], None)
+  assert sent(project_page.Unswitched)
+    == #([#("github_replies", Some(["held"]))], None)
+}
+
 // A preset is added to the words in force once, and removed without the others.
 pub fn a_preset_is_added_once_and_removed_alone_test() {
   let settings = with_source("on", ["failed-checks"])

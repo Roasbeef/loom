@@ -12028,7 +12028,8 @@ ordinary top-level worker session per ticket assignment
   The test pair is `project_template_test` (real sandbox, a loopback server for the network,
   `git-cow` when installed) and `project_template_host_test` (fake build port).
 - Settings held per project (protocol-change/106, "settings held per project"): `[project]` is the
-  daemon's default and `check`, `setup`, `publish`, `max_workers` and `protected_paths` are also
+  daemon's default and `check`, `setup`, `publish`, `max_workers` and `protected_paths` (and, with no key
+  in the file, `github_replies`) are also
   held in each project's ledger. `client/project_overrides` is pure: `Key`, `Override` (only
   `parse` builds one, through `project_settings.command_text`, `path_patterns`, `publish_word` and
   `worker_count`, the functions the file is checked with), `Overrides`, `Values`, `effective` and
@@ -12065,7 +12066,8 @@ ordinary top-level worker session per ticket assignment
   default), a person's later mode survives restarts, and `projects.set_mode` refuses
   `auto` in words. A reply to a GitHub thread is a `github_reply` effect row held at
   `project_records.never_ms` until the owner rules on it (`project_host.settle_reply`,
-  protocol-change/142; the row's time is the whole state), then posted by
+  protocol-change/142; the row's time is the whole state; a project whose `github_replies` is
+  `allowed` writes it due at once for a person on the allow list, `goes_unread`), then posted by
   `project_poller.post_reply` after a search for its marker comment, one at a time per thread, with `project_github.reply_body` neutering `@`,
   `<`, `>` and `#`. A body is stored whole and delivered cut at
   `project_github.inline_chars` with a pointer (`delivered_text`). The board gains

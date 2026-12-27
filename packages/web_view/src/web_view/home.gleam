@@ -6299,7 +6299,10 @@ fn project_governing(
 fn may_send(page: project_page.Page, request: feed.Governance) -> Bool {
   case request {
     feed.Verdict(rule:) -> page.confirming == Some(rule)
-    feed.SetMode(..) | feed.ReadLabels(..) | feed.Label(..) -> True
+    feed.SetMode(..)
+    | feed.ReadLabels(..)
+    | feed.Label(..)
+    | feed.SettleReply(..) -> True
   }
 }
 

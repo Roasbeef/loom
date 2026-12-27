@@ -1822,7 +1822,8 @@ both modules, and the web view does not yet.
 
 `session_view/project_held` decodes the board's `held` (protocol-change/142): the replies the
 router wrote to people outside the project, which wait for the owner's `projects.settle_reply`. A row
-needs only its key. The terminal's `loom project` commands use it, and no page draws it yet.
+needs only its key. `Board.held` carries them, `heading` is the line over one, and `Ruling`, `ruling_word`
+and `ruled_words` are the two answers. The terminal's project page and the web project page draw them.
 
 ## Project board (protocol-change/106)
 

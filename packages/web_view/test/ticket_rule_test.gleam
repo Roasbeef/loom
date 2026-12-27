@@ -38,20 +38,23 @@ fn board_of(tickets: List(board.Ticket)) -> projects.Loaded {
     id: "p1",
     workspace: "/src/loom",
     router_session: "router-1",
-    board: Some(board.Board(
-      project: "p1",
-      revision: 3,
-      total: list.length(tickets),
-      tickets:,
-      unreadable: 0,
-      would: [],
-      rules: [],
-      notes: [],
-      decisions: [],
-      router: None,
-      jev: None,
-      overlaps: board.Overlaps([], 0, 0),
-    )),
+    board: Some(
+      board.Board(
+        project: "p1",
+        revision: 3,
+        total: list.length(tickets),
+        tickets:,
+        unreadable: 0,
+        would: [],
+        rules: [],
+        notes: [],
+        decisions: [],
+        router: None,
+        jev: None,
+        overlaps: board.Overlaps([], 0, 0),
+        held: [],
+      ),
+    ),
   )
 }
 
