@@ -44,6 +44,7 @@ import client/roster
 import client/serve
 import client/session_directory
 import client/session_movers
+import client/state_node
 import client/system_prompt
 import client/workspace_policy
 import client/worktrees
@@ -1259,6 +1260,7 @@ fn boot_configured(
       },
       now_ms: ffi_os.system_time_ms,
       max_workers: 2,
+      states: state_node.none(),
       policy: project_host.idle_policy,
       jev: transport.client_with(None, 3000, fn(_, _, _) { Error("no network") }),
       logger: log.discard(),

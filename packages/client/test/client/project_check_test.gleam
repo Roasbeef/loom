@@ -23,6 +23,7 @@ import client/project_repo
 import client/worktrees.{type Worktrees}
 import gleam/io
 import gleam/list
+import gleam/option.{None}
 import gleam/string
 import simplifile
 import support/project_rig
@@ -262,7 +263,7 @@ pub fn the_head_and_the_paths_it_changed_are_read_from_the_host_repository_test(
     project_start.observe(
       layout,
       rig.trees,
-      project_host.ObserveRequest("t-a", 1),
+      project_host.ObserveRequest("t-a", 1, None),
     )
   assert observed.commit == head
   assert list.sort(observed.changed, string.compare)

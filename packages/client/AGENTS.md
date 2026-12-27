@@ -12068,9 +12068,19 @@ ordinary top-level worker session per ticket assignment
   `workspace_policy.private_masks` masks `<project>/template` for sessions and checks.
   The test pair is `project_template_test` (real sandbox, a loopback server for the network,
   `git-cow` when installed) and `project_template_host_test` (fake build port).
+- Workers on another machine (protocol-change/149): `workers_on` parses to
+  `project_place.Place` (`Here | OnExecutor | InPool`). `project_start.start_worker` still cuts the
+  assignment's clone here (always `Cold`), creates the session with `project_place.target`, opens it
+  and calls `project_remote.put` before any message. `observe_from` calls `project_remote.bring` and
+  then the usual intake. The clone's branch stays at the start and `HEAD` is detached at what came
+  back, so never move that branch. `project_host` runs both ports in `in_task` for such a session
+  (`start_elsewhere`, `observe_elsewhere`; messages `StartSettled`, `HeadSettled`) and asks
+  `Ports.place_of` and not the setting. `Env.states` is the daemon's `StateNode`; `start_states`
+  makes a real one when the daemon has an executor. Tests: `project_remote_test` (real executor
+  host) and `project_elsewhere_test` (the actor).
 - Settings held per project (protocol-change/106, "settings held per project"): `[project]` is the
   daemon's default and `check`, `setup`, `publish`, `max_workers` and `protected_paths` (and, with no key
-  in the file, `github_replies`) are also
+  in the file, `github_replies` and `workers_on`) are also
   held in each project's ledger. `client/project_overrides` is pure: `Key`, `Override` (only
   `parse` builds one, through `project_settings.command_text`, `path_patterns`, `publish_word` and
   `worker_count`, the functions the file is checked with), `Overrides`, `Values`, `effective` and

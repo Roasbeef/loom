@@ -67,6 +67,7 @@ import client/project_judge
 import client/project_news
 import client/project_notebook
 import client/project_overrides.{type Change, type View}
+import client/project_place.{type Place}
 import client/project_poller
 import client/project_publish
 import client/project_records.{
@@ -156,7 +157,13 @@ pub type Ports {
     /// base there. It runs in the actor, so it must be quick. The clone is
     /// the worker's to write, so the daemon reads it only in the sandbox and
     /// trusts nothing but what the host repository then holds.
+    ///
+    /// For a worker on another machine it first brings the commits here, which
+    /// can take minutes, and then it is called from a task (`place_of`).
     observe_head: fn(ObserveRequest) -> Result(Intake, String),
+    /// Where a session's tools run, read from its registration and not from the
+    /// setting, which may have changed since the session was made.
+    place_of: fn(String) -> Place,
     /// Finds which of the tickets' commits change the same files and whether
     /// each such pair merges, in the project's host repository. It runs Git
     /// once for each commit and each pair, so the actor calls it only from a
@@ -232,6 +239,9 @@ pub type ObserveRequest {
     ticket: String,
     /// The assignment whose worktree to read.
     seq: Int,
+    /// The session that did the work, or none when the assignment has none. A
+    /// worker on another machine is reached through it.
+    session: Option(String),
   )
 }
 
@@ -343,6 +353,9 @@ pub type Policy {
     /// Whether a reply to somebody on the source's allow list waits for the
     /// owner. Only the project holds it, so a start gives `HoldEvery`.
     replies: project_overrides.ReplyMode,
+    /// Where a new worker runs. Only the project holds it, so a start gives
+    /// `Here`.
+    place: Place,
     /// The wall a check may take, in milliseconds.
     check_wall_ms: Int,
     /// The wall `setup` may take, in milliseconds.
@@ -371,6 +384,7 @@ pub const idle_policy =
     protected_paths: protect.default_paths,
     publish: PublishOff,
     replies: project_overrides.HoldEvery,
+    place: project_place.Here,
     check_wall_ms: 600_000,
     setup_wall_ms: project_template.default_setup_wall_ms,
     sources: project_sources.none,
@@ -414,6 +428,8 @@ pub type StartRequest {
     /// the `[roles]` default. Its profile or model is what the session starts
     /// with. It changes which models the worker uses and nothing about its jail.
     agent: Option(Agent),
+    /// Where the worker runs.
+    place: Place,
   )
 }
 
@@ -660,6 +676,24 @@ pub opaque type Message {
     by: String,
     outcome: Result(String, String),
     reply: Subject(Result(#(String, String), String)),
+  )
+
+  /// The start of a worker on another machine ended: its session, or why there
+  /// is none. The row is the one the task was started for.
+  StartSettled(
+    row: project_ledger.Effect,
+    ticket: String,
+    seq: Int,
+    outcome: Result(String, String),
+  )
+
+  /// The commits of a worker on another machine were brought here and read, or
+  /// could not be.
+  HeadSettled(
+    row: project_ledger.Effect,
+    ticket: String,
+    seq: Int,
+    answer: Result(Intake, String),
   )
   CheckSettled(
     key: String,
@@ -1437,6 +1471,7 @@ fn rebuilt(
         },
         presets: [],
         replies: config.policy.replies,
+        place: config.policy.place,
         sources: config.policy.sources,
       ),
       held: project_overrides.none,
@@ -1821,6 +1856,12 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       process.send(reply, answer)
       actor.continue(next)
     }
+    StartSettled(row:, ticket:, seq:, outcome:) ->
+      actor.continue(
+        perform_due(start_settled(host, row, ticket, seq, outcome)),
+      )
+    HeadSettled(row:, ticket:, seq:, answer:) ->
+      actor.continue(perform_due(head_settled(host, row, ticket, seq, answer)))
     CheckSettled(key:, ticket:, commit:, attempt:, result:) ->
       actor.continue(
         perform_due(check_settled(host, key, ticket, commit, attempt, result)),
@@ -2319,6 +2360,7 @@ fn in_force(host: Host) -> Host {
       publish: values.publish,
       protected_paths: values.protected_paths,
       replies: values.replies,
+      place: values.place,
       sources: project_overrides.sources_in_force(values),
     )
   let engine_config =
@@ -3721,6 +3763,7 @@ fn start_worker(
               title: model.title_text(found.title),
               head: option.map(found.head, fn(commit) { commit.value }),
               agent: agent_for(host, found),
+              place: host.config.policy.place,
             )
 
           // The Mandate is told to the daemon first, because the session's
@@ -3758,10 +3801,130 @@ fn new_session(
   case template_state.admits(host.template) {
     False -> host
     True ->
-      case host.ports.start_session(request) {
-        Ok(session) -> started(host, row, ticket, seq, session)
-        Error(reason) -> start_failed(host, row, ticket, seq, reason)
+      case request.place {
+        project_place.Here ->
+          case host.ports.start_session(request) {
+            Ok(session) -> started(host, row, ticket, seq, session)
+            Error(reason) -> start_failed(host, row, ticket, seq, reason)
+          }
+        project_place.OnExecutor(..) | project_place.InPool(..) ->
+          start_elsewhere(host, row, ticket, seq, request)
       }
+  }
+}
+
+/// The most time a start on another machine may take. It opens a session there,
+/// sends the repository's history and checks it out, and the sending is bounded
+/// by the size of a state and the speed of a link.
+const elsewhere_wall_ms = 900_000
+
+/// Starts a worker on another machine in a task, because the actor would
+/// otherwise answer nobody while a repository crosses a link. The task's row is
+/// deferred past its deadline, so nothing starts a second one meanwhile, and a
+/// task that dies leaves the row to come due again. The request's key makes the
+/// repeat find what the first one made.
+fn start_elsewhere(
+  host: Host,
+  row: project_ledger.Effect,
+  ticket: Ticket,
+  seq: Int,
+  request: StartRequest,
+) -> Host {
+  // A start whose task never answered spent its attempts without a word, so the
+  // limit is read here as well as where an answer is.
+  case row.attempts >= max_elsewhere_attempts {
+    True -> given_up(host, row, ticket.id, seq, start_words <> no_answer)
+    False -> {
+      let start = host.ports.start_session
+      in_task(host, row, elsewhere_wall_ms, fn() {
+        StartSettled(
+          row:,
+          ticket: ticket.id.value,
+          seq:,
+          outcome: start(request),
+        )
+      })
+    }
+  }
+}
+
+/// The attempts a row about another machine may have spent before it is given
+/// up. Starting its task counts one and a failure it reports counts one more,
+/// so these are ten tries. With the back-off they span about eight minutes,
+/// which is long enough for the machine to restart.
+const max_elsewhere_attempts = 20
+
+const no_answer = "the other machine did not answer"
+
+const start_words = "the worker's session did not start on the other machine: "
+
+const head_words =
+  "the worker's commits could not be brought here, and are still on the other machine: "
+
+/// Counts one failure of a row about another machine. It waits and is tried
+/// again, unless the next try would be past the limit.
+fn elsewhere_failed(
+  host: Host,
+  row: project_ledger.Effect,
+  ticket: model.TicketId,
+  seq: Int,
+  reason: String,
+) -> Host {
+  log.warn(host.ports.logger, "project.elsewhere_failed", [
+    field.ident(key: "ticket", value: ticket.value),
+    field.text(key: "reason", value: reason),
+  ])
+
+  // This failure's own wait counts one more, and the next try's task another.
+  case row.attempts + 2 >= max_elsewhere_attempts {
+    True -> given_up(host, row, ticket, seq, reason)
+    False -> defer(host, row)
+  }
+}
+
+/// Fails the worker of a row nothing more will be tried for, so that the ticket
+/// says why and does not look busy for ever.
+fn given_up(
+  host: Host,
+  row: project_ledger.Effect,
+  ticket: model.TicketId,
+  seq: Int,
+  reason: String,
+) -> Host {
+  committed_or_same(host, event.WorkerFailed(ticket, seq, reason))
+  |> settle(row)
+}
+
+/// The answer of a start on another machine, judged against the ticket as it is
+/// now. A person may have stopped the ticket while the session was being made,
+/// and then nothing will ever stop that session but this.
+fn start_settled(
+  host: Host,
+  row: project_ledger.Effect,
+  ticket: String,
+  seq: Int,
+  outcome: Result(String, String),
+) -> Host {
+  let wanted =
+    state.ticket(host.engine, model.TicketId(ticket))
+    |> result.replace_error(Nil)
+    |> result.try(fn(found) {
+      case found.outcome, assignment_pending(found, seq) {
+        None, True -> Ok(found)
+        _, _ -> Error(Nil)
+      }
+    })
+
+  // A start nobody wants any more leaves no session behind it.
+  case wanted, outcome {
+    Ok(found), Ok(session) -> started(host, row, found, seq, session)
+    Ok(found), Error(reason) ->
+      elsewhere_failed(host, row, found.id, seq, start_words <> reason)
+    Error(Nil), Ok(session) -> {
+      let _stopped = host.ports.stop_session(session)
+      settle(host, row)
+    }
+    Error(Nil), Error(_) -> settle(host, row)
   }
 }
 
@@ -4223,32 +4386,101 @@ fn observe_head(
   // A ticket the engine lost has nothing to read.
   case state.ticket(host.engine, id) {
     Error(_) -> settle(host, row)
-    Ok(found) ->
-      case
-        host.ports.observe_head(ObserveRequest(ticket, tree_seq(found, seq)))
-      {
-        Error(reason) -> observe_failed(host, row, ticket, reason)
-        Ok(NotTaken(commit: named, why:)) ->
-          intake_refused(host, row, id, seq, named, model.intake_refused(why))
-        Ok(Withheld(commit: named, reason:)) ->
-          intake_refused(host, row, id, seq, named, reason)
-        Ok(Taken(Observed(commit: found, changed:))) -> {
-          let head =
-            model.Head(
-              model.CommitId(found),
-              protect.scope(changed, protected_patterns(host)),
-            )
+    Ok(found) -> {
+      let session = bound_session(found, seq)
+      let request = ObserveRequest(ticket:, seq: tree_seq(found, seq), session:)
 
-          // A refusal means the worker went back to work or the ticket ended
-          // while the head was being read. Neither leaves anything to record.
-          case commit(host, event.HeadObserved(id, seq, head)) {
-            Ok(next) -> settle(next, row)
-            Error(Refused(_)) -> settle(host, row)
-            Error(WriteFailed(reason)) ->
-              observe_failed(host, row, ticket, reason)
-          }
-        }
+      // The commits of a worker on another machine have to cross a link first,
+      // so they are read in a task and the actor goes on.
+      case option.map(session, host.ports.place_of) {
+        None | Some(project_place.Here) ->
+          head_read(host, row, ticket, seq, host.ports.observe_head(request))
+        Some(project_place.OnExecutor(..)) | Some(project_place.InPool(..)) ->
+          observe_elsewhere(host, row, seq, request)
       }
+    }
+  }
+}
+
+/// Reads the head of a worker on another machine in a task of its own, under
+/// the rules of `start_elsewhere`.
+fn observe_elsewhere(
+  host: Host,
+  row: project_ledger.Effect,
+  seq: Int,
+  request: ObserveRequest,
+) -> Host {
+  let ticket = request.ticket
+
+  // As for a start, a task that never answers must not be started for ever.
+  case row.attempts >= max_elsewhere_attempts {
+    True ->
+      given_up(host, row, model.TicketId(ticket), seq, head_words <> no_answer)
+    False -> {
+      let observe = host.ports.observe_head
+      in_task(host, row, elsewhere_wall_ms, fn() {
+        HeadSettled(row:, ticket:, seq:, answer: observe(request))
+      })
+    }
+  }
+}
+
+/// The answer of a read on another machine. The engine refuses a head it no
+/// longer expects, so only a ticket that is gone needs a look here.
+fn head_settled(
+  host: Host,
+  row: project_ledger.Effect,
+  ticket: String,
+  seq: Int,
+  answer: Result(Intake, String),
+) -> Host {
+  let id = model.TicketId(ticket)
+
+  // A ticket that is gone has no use for either answer.
+  case state.ticket(host.engine, id), answer {
+    Error(_), _ -> settle(host, row)
+    Ok(_), Ok(_) -> head_read(host, row, ticket, seq, answer)
+
+    // The commits exist and only the way here failed, so unlike a clone that
+    // cannot be read this ends in words on the ticket.
+    Ok(_), Error(reason) ->
+      elsewhere_failed(host, row, id, seq, head_words <> reason)
+  }
+}
+
+/// Puts what the host read of a head in front of the engine.
+fn head_read(
+  host: Host,
+  row: project_ledger.Effect,
+  ticket: String,
+  seq: Int,
+  answer: Result(Intake, String),
+) -> Host {
+  let id = model.TicketId(ticket)
+
+  // A read that failed is tried again; a commit the host would not take, or
+  // that is not finished, goes to a person; any other is judged by its paths.
+  case answer {
+    Error(reason) -> observe_failed(host, row, ticket, reason)
+    Ok(NotTaken(commit: named, why:)) ->
+      intake_refused(host, row, id, seq, named, model.intake_refused(why))
+    Ok(Withheld(commit: named, reason:)) ->
+      intake_refused(host, row, id, seq, named, reason)
+    Ok(Taken(Observed(commit: found, changed:))) -> {
+      let head =
+        model.Head(
+          model.CommitId(found),
+          protect.scope(changed, protected_patterns(host)),
+        )
+
+      // A refusal means the worker went back to work or the ticket ended
+      // while the head was being read. Neither leaves anything to record.
+      case commit(host, event.HeadObserved(id, seq, head)) {
+        Ok(next) -> settle(next, row)
+        Error(Refused(_)) -> settle(host, row)
+        Error(WriteFailed(reason)) -> observe_failed(host, row, ticket, reason)
+      }
+    }
   }
 }
 

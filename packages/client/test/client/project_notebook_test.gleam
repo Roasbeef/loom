@@ -48,7 +48,7 @@ pub fn only_settings_about_the_work_are_proposed_test() {
   assert list.all(
     [
       "publish", "protected_paths", "github", "github_allow", "presets",
-      "github_replies", "other",
+      "github_replies", "workers_on", "other",
     ],
     fn(key) { result.is_error(propose(empty, key, "on")) },
   )
