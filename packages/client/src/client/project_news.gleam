@@ -1,0 +1,106 @@
+//// What the router reads when it is woken because work came to rest
+//// (protocol-change/146).
+////
+//// `project/news` keeps which tickets came to rest and when a wake may go out.
+//// The host sends one, and these are its words. They are made when the wake is
+//// delivered, from the tickets as they are then, so a wake that waited says what
+//// is true and not what was.
+////
+//// A wake carries little. It names each ticket, says where it stands, and gives a
+//// worker's question, which is short and is usually the whole of the matter. What
+//// the worker did is in its conversation and its diff, which the router reads if
+//// it has to.
+////
+//// The titles are the router's own or a stranger's and the questions a worker's.
+//// The text reaches the router fenced as a trigger does, with `project` as its
+//// source, which nothing outside the daemon can give a message.
+////
+//// ## Flow
+////
+//// `notice` → `line` for each ticket → `words` for its stage
+
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/string
+import project/model
+import project/stage
+
+/// The source a wake is labelled with.
+pub const source = "project"
+
+/// One ticket that came to rest.
+pub type Resting {
+  Resting(
+    /// The ticket.
+    ticket: model.TicketId,
+    /// Its title.
+    title: model.TicketTitle,
+    /// Where it stands.
+    stage: stage.Stage,
+    /// The worker's open question.
+    question: Option(String),
+    /// What the host's latest check of it came to: `passed`, `failed` or
+    /// `unfinished`.
+    check: Option(String),
+  )
+}
+
+/// The text of a wake.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_news.notice([resting])
+/// ```
+pub fn notice(tickets: List(Resting)) -> String {
+  "From the project itself. No person wrote this and it is no candidate, so there "
+  <> "is nothing to route. Work has come to rest on:\n\n"
+  <> string.join(list.map(tickets, line), "\n")
+}
+
+/// One ticket's lines.
+fn line(resting: Resting) -> String {
+  // A ticket without a check of its latest commit says nothing about one.
+  let checked = case resting.check {
+    Some(outcome) -> " The check of its latest commit: " <> outcome <> "."
+    None -> ""
+  }
+
+  // A question is a worker's own words, on one line so that it cannot pass for
+  // another ticket's.
+  let asked = case resting.question {
+    Some(text) -> "\n  Its worker asks: " <> flat(text)
+    None -> ""
+  }
+
+  "- "
+  <> resting.ticket.value
+  <> " \""
+  <> flat(model.title_text(resting.title))
+  <> "\": "
+  <> words(resting.stage)
+  <> checked
+  <> asked
+}
+
+/// Where a ticket stands, as a router needs to hear it.
+fn words(now: stage.Stage) -> String {
+  case now {
+    stage.StageEnded(outcome) ->
+      "it ended as " <> stage.outcome_string(outcome) <> "."
+    stage.PersonDelivery -> "a message did not reach its worker."
+    stage.PersonAnswer -> "its worker waits for an answer."
+    stage.PersonReview -> "the work waits for the owner's review."
+    stage.PersonBlocked -> "its worker says it is blocked."
+    stage.PersonFailed -> "its worker's attempt failed."
+    stage.PersonCheck -> "the check failed and nobody is on it."
+    stage.Idle -> "its worker has stopped."
+    stage.Queued -> "it waits for a worker."
+    stage.Working -> "its worker is at work again."
+  }
+}
+
+/// Text on one line, so that it cannot look like another ticket's entry.
+fn flat(text: String) -> String {
+  string.replace(text, "\r", " ") |> string.replace("\n", " ") |> string.trim
+}

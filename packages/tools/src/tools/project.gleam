@@ -1,5 +1,5 @@
-//// The project tools: the router's `route`, `project_read`, `reply` and `ticket`, and a
-//// worker's `project_report` and `project_handback`
+//// The project tools: the router's `route`, `project_read`, `reply`, `ticket` and `say`,
+//// and a worker's `project_report` and `project_handback`
 //// (`docs/design-notes/project-mode.md`, sections 4 and 6).
 ////
 //// This module owns the schemas and the wording the model reads, and nothing
@@ -14,7 +14,7 @@
 //// decoder therefore builds `project/model` values directly: a trigger id, a
 //// ticket id, a capped title. Free text appears in four places only, a
 //// ticket title (capped by `model.title`), a reply (capped in words, or in
-//// characters for an answer to the owner), the router's text to a worker and a
+//// characters for the owner), the router's text to a worker and a
 //// worker's report question (both capped in characters). Strength never appears,
 //// because the gate sets it, and no argument names a branch or a destination,
 //// because the host derives both.
@@ -60,6 +60,9 @@ pub const reply_tool_name = "reply"
 /// The router's tool for its own acts on tickets.
 pub const ticket_tool_name = "ticket"
 
+/// The router's tool for writing to the owner unasked.
+pub const say_tool_name = "say"
+
 /// A worker's status tool.
 pub const report_tool_name = "project_report"
 
@@ -78,6 +81,15 @@ pub const max_answer_chars = 4000
 /// The most characters the router writes to a worker at once.
 pub const max_brief_chars = 4000
 
+/// The most characters of a message to the owner that nobody asked for.
+pub const max_say_chars = 2000
+
+/// The most answers a question to the owner may suggest.
+pub const max_say_options = 4
+
+/// The most characters one suggested answer holds.
+pub const max_option_chars = 80
+
 /// The most characters a worker's question or hand-back reason holds.
 pub const max_note_chars = 500
 
@@ -88,10 +100,11 @@ pub const max_note_chars = 500
 ///
 /// ```gleam
 /// assert project.router_tool_names
-///   == ["route", "project_read", "reply", "ticket"]
+///   == ["route", "project_read", "reply", "ticket", "say"]
 /// ```
 pub const router_tool_names = [
   route_tool_name, read_tool_name, reply_tool_name, ticket_tool_name,
+  say_tool_name,
 ]
 
 /// A worker's project tools.
@@ -190,6 +203,30 @@ pub type TicketAct {
   CloseTicket(
     /// The ticket.
     ticket: model.TicketId,
+  )
+}
+
+/// What the router writes to the owner without being asked.
+pub type Saying {
+  Saying(
+    /// Whether it wants an answer, and the answers it suggests.
+    intent: SayIntent,
+    /// The text.
+    text: String,
+    /// The ticket it is about.
+    ticket: Option(model.TicketId),
+  )
+}
+
+/// What a message to the owner is for.
+pub type SayIntent {
+  /// The owner should know it.
+  Update
+
+  /// The owner should answer it.
+  Question(
+    /// Answers the owner can pick from, at most `max_say_options`.
+    options: List(String),
   )
 }
 
@@ -358,6 +395,8 @@ pub type Projects {
     /// Does one of the router's own acts and answers the ticket it was done to,
     /// which a new ticket's id is.
     ticket: fn(Ctx, TicketAct) -> Result(model.TicketId, Refusal),
+    /// Writes to the owner in the project's conversation.
+    say: fn(Ctx, Saying) -> Result(Nil, Refusal),
     /// Records a worker's report.
     report: fn(Ctx, WorkerReport) -> Result(Nil, Refusal),
     /// Records a worker's hand-back.
@@ -365,7 +404,7 @@ pub type Projects {
   )
 }
 
-/// The router's four tools over one seam.
+/// The router's five tools over one seam.
 ///
 /// ## Examples
 ///
@@ -378,6 +417,7 @@ pub fn router_tools(seam: Projects) -> List(Tool) {
     read_tool(seam.read),
     reply_tool(seam.reply),
     ticket_tool(seam.ticket),
+    say_tool(seam.say),
   ]
 }
 
@@ -386,7 +426,7 @@ pub fn router_tools(seam: Projects) -> List(Tool) {
 /// supplies. A verdict asks the router's model what it would route, and it
 /// must ask in the router's words; the closure is what keeps the answer from
 /// reaching the project, so the caller passes one that records the items and
-/// applies nothing. The other three are not offered.
+/// applies nothing. The others are not offered.
 ///
 /// ## Examples
 ///
@@ -1147,15 +1187,132 @@ fn filled(args: JsonValue, key: String) -> Result(String, String) {
 
 /// The router's text to a worker, within its cap.
 fn brief_text(args: JsonValue) -> Result(String, String) {
-  use text <- result.try(filled(args, "text"))
-
   // The cap is refused and not cut, or the worker would act on half a brief.
-  case list.length(string.to_utf_codepoints(text)) <= max_brief_chars {
+  use text <- result.try(filled(args, "text"))
+  capped_at(text, "the text", max_brief_chars)
+}
+
+// --- say ----------------------------------------------------------------------
+
+/// The router's `say` tool. It is how the router speaks first, and it reaches
+/// nobody but the owner, in the project's own conversation.
+fn say_tool(say: fn(Ctx, Saying) -> Result(Nil, Refusal)) -> Tool {
+  tool.Tool(
+    name: say_tool_name,
+    description: "Write to the owner without being asked. They read it in the "
+      <> "project's conversation, and nobody else does. `purpose` is `update` "
+      <> "when they should know something, or `question` when work waits for "
+      <> "something only they can decide. A question stands until they post "
+      <> "again, and it marks the project as needing them, so ask one thing, "
+      <> "and give up to "
+      <> int.to_string(max_say_options)
+      <> " `options` when the answers are few. Name the `ticket` it is about, if "
+      <> "there is one. A text holds at most "
+      <> int.to_string(max_say_chars)
+      <> " characters. To answer a post of theirs that you were just shown, use "
+      <> "`reply`. The owner sees the board, so do not write that a ticket "
+      <> "changed; write what it means for them.",
+    prompt_snippet: Some(
+      "`say` tells the owner something, or asks them a question, when no post "
+      <> "of theirs is waiting for an answer.",
+    ),
+    schema: tool.object_schema(
+      [
+        #(
+          "purpose",
+          tool.enum_property(["update", "question"], "what it is for"),
+        ),
+        #("text", tool.string_property("the message")),
+        #("ticket", tool.string_property("optional: the ticket it is about")),
+        #(
+          "options",
+          tool.string_array_property(
+            "for `question` only, and optional: answers to pick from, each at "
+            <> "most "
+            <> int.to_string(max_option_chars)
+            <> " characters",
+          ),
+        ),
+      ],
+      ["purpose", "text"],
+    ),
+    replay: tool.Never,
+    execution_mode: tool.Exclusive,
+    requirements: empty_requirements,
+    run: fn(ctx, args) { run_say(say, ctx, args) },
+  )
+}
+
+/// Decodes the message and gives it to the seam.
+fn run_say(
+  say: fn(Ctx, Saying) -> Result(Nil, Refusal),
+  ctx: Ctx,
+  args: JsonValue,
+) -> ToolOutcome {
+  use saying <- tool.with_arg(decode_saying(args))
+  use Nil <- tool.or_outcome(say(ctx, saying), refusal_outcome)
+
+  // A model that has asked might wait, and nothing comes in this turn.
+  case saying.intent {
+    Update -> tool.success("the owner can read it.")
+    Question(_) ->
+      tool.success(
+        "asked. The answer comes as a post of the owner's, so do not wait for it.",
+      )
+  }
+}
+
+/// Reads one message, whose text has a cap: the owner reads it among the
+/// conversation, and a long report belongs in a ticket.
+fn decode_saying(args: JsonValue) -> Result(Saying, String) {
+  use word <- result.try(tool.required_string(args, "purpose"))
+  use text <- result.try(filled(args, "text"))
+  use text <- result.try(capped_at(text, "the text", max_say_chars))
+  use ticket <- result.try(tool.optional_string(args, "ticket"))
+  use options <- result.try(tool.optional_string_list(args, "options"))
+  use intent <- result.map(decode_intent(word, option.unwrap(options, [])))
+  Saying(intent:, text:, ticket: option.map(ticket, model.TicketId))
+}
+
+/// Matches the purpose against the options, which only a question has.
+fn decode_intent(
+  word: String,
+  options: List(String),
+) -> Result(SayIntent, String) {
+  let offered = list.map(options, string.trim)
+
+  // The purposes are a closed set.
+  case word, offered {
+    "update", [] -> Ok(Update)
+    "update", [_, ..] -> Error("only a `question` takes `options`")
+    "question", _ -> {
+      use <- bool.lazy_guard(
+        when: list.length(offered) > max_say_options
+          || list.contains(offered, ""),
+        return: fn() {
+          Error(
+            "give at most "
+            <> int.to_string(max_say_options)
+            <> " options, none of them empty",
+          )
+        },
+      )
+      list.try_map(offered, capped_at(_, "an option", max_option_chars))
+      |> result.map(Question)
+    }
+    other, _ -> Error("unknown purpose `" <> other <> "`")
+  }
+}
+
+/// A text within a cap of code points, so that the cap bounds its bytes too.
+fn capped_at(text: String, what: String, most: Int) -> Result(String, String) {
+  case list.length(string.to_utf_codepoints(text)) <= most {
     True -> Ok(text)
     False ->
       Error(
-        "the text holds at most "
-        <> int.to_string(max_brief_chars)
+        what
+        <> " holds at most "
+        <> int.to_string(most)
         <> " characters; shorten it",
       )
   }

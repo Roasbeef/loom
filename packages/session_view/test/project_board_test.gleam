@@ -961,7 +961,7 @@ pub fn the_routers_decisions_and_state_decode_and_word_test() {
       "Ignored, decided by the local decision service (owner/kev, 81%)",
       "from-the-future, decided by the router",
     ]
-  assert decoded.router == Some(board.Router("busy", 2, 1))
+  assert decoded.router == Some(board.Router("busy", 2, 1, None))
 
   // The ticket a decision named is kept when it is an address this client will
   // use, and left out when it is not, or when the daemon sent none.

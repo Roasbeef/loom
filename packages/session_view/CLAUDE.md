@@ -1817,7 +1817,8 @@ and `refusal_words` keeps the daemon's sentence where there is one.
 `session_view/project_conversation` decodes `projects.conversation` and joins its pages. `refreshed`
 puts the newest page over what it covers and keeps what is above, and starts over when the page does
 not reach what is held, so that a conversation never has a hole in it. `extended` puts an older page
-on top, and drops one that was asked for before the conversation was read afresh. The terminal drives
+on top, and drops one that was asked for before the conversation was read afresh. A `Message` is one the router wrote first
+(protocol-change/146), and its `want` says whether it waits for an answer. The terminal drives
 both modules, and the web view does not yet.
 
 `session_view/project_held` decodes the board's `held` (protocol-change/142): the replies the

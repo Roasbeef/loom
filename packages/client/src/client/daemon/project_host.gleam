@@ -64,13 +64,15 @@ import client/project_conversation
 import client/project_github
 import client/project_jev_judge
 import client/project_judge
+import client/project_news
 import client/project_overrides.{type Change, type View}
 import client/project_poller
 import client/project_publish
 import client/project_records.{
   type Job, type Record, type ReplyRuling, CheckJob, DeliverJob, DiscardReply,
   Engine as EngineLine, Host as HostLine, ObserveJob, OfferJob, PublishJob,
-  RecoverJob, ReopenJob, ReplyJob, SendReply, StartJob, StopJob, TemplateJob,
+  RecoverJob, ReopenJob, ReplyJob, SendReply, StartJob, StopJob, TellJob,
+  TemplateJob,
 }
 import client/project_repo
 import client/project_retention
@@ -109,6 +111,7 @@ import project/host as proof
 import project/jev
 import project/judge
 import project/model
+import project/news
 import project/overlap
 import project/protect
 import project/readiness
@@ -571,6 +574,7 @@ pub opaque type Message {
     act: tools.TicketAct,
     reply: Subject(Result(model.TicketId, tools.Refusal)),
   )
+  SayToOwner(saying: tools.Saying, reply: Subject(Result(Nil, tools.Refusal)))
   WorkerReported(
     session: String,
     report: tools.WorkerReport,
@@ -1006,6 +1010,20 @@ pub fn queue_reply(
   |> result.flatten
 }
 
+/// Writes to the owner in the project's conversation, for a router that was not
+/// asked anything.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.say(handle, saying)
+/// ```
+pub fn say(handle: Handle, saying: tools.Saying) -> Result(Nil, tools.Refusal) {
+  ask(handle, SayToOwner(saying, _))
+  |> result.map_error(tools.Unavailable)
+  |> result.flatten
+}
+
 /// Records a worker session's status report.
 ///
 /// ## Examples
@@ -1302,7 +1320,7 @@ fn ask(handle: Handle, make: fn(Subject(a)) -> Message) -> Result(a, String) {
 fn boot(config: Config, inbox: Subject(Message)) -> Result(Host, String) {
   use ledger <- result.try(open_ledger(config))
   use rebuilt <- result.map(rebuilt(config, inbox, ledger))
-  let replayed = set_owner_posts_apart(rebuilt)
+  let replayed = rebuilt |> set_owner_posts_apart |> start_news
   perform_due(
     queue_template(
       pin_router_at_boot(
@@ -1324,6 +1342,15 @@ fn set_owner_posts_apart(host: Host) -> Host {
   case host.engine.offering {
     state.OwnerPostsFirst -> host
     state.OffersTogether -> committed_or_same(host, event.OwnerPostsApart)
+  }
+}
+
+/// Records, once for a ledger, that the router is told when work comes to rest
+/// (protocol-change/146). What rested before this line is no news.
+fn start_news(host: Host) -> Host {
+  case host.engine.news {
+    Some(_) -> host
+    None -> committed_or_same(host, event.RouterHears)
   }
 }
 
@@ -1490,31 +1517,40 @@ fn rearm_router_clock(host: Host) -> Host {
 /// less than two minutes.
 const queued_horizon_ms = 3_600_000
 
-/// Whether the batch that is out waits in the queue to be offered. A row whose
-/// triggers were all decided is an older batch's and says nothing about this
-/// one. Only the first page of the queue is read, and a batch behind a hundred
+/// Whether the batch that is out waits in the queue to be offered, or the wake
+/// that is out to be sent. A row whose triggers were all decided, or whose
+/// tickets are not what the turn is about, is an older one's and says nothing
+/// about this one. Only the first page of the queue is read, and a batch behind a hundred
 /// other rows is taken as delivered.
 fn offer_queued(host: Host) -> Bool {
-  queued_offers(host)
+  queued_rows(host, ["offer", "tell"])
   |> result.unwrap([])
   |> list.any(fn(row) {
     case project_records.job(row) {
       Ok(OfferJob(triggers:)) ->
         jev.still_offered(host.engine, list.map(triggers, model.TriggerId))
         != []
+      Ok(TellJob(tickets:)) -> is_telling(host, tickets)
       Ok(_) | Error(_) -> False
     }
   })
 }
 
-/// The offer rows in the queue, whenever they are due, as far as the first page
-/// of the queue goes.
-fn queued_offers(
+/// Whether the router's turn is about these tickets.
+fn is_telling(host: Host, tickets: List(String)) -> Bool {
+  tickets != []
+  && news.telling(host.engine) == list.map(tickets, model.TicketId)
+}
+
+/// The rows of these kinds in the queue, whenever they are due, as far as the
+/// first page of the queue goes.
+fn queued_rows(
   host: Host,
+  kinds: List(String),
 ) -> Result(List(project_ledger.Effect), project_ledger.Error) {
   let until = host.ports.now_ms() + queued_horizon_ms
   project_ledger.effects_due(host.ledger, until, project_ledger.due_page_limit)
-  |> result.map(list.filter(_, fn(row) { row.kind == "offer" }))
+  |> result.map(list.filter(_, fn(row) { list.contains(kinds, row.kind) }))
 }
 
 /// The key of the newest offer row in the queue, or nothing when none is
@@ -1619,6 +1655,11 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       let #(next, answer) = act_now(host, act)
       process.send(reply, answer)
       actor.continue(perform_due(next))
+    }
+    SayToOwner(saying, reply) -> {
+      let #(next, answer) = say_now(host, saying)
+      process.send(reply, answer)
+      actor.continue(next)
     }
     WorkerReported(session, report, reply) -> {
       let #(next, answer) = report_now(host, session, report)
@@ -1818,8 +1859,50 @@ fn tick(host: Host) -> Host {
     False -> host
   }
 
-  perform_due(poll_when_due(compact_when_due(template_when_due(relieved, now))))
+  template_when_due(relieved, now)
+  |> compact_when_due
+  |> poll_when_due
+  |> wake_when_due(now)
+  |> perform_due
   |> compare_when_due(now)
+}
+
+/// Wakes the router when a ticket came to rest and the engine allows a wake
+/// (`project/news`). It runs on the tick and not after every message, so tickets
+/// that rest at about the same time share one. A ticket whose head the host has
+/// still to read, or whose check or publish is under way, only looks at rest.
+fn wake_when_due(host: Host, now: Int) -> Host {
+  // Most ticks find nothing, and the outbox is read only when one does.
+  case news.due(host.engine, now, []) {
+    [] -> host
+    [_, ..] ->
+      case news.due(host.engine, now, unsettled(host)) {
+        [] -> host
+
+        // The clock may still hold an earlier turn's time. It is off until the
+        // wake is delivered, as it is for a batch.
+        tickets ->
+          committed_or_same(
+            Host(..host, offered_at_ms: 0),
+            event.RouterTold(now, tickets),
+          )
+      }
+  }
+}
+
+/// The tickets the host still owes a reading of the head, a check or a publish.
+fn unsettled(host: Host) -> List(model.TicketId) {
+  let until = project_records.never_ms - 1
+  project_ledger.effects_due(host.ledger, until, project_ledger.due_page_limit)
+  |> result.unwrap([])
+  |> list.filter_map(fn(row) {
+    case project_records.job(row) {
+      Ok(ObserveJob(ticket:, ..))
+      | Ok(CheckJob(ticket:, ..))
+      | Ok(PublishJob(ticket:, ..)) -> Ok(model.TicketId(ticket))
+      Ok(_) | Error(_) -> Error(Nil)
+    }
+  })
 }
 
 /// A router's run ended. The turn ends only if a batch is out, it was delivered
@@ -2019,7 +2102,7 @@ fn record(host: Host, written: Record) -> Result(Host, String) {
   Host(..keep_record(host, written), last_seq: seq)
 }
 
-/// Keeps a record with the ledger line it is at. Only the router's replies need
+/// Keeps a record with the ledger line it is at. Only what the router says needs
 /// the line, for the conversation. The records a snapshot carries have lost
 /// theirs, and the snapshot holds the conversation's replies itself.
 fn keep_line(host: Host, written: Record, seq: Int, at_ms: Int) -> Host {
@@ -2035,6 +2118,19 @@ fn keep_line(host: Host, written: Record, seq: Int, at_ms: Int) -> Host {
           host.said,
         ),
       )
+    project_records.OwnerTold(id:, body:, ticket:, intent:, options:) ->
+      Host(..kept, said: [
+        project_conversation.Wrote(
+          seq:,
+          at_ms:,
+          id:,
+          text: body,
+          ticket:,
+          intent:,
+          options:,
+        ),
+        ..host.said
+      ])
     _ -> kept
   }
 }
@@ -2063,6 +2159,7 @@ fn keep_record(host: Host, written: Record) -> Host {
           Host(..host, replies: [#(subject, purpose, body), ..host.replies])
       }
     project_records.HandedBack(..) -> host
+    project_records.OwnerTold(..) -> host
     project_records.CheckRecorded(
       ticket:,
       commit:,
@@ -2458,11 +2555,16 @@ fn route_now(
 }
 
 /// Ends the router's turn when nothing of its batch is left to decide, so the
-/// next batch need not wait for the deadline.
+/// next batch need not wait for the deadline. A turn over news has nothing to
+/// decide, so it goes on until the router's run ends.
 fn turn_settled(host: Host) -> Host {
-  case host.engine.offered, host.engine.router {
-    [], state.RouterBusy -> committed_or_same(host, event.RouterTurnEnded)
-    [], state.RouterIdle | [_, ..], _ -> host
+  let telling = news.telling(host.engine)
+
+  // Only a busy router with an empty table has settled its batch.
+  case host.engine.offered, host.engine.router, telling {
+    [], state.RouterBusy, [] -> committed_or_same(host, event.RouterTurnEnded)
+    [], state.RouterBusy, [_, ..] | [], state.RouterIdle, _ | [_, ..], _, _ ->
+      host
   }
 }
 
@@ -2586,14 +2688,16 @@ fn noted(
 
 /// Commits one of the router's events, or says why not.
 fn done(host: Host, does: Event) -> Result(Host, tools.Refusal) {
-  commit(host, does)
-  |> result.map_error(fn(failure) {
-    // A refusal is about the act, and a failed write about the ledger.
-    case failure {
-      Refused(refusal) -> tools.NotPermitted(refusal_text(refusal))
-      WriteFailed(_) -> tools.Unavailable(not_committed_text(failure))
-    }
-  })
+  commit(host, does) |> result.map_error(refused)
+}
+
+/// A failure as the router reads it: a refusal is about what it did, and a failed
+/// write about the ledger.
+fn refused(failure: NotCommitted) -> tools.Refusal {
+  case failure {
+    Refused(refusal) -> tools.NotPermitted(refusal_text(refusal))
+    WriteFailed(_) -> tools.Unavailable(not_committed_text(failure))
+  }
 }
 
 /// What a worker reads of a note: the router's words, and under them the post
@@ -2716,6 +2820,60 @@ fn answer_owner(
       host,
       Error(tools.Unavailable(not_committed_text(failure))),
     )
+  }
+}
+
+/// Writes a message of the router's to the owner. The text and the event that
+/// counts it are one append, so a question the project shows as open always has
+/// its words. There is no outbox row, because it goes nowhere else.
+fn say_now(
+  host: Host,
+  saying: tools.Saying,
+) -> #(Host, Result(Nil, tools.Refusal)) {
+  // Only a question waits for the owner, and only it suggests answers.
+  let #(intent, options) = case saying.intent {
+    tools.Update -> #(event.Tells, [])
+    tools.Question(options:) -> #(event.Asks, options)
+  }
+
+  let id = "say-" <> int.to_string(host.last_seq + 1)
+  let now = host.ports.now_ms()
+  let written =
+    project_records.OwnerTold(
+      id:,
+      body: saying.text,
+      ticket: option.map(saying.ticket, fn(ticket) { ticket.value }),
+      intent:,
+      options:,
+    )
+  let counts =
+    event.RouterSaid(event.Note(id: model.TriggerId(id), at_ms: now), intent)
+
+  let outcome = {
+    use Nil <- result.try(
+      option.map(saying.ticket, fn(ticket) {
+        known_ticket(host, ticket) |> result.replace(Nil)
+      })
+      |> option.unwrap(Ok(Nil)),
+    )
+    use #(next, drafts) <- result.try(
+      judged(host, counts, 2, now) |> result.map_error(refused),
+    )
+    write_pair(
+      host,
+      keep_line(next, written, host.last_seq + 1, now),
+      project_records.encode_record(written),
+      project_records.encode_event(counts),
+      now,
+      drafts,
+    )
+    |> result.map_error(refused)
+  }
+
+  // A refused message leaves the host as it was.
+  case outcome {
+    Ok(next) -> #(next, Ok(Nil))
+    Error(refusal) -> #(host, Error(refusal))
   }
 }
 
@@ -3224,6 +3382,7 @@ fn perform(host: Host, row: project_ledger.Effect, job: Job) -> Host {
     DeliverJob(ticket:, seq:, trigger:) ->
       deliver_to_worker(host, row, ticket, seq, trigger)
     OfferJob(triggers:) -> offer(host, row, triggers)
+    TellJob(tickets:) -> tell_router(host, row, tickets)
     StopJob(ticket:, seq:) -> stop_worker(host, row, ticket, seq)
     RecoverJob(ticket:, seq:) -> recover_worker(host, row, ticket, seq)
     ReopenJob(session:) -> reopen_session(host, row, session)
@@ -4984,7 +5143,7 @@ fn offer(
   row: project_ledger.Effect,
   triggers: List(String),
 ) -> Host {
-  case queued_offers(host) {
+  case queued_rows(host, ["offer"]) {
     // The row stays due and is read again.
     Error(_) -> host
     Ok(rows) ->
@@ -5204,7 +5363,7 @@ fn jev_settled(
   // An answer for a row that is no longer the newest, or no longer queued, is
   // about an offer that has ended. A trigger of it may be offered anew, and
   // that offer has a pass of its own.
-  let newest = queued_offers(host) |> result.unwrap([]) |> newest_offer
+  let newest = queued_rows(host, ["offer"]) |> result.unwrap([]) |> newest_offer
   use <- bool.guard(newest != Some(key), host)
 
   let bars = configured_bars(host)
@@ -5517,6 +5676,62 @@ fn offer_to_router(
         False -> defer(host, row)
       }
   }
+}
+
+/// Performs a wake: tells the router which tickets came to rest. A wake whose turn
+/// was ended before it could be sent says nothing any more, and its row goes.
+fn tell_router(
+  host: Host,
+  row: project_ledger.Effect,
+  tickets: List(String),
+) -> Host {
+  use <- bool.lazy_guard(when: !is_telling(host, tickets), return: fn() {
+    settle(host, row)
+  })
+
+  // The clock starts before the router is told, as it does for a batch.
+  let started = host.ports.now_ms()
+  let id = "news-" <> row.key
+  let text =
+    Trigger(
+      source: project_news.source,
+      actor: project_news.source,
+      body: project_news.notice(list.filter_map(tickets, resting(host, _))),
+    )
+  let router = host.config.router_session
+  let told = admit(host, router, id, text, peer_mail.MayWake, fn(ok) { ok })
+
+  // A router that cannot be reached loses the news and not its next batch.
+  case told {
+    Admitted -> Host(..host, offered_at_ms: started) |> settle(row)
+    NotYet(_) if row.attempts >= 9 ->
+      committed_or_same(host, event.RouterTurnEnded) |> settle(row)
+    NotYet(_) -> defer(host, row)
+  }
+}
+
+/// What a wake says of one ticket, as it is now.
+fn resting(host: Host, id: String) -> Result(project_news.Resting, Nil) {
+  use ticket <- result.map(
+    state.ticket(host.engine, model.TicketId(id)) |> result.replace_error(Nil),
+  )
+
+  // Only an open question has text to give.
+  let question = case ticket.question {
+    model.Asking(seq) ->
+      dict.get(host.questions, #(id, seq)) |> option.from_result
+    model.NoQuestion -> None
+  }
+
+  project_news.Resting(
+    ticket: ticket.id,
+    title: ticket.title,
+    stage: state.stage_of(ticket),
+    question:,
+    check: dict.get(host.checks, id)
+      |> option.from_result
+      |> option.map(fn(check) { check.outcome }),
+  )
 }
 
 /// What a delivery attempt came to. A failure carries the reason the session
@@ -5942,7 +6157,23 @@ fn router_json(host: Host) -> JsonValue {
     }),
     #("queued", json.Int(list.length(host.engine.queue))),
     #("offered", json.Int(list.length(host.engine.offered))),
+    #("asking", asking_json(host)),
   ])
+}
+
+/// The question the router waits for the owner to answer, or `null`.
+fn asking_json(host: Host) -> JsonValue {
+  option.to_result(news.open_question(host.engine), Nil)
+  |> result.try(fn(id) {
+    list.find_map(host.said, fn(each) {
+      case each {
+        project_conversation.Wrote(id: found, text:, ..) if found == id.value ->
+          Ok(json.String(text))
+        _ -> Error(Nil)
+      }
+    })
+  })
+  |> result.unwrap(json.Null)
 }
 
 /// One message the router was offered and decided nothing about, with the text
@@ -5995,10 +6226,17 @@ fn live_now(host: Host) -> List(String) {
   })
 }
 
-/// How many tickets wait on a person.
+/// How many things wait on a person: tickets, and the router's open question.
 fn needing_now(host: Host) -> Int {
+  // At most one question is open, because a new one takes the last one's place.
+  let asked = case news.open_question(host.engine) {
+    Some(_) -> 1
+    None -> 0
+  }
+
   state.tickets_oldest_first(host.engine)
   |> list.count(fn(ticket) { stage.needs_person(state.stage_of(ticket)) })
+  |> int.add(asked)
 }
 
 /// How many tickets hold a worker slot, whether or not a session is bound yet.
@@ -6653,6 +6891,11 @@ fn refusal_text(refusal: Refusal) -> String {
       <> " "
       <> int.to_string(direct.max_unheard)
       <> " times since it last reported; wait for its report"
+    event.NothingToTell -> "there is no news for the router now"
+    event.SaidEnough ->
+      "you have written to the owner "
+      <> int.to_string(news.max_said)
+      <> " times within the hour, which is the most; put what is left in one message later"
     event.InferredOntoExplicit(trigger:, ticket:) ->
       "message "
       <> trigger.value

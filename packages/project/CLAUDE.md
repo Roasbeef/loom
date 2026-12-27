@@ -63,6 +63,8 @@ it is pinned for release.
   `project/direct` (what the router does in words of its own: a note that opens
   a ticket on an owner's post, writes to a worker, or neither, for a rename and
   a close, protocol-change/145),
+  `project/news` (which tickets came to rest since the router was told, when a wake
+  may go out, and the router's own messages to the owner, protocol-change/146),
   `project/schedule` (worker slots) and `project/work` (a ticket from
   assignment to conclusion).
 - `project/jev` is the pure half of routing a trigger with Jev
@@ -174,6 +176,15 @@ it is pinned for release.
   old batches. The host commits it once, at boot. Never change `queue.batch`
   without such an event: a routing recorded from the old batch would be refused
   as `NotOffered` and the project would not start.
+- **News is a list of ids, kept by comparing.** `engine.apply` runs `news.follow` after
+  every accepted event: a ticket whose stage or question changed and that now rests is
+  `waiting`, one that went back to work is dropped, and what a person or the router did
+  is never news. `State.news` is `None` until `RouterHears`, which the host writes once,
+  so an older ledger replays without any. `RouterTold` takes the router's turn as a
+  batch does (`RouterBusy`, `news.telling`), and is refused when `news.due` would not
+  send it: a minute apart, twenty an hour, six for one ticket until a person speaks, none
+  at the token ceiling. `RouterSaid` is bounded at twelve an hour, and its question
+  stands until the owner's next post. The statem tag is `news`.
 - **Only the owner is answered.** `RoutedAnswer` needs an offered trigger whose
   sender is `model.Owner`, settles it as `state.Answered` and has no effects
   (statem tag `answer`). `Requeued` takes it back when work was wanted. The answer's

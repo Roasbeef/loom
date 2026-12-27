@@ -99,7 +99,7 @@ message goes (protocol-change/139): `gleam run -m eval/decisions_cli -- [--confi
 `eval/router_cli` compares router prompts on the same sets: `gleam run -m eval/router_cli --
 run|report --model NAME --prompt NAME=shipped|FILE [--guided-prompt ...] [--guidance FILE]...
 --max-dollars N --out DIR` (`router/README.md`). `eval/router_trial` runs one message through a
-fresh session with the router's four project tools, and `fs_read` and `grep` over the files of its set, over a real `client/daemon/project_host` actor, whose
+fresh session with the router's five project tools, and `fs_read` and `grep` over the files of its set, over a real `client/daemon/project_host` actor, whose
 ledger it writes first and whose ports start nothing. `eval/router_bench` is pure: `Act`, `Row`,
 the grading and the report.
 

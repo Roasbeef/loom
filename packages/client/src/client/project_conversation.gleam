@@ -1,7 +1,7 @@
 //// What the owner and a project's router said to each other, as
 //// `projects.conversation` reads it (protocol-change/139).
 ////
-//// A conversation has three kinds of entry, each at the ledger line that made
+//// A conversation has four kinds of entry, each at the ledger line that made
 //// it:
 ////
 //// - A **post** is the owner's message. The engine holds the trigger with what
@@ -9,6 +9,9 @@
 ////   nothing about a post is kept here.
 //// - An **answer** is what the router replied to a post. It is a host record,
 ////   and its line and time are not in the record, so `Said` keeps them.
+//// - A **message** is what the router wrote without being asked: something the
+////   owner should know, or a question (protocol-change/146). It is a host record
+////   too, and the engine knows which question is still open.
 //// - A **ticket** entry says that a ticket came to need a person, or ended. No
 ////   line of the ledger says so. `changes` finds it by comparing the tickets
 ////   before and after each event, so a replay finds the same entries that the
@@ -28,6 +31,7 @@
 //// Texts are the owner's and the router's. The router has read what strangers
 //// wrote, so a client draws an answer as untrusted text.
 
+import client/project_records
 import core/json.{type JsonValue}
 import gleam/dict
 import gleam/dynamic/decode
@@ -37,7 +41,9 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import project/event
 import project/model
+import project/news
 import project/stage
 import project/state.{type State}
 
@@ -56,6 +62,9 @@ const text_bytes = 40_000
 /// encodes to at most six bytes, so these always fit `text_bytes`.
 const cut_chars = 6600
 
+/// The most messages of the router's own that outlive a compaction.
+pub const max_written = 100
+
 /// An entry that the engine's state does not hold.
 pub type Said {
   /// The router replied to a post.
@@ -68,6 +77,24 @@ pub type Said {
     trigger: String,
     /// The text.
     text: String,
+  )
+
+  /// The router wrote to the owner without being asked.
+  Wrote(
+    /// The ledger line of the message.
+    seq: Int,
+    /// When it was written, in Unix milliseconds.
+    at_ms: Int,
+    /// The message's id, which the engine knows an open question by.
+    id: String,
+    /// The text.
+    text: String,
+    /// The ticket it is about.
+    ticket: Option(String),
+    /// Whether it wants an answer.
+    intent: event.Intent,
+    /// The answers it suggests.
+    options: List(String),
   )
 
   /// A ticket came to need a person, or ended.
@@ -168,7 +195,8 @@ fn worth_saying(now: stage.Stage) -> Bool {
   }
 }
 
-/// The entries whose post or ticket the state still holds.
+/// The entries whose post or ticket the state still holds, and the newest
+/// `max_written` of what the router wrote unasked, which belongs to neither.
 ///
 /// ## Examples
 ///
@@ -176,8 +204,19 @@ fn worth_saying(now: stage.Stage) -> Bool {
 /// assert project_conversation.kept([], state) == []
 /// ```
 pub fn kept(said: List(Said), current: State) -> List(Said) {
+  let written =
+    list.filter(said, fn(each) {
+      case each {
+        Wrote(..) -> True
+        Replied(..) | Changed(..) -> False
+      }
+    })
+    |> list.sort(fn(a, b) { int.compare(b.seq, a.seq) })
+    |> list.take(max_written)
+
   list.filter(said, fn(each) {
     case each {
+      Wrote(..) -> list.contains(written, each)
       Replied(trigger:, ..) ->
         dict.has_key(current.triggers, model.TriggerId(trigger))
       Changed(ticket:, ..) ->
@@ -280,6 +319,8 @@ fn post_json(stored: state.TriggerRecord, seq: Int, text: String) -> JsonValue {
 /// A reply or a change of a ticket as an entry. A ticket's title is read as it is
 /// now, and so is not in what is kept.
 fn said_json(current: State, each: Said) -> JsonValue {
+  // What was said is as it was written. What a ticket is called, and whether a
+  // question is still open, are read from the state now.
   case each {
     Replied(seq:, at_ms:, trigger:, text:) ->
       json.Object([
@@ -289,6 +330,31 @@ fn said_json(current: State, each: Said) -> JsonValue {
         #("trigger", json.String(trigger)),
         ..bounded(text)
       ])
+    Wrote(seq:, at_ms:, id:, text:, ticket:, intent:, options:) -> {
+      let open = news.open_question(current) == Some(model.TriggerId(id))
+
+      // A message need not be about a ticket.
+      let #(name, title) = case ticket {
+        Some(found) -> #(
+          json.String(found),
+          json.String(title_of(current, found)),
+        )
+        None -> #(json.Null, json.Null)
+      }
+
+      json.Object([
+        #("kind", json.String("message")),
+        #("seq", json.Int(seq)),
+        #("at_ms", json.Int(at_ms)),
+        #("id", json.String(id)),
+        #("ticket", name),
+        #("title", title),
+        #("asks", json.Bool(intent == event.Asks)),
+        #("open", json.Bool(open)),
+        #("options", json.Array(list.map(options, json.String))),
+        ..bounded(text)
+      ])
+    }
     Changed(seq:, at_ms:, ticket:, stage:) ->
       json.Object([
         #("kind", json.String("ticket")),
@@ -378,6 +444,17 @@ pub fn encode(each: Said) -> wire.Json {
         #("trigger", wire.string(trigger)),
         #("text", wire.string(text)),
       ])
+    Wrote(seq:, at_ms:, id:, text:, ticket:, intent:, options:) ->
+      wire.object([
+        #("k", wire.string("message")),
+        #("seq", wire.int(seq)),
+        #("at_ms", wire.int(at_ms)),
+        #("id", wire.string(id)),
+        #("text", wire.string(text)),
+        #("ticket", wire.nullable(ticket, wire.string)),
+        #("asks", wire.bool(intent == event.Asks)),
+        #("options", wire.array(options, wire.string)),
+      ])
     Changed(seq:, at_ms:, ticket:, stage:) ->
       wire.object([
         #("k", wire.string("ticket")),
@@ -407,6 +484,17 @@ pub fn decoder() -> decode.Decoder(Said) {
       use trigger <- decode.field("trigger", decode.string)
       use text <- decode.field("text", decode.string)
       decode.success(Replied(seq:, at_ms:, trigger:, text:))
+    }
+    "message" -> {
+      use id <- decode.field("id", decode.string)
+      use text <- decode.field("text", decode.string)
+      use ticket <- decode.field("ticket", decode.optional(decode.string))
+      use intent <- decode.field(
+        "asks",
+        decode.map(decode.bool, project_records.intent_of),
+      )
+      use options <- decode.field("options", decode.list(decode.string))
+      decode.success(Wrote(seq:, at_ms:, id:, text:, ticket:, intent:, options:))
     }
     "ticket" -> {
       use ticket <- decode.field("ticket", decode.string)

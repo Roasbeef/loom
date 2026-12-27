@@ -17,9 +17,9 @@ read-only helpers, and its replies to a GitHub thread wait for the owner
 ticket's work on a branch of the owner's repository with no GitHub. Step three is
 protocol-change/144: `project_read` serves a ticket's conversation and diff and the
 names in a directory. Step four is protocol-change/145: the `ticket` tool opens
-several tickets from one post, writes to a worker, renames and closes. The next
-steps, in order: a turn when a worker reports and questions to the owner, and
-memory.
+several tickets from one post, writes to a worker, renames and closes. Step five is protocol-change/146: the
+router is woken when a ticket comes to rest, and `say` writes the owner an update
+or a question. The next step is memory.
 None of the router's tools may name GitHub, so that another source can be added.
 
 Two things are open from step one. The web view and the terminal's project page do

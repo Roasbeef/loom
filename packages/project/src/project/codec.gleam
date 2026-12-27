@@ -133,6 +133,23 @@ fn to_json(incoming: Event) -> Json {
     event.RouterClosed(ticket) ->
       tagged("router_closed", [#("ticket", json.string(ticket.value))])
     event.OwnerPostsApart -> tagged("owner_posts_apart", [])
+    event.RouterHears -> tagged("router_hears", [])
+    event.RouterTold(at_ms, tickets) ->
+      tagged("router_told", [
+        #("at_ms", json.int(at_ms)),
+        #("tickets", json.array(tickets, fn(id) { json.string(id.value) })),
+      ])
+    event.RouterSaid(note, intent) ->
+      tagged("router_said", [
+        #("note", note_json(note)),
+        #(
+          "intent",
+          json.string(case intent {
+            event.Tells -> "tells"
+            event.Asks -> "asks"
+          }),
+        ),
+      ])
     event.AgentChosen(trigger, agent) ->
       tagged("agent_chosen", [
         #("trigger", json.string(trigger.value)),
@@ -330,6 +347,17 @@ fn event_decoder() -> Decoder(Event) {
       decode.success(event.RouterClosed(ticket))
     }
     "owner_posts_apart" -> decode.success(event.OwnerPostsApart)
+    "router_hears" -> decode.success(event.RouterHears)
+    "router_told" -> {
+      use at_ms <- decode.field("at_ms", decode.int)
+      use tickets <- decode.field("tickets", decode.list(ticket_id()))
+      decode.success(event.RouterTold(at_ms, tickets))
+    }
+    "router_said" -> {
+      use note <- decode.field("note", note_decoder())
+      use intent <- decode.field("intent", intent_decoder())
+      decode.success(event.RouterSaid(note, intent))
+    }
     "agent_chosen" -> {
       use trigger <- decode.field("trigger", trigger_id())
       use agent <- decode.field("agent", decode.string)
@@ -342,6 +370,18 @@ fn event_decoder() -> Decoder(Event) {
       decode.success(event.Requeued(trigger, by))
     }
     _ -> control_decoder(tag)
+  }
+}
+
+/// Whether a message of the router's wants an answer.
+fn intent_decoder() -> Decoder(event.Intent) {
+  use word <- decode.then(decode.string)
+
+  // The intents are a closed set.
+  case word {
+    "tells" -> decode.success(event.Tells)
+    "asks" -> decode.success(event.Asks)
+    _ -> decode.failure(event.Tells, "Intent")
   }
 }
 

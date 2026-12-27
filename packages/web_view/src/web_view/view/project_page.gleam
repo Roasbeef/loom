@@ -267,8 +267,21 @@ fn router_line(offer: Offer(message)) -> Element(message) {
     )
   }
 
+  // The router's question stands above the box that answers it. It is text a
+  // model wrote after reading what strangers did, so it is only ever text.
+  let asking =
+    option.then(offer.loaded.board, fn(held) { held.router })
+    |> option.then(fn(state) { state.asking })
+    |> option.map(fn(text) {
+      html.p([attribute.class("project-line")], [
+        html.text("The router asks you: " <> text),
+      ])
+    })
+    |> option.lazy_unwrap(element.none)
+
   html.div([attribute.class("project-block")], [
     html.p([attribute.class("project-line")], [html.text(words)]),
+    asking,
     html.div([attribute.class("inbox-acts")], [
       link("Activity", project_page.Activity),
       link("Settings", project_page.Settings),

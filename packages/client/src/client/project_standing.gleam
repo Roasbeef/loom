@@ -204,7 +204,7 @@ pub fn withheld_from_helpers() -> List(String) {
 }
 
 /// The tools a session of this standing may never exceed, or `Error` for no
-/// ceiling. A router holds its four project tools and the four it reads the
+/// ceiling. A router holds its five project tools and the four it reads the
 /// code with. It has no `bash`, no tool that writes and no `code_mode`,
 /// because `codemode/tool_gate` lets a capability with no matching tool
 /// proceed, so a router that could start a program could reach anything.
@@ -214,7 +214,7 @@ pub fn withheld_from_helpers() -> List(String) {
 /// ```gleam
 /// assert project_standing.tool_ceiling(project_standing.Router("p"))
 ///   == Ok([
-///     "route", "project_read", "reply", "ticket", "fs_read", "grep",
+///     "route", "project_read", "reply", "ticket", "say", "fs_read", "grep",
 ///     "agent_spawn", "agent_wait",
 ///   ])
 /// ```
