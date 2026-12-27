@@ -20,8 +20,10 @@ one post, a turn when a worker reports and questions to the owner, and memory.
 None of the router's tools may name GitHub, so that another source can be added.
 
 Two things are open from step one. The web view and the terminal's project page do
-not show the waiting replies, only the shell commands do. And `loom-router-24` has
-not been run through `packages/eval/router`, which needs model keys.
+not show the waiting replies, only the shell commands do. And two searches for a
+better router prompt found one that writes better on DeepSeek and once gave away a
+private number, so it needs that fixed and a comparison on new messages
+(`docs/review/router-search-2026-12-27.md`).
 
 ## Projects in the terminal (2026-12-25)
 
