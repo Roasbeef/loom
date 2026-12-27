@@ -169,6 +169,9 @@ pub fn a_commit_from_elsewhere_is_the_tickets_head_test() {
 
   // The second reading finds it, after the back-off of the first. Its commit is judged like any other, and with no check it waits for a person.
   says(handle, "names no check")
+
+  // The ticket says where its worker ran.
+  says(handle, "\"runs_on\":\"runner/repo\"")
 }
 
 // A ticket stopped while its session was being made leaves no session running.

@@ -798,6 +798,10 @@ type Host {
     /// Where each ticket's work was last put in the owner's own repository, by
     /// ticket id. The ledger's `Landed` records rebuild it on replay.
     landed: Dict(String, Landing),
+    /// The machine each worker's session runs on, by session id, for the
+    /// sessions that are not on this one. It is filled as sessions are bound and
+    /// reopened, and is read from their registrations.
+    places: Dict(String, Place),
     watcher: project_watcher.Watcher,
     replying: Dict(String, Int),
     arrivals: Dict(String, Int),
@@ -1445,6 +1449,7 @@ fn rebuilt(
       recovered: set.new(),
       kept_trees: dict.new(),
       landed: dict.new(),
+      places: dict.new(),
       watcher: project_watcher.new(),
       replying: dict.new(),
       arrivals: dict.new(),
@@ -4160,7 +4165,15 @@ fn started(
       host,
       event.SessionBound(ticket.id, seq, model.SessionId(session)),
     )
-  settle(mark_live(bound, ticket, seq), row)
+  settle(mark_live(placed(bound, session), ticket, seq), row)
+}
+
+/// Remembers where a session runs when it is not here, so that the board can say.
+fn placed(host: Host, session: String) -> Host {
+  case host.ports.place_of(session) {
+    project_place.Here -> host
+    place -> Host(..host, places: dict.insert(host.places, session, place))
+  }
 }
 
 /// Marks a bound assignment live if it is still pending. The engine accepts
@@ -5423,6 +5436,7 @@ fn queue_reopens(host: Host) -> Host {
       |> option.to_result(Nil)
     })
   let due = host.ports.now_ms() + host.config.tick_ms
+  let host = list.fold(workers, host, placed)
 
   list.each([host.config.router_session, ..workers], fn(session) {
     case
@@ -6817,14 +6831,15 @@ fn reply_json(entry: #(String, String, String)) -> JsonValue {
 /// engine's pure function of the ticket, so no client recomputes it.
 fn ticket_json(host: Host, ticket: Ticket) -> JsonValue {
   // The session shown is the newest assignment's, if it has one yet.
-  let session = case list.first(ticket.assignments) {
-    Ok(latest) ->
-      case latest.session {
-        Some(bound) -> json.String(bound.value)
-        None -> json.Null
-      }
+  let bound =
+    list.first(ticket.assignments)
+    |> result.try(fn(latest) { option.to_result(latest.session, Nil) })
+  let session = case bound {
+    Ok(found) -> json.String(found.value)
     Error(Nil) -> json.Null
   }
+  let runs_on =
+    result.try(bound, fn(found) { dict.get(host.places, found.value) })
 
   json.Object([
     #("id", json.String(ticket.id.value)),
@@ -6832,6 +6847,10 @@ fn ticket_json(host: Host, ticket: Ticket) -> JsonValue {
     #("title", json.String(model.title_text(ticket.title))),
     #("stage", json.String(stage.to_string(state.stage_of(ticket)))),
     #("session", session),
+    #("runs_on", case runs_on {
+      Ok(place) -> json.String(project_place.word(place))
+      Error(Nil) -> json.Null
+    }),
     #("mandate", mandate_json(ticket.mandate)),
     #("check", check_json(host, ticket)),
     #("review", review_json(ticket)),
@@ -9589,6 +9608,7 @@ fn from_document(
       recovered: set.new(),
       kept_trees: dict.new(),
       landed: dict.new(),
+      places: dict.new(),
       arrivals: dict.from_list(document.arrivals),
       gone: document.gone,
       said: document.said,

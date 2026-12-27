@@ -74,6 +74,8 @@ stopped meanwhile is stopped.
 
 **A session's own place.** The host reads where a session runs from its
 registration. Changing the setting moves later workers and none that exists.
+A ticket's row on the board and in the ticket read carries `runs_on` when its
+worker is elsewhere. A client that predates the field ignores it.
 
 ## What it costs
 

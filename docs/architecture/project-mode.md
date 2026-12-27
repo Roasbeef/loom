@@ -506,6 +506,8 @@ sequenceDiagram
 
 The clone under `tickets/` is still cut and no session works in it. Its branch stays at the commit the worker was given, and `HEAD` is detached at the newest commit brought back, so everything after intake reads the same path for either kind of worker. Where a session runs is read from its registration (`Ports.place_of`), because the setting may have changed since.
 
+A ticket whose worker is elsewhere says so (`runs_on`) on the board, in the web ticket and in the terminal.
+
 Both crossings run in a task of fifteen minutes and are safe to repeat. `elsewhere_failed` tries a row ten times over about eight minutes and then fails the worker with the reason. A worker started by somebody other than the owner has no network there either, because its seat's limit travels with the attach (protocol-change/148).
 
 ## The template
