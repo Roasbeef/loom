@@ -52,6 +52,7 @@ import gleam/order
 import gleam/result
 import gleam/string
 import session_view/project_held.{type Held}
+import session_view/project_notebook.{type Note, type Proposal}
 import session_view/text_hygiene
 
 /// How long a host that shows the board waits before reading it again, in
@@ -307,6 +308,10 @@ pub type Board {
     /// owner, oldest first. Like the comparison above it can change while
     /// `revision` does not, because a ruling writes no ledger line.
     held: List(Held),
+    /// The settings the router proposed, which wait for the owner, oldest first.
+    proposals: List(Proposal),
+    /// What the router keeps in mind, oldest first.
+    remembered: List(Note),
   )
 }
 
@@ -1320,6 +1325,8 @@ fn board_of(fields: List(#(String, JsonValue))) -> Result(Board, String) {
         notes: notes_in(fields),
         overlaps: overlaps_in(fields),
         held: project_held.decode(json.Object(fields)),
+        proposals: project_notebook.proposals(json.Object(fields)),
+        remembered: project_notebook.notes(json.Object(fields)),
       ))
     }
     None, _ -> Error("the board named no project")
