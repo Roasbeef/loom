@@ -223,6 +223,7 @@ pub fn the_owner_port_dying_settles_a_parked_escalation_promptly_test() {
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: protocol.MachinePolicy,
     ))
     as "the parked port starts"
   let remote = attached(Rig(..rig, port: parked_port), 1)
@@ -270,6 +271,7 @@ pub fn the_survivors_of_a_replaced_port_serve_the_new_one_test() {
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: protocol.MachinePolicy,
     ))
     as "the second port starts"
   let second = attached(Rig(..rig, port: second_port), 2)

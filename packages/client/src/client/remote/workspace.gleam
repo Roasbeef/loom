@@ -88,6 +88,7 @@
 //// keep the reservation held.
 
 import broker/broker
+import broker/policy
 import client/clear_call
 import client/distribution
 import client/evolution/machine/remote as remote_machine
@@ -208,6 +209,10 @@ pub type Registered {
     /// owner port answers when the executor asks for it while building the
     /// scope's plane (protocol-change/107), or `None` when there is none.
     git_identity: Option(git_identity.Identity),
+    /// How much less than the executor's own policy this session is allowed. A
+    /// project's worker whose Mandate gives it no network carries that here,
+    /// because the executor builds the policy its tools run under.
+    confinement: protocol.Confinement,
     /// Where the open reports that the executor offers no evolution.
     logger: Logger,
   )
@@ -455,6 +460,7 @@ fn attach_to(
       executions: registered.executions,
       mcp: registered.mcp,
       git_identity: registered.git_identity,
+      confinement: registered.confinement,
     ))
     |> result.map_error(fn(reason) { Failed(unavailable(reason)) }),
   )
@@ -517,6 +523,9 @@ fn attach_to(
           candidate.executor,
           remote_census.observed(reply.census),
         )
+        |> result.try(fn(_nothing) {
+          within_confinement(registered.confinement, reply.census)
+        })
       {
         Error(contradiction) -> {
           // The scope exists and is idle. Closing it returns its slot to the
@@ -543,6 +552,35 @@ fn attach_to(
           ))
         }
       }
+  }
+}
+
+/// Refuses a plane whose policy is wider than the session's confinement.
+///
+/// The executor is told the limit while it builds the plane, and this reads the
+/// policy it then reported. An executor that kept a plane from an earlier build,
+/// or built this one without the limit, would otherwise run a stranger's worker
+/// with a network and nothing here would say so. It checks a report, so it
+/// catches a mistake and not an executor that lies.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // workspace.within_confinement(protocol.MachinePolicy, census) == Ok(Nil)
+/// ```
+@internal
+pub fn within_confinement(
+  confinement: protocol.Confinement,
+  census: remote_census.RemoteCensus,
+) -> Result(Nil, String) {
+  // Only a session that must have no network has anything to compare.
+  case confinement, census.census.base_policy.network {
+    protocol.MachinePolicy, _ -> Ok(Nil)
+    protocol.NoNetwork, policy.NetworkOff -> Ok(Nil)
+    protocol.NoNetwork, policy.NetworkLoopback
+    | protocol.NoNetwork, policy.NetworkProxy(..)
+    | protocol.NoNetwork, policy.NetworkFull
+    -> Error("this session must have no network, and the executor gave it one")
   }
 }
 

@@ -662,6 +662,9 @@ fn attach_and_apply(
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: None,
+      // Nothing the model asked for runs on this attach. The session that opens
+      // there next sends its own limits.
+      confinement: protocol.MachinePolicy,
       logger:,
     ))
 

@@ -4777,6 +4777,7 @@ fn assemble_in(
           // and the executor's session then behaves as it did before protocol
           // version 6.
           git_identity: owner_identity.lookup(owner_identity.default(), 5000),
+          confinement: confinement_of(settings.project, settings.tools),
           logger:,
         ),
         owner,
@@ -7782,6 +7783,33 @@ pub fn seat_project(
         tools: tools_within(settings.tools, base_policy),
       )
     }
+  }
+}
+
+/// What a session on another machine is told of its seat's limits. A project's
+/// seat closes the network in the `[tools]` table (`tools_within`), which the
+/// executor never sees, so the executor is told in its own vocabulary. An
+/// ordinary session runs under the executor's own policy, whatever this
+/// machine's table says of sessions here.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // serve.confinement_of(None, tools) == protocol.MachinePolicy
+/// ```
+@internal
+pub fn confinement_of(
+  seat: Option(project_standing.Seat),
+  tools: catalog.ToolsConfig,
+) -> protocol.Confinement {
+  // An owner who has turned the network off for tools here gets a closed worker
+  // there too, which is the narrower reading of a table that names no machine.
+  case seat, tools.network {
+    Some(_), catalog.ToolNetworkOff -> protocol.NoNetwork
+    Some(_), catalog.ToolNetworkFull
+    | Some(_), catalog.ToolNetworkProxy(..)
+    | None, _
+    -> protocol.MachinePolicy
   }
 }
 

@@ -671,6 +671,19 @@ orchestrator and executor at once starts one service for both. Each carrier
 serves a piece in a run of its own that dies with the requester, because the last
 piece of a large state is read and hashed whole.
 
+**The session's limits.** An executor builds a scope's policy from its own
+configuration, whose network is on by default, so a session that must have less
+has to say so. `OwnerMessage.AskConfinement` (protocol version 8,
+[protocol-change/148](../../protocol-change/148-session-confinement.md)) asks for it
+once per scope build. `NoNetwork` closes the network in the executor's `[tools]`
+table for that scope (`executor_plane.confined`), and `MachinePolicy` changes
+nothing, so the answer can only narrow. Silence fails the build, unlike the author
+below. After the attach the orchestrator reads the policy in the census and refuses
+a plane that has a network the session must not have (`workspace.within_confinement`),
+which catches a scope that kept an older plane. An untrusted executor that lies
+about its policy is not caught, and holds the tools anyway. Today only a project's
+seat sends `NoNetwork` (`serve.confinement_of`).
+
 **The commit author.** `OwnerMessage` gained `AskGitIdentity`, which the
 executor's host sends once per scope build after the version check, as it sends
 `AskMcpPlan`. The answer is an optional `GitIdentity`: two lines of printable

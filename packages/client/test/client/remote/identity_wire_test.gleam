@@ -92,6 +92,7 @@ fn port_with(
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: identity,
+      confinement: protocol.MachinePolicy,
     ))
     as "the port starts"
   owner_port.inbox(port)
@@ -218,4 +219,55 @@ fn answer_plan_only(inbox: process.Subject(protocol.OwnerMessage)) -> Nil {
     }
     _ -> answer_plan_only(inbox)
   }
+}
+
+// An owner that sends the plan and never the limits. The host must build no
+// plane for it, because the answer it is missing may be the narrow one.
+pub fn an_owner_that_never_sends_the_limits_gets_no_plane_test() {
+  let ready = process.new_subject()
+  let _owner =
+    process.spawn(fn() {
+      let inbox = process.new_subject()
+      process.send(ready, inbox)
+      refuse_limits(inbox)
+    })
+  let assert Ok(inbox) = process.receive(ready, 2000) as "the owner starts"
+  let assert Ok(link) = owner_link.start(inbox)
+  assert owner_link.confinement(link) == Error("the owner is away")
+
+  let built = process.new_subject()
+  let factory = fn(_spec: host.AttachSpec) {
+    process.send(built, Nil)
+    Error(host.NoPlaneBuilt("no plane was expected"))
+  }
+  let path = fixtures.scratch("limits-host") <> "/ledger.db"
+  let assert Ok(started) = host.start(fixtures.host_config(path, factory))
+    as "the host starts"
+  let reply = process.new_subject()
+  address.deliver(
+    started.data,
+    protocol.Attach(
+      version: protocol.version,
+      session: "s1",
+      workspace: "/work",
+      incarnation: 0,
+      token: <<1>>,
+      owner_port: inbox,
+      reply:,
+    ),
+  )
+  let assert Ok(answer) = process.receive(reply, 5000) as "the host answers"
+  assert answer == Error(protocol.NoPlane("the owner is away"))
+  assert process.receive(built, 0) == Error(Nil)
+}
+
+fn refuse_limits(inbox: process.Subject(protocol.OwnerMessage)) -> Nil {
+  case process.receive_forever(inbox) {
+    protocol.AskMcpPlan(reply:) ->
+      process.send(reply, protocol.empty_mcp_plan())
+    protocol.AskConfinement(reply:) ->
+      process.send(reply, Error("the owner is away"))
+    _other -> Nil
+  }
+  refuse_limits(inbox)
 }

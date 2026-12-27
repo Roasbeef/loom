@@ -182,6 +182,7 @@ fn start_over(label: String, census: RemoteCensus) -> Rig {
       executions: recording_executions(records),
       mcp: protocol.empty_mcp_plan(),
       git_identity: None,
+      confinement: protocol.MachinePolicy,
     ))
     as "the port starts"
   Rig(

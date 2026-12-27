@@ -142,6 +142,7 @@ pub fn orchestrate(
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: protocol.MachinePolicy,
     )),
   )
   use attachment <- result.try(
@@ -391,6 +392,7 @@ pub fn orchestrate_worktrees(peer: distribution.Peer) -> Result(Nil, String) {
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: protocol.MachinePolicy,
     )),
   )
   let attach = fn(session) {
@@ -533,6 +535,7 @@ pub fn orchestrate_workspace(peer: distribution.Peer) -> Result(Nil, String) {
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: protocol.MachinePolicy,
     )),
   )
   use attachment <- result.try(

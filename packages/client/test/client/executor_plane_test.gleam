@@ -9,6 +9,7 @@
 //// is `remote_nodes_test`.
 
 import broker/exec
+import broker/policy
 import client/catalog
 import client/codemode
 import client/evolution/record
@@ -28,6 +29,7 @@ import client/remote/owner_port
 import client/remote/protocol
 import client/remote/remote_census.{type RemoteCensus}
 import client/remote/surface
+import client/remote/workspace
 import client/state_transfer
 import client/workspaces
 import core/clock
@@ -118,6 +120,16 @@ fn rig_over(
   services: OwnerServices,
   scratch: String,
 ) -> Rig {
+  rig_confined(seed, services, scratch, protocol.MachinePolicy)
+}
+
+// A rig whose owner sends `confinement` when the executor asks its limits.
+fn rig_confined(
+  seed: Option(String),
+  services: OwnerServices,
+  scratch: String,
+  confinement: protocol.Confinement,
+) -> Rig {
   let checkout = scratch <> "/checkout"
   let state = scratch <> "/state"
   let assert Ok(Nil) = simplifile.create_directory_all(checkout)
@@ -157,6 +169,7 @@ fn rig_over(
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement:,
     ))
     as "the owner port starts"
   Rig(host_pid: started.pid, address: started.data, checkout:, state:, port:)
@@ -307,6 +320,46 @@ pub fn a_real_plane_writes_reads_and_runs_a_shell_through_the_host_test() {
   let assert Ok(output) = text_of(shell)
   assert string.contains(output, "hi")
   stop(rig)
+}
+
+// The machine's own `[tools]` table has the network on, as every machine's does
+// by default, so the second plane is narrower only because its owner said so.
+pub fn a_session_with_no_network_gets_none_from_a_machine_that_has_one_test() {
+  assert catalog.default_tools().network == catalog.ToolNetworkFull
+
+  // The machine's policy is what an unconfined session runs under.
+  let open = rig()
+  let theirs = attached(open, 0).attached.census
+  assert theirs.census.base_policy.network == policy.NetworkFull
+  assert workspace.within_confinement(protocol.MachinePolicy, theirs) == Ok(Nil)
+  assert result.is_error(workspace.within_confinement(
+    protocol.NoNetwork,
+    theirs,
+  ))
+  stop(open)
+
+  // The confined one differs in its network and in nothing else.
+  let closed =
+    rig_confined(
+      None,
+      fixtures.quiet_services(),
+      absolute(fixtures.scratch("executor-confined")),
+      protocol.NoNetwork,
+    )
+  let ours = attached(closed, 0)
+  assert ours.attached.census.census.base_policy.network == policy.NetworkOff
+  assert workspace.within_confinement(protocol.NoNetwork, ours.attached.census)
+    == Ok(Nil)
+
+  // Its tools still run.
+  let shell =
+    surface.run(
+      ours.surface,
+      call("bash", [#("command", json.String("echo hi"))], 0),
+    )
+  let assert Ok(output) = text_of(shell)
+  assert string.contains(output, "hi")
+  stop(closed)
 }
 
 pub fn close_reports_all_retired_and_reopen_builds_a_new_plane_test() {
