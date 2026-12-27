@@ -41,6 +41,7 @@ import client/internal/ffi_os
 import client/jev as transport
 import client/peer_mail
 import client/project_judge_session as scratch
+import client/project_place
 import client/project_records
 import client/project_template
 import client/serve
@@ -541,6 +542,7 @@ fn ports(note: String) -> project_host.Ports {
     jev: transport.client_with(None, 3000, fn(_, _, _) { Error(absent) }),
     router_pin: fn() { None },
     about: fn() { Ok(project_host.About("project", "", note)) },
+    place_of: fn(_) { project_place.Here },
     logger: log.discard(),
   )
 }
