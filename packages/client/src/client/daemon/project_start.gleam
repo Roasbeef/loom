@@ -1296,11 +1296,16 @@ pub fn reopen(env: Env) -> Nil {
       log.warn(env.logger, "project.reopen_failed", [
         field.text(key: "reason", value: catalogue_text(error)),
       ])
-    Ok(all) ->
+    Ok(all) -> {
+      // Every project's files are hidden before the first session of any opens,
+      // archived ones included: a state directory from before protocol-change/150
+      // has none of these directories, and a policy hides only what is there.
+      list.each(all, fn(each) { shared_directory(env, each.id) })
       all
       |> list.filter(fn(each) { each.state == catalogue.ProjectActive })
       |> list.sort(fn(a, b) { int.compare(a.created_ms, b.created_ms) })
       |> list.each(reopen_one(env, _))
+    }
   }
 }
 

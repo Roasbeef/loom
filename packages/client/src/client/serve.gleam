@@ -5125,7 +5125,10 @@ fn assemble_in(
     // there is no collision to refuse and no override to perform.
     |> contributions.deactivate(settings.deactivated_tools)
     |> project_shaped(settings.project, peers.tools(peer_wiring))
-    |> list.append(file_tools(settings.project_files, settings.project))
+    |> list.append(
+      file_tools(settings.project_files, settings.project)
+      |> contributions.deactivate(settings.deactivated_tools),
+    )
     |> contributions.registry
     |> result.map_error(contributions.collision_message),
   )
