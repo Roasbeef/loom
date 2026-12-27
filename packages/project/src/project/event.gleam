@@ -50,6 +50,15 @@ pub type Note {
   )
 }
 
+/// What the router wants of the owner when it writes to them unasked.
+pub type Intent {
+  /// To know something.
+  Tells
+
+  /// An answer.
+  Asks
+}
+
 /// A fact or a command.
 pub type Event {
   /// A source delivered a trigger. `bot` is the source's own identity, so
@@ -128,6 +137,28 @@ pub type Event {
   RouterClosed(
     /// The ticket.
     ticket: TicketId,
+  )
+
+  /// From here on the router is told when a ticket's work comes to rest
+  /// (`project/news`). The host records it once, so that a ledger from before it
+  /// replays without any news.
+  RouterHears
+
+  /// The host woke the router with tickets that came to rest.
+  RouterTold(
+    /// System time in milliseconds, which the limits on wakes are counted by.
+    at_ms: Int,
+    /// The tickets.
+    tickets: List(TicketId),
+  )
+
+  /// The router wrote to the owner without being asked. The text is the host's
+  /// record, written beside this event.
+  RouterSaid(
+    /// The message.
+    note: Note,
+    /// Whether it wants an answer.
+    intent: Intent,
   )
 
   /// From here on an owner's posts are offered in a batch of their own, ahead of
@@ -421,6 +452,13 @@ pub type Effect {
     triggers: List(TriggerId),
   )
 
+  /// Wake the router with tickets that came to rest. The host writes the text
+  /// from the tickets as they are when it sends it.
+  TellRouter(
+    /// The tickets, in the order they came to rest.
+    tickets: List(TicketId),
+  )
+
   /// Run the project's check at a commit.
   RequestCheck(
     /// The ticket.
@@ -488,6 +526,13 @@ pub type Refusal {
   /// The router has written to this worker as often as it may before the worker
   /// reports.
   TooManyNotes(ticket: TicketId)
+
+  /// No ticket the wake names has come to rest since the router was told, or a
+  /// wake may not go out now.
+  NothingToTell
+
+  /// The router has written to the owner as often as it may within the hour.
+  SaidEnough
 
   /// The trigger is not a post of the owner's, and only the owner is answered.
   NotTheOwnersPost(trigger: TriggerId)

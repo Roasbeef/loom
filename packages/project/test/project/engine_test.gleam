@@ -5,6 +5,7 @@ import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import project/action
 import project/engine
@@ -18,6 +19,7 @@ import project/model.{
   Asking, CommitId, Head, NoQuestion, ProtectedPathsTouched,
   ProtectedPathsUntouched, TicketId, TriggerId, Waiting,
 }
+import project/news
 import project/queue
 import project/readiness
 import project/stage
@@ -2091,4 +2093,150 @@ pub fn a_ticket_takes_another_title_test() {
   let named =
     run(working(), [event.RouterRenamed(ticket_of("c1"), model.title("better"))])
   assert model.title_text(ticket(named, ticket_of("c1")).title) == "better"
+}
+
+// --- what the router is told unasked ------------------------------------------------
+
+// `working`, in a ledger that keeps news, with the router's turn over.
+fn listening() -> state.State {
+  run(fresh(), [
+    event.RouterHears,
+    arrival(owner("c1")),
+    accept("c1"),
+    event.RouterTurnEnded,
+    event.AssignmentLive(ticket_of("c1"), 1),
+  ])
+}
+
+fn progress() -> event.Event {
+  event.Reported(ticket_of("c1"), 1, model.Progress, model.NoHead)
+}
+
+fn told(at: Int) -> event.Event {
+  event.RouterTold(at, [ticket_of("c1")])
+}
+
+// A worker that stops is news and one that goes on is not. The wake takes the
+// router's turn, and a post waits for it to end.
+pub fn a_worker_that_stops_wakes_the_router_test() {
+  let quiet = run(listening(), [progress()])
+  assert news.due(quiet, 0, []) == []
+
+  let stopped = run(quiet, [waiting_report(model.NoHead, Asking(4))])
+  assert news.due(stopped, 0, []) == [ticket_of("c1")]
+
+  let #(busy, effects) = step(stopped, told(0))
+  assert effects == [event.TellRouter([ticket_of("c1")])]
+  assert news.telling(busy) == [ticket_of("c1")]
+
+  let #(held, none) = step(busy, arrival(owner("c2")))
+  assert none == []
+  let #(ended, offered) = step(held, event.RouterTurnEnded)
+  assert offered == [OfferCandidates([TriggerId("c2")])]
+  assert news.telling(ended) == []
+}
+
+// A ledger from before the rule has no news, and beginning tells of nothing that
+// was there already.
+pub fn an_old_ledger_starts_with_no_news_test() {
+  let old = run(working(), [waiting_report(model.NoHead, Asking(4))])
+  assert old.news == None
+  assert engine.apply(old, told(0)) == Error(event.NothingToTell)
+
+  let begun = run(old, [event.RouterTurnEnded, event.RouterHears])
+  assert news.due(begun, 0, []) == []
+}
+
+// Work the host has still to read is not at rest, and one that went back to work
+// before the wake is no news any more.
+pub fn a_ticket_that_is_not_settled_waits_test() {
+  let idle = run(listening(), [waiting_report(model.NoHead, NoQuestion)])
+  assert news.due(idle, 0, [ticket_of("c1")]) == []
+  assert news.due(idle, 0, []) == [ticket_of("c1")]
+
+  let back = run(idle, [write("c1", "n1", None)])
+  assert news.due(back, 0, []) == []
+}
+
+// What the owner or the router did wakes nobody, and what the source did does.
+pub fn the_router_is_not_told_what_it_did_test() {
+  assert news.due(
+      run(listening(), [event.RouterClosed(ticket_of("c1"))]),
+      0,
+      [],
+    )
+    == []
+  assert news.due(run(listening(), [close("c1")]), 0, []) == []
+  assert news.due(
+      run(listening(), [event.Concluded(ticket_of("c1"), model.Merged)]),
+      0,
+      [],
+    )
+    == [ticket_of("c1")]
+}
+
+// Two wakes are a minute apart. A ticket is told of six times, and a person's
+// word starts its count again.
+pub fn wakes_are_bounded_test() {
+  let again = fn(current, at) {
+    run(current, [
+      progress(),
+      event.Reported(ticket_of("c1"), 1, model.Blocked, model.NoHead),
+      told(at),
+      event.RouterTurnEnded,
+    ])
+  }
+  let once = again(listening(), 0)
+  let soon =
+    run(once, [
+      progress(),
+      event.Reported(ticket_of("c1"), 1, model.Blocked, model.NoHead),
+    ])
+  assert news.due(soon, 59_999, []) == []
+  assert engine.apply(soon, told(59_999)) == Error(event.NothingToTell)
+  assert news.due(soon, 60_000, []) == [ticket_of("c1")]
+
+  let six =
+    list.fold([1, 2, 3, 4, 5], once, fn(acc, n) { again(acc, n * 60_000) })
+  assert ticket(six, ticket_of("c1")).told == news.max_per_ticket
+  let seventh =
+    run(six, [
+      progress(),
+      event.Reported(ticket_of("c1"), 1, model.Blocked, model.NoHead),
+    ])
+  assert news.due(seventh, 9_000_000, []) == []
+
+  let spoken =
+    run(seventh, [
+      arrival(owner("c2")),
+      attach("c2", ticket_of("c1")),
+      event.RouterTurnEnded,
+      event.Reported(ticket_of("c1"), 1, model.Failed, model.NoHead),
+    ])
+  assert news.due(spoken, 9_000_000, []) == [ticket_of("c1")]
+}
+
+// The router's question stands until the owner posts, and twelve messages is the
+// most in an hour.
+pub fn the_router_writes_to_the_owner_test() {
+  let says = fn(id, at, intent) {
+    event.RouterSaid(event.Note(TriggerId(id), at), intent)
+  }
+  let asked =
+    run(listening(), [says("s1", 1, event.Asks), says("s2", 2, event.Tells)])
+  assert news.open_question(asked) == Some(TriggerId("s1"))
+  assert news.open_question(run(asked, [arrival(owner("c1"))]))
+    == Some(TriggerId("s1"))
+  assert news.open_question(run(asked, [arrival(owner("c2"))])) == None
+
+  let full =
+    list.fold(
+      ["3", "4", "5", "6", "7", "8", "9", "10", "11", "12"],
+      asked,
+      fn(acc, id) { run(acc, [says(id, 3, event.Tells)]) },
+    )
+  assert engine.apply(full, says("13", 3_600_000, event.Tells))
+    == Error(event.SaidEnough)
+  assert engine.apply(full, says("13", 3_600_003, event.Tells))
+    |> result.is_ok
 }

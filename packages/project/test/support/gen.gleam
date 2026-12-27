@@ -283,6 +283,13 @@ pub fn event() -> Generator(Event) {
     ),
     qcheck.map(ticket_id(), event.RouterClosed),
     qcheck.return(event.OwnerPostsApart),
+    qcheck.return(event.RouterHears),
+    qcheck.map2(
+      qcheck.bounded_int(0, 9_000_000),
+      qcheck.list_from(ticket_id()),
+      event.RouterTold,
+    ),
+    qcheck.map2(note(), one_of([event.Tells, event.Asks]), event.RouterSaid),
     qcheck.map2(trigger_id(), principal(), event.Requeued),
     qcheck.map3(
       qcheck.map(text(), SourceId),

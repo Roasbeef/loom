@@ -43,6 +43,9 @@
 //// - `limbo`: a trigger waiting for the router is in the queue and one the
 ////   router holds is on its table, so no candidate, explicit or inferred,
 ////   falls out of both.
+//// - `news`: the router is woken only when it has nothing in front of it, for
+////   tickets at rest, within the limits on wakes, and it writes to the owner
+////   within the limit on messages.
 //// - `rest`: a ticket whose work waits for a person while its worker is idle
 ////   holds no slot, unless the host has yet to read the worker's head.
 //// - `ended`: a ticket that ended holds no slot, however it ended.
@@ -76,6 +79,7 @@ import project/host
 import project/model.{
   type CommitId, type TicketId, type TriggerId, CommitId, Head, TriggerId,
 }
+import project/news
 import project/queue
 import project/readiness
 import project/snapshot
@@ -267,6 +271,35 @@ fn route(
   event.Routed(model.Routing(trigger, kind, [], [], None, None), judgement)
 }
 
+// The rule that starts the news, until it is in force, and then a wake for what
+// waits. The time moves on from the last wake, sometimes by too little.
+fn wakes(current: State) -> Generator(Event) {
+  case current.news {
+    None -> qcheck.return(event.RouterHears)
+    Some(news) -> {
+      let last = list.first(news.told_ms) |> result.unwrap(0)
+      let tickets = case news.waiting {
+        [] -> qcheck.map(ticket_ids(current), fn(id) { [id] })
+        waiting -> qcheck.return(waiting)
+      }
+      qcheck.map2(gen.one_of([1000, 60_000, 70_000]), tickets, fn(later, ids) {
+        event.RouterTold(last + later, ids)
+      })
+    }
+  }
+}
+
+fn says(current: State) -> Generator(Event) {
+  let last =
+    option.map(current.news, fn(news) { news.said_ms })
+    |> option.unwrap([])
+    |> list.first
+    |> result.unwrap(0)
+  qcheck.map2(pool("s", 9), gen.one_of([event.Tells, event.Asks]), fn(id, asks) {
+    event.RouterSaid(event.Note(TriggerId(id), last + 1000), asks)
+  })
+}
+
 // Project-level controls, leaning towards getting a pair into `Auto` so that
 // inferred work is reached: a pair without a current verdict is first given
 // one, then switched on. Everything else stays possible.
@@ -376,7 +409,7 @@ fn ticket_events(current: State) -> Generator(Event) {
           event.PersonPublished(ticket, who, c)
         }),
       ),
-      #(3, qcheck.map(note(), event.RouterWrote(ticket, _, None))),
+      #(6, qcheck.map(note(), event.RouterWrote(ticket, _, None))),
       #(3, qcheck.map(by, event.PersonStopped(ticket, _))),
       #(2, qcheck.map(by, event.PersonClosed(ticket, _))),
       #(
@@ -520,6 +553,10 @@ fn command(current: State) -> Generator(Event) {
     [] -> 1
     [_, ..] -> 6
   }
+  let wakeful = case current.news {
+    Some(state.News(waiting: [_, ..], ..)) -> 6
+    Some(_) | None -> 1
+  }
   let weighted = [
     #(routable, routed(current)),
     #(turn, qcheck.return(event.RouterTurnEnded)),
@@ -531,6 +568,12 @@ fn command(current: State) -> Generator(Event) {
     ),
     #(10, project_controls(current)),
     #(1, qcheck.return(event.OwnerPostsApart)),
+    #(
+      wakeful,
+      qcheck.from_weighted_generators(#(4, wakes(current)), [
+        #(1, says(current)),
+      ]),
+    ),
     ..case ticketed {
       0 -> []
       weight -> [#(weight, ticket_events(current))]
@@ -743,6 +786,7 @@ fn check_step(
   use _ <- result.try(check_routing(sut, incoming, next))
   use _ <- result.try(check_answer(sut, incoming, next, effects))
   use _ <- result.try(check_direct(sut, incoming, next))
+  use _ <- result.try(check_news(sut, incoming))
   check_inferred_delivery(sut, incoming, next, effects)
 }
 
@@ -821,8 +865,99 @@ fn check_effects(
       event.PublishBranch(_, _, _) -> Ok(Nil)
       event.StopSession(_, _) -> Ok(Nil)
       event.ObserveHead(_, _) -> Ok(Nil)
+      event.TellRouter(tickets) ->
+        holds(
+          ok: tickets != []
+            && next.router == state.RouterBusy
+            && news.telling(next) == tickets,
+          tag: "news",
+          detail: "a wake went out that the router's turn is not about",
+        )
     }
   })
+}
+
+// A wake goes out only to a router with nothing in front of it, names only
+// tickets that came to rest, and keeps to the hour's limit and the gap. The
+// times are read from the log and not from what the engine kept of them.
+fn check_news(sut: Sut, incoming: Event) -> Result(Nil, statem.Violation) {
+  case incoming {
+    event.RouterTold(at, tickets) -> {
+      let earlier =
+        list.filter_map(sut.log, fn(past) {
+          case past {
+            event.RouterTold(then, _) if at - then < 3_600_000 -> Ok(at - then)
+            _ -> Error(Nil)
+          }
+        })
+      use _ <- result.try(holds(
+        ok: list.length(earlier) < 20
+          && list.all(earlier, fn(gap) { gap >= 60_000 }),
+        tag: "news",
+        detail: "the router was woken too often",
+      ))
+      let waiting =
+        option.map(sut.state.news, fn(news) { news.waiting })
+        |> option.unwrap([])
+      holds(
+        ok: sut.state.router == state.RouterIdle
+          && sut.state.ceiling == model.CeilingClear
+          && list.all(tickets, list.contains(waiting, _)),
+        tag: "news",
+        detail: "the router was woken for nothing, or in the middle of a turn",
+      )
+    }
+    event.RouterSaid(note, _) -> {
+      let earlier =
+        list.count(sut.log, fn(past) {
+          case past {
+            event.RouterSaid(other, _) -> note.at_ms - other.at_ms < 3_600_000
+            _ -> False
+          }
+        })
+      holds(
+        ok: earlier < 12,
+        tag: "news",
+        detail: "the router wrote to the owner too often",
+      )
+    }
+    _ -> Ok(Nil)
+  }
+}
+
+// What waits to be told is at rest and named once, and no ticket is told of more
+// often than it may be. An idle router is being told nothing.
+fn check_waiting(current: State) -> Result(Nil, statem.Violation) {
+  case current.news {
+    None -> Ok(Nil)
+    Some(kept) -> {
+      let resting =
+        list.all(kept.waiting, fn(id) {
+          case state.ticket(current, id) {
+            Ok(ticket) -> {
+              let now = state.stage_of(ticket)
+              now != stage.Working && now != stage.Queued
+            }
+            Error(_) -> False
+          }
+        })
+      use _ <- result.try(holds(
+        ok: resting && list.unique(kept.waiting) == kept.waiting,
+        tag: "news",
+        detail: "news of a ticket that is at work, or twice of one",
+      ))
+      use _ <- result.try(holds(
+        ok: kept.telling == [] || current.router == state.RouterBusy,
+        tag: "news",
+        detail: "an idle router is being told something",
+      ))
+      holds(
+        ok: list.all(dict.values(current.tickets), fn(t) { t.told <= 6 }),
+        tag: "news",
+        detail: "a ticket woke the router more often than it may",
+      )
+    }
+  }
 }
 
 // A person's answer is delivered under the id derived from the ticket and the
@@ -1172,7 +1307,7 @@ fn check_state(sut: Sut) -> Result(Nil, statem.Violation) {
   use _ <- result.try(check_slots(current))
   use _ <- result.try(check_tickets(sut))
   use _ <- result.try(check_triggers(current))
-  Ok(Nil)
+  check_waiting(current)
 }
 
 fn check_slots(current: State) -> Result(Nil, statem.Violation) {
@@ -1570,7 +1705,7 @@ pub fn the_engine_keeps_every_invariant_over_random_event_sequences_test() {
 // The generator must reach the states the invariants are about, or the check
 // above could pass without ever testing them.
 pub fn the_generator_reaches_the_states_the_invariants_guard_test() {
-  let runs = counted(2400)
+  let runs = counted(3000)
   let finals =
     list.flat_map(runs, fn(run) {
       let commands = statem.commands(spec(), config(), run)
@@ -1640,6 +1775,12 @@ pub fn the_generator_reaches_the_states_the_invariants_guard_test() {
     as "a ticket the router opened"
   assert any_state(fn(s) { tickets(s, fn(t) { t.unheard == 3 }) })
     as "a worker that has heard all the notes it may"
+  assert any_state(fn(s) { news.telling(s) != [] })
+    as "a router woken with news"
+  assert any_state(fn(s) { tickets(s, fn(t) { t.told > 0 }) })
+    as "a ticket the router was told of"
+  assert any_state(fn(s) { news.open_question(s) != None })
+    as "a question to the owner"
   assert any_effect(fn(e) {
     case e {
       event.RequestCheck(_, _) -> True

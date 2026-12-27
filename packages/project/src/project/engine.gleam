@@ -16,6 +16,7 @@
 //// The transition logic lives in sibling modules, each owning one part of the
 //// ticket's life: `project/intake` takes triggers in, `project/queue` holds
 //// candidates for the router, `project/route` applies its decisions,
+//// `project/news` keeps which tickets it is told of unasked,
 //// `project/schedule` hands out worker slots, and `project/work` runs a
 //// ticket from assignment to conclusion. This module dispatches to them and
 //// owns the project-level controls: modes, verdicts, the policy version and
@@ -30,6 +31,7 @@ import project/event.{type Event, type Refusal}
 import project/gate
 import project/intake
 import project/model.{type Mode, type TriggerId, Auto, CeilingClear, Observe}
+import project/news
 import project/queue
 import project/route
 import project/schedule
@@ -56,8 +58,15 @@ pub type ReplayFailure {
 /// assert engine.apply(current, event.RouterTurnEnded) == Ok(#(current, []))
 /// ```
 pub fn apply(current: State, incoming: Event) -> Step {
+  use #(next, effects) <- result.map(moved(current, incoming))
+  #(news.follow(current, next, incoming), effects)
+}
+
+/// Dispatches one event. `apply` adds what it made news.
+fn moved(current: State, incoming: Event) -> Step {
   case incoming {
-    event.TriggerArrived(trigger, bot) -> intake.arrive(current, trigger, bot)
+    event.TriggerArrived(trigger, bot) ->
+      news.answered(current, trigger) |> intake.arrive(trigger, bot)
     event.Routed(routing, judgement) ->
       route.route(current, routing)
       |> keep_judgement(current, routing.trigger, judgement, routing.agent)
@@ -72,11 +81,14 @@ pub fn apply(current: State, incoming: Event) -> Step {
       direct.write(current, ticket, note, post)
     event.RouterRenamed(ticket, title) -> direct.rename(current, ticket, title)
     event.RouterClosed(ticket) -> direct.close(current, ticket)
+    event.RouterHears -> Ok(#(news.begin(current), []))
+    event.RouterTold(at_ms, tickets) -> news.tell(current, at_ms, tickets)
+    event.RouterSaid(note, intent) -> news.say(current, note, intent)
     event.OwnerPostsApart ->
       Ok(#(state.State(..current, offering: state.OwnerPostsFirst), []))
     event.AgentChosen(trigger, agent) ->
       route.choose_agent(current, trigger, agent)
-    event.RouterTurnEnded -> Ok(queue.turn_ended(current))
+    event.RouterTurnEnded -> Ok(queue.turn_ended(news.heard(current)))
     event.Requeued(trigger, _) -> queue.requeue(current, trigger)
     event.ModeSet(source, rule, mode) -> set_mode(current, source, rule, mode)
     event.VerdictRecorded(source, rule, pin, outcome, covers) ->

@@ -277,6 +277,8 @@ pub type Ticket {
     heard: Heard,
     /// How many notes the router has written since the worker last reported.
     unheard: Int,
+    /// How many times the router was woken about it since a person spoke.
+    told: Int,
     /// The commit the host last read from the worker's branch.
     head: Option(CommitId),
     /// The latest commit a check was requested or skipped for.
@@ -310,6 +312,23 @@ pub type RouterPhase {
 
   /// A batch was offered and its turn has not ended.
   RouterBusy
+}
+
+/// What the router has been told and has said, see `project/news`.
+pub type News {
+  News(
+    /// Tickets that came to rest and that the router has not been told of, in
+    /// that order.
+    waiting: List(TicketId),
+    /// The tickets the router's turn is about. Empty for a turn over candidates.
+    telling: List(TicketId),
+    /// When the router was woken, within the last hour, newest first.
+    told_ms: List(Int),
+    /// When it wrote to the owner, within the last hour, newest first.
+    said_ms: List(Int),
+    /// The question it waits for the owner to answer.
+    asking: Option(TriggerId),
+  )
 }
 
 /// How a batch for the router is made up.
@@ -362,6 +381,8 @@ pub type State {
     router: RouterPhase,
     /// How the next batch is made up.
     offering: Offering,
+    /// What the router is told unasked, or `None` in a ledger from before it was.
+    news: Option(News),
     /// The mode of each source and rule pair; absent means `Off`.
     modes: Dict(#(SourceId, RuleId), Mode),
     /// The latest verdict of each pair.
@@ -412,6 +433,7 @@ pub fn start(config: Config) -> State {
     offers: dict.new(),
     router: RouterIdle,
     offering: OffersTogether,
+    news: option.None,
     modes: dict.new(),
     verdicts: dict.new(),
     prompt_revision: "",

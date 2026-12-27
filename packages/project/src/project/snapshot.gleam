@@ -129,6 +129,7 @@ pub fn encode(current: State) -> String {
     ),
     #("router", word(routers, current.router)),
     #("offering", word(offerings, current.offering)),
+    #("news", json.nullable(current.news, news_json)),
     #(
       "modes",
       json.array(sorted(dict.to_list(current.modes)), fn(entry) {
@@ -217,6 +218,13 @@ fn state_decoder(config: state.Config) -> Decoder(State) {
     state.OffersTogether,
     word_decoder(offerings, state.OffersTogether, "Offering"),
   )
+
+  // Neither does one from before the router was told of anything.
+  use news <- decode.optional_field(
+    "news",
+    None,
+    decode.optional(news_decoder()),
+  )
   use modes_list <- decode.field("modes", decode.list(mode_entry_decoder()))
   use verdicts_list <- decode.field(
     "verdicts",
@@ -260,6 +268,7 @@ fn state_decoder(config: state.Config) -> Decoder(State) {
     offers: dict.from_list(offers),
     router:,
     offering:,
+    news:,
     modes: dict.from_list(modes_list),
     verdicts: dict.from_list(verdicts_list),
     prompt_revision:,
@@ -267,6 +276,29 @@ fn state_decoder(config: state.Config) -> Decoder(State) {
     labels: dict.from_list(labels_list),
     ceiling:,
   ))
+}
+
+/// What the router was told and has said.
+fn news_json(news: state.News) -> Json {
+  let names = json.array(_, fn(id: TicketId) { json.string(id.value) })
+  json.object([
+    #("waiting", names(news.waiting)),
+    #("telling", names(news.telling)),
+    #("told_ms", json.array(news.told_ms, json.int)),
+    #("said_ms", json.array(news.said_ms, json.int)),
+    #("asking", json.nullable(news.asking, trigger_name)),
+  ])
+}
+
+/// Reads what `news_json` wrote. No field may be missing, because the limits on
+/// wakes are counted from them.
+fn news_decoder() -> Decoder(state.News) {
+  use waiting <- decode.field("waiting", decode.list(ticket_name()))
+  use telling <- decode.field("telling", decode.list(ticket_name()))
+  use told_ms <- decode.field("told_ms", decode.list(decode.int))
+  use said_ms <- decode.field("said_ms", decode.list(decode.int))
+  use asking <- decode.field("asking", decode.optional(trigger_name_decoder()))
+  decode.success(state.News(waiting:, telling:, told_ms:, said_ms:, asking:))
 }
 
 // --- triggers -----------------------------------------------------------------
@@ -653,6 +685,7 @@ fn ticket_json(ticket: Ticket) -> Json {
     #("failure", json.nullable(ticket.failure, json.string)),
     #("heard", word(heards, ticket.heard)),
     #("unheard", json.int(ticket.unheard)),
+    #("told", json.int(ticket.told)),
     #("head", json.nullable(ticket.head, commit_name)),
     #("last_checked", json.nullable(ticket.last_checked, commit_name)),
     #("rejected", json.nullable(ticket.rejected, rejected_json)),
@@ -697,6 +730,7 @@ fn ticket_decoder() -> Decoder(Ticket) {
     word_decoder(heards, model.Silent, "Heard"),
   )
   use unheard <- decode.optional_field("unheard", 0, decode.int)
+  use told <- decode.optional_field("told", 0, decode.int)
   use head <- decode.field("head", decode.optional(commit_decoder()))
   use last_checked <- decode.field(
     "last_checked",
@@ -733,6 +767,7 @@ fn ticket_decoder() -> Decoder(Ticket) {
     failure:,
     heard:,
     unheard:,
+    told:,
     head:,
     last_checked:,
     rejected:,
@@ -1161,8 +1196,21 @@ fn prune(
       !list.contains(dead_tickets, link.ticket)
     })
 
+  // A dropped ticket ended a month ago. If the router never heard of it, there is
+  // nothing left to read.
+  let alive = list.filter(_, fn(id) { !list.contains(dead_tickets, id) })
+  let news =
+    option.map(current.news, fn(news) {
+      state.News(
+        ..news,
+        waiting: alive(news.waiting),
+        telling: alive(news.telling),
+      )
+    })
+
   state.State(
     ..current,
+    news:,
     triggers: dict.filter(current.triggers, fn(id, _) {
       !list.contains(dead_triggers, id)
     }),

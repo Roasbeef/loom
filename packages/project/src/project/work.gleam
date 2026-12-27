@@ -111,6 +111,7 @@ pub fn open(
           failure: None,
           heard: Silent,
           unheard: 0,
+          told: 0,
           head: None,
           last_checked: None,
           rejected: None,
