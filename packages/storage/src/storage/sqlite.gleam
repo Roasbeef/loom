@@ -1126,6 +1126,60 @@ pub fn scan_entries_at(
   do_scan_entries(conn, query)
 }
 
+/// Reads the branch one strand of a session file is on, newest first, without
+/// acquiring or renewing a writer lease, after proving the file is the session
+/// the caller named.
+///
+/// It is `scan_entries_at` for a conversation: a file holds the entries of every
+/// strand and of branches nobody is on, and this follows parent links from the
+/// strand's own leaf. The leaf and the entries are read over one connection.
+/// `before` is an exclusive sequence cursor for the next page, and `limit` bounds
+/// the rows. A strand that has said nothing answers no entries. The host supplies
+/// the path; callers must never accept it from a model.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // sqlite.scan_strand_at(path: saved, session: id, strand: "main", before: None, limit: 50)
+/// ```
+pub fn scan_strand_at(
+  path path: String,
+  session session: ids.SessionId,
+  strand strand: String,
+  before before: Option(Int),
+  limit limit: Int,
+) -> Result(List(Entry), StorageError) {
+  use conn <- with_identified_source(path, session)
+  use #(found, _cache) <- result.try(do_get_register(
+    conn,
+    register.StrandLeaf,
+    strand,
+    register_cache.new(),
+  ))
+
+  // A strand the file does not have reads as one with nothing said.
+  let pointer = case found {
+    Some(cell) -> register.read_leaf(cell.value) |> result.map_error(CorruptRow)
+    None -> Ok(None)
+  }
+
+  use leaf <- result.try(pointer)
+
+  // A strand is registered before its first entry, so no leaf is no failure.
+  case leaf {
+    None -> Ok([])
+    Some(start) ->
+      do_scan_branch(
+        conn,
+        storage.BranchScan(
+          ..storage.branch_scan(from: start),
+          cursor: before,
+          limit: Some(limit),
+        ),
+      )
+  }
+}
+
 /// Lists a session file's register cells under one prefix without acquiring
 /// or renewing a writer lease, after proving the file is the session the
 /// caller named.

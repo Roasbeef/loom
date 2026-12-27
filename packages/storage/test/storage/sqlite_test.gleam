@@ -16,6 +16,7 @@ import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import simplifile
 import sqlight
@@ -1054,4 +1055,55 @@ pub fn register_batch_plan_uses_primary_key_test() {
   assert !string.contains(plan, "SCAN registers")
   assert sqlight.close(conn) == Ok(Nil)
   assert storage.close(store) == Ok(Nil)
+}
+
+/// A strand's branch is read from its own leaf while a writer holds the lease:
+/// an entry on another branch is not in it, a cursor reads on from it, a strand
+/// nobody started is empty, and another session's id is refused.
+pub fn scan_strand_at_reads_one_strands_branch_under_a_held_lease_test() {
+  let path = fresh_path("strand-at")
+  let assert Ok(store) =
+    sqlite.open(
+      sqlite.config(path:, owner: "strand-writer"),
+      clock.fixed(at: 10_000),
+    )
+  let #(session, generator) =
+    ids.mint_session(ids.generator(clock.fixed(at: 1), seed: 47))
+  let #(foreign, _) = ids.mint_session(generator)
+  let assert Ok(Nil) =
+    sqlite.record_identity(
+      store.handle,
+      session_id: ids.session_id_to_string(session),
+      parent_session_id: None,
+    )
+  let #(first, ctx) = fixtures.message_entry(fixtures.new_ctx(), None, "first")
+  let #(aside, ctx) = fixtures.message_entry(ctx, Some(first.id), "aside")
+  let #(second, _ctx) = fixtures.message_entry(ctx, Some(first.id), "second")
+  let assert Ok(_) =
+    storage.commit(
+      store,
+      Tx(
+        writes: [
+          InsertEntry(first),
+          InsertEntry(aside),
+          InsertEntry(second),
+          SetRegister(
+            register.StrandLeaf,
+            "main",
+            register.leaf_value(Some(second.id)),
+          ),
+        ],
+        expected: [],
+      ),
+    )
+  let read = fn(session, strand, before) {
+    sqlite.scan_strand_at(path:, session:, strand:, before:, limit: 10)
+    |> result.map(list.map(_, fn(entry) { entry.id }))
+  }
+
+  assert read(session, "main", None) == Ok([second.id, first.id])
+  assert read(session, "main", Some(3)) == Ok([first.id])
+  assert read(session, "helper", None) == Ok([])
+  let assert Error(storage.BackendFault(_)) = read(foreign, "main", None)
+  let assert Ok(Nil) = storage.close(store)
 }

@@ -1077,7 +1077,7 @@ conversation entries but begins with an empty usage ledger.
 ## Lease-free entry scan (protocol 087)
 
 `sqlite.scan_entries_at` is the lease-free, identity-checked entry scan; the
-caller's query carries the limit. `sqlite.list_registers_at` is the same read
+caller's query carries the limit. `sqlite.scan_strand_at` is the same read of one strand's branch from its own leaf. `sqlite.list_registers_at` is the same read
 for one register namespace and key prefix (the proposal queue's listing).
 
 JSON byte boundaries use `json_codec` (ADR-023): OTP on Erlang, the pure
