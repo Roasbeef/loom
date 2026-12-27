@@ -61,6 +61,7 @@ import client/internal/ffi_os
 import client/remote/protocol
 import client/worktree_git
 import client/worktrees.{type Closed, type Worktrees}
+import gleam/bit_array
 import gleam/bool
 import gleam/int
 import gleam/list
@@ -1495,6 +1496,218 @@ fn changed_paths(
       Error(worktree_git.printable(
         "git diff failed: " <> output.stderr,
         protocol.max_worktree_reason,
+      ))
+  }
+}
+
+/// What a ticket's commit changes, as a reader is shown it.
+pub type Change {
+  Change(
+    /// The changed files with the lines each adds and removes, in Git's order,
+    /// at most `max_change_files` of them. Empty when one file was asked for.
+    files: List(ChangedFile),
+    /// How many files the list left out.
+    more_files: Int,
+    /// The patch, at most `max_patch_bytes` of it. It is the worker's text.
+    patch: String,
+    /// Whether that is all of the patch.
+    extent: worktree_git.Extent,
+  )
+}
+
+/// One file of a change.
+pub type ChangedFile {
+  ChangedFile(
+    /// Its path in the repository.
+    path: String,
+    /// The lines the commit adds, or none for a binary file.
+    added: Option(Int),
+    /// The lines the commit removes, or none for a binary file.
+    removed: Option(Int),
+  )
+}
+
+/// The most files a `Change` lists.
+pub const max_change_files = 200
+
+/// The most bytes of patch a `Change` holds.
+pub const max_patch_bytes = 24_000
+
+/// Reads what a ticket's commit changes against the project's base: every file
+/// and the start of the patch, or the patch of one file. It reads the host
+/// repository, which holds only commits the host took in, and it never touches
+/// the worker's clone.
+///
+/// The path is matched as it is written and never as a pattern, and neither a
+/// diff driver nor a text converter runs.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_repo.change_of(trees, layout, commit, Some("src/app.gleam"))
+/// ```
+pub fn change_of(
+  trees: Worktrees,
+  layout: Layout,
+  commit: String,
+  path: Option(String),
+) -> Result(Change, String) {
+  use Nil <- result.try(commit_name(commit))
+
+  // One file is asked for by its name, and needs no list of the others.
+  let #(only, listed) = case path {
+    Some(name) -> #([name], Ok(""))
+    None -> #(
+      [],
+      diff_text(trees, layout, commit, ["--numstat", "-z"], [])
+        |> result.map(fn(output) { output.stdout }),
+    )
+  }
+
+  use counted <- result.try(listed)
+  use patch <- result.map(diff_text(
+    trees,
+    layout,
+    commit,
+    ["--patch", "--no-color"],
+    only,
+  ))
+
+  // Git's own cut and the one made here both mean there is more to the patch.
+  let files = changed_files(counted)
+  let shown = clip_bytes(patch.stdout, max_patch_bytes)
+  Change(
+    files: list.take(files, max_change_files),
+    more_files: int.max(0, list.length(files) - max_change_files),
+    patch: shown,
+    extent: case shown == patch.stdout {
+      True -> patch.extent
+      False -> worktree_git.Partial
+    },
+  )
+}
+
+/// Runs one form of `git diff` for a commit against the base.
+fn diff_text(
+  trees: Worktrees,
+  layout: Layout,
+  commit: String,
+  form: List(String),
+  only: List(String),
+) -> Result(worktree_git.Output, String) {
+  use output <- result.try(worktrees.git_output(
+    trees,
+    host_path(layout),
+    [],
+    list.flatten([
+      ["--literal-pathspecs", "diff"],
+      form,
+      ["--no-renames", "--no-ext-diff", "--no-textconv"],
+      [base_ref <> "..." <> commit, "--"],
+      only,
+    ]),
+    worktree_git.query_within_ms,
+  ))
+
+  // Any other exit is a refusal, such as a base the commit shares nothing with.
+  case output.code {
+    0 -> Ok(output)
+    _ ->
+      Error(worktree_git.printable(
+        "git diff failed: " <> output.stderr,
+        protocol.max_worktree_reason,
+      ))
+  }
+}
+
+/// Reads `git diff --numstat -z`: `added TAB removed TAB path NUL` for each
+/// file, with a dash for both counts of a binary one.
+fn changed_files(text: String) -> List(ChangedFile) {
+  string.split(text, "\u{0}")
+  |> list.filter_map(fn(row) {
+    case string.split(row, "\t") {
+      [added, removed, first, ..rest] ->
+        Ok(ChangedFile(
+          path: string.join([first, ..rest], "\t"),
+          added: option.from_result(int.parse(added)),
+          removed: option.from_result(int.parse(removed)),
+        ))
+      [] | [_] | [_, _] -> Error(Nil)
+    }
+  })
+}
+
+/// The start of a text that fits in `limit` bytes, cut between characters.
+fn clip_bytes(text: String, limit: Int) -> String {
+  use <- bool.guard(when: string.byte_size(text) <= limit, return: text)
+  let bytes = bit_array.from_string(text)
+
+  // A character is at most four bytes, so one of four cuts falls between two.
+  list.find_map([0, 1, 2, 3], fn(back) {
+    bit_array.slice(bytes, 0, limit - back)
+    |> result.try(bit_array.to_string)
+  })
+  |> result.unwrap("")
+}
+
+/// The most names `names_in` answers.
+pub const max_names = 500
+
+/// The names in one directory of the owner's repository at its current commit,
+/// a directory's with a slash after it, and how many were left out. An empty
+/// `directory` is the project's own. It lists what is committed, so a file the
+/// owner ignores or has not added is not in it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_repo.names_in(trees, layout, "src") -> Ok(#(["src/app/", "src/main.gleam"], 0))
+/// ```
+pub fn names_in(
+  trees: Worktrees,
+  layout: Layout,
+  directory: String,
+) -> Result(#(List(String), Int), String) {
+  // The slash asks for what is in the directory and not for its own row.
+  let place = case directory {
+    "" -> []
+    named -> [named <> "/"]
+  }
+
+  use output <- result.try(worktrees.git_output(
+    trees,
+    layout.owner,
+    [],
+    ["ls-tree", "-z", "HEAD", "--", ..place],
+    worktree_git.query_within_ms,
+  ))
+  use <- bool.lazy_guard(when: output.code != 0, return: fn() {
+    Error(worktree_git.printable(
+      "git ls-tree failed: " <> output.stderr,
+      protocol.max_worktree_reason,
+    ))
+  })
+
+  // Each row is `mode SP type SP id TAB path`.
+  let names =
+    string.split(output.stdout, "\u{0}")
+    |> list.filter_map(fn(row) {
+      use #(about, path) <- result.map(string.split_once(row, "\t"))
+
+      // A directory is a tree object, and the slash says it can be listed.
+      case string.contains(about, " tree ") {
+        True -> path <> "/"
+        False -> path
+      }
+    })
+
+  // Git answers nothing, and no error, for a directory the commit lacks.
+  case names {
+    [] if directory != "" -> Error("there is no directory " <> directory)
+    _ ->
+      Ok(#(
+        list.take(names, max_names),
+        int.max(0, list.length(names) - max_names),
       ))
   }
 }

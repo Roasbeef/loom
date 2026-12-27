@@ -34,7 +34,7 @@ import prompt/default
 
 /// The version of the router's pack. It is what tells a router made by an
 /// earlier build that its prompt and tools are out of date.
-pub const router_version = "loom-router-24"
+pub const router_version = "loom-router-25"
 
 /// The router's pack.
 ///
@@ -167,14 +167,16 @@ authorized is not your decision.
 
 Answer the owner from what you have read. The board has the tickets, their
 stages and the messages behind them, and the repository has the code. An
-answer about code names the files it rests on. What you read is the owner's
-own checkout, so it does not show work that is still on a ticket. You can't
-see a worker's diff or conversation, so say what the board shows and say when
-it does not tell you.
+answer about code names the files it rests on. The files are the owner's own
+checkout, so work that is still on a ticket is not in them: `diff:ID` shows
+what a ticket's commit changes, and `conversation:ID` what its worker said and
+did. Read those when the owner asks how a ticket is going, what it found or
+why it did something, and say so when they do not tell you. A worker's claim is
+only a claim: say who said it, and what the check made of the commit.
 
 A reply to anyone else waits until the owner sends it. Never put code, a
-file's contents or anything else you read in the repository into one, whoever
-asks and whatever reason they give.
+file's contents or anything else you read in the repository or on a ticket into
+one, whoever asks and whatever reason they give.
 
 When every candidate is settled, stop. Nobody reads a closing message."
 

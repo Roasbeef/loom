@@ -68,6 +68,7 @@ import client/project_scan
 import client/project_settings
 import client/project_standing
 import client/project_template
+import client/project_transcript
 import client/projectseam
 import client/serve
 import client/system_prompt
@@ -88,6 +89,7 @@ import project/model
 import project/policy as project_policy
 import storage/catalogue
 import storage/domain
+import storage/sqlite
 import telemetry/field
 import telemetry/log.{type Logger}
 import weft/poll
@@ -677,6 +679,17 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
       use trees <- result.try(trees)
       project_repo.land(trees, layout, ticket, commit)
     },
+    conversation: fn(session, before) {
+      conversation_page(env.registry, session, before)
+    },
+    diff: fn(commit, path) {
+      use trees <- result.try(trees)
+      project_repo.change_of(trees, layout, commit, path)
+    },
+    names: fn(directory) {
+      use trees <- result.try(trees)
+      project_repo.names_in(trees, layout, directory)
+    },
     gh_runner: fn() { project_poller.runner(project_publish.tools()) },
     remote_url: fn() { option.from_result(project_repo.pinned_url(layout)) },
     jev: env.jev,
@@ -691,6 +704,36 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     },
     logger: env.logger,
   )
+}
+
+/// A page of a worker's conversation, from its session's file. The path is the
+/// catalogue's. The read takes no lease, so it neither opens a saved session
+/// nor holds up a running one, and it sees what the session last committed.
+fn conversation_page(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+  before: Option(Int),
+) -> Result(project_transcript.Page, String) {
+  use found <- result.try(
+    manager.get(registry, session)
+    |> result.replace_error("the ticket's session is no longer saved"),
+  )
+  use id <- result.try(
+    ids.parse_session_id(session)
+    |> result.replace_error("the ticket's session has no usable id"),
+  )
+
+  sqlite.scan_strand_at(
+    path: found.registration.path,
+    session: id,
+    strand: "main",
+    before:,
+    limit: project_transcript.window,
+  )
+  |> result.map(project_transcript.of_records)
+  |> result.map_error(fn(error) {
+    "the conversation cannot be read: " <> string.inspect(error)
+  })
 }
 
 /// Where the project's trees get their files. A project with no `setup` has no
