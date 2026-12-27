@@ -26,11 +26,13 @@ import broker/exec
 import broker/policy as broker_policy
 import broker/token
 import client/advisor
+import client/catalog
 import client/escalate
 import client/owned_assembly_test
 import client/project_jail
 import client/project_standing
 import client/serve
+import client/workspace_policy
 import core/agency_limits
 import core/clock
 import core/ids
@@ -441,6 +443,49 @@ pub fn a_worker_session_is_built_on_its_jails_base_policy_test() {
   // A worker seated with no jail at all fails closed to the same base.
   let sealed = serve.seat_project(owner, seat_with(worker, None))
   assert sealed.base_policy == inferred_session.base_policy
+}
+
+// The base a session is seated with is not the policy its tools run under: the
+// workspace plane composes the owner's `[tools]` table over it, and that table
+// names a network of its own, on by default. These read the policy after that
+// composition, which is the one every jailed call is judged against.
+fn composed_network(seated: serve.Settings) -> broker_policy.NetworkPolicy {
+  workspace_policy.session_base(
+    workspace_policy.Basis(
+      base_policy: seated.base_policy,
+      workspace: seated.workspace,
+      tools: seated.tools,
+      go_caches: None,
+    ),
+    None,
+    Error("this test has no toolchain"),
+  ).network
+}
+
+pub fn a_sealed_seat_has_no_network_once_the_owners_tools_apply_test() {
+  let owner =
+    serve.Settings(
+      ..owned_assembly_test.settings(),
+      base_policy: owner_with(broker_policy.NetworkFull),
+      tools: catalog.default_tools(),
+    )
+  let worker = project_standing.Worker("p", "t-a", 1)
+  let weak = jail(inferred(model.ApprovalsNotGranted), owner.base_policy)
+  let strong = jail(explicit(), owner.base_policy)
+  let network = fn(standing, jail) {
+    composed_network(serve.seat_project(owner, seat_with(standing, jail)))
+  }
+
+  // The owner's own sessions, and a worker holding the owner's own word, keep
+  // the network the owner configured.
+  assert composed_network(owner) == broker_policy.NetworkFull
+  assert network(worker, Some(strong)) == broker_policy.NetworkFull
+
+  // A worker a stranger's message started has none, nor has one with no jail
+  // or the router, whatever the owner's table allows ordinary sessions.
+  assert network(worker, Some(weak)) == broker_policy.NetworkOff
+  assert network(worker, None) == broker_policy.NetworkOff
+  assert network(project_standing.Router("p"), None) == broker_policy.NetworkOff
 }
 
 // The owner's own sessions read the whole host. A router reads strangers'

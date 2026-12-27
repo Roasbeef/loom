@@ -122,7 +122,7 @@ for pkg in "${targets[@]}"; do
     # Keep that opt-in local to this package and preserve the global runner knob.
     #
     # The client suite no longer fits one run under test.sh's 1200 s bound.
-    # With no shard requested, the package runs as the same four shards
+    # With no shard requested, the package runs as the same five shards
     # hosted CI runs, one after another, each under its own bound; a caller
     # that names a shard (CI, a retry of one shard) gets exactly that shard.
     # Doing it here covers every caller of `check.sh client` at once: the
@@ -134,7 +134,7 @@ for pkg in "${targets[@]}"; do
       if [ -n "$requested" ]; then
         shards=("$requested")
       else
-        shards=(1/4 2/4 3/4 4/4)
+        shards=(1/5 2/5 3/5 4/5 5/5)
       fi
     fi
     # Every shard runs even after one fails. Stopping at the first red shard
