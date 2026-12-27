@@ -269,6 +269,14 @@ published, a file with no `[daemon]` table is given one, and no line the owner
 wrote is rewritten. `tailnet_name` reads `tailscale status --json`. Tests:
 `pair_cli_test`. Running `tailscale` itself is not tested.
 
+`client/pair_hands` is `loomd pair hands` and `loomd pair join`, which let one
+machine's sessions run their tools on another over the untrusted executor link.
+The dialling machine mints both leaves with `vm_link_pki` and appends
+`[executor_link]` and an `[executors.<name>]` row; the other appends
+`[executor_listener]` on its tailnet address and the workspaces its owner names.
+The line between them holds the listener's private key. Both only append, and
+refuse a table that is already there. Tests: `pair_hands_test`.
+
 ## Standing microVM guest (`loom vm`)
 
 `client.gleam` dispatches `loomd vm setup | up | ensure | down | status | logs |

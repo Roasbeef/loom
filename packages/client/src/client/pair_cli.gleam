@@ -40,7 +40,10 @@ pub const usage =
 
 Publishes this machine's running daemon on your tailnet with `tailscale serve`
 and prints the line to paste into Loom Desktop's Connect a Daemon. The line
-holds the owner credential."
+holds the owner credential.
+
+To let this machine's sessions use another machine's files and commands, see
+`loomd pair hands` and `loomd pair join`."
 
 // The loopback port a configuration file is given when it names none.
 const suggested_port = 4100

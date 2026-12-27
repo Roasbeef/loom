@@ -35,6 +35,7 @@ import client/evolution/cli as evolution_cli
 import client/extension/cli
 import client/mcp/cli as mcp_cli
 import client/pair_cli
+import client/pair_hands
 import client/seat_usage_cli
 import client/vm_cli
 import gleam/io
@@ -68,6 +69,8 @@ pub fn main() -> Nil {
       case arguments {
         ["__launch_preflight", ..rest] -> launch_preflight.main(rest)
         ["access", ..rest] -> admin.main(rest)
+        ["pair", "hands", ..] | ["pair", "join", ..] ->
+          pair_hands.main(list.drop(arguments, 1))
         ["pair", ..rest] -> pair_cli.main(rest)
         ["peer", ..rest] -> peer_cli.main(rest)
         ["codex", ..rest] -> codex_cli.main(rest)
