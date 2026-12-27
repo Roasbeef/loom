@@ -44,6 +44,7 @@ import gleam/list
 import gleam/option.{type Option}
 import session_view/connection_event
 import session_view/project_board
+import session_view/project_held
 import session_view/project_place
 import session_view/snapshot
 import tui/bootstrap
@@ -389,7 +390,7 @@ pub type ProjectChange {
   CloseTicket(project: String, ticket: String)
 
   /// A request for a new assignment on a stalled ticket. Its refusal, like
-  /// those of `RecheckTicket`, `PublishTicket` and `StopTicket`, is the
+  /// those of `RecheckTicket`, `PublishTicket`, `LandTicket`, `SettleReply` and `StopTicket`, is the
   /// daemon's own sentence and not a code.
   RetryTicket(project: String, ticket: String)
 
@@ -400,6 +401,12 @@ pub type ProjectChange {
   /// that is where it stands. The daemon refuses while the project keeps
   /// `publish` off, and says so.
   PublishTicket(project: String, ticket: String)
+
+  /// Send or drop a reply that waits for the owner.
+  SettleReply(project: String, key: String, ruling: project_held.Ruling)
+
+  /// Put the ticket's latest commit on a branch of the owner's repository.
+  LandTicket(project: String, ticket: String)
 
   /// The owner withdraws the ticket's mandate for good.
   StopTicket(project: String, ticket: String)

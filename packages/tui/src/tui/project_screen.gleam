@@ -74,6 +74,7 @@ import gleam/result
 import gleam/string
 import session_view/project_board as board
 import session_view/project_conversation.{type Conversation}
+import session_view/project_held
 import session_view/project_place
 import session_view/text_hygiene
 import tui/project_details
@@ -149,6 +150,13 @@ pub type Page {
 
   /// The project's texts and sessions, whose state is `State.details`.
   Details
+
+  /// The replies that wait for the owner, one at a time. Sending one posts it
+  /// under the owner's account, so the whole text is on the page with the key.
+  Replying(
+    /// How many the owner passed over, so the next one is shown.
+    skipped: Int,
+  )
 
   /// The conversation with the router, whose state is `State.talk`.
   Talking
@@ -231,6 +239,12 @@ pub type Action {
 
   /// Publish the ticket's latest commit, past its check if that did not pass.
   Publish(state: State, ticket: String)
+
+  /// Send or drop the waiting reply this key names.
+  Rule(state: State, key: String, ruling: project_held.Ruling)
+
+  /// Put the ticket's latest commit on a branch of the owner's repository.
+  Land(state: State, ticket: String)
 
   /// Withdraw the ticket's mandate for good.
   Stop(state: State, ticket: String)
@@ -318,7 +332,7 @@ pub fn observe(state: State, fresh: board.Board, now_ms: Int) -> State {
   // memory and moves no ledger sequence, so the revision does not change while
   // a run progresses, and the rules are taken from every read. A source's note
   // is held the same way, because a rate limit ends with no ledger sequence,
-  // and so is the comparison of the tickets' commits.
+  // and so are the comparison of the tickets' commits and the replies that wait.
   case state.board {
     Some(held) if held.revision == fresh.revision ->
       State(
@@ -330,6 +344,7 @@ pub fn observe(state: State, fresh: board.Board, now_ms: Int) -> State {
             rules: fresh.rules,
             notes: fresh.notes,
             overlaps: fresh.overlaps,
+            held: fresh.held,
           ),
         ),
       )
@@ -358,6 +373,7 @@ pub fn observed_ticket(state: State, detail: board.Detail) -> State {
     | Listing
     | Labelling(..)
     | Confirming(..)
+    | Replying(..)
     | Details
     | Talking -> state
   }
@@ -380,6 +396,7 @@ pub fn observed_labels(state: State, found: board.Labels) -> State {
     | Reading(..)
     | Listing
     | Confirming(..)
+    | Replying(..)
     | Details
     | Talking -> state
   }
@@ -403,7 +420,8 @@ pub fn labelled(state: State) -> State {
         notice: "Labelled.",
         poll: PollDue,
       )
-    Reading(..) | Listing | Confirming(..) | Details | Talking -> state
+    Reading(..) | Listing | Confirming(..) | Replying(..) | Details | Talking ->
+      state
   }
 }
 
@@ -431,7 +449,8 @@ pub fn settled(state: State, words: String) -> State {
 pub fn labelling_rule(state: State) -> Option(String) {
   case state.page {
     Labelling(rule:, ..) -> Some(rule)
-    Reading(..) | Listing | Confirming(..) | Details | Talking -> None
+    Reading(..) | Listing | Confirming(..) | Replying(..) | Details | Talking ->
+      None
   }
 }
 
@@ -452,7 +471,12 @@ pub fn answered(state: State) -> State {
         notice: "Answer queued for the worker.",
         poll: PollDue,
       )
-    Listing | Labelling(..) | Confirming(..) | Details | Talking -> state
+    Listing
+    | Labelling(..)
+    | Confirming(..)
+    | Replying(..)
+    | Details
+    | Talking -> state
   }
 }
 
@@ -495,7 +519,12 @@ pub fn published(state: State) -> State {
   // the publish has not yet changed.
   let past = case state.page {
     Reading(ticket:, ..) -> published_words(current(state, ticket))
-    Listing | Labelling(..) | Confirming(..) | Details | Talking -> "Published."
+    Listing
+    | Labelling(..)
+    | Confirming(..)
+    | Replying(..)
+    | Details
+    | Talking -> "Published."
   }
 
   State(..state, notice: past, poll: PollDue)
@@ -809,7 +838,12 @@ pub fn selected_ticket(state: State) -> Option(board.Ticket) {
 pub fn open_ticket(state: State) -> Option(String) {
   case state.page {
     Reading(ticket:, ..) -> Some(ticket)
-    Listing | Labelling(..) | Confirming(..) | Details | Talking -> None
+    Listing
+    | Labelling(..)
+    | Confirming(..)
+    | Replying(..)
+    | Details
+    | Talking -> None
   }
 }
 
@@ -828,6 +862,7 @@ pub fn update(key: keys.Key, state: State) -> Action {
       reading(key, state, ticket, focus, draft)
     Labelling(rule:, skipped:) -> labelling(key, state, rule, skipped)
     Confirming(rule:, ..) -> confirming(key, state, rule)
+    Replying(skipped:) -> replying(key, state, skipped)
     Details -> on_details(project_details.update(key, state.details), state)
     Talking -> on_talk(project_talk.update(key, state.talk), state)
   }
@@ -849,8 +884,11 @@ pub fn update_pasted(pasted: String, state: State) -> Action {
     Details ->
       on_details(project_details.update_pasted(pasted, state.details), state)
     Talking -> on_talk(project_talk.update_pasted(pasted, state.talk), state)
-    Reading(focus: Acting, ..) | Listing | Labelling(..) | Confirming(..) ->
-      Continue(state)
+    Reading(focus: Acting, ..)
+    | Listing
+    | Labelling(..)
+    | Confirming(..)
+    | Replying(..) -> Continue(state)
   }
 }
 
@@ -878,6 +916,7 @@ fn listing(key: keys.Key, state: State) -> Action {
       Continue(State(..state, scope: other_scope(state.scope), selected: 0))
     keys.Char("r") -> Continue(State(..state, poll: PollDue))
     keys.Char("l") -> open_labelling(state)
+    keys.Char("w") -> open_replies(state)
     keys.Char("i") -> open_page(state, Details)
     keys.Char("t") -> open_page(state, Talking)
     _ -> Continue(state)
@@ -1038,6 +1077,36 @@ fn confirming(key: keys.Key, state: State, rule: String) -> Action {
     keys.Escape ->
       Continue(State(..back, notice: "The live verdict was not started."))
     _ -> Continue(state)
+  }
+}
+
+/// The replies that wait for the owner, as the board last read them.
+fn waiting(state: State) -> List(project_held.Held) {
+  option.map(state.board, fn(held) { held.held }) |> option.unwrap([])
+}
+
+/// Opens the page of waiting replies, or says that there is none.
+fn open_replies(state: State) -> Action {
+  case waiting(state) {
+    [] -> Continue(State(..state, notice: "No reply is waiting for you."))
+    [_, ..] -> Continue(State(..state, page: Replying(skipped: 0), notice: ""))
+  }
+}
+
+/// Keys on the waiting replies: send the one shown, drop it, pass it over, or go
+/// back. With none on the page only leaving does anything.
+fn replying(key: keys.Key, state: State, skipped: Int) -> Action {
+  let shown = list.drop(waiting(state), skipped) |> list.first
+
+  // A ruling names the reply by its key, so a board that moved in between can
+  // not make it rule on another one.
+  case key, shown {
+    keys.Escape, _ -> to_board(state)
+    keys.Char("y"), Ok(found) -> Rule(state, found.key, project_held.Send)
+    keys.Char("d"), Ok(found) -> Rule(state, found.key, project_held.Discard)
+    keys.Char("s"), Ok(_) ->
+      Continue(State(..state, page: Replying(skipped: skipped + 1), notice: ""))
+    _, _ -> Continue(state)
   }
 }
 
@@ -1206,6 +1275,12 @@ fn acting(key: keys.Key, state: State, ticket: String) -> Action {
             State(..state, notice: "That ticket has no commit to publish."),
           )
       }
+    keys.Char("L"), Some(found) ->
+      case board.offers(found, board.CanLand) {
+        True -> Land(state, ticket)
+        False ->
+          Continue(State(..state, notice: "That ticket has no commit to land."))
+      }
     keys.Char("x"), Some(found) ->
       case board.offers(found, board.CanStop) {
         True -> Stop(state, ticket)
@@ -1339,8 +1414,12 @@ fn page_lines(
       project_talk.resized(state.talk, width, height)
       |> project_talk.rows(state.notice, now_ms)
       |> project_rows.lines
-    Listing | Reading(..) | Labelling(..) | Confirming(..) | Details ->
-      body_lines(state, width, now_ms) |> project_rows.window(height)
+    Listing
+    | Reading(..)
+    | Labelling(..)
+    | Confirming(..)
+    | Replying(..)
+    | Details -> body_lines(state, width, now_ms) |> project_rows.window(height)
   }
 }
 
@@ -1351,6 +1430,7 @@ fn title(state: State) -> String {
     Reading(..) -> " PROJECT · ticket · Esc back "
     Labelling(..) -> " PROJECT · label · Esc back "
     Confirming(..) -> " PROJECT · live verdict · Esc cancel "
+    Replying(..) -> " PROJECT · replies · Esc back "
     Details -> " " <> project_name(state) <> " · details "
     Talking -> " " <> project_name(state) <> " · conversation · Esc back "
   }
@@ -1374,6 +1454,7 @@ fn body_lines(state: State, width: Int, now_ms: Int) -> List(Row) {
     Labelling(rule:, skipped:) -> labelling_lines(state, rule, skipped, width)
     Confirming(rule:, labelled:) ->
       confirming_lines(state, rule, labelled, width)
+    Replying(skipped:) -> replying_lines(state, skipped, width)
     Details ->
       list.append(
         notice_lines(state, width),
@@ -1383,6 +1464,53 @@ fn body_lines(state: State, width: Int, now_ms: Int) -> List(Row) {
     // `page_lines` draws the conversation, which has to know the height.
     Talking -> []
   }
+}
+
+/// The page of waiting replies: how many there are and the whole text of one.
+/// A stranger's message may have shaped it, so it is wrapped as plain text and
+/// never cut.
+fn replying_lines(state: State, skipped: Int, width: Int) -> List(Row) {
+  let all = waiting(state)
+
+  // Passing over the last reply leaves the page with nothing to rule on.
+  let body = case list.first(list.drop(all, skipped)) {
+    Error(Nil) -> [
+      project_rows.plain("No other reply is waiting.", theme.overlay_quiet()),
+    ]
+    Ok(found) ->
+      list.flatten([
+        [
+          project_rows.plain(
+            text.truncate(
+              int.to_string(skipped + 1)
+                <> " of "
+                <> int.to_string(list.length(all))
+                <> " · "
+                <> project_held.heading(found),
+              width,
+              "…",
+            ),
+            theme.overlay_signal(),
+          ),
+          project_rows.plain("", theme.overlay_plain()),
+        ],
+        project_rows.wrapped(
+          text_hygiene.multiline(found.text),
+          theme.overlay_plain(),
+          width,
+        ),
+        [
+          project_rows.plain("", theme.overlay_plain()),
+          ..project_rows.wrapped(
+            "The router wrote this. Sending it posts it on GitHub as you.",
+            theme.overlay_quiet(),
+            width,
+          )
+        ],
+      ])
+  }
+
+  list.append(notice_lines(state, width), body)
 }
 
 /// The confirmation page for a live verdict. It states the labelled count and
@@ -1565,6 +1693,7 @@ fn list_lines(state: State, width: Int, now_ms: Int) -> List(Row) {
 
       list.flatten([
         notice,
+        reply_lines(held, width),
         rows,
         health,
         note_lines(held, width),
@@ -1574,6 +1703,21 @@ fn list_lines(state: State, width: Int, now_ms: Int) -> List(Row) {
         rule_lines(held, width),
       ])
     }
+  }
+}
+
+/// That replies wait for the owner, over the tickets, because somebody outside
+/// the project is waiting for each one.
+fn reply_lines(held: board.Board, width: Int) -> List(Row) {
+  case project_held.summary(held.held) {
+    Error(Nil) -> []
+    Ok(words) -> [
+      project_rows.plain(
+        text.truncate(words <> " · w reads them", width, "…"),
+        theme.overlay_signal(),
+      ),
+      project_rows.plain("", theme.overlay_plain()),
+    ]
   }
 }
 
@@ -1989,6 +2133,17 @@ fn worker_lines(ticket: board.Ticket, state: State, width: Int) -> List(Row) {
     None -> []
   }
 
+  // The branch line appears once the owner has landed the work.
+  let landed = case ticket.landed {
+    Some(found) -> [
+      project_rows.plain(
+        text.truncate(board.landed_words(found), width, "…"),
+        theme.overlay_quiet(),
+      ),
+    ]
+    None -> []
+  }
+
   // The host's reason for a failed attempt, in its words, when the worker
   // never reported.
   let failure = case ticket.failure {
@@ -2018,6 +2173,7 @@ fn worker_lines(ticket: board.Ticket, state: State, width: Int) -> List(Row) {
     ],
     failure,
     pull_request,
+    landed,
     assignments,
     [project_rows.plain("", theme.overlay_plain())],
   ])
@@ -2144,16 +2300,17 @@ fn help_line(state: State, width: Int) -> span.Line {
         NeedsYou -> "show all"
         Everything -> "needs you only"
       }
-      <> " · t talk · i project · r refresh · Esc back"
+      <> " · t talk · w replies · i project · r refresh · Esc back"
     Labelling(..) ->
       "y take it on · n not · s pass · 0/1/2 mode · r/L verdict · Esc back"
     Confirming(..) -> "Enter start the live run · Esc cancel"
+    Replying(..) -> "y send it · d drop it · s pass · Esc back"
     Details -> project_details.help(state.details)
     Talking -> project_talk.help()
     Reading(focus: Answering, ..) ->
       "type an answer · Enter send · Tab actions · Esc clear or back"
     Reading(focus: Acting, ..) ->
-      "o worker · c close · t retry · k check again · P publish · x stop · Tab answer · Esc back"
+      "o worker · c close · t retry · k check again · P publish · L land · x stop · Tab answer · Esc back"
   }
 
   span.line_new([

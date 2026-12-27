@@ -386,6 +386,10 @@ pub type TicketVerb {
   /// the project's `publish` setting still decides whether anything leaves.
   Publish
 
+  /// Put the ticket's latest commit on a branch of the owner's own repository.
+  /// Nothing leaves the machine and the checked-out branch does not move.
+  Land
+
   /// Ask for a new worker.
   Retry
 
@@ -2070,7 +2074,7 @@ fn project_usage() -> String {
   <> "| send|discard <key> | settings "
   <> "| set <key> <value>... [--publish-to <url>] | unset <key> "
   <> "| post <text> | board [--watch] "
-  <> "| publish|retry|recheck|close|stop <ticket> | answer <ticket> <text> "
+  <> "| publish|land|retry|recheck|close|stop <ticket> | answer <ticket> <text> "
   <> "| mode <rule> off|observe|auto | verdict <rule> [--live] "
   <> "[--state-dir <path>] [--config <loom.toml>] [--server <path>]\n"
   <> "  init makes a project for the repository in the working directory, with\n"
@@ -2101,10 +2105,12 @@ fn project_usage() -> String {
   <> "  a current passing verdict. verdict measures a rule's labelled triggers: a\n"
   <> "  replay is free, and --live spends about three model calls per labelled\n"
   <> "  trigger, starts the run and returns; watch it with board --watch.\n"
-  <> "  publish, retry, recheck, close, stop and answer act on one ticket, by the\n"
+  <> "  publish, land, retry, recheck, close, stop and answer act on one ticket, by the\n"
   <> "  id board prints. publish sends the ticket's latest commit past a failed\n"
   <> "  check, and says so; it is refused while the project's publish setting is\n"
-  <> "  off. retry asks for a new worker, recheck runs the check again on the\n"
+  <> "  off. land puts that commit on the branch project/<ticket> of your own\n"
+  <> "  repository, with no push and no change to what you have checked out.\n"
+  <> "  retry asks for a new worker, recheck runs the check again on the\n"
   <> "  commit it judged, close accepts the work, stop withdraws the ticket, and\n"
   <> "  answer replies to the worker's open question."
 }
@@ -2134,6 +2140,8 @@ fn parse_project(arguments: List(String)) -> Launch {
     ["post", text, ..flags] -> project_launch(flags, ProjectPost(text))
     ["publish", ticket, ..flags] ->
       project_launch(flags, ProjectTicket(ticket, Publish))
+    ["land", ticket, ..flags] ->
+      project_launch(flags, ProjectTicket(ticket, Land))
     ["retry", ticket, ..flags] ->
       project_launch(flags, ProjectTicket(ticket, Retry))
     ["recheck", ticket, ..flags] ->
@@ -2586,6 +2594,11 @@ fn project_ticket_outcome(
       ))
       publish_text(ticket, published, detail)
     }
+    Land -> {
+      use detail <- result.try(read())
+      use landed <- result.map(project_request(host, "projects.land", named))
+      land_text(ticket, landed, detail)
+    }
     Retry -> {
       use _ <- result.map(project_request(host, "projects.retry", named))
       retry_text(ticket)
@@ -2671,31 +2684,71 @@ pub fn publish_text(
   detail: Result(project_board.Detail, String),
 ) -> String {
   let commit = string.slice(project_text(reply, "commit"), 0, 12)
-  let published =
-    "published " <> commit <> " of " <> text_hygiene.single_line(ticket)
 
   // The check as it stood when the person asked, before the publish changed it.
+  past_check(
+    "published " <> commit <> " of " <> text_hygiene.single_line(ticket),
+    detail,
+  )
+}
+
+/// What a landing printed: the branch and the commit, what the check had made
+/// of it, and how to look at the work.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // tui.land_text("t-a", reply, detail)
+/// // -> "put 0123456789ab of t-a on your branch project/t-a, whose check passed\nsee it with: git log -p HEAD..project/t-a"
+/// ```
+@internal
+pub fn land_text(
+  ticket: String,
+  reply: json.JsonValue,
+  detail: Result(project_board.Detail, String),
+) -> String {
+  let commit = string.slice(project_text(reply, "commit"), 0, 12)
+  let branch = text_hygiene.single_line(project_text(reply, "branch"))
+  past_check(
+    "put "
+      <> commit
+      <> " of "
+      <> text_hygiene.single_line(ticket)
+      <> " on your branch "
+      <> branch,
+    detail,
+  )
+  <> "\nsee it with: git log -p HEAD.."
+  <> branch
+}
+
+/// A sentence about a commit that went somewhere, with what the check had made
+/// of it, so that work past a failed check never moves in silence.
+fn past_check(
+  done: String,
+  detail: Result(project_board.Detail, String),
+) -> String {
   case detail {
     Ok(project_board.Detail(
       ticket: project_board.Ticket(check: Some(check), ..),
       ..,
     )) ->
       case check.outcome {
-        project_board.CheckPassed -> published <> ", whose check passed"
+        project_board.CheckPassed -> done <> ", whose check passed"
         project_board.CheckFailed ->
-          published
+          done
           <> " past a failed check. "
           <> project_board.check_words_untimed(check)
         project_board.CheckOverridden
         | project_board.CheckUnfinished
         | project_board.CheckWaiting
         | project_board.CheckUnknown(_) ->
-          published
+          done
           <> " without a passing check. "
           <> project_board.check_words_untimed(check)
       }
     Ok(project_board.Detail(ticket: project_board.Ticket(check: None, ..), ..))
-    | Error(_) -> published <> " without a passing check"
+    | Error(_) -> done <> " without a passing check"
   }
 }
 

@@ -20,6 +20,7 @@ import gleam/string
 import session_view/model as session_model
 import session_view/msg
 import session_view/project_board as board
+import session_view/project_held
 import tui
 import tui/connection
 import tui/daemon/selection as daemon_selection
@@ -1515,4 +1516,74 @@ pub fn a_refused_publish_shows_the_daemons_words_test() {
       ),
     )
   assert string.contains(painted(refused), "publishing is off for this project")
+}
+
+// --- replies that wait -------------------------------------------------------
+
+fn waiting_board(texts: List(String)) -> json.JsonValue {
+  let rows =
+    list.map(texts, fn(text) {
+      json.Object([
+        #("key", json.String("key-" <> text)),
+        #("to", json.String("#12")),
+        #("purpose", json.String("clarify")),
+        #("text", json.String(text)),
+      ])
+    })
+  json.Object([
+    #("project", json.String("p1")),
+    #("revision", json.Int(9)),
+    #("total", json.Int(0)),
+    #("tickets", json.Array([])),
+    #("held", json.Array(rows)),
+  ])
+}
+
+// The board says that replies wait, the page shows one whole, and the key rules
+// on the reply that is on the page and no other.
+pub fn w_shows_a_waiting_reply_whole_and_y_and_d_rule_on_it_test() {
+  let board = showing(waiting_board(["first?", "second?"]))
+  let assert Some(daemon) = board.view.daemon_host as "a daemon is joined"
+  assert string.contains(painted(board), "2 replies wait for you to send them")
+
+  let reading = press(board, "w")
+  assert string.contains(painted(reading), "1 of 2 · Asks a question on #12")
+  assert string.contains(painted(reading), "first?")
+  assert string.contains(painted(reading), "as you")
+
+  let #(_, sent) = stepping.step(backend.KeyPress("y"), reading)
+  assert control_jobs(sent)
+    == [
+      job.Control(
+        daemon.control,
+        job.ChangeProject(job.SettleReply("p1", "key-first?", project_held.Send)),
+      ),
+    ]
+  let passed = press(reading, "s")
+  assert string.contains(painted(passed), "second?")
+  let #(_, dropped) = stepping.step(backend.KeyPress("d"), passed)
+  assert control_jobs(dropped)
+    == [
+      job.Control(
+        daemon.control,
+        job.ChangeProject(job.SettleReply(
+          "p1",
+          "key-second?",
+          project_held.Discard,
+        )),
+      ),
+    ]
+}
+
+// A ruling writes no ledger line, so the next read has the same revision and
+// must still take the reply off the page.
+pub fn a_ruled_reply_leaves_the_page_at_the_same_revision_test() {
+  let state = screen(showing(waiting_board(["first?"])))
+  let assert Ok(fresh) = board.decode_board(waiting_board([]))
+    as "the board decodes"
+  assert project_screen.observe(state, fresh, 0).board == Some(fresh)
+  assert string.contains(
+    painted(press(showing(waiting_board([])), "w")),
+    "No reply is waiting for you.",
+  )
 }

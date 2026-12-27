@@ -24,6 +24,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import session_view/project_board
+import session_view/project_held
 import web_view/creations
 
 /// The result of reading every project's board.
@@ -243,6 +244,15 @@ pub type Governance {
     trigger: String,
     /// The judgement word.
     judgement: String,
+  )
+
+  /// Rule on a reply the router wrote to somebody outside the project: post it
+  /// under the owner's account, or drop it.
+  SettleReply(
+    /// The key the board gave it.
+    key: String,
+    /// The owner's word.
+    ruling: project_held.Ruling,
   )
 
   /// Run a live verdict for a rule. It spends model calls, about three for each

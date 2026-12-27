@@ -528,6 +528,7 @@ fn ports(note: String) -> project_host.Ports {
       ))
     },
     publish: fn(_) { project_host.Unavailable(absent) },
+    land: fn(_, _) { Error(absent) },
     gh_runner: fn() { None },
     remote_url: fn() { None },
     jev: transport.client_with(None, 3000, fn(_, _, _) { Error(absent) }),

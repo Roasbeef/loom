@@ -44,6 +44,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import session_view/project_board as board
+import session_view/project_held
 import session_view/project_settings_view.{type Settings, FromProject}
 import web_view/projects
 
@@ -420,7 +421,8 @@ fn rule_of(request: projects.Governance) -> Option(String) {
     projects.SetMode(rule:, mode: _)
     | projects.ReadLabels(rule:)
     | projects.Verdict(rule:) -> Some(rule)
-    projects.Label(trigger: _, judgement: _) -> None
+    projects.Label(trigger: _, judgement: _)
+    | projects.SettleReply(key: _, ruling: _) -> None
   }
 }
 
@@ -479,6 +481,8 @@ pub fn governed(
             labels: option.map(settled.labels, labelled_one(_, trigger)),
             notice: Some(Told("Labelled.")),
           )
+        projects.SettleReply(key: _, ruling:) ->
+          Page(..settled, notice: Some(Told(project_held.ruled_words(ruling))))
         projects.Verdict(rule:) ->
           Page(
             ..settled,
@@ -529,6 +533,10 @@ pub type Source {
     switch: Switch,
   )
 
+  /// Say what happens to a reply to somebody on the allow list. It goes out by
+  /// itself when switched on, and waits for the owner otherwise.
+  RepliesUnread(switch: Switch)
+
   /// Set whose comments may start or steer work, as typed: logins separated by
   /// spaces or commas. A blank box gives the key back to the default, the login
   /// the owner's `gh` is signed in as, which the poller skips as the agent's own,
@@ -556,6 +564,14 @@ pub fn source_changes(
   case change {
     SourceOn -> #([#("github", Some(["on"]))], None)
     SourceOff -> #([#("github", Some(["off"]))], None)
+    RepliesUnread(switch: Switched) -> #(
+      [#("github_replies", Some(["allowed"]))],
+      None,
+    )
+    RepliesUnread(switch: Unswitched) -> #(
+      [#("github_replies", Some(["held"]))],
+      None,
+    )
     PresetTurned(id:, switch:) -> {
       let held = value_of(settings, "presets")
 

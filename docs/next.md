@@ -13,9 +13,9 @@ A project's router is being given the powers of a Claude project's coordinator,
 one step at a time, in one session that also reads strangers' messages. Step one
 is protocol-change/142: it reads the code with `fs_read` and `grep`, starts
 read-only helpers, and its replies to a GitHub thread wait for the owner
-(`loom project replies`). The next steps, in order: finished work landed on a
-branch of the owner's repository with no GitHub, reading any ticket's
-conversation and diff, briefs and messages to workers and several tickets from
+(`loom project replies`). Step two is protocol-change/143: `projects.land` puts a
+ticket's work on a branch of the owner's repository with no GitHub. The next
+steps, in order: reading any ticket's conversation and diff, briefs and messages to workers and several tickets from
 one post, a turn when a worker reports and questions to the owner, and memory.
 None of the router's tools may name GitHub, so that another source can be added.
 

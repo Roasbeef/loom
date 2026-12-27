@@ -11740,6 +11740,7 @@ pub fn a_ticket_stop_and_retry_run_the_owner_check_before_the_actor_test() {
           process.send(reached, "recheck " <> project <> " " <> ticket)
           page_projects.Acted
         },
+        land: fn(_, _) { page_projects.Declined("unused") },
         publish: fn(project, ticket) {
           process.send(reached, "publish " <> project <> " " <> ticket)
           page_projects.Acted
@@ -11815,6 +11816,7 @@ pub fn a_project_is_proposed_and_made_only_for_the_owner_and_a_usable_folder_tes
         retry: fn(_, _) { page_projects.Declined("unused") },
         recheck: fn(_, _) { page_projects.Declined("unused") },
         publish: fn(_, _) { page_projects.Declined("unused") },
+        land: fn(_, _) { page_projects.Declined("unused") },
       )
 
     // The folder check as production runs it, judged against the checkout as

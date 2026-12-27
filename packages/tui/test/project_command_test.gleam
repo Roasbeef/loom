@@ -232,6 +232,8 @@ pub fn an_empty_board_says_so_test() {
 pub fn the_ticket_verbs_parse_with_their_ticket_test() {
   assert tui.launch_project(["publish", "t-a"])
     == Ok(tui.ProjectTicket("t-a", tui.Publish))
+  assert tui.launch_project(["land", "t-a"])
+    == Ok(tui.ProjectTicket("t-a", tui.Land))
   assert tui.launch_project(["retry", "t-a"])
     == Ok(tui.ProjectTicket("t-a", tui.Retry))
   assert tui.launch_project(["recheck", "t-a"])
@@ -247,7 +249,7 @@ pub fn the_ticket_verbs_parse_with_their_ticket_test() {
 pub fn a_ticket_verb_without_its_ticket_is_refused_with_the_usage_test() {
   let assert Error(bare) = tui.launch_project(["publish"])
   assert string.contains(bare, "usage: loom project")
-  assert string.contains(bare, "publish|retry|recheck|close|stop <ticket>")
+  assert string.contains(bare, "publish|land|retry|recheck|close|stop <ticket>")
   let assert Error(unanswered) = tui.launch_project(["answer", "t-a"])
   assert string.contains(unanswered, "usage: loom project")
 }
@@ -309,6 +311,20 @@ pub fn publishing_past_a_failed_check_says_so_test() {
     == "published 0123456789ab of t-a without a passing check"
 }
 
+// A landing names the branch, says what the check made of the commit as a
+// publish does, and gives the command that shows the work.
+pub fn landing_names_the_branch_and_the_check_test() {
+  let reply =
+    json.Object([
+      #("ticket", json.String("t-a")),
+      #("branch", json.String("project/t-a")),
+      #("commit", json.String("0123456789abcdef")),
+    ])
+  assert tui.land_text("t-a", reply, detail_with(json.Null))
+    == "put 0123456789ab of t-a on your branch project/t-a without a passing check"
+    <> "\nsee it with: git log -p HEAD..project/t-a"
+}
+
 pub fn the_board_line_carries_the_checks_account_test() {
   let board =
     json.Object([
@@ -346,6 +362,7 @@ pub fn the_daemons_ticket_replies_all_decode_test() {
       "projects.retry",
       "projects.recheck",
       "projects.publish",
+      "projects.land",
       "projects.settle_reply",
       "projects.answer",
     ],

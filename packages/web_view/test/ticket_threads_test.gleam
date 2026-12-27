@@ -43,6 +43,7 @@ type Asked {
   Retried(project: String, ticket: String)
   Rechecked(project: String, ticket: String)
   Published(project: String, ticket: String)
+  LandAsked(project: String, ticket: String)
 }
 
 // What the daemon says to each act.
@@ -214,6 +215,10 @@ fn projects_for(asked: Subject(Asked), says: Says) -> home.Projects {
     },
     recheck: fn(project, id, deliver) {
       process.send(asked, Rechecked(project, id))
+      deliver(says.act)
+    },
+    land: fn(project, id, deliver) {
+      process.send(asked, LandAsked(project, id))
       deliver(says.act)
     },
     publish: fn(project, id, deliver) {

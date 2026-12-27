@@ -11909,6 +11909,13 @@ ordinary top-level worker session per ticket assignment
   pinned prompt is read and reseats a router whose pinned pack is not
   `project_packs.router_version`, so **a change to the router's pack must change that
   version**. A prompt an operator fixed has no version and is left alone.
+- `project_repo.land` puts a ticket's commit on `project/<ticket>` of the owner's own
+  repository (protocol-change/143). **It is the only code that writes that
+  repository**: unforced, unhooked, and refused by Git for a checked-out branch. The
+  actor runs it in a weft task that carries the caller's reply subject
+  (`LandTicket`, then `LandSettled`), so the caller waits past the actor's usual ten
+  seconds. A `Landed` record is all that is kept, and the action word `land` is the
+  host's, not `project/action`'s. Tests: `project_repo_test`, `project_land_host_test`.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with
   the router's pack and resolved model (`serve.routed_identity`) and the one tool
@@ -12021,7 +12028,8 @@ ordinary top-level worker session per ticket assignment
   The test pair is `project_template_test` (real sandbox, a loopback server for the network,
   `git-cow` when installed) and `project_template_host_test` (fake build port).
 - Settings held per project (protocol-change/106, "settings held per project"): `[project]` is the
-  daemon's default and `check`, `setup`, `publish`, `max_workers` and `protected_paths` are also
+  daemon's default and `check`, `setup`, `publish`, `max_workers` and `protected_paths` (and, with no key
+  in the file, `github_replies`) are also
   held in each project's ledger. `client/project_overrides` is pure: `Key`, `Override` (only
   `parse` builds one, through `project_settings.command_text`, `path_patterns`, `publish_word` and
   `worker_count`, the functions the file is checked with), `Overrides`, `Values`, `effective` and
@@ -12058,7 +12066,8 @@ ordinary top-level worker session per ticket assignment
   default), a person's later mode survives restarts, and `projects.set_mode` refuses
   `auto` in words. A reply to a GitHub thread is a `github_reply` effect row held at
   `project_records.never_ms` until the owner rules on it (`project_host.settle_reply`,
-  protocol-change/142; the row's time is the whole state), then posted by
+  protocol-change/142; the row's time is the whole state; a project whose `github_replies` is
+  `allowed` writes it due at once for a person on the allow list, `goes_unread`), then posted by
   `project_poller.post_reply` after a search for its marker comment, one at a time per thread, with `project_github.reply_body` neutering `@`,
   `<`, `>` and `#`. A body is stored whole and delivered cut at
   `project_github.inline_chars` with a pointer (`delivered_text`). The board gains

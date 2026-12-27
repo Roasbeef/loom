@@ -44,7 +44,9 @@ import lustre/element/html
 import lustre/element/keyed
 import lustre/event
 import session_view/project_board as board
+import session_view/project_held
 import session_view/project_settings_view as settings
+import session_view/text_hygiene
 import web_view/project_page.{type Form, type Page, type Publishing, type Source}
 import web_view/projects.{type Loaded}
 import web_view/view/inbox_parts as parts
@@ -219,6 +221,7 @@ fn list_pane(offer: Offer(message)) -> Element(message) {
         router_line(offer),
       ],
       composer(offer),
+      replies(offer),
       overlaps(offer),
       tickets(offer),
     ]),
@@ -492,6 +495,65 @@ fn noted(note: project_page.Note) -> Element(message) {
         html.text(words),
       ])
   }
+}
+
+/// The router's replies to people outside the project, each whole, with the two
+/// buttons that rule on it. They come first because somebody is waiting for
+/// each, and sending one posts it as the owner, which the section says.
+fn replies(offer: Offer(message)) -> List(Element(message)) {
+  let waiting =
+    option.map(offer.loaded.board, fn(held) { held.held })
+    |> option.unwrap([])
+
+  // A project with nothing waiting has no heading either.
+  case waiting {
+    [] -> []
+    [_, ..] -> [
+      parts.group(
+        parts.band(
+          "REPLIES TO SEND",
+          Some(list.length(waiting)),
+          "The router wrote these. Sending one posts it on GitHub as you.",
+          parts.Plain,
+        ),
+        list.map(waiting, reply_row(offer, _)),
+      ),
+    ]
+  }
+}
+
+/// One waiting reply. Its text was shaped by a stranger's message, so it is a
+/// text node, with its Markdown showing and never cut: the owner is about to sign it.
+fn reply_row(
+  offer: Offer(message),
+  waiting: project_held.Held,
+) -> Element(message) {
+  let button = fn(words, ruling) {
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("inbox-btn"),
+        attribute.disabled(offer.page.composing == project_page.Sending),
+        event.on_click(offer.govern(projects.SettleReply(waiting.key, ruling))),
+      ],
+      [html.text(words)],
+    )
+  }
+
+  html.div([attribute.class("project-block")], [
+    html.div([attribute.class("inbox-quote")], [
+      html.b([attribute.class("inbox-quote-source")], [
+        html.text(project_held.heading(waiting)),
+      ]),
+      html.pre([attribute.class("peek-text")], [
+        html.text(text_hygiene.multiline(waiting.text)),
+      ]),
+    ]),
+    html.div([attribute.class("inbox-acts")], [
+      button("Send", project_held.Send),
+      button("Discard", project_held.Discard),
+    ]),
+  ])
 }
 
 /// The open tickets that change the same files, above the tickets, because two
@@ -932,12 +994,41 @@ pub fn sources_section(offer: SourcesOffer(message)) -> List(Element(message)) {
           False -> []
           True -> [
             allow_form(offer, held.revision, allowed),
+            replies_switch(held, button),
             ..presets(offer, held, turned, out)
           ]
         },
       ])
     }
   }
+}
+
+/// Whether a reply to somebody on the allow list waits. The words for turning it
+/// on say who can read the reply, because the list says who may ask and not who
+/// is watching.
+fn replies_switch(
+  held: settings.Settings,
+  button: fn(String, Source) -> Element(message),
+) -> Element(message) {
+  // The page shows the state in force and only the button that changes it.
+  let #(words, action) = case project_page.value_of(held, "github_replies") {
+    ["allowed"] -> #(
+      "Replies to people on the list are posted without waiting for you. ",
+      button(
+        "Hold every reply",
+        project_page.RepliesUnread(project_page.Unswitched),
+      ),
+    )
+    _ -> #(
+      "Every reply waits for you to send it. If replies to people on the list go out by themselves, anyone who can see the thread can read them before you do. ",
+      button(
+        "Send replies to the list",
+        project_page.RepliesUnread(project_page.Switched),
+      ),
+    )
+  }
+
+  html.p([attribute.class("home-card-fact")], [html.text(words), action])
 }
 
 /// The allow list's form: one box, started as the list in force. An empty list

@@ -32,6 +32,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import session_view/project_board
+import session_view/project_held
 import session_view/project_place
 import tui/daemon
 import tui/daemon/protocol as control_protocol
@@ -307,6 +308,15 @@ pub fn change(
       #("project", json.String(project)),
       #("ticket", json.String(ticket)),
     ])
+    job.SettleReply(project:, key:, ruling:) -> #("projects.settle_reply", [
+      #("project", json.String(project)),
+      #("key", json.String(key)),
+      #("ruling", json.String(project_held.ruling_word(ruling))),
+    ])
+    job.LandTicket(project:, ticket:) -> #("projects.land", [
+      #("project", json.String(project)),
+      #("ticket", json.String(ticket)),
+    ])
     job.StopTicket(project:, ticket:) -> #("projects.stop", [
       #("project", json.String(project)),
       #("ticket", json.String(ticket)),
@@ -331,7 +341,7 @@ pub fn change(
 
 /// What a refusal of a ticket change carries. An answer, a close and a label
 /// keep the daemon's code, which the screen words itself. The commands the
-/// daemon answers in the project's own words (a retry, a re-run, a publish and a
+/// daemon answers in the project's own words (a retry, a re-run, a publish, a landing and a
 /// stop) carry the sentence, because the engine or the host knows why and the
 /// code only says that it refused.
 fn refusal(change: job.ProjectChange, code: String, message: String) -> String {
@@ -340,6 +350,8 @@ fn refusal(change: job.ProjectChange, code: String, message: String) -> String {
     job.RetryTicket(..)
     | job.RecheckTicket(..)
     | job.PublishTicket(..)
+    | job.LandTicket(..)
+    | job.SettleReply(..)
     | job.StopTicket(..) -> message
   }
 }

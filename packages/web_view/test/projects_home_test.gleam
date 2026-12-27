@@ -19,6 +19,7 @@ import gleam/string
 import lustre/effect
 import lustre/element.{type Element}
 import session_view/project_board as board
+import session_view/project_held
 import web_view/creations
 import web_view/ending
 import web_view/get_started
@@ -213,6 +214,7 @@ fn projects_with(
     retry: fn(_, _, deliver) { deliver(feed.Acted) },
     recheck: fn(_, _, deliver) { deliver(feed.Acted) },
     publish: fn(_, _, deliver) { deliver(feed.Acted) },
+    land: fn(_, _, deliver) { deliver(feed.Acted) },
   )
 }
 
@@ -856,6 +858,7 @@ pub fn a_refused_close_is_said_in_words_test() {
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
       recheck: fn(_, _, deliver) { deliver(feed.Acted) },
       publish: fn(_, _, deliver) { deliver(feed.Acted) },
+      land: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   let model =
     run(
@@ -923,6 +926,7 @@ pub fn a_failed_start_shows_the_reason_and_offers_what_is_listed_test() {
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
       recheck: fn(_, _, deliver) { deliver(feed.Acted) },
       publish: fn(_, _, deliver) { deliver(feed.Acted) },
+      land: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   let model =
     run(
@@ -973,6 +977,7 @@ pub fn an_ended_ticket_has_no_close_button_test() {
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
       recheck: fn(_, _, deliver) { deliver(feed.Acted) },
       publish: fn(_, _, deliver) { deliver(feed.Acted) },
+      land: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   let model =
     run(
@@ -1341,6 +1346,7 @@ fn serving_check(output: String) -> home.Model {
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
       recheck: fn(_, _, deliver) { deliver(feed.Acted) },
       publish: fn(_, _, deliver) { deliver(feed.Acted) },
+      land: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   run(
     opened(start_with(Some(projects))),
@@ -2660,4 +2666,57 @@ pub fn the_daemons_refusal_of_auto_is_shown_plainly_test() {
     drawn(refused),
     "ci has no passing live verdict, so it cannot run on its own",
   )
+}
+
+// A waiting reply is on the project's own pane, whole and as text, and each
+// button rules on it by its key.
+pub fn a_waiting_reply_is_shown_whole_and_ruled_on_by_its_key_test() {
+  let asked = process.new_subject()
+  let board =
+    json.Object([
+      #("project", json.String("p1")),
+      #("revision", json.Int(4)),
+      #("total", json.Int(0)),
+      #("tickets", json.Array([])),
+      #(
+        "held",
+        json.Array([
+          json.Object([
+            #("key", json.String("k1")),
+            #("to", json.String("#12")),
+            #("purpose", json.String("clarify")),
+            #("text", json.String("Which <img src=x> one?")),
+          ]),
+        ]),
+      ),
+    ])
+  let page =
+    sourcing(
+      board,
+      sourced_settings("pull_request"),
+      asked,
+      feed.Governed(json.Object([])),
+    )
+  assert string.contains(drawn(page), "REPLIES TO SEND")
+  assert string.contains(drawn(page), "Asks a question on #12")
+  assert string.contains(drawn(page), "Which &lt;img src=x&gt; one?")
+
+  let sent =
+    run(page, home.ProjectGoverning(feed.SettleReply("k1", project_held.Send)))
+  assert drain_governed(asked)
+    == [Governing("p1", feed.SettleReply("k1", project_held.Send))]
+  assert string.contains(drawn(sent), "The reply is on its way.")
+}
+
+// The settings say that every reply waits until the owner changes it.
+pub fn the_source_settings_offer_the_replies_switch_test() {
+  let page =
+    drawn(sourcing(
+      ruled_board(),
+      sourced_settings("pull_request"),
+      process.new_subject(),
+      feed.Governed(json.Object([])),
+    ))
+  assert string.contains(page, "Every reply waits for you to send it.")
+  assert string.contains(page, "Send replies to the list")
 }

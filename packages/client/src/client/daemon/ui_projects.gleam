@@ -38,11 +38,13 @@ import client/daemon/project_start
 import client/daemon/project_verdict
 import client/project_overrides
 import client/project_proposal
+import client/project_records
 import core/json.{type JsonValue}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import project/model as project_model
+import session_view/project_held
 import storage/catalogue
 import web_view/creations
 import web_view/projects
@@ -68,6 +70,9 @@ pub type Feed {
     /// opens a pull request. The commit it answers is dropped, since the page
     /// reads the ticket again for its pull request.
     publish: fn(String, String) -> projects.Acted,
+    /// A landing of a ticket's head on a branch of the owner's repository. The
+    /// page reads the branch from the ticket, so the answer drops it.
+    land: fn(String, String) -> projects.Acted,
     /// The proposal for a folder the socket has already judged: what the table
     /// in `project_proposal` reads from the folder's own files. Nothing runs.
     propose: fn(String) -> projects.Proposal,
@@ -120,6 +125,11 @@ pub fn feed(control: Option(project_start.Control)) -> Option(Feed) {
       },
       recheck: fn(project, ticket) {
         acted(held, project, ticket, project_host.recheck)
+      },
+      land: fn(project, ticket) {
+        acted(held, project, ticket, fn(handle, ticket, by) {
+          project_host.land(handle, ticket, by) |> result.replace(Nil)
+        })
       },
       publish: fn(project, ticket) {
         acted(held, project, ticket, fn(handle, ticket, by) {
@@ -584,6 +594,17 @@ fn governed(
                 "a label is accept or reject",
               )
           }
+        projects.SettleReply(key:, ruling:) ->
+          project_host.settle_reply(
+            handle,
+            key,
+            case ruling {
+              project_held.Send -> project_records.SendReply
+              project_held.Discard -> project_records.DiscardReply
+            },
+            "owner",
+          )
+          |> told(json.Object([#("key", json.String(key))]))
         projects.Verdict(rule:) ->
           case
             project_verdict.lane_of(Some("live"), None, control.jev, fn() {

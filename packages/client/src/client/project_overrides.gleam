@@ -5,11 +5,12 @@
 //// The table in `loom.toml` is the daemon's default for every project. A
 //// project that needs another `check` or `setup` holds its own, in its ledger,
 //// and the effective value of a key is the project's own, else the table's,
-//// else the built-in default. Eight keys can be held this way: `check`,
+//// else the built-in default. Nine keys can be held this way: `check`,
 //// `setup`, `publish`, `max_workers` and `protected_paths`, and three that
 //// switch the project's GitHub source on or off (`github`), name whose
 //// comments may start work (`github_allow`) and turn rule presets on
-//// (`presets`, see `client/project_presets`). `token_ceiling`, the overload
+//// (`presets`, see `client/project_presets`), and one that says whether a reply
+//// to somebody on that list waits for the owner (`github_replies`). `token_ceiling`, the overload
 //// limits, a source's `bots`, `account` and `interval_s`, and rules written in
 //// `loom.toml` stay daemon-wide, because nothing about one project changes
 //// what they bound.
@@ -42,7 +43,17 @@ pub type SourceSwitch {
   SourceOff
 }
 
-/// One of the eight keys a project can hold for itself.
+/// What happens to a reply the router writes to a GitHub thread.
+pub type ReplyMode {
+  /// Every one waits for the owner to read and send it.
+  HoldEvery
+
+  /// One that answers somebody on the allow list goes out by itself, while the
+  /// project publishes. Any other waits.
+  SendToAllowed
+}
+
+/// One of the nine keys a project can hold for itself.
 pub type Key {
   /// The command run against a worker's head.
   CheckKey
@@ -67,6 +78,9 @@ pub type Key {
 
   /// The rule presets that are on.
   PresetsKey
+
+  /// Whether a reply to somebody on the allow list waits for the owner.
+  RepliesKey
 }
 
 /// Every key, in the order a client lists them.
@@ -79,6 +93,7 @@ pub const keys = [
   GithubKey,
   AllowKey,
   PresetsKey,
+  RepliesKey,
 ]
 
 /// A checked value for one key. It can only be built by `parse`, which applies
@@ -108,6 +123,9 @@ pub type Override {
   /// The presets the project has turned on, each once, in the order of
   /// `project_presets.all`.
   PresetsAre(words: List(String))
+
+  /// What happens to a reply to somebody on the allow list.
+  RepliesAre(mode: ReplyMode)
 }
 
 /// The values a project holds for itself. A key that is `None` is inherited.
@@ -129,6 +147,8 @@ pub type Overrides {
     allow: Option(List(String)),
     /// The presets the project has turned on.
     presets: Option(List(String)),
+    /// What happens to a reply to somebody on the allow list.
+    replies: Option(ReplyMode),
   )
 }
 
@@ -143,9 +163,10 @@ pub const none =
     github: None,
     allow: None,
     presets: None,
+    replies: None,
   )
 
-/// The eight keys with a value each: what the file gives, or what is in force.
+/// The nine keys with a value each: what the file gives, or what is in force.
 pub type Values {
   Values(
     /// The check command, or none.
@@ -165,13 +186,16 @@ pub type Values {
     allow: List(String),
     /// The rule presets that are on.
     presets: List(String),
+    /// What happens to a reply to somebody on the allow list. The file has no
+    /// key for it: who may be answered unread is a choice about one project.
+    replies: ReplyMode,
     /// What the file says of the sources and rules. It is the base that
     /// `sources_in_force` overlays, and no key changes it.
     sources: Sources,
   )
 }
 
-/// The eight keys of the `[project]` table, with their defaults filled in.
+/// The nine keys of the `[project]` table, with their defaults filled in.
 ///
 /// ## Examples
 ///
@@ -194,6 +218,7 @@ pub fn file_values(file: Settings) -> Values {
       None -> []
     },
     presets: [],
+    replies: HoldEvery,
     sources: file.sources,
   )
 }
@@ -268,10 +293,11 @@ pub fn key_word(key: Key) -> String {
     GithubKey -> "github"
     AllowKey -> "github_allow"
     PresetsKey -> "presets"
+    RepliesKey -> "github_replies"
   }
 }
 
-/// The key a word names, or a refusal that lists the eight.
+/// The key a word names, or a refusal that lists the nine.
 ///
 /// ## Examples
 ///
@@ -284,7 +310,8 @@ pub fn key_from_word(word: String) -> Result(Key, String) {
     Error(Nil) ->
       Error(
         "a project holds check, setup, publish, max_workers, "
-        <> "protected_paths, github, github_allow and presets, not `"
+        <> "protected_paths, github, github_allow, presets and github_replies, "
+        <> "not `"
         <> word
         <> "`",
       )
@@ -336,6 +363,9 @@ pub fn parse(key: Key, values: List(String)) -> Result(Override, String) {
     GithubKey, _ -> Error("project.github is on or off")
     AllowKey, logins -> allow_logins(logins) |> result.map(AllowIs)
     PresetsKey, words -> preset_words(words) |> result.map(PresetsAre)
+    RepliesKey, ["held"] -> Ok(RepliesAre(HoldEvery))
+    RepliesKey, ["allowed"] -> Ok(RepliesAre(SendToAllowed))
+    RepliesKey, _ -> Error("project.github_replies is held or allowed")
     _, _ -> Error("project." <> key_word(key) <> " takes exactly one value")
   }
 }
@@ -382,6 +412,15 @@ pub fn words(override: Override) -> #(Key, List(String)) {
     GithubIs(SourceOff) -> #(GithubKey, ["off"])
     AllowIs(logins) -> #(AllowKey, logins)
     PresetsAre(words) -> #(PresetsKey, words)
+    RepliesAre(mode) -> #(RepliesKey, [reply_word(mode)])
+  }
+}
+
+/// The word a reply mode is written as.
+fn reply_word(mode: ReplyMode) -> String {
+  case mode {
+    HoldEvery -> "held"
+    SendToAllowed -> "allowed"
   }
 }
 
@@ -404,6 +443,7 @@ pub fn with(held: Overrides, override: Override) -> Overrides {
     GithubIs(switch) -> Overrides(..held, github: Some(switch))
     AllowIs(logins) -> Overrides(..held, allow: Some(logins))
     PresetsAre(words) -> Overrides(..held, presets: Some(words))
+    RepliesAre(mode) -> Overrides(..held, replies: Some(mode))
   }
 }
 
@@ -425,6 +465,7 @@ pub fn without(held: Overrides, key: Key) -> Overrides {
     GithubKey -> Overrides(..held, github: None)
     AllowKey -> Overrides(..held, allow: None)
     PresetsKey -> Overrides(..held, presets: None)
+    RepliesKey -> Overrides(..held, replies: None)
   }
 }
 
@@ -447,6 +488,7 @@ pub fn effective(file: Values, held: Overrides) -> Values {
     github: option.unwrap(held.github, file.github),
     allow: option.unwrap(held.allow, file.allow),
     presets: option.unwrap(held.presets, file.presets),
+    replies: option.unwrap(held.replies, file.replies),
     sources: file.sources,
   )
 }
@@ -487,6 +529,10 @@ pub fn source_of(file: Values, held: Overrides, key: Key) -> Source {
     PresetsKey -> #(
       option.is_some(held.presets),
       file.presets != defaults.presets,
+    )
+    RepliesKey -> #(
+      option.is_some(held.replies),
+      file.replies != defaults.replies,
     )
   }
 
@@ -531,7 +577,7 @@ pub type View {
     /// How many changes the project has had. A write names the revision it
     /// read, and a write that read an older one is refused as stale.
     revision: Int,
-    /// The eight keys, in the order of `keys`.
+    /// The nine keys, in the order of `keys`.
     entries: List(Entry),
     /// The URL a verified branch would be published to, when the project has
     /// a remote. Turning `publish` on names it.
@@ -561,5 +607,6 @@ pub fn value_words(values: Values, key: Key) -> List(String) {
       }
     AllowKey -> values.allow
     PresetsKey -> values.presets
+    RepliesKey -> [reply_word(values.replies)]
   }
 }

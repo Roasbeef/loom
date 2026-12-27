@@ -570,7 +570,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6118`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6150`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1263,7 +1263,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2124`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2138`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1876,6 +1876,7 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.set_settings` | no | `project` (string), `revision` (integer, required), `changes` (array of at most five `{key, value}`), `publish_to` (string, optional) | `projects.set_settings` |
 | `projects.propose` | yes | `project` (string, required) | `projects.propose` |
 | `projects.publish` | no | `project`, `ticket` (strings, required) | `projects.publish` |
+| `projects.land` | no | `project`, `ticket` (strings, required) | `projects.land` |
 | `projects.settle_reply` | no | `project`, `key` (strings, required), `ruling` (`send` or `discard`) | `projects.settle_reply` |
 | `projects.set_mode` | no | `project`, `rule` (strings, required), `mode` (`off`, `observe` or `auto`) | `projects.set_mode` |
 | `projects.labels` | yes | `project`, `rule` (strings, required) | `projects.labels` |
@@ -2126,6 +2127,15 @@ ticket with no commit, and when the engine refuses the commit as out of date. Th
 pull request it asks for are the host's: `git push` to `refs/heads/project/<ticket>` of the
 `origin` remote, and `gh api` (REST only) to look for an open pull request from that branch and
 open one when there is none. The ticket's `pull_request` carries the URL once it is recorded.
+
+`projects.land` puts a ticket's current commit on the branch `project/<ticket>` of the owner's own
+repository (protocol-change/143) and replies `{ticket, branch, commit}`. It is the owner's alone, it
+doesn't read the project's `publish` setting, and it takes a ticket whose check failed or which has
+ended. No checked-out branch moves and no hook of the owner's runs. It is refused `bad_request`, in
+the host's words, for a ticket with no commit, a branch that is checked out, and a branch that holds
+commits the work does not build on. A ticket's `landed` is `{branch, commit, at_ms}` for its latest
+landing and `null` before one, and its `actions` lists `land` when it has a commit. It may take half a
+minute in a large repository, and a call whose answer was lost can be made again.
 
 `projects.settle_reply` rules on a reply the router wrote to somebody outside the project
 (protocol-change/142). Page zero of the board lists them, oldest first, as `held`: an array of

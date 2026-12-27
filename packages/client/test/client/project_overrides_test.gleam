@@ -75,6 +75,7 @@ pub fn every_key_round_trips_its_words_test() {
     #(overrides.GithubKey, ["on"]),
     #(overrides.AllowKey, ["alice", "bob"]),
     #(overrides.PresetsKey, ["failed-checks", "allowed-comments"]),
+    #(overrides.RepliesKey, ["allowed"]),
   ]
   assert list.map(words, fn(each) { each.0 }) == overrides.keys
   assert result.all(
@@ -152,4 +153,17 @@ pub fn a_preset_rule_starts_in_observe_and_names_its_senders_test() {
 pub fn a_file_rule_of_the_same_name_keeps_its_place_test() {
   let file_rule = project_presets.rule_of(project_presets.FailedChecks)
   assert project_presets.rules(["failed-checks"], [file_rule]) == []
+}
+
+// The words are exact, because one of them lets text leave with nobody reading
+// it first, and a project that set nothing holds every reply.
+pub fn the_replies_key_takes_two_words_and_holds_by_default_test() {
+  assert overrides.effective(file_from(""), overrides.none).replies
+    == overrides.HoldEvery
+  assert overrides.parse(overrides.RepliesKey, ["allowed"])
+    == Ok(overrides.RepliesAre(overrides.SendToAllowed))
+  assert overrides.parse(overrides.RepliesKey, ["held"])
+    == Ok(overrides.RepliesAre(overrides.HoldEvery))
+  assert result.is_error(overrides.parse(overrides.RepliesKey, ["yes"]))
+  assert result.is_error(overrides.parse(overrides.RepliesKey, []))
 }

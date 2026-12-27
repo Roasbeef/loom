@@ -8,8 +8,8 @@ import gleam/string
 import session_view/project_board as board
 import web_view/projects.{Acted, Declined}
 import web_view/ticket_rule.{
-  Answer, Asked, Close, Confirming, Nothing, Operating, Publish, Resting, Retry,
-  Send, Sending, Stop, Unasked, Watching,
+  Answer, Asked, Close, Confirming, Land, Nothing, Operating, Publish, Resting,
+  Retry, Send, Sending, Stop, Unasked, Watching,
 }
 
 fn ticket(
@@ -26,6 +26,7 @@ fn ticket(
     opened_ms: Some(1000),
     question: Some(board.Question(seq: 7, text: "which database?", options: [])),
     pull_request: None,
+    landed: None,
     failure: None,
     check: None,
     actions:,
@@ -37,20 +38,23 @@ fn board_of(tickets: List(board.Ticket)) -> projects.Loaded {
     id: "p1",
     workspace: "/src/loom",
     router_session: "router-1",
-    board: Some(board.Board(
-      project: "p1",
-      revision: 3,
-      total: list.length(tickets),
-      tickets:,
-      unreadable: 0,
-      would: [],
-      rules: [],
-      notes: [],
-      decisions: [],
-      router: None,
-      jev: None,
-      overlaps: board.Overlaps([], 0, 0),
-    )),
+    board: Some(
+      board.Board(
+        project: "p1",
+        revision: 3,
+        total: list.length(tickets),
+        tickets:,
+        unreadable: 0,
+        would: [],
+        rules: [],
+        notes: [],
+        decisions: [],
+        router: None,
+        jev: None,
+        overlaps: board.Overlaps([], 0, 0),
+        held: [],
+      ),
+    ),
   )
 }
 
@@ -106,17 +110,18 @@ pub fn answer_needs_its_question_and_the_order_is_fixed_test() {
   let all =
     ticket("t-a", board.PersonAnswer, [
       board.CanStop,
+      board.CanLand,
       board.CanPublish,
       board.CanRetry,
       board.CanClose,
       board.CanAnswer,
     ])
   assert ticket_rule.controls(all, Operating)
-    == [Answer(7), Close, Retry, Publish, Stop]
+    == [Answer(7), Close, Retry, Publish, Land, Stop]
 
   let no_question = board.Ticket(..all, question: None)
   assert ticket_rule.controls(no_question, Operating)
-    == [Close, Retry, Publish, Stop]
+    == [Close, Retry, Publish, Land, Stop]
 }
 
 // An observing page has the thread and no control, and a press that names a
@@ -277,4 +282,17 @@ pub fn an_unanswered_act_says_to_read_again_test() {
   assert ticket_rule.refusal_words(Close, "unanswered") == words
   assert ticket_rule.refusal_words(Answer(7), "unanswered") == words
   assert string.contains(words, "Reread the ticket")
+}
+
+// A branch in the owner's own repository is deleted like any other, so a
+// landing is sent at the first press and asks nothing.
+pub fn a_landing_is_sent_without_a_second_click_test() {
+  let opened = ticket_rule.open(ticket_rule.Key("p1", "t-a"))
+  let assert Send(out, Land) = ticket_rule.press(opened, Land)
+  let done = ticket_rule.settled(out, Land, projects.Acted)
+  assert done.notice == Some(ticket_rule.Told(ticket_rule.done_words(Land)))
+  assert string.contains(
+    ticket_rule.refusal_words(Land, "bad_request"),
+    "checked out",
+  )
 }

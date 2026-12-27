@@ -20,6 +20,7 @@ import client/peer_mail
 import client/project_jev_judge
 import client/project_judge
 import client/project_judge_session as scratch
+import client/project_overrides
 import client/project_poller
 import client/project_records
 import client/project_settings
@@ -1786,6 +1787,42 @@ pub fn a_reply_to_a_github_thread_waits_for_the_owner_and_is_posted_once_test() 
   assert !string.contains(string.replace(body, "<!-- loom-reply:", ""), "<")
   assert !string.contains(body, "#")
   assert string.contains(body, "<!-- loom-reply:p1:")
+}
+
+// Once the owner says so, a reply to somebody on the allow list goes out by
+// itself, and one to anybody else still waits. Taking the person off the list
+// holds the next one, though their message came in while they were on it.
+pub fn a_reply_to_an_allowed_person_goes_out_when_the_owner_says_so_test() {
+  let rig = publishing("allowed")
+  let handle = start(rig)
+  queued_comment(rig, handle)
+  fake_gh.ok(rig.fake, "repos/o/r/issues/12/comments", "[]")
+  fake_gh.answer_post(rig.fake, "repos/o/r/issues/12/comments", "{}")
+  let set = fn(revision, key, words) {
+    let assert Ok(override) = project_overrides.parse(key, words)
+      as "the value is one the project may hold"
+    let assert Ok(_) =
+      project_host.change_settings(
+        handle,
+        revision,
+        [project_overrides.Hold(override)],
+        None,
+        "owner",
+      )
+      as "the setting is written"
+    Nil
+  }
+
+  set(0, project_overrides.RepliesKey, ["allowed"])
+  ask_alice(handle, "Which one?")
+  assert held(handle) == []
+  eventually(fn() { list.length(fake_gh.posts(rig.fake)) == 1 })
+
+  set(1, project_overrides.AllowKey, ["bob"])
+  ask_alice(handle, "Still there?")
+  assert list.length(held(handle)) == 1
+  process.sleep(300)
+  assert list.length(fake_gh.posts(rig.fake)) == 1
 }
 
 pub fn a_held_reply_survives_a_restart_and_a_dropped_one_is_never_posted_test() {

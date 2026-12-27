@@ -117,6 +117,7 @@ fn projects_with(
     retry: fn(_, _, deliver) { deliver(feed.Acted) },
     recheck: fn(_, _, deliver) { deliver(feed.Acted) },
     publish: fn(_, _, deliver) { deliver(feed.Acted) },
+    land: fn(_, _, deliver) { deliver(feed.Acted) },
   )
 }
 

@@ -869,6 +869,10 @@ pub type Projects {
     /// branch and opens a pull request. The daemon refuses it when the project
     /// keeps publishing off or the ticket has no commit.
     publish: fn(String, String, fn(feed.Acted) -> Nil) -> Nil,
+    /// Puts a ticket's head on a branch of the owner's own repository, with the
+    /// same arguments. The daemon refuses it when the ticket has no commit or
+    /// the branch cannot take it.
+    land: fn(String, String, fn(feed.Acted) -> Nil) -> Nil,
     /// Starts the read of a project's settings in force. The daemon checks the
     /// page and the owner again.
     settings: fn(String, fn(feed.SettingsRead) -> Nil) -> Nil,
@@ -6095,7 +6099,7 @@ fn ticket_acted(
 
   // A page with no projects capability has nothing to send through.
   case model.start.projects {
-    Some(Projects(answer:, close:, stop:, retry:, recheck:, publish:, ..)) -> #(
+    Some(Projects(answer:, close:, stop:, retry:, recheck:, publish:, land:, ..)) -> #(
       model,
       {
         use dispatch <- effect.from
@@ -6123,6 +6127,7 @@ fn ticket_acted(
           ticket_rule.Retry -> retry(key.project, key.ticket, settle)
           ticket_rule.Recheck -> recheck(key.project, key.ticket, settle)
           ticket_rule.Publish -> publish(key.project, key.ticket, settle)
+          ticket_rule.Land -> land(key.project, key.ticket, settle)
           ticket_rule.Stop -> stop(key.project, key.ticket, settle)
         }
       },
@@ -6294,7 +6299,10 @@ fn project_governing(
 fn may_send(page: project_page.Page, request: feed.Governance) -> Bool {
   case request {
     feed.Verdict(rule:) -> page.confirming == Some(rule)
-    feed.SetMode(..) | feed.ReadLabels(..) | feed.Label(..) -> True
+    feed.SetMode(..)
+    | feed.ReadLabels(..)
+    | feed.Label(..)
+    | feed.SettleReply(..) -> True
   }
 }
 
