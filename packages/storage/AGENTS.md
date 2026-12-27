@@ -834,6 +834,12 @@ independent test oracle, including Unicode rejection and length boundaries.
   maximum code points — and the range stays open above, which a BLOB upper bound
   expresses because every BLOB sorts after every TEXT. Prefixes stay literal:
   nothing in them is a pattern, so nothing needs escaping.
+- **A register listing by prefix is a byte range too.** `sqlite`'s
+  `list_registers` bounds `registers(ns, key)` with `key >= prefix AND key <
+  prefix || 0xFF`, a byte no UTF-8 text contains, so SQLite and the memory
+  backend agree on every prefix. Never write it as a `LIKE`: that folds ASCII
+  case and stops at a NUL, and `api.delete_reserved_prefix` deletes what the
+  listing returns.
 - **A test that opens a real database owns a scratch directory.**
   `support/fixtures.scratch` deletes the directory, proves it absent, and
   recreates it, so an interrupted run cannot leave a `-wal`/`-shm` sibling that

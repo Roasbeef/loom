@@ -3544,15 +3544,21 @@ fn do_list_registers(
   }
   let ns_arg = sqlight.text(register.ns_to_string(ns))
 
-  // Select query based on whether key prefix filtering is applied.
+  // A prefix is a byte range over the primary key, not a pattern. SQLite's
+  // `LIKE` folds ASCII case and stops reading at a NUL, so a scan for the
+  // schedule `poll` would also return the marks of one named `Poll`, and a
+  // caller deleting what it listed would delete both. The byte 0xFF
+  // occurs in no UTF-8 text, so the prefix followed by it sorts after every key
+  // that starts with the prefix and before every other key above it.
   let rows =
     case key_prefix {
       Some(prefix) ->
         run(
           conn,
           "SELECT key, seq, value FROM registers
-           WHERE ns = ?1 AND key LIKE ?2 ESCAPE '\\' ORDER BY key ASC",
-          [ns_arg, sqlight.text(like_prefix_pattern(prefix))],
+           WHERE ns = ?1 AND key >= ?2 AND key < ?2 || CAST(x'FF' AS TEXT)
+           ORDER BY key ASC",
+          [ns_arg, sqlight.text(prefix)],
           cell_decoder,
         )
       None ->
@@ -3577,17 +3583,6 @@ fn do_list_registers(
     }),
   )
   #(list.reverse(reversed), cache)
-}
-
-// Escapes LIKE metacharacters so a register key prefix matches literally.
-/// Escapes pattern characters for SQLite LIKE prefix matching.
-fn like_prefix_pattern(prefix: String) -> String {
-  let escaped =
-    prefix
-    |> string.replace(each: "\\", with: "\\\\")
-    |> string.replace(each: "%", with: "\\%")
-    |> string.replace(each: "_", with: "\\_")
-  escaped <> "%"
 }
 
 // The statement behind both entry inventory reads. They differ only in the
