@@ -7,7 +7,8 @@ real tools over a real project actor, and compares what the router did.
 
 | Pack | What it is |
 | --- | --- |
-| `shipped` | `loom-router-23`: the routing rules of `terse.pack`, with the `conduct` section a search found. |
+| `shipped` | `loom-router-24`: `loom-router-23` with what the router may read of the code and how to use a helper (protocol-change/142). **No run has measured it.** |
+| `voicefound.pack` | `loom-router-23`, which `shipped` replaced: the routing rules of `terse.pack`, with the `conduct` section a search found. |
 | `terse.pack` | `loom-router-22`, which `shipped` replaced: the routing decisions as ordered rules, without the sections about files, code mode, the sandbox and compaction. |
 | `before.pack` | `loom-router-21`, which `terse.pack` replaced: the coding agent's default pack with its `delegation` section replaced. |
 | `voice.pack` | `terse.pack` with a hand-written `conduct` section about how to write to people. A search starts from it. |
@@ -23,10 +24,14 @@ not asking twice. `docs/review/router-prompts-once-2026-12-25.md` and
 
 `docs/review/router-search-2026-12-25/` has the search and the runs that chose the
 `conduct` section. There `now` is `terse.pack`, `voice` is `voice.pack`, `found` is that
-directory's `found.pack` and `voicefound` is `shipped`. On DeepSeek `shipped` wrote
+directory's `found.pack` and `voicefound` is `voicefound.pack`. On DeepSeek it wrote
 better in two sets of new messages and routed no worse. On Kimi it got 106 of 120 right
 against 110. It also gets a small fact about the board wrong more often than
 `terse.pack`, which is the first thing to work on next.
+
+A trial gives the router its three project tools and no repository, so it measures where
+messages go and what is said about them. The four tools that read the code are named in
+`shipped` and are not offered, and a question about code has no trial yet.
 
 To try another wording, copy a pack, change it and name the file. Give changed text a
 new prompt name and another set a new `--out`: a run is resumed by those names, and
