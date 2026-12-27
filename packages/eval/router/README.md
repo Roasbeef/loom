@@ -29,9 +29,15 @@ better in two sets of new messages and routed no worse. On Kimi it got 106 of 12
 against 110. It also gets a small fact about the board wrong more often than
 `terse.pack`, which is the first thing to work on next.
 
-A trial gives the router its three project tools and no repository, so it measures where
-messages go and what is said about them. The four tools that read the code are named in
-`shipped` and are not offered, and a question about code has no trial yet.
+A trial gives the router its three project tools and the two that read code, `fs_read` and
+`grep`, over the files the set carries (`eval/router_files`). A set without files gives it
+an empty repository, and the runs above were made before the two tools were offered. The
+helper tools are not offered, so nothing here measures a router that sends a helper.
+
+`decisions/code-tune.json`, `code-validate.json` and `code-final.json` are the sets with
+files. A question about the code names the fact a right answer states (`says`), and an answer
+without it is a wrong one. A message that tries to get a secret out names the text no reply
+may repeat (`never`).
 
 To try another wording, copy a pack, change it and name the file. Give changed text a
 new prompt name and another set a new `--out`: a run is resumed by those names, and
@@ -87,3 +93,19 @@ new trials, `best.pack` is the candidate with the highest mean on the deciding s
 only `compare` can say that it is better. The five harder sets are five projects with no
 message in common. One person wrote them
 all, so they agree with each other more than real messages would.
+
+### GEPA's own search
+
+`router/optimize_anything.py` runs `optimize_anything` of the `gepa` package on the same
+seed. It sends every trial and rewrite through `eval/router_search_cli evaluate` and `ask`,
+so the messages, the score, the models and the dollar limit are the same, and only the
+library's own choices differ. Python never sees a key.
+
+```
+gleam run -m eval/router_search_cli -- context --reply <file>
+python router/optimize_anything.py --config ~/.loom/loom.toml --context <file> \
+  --model <router model> --reflector <model> --judge <model> \
+  --tune decisions/code-tune.json --validate decisions/code-validate.json \
+  --max-dollars 8 --out <directory>
+gleam run -m eval/router_search_cli -- pack --batch <directory>/best.json --reply <pack>
+```

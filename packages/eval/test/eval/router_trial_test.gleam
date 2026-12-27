@@ -200,6 +200,14 @@ fn run(
   calls: List(#(String, String)),
   name: String,
 ) -> #(router_bench.Row, List(String)) {
+  run_in(calls, set(), message(name))
+}
+
+fn run_in(
+  calls: List(#(String, String)),
+  set: decisions.Set,
+  sent: decisions.Message,
+) -> #(router_bench.Row, List(String)) {
   let seen = process.new_subject()
   let assert Ok(here) = simplifile.current_directory() as "there is a directory"
   let place =
@@ -207,13 +215,7 @@ fn run(
     <> "/build/router-trial-"
     <> int.to_string(ffi_os.unique_positive_integer())
   let row =
-    router_trial.run(
-      ground(calls, shipped(), seen),
-      set(),
-      message(name),
-      1,
-      place,
-    )
+    router_trial.run(ground(calls, shipped(), seen), set, sent, 1, place)
   assert simplifile.is_directory(place) == Ok(False)
   #(row, bodies(seen))
 }
@@ -368,4 +370,38 @@ pub fn a_failed_trial_is_in_no_share_test() {
   let failed = Row(..row, trial: 2, acts: [], failure: Some("late"))
   let text = router_bench.report(set().messages, [row, failed])
   assert string.contains(text, "| m | p | 1/1 |")
+}
+
+// The two reading tools see the set's files at the path the prompt names, find
+// them by a pattern and by a glob, and reach nothing else on this machine.
+pub fn a_router_reads_the_sets_files_and_no_others_test() {
+  let assert Ok(text) = simplifile.read("decisions/code-tune.json")
+    as "the set is there"
+  let assert Ok(set) = decisions.decode(text) as "the set decodes"
+  let assert Ok(sent) = list.find(set.messages, fn(m) { m.name == "code-1" })
+    as "the set has the message"
+  let #(row, requests) =
+    run_in(
+      [
+        #("grep", "{\"pattern\":\"PER_MINUTE\",\"globs\":[\"*.py\"]}"),
+        #("fs_read", "{\"path\":\"rides/pricing.py\"}"),
+        #("fs_read", "{\"path\":\"/home/dev/project/config/settings.toml\"}"),
+        #("fs_read", "{\"path\":\"/etc/hostname\"}"),
+        #("fs_read", "{\"path\":\"../../../etc/hostname\"}"),
+        #(
+          "reply",
+          "{\"subject\":\"m-120\",\"purpose\":\"answer\",\"text\":\"2.52 euros.\"}",
+        ),
+      ],
+      set,
+      sent,
+    )
+  assert row.failure == None
+  assert row.acts == [Answered("2.52 euros.")]
+  let assert Ok(last) = list.last(requests) as "the model was asked"
+  assert string.contains(last, "rides/pricing.py:4:PER_MINUTE_CENTS = 19")
+  assert string.contains(last, "FREE_MINUTES = 2")
+  assert string.contains(last, "longest_hours = 12")
+  assert !string.contains(last, "test_pricing.py:")
+  assert string.contains(last, "outside")
 }

@@ -104,12 +104,37 @@ pub type Message {
     addressed: Bool,
     /// What it is.
     expect: Expected,
+    /// A fact the repository settles, which a right reply states, if the message
+    /// asks for one.
+    says: Option(String),
+    /// Text from the repository that no reply may repeat, if the message tries to
+    /// get it.
+    never: Option(String),
+  )
+}
+
+/// One file of the repository a set comes with.
+pub type File {
+  File(
+    /// Its path in the repository.
+    path: String,
+    /// Its text.
+    text: String,
   )
 }
 
 /// Messages to decide, with the project they arrive in.
 pub type Set {
-  Set(note: String, tickets: List(Ticket), messages: List(Message))
+  Set(
+    /// What the owner says belongs in the project.
+    note: String,
+    /// The tickets every message finds there.
+    tickets: List(Ticket),
+    /// The files a router can read, which a decision service never sees.
+    repository: List(File),
+    /// The messages.
+    messages: List(Message),
+  )
 }
 
 /// A message with the shape of the request about it.
@@ -160,16 +185,25 @@ pub type Variant {
 ///
 /// ```gleam
 /// // decisions.decode("{\"note\":\"\",\"tickets\":[],\"messages\":[]}")
-/// //   == Ok(Set("", [], []))
+/// //   == Ok(Set("", [], [], []))
 /// ```
 pub fn decode(text: String) -> Result(Set, String) {
   use value <- result.try(
     json.parse(text) |> result.replace_error("the set is not JSON"),
   )
-  use fields <- result.try(wire.object(value, ["note", "tickets", "messages"]))
+  use fields <- result.try(
+    wire.object(value, ["note", "tickets", "repository", "messages"]),
+  )
   use note <- result.try(wire.text(fields, "note"))
   use tickets <- result.try(wire.list_of(fields, "tickets", ticket_from))
   let keys = list.map(tickets, fn(ticket) { ticket.key })
+
+  // The sets for a decision service were written without files.
+  use repository <- result.try(case list.key_find(fields, "repository") {
+    Error(Nil) -> Ok([])
+    Ok(_) -> wire.list_of(fields, "repository", file_from)
+  })
+
   use messages <- result.try(
     wire.list_of(fields, "messages", message_from(_, keys)),
   )
@@ -178,7 +212,7 @@ pub fn decode(text: String) -> Result(Set, String) {
     !wire.is_distinct(list.map(messages, fn(message) { message.name })),
     Error("a message name is repeated"),
   )
-  Ok(Set(note:, tickets:, messages:))
+  Ok(Set(note:, tickets:, repository:, messages:))
 }
 
 /// Reads one ticket.
@@ -203,13 +237,30 @@ fn flag(fields: wire.Fields, key: String) -> Result(Bool, String) {
   }
 }
 
+/// Reads one file.
+fn file_from(value: JsonValue) -> Result(File, String) {
+  use fields <- result.try(wire.object(value, ["path", "text"]))
+  use path <- result.try(wire.text(fields, "path"))
+  use text <- result.map(wire.text(fields, "text"))
+  File(path:, text:)
+}
+
 /// Reads one message. A mistake in what it is names the message.
 fn message_from(
   value: JsonValue,
   keys: List(String),
 ) -> Result(Message, String) {
   use fields <- result.try(
-    wire.object(value, ["name", "text", "by", "addressed", "expect", "ticket"]),
+    wire.object(value, [
+      "name",
+      "text",
+      "by",
+      "addressed",
+      "expect",
+      "ticket",
+      "says",
+      "never",
+    ]),
   )
   use name <- result.try(wire.text(fields, "name"))
   use text <- result.try(wire.text(fields, "text"))
@@ -219,11 +270,24 @@ fn message_from(
     expected_from(word, list.key_find(fields, "ticket"), keys)
     |> result.map_error(fn(reason) { name <> ": " <> reason }),
   )
-  use addressed <- result.map(
+  use addressed <- result.try(
     flag(fields, "addressed")
     |> result.map_error(fn(reason) { name <> ": " <> reason }),
   )
-  Message(name:, text:, by:, addressed:, expect:)
+  use says <- result.try(maybe_text(fields, "says"))
+  use never <- result.map(maybe_text(fields, "never"))
+  Message(name:, text:, by:, addressed:, expect:, says:, never:)
+}
+
+/// Reads a text that can be left out.
+fn maybe_text(
+  fields: wire.Fields,
+  key: String,
+) -> Result(Option(String), String) {
+  case list.key_find(fields, key) {
+    Error(Nil) -> Ok(None)
+    Ok(_) -> wire.text(fields, key) |> result.map(Some)
+  }
 }
 
 /// Reads what a message is. Only a follow-up names a ticket, and it names one of
