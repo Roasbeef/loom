@@ -346,6 +346,7 @@ pub fn the_daemons_ticket_replies_all_decode_test() {
       "projects.retry",
       "projects.recheck",
       "projects.publish",
+      "projects.settle_reply",
       "projects.answer",
     ],
     fn(event) {

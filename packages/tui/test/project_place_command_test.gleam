@@ -28,6 +28,57 @@ pub fn the_verbs_parse_test() {
     == Ok(cli.Conversation(Some(41)))
 }
 
+pub fn the_verbs_for_waiting_replies_parse_test() {
+  assert parsed(["replies"]) == Ok(cli.Replies)
+  assert parsed(["send", "0007:gh-c-1"]) == Ok(cli.Send("0007:gh-c-1"))
+  assert parsed(["discard", "0007:gh-c-1"]) == Ok(cli.Discard("0007:gh-c-1"))
+}
+
+// Each waiting reply is printed whole, with the words that act on it, and a
+// ruling sends the key and the word and nothing else.
+pub fn the_waiting_replies_are_printed_and_ruled_on_test() {
+  let ran = fn(verb) {
+    cli.run(
+      fn(name, fields) {
+        case name {
+          "projects.board" ->
+            Ok(
+              json.Object([
+                #(
+                  "held",
+                  json.Array([
+                    json.Object([
+                      #("key", json.String("0007:gh-c-1")),
+                      #("to", json.String("#12")),
+                      #("purpose", json.String("clarify")),
+                      #("text", json.String("Which one?\nThe first?")),
+                    ]),
+                  ]),
+                ),
+              ]),
+            )
+          _ -> Error(name <> json.to_string(json.Object(fields)))
+        }
+      },
+      fn(_path) { Error("no file is read") },
+      "p-1",
+      verb,
+    )
+  }
+  assert ran(cli.Replies)
+    == Ok(
+      "to #12:\n  Which one?\n  The first?\n  loom project send|discard 0007:gh-c-1",
+    )
+  assert ran(cli.Send("k"))
+    == Error(
+      "projects.settle_reply{\"project\":\"p-1\",\"key\":\"k\",\"ruling\":\"send\"}",
+    )
+  assert ran(cli.Discard("k"))
+    == Error(
+      "projects.settle_reply{\"project\":\"p-1\",\"key\":\"k\",\"ruling\":\"discard\"}",
+    )
+}
+
 // An empty value clears a text, so it is not the same as no flag.
 pub fn an_edit_keeps_an_empty_value_and_passes_other_flags_on_test() {
   assert parsed([

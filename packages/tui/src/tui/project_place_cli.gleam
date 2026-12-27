@@ -1,6 +1,6 @@
-//// `loom project show`, `edit`, `add-session`, `remove-session`, `archive` and
-//// `conversation`: a project as a place to work, from a shell
-//// (protocol-change/138 and 139).
+//// `loom project show`, `edit`, `add-session`, `remove-session`, `archive`,
+//// `conversation`, `replies`, `send` and `discard`: a project as a place to
+//// work, from a shell (protocol-change/138, 139 and 142).
 ////
 //// Each verb is a value that `parse` makes and `run` carries out, so the launcher
 //// needs one arm for all of them. An edit reads the project first, because the
@@ -15,7 +15,8 @@
 ////
 //// ## Flow
 ////
-//// `parse` → `edits` → `run` → `edit` → `place_lines`, `talk_lines`
+//// `parse` → `edits` → `run` → `edit` → `place_lines`, `talk_lines`,
+//// `held_lines`
 
 import core/json.{type JsonValue}
 import gleam/int
@@ -24,6 +25,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import session_view/project_conversation as conversation
+import session_view/project_held
 import session_view/project_place as place
 import session_view/text_hygiene
 
@@ -65,6 +67,16 @@ pub type Verb {
   /// Print what was said to it and what it answered: the newest page, or the one
   /// before a line.
   Conversation(before: Option(Int))
+
+  /// Print the replies the router wrote to people outside the project, which
+  /// wait for the owner to send them.
+  Replies
+
+  /// Send one of those replies.
+  Send(key: String)
+
+  /// Drop one of those replies.
+  Discard(key: String)
 }
 
 /// Reads one of these verbs from the words after `loom project`, and gives back
@@ -91,6 +103,9 @@ pub fn parse(
         Error(Nil) -> Error(Some("--before needs a number"))
       }
     ["conversation", ..flags] -> Ok(#(Conversation(None), flags))
+    ["replies", ..flags] -> Ok(#(Replies, flags))
+    ["send", key, ..flags] -> Ok(#(Send(key), flags))
+    ["discard", key, ..flags] -> Ok(#(Discard(key), flags))
     ["edit", ..rest] ->
       case edits(rest, [], []) {
         #([], _) ->
@@ -195,7 +210,62 @@ pub fn run(
       use page <- result.map(conversation.decode(body))
       string.join(talk_lines(page), "\n")
     }
+    Replies -> {
+      use board <- result.map(request("projects.board", named(project)))
+      string.join(held_lines(project_held.decode(board)), "\n")
+    }
+    Send(key:) -> {
+      use _ <- result.map(request(
+        "projects.settle_reply",
+        ruling(project, key, "send"),
+      ))
+      "the reply is on its way"
+    }
+    Discard(key:) -> {
+      use _ <- result.map(request(
+        "projects.settle_reply",
+        ruling(project, key, "discard"),
+      ))
+      "the reply is dropped; nothing was sent"
+    }
   }
+}
+
+/// The waiting replies, each with where it goes, its text and the word that
+/// names it. The text is drawn as untrusted, since a stranger's message shaped
+/// it and the owner is about to put their name to it.
+fn held_lines(waiting: List(project_held.Held)) -> List(String) {
+  case waiting {
+    [] -> ["no reply is waiting"]
+    _ ->
+      list.flat_map(waiting, fn(held) {
+        [
+          "to " <> text_hygiene.single_line(held.to) <> ":",
+          ..list.append(
+            text_hygiene.multiline(held.text)
+              |> string.split("\n")
+              |> list.map(fn(line) { "  " <> line }),
+            [
+              "  loom project send|discard "
+              <> text_hygiene.single_line(held.key),
+            ],
+          )
+        ]
+      })
+  }
+}
+
+/// The fields of `projects.settle_reply`. The key goes as the owner typed it,
+/// and the daemon answers for one that names no held reply.
+fn ruling(
+  project: String,
+  key: String,
+  word: String,
+) -> List(#(String, JsonValue)) {
+  list.append(named(project), [
+    #("key", json.String(key)),
+    #("ruling", json.String(word)),
+  ])
 }
 
 /// Writes the texts over the revision that is in force. A text the daemon would
