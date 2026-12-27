@@ -1,0 +1,52 @@
+//// The held replies of a project's board: what is read, what is left out, and
+//// what an older daemon's board looks like.
+
+import core/json
+import session_view/project_held
+
+pub fn the_held_replies_read_in_the_daemons_order_test() {
+  let row = fn(key) {
+    json.Object([
+      #("key", json.String(key)),
+      #("to", json.String("#12")),
+      #("purpose", json.String("clarify")),
+      #("text", json.String("Which one?")),
+      #("queued_ms", json.Int(1)),
+    ])
+  }
+  let board = json.Object([#("held", json.Array([row("a"), row("b")]))])
+  assert project_held.decode(board)
+    == [
+      project_held.Held("a", "#12", "clarify", "Which one?"),
+      project_held.Held("b", "#12", "clarify", "Which one?"),
+    ]
+}
+
+// A reply that can't be named can't be answered, and one whose words are
+// missing still waits for the owner.
+pub fn a_row_needs_only_its_key_test() {
+  let board =
+    json.Object([
+      #(
+        "held",
+        json.Array([
+          json.Object([#("text", json.String("lost"))]),
+          json.Object([#("key", json.String("a"))]),
+        ]),
+      ),
+    ])
+  assert project_held.decode(board) == [project_held.Held("a", "", "", "")]
+}
+
+pub fn an_older_daemons_board_holds_none_test() {
+  assert project_held.decode(json.Object([#("replies", json.Array([]))])) == []
+  assert project_held.decode(json.Null) == []
+}
+
+pub fn the_summary_counts_and_says_nothing_of_none_test() {
+  let one = project_held.Held("a", "#12", "clarify", "Which one?")
+  assert project_held.summary([]) == Error(Nil)
+  assert project_held.summary([one]) == Ok("1 reply waits for you to send it")
+  assert project_held.summary([one, one])
+    == Ok("2 replies wait for you to send them")
+}
