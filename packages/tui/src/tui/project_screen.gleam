@@ -232,6 +232,9 @@ pub type Action {
   /// Publish the ticket's latest commit, past its check if that did not pass.
   Publish(state: State, ticket: String)
 
+  /// Put the ticket's latest commit on a branch of the owner's repository.
+  Land(state: State, ticket: String)
+
   /// Withdraw the ticket's mandate for good.
   Stop(state: State, ticket: String)
 
@@ -1206,6 +1209,12 @@ fn acting(key: keys.Key, state: State, ticket: String) -> Action {
             State(..state, notice: "That ticket has no commit to publish."),
           )
       }
+    keys.Char("L"), Some(found) ->
+      case board.offers(found, board.CanLand) {
+        True -> Land(state, ticket)
+        False ->
+          Continue(State(..state, notice: "That ticket has no commit to land."))
+      }
     keys.Char("x"), Some(found) ->
       case board.offers(found, board.CanStop) {
         True -> Stop(state, ticket)
@@ -1989,6 +1998,17 @@ fn worker_lines(ticket: board.Ticket, state: State, width: Int) -> List(Row) {
     None -> []
   }
 
+  // The branch line appears once the owner has landed the work.
+  let landed = case ticket.landed {
+    Some(found) -> [
+      project_rows.plain(
+        text.truncate(board.landed_words(found), width, "…"),
+        theme.overlay_quiet(),
+      ),
+    ]
+    None -> []
+  }
+
   // The host's reason for a failed attempt, in its words, when the worker
   // never reported.
   let failure = case ticket.failure {
@@ -2018,6 +2038,7 @@ fn worker_lines(ticket: board.Ticket, state: State, width: Int) -> List(Row) {
     ],
     failure,
     pull_request,
+    landed,
     assignments,
     [project_rows.plain("", theme.overlay_plain())],
   ])
@@ -2153,7 +2174,7 @@ fn help_line(state: State, width: Int) -> span.Line {
     Reading(focus: Answering, ..) ->
       "type an answer · Enter send · Tab actions · Esc clear or back"
     Reading(focus: Acting, ..) ->
-      "o worker · c close · t retry · k check again · P publish · x stop · Tab answer · Esc back"
+      "o worker · c close · t retry · k check again · P publish · L land · x stop · Tab answer · Esc back"
   }
 
   span.line_new([

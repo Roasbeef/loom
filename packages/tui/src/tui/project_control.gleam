@@ -204,6 +204,8 @@ pub fn act(
       change(model, state, rechecking(state, ticket))
     project_screen.Publish(state, ticket) ->
       change(model, state, publishing(state, ticket))
+    project_screen.Land(state, ticket) ->
+      change(model, state, landing(state, ticket))
     project_screen.Stop(state, ticket) ->
       change(model, state, stopping(state, ticket))
     project_screen.Label(state, _) -> shown(model, state) |> service
@@ -582,6 +584,14 @@ fn publishing(
   option.map(state.project, fn(project) { job.PublishTicket(project:, ticket:) })
 }
 
+/// The landing a key sent, when the screen knows the project.
+fn landing(
+  state: project_screen.State,
+  ticket: String,
+) -> Option(job.ProjectChange) {
+  option.map(state.project, fn(project) { job.LandTicket(project:, ticket:) })
+}
+
 /// The stop a key sent, when the screen knows the project.
 fn stopping(
   state: project_screen.State,
@@ -679,6 +689,11 @@ fn filed(
       project_screen.requested(state, "The check will run again.")
     job.ProjectChanged(job.PublishTicket(..), None) ->
       project_screen.published(state)
+    job.ProjectChanged(job.LandTicket(..), None) ->
+      project_screen.requested(
+        state,
+        "The work is on a branch of your repository; the ticket names it.",
+      )
     job.ProjectChanged(job.StopTicket(..), None) ->
       project_screen.requested(state, "Ticket stopped.")
 
@@ -687,6 +702,7 @@ fn filed(
     job.ProjectChanged(job.RetryTicket(..), Some(sentence))
     | job.ProjectChanged(job.RecheckTicket(..), Some(sentence))
     | job.ProjectChanged(job.PublishTicket(..), Some(sentence))
+    | job.ProjectChanged(job.LandTicket(..), Some(sentence))
     | job.ProjectChanged(job.StopTicket(..), Some(sentence)) ->
       project_screen.failed(state, sentence)
     job.PageLoaded(..)
