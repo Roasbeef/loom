@@ -6834,10 +6834,14 @@ fn ticket_json(host: Host, ticket: Ticket) -> JsonValue {
   let bound =
     list.first(ticket.assignments)
     |> result.try(fn(latest) { option.to_result(latest.session, Nil) })
+
+  // A ticket with no worker yet has no session to name.
   let session = case bound {
     Ok(found) -> json.String(found.value)
     Error(Nil) -> json.Null
   }
+
+  // Only a session on another machine is in the table.
   let runs_on =
     result.try(bound, fn(found) { dict.get(host.places, found.value) })
 
