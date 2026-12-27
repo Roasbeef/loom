@@ -482,7 +482,11 @@ fn config_of(env: Env, project: catalogue.Project) -> project_host.Config {
     ledger_path: project.ledger_path,
     max_workers: env.max_workers,
     tick_ms: 2000,
-    router_turn_ms: 120_000,
+    // A router reads the code and waits for its helpers inside one turn, and a
+    // turn that ends on its own says so at once (`router_signal`). The deadline
+    // is only for a run that never ends, so it is longer than a helper's ten
+    // minutes.
+    router_turn_ms: 900_000,
     policy: env.policy,
     ports: fn() { ports_for(env, project) },
   )

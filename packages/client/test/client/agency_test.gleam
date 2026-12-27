@@ -933,6 +933,41 @@ pub fn a_spawn_may_narrow_its_tools_but_never_widen_them_test() {
   close(harness)
 }
 
+// A host can keep some of a strand's tools to that strand. A child then starts
+// without them by default, and asking for one by name is refused as it is for a
+// tool the parent never had.
+pub fn a_withheld_tool_never_reaches_a_child_test() {
+  let harness =
+    start_harness_with(Settles("done"), fn(config) {
+      agency.Config(..config, withheld: ["bash", "agent_send"])
+    })
+  let assert Ok(spawned) =
+    harness.seam.spawn(caller_on("main", "turn-1:tools", 0), a_spawn("plain"))
+    as "the spawn is accepted"
+  assert !list.contains(spawned.tools, "bash")
+  assert !list.contains(spawned.tools, "agent_send")
+  assert list.contains(spawned.tools, "fs_read")
+  assert harness.seam.spawn(
+      caller_on("main", "turn-1:tools", 1),
+      agent.SpawnRequest(..a_spawn("asks"), tools: Some(["bash"])),
+    )
+    == Error(agent.UnknownTool(name: "bash"))
+  close(harness)
+}
+
+// Every strand of a session shares the run-end hook, so a host that acts on its
+// own strand's end has to tell a child's run from it.
+pub fn a_childs_run_is_told_from_the_sessions_own_test() {
+  let harness = start_harness(Hangs)
+  let caller = caller_on("main", "turn-1:tools", 0)
+  let assert Ok(spawned) = harness.seam.spawn(caller, a_spawn("reads"))
+    as "the spawn is accepted"
+  assert agency.runs_for(harness.config, spawned.handle.operation)
+    == Ok(agency.ChildRun)
+  assert agency.runs_for(harness.config, caller.operation) == Ok(agency.OwnRun)
+  close(harness)
+}
+
 pub fn an_explicit_tool_list_keeps_the_parents_messaging_tools_test() {
   // The incident: a parent listed bash and fs_read, the list replaced the
   // default, and the child lost agent_send and agent_note while its

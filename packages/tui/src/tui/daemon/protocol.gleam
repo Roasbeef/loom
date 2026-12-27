@@ -1623,6 +1623,7 @@ fn decode_reply(event: String, body: json.JsonValue) {
     | "projects.set_settings"
     | "projects.propose"
     | "projects.publish"
+    | "projects.settle_reply"
     | "projects.requeue"
     | "projects.set_mode"
     | "projects.label"

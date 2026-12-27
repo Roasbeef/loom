@@ -30,6 +30,7 @@
 
 import client/insight_recipient
 import client/peer_mail
+import client/project_records
 import client/workspaces
 import core/agency_limits.{
   type AgencyLimits, AgencyLimits, BoundedDepth, UnlimitedDepth,
@@ -352,6 +353,11 @@ pub type Command {
   /// check, recorded with the principal. Owner-only, and refused while the
   /// project keeps `publish` off.
   PublishTicket(project: String, ticket: String)
+
+  /// The owner's ruling on a reply the router wrote to somebody outside the
+  /// project, which nothing sends until they say so. `key` is the one the
+  /// board's `held` gives. Owner-only (protocol-change/142).
+  SettleReply(project: String, key: String, ruling: project_records.ReplyRuling)
 
   /// Asks the named resident sessions what they are doing
   /// (`protocol-change/050`). Owner-only; saved sessions are never opened.
@@ -1034,6 +1040,21 @@ fn decode_fields(
       use project <- result.try(text_field(fields, "project", 64))
       use ticket <- result.map(text_field(fields, "ticket", 128))
       PublishTicket(project, ticket)
+    }
+    "projects.settle_reply" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use key <- result.try(text_field(fields, "key", 256))
+      use word <- result.try(text_field(fields, "ruling", 16))
+
+      // The two words are the whole vocabulary. Any other is refused, because a
+      // guess here would post text to people outside the project.
+      use ruling <- result.map(case word {
+        "send" -> Ok(project_records.SendReply)
+        "discard" -> Ok(project_records.DiscardReply)
+        _ -> Error("ruling must be `send` or `discard`")
+      })
+
+      SettleReply(project, key, ruling)
     }
     "projects.settings" ->
       text_field(fields, "project", 64) |> result.map(ProjectSettings)

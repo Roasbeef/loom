@@ -506,6 +506,12 @@ pub type Config {
     /// The daemon fills it from the session's catalogue row, as it does
     /// `deadline_tick_ms`.
     spawner: Option(delegate_outbox.SpawnerLink),
+    /// Tools a child of this session never holds, whatever its parent holds. A
+    /// child that inherits by default is started without them, and a spawn that
+    /// asks for one by name is refused as it is for a tool the parent lacks. It
+    /// is empty for every session but a project's router, whose routing tools
+    /// are its own.
+    withheld: List(String),
     /// Called once after the delegate session leaves something for its second
     /// drainer instance to send (a mail row, or a new child that will glance), so
     /// that instance arms its retry timer. The host supplies a closure over the
@@ -573,6 +579,7 @@ pub fn default_config(name: address.Address(Message), clock: Clock) -> Config {
     abort_effects: fn(_operation) { Nil },
     claim: None,
     spawner: None,
+    withheld: [],
     upward_queued: fn() { Nil },
   )
 }
@@ -909,6 +916,52 @@ fn holds(config: Config, strand: String, tool: String) -> Result(Nil, Refusal) {
   case list.contains(configuration.active_tool_names, tool) {
     True -> Ok(Nil)
     False -> Error(agent.ToolNotHeld(tool:))
+  }
+}
+
+/// Whether an operation is a run of one of this session's children, by the
+/// lineage ledger. A host that acts when its own strand's run ends asks this
+/// first, because every strand of a session shares the hook. A ledger that
+/// cannot be read answers its refusal, and the caller decides what silence costs.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // agency.runs_for(config, operation) == Ok(agency.ChildRun)
+/// ```
+pub fn runs_for(config: Config, operation: OpId) -> Result(RunOf, Refusal) {
+  use runtime <- result.try(borrow(config))
+  use ledger <- result.map(read_ledger(runtime))
+  let cells = dict.values(ledger)
+
+  // A child's later runs, if a message ever starts one, are found beside its
+  // first brief.
+  let child =
+    list.any(cells, fn(cell) {
+      cell.brief == operation || runs_now(runtime, cell, operation)
+    })
+
+  // The answer is a word, so no caller has to know which way a `Bool` reads.
+  case child {
+    True -> ChildRun
+    False -> OwnRun
+  }
+}
+
+/// Whose run an operation is.
+pub type RunOf {
+  /// A run of the strand a person or the host talks to.
+  OwnRun
+
+  /// A run of a child some strand of this session started.
+  ChildRun
+}
+
+/// Whether the child of `cell` is running `operation` now.
+fn runs_now(runtime: api.Runtime, cell: Lineage, operation: OpId) -> Bool {
+  case current_run(runtime, cell) {
+    Ok(Some(run)) -> run.operation == operation
+    Ok(None) | Error(_) -> False
   }
 }
 
@@ -1708,7 +1761,7 @@ fn reconcile(
   use tools <- result.try(child_tools(
     source,
     depth_limit(config, source),
-    parent_tools,
+    list.filter(parent_tools, fn(name) { !list.contains(config.withheld, name) }),
     request.tools,
     depth,
   ))

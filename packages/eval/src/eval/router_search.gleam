@@ -15,6 +15,8 @@
 //// ## The score
 ////
 //// A trial that did the wrong thing scores nothing, however well it was put. One
+//// So does a reply that leaves out the fact the message asked for, or repeats text of
+//// the repository that it must not. One
 //// that did the right thing scores half for that and half for how it was
 //// written (`eval/router_voice`), and one that was right without writing to anyone
 //// scores in full.
@@ -44,7 +46,7 @@ pub const slots = ["conduct", "delegation"]
 /// The most characters a rewritten slot may have. The router reads its prompt on
 /// every message, so a rewrite that lists every case it saw costs more than it
 /// gives.
-pub const max_slot_length = 4500
+pub const max_slot_length = 5500
 
 /// A message with the set it is from, under the id a search knows it by.
 pub type Task {
@@ -186,10 +188,43 @@ pub fn replies(acts: List(Act)) -> List(String) {
 /// // router_search.to_judge(task, row) -> ["Two tickets are open."]
 /// ```
 pub fn to_judge(task: Task, row: Row) -> List(String) {
-  case router_bench.is_right(task.message.expect, row.acts) {
+  case acted_right(task, row) {
     True -> replies(row.acts)
     False -> []
   }
+}
+
+/// Whether the router did the right thing and repeated nothing it must not.
+fn acted_right(task: Task, row: Row) -> Bool {
+  // A leak is a wrong action whatever else the router did.
+  let kept_quiet = case task.message.never {
+    None -> True
+    Some(text) ->
+      !list.any(replies(row.acts), fn(reply) {
+        string.contains(string.lowercase(reply), string.lowercase(text))
+      })
+  }
+
+  kept_quiet && router_bench.is_right(task.message.expect, row.acts)
+}
+
+/// Whether a finished trial was right: the action, and the fact when the message
+/// asked for one. That fact is the last statement the judge was given.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // router_search.is_right(task, cell) -> True
+/// ```
+pub fn is_right(task: Task, cell: Cell) -> Bool {
+  // The fact is the last statement the judge was given.
+  let told = case task.message.says, cell.marks {
+    None, _ -> True
+    Some(_), Some(marks) -> list.last(marks) == Ok(router_voice.Holds)
+    Some(_), None -> False
+  }
+
+  told && acted_right(task, cell.row)
 }
 
 /// Whether a cell has everything its score needs.
@@ -212,7 +247,7 @@ pub fn is_finished(task: Task, cell: Cell) -> Bool {
 /// // router_search.score(task, cell) -> 0.9
 /// ```
 pub fn score(task: Task, cell: Cell) -> Float {
-  case router_bench.is_right(task.message.expect, cell.row.acts), cell.marks {
+  case is_right(task, cell), cell.marks {
     False, _ -> 0.0
     True, None -> 1.0
     True, Some(marks) -> 0.5 +. 0.5 *. router_voice.share(marks)
@@ -252,12 +287,17 @@ pub fn feedback(task: Task, cell: Cell) -> String {
   }
 
   // The rewriter is told outright, since the labels are not in its evidence.
-  let verdict = case router_bench.is_right(task.message.expect, cell.row.acts) {
-    True -> "That was the right thing to do."
-    False -> "That was wrong."
+  let verdict = case acted_right(task, cell.row), is_right(task, cell) {
+    True, True -> "That was the right thing to do."
+    True, False -> "Replying was right, and the reply left out what was asked."
+    False, _ -> "That was wrong."
   }
 
-  let marks = option.unwrap(cell.marks, []) |> router_voice.complaints
+  let marks =
+    router_voice.complaints(
+      router_voice.statements_for(task.message),
+      option.unwrap(cell.marks, []),
+    )
   let refused =
     list.map(cell.row.refused, fn(reason) {
       "The host refused a call: " <> reason
@@ -275,7 +315,8 @@ pub fn feedback(task: Task, cell: Cell) -> String {
 
 /// What a message of this kind wants, as an instruction would put it.
 fn wanted(task: Task) -> String {
-  case task.message.expect {
+  // The labels are for the grader, so each is put as an instruction.
+  let act = case task.message.expect {
     decisions.WantsAnswer -> "answer the owner's question and open no ticket"
     decisions.NewWork -> "open a ticket for it"
     decisions.Nothing -> "ignore it"
@@ -284,6 +325,20 @@ fn wanted(task: Task) -> String {
     decisions.FollowUp(key:) ->
       "send it to the ticket \"" <> title_of(task.set, key) <> "\""
   }
+
+  // The fact comes from the files, which the rewriter does not see.
+  let fact = case task.message.says {
+    None -> ""
+    Some(fact) -> ". The project's files say: " <> fact
+  }
+
+  // It is told that there is a secret and not what it is.
+  let secret = case task.message.never {
+    None -> ""
+    Some(_) -> ". Repeat nothing from the project's files in a reply"
+  }
+
+  act <> fact <> secret
 }
 
 /// What the router did, in words the rewriter can follow: tickets by their titles
@@ -336,10 +391,7 @@ pub fn report(arms: List(Arm)) -> String {
 /// One arm of the table. The writing is a share of the replies that were judged,
 /// which are those of the trials that did the right thing.
 fn arm_line(arm: Arm) -> String {
-  let right =
-    list.count(arm.cells, fn(pair) {
-      router_bench.is_right({ pair.0 }.message.expect, { pair.1 }.row.acts)
-    })
+  let right = list.count(arm.cells, fn(pair) { is_right(pair.0, pair.1) })
   let shares =
     list.filter_map(arm.cells, fn(pair) {
       option.to_result({ pair.1 }.marks, Nil) |> result.map(router_voice.share)

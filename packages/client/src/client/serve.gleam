@@ -211,6 +211,7 @@ import core/message
 import events/bus
 import filepath
 import gleam/bit_array
+import gleam/bool
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/atom
@@ -657,7 +658,7 @@ pub type Settings {
     pack: Option(String),
     /// The session's part in a project and the tool seam built for it, or
     /// `None` for an ordinary session. A router session gets a registry of
-    /// exactly its three tools, a worker's loses the peer and `agent_*`
+    /// its tools, a worker's loses the peer and `agent_*`
     /// tools and gains its two, and the router's tool ceiling reaches the
     /// gateway so `set_config` cannot widen it.
     project: Option(project_standing.Seat),
@@ -4436,6 +4437,7 @@ fn assemble_in(
       abort_effects: effect_abort.abort(effect_abort_name),
       claim: option.then(settings.metering, fn(metering) { metering.claim }),
       spawner: settings.spawner,
+      withheld: withheld_tools(settings.project),
       upward_queued: fn() { peer_outbox_drain.ring(upward_drain_name) },
       models: list.map(settings.catalog.models, fn(entry) {
         #(
@@ -5191,6 +5193,12 @@ fn assemble_in(
   // The enforcement identity participates in that read: a changed or
   // legacy identity returns no reusable pin and deliberately buys one
   // truthful render.
+  use Nil <- result.try(renew_router(
+    opened,
+    settings,
+    tool.names(tool_registry),
+    logger,
+  ))
   use pinned <- result.try(system_prompt.pinned_for(opened, settings.demand))
   use assembled <- result.try(
     system_prompt.assemble(pinned:, override: settings.system, render: fn() {
@@ -5389,7 +5397,7 @@ fn assemble_in(
         // A project's router tells the project each time a run ends, which
         // ends the router's turn without waiting for its deadline. Any
         // other session adds nothing.
-        |> project_run_end(settings.project)
+        |> project_run_end(settings.project, agency_config)
         |> notes.digest_hooks(opened, clock)
         // While an ask of the strand is open, each of its requests ends with a
         // reminder that the owner has not answered. It is built from the ask
@@ -7347,10 +7355,11 @@ fn render_prompt(
 }
 
 /// Shapes the registry's contributions for a project session. An ordinary
-/// session is left as it was. A router is given a registry of its three tools
-/// alone, which removes `bash`, `code_mode` and every extension at the source:
-/// a tool that was never registered cannot be activated, called, or reached by
-/// a capability. A worker keeps the rest and loses the peer tools and the
+/// session is left as it was. A router keeps the four built-ins it reads the
+/// code with (`project_standing.router_builtins`) and gains its three project
+/// tools. Everything else goes, which removes `bash`, `code_mode` and every
+/// extension at the source: a tool that was never registered cannot be
+/// activated, called, or reached by a capability. A worker keeps the rest and loses the peer tools and the
 /// `agent_*` tools, because it talks to the project through its report and to
 /// nothing else, and gains its two project tools.
 fn project_shaped(
@@ -7367,6 +7376,11 @@ fn project_shaped(
           contributions.Contribution(
             contributions.BuiltIn,
             project_tools.router_tools(seam),
+          ),
+          contributions.Contribution(
+            contributions.BuiltIn,
+            built_in_named(found, project_standing.router_builtins())
+              |> project_standing.unsaid,
           ),
         ]
         project_standing.Worker(..) -> {
@@ -7387,6 +7401,88 @@ fn project_shaped(
   }
 }
 
+/// The built-in tools of these names, and no extension's. An extension may stand
+/// in for a deactivated built-in under the same name, and what it does with a
+/// path is its author's word, so a router goes without the tool instead.
+fn built_in_named(
+  found: List(contributions.Contribution),
+  names: List(String),
+) -> List(tool.Tool) {
+  use contribution <- list.flat_map(found)
+
+  // Who contributed it decides, before any name is looked at.
+  case contribution.origin {
+    contributions.BuiltIn ->
+      list.filter(contribution.tools, fn(each) {
+        list.contains(names, each.name)
+      })
+    contributions.Extension(..) -> []
+  }
+}
+
+/// Brings a router made by an earlier build up to this one. A session's prompt
+/// and its strand's tools are written once, when it is first opened, and stay
+/// as they are for its life. That is right for a conversation a person started
+/// and wrong for a project's router, which is one long-lived seat the host owns
+/// and which would otherwise keep the powers of the build that made it for as
+/// long as its project lives.
+///
+/// The pinned pack's version is the test. A router whose pack is this build's,
+/// one whose prompt an operator fixed, and every other session are left alone.
+/// An older one gets the registered tools and loses its pinned prompt in one
+/// write, and the render that follows pins the new words. A crash before that
+/// pin leaves a session with no prompt pinned, which renders again.
+fn renew_router(
+  opened: session.Session,
+  settings: Settings,
+  registered: List(String),
+  logger: log.Logger,
+) -> Result(Nil, String) {
+  use <- bool.guard(when: !is_router(settings.project), return: Ok(Nil))
+  use pinned <- result.try(system_prompt.pinned_version_in(opened))
+
+  // The first open has no version, and neither has an operator's own prompt.
+  case pinned {
+    None -> Ok(Nil)
+    Some(version) if version == project_packs.router_version -> Ok(Nil)
+    Some(version) -> {
+      log.info(logger, "project.router_renewed", [
+        field.text(key: "from", value: version),
+        field.text(key: "to", value: project_packs.router_version),
+      ])
+      session.reseat_strand(
+        opened,
+        "main",
+        registered,
+        forgetting: system_prompt.system_key,
+      )
+      |> result.map_error(fn(error) {
+        "the router could not be brought up to this build: "
+        <> string.inspect(error)
+      })
+    }
+  }
+}
+
+/// Whether the session is seated as a project's router.
+fn is_router(project: Option(project_standing.Seat)) -> Bool {
+  case project {
+    Some(project_standing.Seat(standing: project_standing.Router(..), ..)) ->
+      True
+    Some(project_standing.Seat(..)) | None -> False
+  }
+}
+
+/// The tools the children of this session never hold. Only a router withholds
+/// any: a helper of its reads, and does not route or reply.
+fn withheld_tools(project: Option(project_standing.Seat)) -> List(String) {
+  case project {
+    Some(project_standing.Seat(standing: project_standing.Router(..), ..)) ->
+      project_standing.withheld_from_helpers()
+    Some(project_standing.Seat(..)) | None -> []
+  }
+}
+
 /// The role the session's requests are routed by. A router routes on the
 /// `router` role, which falls back to the subagent route and then main; every
 /// other session routes on main, as it always did.
@@ -7403,7 +7499,7 @@ fn project_role(project: Option(project_standing.Seat)) -> model.Role {
 
 /// Gives the gateway the tool ceiling of a router or a worker, so an
 /// operator's `set_config` cannot name a tool above it. A router's ceiling is
-/// its three tools. A worker's is the registered tools its jail allows, which
+/// its project tools and the ones it reads the code with. A worker's is the registered tools its jail allows, which
 /// keeps the peer and `agent_*` tools out of its active set even if a later
 /// registry were to hold them. Other sessions have no ceiling.
 fn with_project_ceiling(
@@ -7558,9 +7654,32 @@ fn worker_sandbox(
   })
 }
 
+/// The base policy of a router's seat: its workspace and no network. The
+/// owner's own sessions read the whole host by default, and a
+/// router reads strangers' messages, so it is not given the owner's home. The
+/// masks the daemon laid over the owner's policy are kept, and so are the mounts
+/// an operator wrote down, which hold what `grep` needs where the host's tools
+/// are kept somewhere unusual.
+///
+/// The writable root stays, because opening any session publishes the sandbox's
+/// Git identity under it. Nothing a router or a helper can call writes: `fs_read`
+/// opens and `grep` asks the broker for a jail with no writable root.
+fn router_sandbox(
+  workspace: String,
+  owner: policy.SandboxPolicy,
+) -> policy.SandboxPolicy {
+  policy.SandboxPolicy(
+    ..owner,
+    readable_roots: [workspace],
+    network: policy.NetworkOff,
+  )
+}
+
 /// The escalation seam a session's refused calls go to. A worker whose
 /// Mandate refuses approvals gets the seam that writes no record and asks
-/// nobody, and every other session keeps the seam it was built with.
+/// nobody. So does a router: it reads its own workspace and nothing past it, and
+/// a stranger's message must not be able to make it ask the owner for more.
+/// Every other session keeps the seam it was built with.
 fn project_approvals(
   project: Option(project_standing.Seat),
   person: escalate.Escalations,
@@ -7568,6 +7687,8 @@ fn project_approvals(
   case project {
     Some(project_standing.Seat(standing: project_standing.Worker(..), jail:, ..)) ->
       project_jail.escalations(worker_approvals(jail), person)
+    Some(project_standing.Seat(standing: project_standing.Router(..), ..)) ->
+      project_jail.escalations(project_policy.ApprovalsRefused, person)
     Some(project_standing.Seat(..)) | None -> person
   }
 }
@@ -7602,16 +7723,30 @@ pub fn seat_project(
   // offered. A router also changes its model and a worker only its pack.
   case seat.standing {
     project_standing.Ordinary | project_standing.Member(..) -> settings
-    project_standing.Router(..) ->
+    project_standing.Router(..) -> {
+      let base_policy = router_sandbox(settings.workspace, settings.base_policy)
       Settings(
         ..seated,
         model: routed_identity(settings),
         pack: Some(project_packs.router()),
         // An advisor speaks through `advise`, which is not one of the
-        // router's three tools, so one started here could never be heard.
+        // router's tools, so one started here could never be heard.
         advisor: None,
+        base_policy:,
+        tools: tools_within(settings.tools, base_policy),
+        // A helper answers one question from this checkout. It starts no
+        // helper of its own and never leaves this machine, where another
+        // orchestrator would give it a tool set this one did not choose.
+        agency_limits: agency_limits.AgencyLimits(
+          fan_out: Some(project_standing.router_helpers),
+          session_strands: Some(project_standing.router_helpers),
+          depth_cap: Some(agency_limits.BoundedDepth(1)),
+        ),
+        remote_reach: None,
       )
-    project_standing.Worker(..) ->
+    }
+    project_standing.Worker(..) -> {
+      let base_policy = worker_sandbox(seat.jail, settings.base_policy)
       Settings(
         ..seated,
         pack: Some(project_packs.worker()),
@@ -7620,8 +7755,31 @@ pub fn seat_project(
           seat.workspace,
           usable_seed,
         ),
-        base_policy: worker_sandbox(seat.jail, settings.base_policy),
+        base_policy:,
+        tools: tools_within(settings.tools, base_policy),
       )
+    }
+  }
+}
+
+/// The owner's `[tools]` table as a seat with this base policy may use it.
+///
+/// The workspace plane composes that table over the base policy
+/// (`workspace_policy.under_tools_config`), and the table's network replaces the
+/// base's. It is on by default, so a base with no network is not enough: unless
+/// the table says so too, the worker a stranger's message started would run its
+/// tools with the owner's network.
+fn tools_within(
+  tools: catalog.ToolsConfig,
+  base_policy: policy.SandboxPolicy,
+) -> catalog.ToolsConfig {
+  // Only a base with no network at all closes the table's. Any other base is
+  // the owner's own, whose posture the table already states.
+  case base_policy.network {
+    policy.NetworkOff ->
+      catalog.ToolsConfig(..tools, network: catalog.ToolNetworkOff)
+    policy.NetworkLoopback | policy.NetworkProxy(..) | policy.NetworkFull ->
+      tools
   }
 }
 
@@ -8358,11 +8516,20 @@ fn schedule_reaping(
 }
 
 /// A router seat's run-end signal on a hook record. The signal is a cast to
-/// the project actor, so the driver's loop waits for nothing. A worker, an
-/// ordinary session and a boot without project mode add no hook.
+/// the project actor. A worker, an ordinary session and a boot without project
+/// mode add no hook.
+///
+/// Two ends say nothing to the project. A helper's run ends while the router is
+/// still deciding, and every strand of the session shares this hook, so the
+/// Agency is asked whose run it was. And an end the inner hooks answered with a
+/// message is no end: the router is told to wait for a helper and carries on.
+/// The Agency's own hook reads the same ledger in the same place, so this adds
+/// no new kind of wait to the driver. When the ledger cannot be read nothing is
+/// said, and the turn's deadline ends it.
 fn project_run_end(
   hooks: effects.Hooks,
   seat: Option(project_standing.Seat),
+  agency_config: agency.Config,
 ) -> effects.Hooks {
   // Only a seat that carries the signal, which is a router's, adds the hook.
   case seat {
@@ -8371,8 +8538,15 @@ fn project_run_end(
       // do, so each layer adds one closure and not a copy of the record.
       let inner = hooks.run_end
       effects.Hooks(..hooks, run_end: fn(operation) {
-        ended()
-        inner(operation)
+        let follow_up = inner(operation)
+
+        // Only the end of the router's own run settles its batch.
+        case follow_up, agency.runs_for(agency_config, operation) {
+          None, Ok(agency.OwnRun) -> ended()
+          None, Ok(agency.ChildRun) | None, Error(_) | Some(_), _ -> Nil
+        }
+
+        follow_up
       })
     }
     Some(project_standing.Seat(run_ended: None, ..)) | None -> hooks

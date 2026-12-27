@@ -395,3 +395,10 @@ own would be a change to the request-shape version. The local service is offered
 in the documentation only if it is sure and wrong no more often than Jev on the
 same messages. The hosted service stays the default until the owner says
 otherwise.
+
+## Addendum: files are no longer ruled out (2026-12-27)
+
+[142](142-router-reads-the-code.md) lets the router read the files of its
+repository, so "no file" above no longer holds. "No transcript" still does. An
+`answer` goes to the owner and is not held; a reply to a person outside the
+project is.

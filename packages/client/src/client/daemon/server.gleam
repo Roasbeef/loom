@@ -98,6 +98,7 @@ import client/peers
 import client/pools
 import client/project_overrides
 import client/project_proposal
+import client/project_records
 import client/project_standing
 import client/remote/orchestrator_port
 import client/roster.{type Roster}
@@ -3602,6 +3603,7 @@ fn control(
             | protocol.ProjectLabels(..)
             | protocol.RunProjectVerdict(..)
             | protocol.PublishTicket(..)
+            | protocol.SettleReply(..)
             | protocol.SessionActivity(..)
             | protocol.SessionAttention(..)
             | protocol.SavedAttention(..)
@@ -4143,6 +4145,7 @@ fn control_use(command: protocol.Command) {
     | protocol.LabelTrigger(..)
     | protocol.RunProjectVerdict(..)
     | protocol.PublishTicket(..)
+    | protocol.SettleReply(..)
     | protocol.CloseFind(..)
     | protocol.DismissStuck(..)
     | protocol.AnswerAsk(..)
@@ -4583,6 +4586,10 @@ fn dispatch(
       project_command_in_words(config, principal, fn(control) {
         project_publish(control, project, ticket)
       })
+    protocol.SettleReply(project, key, ruling) ->
+      project_command_in_words(config, principal, fn(control) {
+        project_settle_reply(control, project, key, ruling)
+      })
     protocol.ProjectSettings(project) ->
       project_command_in_words(config, principal, fn(control) {
         project_settings_read(control, project)
@@ -4908,6 +4915,26 @@ fn project_publish(
       #("commit", json.String(commit)),
     ]),
   )
+}
+
+/// The `projects.settle_reply` step: the owner sends or drops a reply the
+/// router wrote to somebody outside the project. A key that no longer waits,
+/// or a project that does not publish, is `bad_request` in the actor's words.
+fn project_settle_reply(
+  control: project_start.Control,
+  project: String,
+  key: String,
+  ruling: project_records.ReplyRuling,
+) -> Result(#(String, JsonValue), Refused) {
+  use handle <- result.try(
+    project_book.get(control.book, project)
+    |> result.map_error(fn(_) { control_refusal("not_found") }),
+  )
+  use Nil <- result.map(
+    project_host.settle_reply(handle, key, ruling, "owner")
+    |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
+  )
+  #("projects.settle_reply", json.Object([#("key", json.String(key))]))
 }
 
 /// The `projects.requeue` step.
@@ -6353,7 +6380,8 @@ fn dispatch_class(
     | protocol.LabelTrigger(..)
     | protocol.ProjectLabels(..)
     | protocol.RunProjectVerdict(..)
-    | protocol.PublishTicket(..) -> Error("unavailable")
+    | protocol.PublishTicket(..)
+    | protocol.SettleReply(..) -> Error("unavailable")
 
     // The attention reads that refuse in words are served by `dispatch` too.
     protocol.ReadAttention(..)

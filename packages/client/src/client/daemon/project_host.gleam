@@ -68,9 +68,9 @@ import client/project_overrides.{type Change, type View}
 import client/project_poller
 import client/project_publish
 import client/project_records.{
-  type Job, type Record, CheckJob, DeliverJob, Engine as EngineLine,
-  Host as HostLine, ObserveJob, OfferJob, PublishJob, RecoverJob, ReopenJob,
-  ReplyJob, StartJob, StopJob, TemplateJob,
+  type Job, type Record, type ReplyRuling, CheckJob, DeliverJob, DiscardReply,
+  Engine as EngineLine, Host as HostLine, ObserveJob, OfferJob, PublishJob,
+  RecoverJob, ReopenJob, ReplyJob, SendReply, StartJob, StopJob, TemplateJob,
 }
 import client/project_retention
 import client/project_settings.{
@@ -483,6 +483,10 @@ pub type Board {
     tickets: List(JsonValue),
     /// The router's queued replies, shown on the first page.
     replies: List(JsonValue),
+    /// The replies that would leave the project and are held for the owner,
+    /// oldest first, shown on the first page. Each carries the key
+    /// `settle_reply` takes.
+    held: List(JsonValue),
     /// The messages the router was offered and decided nothing about, shown on
     /// the first page for a person to queue again.
     unrouted: List(JsonValue),
@@ -561,6 +565,12 @@ pub opaque type Message {
   RecheckTicket(ticket: String, by: String, reply: Subject(Result(Nil, String)))
   RequeueTrigger(
     trigger: String,
+    by: String,
+    reply: Subject(Result(Nil, String)),
+  )
+  SettleReply(
+    key: String,
+    ruling: ReplyRuling,
     by: String,
     reply: Subject(Result(Nil, String)),
   )
@@ -1601,6 +1611,10 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       process.send(reply, answer)
       actor.continue(perform_due(next))
     }
+    SettleReply(key:, ruling:, by:, reply:) -> {
+      process.send(reply, settle_reply_now(host, key, ruling, by))
+      actor.continue(perform_due(host))
+    }
     HumanTurn(session, entry, actor_name, text) ->
       actor.continue(
         perform_due(human_now(host, session, entry, actor_name, text)),
@@ -2510,9 +2524,9 @@ fn write_reply(
     project_records.ReplyQueued(queued.subject.value, purpose, queued.text)
   let key = queued.subject.value <> ":" <> int.to_string(host.last_seq + 1)
 
-  // A reply to a GitHub thread goes out only when the project publishes.
-  // Every other reply stays a draft: its row is one no scan reaches, and the
-  // board shows it.
+  // A reply to a GitHub thread waits for the owner to send it: its row is one
+  // no scan reaches until `settle_reply` makes it due. A reply with nowhere to
+  // go is a draft that the board shows and nothing sends.
   let draft = case github_destination(host, queued.subject) {
     Ok(number) ->
       project_records.github_reply_draft(
@@ -2523,6 +2537,7 @@ fn write_reply(
         queued.text,
         host.ports.now_ms(),
       )
+      |> held_for_owner
     Error(Nil) ->
       project_ledger.EffectDraft(
         kind: "reply",
@@ -5326,6 +5341,10 @@ fn board_page(host: Host, page: Int) -> Board {
       0 -> list.map(list.reverse(host.replies), reply_json)
       _ -> []
     },
+    held: case page {
+      0 -> list.map(held_replies(host), held_json)
+      _ -> []
+    },
     unrouted: case page {
       0 -> list.map(state.unrouted(host.engine), unrouted_json(host, _))
       _ -> []
@@ -6247,6 +6266,26 @@ pub fn requeue(
   by: String,
 ) -> Result(Nil, String) {
   ask(handle, RequeueTrigger(trigger, by, _))
+  |> result.flatten
+}
+
+/// The owner's ruling on a reply the router wrote to somebody outside the
+/// project. The router can read the project's code and it reads strangers'
+/// messages, so what it says to a stranger could carry the code out. Nothing it
+/// writes leaves until this is called, and nothing a model holds calls it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.settle_reply(handle, "000000000007:gh-c-1", project_records.SendReply, "owner")
+/// ```
+pub fn settle_reply(
+  handle: Handle,
+  key: String,
+  ruling: ReplyRuling,
+  by: String,
+) -> Result(Nil, String) {
+  ask(handle, SettleReply(key, ruling, by, _))
   |> result.flatten
 }
 
@@ -7505,6 +7544,106 @@ fn note_source(host: Host, text: String) -> Host {
   }
 }
 
+// --- replies held for the owner ----------------------------------------------
+
+/// The reply's row, moved to a time no scan reaches.
+fn held_for_owner(
+  draft: project_ledger.EffectDraft,
+) -> project_ledger.EffectDraft {
+  project_ledger.EffectDraft(..draft, due_ms: project_records.never_ms)
+}
+
+/// The replies waiting for the owner, oldest first. The queue's own rows are
+/// the record: a row at `never_ms` is held, and one with an earlier time was
+/// sent and is on its way. An unreadable queue shows none, and the board is
+/// drawn without them.
+fn held_replies(host: Host) -> List(GithubReply) {
+  project_ledger.effects_due(
+    host.ledger,
+    project_records.never_ms,
+    project_ledger.due_page_limit,
+  )
+  |> result.unwrap([])
+  |> list.filter_map(held_reply)
+}
+
+/// The reply a row holds for the owner, or nothing for any other row.
+fn held_reply(row: project_ledger.Effect) -> Result(GithubReply, Nil) {
+  use <- bool.guard(
+    when: row.due_ms != project_records.never_ms,
+    return: Error(Nil),
+  )
+
+  // Only a reply with a thread to go to can be sent.
+  case project_records.job(row) {
+    Ok(ReplyJob(number:, purpose:, text:, key:, queued_ms:, ..)) ->
+      Ok(GithubReply(number:, purpose:, text:, key:, queued_ms:))
+    Ok(_) | Error(_) -> Error(Nil)
+  }
+}
+
+/// One held reply as the board carries it: its key, which the owner's ruling
+/// names, and where and what it would post.
+fn held_json(held: GithubReply) -> JsonValue {
+  json.Object([
+    #("key", json.String(held.key)),
+    #("to", json.String("#" <> int.to_string(held.number))),
+    #("purpose", json.String(held.purpose)),
+    #("text", json.String(held.text)),
+    #("queued_ms", json.Int(held.queued_ms)),
+  ])
+}
+
+/// Applies the owner's ruling to a held reply. Sending makes the row due, so
+/// the post goes out through the same path, with the same marker, as any
+/// retried one, and a crash after this point loses nothing. Asking twice finds
+/// no held row and is refused, so a double click posts once.
+fn settle_reply_now(
+  host: Host,
+  key: String,
+  ruling: ReplyRuling,
+  by: String,
+) -> Result(Nil, String) {
+  use _held <- result.try(
+    held_replies(host)
+    |> list.find(fn(held) { held.key == key })
+    |> result.replace_error("there is no reply waiting under that key"),
+  )
+
+  // What may leave the machine is the owner's setting as well as their click.
+  use Nil <- result.try(case ruling, host.config.policy.publish {
+    SendReply, PublishOff ->
+      Error(
+        "publishing is off for this project, so nothing is posted; turn it on in the project's settings",
+      )
+    SendReply, PublishPullRequest | DiscardReply, _ -> Ok(Nil)
+  })
+
+  log.info(host.ports.logger, "project.reply_ruled", [
+    field.text(key: "ruling", value: case ruling {
+      SendReply -> "send"
+      DiscardReply -> "discard"
+    }),
+    field.text(key: "by", value: by),
+  ])
+
+  // Neither branch writes a record: the row's own time is the state.
+  case ruling {
+    SendReply ->
+      project_ledger.defer(
+        host.ledger,
+        "github_reply",
+        key,
+        host.ports.now_ms(),
+      )
+      |> result.replace(Nil)
+    DiscardReply -> project_ledger.settle(host.ledger, "github_reply", key)
+  }
+  |> result.map_error(fn(error) {
+    "the ledger did not take it: " <> string.inspect(error)
+  })
+}
+
 // --- replies to GitHub -------------------------------------------------------
 
 /// A router reply on its way to a GitHub thread.
@@ -7518,22 +7657,17 @@ type GithubReply {
   )
 }
 
-/// The most attempts a reply gets before the host leaves it as a draft.
+/// The most attempts a reply gets before the host holds it for the owner again.
 const max_reply_attempts = 5
 
-/// The thread number a reply to `subject` goes to, when it goes to GitHub at
-/// all: the project publishes, and the subject came from GitHub. Any other
-/// reply is a draft that nothing sends.
+/// The thread number a reply to `subject` goes to, when the subject came from
+/// GitHub. Any other reply is a draft that nothing sends. Whether the project
+/// publishes is asked when the owner sends it, not here, so a reply written
+/// while publishing was off can still go out after it is turned on.
 fn github_destination(
   host: Host,
   subject: model.TriggerId,
 ) -> Result(Int, Nil) {
-  // With publishing off nothing goes outward, so every reply is a draft.
-  use Nil <- result.try(case host.config.policy.publish {
-    PublishPullRequest -> Ok(Nil)
-    PublishOff -> Error(Nil)
-  })
-
   use stored <- result.try(dict.get(host.engine.triggers, subject))
 
   // The thread's name carries the issue or pull request number.
@@ -7625,7 +7759,7 @@ fn post_in_task(
 
 /// The post's answer. A comment that is up settles the row. A rate limit moves
 /// the row to the time the limit ends. A failure backs the row off, and after
-/// `max_reply_attempts` leaves the reply as the draft the board already shows.
+/// `max_reply_attempts` holds the reply for the owner again.
 fn reply_settled(
   host: Host,
   key: String,
@@ -7651,14 +7785,19 @@ fn reply_settled(
   }
 }
 
-/// Pushes a row thirty seconds out, and settles it once it has been deferred
-/// `max_reply_attempts` times, which leaves the reply as a draft.
+/// Pushes a row thirty seconds out, and holds it for the owner once it has been
+/// deferred `max_reply_attempts` times. The owner sees it on the board and may
+/// send it again or drop it.
 fn give_up_or_wait(host: Host, kind: String, key: String) -> Host {
   let due = host.ports.now_ms() + 30_000
 
   // The ledger counts the attempt, so the count survives a restart.
   case project_ledger.defer(host.ledger, kind, key, due) {
-    Ok(attempts) if attempts >= max_reply_attempts -> settle_key(host, kind, key)
+    Ok(attempts) if attempts >= max_reply_attempts -> {
+      let _held =
+        project_ledger.defer(host.ledger, kind, key, project_records.never_ms)
+      host
+    }
     Ok(_) | Error(_) -> host
   }
 }

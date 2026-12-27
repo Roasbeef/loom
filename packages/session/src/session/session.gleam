@@ -57,7 +57,7 @@ import core/message.{
   ToolResultText, UserMessage, UserText,
 }
 import core/register.{type RegisterNs}
-import core/tx.{type Tx, Expect, SetRegister, Tx}
+import core/tx.{type Tx, DeleteRegister, Expect, SetRegister, Tx}
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Pid}
@@ -904,6 +904,60 @@ fn clamp_cell(
           |> result.map(fn(_) { True })
         }
       }
+    }
+  }
+}
+
+/// Gives one strand a new list of tools and drops a pinned fact in the same
+/// transaction, before the runtime opens. It is for a host that changed what a
+/// strand's session is for: the tools it may call and the pinned words that
+/// describe them must change together, and a crash between two writes would
+/// leave one speaking of the other's past. A strand that does not exist yet has
+/// nothing to change, and is seeded with the new list when it is made.
+///
+/// The write is a compare-and-set on the strand's configuration. A list that
+/// moved since it was read is reported and nothing is written.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // session.reseat_strand(session, "main", ["grep"], forgetting: "prompt/system")
+/// ```
+pub fn reseat_strand(
+  session: Session,
+  strand: String,
+  tools: List(String),
+  forgetting fact: String,
+) -> Result(Nil, SessionError) {
+  use found <- result.try(strand_configuration(session, strand))
+
+  // The dropped fact goes even when it was never written: deleting an absent
+  // cell changes nothing.
+  case found {
+    None -> Ok(Nil)
+    Some(cell) -> {
+      let renewed =
+        strand.StrandConfiguration(
+          ..cell.value,
+          active_tool_names: list.sort(tools, string.compare),
+        )
+      let write =
+        Tx(
+          writes: [
+            SetRegister(
+              ns: register.StrandConfig,
+              key: strand,
+              value: register.value(codec.encode_configuration(renewed)),
+            ),
+            DeleteRegister(ns: register.FactCustom, key: fact),
+          ],
+          expected: [
+            Expect(ns: register.StrandConfig, key: strand, seq: Some(cell.seq)),
+          ],
+        )
+      storage.commit(session.store, write)
+      |> result.map_error(commit_refusal)
+      |> result.replace(Nil)
     }
   }
 }

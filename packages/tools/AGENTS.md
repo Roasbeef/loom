@@ -1245,5 +1245,6 @@ text for a worker), and each item is judged alone by the host. An `accept` may n
 catalogue `agent`, which the host checks. `reply` with the purpose `answer` settles a
 post of the owner's (at most `max_answer_chars`); the other three leave the message to
 be routed. `parse_resource` is a closed grammar (`project`, `candidates`, `board[:N]`, `ticket:ID`, `trigger:ID`, `thread:ID`).
-`router_tool_names` is the router's tool ceiling. This package depends on the pure
+`router_tool_names` is the project's half of the router's tool ceiling, and
+`client/project_standing` adds the built-ins that read the code. This package depends on the pure
 `project` package for its types.

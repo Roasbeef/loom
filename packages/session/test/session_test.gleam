@@ -263,6 +263,52 @@ pub fn ensure_strand_seeds_once_test() {
   assert second_seq == first_seq
 }
 
+// Reseating changes the tools and drops the pinned fact together, and nothing
+// else of the strand moves.
+pub fn reseating_a_strand_changes_its_tools_and_forgets_the_fact_test() {
+  let assert Ok(sess) = session.open_memory(clock.fixed(at: 1000))
+  let fact = fn() {
+    storage.get_register(sess.store, core_register.FactCustom, "prompt/system")
+  }
+
+  // A strand that was never made has nothing to change.
+  assert session.reseat_strand(sess, "main", ["a"], forgetting: "prompt/system")
+    == Ok(Nil)
+  assert session.strand_configuration(sess, "main") == Ok(None)
+
+  let assert Ok(Nil) = session.ensure_strand(sess, "main", configuration())
+  let assert Ok(_) =
+    storage.commit(
+      sess.store,
+      Tx(
+        writes: [
+          SetRegister(
+            ns: core_register.FactCustom,
+            key: "prompt/system",
+            value: core_register.value(core_json.String("older words")),
+          ),
+        ],
+        expected: [],
+      ),
+    )
+  let assert Ok(Some(_)) = fact()
+
+  let assert Ok(Nil) =
+    session.reseat_strand(
+      sess,
+      "main",
+      ["route", "grep"],
+      forgetting: "prompt/system",
+    )
+  assert fact() == Ok(None)
+  let assert Ok(Some(session.Cell(value: main, ..))) =
+    session.strand_configuration(sess, "main")
+  assert main
+    == StrandConfiguration(..configuration(), active_tool_names: [
+      "grep", "route",
+    ])
+}
+
 // Clamping at open narrows a strand's stored tools to the ceiling and leaves
 // the strand the advisor alone uses alone: its one tool is withheld from every
 // other strand and is kept whatever the ceiling says.

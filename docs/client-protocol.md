@@ -171,7 +171,7 @@ links from another app).
 Without `--ui`, every `/ui/` path returns HTTP 404.
 
 Any other path returns HTTP 404.
-Source: `handle` (`client/daemon/server.gleam:631-187`).
+Source: `handle` (`client/daemon/server.gleam:637-187`).
 
 `<session-id>` MUST be the canonical session identifier the control
 endpoint reported. A path segment that is not a canonical session id is
@@ -419,7 +419,7 @@ carries the daemon epoch that most control commands must echo.
 | `ui.origins` | array of strings | optional | Present only when the daemon serves the view and `[daemon] ui_origins` lists at least one origin: each listed `https` origin as a browser writes it, the host lowercased and port 443 left out ([protocol-change/052](../protocol-change/052-web-view-remote-origin.md)). `loom ui --origin` and `--device` build their link on one of them. A client that does not know the field ignores it. |
 
 Source: (`client/daemon/server.gleam:577-617`); the `ui` field is
-`hello_view` (`client/daemon/server.gleam:3156`).
+`hello_view` (`client/daemon/server.gleam:3162`).
 
 The epoch changes when the daemon restarts. A client MUST discard
 ephemeral state and re-select a session on reconnecting to a different
@@ -570,7 +570,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6091`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6118`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1087,7 +1087,7 @@ While the daemon is draining, an existing control socket may still issue
 the read commands `status`, `sessions.list`, `sessions.get`,
 `sessions.default`, `operations.get`, `peers.inspect`, `sessions.activity`, `sessions.attention`, `sessions.saved_attention`, `attention.read`, `approval.read`, `session.brief`, `sessions.timeline`, `sessions.span`, `sessions.review`,
 `principals.list`, `principals.memberships`, and `ui.link`. Every mutating control command is refused. Source:
-`control_use` (`client/daemon/server.gleam:3531-1130`).
+`control_use` (`client/daemon/server.gleam:3537-1130`).
 
 That includes `sessions.delete`, which is a mutation like any other.
 
@@ -1263,7 +1263,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2107`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2124`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1876,6 +1876,7 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.set_settings` | no | `project` (string), `revision` (integer, required), `changes` (array of at most five `{key, value}`), `publish_to` (string, optional) | `projects.set_settings` |
 | `projects.propose` | yes | `project` (string, required) | `projects.propose` |
 | `projects.publish` | no | `project`, `ticket` (strings, required) | `projects.publish` |
+| `projects.settle_reply` | no | `project`, `key` (strings, required), `ruling` (`send` or `discard`) | `projects.settle_reply` |
 | `projects.set_mode` | no | `project`, `rule` (strings, required), `mode` (`off`, `observe` or `auto`) | `projects.set_mode` |
 | `projects.labels` | yes | `project`, `rule` (strings, required) | `projects.labels` |
 | `projects.label` | no | `project`, `trigger` (strings, required), `label` (`accept` or `reject`) | `projects.label` |
@@ -2125,6 +2126,13 @@ ticket with no commit, and when the engine refuses the commit as out of date. Th
 pull request it asks for are the host's: `git push` to `refs/heads/project/<ticket>` of the
 `origin` remote, and `gh api` (REST only) to look for an open pull request from that branch and
 open one when there is none. The ticket's `pull_request` carries the URL once it is recorded.
+
+`projects.settle_reply` rules on a reply the router wrote to somebody outside the project
+(protocol-change/142). Page zero of the board lists them, oldest first, as `held`: an array of
+`{key, to, purpose, text, queued_ms}`, where `to` is a word for a person such as `#12`. The text is the
+router's and a stranger's message may have shaped it, so a client draws it as untrusted. `send` posts
+it and `discard` drops it, and the reply is `{key}`. It is `bad_request` for a key that no longer
+waits, and for `send` while the project's `publish` is `off`. A daemon from before it sends no `held`.
 
 ### 3.33 `executors.reload`
 
@@ -5271,7 +5279,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:837`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:843`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one

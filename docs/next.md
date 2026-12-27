@@ -7,6 +7,24 @@ on November 29 against `8434e7522`. The session hot-path section was re-baseline
 against source `3e28c16f4`. Other sections retain their upstream baselines;
 this scoped update does not revalidate their hosted CI or live status.
 
+## The router as a coordinator (2026-12-27)
+
+A project's router is being given the powers of a Claude project's coordinator,
+one step at a time, in one session that also reads strangers' messages. Step one
+is protocol-change/142: it reads the code with `fs_read` and `grep`, starts
+read-only helpers, and its replies to a GitHub thread wait for the owner
+(`loom project replies`). The next steps, in order: finished work landed on a
+branch of the owner's repository with no GitHub, reading any ticket's
+conversation and diff, briefs and messages to workers and several tickets from
+one post, a turn when a worker reports and questions to the owner, and memory.
+None of the router's tools may name GitHub, so that another source can be added.
+
+Two things are open from step one. The web view and the terminal's project page do
+not show the waiting replies, only the shell commands do. And two searches for a
+better router prompt found one that writes better on DeepSeek and once gave away a
+private number, so it needs that fixed and a comparison on new messages
+(`docs/review/router-search-2026-12-27.md`).
+
 ## Projects in the terminal (2026-12-25)
 
 The terminal now has the rest of a project (protocol-change/138 and 139). On the

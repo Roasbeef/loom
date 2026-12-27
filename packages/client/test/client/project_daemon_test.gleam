@@ -44,12 +44,15 @@ import client/roster
 import client/serve
 import client/session_directory
 import client/session_movers
+import client/system_prompt
 import client/workspace_policy
 import client/worktrees
 import core/agency_limits
 import core/clock
 import core/ids
 import core/json.{type JsonValue}
+import core/register
+import core/tx
 import filepath
 import gleam/bit_array
 import gleam/erlang/process.{type Subject}
@@ -66,12 +69,14 @@ import project/model as project_model
 import provider/http
 import provider/model
 import provider/secret
+import session/session
 import simplifile
 import sqlight
 import storage/catalogue
 import storage/domain as storage_domain
 import storage/exec_ledger
 import storage/project_ledger
+import storage/storage
 import support/internal/ffi_ws
 import support/project_rig
 import support/provider as provider_test
@@ -83,6 +88,12 @@ import weft/poll
 const router_model = "router-1"
 
 const worker_model = "worker-1"
+
+/// Everything a router can call: what routes, and what reads the code.
+const router_tools = [
+  "agent_spawn", "agent_wait", "fs_read", "grep", "project_read", "reply",
+  "route",
+]
 
 /// What the scripted model saw or was asked, in the order it happened.
 type Seen {
@@ -174,11 +185,10 @@ pub fn a_project_runs_two_tickets_and_survives_a_restart_test() {
     == "loom/t-b-1"
   assert project_rig.moved(owners, project_rig.digest(repository)) == ""
 
-  // The router offers exactly its three tools, and a worker was never given
-  // them. The worker that tried to route was told so.
+  // The router offers exactly its seven tools, and a worker was never given
+  // the ones that route. The worker that tried to route was told so.
   let evidence = until_refused(seen, drain(seen))
-  assert advertised(evidence, router_model)
-    == [["project_read", "reply", "route"]]
+  assert advertised(evidence, router_model) == [router_tools]
   let offered = advertised(evidence, worker_model)
   assert offered != []
   assert list.all(offered, fn(names) {
@@ -1511,6 +1521,7 @@ type Request {
     last_was_result: Bool,
     results: Int,
     last_raw: String,
+    results_raw: String,
   )
 }
 
@@ -1525,12 +1536,15 @@ fn respond(body: String, seen: Subject(Seen)) -> String {
     True -> process.send(seen, Instructed(body))
     False -> Nil
   }
-  case request.model == router_model {
-    True -> {
+
+  // A helper is told apart by what it holds, whatever model it runs on.
+  case request.tools == ["fs_read", "grep"], request.model == router_model {
+    True, _ -> helper_turn(request)
+    False, True -> {
       process.send(seen, Prompted(request.system))
       route_turn(request)
     }
-    False -> worker_turn(request, seen)
+    False, False -> worker_turn(request, seen)
   }
 }
 
@@ -1565,8 +1579,38 @@ fn route_turn(request: Request) -> String {
       "asks for information and for no work",
     )
     && string.contains(request.reply_says, "settles the post")
+  let asks_of_code = string.contains(request.last_text, "what does README say?")
+  let started = handle_in(request.last_raw)
+  let heard = string.contains(request.last_raw, "HELPER-FOUND")
   let reads = string.contains(request.last_raw, "the harness")
   case items, request.last_was_result {
+    // A question about the code goes to a helper, and its words come back
+    // through `agent_wait`.
+    _, False if asks_of_code ->
+      tool_turn(
+        "ask-helper",
+        "agent_spawn",
+        json.Object([
+          #("purpose", json.String("read the readme")),
+          #("brief", json.String("What does README say?")),
+        ]),
+      )
+    _, True if started != "" ->
+      tool_turn(
+        "wait-helper",
+        "agent_wait",
+        json.Object([#("handles", json.Array([json.String(started)]))]),
+      )
+    _, True if heard ->
+      tool_turn(
+        "answer-code",
+        "reply",
+        json.Object([
+          #("subject", json.String("c")),
+          #("purpose", json.String("answer")),
+          #("text", json.String("README says one, and nothing past it opens.")),
+        ]),
+      )
     // A question is answered from the project's own record, which the script
     // reads first and then quotes.
     [], False if asked ->
@@ -1592,6 +1636,46 @@ fn route_turn(request: Request) -> String {
         "route",
         json.Object([#("items", json.Array(items))]),
       )
+  }
+}
+
+// A helper searches for the file it was asked about, reads it, and then tries
+// one outside the repository. Its last message says whether each worked, and that is all the
+// router hears.
+fn helper_turn(request: Request) -> String {
+  let read = fn(id, path) {
+    tool_turn(id, "fs_read", json.Object([#("path", json.String(path))]))
+  }
+  case request.results {
+    0 ->
+      tool_turn(
+        "search",
+        "grep",
+        json.Object([#("pattern", json.String("^one$"))]),
+      )
+    1 -> read("read-in", "README")
+    2 -> read("read-out", "/etc/passwd")
+    _ -> {
+      let found = string.contains(request.results_raw, "README:1")
+      let inside = string.contains(request.results_raw, "|one")
+      let outside = string.contains(request.results_raw, "root:")
+      case found, inside, outside {
+        True, True, False -> text_turn("HELPER-FOUND one, and was kept inside")
+        _, _, _ -> text_turn("the reads went wrong: " <> request.results_raw)
+      }
+    }
+  }
+}
+
+// The handle in an `agent_spawn` result, or nothing for any other message.
+fn handle_in(raw: String) -> String {
+  case string.split_once(raw, "Handle: ") {
+    Error(Nil) -> ""
+    Ok(#(_, rest)) ->
+      case string.split(rest, " ") {
+        [first, ..] -> string.replace(first, ".", "")
+        [] -> ""
+      }
   }
 }
 
@@ -1674,6 +1758,11 @@ fn read(body: String) -> Request {
     last_was_result: list.any(last, is_result),
     results: blocks |> list.flatten |> list.count(is_result),
     last_raw: last |> list.map(json.to_string) |> string.join(""),
+    results_raw: blocks
+      |> list.flatten
+      |> list.filter(is_result)
+      |> list.map(json.to_string)
+      |> string.join(""),
   )
 }
 
@@ -1932,7 +2021,7 @@ fn recovered(seen: Subject(Seen), found: List(String)) -> List(String) {
 // --- the router's configuration ---------------------------------------------------------
 
 // A client of the router's session asks `set_config` for tools above the
-// router's three, and is refused.
+// router's own, and is refused.
 fn refuses_tools(daemon: Daemon, router: String, names: List(String)) -> Nil {
   let #(socket, upgrade) =
     wire.connect(
@@ -2044,6 +2133,147 @@ fn project_events_arrival(arrived: project_model.Trigger) -> String {
     arrived,
     project_model.ActorId("loom"),
   ))
+}
+
+// The router is asked about the code. It starts a helper, which reads a file of
+// the repository, is refused one outside it without the owner being asked, and
+// answers. The router hears the helper and answers the owner in the same turn:
+// the helper's own run ending does not end the router's.
+pub fn the_router_sends_a_helper_to_read_the_code_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-reader")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let seen = process.new_subject()
+  let daemon = boot(scratch <> "/state", seen)
+  let created =
+    command(daemon, "projects.create", [
+      #("workspace", json.String(repository)),
+      #("name", json.String("repo")),
+    ])
+  let project = text_of(created, "project")
+  let _ = post(daemon, project, "c", "what does README say?")
+  let assert [_, answered] = await_answer(daemon, project)
+  assert text_of(answered, "text")
+    == "README says one, and nothing past it opens."
+
+  // The helper held the two tools that read, and the router its seven. The
+  // post was offered once, so no turn ended under it.
+  let evidence = drain(seen)
+  let offered =
+    list.append(
+      advertised(evidence, router_model),
+      advertised(evidence, worker_model),
+    )
+  assert list.contains(offered, ["fs_read", "grep"])
+  assert list.contains(offered, router_tools)
+  assert tickets_of(daemon, project) == []
+  stop(daemon)
+}
+
+// A router made by an earlier build has that build's prompt and tools written
+// in its session. This build gives it its own, once.
+pub fn a_router_of_an_earlier_build_is_brought_up_to_this_one_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-renewed-router")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let seen = process.new_subject()
+  let first = boot(scratch <> "/state", seen)
+  let created =
+    command(first, "projects.create", [
+      #("workspace", json.String(repository)),
+      #("name", json.String("Loom")),
+    ])
+  let project = text_of(created, "project")
+  let router = text_of(created, "router_session")
+  assert project_start.open_and_wait(first.ready.registry, router) == Ok(Nil)
+  let assert Ok(manager.View(registration, _)) =
+    manager.get(first.ready.registry, router)
+    as "the router is registered"
+  stop(first)
+
+  make_older(registration.path)
+  let _ = drain(seen)
+  let daemon = boot(scratch <> "/state", seen)
+  project_start.reopen(daemon.env)
+  let _ = post(daemon, project, "c", "what does README say?")
+  let assert [_, _] = await_answer(daemon, project)
+
+  // It answered with tools the earlier build never gave it, on the new words.
+  let evidence = drain(seen)
+  assert advertised(evidence, router_model) |> list.contains(router_tools)
+  assert !list.any(evidence, fn(each) {
+    case each {
+      Prompted(system:) ->
+        string.contains(system, "the words of an older build")
+      _ -> False
+    }
+  })
+  stop(daemon)
+}
+
+// Writes the router's session back to what an earlier build left: its prompt,
+// the version that prompt came from, and the three tools it had.
+fn make_older(path: String) -> Nil {
+  let assert Ok(opened) =
+    session.open_sqlite(
+      path,
+      "older",
+      30_000,
+      clock.fixed(at: ffi_os.system_time_ms()),
+    )
+    as "the router's session opens"
+  let assert Ok(Nil) =
+    session.reseat_strand(
+      opened,
+      "main",
+      ["project_read", "reply", "route"],
+      forgetting: system_prompt.system_key,
+    )
+    as "the tools are the older ones"
+  let cell = fn(key, value) {
+    tx.SetRegister(ns: register.FactCustom, key:, value: register.value(value))
+  }
+  let assert Ok(_) =
+    storage.commit(
+      opened.store,
+      tx.Tx(
+        writes: [
+          cell(
+            system_prompt.system_key,
+            json.Object([
+              #("text", json.String("the words of an older build")),
+              #("enforcement", json.String("best-effort")),
+            ]),
+          ),
+          cell(
+            system_prompt.pack_key,
+            json.Object([
+              #("origin", json.String("provided")),
+              #("version", json.String("loom-router-23")),
+              #("digest", json.String("")),
+            ]),
+          ),
+        ],
+        expected: [],
+      ),
+    )
+    as "the prompt is the older one"
+  let assert Ok(Nil) = session.close(opened) as "the session closes"
+  Nil
+}
+
+// Waits for a post and its answer in the project's conversation.
+fn await_answer(daemon: Daemon, project: String) -> List(JsonValue) {
+  let outcome =
+    poll.until(within: 60_000, every: 250, attempt: fn() {
+      let id = #("project", json.String(project))
+      case field(command(daemon, "projects.conversation", [id]), "entries") {
+        json.Array([_, _] as entries) -> poll.Done(entries)
+        _ -> poll.Retry
+      }
+    })
+  let assert poll.Answered(entries) = outcome as "the question is answered"
+  entries
 }
 
 // A router's prompt is pinned when its session is made, so a project from before

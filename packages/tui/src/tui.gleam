@@ -105,6 +105,7 @@ import session_view/model.{
 import session_view/move_candidates
 import session_view/msg as session_msg
 import session_view/project_board
+import session_view/project_held
 import session_view/queue_request
 import session_view/remote_transcript
 import session_view/session_channel
@@ -2065,7 +2066,8 @@ fn project_usage() -> String {
   <> "| show | edit [--name <text>] [--description <text>] "
   <> "[--instructions <text> | --instructions-file <path>] "
   <> "[--routing-note <text>] | add-session|remove-session <session> "
-  <> "| archive | conversation [--before <line>] | settings "
+  <> "| archive | conversation [--before <line>] | replies "
+  <> "| send|discard <key> | settings "
   <> "| set <key> <value>... [--publish-to <url>] | unset <key> "
   <> "| post <text> | board [--watch] "
   <> "| publish|retry|recheck|close|stop <ticket> | answer <ticket> <text> "
@@ -2084,7 +2086,9 @@ fn project_usage() -> String {
   <> "  empty text clears one, except the name. add-session moves a session here\n"
   <> "  from any other project, remove-session takes one out, and archive puts\n"
   <> "  the project away. conversation prints what you posted and what the router\n"
-  <> "  answered. settings shows\n"
+  <> "  answered. replies prints what the router wrote to people outside the\n"
+  <> "  project, which waits for you: send posts one and discard drops it, by the\n"
+  <> "  key replies prints. settings shows\n"
   <> "  each of check, setup, publish, max_workers and protected_paths with\n"
   <> "  where its value came from; set and unset change them for this project\n"
   <> "  only, with no restart, over the [project] table of loom.toml. Turning\n"
@@ -2941,8 +2945,15 @@ fn board_text(board: json.JsonValue) -> String {
     _ -> []
   }
 
+  // What waits for the owner's word is said under the tickets, because it stands
+  // still until they give it.
+  let waiting = case project_held.summary(project_held.decode(board)) {
+    Ok(words) -> "\n" <> words <> ": loom project replies"
+    Error(Nil) -> ""
+  }
+
   // An empty board says so in words instead of printing nothing.
-  case tickets {
+  let listed = case tickets {
     [] -> "no tickets"
     _ ->
       tickets
@@ -2956,6 +2967,8 @@ fn board_text(board: json.JsonValue) -> String {
       })
       |> string.join("\n")
   }
+
+  listed <> waiting
 }
 
 /// The line under a ticket that says what its check made of the latest commit,

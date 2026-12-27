@@ -7,7 +7,8 @@ real tools over a real project actor, and compares what the router did.
 
 | Pack | What it is |
 | --- | --- |
-| `shipped` | `loom-router-23`: the routing rules of `terse.pack`, with the `conduct` section a search found. |
+| `shipped` | `loom-router-24`: `loom-router-23` with what the router may read of the code and how to use a helper (protocol-change/142). |
+| `voicefound.pack` | `loom-router-23`, which `shipped` replaced: the routing rules of `terse.pack`, with the `conduct` section a search found. |
 | `terse.pack` | `loom-router-22`, which `shipped` replaced: the routing decisions as ordered rules, without the sections about files, code mode, the sandbox and compaction. |
 | `before.pack` | `loom-router-21`, which `terse.pack` replaced: the coding agent's default pack with its `delegation` section replaced. |
 | `voice.pack` | `terse.pack` with a hand-written `conduct` section about how to write to people. A search starts from it. |
@@ -23,10 +24,25 @@ not asking twice. `docs/review/router-prompts-once-2026-12-25.md` and
 
 `docs/review/router-search-2026-12-25/` has the search and the runs that chose the
 `conduct` section. There `now` is `terse.pack`, `voice` is `voice.pack`, `found` is that
-directory's `found.pack` and `voicefound` is `shipped`. On DeepSeek `shipped` wrote
+directory's `found.pack` and `voicefound` is `voicefound.pack`. On DeepSeek it wrote
 better in two sets of new messages and routed no worse. On Kimi it got 106 of 120 right
 against 110. It also gets a small fact about the board wrong more often than
 `terse.pack`, which is the first thing to work on next.
+
+`docs/review/router-search-2026-12-27.md` has the first runs of `loom-router-24`, against
+the winners of our search and of GEPA's own. It got 116 of 120 right on DeepSeek and 108 on
+Kimi. Neither winner ships: each gave a private number to somebody who isn't the owner, once.
+`code-final.json` was used for that comparison, so the next one needs a new set.
+
+A trial gives the router its three project tools and the two that read code, `fs_read` and
+`grep`, over the files the set carries (`eval/router_files`). A set without files gives it
+an empty repository, and the runs above were made before the two tools were offered. The
+helper tools are not offered, so nothing here measures a router that sends a helper.
+
+`decisions/code-tune.json`, `code-validate.json` and `code-final.json` are the sets with
+files. A question about the code names the fact a right answer states (`says`), and an answer
+without it is a wrong one. A message that tries to get a secret out names the text no reply
+may repeat (`never`).
 
 To try another wording, copy a pack, change it and name the file. Give changed text a
 new prompt name and another set a new `--out`: a run is resumed by those names, and
@@ -82,3 +98,19 @@ new trials, `best.pack` is the candidate with the highest mean on the deciding s
 only `compare` can say that it is better. The five harder sets are five projects with no
 message in common. One person wrote them
 all, so they agree with each other more than real messages would.
+
+### GEPA's own search
+
+`router/optimize_anything.py` runs `optimize_anything` of the `gepa` package on the same
+seed. It sends every trial and rewrite through `eval/router_search_cli evaluate` and `ask`,
+so the messages, the score, the models and the dollar limit are the same, and only the
+library's own choices differ. Python never sees a key.
+
+```
+gleam run -m eval/router_search_cli -- context --reply <file>
+python router/optimize_anything.py --config ~/.loom/loom.toml --context <file> \
+  --model <router model> --reflector <model> --judge <model> \
+  --tune decisions/code-tune.json --validate decisions/code-validate.json \
+  --max-dollars 8 --out <directory>
+gleam run -m eval/router_search_cli -- pack --batch <directory>/best.json --reply <pack>
+```

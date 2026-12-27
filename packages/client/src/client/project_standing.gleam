@@ -16,9 +16,12 @@
 import client/project_jail.{type Jail}
 import client/project_scan
 import gleam/int
+import gleam/list
 import gleam/option.{type Option, None, Some}
 import storage/catalogue
+import tools/agent
 import tools/project as project_tools
+import tools/tool.{type Tool, Tool}
 
 /// A session's part in project mode.
 pub type Standing {
@@ -149,8 +152,60 @@ pub fn project_of(standing: Standing) -> Option(String) {
   }
 }
 
-/// The tools a session of this standing may never exceed, or `Ordinary` for no
-/// ceiling. A router holds exactly the three router tools: no `code_mode`,
+/// The built-in tools a router reads the project's code with, sorted. A helper
+/// it starts holds these and nothing else. Neither writes, and `grep` runs with
+/// no network.
+pub const reading_tools = ["fs_read", "grep"]
+
+/// The built-in tools a router starts and joins its helpers with.
+const helper_tools = [agent.spawn_tool_name, agent.wait_tool_name]
+
+/// The most helpers a router runs at once. They answer questions for one
+/// decision, so a few are enough, and each is a model run the owner pays for.
+pub const router_helpers = 4
+
+/// The built-in tools a router keeps from its session's registry, beside the
+/// three the project gives it (`project_tools.router_tools`).
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_standing.router_builtins()
+///   == ["fs_read", "grep", "agent_spawn", "agent_wait"]
+/// ```
+pub fn router_builtins() -> List(String) {
+  list.append(reading_tools, helper_tools)
+}
+
+/// The built-ins as a router's prompt lists them. Their own sentences send the
+/// reader to `code_mode` and `bash`, which a router has not got, and the pack's
+/// `tool_discipline` section says what the four are for.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_standing.unsaid([fs.read_tool()])
+/// ```
+pub fn unsaid(tools: List(Tool)) -> List(Tool) {
+  list.map(tools, fn(each) { Tool(..each, prompt_snippet: None) })
+}
+
+/// The router's tools that a helper never holds. A helper reads for the router
+/// and reports to it: it routes nothing, says nothing to anybody, and starts no
+/// helper of its own.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert list.contains(project_standing.withheld_from_helpers(), "route")
+/// ```
+pub fn withheld_from_helpers() -> List(String) {
+  list.append(project_tools.router_tool_names, helper_tools)
+}
+
+/// The tools a session of this standing may never exceed, or `Error` for no
+/// ceiling. A router holds its three project tools and the four it reads the
+/// code with. It has no `bash`, no tool that writes and no `code_mode`,
 /// because `codemode/tool_gate` lets a capability with no matching tool
 /// proceed, so a router that could start a program could reach anything.
 ///
@@ -158,12 +213,16 @@ pub fn project_of(standing: Standing) -> Option(String) {
 ///
 /// ```gleam
 /// assert project_standing.tool_ceiling(project_standing.Router("p"))
-///   == Ok(["route", "project_read", "reply"])
+///   == Ok([
+///     "route", "project_read", "reply", "fs_read", "grep", "agent_spawn",
+///     "agent_wait",
+///   ])
 /// ```
 pub fn tool_ceiling(standing: Standing) -> Result(List(String), Nil) {
   case standing {
     Ordinary | Member(..) -> Error(Nil)
-    Router(..) -> Ok(project_tools.router_tool_names)
+    Router(..) ->
+      Ok(list.append(project_tools.router_tool_names, router_builtins()))
     Worker(..) -> Error(Nil)
   }
 }

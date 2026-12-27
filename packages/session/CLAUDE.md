@@ -71,6 +71,10 @@ the rewrite exists for. WP-C plus WP-C-full.
 - `session/session.clamp_strand_tools` — narrows every stored strand's
   `active_tool_names` to a ceiling at each open, one compare-and-set per
   changed strand, keeping a name the caller always keeps (the advisor's).
+- `session/session.reseat_strand` — before the runtime opens, gives one
+  strand a new tool list and deletes one pinned `fact.custom` cell in the
+  same transaction, so its tools and the words about them change together
+  (`client/serve.renew_router`). A strand that does not exist is left alone.
 - `session/session.Projection` — an opaque projection policy built with
   `projection()` then `with_projector(custom_type, ...)` and
   `with_transform(...)`; `CustomView` is what a custom-entry projector
