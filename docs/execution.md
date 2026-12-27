@@ -419,7 +419,7 @@ four runners. Three run `make check-client` with `LOOM_CLIENT_TEST_PARALLEL=4` a
 selects every nth module from the sorted full collection; the shards together
 cover each module once, including the isolated serial modules. Focused filters
 cannot be combined with a nondefault shard, and invalid or empty shards fail.
-`scripts/check.sh client` with no shard requested runs four shards, as Linux CI does,
+`scripts/check.sh client` with no shard requested runs five shards, as Linux CI does,
 one after another, each under `scripts/test.sh`'s own 1200 s bound, because the
 whole package no longer fits one bound. That covers the signoff client lane,
 the affected gate, `make check-client` and `make check`. Naming a shard runs only that
