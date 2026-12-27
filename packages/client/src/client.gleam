@@ -15,7 +15,8 @@
 //// dispatch therefore lives one module out, where both are importable.
 //// `loomd ext install …` reaches the installer, `loomd vm up …` boots the
 //// standing microVM executor, `loomd access …` reaches
-//// the one-shot owner control client, `loomd codex …` reaches the
+//// the one-shot owner control client, `loomd pair` publishes the daemon on the
+//// tailnet, `loomd codex …` reaches the
 //// subscription helper, `loomd seat-usage` reads seat allowance from standard
 //// input, and other arguments reach the daemon.
 //// This note
@@ -33,6 +34,7 @@ import client/daemon/peer_cli
 import client/evolution/cli as evolution_cli
 import client/extension/cli
 import client/mcp/cli as mcp_cli
+import client/pair_cli
 import client/seat_usage_cli
 import client/vm_cli
 import gleam/io
@@ -66,6 +68,7 @@ pub fn main() -> Nil {
       case arguments {
         ["__launch_preflight", ..rest] -> launch_preflight.main(rest)
         ["access", ..rest] -> admin.main(rest)
+        ["pair", ..rest] -> pair_cli.main(rest)
         ["peer", ..rest] -> peer_cli.main(rest)
         ["codex", ..rest] -> codex_cli.main(rest)
         ["mcp", ..rest] -> mcp_cli.main(rest)
@@ -113,6 +116,7 @@ pub fn help_for(arguments: List(String)) -> Option(String) {
     True ->
       case list.find(arguments, is_topic) {
         Ok("access") -> Some(admin.usage)
+        Ok("pair") -> Some(pair_cli.usage)
         Ok("peer") -> Some(peer_cli.usage)
         Ok("codex") -> Some(codex_cli.usage)
         Ok("mcp") -> Some(mcp_cli.usage)
@@ -132,6 +136,7 @@ pub fn help_for(arguments: List(String)) -> Option(String) {
 fn is_topic(word: String) -> Bool {
   case word {
     "access"
+    | "pair"
     | "peer"
     | "codex"
     | "mcp"

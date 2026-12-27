@@ -85,8 +85,8 @@ pub fn unique_positive_integer() -> Int
 pub fn find_executable(name: String) -> Result(String, Nil)
 
 /// Runs one host executable to completion with a deadline, answering its
-/// exit status and everything it wrote to stdout. `client/secrets` is the
-/// only caller: a `[secrets]` entry's `command` is run once at boot, on
+/// exit status and everything it wrote to stdout. `client/secrets` is one
+/// caller: a `[secrets]` entry's `command` is run once at boot, on
 /// the host and outside every jail, and its stdout is the credential.
 ///
 /// OTP `erlang:open_port/2` with `spawn_executable`, `{args, _}`,

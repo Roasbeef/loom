@@ -260,6 +260,15 @@ actual startup repeats validation and can still fail on runtime resources.
 
 # client
 
+## Pairing another machine (`loomd pair`)
+
+`client/pair_cli` publishes the running daemon with `tailscale serve` and
+prints the line another machine's app pastes, which carries the owner token.
+`plan` holds the decision: only a daemon on its fixed `[daemon] bind` is
+published, a file with no `[daemon]` table is given one, and no line the owner
+wrote is rewritten. `tailnet_name` reads `tailscale status --json`. Tests:
+`pair_cli_test`. Running `tailscale` itself is not tested.
+
 ## Standing microVM guest (`loom vm`)
 
 `client.gleam` dispatches `loomd vm setup | up | ensure | down | status | logs |

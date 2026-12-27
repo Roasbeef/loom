@@ -440,6 +440,16 @@ dispatch. `server.bounded_rows` cuts a page at 60,000 bytes on a whole row and
 `next` names the last row emitted. A member is refused `forbidden` before any
 parameter is judged.
 
+`loomd pair` (`client/pair_cli`) is how an owner reaches this daemon from
+another of their machines. The listener stays on loopback; the command asks
+Tailscale Serve to forward the machine's tailnet name to it and prints one
+line, `wss://<name>:8443#<owner token>`, for the app on the other machine.
+Serve remembers the port it was given, so the command publishes only a daemon
+on a fixed `[daemon] bind`. It appends one to a configuration file that has no
+`[daemon]` table, and otherwise says what to set. It never creates a file,
+because a daemon given a file no longer reads its models from the environment.
+The line holds the owner credential and is written only to standard output.
+
 ## Resource limits
 
 The daemon enforces two independent kinds of limit. Session capacity bounds
@@ -620,6 +630,7 @@ the daemon stays blocked until a person restarts it.
 | `client/daemon/limits.gleam` | The `[daemon]` table and its refusal messages. |
 | `client/daemon/transfer.gleam` | Stop-and-wait snapshot transfer state. |
 | `client/daemon/admin.gleam` | The one-shot `loomd access` command, over `host/access`. |
+| `client/pair_cli.gleam` | The one-shot `loomd pair` command, which publishes the daemon on the tailnet. |
 | `client/internal/instance_host.gleam`, `client/internal/instance_owner.gleam` | The builder process and the custody owner behind every session and domain slot. |
 | `client/serve.gleam` | Session and domain assembly: `resolve_managed`, `build_domain`, `assemble_in_domain`, `Resident`, `drain_resident`. |
 | `client/wiring.gleam` | The runtime effect record `serve` injects into each session: provider dispatch, tool execution, hooks. |
