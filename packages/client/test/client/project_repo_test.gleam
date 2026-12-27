@@ -20,6 +20,7 @@ import client/internal/ffi_os
 import client/project_publish
 import client/project_repo
 import client/workspace_policy
+import client/worktree_git
 import client/worktrees
 import gleam/erlang/process
 import gleam/int
@@ -1160,4 +1161,81 @@ pub fn changes_no_commit_holds_are_withheld_from_the_check_test() {
   let _again = project_rig.commit(clone, [#("notes.txt", "committed\n")])
   let assert Ok(project_repo.Accepted(..)) =
     project_repo.intake(rig.trees, layout, "t-a", "t-a-1")
+}
+
+// --- reading a ticket's change --------------------------------------------------------
+
+// The router reads a commit from the host repository: every file with its
+// counts, the patch, or one file's patch by its exact name.
+pub fn a_tickets_change_is_read_from_the_host_repository_test() {
+  let rig = worktree_rig.rig("change-of")
+  let layout = project_rig.started(rig)
+  let clone = project_rig.cloned(rig, layout, "t-a-1")
+  let head = project_rig.commit(clone, [#("one", "1\n2\n"), #("two[x]", "2\n")])
+  let assert Ok(project_repo.Accepted(..)) =
+    project_repo.intake(rig.trees, layout, "t-a", "t-a-1")
+    as "the commit is taken in"
+
+  let assert Ok(whole) = project_repo.change_of(rig.trees, layout, head, None)
+    as "the change is read"
+  assert whole.files
+    == [
+      project_repo.ChangedFile("one", Some(2), Some(0)),
+      project_repo.ChangedFile("two[x]", Some(1), Some(0)),
+    ]
+  assert whole.more_files == 0
+  assert whole.extent == worktree_git.Whole
+  assert string.contains(whole.patch, "b/one")
+
+  // The name is no pattern, so the brackets match themselves.
+  let assert Ok(single) =
+    project_repo.change_of(rig.trees, layout, head, Some("two[x]"))
+    as "one file is read"
+  assert single.files == []
+  assert string.contains(single.patch, "two[x]")
+  assert !string.contains(single.patch, "b/one")
+
+  let assert Error(_) =
+    project_repo.change_of(rig.trees, layout, "--output=x", None)
+    as "an option is not a commit"
+}
+
+// A patch longer than a page is cut and says so.
+pub fn a_long_patch_is_cut_and_says_so_test() {
+  let rig = worktree_rig.rig("change-long")
+  let layout = project_rig.started(rig)
+  let clone = project_rig.cloned(rig, layout, "t-a-1")
+  let head =
+    project_rig.commit(clone, [#("long", string.repeat("é line\n", 6000))])
+  let assert Ok(project_repo.Accepted(..)) =
+    project_repo.intake(rig.trees, layout, "t-a", "t-a-1")
+    as "the commit is taken in"
+  let assert Ok(change) = project_repo.change_of(rig.trees, layout, head, None)
+    as "the change is read"
+  assert change.extent == worktree_git.Partial
+  assert string.byte_size(change.patch) <= project_repo.max_patch_bytes
+  assert string.contains(change.patch, "é line")
+}
+
+// A directory's names are the commit's, and a file nobody committed is not one.
+pub fn the_names_in_a_directory_are_the_commits_test() {
+  let rig = worktree_rig.rig("names-in")
+  let layout = project_rig.started(rig)
+  worktree_rig.git(rig.root, ["config", "user.name", "t"])
+  worktree_rig.write(rig.root <> "/loose", "x\n")
+  let assert Ok(Nil) = simplifile.create_directory_all(rig.root <> "/src/app")
+    as "the directory is made"
+  worktree_rig.write(rig.root <> "/src/main", "m\n")
+  worktree_rig.write(rig.root <> "/src/app/deep", "d\n")
+  worktree_rig.git(rig.root, ["add", "src"])
+  worktree_rig.git(rig.root, ["commit", "--quiet", "-m", "src"])
+
+  let assert Ok(#(top, 0)) = project_repo.names_in(rig.trees, layout, "")
+    as "the top is listed"
+  assert list.contains(top, "src/")
+  assert !list.contains(top, "loose")
+  assert project_repo.names_in(rig.trees, layout, "src")
+    == Ok(#(["src/app/", "src/main"], 0))
+  assert project_repo.names_in(rig.trees, layout, "nowhere")
+    == Error("there is no directory nowhere")
 }

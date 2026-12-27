@@ -11916,6 +11916,15 @@ ordinary top-level worker session per ticket assignment
   (`LandTicket`, then `LandSettled`), so the caller waits past the actor's usual ten
   seconds. A `Landed` record is all that is kept, and the action word `land` is the
   host's, not `project/action`'s. Tests: `project_repo_test`, `project_land_host_test`.
+- `project_read`'s `conversation`, `diff` and `files` (protocol-change/144) are not the
+  actor's to answer. `serve_resource` finds the session or the commit and replies with a
+  `Fetched` closure, and `project_host.read` runs it in the tool call's process, so **no
+  file or Git read of the router's runs in the actor**. A conversation is
+  `sqlite.scan_strand_at` over the session's file through `project_transcript.of_records`,
+  which leaves out reasoning, tool output and harness frames; a diff is
+  `project_repo.change_of` over the host repository; names are `project_repo.names_in`.
+  Every page of the first two carries `evidence_note`. Tests: `project_transcript_test`,
+  `project_land_host_test`, `project_repo_test`.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with
   the router's pack and resolved model (`serve.routed_identity`) and the one tool

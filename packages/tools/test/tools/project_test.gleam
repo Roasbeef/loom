@@ -11,6 +11,7 @@ import core/json
 import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import project/model
 import tools/directory_access
@@ -192,5 +193,33 @@ pub fn the_reply_tool_says_when_to_answer_and_what_it_settles_test() {
     fn(words) {
       assert string.contains(reply.description, words) as words
     },
+  )
+}
+
+// A ticket's conversation and diff are read by its id, and a page or a file is
+// named after a second colon. A path may hold colons of its own.
+pub fn a_tickets_conversation_and_diff_are_resources_test() {
+  let ticket = model.TicketId("t-a")
+  assert project.parse_resource("conversation:t-a")
+    == Ok(project.Conversation(ticket, None))
+  assert project.parse_resource("conversation:t-a:41")
+    == Ok(project.Conversation(ticket, Some(41)))
+  assert project.parse_resource("diff:t-a") == Ok(project.Diff(ticket, None))
+  assert project.parse_resource("diff:t-a:src/a:b.gleam")
+    == Ok(project.Diff(ticket, Some("src/a:b.gleam")))
+  assert project.parse_resource("files") == Ok(project.Files(""))
+  assert project.parse_resource("files:./src//app/")
+    == Ok(project.Files("src/app"))
+}
+
+// A path that would leave the repository is refused before the host sees it.
+pub fn a_path_outside_the_repository_is_refused_test() {
+  assert list.all(
+    [
+      "files:/etc", "files:../secrets", "files:src/../../x",
+      "diff:t-a:/etc/passwd", "diff:t-a:../x", "diff:t-a:", "diff:",
+      "conversation:", "conversation:t-a:0", "conversation:t-a:x",
+    ],
+    fn(word) { result.is_error(project.parse_resource(word)) },
   )
 }

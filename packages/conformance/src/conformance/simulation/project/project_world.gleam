@@ -333,6 +333,9 @@ fn ports(
     },
     publish: fn(_) { project_host.Unavailable("the simulation has no remote") },
     land: fn(_, _) { Error("no simulated ticket has a commit") },
+    conversation: fn(_, _) { Error("no simulated session has a file") },
+    diff: fn(_, _) { Error("no simulated ticket has a commit") },
+    names: fn(_) { Error("the simulation has no repository") },
     gh_runner: fn() {
       process.call(world, answer_ms, ReadComments)
       |> option.map(fn(comments) { fn(arguments) { gh(comments, arguments) } })

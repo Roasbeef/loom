@@ -149,7 +149,8 @@ Its tool set is exactly three tools, and it holds no `code_mode`:
   `ignore`, each refused on its own.
 - `project_read(resource)` reads one graph of IDs with fixed page limits. Every ID
   a page shows can be read through it, so context expands one hop at a time. It
-  doesn't serve transcripts or file contents.
+  also serves a ticket's conversation and diff
+  ([protocol-change/144](../../protocol-change/144-router-reads-tickets.md)).
 - `reply(subject, purpose, text)` goes through the outbox. The host resolves the
   destination from the subject, so the model can't choose one.
 
@@ -211,7 +212,7 @@ bound what that buys.
 | Ignore real work | Possible, and it's the real denial of service. Every ignore is in the ledger with its entry ID, and a person can requeue. |
 | Attach to the wrong ticket | Possible. The worker gets context with no new authority and can hand it back. |
 | Post text | Only what the owner reads and sends, to the channel of the subject's thread, under the purpose's word cap, through a recorded outbox row. |
-| Read private data | Ledger records, cards and the files of the repository. No transcripts, and nothing outside the workspace. |
+| Read private data | Ledger records, cards, the files of the repository, and what was said and changed on a ticket. No tool output, and nothing outside the workspace. |
 
 A reader of hostile text that also holds private data and an outbound channel can
 leak that data. The first version kept the channel and removed the private data.
