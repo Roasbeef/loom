@@ -162,7 +162,9 @@ pub fn an_upload_whose_start_was_swept_is_not_saved_test() {
 
   // An upload this slow is taken for one that was left behind, and its next
   // bytes begin a new file.
-  let assert Ok(Nil) = simplifile.delete(upload.path)
+  let assert [staged] = on_disk(store, "staging")
+  let shared = project_store.directory(store.state_root, "p-1")
+  let assert Ok(Nil) = simplifile.delete(shared <> "/staging/" <> staged)
   let assert Ok(upload) = project_store.add(upload, <<"after":utf8>>)
   let assert Error(_) =
     project_store.finish(store, "p-1", upload, "a", project_files.Owner)
