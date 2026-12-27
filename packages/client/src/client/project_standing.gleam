@@ -21,6 +21,7 @@ import gleam/option.{type Option, None, Some}
 import storage/catalogue
 import tools/agent
 import tools/project as project_tools
+import tools/tool.{type Tool, Tool}
 
 /// A session's part in project mode.
 pub type Standing {
@@ -174,6 +175,19 @@ pub const router_helpers = 4
 /// ```
 pub fn router_builtins() -> List(String) {
   list.append(reading_tools, helper_tools)
+}
+
+/// The built-ins as a router's prompt lists them. Their own sentences send the
+/// reader to `code_mode` and `bash`, which a router has not got, and the pack's
+/// `tool_discipline` section says what the four are for.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_standing.unsaid([fs.read_tool()])
+/// ```
+pub fn unsaid(tools: List(Tool)) -> List(Tool) {
+  list.map(tools, fn(each) { Tool(..each, prompt_snippet: None) })
 }
 
 /// The router's tools that a helper never holds. A helper reads for the router
