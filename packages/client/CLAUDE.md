@@ -11773,6 +11773,19 @@ ordinary top-level worker session per ticket assignment
   carries them into the prompt. `server.create_session_in` reserves, joins and then opens
   a session created with a `project`, so its first prompt has them. `project_start.create`
   over an archived project answers it with its state and starts nothing.
+- `client/project_store` keeps a project's shared files (protocol-change/150): contents by
+  digest under `<state>/projects/<id>/shared/blobs`, versions in `files.db`
+  (`storage/project_files`). It has no process. An upload is staged with `begin`, `add`
+  and `finish`, and `finish` renames it into place inside the transaction that records it, so
+  the immediate transaction is the only lock and a save and a sweep can't race. Two
+  modules stand over it and decide who may do what: `client/daemon/project_shelf` for the
+  owner (command bodies, and the HTTP `receive` and `send`), and
+  `client/daemon/project_desk` for a session, which fills `tools/project_files`. The desk
+  asks for the session's standing on every call and takes the author from it, so never cache
+  one there. `serve.Settings.project_files` carries the seam, and `serve.file_tools` adds
+  the tools after `project_shaped`, whose router shape drops what it doesn't name.
+  `project_start.shared_directory` makes the directory before a session opens, because
+  `workspace_policy` masks only what exists.
 - `client/project_jail` maps `project/policy.WorkerPolicy` and the owner's session
   policy onto what a worker runs under: `sandbox` (the owner's policy for an
   explicit Mandate, `NetworkOff` for an inferred one, because nothing enforces a

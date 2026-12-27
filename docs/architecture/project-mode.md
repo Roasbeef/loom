@@ -84,6 +84,8 @@ Beside its tickets a project has a name, a description, instructions and member 
 - **Model profile.** `projects.create` takes an optional `profile`, which the router's registration stores. Nothing else records it: the project's profile is whatever its router's registration names, so `/profile` in the router's session changes it. `project_start.worker_roles` gives a new worker its agent's profile, or else the router's. An assignment that already has a registration repeats that one, because the router may have switched between an interrupted start and its retry. `serve.seat_project` clears a profile's sandbox, tools and approval ceiling for both, so the profile only chooses models.
 - **Instructions.** `project_start.instructions` reads them on every build of a member, a worker or the router, and [the prompt](prompt.md) carries them in an `origin=project` block. A prompt is pinned when a session first starts, so a change reaches only sessions started afterwards.
 
+- **Shared files.** A project's files (protocol-change/150) are in `<state>/projects/<id>/shared`, and no process owns them: `storage/project_files` records versions in one SQLite file, and `client/project_store` keeps the contents by digest and moves them into place inside the transaction that records them, so the immediate transaction is the lock. The owner reaches them through `daemon/project_shelf`, over the control socket and two HTTP routes, and a session through `daemon/project_desk`, which asks what the session is to a project on every call. Who saved a version therefore comes from the standing at that moment, and a session that left the project is refused by the tools it still holds. The directory is made before any session of the project opens, because a sandbox hides only what existed when its policy was built.
+
 `projects.archive` and `projects.restore` cross the catalogue and the actor, and the order of their steps is what keeps a failure readable.
 
 ```mermaid
@@ -253,7 +255,7 @@ The other paths that put thread text in front of a worker were checked and hold 
 
 ### What a router can read
 
-A router holds five built-in tools beside its seven project tools (`project_standing.router_builtins`): `fs_read` and `grep`, which read, `agent_spawn` and `agent_wait`, which start and join helpers, and `history_search`. `serve.project_shaped` takes them from the session's own registry and leaves everything else out, so there is no `bash`, no `code_mode` and no extension to reach.
+A router holds five built-in tools beside its seven project tools and the two that read the project's shared files (`project_standing.router_builtins`): `fs_read` and `grep`, which read, `agent_spawn` and `agent_wait`, which start and join helpers, and `history_search`. `serve.project_shaped` takes them from the session's own registry and leaves everything else out, so there is no `bash`, no `code_mode` and no extension to reach.
 
 - **Where it reads.** `serve.router_sandbox` narrows the owner's policy to the workspace with no network, and keeps the masks and the mounts an operator wrote. `project_approvals` settles a refused read in band, so no approval reaches the owner.
 - **Helpers.** A helper is a child strand of the router's session with `fs_read` and `grep`. `agency.Config.withheld` keeps the other five tools from it, by default and when asked for by name. The limits are four at once and one deep, with no other orchestrator. A helper reads the router's own prompt, which says how to tell that you are a helper.

@@ -153,6 +153,8 @@ One listener serves three endpoints.
 |---|---|
 | `/v2/control` | Daemon metadata, membership and lifecycle. |
 | `/v2/sessions/<session-id>/ws` | One resident session's conversation. |
+| `PUT /v2/projects/<id>/files?name=<name>` | Saves the body as one of a project's shared files (§3.32). |
+| `GET /v2/projects/<id>/files/<version>` | The contents of one version of a shared file (§3.32). |
 | `/v2/claim` | Redeems a claim token once, for a credential the client drew (§2.7). |
 
 A daemon started with `loomd --ui` also serves the web view's routes under
@@ -419,7 +421,7 @@ carries the daemon epoch that most control commands must echo.
 | `ui.origins` | array of strings | optional | Present only when the daemon serves the view and `[daemon] ui_origins` lists at least one origin: each listed `https` origin as a browser writes it, the host lowercased and port 443 left out ([protocol-change/052](../protocol-change/052-web-view-remote-origin.md)). `loom ui --origin` and `--device` build their link on one of them. A client that does not know the field ignores it. |
 
 Source: (`client/daemon/server.gleam:577-617`); the `ui` field is
-`hello_view` (`client/daemon/server.gleam:3162`).
+`hello_view` (`client/daemon/server.gleam:3169`).
 
 The epoch changes when the daemon restarts. A client MUST discard
 ephemeral state and re-select a session on reconnecting to a different
@@ -570,7 +572,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6203`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6309`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1087,7 +1089,7 @@ While the daemon is draining, an existing control socket may still issue
 the read commands `status`, `sessions.list`, `sessions.get`,
 `sessions.default`, `operations.get`, `peers.inspect`, `sessions.activity`, `sessions.attention`, `sessions.saved_attention`, `attention.read`, `approval.read`, `session.brief`, `sessions.timeline`, `sessions.span`, `sessions.review`,
 `principals.list`, `principals.memberships`, and `ui.link`. Every mutating control command is refused. Source:
-`control_use` (`client/daemon/server.gleam:3537-1130`).
+`control_use` (`client/daemon/server.gleam:3544-1130`).
 
 That includes `sessions.delete`, which is a mutation like any other.
 
@@ -1263,7 +1265,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2168`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2241`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1863,6 +1865,12 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.restore` | no | `project` (string, required) | `projects.restore` |
 | `projects.add_session` | no | `project`, `session` (strings, required) | `projects.add_session` |
 | `projects.remove_session` | no | `project`, `session` (strings, required) | `projects.remove_session` |
+| `projects.files` | yes | `project` (string, required), `after` (string, optional) | `projects.files` |
+| `projects.file_versions` | yes | `project`, `name` (strings, required) | `projects.file_versions` |
+| `projects.pin_file` | no | `project`, `name` (strings), `pinned` (boolean), all required | `projects.pin_file` |
+| `projects.remove_file` | no | `project`, `name` (strings, required) | `projects.remove_file` |
+| `projects.restore_file` | no | `project` (string), `version` (integer), both required | `projects.restore_file` |
+| `projects.clear_file_history` | no | `project` (string, required) | `projects.clear_file_history` |
 | `projects.board` | yes | `project` (string, required), `page` (integer, optional, zero-based) | `projects.board` |
 | `projects.conversation` | yes | `project` (string, required), `before` (positive integer or `null`, optional) | `projects.conversation` |
 | `projects.post` | no | `project`, `request_id` (at most 64 of letters, digits, `_`, `-`, `.`), `text` (string, required) | `projects.post` |
@@ -1960,6 +1968,30 @@ or whose actor can't be started, is archived all the same. Archiving an archived
 its record and starts nothing. `projects.add_session` moves an ordinary session into an active project, out of any other,
 and is `bad_request` for a router or a worker. `projects.remove_session` is `not_found` for a
 session that is not a member of that project. Both reply `{project, session}`.
+
+The six file commands work on the project's shared files (protocol-change/150). `projects.files`
+replies `{project, revision, files, next, usage}`, at most 50 files by name, and `next` is the name to
+send as `after`, or `null`. A full page may be the last one. A file is `{name, pinned, version, digest,
+size, saved_ms, saved_by}`, where `version` is a number that is never used twice in the project,
+`digest` is the SHA-256 of the contents in hexadecimal, and `saved_by` is `{part, session, ticket}` with
+`part` one of `owner`, `router`, `worker` or `member` and the others `null` when it has none.
+`usage` is `{stored, current, files, versions, limit, file_limit}`: the bytes on disk with old versions,
+the bytes of the current files, the two counts, and the most bytes the project and one file may take.
+`projects.file_versions` replies `{project, name, versions}`, newest first, each a file's members with
+`ended_ms`, when the name stopped standing for it, in place of `name` and `pinned`; `null` is the
+current one. `projects.pin_file` and `projects.remove_file` reply `{project, name}`.
+`projects.restore_file` makes an old version current again under its own name, as a new version the owner
+saved, and replies `{project, version, outcome}` with `outcome` `added`, `replaced` or `unchanged`.
+`projects.clear_file_history` forgets every old version now and replies `{project, usage}`. A write to an
+archived project's files is `conflict`.
+
+Contents go over HTTP with the owner's credential as a bearer. `PUT /v2/projects/<id>/files?name=<name>`
+needs a `content-length`, saves the body and answers `{project, name, version, outcome}`.
+`GET /v2/projects/<id>/files/<version>` answers the bytes as an attachment, with the digest in
+`x-loom-digest`. A refusal of either is `{error, message}` under 400, 404, 409 or 503, where
+`error` is the control code. Without a credential the answer is 401, and for a member principal 403. The
+text of a file is a thread's words as often as the owner's, so a client draws it as untrusted text and
+says who saved it.
 
 ```json
 {"v":2,"id":10,"cmd":"projects.ticket","body":{"project":"p1","ticket":"t-a"}}
@@ -5315,7 +5347,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:858`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:879`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one
