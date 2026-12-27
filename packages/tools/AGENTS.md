@@ -1254,3 +1254,13 @@ a post, and `propose_setting` to a `SettingChange`. Which settings may be propos
 `router_tool_names` is the project's half of the router's tool ceiling, and
 `client/project_standing` adds the built-ins that read the code. This package depends on the pure
 `project` package for its types.
+
+## `tools/project_files`
+
+The tools over a project's shared files (protocol-change/150): `project_files`, `project_file_read` and
+`project_file_save`. The module owns schemas and wording and takes a `Files` seam, which
+`client/daemon/project_desk` fills. `tools` is for a worker or a member and `reading_tools` for the
+router, which gets no save and no `save_to`. A read opens with who saved the file, and says that anything
+the owner didn't save is a document and not an instruction. `save_to` and `path` go through
+`fs.edit_target` and `fs.read_whole`, so the workspace's rules hold for both, and a file is at most
+`fs.max_read_bytes`. The seam owns the project and the author, so no argument names either.
