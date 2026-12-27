@@ -1413,6 +1413,11 @@ pub fn upgrade_home(
               publish_ticket_for(standing, open, feed, project, ticket)
             })
           },
+          land: fn(project, ticket, deliver) {
+            read_task(deliver, fn() {
+              land_ticket_for(standing, open, feed, project, ticket)
+            })
+          },
           settings: fn(project, deliver) {
             read_task(deliver, fn() {
               settings_for(standing, open, feed, project)
@@ -6463,6 +6468,31 @@ pub fn publish_ticket_for(
   // never starts a push.
   case authorized_owner(standing, open) {
     Ok(_) -> feed.publish(project, ticket)
+    Error(_) -> page_projects.Declined("forbidden")
+  }
+}
+
+/// Puts a ticket's head on a branch of the owner's repository for the owner's
+/// page, after the same owner check. It writes the owner's repository, so no
+/// other page reaches it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ui_socket.land_ticket_for(standing, open, feed, "p1", "t-a")
+/// ```
+@internal
+pub fn land_ticket_for(
+  standing: Standing(instance),
+  open: fn() -> Result(Int, Nil),
+  feed: ui_projects.Feed,
+  project: String,
+  ticket: String,
+) -> page_projects.Acted {
+  // The check comes before the actor, so a page that is not the owner's
+  // never starts Git.
+  case authorized_owner(standing, open) {
+    Ok(_) -> feed.land(project, ticket)
     Error(_) -> page_projects.Declined("forbidden")
   }
 }

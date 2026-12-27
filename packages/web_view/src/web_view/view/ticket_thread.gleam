@@ -169,6 +169,7 @@ pub fn pane(offer: Offer(message)) -> Element(message) {
       ]),
       failure(ticket),
       pull_request(ticket),
+      landed(ticket),
       checked(ticket, offer.now),
       worker_session(offer),
       thread(offer.opened.detail),
@@ -363,6 +364,17 @@ fn pull_request(ticket: board.Ticket) -> Element(message) {
   }
 }
 
+/// The branch of the owner's repository the work was last put on, once it was.
+fn landed(ticket: board.Ticket) -> Element(message) {
+  case ticket.landed {
+    Some(found) ->
+      html.p([attribute.class("inbox-meta")], [
+        html.text(board.landed_words(found)),
+      ])
+    None -> element.none()
+  }
+}
+
 /// The worker's question with its options, and the answer form when the page
 /// holds an Answer control for it. A ticket with no open question says so.
 fn question(offer: Offer(message)) -> Element(message) {
@@ -464,7 +476,7 @@ fn form_field() -> decode.Decoder(#(String, String)) {
   decode.success(#(name, value))
 }
 
-/// The buttons for Close, Retry, Recheck, Publish and Stop, in the rule's
+/// The buttons for Close, Retry, Recheck, Publish, Land and Stop, in the rule's
 /// order, or the confirmation when one of the acts that cannot be undone was
 /// pressed. A page that holds no control says who can act.
 fn move(offer: Offer(message)) -> Element(message) {
@@ -476,6 +488,7 @@ fn move(offer: Offer(message)) -> Element(message) {
         | ticket_rule.Retry
         | ticket_rule.Recheck
         | ticket_rule.Publish
+        | ticket_rule.Land
         | ticket_rule.Stop -> True
       }
     })
@@ -532,6 +545,7 @@ fn buttons_row(
             ticket_rule.Retry, _
             | ticket_rule.Recheck, _
             | ticket_rule.Publish, _
+            | ticket_rule.Land, _
             | ticket_rule.Close, _
             | ticket_rule.Stop, _
             | ticket_rule.Answer(_), _

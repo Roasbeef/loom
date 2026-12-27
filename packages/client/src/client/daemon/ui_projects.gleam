@@ -68,6 +68,9 @@ pub type Feed {
     /// opens a pull request. The commit it answers is dropped, since the page
     /// reads the ticket again for its pull request.
     publish: fn(String, String) -> projects.Acted,
+    /// A landing of a ticket's head on a branch of the owner's repository. The
+    /// page reads the branch from the ticket, so the answer drops it.
+    land: fn(String, String) -> projects.Acted,
     /// The proposal for a folder the socket has already judged: what the table
     /// in `project_proposal` reads from the folder's own files. Nothing runs.
     propose: fn(String) -> projects.Proposal,
@@ -120,6 +123,11 @@ pub fn feed(control: Option(project_start.Control)) -> Option(Feed) {
       },
       recheck: fn(project, ticket) {
         acted(held, project, ticket, project_host.recheck)
+      },
+      land: fn(project, ticket) {
+        acted(held, project, ticket, fn(handle, ticket, by) {
+          project_host.land(handle, ticket, by) |> result.replace(Nil)
+        })
       },
       publish: fn(project, ticket) {
         acted(held, project, ticket, fn(handle, ticket, by) {

@@ -213,6 +213,7 @@ fn projects_with(
     retry: fn(_, _, deliver) { deliver(feed.Acted) },
     recheck: fn(_, _, deliver) { deliver(feed.Acted) },
     publish: fn(_, _, deliver) { deliver(feed.Acted) },
+    land: fn(_, _, deliver) { deliver(feed.Acted) },
   )
 }
 
@@ -856,6 +857,7 @@ pub fn a_refused_close_is_said_in_words_test() {
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
       recheck: fn(_, _, deliver) { deliver(feed.Acted) },
       publish: fn(_, _, deliver) { deliver(feed.Acted) },
+      land: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   let model =
     run(
@@ -923,6 +925,7 @@ pub fn a_failed_start_shows_the_reason_and_offers_what_is_listed_test() {
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
       recheck: fn(_, _, deliver) { deliver(feed.Acted) },
       publish: fn(_, _, deliver) { deliver(feed.Acted) },
+      land: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   let model =
     run(
@@ -973,6 +976,7 @@ pub fn an_ended_ticket_has_no_close_button_test() {
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
       recheck: fn(_, _, deliver) { deliver(feed.Acted) },
       publish: fn(_, _, deliver) { deliver(feed.Acted) },
+      land: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   let model =
     run(
@@ -1341,6 +1345,7 @@ fn serving_check(output: String) -> home.Model {
       retry: fn(_, _, deliver) { deliver(feed.Acted) },
       recheck: fn(_, _, deliver) { deliver(feed.Acted) },
       publish: fn(_, _, deliver) { deliver(feed.Acted) },
+      land: fn(_, _, deliver) { deliver(feed.Acted) },
     )
   run(
     opened(start_with(Some(projects))),
