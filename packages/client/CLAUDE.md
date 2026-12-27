@@ -11889,7 +11889,7 @@ ordinary top-level worker session per ticket assignment
   memory domain stays its own clone's: `domain.Scope` has only `WorkspacePrivate`
   and `SessionOnly`, and the id derives from the canonical workspace path.
 - `client/projectseam` fills `tools/project`'s closures over the actor. `serve.Settings`
-  gains `project`; a router's registry is `route`, `project_read`, `reply` and `ticket` with the
+  gains `project`; a router's registry is `route`, `project_read`, `reply`, `ticket` and `say` with the
   built-in `fs_read`, `grep`, `agent_spawn` and `agent_wait`
   (`project_standing.router_builtins`, protocol-change/142) and nothing else (no `bash`,
   no `code_mode`, no extension), a worker's loses the peer and
@@ -11930,6 +11930,14 @@ ordinary top-level worker session per ticket assignment
   act leaves no text and an accepted one is never without it**. `with_post` copies the
   owner's post under the router's words, last, so nothing the router wrote reads as the
   owner's. The note id is `note-<ledger line>`. Tests: `project_direct_host_test`.
+- The router is woken when a ticket comes to rest (protocol-change/146). `project/news`
+  decides; `start_news` writes `RouterHears` once at boot, `wake_when_due` runs on the
+  tick alone, and `tell_router` writes the text at delivery with `project_news.notice`.
+  A wake is a `tell` outbox row sent at most once, and **while one is queued or being
+  sent the turn is not settled**, or an act of the router's in the middle would end it.
+  `say_now` writes the `told` record with `RouterSaid`, and an open question is counted
+  by `needing_now`. A test that offers the router something after a ticket came to rest
+  must end the wake's turn first (`router_run_ended`). Tests: `project_news_host_test`.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with
   the router's pack and resolved model (`serve.routed_identity`) and the one tool

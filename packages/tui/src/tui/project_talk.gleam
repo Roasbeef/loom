@@ -530,6 +530,32 @@ fn one_entry(entry: Entry, width: Int, now_ms: Int) -> List(Row) {
         extent,
         width,
       )
+    conversation.Message(at_ms:, text:, extent:, want:, options:, about:, ..) -> {
+      let subject = option.map(about, fn(title) { " · " <> title })
+
+      // An open question is drawn as what needs the owner is.
+      let #(after, look) = case want {
+        conversation.AnAnswer -> #(" asks you", theme.overlay_signal())
+        conversation.Nothing | conversation.NoLonger -> #(
+          "",
+          theme.overlay_current(),
+        )
+      }
+
+      // Any post answers, so the suggestions are only words to type.
+      let suggested =
+        list.map(options, fn(each) {
+          project_rows.fitted("  · " <> each, theme.overlay_quiet(), width)
+        })
+      spoken(
+        "ROUTER" <> after <> aged(at_ms, now_ms) <> option.unwrap(subject, ""),
+        look,
+        text,
+        extent,
+        width,
+      )
+      |> list.append(suggested)
+    }
     conversation.Ticket(at_ms:, ticket:, title:, change:, stage:, ..) -> {
       // An older ticket can have no title, and then its id names it.
       let named = case title {

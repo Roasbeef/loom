@@ -4,10 +4,14 @@
 
 import client/project_conversation
 import client/project_records
-import client/project_retention.{Original, WithAgents, WithOwnerPostsApart}
+import client/project_retention.{
+  Original, WithAgents, WithNews, WithOwnerPostsApart,
+}
 import gleam/dict
 import gleam/option.{None, Some}
 import gleam/string
+import project/engine
+import project/event
 import project/gate
 import project/model
 import project/state
@@ -82,9 +86,19 @@ pub fn a_state_that_offers_the_owners_posts_apart_is_version_three_test() {
   assert project_retention.decode(text) == Ok(document(WithOwnerPostsApart))
 }
 
+pub fn a_state_that_keeps_news_is_version_four_test() {
+  let assert Ok(#(heard, _)) =
+    engine.apply(holding(Some("small")), event.RouterHears)
+    as "the rule starts"
+  assert project_retention.layout_of(heard) == WithNews
+  let text = project_retention.encode(document(WithNews))
+  assert string.starts_with(text, "{\"v\":4,")
+  assert project_retention.decode(text) == Ok(document(WithNews))
+}
+
 pub fn a_version_this_build_does_not_know_is_refused_test() {
   let text = project_retention.encode(document(WithOwnerPostsApart))
-  let future = string.replace(text, "{\"v\":3,", "{\"v\":4,")
+  let future = string.replace(text, "{\"v\":3,", "{\"v\":5,")
   assert future != text
   let assert Error(_) = project_retention.decode(future)
   Nil
@@ -95,6 +109,15 @@ pub fn the_conversation_is_kept_and_an_older_document_reads_without_it_test() {
   let said = [
     project_conversation.Changed(9, 30, "t-c1", "ended/merged"),
     project_conversation.Replied(7, 20, "c1", "Nothing is left."),
+    project_conversation.Wrote(
+      6,
+      20,
+      "say-6",
+      "Ship it?",
+      Some("t-c1"),
+      event.Asks,
+      ["Yes"],
+    ),
   ]
   let document =
     project_retention.Document(..document(WithOwnerPostsApart), said:)

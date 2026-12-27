@@ -2,7 +2,7 @@
 //// changes of a ticket are entries, and that the pages of a long one hold every
 //// entry once and fit a reply frame.
 
-import client/project_conversation.{type Said, Changed, Replied}
+import client/project_conversation.{type Said, Changed, Replied, Wrote}
 import core/json.{type JsonValue}
 import gleam/dict
 import gleam/int
@@ -207,4 +207,51 @@ pub fn a_ticket_is_an_entry_when_it_needs_a_person_or_ends_test() {
   assert between(asked, asked) == []
   let assert [Changed(stage: "ended/" <> _, ..)] = between(asked, ended)
     as "the end is an entry"
+}
+
+fn wrote(seq: Int, intent: event.Intent) -> Said {
+  let id = "say-" <> int.to_string(seq)
+  Wrote(seq, 5, id, "Ship it?", Some("t-r-1"), intent, ["Yes", "No"])
+}
+
+// A question is open until the owner posts, and it says which ticket it is about.
+pub fn a_message_of_the_routers_says_whether_it_waits_for_an_answer_test() {
+  let asked =
+    ran([
+      event.RouterHears,
+      arrived("r-1", "r-1", model.Owner),
+      accepted("r-1"),
+      event.RouterSaid(event.Note(model.TriggerId("say-4"), 5), event.Asks),
+    ])
+  let read = fn(current) {
+    let assert [[_, entry]] =
+      pages(
+        current,
+        [wrote(4, event.Asks)],
+        dict.from_list([#("r-1", 1)]),
+        "a post",
+        None,
+      )
+      as "one page holds the post and the question"
+    entry
+  }
+  let entry = read(asked)
+  assert field(entry, "kind") == json.String("message")
+  assert field(entry, "open") == json.Bool(True)
+  assert field(entry, "title") == json.String("work on r-1")
+  assert field(entry, "options")
+    == json.Array([json.String("Yes"), json.String("No")])
+
+  let assert Ok(#(answered, _)) =
+    engine.apply(asked, arrived("r-2", "r-2", model.Owner))
+    as "the owner posts"
+  assert field(read(answered), "open") == json.Bool(False)
+  assert field(read(answered), "asks") == json.Bool(True)
+}
+
+// A message belongs to no post and no ticket, so the newest hundred stay.
+pub fn the_newest_messages_outlive_a_compaction_test() {
+  let said = list.map(numbers(101), wrote(_, event.Tells))
+  assert project_conversation.kept(said, ran([]))
+    == list.map(list.drop(numbers(101), 1), wrote(_, event.Tells))
 }

@@ -2230,7 +2230,13 @@ fn concluded_and_resumed(name: String, merged: String, word: String) -> Nil {
     ),
   ])
   next_pass(rig, handle)
-  eventually(fn() { list.contains(router_got(drain(rig.seen)), "gh-c-301") })
+
+  // The router is also told that the work was published and that it ended, and
+  // the comment waits while it reads that.
+  eventually(fn() {
+    project_host.router_run_ended(handle, time(rig.clock) + 1000)
+    list.contains(router_got(drain(rig.seen)), "gh-c-301")
+  })
   let assert Ok([tools.Applied]) =
     project_host.route(handle, [
       tools.Item(

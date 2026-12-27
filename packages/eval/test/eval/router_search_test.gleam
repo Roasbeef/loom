@@ -77,7 +77,10 @@ pub fn a_rewrite_no_pack_can_hold_is_refused_test() {
     reason
   }
   assert refused("  \n") == "conduct is empty"
-  assert string.contains(refused(string.repeat("a", 6000)), "more than")
+  assert string.contains(
+    refused(string.repeat("a", router_search.max_slot_length + 1)),
+    "more than",
+  )
   assert string.contains(refused("Work in {workspace}."), "placeholder")
 
   // A header in the text would add a section of the rewriter's own.

@@ -82,6 +82,21 @@ pub type Record {
     body: String,
   )
 
+  /// The router wrote to the owner without being asked. It is for the project's
+  /// conversation, which keeps it from this line on.
+  OwnerTold(
+    /// The message's id, which an open question is known by.
+    id: String,
+    /// The text.
+    body: String,
+    /// The ticket it is about.
+    ticket: Option(String),
+    /// Whether it wants an answer.
+    intent: event.Intent,
+    /// The answers it suggests.
+    options: List(String),
+  )
+
   /// A worker handed an input back.
   HandedBack(
     /// The ticket.
@@ -243,6 +258,12 @@ pub type Job {
     triggers: List(String),
   )
 
+  /// Wake the router with tickets that came to rest.
+  TellJob(
+    /// The tickets.
+    tickets: List(String),
+  )
+
   /// Read the head of the idle worker's branch and report it.
   ObserveJob(
     /// The ticket.
@@ -368,6 +389,15 @@ fn record_json(record: Record) -> Json {
         #("purpose", json.string(purpose)),
         #("body", json.string(body)),
       ])
+    OwnerTold(id:, body:, ticket:, intent:, options:) ->
+      json.object([
+        #("host", json.string("told")),
+        #("id", json.string(id)),
+        #("body", json.string(body)),
+        #("ticket", json.nullable(ticket, json.string)),
+        #("asks", json.bool(intent == event.Asks)),
+        #("options", json.array(options, json.string)),
+      ])
     HandedBack(ticket:, trigger:, reason:) ->
       json.object([
         #("host", json.string("handback")),
@@ -468,6 +498,20 @@ pub fn decode_line(text: String) -> Result(Line, String) {
   }
 }
 
+/// A message's intent from whether it asks something, as it is written.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_records.intent_of(True) == event.Asks
+/// ```
+pub fn intent_of(asks: Bool) -> event.Intent {
+  case asks {
+    True -> event.Asks
+    False -> event.Tells
+  }
+}
+
 /// Decodes a host record by its `host` word. A word it does not know fails the
 /// decoder, which `decode_line` then reads as an engine event.
 fn host_decoder() -> decode.Decoder(Record) {
@@ -493,6 +537,14 @@ fn host_decoder() -> decode.Decoder(Record) {
       use purpose <- decode.field("purpose", decode.string)
       use body <- decode.field("body", decode.string)
       decode.success(ReplyQueued(subject:, purpose:, body:))
+    }
+    "told" -> {
+      use id <- decode.field("id", decode.string)
+      use body <- decode.field("body", decode.string)
+      use ticket <- decode.field("ticket", decode.optional(decode.string))
+      use intent <- decode.field("asks", decode.map(decode.bool, intent_of))
+      use options <- decode.field("options", decode.list(decode.string))
+      decode.success(OwnerTold(id:, body:, ticket:, intent:, options:))
     }
     "handback" -> {
       use ticket <- decode.field("ticket", decode.string)
@@ -626,6 +678,18 @@ pub fn draft(
           #(
             "triggers",
             json.array(triggers, fn(each) { json.string(each.value) }),
+          ),
+        ],
+        now_ms,
+      )
+    event.TellRouter(tickets:) ->
+      row(
+        "tell",
+        int.to_string(seq),
+        [
+          #(
+            "tickets",
+            json.array(tickets, fn(each) { json.string(each.value) }),
           ),
         ],
         now_ms,
@@ -828,6 +892,11 @@ pub fn job(found: project_ledger.Effect) -> Result(Job, String) {
       parse(payload, {
         use triggers <- decode.field("triggers", decode.list(decode.string))
         decode.success(OfferJob(triggers:))
+      })
+    "tell" ->
+      parse(payload, {
+        use tickets <- decode.field("tickets", decode.list(decode.string))
+        decode.success(TellJob(tickets:))
       })
     "observe" ->
       parse(payload, {

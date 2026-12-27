@@ -22,6 +22,7 @@ type Asked {
   Routed(List(project.Item))
   Replied(project.Reply)
   Acted(project.TicketAct)
+  Said(project.Saying)
 }
 
 fn seam(asked: Subject(Asked)) -> project.Projects {
@@ -38,6 +39,10 @@ fn seam(asked: Subject(Asked)) -> project.Projects {
     ticket: fn(_, act) {
       process.send(asked, Acted(act))
       Ok(model.TicketId("t-1"))
+    },
+    say: fn(_, saying) {
+      process.send(asked, Said(saying))
+      Ok(Nil)
     },
     report: fn(_, _) { Ok(Nil) },
     handback: fn(_, _) { Ok(Nil) },
@@ -291,4 +296,43 @@ pub fn the_ticket_tool_decodes_each_act_test() {
     ],
     fn(fields) { call("ticket", object(fields)) == refused },
   )
+}
+
+fn say(purpose: String, text: String, options: List(String)) {
+  call(
+    "say",
+    json.Object([
+      #("purpose", json.String(purpose)),
+      #("text", json.String(text)),
+      #("ticket", json.String("t-1")),
+      #("options", json.Array(list.map(options, json.String))),
+    ]),
+  )
+}
+
+// Only a question suggests answers, and every text has a cap.
+pub fn the_say_tool_decodes_an_update_and_a_question_test() {
+  let about = Some(model.TicketId("t-1"))
+  assert say("update", "It was the cache.", [])
+    == #(
+      False,
+      Ok(Said(project.Saying(project.Update, "It was the cache.", about))),
+    )
+  assert say("question", "Ship it?", ["Yes", " No "])
+    == #(
+      False,
+      Ok(
+        Said(project.Saying(project.Question(["Yes", "No"]), "Ship it?", about)),
+      ),
+    )
+
+  let refused = #(True, Error(Nil))
+  let long = string.repeat("a", project.max_say_chars + 1)
+  assert say("update", "It was the cache.", ["Yes"]) == refused
+  assert say("update", long, []) == refused
+  assert say("question", " ", []) == refused
+  assert say("question", "Ship it?", ["Yes", ""]) == refused
+  assert say("question", "Ship it?", ["1", "2", "3", "4", "5"]) == refused
+  assert say("question", "Ship it?", [string.repeat("a", 81)]) == refused
+  assert say("order", "Ship it.", []) == refused
 }

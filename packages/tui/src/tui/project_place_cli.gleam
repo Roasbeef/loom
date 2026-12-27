@@ -390,6 +390,18 @@ fn entry_lines(entry: conversation.Entry) -> List(String) {
       list.append(said("you", text, extent), became)
     }
     conversation.Answer(text:, extent:, ..) -> said("router", text, extent)
+    conversation.Message(text:, extent:, want:, options:, ..) -> {
+      // A question that has its answer needs nothing more from the reader.
+      let who = case want {
+        conversation.AnAnswer -> "router asks you"
+        conversation.Nothing | conversation.NoLonger -> "router"
+      }
+
+      list.append(
+        said(who, text, extent),
+        list.map(options, fn(each) { "  - " <> each }),
+      )
+    }
     conversation.Ticket(ticket:, title:, change:, stage:, ..) -> [
       ticket <> " " <> conversation.change_words(change, stage) <> ": " <> title,
     ]

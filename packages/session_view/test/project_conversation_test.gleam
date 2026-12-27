@@ -152,3 +152,33 @@ pub fn the_outcomes_and_changes_have_words_test() {
     "paused: ",
   )
 }
+
+pub fn a_message_of_the_routers_decodes_test() {
+  let row = fn(open) {
+    json.Object([
+      #("seq", json.Int(7)),
+      #("kind", json.String("message")),
+      #("text", json.String("Ship it?")),
+      #("title", json.String("Fix the\nsweep")),
+      #("asks", json.Bool(True)),
+      #("open", json.Bool(open)),
+      #("options", json.Array([json.String("Yes"), json.Int(3)])),
+    ])
+  }
+  let document =
+    json.Object([#("entries", json.Array([row(True), row(False)]))])
+  let assert Ok(conversation.Conversation(entries: [open, answered], ..)) =
+    conversation.decode(document)
+    as "both messages decode"
+  let assert conversation.Message(
+    text: "Ship it?",
+    want: conversation.AnAnswer,
+    options: ["Yes"],
+    about: Some(title),
+    ..,
+  ) = open
+    as "an option that is no text is left out"
+  assert !string.contains(title, "\n")
+  let assert conversation.Message(want: conversation.NoLonger, ..) = answered
+    as "the owner has answered this one"
+}

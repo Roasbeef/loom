@@ -426,6 +426,8 @@ pub type Router {
     queued: Int,
     /// How many the router holds now.
     offered: Int,
+    /// The question it waits for the owner to answer, on one line.
+    asking: Option(String),
   )
 }
 
@@ -1857,6 +1859,7 @@ fn router_in(fields: List(#(String, JsonValue))) -> Option(Router) {
         phase: safe_in(inner, "phase"),
         queued: option.unwrap(int_in(inner, "queued"), 0),
         offered: option.unwrap(int_in(inner, "offered"), 0),
+        asking: option.map(text_in(inner, "asking"), text_hygiene.single_line),
       ))
     Ok(_) | Error(Nil) -> None
   }

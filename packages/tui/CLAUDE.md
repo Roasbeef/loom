@@ -3125,6 +3125,8 @@ and the first prompt has the instructions.
   for the same text (`project_talk.queued`), because the daemon answers a repeated id with the message
   it already has. The id has to stay within `[A-Za-z0-9_.-]{1,64}`, so it is not built from
   `View.terminal` as a whole.
+- A question of the router's that is still open is headed `ROUTER asks you`, with its suggested
+  answers under it. Nothing picks one: the owner writes the answer as a message.
 - An archived project has no board. `project_jobs.read_board` looks for it with
   `state: "archived"` only when no active project has the workspace, and `ProjectArchivedHere` opens
   its page, where `R` restores it.

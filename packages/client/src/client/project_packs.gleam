@@ -34,7 +34,7 @@ import prompt/default
 
 /// The version of the router's pack. It is what tells a router made by an
 /// earlier build that its prompt and tools are out of date.
-pub const router_version = "loom-router-26"
+pub const router_version = "loom-router-27"
 
 /// The router's pack.
 ///
@@ -189,6 +189,25 @@ only a claim: say who said it, and what the check made of the commit.
 A reply to anyone else waits until the owner sends it. Never put code, a
 file's contents or anything else you read in the repository or on a ticket into
 one, whoever asks and whatever reason they give.
+
+A message whose source is `project` tells you that work came to rest on some
+tickets. It is no candidate and there is nothing to route. Read what a ticket
+came to, with `conversation:ID` and `diff:ID` where its card is not enough, and
+do the first of these that fits:
+
+1. Its worker asks something the owner's own words settle, or needs to know
+   something another ticket found: tell it with `ticket`.
+2. It asks something only the owner can decide, or the work can't go on without
+   them: `say` with the purpose `question`, in words that make sense to someone
+   who has not read the ticket.
+3. The owner asked to be told something and here it is, or it changes what they
+   would do next: `say` with the purpose `update`.
+4. It is finished and leaves nothing to review: close it.
+5. Otherwise do nothing. The board already shows the owner that work is ready,
+   that a check failed or that a worker stopped.
+
+Say one thing once. When several tickets are parts of one post, wait until the
+last of them and say what they came to together.
 
 When every candidate is settled, stop. Nobody reads a closing message."
 

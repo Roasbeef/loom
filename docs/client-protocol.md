@@ -2044,7 +2044,10 @@ became of the tickets between.
     {"kind":"answer","seq":43,"at_ms":1767312009000,"trigger":"r-7",
      "text":"One ticket waits for your review.","truncated":false},
     {"kind":"ticket","seq":88,"at_ms":1767312600000,"ticket":"t-r-5",
-     "title":"Fix the flaky sweep","change":"needs_person","stage":"person/review"}]}}
+     "title":"Fix the flaky sweep","change":"needs_person","stage":"person/review"},
+    {"kind":"message","seq":93,"at_ms":1767312700000,"id":"say-93","ticket":"t-r-5",
+     "title":"Fix the flaky sweep","asks":true,"open":true,"options":["Ship it","Wait"],
+     "text":"Shall this go out before the release?","truncated":false}]}}
 ```
 
 `entries` are oldest first, each with its `seq`, the ledger's sequence number, and `at_ms`. A page is
@@ -2052,7 +2055,8 @@ the newest entries whose `seq` is below `before`, or the newest of all without i
 most 48,000 encoded bytes. `next` is what to send as `before` for the page above, or `null` when this
 page holds the start. `revision` is the ledger's newest sequence number, as on the board, so a client
 that sees it move reads the newest page again. An entry does not change once written, except a
-`post`, whose `outcome` and `ticket` are read as they are now.
+`post`, whose `outcome` and `ticket` are read as they are now, and a `message`, whose `open` and
+`title` are.
 
 - A `post` is a message the owner sent with `projects.post`. `outcome` is `waiting` (the router has not
   decided), `answered`, `ticket` (it opened, joined or reopened `ticket`), `stopped` (it stopped
@@ -2065,8 +2069,14 @@ that sees it move reads the newest page again. An entry does not change once wri
 - A `ticket` entry says that a ticket came to need a person for a reason it did not have before, or ended:
   `change` is `needs_person` or `ended`, and `stage` is the stage it came to. The daemon writes it, and
   `title` may be text a stranger wrote.
+- A `message` is one the router wrote to the owner without being written to (protocol-change/146).
+  `ticket` and `title` are `null` for one about no ticket. `asks` is true for a question, and `open`
+  while it has no answer: the owner's next `projects.post` answers it, whatever it says. `options` are
+  answers the router suggests, at most four, and a client sends the chosen one's words as a post. An
+  open question adds one to the project's count of things that need a person, and its text is the
+  board's `router.asking`, which is `null` when there is none.
 
-`text` is external text and so is an answer, because the router has read what strangers wrote: draw it
+A client leaves out an entry whose `kind` it does not know. `text` is external text and so is an answer, because the router has read what strangers wrote: draw it
 as untrusted text, fetch no image in it and open no link without a click. `truncated` is true for a text
 too long for a page, which is cut. A post leaves the conversation with its answers thirty days after it
 settles, and a ticket's entries leave with the ticket. The command is owner-only and a read. An unknown

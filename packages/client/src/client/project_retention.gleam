@@ -94,15 +94,18 @@ pub type Gone {
 /// the wrong one, so the document's version is bumped and that build refuses
 /// it. A state that offers the owner's posts apart is `WithOwnerPostsApart` for
 /// the same reason: an older build would make up other batches from the events
-/// that follow the snapshot. Every other state is `Original` and reads on every
+/// that follow the snapshot. A state that keeps news is `WithNews`, because an
+/// older build would drop what the router waits to be told. Every other state is `Original` and reads on every
 /// build.
 pub type Layout {
   Original
   WithAgents
   WithOwnerPostsApart
+  WithNews
 }
 
-/// The layout a state needs: `WithOwnerPostsApart` once the owner's posts are
+/// The layout a state needs: `WithNews` once it keeps news,
+/// `WithOwnerPostsApart` once the owner's posts are
 /// offered apart, else `WithAgents` when any stored trigger carries an agent.
 ///
 /// ## Examples
@@ -118,10 +121,11 @@ pub fn layout_of(current: State) -> Layout {
 
   // The newest rule in force decides. One stored agent is enough to need the
   // second layout.
-  case current.offering, chosen {
-    state.OwnerPostsFirst, _ -> WithOwnerPostsApart
-    state.OffersTogether, True -> WithAgents
-    state.OffersTogether, False -> Original
+  case current.news, current.offering, chosen {
+    option.Some(_), _, _ -> WithNews
+    option.None, state.OwnerPostsFirst, _ -> WithOwnerPostsApart
+    option.None, state.OffersTogether, True -> WithAgents
+    option.None, state.OffersTogether, False -> Original
   }
 }
 
@@ -209,6 +213,7 @@ fn survives(entry: #(String, Record), newest: Newest) -> Bool {
     project_records.TriggerText(..)
     | project_records.QuestionText(..)
     | project_records.HandedBack(..)
+    | project_records.OwnerTold(..)
     | project_records.Recovered(..)
     | project_records.CheckRecorded(..)
     | project_records.TreeKept(..)
@@ -230,9 +235,11 @@ fn stays(record: Record, kept: State) -> Bool {
     project_records.TreeKept(ticket:, ..) -> ticket_stays(ticket, kept)
     project_records.Landed(ticket:, ..) -> ticket_stays(ticket, kept)
 
-    // An answer to the owner is in the conversation and nowhere else.
+    // An answer to the owner is in the conversation and nowhere else, and so is
+    // what the router told them unasked.
     project_records.ReplyQueued(purpose:, ..) ->
       purpose != project_records.answer_purpose
+    project_records.OwnerTold(..) -> False
     project_records.SourceNote(..) -> True
     project_records.TemplateBuilt(..) -> True
     project_records.TemplateFailed(..) -> True
@@ -271,6 +278,7 @@ fn is_reply(record: Record) -> Bool {
     project_records.TriggerText(..)
     | project_records.QuestionText(..)
     | project_records.HandedBack(..)
+    | project_records.OwnerTold(..)
     | project_records.Recovered(..)
     | project_records.CheckRecorded(..)
     | project_records.SourceNote(..)
@@ -291,6 +299,7 @@ fn is_note(record: Record) -> Bool {
     project_records.TriggerText(..)
     | project_records.QuestionText(..)
     | project_records.HandedBack(..)
+    | project_records.OwnerTold(..)
     | project_records.Recovered(..)
     | project_records.CheckRecorded(..)
     | project_records.ReplyQueued(..)
@@ -418,6 +427,7 @@ fn version_of(layout: Layout) -> Int {
     Original -> 1
     WithAgents -> 2
     WithOwnerPostsApart -> 3
+    WithNews -> 4
   }
 }
 
@@ -446,7 +456,7 @@ pub fn decode(text: String) -> Result(Document, String) {
 }
 
 /// The document's decoder. Every field but `said` is required, and only versions
-/// 1 to 3 are read.
+/// 1 to 4 are read.
 fn document_decoder() -> decode.Decoder(Document) {
   use version <- decode.field("v", decode.int)
   use state <- decode.field("state", decode.string)
@@ -469,10 +479,11 @@ fn document_decoder() -> decode.Decoder(Document) {
     1 -> read(Original)
     2 -> read(WithAgents)
     3 -> read(WithOwnerPostsApart)
+    4 -> read(WithNews)
     _ ->
       decode.failure(
         Document(Original, "", [], [], [], []),
-        "a version 1 to 3 snapshot",
+        "a version 1 to 4 snapshot",
       )
   }
 }

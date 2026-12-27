@@ -81,6 +81,18 @@ pub type Change {
   )
 }
 
+/// What the router wants of the owner in a message nobody asked for.
+pub type Want {
+  /// To know something.
+  Nothing
+
+  /// An answer, which the owner has not given.
+  AnAnswer
+
+  /// An answer, which the owner has given or which is no longer needed.
+  NoLonger
+}
+
 /// One thing that was said or that happened.
 pub type Entry {
   /// The owner's message to the project.
@@ -113,6 +125,24 @@ pub type Entry {
     text: String,
     /// Whether that is all of it.
     extent: Extent,
+  )
+
+  /// The router wrote without being asked.
+  Message(
+    /// The ledger line of the message.
+    seq: Int,
+    /// When, in Unix milliseconds, when the daemon said.
+    at_ms: Option(Int),
+    /// What it says.
+    text: String,
+    /// Whether that is all of it.
+    extent: Extent,
+    /// What it wants.
+    want: Want,
+    /// The answers it suggests.
+    options: List(String),
+    /// The title of the ticket it is about, which a stranger may have written.
+    about: Option(String),
   )
 
   /// A ticket that came to need a person, or ended.
@@ -293,6 +323,7 @@ fn entry_row(value: JsonValue) -> Result(Entry, Nil) {
             text: prose_in(fields, "text"),
             extent: extent_in(fields),
           ))
+        Some("message") -> Ok(message_row(fields, seq))
         Some("ticket") -> Ok(ticket_row(fields, seq))
         Some(_) | None -> Error(Nil)
       }
@@ -311,6 +342,36 @@ fn post_row(fields: List(#(String, JsonValue)), seq: Int) -> Entry {
     extent: extent_in(fields),
     outcome: outcome_of(line_in(fields, "outcome")),
     ticket: text_in(fields, "ticket") |> option.map(text_hygiene.single_line),
+  )
+}
+
+/// A message of the router's own. A question is open only while the daemon says
+/// so, and an option that is not text is left out.
+fn message_row(fields: List(#(String, JsonValue)), seq: Int) -> Entry {
+  // An older daemon sends no options, which reads as none.
+  let options = case list.key_find(fields, "options") {
+    Ok(json.Array(found)) ->
+      list.filter_map(found, fn(each) {
+        case each {
+          json.String(text) -> Ok(text_hygiene.single_line(text))
+          _ -> Error(Nil)
+        }
+      })
+    Ok(_) | Error(Nil) -> []
+  }
+
+  Message(
+    seq:,
+    at_ms: int_in(fields, "at_ms"),
+    text: prose_in(fields, "text"),
+    extent: extent_in(fields),
+    want: case list.key_find(fields, "asks"), list.key_find(fields, "open") {
+      Ok(json.Bool(True)), Ok(json.Bool(True)) -> AnAnswer
+      Ok(json.Bool(True)), _ -> NoLonger
+      _, _ -> Nothing
+    },
+    options:,
+    about: text_in(fields, "title") |> option.map(text_hygiene.single_line),
   )
 }
 
