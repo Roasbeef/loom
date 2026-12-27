@@ -7,7 +7,7 @@ real tools over a real project actor, and compares what the router did.
 
 | Pack | What it is |
 | --- | --- |
-| `shipped` | `loom-router-24`: `loom-router-23` with what the router may read of the code and how to use a helper (protocol-change/142). **No run has measured it.** |
+| `shipped` | `loom-router-24`: `loom-router-23` with what the router may read of the code and how to use a helper (protocol-change/142). |
 | `voicefound.pack` | `loom-router-23`, which `shipped` replaced: the routing rules of `terse.pack`, with the `conduct` section a search found. |
 | `terse.pack` | `loom-router-22`, which `shipped` replaced: the routing decisions as ordered rules, without the sections about files, code mode, the sandbox and compaction. |
 | `before.pack` | `loom-router-21`, which `terse.pack` replaced: the coding agent's default pack with its `delegation` section replaced. |
@@ -28,6 +28,11 @@ directory's `found.pack` and `voicefound` is `voicefound.pack`. On DeepSeek it w
 better in two sets of new messages and routed no worse. On Kimi it got 106 of 120 right
 against 110. It also gets a small fact about the board wrong more often than
 `terse.pack`, which is the first thing to work on next.
+
+`docs/review/router-search-2026-12-27.md` has the first runs of `loom-router-24`, against
+the winners of our search and of GEPA's own. It got 116 of 120 right on DeepSeek and 108 on
+Kimi. Neither winner ships: each gave a private number to somebody who isn't the owner, once.
+`code-final.json` was used for that comparison, so the next one needs a new set.
 
 A trial gives the router its three project tools and the two that read code, `fs_read` and
 `grep`, over the files the set carries (`eval/router_files`). A set without files gives it
