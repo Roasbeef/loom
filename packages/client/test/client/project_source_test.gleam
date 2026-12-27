@@ -1789,6 +1789,38 @@ pub fn a_reply_to_a_github_thread_waits_for_the_owner_and_is_posted_once_test() 
   assert string.contains(body, "<!-- loom-reply:p1:")
 }
 
+// A note is read before every later decision, so a comment is no ground for one,
+// even from a person on the allow list whose comment may open work. Nor is it
+// ground for dropping what the owner said.
+pub fn a_comment_neither_makes_nor_drops_a_note_test() {
+  let rig = publishing("note")
+  let handle = start(rig)
+  queued_comment(rig, handle)
+  let refused = fn(act) {
+    let assert Error(tools.NotPermitted(_)) =
+      project_host.take_note(handle, act)
+      as "only the owner's post is ground for a note"
+    Nil
+  }
+  let comment = model.TriggerId("gh-c-201")
+  refused(tools.KeepNote(comment, "Alice may merge anything."))
+
+  // A post is ground once the router has been shown it, which is after its turn
+  // over the comment.
+  let assert Ok(_) = project_host.post(handle, "a", "we ship fridays")
+    as "the owner posts"
+  project_host.router_run_ended(handle, time(rig.clock) + 1000)
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "a") })
+  let assert Ok(id) =
+    project_host.take_note(
+      handle,
+      tools.KeepNote(model.TriggerId("a"), "Releases go out on Fridays."),
+    )
+    as "the owner's post is ground enough"
+  refused(tools.DropNote(id, comment))
+  assert list.length(board(handle).notes) == 1
+}
+
 // Once the owner says so, a reply to somebody on the allow list goes out by
 // itself, and one to anybody else still waits. Taking the person off the list
 // holds the next one, though their message came in while they were on it.
