@@ -47,6 +47,7 @@ import gleam/string
 import storage/access
 import storage/catalogue
 import storage/domain
+import storage/project_files
 import web_view/timeline_feed
 
 /// The only control envelope version accepted by this module.
@@ -373,6 +374,26 @@ pub type Command {
     proposal: String,
     ruling: project_records.ProposalRuling,
   )
+
+  /// A page of the project's shared files, after a name or from the beginning
+  /// (protocol-change/150). Owner-only, as every command on them is. Contents
+  /// travel over HTTP and never in a frame.
+  ProjectFiles(project: String, after: String)
+
+  /// What one shared file's name stands for and stood for.
+  ProjectFileVersions(project: String, name: String)
+
+  /// Pins a shared file or takes its pin away.
+  PinProjectFile(project: String, name: String, pin: project_files.Pin)
+
+  /// Takes a shared file off the list. Its contents are kept as an old version.
+  RemoveProjectFile(project: String, name: String)
+
+  /// Makes a name stand for an old version's contents again.
+  RestoreProjectFile(project: String, version: Int)
+
+  /// Forgets every old version of the project's shared files now.
+  ClearProjectFileHistory(project: String)
 
   /// Asks the named resident sessions what they are doing
   /// (`protocol-change/050`). Owner-only; saved sessions are never opened.
@@ -1096,6 +1117,49 @@ fn decode_fields(
 
       SettleProposal(project, proposal, ruling)
     }
+    "projects.files" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use after <- result.map(optional_text_field(
+        fields,
+        "after",
+        project_files.name_limit,
+      ))
+      ProjectFiles(project, option.unwrap(after, ""))
+    }
+    "projects.file_versions" -> {
+      use #(project, name) <- result.map(project_file(fields))
+      ProjectFileVersions(project, name)
+    }
+    "projects.pin_file" -> {
+      use #(project, name) <- result.try(project_file(fields))
+      use pinned <- result.try(required(fields, "pinned"))
+
+      // The pin is a yes or a no, and anything else would be guessed at.
+      case pinned {
+        json.Bool(True) ->
+          Ok(PinProjectFile(project, name, project_files.Pinned))
+        json.Bool(False) ->
+          Ok(PinProjectFile(project, name, project_files.Unpinned))
+        _ -> Error("pinned must be true or false")
+      }
+    }
+    "projects.remove_file" -> {
+      use #(project, name) <- result.map(project_file(fields))
+      RemoveProjectFile(project, name)
+    }
+    "projects.restore_file" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use value <- result.try(required(fields, "version"))
+
+      // Versions are numbered from one.
+      case value {
+        json.Int(version) if version > 0 ->
+          Ok(RestoreProjectFile(project, version))
+        _ -> Error("expected a positive version")
+      }
+    }
+    "projects.clear_file_history" ->
+      text_field(fields, "project", 64) |> result.map(ClearProjectFileHistory)
     "projects.settings" ->
       text_field(fields, "project", 64) |> result.map(ProjectSettings)
     "projects.propose" ->
@@ -1740,6 +1804,15 @@ fn optional_text_field(
     Error(Nil) -> Ok(None)
     Ok(_) -> text_field(fields, key, limit) |> result.map(Some)
   }
+}
+
+/// The project and the name of one of its shared files.
+fn project_file(
+  fields: List(#(String, JsonValue)),
+) -> Result(#(String, String), String) {
+  use project <- result.try(text_field(fields, "project", 64))
+  use name <- result.map(text_field(fields, "name", project_files.name_limit))
+  #(project, name)
 }
 
 /// Extracts optional text that may be empty, which is how a writer clears it.

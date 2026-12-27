@@ -147,6 +147,7 @@ pub fn base_settings(
     advisor: None,
     project: None,
     project_instructions: None,
+    project_files: None,
     // A trial runs without a profile's sandbox preset, ceilings or tool
     // limit: the harness side of a trial is this package's own settings.
     profile_sandbox: None,

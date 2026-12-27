@@ -565,6 +565,7 @@ fn settings(rig: Rig, script: Subject(ScriptMessage)) -> serve.Settings {
     pack: None,
     project: None,
     project_instructions: None,
+    project_files: None,
     peer_directory: None,
     peer_defaults: None,
     remote_reach: None,

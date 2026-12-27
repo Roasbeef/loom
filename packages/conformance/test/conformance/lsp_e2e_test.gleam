@@ -1305,6 +1305,7 @@ fn settings(
     go_caches: None,
     project: None,
     project_instructions: None,
+    project_files: None,
     released: None,
     profile_sandbox: option.None,
     tool_ceiling: option.None,

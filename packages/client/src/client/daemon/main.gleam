@@ -124,6 +124,7 @@ import client/profile_switch
 import client/project_jev_judge
 import client/project_overrides
 import client/project_settings
+import client/project_store
 import client/relayed_session
 import client/remote/address
 import client/remote/blob_service
@@ -3738,13 +3739,22 @@ pub fn prepare_startup(
           |> diagnose_start(logger, identity, SettingsResolution),
         )
 
+        let files = shared_files(config.projects.settings, state)
+
         // Every session of a project carries its instructions, a member
         // included, and a session of none carries nothing.
         use project_instructions <- result.try(
-          project_start.instructions(directory, registration.id)
+          project_start.instructions(directory, files, registration.id)
           |> diagnose_start(logger, identity, SettingsResolution),
         )
-        let settings = serve.Settings(..settings, project_instructions:)
+
+        // And every session of a project has a way to its shared files.
+        use project_files <- result.try(
+          project_start.desk(directory, files, registration.id)
+          |> diagnose_start(logger, identity, SettingsResolution),
+        )
+        let settings =
+          serve.Settings(..settings, project_instructions:, project_files:)
         use tick <- result.try(
           deadline_tick_of(directory, registration.id)
           |> diagnose_start(logger, identity, SettingsResolution),
@@ -5130,6 +5140,19 @@ fn seated(
   }
 }
 
+/// The projects' shared files under this daemon's state root, bounded by the
+/// `[project]` table.
+fn shared_files(
+  settings: project_settings.Settings,
+  state_root: String,
+) -> project_store.Store {
+  project_store.Store(
+    state_root:,
+    limits: project_settings.file_limits(settings),
+    now_ms: bootstrap.system_time_ms,
+  )
+}
+
 /// The control commands' view of project mode, or none for a daemon whose
 /// startup did not make the table.
 fn project_control(
@@ -5146,6 +5169,10 @@ fn project_control(
           Some(project_start.Control(
             book:,
             places: project_start.places(env),
+            files: project_start.shelf(
+              env.registry,
+              shared_files(config.projects.settings, ready.state_root),
+            ),
             create: fn(workspace, name, profile) {
               project_start.create(env, workspace, name, profile)
             },

@@ -40,6 +40,7 @@ import client/peer_mail
 import client/project_records
 import client/project_repo
 import client/project_standing
+import client/project_store
 import client/roster
 import client/serve
 import client/session_directory
@@ -56,6 +57,10 @@ import core/tx
 import filepath
 import gleam/bit_array
 import gleam/erlang/process.{type Subject}
+import gleam/http as method
+import gleam/http/request
+import gleam/http/response
+import gleam/httpc
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -75,6 +80,7 @@ import sqlight
 import storage/catalogue
 import storage/domain as storage_domain
 import storage/exec_ledger
+import storage/project_files
 import storage/project_ledger
 import storage/storage
 import support/internal/ffi_ws
@@ -83,6 +89,7 @@ import support/provider as provider_test
 import support/worktree_rig
 import telemetry/log
 import tools/project as tools
+import tools/project_files as shared
 import weft/poll
 
 const router_model = "router-1"
@@ -92,7 +99,8 @@ const worker_model = "worker-1"
 /// Everything a router can call: what routes, and what reads the code.
 const router_tools = [
   "agent_spawn", "agent_wait", "fs_read", "grep", "history_search", "note",
-  "project_read", "propose_setting", "reply", "route", "say", "ticket",
+  "project_file_read", "project_files", "project_read", "propose_setting",
+  "reply", "route", "say", "ticket",
 ]
 
 /// What the scripted model saw or was asked, in the order it happened.
@@ -453,6 +461,162 @@ pub fn a_graceful_stop_with_a_client_attached_fails_no_worker_test() {
   assert string.contains(recorded, "session_bound")
     as "the ledger holds the assignments"
   assert !string.contains(recorded, "worker_failed")
+  process.trap_exits(False)
+}
+
+// A project's shared files (protocol-change/150), from the owner's socket and HTTP
+// routes and from a session's own seam, over one real daemon.
+pub fn a_projects_files_are_shared_by_the_owner_and_its_sessions_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-files")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let state = scratch <> "/state"
+  let daemon = boot(state, process.new_subject())
+  let created =
+    command(daemon, "projects.create", [
+      #("workspace", json.String(repository)),
+      #("name", json.String("Loom")),
+    ])
+  let project = text_of(created, "project")
+  let router = text_of(created, "router_session")
+  let id = #("project", json.String(project))
+  let root = "/v2/projects/" <> project <> "/files"
+  let put = fn(name, body) {
+    transfer(
+      daemon,
+      method.Put,
+      root <> "?name=" <> name,
+      daemon.credential,
+      body,
+    )
+  }
+
+  // More than one piece goes up and comes back byte for byte.
+  let large = bit_array.concat(list.repeat(<<0, 255, "loom":utf8>>, 400_000))
+  assert put("art%2Flogo.bin", large).status == 200
+  let listed = command(daemon, "projects.files", [id])
+  let assert json.Array([file]) = field(listed, "files") as "one file is listed"
+  assert field(file, "name") == json.String("art/logo.bin")
+  assert field(file, "size") == json.Int(bit_array.byte_size(large))
+  let assert json.Int(version) = field(file, "version")
+    as "the file has a version"
+  let fetched =
+    transfer(
+      daemon,
+      method.Get,
+      root <> "/" <> int.to_string(version),
+      daemon.credential,
+      <<>>,
+    )
+  assert fetched.status == 200
+  assert fetched.body == large
+  assert response.get_header(fetched, "content-disposition") == Ok("attachment")
+
+  // Nobody without the owner's credential reaches either route, and a name that
+  // leaves the project, a file too large and an unknown project are refused.
+  let stranger = string.repeat("0", string.length(daemon.credential))
+  assert transfer(daemon, method.Put, root <> "?name=x", stranger, <<1>>).status
+    == 401
+  assert transfer(
+      daemon,
+      method.Get,
+      root <> "/" <> int.to_string(version),
+      stranger,
+      <<>>,
+    ).status
+    == 401
+  assert put("..%2Fescape", <<1>>).status == 400
+  assert put("large", bit_array.concat(list.repeat(<<0>>, 3_000_001))).status
+    == 400
+  assert transfer(
+      daemon,
+      method.Put,
+      "/v2/projects/p-000000000000/files?name=x",
+      daemon.credential,
+      <<1>>,
+    ).status
+    == 404
+
+  // A session of the project saves over a file the owner wrote. The router reads
+  // the same files and saves none.
+  assert put("plan.md", <<"owner":utf8>>).status == 200
+  let member =
+    command(
+      daemon,
+      "sessions.create",
+      creation(repository, "files", Some(project)),
+    )
+  let joined = text_of(member, "session_id")
+  let desk = fn(session) {
+    let assert Ok(Some(seam)) =
+      project_start.desk(daemon.ready.registry, shared_files(state), session)
+      as "a session of a project has its files"
+    seam
+  }
+  let seam = desk(joined)
+  assert seam.save("plan.md", <<"thread":utf8>>)
+    == Ok(shared.Replaced(shared.Owner))
+  let assert Ok(read) = desk(router).read("plan.md", 100)
+    as "the router reads what the thread saved"
+  assert read.bytes == <<"thread":utf8>>
+  assert read.entry.author == shared.Another("another session of the project")
+  assert result.is_error(desk(router).save("plan.md", <<"router":utf8>>))
+
+  // The owner sees who saved each version and brings the first one back.
+  let history =
+    command(daemon, "projects.file_versions", [
+      id,
+      #("name", json.String("plan.md")),
+    ])
+  let assert json.Array([_thread, owners]) = field(history, "versions")
+    as "both versions are kept"
+  let restored =
+    command(daemon, "projects.restore_file", [
+      id,
+      #("version", field(owners, "version")),
+    ])
+  assert field(restored, "outcome") == json.String("replaced")
+  let assert Ok(back) = seam.read("plan.md", 100) as "the file is read again"
+  assert back.bytes == <<"owner":utf8>>
+
+  // A pinned file is named to the sessions opened afterwards.
+  let _ =
+    command(daemon, "projects.pin_file", [
+      id,
+      #("name", json.String("plan.md")),
+      #("pinned", json.Bool(True)),
+    ])
+  let assert Ok(Some(guidance)) =
+    project_start.instructions(
+      daemon.ready.registry,
+      shared_files(state),
+      joined,
+    )
+    as "the pin makes a block of the prompt"
+  assert string.contains(string.inspect(guidance), "`plan.md`")
+
+  // A session that left the project reads nothing with the seam it still holds.
+  let _ =
+    command(daemon, "projects.remove_session", [
+      id,
+      #("session", json.String(joined)),
+    ])
+  assert result.is_error(seam.read("plan.md", 100))
+  assert result.is_error(seam.save("late.md", <<"late":utf8>>))
+
+  // An archived project is read and not written.
+  let _ = command(daemon, "projects.archive", [id])
+  assert put("later.md", <<1>>).status == 409
+  assert refused(daemon, "projects.remove_file", [
+      id,
+      #("name", json.String("plan.md")),
+    ])
+    == "conflict"
+  let assert json.Array(kept) =
+    field(command(daemon, "projects.files", [id]), "files")
+    as "the archived project's files are listed"
+  assert list.length(kept) == 2
+  stop(daemon)
   process.trap_exits(False)
 }
 
@@ -1217,7 +1381,7 @@ fn boot_configured(
       root.Config(state, "Owner", 8, limits.defaults),
       manager.Assembly(
         domain_build: domain,
-        build: assemble(book, settings),
+        build: assemble(book, settings, shared_files(state)),
         drain: serve.drain_resident,
         fatal: serve.resident_children,
       ),
@@ -1267,6 +1431,7 @@ fn boot_configured(
     project_start.Control(
       book:,
       places: project_start.places(env),
+      files: project_start.shelf(ready.registry, shared_files(state)),
       create: fn(workspace, name, profile) {
         project_start.create(env, workspace, name, profile)
       },
@@ -1372,11 +1537,48 @@ fn domain(
   )
 }
 
+// The projects' shared files with room for little, so that a limit is met without
+// writing gigabytes.
+fn shared_files(state: String) -> project_store.Store {
+  project_store.Store(
+    state_root: state,
+    limits: project_files.Limits(
+      file_bytes: 3_000_000,
+      project_bytes: 4_000_000,
+      files: 10,
+      versions: 20,
+    ),
+    now_ms: ffi_os.system_time_ms,
+  )
+}
+
+// One request to the daemon's file routes, with the owner's credential or another.
+fn transfer(
+  daemon: Daemon,
+  verb: method.Method,
+  path: String,
+  credential: String,
+  body: BitArray,
+) -> response.Response(BitArray) {
+  let assert Ok(base) =
+    request.to("http://127.0.0.1:" <> int.to_string(daemon.port) <> path)
+    as "the address is a URL"
+  let assert Ok(answer) =
+    base
+    |> request.set_method(verb)
+    |> request.set_header("authorization", "Bearer " <> credential)
+    |> request.set_body(body)
+    |> httpc.send_bits
+    as "the daemon answers"
+  answer
+}
+
 // A session's builder: the ordinary one, then seated for a project session so
 // that its tools, prompt and model follow from its standing.
 fn assemble(
   book: project_book.Book,
   base: serve.Settings,
+  files: project_store.Store,
 ) -> fn(
   catalogue.Registration,
   storage_domain.Domain,
@@ -1414,9 +1616,16 @@ fn assemble(
       )
     use project_instructions <- result.try(project_start.instructions(
       directory,
+      files,
       record.id,
     ))
-    let settings = serve.Settings(..settings, project_instructions:)
+    use project_files <- result.try(project_start.desk(
+      directory,
+      files,
+      record.id,
+    ))
+    let settings =
+      serve.Settings(..settings, project_instructions:, project_files:)
     use seat <- result.try(project_start.seat(
       directory,
       book,

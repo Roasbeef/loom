@@ -856,6 +856,9 @@ pub fn member_authority_is_checked_again_on_each_control_request_test() {
       #("project", json.String("p-0123456789ab")),
       #("session", json.String("0198f000-0000-7000-8000-000000000001")),
       #("revision", json.Int(0)),
+      #("name", json.String("plan.md")),
+      #("pinned", json.Bool(True)),
+      #("version", json.Int(1)),
       #(
         "changes",
         json.Array([
@@ -871,7 +874,9 @@ pub fn member_authority_is_checked_again_on_each_control_request_test() {
         "projects.settings", "projects.set_settings", "projects.propose",
         "projects.list", "projects.get", "projects.update", "projects.archive",
         "projects.conversation", "projects.restore", "projects.add_session",
-        "projects.remove_session",
+        "projects.remove_session", "projects.files", "projects.file_versions",
+        "projects.pin_file", "projects.remove_file", "projects.restore_file",
+        "projects.clear_file_history",
       ],
       fn(command) {
         let denied =
