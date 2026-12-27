@@ -21,6 +21,7 @@ import tools/tool.{type Ctx}
 type Asked {
   Routed(List(project.Item))
   Replied(project.Reply)
+  Acted(project.TicketAct)
 }
 
 fn seam(asked: Subject(Asked)) -> project.Projects {
@@ -33,6 +34,10 @@ fn seam(asked: Subject(Asked)) -> project.Projects {
     reply: fn(_, reply) {
       process.send(asked, Replied(reply))
       Ok(Nil)
+    },
+    ticket: fn(_, act) {
+      process.send(asked, Acted(act))
+      Ok(model.TicketId("t-1"))
     },
     report: fn(_, _) { Ok(Nil) },
     handback: fn(_, _) { Ok(Nil) },
@@ -221,5 +226,69 @@ pub fn a_path_outside_the_repository_is_refused_test() {
       "conversation:", "conversation:t-a:0", "conversation:t-a:x",
     ],
     fn(word) { result.is_error(project.parse_resource(word)) },
+  )
+}
+
+fn object(fields: List(#(String, String))) -> json.JsonValue {
+  json.Object(list.map(fields, fn(each) { #(each.0, json.String(each.1)) }))
+}
+
+// Each act takes its own fields, and a call that lacks one never reaches the
+// project.
+pub fn the_ticket_tool_decodes_each_act_test() {
+  assert call(
+      "ticket",
+      object([
+        #("action", "open"),
+        #("post", "c1"),
+        #("title", "Fix the menu"),
+        #("text", "Do the menu."),
+      ]),
+    )
+    == #(
+      False,
+      Ok(
+        Acted(project.OpenTicket(
+          model.TriggerId("c1"),
+          model.title("Fix the menu"),
+          "Do the menu.",
+          None,
+        )),
+      ),
+    )
+  assert call(
+      "ticket",
+      object([
+        #("action", "message"),
+        #("ticket", "t-1"),
+        #("text", "It moved."),
+        #("post", "c2"),
+      ]),
+    )
+    == #(
+      False,
+      Ok(
+        Acted(project.WriteToWorker(
+          model.TicketId("t-1"),
+          "It moved.",
+          Some(model.TriggerId("c2")),
+        )),
+      ),
+    )
+  assert call("ticket", object([#("action", "close"), #("ticket", "t-1")]))
+    == #(False, Ok(Acted(project.CloseTicket(model.TicketId("t-1")))))
+
+  let refused = #(True, Error(Nil))
+  let long = string.repeat("a", project.max_brief_chars + 1)
+  assert list.all(
+    [
+      [#("action", "open"), #("title", "t"), #("text", "b")],
+      [#("action", "open"), #("post", "c1"), #("title", " "), #("text", "b")],
+      [#("action", "message"), #("ticket", "t-1"), #("text", "")],
+      [#("action", "message"), #("ticket", "t-1"), #("text", long)],
+      [#("action", "rename"), #("ticket", "t-1")],
+      [#("action", "stop"), #("ticket", "t-1")],
+    ],
+    fn(fields) { call("ticket", object(fields)) == refused },
   )
 }

@@ -37,8 +37,8 @@ pub fn only_an_ordinary_session_may_move_test() {
 pub fn the_router_ceiling_is_its_project_tools_and_the_reading_ones_test() {
   assert project_standing.tool_ceiling(project_standing.Router("p"))
     == Ok([
-      "route", "project_read", "reply", "fs_read", "grep", "agent_spawn",
-      "agent_wait",
+      "route", "project_read", "reply", "ticket", "fs_read", "grep",
+      "agent_spawn", "agent_wait",
     ])
 
   // No bash and no code_mode, so no program can start from a router.

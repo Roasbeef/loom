@@ -1237,7 +1237,7 @@ compiler gate intact.
 
 ## `tools/project`
 
-The router's `route`, `project_read` and `reply`, and a worker's `project_report` and
+The router's `route`, `project_read`, `reply` and `ticket`, and a worker's `project_report` and
 `project_handback`. The module owns schemas and wording and takes a `Projects` seam of
 closures like `tools/schedule`; `client/projectseam` fills it. `route` decodes one to
 twenty items into `project/model` values (a capped `TicketTitle`, `TriggerId`s, no free
@@ -1247,6 +1247,8 @@ post of the owner's (at most `max_answer_chars`); the other three leave the mess
 be routed. `parse_resource` is a closed grammar (`project`, `candidates`, `board[:N]`, `ticket:ID`, `trigger:ID`, `thread:ID`,
 `conversation:ID[:N]`, `diff:ID[:PATH]`, `files[:DIRECTORY]`), and a path that is absolute or
 holds `..` is refused there.
+`ticket` decodes to a `TicketAct` and is the only tool through which the router's own words
+(at most `max_brief_chars`) reach a worker.
 `router_tool_names` is the project's half of the router's tool ceiling, and
 `client/project_standing` adds the built-ins that read the code. This package depends on the pure
 `project` package for its types.
