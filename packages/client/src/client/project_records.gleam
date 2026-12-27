@@ -38,6 +38,15 @@ pub type Line {
 /// Its text is for the project's conversation and has no outbox row.
 pub const answer_purpose = "answer"
 
+/// What the owner decided about a reply held for them.
+pub type ReplyRuling {
+  /// Post it to the thread it answers.
+  SendReply
+
+  /// Drop it. Nothing is posted.
+  DiscardReply
+}
+
 /// What the host records beside the engine's events.
 pub type Record {
   /// The body of a trigger and the attribution its source gave. The engine

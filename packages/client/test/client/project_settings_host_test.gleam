@@ -701,7 +701,7 @@ pub fn two_projects_keep_their_own_commands_and_templates_test() {
 // --- authority ---------------------------------------------------------------------------
 
 pub fn no_router_or_worker_tool_reaches_a_projects_settings_test() {
-  // The router has three tools and a worker two. None of them is a settings
+  // The router has three project tools and a worker two. None of them is a settings
   // tool, and the router's `project_read` has no resource for them, so
   // nothing a model, a worker or a GitHub comment says can change a setting.
   assert tools.router_tool_names == ["route", "project_read", "reply"]

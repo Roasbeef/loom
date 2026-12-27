@@ -12,6 +12,7 @@
 import client/codex/network
 import client/daemon/project_host
 import client/daemon/project_verdict
+import client/daemon/ui_projects
 import client/goalstate
 import client/internal/ffi_os
 import client/jev as transport
@@ -20,6 +21,7 @@ import client/project_jev_judge
 import client/project_judge
 import client/project_judge_session as scratch
 import client/project_poller
+import client/project_records
 import client/project_settings
 import client/project_sources
 import core/json.{type JsonValue}
@@ -37,6 +39,7 @@ import project/model
 import project/tape
 import provider/http
 import runtime/api
+import session_view/project_held
 import simplifile
 import storage/project_ledger
 import support/fake_gh.{type Fake}
@@ -1724,21 +1727,54 @@ fn queued_comment(rig: Rig, handle: project_host.Handle) -> Nil {
   eventually(fn() { list.contains(router_got(drain(rig.seen)), "gh-c-201") })
 }
 
-pub fn a_reply_to_a_github_thread_is_posted_once_with_mentions_neutered_test() {
+// The router's reply to alice, as the board holds it for the owner.
+fn held(handle: project_host.Handle) -> List(project_held.Held) {
+  project_held.decode(ui_projects.board_body("p1", board(handle)))
+}
+
+fn ask_alice(handle: project_host.Handle, text: String) -> Nil {
+  let assert Ok(Nil) =
+    project_host.queue_reply(
+      handle,
+      tools.Reply(model.TriggerId("gh-c-201"), tools.Clarify, text),
+    )
+    as "the reply is queued"
+  Nil
+}
+
+fn settled(
+  handle: project_host.Handle,
+  key: String,
+  ruling: project_records.ReplyRuling,
+) -> Result(Nil, String) {
+  project_host.settle_reply(handle, key, ruling, "owner")
+}
+
+// The router reads the project's code and strangers' messages, so its words to
+// a stranger go nowhere until the owner sends them, and then go once.
+pub fn a_reply_to_a_github_thread_waits_for_the_owner_and_is_posted_once_test() {
   let rig = publishing("reply")
   let handle = start(rig)
   queued_comment(rig, handle)
   fake_gh.ok(rig.fake, "repos/o/r/issues/12/comments", "[]")
   fake_gh.answer_post(rig.fake, "repos/o/r/issues/12/comments", "{}")
-  let assert Ok(Nil) =
-    project_host.queue_reply(
-      handle,
-      tools.Reply(
-        model.TriggerId("gh-c-201"),
-        tools.Clarify,
-        "Which one, @everyone? <img src=x onerror=alert(1)> see #123",
-      ),
-    )
+  ask_alice(
+    handle,
+    "Which one, @everyone? <img src=x onerror=alert(1)> see #123",
+  )
+  process.sleep(600)
+  assert fake_gh.posts(rig.fake) == []
+
+  // The owner sees where it goes and the whole of what it says.
+  let assert [waiting] = held(handle) as "one reply waits"
+  assert waiting.to == "#12"
+  assert waiting.purpose == "clarify"
+  assert string.contains(waiting.text, "@everyone")
+
+  // A second ruling finds nothing waiting, so a double click posts once.
+  assert settled(handle, waiting.key, project_records.SendReply) == Ok(Nil)
+  assert held(handle) == []
+  assert result.is_error(settled(handle, waiting.key, project_records.SendReply))
   eventually(fn() { fake_gh.posts(rig.fake) != [] })
   process.sleep(300)
 
@@ -1750,6 +1786,26 @@ pub fn a_reply_to_a_github_thread_is_posted_once_with_mentions_neutered_test() {
   assert !string.contains(string.replace(body, "<!-- loom-reply:", ""), "<")
   assert !string.contains(body, "#")
   assert string.contains(body, "<!-- loom-reply:p1:")
+}
+
+pub fn a_held_reply_survives_a_restart_and_a_dropped_one_is_never_posted_test() {
+  let rig = publishing("held")
+  let handle = start(rig)
+  queued_comment(rig, handle)
+  fake_gh.ok(rig.fake, "repos/o/r/issues/12/comments", "[]")
+  fake_gh.answer_post(rig.fake, "repos/o/r/issues/12/comments", "{}")
+  ask_alice(handle, "first")
+  ask_alice(handle, "second")
+  let before = held(handle)
+  stop(handle)
+
+  let again = start(rig)
+  assert held(again) == before
+  let assert [first, second] = before as "both replies wait"
+  assert settled(again, first.key, project_records.DiscardReply) == Ok(Nil)
+  assert held(again) == [second]
+  process.sleep(600)
+  assert fake_gh.posts(rig.fake) == []
 }
 
 pub fn a_reply_whose_marker_is_already_on_the_issue_is_not_posted_again_test() {
@@ -1773,16 +1829,15 @@ pub fn a_reply_whose_marker_is_already_on_the_issue_is_not_posted_again_test() {
     ]),
   )
   fake_gh.answer_post(rig.fake, "repos/o/r/issues/12/comments", "{}")
-  let assert Ok(Nil) =
-    project_host.queue_reply(
-      handle,
-      tools.Reply(model.TriggerId("gh-c-201"), tools.Clarify, "Which one?"),
-    )
+  ask_alice(handle, "Which one?")
+  assert settled(handle, key, project_records.SendReply) == Ok(Nil)
   process.sleep(600)
   assert fake_gh.posts(rig.fake) == []
 }
 
-pub fn with_publish_off_a_reply_stays_a_draft_on_the_board_test() {
+// The setting says what may leave the machine, and the owner's click does not
+// go past it. The reply keeps waiting for the setting to change.
+pub fn with_publish_off_a_reply_waits_and_sending_it_is_refused_test() {
   let rig = watching("draft")
   let handle = start(rig)
   queued_comment(rig, handle)
@@ -1792,8 +1847,13 @@ pub fn with_publish_off_a_reply_stays_a_draft_on_the_board_test() {
       handle,
       tools.Reply(model.TriggerId("gh-c-201"), tools.Acknowledge, "On it."),
     )
+  let assert [waiting] = held(handle) as "the reply waits"
+  let assert Error(words) =
+    settled(handle, waiting.key, project_records.SendReply)
+  assert string.contains(words, "publishing is off")
   process.sleep(600)
   assert fake_gh.posts(rig.fake) == []
+  assert held(handle) == [waiting]
   assert string.contains(board_text(handle), "On it.")
 }
 
@@ -1851,6 +1911,9 @@ pub fn replies_to_one_thread_are_posted_in_the_order_they_were_queued_test() {
         ),
       )
     Nil
+  })
+  list.each(held(handle), fn(waiting) {
+    assert settled(handle, waiting.key, project_records.SendReply) == Ok(Nil)
   })
   eventually(fn() { list.length(fake_gh.posts(rig.fake)) == 3 })
 
