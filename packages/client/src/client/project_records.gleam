@@ -163,6 +163,21 @@ pub type Record {
     reason: String,
   )
 
+  /// The owner had a ticket's commit put on a branch of their own repository.
+  /// The board says where the work went from this record.
+  Landed(
+    /// The ticket.
+    ticket: String,
+    /// The commit the branch was put at.
+    commit: String,
+    /// The branch, without `refs/heads/`.
+    branch: String,
+    /// Who asked, the owner's principal.
+    by: String,
+    /// When, in milliseconds since the epoch.
+    at_ms: Int,
+  )
+
   /// A build of the project's template finished at a commit. The record is
   /// what makes the template ready again after a restart, with the digest of
   /// the commands that built it so that a changed command builds again.
@@ -401,6 +416,15 @@ fn record_json(record: Record) -> Json {
         #("path", json.string(path)),
         #("reason", json.string(reason)),
       ])
+    Landed(ticket:, commit:, branch:, by:, at_ms:) ->
+      json.object([
+        #("host", json.string("landed")),
+        #("ticket", json.string(ticket)),
+        #("commit", json.string(commit)),
+        #("branch", json.string(branch)),
+        #("by", json.string(by)),
+        #("at_ms", json.int(at_ms)),
+      ])
     TemplateBuilt(commit:, digest:) ->
       json.object([
         #("host", json.string("template_built")),
@@ -517,6 +541,14 @@ fn host_decoder() -> decode.Decoder(Record) {
       use path <- decode.field("path", decode.string)
       use reason <- decode.field("reason", decode.string)
       decode.success(TreeKept(ticket:, seq:, path:, reason:))
+    }
+    "landed" -> {
+      use ticket <- decode.field("ticket", decode.string)
+      use commit <- decode.field("commit", decode.string)
+      use branch <- decode.field("branch", decode.string)
+      use by <- decode.field("by", decode.string)
+      use at_ms <- decode.field("at_ms", decode.int)
+      decode.success(Landed(ticket:, commit:, branch:, by:, at_ms:))
     }
     "template_built" -> {
       use commit <- decode.field("commit", decode.string)

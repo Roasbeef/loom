@@ -167,6 +167,10 @@ pub type Ports {
     /// one already open for it. It blocks, and the actor calls it only from a
     /// task of its own.
     publish: fn(PublishRequest) -> Published,
+    /// Puts a ticket's commit on a branch of the owner's own repository and
+    /// answers the branch, given the ticket and the commit. It runs Git, so the
+    /// actor calls it only from a task of its own.
+    land: fn(String, String) -> Result(String, String),
     /// The runner for `gh`, or none on a machine without it. The poller and the
     /// reply outbox call GitHub through it and nothing else.
     gh_runner: fn() -> Option(project_poller.Runner),
@@ -586,6 +590,20 @@ pub opaque type Message {
     by: String,
     reply: Subject(Result(String, String)),
   )
+  LandTicket(
+    ticket: String,
+    by: String,
+    reply: Subject(Result(#(String, String), String)),
+  )
+
+  /// Git's answer to a landing, with the caller who still waits for it.
+  LandSettled(
+    ticket: String,
+    commit: String,
+    by: String,
+    outcome: Result(String, String),
+    reply: Subject(Result(#(String, String), String)),
+  )
   CheckSettled(
     key: String,
     ticket: String,
@@ -686,6 +704,9 @@ type Host {
     offered_at_ms: Int,
     recovered: Set(#(String, Int)),
     kept_trees: Dict(String, List(KeptTree)),
+    /// Where each ticket's work was last put in the owner's own repository, by
+    /// ticket id. The ledger's `Landed` records rebuild it on replay.
+    landed: Dict(String, Landing),
     watcher: project_watcher.Watcher,
     replying: Dict(String, Int),
     arrivals: Dict(String, Int),
@@ -788,6 +809,11 @@ type LiveRun {
 // A worktree that outlived its ticket, with where it is and why it stayed.
 type KeptTree {
   KeptTree(seq: Int, path: String, reason: String)
+}
+
+/// One landing, as the board shows it.
+type Landing {
+  Landing(commit: String, branch: String, at_ms: Int)
 }
 
 // The text and attribution of one stored trigger.
@@ -1278,6 +1304,7 @@ fn rebuilt(
       offered_at_ms: 0,
       recovered: set.new(),
       kept_trees: dict.new(),
+      landed: dict.new(),
       watcher: project_watcher.new(),
       replying: dict.new(),
       arrivals: dict.new(),
@@ -1638,6 +1665,15 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       process.send(reply, answer)
       actor.continue(perform_due(next))
     }
+    LandTicket(ticket:, by:, reply:) -> {
+      land_now(host, ticket, by, reply)
+      actor.continue(host)
+    }
+    LandSettled(ticket:, commit:, by:, outcome:, reply:) -> {
+      let #(next, answer) = land_settled(host, ticket, commit, by, outcome)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
     CheckSettled(key:, ticket:, commit:, attempt:, result:) ->
       actor.continue(
         perform_due(check_settled(host, key, ticket, commit, attempt, result)),
@@ -1995,6 +2031,15 @@ fn keep_record(host: Host, written: Record) -> Host {
         kept_trees: dict.upsert(host.kept_trees, ticket, fn(found) {
           [KeptTree(seq:, path:, reason:), ..option.unwrap(found, [])]
         }),
+      )
+    project_records.Landed(ticket:, commit:, branch:, by: _, at_ms:) ->
+      Host(
+        ..host,
+        landed: dict.insert(
+          host.landed,
+          ticket,
+          Landing(commit:, branch:, at_ms:),
+        ),
       )
     project_records.TemplateBuilt(commit:, digest:) ->
       Host(..host, template: template_state.recorded_build(commit, digest))
@@ -4309,6 +4354,91 @@ fn publish_head(
   }
 }
 
+/// How long putting a commit on a local branch may take, in milliseconds. It
+/// copies objects from one directory of this machine to another.
+const land_wall_ms = 30_000
+
+/// Starts putting a ticket's current commit on a branch of the owner's own
+/// repository. Git runs in a task, because it may copy a large repository's
+/// objects, and the caller is answered when `LandSettled` arrives.
+///
+/// It asks nothing of the ticket but a commit. The work stays on this machine
+/// and on a branch the owner can delete, so the check, the mandate and whether
+/// the ticket has ended do not stand in the way of an owner who wants to look,
+/// and the project's `publish` setting is not read.
+fn land_now(
+  host: Host,
+  ticket: String,
+  by: String,
+  reply: Subject(Result(#(String, String), String)),
+) -> Nil {
+  let head =
+    state.ticket(host.engine, model.TicketId(ticket))
+    |> result.map_error(fn(_) { "there is no ticket " <> ticket })
+    |> result.try(fn(found) {
+      option.to_result(found.head, "the ticket has no commit to land")
+    })
+
+  // A refusal is answered now; anything else is answered by the task's result.
+  case head {
+    Error(why) -> process.send(reply, Error(why))
+    Ok(model.CommitId(commit)) -> {
+      let inbox = host.inbox
+      let land = host.ports.land
+      let _witnessed =
+        weft.new([
+          fn() {
+            let outcome = land(ticket, commit)
+            process.send(
+              inbox,
+              LandSettled(ticket:, commit:, by:, outcome:, reply:),
+            )
+            Ok(Nil)
+          },
+        ])
+        |> weft.deadline(land_wall_ms)
+        |> weft.start_witnessed
+      Nil
+    }
+  }
+}
+
+/// Records where the work went. The branch is there whether or not the record
+/// can be written, so a write that fails is logged and the owner is still told
+/// the branch: asking again finds it and writes the record then.
+fn land_settled(
+  host: Host,
+  ticket: String,
+  commit: String,
+  by: String,
+  outcome: Result(String, String),
+) -> #(Host, Result(#(String, String), String)) {
+  // Git's refusal goes to the owner as it is, and leaves nothing to record.
+  case outcome {
+    Error(why) -> #(host, Error(why))
+    Ok(branch) -> {
+      let at_ms = host.ports.now_ms()
+      let written =
+        record(
+          host,
+          project_records.Landed(ticket:, commit:, branch:, by:, at_ms:),
+        )
+
+      // The answer is the same either way; only the board's line depends on it.
+      case written {
+        Ok(next) -> #(next, Ok(#(branch, commit)))
+        Error(failure) -> {
+          log.warn(host.ports.logger, "project.landing_unrecorded", [
+            field.ident(key: "ticket", value: ticket),
+            field.text(key: "reason", value: failure),
+          ])
+          #(host, Ok(#(branch, commit)))
+        }
+      }
+    }
+  }
+}
+
 // --- recovery ----------------------------------------------------------------
 
 // What a worker is told when the harness restarted under it. The wording is
@@ -5738,6 +5868,7 @@ fn ticket_json(host: Host, ticket: Ticket) -> JsonValue {
       Some(request) -> json.String(request.url)
       None -> json.Null
     }),
+    #("landed", landed_json(host, ticket)),
     #("ended", case ticket.outcome {
       Some(outcome) -> json.String(stage.outcome_string(outcome))
       None -> json.Null
@@ -5748,13 +5879,19 @@ fn ticket_json(host: Host, ticket: Ticket) -> JsonValue {
 /// What a person may do with the ticket now, as the engine lists it. The
 /// engine cannot know whether the owner lets the host push, so a project that
 /// keeps `publish` off drops that one action here, which is the same refusal
-/// `publish_now` gives.
+/// `publish_now` gives. Landing is the host's own action and no event of the
+/// engine, so it is added here for a ticket with a commit.
 fn actions_json(host: Host, ticket: Ticket) -> JsonValue {
   let may_push = host.config.policy.publish == PublishPullRequest
 
   action.available(ticket)
   |> list.filter(fn(each) { each != action.Publish || may_push })
-  |> list.map(fn(each) { json.String(action.word(each)) })
+  |> list.map(action.word)
+  |> list.append(case ticket.head {
+    Some(_) -> ["land"]
+    None -> []
+  })
+  |> list.map(json.String)
   |> json.Array
 }
 
@@ -5949,6 +6086,21 @@ fn kept_json(host: Host, ticket: Ticket) -> JsonValue {
     ])
   })
   |> json.Array
+}
+
+/// Where the owner last had the ticket's work put in their own repository, or
+/// null. A ticket that has moved on since still says so, with the commit the
+/// branch was put at, because that is what the owner has.
+fn landed_json(host: Host, ticket: Ticket) -> JsonValue {
+  case dict.get(host.landed, ticket.id.value) {
+    Error(Nil) -> json.Null
+    Ok(landing) ->
+      json.Object([
+        #("branch", json.String(landing.branch)),
+        #("commit", json.String(landing.commit)),
+        #("at_ms", json.Int(landing.at_ms)),
+      ])
+  }
 }
 
 /// An open question with its text. The text lives in a host record keyed by
@@ -6305,6 +6457,31 @@ pub fn publish(
   by: String,
 ) -> Result(String, String) {
   ask(handle, PublishTicket(ticket, by, _))
+  |> result.flatten
+}
+
+/// Puts a ticket's current commit on a branch of the owner's own repository and
+/// answers the branch and the commit. Nothing leaves the machine and no checked
+/// out branch moves (`project_repo.land`). It waits for Git, so it may take
+/// longer than the actor's other answers.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.land(handle, "t-c1", "owner")
+/// // -> Ok(#("project/t-c1", "0123abc..."))
+/// ```
+pub fn land(
+  handle: Handle,
+  ticket: String,
+  by: String,
+) -> Result(#(String, String), String) {
+  call.try_call(
+    handle.commands,
+    waiting: land_wall_ms + 5000,
+    sending: LandTicket(ticket, by, _),
+  )
+  |> result.replace_error(not_answering)
   |> result.flatten
 }
 
@@ -8191,6 +8368,7 @@ fn from_document(
       replies: [],
       recovered: set.new(),
       kept_trees: dict.new(),
+      landed: dict.new(),
       arrivals: dict.from_list(document.arrivals),
       gone: document.gone,
       said: document.said,

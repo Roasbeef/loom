@@ -49,6 +49,7 @@ pub fn inert() -> project_host.Ports {
       ))
     },
     publish: fn(_) { project_host.Unavailable("this test has no remote") },
+    land: fn(_, _) { Error("this test has no repository") },
     gh_runner: fn() { None },
     remote_url: fn() { None },
     jev: transport.client_with(None, 3000, fn(_, _, _) { Error("no network") }),

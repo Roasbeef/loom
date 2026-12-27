@@ -124,6 +124,9 @@ pub type Action {
   /// Publish the ticket's head.
   CanPublish
 
+  /// Put the latest commit on a branch of the owner's own repository.
+  CanLand
+
   /// Withdraw the ticket's mandate.
   CanStop
 
@@ -236,6 +239,9 @@ pub type Ticket {
     question: Option(Question),
     /// The pull request address, once there is one.
     pull_request: Option(String),
+    /// The branch of the owner's own repository its work was last put on, once
+    /// it was.
+    landed: Option(Landed),
     /// Why the daemon ended the worker's attempt as failed, when the worker
     /// never reported, in the daemon's words.
     failure: Option(String),
@@ -244,6 +250,17 @@ pub type Ticket {
     actions: List(Action),
     /// What the check made of the latest commit, once it made anything.
     check: Option(Check),
+  )
+}
+
+/// Where a ticket's work was put in the owner's own repository
+/// (protocol-change/143).
+pub type Landed {
+  Landed(
+    /// The branch.
+    branch: String,
+    /// The commit it was put at, in full, or empty when the daemon gave none.
+    commit: String,
   )
 }
 
@@ -1357,10 +1374,45 @@ fn ticket_row(value: JsonValue) -> Result(Ticket, Nil) {
       text_in(fields, "pull_request"),
       text_hygiene.single_line,
     ),
+    landed: landed_in(fields),
     failure: option.map(text_in(fields, "failure"), text_hygiene.single_line),
     actions: actions_in(fields),
     check: check_in(fields),
   )
+}
+
+/// Where the ticket's work was landed, when the record names a branch.
+fn landed_in(fields: List(#(String, JsonValue))) -> Option(Landed) {
+  let found = {
+    use value <- result.try(list.key_find(fields, "landed"))
+    use inner <- result.try(fields_of(value))
+    use branch <- result.map(option.to_result(text_in(inner, "branch"), Nil))
+    Landed(
+      branch: text_hygiene.single_line(branch),
+      commit: text_hygiene.single_line(option.unwrap(
+        text_in(inner, "commit"),
+        "",
+      )),
+    )
+  }
+  option.from_result(found)
+}
+
+/// The line that says where a ticket's work was landed. It names the commit,
+/// because the ticket may have moved on since.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_board.landed_words(project_board.Landed("project/t-a", "0123456789abcdef"))
+///   == "On your branch project/t-a at 0123456789ab"
+/// ```
+pub fn landed_words(landed: Landed) -> String {
+  let at = case landed.commit {
+    "" -> ""
+    commit -> " at " <> string.slice(commit, 0, 12)
+  }
+  "On your branch " <> landed.branch <> at
 }
 
 /// The check result of a ticket record, when it has one that is an object.
@@ -1464,6 +1516,7 @@ pub fn parse_action(word: String) -> Action {
     "retry" -> CanRetry
     "recheck" -> CanRecheck
     "publish" -> CanPublish
+    "land" -> CanLand
     "stop" -> CanStop
     other -> UnknownAction(text_hygiene.single_line(other))
   }

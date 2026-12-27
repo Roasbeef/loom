@@ -901,6 +901,109 @@ pub fn the_owners_repository_is_unchanged_across_a_whole_scenario_test() {
   assert project_rig.digest(rig.root) == owners
 }
 
+// --- landing on the owner's branch ----------------------------------------------------
+
+/// A project whose host repository holds one commit of ticket `t-a`.
+fn finished(name: String) -> #(worktree_rig.Rig, project_repo.Layout, String) {
+  let rig = worktree_rig.rig(name)
+  let layout = project_rig.started(rig)
+  let clone = project_rig.cloned(rig, layout, "t-a-1")
+  let head = project_rig.commit(clone, [#("feature", "work\n")])
+  let assert Ok(project_repo.Accepted(..)) =
+    project_repo.intake(rig.trees, layout, "t-a", "t-a-1")
+    as "the commit is taken in"
+  #(rig, layout, head)
+}
+
+// The branch is made and nothing else about the checkout changes: not the
+// branch it is on, not its files, and the owner's hooks do not run.
+pub fn work_is_landed_on_a_branch_and_the_checkout_stays_as_it_was_test() {
+  let #(rig, layout, head) = finished("land")
+  let marker = rig.root <> "-hook-ran"
+  worktree_rig.write(
+    rig.root <> "/.git/hooks/reference-transaction",
+    "#!/bin/sh\ntouch " <> marker <> "\n",
+  )
+  let assert Ok(Nil) =
+    simplifile.set_permissions_octal(
+      rig.root <> "/.git/hooks/reference-transaction",
+      0o755,
+    )
+    as "the hook can run"
+  let on = worktree_rig.git(rig.root, ["symbolic-ref", "HEAD"])
+  let at = worktree_rig.git(rig.root, ["rev-parse", "HEAD"])
+  let _probe = simplifile.delete(marker)
+
+  assert project_repo.land(rig.trees, layout, "t-a", head) == Ok("project/t-a")
+  assert !bootstrap.path_exists(marker)
+  assert worktree_rig.git(rig.root, ["rev-parse", "refs/heads/project/t-a"])
+    == head
+  assert worktree_rig.git(rig.root, ["symbolic-ref", "HEAD"]) == on
+  assert worktree_rig.git(rig.root, ["rev-parse", "HEAD"]) == at
+  assert worktree_rig.git(rig.root, ["status", "--porcelain"]) == ""
+
+  // Asking again for what is there changes nothing and answers the same.
+  assert project_repo.land(rig.trees, layout, "t-a", head) == Ok("project/t-a")
+}
+
+// A later commit of the ticket builds on the branch, so the branch follows it.
+// Once the owner commits there, the work no longer contains what the branch
+// holds, and the owner's commit is what stays.
+pub fn a_landed_branch_follows_the_work_and_never_loses_the_owners_commit_test() {
+  let #(rig, layout, head) = finished("land-again")
+  let assert Ok(branch) = project_repo.land(rig.trees, layout, "t-a", head)
+    as "the first commit lands"
+  let clone = project_repo.clone_path(layout, "t-a-1")
+  let next = project_rig.commit(clone, [#("feature", "more work\n")])
+  let assert Ok(project_repo.Accepted(..)) =
+    project_repo.intake(rig.trees, layout, "t-a", "t-a-1")
+    as "the second commit is taken in"
+  assert project_repo.land(rig.trees, layout, "t-a", next) == Ok(branch)
+  assert worktree_rig.git(rig.root, ["rev-parse", branch]) == next
+
+  // The owner adds a commit of their own to the branch, and leaves it.
+  let home = worktree_rig.git(rig.root, ["symbolic-ref", "--short", "HEAD"])
+  worktree_rig.git(rig.root, ["checkout", "--quiet", branch])
+  worktree_rig.write(rig.root <> "/note", "mine\n")
+  worktree_rig.git(rig.root, ["add", "note"])
+  worktree_rig.git(rig.root, ["commit", "--quiet", "-m", "my note"])
+  let mine = worktree_rig.git(rig.root, ["rev-parse", "HEAD"])
+  worktree_rig.git(rig.root, ["checkout", "--quiet", home])
+
+  let assert Error(why) = project_repo.land(rig.trees, layout, "t-a", next)
+    as "the owner's commit is in the way"
+  assert string.contains(why, "rename or delete it")
+  assert worktree_rig.git(rig.root, ["rev-parse", branch]) == mine
+}
+
+// Moving a branch that is checked out would leave its files behind it, so Git
+// refuses, in the main checkout and in a linked worktree alike.
+pub fn a_checked_out_branch_is_never_moved_test() {
+  let #(rig, layout, head) = finished("land-checked-out")
+  worktree_rig.git(rig.root, [
+    "worktree",
+    "add",
+    "--quiet",
+    "-b",
+    "project/t-a",
+    rig.root <> "-linked",
+  ])
+  let before = worktree_rig.git(rig.root, ["rev-parse", "project/t-a"])
+  let assert Error(why) = project_repo.land(rig.trees, layout, "t-a", head)
+    as "a checked-out branch stays where it is"
+  assert string.contains(why, "checked out")
+  assert worktree_rig.git(rig.root, ["rev-parse", "project/t-a"]) == before
+}
+
+// A commit the host never took in for the ticket names nothing it can land.
+pub fn only_a_commit_the_host_took_in_is_landed_test() {
+  let #(rig, layout, head) = finished("land-unknown")
+  let assert Error(_) = project_repo.land(rig.trees, layout, "t-b", head)
+    as "another ticket's commit is not this one's"
+  let assert Error(_) = project_repo.land(rig.trees, layout, "t-a", "--force")
+    as "an option is not a commit"
+}
+
 // --- releasing a clone ----------------------------------------------------------------
 
 pub fn a_clone_with_nothing_the_host_lacks_is_removed_test() {

@@ -3603,6 +3603,7 @@ fn control(
             | protocol.ProjectLabels(..)
             | protocol.RunProjectVerdict(..)
             | protocol.PublishTicket(..)
+            | protocol.LandTicket(..)
             | protocol.SettleReply(..)
             | protocol.SessionActivity(..)
             | protocol.SessionAttention(..)
@@ -4145,6 +4146,7 @@ fn control_use(command: protocol.Command) {
     | protocol.LabelTrigger(..)
     | protocol.RunProjectVerdict(..)
     | protocol.PublishTicket(..)
+    | protocol.LandTicket(..)
     | protocol.SettleReply(..)
     | protocol.CloseFind(..)
     | protocol.DismissStuck(..)
@@ -4586,6 +4588,10 @@ fn dispatch(
       project_command_in_words(config, principal, fn(control) {
         project_publish(control, project, ticket)
       })
+    protocol.LandTicket(project, ticket) ->
+      project_command_in_words(config, principal, fn(control) {
+        project_land(control, project, ticket)
+      })
     protocol.SettleReply(project, key, ruling) ->
       project_command_in_words(config, principal, fn(control) {
         project_settle_reply(control, project, key, ruling)
@@ -4912,6 +4918,32 @@ fn project_publish(
     "projects.publish",
     json.Object([
       #("ticket", json.String(ticket)),
+      #("commit", json.String(commit)),
+    ]),
+  )
+}
+
+/// The `projects.land` step: the owner has a ticket's current commit put on a
+/// branch of their own repository. A ticket with no commit, or a branch that
+/// cannot take it, is `bad_request` in the host's words.
+fn project_land(
+  control: project_start.Control,
+  project: String,
+  ticket: String,
+) -> Result(#(String, JsonValue), Refused) {
+  use handle <- result.try(
+    project_book.get(control.book, project)
+    |> result.map_error(fn(_) { control_refusal("not_found") }),
+  )
+  use #(branch, commit) <- result.map(
+    project_host.land(handle, ticket, "owner")
+    |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
+  )
+  #(
+    "projects.land",
+    json.Object([
+      #("ticket", json.String(ticket)),
+      #("branch", json.String(branch)),
       #("commit", json.String(commit)),
     ]),
   )
@@ -6381,6 +6413,7 @@ fn dispatch_class(
     | protocol.ProjectLabels(..)
     | protocol.RunProjectVerdict(..)
     | protocol.PublishTicket(..)
+    | protocol.LandTicket(..)
     | protocol.SettleReply(..) -> Error("unavailable")
 
     // The attention reads that refuse in words are served by `dispatch` too.

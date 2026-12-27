@@ -332,6 +332,7 @@ fn ports(
       ))
     },
     publish: fn(_) { project_host.Unavailable("the simulation has no remote") },
+    land: fn(_, _) { Error("no simulated ticket has a commit") },
     gh_runner: fn() {
       process.call(world, answer_ms, ReadComments)
       |> option.map(fn(comments) { fn(arguments) { gh(comments, arguments) } })

@@ -673,6 +673,10 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
       }
     },
     publish: fn(request) { published(layout, request) },
+    land: fn(ticket, commit) {
+      use trees <- result.try(trees)
+      project_repo.land(trees, layout, ticket, commit)
+    },
     gh_runner: fn() { project_poller.runner(project_publish.tools()) },
     remote_url: fn() { option.from_result(project_repo.pinned_url(layout)) },
     jev: env.jev,

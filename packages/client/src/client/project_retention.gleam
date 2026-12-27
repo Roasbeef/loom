@@ -212,6 +212,7 @@ fn survives(entry: #(String, Record), newest: Newest) -> Bool {
     | project_records.Recovered(..)
     | project_records.CheckRecorded(..)
     | project_records.TreeKept(..)
+    | project_records.Landed(..)
     | project_records.SettingChanged(..)
     | project_records.JevFallback(..)
     | project_records.Retention(..) -> True
@@ -227,6 +228,7 @@ fn stays(record: Record, kept: State) -> Bool {
     project_records.Recovered(ticket:, ..) -> ticket_stays(ticket, kept)
     project_records.CheckRecorded(ticket:, ..) -> ticket_stays(ticket, kept)
     project_records.TreeKept(ticket:, ..) -> ticket_stays(ticket, kept)
+    project_records.Landed(ticket:, ..) -> ticket_stays(ticket, kept)
 
     // An answer to the owner is in the conversation and nowhere else.
     project_records.ReplyQueued(purpose:, ..) ->
@@ -273,6 +275,7 @@ fn is_reply(record: Record) -> Bool {
     | project_records.CheckRecorded(..)
     | project_records.SourceNote(..)
     | project_records.TreeKept(..)
+    | project_records.Landed(..)
     | project_records.TemplateBuilt(..)
     | project_records.TemplateFailed(..)
     | project_records.SettingChanged(..)
@@ -292,6 +295,7 @@ fn is_note(record: Record) -> Bool {
     | project_records.CheckRecorded(..)
     | project_records.ReplyQueued(..)
     | project_records.TreeKept(..)
+    | project_records.Landed(..)
     | project_records.TemplateBuilt(..)
     | project_records.TemplateFailed(..)
     | project_records.SettingChanged(..)

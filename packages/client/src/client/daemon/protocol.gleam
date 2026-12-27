@@ -354,6 +354,11 @@ pub type Command {
   /// project keeps `publish` off.
   PublishTicket(project: String, ticket: String)
 
+  /// Puts a ticket's current commit on a branch of the owner's own repository.
+  /// Owner-only, and it works whatever `publish` says, because nothing leaves
+  /// the machine (protocol-change/143).
+  LandTicket(project: String, ticket: String)
+
   /// The owner's ruling on a reply the router wrote to somebody outside the
   /// project, which nothing sends until they say so. `key` is the one the
   /// board's `held` gives. Owner-only (protocol-change/142).
@@ -1040,6 +1045,11 @@ fn decode_fields(
       use project <- result.try(text_field(fields, "project", 64))
       use ticket <- result.map(text_field(fields, "ticket", 128))
       PublishTicket(project, ticket)
+    }
+    "projects.land" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use ticket <- result.map(text_field(fields, "ticket", 128))
+      LandTicket(project, ticket)
     }
     "projects.settle_reply" -> {
       use project <- result.try(text_field(fields, "project", 64))

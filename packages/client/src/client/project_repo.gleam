@@ -61,6 +61,7 @@ import client/internal/ffi_os
 import client/remote/protocol
 import client/worktree_git
 import client/worktrees.{type Closed, type Worktrees}
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -78,7 +79,8 @@ pub type Layout {
     state_root: String,
     /// The project's id.
     project: String,
-    /// The owner's checkout, which the host reads and never writes.
+    /// The owner's checkout, which the host reads. `land` writes one branch
+    /// into its repository when the owner asks, and nothing else writes there.
     owner: String,
   )
 }
@@ -1494,6 +1496,105 @@ fn changed_paths(
         "git diff failed: " <> output.stderr,
         protocol.max_worktree_reason,
       ))
+  }
+}
+
+/// Puts a ticket's commit on a branch of the owner's own repository, and
+/// answers the branch's name. It is the way finished work reaches an owner who
+/// has no remote, or wants to look before anything is pushed.
+///
+/// This is the one place the host writes the owner's repository, so it writes
+/// as little as it can. The branch is `model.branch_name`, a name no person's
+/// branch has by accident. Git refuses to move a branch that is checked out
+/// anywhere, so no working tree changes under the owner, and a branch that
+/// holds commits this work does not build on is refused here and never forced.
+/// The sandbox may write the repository's Git directory and no file beside it,
+/// and the owner's hooks do not run.
+///
+/// Landing a commit the branch is already at changes nothing and answers the
+/// same way, so a landing whose answer was lost can be asked for again.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_repo.land(trees, layout, "t-c1", commit) -> Ok("project/t-c1")
+/// ```
+pub fn land(
+  trees: Worktrees,
+  layout: Layout,
+  ticket: String,
+  commit: String,
+) -> Result(String, String) {
+  let branch = model.branch_name(model.TicketId(ticket))
+  let local = "refs/heads/" <> branch
+
+  // The id reaches a command line, so it is checked where it is used and not
+  // only where it was recorded.
+  use Nil <- result.try(commit_name(commit))
+  use Nil <- result.try(confirm_commit(trees, layout, ticket, commit))
+  use directory <- result.try(
+    query(trees, layout.owner, [
+      "rev-parse", "--path-format=absolute", "--git-common-dir",
+    ])
+    |> result.replace_error(
+      "the project's directory is not a Git repository, so there is nowhere to land the work",
+    ),
+  )
+
+  // A branch that is not there yet answers no id, which is the usual case.
+  let standing =
+    query(trees, layout.owner, ["rev-parse", "--verify", "--quiet", local])
+    |> result.map(string.trim)
+    |> option.from_result
+  use <- bool.guard(when: standing == Some(commit), return: Ok(branch))
+  use Nil <- result.try(builds_on(trees, layout, branch, standing, commit))
+  use _fetched <- result.map(change(
+    trees,
+    layout.owner,
+    [string.trim(directory)],
+    unhooked([
+      "-c",
+      "maintenance.auto=false",
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "--no-write-fetch-head",
+      "--no-recurse-submodules",
+      "--",
+      host_path(layout),
+      ticket_ref(ticket, commit) <> ":" <> local,
+    ]),
+  ))
+  branch
+}
+
+/// Refuses to move a branch away from commits the new one does not contain.
+/// Git would refuse too, in words about fast-forwards; these say what to do.
+fn builds_on(
+  trees: Worktrees,
+  layout: Layout,
+  branch: String,
+  standing: Option(String),
+  commit: String,
+) -> Result(Nil, String) {
+  case standing {
+    None -> Ok(Nil)
+
+    // The owner's repository may lack the new commit, so the host repository
+    // is asked. It lacks a commit the owner added to the branch, and answers
+    // with an error for that one, which is a refusal as well.
+    Some(held) -> {
+      use Nil <- result.try(commit_name(held))
+      query(trees, host_path(layout), [
+        "merge-base", "--is-ancestor", held, commit,
+      ])
+      |> result.replace(Nil)
+      |> result.map_error(fn(_) {
+        "the branch "
+        <> branch
+        <> " holds commits this work does not build on; rename or delete it, then land again"
+      })
+    }
   }
 }
 
