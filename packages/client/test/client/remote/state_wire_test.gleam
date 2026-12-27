@@ -204,7 +204,7 @@ fn apply(
 // Version 7 (protocol-change/111) added the host seam to the MCP plan and
 // left the state messages as version 6 made them.
 pub fn the_vocabulary_is_at_version_seven_test() {
-  assert protocol.version == 7
+  assert protocol.version == 8
 }
 
 pub fn an_attach_from_a_version_five_peer_is_refused_test() {

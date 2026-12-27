@@ -175,6 +175,9 @@ pub type Config {
     /// value is checked again when it is answered, so an identity that is empty
     /// or carries a control character reaches the executor as no identity at all.
     git_identity: Option(git_identity.Identity),
+    /// How much less than the executor's own policy the session is allowed,
+    /// which the executor asks for while it builds the scope's plane.
+    confinement: protocol.Confinement,
   )
 }
 
@@ -435,6 +438,11 @@ fn serve(config: Config, link: Option(HostLink), message: OwnerMessage) -> Nil {
     // answering reads nothing.
     protocol.AskGitIdentity(reply:) ->
       process.send(reply, answered_identity(config.git_identity))
+
+    // Asked in the same build. The value was derived from the session's seat
+    // before the port started, so a later change of settings cannot loosen it.
+    protocol.AskConfinement(reply:) ->
+      process.send(reply, Ok(config.confinement))
   }
 }
 

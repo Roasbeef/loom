@@ -64,8 +64,9 @@ import client/owner_services.{
 }
 import client/remote/blob_transfer
 import client/remote/protocol.{
-  type CloseOutcome, type ExecutionAnswer, type GitIdentity, type Key,
-  type Lookup, type McpPlan, type Refusal, type RunAnswer, type Unacked,
+  type CloseOutcome, type Confinement, type ExecutionAnswer, type GitIdentity,
+  type Key, type Lookup, type McpPlan, type Refusal, type RunAnswer,
+  type Unacked,
 }
 import client/remote/remote_census.{
   type McpStatus, type RemoteCensus, type StateCensus, RemoteCensus,
@@ -538,6 +539,9 @@ pub type Callback {
   /// `AskGitIdentity`.
   GitIdentityCall
 
+  /// `AskConfinement`.
+  ConfinementCall
+
   /// `LaunchExecution`: the executor's `code_mode` call asks the owner to
   /// claim a background execution's record.
   LaunchExecutionCall(terms: ExecutionTerms)
@@ -594,6 +598,9 @@ pub type Answer {
   /// The answer to `GitIdentityCall`.
   GitIdentityAnswered(identity: Option(GitIdentity))
 
+  /// The answer to `ConfinementCall`.
+  ConfinementAnswered(answer: Result(Confinement, String))
+
   /// The answer to `LaunchExecutionCall`: the handle the owner minted, or why
   /// it would not.
   LaunchAnswered(answer: Result(JsonValue, String))
@@ -639,6 +646,9 @@ pub type AnswerKind {
 
   /// `GitIdentityAnswered`.
   GitIdentityKind
+
+  /// `ConfinementAnswered`.
+  ConfinementKind
 
   /// `LaunchAnswered`.
   LaunchKind
@@ -710,6 +720,7 @@ pub fn answer_kind(callback: Callback) -> Option(AnswerKind) {
     CapabilityCall(..) -> Some(CapabilityKind)
     McpPlanCall -> Some(McpPlanKind)
     GitIdentityCall -> Some(GitIdentityKind)
+    ConfinementCall -> Some(ConfinementKind)
     LaunchExecutionCall(..) -> Some(LaunchKind)
     InteractExecutionCall(..) -> Some(InteractKind)
   }

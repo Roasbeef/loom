@@ -388,6 +388,7 @@ fn start_owned(
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: protocol.MachinePolicy,
       logger: log.discard(),
     ))
     as "the attach succeeds"
@@ -622,6 +623,7 @@ pub fn a_stopped_session_moves_and_runs_on_the_receiver_at_the_next_incarnation_
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: protocol.MachinePolicy,
       logger: log.discard(),
     ))
     as "the receiver attaches to the executor"
@@ -1562,6 +1564,7 @@ pub fn a_session_moves_there_and_back_test() {
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: protocol.MachinePolicy,
       logger: log.discard(),
     ))
   assert arrived.incarnation == 2

@@ -406,6 +406,7 @@ fn answer_kind_of(answer: untrusted_wire.Answer) -> untrusted_wire.AnswerKind {
     untrusted_wire.CapabilityAnswered(..) -> untrusted_wire.CapabilityKind
     untrusted_wire.McpPlanAnswered(..) -> untrusted_wire.McpPlanKind
     untrusted_wire.GitIdentityAnswered(..) -> untrusted_wire.GitIdentityKind
+    untrusted_wire.ConfinementAnswered(..) -> untrusted_wire.ConfinementKind
     untrusted_wire.LaunchAnswered(..) -> untrusted_wire.LaunchKind
     untrusted_wire.InteractAnswered(..) -> untrusted_wire.InteractKind
   }
@@ -1288,6 +1289,7 @@ pub fn every_callback_round_trips_test() {
   assert_callback(untrusted_wire.WakeCall(strand: "main", text: "wake up"))
   assert_callback(untrusted_wire.McpPlanCall)
   assert_callback(untrusted_wire.GitIdentityCall)
+  assert_callback(untrusted_wire.ConfinementCall)
 }
 
 pub fn notices_holds_tails_and_capabilities_round_trip_test() {
@@ -1391,6 +1393,9 @@ pub fn every_answer_round_trips_test() {
     ),
   )
   assert_answer(untrusted_wire.GitIdentityAnswered(identity: None))
+  assert_answer(untrusted_wire.ConfinementAnswered(Ok(protocol.MachinePolicy)))
+  assert_answer(untrusted_wire.ConfinementAnswered(Ok(protocol.NoNetwork)))
+  assert_answer(untrusted_wire.ConfinementAnswered(Error("owner unavailable")))
 }
 
 pub fn every_fact_answer_round_trips_test() {
@@ -2012,6 +2017,7 @@ fn one_answer_of_each_kind() -> List(untrusted_wire.Answer) {
     ),
     untrusted_wire.McpPlanAnswered(plan: protocol.empty_mcp_plan()),
     untrusted_wire.GitIdentityAnswered(identity: None),
+    untrusted_wire.ConfinementAnswered(answer: Ok(protocol.NoNetwork)),
     untrusted_wire.LaunchAnswered(answer: Ok(json.String("exec-1"))),
     untrusted_wire.InteractAnswered(answer: Ok(json.String("exec-1"))),
   ]
@@ -2032,13 +2038,14 @@ fn every_answer_kind() -> List(untrusted_wire.AnswerKind) {
     untrusted_wire.CapabilityKind,
     untrusted_wire.McpPlanKind,
     untrusted_wire.GitIdentityKind,
+    untrusted_wire.ConfinementKind,
     untrusted_wire.LaunchKind,
     untrusted_wire.InteractKind,
   ]
 }
 
 pub fn an_answer_decodes_only_against_its_own_kind_test() {
-  assert list.length(one_answer_of_each_kind()) == 14
+  assert list.length(one_answer_of_each_kind()) == 15
 
   list.each(one_answer_of_each_kind(), fn(answer) {
     let body =

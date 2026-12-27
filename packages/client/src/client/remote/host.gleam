@@ -203,6 +203,10 @@ pub type AttachSpec {
     /// environment, so neither the repository's configuration nor this
     /// executor's own can choose the author. Fixed for the plane's life.
     git_identity: Option(protocol.GitIdentity),
+    /// How much less than this machine's own policy the session is allowed
+    /// (protocol-change/148). The factory narrows the policy it builds with it.
+    /// Fixed for the plane's life.
+    confinement: protocol.Confinement,
   )
 }
 
@@ -1406,6 +1410,11 @@ fn build_plane(
               owner_link.mcp_plan(link) |> result.map_error(NoPlaneBuilt),
             )
 
+            // The limits always fail one, so no plane is ever built on a guess.
+            use confinement <- result.try(
+              owner_link.confinement(link) |> result.map_error(NoPlaneBuilt),
+            )
+
             // The identity never fails a build: an owner with none, or one that
             // does not answer, leaves the session as it was before the message.
             let git_identity =
@@ -1418,6 +1427,7 @@ fn build_plane(
               clock:,
               mcp:,
               git_identity:,
+              confinement:,
             ))
           }
           Ok(PlaneBuilt(built))

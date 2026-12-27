@@ -31,6 +31,7 @@ import client/escalate
 import client/owned_assembly_test
 import client/project_jail
 import client/project_standing
+import client/remote/protocol
 import client/serve
 import client/workspace_policy
 import core/agency_limits
@@ -478,6 +479,21 @@ pub fn a_sealed_seat_has_no_network_once_the_owners_tools_apply_test() {
   let network = fn(standing, jail) {
     composed_network(serve.seat_project(owner, seat_with(standing, jail)))
   }
+
+  // The same seats on another machine carry the same limit there, and an
+  // ordinary session carries none.
+  let sent = fn(standing, jail) {
+    let seated = serve.seat_project(owner, seat_with(standing, jail))
+    serve.confinement_of(seated.project, seated.tools)
+  }
+  assert sent(worker, Some(weak)) == protocol.NoNetwork
+  assert sent(worker, None) == protocol.NoNetwork
+  assert sent(worker, Some(strong)) == protocol.MachinePolicy
+  assert serve.confinement_of(
+      None,
+      catalog.ToolsConfig(..owner.tools, network: catalog.ToolNetworkOff),
+    )
+    == protocol.MachinePolicy
 
   // The owner's own sessions, and a worker holding the owner's own word, keep
   // the network the owner configured.

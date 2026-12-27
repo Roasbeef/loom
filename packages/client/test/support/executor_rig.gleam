@@ -162,6 +162,7 @@ fn serve_over(rig: Rig, served: List(workspaces.Workspace)) -> Plane {
         Some("Owner"),
         Some("owner@example.invalid"),
       )),
+      confinement: protocol.MachinePolicy,
     ))
     as "the owner port starts"
   Plane(rig:, host_pid: started.pid, address: started.data, port:, store:)

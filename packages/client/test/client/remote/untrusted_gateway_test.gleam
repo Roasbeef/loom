@@ -168,7 +168,7 @@ fn holding(
   }
 }
 
-// Reads frames until the response to `id`, answering the two questions a
+// Reads frames until the response to `id`, answering the three questions a
 // plane's build asks its owner on the way.
 fn response_to(stream: Stream, id: Int) -> Nil {
   case rig.next(stream) {
@@ -178,6 +178,8 @@ fn response_to(stream: Stream, id: Int) -> Nil {
       let answer = case untrusted_codec.decode_callback(body) {
         Ok(untrusted_wire.McpPlanCall) ->
           untrusted_wire.McpPlanAnswered(protocol.empty_mcp_plan())
+        Ok(untrusted_wire.ConfinementCall) ->
+          untrusted_wire.ConfinementAnswered(Ok(protocol.MachinePolicy))
         _other -> untrusted_wire.GitIdentityAnswered(None)
       }
       rig.send(stream, untrusted_wire.Answer(binding:, id: asked, answer:))

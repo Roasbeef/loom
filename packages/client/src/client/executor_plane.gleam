@@ -739,7 +739,14 @@ fn start(
     |> workspace_policy.protecting_evolution(evolution_root(machine.state_root))
   use prepared <- result.try(
     workspace_plane.prepare(
-      workspace_spec(machine, root, scope, blob_root, base, author_of(spec)),
+      workspace_spec(
+        confined(machine, spec.confinement),
+        root,
+        scope,
+        blob_root,
+        base,
+        author_of(spec),
+      ),
       reading: fn(name) { secret.lookup(machine.secrets, name) },
     ),
   )
@@ -954,6 +961,37 @@ pub fn author_of(spec: host.AttachSpec) -> Option(git_identity.Identity) {
   |> option.map(fn(checked) {
     git_identity.Identity(Some(checked.name), Some(checked.email))
   })
+}
+
+/// This machine as one session may use it: the `[tools]` table with its network
+/// off for a session whose owner sent `NoNetwork`, and unchanged otherwise.
+///
+/// The table is where the network is closed because the plane composes it over
+/// the base policy last (`workspace_policy.under_tools_config`), so a base with
+/// no network would be given this machine's.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // executor_plane.confined(machine, protocol.MachinePolicy) == machine
+/// ```
+@internal
+pub fn confined(
+  machine: Machine,
+  confinement: protocol.Confinement,
+) -> Machine {
+  // The answer can only close the network. Neither arm reads one from the owner.
+  case confinement {
+    protocol.MachinePolicy -> machine
+    protocol.NoNetwork ->
+      Machine(
+        ..machine,
+        tools: catalog.ToolsConfig(
+          ..machine.tools,
+          network: catalog.ToolNetworkOff,
+        ),
+      )
+  }
 }
 
 /// Constructs workspace specification record for plane preparation.

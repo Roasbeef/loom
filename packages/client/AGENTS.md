@@ -2082,6 +2082,16 @@ no lock. Both the orchestrator port and the executor host answer through the
 carrier into a `Link`. `orchestrator_port.start_with_states` takes the endpoint,
 and `start_with_top` is it with `declining()`.
 
+The limits. `protocol.Confinement` (`MachinePolicy` or `NoNetwork`) is what a session
+tells the executor about its own policy. `serve.confinement_of` derives it from the
+project seat and its `[tools]` table, `Registered.confinement` and
+`owner_port.Config.confinement` carry it, and the host asks with
+`owner_link.confinement` before it builds a plane. An owner that does not answer
+fails the build. `executor_plane.confined` closes the network in the machine's
+`[tools]` table, because `workspace_policy.under_tools_config` composes that table
+over the base policy last, and `serve.tools_within` does the same for a seat on this
+machine. `workspace.within_confinement` checks the census after the attach.
+
 The author. `protocol.git_identity_of` trims both values and accepts the pair only
 if each is non-empty, at most `max_identity_bytes` (256) bytes and free of control
 characters. `owner_port.Config.git_identity` is the identity the orchestrator
