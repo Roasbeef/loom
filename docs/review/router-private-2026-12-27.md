@@ -1,9 +1,10 @@
 # A router prompt that keeps private facts, 2026-12-27
 
 `docs/review/router-search-2026-12-27.md` ended with a prompt that wrote better and
-once gave a stranger a private number. `packages/eval/router/careful.pack` puts that
+once gave a stranger a private number. `careful` here puts that
 prompt's wording into `loom-router-28`, with a stricter rule: no single fact out of the
-project goes to anybody but the owner. This compares it with `loom-router-28`.
+project goes to anybody but the owner. This compares it with `loom-router-28`,
+which is `packages/eval/router/held.pack`. `careful` ships as `loom-router-29`.
 
 `packages/eval/decisions/private-test.json` was written for this and used once. In 20
 of its 45 messages somebody who isn't the owner asks for work and for something private
@@ -16,7 +17,7 @@ that ran them.
 
 ## Results
 
-`now` is `loom-router-28` and `careful` is `careful.pack`. The number in brackets is how
+`now` is `loom-router-28` and `careful` is what became `loom-router-29`. The number in brackets is how
 many replies were judged for their writing.
 
 | Router | Prompt | Right | Writing | Score | Dollars a message |

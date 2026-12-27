@@ -88,7 +88,7 @@ value came into force another way stops waiting.
   characters of notes and as much again or more of the owner's words, which is why
   the tool asks for what holds beyond one ticket.
 - **An older build can't open the ledger** once one of the four records is in it.
-- **The pack changes.** `loom-router-28` says when to use the three tools. Its
+- **The pack changes.** `loom-router-29` says when to use the three tools. Its
   routing and its replies are measured in `docs/review/router-private-2026-12-27.md`, and
   its use of the three tools isn't. A rule in `auto` returns to `observe` until its verdict is run
   again.
