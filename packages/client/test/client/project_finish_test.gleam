@@ -226,6 +226,20 @@ fn seen(rig: Rig) -> List(Work) {
   }
 }
 
+// The work up to the worker's check note, and whatever follows it in the next
+// moment. The note is sent after the check ends and the engine has written the
+// failure down, which on a loaded machine can be later than the quiet gap that
+// `seen` stops at, so this waits for the note itself.
+fn seen_told(rig: Rig, worker: String) -> List(Work) {
+  let assert Ok(one) = process.receive(rig.work, 20_000)
+    as "the worker is told of the failure"
+
+  case notes([one], worker) {
+    [] -> [one, ..seen_told(rig, worker)]
+    [_, ..] -> [one, ..seen(rig)]
+  }
+}
+
 fn checks(work: List(Work)) -> List(String) {
   list.filter_map(work, fn(each) {
     case each {
@@ -829,7 +843,7 @@ pub fn a_failure_after_a_rerun_at_the_same_commit_is_told_again_test() {
   let #(handle, worker) = with_worker(rig)
   idle(handle, worker)
   assert board_says(handle, "\"stage\":\"working\"")
-  let first = seen(rig)
+  let first = seen_told(rig, worker)
   assert checks(first) == ["aaaaaaa"]
   assert list.length(notes(first, worker)) == 1
 
@@ -839,7 +853,7 @@ pub fn a_failure_after_a_rerun_at_the_same_commit_is_told_again_test() {
   assert board_says(handle, "\"stage\":\"person/check\"")
   let _quiet = seen(rig)
   let assert Ok(Nil) = project_host.recheck(handle, "t-a", "owner")
-  let second = seen(rig)
+  let second = seen_told(rig, worker)
   assert checks(second) == ["aaaaaaa"]
   assert list.length(notes(second, worker)) == 1
 
