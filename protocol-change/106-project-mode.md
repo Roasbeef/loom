@@ -995,3 +995,11 @@ costs one git-cow copy once per build, which copies the bytes where the file sys
 **The decision.** The routing rules stay as they were and `conduct` is the one the search found. The rule set before its first comparison asked for a gain on both DeepSeek and Kimi K3.1 Pro, and it failed on Kimi: 106 of 120 right against 110, a difference that the runs can't tell from chance. On DeepSeek it got 117 against 115. A second rule, for DeepSeek alone, was then set and tested on 40 messages that had no part in it. There it got 116 against 114, and the share of the statements that its replies met rose from 53.7 to 81.5 percent. The runs are in [router-search-2026-12-25](../docs/review/router-search-2026-12-25/report.md).
 
 **What it costs.** The new text gets a small fact about the board wrong more often: the judge marked 18 of 54 replies for it against 8. A hand reading found 5 clear slips against 1, and none changed where a message went. The judge was the same model as the router. As before, only new projects get the new text, and a rule in `auto` returns to `observe` until its verdict is run again.
+
+## Addendum: the router reads the code (2026-12-27)
+
+[142](142-router-reads-the-code.md) reverses two rulings above. The router now
+holds `fs_read`, `grep` and read-only helpers beside its own three tools, and a
+reply to a GitHub thread waits for the owner instead of posting while
+`project.publish` is on. The gate, the Mandate and the workers' tools are as
+ruled here.

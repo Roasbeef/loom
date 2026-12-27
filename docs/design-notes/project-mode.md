@@ -210,12 +210,13 @@ bound what that buys.
 | Stop a ticket | Only on a trigger the gate admits as a person's explicit message. |
 | Ignore real work | Possible, and it's the real denial of service. Every ignore is in the ledger with its entry ID, and a person can requeue. |
 | Attach to the wrong ticket | Possible. The worker gets context with no new authority and can hand it back. |
-| Post text | Only to the channel of the subject's thread, under the purpose's word cap, through a recorded outbox row. |
-| Read private data | Only ledger records and cards. No transcripts, no code. |
+| Post text | Only what the owner reads and sends, to the channel of the subject's thread, under the purpose's word cap, through a recorded outbox row. |
+| Read private data | Ledger records, cards and the files of the repository. No transcripts, and nothing outside the workspace. |
 
-The last two rows are why `project_read` is narrow. A reader of hostile text that
-also holds private data and an outbound channel can leak that data. We keep the
-channel, because replying is the router's job, so we remove the private data. A
+A reader of hostile text that also holds private data and an outbound channel can
+leak that data. The first version kept the channel and removed the private data.
+[protocol-change/142](../../protocol-change/142-router-reads-the-code.md) turned
+that round: the router reads the code, and the owner stands in the channel. A
 worker's report is model text too and is capped when relayed, for the same reason.
 
 ## 5. Authority

@@ -1359,8 +1359,8 @@ the launcher's own command, for fetching the artifacts. `main`
   `projects.propose` and asks the person to confirm each key, and where no one can be asked prints
   what it would use and the `loom project set` that sets it. The decoders are
   `session_view/project_settings_view`. Tests: `project_settings_command_test`.
-- `tui/project_place_cli` is `loom project show`, `edit`, `add-session`, `remove-session`, `archive`
-  and `conversation` (protocol-change/138 and 139). `parse` makes a `Verb` and gives back the local
+- `tui/project_place_cli` is `loom project show`, `edit`, `add-session`, `remove-session`, `archive`,
+  `conversation`, `replies`, `send` and `discard` (protocol-change/138, 139 and 142). `parse` makes a `Verb` and gives back the local
   flags, and `run` carries it out through a `Request` function and a `ReadFile` function, so it is
   tested against stand-ins. `edit` checks every text, reads the project for its `revision` and sends
   all of them in one `projects.update`. An empty value clears a text, so `edits` tells it apart from

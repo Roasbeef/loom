@@ -11889,14 +11889,26 @@ ordinary top-level worker session per ticket assignment
   memory domain stays its own clone's: `domain.Scope` has only `WorkspacePrivate`
   and `SessionOnly`, and the id derives from the canonical workspace path.
 - `client/projectseam` fills `tools/project`'s closures over the actor. `serve.Settings`
-  gains `project`; a router's registry is exactly `route`, `project_read` and
-  `reply` (no `bash`, no `code_mode`, no extension), a worker's loses the peer and
+  gains `project`; a router's registry is `route`, `project_read` and `reply` with the
+  built-in `fs_read`, `grep`, `agent_spawn` and `agent_wait`
+  (`project_standing.router_builtins`, protocol-change/142) and nothing else (no `bash`,
+  no `code_mode`, no extension), a worker's loses the peer and
   `agent_*` tools, and `gateway.Options.tool_ceiling` makes `set_config` refuse a
   name above the router's list. `client/project_packs` derives both packs
   from `prompt/default`: the worker's replaces the `delegation` section, and the
   router's also shortens `identity`, `tool_discipline` and `conduct` and empties
   `environment` and `sandbox`. `serve.render_prompt` leaves the operator's and the
   workspace's instruction files out of a router's prompt.
+- A router's seat (protocol-change/142): `serve.router_sandbox` narrows its base policy
+  to the workspace with no network, `project_approvals` settles its refusals in band, and
+  `seat_project` allows four helpers, one deep, on this orchestrator alone. A helper holds
+  `fs_read` and `grep`, because `agency.Config.withheld` keeps the rest from every child.
+  `project_run_end` signals the project only for the router's own run
+  (`agency.runs_for`) and only when no inner hook answered the end with a message, or a
+  helper finishing would end the turn under the router. `renew_router` runs before the
+  pinned prompt is read and reseats a router whose pinned pack is not
+  `project_packs.router_version`, so **a change to the router's pack must change that
+  version**. A prompt an operator fixed has no version and is left alone.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with
   the router's pack and resolved model (`serve.routed_identity`) and the one tool
@@ -12044,9 +12056,10 @@ ordinary top-level worker session per ticket assignment
   conclusions (`Concluded`) and a `SourceNote` record when the words change. A rule
   gets its first mode from the configuration (`configure_rules`, `observe` by
   default), a person's later mode survives restarts, and `projects.set_mode` refuses
-  `auto` in words. A reply to a GitHub thread is a `github_reply` effect row only when
-  `publish` is on, posted by `project_poller.post_reply` after a search for its marker
-  comment, one at a time per thread, with `project_github.reply_body` neutering `@`,
+  `auto` in words. A reply to a GitHub thread is a `github_reply` effect row held at
+  `project_records.never_ms` until the owner rules on it (`project_host.settle_reply`,
+  protocol-change/142; the row's time is the whole state), then posted by
+  `project_poller.post_reply` after a search for its marker comment, one at a time per thread, with `project_github.reply_body` neutering `@`,
   `<`, `>` and `#`. A body is stored whole and delivered cut at
   `project_github.inline_chars` with a pointer (`delivered_text`). The board gains
   `would_have_done` and `sources`.
