@@ -545,6 +545,21 @@ pub fn service_word(service: DecisionService) -> String {
   }
 }
 
+/// The source of what the router itself writes to a worker. No reader of a
+/// source gives a trigger this name.
+pub const router_source = SourceId("router")
+
+/// Whether the router wrote a trigger, as a note to a worker.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> False for anything a source delivered
+/// ```
+pub fn is_note(trigger: Trigger) -> Bool {
+  trigger.source == router_source
+}
+
 /// Whether the owner wrote a trigger. The sender comes from the source that
 /// classified it, so a comment cannot claim it.
 ///
@@ -779,13 +794,17 @@ pub type Demand {
   )
 }
 
-/// Whether a person has spoken to the worker since its latest report.
+/// Whether anyone has spoken to the worker since its latest report.
 pub type Heard {
-  /// No person has.
+  /// Nobody has.
   Silent
 
   /// A person has.
   PersonHeard
+
+  /// The router has, and no person. The worker has something to do either way,
+  /// and nothing that asks for a person's word is met by it.
+  RouterHeard
 }
 
 // --- failed checks -----------------------------------------------------------

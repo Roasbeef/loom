@@ -220,6 +220,22 @@ fn routed(current: State) -> Generator(Event) {
             #(2, qcheck.return(event.RoutedIgnore(trigger, judgement))),
             #(1, qcheck.return(event.RoutedAnswer(trigger))),
             #(
+              1,
+              qcheck.map(note(), fn(note) {
+                event.RouterOpened(trigger, note, model.title("part"), None)
+              }),
+            ),
+            #(
+              2,
+              qcheck.map2(
+                note(),
+                gen.one_of([None, Some(trigger)]),
+                fn(n, post) { event.RouterWrote(ticket, n, post) },
+              ),
+            ),
+            #(1, qcheck.return(event.RouterRenamed(ticket, model.title("new")))),
+            #(1, qcheck.return(event.RouterClosed(ticket))),
+            #(
               2,
               qcheck.map(gen.ident("agent"), fn(agent) {
                 event.AgentChosen(trigger, agent)
@@ -230,6 +246,11 @@ fn routed(current: State) -> Generator(Event) {
       })
     })
   })
+}
+
+// Few enough ids that a note is often written twice.
+fn note() -> Generator(event.Note) {
+  qcheck.map(pool("n", 14), fn(id) { event.Note(TriggerId(id), 1) })
 }
 
 fn judged() -> Generator(Option(model.Judgement)) {
@@ -355,6 +376,7 @@ fn ticket_events(current: State) -> Generator(Event) {
           event.PersonPublished(ticket, who, c)
         }),
       ),
+      #(3, qcheck.map(note(), event.RouterWrote(ticket, _, None))),
       #(3, qcheck.map(by, event.PersonStopped(ticket, _))),
       #(2, qcheck.map(by, event.PersonClosed(ticket, _))),
       #(
@@ -658,6 +680,13 @@ fn shadow(
           )
         False -> logged
       }
+    event.RouterOpened(_, note, _, _) ->
+      Sut(..logged, reached: [model.ticket_for(note.id), ..logged.reached])
+    event.RouterWrote(ticket, _, Some(post)) ->
+      case explicit_in(next, post) {
+        True -> Sut(..logged, reached: [ticket, ..logged.reached])
+        False -> logged
+      }
     event.Routed(routing, _) ->
       case explicit_in(next, routing.trigger) {
         True ->
@@ -713,6 +742,7 @@ fn check_step(
   use _ <- result.try(check_check_rule(sut, incoming, effects))
   use _ <- result.try(check_routing(sut, incoming, next))
   use _ <- result.try(check_answer(sut, incoming, next, effects))
+  use _ <- result.try(check_direct(sut, incoming, next))
   check_inferred_delivery(sut, incoming, next, effects)
 }
 
@@ -768,7 +798,9 @@ fn check_effects(
     case effect {
       event.Deliver(ticket, _, trigger) -> {
         use _ <- result.try(holds(
-          ok: admitted_in(next, trigger) || is_answer(incoming, ticket, trigger),
+          ok: admitted_in(next, trigger)
+            || is_answer([incoming, ..sut.log], ticket, trigger)
+            || is_note(next, trigger),
           tag: "deliver",
           detail: "delivered a trigger the gate did not admit",
         ))
@@ -794,13 +826,97 @@ fn check_effects(
 }
 
 // A person's answer is delivered under the id derived from the ticket and the
-// question they echoed, and it is the one delivery the gate did not admit,
-// because it is not a trigger: a person typed it into the board.
-fn is_answer(incoming: Event, ticket: TicketId, trigger: TriggerId) -> Bool {
+// question they echoed, and the gate did not admit it, because it is not a
+// trigger: a person typed it into the board. One given after the worker had
+// failed waits in the inbox, so a later event may be what delivers it.
+fn is_answer(log: List(Event), ticket: TicketId, trigger: TriggerId) -> Bool {
+  list.any(log, fn(incoming) {
+    case incoming {
+      event.Answered(answered, question, _) ->
+        answered == ticket && trigger == model.answer_id(ticket, question)
+      _ -> False
+    }
+  })
+}
+
+// What the router wrote. The gate admits none of it, and a worker is given it
+// as the router's words, whose limits `check_direct` holds.
+fn is_note(current: State, trigger: TriggerId) -> Bool {
+  case state.record(current, trigger) {
+    Ok(stored) -> model.is_note(stored.trigger)
+    Error(_) -> False
+  }
+}
+
+// The router's own acts stay inside what the owner said. A ticket it opens
+// holds the mandate of an owner's post, and a post opens a bounded number. It
+// reopens nothing without such a post, and nothing a person stopped.
+fn check_direct(
+  sut: Sut,
+  incoming: Event,
+  next: State,
+) -> Result(Nil, statem.Violation) {
   case incoming {
-    event.Answered(answered, question, _) ->
-      answered == ticket && trigger == model.answer_id(ticket, question)
-    _ -> False
+    event.RouterOpened(post, note, _, _) -> {
+      let owned = is_owners_post(sut.state, post)
+      let opened =
+        dict.values(next.tickets)
+        |> list.count(fn(ticket) {
+          list.any(ticket.routings, fn(routing) {
+            case routing.kind {
+              model.Accept(_) -> routing.trigger == post
+              model.Attach(_) | model.Resume(_) -> False
+            }
+          })
+        })
+      let granted = case state.ticket(next, model.ticket_for(note.id)) {
+        Ok(ticket) ->
+          ticket.mandate.strength == model.Explicit
+          && ticket.mandate.basis == model.FromComposer
+        Error(_) -> False
+      }
+      let repeated = dict.has_key(sut.state.triggers, note.id)
+      holds(
+        ok: repeated || { owned && granted && opened <= 8 },
+        tag: "open",
+        detail: "the router opened a ticket the owner's post does not cover",
+      )
+    }
+    event.RouterWrote(id, note, post) -> {
+      let ended = case state.ticket(sut.state, id) {
+        Ok(ticket) -> ticket.outcome != None
+        Error(_) -> True
+      }
+      let covered = case post {
+        Some(named) -> is_owners_post(sut.state, named)
+        None -> False
+      }
+      let unheard = case state.ticket(next, id) {
+        Ok(ticket) -> ticket.unheard
+        Error(_) -> 0
+      }
+      let repeated = dict.has_key(sut.state.triggers, note.id)
+      holds(
+        ok: repeated
+          || {
+          { !ended || covered }
+          && !list.contains(sut.stopped, id)
+          && unheard <= 3
+        },
+        tag: "write",
+        detail: "the router reached a worker it may not",
+      )
+    }
+    _ -> Ok(Nil)
+  }
+}
+
+fn is_owners_post(current: State, id: TriggerId) -> Bool {
+  case state.record(current, id) {
+    Ok(stored) ->
+      stored.trigger.inputs.sender == model.Owner
+      && stored.trigger.thread.value == id.value
+    Error(_) -> False
   }
 }
 
@@ -1259,8 +1375,7 @@ fn check_working(ticket: state.Ticket) -> Result(Nil, statem.Violation) {
   }
   let latest_is_open =
     ticket.latest == None || ticket.latest == Some(model.Progress)
-  let changing =
-    running && { ticket.heard == model.PersonHeard || latest_is_open }
+  let changing = running && { ticket.heard != model.Silent || latest_is_open }
   let facts = state.facts(ticket)
   let in_review = facts.review != stage.NotInReview
   let unobstructed =
@@ -1519,6 +1634,12 @@ pub fn the_generator_reaches_the_states_the_invariants_guard_test() {
     })
   })
     as "inferred text admitted on an explicit ticket's thread"
+  assert any_state(fn(s) {
+    tickets(s, fn(t) { t.origin.value == "n1" || t.origin.value == "n2" })
+  })
+    as "a ticket the router opened"
+  assert any_state(fn(s) { tickets(s, fn(t) { t.unheard == 3 }) })
+    as "a worker that has heard all the notes it may"
   assert any_effect(fn(e) {
     case e {
       event.RequestCheck(_, _) -> True

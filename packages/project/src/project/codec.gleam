@@ -112,6 +112,26 @@ fn to_json(incoming: Event) -> Json {
       ])
     event.RoutedAnswer(trigger) ->
       tagged("routed_answer", [#("trigger", json.string(trigger.value))])
+    event.RouterOpened(post, note, title, agent) ->
+      tagged("router_opened", [
+        #("post", json.string(post.value)),
+        #("note", note_json(note)),
+        #("title", json.string(model.title_text(title))),
+        #("agent", json.nullable(agent, json.string)),
+      ])
+    event.RouterWrote(ticket, note, post) ->
+      tagged("router_wrote", [
+        #("ticket", json.string(ticket.value)),
+        #("note", note_json(note)),
+        #("post", json.nullable(post, fn(id) { json.string(id.value) })),
+      ])
+    event.RouterRenamed(ticket, title) ->
+      tagged("router_renamed", [
+        #("ticket", json.string(ticket.value)),
+        #("title", json.string(model.title_text(title))),
+      ])
+    event.RouterClosed(ticket) ->
+      tagged("router_closed", [#("ticket", json.string(ticket.value))])
     event.OwnerPostsApart -> tagged("owner_posts_apart", [])
     event.AgentChosen(trigger, agent) ->
       tagged("agent_chosen", [
@@ -287,6 +307,28 @@ fn event_decoder() -> Decoder(Event) {
       use trigger <- decode.field("trigger", trigger_id())
       decode.success(event.RoutedAnswer(trigger))
     }
+    "router_opened" -> {
+      use post <- decode.field("post", trigger_id())
+      use note <- decode.field("note", note_decoder())
+      use title <- decode.field("title", decode.string)
+      use agent <- decode.field("agent", decode.optional(decode.string))
+      decode.success(event.RouterOpened(post, note, model.title(title), agent))
+    }
+    "router_wrote" -> {
+      use ticket <- decode.field("ticket", ticket_id())
+      use note <- decode.field("note", note_decoder())
+      use post <- decode.field("post", decode.optional(trigger_id()))
+      decode.success(event.RouterWrote(ticket, note, post))
+    }
+    "router_renamed" -> {
+      use ticket <- decode.field("ticket", ticket_id())
+      use title <- decode.field("title", decode.string)
+      decode.success(event.RouterRenamed(ticket, model.title(title)))
+    }
+    "router_closed" -> {
+      use ticket <- decode.field("ticket", ticket_id())
+      decode.success(event.RouterClosed(ticket))
+    }
     "owner_posts_apart" -> decode.success(event.OwnerPostsApart)
     "agent_chosen" -> {
       use trigger <- decode.field("trigger", trigger_id())
@@ -301,6 +343,20 @@ fn event_decoder() -> Decoder(Event) {
     }
     _ -> control_decoder(tag)
   }
+}
+
+/// A note's id and time. Its text is a record of the host's.
+fn note_json(note: event.Note) -> Json {
+  json.object([
+    #("id", json.string(note.id.value)),
+    #("at_ms", json.int(note.at_ms)),
+  ])
+}
+
+fn note_decoder() -> Decoder(event.Note) {
+  use id <- decode.field("id", trigger_id())
+  use at_ms <- decode.field("at_ms", decode.int)
+  decode.success(event.Note(id, at_ms))
 }
 
 fn arrived_decoder() -> Decoder(Event) {

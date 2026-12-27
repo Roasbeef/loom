@@ -1958,3 +1958,137 @@ pub fn a_ledger_from_before_the_rule_replays_its_mixed_batches_test() {
     as "the rule may follow them"
   assert after.offering == state.OwnerPostsFirst
 }
+
+// --- what the router does in words of its own ---------------------------------------
+
+fn note(id: String) -> event.Note {
+  event.Note(TriggerId(id), 7)
+}
+
+fn open(post: String, id: String) -> event.Event {
+  event.RouterOpened(
+    TriggerId(post),
+    note(id),
+    model.title("part " <> id),
+    None,
+  )
+}
+
+fn write(
+  ticket: String,
+  id: String,
+  post: option.Option(String),
+) -> event.Event {
+  event.RouterWrote(ticket_of(ticket), note(id), option.map(post, TriggerId))
+}
+
+// One post is split into two tickets. Each takes the post's mandate and gets its
+// own note, and the post is settled by the first.
+pub fn one_post_opens_several_tickets_test() {
+  let offered = run(fresh(), [arrival(owner("c1"))])
+  let #(first, effects) = step(offered, open("c1", "n1"))
+  assert list.contains(effects, Deliver(ticket_of("n1"), 1, TriggerId("n1")))
+  assert fate_of(first, "c1") == state.Decided(state.Accepted(ticket_of("n1")))
+  assert first.offered == []
+
+  let both = run(first, [event.RouterTurnEnded, open("c1", "n2")])
+  assert fate_of(both, "c1") == state.Decided(state.Accepted(ticket_of("n1")))
+  assert ticket(both, ticket_of("n2")).mandate
+    == ticket(both, ticket_of("n1")).mandate
+  assert ticket(both, ticket_of("n2")).mandate == explicit_mandate()
+
+  // The same note again changes nothing.
+  assert engine.apply(both, open("c1", "n2")) == Ok(#(both, []))
+}
+
+// Only a post of the owner's opens a ticket this way, and only so many.
+pub fn a_ticket_of_the_routers_needs_a_post_of_the_owners_test() {
+  let listed = run(automated(), [arrival(world.addressed("p1", "th", "pat"))])
+  assert engine.apply(listed, open("p1", "n1"))
+    == Error(event.NotTheOwnersPost(TriggerId("p1")))
+  assert engine.apply(listed, open("zz", "n1"))
+    == Error(event.UnknownTrigger(TriggerId("zz")))
+
+  let full =
+    run(fresh(), [
+      arrival(owner("c1")),
+      accept("c1"),
+      ..list.map(["1", "2", "3", "4", "5", "6", "7"], open("c1", _))
+    ])
+  assert dict.size(full.tickets) == 8
+  assert engine.apply(full, open("c1", "8"))
+    == Error(event.TooManyTickets(TriggerId("c1")))
+}
+
+// A note reaches a running worker. The third in a row is the last until the
+// worker reports.
+pub fn a_worker_hears_three_notes_and_then_none_until_it_reports_test() {
+  let #(told, effects) = step(working(), write("c1", "n1", None))
+  assert effects == [Deliver(ticket_of("c1"), 1, TriggerId("n1"))]
+  assert ticket(told, ticket_of("c1")).heard == model.RouterHeard
+  assert stage_of_c1(told) == stage.Working
+
+  let full = run(told, [write("c1", "n2", None), write("c1", "n3", None)])
+  assert engine.apply(full, write("c1", "n4", None))
+    == Error(event.TooManyNotes(ticket_of("c1")))
+  let reported =
+    run(full, [event.Reported(ticket_of("c1"), 1, model.Progress, model.NoHead)])
+  let #(_, again) = step(reported, write("c1", "n4", None))
+  assert again == [Deliver(ticket_of("c1"), 1, TriggerId("n4"))]
+
+  // A post the owner has just made is the owner speaking, so it is not counted
+  // against the router.
+  let spoken = run(full, [event.RouterTurnEnded, arrival(owner("c2"))])
+  let #(heard, _) = step(spoken, write("c1", "n5", Some("c2")))
+  assert ticket(heard, ticket_of("c1")).heard == model.PersonHeard
+  assert fate_of(heard, "c2") == state.Decided(state.Attached(ticket_of("c1")))
+}
+
+// The router closes a ticket and cannot reopen it by itself. A post of the
+// owner's lets it, and nothing reopens what a person stopped.
+pub fn an_ended_ticket_reopens_only_on_the_owners_word_test() {
+  let closed = run(working(), [event.RouterClosed(ticket_of("c1"))])
+  assert ticket(closed, ticket_of("c1")).outcome == Some(model.Closed)
+  assert engine.apply(closed, write("c1", "n1", None))
+    == Error(event.TicketEnded(ticket_of("c1")))
+
+  let #(reopened, _) = step(closed, write("c1", "n1", Some("c1")))
+  assert ticket(reopened, ticket_of("c1")).outcome == None
+  assert state.active_assignment(ticket(reopened, ticket_of("c1"))) != None
+
+  let stopped =
+    run(working(), [event.PersonStopped(ticket_of("c1"), world_principal())])
+  assert engine.apply(stopped, write("c1", "n1", Some("c1")))
+    == Error(event.TicketWithdrawn(ticket_of("c1")))
+}
+
+// A worker that is started again gets the router's notes with the messages, or a
+// ticket the router opened would start with nothing to do.
+pub fn a_retry_gives_the_new_worker_the_notes_again_test() {
+  let lost =
+    run(fresh(), [
+      arrival(owner("c1")),
+      open("c1", "n1"),
+      event.AssignmentLive(ticket_of("n1"), 1),
+      write("n1", "n2", None),
+      event.AssignmentEnded(ticket_of("n1"), 1, model.SessionCrashed),
+    ])
+  let #(_, effects) =
+    step(lost, event.RetryRequested(ticket_of("n1"), world_principal()))
+  assert list.filter(effects, fn(effect) {
+      case effect {
+        Deliver(_, _, _) -> True
+        _ -> False
+      }
+    })
+    == [
+      Deliver(ticket_of("n1"), 2, TriggerId("n1")),
+      Deliver(ticket_of("n1"), 2, TriggerId("n2")),
+    ]
+}
+
+pub fn a_ticket_takes_another_title_test() {
+  let named =
+    run(working(), [event.RouterRenamed(ticket_of("c1"), model.title("better"))])
+  assert model.title_text(ticket(named, ticket_of("c1")).title) == "better"
+}

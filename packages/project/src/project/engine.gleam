@@ -25,6 +25,7 @@ import gleam/dict
 import gleam/list
 import gleam/option
 import gleam/result
+import project/direct
 import project/event.{type Event, type Refusal}
 import project/gate
 import project/intake
@@ -65,6 +66,12 @@ pub fn apply(current: State, incoming: Event) -> Step {
       route.ignore(current, trigger)
       |> keep_judgement(current, trigger, judgement, option.None)
     event.RoutedAnswer(trigger) -> route.answer(current, trigger)
+    event.RouterOpened(post, note, title, agent) ->
+      direct.open(current, post, note, title, agent)
+    event.RouterWrote(ticket, note, post) ->
+      direct.write(current, ticket, note, post)
+    event.RouterRenamed(ticket, title) -> direct.rename(current, ticket, title)
+    event.RouterClosed(ticket) -> direct.close(current, ticket)
     event.OwnerPostsApart ->
       Ok(#(state.State(..current, offering: state.OwnerPostsFirst), []))
     event.AgentChosen(trigger, agent) ->

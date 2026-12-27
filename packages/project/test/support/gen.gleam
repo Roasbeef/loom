@@ -243,6 +243,11 @@ pub fn check_result() -> Generator(event.CheckResult) {
   )
 }
 
+/// A note of the router's.
+fn note() -> Generator(event.Note) {
+  qcheck.map2(trigger_id(), qcheck.bounded_int(0, 9_000_000), event.Note)
+}
+
 /// Any event, with arbitrary text in every field.
 pub fn event() -> Generator(Event) {
   let seq = qcheck.bounded_int(0, 5)
@@ -258,6 +263,25 @@ pub fn event() -> Generator(Event) {
     ),
     qcheck.map2(trigger_id(), ident("agent"), event.AgentChosen),
     qcheck.map(trigger_id(), event.RoutedAnswer),
+    qcheck.map4(
+      trigger_id(),
+      note(),
+      qcheck.map(text(), model.title),
+      qcheck.option_from(ident("agent")),
+      event.RouterOpened,
+    ),
+    qcheck.map3(
+      ticket_id(),
+      note(),
+      qcheck.option_from(trigger_id()),
+      event.RouterWrote,
+    ),
+    qcheck.map2(
+      ticket_id(),
+      qcheck.map(text(), model.title),
+      event.RouterRenamed,
+    ),
+    qcheck.map(ticket_id(), event.RouterClosed),
     qcheck.return(event.OwnerPostsApart),
     qcheck.map2(trigger_id(), principal(), event.Requeued),
     qcheck.map3(

@@ -60,6 +60,9 @@ it is pinned for release.
   is gated and recorded on its thread, then delivered to subscribers or
   queued), `project/queue` (the bounded per-source candidate queue and the
   router's batches), `project/route` (the router's decisions),
+  `project/direct` (what the router does in words of its own: a note that opens
+  a ticket on an owner's post, writes to a worker, or neither, for a rename and
+  a close, protocol-change/145),
   `project/schedule` (worker slots) and `project/work` (a ticket from
   assignment to conclusion).
 - `project/jev` is the pure half of routing a trigger with Jev

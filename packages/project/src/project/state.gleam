@@ -273,8 +273,10 @@ pub type Ticket {
     /// words, or `None`. It accompanies a `Failed` latest report that no
     /// worker made, and it clears with the report.
     failure: Option(String),
-    /// Whether a person spoke since that report.
+    /// Whether anyone spoke to the worker since that report.
     heard: Heard,
+    /// How many notes the router has written since the worker last reported.
+    unheard: Int,
     /// The commit the host last read from the worker's branch.
     head: Option(CommitId),
     /// The latest commit a check was requested or skipped for.

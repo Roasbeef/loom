@@ -652,6 +652,7 @@ fn ticket_json(ticket: Ticket) -> Json {
     #("latest", json.nullable(ticket.latest, codec.report_json)),
     #("failure", json.nullable(ticket.failure, json.string)),
     #("heard", word(heards, ticket.heard)),
+    #("unheard", json.int(ticket.unheard)),
     #("head", json.nullable(ticket.head, commit_name)),
     #("last_checked", json.nullable(ticket.last_checked, commit_name)),
     #("rejected", json.nullable(ticket.rejected, rejected_json)),
@@ -695,6 +696,7 @@ fn ticket_decoder() -> Decoder(Ticket) {
     "heard",
     word_decoder(heards, model.Silent, "Heard"),
   )
+  use unheard <- decode.optional_field("unheard", 0, decode.int)
   use head <- decode.field("head", decode.optional(commit_decoder()))
   use last_checked <- decode.field(
     "last_checked",
@@ -730,6 +732,7 @@ fn ticket_decoder() -> Decoder(Ticket) {
     latest:,
     failure:,
     heard:,
+    unheard:,
     head:,
     last_checked:,
     rejected:,
@@ -1258,6 +1261,7 @@ const ceilings: List(#(String, model.Ceiling)) = [
 const heards: List(#(String, model.Heard)) = [
   #("silent", model.Silent),
   #("person_heard", model.PersonHeard),
+  #("router_heard", model.RouterHeard),
 ]
 
 const handlings: List(#(String, model.Handling)) = [

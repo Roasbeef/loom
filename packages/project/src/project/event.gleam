@@ -40,6 +40,16 @@ pub type CheckResult {
   )
 }
 
+/// One thing the router wrote to a worker. Its text is the host's record.
+pub type Note {
+  Note(
+    /// The id the host gave it.
+    id: TriggerId,
+    /// System time in milliseconds when it was written.
+    at_ms: Int,
+  )
+}
+
 /// A fact or a command.
 pub type Event {
   /// A source delivered a trigger. `bot` is the source's own identity, so
@@ -81,6 +91,43 @@ pub type Event {
   RoutedAnswer(
     /// The owner's post.
     trigger: TriggerId,
+  )
+
+  /// The router opened a ticket for part of a post of the owner's, with a note
+  /// of its own to the worker (`project/direct`).
+  RouterOpened(
+    /// The post it cites, which the ticket's authority comes from.
+    post: TriggerId,
+    /// The note, which opens the ticket and gives it its id.
+    note: Note,
+    /// The capped title.
+    title: model.TicketTitle,
+    /// The catalogue agent, or none for the `[roles]` default.
+    agent: Option(String),
+  )
+
+  /// The router wrote to a ticket's worker.
+  RouterWrote(
+    /// The ticket.
+    ticket: TicketId,
+    /// The note.
+    note: Note,
+    /// The post of the owner's it cites, which an ended ticket needs.
+    post: Option(TriggerId),
+  )
+
+  /// The router gave a ticket another title.
+  RouterRenamed(
+    /// The ticket.
+    ticket: TicketId,
+    /// The capped title.
+    title: model.TicketTitle,
+  )
+
+  /// The router closed a ticket whose work needs nothing more.
+  RouterClosed(
+    /// The ticket.
+    ticket: TicketId,
   )
 
   /// From here on an owner's posts are offered in a batch of their own, ahead of
@@ -434,6 +481,13 @@ pub type Refusal {
 
   /// The trigger is not a person's explicit message, so it cannot stop work.
   NotAPersonsMessage(trigger: TriggerId)
+
+  /// The post has opened as many tickets as one post may.
+  TooManyTickets(post: TriggerId)
+
+  /// The router has written to this worker as often as it may before the worker
+  /// reports.
+  TooManyNotes(ticket: TicketId)
 
   /// The trigger is not a post of the owner's, and only the owner is answered.
   NotTheOwnersPost(trigger: TriggerId)
