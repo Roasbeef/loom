@@ -1826,6 +1826,9 @@ needs only its key. The terminal's `loom project` commands use it, and no page d
 
 ## Project board (protocol-change/106)
 
+A ticket's `landed` is the branch its work was last put on (protocol-change/143), and `landed_words`
+is the one line both hosts draw for it.
+
 `session_view/project_board` is the total decoder and the words for
 `projects.board` and `projects.ticket`, shared by the terminal's board screen and
 the web view's Projects section. `decode_board` and `decode_detail` keep a stage

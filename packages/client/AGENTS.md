@@ -11909,6 +11909,13 @@ ordinary top-level worker session per ticket assignment
   pinned prompt is read and reseats a router whose pinned pack is not
   `project_packs.router_version`, so **a change to the router's pack must change that
   version**. A prompt an operator fixed has no version and is left alone.
+- `project_repo.land` puts a ticket's commit on `project/<ticket>` of the owner's own
+  repository (protocol-change/143). **It is the only code that writes that
+  repository**: unforced, unhooked, and refused by Git for a checked-out branch. The
+  actor runs it in a weft task that carries the caller's reply subject
+  (`LandTicket`, then `LandSettled`), so the caller waits past the actor's usual ten
+  seconds. A `Landed` record is all that is kept, and the action word `land` is the
+  host's, not `project/action`'s. Tests: `project_repo_test`, `project_land_host_test`.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with
   the router's pack and resolved model (`serve.routed_identity`) and the one tool

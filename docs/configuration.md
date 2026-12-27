@@ -696,6 +696,7 @@ loom project show                    # its name, description, instructions and s
 loom project edit --instructions-file GUIDE.md --description "the harness"
 loom project add-session <id>        # moves a session here; remove-session takes one out
 loom project conversation            # what you posted and what the router answered
+loom project land <ticket>           # puts its work on a branch of your repository
 loom project replies                 # what the router wrote to people outside, waiting for you
 loom project send <key>              # posts one of them; discard drops it
 loom project archive                 # puts it away
