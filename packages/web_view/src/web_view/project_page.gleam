@@ -11,8 +11,8 @@
 ////
 //// ## Settings
 ////
-//// The form has four fields, `check`, `setup`, `max_workers` and
-//// `protected_paths`, and the daemon's own rules judge every value, so a refusal
+//// The form has five fields, `check`, `setup`, `max_workers`,
+//// `protected_paths` and `workers_on`, and the daemon's own rules judge every value, so a refusal
 //// is the file's words. `changes` turns what the owner typed into the changes the
 //// daemon takes, and sends only a key whose text differs from the value in force:
 //// an unchanged form writes nothing, and a blank box gives a key the project holds
@@ -237,6 +237,9 @@ pub type Form {
     max_workers: String,
     /// The protected path patterns, separated by spaces.
     protected_paths: String,
+    /// Where the workers run: `here`, `<executor>/<workspace>` or
+    /// `pool:<pool>/<workspace>`.
+    workers_on: String,
   )
 }
 
@@ -247,7 +250,7 @@ pub type Form {
 /// ## Examples
 ///
 /// ```gleam
-/// // project_page.changes(settings, project_page.Form("make check", "", "4", ""))
+/// // project_page.changes(settings, project_page.Form("make check", "", "4", "", "here"))
 /// ```
 pub fn changes(
   settings: Settings,
@@ -259,6 +262,7 @@ pub fn changes(
       #("setup", form.setup, One),
       #("max_workers", form.max_workers, One),
       #("protected_paths", form.protected_paths, Many),
+      #("workers_on", form.workers_on, One),
     ],
     fn(each) { change(settings, each.0, each.1, each.2) },
   )
