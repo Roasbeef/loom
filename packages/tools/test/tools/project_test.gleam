@@ -23,6 +23,8 @@ type Asked {
   Replied(project.Reply)
   Acted(project.TicketAct)
   Said(project.Saying)
+  Noted(project.NoteAct)
+  Proposed(project.SettingChange)
 }
 
 fn seam(asked: Subject(Asked)) -> project.Projects {
@@ -42,6 +44,14 @@ fn seam(asked: Subject(Asked)) -> project.Projects {
     },
     say: fn(_, saying) {
       process.send(asked, Said(saying))
+      Ok(Nil)
+    },
+    note: fn(_, act) {
+      process.send(asked, Noted(act))
+      Ok("m-1")
+    },
+    setting: fn(_, wanted) {
+      process.send(asked, Proposed(wanted))
       Ok(Nil)
     },
     report: fn(_, _) { Ok(Nil) },
@@ -335,4 +345,52 @@ pub fn the_say_tool_decodes_an_update_and_a_question_test() {
   assert say("question", "Ship it?", ["1", "2", "3", "4", "5"]) == refused
   assert say("question", "Ship it?", [string.repeat("a", 81)]) == refused
   assert say("order", "Ship it.", []) == refused
+}
+
+fn note(fields: List(#(String, String))) {
+  call(
+    "note",
+    json.Object(
+      list.map(fields, fn(field) { #(field.0, json.String(field.1)) }),
+    ),
+  )
+}
+
+// Whatever a note does, it names the owner's post that says so.
+pub fn the_note_tool_needs_a_post_test() {
+  let post = model.TriggerId("p-1")
+  let refused = #(True, Error(Nil))
+  assert note([#("action", "keep"), #("post", "p-1"), #("text", "Fridays.")])
+    == #(False, Ok(Noted(project.KeepNote(post, "Fridays."))))
+  assert note([#("action", "drop"), #("post", "p-1"), #("note", "m-3")])
+    == #(False, Ok(Noted(project.DropNote("m-3", post))))
+
+  assert note([#("action", "keep"), #("text", "Fridays.")]) == refused
+  assert note([#("action", "drop"), #("note", "m-3")]) == refused
+  assert note([#("action", "keep"), #("post", "p-1"), #("text", " ")])
+    == refused
+  let long = string.repeat("a", project.max_kept_chars + 1)
+  assert note([#("action", "keep"), #("post", "p-1"), #("text", long)])
+    == refused
+}
+
+pub fn a_proposed_setting_needs_a_reason_test() {
+  let propose = fn(reason) {
+    call(
+      "propose_setting",
+      json.Object([
+        #("setting", json.String("check")),
+        #("value", json.String("make test")),
+        #("reason", json.String(reason)),
+      ]),
+    )
+  }
+  assert propose("CI runs it.")
+    == #(
+      False,
+      Ok(Proposed(project.SettingChange("check", "make test", "CI runs it."))),
+    )
+  assert propose("") == #(True, Error(Nil))
+  assert propose(string.repeat("a", project.max_reason_chars + 1))
+    == #(True, Error(Nil))
 }

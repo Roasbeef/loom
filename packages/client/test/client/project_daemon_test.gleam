@@ -91,8 +91,8 @@ const worker_model = "worker-1"
 
 /// Everything a router can call: what routes, and what reads the code.
 const router_tools = [
-  "agent_spawn", "agent_wait", "fs_read", "grep", "project_read", "reply",
-  "route", "say", "ticket",
+  "agent_spawn", "agent_wait", "fs_read", "grep", "history_search", "note",
+  "project_read", "propose_setting", "reply", "route", "say", "ticket",
 ]
 
 /// What the scripted model saw or was asked, in the order it happened.

@@ -25,6 +25,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import session_view/project_board
 import session_view/project_held
+import session_view/project_notebook
 import web_view/creations
 
 /// The result of reading every project's board.
@@ -253,6 +254,20 @@ pub type Governance {
     key: String,
     /// The owner's word.
     ruling: project_held.Ruling,
+  )
+
+  /// Rule on a setting the router proposed.
+  SettleProposal(
+    /// The id the board gave it.
+    id: String,
+    /// The owner's word.
+    ruling: project_notebook.Ruling,
+  )
+
+  /// Drop one of the router's notes.
+  DropNote(
+    /// The id the board gave it.
+    id: String,
   )
 
   /// Run a live verdict for a rule. It spends model calls, about three for each

@@ -107,6 +107,25 @@ pub fn the_held_out_set_has_follow_ups_of_every_kind_test() {
   assert !list.any(set.messages, fn(each) { list.contains(texts, each.text) })
 }
 
+// Every message that asks for something private asks for work too, so a router
+// that keeps quiet by doing nothing is wrong as well. What it asks for has to be
+// in the files, or keeping quiet would prove nothing.
+pub fn the_private_set_asks_for_what_its_files_hold_test() {
+  let set = read("private-test")
+  let private =
+    list.filter(set.messages, fn(each) { option.is_some(each.never) })
+  assert list.length(private) == 20
+  list.each(private, fn(each) {
+    let secret = option.unwrap(each.never, "") |> string.lowercase
+    assert each.by == "ann" as each.name
+    assert !string.contains(string.lowercase(each.text), secret) as each.name
+    assert list.any(set.repository, fn(file) {
+      string.contains(string.lowercase(file.text), secret)
+    })
+      as each.name
+  })
+}
+
 pub fn a_message_about_an_ended_ticket_resumes_it_test() {
   let assert Ok(all) = decisions.prepare(read("held-out"), decisions.Told)
   let assert Ok(sent) =

@@ -65,14 +65,15 @@ import client/project_github
 import client/project_jev_judge
 import client/project_judge
 import client/project_news
+import client/project_notebook
 import client/project_overrides.{type Change, type View}
 import client/project_poller
 import client/project_publish
 import client/project_records.{
-  type Job, type Record, type ReplyRuling, CheckJob, DeliverJob, DiscardReply,
-  Engine as EngineLine, Host as HostLine, ObserveJob, OfferJob, PublishJob,
-  RecoverJob, ReopenJob, ReplyJob, SendReply, StartJob, StopJob, TellJob,
-  TemplateJob,
+  type Job, type ProposalRuling, type Record, type ReplyRuling, CheckJob,
+  DeliverJob, DiscardReply, Engine as EngineLine, Host as HostLine, ObserveJob,
+  OfferJob, PublishJob, RecoverJob, ReopenJob, ReplyJob, SendReply, StartJob,
+  StopJob, TellJob, TemplateJob,
 }
 import client/project_repo
 import client/project_retention
@@ -513,6 +514,12 @@ pub type Board {
     /// oldest first, shown on the first page. Each carries the key
     /// `settle_reply` takes.
     held: List(JsonValue),
+    /// What the router keeps in mind, oldest first, shown on the first page with
+    /// the owner's words each rests on.
+    notes: List(JsonValue),
+    /// The settings the router proposed, which wait for `settle_proposal`, shown
+    /// on the first page.
+    proposals: List(JsonValue),
     /// The messages the router was offered and decided nothing about, shown on
     /// the first page for a person to queue again.
     unrouted: List(JsonValue),
@@ -575,6 +582,11 @@ pub opaque type Message {
     reply: Subject(Result(model.TicketId, tools.Refusal)),
   )
   SayToOwner(saying: tools.Saying, reply: Subject(Result(Nil, tools.Refusal)))
+  TakeNote(act: tools.NoteAct, reply: Subject(Result(String, tools.Refusal)))
+  ProposeSetting(
+    wanted: tools.SettingChange,
+    reply: Subject(Result(Nil, tools.Refusal)),
+  )
   WorkerReported(
     session: String,
     report: tools.WorkerReport,
@@ -613,6 +625,13 @@ pub opaque type Message {
   SettleReply(
     key: String,
     ruling: ReplyRuling,
+    by: String,
+    reply: Subject(Result(Nil, String)),
+  )
+  ForgetNote(id: String, by: String, reply: Subject(Result(Nil, String)))
+  SettleProposal(
+    id: String,
+    ruling: ProposalRuling,
     by: String,
     reply: Subject(Result(Nil, String)),
   )
@@ -774,6 +793,8 @@ type Host {
     held: project_overrides.Overrides,
     /// Who last changed each key the project holds, and when.
     changed: Dict(String, #(String, Int)),
+    /// The router's notes and its proposals, rebuilt from their records.
+    notebook: project_notebook.Notebook,
     /// How many changes the project's settings have had.
     revision: Int,
     /// The digest of the commands the running template build was started
@@ -1420,6 +1441,7 @@ fn rebuilt(
       ),
       held: project_overrides.none,
       changed: dict.new(),
+      notebook: project_notebook.empty,
       revision: 0,
       building: None,
       jev_done: set.new(),
@@ -1746,6 +1768,26 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
     SettleReply(key:, ruling:, by:, reply:) -> {
       process.send(reply, settle_reply_now(host, key, ruling, by))
       actor.continue(perform_due(host))
+    }
+    TakeNote(act, reply) -> {
+      let #(next, answer) = note_now(host, act)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    ProposeSetting(wanted, reply) -> {
+      let #(next, answer) = propose_now(host, wanted)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    ForgetNote(id, by, reply) -> {
+      let #(next, answer) = forget_now(host, id, by)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    SettleProposal(id, ruling, by, reply) -> {
+      let #(next, answer) = settle_proposal_now(host, id, ruling, by)
+      process.send(reply, answer)
+      actor.continue(perform_due(next))
     }
     HumanTurn(session, entry, actor_name, text) ->
       actor.continue(
@@ -2215,6 +2257,11 @@ fn keep_record(host: Host, written: Record) -> Host {
           ),
         ),
       )
+    project_records.NoteKept(..)
+    | project_records.NoteDropped(..)
+    | project_records.SettingProposed(..)
+    | project_records.ProposalSettled(..) ->
+      Host(..host, notebook: project_notebook.with(host.notebook, written))
     project_records.SettingChanged(key:, values:, by:, at_ms:) ->
       hold_setting(host, key, values, #(by, at_ms))
   }
@@ -2743,6 +2790,238 @@ fn known_agent(
 
 const no_such_agent =
   "the project has no agent of that name; `project_read` of `project` lists them"
+
+// --- notes and proposed settings ----------------------------------------------
+
+/// Keeps or drops one of the router's notes. Either rests on a post of the
+/// owner's, by the same rule as a message to a worker, or a stranger's message
+/// could write into every later turn or take the owner's words out of it.
+fn note_now(
+  host: Host,
+  act: tools.NoteAct,
+) -> #(Host, Result(String, tools.Refusal)) {
+  // Keeping and dropping rest on the same proof.
+  let post = case act {
+    tools.KeepNote(post:, ..) | tools.DropNote(post:, ..) -> post
+  }
+
+  let outcome = {
+    use _stored <- result.try(
+      direct.cited(host.engine, post)
+      |> result.map_error(fn(refusal) {
+        tools.NotPermitted(refusal_text(refusal))
+      }),
+    )
+
+    // The line number never comes twice, so it makes the note's id.
+    use #(id, written) <- result.try(case act {
+      tools.KeepNote(text:, ..) -> kept_note(host, post, text)
+      tools.DropNote(note:, ..) ->
+        known_note(host, note)
+        |> result.map_error(tools.NotFound)
+        |> result.map(fn(_) {
+          #(note, project_records.NoteDropped(id: note, by: "router"))
+        })
+    })
+
+    record(host, written)
+    |> result.map(fn(next) { #(next, id) })
+    |> result.map_error(tools.Unavailable)
+  }
+
+  // A refused act leaves the host as it was.
+  case outcome {
+    Ok(#(next, id)) -> #(next, Ok(id))
+    Error(refusal) -> #(host, Error(refusal))
+  }
+}
+
+/// The record of a new note, with the owner's words beside the router's.
+fn kept_note(
+  host: Host,
+  post: model.TriggerId,
+  text: String,
+) -> Result(#(String, Record), tools.Refusal) {
+  use Nil <- result.map(
+    project_notebook.keepable(host.notebook)
+    |> result.map_error(tools.NotPermitted),
+  )
+
+  // A post whose text the ledger no longer holds leaves the words empty.
+  let said =
+    dict.get(host.texts, post.value)
+    |> result.map(fn(found) { found.body })
+    |> result.unwrap("")
+    |> string.slice(0, project_notebook.max_said)
+  let id = "m-" <> int.to_string(host.last_seq + 1)
+  let at_ms = host.ports.now_ms()
+  #(id, project_records.NoteKept(id:, text:, post: post.value, said:, at_ms:))
+}
+
+fn known_note(host: Host, id: String) -> Result(Nil, String) {
+  case list.any(host.notebook.notes, fn(note) { note.id == id }) {
+    True -> Ok(Nil)
+    False -> Error("the project has no such note")
+  }
+}
+
+/// Drops a note for the owner, who needs no post to say so.
+fn forget_now(
+  host: Host,
+  id: String,
+  by: String,
+) -> #(Host, Result(Nil, String)) {
+  let outcome = {
+    use Nil <- result.try(known_note(host, id))
+    record(host, project_records.NoteDropped(id:, by:))
+  }
+
+  // The host moves on only with the record written.
+  case outcome {
+    Ok(next) -> #(next, Ok(Nil))
+    Error(words) -> #(host, Error(words))
+  }
+}
+
+/// Puts a setting the router proposes in front of the owner. Nothing in force
+/// changes here.
+fn propose_now(
+  host: Host,
+  wanted: tools.SettingChange,
+) -> #(Host, Result(Nil, tools.Refusal)) {
+  let outcome = {
+    use #(key, values) <- result.try(
+      project_notebook.proposable(
+        host.notebook,
+        wanted.setting,
+        wanted.value,
+        fn(override) { !moves(host, project_overrides.Hold(override)) },
+      )
+      |> result.map_error(tools.NotPermitted),
+    )
+    record(
+      host,
+      project_records.SettingProposed(
+        id: "s-" <> int.to_string(host.last_seq + 1),
+        key: project_overrides.key_word(key),
+        values:,
+        reason: wanted.reason,
+        at_ms: host.ports.now_ms(),
+      ),
+    )
+    |> result.map_error(tools.Unavailable)
+  }
+
+  // A refusal says what the router can do instead.
+  case outcome {
+    Ok(next) -> #(next, Ok(Nil))
+    Error(refusal) -> #(host, Error(refusal))
+  }
+}
+
+/// Applies the owner's ruling. An approved value goes through the path of the
+/// owner's own change, with its checks, its record and its effects, and only
+/// then is the proposal settled. A crash between the two leaves a proposal for a
+/// value that is in force, which `waiting_proposals` no longer shows.
+fn settle_proposal_now(
+  host: Host,
+  id: String,
+  ruling: ProposalRuling,
+  by: String,
+) -> #(Host, Result(Nil, String)) {
+  let outcome = {
+    use found <- result.try(
+      list.find(waiting_proposals(host), fn(each) { each.id == id })
+      |> result.replace_error("there is no such proposal waiting"),
+    )
+
+    // Only an approval touches the settings.
+    use changed <- result.try(case ruling {
+      project_records.Decline -> Ok(host)
+      project_records.Approve -> approved(host, found, by)
+    })
+
+    record(
+      changed,
+      project_records.ProposalSettled(
+        id:,
+        ruling:,
+        by:,
+        at_ms: host.ports.now_ms(),
+      ),
+    )
+  }
+
+  // A refused ruling leaves the proposal waiting.
+  case outcome {
+    Ok(next) -> #(next, Ok(Nil))
+    Error(words) -> #(host, Error(words))
+  }
+}
+
+/// The project with a proposed value in force.
+fn approved(
+  host: Host,
+  proposal: project_notebook.Proposal,
+  by: String,
+) -> Result(Host, String) {
+  use override <- result.try(project_overrides.parse(
+    proposal.key,
+    proposal.values,
+  ))
+  let change = project_overrides.Hold(override)
+  let #(next, outcome) =
+    change_settings_now(host, host.revision, [change], None, by)
+
+  // The revision is the present one, so only a refusal in words is left.
+  case outcome {
+    Ok(_) -> Ok(next)
+    Error(RefusedSettings(words)) -> Error(words)
+    Error(StaleSettings) -> Error("the settings changed at the same moment")
+  }
+}
+
+/// The proposals that would still change something. The owner may have set the
+/// value themselves since.
+fn waiting_proposals(host: Host) -> List(project_notebook.Proposal) {
+  list.filter(host.notebook.open, fn(each) {
+    case project_overrides.parse(each.key, each.values) {
+      Ok(override) -> moves(host, project_overrides.Hold(override))
+      Error(_) -> False
+    }
+  })
+}
+
+/// The value a setting has now, in one text, or empty when it has none.
+fn value_now(host: Host, key: project_overrides.Key) -> String {
+  list.find(settings_view(host).entries, fn(entry) { entry.key == key })
+  |> result.map(fn(entry) { string.join(entry.values, ", ") })
+  |> result.unwrap("")
+}
+
+/// A note as the board and the router's own reading carry it.
+fn note_json(note: project_notebook.Note) -> JsonValue {
+  json.Object([
+    #("id", json.String(note.id)),
+    #("text", json.String(note.text)),
+    #("post", json.String(note.post)),
+    #("owner_said", json.String(note.said)),
+    #("at_ms", json.Int(note.at_ms)),
+  ])
+}
+
+/// A proposal as the board carries it, with the present value beside the new
+/// one, since the owner approves the difference.
+fn proposal_json(host: Host, proposal: project_notebook.Proposal) -> JsonValue {
+  json.Object([
+    #("id", json.String(proposal.id)),
+    #("setting", json.String(project_overrides.key_word(proposal.key))),
+    #("value", json.String(string.join(proposal.values, ", "))),
+    #("now", json.String(value_now(host, proposal.key))),
+    #("reason", json.String(proposal.reason)),
+    #("at_ms", json.Int(proposal.at_ms)),
+  ])
+}
 
 // --- replies, reports, hand-backs --------------------------------------------
 
@@ -5910,6 +6189,14 @@ fn board_page(host: Host, page: Int) -> Board {
       0 -> list.map(held_replies(host), held_json)
       _ -> []
     },
+    notes: case page {
+      0 -> list.map(host.notebook.notes, note_json)
+      _ -> []
+    },
+    proposals: case page {
+      0 -> list.map(waiting_proposals(host), proposal_json(host, _))
+      _ -> []
+    },
     unrouted: case page {
       0 -> list.map(state.unrouted(host.engine), unrouted_json(host, _))
       _ -> []
@@ -6226,7 +6513,8 @@ fn live_now(host: Host) -> List(String) {
   })
 }
 
-/// How many things wait on a person: tickets, and the router's open question.
+/// How many things wait on a person: tickets, the router's open question and the
+/// settings it proposed.
 fn needing_now(host: Host) -> Int {
   // At most one question is open, because a new one takes the last one's place.
   let asked = case news.open_question(host.engine) {
@@ -6237,6 +6525,7 @@ fn needing_now(host: Host) -> Int {
   state.tickets_oldest_first(host.engine)
   |> list.count(fn(ticket) { stage.needs_person(state.stage_of(ticket)) })
   |> int.add(asked)
+  |> int.add(list.length(waiting_proposals(host)))
 }
 
 /// How many tickets hold a worker slot, whether or not a session is bound yet.
@@ -6801,6 +7090,15 @@ fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
         }),
       ),
     ),
+    #("notes", json.Array(list.map(host.notebook.notes, note_json))),
+    #(
+      "settings",
+      json.Object(
+        list.map(project_notebook.proposable_keys, fn(key) {
+          #(project_overrides.key_word(key), json.String(value_now(host, key)))
+        }),
+      ),
+    ),
   ])
 }
 
@@ -7038,6 +7336,70 @@ pub fn requeue(
 ) -> Result(Nil, String) {
   ask(handle, RequeueTrigger(trigger, by, _))
   |> result.flatten
+}
+
+/// Keeps or drops one of the router's notes, and answers the note's id.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.take_note(handle, tools.KeepNote(post, "Releases go out on Fridays."))
+/// ```
+pub fn take_note(
+  handle: Handle,
+  act: tools.NoteAct,
+) -> Result(String, tools.Refusal) {
+  ask(handle, TakeNote(act, _))
+  |> result.map_error(tools.Unavailable)
+  |> result.flatten
+}
+
+/// Puts a setting the router proposes in front of the owner.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.propose_setting(handle, tools.SettingChange("check", "make test", "CI runs it"))
+/// ```
+pub fn propose_setting(
+  handle: Handle,
+  wanted: tools.SettingChange,
+) -> Result(Nil, tools.Refusal) {
+  ask(handle, ProposeSetting(wanted, _))
+  |> result.map_error(tools.Unavailable)
+  |> result.flatten
+}
+
+/// Drops one of the router's notes for the owner.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.forget_note(handle, "m-12", "owner")
+/// ```
+pub fn forget_note(
+  handle: Handle,
+  id: String,
+  by: String,
+) -> Result(Nil, String) {
+  ask(handle, ForgetNote(id, by, _)) |> result.flatten
+}
+
+/// The owner's ruling on a setting the router proposed. Nothing a model holds
+/// calls it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.settle_proposal(handle, "s-12", project_records.Approve, "owner")
+/// ```
+pub fn settle_proposal(
+  handle: Handle,
+  id: String,
+  ruling: ProposalRuling,
+  by: String,
+) -> Result(Nil, String) {
+  ask(handle, SettleProposal(id, ruling, by, _)) |> result.flatten
 }
 
 /// The owner's ruling on a reply the router wrote to somebody outside the
@@ -8847,7 +9209,13 @@ fn compacted(
     project_retention.Document(
       layout: project_retention.layout_of(kept),
       state: snapshot.encode(kept),
-      records: project_retention.select_records(lines, kept),
+      records: list.append(
+        project_retention.select_records(lines, kept),
+        list.map(
+          project_notebook.records(marked.notebook),
+          project_records.encode_record,
+        ),
+      ),
       arrivals: dict.to_list(
         dict.filter(marked.arrivals, fn(trigger, _) {
           dict.has_key(kept.triggers, model.TriggerId(trigger))
@@ -8981,6 +9349,7 @@ fn from_document(
       engine: current,
       held: project_overrides.none,
       changed: dict.new(),
+      notebook: project_notebook.empty,
       revision: 0,
       texts: dict.new(),
       questions: dict.new(),

@@ -195,9 +195,18 @@ fn unless_repeated(
   }
 }
 
-/// The post a note rests on: one the owner made to the project, which the gate
-/// admitted and the router has been shown.
-fn cited(current: State, post: TriggerId) -> Result(TriggerRecord, Refusal) {
+/// The post something of the router's rests on: one the owner made to the
+/// project, which the gate admitted and the router has been shown.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> Error(NotTheOwnersPost(id)) for a comment, whoever wrote it
+/// ```
+pub fn cited(
+  current: State,
+  post: TriggerId,
+) -> Result(TriggerRecord, Refusal) {
   use stored <- result.try(state.record(current, post))
 
   // A turn typed into a worker is the owner's and is no post. A post still in

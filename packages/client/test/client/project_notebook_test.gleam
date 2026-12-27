@@ -1,0 +1,133 @@
+//// The router's notes and proposed settings as a value (protocol-change/147).
+
+import client/project_notebook.{type Notebook, empty}
+import client/project_overrides
+import client/project_records
+import gleam/int
+import gleam/list
+import gleam/result
+import gleam/string
+
+fn note(number: Int) -> project_records.Record {
+  let id = "m-" <> int.to_string(number)
+  project_records.NoteKept(id, "Text " <> id, "p-1", "what they said", number)
+}
+
+fn proposal(number: Int, key: String, value: String) -> project_records.Record {
+  let id = "s-" <> int.to_string(number)
+  project_records.SettingProposed(id, key, [value], "why", number)
+}
+
+fn declined(number: Int) -> project_records.Record {
+  let id = "s-" <> int.to_string(number)
+  project_records.ProposalSettled(id, project_records.Decline, "owner", number)
+}
+
+fn folded(book: Notebook, records: List(project_records.Record)) -> Notebook {
+  list.fold(records, book, project_notebook.with)
+}
+
+fn numbers(from: Int, to: Int) -> List(Int) {
+  case from > to {
+    True -> []
+    False -> [from, ..numbers(from + 1, to)]
+  }
+}
+
+fn propose(book: Notebook, key: String, value: String) {
+  project_notebook.proposable(book, key, value, fn(_) { False })
+}
+
+// What decides who is listened to, what leaves the machine and what a worker may
+// not touch is never proposed.
+pub fn only_settings_about_the_work_are_proposed_test() {
+  assert propose(empty, "max_workers", "6")
+    == Ok(#(project_overrides.MaxWorkersKey, ["6"]))
+  assert result.is_ok(propose(empty, "check", "make test"))
+  assert result.is_error(propose(empty, "max_workers", "0"))
+  assert list.all(
+    [
+      "publish", "protected_paths", "github", "github_allow", "presets",
+      "github_replies", "other",
+    ],
+    fn(key) { result.is_error(propose(empty, key, "on")) },
+  )
+  assert project_notebook.proposable(empty, "check", "make test", fn(_) { True })
+    == Error("the project already has that value")
+}
+
+pub fn a_new_value_takes_the_place_of_the_one_that_waits_test() {
+  let book =
+    folded(empty, [proposal(1, "check", "a"), proposal(2, "setup", "b")])
+  assert propose(book, "check", "a")
+    == Error("that is already waiting for the owner")
+  let again = folded(book, [proposal(3, "check", "c")])
+  assert list.map(again.open, fn(each) { each.id }) == ["s-2", "s-3"]
+}
+
+// A declined value is not proposed again, and an approved one may be.
+pub fn a_declined_value_is_remembered_test() {
+  let made = folded(empty, [proposal(1, "check", "a")])
+  let refused = folded(made, [declined(1)])
+  assert refused.open == []
+  let assert Error(words) = propose(refused, "check", "a")
+    as "the owner said no"
+  assert string.contains(words, "declined")
+  assert result.is_ok(propose(refused, "check", "b"))
+
+  let approved =
+    folded(made, [
+      project_records.ProposalSettled(
+        "s-1",
+        project_records.Approve,
+        "owner",
+        2,
+      ),
+    ])
+  assert approved == empty
+
+  let many =
+    list.flat_map(numbers(1, 25), fn(each) {
+      [proposal(each, "check", int.to_string(each)), declined(each)]
+    })
+  let assert [oldest, ..] as kept = folded(empty, many).declined
+    as "the newest are remembered"
+  assert list.length(kept) == project_notebook.max_declined
+  assert oldest.id == "s-6"
+}
+
+pub fn notes_have_a_limit_and_a_dropped_one_makes_room_test() {
+  let full =
+    folded(empty, list.map(numbers(1, project_notebook.max_notes), note))
+  assert result.is_error(project_notebook.keepable(full))
+  let dropped = folded(full, [project_records.NoteDropped("m-2", "router")])
+  assert project_notebook.keepable(dropped) == Ok(Nil)
+  assert !list.any(dropped.notes, fn(each) { each.id == "m-2" })
+}
+
+// The records a compaction keeps, written and read as ledger lines, give the same
+// notebook, and a record of another kind gives nothing.
+pub fn the_kept_records_fold_to_the_same_notebook_test() {
+  let book =
+    folded(empty, [
+      note(1),
+      note(2),
+      proposal(3, "check", "a"),
+      declined(3),
+      proposal(4, "check", "b"),
+      proposal(5, "max_workers", "6"),
+      project_records.NoteDropped("m-1", "owner"),
+    ])
+  let read =
+    list.filter_map(project_notebook.records(book), fn(each) {
+      case project_records.decode_line(project_records.encode_record(each)) {
+        Ok(project_records.Host(record)) -> Ok(record)
+        Ok(project_records.Engine(_)) | Error(_) -> Error(Nil)
+      }
+    })
+  assert folded(empty, read) == book
+  assert folded(empty, [project_records.HandedBack("t", "c", "r")]) == empty
+
+  // A setting a later build knows is history to this one.
+  assert folded(empty, [proposal(1, "colour", "red")]) == empty
+}

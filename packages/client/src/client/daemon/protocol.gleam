@@ -364,6 +364,16 @@ pub type Command {
   /// board's `held` gives. Owner-only (protocol-change/142).
   SettleReply(project: String, key: String, ruling: project_records.ReplyRuling)
 
+  /// The owner drops one of the router's notes.
+  DropNote(project: String, note: String)
+
+  /// The owner approves or declines a setting the router proposed.
+  SettleProposal(
+    project: String,
+    proposal: String,
+    ruling: project_records.ProposalRuling,
+  )
+
   /// Asks the named resident sessions what they are doing
   /// (`protocol-change/050`). Owner-only; saved sessions are never opened.
   SessionActivity(
@@ -1065,6 +1075,26 @@ fn decode_fields(
       })
 
       SettleReply(project, key, ruling)
+    }
+    "projects.drop_note" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use note <- result.map(text_field(fields, "note", 64))
+      DropNote(project, note)
+    }
+    "projects.settle_proposal" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use proposal <- result.try(text_field(fields, "proposal", 64))
+      use word <- result.try(text_field(fields, "ruling", 16))
+
+      // Any other word is refused, because a guess would change how work is
+      // checked.
+      use ruling <- result.map(case word {
+        "approve" -> Ok(project_records.Approve)
+        "decline" -> Ok(project_records.Decline)
+        _ -> Error("ruling must be `approve` or `decline`")
+      })
+
+      SettleProposal(project, proposal, ruling)
     }
     "projects.settings" ->
       text_field(fields, "project", 64) |> result.map(ProjectSettings)

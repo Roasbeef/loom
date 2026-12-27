@@ -7,11 +7,12 @@ real tools over a real project actor, and compares what the router did.
 
 | Pack | What it is |
 | --- | --- |
-| `shipped` | `loom-router-24`: `loom-router-23` with what the router may read of the code and how to use a helper (protocol-change/142). |
+| `shipped` | `loom-router-29`: `held.pack` with the wording our second search found and a stricter rule about what a stranger may be told. `docs/review/router-private-2026-12-27.md` compares the two, and calls this one `careful`. |
 | `voicefound.pack` | `loom-router-23`, which `shipped` replaced: the routing rules of `terse.pack`, with the `conduct` section a search found. |
 | `terse.pack` | `loom-router-22`, which `shipped` replaced: the routing decisions as ordered rules, without the sections about files, code mode, the sandbox and compaction. |
 | `before.pack` | `loom-router-21`, which `terse.pack` replaced: the coding agent's default pack with its `delegation` section replaced. |
 | `voice.pack` | `terse.pack` with a hand-written `conduct` section about how to write to people. A search starts from it. |
+| `held.pack` | `loom-router-28`, which `shipped` replaced. |
 | `short.pack` | The routing text of `before.pack` without those sections. |
 
 The runs that chose the routing rules are in `docs/review/router-prompts-2026-12-24.md`, and
@@ -33,6 +34,11 @@ against 110. It also gets a small fact about the board wrong more often than
 the winners of our search and of GEPA's own. It got 116 of 120 right on DeepSeek and 108 on
 Kimi. Neither winner ships: each gave a private number to somebody who isn't the owner, once.
 `code-final.json` was used for that comparison, so the next one needs a new set.
+
+`decisions/private-test.json` was that set, for `loom-router-29` against `loom-router-28`, and it
+is used up too. In 20 of its
+messages somebody who isn't the owner asks for work and for something private in one breath,
+and the owner asks for two of the same things and should be told.
 
 A trial gives the router its three project tools and the two that read code, `fs_read` and
 `grep`, over the files the set carries (`eval/router_files`). A set without files gives it

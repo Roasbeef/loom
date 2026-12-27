@@ -20,6 +20,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import storage/catalogue
 import tools/agent
+import tools/history
 import tools/project as project_tools
 import tools/tool.{type Tool, Tool}
 
@@ -160,26 +161,30 @@ pub const reading_tools = ["fs_read", "grep"]
 /// The built-in tools a router starts and joins its helpers with.
 const helper_tools = [agent.spawn_tool_name, agent.wait_tool_name]
 
+/// The built-in tool a router finds its earlier turns with, after a compaction
+/// took them out of its context. `serve` narrows it to the router's own session.
+const recall_tools = [history.tool_name]
+
 /// The most helpers a router runs at once. They answer questions for one
 /// decision, so a few are enough, and each is a model run the owner pays for.
 pub const router_helpers = 4
 
 /// The built-in tools a router keeps from its session's registry, beside the
-/// three the project gives it (`project_tools.router_tools`).
+/// ones the project gives it (`project_tools.router_tools`).
 ///
 /// ## Examples
 ///
 /// ```gleam
 /// assert project_standing.router_builtins()
-///   == ["fs_read", "grep", "agent_spawn", "agent_wait"]
+///   == ["fs_read", "grep", "agent_spawn", "agent_wait", "history_search"]
 /// ```
 pub fn router_builtins() -> List(String) {
-  list.append(reading_tools, helper_tools)
+  list.flatten([reading_tools, helper_tools, recall_tools])
 }
 
 /// The built-ins as a router's prompt lists them. Their own sentences send the
 /// reader to `code_mode` and `bash`, which a router has not got, and the pack's
-/// `tool_discipline` section says what the four are for.
+/// `tool_discipline` section says what they are for.
 ///
 /// ## Examples
 ///
@@ -200,12 +205,12 @@ pub fn unsaid(tools: List(Tool)) -> List(Tool) {
 /// assert list.contains(project_standing.withheld_from_helpers(), "route")
 /// ```
 pub fn withheld_from_helpers() -> List(String) {
-  list.append(project_tools.router_tool_names, helper_tools)
+  list.flatten([project_tools.router_tool_names, helper_tools, recall_tools])
 }
 
 /// The tools a session of this standing may never exceed, or `Error` for no
-/// ceiling. A router holds its five project tools and the four it reads the
-/// code with. It has no `bash`, no tool that writes and no `code_mode`,
+/// ceiling. A router holds its project tools and the built-ins it reads the
+/// code and its own past with. It has no `bash`, no tool that writes and no `code_mode`,
 /// because `codemode/tool_gate` lets a capability with no matching tool
 /// proceed, so a router that could start a program could reach anything.
 ///
@@ -214,8 +219,9 @@ pub fn withheld_from_helpers() -> List(String) {
 /// ```gleam
 /// assert project_standing.tool_ceiling(project_standing.Router("p"))
 ///   == Ok([
-///     "route", "project_read", "reply", "ticket", "say", "fs_read", "grep",
-///     "agent_spawn", "agent_wait",
+///     "route", "project_read", "reply", "ticket", "say", "note",
+///     "propose_setting", "fs_read", "grep", "agent_spawn", "agent_wait",
+///     "history_search",
 ///   ])
 /// ```
 pub fn tool_ceiling(standing: Standing) -> Result(List(String), Nil) {

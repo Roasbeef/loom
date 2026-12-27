@@ -219,6 +219,10 @@ fn survives(entry: #(String, Record), newest: Newest) -> Bool {
     | project_records.TreeKept(..)
     | project_records.Landed(..)
     | project_records.SettingChanged(..)
+    | project_records.NoteKept(..)
+    | project_records.NoteDropped(..)
+    | project_records.SettingProposed(..)
+    | project_records.ProposalSettled(..)
     | project_records.JevFallback(..)
     | project_records.Retention(..) -> True
   }
@@ -244,6 +248,13 @@ fn stays(record: Record, kept: State) -> Bool {
     project_records.TemplateBuilt(..) -> True
     project_records.TemplateFailed(..) -> True
     project_records.SettingChanged(..) -> True
+
+    // What the notebook still holds is written anew by the host
+    // (`project_notebook.records`), so a dropped note does not come along.
+    project_records.NoteKept(..)
+    | project_records.NoteDropped(..)
+    | project_records.SettingProposed(..)
+    | project_records.ProposalSettled(..) -> False
     project_records.JevFallback(trigger:, ..) -> text_stays(trigger, kept)
     project_records.Retention(..) -> False
   }
@@ -287,6 +298,10 @@ fn is_reply(record: Record) -> Bool {
     | project_records.TemplateBuilt(..)
     | project_records.TemplateFailed(..)
     | project_records.SettingChanged(..)
+    | project_records.NoteKept(..)
+    | project_records.NoteDropped(..)
+    | project_records.SettingProposed(..)
+    | project_records.ProposalSettled(..)
     | project_records.JevFallback(..)
     | project_records.Retention(..) -> False
   }
@@ -308,6 +323,10 @@ fn is_note(record: Record) -> Bool {
     | project_records.TemplateBuilt(..)
     | project_records.TemplateFailed(..)
     | project_records.SettingChanged(..)
+    | project_records.NoteKept(..)
+    | project_records.NoteDropped(..)
+    | project_records.SettingProposed(..)
+    | project_records.ProposalSettled(..)
     | project_records.JevFallback(..)
     | project_records.Retention(..) -> False
   }

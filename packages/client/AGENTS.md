@@ -11889,8 +11889,9 @@ ordinary top-level worker session per ticket assignment
   memory domain stays its own clone's: `domain.Scope` has only `WorkspacePrivate`
   and `SessionOnly`, and the id derives from the canonical workspace path.
 - `client/projectseam` fills `tools/project`'s closures over the actor. `serve.Settings`
-  gains `project`; a router's registry is `route`, `project_read`, `reply`, `ticket` and `say` with the
-  built-in `fs_read`, `grep`, `agent_spawn` and `agent_wait`
+  gains `project`; a router's registry is `route`, `project_read`, `reply`, `ticket`, `say`,
+  `note` and `propose_setting` with the
+  built-in `fs_read`, `grep`, `agent_spawn`, `agent_wait` and `history_search`
   (`project_standing.router_builtins`, protocol-change/142) and nothing else (no `bash`,
   no `code_mode`, no extension), a worker's loses the peer and
   `agent_*` tools, and `gateway.Options.tool_ceiling` makes `set_config` refuse a
@@ -11938,6 +11939,14 @@ ordinary top-level worker session per ticket assignment
   `say_now` writes the `told` record with `RouterSaid`, and an open question is counted
   by `needing_now`. A test that offers the router something after a ticket came to rest
   must end the wake's turn first (`router_run_ended`). Tests: `project_news_host_test`.
+- The router's notes and proposed settings are `project_notebook.Notebook`, folded from the
+  records `note`, `note_dropped`, `proposed` and `proposal_settled` (protocol-change/147).
+  **A note needs a post of the owner's, to keep and to drop** (`direct.cited`), and **a
+  proposal changes nothing until `settle_proposal`**, which takes the path of the owner's own
+  change. `proposable_keys` holds the three settings that may be proposed. `compacted` drops
+  the four records from the lines it keeps and writes `project_notebook.records` instead. A
+  router's `history_search` is narrowed to its own session by `serve.project_history`. Tests:
+  `project_notebook_test`, `project_news_host_test`.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with
   the router's pack and resolved model (`serve.routed_identity`) and the one tool

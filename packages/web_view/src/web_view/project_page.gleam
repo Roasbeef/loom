@@ -45,6 +45,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import session_view/project_board as board
 import session_view/project_held
+import session_view/project_notebook
 import session_view/project_settings_view.{type Settings, FromProject}
 import web_view/projects
 
@@ -422,7 +423,9 @@ fn rule_of(request: projects.Governance) -> Option(String) {
     | projects.ReadLabels(rule:)
     | projects.Verdict(rule:) -> Some(rule)
     projects.Label(trigger: _, judgement: _)
-    | projects.SettleReply(key: _, ruling: _) -> None
+    | projects.SettleReply(key: _, ruling: _)
+    | projects.SettleProposal(id: _, ruling: _)
+    | projects.DropNote(id: _) -> None
   }
 }
 
@@ -483,6 +486,13 @@ pub fn governed(
           )
         projects.SettleReply(key: _, ruling:) ->
           Page(..settled, notice: Some(Told(project_held.ruled_words(ruling))))
+        projects.SettleProposal(id: _, ruling:) ->
+          Page(
+            ..settled,
+            notice: Some(Told(project_notebook.ruled_words(ruling))),
+          )
+        projects.DropNote(id: _) ->
+          Page(..settled, notice: Some(Told("The note is dropped.")))
         projects.Verdict(rule:) ->
           Page(
             ..settled,

@@ -4310,6 +4310,7 @@ fn assemble_in(
       Ok(
         option.map(domain_service.history(shared), fn(shared) {
           history.seam_for_with_logger(shared, identity, logger:)
+          |> project_history(settings.project, identity)
         }),
       )
     Some(_), None ->
@@ -7354,9 +7355,31 @@ fn render_prompt(
   )
 }
 
+/// The history a project's session may search. A router's words reach strangers,
+/// so it searches its own conversation and not the owner's other sessions, which
+/// share the workspace's index.
+fn project_history(
+  seam: history_tool.History,
+  project: Option(project_standing.Seat),
+  session: ids.SessionId,
+) -> history_tool.History {
+  let standing =
+    option.map(project, fn(seat) { seat.standing })
+    |> option.unwrap(project_standing.Ordinary)
+
+  // A worker talks to nobody outside its ticket, and a member is the owner's own
+  // conversation.
+  case standing {
+    project_standing.Router(..) -> history_tool.of_one_session(seam, session)
+    project_standing.Ordinary
+    | project_standing.Member(..)
+    | project_standing.Worker(..) -> seam
+  }
+}
+
 /// Shapes the registry's contributions for a project session. An ordinary
-/// session is left as it was. A router keeps the four built-ins it reads the
-/// code with (`project_standing.router_builtins`) and gains its three project
+/// session is left as it was. A router keeps the built-ins of
+/// `project_standing.router_builtins` and gains its project
 /// tools. Everything else goes, which removes `bash`, `code_mode` and every
 /// extension at the source: a tool that was never registered cannot be
 /// activated, called, or reached by a capability. A worker keeps the rest and loses the peer tools and the

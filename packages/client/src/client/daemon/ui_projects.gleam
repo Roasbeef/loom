@@ -45,6 +45,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import project/model as project_model
 import session_view/project_held
+import session_view/project_notebook
 import storage/catalogue
 import web_view/creations
 import web_view/projects
@@ -169,6 +170,8 @@ pub fn board_body(project: String, shown: project_host.Board) -> JsonValue {
     #("tickets", json.Array(shown.tickets)),
     #("replies", json.Array(shown.replies)),
     #("held", json.Array(shown.held)),
+    #("notes", json.Array(shown.notes)),
+    #("proposals", json.Array(shown.proposals)),
     #("unrouted", json.Array(shown.unrouted)),
     #("would_have_done", json.Array(shown.would_have_done)),
     #("sources", json.Array(shown.sources)),
@@ -605,6 +608,20 @@ fn governed(
             "owner",
           )
           |> told(json.Object([#("key", json.String(key))]))
+        projects.SettleProposal(id:, ruling:) ->
+          project_host.settle_proposal(
+            handle,
+            id,
+            case ruling {
+              project_notebook.Approve -> project_records.Approve
+              project_notebook.Decline -> project_records.Decline
+            },
+            "owner",
+          )
+          |> told(json.Object([#("proposal", json.String(id))]))
+        projects.DropNote(id:) ->
+          project_host.forget_note(handle, id, "owner")
+          |> told(json.Object([#("note", json.String(id))]))
         projects.Verdict(rule:) ->
           case
             project_verdict.lane_of(Some("live"), None, control.jev, fn() {

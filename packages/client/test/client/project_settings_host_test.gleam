@@ -700,17 +700,34 @@ pub fn two_projects_keep_their_own_commands_and_templates_test() {
 
 // --- authority ---------------------------------------------------------------------------
 
-pub fn no_router_or_worker_tool_reaches_a_projects_settings_test() {
-  // The router has five project tools and a worker two. None of them is a settings
-  // tool, and the router's `project_read` has no resource for them, so
-  // nothing a model, a worker or a GitHub comment says can change a setting.
+pub fn no_router_or_worker_tool_changes_a_projects_settings_test() {
+  // The router has seven project tools and a worker two. The one that names a
+  // setting proposes a value, and nothing a model, a worker or a GitHub comment
+  // says puts one in force.
   assert tools.router_tool_names
-    == ["route", "project_read", "reply", "ticket", "say"]
+    == [
+      "route", "project_read", "reply", "ticket", "say", "note",
+      "propose_setting",
+    ]
   assert tools.worker_tool_names == ["project_report", "project_handback"]
-  assert list.all(
-    list.append(tools.router_tool_names, tools.worker_tool_names),
-    fn(name) { !string.contains(name, "setting") },
-  )
+  assert list.filter(
+      list.append(tools.router_tool_names, tools.worker_tool_names),
+      string.contains(_, "setting"),
+    )
+    == ["propose_setting"]
+
+  let path = directory("proposed-only")
+  let seen = process.new_subject()
+  let handle =
+    start(config(path, seen, hold(Open), file_policy("c", "s"), Some(url)))
+  let before = view(handle)
+  assert project_host.propose_setting(
+      handle,
+      tools.SettingChange("check", "make other", "It is faster."),
+    )
+    == Ok(Nil)
+  assert view(handle) == before
+  stop(handle)
   assert result.is_error(tools.parse_resource("settings"))
   assert result.is_error(tools.parse_resource("project/settings"))
 }

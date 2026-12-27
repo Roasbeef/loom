@@ -237,6 +237,32 @@ fn field(value: JsonValue, key: String) -> Result(JsonValue, Nil) {
   }
 }
 
+// A session whose words reach strangers sees its own history and no other's,
+// whatever scope it asks for.
+pub fn a_seam_narrowed_to_one_session_keeps_to_it_test() {
+  let assert Ok(own) =
+    ids.parse_session_id("019a3c1e-5b7d-7c3e-9a10-2f4b6c8d0e1f")
+    as "the id reads"
+  let assert Ok(other) =
+    ids.parse_session_id("019a3c1e-5b7d-7c3e-9a10-2f4b6c8d0e20")
+    as "the id reads"
+  let assert Ok(entry) =
+    ids.parse_entry_id("019a3c1e-5b7d-7c3e-9a10-2f4b6c8d0e30")
+    as "the id reads"
+  let asked = process.new_subject()
+  let narrowed =
+    history.History(..answering([], asked), read: fn(_, _, _) { Ok([]) })
+    |> history.of_one_session(own)
+
+  assert narrowed.search(history.query("release", 5, history.Repository))
+    == Ok([])
+  assert process.receive(asked, 1000)
+    == Ok(Asked("release", 5, history.ThisSession))
+  assert narrowed.read(own, entry, 0) == Ok([])
+  let assert Error(history.IndexRefused(_)) = narrowed.read(other, entry, 0)
+    as "another session's entry is closed"
+}
+
 // --- the clamp -------------------------------------------------------------
 
 // The one the index cannot defend itself against: the limit reaches SQL

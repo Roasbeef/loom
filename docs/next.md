@@ -19,14 +19,15 @@ protocol-change/144: `project_read` serves a ticket's conversation and diff and 
 names in a directory. Step four is protocol-change/145: the `ticket` tool opens
 several tickets from one post, writes to a worker, renames and closes. Step five is protocol-change/146: the
 router is woken when a ticket comes to rest, and `say` writes the owner an update
-or a question. The next step is memory.
+or a question. Step six is protocol-change/147: `note` keeps what the owner said,
+`history_search` covers the router's own conversation, and `propose_setting` puts
+a check, a setup or a worker count in front of the owner to approve.
 None of the router's tools may name GitHub, so that another source can be added.
 
 Two things are open from step one. The web view and the terminal's project page do
-not show the waiting replies, only the shell commands do. And two searches for a
-better router prompt found one that writes better on DeepSeek and once gave away a
-private number, so it needs that fixed and a comparison on new messages
-(`docs/review/router-search-2026-12-27.md`).
+not show the waiting replies, only the shell commands do. And no run has measured
+how the router uses `note`, `propose_setting`, `say` or a helper: `loom-router-29` was
+compared on routing and replies alone (`docs/review/router-private-2026-12-27.md`).
 
 ## Projects in the terminal (2026-12-25)
 

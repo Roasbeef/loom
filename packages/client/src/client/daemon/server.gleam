@@ -3605,6 +3605,8 @@ fn control(
             | protocol.PublishTicket(..)
             | protocol.LandTicket(..)
             | protocol.SettleReply(..)
+            | protocol.DropNote(..)
+            | protocol.SettleProposal(..)
             | protocol.SessionActivity(..)
             | protocol.SessionAttention(..)
             | protocol.SavedAttention(..)
@@ -4148,6 +4150,8 @@ fn control_use(command: protocol.Command) {
     | protocol.PublishTicket(..)
     | protocol.LandTicket(..)
     | protocol.SettleReply(..)
+    | protocol.DropNote(..)
+    | protocol.SettleProposal(..)
     | protocol.CloseFind(..)
     | protocol.DismissStuck(..)
     | protocol.AnswerAsk(..)
@@ -4596,6 +4600,14 @@ fn dispatch(
       project_command_in_words(config, principal, fn(control) {
         project_settle_reply(control, project, key, ruling)
       })
+    protocol.DropNote(project, note) ->
+      project_command_in_words(config, principal, fn(control) {
+        project_drop_note(control, project, note)
+      })
+    protocol.SettleProposal(project, proposal, ruling) ->
+      project_command_in_words(config, principal, fn(control) {
+        project_settle_proposal(control, project, proposal, ruling)
+      })
     protocol.ProjectSettings(project) ->
       project_command_in_words(config, principal, fn(control) {
         project_settings_read(control, project)
@@ -4967,6 +4979,47 @@ fn project_settle_reply(
     |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
   )
   #("projects.settle_reply", json.Object([#("key", json.String(key))]))
+}
+
+/// The `projects.drop_note` step: the owner drops something the router keeps in
+/// mind.
+fn project_drop_note(
+  control: project_start.Control,
+  project: String,
+  note: String,
+) -> Result(#(String, JsonValue), Refused) {
+  use handle <- result.try(
+    project_book.get(control.book, project)
+    |> result.map_error(fn(_) { control_refusal("not_found") }),
+  )
+  use Nil <- result.map(
+    project_host.forget_note(handle, note, "owner")
+    |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
+  )
+  #("projects.drop_note", json.Object([#("note", json.String(note))]))
+}
+
+/// The `projects.settle_proposal` step: the owner approves or declines a setting
+/// the router proposed. A proposal that no longer waits is `bad_request` in the
+/// actor's words, so approving twice changes the setting once.
+fn project_settle_proposal(
+  control: project_start.Control,
+  project: String,
+  proposal: String,
+  ruling: project_records.ProposalRuling,
+) -> Result(#(String, JsonValue), Refused) {
+  use handle <- result.try(
+    project_book.get(control.book, project)
+    |> result.map_error(fn(_) { control_refusal("not_found") }),
+  )
+  use Nil <- result.map(
+    project_host.settle_proposal(handle, proposal, ruling, "owner")
+    |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
+  )
+  #(
+    "projects.settle_proposal",
+    json.Object([#("proposal", json.String(proposal))]),
+  )
 }
 
 /// The `projects.requeue` step.
@@ -6414,7 +6467,9 @@ fn dispatch_class(
     | protocol.RunProjectVerdict(..)
     | protocol.PublishTicket(..)
     | protocol.LandTicket(..)
-    | protocol.SettleReply(..) -> Error("unavailable")
+    | protocol.SettleReply(..)
+    | protocol.DropNote(..)
+    | protocol.SettleProposal(..) -> Error("unavailable")
 
     // The attention reads that refuse in words are served by `dispatch` too.
     protocol.ReadAttention(..)

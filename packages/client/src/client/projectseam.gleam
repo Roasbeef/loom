@@ -62,6 +62,16 @@ pub fn seam(
       use handle <- running(find)
       project_host.say(handle, saying)
     },
+    note: fn(_ctx, act) {
+      use Nil <- as_router(router_session, session)
+      use handle <- running(find)
+      project_host.take_note(handle, act)
+    },
+    setting: fn(_ctx, wanted) {
+      use Nil <- as_router(router_session, session)
+      use handle <- running(find)
+      project_host.propose_setting(handle, wanted)
+    },
     report: fn(_ctx, report) {
       use handle <- running(find)
       project_host.report(handle, session, report)

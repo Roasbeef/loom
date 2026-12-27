@@ -429,7 +429,7 @@ was asked.
   `surfaces`.
 - `tools/history.{History, Hit, Query, Syntax, Scope, Refusal, tool,
   tool_name, query, clamp_limit, min_limit, max_limit, max_around,
-  default_limit, utc_date, fence}` — the recall
+  default_limit, utc_date, fence, of_one_session}` — the recall
   seam and the `history_search` tool over it. `History.search` takes a
   `Query` (trimmed text, `Words` or `Raw` syntax, optional kind, optional
   `before` entry id, an already-clamped limit and a `Scope`
@@ -1237,7 +1237,7 @@ compiler gate intact.
 
 ## `tools/project`
 
-The router's `route`, `project_read`, `reply`, `ticket` and `say`, and a worker's `project_report` and
+The router's `route`, `project_read`, `reply`, `ticket`, `say`, `note` and `propose_setting`, and a worker's `project_report` and
 `project_handback`. The module owns schemas and wording and takes a `Projects` seam of
 closures like `tools/schedule`; `client/projectseam` fills it. `route` decodes one to
 twenty items into `project/model` values (a capped `TicketTitle`, `TriggerId`s, no free
@@ -1249,7 +1249,8 @@ be routed. `parse_resource` is a closed grammar (`project`, `candidates`, `board
 holds `..` is refused there.
 `ticket` decodes to a `TicketAct` and is the only tool through which the router's own words
 (at most `max_brief_chars`) reach a worker. `say` decodes to a `Saying` for the owner (at most `max_say_chars`), and only
-its `Question` has options (`max_say_options`, `max_option_chars`).
+its `Question` has options (`max_say_options`, `max_option_chars`). `note` decodes to a `NoteAct`, which always names
+a post, and `propose_setting` to a `SettingChange`. Which settings may be proposed is the host's to say.
 `router_tool_names` is the project's half of the router's tool ceiling, and
 `client/project_standing` adds the built-ins that read the code. This package depends on the pure
 `project` package for its types.
