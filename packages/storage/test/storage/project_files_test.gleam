@@ -42,6 +42,16 @@ fn draft(name: String, n: Int, size: Int) -> files.Draft {
   files.Draft(name:, digest: digest(n), size:, author: files.Owner)
 }
 
+/// Saves with contents that are always in place.
+fn save(
+  store: files.Files,
+  draft: files.Draft,
+  at_ms: Int,
+  limits: files.Limits,
+) -> Result(files.Saved, files.Error) {
+  files.save(store, draft, at_ms, limits, fn() { Ok(Nil) })
+}
+
 fn names(store: files.Files) -> List(String) {
   let assert Ok(page) = files.listing(store, "", 100) as "the list reads"
   list.map(page.entries, fn(entry) { entry.version.name })
@@ -55,15 +65,10 @@ fn revision(store: files.Files) -> Int {
 pub fn a_replaced_file_keeps_what_it_was_test() {
   let #(_, store) = open_in("files_replace")
   let assert Ok(files.Added(first)) =
-    files.save(store, draft("plan.md", 1, 10), 100, roomy)
+    save(store, draft("plan.md", 1, 10), 100, roomy)
   let by = files.Worker(session: "s-1", ticket: "t-1")
   let assert Ok(files.Replaced(second, previous)) =
-    files.save(
-      store,
-      files.Draft(..draft("plan.md", 2, 20), author: by),
-      200,
-      roomy,
-    )
+    save(store, files.Draft(..draft("plan.md", 2, 20), author: by), 200, roomy)
   assert previous.id == first
   assert previous.standing == files.Ended(200)
 
@@ -77,18 +82,15 @@ pub fn a_replaced_file_keeps_what_it_was_test() {
 
 pub fn the_same_contents_write_nothing_test() {
   let #(_, store) = open_in("files_same")
-  let assert Ok(files.Added(id)) =
-    files.save(store, draft("a", 1, 10), 100, roomy)
+  let assert Ok(files.Added(id)) = save(store, draft("a", 1, 10), 100, roomy)
   let before = revision(store)
-  assert files.save(store, draft("a", 1, 10), 200, roomy)
-    == Ok(files.Unchanged(id))
+  assert save(store, draft("a", 1, 10), 200, roomy) == Ok(files.Unchanged(id))
   assert revision(store) == before
 }
 
 pub fn a_removed_file_can_be_restored_test() {
   let #(_, store) = open_in("files_restore")
-  let assert Ok(files.Added(id)) =
-    files.save(store, draft("a", 1, 10), 100, roomy)
+  let assert Ok(files.Added(id)) = save(store, draft("a", 1, 10), 100, roomy)
   assert files.set_pin(store, "a", files.Pinned) == Ok(Nil)
   assert files.pinned(store, 10) == Ok(["a"])
   assert files.remove(store, "a", 200) == Ok(Nil)
@@ -107,9 +109,9 @@ pub fn a_removed_file_can_be_restored_test() {
 pub fn a_pin_outlives_a_replacement_and_needs_a_file_test() {
   let #(_, store) = open_in("files_pin")
   assert files.set_pin(store, "a", files.Pinned) == Error(files.Missing)
-  let assert Ok(_) = files.save(store, draft("a", 1, 10), 100, roomy)
+  let assert Ok(_) = save(store, draft("a", 1, 10), 100, roomy)
   assert files.set_pin(store, "a", files.Pinned) == Ok(Nil)
-  let assert Ok(_) = files.save(store, draft("a", 2, 10), 200, roomy)
+  let assert Ok(_) = save(store, draft("a", 2, 10), 200, roomy)
   assert files.pinned(store, 10) == Ok(["a"])
   assert files.set_pin(store, "a", files.Unpinned) == Ok(Nil)
   assert files.pinned(store, 10) == Ok([])
@@ -119,12 +121,10 @@ pub fn a_full_project_refuses_and_writes_nothing_test() {
   let #(_, store) = open_in("files_full")
   let limits =
     files.Limits(file_bytes: 60, project_bytes: 100, files: 2, versions: 4)
-  let assert Error(files.Full(_)) =
-    files.save(store, draft("big", 9, 61), 1, limits)
-  let assert Ok(_) = files.save(store, draft("a", 1, 60), 1, limits)
+  let assert Error(files.Full(_)) = save(store, draft("big", 9, 61), 1, limits)
+  let assert Ok(_) = save(store, draft("a", 1, 60), 1, limits)
   let before = revision(store)
-  let assert Error(files.Full(_)) =
-    files.save(store, draft("a", 2, 41), 2, limits)
+  let assert Error(files.Full(_)) = save(store, draft("a", 2, 41), 2, limits)
 
   // The refused replacement left the name standing for what it did.
   assert revision(store) == before
@@ -133,24 +133,34 @@ pub fn a_full_project_refuses_and_writes_nothing_test() {
 
   // The same contents under a second name take no more room, and a third name is
   // one too many.
-  let assert Ok(_) = files.save(store, draft("b", 1, 60), 3, limits)
-  let assert Error(files.Full(_)) =
-    files.save(store, draft("c", 1, 60), 4, limits)
+  let assert Ok(_) = save(store, draft("b", 1, 60), 3, limits)
+  let assert Error(files.Full(_)) = save(store, draft("c", 1, 60), 4, limits)
   assert files.usage(store)
     == Ok(files.Usage(stored: 60, current: 60, files: 2, versions: 2))
 
   // Old versions count, so a project of small files is bounded too.
-  let assert Ok(_) = files.save(store, draft("a", 3, 1), 5, limits)
-  let assert Ok(_) = files.save(store, draft("a", 4, 1), 6, limits)
+  let assert Ok(_) = save(store, draft("a", 3, 1), 5, limits)
+  let assert Ok(_) = save(store, draft("a", 4, 1), 6, limits)
+  let assert Error(files.Full(_)) = save(store, draft("a", 5, 1), 7, limits)
+}
+
+pub fn contents_that_were_not_placed_are_not_named_test() {
+  let #(_, store) = open_in("files_unplaced")
+  assert files.save(store, draft("a", 1, 10), 1, roomy, fn() { Error("full") })
+    == Error(files.NotPlaced("full"))
+  assert names(store) == []
+
+  // A save that is refused never asks for its contents to be placed.
+  let untouched = fn() { panic as "a refused save placed its contents" }
   let assert Error(files.Full(_)) =
-    files.save(store, draft("a", 5, 1), 7, limits)
+    files.save(store, draft("a", 1, 1001), 1, roomy, untouched)
 }
 
 pub fn forgetting_drops_only_what_ended_long_ago_test() {
   let #(_, store) = open_in("files_forget")
-  let assert Ok(_) = files.save(store, draft("a", 1, 10), 100, roomy)
-  let assert Ok(_) = files.save(store, draft("a", 2, 10), 200, roomy)
-  let assert Ok(_) = files.save(store, draft("a", 3, 10), 300, roomy)
+  let assert Ok(_) = save(store, draft("a", 1, 10), 100, roomy)
+  let assert Ok(_) = save(store, draft("a", 2, 10), 200, roomy)
+  let assert Ok(_) = save(store, draft("a", 3, 10), 300, roomy)
   assert files.forget(store, 199) == Ok(0)
   assert files.forget(store, 200) == Ok(1)
   let assert Ok(kept) = files.digests(store)
@@ -192,7 +202,7 @@ pub fn another_database_is_refused_unchanged_test() {
 
 pub fn a_damaged_digest_never_becomes_a_path_test() {
   let #(path, store) = open_in("files_damaged")
-  let assert Ok(_) = files.save(store, draft("a", 1, 10), 100, roomy)
+  let assert Ok(_) = save(store, draft("a", 1, 10), 100, roomy)
   let assert Ok(raw) = sqlight.open(path)
   let damage =
     "UPDATE file_version SET digest = '" <> string.repeat("../", 21) <> "x'"
@@ -203,7 +213,7 @@ pub fn a_damaged_digest_never_becomes_a_path_test() {
 pub fn pages_follow_the_last_name_test() {
   let #(_, store) = open_in("files_pages")
   list.each(["c", "a", "b"], fn(name) {
-    let assert Ok(_) = files.save(store, draft(name, 1, 1), 1, roomy)
+    let assert Ok(_) = save(store, draft(name, 1, 1), 1, roomy)
   })
   let assert Ok(first) = files.listing(store, "", 2)
   assert list.map(first.entries, fn(entry) { entry.version.name }) == ["a", "b"]
@@ -272,7 +282,7 @@ pub fn random_changes_match_a_list_of_versions_test() {
       let now = index + 1
       let _ = case change {
         Save(name, contents) ->
-          files.save(store, draft(int.to_string(name), contents, 1), now, roomy)
+          save(store, draft(int.to_string(name), contents, 1), now, roomy)
           |> result.replace(Nil)
         Remove(name) -> files.remove(store, int.to_string(name), now)
         Forget(age) -> files.forget(store, now - age) |> result.replace(Nil)

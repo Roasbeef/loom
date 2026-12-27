@@ -19,26 +19,27 @@
 //// - A name stands for at most one contents, and what it stood for before is kept
 ////   until `forget` is told to drop it. Nothing here drops a version by itself, so
 ////   a full project refuses new contents and never makes room by losing old ones.
-//// - The digests of `digests` are every contents the record still names. Whoever
-////   owns the directory may delete any other contents and none of these.
+//// - `sweep` names every contents the record still needs. Whoever owns the
+////   directory may delete any other contents and none of these.
 //// - `revision` rises with every change, so two equal revisions are equal lists.
 ////
-//// This module has no process and no lock beyond SQLite's. One actor of the
-//// daemon calls its writes, because deleting contents nobody names and naming
-//// them again would otherwise race outside the database.
+//// This module has no process, and its only lock is SQLite's. `save` puts contents
+//// in place and `sweep` clears contents away inside an immediate transaction, which
+//// one connection at a time can hold, so deleting contents nobody names can't race
+//// a save that begins to name them.
 ////
 //// ## Flow
 ////
-//// `open` → `save` / `remove` / `restore` / `pin` → `listing` → `forget` →
-//// `digests`
+//// `open` → `save` / `remove` / `restore` / `set_pin` → `listing` → `forget` →
+//// `sweep`
 ////
 //// 1. `open` opens a project's record, creating it when there is none.
 //// 2. `save` checks the limits against what is kept, ends the name's version and
 ////    begins the next. `restore` saves an old version's contents again.
 //// 3. `remove` ends a name's version and begins none.
 //// 4. `listing`, `history`, `version` and `usage` read.
-//// 5. `forget` drops the versions that ended long enough ago, and `digests` then
-////    says which contents are still named.
+//// 5. `forget` drops the versions that ended long enough ago, and `sweep` clears
+////    the contents they leave unnamed.
 
 import gleam/bool
 import gleam/dynamic/decode
@@ -166,7 +167,7 @@ pub type Draft {
   Draft(
     /// The file's name.
     name: String,
-    /// The SHA-256 of the contents, which are already in place.
+    /// The SHA-256 of the contents.
     digest: String,
     /// How many bytes they are.
     size: Int,
@@ -203,6 +204,9 @@ pub type Error {
   /// No file has this name, or no version this number.
   Missing
 
+  /// The contents could not be put in place, so nothing was written.
+  NotPlaced(reason: String)
+
   /// A stored row broke its grammar.
   MalformedRow(reason: String)
 
@@ -229,7 +233,7 @@ const schema_version = 1
 ///
 /// A file that is something else, or has a newer version than this build knows,
 /// is `Unsupported` and is left unchanged. The parent directory must exist. The
-/// connection syncs on every commit, because a file the owner was told is saved
+/// connection syncs on every commit, because a name the owner was told is saved
 /// must be there after a power cut.
 ///
 /// ## Examples
@@ -317,8 +321,11 @@ fn turns_text(code: Int) -> Bool {
   || code == 0xfeff
 }
 
-/// Makes a name stand for contents that are already in place, and keeps what it
-/// stood for before.
+/// Makes a name stand for contents, and keeps what it stood for before.
+///
+/// `place` puts the contents where they are kept. It runs once every check has
+/// passed and before the record names them, inside the transaction, so a `sweep`
+/// can't delete them in between. When it fails nothing is written.
 ///
 /// Every check reads the state the write lands on, so two saves at once can't
 /// both take the last of the room. Contents the project already keeps, under any
@@ -327,18 +334,19 @@ fn turns_text(code: Int) -> Bool {
 /// ## Examples
 ///
 /// ```gleam
-/// // project_files.save(files, draft, now_ms, limits)
+/// // project_files.save(files, draft, now_ms, limits, fn() { rename() })
 /// ```
 pub fn save(
   files: Files,
   draft: Draft,
   at_ms: Int,
   limits: Limits,
+  place: fn() -> Result(Nil, String),
 ) -> Result(Saved, Error) {
   use Nil <- result.try(valid_draft(draft))
   use Nil <- result.try(valid_time(at_ms))
   transaction(files.connection, fn() {
-    saved_in(files.connection, draft, at_ms, limits)
+    saved_in(files.connection, draft, at_ms, limits, place)
   })
 }
 
@@ -348,6 +356,7 @@ fn saved_in(
   draft: Draft,
   at_ms: Int,
   limits: Limits,
+  place: fn() -> Result(Nil, String),
 ) -> Result(Saved, Error) {
   use standing <- result.try(current(connection, draft.name))
 
@@ -357,12 +366,14 @@ fn saved_in(
     Some(held) if held.digest == draft.digest -> Ok(Unchanged(held.id))
     Some(held) -> {
       use Nil <- result.try(has_room(connection, draft, limits, 0))
+      use Nil <- result.try(place() |> result.map_error(NotPlaced))
       use Nil <- result.try(end_current(connection, draft.name, at_ms))
       use id <- result.map(insert(connection, draft, at_ms))
       Replaced(id:, previous: Version(..held, standing: Ended(at_ms)))
     }
     None -> {
       use Nil <- result.try(has_room(connection, draft, limits, 1))
+      use Nil <- result.try(place() |> result.map_error(NotPlaced))
       use id <- result.map(insert(connection, draft, at_ms))
       Added(id:)
     }
@@ -444,7 +455,9 @@ pub fn restore(
     use old <- result.try(version_in(files.connection, id))
     let draft =
       Draft(name: old.name, digest: old.digest, size: old.size, author:)
-    saved_in(files.connection, draft, at_ms, limits)
+
+    // The old version names the contents, so they are in place already.
+    saved_in(files.connection, draft, at_ms, limits, fn() { Ok(Nil) })
   })
 }
 
@@ -608,6 +621,25 @@ pub fn forget(files: Files, before_ms: Int) -> Result(Int, Error) {
   })
 }
 
+/// Runs `clear` with the digest of every contents a version still names, while no
+/// save can add one. `clear` may delete any other contents. It must not call back
+/// into this record, whose write lock it holds.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_files.sweep(files, fn(named) { delete_all_but(named) })
+/// ```
+pub fn sweep(
+  files: Files,
+  clear: fn(List(String)) -> Nil,
+) -> Result(Nil, Error) {
+  transaction(files.connection, fn() {
+    use named <- result.map(digests(files))
+    clear(named)
+  })
+}
+
 /// The digest of every contents a version still names.
 ///
 /// ## Examples
@@ -720,8 +752,11 @@ fn touch(connection: sqlight.Connection) -> Result(Nil, Error) {
   statement(connection, sql.project_files_touch())
 }
 
+/// The number that rises with every change, which begins at zero.
 fn revision_of(connection: sqlight.Connection) -> Result(Int, Error) {
   use found <- result.try(rows(connection, sql.project_files_revision()))
+
+  // A record with no row for it was never changed.
   case found {
     [row] -> Ok(row.revision)
     [] | [_, _, ..] -> Error(MalformedRow("expected one revision row"))
@@ -779,6 +814,8 @@ fn version_of(
     valid_digest(digest)
     |> result.replace_error(MalformedRow("a stored digest is not a digest")),
   )
+
+  // A version stands until it has an end.
   let standing = case ended_ms {
     None -> Current
     Some(at_ms) -> Ended(at_ms:)
@@ -812,6 +849,8 @@ fn author_from(columns: #(String, String, String)) -> Result(Author, Error) {
 fn valid_draft(draft: Draft) -> Result(Nil, Error) {
   use Nil <- result.try(valid_name(draft.name))
   use Nil <- result.try(valid_digest(draft.digest))
+
+  // A size below zero is a caller's mistake and not a limit.
   case draft.size >= 0 {
     True -> Ok(Nil)
     False -> Error(Invalid("a size is zero or more"))
@@ -828,6 +867,8 @@ fn valid_draft(draft: Draft) -> Result(Nil, Error) {
 pub fn valid_digest(digest: String) -> Result(Nil, Error) {
   let hex =
     list.all(string.to_graphemes(digest), string.contains("0123456789abcdef", _))
+
+  // The digest becomes a file's name, so nothing but the hexadecimal passes.
   case string.byte_size(digest) == 64 && hex {
     True -> Ok(Nil)
     False -> Error(Invalid("a digest is 64 lowercase hex characters"))
