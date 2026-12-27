@@ -289,6 +289,7 @@ fn start(setup: Setup) -> Harness {
             effects.ClearanceRefused(reason: "no clearance in this harness")
           },
           run: fn(run) { wiring.run_tool(config, run) },
+          action_digest: fn(_arguments) { "" },
           replay_still_safe: fn(_name) { False },
           execution_mode: fn(_name) { effects.ExclusiveExecution },
           recover: None,

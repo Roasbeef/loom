@@ -74,6 +74,7 @@ pub fn routed_surface(
       clear_active(declared, query, active_names(lookup, query.configuration))
     },
     run:,
+    action_digest:,
     replay_still_safe: fn(name) { replay_still_safe(declared, name) },
     execution_mode: fn(name) { execution_mode(declared, name) },
     recover: None,

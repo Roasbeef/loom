@@ -52,7 +52,9 @@ placement across machines and the holder process.
   vision rule), `image_bearing`, `active_run_images`.
 - `harness/tool_table` — `surface`, `clear`, `replay_still_safe`,
   `execution_mode`, `replay_policy`, `terminates`, `completed`, `finished`,
-  `run_registry`.
+  `run_registry`, and `action_digest`, the canonical argument digest an
+  approval is bound to. `client/escalate` stores it and the strand driver
+  compares it, so there is one definition.
 - `harness/vision` — the image-bearing classification, the placeholders and
   the two refusals. Every retained projected image participates, including
   images before an answer or stopped run.

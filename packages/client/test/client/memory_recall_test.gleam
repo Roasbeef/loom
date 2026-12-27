@@ -583,6 +583,7 @@ fn refusing_tools() -> effects.ToolSurface {
     run: fn(_run) {
       effects.ToolFailed(reason: "no jailed tools in this harness")
     },
+    action_digest: fn(_arguments) { "" },
     replay_still_safe: fn(_name) { False },
     execution_mode: fn(_name) { effects.ExclusiveExecution },
     recover: None,
