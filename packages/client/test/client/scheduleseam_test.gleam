@@ -35,6 +35,7 @@ import runtime/api
 import runtime/effects
 import runtime/lineage
 import session/session
+import simplifile
 import support/addresses
 import support/internal/ffi_memory
 import tools/directory_access
@@ -62,6 +63,16 @@ fn harness(
     session.open_memory(clock.fixed(at: 0))
     |> result.replace_error("the memory session did not open"),
   )
+  harness_over(opened, policy_position, operator)
+}
+
+// The same rig over a session the caller opened, for the one test whose
+// subject is a difference between the two stores.
+fn harness_over(
+  opened: session.Session,
+  policy_position: schedule.Policy,
+  operator: List(schedule.Schedule),
+) -> Result(Rig, String) {
   use entropy <- result.try(start_entropy())
   let configuration =
     machine_strand.StrandConfiguration(
@@ -737,6 +748,60 @@ pub fn cancelling_leaves_a_similarly_named_schedules_marks_alone_test() {
     as "the neighbour must survive"
   assert survivor.name == "poll-2"
   stop(rig)
+}
+
+// A schedule's name keeps its case, so `poll` and `Poll` are two schedules
+// with two fire counts. This one runs on SQLite rather than in memory because
+// the store is what decided it: a prefix scan there folded ASCII case, so each
+// counted the other's marks and cancelling one erased both, which handed the
+// survivor a fresh `max_fires`.
+pub fn cancelling_leaves_a_schedule_named_in_another_case_alone_test() {
+  let directory = "build/scheduleseam-case"
+  let _absent = simplifile.delete(directory)
+  let assert Ok(Nil) = simplifile.create_directory_all(directory)
+    as "the scratch directory must be creatable"
+  let assert Ok(opened) =
+    session.open_sqlite(
+      path: directory <> "/session.db",
+      owner: "scheduleseam",
+      lease_ttl_ms: 60_000,
+      clock: clock.fixed(at: 0),
+    )
+    as "the SQLite session must open"
+  let assert Ok(rig) = harness_over(opened, schedule.ModelSchedulesWake, [])
+    as "the harness must boot"
+  [#("poll", 0), #("Poll", 60)]
+  |> list.each(fn(pair) {
+    let #(name, occurrence) = pair
+    let assert Ok(_created) =
+      rig.seam.create(ctx("main"), every(name, 60, schedule_tool.SteersOnly))
+      as "both schedules must be created"
+    let assert Ok(Nil) =
+      api.put_reserved_fact(
+        rig.runtime,
+        schedule.fired_key(strand: "main", name:, occurrence:),
+        json.String(name),
+      )
+      as "a fired-mark must be plantable"
+    Nil
+  })
+
+  // Each schedule counts only its own fires.
+  assert marks(rig, "poll") == 1
+  assert marks(rig, "Poll") == 1
+
+  let assert Ok(Nil) = rig.seam.cancel(ctx("main"), "poll", None)
+    as "cancelling must succeed"
+  assert marks(rig, "poll") == 0
+  assert marks(rig, "Poll") == 1
+  let assert Ok([survivor]) = rig.seam.list(ctx("main"))
+    as "the neighbour must survive"
+  assert survivor.name == "Poll"
+  assert survivor.fired == 1
+
+  stop(rig)
+  let assert Ok(Nil) = simplifile.delete(directory)
+    as "the scratch directory must be removable"
 }
 
 // --- reaping a settled strand's schedules ----------------------------------
