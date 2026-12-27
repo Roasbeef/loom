@@ -13,6 +13,12 @@
 //// actor needs to perform it again after a restart. Each job has a kind and a
 //// key derived from the event that caused it (`project_ledger.EffectDraft`),
 //// so writing the same intent twice leaves one row.
+////
+//// ## Flow
+////
+//// `encode_event` and `encode_record` write a line, and `decode_line` reads
+//// either kind back at boot. `drafts` turns an event's effects into outbox rows,
+//// one `draft` each, and `job` reads a row back when it is due.
 
 import gleam/dynamic/decode
 import gleam/int
@@ -45,6 +51,15 @@ pub type ReplyRuling {
 
   /// Drop it. Nothing is posted.
   DiscardReply
+}
+
+/// What the owner decided about a setting the router proposed.
+pub type ProposalRuling {
+  /// The project takes the value.
+  Approve
+
+  /// It does not, and the router is not to propose it again.
+  Decline
 }
 
 /// What the host records beside the engine's events.
@@ -224,6 +239,58 @@ pub type Record {
     /// to the `[project]` table.
     values: Option(List(String)),
     /// Who changed it, the owner's principal.
+    by: String,
+    /// When, in milliseconds since the epoch.
+    at_ms: Int,
+  )
+
+  /// The router kept a note, which rests on a post of the owner's
+  /// (`client/project_notebook`).
+  NoteKept(
+    /// The note's id.
+    id: String,
+    /// The router's words.
+    text: String,
+    /// The post.
+    post: String,
+    /// What the owner wrote there, cut to a bound. It is kept beside the note
+    /// because the post's own text goes with the post after thirty days.
+    said: String,
+    /// When, in milliseconds since the epoch.
+    at_ms: Int,
+  )
+
+  /// A note was dropped.
+  NoteDropped(
+    /// The note.
+    id: String,
+    /// `router`, or the owner's principal.
+    by: String,
+  )
+
+  /// The router proposed a value for one of the project's settings. It changes
+  /// nothing until the owner approves it.
+  SettingProposed(
+    /// The proposal's id.
+    id: String,
+    /// The key, as `project_overrides.key_word` spells it.
+    key: String,
+    /// The words of the proposed value.
+    values: List(String),
+    /// The router's reason.
+    reason: String,
+    /// When, in milliseconds since the epoch.
+    at_ms: Int,
+  )
+
+  /// The owner decided about a proposal. An approved value has a
+  /// `SettingChanged` line of its own before this one.
+  ProposalSettled(
+    /// The proposal.
+    id: String,
+    /// What they decided.
+    ruling: ProposalRuling,
+    /// The owner's principal.
     by: String,
     /// When, in milliseconds since the epoch.
     at_ms: Int,
@@ -475,6 +542,38 @@ fn record_json(record: Record) -> Json {
         #("by", json.string(by)),
         #("at_ms", json.int(at_ms)),
       ])
+    NoteKept(id:, text:, post:, said:, at_ms:) ->
+      json.object([
+        #("host", json.string("note")),
+        #("id", json.string(id)),
+        #("text", json.string(text)),
+        #("post", json.string(post)),
+        #("said", json.string(said)),
+        #("at_ms", json.int(at_ms)),
+      ])
+    NoteDropped(id:, by:) ->
+      json.object([
+        #("host", json.string("note_dropped")),
+        #("id", json.string(id)),
+        #("by", json.string(by)),
+      ])
+    SettingProposed(id:, key:, values:, reason:, at_ms:) ->
+      json.object([
+        #("host", json.string("proposed")),
+        #("id", json.string(id)),
+        #("key", json.string(key)),
+        #("values", json.array(values, json.string)),
+        #("reason", json.string(reason)),
+        #("at_ms", json.int(at_ms)),
+      ])
+    ProposalSettled(id:, ruling:, by:, at_ms:) ->
+      json.object([
+        #("host", json.string("proposal_settled")),
+        #("id", json.string(id)),
+        #("approved", json.bool(ruling == Approve)),
+        #("by", json.string(by)),
+        #("at_ms", json.int(at_ms)),
+      ])
   }
 }
 
@@ -622,7 +721,43 @@ fn host_decoder() -> decode.Decoder(Record) {
       use at_ms <- decode.field("at_ms", decode.int)
       decode.success(SettingChanged(key:, values:, by:, at_ms:))
     }
+    "note" -> {
+      use id <- decode.field("id", decode.string)
+      use text <- decode.field("text", decode.string)
+      use post <- decode.field("post", decode.string)
+      use said <- decode.field("said", decode.string)
+      use at_ms <- decode.field("at_ms", decode.int)
+      decode.success(NoteKept(id:, text:, post:, said:, at_ms:))
+    }
+    "note_dropped" -> {
+      use id <- decode.field("id", decode.string)
+      use by <- decode.field("by", decode.string)
+      decode.success(NoteDropped(id:, by:))
+    }
+    "proposed" -> {
+      use id <- decode.field("id", decode.string)
+      use key <- decode.field("key", decode.string)
+      use values <- decode.field("values", decode.list(decode.string))
+      use reason <- decode.field("reason", decode.string)
+      use at_ms <- decode.field("at_ms", decode.int)
+      decode.success(SettingProposed(id:, key:, values:, reason:, at_ms:))
+    }
+    "proposal_settled" -> {
+      use id <- decode.field("id", decode.string)
+      use ruling <- decode.field("approved", decode.map(decode.bool, ruling_of))
+      use by <- decode.field("by", decode.string)
+      use at_ms <- decode.field("at_ms", decode.int)
+      decode.success(ProposalSettled(id:, ruling:, by:, at_ms:))
+    }
     _ -> decode.failure(HandedBack("", "", ""), "a known host record")
+  }
+}
+
+/// The ruling a stored `approved` stands for.
+fn ruling_of(approved: Bool) -> ProposalRuling {
+  case approved {
+    True -> Approve
+    False -> Decline
   }
 }
 

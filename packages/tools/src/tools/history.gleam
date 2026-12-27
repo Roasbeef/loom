@@ -193,6 +193,30 @@ pub type History {
   )
 }
 
+/// The same history, narrowed to one session: every search runs over that
+/// session's entries alone, and a read of another session's is refused. It is
+/// for a session whose words can reach people who may not see the rest of the
+/// repository's sessions. `history` must be the seam of that session, since a
+/// `ThisSession` search is scoped by the host's identity.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // history.tool(history.of_one_session(seam, session))
+/// ```
+pub fn of_one_session(history: History, session: ids.SessionId) -> History {
+  History(
+    ..history,
+    search: fn(query) { history.search(Query(..query, scope: ThisSession)) },
+    read: fn(wanted, entry, around) {
+      case wanted == session {
+        True -> history.read(wanted, entry, around)
+        False -> Error(IndexRefused("only this session's own history is open"))
+      }
+    },
+  )
+}
+
 /// The nearest limit a query may actually run with. See the module doc
 /// for why a non-positive limit is the dangerous direction here.
 ///

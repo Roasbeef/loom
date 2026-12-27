@@ -202,6 +202,8 @@ fn silent() -> tools.Projects {
     reply: fn(_, _) { Error(unused) },
     ticket: fn(_, _) { Error(unused) },
     say: fn(_, _) { Error(unused) },
+    note: fn(_, _) { Error(unused) },
+    setting: fn(_, _) { Error(unused) },
     report: fn(_, _) { Error(unused) },
     handback: fn(_, _) { Error(unused) },
   )

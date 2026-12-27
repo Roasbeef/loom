@@ -1,5 +1,5 @@
-//// The project actor waking its router when work comes to rest, and the router
-//// writing to the owner.
+//// The project actor waking its router when work comes to rest, the router writing
+//// to the owner, and what it keeps in mind and proposes.
 ////
 //// The actor, the ledger and the engine are real. The sessions are a port that
 //// keeps what each was told, and the clock is the test's, so that the minute
@@ -8,6 +8,8 @@
 import client/daemon/project_host
 import client/internal/ffi_os
 import client/peer_mail
+import client/project_overrides
+import client/project_records
 import client/project_settings
 import core/json
 import gleam/erlang/process.{type Subject}
@@ -248,4 +250,125 @@ pub fn the_router_asks_the_owner_test() {
   })
   let assert Error(tools.NotPermitted(_)) = say(tools.Update, None)
     as "twelve is the most in an hour"
+}
+
+fn board(rig: Rig) -> project_host.Board {
+  let assert Ok(shown) = project_host.board(rig.handle, 0) as "the board reads"
+  shown
+}
+
+fn restarted(rig: Rig) -> Rig {
+  let assert Ok(pid) = process.subject_owner(rig.handle.commands)
+    as "the actor is alive"
+  process.unlink(pid)
+  process.kill(pid)
+  let assert poll.Answered(handle) =
+    poll.until(within: 20_000, every: 25, attempt: fn() {
+      case project_host.start(rig.config) {
+        Ok(handle) -> poll.Done(handle)
+        Error(_) -> poll.Retry
+      }
+    })
+    as "the actor starts again"
+  Rig(..rig, handle:)
+}
+
+/// Every text of some rows, to look for words in.
+fn written(rows: List(json.JsonValue)) -> String {
+  json.to_string(json.Array(rows))
+}
+
+// A note rests on a post the router was shown. The owner's words are kept beside
+// it, it outlives a compaction and a restart, and the owner drops it with none.
+pub fn a_note_rests_on_the_owners_post_test() {
+  let rig = rig("notes")
+  let keep = fn(post) {
+    project_host.take_note(
+      rig.handle,
+      tools.KeepNote(model.TriggerId(post), "Releases go out on Fridays."),
+    )
+  }
+  let assert Error(tools.NotPermitted(_)) = keep("a") as "nobody posted that"
+  let assert Ok(_) = project_host.post(rig.handle, "a", "we ship fridays")
+    as "the owner posts"
+  let assert Ok(id) = keep("a") as "the note is kept"
+
+  let assert Ok(_) = project_host.compact(rig.handle) as "the ledger compacts"
+  let again = restarted(rig)
+  let shown = written(board(again).notes)
+  assert string.contains(shown, "Releases go out on Fridays.")
+  assert string.contains(shown, "we ship fridays")
+  let assert Ok(about) = project_host.read(again.handle, tools.About)
+    as "the router reads its notes"
+  assert string.contains(json.to_string(about), "Releases go out on Fridays.")
+
+  let assert Error(tools.NotFound(_)) =
+    project_host.take_note(
+      again.handle,
+      tools.DropNote("m-0", model.TriggerId("a")),
+    )
+    as "there is no such note"
+  assert project_host.forget_note(again.handle, id, "owner") == Ok(Nil)
+  assert board(again).notes == []
+  let assert Error(_) = project_host.forget_note(again.handle, id, "owner")
+    as "it is gone"
+}
+
+// A proposal changes nothing until the owner approves it, counts as needing them,
+// and is approved once. A declined one is not made again.
+pub fn a_proposed_setting_waits_for_the_owner_test() {
+  let rig = rig("proposes")
+  let propose = fn(handle, setting, value) {
+    project_host.propose_setting(
+      handle,
+      tools.SettingChange(setting, value, "Four are always busy."),
+    )
+  }
+  let workers = fn(handle) {
+    let assert Ok(view) = project_host.settings(handle) as "the settings read"
+    let assert Ok(entry) =
+      list.find(view.entries, fn(each) {
+        project_overrides.key_word(each.key) == "max_workers"
+      })
+      as "the setting is listed"
+    entry.values
+  }
+  let waiting = fn(rig: Rig) {
+    let rows = board(rig).proposals
+    let assert Ok(count) = project_host.needing(rig.handle)
+      as "the actor answers"
+    assert count == list.length(rows)
+    rows
+  }
+
+  let assert Error(tools.NotPermitted(_)) =
+    propose(rig.handle, "publish", "pull_request")
+    as "what leaves the machine is the owner's to think of"
+  assert propose(rig.handle, "max_workers", "6") == Ok(Nil)
+  assert workers(rig.handle) == ["4"]
+
+  let rig = restarted(rig)
+  let assert [json.Object(fields)] = waiting(rig) as "one proposal waits"
+  assert list.key_find(fields, "now") == Ok(json.String("4"))
+  assert list.key_find(fields, "value") == Ok(json.String("6"))
+  let assert Ok(json.String(id)) = list.key_find(fields, "id")
+    as "the proposal has an id"
+  let settle = fn(id, ruling) {
+    project_host.settle_proposal(rig.handle, id, ruling, "owner")
+  }
+  assert settle(id, project_records.Approve) == Ok(Nil)
+  assert workers(rig.handle) == ["6"]
+  assert waiting(rig) == []
+  let assert Error(_) = settle(id, project_records.Approve)
+    as "it was approved once"
+
+  assert propose(rig.handle, "check", "make test") == Ok(Nil)
+  let assert [json.Object(fields)] = waiting(rig) as "another waits"
+  let assert Ok(json.String(id)) = list.key_find(fields, "id")
+    as "the proposal has an id"
+  assert settle(id, project_records.Decline) == Ok(Nil)
+  let assert Error(tools.NotPermitted(_)) =
+    propose(rig.handle, "check", "make test")
+    as "the owner said no"
+  assert waiting(rig) == []
 }
