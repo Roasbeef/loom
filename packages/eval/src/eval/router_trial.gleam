@@ -7,12 +7,13 @@
 //// board to find a ticket, and it answers a question in place of routing it. So
 //// a trial here starts `client/daemon/project_host`, the actor a daemon runs,
 //// on a ledger that already holds the set's tickets and the message, and gives
-//// the session the three tools over it. The cards the model reads and the
+//// the session its three tools over it and the two that read the code. The cards the model reads and the
 //// refusals it meets are the daemon's own.
 ////
 //// ## What is not real
 ////
-//// The actor's ports start no worker, open no worktree and reach no network.
+//// The two tools that read the code read the set's own files (`eval/router_files`), and
+//// there is no helper to send. The actor's ports start no worker, open no worktree and reach no network.
 //// Every ticket that has not ended looks like one whose worker is running. The
 //// message is sent straight to the session and not through the project's
 //// mailbox, under the origin the mailbox would have given it, so the provider
@@ -50,6 +51,7 @@ import core/message
 import core/origin
 import eval/decisions.{type Message, type Set, type Ticket}
 import eval/router_bench.{type Act, type Cost, type Row, Cost, Row}
+import eval/router_files
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Subject}
 import gleam/int
@@ -78,8 +80,9 @@ import tools/tool
 /// limit for a turn (`project_start`).
 pub const turn_ms = 120_000
 
-/// A path the session's broker-free context carries and never opens.
-const unused_root = "/nonexistent/loom-router-bench"
+/// Where a large result would be kept. The session's files take no write, so it is
+/// never made, and the result is cut and not kept.
+const unused_blobs = "/nonexistent/loom-router-bench/blobs"
 
 /// The message's id in every trial.
 const candidate = "m-120"
@@ -139,7 +142,7 @@ pub fn only(catalogue: Catalog, name: String) -> Result(Catalog, String) {
 }
 
 /// Reads the router's ground from settings and renders a prompt over it, with
-/// the router's three tools.
+/// the tools it is offered.
 ///
 /// ## Examples
 ///
@@ -153,14 +156,18 @@ pub fn ground(
   prompt: Prompt,
 ) -> Result(Ground, String) {
   use router <- result.try(scratch.ground_of(settings))
-  let registry = tool.registry(tools.router_tools(silent()))
+  let registry =
+    tool.registry(list.append(
+      tools.router_tools(silent()),
+      router_files.tools_over([]),
+    ))
   let #(guidance, _notes) = system_prompt.render_guidance(prompt.guidance, [])
 
   use rendered <- result.map(system_prompt.render_pack(
     system_prompt.Provided(label: prompt.name),
     prompt.source,
     system_prompt.Host(
-      workspace: "/home/dev/project",
+      workspace: router_files.workspace,
       platform: ffi_os.platform(),
       shell: "/bin/sh",
       tools: tool.names(registry),
@@ -180,7 +187,7 @@ pub fn ground(
       system: rendered.text,
       strand: strand.StrandConfiguration(
         ..router.strand,
-        active_tool_names: tools.router_tool_names,
+        active_tool_names: tool.names(registry),
       ),
     ),
   )
@@ -271,7 +278,7 @@ fn attempt(
   case ready {
     Error(words) -> #(Error(words), no_cost)
     Ok(handle) -> {
-      let found = conversed(ground, handle, keys(set), sent, notes)
+      let found = conversed(ground, handle, set, sent, notes)
       stop(handle)
       found
     }
@@ -479,7 +486,7 @@ fn config(path: String, set: Set) -> project_host.Config {
   let note = set.note
   project_host.Config(
     project: "bench",
-    workspace: "/home/dev/project",
+    workspace: router_files.workspace,
     router_session: "router",
     ledger_path: path,
     max_workers: list.length(set.tickets) + 1,
@@ -632,15 +639,19 @@ fn written(reply: tools.Reply) -> Act {
 fn conversed(
   ground: Ground,
   handle: project_host.Handle,
-  keys: Dict(String, String),
+  set: Set,
   sent: Message,
   notes: Subject(Note),
 ) -> #(Result(Nil, String), Cost) {
-  let registry = tool.registry(tools.router_tools(watched(handle, keys, notes)))
+  let registry =
+    tool.registry(list.append(
+      tools.router_tools(watched(handle, keys(set), notes)),
+      router_files.tools_over(set.repository),
+    ))
 
   // The cost is read before the session closes, and closing is part of the
   // trial: a session that will not stop may still be spending.
-  case opened(ground.router, registry) {
+  case opened(ground.router, registry, set.repository) {
     Error(words) -> #(Error(words), no_cost)
     Ok(runtime) -> {
       let answered = converse(runtime, sent)
@@ -658,6 +669,7 @@ fn conversed(
 fn opened(
   router: scratch.Ground,
   registry: tool.Registry,
+  files: List(decisions.File),
 ) -> Result(api.Runtime, String) {
   let now = clock.from_function(ffi_os.system_time_ms)
   use held <- result.try(
@@ -675,10 +687,16 @@ fn opened(
           registry:,
           clock: now,
           fallback: router.fallback,
-          tools: harness.Embedded(
-            workspace: unused_root,
-            blob_root: unused_root <> "/blobs",
-          ),
+          tools: harness.Hosted(fn(run) {
+            tool.Ctx(
+              ..harness.embedded_context(
+                router_files.workspace,
+                unused_blobs,
+                now,
+              )(run),
+              filesystem: router_files.filesystem(files),
+            )
+          }),
         ),
         system: Some(router.system),
         role: router.role,

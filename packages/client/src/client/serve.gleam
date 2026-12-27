@@ -7379,7 +7379,8 @@ fn project_shaped(
           ),
           contributions.Contribution(
             contributions.BuiltIn,
-            built_in_named(found, project_standing.router_builtins()),
+            built_in_named(found, project_standing.router_builtins())
+              |> project_standing.unsaid,
           ),
         ]
         project_standing.Worker(..) -> {

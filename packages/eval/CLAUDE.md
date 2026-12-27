@@ -99,14 +99,14 @@ message goes (protocol-change/139): `gleam run -m eval/decisions_cli -- [--confi
 `eval/router_cli` compares router prompts on the same sets: `gleam run -m eval/router_cli --
 run|report --model NAME --prompt NAME=shipped|FILE [--guided-prompt ...] [--guidance FILE]...
 --max-dollars N --out DIR` (`router/README.md`). `eval/router_trial` runs one message through a
-fresh session with the router's three project tools (and not the four that read code) over a real `client/daemon/project_host` actor, whose
+fresh session with the router's three project tools, and `fs_read` and `grep` over the files of its set, over a real `client/daemon/project_host` actor, whose
 ledger it writes first and whose ports start nothing. `eval/router_bench` is pure: `Act`, `Row`,
 the grading and the report.
 
 `eval/router_search_cli search` runs a `gepa` search over the pack's `delegation` and `conduct`
 sections on the same trials, and `compare` puts packs side by side (`router/README.md`).
 `eval/router_search` is its pure half: `Task`, `Cell`, `components`, `built`, `score` and the
-rewriter's evidence. `eval/router_voice` is the five statements a reply is judged by, the
+rewriter's evidence. `eval/router_files` serves the files a set carries to `fs_read` and `grep`, from memory. `eval/router_voice` is the five statements a reply is judged by (and a sixth, the fact of a message with `says`), the
 question that asks a model about them and the reading of its answer.
 
 - The names in a set say what each message is. A trial gives tickets and the message numbered
