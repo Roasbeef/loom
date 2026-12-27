@@ -39,7 +39,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import project/model.{
   type Demand, type Heard, type Outcome, type Question, type Report, Abandoned,
-  Asking, Blocked, Closed, Failed, Merged, PersonHeard, Satisfied,
+  Asking, Blocked, Closed, Failed, Merged, PersonHeard, RouterHeard, Satisfied,
   StoppedByPerson, Waiting, Wanting,
 }
 
@@ -211,7 +211,7 @@ type Activity {
 /// report, so it is at work from its first moment.
 fn worker_at_work(facts: Facts) -> Activity {
   case facts.assignment, facts.heard, facts.latest {
-    LatestLive, PersonHeard, _ -> AtWork
+    LatestLive, PersonHeard, _ | LatestLive, RouterHeard, _ -> AtWork
     LatestLive, model.Silent, None -> AtWork
     LatestLive, model.Silent, Some(model.Progress) -> AtWork
     LatestLive, model.Silent, Some(Waiting(_)) -> AtRest
@@ -228,7 +228,7 @@ fn worker_at_work(facts: Facts) -> Activity {
 /// states needing nobody.
 fn distress_stage(facts: Facts) -> Stage {
   case facts.heard {
-    PersonHeard -> check_stage(facts)
+    PersonHeard | RouterHeard -> check_stage(facts)
     model.Silent ->
       case facts.latest {
         Some(Blocked) -> PersonBlocked
@@ -289,7 +289,7 @@ fn quiet_stage(facts: Facts) -> Stage {
 fn live_stage(facts: Facts) -> Stage {
   case facts.latest, facts.heard {
     Some(Waiting(_)), model.Silent -> Idle
-    Some(Waiting(_)), PersonHeard -> Working
+    Some(Waiting(_)), PersonHeard | Some(Waiting(_)), RouterHeard -> Working
     Some(_), _ -> Working
     None, _ -> Working
   }

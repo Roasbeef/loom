@@ -200,6 +200,7 @@ fn silent() -> tools.Projects {
     route: fn(_, _) { Error(unused) },
     read: fn(_, _) { Error(unused) },
     reply: fn(_, _) { Error(unused) },
+    ticket: fn(_, _) { Error(unused) },
     report: fn(_, _) { Error(unused) },
     handback: fn(_, _) { Error(unused) },
   )

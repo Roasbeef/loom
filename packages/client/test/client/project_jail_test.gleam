@@ -406,6 +406,7 @@ fn seat_with(
       route: fn(_, _) { Error(nothing) },
       read: fn(_, _) { Error(nothing) },
       reply: fn(_, _) { Error(nothing) },
+      ticket: fn(_, _) { Error(nothing) },
       report: fn(_, _) { Error(nothing) },
       handback: fn(_, _) { Error(nothing) },
     ),

@@ -52,6 +52,11 @@ pub fn seam(
       use handle <- running(find)
       project_host.queue_reply(handle, queued)
     },
+    ticket: fn(_ctx, act) {
+      use Nil <- as_router(router_session, session)
+      use handle <- running(find)
+      project_host.act_on_ticket(handle, act)
+    },
     report: fn(_ctx, report) {
       use handle <- running(find)
       project_host.report(handle, session, report)

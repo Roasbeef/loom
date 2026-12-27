@@ -143,7 +143,8 @@ a cheap model through a new `Custom("router")` role, falling back to `subagent`
 then `main`. A worker runs on `main`, which reverses the usual cheap-child
 convention.
 
-Its tool set is exactly three tools, and it holds no `code_mode`:
+Its project tools are these three, with `ticket`
+([protocol-change/145](../../protocol-change/145-router-acts-on-tickets.md)) beside them, and it holds no `code_mode`:
 
 - `route` takes 1 to 20 items in one call, each `accept`, `attach`, `stop` or
   `ignore`, each refused on its own.

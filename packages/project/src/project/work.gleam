@@ -110,6 +110,7 @@ pub fn open(
           latest: None,
           failure: None,
           heard: Silent,
+          unheard: 0,
           head: None,
           last_checked: None,
           rejected: None,
@@ -199,6 +200,44 @@ pub fn deliver_to(
           [],
         )
       }
+    }
+  }
+}
+
+/// Hand a ticket a note of the router's. It is delivered as any input is, and
+/// then the ticket is told whose voice it was: a note that settles a post the
+/// owner has just made is the owner speaking, with a person's claim on a slot,
+/// and any other is the router's.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> #(state, [Deliver(ticket, seq, note)]) for a ticket with a session
+/// ```
+pub fn deliver_note(
+  current: State,
+  id: TicketId,
+  note: TriggerId,
+  voice: model.Heard,
+) -> #(State, List(Effect)) {
+  let #(delivered, effects) = deliver_to(current, id, note)
+
+  // An unknown ticket took nothing, so there is nobody to have heard.
+  case state.ticket(delivered, id) {
+    Error(_) -> #(delivered, effects)
+    Ok(ticket) -> {
+      // What a person said and nobody has answered stays a person's.
+      let #(heard, demand) = case voice, ticket.heard, ticket.demand {
+        PersonHeard, _, Wanting(_) -> #(PersonHeard, Wanting(ByPerson))
+        PersonHeard, _, Satisfied -> #(PersonHeard, Satisfied)
+        _, PersonHeard, demand -> #(PersonHeard, demand)
+        _, _, demand -> #(voice, demand)
+      }
+
+      #(
+        state.put_ticket(delivered, state.Ticket(..ticket, heard:, demand:)),
+        effects,
+      )
     }
   }
 }
@@ -694,11 +733,13 @@ pub fn recheck(current: State, id: TicketId) -> Step {
 /// Whether a message on the thread may reach this ticket's worker. An inferred
 /// message never reaches a worker whose mandate is explicit, the same rule
 /// `intake` applies when the message first arrives, so a retry cannot deliver
-/// what a live session was never given.
+/// what a live session was never given. A note of the router's was given to the
+/// worker it is about, whatever the mandate.
 fn may_steer(current: State, ticket: Ticket, trigger: TriggerId) -> Bool {
   case ticket.mandate.strength, state.record(current, trigger) {
     model.Inferred, _ -> True
-    Explicit, Ok(stored) -> admitted_strength(stored) == Explicit
+    Explicit, Ok(stored) ->
+      admitted_strength(stored) == Explicit || model.is_note(stored.trigger)
     Explicit, Error(_) -> False
   }
 }
@@ -768,6 +809,7 @@ pub fn reported(
       latest: Some(report),
       failure: None,
       heard: Silent,
+      unheard: 0,
       rejected: option.map(live.rejected, report_ends_handling),
     )
   let moved = apply_head(heard_from, head)

@@ -101,6 +101,7 @@ import gleam/string
 import host/bootstrap
 import jevelin
 import project/action
+import project/direct
 import project/engine
 import project/event.{type Event, type Refusal}
 import project/gate
@@ -566,6 +567,10 @@ pub opaque type Message {
     reply: Subject(Result(Reading, tools.Refusal)),
   )
   QueueReply(queued: tools.Reply, reply: Subject(Result(Nil, tools.Refusal)))
+  ActOnTicket(
+    act: tools.TicketAct,
+    reply: Subject(Result(model.TicketId, tools.Refusal)),
+  )
   WorkerReported(
     session: String,
     report: tools.WorkerReport,
@@ -967,6 +972,22 @@ pub fn read(
     Known(record) -> Ok(record)
     Fetched(fetch) -> fetch() |> result.map_error(tools.Unavailable)
   }
+}
+
+/// Does one of the router's own acts on a ticket, and answers the ticket.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.act_on_ticket(handle, tools.CloseTicket(ticket))
+/// ```
+pub fn act_on_ticket(
+  handle: Handle,
+  act: tools.TicketAct,
+) -> Result(model.TicketId, tools.Refusal) {
+  ask(handle, ActOnTicket(act, _))
+  |> result.map_error(tools.Unavailable)
+  |> result.flatten
 }
 
 /// Records a reply the router queued.
@@ -1592,6 +1613,11 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       process.send(reply, answer)
 
       // An answer can be the last of a batch, and then the next one is due.
+      actor.continue(perform_due(next))
+    }
+    ActOnTicket(act, reply) -> {
+      let #(next, answer) = act_now(host, act)
+      process.send(reply, answer)
       actor.continue(perform_due(next))
     }
     WorkerReported(session, report, reply) -> {
@@ -2450,10 +2476,7 @@ fn routed_item(host: Host, item: tools.Item) -> Result(Host, String) {
 
   // The refusal names no agent the router did not write.
   case known {
-    Some(False) ->
-      Error(
-        "the project has no agent of that name; `project_read` of `project` lists them",
-      )
+    Some(False) -> Error(no_such_agent)
     Some(True) | None ->
       commit(host, routed_event(item)) |> result.map_error(not_committed_text)
   }
@@ -2494,6 +2517,128 @@ fn routing(item: tools.Item, kind: model.RouteKind) -> model.Routing {
     agent: named_agent(item),
   )
 }
+
+// --- the router's own acts on tickets -----------------------------------------
+
+/// Does one act of the router's (protocol-change/145). The engine decides
+/// whether it may, and the host's part is the text: it is written first, as a
+/// post's is, because a note without its text would start a worker on nothing.
+fn act_now(
+  host: Host,
+  act: tools.TicketAct,
+) -> #(Host, Result(model.TicketId, tools.Refusal)) {
+  let now = host.ports.now_ms()
+
+  // The line number is the ledger's own and never comes twice, so it makes the
+  // note's id, and through it a new ticket's.
+  let id = model.TriggerId("note-" <> int.to_string(host.last_seq + 1))
+  let note = event.Note(id:, at_ms: now)
+
+  // Only a note has text to keep, and only an open names a ticket of its own.
+  let outcome = case act {
+    tools.OpenTicket(post:, title:, brief:, agent:) -> {
+      use Nil <- result.try(known_agent(host, agent))
+      let does = event.RouterOpened(post, note, title, agent)
+      noted(host, id, brief, Some(post), does)
+      |> result.map(fn(next) { #(next, model.ticket_for(id)) })
+    }
+    tools.WriteToWorker(ticket:, text:, post:) ->
+      noted(host, id, text, post, event.RouterWrote(ticket, note, post))
+      |> result.map(fn(next) { #(next, ticket) })
+    tools.RenameTicket(ticket:, title:) ->
+      done(host, event.RouterRenamed(ticket, title))
+      |> result.map(fn(next) { #(next, ticket) })
+    tools.CloseTicket(ticket:) ->
+      done(host, event.RouterClosed(ticket))
+      |> result.map(fn(next) { #(next, ticket) })
+  }
+
+  // An act can settle the last of a batch, which ends the router's turn.
+  case outcome {
+    Ok(#(next, ticket)) -> #(turn_settled(next), Ok(ticket))
+    Error(refusal) -> #(host, Error(refusal))
+  }
+}
+
+/// Writes a note's text and then the event that uses it. The event is tried
+/// first against the state in memory, so a refused act leaves no text behind.
+fn noted(
+  host: Host,
+  id: model.TriggerId,
+  text: String,
+  post: Option(model.TriggerId),
+  does: Event,
+) -> Result(Host, tools.Refusal) {
+  use _judged <- result.try(
+    engine.apply(host.engine, does)
+    |> result.map_error(fn(refusal) {
+      tools.NotPermitted(refusal_text(refusal))
+    }),
+  )
+  let body = with_post(host, text, post)
+  let source = model.router_source.value
+  use texted <- result.try(
+    record(host, project_records.TriggerText(id.value, source, source, body))
+    |> result.map_error(tools.Unavailable),
+  )
+  done(texted, does)
+}
+
+/// Commits one of the router's events, or says why not.
+fn done(host: Host, does: Event) -> Result(Host, tools.Refusal) {
+  commit(host, does)
+  |> result.map_error(fn(failure) {
+    // A refusal is about the act, and a failed write about the ledger.
+    case failure {
+      Refused(refusal) -> tools.NotPermitted(refusal_text(refusal))
+      WriteFailed(_) -> tools.Unavailable(not_committed_text(failure))
+    }
+  })
+}
+
+/// What a worker reads of a note: the router's words, and under them the post
+/// they are about as the owner wrote it. The host copies the post, so the router
+/// cannot misquote the owner, and it comes last, so nothing the router wrote can
+/// be read as part of it.
+fn with_post(
+  host: Host,
+  text: String,
+  post: Option(model.TriggerId),
+) -> String {
+  let quoted =
+    option.to_result(post, Nil)
+    |> result.try(fn(id) { dict.get(host.texts, id.value) })
+
+  // A post whose text the ledger no longer holds is left out.
+  case quoted {
+    Ok(found) ->
+      "From the project's router:\n\n"
+      <> text
+      <> "\n\nThe owner's message this is about, word for word to the end:\n\n"
+      <> found.body
+    Error(Nil) -> "From the project's router:\n\n" <> text
+  }
+}
+
+/// Refuses an agent the catalogue does not have, because the engine records any
+/// name.
+fn known_agent(
+  host: Host,
+  agent: Option(String),
+) -> Result(Nil, tools.Refusal) {
+  let known = fn(name) {
+    list.any(host.config.policy.agents, fn(each) { each.name == name })
+  }
+
+  // The refusal names no agent the router did not write.
+  case option.map(agent, known) {
+    Some(False) -> Error(tools.NotFound(no_such_agent))
+    Some(True) | None -> Ok(Nil)
+  }
+}
+
+const no_such_agent =
+  "the project has no agent of that name; `project_read` of `project` lists them"
 
 // --- replies, reports, hand-backs --------------------------------------------
 
@@ -6495,7 +6640,19 @@ fn refusal_text(refusal: Refusal) -> String {
     event.NotTheOwnersPost(trigger:) ->
       "message "
       <> trigger.value
-      <> " is not a post the owner made to the project, and only those are answered; route it"
+      <> " is not a post the owner made to the project, and only those are answered or opened as several tickets; route it"
+    event.TooManyTickets(post:) ->
+      "message "
+      <> post.value
+      <> " has opened as many tickets as one message may ("
+      <> int.to_string(direct.max_per_post)
+      <> "); put what is left in one of them"
+    event.TooManyNotes(ticket:) ->
+      "you have written to the worker of "
+      <> ticket.value
+      <> " "
+      <> int.to_string(direct.max_unheard)
+      <> " times since it last reported; wait for its report"
     event.InferredOntoExplicit(trigger:, ticket:) ->
       "message "
       <> trigger.value

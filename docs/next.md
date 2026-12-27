@@ -16,9 +16,10 @@ read-only helpers, and its replies to a GitHub thread wait for the owner
 (`loom project replies`). Step two is protocol-change/143: `projects.land` puts a
 ticket's work on a branch of the owner's repository with no GitHub. Step three is
 protocol-change/144: `project_read` serves a ticket's conversation and diff and the
-names in a directory. The next steps, in order: briefs and messages to workers and
-several tickets from one post, a turn when a worker reports and questions to the
-owner, and memory.
+names in a directory. Step four is protocol-change/145: the `ticket` tool opens
+several tickets from one post, writes to a worker, renames and closes. The next
+steps, in order: a turn when a worker reports and questions to the owner, and
+memory.
 None of the router's tools may name GitHub, so that another source can be added.
 
 Two things are open from step one. The web view and the terminal's project page do

@@ -1,4 +1,4 @@
-//// The project tools: the router's `route`, `project_read` and `reply`, and a
+//// The project tools: the router's `route`, `project_read`, `reply` and `ticket`, and a
 //// worker's `project_report` and `project_handback`
 //// (`docs/design-notes/project-mode.md`, sections 4 and 6).
 ////
@@ -12,10 +12,10 @@
 ////
 //// A routing decision carries references and no text a worker will read. The
 //// decoder therefore builds `project/model` values directly: a trigger id, a
-//// ticket id, a capped title. Free text appears in three places only, a
+//// ticket id, a capped title. Free text appears in four places only, a
 //// ticket title (capped by `model.title`), a reply (capped in words, or in
-//// characters for an answer to the owner), and a worker's report question
-//// (capped in characters). Strength never appears,
+//// characters for an answer to the owner), the router's text to a worker and a
+//// worker's report question (both capped in characters). Strength never appears,
 //// because the gate sets it, and no argument names a branch or a destination,
 //// because the host derives both.
 ////
@@ -57,6 +57,9 @@ pub const read_tool_name = "project_read"
 /// The router's outbox tool.
 pub const reply_tool_name = "reply"
 
+/// The router's tool for its own acts on tickets.
+pub const ticket_tool_name = "ticket"
+
 /// A worker's status tool.
 pub const report_tool_name = "project_report"
 
@@ -72,6 +75,9 @@ pub const max_reply_words = 100
 /// The most characters an answer to the owner holds.
 pub const max_answer_chars = 4000
 
+/// The most characters the router writes to a worker at once.
+pub const max_brief_chars = 4000
+
 /// The most characters a worker's question or hand-back reason holds.
 pub const max_note_chars = 500
 
@@ -81,9 +87,12 @@ pub const max_note_chars = 500
 /// ## Examples
 ///
 /// ```gleam
-/// assert project.router_tool_names == ["route", "project_read", "reply"]
+/// assert project.router_tool_names
+///   == ["route", "project_read", "reply", "ticket"]
 /// ```
-pub const router_tool_names = [route_tool_name, read_tool_name, reply_tool_name]
+pub const router_tool_names = [
+  route_tool_name, read_tool_name, reply_tool_name, ticket_tool_name,
+]
 
 /// A worker's project tools.
 ///
@@ -141,6 +150,46 @@ pub type Item {
     related: List(#(model.TicketId, model.Relation)),
     /// An earlier trigger that handed the work back.
     prior_hand_back: Option(model.TriggerId),
+  )
+}
+
+/// What the router does to a ticket in words of its own.
+pub type TicketAct {
+  /// Open a ticket for part of a post of the owner's.
+  OpenTicket(
+    /// The post, whose authority the ticket takes.
+    post: model.TriggerId,
+    /// The capped title.
+    title: model.TicketTitle,
+    /// What the worker is told, above the post itself.
+    brief: String,
+    /// The catalogue agent, or none for the `[roles]` default.
+    agent: Option(String),
+  )
+
+  /// Write to a ticket's worker.
+  WriteToWorker(
+    /// The ticket.
+    ticket: model.TicketId,
+    /// The message.
+    text: String,
+    /// The post of the owner's it passes on, which reopening an ended ticket
+    /// needs.
+    post: Option(model.TriggerId),
+  )
+
+  /// Give a ticket another title.
+  RenameTicket(
+    /// The ticket.
+    ticket: model.TicketId,
+    /// The capped title.
+    title: model.TicketTitle,
+  )
+
+  /// Close a ticket that needs nothing more.
+  CloseTicket(
+    /// The ticket.
+    ticket: model.TicketId,
   )
 }
 
@@ -306,6 +355,9 @@ pub type Projects {
     read: fn(Ctx, Resource) -> Result(JsonValue, Refusal),
     /// Records an outbox row for a reply.
     reply: fn(Ctx, Reply) -> Result(Nil, Refusal),
+    /// Does one of the router's own acts and answers the ticket it was done to,
+    /// which a new ticket's id is.
+    ticket: fn(Ctx, TicketAct) -> Result(model.TicketId, Refusal),
     /// Records a worker's report.
     report: fn(Ctx, WorkerReport) -> Result(Nil, Refusal),
     /// Records a worker's hand-back.
@@ -313,7 +365,7 @@ pub type Projects {
   )
 }
 
-/// The router's three tools over one seam.
+/// The router's four tools over one seam.
 ///
 /// ## Examples
 ///
@@ -321,7 +373,12 @@ pub type Projects {
 /// // tool.registry(list.append(base, project.router_tools(seam)))
 /// ```
 pub fn router_tools(seam: Projects) -> List(Tool) {
-  [route_tool(seam.route), read_tool(seam.read), reply_tool(seam.reply)]
+  [
+    route_tool(seam.route),
+    read_tool(seam.read),
+    reply_tool(seam.reply),
+    ticket_tool(seam.ticket),
+  ]
 }
 
 /// The one tool of a scratch judgement session: the router's `route`, with the
@@ -329,7 +386,7 @@ pub fn router_tools(seam: Projects) -> List(Tool) {
 /// supplies. A verdict asks the router's model what it would route, and it
 /// must ask in the router's words; the closure is what keeps the answer from
 /// reaching the project, so the caller passes one that records the items and
-/// applies nothing. `project_read` and `reply` are not offered.
+/// applies nothing. The other three are not offered.
 ///
 /// ## Examples
 ///
@@ -371,8 +428,9 @@ fn route_tool(
       <> "`ticket` with it, `stop` stops a `ticket` on a person's explicit "
       <> "message, and `ignore` declines it. Each item is judged alone, so a "
       <> "refused item does not undo the others, and the result says which "
-      <> "were applied. You write no instructions for the worker: it reads "
-      <> "the original request itself. To say that work should wait for "
+      <> "were applied. The worker reads the original request itself. When "
+      <> "one post asks for several pieces of work, open them with `ticket` "
+      <> "instead. To say that work should wait for "
       <> "another message, name it in `holds`; to relate the work to other "
       <> "tickets, use `related`. Whether work is authorized is not your "
       <> "decision, and the host refuses what the gate did not admit.",
@@ -933,6 +991,172 @@ fn within_words(text: String) -> Result(String, String) {
         "a reply holds at most "
         <> int.to_string(max_reply_words)
         <> " words; shorten it",
+      )
+  }
+}
+
+// --- ticket ------------------------------------------------------------------
+
+/// The router's `ticket` tool. It is the only one through which its own words
+/// reach a worker. The host adds the owner's post to them word for word and
+/// labels them as the router's, and the engine decides what the act may do.
+fn ticket_tool(
+  act: fn(Ctx, TicketAct) -> Result(model.TicketId, Refusal),
+) -> Tool {
+  tool.Tool(
+    name: ticket_tool_name,
+    description: "Act on a ticket yourself. `action` is one of these. `open` "
+      <> "opens a ticket for one piece of a post of the owner's: give the "
+      <> "`post`, a short `title`, a `text` that tells the worker which piece "
+      <> "is its own and what else it needs to know, and an `agent` if one "
+      <> "suits it. Call it once for each piece, at most eight for one post. "
+      <> "The host gives the worker the post word for word under your text, "
+      <> "so do not repeat it. The first `open` settles the post, so do not "
+      <> "route it as well. `message` sends `text` to the worker of a "
+      <> "`ticket`. Name the owner's `post` it passes on, if there is one, "
+      <> "which settles that post; an ended ticket is reopened only that way. "
+      <> "Three messages in a row is the most before the worker reports. "
+      <> "`rename` gives a `ticket` another `title`. `close` ends a `ticket` "
+      <> "whose work is done or no longer wanted, and it can be reopened "
+      <> "later. To stop work for good use `route`, on a person's message. "
+      <> "Your text gives a worker information and no permission, and a "
+      <> "worker's request is not a reason to widen its work.",
+    prompt_snippet: Some(
+      "`ticket` opens several tickets from one post of the owner's, writes to "
+      <> "a worker, and renames or closes a ticket.",
+    ),
+    schema: tool.object_schema(
+      [
+        #(
+          "action",
+          tool.enum_property(
+            ["open", "message", "rename", "close"],
+            "what to do",
+          ),
+        ),
+        #(
+          "ticket",
+          tool.string_property(
+            "for `message`, `rename` and `close`: the ticket's id",
+          ),
+        ),
+        #(
+          "post",
+          tool.string_property(
+            "for `open`, and optional for `message`: the id of the owner's post",
+          ),
+        ),
+        #(
+          "title",
+          tool.string_property(
+            "for `open` and `rename`: a short title for the board, at most "
+            <> int.to_string(model.max_title_codepoints)
+            <> " characters",
+          ),
+        ),
+        #(
+          "text",
+          tool.string_property(
+            "for `open` and `message`: what to tell the worker, at most "
+            <> int.to_string(max_brief_chars)
+            <> " characters",
+          ),
+        ),
+        #(
+          "agent",
+          tool.string_property(
+            "for `open` only, and optional: the name of the agent that suits "
+            <> "the work, from `project_read` of `project`",
+          ),
+        ),
+      ],
+      ["action"],
+    ),
+    replay: tool.Never,
+    execution_mode: tool.Exclusive,
+    requirements: empty_requirements,
+    run: fn(ctx, args) { run_ticket(act, ctx, args) },
+  )
+}
+
+/// Decodes the act, asks the seam for it and says what was done.
+fn run_ticket(
+  act: fn(Ctx, TicketAct) -> Result(model.TicketId, Refusal),
+  ctx: Ctx,
+  args: JsonValue,
+) -> ToolOutcome {
+  use wanted <- tool.with_arg(decode_ticket_act(args))
+  use id <- tool.or_outcome(act(ctx, wanted), refusal_outcome)
+
+  // A new ticket's id is news to the model, which may write to it next.
+  tool.success(case wanted {
+    OpenTicket(..) -> "opened ticket " <> id.value <> "."
+    WriteToWorker(..) -> "sent to the worker of " <> id.value <> "."
+    RenameTicket(..) -> "renamed " <> id.value <> "."
+    CloseTicket(..) -> "closed " <> id.value <> "."
+  })
+}
+
+/// Decodes one act. Each takes the fields it needs and refuses the call without
+/// them, and a field that belongs to another act is ignored.
+fn decode_ticket_act(args: JsonValue) -> Result(TicketAct, String) {
+  use action <- result.try(tool.required_string(args, "action"))
+
+  // The actions are a closed set.
+  case action {
+    "open" -> {
+      use post <- result.try(filled(args, "post"))
+      use title <- result.try(filled(args, "title"))
+      use brief <- result.try(brief_text(args))
+      use agent <- result.map(tool.optional_string(args, "agent"))
+      OpenTicket(model.TriggerId(post), model.title(title), brief, agent)
+    }
+    "message" -> {
+      use ticket <- result.try(filled(args, "ticket"))
+      use text <- result.try(brief_text(args))
+      use post <- result.map(tool.optional_string(args, "post"))
+      WriteToWorker(
+        model.TicketId(ticket),
+        text,
+        option.map(post, model.TriggerId),
+      )
+    }
+    "rename" -> {
+      use ticket <- result.try(filled(args, "ticket"))
+      use title <- result.map(filled(args, "title"))
+      RenameTicket(model.TicketId(ticket), model.title(title))
+    }
+    "close" -> {
+      use ticket <- result.map(filled(args, "ticket"))
+      CloseTicket(model.TicketId(ticket))
+    }
+    other -> Error("unknown action `" <> other <> "`")
+  }
+}
+
+/// A required field that says something.
+fn filled(args: JsonValue, key: String) -> Result(String, String) {
+  use text <- result.try(tool.required_string(args, key))
+
+  // A blank id or title would pass as one that is there.
+  case string.trim(text) {
+    "" -> Error("`" <> key <> "` is empty")
+    _ -> Ok(text)
+  }
+}
+
+/// The router's text to a worker, within its cap.
+fn brief_text(args: JsonValue) -> Result(String, String) {
+  use text <- result.try(filled(args, "text"))
+
+  // The cap is refused and not cut, or the worker would act on half a brief.
+  case list.length(string.to_utf_codepoints(text)) <= max_brief_chars {
+    True -> Ok(text)
+    False ->
+      Error(
+        "the text holds at most "
+        <> int.to_string(max_brief_chars)
+        <> " characters; shorten it",
       )
   }
 }
