@@ -106,6 +106,7 @@ import session_view/move_candidates
 import session_view/msg as session_msg
 import session_view/project_board
 import session_view/project_held
+import session_view/project_notebook
 import session_view/queue_request
 import session_view/remote_transcript
 import session_view/session_channel
@@ -2092,7 +2093,9 @@ fn project_usage() -> String {
   <> "  the project away. conversation prints what you posted and what the router\n"
   <> "  answered. replies prints what the router wrote to people outside the\n"
   <> "  project, which waits for you: send posts one and discard drops it, by the\n"
-  <> "  key replies prints. settings shows\n"
+  <> "  key replies prints. notes prints what the router keeps in mind, and\n"
+  <> "  forget drops one. proposals prints the settings it proposed, which\n"
+  <> "  change nothing until you approve or decline one. settings shows\n"
   <> "  each of check, setup, publish, max_workers and protected_paths with\n"
   <> "  where its value came from; set and unset change them for this project\n"
   <> "  only, with no restart, over the [project] table of loom.toml. Turning\n"
@@ -3005,6 +3008,14 @@ fn board_text(board: json.JsonValue) -> String {
     Error(Nil) -> ""
   }
 
+  // A proposed setting stands still the same way.
+  let proposed = case
+    project_notebook.summary(project_notebook.proposals(board))
+  {
+    Ok(words) -> "\n" <> words <> ": loom project proposals"
+    Error(Nil) -> ""
+  }
+
   // An empty board says so in words instead of printing nothing.
   let listed = case tickets {
     [] -> "no tickets"
@@ -3021,7 +3032,7 @@ fn board_text(board: json.JsonValue) -> String {
       |> string.join("\n")
   }
 
-  listed <> waiting
+  listed <> waiting <> proposed
 }
 
 /// The line under a ticket that says what its check made of the latest commit,

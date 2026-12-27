@@ -1,6 +1,7 @@
 //// `loom project show`, `edit`, `add-session`, `remove-session`, `archive`,
-//// `conversation`, `replies`, `send` and `discard`: a project as a place to
-//// work, from a shell (protocol-change/138, 139 and 142).
+//// `conversation`, `replies`, `send`, `discard`, `notes`, `forget`,
+//// `proposals`, `approve` and `decline`: a project as a place to work, from a
+//// shell (protocol-change/138, 139, 142 and 147).
 ////
 //// Each verb is a value that `parse` makes and `run` carries out, so the launcher
 //// needs one arm for all of them. An edit reads the project first, because the
@@ -16,9 +17,10 @@
 //// ## Flow
 ////
 //// `parse` → `edits` → `run` → `edit` → `place_lines`, `talk_lines`,
-//// `held_lines`
+//// `held_lines`, `proposal_lines`, `note_lines`
 
 import core/json.{type JsonValue}
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -26,6 +28,7 @@ import gleam/result
 import gleam/string
 import session_view/project_conversation as conversation
 import session_view/project_held
+import session_view/project_notebook as notebook
 import session_view/project_place as place
 import session_view/text_hygiene
 
@@ -77,6 +80,18 @@ pub type Verb {
 
   /// Drop one of those replies.
   Discard(key: String)
+
+  /// Print what the router keeps in mind.
+  Notes
+
+  /// Drop one of its notes.
+  Forget(note: String)
+
+  /// Print the settings the router proposed.
+  Proposals
+
+  /// Rule on one of them.
+  Settle(proposal: String, ruling: notebook.Ruling)
 }
 
 /// Reads one of these verbs from the words after `loom project`, and gives back
@@ -106,6 +121,13 @@ pub fn parse(
     ["replies", ..flags] -> Ok(#(Replies, flags))
     ["send", key, ..flags] -> Ok(#(Send(key), flags))
     ["discard", key, ..flags] -> Ok(#(Discard(key), flags))
+    ["notes", ..flags] -> Ok(#(Notes, flags))
+    ["forget", note, ..flags] -> Ok(#(Forget(note), flags))
+    ["proposals", ..flags] -> Ok(#(Proposals, flags))
+    ["approve", proposal, ..flags] ->
+      Ok(#(Settle(proposal, notebook.Approve), flags))
+    ["decline", proposal, ..flags] ->
+      Ok(#(Settle(proposal, notebook.Decline), flags))
     ["edit", ..rest] ->
       case edits(rest, [], []) {
         #([], _) ->
@@ -228,6 +250,31 @@ pub fn run(
       ))
       "the reply is dropped; nothing was sent"
     }
+    Notes -> {
+      use board <- result.map(request("projects.board", named(project)))
+      string.join(note_lines(notebook.notes(board)), "\n")
+    }
+    Forget(note:) -> {
+      use _ <- result.map(request(
+        "projects.drop_note",
+        list.append(named(project), [#("note", json.String(note))]),
+      ))
+      "the note is dropped"
+    }
+    Proposals -> {
+      use board <- result.map(request("projects.board", named(project)))
+      string.join(proposal_lines(notebook.proposals(board)), "\n")
+    }
+    Settle(proposal:, ruling:) -> {
+      use _ <- result.map(request(
+        "projects.settle_proposal",
+        list.append(named(project), [
+          #("proposal", json.String(proposal)),
+          #("ruling", json.String(notebook.ruling_word(ruling))),
+        ]),
+      ))
+      notebook.ruled_words(ruling)
+    }
   }
 }
 
@@ -253,6 +300,45 @@ fn held_lines(waiting: List(project_held.Held)) -> List(String) {
         ]
       })
   }
+}
+
+/// The proposed settings, each with the value it has and the one proposed. Both
+/// are printed whole, because the owner is about to put one in force.
+fn proposal_lines(waiting: List(notebook.Proposal)) -> List(String) {
+  use <- bool.guard(when: waiting == [], return: ["no setting is proposed"])
+  list.flat_map(waiting, fn(proposal) {
+    let id = text_hygiene.single_line(proposal.id)
+
+    // A setting with no value has nothing to compare with.
+    let before = case proposal.now {
+      "" -> []
+      now -> indented("now: " <> now)
+    }
+
+    list.flatten([
+      [notebook.change_words(proposal) <> ":"],
+      before,
+      indented("proposed: " <> proposal.value),
+      indented("why: " <> proposal.reason),
+      ["  loom project approve|decline " <> id],
+    ])
+  })
+}
+
+/// The router's notes, each with the owner's words it rests on.
+fn note_lines(notes: List(notebook.Note)) -> List(String) {
+  use <- bool.guard(when: notes == [], return: ["the router keeps no notes"])
+  list.flat_map(notes, fn(note) {
+    list.flatten([
+      [text_hygiene.single_line(note.id) <> ":"],
+      indented(note.text),
+      indented("you wrote: " <> note.said),
+    ])
+  })
+}
+
+fn indented(text: String) -> List(String) {
+  string.split(text, "\n") |> list.map(fn(line) { "  " <> line })
 }
 
 /// The fields of `projects.settle_reply`. The key goes as the owner typed it,

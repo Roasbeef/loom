@@ -1625,6 +1625,8 @@ fn decode_reply(event: String, body: json.JsonValue) {
     | "projects.publish"
     | "projects.land"
     | "projects.settle_reply"
+    | "projects.drop_note"
+    | "projects.settle_proposal"
     | "projects.requeue"
     | "projects.set_mode"
     | "projects.label"

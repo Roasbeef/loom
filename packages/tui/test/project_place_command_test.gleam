@@ -6,6 +6,7 @@ import core/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
+import session_view/project_notebook as notebook
 import session_view/project_place as place
 import tui
 import tui/project_place_cli as cli
@@ -77,6 +78,62 @@ pub fn the_waiting_replies_are_printed_and_ruled_on_test() {
     == Error(
       "projects.settle_reply{\"project\":\"p-1\",\"key\":\"k\",\"ruling\":\"discard\"}",
     )
+}
+
+// A proposal is printed whole with the value it would replace, and a note with
+// what the owner wrote.
+pub fn notes_and_proposed_settings_are_read_and_ruled_on_test() {
+  let board =
+    json.Object([
+      #(
+        "proposals",
+        json.Array([
+          json.Object([
+            #("id", json.String("s-4")),
+            #("setting", json.String("check")),
+            #("value", json.String("make test")),
+            #("now", json.String("make lint")),
+            #("reason", json.String("CI runs it.")),
+          ]),
+        ]),
+      ),
+      #(
+        "notes",
+        json.Array([
+          json.Object([
+            #("id", json.String("m-2")),
+            #("text", json.String("Releases go out on Fridays.")),
+            #("owner_said", json.String("we ship fridays")),
+          ]),
+        ]),
+      ),
+    ])
+  let ran = fn(verb) {
+    cli.run(
+      fn(name, fields) {
+        case name {
+          "projects.board" -> Ok(board)
+          _ -> Error(name <> json.to_string(json.Object(fields)))
+        }
+      },
+      fn(_path) { Error("no file is read") },
+      "p-1",
+      verb,
+    )
+  }
+  assert ran(cli.Proposals)
+    == Ok(
+      "Change check:\n  now: make lint\n  proposed: make test\n  why: CI runs it.\n  loom project approve|decline s-4",
+    )
+  assert ran(cli.Notes)
+    == Ok("m-2:\n  Releases go out on Fridays.\n  you wrote: we ship fridays")
+  assert parsed(["approve", "s-4"]) == Ok(cli.Settle("s-4", notebook.Approve))
+  assert ran(cli.Settle("s-4", notebook.Decline))
+    == Error(
+      "projects.settle_proposal{\"project\":\"p-1\",\"proposal\":\"s-4\",\"ruling\":\"decline\"}",
+    )
+  assert ran(cli.Forget("m-2"))
+    == Error("projects.drop_note{\"project\":\"p-1\",\"note\":\"m-2\"}")
 }
 
 // An empty value clears a text, so it is not the same as no flag.

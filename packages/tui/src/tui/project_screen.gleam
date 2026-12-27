@@ -75,6 +75,7 @@ import gleam/string
 import session_view/project_board as board
 import session_view/project_conversation.{type Conversation}
 import session_view/project_held
+import session_view/project_notebook
 import session_view/project_place
 import session_view/text_hygiene
 import tui/project_details
@@ -1706,18 +1707,30 @@ fn list_lines(state: State, width: Int, now_ms: Int) -> List(Row) {
   }
 }
 
-/// That replies wait for the owner, over the tickets, because somebody outside
-/// the project is waiting for each one.
+/// That replies and proposed settings wait for the owner, over the tickets,
+/// because nothing on a ticket says so.
 fn reply_lines(held: board.Board, width: Int) -> List(Row) {
-  case project_held.summary(held.held) {
-    Error(Nil) -> []
-    Ok(words) -> [
-      project_rows.plain(
-        text.truncate(words <> " · w reads them", width, "…"),
-        theme.overlay_signal(),
-      ),
-      project_rows.plain("", theme.overlay_plain()),
-    ]
+  let replies =
+    project_held.summary(held.held)
+    |> result.map(fn(words) { words <> " · w reads them" })
+
+  // The settings are ruled on from a shell, where a long command can be read
+  // whole.
+  let settings =
+    project_notebook.summary(held.proposals)
+    |> result.map(fn(words) { words <> " · loom project proposals" })
+
+  // The blank row stands under the lines and not in place of them.
+  case result.values([replies, settings]) {
+    [] -> []
+    lines ->
+      list.map(lines, fn(line) {
+        project_rows.plain(
+          text.truncate(line, width, "…"),
+          theme.overlay_signal(),
+        )
+      })
+      |> list.append([project_rows.plain("", theme.overlay_plain())])
   }
 }
 
