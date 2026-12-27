@@ -290,6 +290,9 @@ policy before another attempt. Other malformed streams remain terminal.
 and event retry advice reaches durable settlement. Unclassified Responses
 failures reuse the three-attempt ceiling; recognized permanent error labels
 take precedence over transient statuses and message heuristics.
+[Protocol 141](../protocol-change/141-unfamiliar-error-codes.md) names an
+unfamiliar code or type in that failure's message when it is a short
+identifier; it does not affect classification.
 
 [Protocol 081](../protocol-change/081-request-usage-accounting.md) separates
 request accounting from final-response usage. Terminal reports retain every

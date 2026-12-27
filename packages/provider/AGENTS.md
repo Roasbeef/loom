@@ -187,9 +187,13 @@ not split the batch. These are transient wire projections.
   direct errors and failed-response errors, retaining flat compatibility.
   Unclassified `responses_error` uses the existing three-generation ceiling
   and immediate gateway forwarding. Known permanent labels beat conflicting
-  transient labels, statuses and throttle prose. Error messages and arbitrary
-  remote labels never enter Responses diagnostics; only fixed descriptions,
-  allowlisted labels and checked stream context survive.
+  transient labels, statuses and throttle prose. Error messages never enter
+  Responses diagnostics; only fixed descriptions, bounded labels and checked
+  stream context survive. A label outside the vocabulary shows as
+  `unrecognized:<name>` if `error_code.name` accepts it (a lowercase
+  identifier, 64 bytes, four digits) and `retry.is_overflow_message` does not
+  match it, and as `unrecognized` otherwise (protocol 141). It must never
+  change what `retry.classify` answers.
 - Responses unclosed-part corruption uses `RecoverableStreamCorruption` and
   `RetryableWithin` with three total attempts; the gateway forwards it without
   fallback. Other malformed witnesses remain terminal. Structural diagnostics
