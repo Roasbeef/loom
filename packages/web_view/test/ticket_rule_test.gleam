@@ -53,6 +53,8 @@ fn board_of(tickets: List(board.Ticket)) -> projects.Loaded {
         jev: None,
         overlaps: board.Overlaps([], 0, 0),
         held: [],
+        proposals: [],
+        remembered: [],
       ),
     ),
   )

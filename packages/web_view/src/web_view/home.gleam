@@ -6302,7 +6302,9 @@ fn may_send(page: project_page.Page, request: feed.Governance) -> Bool {
     feed.SetMode(..)
     | feed.ReadLabels(..)
     | feed.Label(..)
-    | feed.SettleReply(..) -> True
+    | feed.SettleReply(..)
+    | feed.SettleProposal(..)
+    | feed.DropNote(..) -> True
   }
 }
 

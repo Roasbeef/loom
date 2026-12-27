@@ -20,6 +20,7 @@ import lustre/effect
 import lustre/element.{type Element}
 import session_view/project_board as board
 import session_view/project_held
+import session_view/project_notebook
 import web_view/creations
 import web_view/ending
 import web_view/get_started
@@ -2706,6 +2707,65 @@ pub fn a_waiting_reply_is_shown_whole_and_ruled_on_by_its_key_test() {
   assert drain_governed(asked)
     == [Governing("p1", feed.SettleReply("k1", project_held.Send))]
   assert string.contains(drawn(sent), "The reply is on its way.")
+}
+
+// A proposed setting is on the project's own pane with the value it would replace,
+// and a note is under the settings with the owner's words. All of it is text.
+pub fn a_proposed_setting_and_a_note_are_shown_whole_test() {
+  let asked = process.new_subject()
+  let board =
+    json.Object([
+      #("project", json.String("p1")),
+      #("revision", json.Int(4)),
+      #("total", json.Int(0)),
+      #("tickets", json.Array([])),
+      #(
+        "proposals",
+        json.Array([
+          json.Object([
+            #("id", json.String("s-4")),
+            #("setting", json.String("check")),
+            #("value", json.String("make <img src=x>")),
+            #("now", json.String("make lint")),
+            #("reason", json.String("CI runs it.")),
+          ]),
+        ]),
+      ),
+      #(
+        "notes",
+        json.Array([
+          json.Object([
+            #("id", json.String("m-2")),
+            #("text", json.String("Releases go out on <b>Fridays</b>.")),
+            #("owner_said", json.String("we ship fridays")),
+          ]),
+        ]),
+      ),
+    ])
+  let page =
+    sourcing(
+      board,
+      sourced_settings("pull_request"),
+      asked,
+      feed.Governed(json.Object([])),
+    )
+  let shown = drawn(page)
+  assert string.contains(shown, "PROPOSED SETTINGS")
+  assert string.contains(shown, "make lint")
+  assert string.contains(shown, "make &lt;img src=x&gt;")
+  assert string.contains(shown, "WHAT THE ROUTER REMEMBERS")
+  assert string.contains(
+    shown,
+    "Releases go out on &lt;b&gt;Fridays&lt;/b&gt;.",
+  )
+  assert string.contains(shown, "we ship fridays")
+
+  let approve = feed.SettleProposal("s-4", project_notebook.Approve)
+  let approved = run(page, home.ProjectGoverning(approve))
+  assert drain_governed(asked) == [Governing("p1", approve)]
+  let forget = feed.DropNote("m-2")
+  let _ = run(approved, home.ProjectGoverning(forget))
+  assert drain_governed(asked) == [Governing("p1", forget)]
 }
 
 // The settings say that every reply waits until the owner changes it.

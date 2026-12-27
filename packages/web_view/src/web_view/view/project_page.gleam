@@ -45,6 +45,7 @@ import lustre/element/keyed
 import lustre/event
 import session_view/project_board as board
 import session_view/project_held
+import session_view/project_notebook
 import session_view/project_settings_view as settings
 import session_view/text_hygiene
 import web_view/project_page.{type Form, type Page, type Publishing, type Source}
@@ -222,6 +223,7 @@ fn list_pane(offer: Offer(message)) -> Element(message) {
       ],
       composer(offer),
       replies(offer),
+      proposals(offer),
       overlaps(offer),
       tickets(offer),
     ]),
@@ -569,6 +571,117 @@ fn reply_row(
   ])
 }
 
+/// The settings the router proposed, each with the value it has and the one it
+/// would get. Approving one puts it in force, so both are shown whole.
+fn proposals(offer: Offer(message)) -> List(Element(message)) {
+  let waiting =
+    option.map(offer.loaded.board, fn(held) { held.proposals })
+    |> option.unwrap([])
+
+  // A project with nothing waiting has no heading either.
+  case waiting {
+    [] -> []
+    [_, ..] -> [
+      parts.group(
+        parts.band(
+          "PROPOSED SETTINGS",
+          Some(list.length(waiting)),
+          "The router proposed these. Nothing changes until you approve.",
+          parts.Plain,
+        ),
+        list.map(waiting, proposal_row(offer, _)),
+      ),
+    ]
+  }
+}
+
+/// One proposed setting. Every text of it is the router's, so all of it is text
+/// nodes.
+fn proposal_row(
+  offer: Offer(message),
+  waiting: project_notebook.Proposal,
+) -> Element(message) {
+  let button = fn(ruling, words) {
+    governing_button(offer, projects.SettleProposal(waiting.id, ruling), words)
+  }
+
+  // A setting with no value has nothing to compare with.
+  let before = case waiting.now {
+    "" -> element.none()
+    now -> quoted("Now", now)
+  }
+
+  html.div([attribute.class("project-block")], [
+    html.p([attribute.class("project-line")], [
+      html.text(project_notebook.change_words(waiting)),
+    ]),
+    before,
+    quoted("Proposed", waiting.value),
+    html.p([attribute.class("home-note")], [html.text(waiting.reason)]),
+    html.div([attribute.class("inbox-acts")], [
+      button(project_notebook.Approve, "Approve"),
+      button(project_notebook.Decline, "Decline"),
+    ]),
+  ])
+}
+
+/// What the router keeps in mind, under the settings, with the owner's words each
+/// rests on and a button that drops it.
+fn remembered(offer: Offer(message)) -> List(Element(message)) {
+  let notes =
+    option.map(offer.loaded.board, fn(held) { held.remembered })
+    |> option.unwrap([])
+
+  // A router with no notes needs no section to say so.
+  case notes {
+    [] -> []
+    [_, ..] -> [
+      parts.group(
+        parts.band(
+          "WHAT THE ROUTER REMEMBERS",
+          Some(list.length(notes)),
+          "It keeps only what you told it, and reads these before it decides.",
+          parts.Plain,
+        ),
+        list.map(notes, fn(note) {
+          html.div([attribute.class("project-block")], [
+            html.p([attribute.class("project-line")], [html.text(note.text)]),
+            quoted("You wrote", note.said),
+            html.div([attribute.class("inbox-acts")], [
+              governing_button(offer, projects.DropNote(note.id), "Forget"),
+            ]),
+          ])
+        }),
+      ),
+    ]
+  }
+}
+
+/// A button that sends one governance request, and is off while another is out.
+fn governing_button(
+  offer: Offer(message),
+  request: projects.Governance,
+  words: String,
+) -> Element(message) {
+  html.button(
+    [
+      attribute.type_("button"),
+      attribute.class("inbox-btn"),
+      attribute.disabled(offer.page.composing == project_page.Sending),
+      event.on_click(offer.govern(request)),
+    ],
+    [html.text(words)],
+  )
+}
+
+/// A text with what it is above it, whole and with its lines.
+fn quoted(label: String, text: String) -> Element(message) {
+  html.div([attribute.class("inbox-quote")], [
+    html.b([attribute.class("inbox-quote-source")], [html.text(label)]),
+    html.pre([attribute.class("peek-text")], [html.text(text)]),
+  ])
+}
+
 /// The open tickets that change the same files, above the tickets, because two
 /// that conflict are best settled before either is merged. A board with nothing
 /// to report draws nothing.
@@ -733,6 +846,7 @@ fn settings_body(offer: Offer(message)) -> List(Element(message)) {
       None -> []
     },
     settings(offer),
+    remembered(offer),
     sources_section(sources_offer(offer)),
     rules_section(rules_offer(offer)),
   ])
