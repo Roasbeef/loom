@@ -144,8 +144,9 @@ then `main`. A worker runs on `main`, which reverses the usual cheap-child
 convention.
 
 Its project tools are these three, with `ticket`
-([protocol-change/145](../../protocol-change/145-router-acts-on-tickets.md)) and `say`
-([protocol-change/146](../../protocol-change/146-router-is-told.md)) beside them, and it holds no `code_mode`:
+([protocol-change/145](../../protocol-change/145-router-acts-on-tickets.md)), `say`
+([protocol-change/146](../../protocol-change/146-router-is-told.md)), and `note` and `propose_setting`
+([protocol-change/147](../../protocol-change/147-router-remembers.md)) beside them, and it holds no `code_mode`:
 
 - `route` takes 1 to 20 items in one call, each `accept`, `attach`, `stop` or
   `ignore`, each refused on its own.

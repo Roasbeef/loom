@@ -699,6 +699,8 @@ loom project conversation            # what you posted and what the router answe
 loom project land <ticket>           # puts its work on a branch of your repository
 loom project replies                 # what the router wrote to people outside, waiting for you
 loom project send <key>              # posts one of them; discard drops it
+loom project proposals               # settings the router proposed; approve or decline ID rules on one
+loom project notes                   # what the router remembers from you; forget ID drops one
 loom project archive                 # puts it away
 loom project restore                 # brings back this directory's archived project
 loom project settings                # each key, its value, and where the value came from

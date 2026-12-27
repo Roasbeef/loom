@@ -3127,6 +3127,9 @@ and the first prompt has the instructions.
   `View.terminal` as a whole.
 - A question of the router's that is still open is headed `ROUTER asks you`, with its suggested
   answers under it. Nothing picks one: the owner writes the answer as a message.
+- `loom project proposals` prints each proposed setting with the value in force, and
+  `approve ID` or `decline ID` rules on it. `notes` and `forget ID` do the same for what the
+  router remembers (protocol-change/147). The board page says how many proposals wait.
 - An archived project has no board. `project_jobs.read_board` looks for it with
   `state: "archived"` only when no active project has the workspace, and `ProjectArchivedHere` opens
   its page, where `R` restores it.

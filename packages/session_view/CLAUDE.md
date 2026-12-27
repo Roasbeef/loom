@@ -1821,6 +1821,9 @@ on top, and drops one that was asked for before the conversation was read afresh
 (protocol-change/146), and its `want` says whether it waits for an answer. The terminal drives
 both modules, and the web view does not yet.
 
+`session_view/project_notebook` decodes the board's `notes` and `proposals` (protocol-change/147). A
+proposal with no value is left out, because the owner could not see what they approve.
+
 `session_view/project_held` decodes the board's `held` (protocol-change/142): the replies the
 router wrote to people outside the project, which wait for the owner's `projects.settle_reply`. A row
 needs only its key. `Board.held` carries them, `heading` is the line over one, and `Ruling`, `ruling_word`

@@ -570,7 +570,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6150`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6203`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1263,7 +1263,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2138`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2168`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1878,6 +1878,8 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.publish` | no | `project`, `ticket` (strings, required) | `projects.publish` |
 | `projects.land` | no | `project`, `ticket` (strings, required) | `projects.land` |
 | `projects.settle_reply` | no | `project`, `key` (strings, required), `ruling` (`send` or `discard`) | `projects.settle_reply` |
+| `projects.drop_note` | no | `project`, `note` (strings, required) | `projects.drop_note` |
+| `projects.settle_proposal` | no | `project`, `proposal` (strings, required), `ruling` (`approve` or `decline`) | `projects.settle_proposal` |
 | `projects.set_mode` | no | `project`, `rule` (strings, required), `mode` (`off`, `observe` or `auto`) | `projects.set_mode` |
 | `projects.labels` | yes | `project`, `rule` (strings, required) | `projects.labels` |
 | `projects.label` | no | `project`, `trigger` (strings, required), `label` (`accept` or `reject`) | `projects.label` |
@@ -2153,6 +2155,20 @@ minute in a large repository, and a call whose answer was lost can be made again
 router's and a stranger's message may have shaped it, so a client draws it as untrusted. `send` posts
 it and `discard` drops it, and the reply is `{key}`. It is `bad_request` for a key that no longer
 waits, and for `send` while the project's `publish` is `off`. A daemon from before it sends no `held`.
+
+`projects.settle_proposal` rules on a setting the router proposed (protocol-change/147). Page zero of
+the board lists them, oldest first, as `proposals`: an array of `{id, setting, value, now, reason, at_ms}`,
+where `setting` is `check`, `setup` or `max_workers`, `now` is the value in force, empty for none, and
+`value` is the one proposed. All three texts are untrusted, and a client shows both values whole,
+because a check is a program that will run. `approve` puts the value in force as the owner's own
+change and `decline` leaves the setting alone. Each open proposal adds one to the project's count of
+things that need a person.
+
+`projects.drop_note` drops one of the router's notes. Page zero of the board lists them, oldest first,
+as `notes`: an array of `{id, text, post, owner_said, at_ms}`, where `text` is the router's wording and
+`owner_said` is what the owner wrote in the post it rests on. Both commands are the owner's alone, no
+tool a model holds reaches them, and an id that no longer waits is `bad_request`. A daemon from before
+them sends neither array.
 
 ### 3.33 `executors.reload`
 
@@ -5299,7 +5315,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:843`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:858`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one
