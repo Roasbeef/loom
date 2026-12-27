@@ -60,8 +60,9 @@ pub const api_name = "openai-responses"
 /// The durable dialect identity of a Codex subscription settlement.
 pub const subscription_api_name = "codex-subscription"
 
-// Error labels are remote input too. Only this fixed vocabulary may appear
-// in diagnostics; unfamiliar codes and types become local markers.
+// Error labels are remote input too. Only this fixed vocabulary may decide
+// policy. An unfamiliar code or type is named in the diagnostic, bounded by
+// `error_code.name`, and is otherwise a local marker.
 const transient_error_codes = [
   "overloaded_error", "rate_limit_error", "api_error", "timeout_error",
   "server_error", "internal_server_error", "rate_limit_exceeded", "slow_down",
@@ -891,7 +892,7 @@ fn identity(
   }
 }
 
-/// Preserves only known error labels and the checked stream position. Failure
+/// Preserves bounded error labels and the checked stream position. Failure
 /// messages may reflect credentials, so remote prose never enters this record.
 fn stream_failure(
   acc: Accumulator,
@@ -1011,7 +1012,13 @@ fn error_fields(value: JsonValue) -> #(String, String) {
 }
 
 /// Distinguishes absent, malformed and unfamiliar labels without reflecting
-/// arbitrary strings. Both the vocabulary and every fallback are local text.
+/// arbitrary strings. A label outside the vocabulary keeps the word that says
+/// so, followed by the label itself when it is shaped like an identifier, so a
+/// reader can tell what was refused (protocol 141).
+///
+/// Retry classification searches the diagnostic for context-overflow phrases.
+/// A label that would match one stays unnamed, or the endpoint could settle
+/// retry policy through text that exists only to be read.
 fn error_label(value: JsonValue, field: String) -> String {
   case wire.field(value, field) {
     Error(Nil) | Ok(json.Null) -> "absent"
@@ -1021,7 +1028,11 @@ fn error_label(value: JsonValue, field: String) -> String {
         || list.contains(transient_error_codes, label)
       {
         True -> label
-        False -> "unrecognized"
+        False ->
+          case error_code.name(label), retry.is_overflow_message(label) {
+            Ok(name), False -> "unrecognized:" <> name
+            Ok(_), True | Error(Nil), _ -> "unrecognized"
+          }
       }
     Ok(_) -> "invalid"
   }

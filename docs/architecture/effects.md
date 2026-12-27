@@ -1405,7 +1405,10 @@ transient statuses and throttle prose. `StreamError.retry_after_ms` carries the
 larger valid HTTP/event header delay through scrubbing and durable settlement;
 the machine takes the larger of that hint and local backoff. Named transient
 failures retain their configured retry policy. Strict witnesses, provisional
-partial output and confirmed transport drain remain authoritative.
+partial output and confirmed transport drain remain authoritative. An
+unfamiliar code or type is shown as `unrecognized:<name>` when it is a short
+identifier ([protocol 141](../../protocol-change/141-unfamiliar-error-codes.md)),
+and decides nothing.
 
 ### Secrets
 

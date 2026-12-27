@@ -1,5 +1,6 @@
 //// Provider failures retain bounded structural facts and use machine recovery.
-//// Remote prose and unknown identifiers never become durable diagnostics.
+//// Remote prose never becomes a durable diagnostic, and an unknown error code
+//// becomes one only as a bounded identifier.
 
 import core/accounting
 import core/json
@@ -10,6 +11,7 @@ import gleam/string
 import provider/adapter/responses
 import provider/fixture
 import provider/internal/diagnostic
+import provider/internal/error_code
 import provider/retry
 import provider/stream
 
@@ -90,8 +92,6 @@ pub fn unknown_response_failures_have_a_three_attempt_ceiling_test() {
           description,
           "upstream_request_id=" <> request_id,
         )
-        assert !string.contains(description, "novel_failure")
-        assert !string.contains(description, "novel_type")
         assert !string.contains(description, "canary-provider-secret")
       },
     )
@@ -156,6 +156,97 @@ pub fn failure_diagnostics_reject_provider_text_and_invalid_headers_test() {
   assert string.contains(description, "upstream_request_id=invalid")
   assert !string.contains(description, "canary-provider-secret")
   assert string.byte_size(description) <= 400
+}
+
+// The code that started issue 1244: the type is known and permanent, the code
+// is new, and the terminal error has to name it.
+pub fn an_unfamiliar_error_code_is_named_and_decides_nothing_test() {
+  list.each(["error", "response.failed"], fn(kind) {
+    let #(error, _) =
+      failed(body(
+        kind,
+        error_value("plan_window_spent", "invalid_request_error"),
+      ))
+    assert retry.classify(error) == retry.Terminal
+    let text = stream.describe_error(error)
+    assert string.contains(text, "error_code=unrecognized:plan_window_spent;")
+    assert string.contains(text, "error_type=invalid_request_error;")
+
+    // With no known label beside it, the failure keeps its three attempts.
+    let #(error, _) = failed(body(kind, error_value("novel", "newer")))
+    assert retry.classify(error)
+      == retry.RetryableWithin(backoff_hint_ms: None, max_attempts: 3)
+    assert string.contains(
+      stream.describe_error(error),
+      "error_code=unrecognized:novel; error_type=unrecognized:newer;",
+    )
+  })
+}
+
+// Classification reads the diagnostic for overflow phrases, so a code spelled
+// like one is not shown: showing it would turn three attempts into none.
+pub fn an_error_code_cannot_steer_retry_through_the_diagnostic_test() {
+  list.each(["request_too_large", "input_context_length_exceeded"], fn(code) {
+    let #(error, _) = failed(body("error", error_value(code, "newer")))
+    assert retry.classify(error)
+      == retry.RetryableWithin(backoff_hint_ms: None, max_attempts: 3)
+
+    let #(error, _) = failed(body("error", error_value(code, "server_error")))
+    assert retry.classify(error) == retry.Retryable(backoff_hint_ms: None)
+    assert string.contains(
+      stream.describe_error(error),
+      "error_code=unrecognized; ",
+    )
+  })
+
+  // A throttle phrase buys no attempts beyond the ceiling either.
+  let #(error, _) =
+    failed(body("error", error_value("new_rate_limit", "newer")))
+  assert retry.classify(error)
+    == retry.RetryableWithin(backoff_hint_ms: None, max_attempts: 3)
+}
+
+pub fn only_an_identifier_is_shown_as_an_error_code_test() {
+  let longest = string.repeat("a", 64)
+  list.each(["a", "http_429", "v2_plan_limit", longest], fn(code) {
+    assert error_code.name(code) == Ok(code) as code
+  })
+  list.each(
+    [
+      "",
+      "429",
+      "_private",
+      "Plan_limit",
+      "plan-limit",
+      "plan limit",
+      "caf\u{e9}",
+      "sk_live_51h8x2k9q",
+      "0123456789abcdef",
+      "a\nb",
+      longest <> "a",
+    ],
+    fn(code) {
+      assert error_code.name(code) == Error(Nil) as code
+    },
+  )
+}
+
+// The gateway cuts a message at 400 bytes. The request id comes after both
+// labels, so the longest pair must still leave it whole.
+pub fn the_longest_error_codes_leave_the_request_id_whole_test() {
+  let longest = string.repeat("a", 64)
+  let #(error, _) =
+    failed(body("response.failed", error_value(longest, longest)))
+  let text =
+    stream.describe_error(diagnostic.scrub_error(error, secret: "other"))
+  assert string.contains(text, "error_type=unrecognized:" <> longest)
+  assert string.contains(text, request_id)
+}
+
+pub fn a_code_that_reflects_the_credential_is_scrubbed_test() {
+  let #(error, _) = failed(body("error", error_value("local_key", "newer")))
+  let scrubbed = diagnostic.scrub_error(error, secret: "local_key")
+  assert !string.contains(stream.describe_error(scrubbed), "local_key")
 }
 
 pub fn failure_context_is_chunk_invariant_and_terminal_once_test() {

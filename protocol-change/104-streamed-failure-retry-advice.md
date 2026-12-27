@@ -56,6 +56,10 @@ position and transport context. Remote messages, unfamiliar codes and types,
 arbitrary headers, body text and credentials stay out. The gateway's existing
 byte bound and credential scrub remain authoritative.
 
+*Amended by [141](141-unfamiliar-error-codes.md): an unfamiliar code or type of
+a streamed failure is now named when it is a short identifier. It still decides
+nothing.*
+
 Strict framing, terminal witnesses, first-terminal behavior, accounting and
 confirmed transport drain are unchanged. Failed partial output cannot become
 accepted content or an executable tool call. Retrying starts a fresh generation.
