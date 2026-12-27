@@ -126,9 +126,9 @@ turned into "wait for your helper", no longer do.
   repository, an approval, or a stranger's thread. Two texts of the router's do
   leave when a worker's work is published: the ticket's title, which is the pull
   request's and is short, and nothing else.
-- **The pack is unmeasured.** `loom-router-24` keeps the routing rules of 23 and
-  adds what the router may read. It has not been run through
-  `packages/eval/router`, which needs model keys. It is part of a verdict's pin,
+- **The pack changes.** `loom-router-24` keeps the routing rules of 23 and adds
+  what the router may read. `docs/review/router-search-2026-12-27.md` measures
+  it on questions about code. It is part of a verdict's pin,
   so a rule in `auto` returns to `observe` until its verdict is run again.
 - **A question costs more.** Reading files and helpers are model tokens, spent
   where a refusal used to be.
