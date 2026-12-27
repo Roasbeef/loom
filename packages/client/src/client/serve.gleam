@@ -7746,7 +7746,8 @@ pub fn seat_project(
   // offered. A router also changes its model and a worker only its pack.
   case seat.standing {
     project_standing.Ordinary | project_standing.Member(..) -> settings
-    project_standing.Router(..) ->
+    project_standing.Router(..) -> {
+      let base_policy = router_sandbox(settings.workspace, settings.base_policy)
       Settings(
         ..seated,
         model: routed_identity(settings),
@@ -7754,7 +7755,8 @@ pub fn seat_project(
         // An advisor speaks through `advise`, which is not one of the
         // router's tools, so one started here could never be heard.
         advisor: None,
-        base_policy: router_sandbox(settings.workspace, settings.base_policy),
+        base_policy:,
+        tools: tools_within(settings.tools, base_policy),
         // A helper answers one question from this checkout. It starts no
         // helper of its own and never leaves this machine, where another
         // orchestrator would give it a tool set this one did not choose.
@@ -7765,7 +7767,9 @@ pub fn seat_project(
         ),
         remote_reach: None,
       )
-    project_standing.Worker(..) ->
+    }
+    project_standing.Worker(..) -> {
+      let base_policy = worker_sandbox(seat.jail, settings.base_policy)
       Settings(
         ..seated,
         pack: Some(project_packs.worker()),
@@ -7774,8 +7778,31 @@ pub fn seat_project(
           seat.workspace,
           usable_seed,
         ),
-        base_policy: worker_sandbox(seat.jail, settings.base_policy),
+        base_policy:,
+        tools: tools_within(settings.tools, base_policy),
       )
+    }
+  }
+}
+
+/// The owner's `[tools]` table as a seat with this base policy may use it.
+///
+/// The workspace plane composes that table over the base policy
+/// (`workspace_policy.under_tools_config`), and the table's network replaces the
+/// base's. It is on by default, so a base with no network is not enough: unless
+/// the table says so too, the worker a stranger's message started would run its
+/// tools with the owner's network.
+fn tools_within(
+  tools: catalog.ToolsConfig,
+  base_policy: policy.SandboxPolicy,
+) -> catalog.ToolsConfig {
+  // Only a base with no network at all closes the table's. Any other base is
+  // the owner's own, whose posture the table already states.
+  case base_policy.network {
+    policy.NetworkOff ->
+      catalog.ToolsConfig(..tools, network: catalog.ToolNetworkOff)
+    policy.NetworkLoopback | policy.NetworkProxy(..) | policy.NetworkFull ->
+      tools
   }
 }
 
