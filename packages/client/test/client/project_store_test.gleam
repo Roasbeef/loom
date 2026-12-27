@@ -154,3 +154,29 @@ pub fn an_upload_left_behind_is_cleared_by_a_later_one_test() {
   project_store.abandon(kept)
   assert on_disk(store, "staging") == []
 }
+
+pub fn an_upload_whose_start_was_swept_is_not_saved_test() {
+  let store = store_at("lost-start", 1000, 100)
+  let assert Ok(upload) = project_store.begin(store, "p-1", 10)
+  let assert Ok(upload) = project_store.add(upload, <<"first":utf8>>)
+
+  // An upload this slow is taken for one that was left behind, and its next
+  // bytes begin a new file.
+  let assert Ok(Nil) = simplifile.delete(upload.path)
+  let assert Ok(upload) = project_store.add(upload, <<"after":utf8>>)
+  let assert Error(_) =
+    project_store.finish(store, "p-1", upload, "a", project_files.Owner)
+  assert on_disk(store, "blobs") == []
+  assert on_disk(store, "staging") == []
+}
+
+pub fn saving_again_repairs_damaged_contents_test() {
+  let store = store_at("repair", 1000, 100)
+  let _ = put(store, "a", "whole")
+  let assert [digest] = on_disk(store, "blobs")
+  let blob =
+    project_store.directory(store.state_root, "p-1") <> "/blobs/" <> digest
+  let assert Ok(Nil) = simplifile.write(to: blob, contents: "who")
+  let _ = put(store, "a", "whole")
+  assert text_of(store, "a") == "whole"
+}

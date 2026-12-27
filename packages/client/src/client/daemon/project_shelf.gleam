@@ -194,7 +194,7 @@ pub fn removed(
 }
 
 /// `projects.restore_file`: makes a name stand for an old version's contents
-/// again, saved now by the owner.
+/// again, by whoever wrote them.
 ///
 /// ## Examples
 ///
@@ -208,7 +208,7 @@ pub fn restored(
 ) -> Result(JsonValue, Refusal) {
   use Nil <- result.try(writable(shelf, project))
   use saved <- result.map(
-    project_store.restore(shelf.store, project, version, project_files.Owner)
+    project_store.restore(shelf.store, project, version)
     |> refused,
   )
   json.Object([#("project", json.String(project)), ..saved_fields(saved)])
@@ -223,7 +223,7 @@ pub fn restored(
 /// // project_shelf.cleared(shelf, "p-1")
 /// ```
 pub fn cleared(shelf: Shelf, project: String) -> Result(JsonValue, Refusal) {
-  use _state <- result.try(known(shelf, project))
+  use Nil <- result.try(writable(shelf, project))
   use usage <- result.map(
     project_store.clear_history(shelf.store, project) |> refused,
   )

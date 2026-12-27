@@ -1980,8 +1980,8 @@ the bytes of the current files, the two counts, and the most bytes the project a
 `projects.file_versions` replies `{project, name, versions}`, newest first, each a file's members with
 `ended_ms`, when the name stopped standing for it, in place of `name` and `pinned`; `null` is the
 current one. `projects.pin_file` and `projects.remove_file` reply `{project, name}`.
-`projects.restore_file` makes an old version current again under its own name, as a new version the owner
-saved, and replies `{project, version, outcome}` with `outcome` `added`, `replaced` or `unchanged`.
+`projects.restore_file` makes an old version current again under its own name, as a new version by the
+old one's author, and replies `{project, version, outcome}` with `outcome` `added`, `replaced` or `unchanged`.
 `projects.clear_file_history` forgets every old version now and replies `{project, usage}`. A write to an
 archived project's files is `conflict`.
 

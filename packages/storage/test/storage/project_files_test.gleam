@@ -100,10 +100,43 @@ pub fn a_removed_file_can_be_restored_test() {
 
   // The pin went with the file, and restoring the contents doesn't bring it back.
   assert files.pinned(store, 10) == Ok([])
-  let assert Ok(files.Added(_)) =
-    files.restore(store, id, files.Owner, 400, roomy)
+  let assert Ok(files.Added(_)) = files.restore(store, id, 400, roomy)
   let assert Ok(back) = files.find(store, "a")
   assert back.digest == digest(1) && back.saved_ms == 400
+}
+
+pub fn a_restored_text_is_still_its_writers_test() {
+  let #(_, store) = open_in("files_restored_author")
+  let by = files.Worker(session: "s-1", ticket: "t-1")
+  let assert Ok(files.Added(id)) =
+    save(store, files.Draft(..draft("a", 1, 10), author: by), 100, roomy)
+  let assert Ok(_) = save(store, draft("a", 2, 10), 200, roomy)
+  let assert Ok(files.Replaced(_, _)) = files.restore(store, id, 300, roomy)
+  let assert Ok(back) = files.find(store, "a")
+  assert back.author == by
+}
+
+pub fn nothing_is_swept_while_contents_are_put_in_place_test() {
+  let #(path, store) = open_in("files_place_and_sweep")
+  let assert Ok(other) = files.open(path) as "a second writer opens the record"
+
+  // The sweep would delete the contents of the save that is under way, since no
+  // row names them yet. It has to wait for the row or be refused.
+  let place = fn() {
+    assert result.is_error(files.sweep(other, fn(_) { Nil }))
+    Ok(Nil)
+  }
+  let assert Ok(files.Added(_)) =
+    files.save(store, draft("a", 1, 10), 1, roomy, place)
+  assert files.sweep(other, fn(named) {
+      assert named == [digest(1)]
+      Nil
+    })
+    == Ok(Nil)
+
+  // Saving the same again repairs what is on disk, so it places too.
+  let assert Error(files.NotPlaced("asked")) =
+    files.save(store, draft("a", 1, 10), 2, roomy, fn() { Error("asked") })
 }
 
 pub fn a_pin_outlives_a_replacement_and_needs_a_file_test() {
@@ -183,6 +216,7 @@ pub fn a_name_stays_inside_its_folder_test() {
     "a/../b",
     "./a",
     "a\\b",
+    "a`, saved by the owner",
     "a\nb",
     " a",
     "a\u{202e}b",

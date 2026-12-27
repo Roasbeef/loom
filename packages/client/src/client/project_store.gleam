@@ -248,12 +248,24 @@ pub fn finish(
       // Contents that are already there were renamed into place whole, and
       // replacing them with the same bytes repairs any that a power cut left
       // short.
+      //
+      // The staged file is measured first. One that was not written to for an
+      // hour is taken for abandoned and deleted, and an upload that slow then
+      // goes on in a new file that holds only its end.
+      use staged <- result.try(
+        simplifile.file_info(upload.path)
+        |> result.map_error(simplifile.describe_error),
+      )
+      use <- bool.guard(
+        when: staged.size != upload.size,
+        return: Error("part of the upload was lost"),
+      )
       simplifile.rename(at: upload.path, to: target)
       |> result.map_error(simplifile.describe_error)
     })
   }
 
-  // A save that wrote nothing leaves the staged bytes behind.
+  // A save that was refused leaves the staged bytes behind.
   abandon(upload)
   settle(store, project)
   saved
@@ -303,16 +315,15 @@ pub fn remove(
 /// ## Examples
 ///
 /// ```gleam
-/// // project_store.restore(store, "p-1", 12, project_files.Owner)
+/// // project_store.restore(store, "p-1", 12)
 /// ```
 pub fn restore(
   store: Store,
   project: String,
   version: Int,
-  author: project_files.Author,
 ) -> Result(project_files.Saved, Refusal) {
   use files <- with_record(store, project)
-  project_files.restore(files, version, author, store.now_ms(), store.limits)
+  project_files.restore(files, version, store.now_ms(), store.limits)
 }
 
 /// Pins a file or takes its pin away.

@@ -56,8 +56,10 @@ by the host as well as by its tools.
 **The store.** `<state>/projects/<id>/shared` holds `files.db` and the contents,
 each a file named by its SHA-256. A name is a relative path with no component `.`
 or `..`. A save writes the contents first and the row after, in one transaction
-that also moves the staged file into place, so a name never stands for contents
-that aren't there. A save of what the name already stands for writes nothing.
+that also moves the staged file into place, so a crash never leaves a name
+with nothing behind it. Contents are not flushed: a power cut can leave them short,
+which a read answers as damaged, and saving the file again repairs it. A save of what
+the name already stands for makes no version.
 
 A replaced or removed version is kept for 30 days and then forgotten, with its
 contents when no other version has them. The limits are `[project] file_mb` (256)
@@ -93,8 +95,8 @@ control message, so they go over HTTP with the same bearer credential:
 A project that is archived is read and not written, and every write is `conflict`.
 
 **Pins.** The owner pins a file to have its name, and not its text, in the block of
-the prompt that carries the project's instructions, for at most 20 files. A prompt
-is pinned when a session starts, so a pin reaches the sessions started afterwards.
+the prompt that carries the project's instructions, for the first 20 pinned files by
+name. A prompt is pinned when a session starts, so a pin reaches the sessions started afterwards.
 
 **Sandboxes.** `shared` is masked from every session's sandbox with the rest of the
 project's private state, so a command can neither read nor change it.

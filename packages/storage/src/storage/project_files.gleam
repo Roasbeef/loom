@@ -234,7 +234,7 @@ const schema_version = 1
 /// A file that is something else, or has a newer version than this build knows,
 /// is `Unsupported` and is left unchanged. The parent directory must exist. The
 /// connection syncs on every commit, because a name the owner was told is saved
-/// must be there after a power cut.
+/// must be there after a power cut. Its contents are the caller's to flush.
 ///
 /// ## Examples
 ///
@@ -292,7 +292,14 @@ pub fn valid_name(name: String) -> Result(Nil, Error) {
   let plain =
     list.all(string.to_utf_codepoints(name), fn(codepoint) {
       let code = string.utf_codepoint_to_int(codepoint)
-      code >= 0x20 && code != 0x7f && code != 0x5c && !turns_text(code)
+
+      // A backtick would end the quotes a model reads the name in, and what
+      // follows it could then say who saved the file.
+      code >= 0x20
+      && code != 0x7f
+      && code != 0x5c
+      && code != 0x60
+      && !turns_text(code)
     })
   let parts =
     list.all(string.split(name, "/"), fn(part) {
@@ -363,7 +370,12 @@ fn saved_in(
   // The same contents again write nothing, so a thread that saves its report
   // after every step leaves one version and not twenty.
   case standing {
-    Some(held) if held.digest == draft.digest -> Ok(Unchanged(held.id))
+    // They are put in place all the same, which repairs contents that a power
+    // cut left short under a name that was already saved.
+    Some(held) if held.digest == draft.digest ->
+      place()
+      |> result.map_error(NotPlaced)
+      |> result.replace(Unchanged(held.id))
     Some(held) -> {
       use Nil <- result.try(has_room(connection, draft, limits, 0))
       use Nil <- result.try(place() |> result.map_error(NotPlaced))
@@ -434,19 +446,20 @@ fn has_room(
   }
 }
 
-/// Makes a name stand for an old version's contents again, saved now by `author`.
-/// The name may since have been given other contents, which are kept, or have been
-/// removed.
+/// Makes a name stand for an old version's contents again. The name may since have
+/// been given other contents, which are kept, or have been removed.
+///
+/// The new version keeps the old one's author. Whoever brings a text back did not
+/// write it, and a reader is told to weigh it by who did.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // project_files.restore(files, 12, project_files.Owner, now_ms, limits)
+/// // project_files.restore(files, 12, now_ms, limits)
 /// ```
 pub fn restore(
   files: Files,
   id: Int,
-  author: Author,
   at_ms: Int,
   limits: Limits,
 ) -> Result(Saved, Error) {
@@ -454,7 +467,12 @@ pub fn restore(
   transaction(files.connection, fn() {
     use old <- result.try(version_in(files.connection, id))
     let draft =
-      Draft(name: old.name, digest: old.digest, size: old.size, author:)
+      Draft(
+        name: old.name,
+        digest: old.digest,
+        size: old.size,
+        author: old.author,
+      )
 
     // The old version names the contents, so they are in place already.
     saved_in(files.connection, draft, at_ms, limits, fn() { Ok(Nil) })
