@@ -362,6 +362,7 @@ import web_view/view/home_table.{type Note}
 import web_view/view/inbox as inbox_view
 import web_view/view/inbox_parts
 import web_view/view/insights_view
+import web_view/view/mark
 import web_view/view/new_session
 import web_view/view/notice
 import web_view/view/passkeys as passkeys_view
@@ -7403,6 +7404,7 @@ pub fn view(model: Model) -> Element(Msg) {
     shell.Home,
     home_bar.with(
       title: case model.pane, landed_inbox(model) {
+        NewSession, True | SessionList, True if model.boards != [] -> "Waiting"
         NewSession, True | SessionList, True -> "Inbox"
         NewSession, False
         | SessionList, False
@@ -7425,7 +7427,9 @@ pub fn view(model: Model) -> Element(Msg) {
       tone: status_tone(model.status),
       notice: ended.home(ended_ending(model.status)),
       trailing: admin_offer(model),
-      needing: case landed_inbox(model) || landed_projects(model) {
+      // With projects the count stands on the rail's "Waiting", so the bar
+      // says it no second time.
+      needing: case landed_inbox(model) && model.boards == [] {
         True -> needing_count(model)
         False -> 0
       },
@@ -7612,28 +7616,139 @@ fn centre_body(model: Model) -> Element(Msg) {
   }
 }
 
-/// The list of every project, with what waits across the home a press away.
+/// The list of every project, ordered by need, with what waits outside them.
 fn projects_home_page(model: Model) -> Element(Msg) {
-  let counted = fn(folder) {
-    list.key_find(folder_counts(model), folder) |> result.unwrap(0)
-  }
-
   projects_home.view(projects_home.Offer(
-    cards: project_cards.cards(model.boards),
+    cards: project_cards.cards(model.boards) |> project_cards.by_need,
     now: model.now,
     open_project: ProjectOpened,
-    open_ticket: ProjectTicketOpened,
-    needing: projects_home.Waiting(
-      count: counted(inbox_rule.Needing),
-      press: FolderPicked(inbox_rule.Needing),
+    waiting: projects_home.Waiting(
+      count: folder_count(model, inbox_rule.Needing),
+      press: FolderPicked(inbox_rule.Everything),
     ),
-    reviewing: projects_home.Waiting(
-      count: counted(inbox_rule.Reviewing),
-      press: FolderPicked(inbox_rule.Reviewing),
-    ),
+    also: waiting_outside(model),
     create: option.map(model.start.create, fn(_) { ProjectCreationOpened }),
-    starting: option.map(model.start.create, fn(_) { ShowingNew }),
   ))
+}
+
+/// How many rows a folder holds.
+fn folder_count(model: Model, folder: inbox_rule.Folder) -> Int {
+  list.key_find(folder_counts(model), folder) |> result.unwrap(0)
+}
+
+/// The sessions that wait and that no project's row speaks for: an approval, an
+/// ask, a stuck strand or a saved session's need, and finished work to read.
+/// Each row names the first one, and its press lists them all.
+fn waiting_outside(model: Model) -> List(projects_home.Also(Msg)) {
+  let items = current_items(model)
+  let groups = model_groups(model)
+  let in_group = fn(which) {
+    list.key_find(groups, which)
+    |> result.unwrap([])
+    |> list.map(fn(thread: inbox_rule.Thread) { thread.id })
+  }
+  let needing =
+    list.flatten([
+      in_group(inbox_rule.NeedsYou),
+      list.map(attention_rule.needs_you(items), fn(item) { item.session }),
+      list.map(attention_rule.saved_needing(saved_threads(model)), fn(thread) {
+        thread.session
+      }),
+    ])
+
+  list.flatten([
+    outside(
+      model,
+      needing,
+      mark.Needs,
+      " needs you",
+      FolderPicked(inbox_rule.Needing),
+    ),
+    outside(
+      model,
+      in_group(inbox_rule.ToReview),
+      mark.Review,
+      " is ready to review",
+      FolderPicked(inbox_rule.Reviewing),
+    ),
+  ])
+}
+
+/// One row for the first of these sessions, or none when there is none.
+fn outside(
+  model: Model,
+  sessions: List(String),
+  state: mark.Mark,
+  words: String,
+  press: Msg,
+) -> List(projects_home.Also(Msg)) {
+  case sessions {
+    [] -> []
+    [first, ..] -> [
+      projects_home.Also(
+        mark: state,
+        line: session_name(model, first) <> words,
+        press:,
+      ),
+    ]
+  }
+}
+
+/// The choices at the head of the "Waiting" page, which stand in for the rail's
+/// folders on a page that leads with projects. Only a folder that holds
+/// something is offered, and the whole list always is.
+fn waiting_filters(model: Model) -> Element(Msg) {
+  // With no project the rail keeps its folders, and the list needs no choices.
+  case model.boards {
+    [] -> element.none()
+    [_, ..] -> {
+      let chosen = shown_folder(model)
+      let offered = [
+        inbox_rule.Everything,
+        ..list.filter_map(folder_counts(model), fn(entry) {
+          case entry {
+            #(inbox_rule.Projecting, _) | #(_, 0) -> Error(Nil)
+            #(folder, _) -> Ok(folder)
+          }
+        })
+      ]
+
+      html.div(
+        [attribute.class("waiting-filters"), attribute.role("group")],
+        list.map(offered, waiting_filter(_, chosen)),
+      )
+    }
+  }
+}
+
+/// One choice of the "Waiting" page, marked when it is the one in force.
+fn waiting_filter(
+  folder: inbox_rule.Folder,
+  chosen: inbox_rule.Folder,
+) -> Element(Msg) {
+  // The whole list is "All" here, where the rail's folder says how it is
+  // ordered.
+  let words = case folder {
+    inbox_rule.Everything -> "All"
+    inbox_rule.Needing
+    | inbox_rule.Reviewing
+    | inbox_rule.Finding
+    | inbox_rule.Updating
+    | inbox_rule.Projecting -> inbox_rule.folder_words(folder)
+  }
+
+  html.button(
+    [
+      attribute.type_("button"),
+      attribute.class("waiting-filter"),
+      attribute.attribute("aria-pressed", case folder == chosen {
+        True -> "true"
+        False -> "false"
+      }),
+      event.on_click(FolderPicked(folder)),
+    ],
+    [html.text(words)],
+  )
 }
 
 /// The running sessions the page lists that the daemon's last activity read
@@ -9200,6 +9315,7 @@ fn inbox_page(model: Model) -> Element(Msg) {
         None -> None
       },
       hint: first_session_hint(model),
+      filters: waiting_filters(model),
       projects: case projects_offer(model) {
         projects_view.Hidden -> None
         shown -> Some(projects_view.section(shown))
@@ -10600,33 +10716,40 @@ fn rail_projects(model: Model) -> Option(sidebar.Projects(Msg)) {
   case model.boards {
     [] -> None
     [_, ..] ->
-      Some(
-        sidebar.Projects(
-          rows: list.map(project_cards.cards(model.boards), fn(card) {
-            sidebar.ProjectRow(
-              id: card.id,
-              name: card.name,
-              needing: card.needing,
-            )
-          }),
-          list: ShowingProjects,
-          open: ProjectOpened,
-          create: option.map(model.start.create, fn(_) { ProjectCreationOpened }),
-          at: case model.pane {
-            Projected(page) -> Some(sidebar.AtProject(page.project))
-            ProjectCreating(_)
-            | GettingStarted
-            | InsightsPage(_)
-            | NewSession
-            | SessionList
-            | Relayed(_) ->
-              case landed_projects(model) {
-                True -> Some(sidebar.AtList)
-                False -> None
-              }
-          },
-        ),
-      )
+      Some(sidebar.Projects(
+        rows: list.map(project_cards.cards(model.boards), fn(card) {
+          sidebar.ProjectRow(
+            id: card.id,
+            name: card.name,
+            mark: projects_home.mark_of(card.standing),
+          )
+        }),
+        list: ShowingProjects,
+        open: ProjectOpened,
+        create: option.map(model.start.create, fn(_) { ProjectCreationOpened }),
+        at: case model.pane {
+          Projected(page) -> Some(sidebar.AtProject(page.project))
+          ProjectCreating(_)
+          | GettingStarted
+          | InsightsPage(_)
+          | NewSession
+          | SessionList
+          | Relayed(_) -> rail_place(model)
+        },
+        waiting: folder_count(model, inbox_rule.Needing),
+        show_waiting: FolderPicked(inbox_rule.Everything),
+        show_sessions: ShowingList,
+      ))
+  }
+}
+
+/// Which of the rail's places the centre shows, when it is one of them.
+fn rail_place(model: Model) -> Option(sidebar.Here) {
+  case landed_projects(model), landed_inbox(model), model.centre_choice {
+    True, _, _ -> Some(sidebar.AtList)
+    False, True, _ -> Some(sidebar.AtWaiting)
+    False, False, Decided(ListCentre) -> Some(sidebar.AtSessions)
+    False, False, _ -> None
   }
 }
 

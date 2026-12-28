@@ -6326,13 +6326,16 @@ leads its sidebar with, had to find them.
   is the list of projects (`web_view/view/projects_home`). With no project the
   landing rule is unchanged. A member or an observer is shown no project, so
   their landing is unchanged too.
-- The list shows, for each project, what waits on the owner, what waits to be
-  read and what is being worked on, with the waiting tickets. The counts of the
-  whole home that need the owner or a review are buttons at its head, so what
-  waits outside a project is one press away.
-- The rail lists the projects above the inbox folders, and its "Projects" folder
-  is drawn only while there is no project. The way back from a project's page is
-  the list.
+- The list is ordered by need. Each project is a state mark, its name and one
+  line saying what waits or what runs. Anything that waits outside a project's
+  board has a row of its own.
+- A screen holds one count. It stands on "Waiting", in the rail and, on a narrow
+  screen, at the head of the list. The top bar draws none while there is a
+  project.
+- The rail is "Waiting", the projects and "All sessions". The inbox folders are
+  choices at the head of the "Waiting" page. The rail's folders and running
+  sessions are hidden by the stylesheet and stay in the tree, where the session
+  switcher reads them. With no project the rail and the bar are unchanged.
 - A project is called by the owner's name for it, which the daemon now sends
   beside each board, or by its folder's name.
 - **Admission.** The list is beneath `home.table_path` and the rail's rows are

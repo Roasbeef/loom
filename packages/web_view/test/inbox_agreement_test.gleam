@@ -10,7 +10,6 @@
 
 import core/json
 import gleam/erlang/process.{type Subject}
-import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
@@ -233,19 +232,16 @@ fn board() -> json.JsonValue {
   ])
 }
 
-// The count `n` as the top bar's pill draws it.
-fn pill(n: Int) -> String {
-  "<span class=\"need-pill\">" <> int.to_string(n) <> " need you</span>"
-}
-
 // The pill, the rail's "Needs you" count and the band's rows are one number: the
 // session's approval and the ticket that waits for an answer. The two tickets
 // whose work waits to be read are in "To review" and are not claimed by the pill.
 pub fn the_pill_the_folder_and_the_band_agree_with_tickets_in_the_page_test() {
   let html = drawn(run(opened(serving(board()).0), home.ShowingInbox))
 
-  assert string.contains(html, pill(2))
-    as "an approval and an answer, and no review"
+  // With a project the count stands on the rail's "Waiting" and the band, and
+  // the bar says it no second time. The rail's is not drawn on the page it
+  // leads to.
+  assert !string.contains(html, "need-pill")
   assert string.contains(
     html,
     "<span class=\"nm\">Needs you</span><span class=\"n\">2</span>",

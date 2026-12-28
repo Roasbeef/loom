@@ -145,6 +145,7 @@ import web_view/sessions.{
   Moving, NeedsYou, Saved, Working,
 }
 import web_view/view/archiving.{type Archiving}
+import web_view/view/mark
 import web_view/view/resume.{type Resume}
 
 /// What a row's word says for a running session the activity read has not named.
@@ -309,6 +310,12 @@ pub type Projects(message) {
     create: Option(message),
     /// Where the page is, so the rail can mark it.
     at: Option(Here),
+    /// How many things wait on the owner, across the projects and sessions.
+    waiting: Int,
+    /// Shows everything that waits.
+    show_waiting: message,
+    /// Shows every session, for the ones no project's row leads to.
+    show_sessions: message,
   )
 }
 
@@ -319,8 +326,8 @@ pub type ProjectRow {
     id: String,
     /// What the project is called.
     name: String,
-    /// How many things in it wait on the owner.
-    needing: Int,
+    /// Where the project stands.
+    mark: mark.Mark,
   )
 }
 
@@ -328,6 +335,12 @@ pub type ProjectRow {
 pub type Here {
   /// The list of every project.
   AtList
+
+  /// The page of everything that waits.
+  AtWaiting
+
+  /// The list of every session.
+  AtSessions
 
   /// One project's page.
   AtProject(id: String)
@@ -481,12 +494,14 @@ fn memoed(
 // the rows and the place are.
 fn memoed_projects(
   folders: Folders(message),
-) -> Option(#(List(ProjectRow), Option(Here))) {
-  option.map(folders.projects, fn(held) { #(held.rows, held.at) })
+) -> Option(#(List(ProjectRow), Option(Here), Int)) {
+  option.map(folders.projects, fn(held) { #(held.rows, held.at, held.waiting) })
 }
 
-/// The owner's projects, ahead of the folders. The heading is the way to the
-/// list of them all, and each row opens its project.
+/// The owner's way around once there is a project: what waits, then the
+/// projects. The heading is the way to the list of them all, and each row opens
+/// its project. The one number is on "Waiting", and it is not drawn while the
+/// page it leads to is shown, whose headings count the same things.
 fn projects_nav(folders: Folders(message)) -> Element(message) {
   case folders.projects {
     None -> element.none()
@@ -494,15 +509,24 @@ fn projects_nav(folders: Folders(message)) -> Element(message) {
       html.nav(
         [attribute.class("rail-projects"), attribute.aria_label("Projects")],
         [
+          html.button(
+            [
+              attribute.type_("button"),
+              attribute.class("folder rail-waiting"),
+              pressed_at(held.at == Some(AtWaiting)),
+              event.on_click(held.show_waiting),
+            ],
+            [
+              html.span([attribute.class("nm")], [html.text("Waiting")]),
+              waiting_badge(held),
+            ],
+          ),
           html.div([attribute.class("rail-projects-head")], [
             html.button(
               [
                 attribute.type_("button"),
                 attribute.class("rail-projects-title"),
-                attribute.attribute("aria-pressed", case held.at {
-                  Some(AtList) -> "true"
-                  Some(AtProject(_)) | None -> "false"
-                }),
+                pressed_at(held.at == Some(AtList)),
                 event.on_click(held.list),
               ],
               [html.text("Projects")],
@@ -513,8 +537,36 @@ fn projects_nav(folders: Folders(message)) -> Element(message) {
             [attribute.class("rail-project-list")],
             list.map(held.rows, fn(row) { #(row.id, project_row(row, held)) }),
           ),
+          html.button(
+            [
+              attribute.type_("button"),
+              attribute.class("folder rail-sessions"),
+              pressed_at(held.at == Some(AtSessions)),
+              event.on_click(held.show_sessions),
+            ],
+            [html.span([attribute.class("nm")], [html.text("All sessions")])],
+          ),
         ],
       )
+  }
+}
+
+/// The `aria-pressed` value of a rail row, which marks the place shown.
+fn pressed_at(here: Bool) -> attribute.Attribute(message) {
+  attribute.attribute("aria-pressed", case here {
+    True -> "true"
+    False -> "false"
+  })
+}
+
+/// The count on "Waiting", or nothing for none or while its page is shown.
+fn waiting_badge(held: Projects(message)) -> Element(message) {
+  case held.waiting, held.at {
+    0, _ | _, Some(AtWaiting) -> element.none()
+    count, _ ->
+      html.span([attribute.class("n rail-project-needs")], [
+        html.text(int.to_string(count)),
+      ])
   }
 }
 
@@ -536,36 +588,23 @@ fn rail_new(press: Option(message)) -> Element(message) {
   }
 }
 
-/// One project, marked when it is the page shown.
+/// One project, marked when it is the page shown, with the mark for where it
+/// stands.
 fn project_row(row: ProjectRow, held: Projects(message)) -> Element(message) {
   html.li([], [
     html.button(
       [
         attribute.type_("button"),
         attribute.class("folder rail-project"),
-        attribute.attribute("aria-pressed", case held.at {
-          Some(AtProject(id)) if id == row.id -> "true"
-          Some(AtProject(_)) | Some(AtList) | None -> "false"
-        }),
+        pressed_at(held.at == Some(AtProject(row.id))),
         event.on_click(held.open(row.id)),
       ],
       [
         html.span([attribute.class("nm")], [html.text(row.name)]),
-        needs_badge(row.needing),
+        mark.view(row.mark),
       ],
     ),
   ])
-}
-
-/// How many things in a project wait on the owner, or nothing for none.
-fn needs_badge(count: Int) -> Element(message) {
-  case count {
-    0 -> element.none()
-    _ ->
-      html.span([attribute.class("n rail-project-needs")], [
-        html.text(int.to_string(count)),
-      ])
-  }
 }
 
 /// The column itself: its title, the inbox's folders, the "Watch live" heading,
@@ -591,7 +630,13 @@ fn column(
 
   html.aside(
     [
-      attribute.class("sidebar"),
+      // With projects the rail is "Waiting" and the projects, and the
+      // stylesheet hides the folders and the running sessions. They stay in
+      // the tree, where the session switcher reads the sessions.
+      attribute.class(case folders.projects {
+        Some(_) -> "sidebar projects-first"
+        None -> "sidebar"
+      }),
       attribute.aria_label("Sessions"),
       attribute.attribute("slot", "left"),
     ],

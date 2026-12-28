@@ -32,3 +32,23 @@ pub fn an_unread_board_still_makes_a_card_test() {
   assert card.needing == 0
   assert card.board == None
 }
+
+// What needs the owner leads, then what waits to be read, what runs, and what is
+// quiet, whatever the names say.
+pub fn the_list_is_ordered_by_need_test() {
+  let card = fn(id, standing) {
+    let assert [made] = project_cards.cards([loaded(id, id, "/src")])
+      as "one card"
+
+    project_cards.Card(..made, standing:)
+  }
+  let ordered =
+    project_cards.by_need([
+      card("a", project_cards.Quiet),
+      card("b", project_cards.InWork),
+      card("c", project_cards.NeedsYou),
+      card("d", project_cards.ForReview),
+    ])
+
+  assert list.map(ordered, fn(each) { each.id }) == ["c", "d", "b", "a"]
+}

@@ -379,9 +379,9 @@ pub fn waiting_tickets_are_rows_under_needs_you_test() {
   assert string.contains(html, ">review</span>")
   assert string.contains(html, ">check failed</span>")
   assert !string.contains(html, "t-check · ")
-  // The rail leads with the project, and its badge counts the two tickets that
-  // need an answer.
-  assert string.contains(html, "<span class=\"n rail-project-needs\">2</span>")
+  // The rail leads with the project, and its "Waiting" counts the two tickets
+  // that need an answer, where the page shown is not the one it leads to.
+  assert string.contains(html, "rail-waiting")
   assert !string.contains(html, "building")
 }
 
@@ -942,15 +942,19 @@ pub fn a_page_with_a_project_lands_on_the_projects_test() {
   let landed = drawn(model)
 
   assert string.contains(landed, "<h1>Projects</h1>")
-  assert string.contains(landed, "project-card-ticket")
-  assert string.contains(landed, "2 need you")
+  assert string.contains(landed, "mark mark-needs")
 
   let html = drawn(run(model, home.ShowingInbox))
   assert string.contains(html, "<span class=\"inbox-kind\">Ticket</span>")
 
   // Two of the four tickets are a check and a review, which sit under "To
-  // review" and are read, not answered, so two wait under "Needs you".
-  assert string.contains(html, "<span class=\"need-pill\">2 need you</span>")
+  // review" and are read, not answered, so two wait under "Needs you". With a
+  // project the bar says no count of its own.
+  assert string.contains(
+    html,
+    "Needs you<span class=\"inbox-count\"> · 2</span>",
+  )
+  assert !string.contains(html, "need-pill")
 }
 
 // A page whose first board read held no project settles on the composer, and a
@@ -996,9 +1000,9 @@ pub fn a_board_that_came_before_the_summary_lands_the_projects_test() {
   let decided = run(model, home.SavedRead([]))
   let html = drawn(decided)
   assert string.contains(html, "<h1>Projects</h1>")
-  // The rail leads with the project, and its badge counts the two tickets that
-  // need an answer.
-  assert string.contains(html, "<span class=\"n rail-project-needs\">2</span>")
+  // The rail leads with the project, and its "Waiting" counts the two tickets
+  // that need an answer, where the page shown is not the one it leads to.
+  assert string.contains(html, "rail-waiting")
 }
 
 // An empty first summary and then a board with no ticket settle the centre at
@@ -1086,7 +1090,7 @@ pub fn an_unread_first_list_leaves_the_round_open_test() {
 
   let decided = drawn(run(model, home.Ticked))
   assert string.contains(decided, "<h1>Projects</h1>")
-  assert string.contains(decided, "need you")
+  assert string.contains(decided, "mark mark-needs")
 }
 
 // Pressing a ticket's thread takes the "Watch all" board away, as pressing any

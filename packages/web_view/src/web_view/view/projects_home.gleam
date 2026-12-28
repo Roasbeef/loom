@@ -1,10 +1,11 @@
 //// The home page's first screen for an owner who has projects
 //// (protocol-change/106, the addendum on the project-first home).
 ////
-//// Each project is a card: its name and folder, how much of it waits on the
-//// owner or is being worked on, and the tickets that wait, each one press from
-//// its thread. What waits outside any project, or across all of them, is one
-//// press away at the top, so leading with projects hides nothing.
+//// Each project is one row: a mark for where it stands, its name, and one line
+//// saying what waits or what is running. The rows are ordered by need. The
+//// screen holds no counts but the one on "Waiting", which leads to everything
+//// that waits, and anything waiting outside a project's board has a row of its
+//// own, so leading with projects hides nothing.
 ////
 //// The page is drawn beneath `home.table_path`, which the owner's socket
 //// already admits. Every word from the daemon is a text node.
@@ -19,9 +20,7 @@ import lustre/element/keyed
 import lustre/event
 import session_view/project_board as board
 import web_view/project_cards.{type Card}
-
-/// How many waiting tickets a card lists before it says how many more there are.
-const listed = 3
+import web_view/view/mark
 
 /// What the screen draws and the messages its presses send.
 pub type Offer(message) {
@@ -31,22 +30,24 @@ pub type Offer(message) {
     now: Int,
     /// Opens a project's page.
     open_project: fn(String) -> message,
-    /// Opens a project's page on one of its tickets.
-    open_ticket: fn(String, String) -> message,
-    /// What waits across the whole home, and the press that lists it.
-    needing: Waiting(message),
-    /// What waits to be read, and the press that lists it.
-    reviewing: Waiting(message),
+    /// Everything that waits on the owner, and the press that lists it.
+    waiting: Waiting(message),
+    /// What waits that no project's row says.
+    also: List(Also(message)),
     /// The press that makes a project, on a page that may.
     create: Option(message),
-    /// The press that starts a session, on a page that may.
-    starting: Option(message),
   )
 }
 
-/// A count of things across the home and the press that shows them.
+/// A count of things and the press that shows them.
 pub type Waiting(message) {
   Waiting(count: Int, press: message)
+}
+
+/// Something that waits outside the projects' boards: a session's approval or
+/// question, or finished work to read.
+pub type Also(message) {
+  Also(mark: mark.Mark, line: String, press: message)
 }
 
 /// The screen.
@@ -61,173 +62,153 @@ pub fn view(offer: Offer(message)) -> Element(message) {
     [attribute.class("projects-home"), attribute.aria_label("Projects")],
     [
       head(offer),
-      across(offer),
+      waiting(offer.waiting),
+      html.ul(
+        [attribute.class("project-rows project-also")],
+        list.map(offer.also, also_row),
+      ),
       keyed.ul(
-        [attribute.class("project-cards")],
-        list.map(offer.cards, fn(each) { #(each.id, card(offer, each)) }),
+        [attribute.class("project-rows")],
+        list.map(offer.cards, fn(each) { #(each.id, row(offer, each)) }),
       ),
     ],
   )
 }
 
-/// The heading, with the presses that start a session or make a project.
+/// The heading, with the press that makes a project.
 fn head(offer: Offer(message)) -> Element(message) {
   html.header([attribute.class("projects-home-head")], [
     html.h2([], [html.text("Projects")]),
-    action(offer.starting, "New session"),
-    action(offer.create, "New project"),
+    case offer.create {
+      Some(press) ->
+        html.button(
+          [
+            attribute.type_("button"),
+            attribute.class("home-new"),
+            event.on_click(press),
+          ],
+          [html.text("New project")],
+        )
+      None -> element.none()
+    },
   ])
 }
 
-/// A heading button, or nothing on a page that may not make the press.
-fn action(press: Option(message), words: String) -> Element(message) {
-  case press {
-    Some(press) ->
-      html.button(
-        [
-          attribute.type_("button"),
-          attribute.class("home-new"),
-          event.on_click(press),
-        ],
-        [html.text(words)],
-      )
-    None -> element.none()
-  }
-}
-
-/// The two counts across every project and session. A count of nothing is not
-/// drawn, and with neither the strip is empty.
-fn across(offer: Offer(message)) -> Element(message) {
-  html.div([attribute.class("projects-across")], [
-    pill(offer.needing, "need you", "across-needs"),
-    pill(offer.reviewing, "to review", "across-review"),
-  ])
-}
-
-/// One count as a button, or nothing when the count is zero.
-fn pill(
-  waiting: Waiting(message),
-  words: String,
-  class: String,
-) -> Element(message) {
+/// The way to everything that waits, which a narrow screen needs because its
+/// rail is a drawer. The stylesheet hides it where the rail stands beside the
+/// page.
+fn waiting(waiting: Waiting(message)) -> Element(message) {
   case waiting.count {
     0 -> element.none()
     count ->
       html.button(
         [
           attribute.type_("button"),
-          attribute.class("across-pill " <> class),
+          attribute.class("projects-waiting"),
           event.on_click(waiting.press),
         ],
-        [html.text(int.to_string(count) <> " " <> words <> " ›")],
+        [
+          html.span([], [html.text("Waiting")]),
+          html.span([attribute.class("projects-waiting-count")], [
+            html.text(int.to_string(count) <> " ›"),
+          ]),
+        ],
       )
   }
 }
 
-/// One project: the button that opens it, its waiting tickets and its notes.
-fn card(offer: Offer(message), card: Card) -> Element(message) {
-  html.li([attribute.class("project-card")], [
+/// One row for something that waits outside the boards.
+fn also_row(also: Also(message)) -> Element(message) {
+  html.li([attribute.class("project-row")], [
     html.button(
       [
         attribute.type_("button"),
-        attribute.class("project-card-open"),
+        attribute.class("project-row-open"),
+        event.on_click(also.press),
+      ],
+      [
+        mark.view(also.mark),
+        html.span([attribute.class("project-row-name")], [
+          html.text("Sessions"),
+        ]),
+        html.span([attribute.class("project-row-line")], [
+          html.text(also.line),
+        ]),
+      ],
+    ),
+  ])
+}
+
+/// One project: the whole row opens it.
+fn row(offer: Offer(message), card: Card) -> Element(message) {
+  html.li([attribute.class("project-row")], [
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("project-row-open"),
         event.on_click(offer.open_project(card.id)),
       ],
       [
-        html.span([attribute.class("project-card-name")], [
+        mark.view(mark_of(card.standing)),
+        html.span([attribute.class("project-row-name")], [
           html.text(card.name),
         ]),
-        html.span([attribute.class("project-card-folder")], [
-          html.text(card.folder),
+        html.span([attribute.class("project-row-line")], [
+          html.text(line(card, offer.now)),
         ]),
-        html.span([attribute.class("project-card-counts")], counts(card)),
       ],
     ),
-    tickets(offer, card),
     notes(card),
   ])
 }
 
-/// What waits and what runs, or one quiet word. A board that could not be read
-/// says so, so that it never looks like a project with nothing to do.
-fn counts(card: Card) -> List(Element(message)) {
-  case card.board {
-    None -> [chip("board not read", "chip-quiet")]
-    Some(_) ->
-      case
-        list.filter(
-          [
-            #(card.needing, "need you", "chip-needs"),
-            #(card.reviewing, "to review", "chip-review"),
-            #(card.working, "working", "chip-working"),
-          ],
-          fn(each) { each.0 > 0 },
-        )
-      {
-        [] -> [chip("All clear", "chip-quiet")]
-        shown ->
-          list.map(shown, fn(each) {
-            chip(int.to_string(each.0) <> " " <> each.1, each.2)
-          })
+/// The mark for where a project stands.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert projects_home.mark_of(project_cards.NeedsYou) == mark.Needs
+/// ```
+pub fn mark_of(standing: project_cards.Standing) -> mark.Mark {
+  case standing {
+    project_cards.NeedsYou -> mark.Needs
+    project_cards.ForReview -> mark.Review
+    project_cards.InWork -> mark.Working
+    project_cards.Quiet | project_cards.Unread -> mark.Quiet
+  }
+}
+
+/// The one line under a project's name: what waits and since when, or what is
+/// running.
+fn line(card: Card, now: Int) -> String {
+  case card.standing, card.lead {
+    project_cards.Unread, _ -> "This project's board could not be read."
+    project_cards.Quiet, _ -> "Quiet"
+    project_cards.NeedsYou, Some(ticket) ->
+      case ticket.question {
+        Some(asked) -> asked.text
+        None -> "“" <> board.title_words(ticket) <> "” needs you"
       }
+      <> aged(ticket, now)
+    project_cards.NeedsYou, None -> "A reply or a setting waits for your word"
+    project_cards.ForReview, Some(ticket) ->
+      "“"
+      <> board.title_words(ticket)
+      <> "” is ready to review"
+      <> aged(ticket, now)
+    project_cards.InWork, Some(ticket) ->
+      "Working on “" <> board.title_words(ticket) <> "”" <> aged(ticket, now)
+    project_cards.ForReview, None -> "Work is ready to review"
+    project_cards.InWork, None -> "Working"
   }
 }
 
-fn chip(words: String, class: String) -> Element(message) {
-  html.span([attribute.class("project-chip " <> class)], [html.text(words)])
-}
-
-/// The first waiting tickets, each a press from its thread, and how many more
-/// there are.
-fn tickets(offer: Offer(message), card: Card) -> Element(message) {
-  // A project with nothing waiting draws no list at all.
-  case card.waiting {
-    [] -> element.none()
-    waiting -> {
-      let more = list.length(waiting) - listed
-
-      html.div([attribute.class("project-card-tickets")], [
-        keyed.ul(
-          [],
-          list.map(list.take(waiting, listed), fn(each) {
-            #(each.id, ticket(offer, card.id, each))
-          }),
-        ),
-        case more > 0 {
-          True ->
-            html.p([attribute.class("project-card-more")], [
-              html.text("and " <> int.to_string(more) <> " more"),
-            ])
-          False -> element.none()
-        },
-      ])
-    }
+/// A ticket's age as a suffix, or nothing for a ticket with no time.
+fn aged(ticket: board.Ticket, now: Int) -> String {
+  case ticket.opened_ms {
+    Some(_) -> " · " <> board.age_words(ticket.opened_ms, now)
+    None -> ""
   }
-}
-
-/// One waiting ticket, a press from its thread.
-fn ticket(
-  offer: Offer(message),
-  project: String,
-  ticket: board.Ticket,
-) -> Element(message) {
-  html.li([], [
-    html.button(
-      [
-        attribute.type_("button"),
-        attribute.class("project-card-ticket"),
-        event.on_click(offer.open_ticket(project, ticket.id)),
-      ],
-      [
-        html.span([attribute.class("project-card-ticket-title")], [
-          html.text(board.title_words(ticket)),
-        ]),
-        html.span([attribute.class("project-card-ticket-age")], [
-          html.text(board.age_words(ticket.opened_ms, offer.now)),
-        ]),
-      ],
-    ),
-  ])
 }
 
 /// What a source says about itself, such as why it is not being read.

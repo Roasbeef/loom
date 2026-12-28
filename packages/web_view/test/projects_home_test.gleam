@@ -2915,8 +2915,8 @@ pub fn an_owner_with_a_project_lands_on_the_projects_test() {
   let html = drawn(landed(serving(mixed()).0))
 
   assert string.contains(html, "<h1>Projects</h1>")
-  assert string.contains(html, "class=\"project-card-open\"")
-  assert string.contains(html, "class=\"project-card-ticket\"")
+  assert string.contains(html, "class=\"project-row-open\"")
+  assert string.contains(html, "mark mark-needs")
   assert at(html, "rail-projects") < at(html, "aria-label=\"Inbox folders\"")
   assert !string.contains(html, "<span class=\"nm\">Projects</span>")
 }
@@ -2926,7 +2926,8 @@ pub fn an_owner_with_a_project_lands_on_the_projects_test() {
 // from anywhere.
 pub fn the_projects_are_one_press_from_a_project_and_from_the_inbox_test() {
   let inbox = run(landed(serving(mixed()).0), home.ShowingInbox)
-  assert string.contains(drawn(inbox), "<h1>Inbox</h1>")
+  assert string.contains(drawn(inbox), "<h1>Waiting</h1>")
+  assert string.contains(drawn(inbox), "class=\"waiting-filter\"")
 
   let inside = run(inbox, home.ProjectOpened("p1"))
   assert string.contains(drawn(inside), "<h1>Project</h1>")
@@ -2954,4 +2955,16 @@ pub fn an_owner_with_no_project_keeps_the_old_landing_test() {
   assert !string.contains(html, "projects-home")
   assert !string.contains(html, "rail-projects")
   assert drawn(run(model, home.ShowingProjects)) == html
+}
+
+// The list of projects is ordered by need, holds one count, on "Waiting", and no
+// folder paths.
+pub fn the_projects_screen_counts_once_and_says_what_waits_test() {
+  let model = landed(serving(mixed()).0)
+  let html = drawn(model)
+
+  assert string.contains(html, "class=\"projects-waiting\"")
+  assert !string.contains(html, "need-pill")
+  assert !string.contains(html, "need you")
+  assert !string.contains(html, "project-path")
 }
