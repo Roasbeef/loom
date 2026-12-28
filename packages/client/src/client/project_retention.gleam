@@ -227,10 +227,6 @@ fn survives(entry: #(String, Record), newest: Newest) -> Bool {
     | project_records.NoteDropped(..)
     | project_records.SettingProposed(..)
     | project_records.ProposalSettled(..)
-    | project_records.ReminderSet(..)
-    | project_records.ReminderFired(..)
-    | project_records.ReminderDropped(..)
-    | project_records.KeptHere(..)
     | project_records.JevFallback(..)
     | project_records.Retention(..) -> True
   }
@@ -318,10 +314,6 @@ fn is_reply(record: Record) -> Bool {
     | project_records.NoteDropped(..)
     | project_records.SettingProposed(..)
     | project_records.ProposalSettled(..)
-    | project_records.ReminderSet(..)
-    | project_records.ReminderFired(..)
-    | project_records.ReminderDropped(..)
-    | project_records.KeptHere(..)
     | project_records.JevFallback(..)
     | project_records.Retention(..) -> False
   }
@@ -351,10 +343,6 @@ fn is_note(record: Record) -> Bool {
     | project_records.NoteDropped(..)
     | project_records.SettingProposed(..)
     | project_records.ProposalSettled(..)
-    | project_records.ReminderSet(..)
-    | project_records.ReminderFired(..)
-    | project_records.ReminderDropped(..)
-    | project_records.KeptHere(..)
     | project_records.JevFallback(..)
     | project_records.Retention(..) -> False
   }

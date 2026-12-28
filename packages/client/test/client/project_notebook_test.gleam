@@ -5,6 +5,7 @@ import client/project_overrides
 import client/project_records
 import gleam/int
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 
@@ -146,4 +147,58 @@ pub fn instructions_are_proposed_against_the_text_they_were_written_over_test() 
       "",
     )
     as "a text no card can show is refused"
+}
+
+// A reminder is bounded in how soon and how often it can come, it is due from its
+// hour on, and a repeating one moves on from the firing until its thirty days are
+// over.
+pub fn a_reminder_is_bounded_and_moves_on_when_it_fires_test() {
+  let minute = 60_000
+  let hour = 60 * minute
+  let set = fn(book, delay, every) {
+    project_notebook.remindable(book, "r-1", " Look again. ", delay, every, 0)
+  }
+
+  let assert Error(_) = set(empty, 4 * minute, None) as "too soon"
+  let assert Error(_) = set(empty, 31 * 24 * hour, None) as "too far"
+  let assert Error(_) = set(empty, hour, Some(hour)) as "too often"
+
+  let assert Ok(written) = set(empty, hour, Some(4 * hour))
+    as "a reminder inside the bounds"
+  let book = folded(empty, [written])
+  assert project_notebook.due(book, hour - 1) == Error(Nil)
+  let assert Ok(due) = project_notebook.due(book, hour) as "due on the hour"
+  assert due.text == "Look again."
+
+  // The next one is counted from the firing, so a host that was away does not
+  // send every one it missed.
+  let later = folded(book, [project_records.ReminderFired("r-1", 10 * hour)])
+  assert project_notebook.due(later, 14 * hour - 1) == Error(Nil)
+  assert result.is_ok(project_notebook.due(later, 14 * hour))
+
+  let over =
+    folded(book, [project_records.ReminderFired("r-1", 30 * 24 * hour)])
+  assert over.reminders == []
+
+  // A reminder that does not repeat is gone once it has fired.
+  let assert Ok(once) = set(empty, hour, None) as "a single reminder"
+  assert folded(empty, [once, project_records.ReminderFired("r-1", hour)])
+    == empty
+
+  // A compaction keeps the hour it had moved to.
+  assert folded(empty, project_notebook.records(later)) == later
+}
+
+pub fn reminders_have_a_limit_test() {
+  let full =
+    folded(
+      empty,
+      list.map(numbers(1, project_notebook.max_reminders), fn(number) {
+        let id = "r-" <> int.to_string(number)
+        project_records.ReminderSet(id, "Text", number, None, 1000)
+      }),
+    )
+  let assert Error(_) =
+    project_notebook.remindable(full, "r-9", "One more", 3_600_000, None, 0)
+    as "no room for another"
 }

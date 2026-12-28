@@ -158,6 +158,7 @@ pub fn remindable(
   every_ms: Option(Int),
   now: Int,
 ) -> Result(Record, String) {
+  // A reminder that does not repeat has no gap to bound.
   let every_fits = case every_ms {
     Some(gap) -> gap >= min_every_ms && gap <= max_delay_ms
     None -> True
@@ -177,7 +178,7 @@ pub fn remindable(
     True, True, True ->
       Ok(project_records.ReminderSet(
         id:,
-        text:,
+        text: string.trim(text),
         due_ms: now + delay_ms,
         every_ms:,
         until_ms: now + max_delay_ms,

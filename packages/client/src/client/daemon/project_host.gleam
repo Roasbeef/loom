@@ -2979,6 +2979,7 @@ fn remind_now(
   act: tools.RemindAct,
 ) -> #(Host, Result(String, tools.Refusal)) {
   let outcome = {
+    // Setting is bounded by the notebook, and dropping needs a reminder to drop.
     use #(id, written) <- result.try(case act {
       tools.SetReminder(text:, in_minutes:, every_hours:) -> {
         // The line number never comes twice, so it makes the reminder's id.
@@ -3097,6 +3098,8 @@ fn proposal_of(
   host: Host,
   wanted: tools.SettingChange,
 ) -> Result(#(project_notebook.Subject, List(String)), tools.Refusal) {
+  // Instructions are text with a base to compare, and every other setting is a
+  // value from the fixed list.
   case wanted.setting == project_notebook.instructions_word {
     True -> {
       use about <- result.try(

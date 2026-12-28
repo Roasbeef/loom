@@ -707,6 +707,7 @@ fn host_decoder() -> decode.Decoder(Record) {
       use ticket <- decode.field("ticket", decode.optional(decode.string))
       use intent <- decode.field("asks", decode.map(decode.bool, intent_of))
       use options <- decode.field("options", decode.list(decode.string))
+
       // A line written before there was a recommendation has none.
       use recommended <- decode.optional_field(
         "recommended",
