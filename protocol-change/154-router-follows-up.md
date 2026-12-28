@@ -3,7 +3,7 @@
 **Status**: PROPOSED 2026-12-28.
 **Affects**: one router tool, `remind`; the `say`, `ticket` and `propose_setting`
 tools by one argument or value each; the router's prompt pack
-(`loom-router-30`); the project ledger by four host records, `reminder`,
+(`loom-router-31`); the project ledger by four host records, `reminder`,
 `reminder_fired`, `reminder_dropped` and `kept_here`. A build that predates them
 refuses the ledger. A `say` entry in the router's conversation gains
 `recommended`, a proposal row may carry the setting `instructions`, and the

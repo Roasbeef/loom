@@ -27,7 +27,7 @@ None of the router's tools may name GitHub, so that another source can be added.
 Step seven is protocol-change/154: `remind` lets the router follow up on a
 schedule, a question can carry a recommended answer, `ticket` can keep one worker
 here, and `propose_setting` can offer new instructions. The web view and the
-desktop do not draw the recommended mark yet, and `loom-router-30` has not been
+desktop do not draw the recommended mark yet, and `loom-router-31` has not been
 measured.
 
 The owner has also asked for workers on other machines, in two kinds. The first is
