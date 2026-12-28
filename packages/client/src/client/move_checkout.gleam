@@ -652,6 +652,7 @@ fn attach_and_apply(
 ) -> Result(Result(String, LandFailure), String) {
   let attached =
     workspace.attach_classified(workspace.Registered(
+      role: workspace.Primary,
       placement:,
       session: arrival.session,
       workspace: arrival.target.workspace,

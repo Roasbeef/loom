@@ -153,6 +153,7 @@ pub fn base_settings(
     tool_ceiling: None,
     approval_ceiling: None,
     released: None,
+    machines: None,
   )
 }
 

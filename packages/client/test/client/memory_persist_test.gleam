@@ -331,6 +331,7 @@ fn settings(
   serve.Settings(
     evolution_role: serve.Source,
     pack: None,
+    machines: None,
     project: None,
     project_instructions: None,
     peer_directory: None,

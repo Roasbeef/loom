@@ -1641,9 +1641,10 @@ fn rank(part: custody.Part) -> Int {
     custody.Broker -> 4
     custody.Helpers -> 5
     custody.Workspace -> 6
-    custody.Mcp -> 7
-    custody.Storage -> 8
-    custody.Namespace -> 9
+    custody.Machine -> 7
+    custody.Mcp -> 8
+    custody.Storage -> 9
+    custody.Namespace -> 10
   }
 }
 

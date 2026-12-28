@@ -378,6 +378,7 @@ fn start_owned(
   pad(opened, padding)
   let assert Ok(hands) =
     workspace.attach(workspace.Registered(
+      role: workspace.Primary,
       placement: host_rig.placement(executor),
       session:,
       workspace: workspace_name,
@@ -613,6 +614,7 @@ pub fn a_stopped_session_moves_and_runs_on_the_receiver_at_the_next_incarnation_
     )
   let assert Ok(arrived) =
     workspace.attach(workspace.Registered(
+      role: workspace.Primary,
       placement: host_rig.placement(rig.executor),
       session: rig.session,
       workspace: workspace_name,
@@ -1554,6 +1556,7 @@ pub fn a_session_moves_there_and_back_test() {
     )
   let assert Ok(arrived) =
     workspace.attach(workspace.Registered(
+      role: workspace.Primary,
       placement: host_rig.placement(rig.executor),
       session: rig.session,
       workspace: workspace_name,
