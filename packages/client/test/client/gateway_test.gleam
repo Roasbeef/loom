@@ -9296,20 +9296,27 @@ pub fn a_relayed_stop_with_an_unreadable_strand_is_not_acknowledged_test() {
 // Counts the register reads the hub's own store performs, by sending one
 // message to a counter per read. The hub reads through `options.runtime`, so
 // wrapping that store sees exactly what a pull costs.
+// One register read the store served: a single cell, or a listing of a
+// namespace.
+type RegisterRead {
+  GotCell(namespace: register.RegisterNs, key: String)
+  ListedCells(namespace: register.RegisterNs)
+}
+
 type ReadCount {
-  ReadHappened
-  ReadTotal(Subject(Int))
+  ReadHappened(RegisterRead)
+  ReadsSoFar(Subject(List(RegisterRead)))
 }
 
 fn read_counter() -> Subject(ReadCount) {
   let assert Ok(started) =
-    actor.new(0)
-    |> actor.on_message(fn(count, message) {
+    actor.new([])
+    |> actor.on_message(fn(reads, message) {
       case message {
-        ReadHappened -> actor.continue(count + 1)
-        ReadTotal(reply) -> {
-          process.send(reply, count)
-          actor.continue(count)
+        ReadHappened(read) -> actor.continue([read, ..reads])
+        ReadsSoFar(reply) -> {
+          process.send(reply, reads)
+          actor.continue(reads)
         }
       }
     })
@@ -9317,14 +9324,15 @@ fn read_counter() -> Subject(ReadCount) {
   started.data
 }
 
-fn read_total(counter: Subject(ReadCount)) -> Int {
-  process.call(counter, waiting: 5000, sending: ReadTotal)
+// Every read so far, newest first.
+fn reads_so_far(counter: Subject(ReadCount)) -> List(RegisterRead) {
+  process.call(counter, waiting: 5000, sending: ReadsSoFar)
 }
 
 // A network hub over a session holding `strands` idle strands besides main,
 // whose store counts register reads. Returns the reads one settled turn on
-// main costs after the seeding has fallen behind the high-water.
-fn reads_for_one_turn(strands: Int) -> Int {
+// main makes after the seeding has fallen behind the high-water.
+fn reads_for_one_turn(strands: Int) -> List(RegisterRead) {
   let counter = read_counter()
   let id = ids.mint_session(ids.generator(clock.fixed(1000), 640)).0
   let harness =
@@ -9342,11 +9350,11 @@ fn reads_for_one_turn(strands: Int) -> Int {
           storage.Storage(
             ..backend,
             get_register: fn(handle, ns, key) {
-              process.send(counter, ReadHappened)
+              process.send(counter, ReadHappened(GotCell(ns, key)))
               backend.get_register(handle, ns, key)
             },
             list_registers: fn(handle, ns, prefix) {
-              process.send(counter, ReadHappened)
+              process.send(counter, ReadHappened(ListedCells(ns)))
               backend.list_registers(handle, ns, prefix)
             },
           )
@@ -9393,10 +9401,11 @@ fn reads_for_one_turn(strands: Int) -> Int {
   // the second is the one measured.
   let _warm = queued_turn(socket, 2, "warm", harness.runtime)
   settle_reads(counter)
-  let before = read_total(counter)
+  let before = list.length(reads_so_far(counter))
   let _turn = queued_turn(socket, 3, "measured", harness.runtime)
   settle_reads(counter)
-  read_total(counter) - before
+  let reads = reads_so_far(counter)
+  list.take(reads, list.length(reads) - before)
 }
 
 // Prompts main and returns once that run's terminal result is durable.
@@ -9457,9 +9466,9 @@ fn seed_idle_strands(
 
 // Waits until the counter has stopped moving for a quiet interval.
 fn settle_reads(counter: Subject(ReadCount)) -> Nil {
-  let first = read_total(counter)
+  let first = reads_so_far(counter)
   process.sleep(200)
-  case read_total(counter) == first {
+  case reads_so_far(counter) == first {
     True -> Nil
     False -> settle_reads(counter)
   }
@@ -9467,16 +9476,35 @@ fn settle_reads(counter: Subject(ReadCount)) -> Nil {
 
 // Before the pull was bounded by what changed, one turn read the state and
 // result registers of every strand and listed every configuration, so the
-// count grew in step with the strands: 700 cells listed and 1,200 reads at a
-// hundred strands. The hub now asks storage which registers moved, and a
-// turn costs the same reads whether the session holds ten strands or two
-// hundred.
-pub fn a_turn_costs_the_same_reads_whatever_the_strand_count_test() {
-  let few = reads_for_one_turn(10)
-  let many = reads_for_one_turn(200)
-  assert few > 0 as "a turn reads registers"
-  assert many <= few + 4
-    as "the pull's reads must not follow the number of strands"
+// reads grew in step with the strands: 700 cells listed and 1,200 reads at a
+// hundred strands. The hub now asks storage which registers moved.
+//
+// The assertion is about which registers are read, never how many times. One
+// turn commits several transactions and the hub pulls once per notification
+// it has not already folded into an earlier pull, so the number of pulls, and
+// with it the number of reads, follows the scheduler. Comparing two counts
+// failed whenever one run coalesced a pull and the other did not.
+pub fn a_turn_reads_no_idle_strand_whatever_the_strand_count_test() {
+  list.each([10, 200], fn(strands) {
+    let reads = reads_for_one_turn(strands)
+    assert reads != [] as "a turn reads registers"
+    assert list.filter(reads, follows_the_strand_count) == []
+      as "the pull's reads must not follow the number of strands"
+  })
+}
+
+// Whether a read would grow with the session. `idle-1` is the last strand
+// seeded, so its writes can still sit at the high-water and be read again; no
+// other idle strand has moved, and listing a per-strand namespace visits
+// every strand.
+fn follows_the_strand_count(read: RegisterRead) -> Bool {
+  case read {
+    GotCell(key: "idle-1", ..) -> False
+    GotCell(key: "idle-" <> _, ..) -> True
+    GotCell(..) -> False
+    ListedCells(namespace: register.FactCustom) -> False
+    ListedCells(..) -> True
+  }
 }
 
 // --- a backlog past the pull window keeps its attribution ------------------

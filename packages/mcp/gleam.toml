@@ -5,7 +5,7 @@ gleam = ">= 1.18.0"
 [dependencies]
 gleam_stdlib = ">= 1.0.0 and < 2.0.0"
 core = { path = "../core" }
-gleam_mcp = { git = "https://github.com/Roasbeef/gleam-mcp.git", ref = "628f06381abc40626403dbe61d686c2920db5363" }
+gleam_mcp = { git = "https://github.com/Roasbeef/gleam-mcp.git", ref = "d16a4760d5c615e2d6dc4a84a91353e0bf02c07a" }
 
 [dev_dependencies]
 gleeunit = ">= 1.0.0 and < 2.0.0"

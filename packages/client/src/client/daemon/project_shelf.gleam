@@ -50,6 +50,10 @@ pub const page_files = 50
 /// far smaller, and a write for each would open the file for each.
 const piece_bytes = 1_048_576
 
+/// The longest refused body that is read and dropped so that the refusal can be
+/// heard. A longer one costs more to read than its sender learns from the words.
+const discarded_bytes = 67_108_864
+
 /// The owner's view of every project's files.
 pub type Shelf {
   Shelf(
@@ -242,8 +246,8 @@ pub fn cleared(shelf: Shelf, project: String) -> Result(JsonValue, Refusal) {
 /// name, as the owner's.
 ///
 /// The body must declare its length, so a file that can't fit is refused before
-/// any of it is read, and a connection that ends early never leaves a file that is
-/// short.
+/// any of it is stored, and a connection that ends early never leaves a file that
+/// is short.
 ///
 /// ## Examples
 ///
@@ -255,40 +259,83 @@ pub fn receive(
   request: Request(mist.Connection),
   project: String,
 ) -> Response(mist.ResponseData) {
-  let outcome = {
-    use Nil <- result.try(writable(shelf, project))
-    use name <- result.try(query(request, "name"))
-    use Nil <- result.try(
-      project_files.valid_name(name)
-      |> result.map_error(fn(_) {
-        Refusal("bad_request", "a file's name is a relative path")
-      }),
-    )
-    use declared <- result.try(declared_length(request))
-    use upload <- result.try(
-      project_store.begin(shelf.store, project, declared) |> refused,
-    )
-    use upload <- result.try(gathered(request, upload, declared))
-    use saved <- result.map(
-      project_store.finish(
-        shelf.store,
-        project,
-        upload,
-        name,
-        project_files.Owner,
+  // Whatever can be refused is refused before a byte is stored.
+  let outcome = case welcomed(shelf, request, project) {
+    // Closing on a body that is still arriving resets the connection, and the
+    // sender would then read a lost connection where the refusal was.
+    Error(refusal) -> {
+      discard(request)
+      Error(refusal)
+    }
+
+    Ok(#(name, declared, upload)) -> {
+      use upload <- result.try(gathered(request, upload, declared))
+      use saved <- result.map(
+        project_store.finish(
+          shelf.store,
+          project,
+          upload,
+          name,
+          project_files.Owner,
+        )
+        |> refused,
       )
-      |> refused,
-    )
-    json.Object([
-      #("project", json.String(project)),
-      #("name", json.String(name)),
-      ..saved_fields(saved)
-    ])
+      json.Object([
+        #("project", json.String(project)),
+        #("name", json.String(name)),
+        ..saved_fields(saved)
+      ])
+    }
   }
 
   // A refusal may leave part of the body unread, so the connection can't carry
   // another request.
   answered(outcome) |> response.set_header("connection", "close")
+}
+
+/// Everything that can refuse an upload before its body is read: the name, the
+/// declared length, and a place to put it.
+fn welcomed(
+  shelf: Shelf,
+  request: Request(mist.Connection),
+  project: String,
+) -> Result(#(String, Int, project_store.Upload), Refusal) {
+  use Nil <- result.try(writable(shelf, project))
+  use name <- result.try(query(request, "name"))
+  use Nil <- result.try(
+    project_files.valid_name(name)
+    |> result.map_error(fn(_) {
+      Refusal("bad_request", "a file's name is a relative path")
+    }),
+  )
+  use declared <- result.try(declared_length(request))
+  use upload <- result.map(
+    project_store.begin(shelf.store, project, declared) |> refused,
+  )
+  #(name, declared, upload)
+}
+
+/// Reads and drops the body of a refused upload, when it is short enough to be
+/// worth it. A sender that waits to be told to go on has sent none.
+fn discard(request: Request(mist.Connection)) -> Nil {
+  // Only a body of a known length is certain to end.
+  case declared_length(request), request.get_header(request, "expect") {
+    Ok(length), Error(Nil) if length > 0 && length <= discarded_bytes ->
+      case mist.stream(request) {
+        Ok(pull) -> dropped(pull(piece_bytes))
+        Error(_) -> Nil
+      }
+    _, _ -> Nil
+  }
+}
+
+/// Reads on to the end of the body and keeps none of it.
+fn dropped(read: Result(mist.Chunk, mist.ReadError)) -> Nil {
+  // A sender that went away has nobody left to answer, so it ends the read too.
+  case read {
+    Ok(mist.Chunk(consume:, ..)) -> dropped(consume(piece_bytes))
+    Ok(mist.Done) | Error(_) -> Nil
+  }
 }
 
 /// `GET /v2/projects/<id>/files/<version>`: a version's contents.

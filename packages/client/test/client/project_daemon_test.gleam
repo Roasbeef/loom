@@ -527,8 +527,14 @@ pub fn a_projects_files_are_shared_by_the_owner_and_its_sessions_test() {
     ).status
     == 401
   assert put("..%2Fescape", <<1>>).status == 400
-  assert put("large", bit_array.concat(list.repeat(<<0>>, 3_000_001))).status
-    == 400
+
+  // The refusal is heard each time, although it was decided before the body had
+  // arrived. A daemon that closed on the unread rest would reset the connection.
+  let too_large = bit_array.concat(list.repeat(<<0>>, 3_000_001))
+  list.repeat(Nil, 20)
+  |> list.each(fn(_) {
+    assert put("large", too_large).status == 400
+  })
   assert transfer(
       daemon,
       method.Put,
