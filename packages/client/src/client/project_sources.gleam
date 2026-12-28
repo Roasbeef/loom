@@ -135,7 +135,19 @@ pub type Relay {
     /// The agent's own name there. Its messages are dropped, so the project
     /// never answers itself.
     account: String,
+    /// Whether the router's replies wait for the owner.
+    replies: RelayReplies,
   )
+}
+
+/// What happens to a reply the router writes to a relayed message.
+pub type RelayReplies {
+  /// It waits until the owner sends it.
+  RepliesWait
+
+  /// One to a sender the relay's table still lists goes out unread. Any other
+  /// waits.
+  RepliesGoToListed
 }
 
 /// What an inferred trigger of a source may become.
@@ -337,12 +349,22 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
   let place = "project.source"
   use Nil <- result.try(known_keys(
     dict.keys(fields),
-    ["kind", "name", "workspace", "principal", "allow", "bots", "account"],
+    [
+      "kind",
+      "name",
+      "workspace",
+      "principal",
+      "allow",
+      "bots",
+      "account",
+      "replies",
+    ],
     place,
   ))
   use name <- result.try(relay_name(fields, place))
   use workspace <- result.try(workspace_of(fields, place))
   use principal <- result.try(principal_of(fields, place))
+  use replies <- result.try(replies_of(fields, place))
 
   // A name the owner calls their own agent, a person or a bot by is held to
   // what a delivery may carry, so a listed name can always be matched.
@@ -357,7 +379,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
     [account, ..list.append(allow, bots)],
     sender_name,
   ))
-  Relay(name:, workspace:, principal:, allow:, bots:, account:)
+  Relay(name:, workspace:, principal:, allow:, bots:, account:, replies:)
 }
 
 /// A relay's name: lowercase letters, digits and hyphens, and none the project
@@ -425,6 +447,20 @@ fn principal_of(
         False -> Error(refusal)
       }
     Ok(_) -> Error(refusal)
+  }
+}
+
+/// Whether the router's replies wait. They do unless the owner says otherwise,
+/// because a reply is a model's text on its way out of the machine.
+fn replies_of(
+  fields: Dict(String, tom.Toml),
+  place: String,
+) -> Result(RelayReplies, String) {
+  // The words are those of a project's `github_replies`.
+  case dict.get(fields, "replies") {
+    Error(Nil) | Ok(tom.String("held")) -> Ok(RepliesWait)
+    Ok(tom.String("allowed")) -> Ok(RepliesGoToListed)
+    Ok(_) -> Error(place <> ".replies must be \"held\" or \"allowed\"")
   }
 }
 

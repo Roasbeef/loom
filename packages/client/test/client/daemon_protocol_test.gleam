@@ -4,6 +4,7 @@
 import client/daemon/protocol
 import client/peer_mail
 import client/project_relay
+import client/project_relay_outbox
 import core/agency_limits
 import core/clock
 import core/ids
@@ -626,6 +627,31 @@ pub fn project_relay_requires_every_field_test() {
     )
       as field.0
   })
+}
+
+// `projects.relay_outbox` (protocol-change/157) also confirms what came before
+// `after`, so a relay that left the field out is refused and not taken for one
+// that starts over.
+pub fn project_relay_outbox_requires_its_cursor_test() {
+  let read = fn(after) {
+    protocol.decode(
+      envelope(1, "projects.relay_outbox", [
+        #("project", json.String("p-1")),
+        #("source", json.String("room")),
+        ..after
+      ]),
+    )
+  }
+  let asks = fn(after) {
+    Ok(protocol.Request(1, protocol.ReadRelayOutbox("p-1", "room", after)))
+  }
+  assert read([#("after", json.String(""))]) == asks(project_relay_outbox.start)
+  assert read([#("after", json.String("418-2"))])
+    == asks(project_relay_outbox.Id(418, 2))
+  list.each([[], [#("after", json.Null)], [#("after", json.Int(4))]], fn(after) {
+    assert result.is_error(read(after))
+  })
+  assert result.is_error(read([#("after", json.String("418"))]))
 }
 
 // `principals.rename` (protocol-change/065, the tenth pull request) decodes a

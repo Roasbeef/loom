@@ -821,8 +821,11 @@ made by accepting an invitation. An invitation is to a session, so invite it to 
 observer and then revoke that access; the member and its credential stay. Without `principal`
 the relay needs the owner's credential, which can do everything.
 
-A reply of the router's to a relayed message stays a draft on the board. The table is read when
-the daemon starts.
+The same credential reads what the project has for the room with `projects.relay_outbox`
+(protocol-change 157): what became of each message, and the router's replies. A reply waits on
+the board until the owner sends it. With `replies = "allowed"`, one to a sender in `allow` or
+`bots` goes to the room unread, and one to anybody else still waits. The table is read when the
+daemon starts.
 
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
@@ -833,6 +836,7 @@ the daemon starts.
 | `allow` | array of strings | none | at most 64 names | People whose messages may start or steer work. Compared exactly, with case. |
 | `bots` | array of strings | none | at most 64 names | Bots and agents whose messages may become inferred work. |
 | `account` | string | required | a name | The agent's own name there. Its messages are dropped. |
+| `replies` | string | `held` | `held`, `allowed` | Whether the router's replies wait for the owner. It does not depend on `publish`. |
 
 A name here holds letters, digits and `-_.[]`, at most 64 bytes, and is not `owner`.
 

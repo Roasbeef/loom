@@ -646,6 +646,7 @@ pub fn a_relays_member_names_each_sender_and_does_nothing_else_test() {
       allow: ["ada", "grace"],
       bots: [],
       account: "loom-bot",
+      replies: project_sources.RepliesWait,
     )
   let daemon =
     boot_under(
@@ -718,6 +719,32 @@ pub fn a_relays_member_names_each_sender_and_does_nothing_else_test() {
       #("ada", project_model.Person),
     ]
 
+  // The bridge reads what became of the messages it brought. Mallory's asked the
+  // agent for something and will not be worked on.
+  let since = fn(project: String, after: String) {
+    [
+      #("project", json.String(project)),
+      #("source", json.String("room")),
+      #("after", json.String(after)),
+    ]
+  }
+  let first =
+    command_as(daemon, bridge, "projects.relay_outbox", since(project, ""))
+  let assert json.Array([json.Object(item)]) = field(first, "items")
+    as "one item waits"
+  let assert Ok(json.String(id)) = list.key_find(item, "id") as "it has an id"
+  assert list.filter(item, fn(each) { each.0 != "id" && each.0 != "at_ms" })
+    == [
+      #("kind", json.String("progress")),
+      #("request_id", json.String("1")),
+      #("thread", json.String("t1")),
+      #("step", json.String("declined")),
+      #("ticket", json.Null),
+      #("outcome", json.Null),
+    ]
+  assert command_as(daemon, bridge, "projects.relay_outbox", since(project, id))
+    == json.Object([#("items", json.Array([])), #("more", json.Bool(False))])
+
   // Everything else is one answer, whoever asks and whatever is there.
   let code = fn(credential: String, name: String, fields) {
     text_of(command_as(daemon, credential, name, fields), "code")
@@ -728,6 +755,13 @@ pub fn a_relays_member_names_each_sender_and_does_nothing_else_test() {
     == "forbidden"
   assert code(somebody, "projects.relay", delivery(project, "3", "ada"))
     == "forbidden"
+  assert code(bridge, "projects.relay_outbox", since(elsewhere, ""))
+    == "forbidden"
+  assert code(bridge, "projects.relay_outbox", since("p-0", "")) == "forbidden"
+  assert code(somebody, "projects.relay_outbox", since(project, ""))
+    == "forbidden"
+  assert code(bridge, "projects.relay_outbox", since(project, "9999-0"))
+    == "bad_request"
   let named = [
     #("project", json.String(project)),
     #("request_id", json.String("3")),
