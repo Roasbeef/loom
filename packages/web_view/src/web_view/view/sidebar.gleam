@@ -290,7 +290,47 @@ pub type Folders(message) {
     note: String,
     /// How many running sessions the page lists, for the line at the top.
     running: Int,
+    /// The owner's projects, which lead the rail, or none on a page that lists
+    /// none.
+    projects: Option(Projects(message)),
   )
+}
+
+/// The projects at the head of the rail, one row for each.
+pub type Projects(message) {
+  Projects(
+    /// The projects, in the order drawn.
+    rows: List(ProjectRow),
+    /// Shows the list of every project.
+    list: message,
+    /// Opens one project's page.
+    open: fn(String) -> message,
+    /// Makes a project, on a page that may.
+    create: Option(message),
+    /// Where the page is, so the rail can mark it.
+    at: Option(Here),
+  )
+}
+
+/// One project's row.
+pub type ProjectRow {
+  ProjectRow(
+    /// The project's id.
+    id: String,
+    /// What the project is called.
+    name: String,
+    /// How many things in it wait on the owner.
+    needing: Int,
+  )
+}
+
+/// The place in the projects a page is showing.
+pub type Here {
+  /// The list of every project.
+  AtList
+
+  /// One project's page.
+  AtProject(id: String)
 }
 
 /// The sidebar a session page draws for `groups`, with the session named
@@ -396,6 +436,7 @@ pub fn home(
     element.ref(archiving.stage(archiving)),
     element.ref(relayed.sections),
     element.ref(#(folders.items, folders.current, folders.note, folders.running)),
+    element.ref(memoed_projects(folders)),
   ])
   column(
     groups,
@@ -436,6 +477,97 @@ fn memoed(
   )
 }
 
+// What the memo compares of the projects: the functions are the same whenever
+// the rows and the place are.
+fn memoed_projects(
+  folders: Folders(message),
+) -> Option(#(List(ProjectRow), Option(Here))) {
+  option.map(folders.projects, fn(held) { #(held.rows, held.at) })
+}
+
+/// The owner's projects, ahead of the folders. The heading is the way to the
+/// list of them all, and each row opens its project.
+fn projects_nav(folders: Folders(message)) -> Element(message) {
+  case folders.projects {
+    None -> element.none()
+    Some(held) ->
+      html.nav(
+        [attribute.class("rail-projects"), attribute.aria_label("Projects")],
+        [
+          html.div([attribute.class("rail-projects-head")], [
+            html.button(
+              [
+                attribute.type_("button"),
+                attribute.class("rail-projects-title"),
+                attribute.attribute("aria-pressed", case held.at {
+                  Some(AtList) -> "true"
+                  Some(AtProject(_)) | None -> "false"
+                }),
+                event.on_click(held.list),
+              ],
+              [html.text("Projects")],
+            ),
+            rail_new(held.create),
+          ]),
+          keyed.ul(
+            [attribute.class("rail-project-list")],
+            list.map(held.rows, fn(row) { #(row.id, project_row(row, held)) }),
+          ),
+        ],
+      )
+  }
+}
+
+/// The "+" beside the heading, or nothing on a page that may not make a project.
+fn rail_new(press: Option(message)) -> Element(message) {
+  case press {
+    Some(press) ->
+      html.button(
+        [
+          attribute.type_("button"),
+          attribute.class("rail-projects-new"),
+          attribute.aria_label("New project"),
+          attribute.title("New project"),
+          event.on_click(press),
+        ],
+        [html.text("+")],
+      )
+    None -> element.none()
+  }
+}
+
+/// One project, marked when it is the page shown.
+fn project_row(row: ProjectRow, held: Projects(message)) -> Element(message) {
+  html.li([], [
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("folder rail-project"),
+        attribute.attribute("aria-pressed", case held.at {
+          Some(AtProject(id)) if id == row.id -> "true"
+          Some(AtProject(_)) | Some(AtList) | None -> "false"
+        }),
+        event.on_click(held.open(row.id)),
+      ],
+      [
+        html.span([attribute.class("nm")], [html.text(row.name)]),
+        needs_badge(row.needing),
+      ],
+    ),
+  ])
+}
+
+/// How many things in a project wait on the owner, or nothing for none.
+fn needs_badge(count: Int) -> Element(message) {
+  case count {
+    0 -> element.none()
+    _ ->
+      html.span([attribute.class("n rail-project-needs")], [
+        html.text(int.to_string(count)),
+      ])
+  }
+}
+
 /// The column itself: its title, the inbox's folders, the "Watch live" heading,
 /// the pills, one heading-less section for each group that has a running session, the folded
 /// saved sessions, the other orchestrators' sections, the note and "New session"
@@ -466,6 +598,7 @@ fn column(
     [
       html.h2([attribute.class("sidebar-title")], [html.text("Sessions")]),
       entries(page),
+      projects_nav(folders),
       folders_nav(folders),
       html.h3([attribute.class("rail-heading")], [html.text("Watch live")]),
       pills(all, page),

@@ -127,7 +127,21 @@ pub type Picture {
     finds: Int,
     /// The project tickets waiting on a person.
     tickets: Int,
+    /// The projects the boards listed.
+    projects: Int,
   )
+}
+
+/// The centre the page opens on.
+pub type Landing {
+  /// The owner's projects.
+  Projects
+
+  /// The attention inbox.
+  Inbox
+
+  /// The new-session form.
+  Form
 }
 
 /// A round with the list due and nothing else known. `boards` is `Due` on a
@@ -253,28 +267,31 @@ pub fn answer(round: Round, source: Source) -> #(Round, Close) {
   }
 }
 
-/// Where the page lands for what the round gathered: the inbox when any running
-/// session needs the owner, waits on the owner's reading or works
-/// (`inbox_rule.landing`), or when any approval, ask, stuck strand, find or
-/// ticket waits, and the new-session form when nothing does. A running session
-/// that is quiet does not count, so a person who comes back to a quiet session
-/// and a saved one with an approval pending lands on the inbox, and one with
-/// nothing pending lands on the form.
+/// Where the page lands for what the round gathered. An owner with a project
+/// lands on the projects, which show what waits and link to the rest. With no
+/// project, the page lands on the inbox when any running session needs the
+/// owner, waits on the owner's reading or works (`inbox_rule.landing`), or when
+/// any approval, ask, stuck strand, find or ticket waits, and on the new-session
+/// form when nothing does. A running session that is quiet does not count, so a
+/// person who comes back to a quiet session and a saved one with an approval
+/// pending lands on the inbox, and one with nothing pending lands on the form.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// let picture = landing_rule.Picture(reports: [], needing: 0, finds: 0, tickets: 0)
-/// assert landing_rule.landing(picture) == inbox_rule.Form
+/// let picture =
+///   landing_rule.Picture(reports: [], needing: 0, finds: 0, tickets: 0, projects: 0)
+/// assert landing_rule.landing(picture) == landing_rule.Form
 /// ```
-pub fn landing(picture: Picture) -> inbox_rule.Landing {
-  case inbox_rule.landing(picture.reports) {
-    inbox_rule.Inbox -> inbox_rule.Inbox
-    inbox_rule.Form ->
+pub fn landing(picture: Picture) -> Landing {
+  case picture.projects, inbox_rule.landing(picture.reports) {
+    0, inbox_rule.Inbox -> Inbox
+    0, inbox_rule.Form ->
       case picture.needing + picture.finds + picture.tickets {
-        0 -> inbox_rule.Form
-        _ -> inbox_rule.Inbox
+        0 -> Form
+        _ -> Inbox
       }
+    _, _ -> Projects
   }
 }
 

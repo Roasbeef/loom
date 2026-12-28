@@ -323,6 +323,7 @@ import web_view/orchestrators
 import web_view/page
 import web_view/passkeys.{type Passkey}
 import web_view/placements
+import web_view/project_cards
 import web_view/project_create
 import web_view/project_page
 import web_view/project_place
@@ -367,6 +368,7 @@ import web_view/view/passkeys as passkeys_view
 import web_view/view/project_create as project_create_view
 import web_view/view/project_page as project_page_view
 import web_view/view/projects as projects_view
+import web_view/view/projects_home
 import web_view/view/relayed_session as relayed_view
 import web_view/view/resume.{type Resume}
 import web_view/view/review_thread as review_view
@@ -1419,6 +1421,9 @@ pub type Centre {
 
   /// The full session list.
   ListCentre
+
+  /// The owner's projects (`view/projects_home`).
+  ProjectsCentre
 }
 
 /// The thread the inbox's reading pane shows and how it came to be shown.
@@ -2130,6 +2135,9 @@ pub type Msg {
   /// The link to the full session list, or a row menu's "Rename, move or
   /// delete": show the list.
   ShowingList
+
+  /// The rail's "Projects" heading: the list of every project.
+  ShowingProjects
 
   /// A sidebar machine pill: narrow the list to the machine the pill names. The
   /// name is the one the server drew, and the page honours it only if the list it
@@ -3552,6 +3560,21 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
       effect.none(),
     )
 
+    // The list of projects takes the centre from whatever held it, as a folder
+    // does. A page with no project has no such list.
+    ShowingProjects ->
+      case model.boards {
+        [] -> #(model, effect.none())
+        [_, ..] -> #(
+          Model(
+            ..off_project(model),
+            pane: inbox_pane(model),
+            centre_choice: Decided(ProjectsCentre),
+          ),
+          effect.none(),
+        )
+      }
+
     ShowingList -> #(
       Model(
         ..off_project(model),
@@ -4341,7 +4364,14 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
       }
 
     ProjectPageClosed ->
-      reading_boards(Model(..model, pane: resting_pane(model), ticket: None))
+      reading_boards(
+        Model(
+          ..model,
+          pane: resting_pane(model),
+          ticket: None,
+          centre_choice: after_project(model),
+        ),
+      )
 
     // The checklist opens for any page that lists projects or sessions, because
     // it only reads what the page holds. Its one button, New project, still goes
@@ -6750,7 +6780,7 @@ fn commented(
       // Without an open box, words or a board there is nothing to send.
       let name = case page.held.record {
         Some(record) if record.name != "" -> record.name
-        Some(_) | None -> project_page_view.folder_name(loaded.workspace)
+        Some(_) | None -> feed.folder_name(loaded.workspace)
       }
 
       let to =
@@ -7374,6 +7404,10 @@ pub fn view(model: Model) -> Element(Msg) {
     home_bar.with(
       title: case model.pane, landed_inbox(model) {
         NewSession, True | SessionList, True -> "Inbox"
+        NewSession, False
+        | SessionList, False
+          if model.centre_choice == Decided(ProjectsCentre) && model.boards != []
+        -> "Projects"
         NewSession, False -> "New session"
         SessionList, False -> "Sessions"
         ProjectCreating(_), _ -> "New project"
@@ -7391,7 +7425,7 @@ pub fn view(model: Model) -> Element(Msg) {
       tone: status_tone(model.status),
       notice: ended.home(ended_ending(model.status)),
       trailing: admin_offer(model),
-      needing: case landed_inbox(model) {
+      needing: case landed_inbox(model) || landed_projects(model) {
         True -> needing_count(model)
         False -> 0
       },
@@ -7571,10 +7605,35 @@ fn worker_press(model: Model, session: String) -> Option(Msg) {
 /// is the new session's, and the list otherwise. Both sit at `table_path`, so the
 /// admission is the same for both and no path moves.
 fn centre_body(model: Model) -> Element(Msg) {
-  case landed_inbox(model) {
-    True -> inbox_page(model)
-    False -> centre_pane(model)
+  case landed_inbox(model), landed_projects(model) {
+    True, _ -> inbox_page(model)
+    False, True -> projects_home_page(model)
+    False, False -> centre_pane(model)
   }
+}
+
+/// The list of every project, with what waits across the home a press away.
+fn projects_home_page(model: Model) -> Element(Msg) {
+  let counted = fn(folder) {
+    list.key_find(folder_counts(model), folder) |> result.unwrap(0)
+  }
+
+  projects_home.view(projects_home.Offer(
+    cards: project_cards.cards(model.boards),
+    now: model.now,
+    open_project: ProjectOpened,
+    open_ticket: ProjectTicketOpened,
+    needing: projects_home.Waiting(
+      count: counted(inbox_rule.Needing),
+      press: FolderPicked(inbox_rule.Needing),
+    ),
+    reviewing: projects_home.Waiting(
+      count: counted(inbox_rule.Reviewing),
+      press: FolderPicked(inbox_rule.Reviewing),
+    ),
+    create: option.map(model.start.create, fn(_) { ProjectCreationOpened }),
+    starting: option.map(model.start.create, fn(_) { ShowingNew }),
+  ))
 }
 
 /// The running sessions the page lists that the daemon's last activity read
@@ -7744,6 +7803,7 @@ fn picture(model: Model) -> landing_rule.Picture {
     needing: tally.needing,
     finds: tally.finds,
     tickets: waiting_tickets(model),
+    projects: list.length(model.boards),
   )
 }
 
@@ -7765,8 +7825,9 @@ fn concluded(model: Model, close: landing_rule.Close) -> Model {
       Model(
         ..model,
         centre_choice: Decided(case landing_rule.landing(picture(model)) {
-          inbox_rule.Inbox -> InboxCentre
-          inbox_rule.Form -> FormCentre
+          landing_rule.Projects -> ProjectsCentre
+          landing_rule.Inbox -> InboxCentre
+          landing_rule.Form -> FormCentre
         }),
       )
     landing_rule.Closes, Decided(_) | landing_rule.Continues, _ -> model
@@ -7878,7 +7939,30 @@ fn landed_inbox(model: Model) -> Bool {
     | SessionList, Decided(FormCentre)
     | NewSession, Decided(ListCentre)
     | SessionList, Decided(ListCentre)
+    | NewSession, Decided(ProjectsCentre)
+    | SessionList, Decided(ProjectsCentre)
     -> False
+  }
+}
+
+/// Whether the centre is the list of projects: the page's pane is the composer's
+/// or the list's, the centre was decided for the projects, and there is still a
+/// project to list.
+fn landed_projects(model: Model) -> Bool {
+  case model.pane, model.centre_choice, model.boards {
+    NewSession, Decided(ProjectsCentre), [_, ..]
+    | SessionList, Decided(ProjectsCentre), [_, ..]
+    -> True
+    _, _, _ -> False
+  }
+}
+
+/// Where the way back from a project's page leads: the list of projects, on a
+/// page that has one.
+fn after_project(model: Model) -> CentreChoice {
+  case model.boards {
+    [] -> model.centre_choice
+    [_, ..] -> Decided(ProjectsCentre)
   }
 }
 
@@ -10506,7 +10590,44 @@ fn rail_folders(model: Model) -> sidebar.Folders(Msg) {
       saved,
     ),
     running: running_sessions(model),
+    projects: rail_projects(model),
   )
+}
+
+/// The projects at the head of the rail, once the boards list any. With none the
+/// rail keeps its "Projects" folder, which is where the first one is made.
+fn rail_projects(model: Model) -> Option(sidebar.Projects(Msg)) {
+  case model.boards {
+    [] -> None
+    [_, ..] ->
+      Some(
+        sidebar.Projects(
+          rows: list.map(project_cards.cards(model.boards), fn(card) {
+            sidebar.ProjectRow(
+              id: card.id,
+              name: card.name,
+              needing: card.needing,
+            )
+          }),
+          list: ShowingProjects,
+          open: ProjectOpened,
+          create: option.map(model.start.create, fn(_) { ProjectCreationOpened }),
+          at: case model.pane {
+            Projected(page) -> Some(sidebar.AtProject(page.project))
+            ProjectCreating(_)
+            | GettingStarted
+            | InsightsPage(_)
+            | NewSession
+            | SessionList
+            | Relayed(_) ->
+              case landed_projects(model) {
+                True -> Some(sidebar.AtList)
+                False -> None
+              }
+          },
+        ),
+      )
+  }
 }
 
 /// The folders the rail draws and their counts, in the rail's order. The final
@@ -10520,8 +10641,7 @@ fn rail_folders(model: Model) -> sidebar.Folders(Msg) {
 fn offered_folders(model: Model) -> List(#(inbox_rule.Folder, Int)) {
   list.filter(all_folder_counts(model), fn(entry) {
     entry.0 != inbox_rule.Projecting
-    || entry.1 > 0
-    || model.start.projects != None
+    || { model.boards == [] && { entry.1 > 0 || model.start.projects != None } }
   })
 }
 

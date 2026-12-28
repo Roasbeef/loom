@@ -54,6 +54,7 @@ import session_view/project_held
 import session_view/project_notebook
 import session_view/project_settings_view as settings
 import session_view/text_hygiene
+import web_view/project_cards
 import web_view/project_page.{type Form, type Page, type Publishing, type Source}
 import web_view/project_place
 import web_view/project_remarks
@@ -273,7 +274,7 @@ fn recipient(
 fn project_name(offer: Offer(message)) -> String {
   case offer.page.held.record {
     Some(record) if record.name != "" -> record.name
-    Some(_) | None -> folder_name(offer.loaded.workspace)
+    Some(_) | None -> projects.folder_name(offer.loaded.workspace)
   }
 }
 
@@ -283,23 +284,6 @@ pub fn opening(page: Page) -> parts.Opening {
   case page.reveal {
     project_page.PaneShown -> parts.ByPress
     project_page.ListShown -> parts.ByDefault
-  }
-}
-
-/// A project's name as the crumb and the inbox's eyebrow say it: the last folder
-/// of its workspace path. A path with no folder in it is drawn as it is.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // project_page_view.folder_name("/src/loom/") == "loom"
-/// ```
-pub fn folder_name(path: String) -> String {
-  case
-    list.last(list.filter(string.split(path, "/"), fn(each) { each != "" }))
-  {
-    Ok(name) -> name
-    Error(Nil) -> path
   }
 }
 
@@ -429,29 +413,15 @@ fn is_ticket(right: project_page.Right) -> Bool {
   }
 }
 
-/// How many things wait for the owner: the tickets that need an answer or a
-/// look, the router's held replies and its proposals. It counts what the inbox's
-/// "need you" counts, so a review is not among them.
+/// How many things wait for the owner on this project's board
+/// (`project_cards.needs_you`).
 fn waiting_on_you(offer: Offer(message)) -> Int {
-  case offer.loaded.board {
-    Some(held) ->
-      list.length(board.needing(held))
-      - to_review(offer)
-      + list.length(held.held)
-      + list.length(held.proposals)
-    None -> 0
-  }
+  option.map(offer.loaded.board, project_cards.needs_you) |> option.unwrap(0)
 }
 
 /// How many tickets wait to be read, which the inbox lists apart.
 fn to_review(offer: Offer(message)) -> Int {
-  case offer.loaded.board {
-    Some(held) ->
-      list.count(board.needing(held), fn(each) {
-        project_threads.is_review(each.stage)
-      })
-    None -> 0
-  }
+  option.map(offer.loaded.board, project_cards.to_review) |> option.unwrap(0)
 }
 
 /// The conversation column, with the router's state above the request box.

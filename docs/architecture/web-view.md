@@ -1100,8 +1100,10 @@ and the home draws it only as text nodes.
 
 #### The attention inbox
 
-The home's centre lands on an inbox when something waits or runs
-(`web_view/inbox_rule.landing`): a full-height split of a 388px thread list and
+The home's centre lands on the owner's projects when the boards list one
+(`web_view/view/projects_home`, protocol-change/051's addendum on the
+project-first home). With no project it lands on an inbox when something waits
+or runs (`web_view/landing_rule.landing`): a full-height split of a 388px thread list and
 a reading pane, each scrolling on its own, with no card and no maximum width
 (`view/inbox`, drawn into the centre's body, so it sits at `home.table_path`).
 The frame carries the class `loom-inbox` while it shows (`shell.Inbox`), which

@@ -192,7 +192,9 @@ fn projects_for(asked: Subject(Asked), says: Says) -> home.Projects {
     boards: fn(deliver) {
       process.send(asked, ReadBoards)
       deliver(
-        feed.Heard([feed.Listed("p1", "/src/loom", "router-1", board_body(9))]),
+        feed.Heard([
+          feed.Listed("p1", "/src/loom", "", "router-1", board_body(9)),
+        ]),
       )
     },
     ticket: fn(project, id, deliver) {
@@ -377,10 +379,9 @@ pub fn waiting_tickets_are_rows_under_needs_you_test() {
   assert string.contains(html, ">review</span>")
   assert string.contains(html, ">check failed</span>")
   assert !string.contains(html, "t-check · ")
-  assert string.contains(
-    html,
-    "<span class=\"nm\">Projects</span><span class=\"n\">4</span>",
-  )
+  // The rail leads with the project, and its badge counts the two tickets that
+  // need an answer.
+  assert string.contains(html, "<span class=\"n rail-project-needs\">2</span>")
   assert !string.contains(html, "building")
 }
 
@@ -869,20 +870,10 @@ pub fn pressing_the_open_row_again_keeps_the_thread_test() {
 
 // --- landing -----------------------------------------------------------------
 
-fn empty_board() -> json.JsonValue {
-  json.Object([
-    #("project", json.String("p1")),
-    #("revision", json.Int(1)),
-    #("total", json.Int(0)),
-    #("tickets", json.Array([])),
-  ])
-}
-
+// A capability whose boards list no project at all.
 fn quiet_projects(asked: Subject(Asked)) -> home.Projects {
   home.Projects(..projects_for(asked, accepting()), boards: fn(deliver) {
-    deliver(
-      feed.Heard([feed.Listed("p1", "/src/loom", "router-1", empty_board())]),
-    )
+    deliver(feed.Heard([]))
   })
 }
 
@@ -938,10 +929,9 @@ fn waiting_summary() -> saved_attention.Saved {
   )
 }
 
-// A page with no running session lands on the inbox when its first board read
-// holds a ticket waiting on a person, with no press: the board takes part in the
-// landing as the first catalogue summary does.
-pub fn a_ticket_only_page_lands_on_the_inbox_test() {
+// An owner with a project lands on the projects, which say what waits, and the
+// inbox is one press away with the same tickets.
+pub fn a_page_with_a_project_lands_on_the_projects_test() {
   let asked = process.new_subject()
   let start =
     home.Start(
@@ -949,8 +939,13 @@ pub fn a_ticket_only_page_lands_on_the_inbox_test() {
       sessions: fn(deliver) { deliver(home.Listed([])) },
     )
   let model = run(home.new(start), home.TimerReady(process.new_subject()))
-  let html = drawn(model)
+  let landed = drawn(model)
 
+  assert string.contains(landed, "<h1>Projects</h1>")
+  assert string.contains(landed, "project-card-ticket")
+  assert string.contains(landed, "2 need you")
+
+  let html = drawn(run(model, home.ShowingInbox))
   assert string.contains(html, "<span class=\"inbox-kind\">Ticket</span>")
 
   // Two of the four tickets are a check and a review, which sit under "To
@@ -958,7 +953,7 @@ pub fn a_ticket_only_page_lands_on_the_inbox_test() {
   assert string.contains(html, "<span class=\"need-pill\">2 need you</span>")
 }
 
-// A page whose first board read held nothing settles on the composer, and a
+// A page whose first board read held no project settles on the composer, and a
 // ticket that appears in a later read never covers it. The page is the list, as
 // a page that cannot create is, so the "Inbox" control is the evidence: it shows
 // once the later board holds a ticket, which proves the read was applied, and
@@ -978,7 +973,9 @@ pub fn a_later_board_never_covers_a_settled_composer_test() {
       model,
       home.BoardsRead(
         home.board_reads(model),
-        feed.Heard([feed.Listed("p1", "/src/loom", "router-1", board_body(9))]),
+        feed.Heard([
+          feed.Listed("p1", "/src/loom", "", "router-1", board_body(9)),
+        ]),
       ),
     )
   let html = drawn(later)
@@ -987,22 +984,21 @@ pub fn a_later_board_never_covers_a_settled_composer_test() {
   assert !string.contains(html, "Ticket \u{b7}")
 }
 
-// A board that holds a ticket and answers before the summary is not lost when
-// the summary arrives: the round decides on the last read with everything it
-// gathered, and the ticket lands the inbox though the summary counted nothing.
-pub fn a_ticket_that_came_before_the_summary_lands_the_inbox_test() {
+// A board that answers before the summary is not lost when the summary arrives:
+// the round decides on the last read with everything it gathered, and the
+// project lands the page though the summary counted nothing.
+pub fn a_board_that_came_before_the_summary_lands_the_projects_test() {
   let asked = process.new_subject()
   let start = with_summary(projects_for(asked, accepting()), fn(_) { Nil })
   let model = run(home.new(start), home.TimerReady(process.new_subject()))
-  assert !string.contains(drawn(model), "<h1>Inbox</h1>")
+  assert !string.contains(drawn(model), "<h1>Projects</h1>")
 
   let decided = run(model, home.SavedRead([]))
   let html = drawn(decided)
-  assert string.contains(html, "<h1>Inbox</h1>")
-  assert string.contains(
-    html,
-    "<span class=\"nm\">Projects</span><span class=\"n\">4</span>",
-  )
+  assert string.contains(html, "<h1>Projects</h1>")
+  // The rail leads with the project, and its badge counts the two tickets that
+  // need an answer.
+  assert string.contains(html, "<span class=\"n rail-project-needs\">2</span>")
 }
 
 // An empty first summary and then a board with no ticket settle the centre at
@@ -1057,7 +1053,9 @@ pub fn the_inbox_control_shows_for_a_ticket_on_a_decided_composer_test() {
       model,
       home.BoardsRead(
         home.board_reads(model),
-        feed.Heard([feed.Listed("p1", "/src/loom", "router-1", board_body(9))]),
+        feed.Heard([
+          feed.Listed("p1", "/src/loom", "", "router-1", board_body(9)),
+        ]),
       ),
     ))
   assert string.contains(later, "<h1>New session</h1>")
@@ -1066,7 +1064,7 @@ pub fn the_inbox_control_shows_for_a_ticket_on_a_decided_composer_test() {
 
 // A first list that cannot be read is no answer: a board that answers beside it
 // decides nothing, and the first readable list then decides with the board in
-// hand, here on the inbox because the board holds tickets.
+// hand, here on the projects because the board lists one.
 pub fn an_unread_first_list_leaves_the_round_open_test() {
   let asked = process.new_subject()
   let lists = process.new_subject()
@@ -1084,11 +1082,11 @@ pub fn an_unread_first_list_leaves_the_round_open_test() {
   let model = run(home.new(start), home.TimerReady(process.new_subject()))
 
   // The board answered, and with an unread list it decided nothing.
-  assert !string.contains(drawn(model), "<h1>Inbox</h1>")
+  assert !string.contains(drawn(model), "<h1>Projects</h1>")
 
   let decided = drawn(run(model, home.Ticked))
-  assert string.contains(decided, "<h1>Inbox</h1>")
-  assert string.contains(decided, "Needs you")
+  assert string.contains(decided, "<h1>Projects</h1>")
+  assert string.contains(decided, "need you")
 }
 
 // Pressing a ticket's thread takes the "Watch all" board away, as pressing any

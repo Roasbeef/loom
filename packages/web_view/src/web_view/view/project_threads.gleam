@@ -19,6 +19,7 @@ import lustre/element.{type Element}
 import lustre/element/html
 import lustre/event
 import session_view/project_board as board
+import web_view/project_cards
 
 /// What the tab is given to draw.
 pub type Offer(message) {
@@ -124,34 +125,11 @@ fn said(words: String) -> Element(message) {
   html.p([attribute.class("threads-empty")], [html.text(words)])
 }
 
-/// Whether a stage is one the owner reads rather than answers: the inbox lists
-/// these under "To review".
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert project_threads.is_review(board.PersonReview)
-/// ```
-pub fn is_review(stage: board.Stage) -> Bool {
-  case stage {
-    board.PersonReview | board.PersonCheck -> True
-    board.PersonDelivery
-    | board.PersonAnswer
-    | board.PersonBlocked
-    | board.PersonFailed
-    | board.Queued
-    | board.Idle
-    | board.Working
-    | board.Ended(_)
-    | board.UnknownStage(_) -> False
-  }
-}
-
 /// Which group a stage is in.
 fn move_of(stage: board.Stage) -> Move {
   case board.attention(stage), stage {
     board.NeedsPerson, _ ->
-      case is_review(stage) {
+      case project_cards.is_review(stage) {
         True -> Reviewing
         False -> YourMove
       }

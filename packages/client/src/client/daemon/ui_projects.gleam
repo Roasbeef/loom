@@ -263,12 +263,26 @@ fn boards(control: project_start.Control) -> projects.Read {
       projects.Listed(
         id: handle.project,
         workspace: handle.workspace,
+        name: name_of(control, handle.project),
         router_session: handle.router_session,
         board: board_body(handle.project, shown),
       )
     })
   })
   |> projects.Heard
+}
+
+/// The name the owner gave a project, or empty when it has none or its record
+/// cannot be read, in which case the page names it by its folder.
+fn name_of(control: project_start.Control, project: String) -> String {
+  case control.places.record(project) {
+    Ok(json.Object(fields)) ->
+      case list.key_find(fields, "name") {
+        Ok(json.String(name)) -> name
+        Ok(_) | Error(Nil) -> ""
+      }
+    Ok(_) | Error(_) -> ""
+  }
 }
 
 /// One ticket, or why there is none.

@@ -1258,6 +1258,7 @@ fn rail_folders(model: Model) -> sidebar.Folders(Msg) {
         })
       None -> 0
     },
+    projects: None,
   )
 }
 

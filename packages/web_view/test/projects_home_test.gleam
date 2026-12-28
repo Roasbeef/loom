@@ -147,7 +147,7 @@ fn detail_saying(seq: Int, text: String) -> json.JsonValue {
 }
 
 fn listed(document: json.JsonValue) -> feed.Read {
-  feed.Heard([feed.Listed("p1", "/src/loom", "router-1", document)])
+  feed.Heard([feed.Listed("p1", "/src/loom", "", "router-1", document)])
 }
 
 const now = 7_400_000
@@ -2897,4 +2897,61 @@ pub fn a_comment_goes_to_the_project_quoting_the_passage_test() {
 
   assert string.contains(html, "The daemon did not take that request.")
   assert string.contains(html, "Send Again")
+}
+
+// --- the project-first home ---------------------------------------------------
+
+// The page as a browser first finds it: nobody has pressed anything, and the
+// activity read answers, so the first round closes and decides the centre.
+fn landed(start: home.Start) -> home.Model {
+  let quiet = home.Start(..start, activity: fn(_, deliver) { deliver([]) })
+
+  run(home.new(quiet), home.TimerReady(process.new_subject()))
+}
+
+// An owner with a project opens on the list of projects, which says what waits
+// and offers each waiting ticket, and the rail leads with the project.
+pub fn an_owner_with_a_project_lands_on_the_projects_test() {
+  let html = drawn(landed(serving(mixed()).0))
+
+  assert string.contains(html, "<h1>Projects</h1>")
+  assert string.contains(html, "class=\"project-card-open\"")
+  assert string.contains(html, "class=\"project-card-ticket\"")
+  assert at(html, "rail-projects") < at(html, "aria-label=\"Inbox folders\"")
+  assert !string.contains(html, "<span class=\"nm\">Projects</span>")
+}
+
+// The way back from a project's page is the list of projects, even for a person
+// who reached the project from the inbox, and the rail's heading leads there
+// from anywhere.
+pub fn the_projects_are_one_press_from_a_project_and_from_the_inbox_test() {
+  let inbox = run(landed(serving(mixed()).0), home.ShowingInbox)
+  assert string.contains(drawn(inbox), "<h1>Inbox</h1>")
+
+  let inside = run(inbox, home.ProjectOpened("p1"))
+  assert string.contains(drawn(inside), "<h1>Project</h1>")
+
+  let back = run(inside, home.ProjectPageClosed)
+  assert string.contains(drawn(back), "<h1>Projects</h1>")
+
+  let again = run(inbox, home.ShowingProjects)
+  assert string.contains(drawn(again), "<h1>Projects</h1>")
+}
+
+// With no project the page lands as it did: no list of projects, no section in
+// the rail, and a press for the list does nothing.
+pub fn an_owner_with_no_project_keeps_the_old_landing_test() {
+  let none =
+    projects_with(
+      process.new_subject(),
+      fn() { feed.Heard([]) },
+      fn(_, _) { feed.TicketGone },
+      fn(_, _, _, _) { feed.Recorded },
+    )
+  let model = landed(start_with(Some(none)))
+  let html = drawn(model)
+
+  assert !string.contains(html, "projects-home")
+  assert !string.contains(html, "rail-projects")
+  assert drawn(run(model, home.ShowingProjects)) == html
 }

@@ -49,7 +49,7 @@ fn board_body(revision: Int, tickets: List(json.JsonValue)) -> json.JsonValue {
 }
 
 fn listed(document: json.JsonValue) -> feed.Read {
-  feed.Heard([feed.Listed("p1", "/src/loom", "router-1", document)])
+  feed.Heard([feed.Listed("p1", "/src/loom", "", "router-1", document)])
 }
 
 const now = 7_400_000
@@ -242,7 +242,7 @@ fn pill(n: Int) -> String {
 // session's approval and the ticket that waits for an answer. The two tickets
 // whose work waits to be read are in "To review" and are not claimed by the pill.
 pub fn the_pill_the_folder_and_the_band_agree_with_tickets_in_the_page_test() {
-  let html = drawn(opened(serving(board()).0))
+  let html = drawn(run(opened(serving(board()).0), home.ShowingInbox))
 
   assert string.contains(html, pill(2))
     as "an approval and an answer, and no review"
@@ -270,7 +270,7 @@ pub fn tickets_that_only_wait_to_be_read_do_not_raise_the_pill_test() {
     ])
   let #(start, _) = serving(reading)
   let quiet = home.Start(..start, activity: fn(_, deliver) { deliver([]) })
-  let html = drawn(opened(quiet))
+  let html = drawn(run(opened(quiet), home.ShowingInbox))
 
   assert !string.contains(html, "need-pill")
   assert !string.contains(html, "Needs you<span class=\"inbox-count\">")

@@ -38,6 +38,7 @@ fn board_of(tickets: List(board.Ticket)) -> projects.Loaded {
   projects.Loaded(
     id: "p1",
     workspace: "/src/loom",
+    name: "",
     router_session: "router-1",
     board: Some(
       board.Board(

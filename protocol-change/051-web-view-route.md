@@ -6308,3 +6308,42 @@ browser. They are never answered as a type a browser would run.
 `ui_http_test` holds the route's parsing and the download name's escaping, and
 `projects_home_test` and `project_remarks_test` hold the viewer and the
 comment. The route was fetched in a browser against a real daemon.
+
+## Addendum: the home leads with the owner's projects (2026-12-28)
+
+**Status**: PROPOSED, in effect when the pull request that builds it merges. It
+moves no route, adds no message the socket must admit and moves no path.
+
+### The problem
+
+The home page opened on the inbox or the new-session form, and projects were one
+folder in the rail. An owner who works through projects, which the desktop app
+leads its sidebar with, had to find them.
+
+### The decision
+
+- When the first round of reads closes and the boards list a project, the centre
+  is the list of projects (`web_view/view/projects_home`). With no project the
+  landing rule is unchanged. A member or an observer is shown no project, so
+  their landing is unchanged too.
+- The list shows, for each project, what waits on the owner, what waits to be
+  read and what is being worked on, with the waiting tickets. The counts of the
+  whole home that need the owner or a review are buttons at its head, so what
+  waits outside a project is one press away.
+- The rail lists the projects above the inbox folders, and its "Projects" folder
+  is drawn only while there is no project. The way back from a project's page is
+  the list.
+- A project is called by the owner's name for it, which the daemon now sends
+  beside each board, or by its folder's name.
+- **Admission.** The list is beneath `home.table_path` and the rail's rows are
+  beneath `home.sidebar_path`. Both already admit a click.
+
+### What a forged frame can do
+
+A press for a project's page or one of its tickets is honoured only for a pair
+the last board read holds, as before.
+
+### Verification
+
+`landing_rule_test` holds the rule, and `projects_home_test` the landing, the
+way back and the unchanged page with no project.
