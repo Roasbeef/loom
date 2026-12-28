@@ -161,7 +161,7 @@ model.
 
 The whole of `tui.update` is
 `runtime.settle(step(runtime.message(event, model), runtime.receive(model)))`
-(`update` at `packages/tui/src/tui.gleam:4127`). Everything inside the
+(`update` at `packages/tui/src/tui.gleam:4233`). Everything inside the
 box below is pure; everything outside it is the host.
 
 ```mermaid
@@ -815,7 +815,7 @@ already have.
 | Advisor pending nudges | Automatically, on the primary's idle edges | Undelivered nudges from `advisor_pending`, in the transient tail | `advisor_pending` |
 | Goal | `/goal`, plus a row beside the composer | The `goal_get` board | `goal_view`, `focused_goal_panel` |
 | Model selector | `/model` | The model catalogue; selection sends `set_config` | `model_selector` |
-| Session picker | `/sessions`, and at a `Local` launch | One authorized catalogue page; Enter opens a session, while `l` links the attached strand to the selected resident session | `session_selector`, `daemon/selection`, `peer_links` |
+| Session picker | `/sessions`, and `loom --resume` | One authorized catalogue page; Enter opens a session, while `l` links the attached strand to the selected resident session | `session_selector`, `daemon/selection`, `peer_links` |
 | Access overlay | `/access` (owner only) | `principals.list` and `principals.memberships` pages; set-role, revoke and revoke-credentials after a y/N review | `access_overlay`, `daemon/protocol`, `host/access` |
 | Proposals review | `Alt+p` (owner only), or the `proposals N` badge on the input frame's bottom rule | The `proposals_get` board: proposed standing rules newest first, one as a red and green diff, with approve and reject | `proposals` (in `session_view`), `proposal_panel` |
 | Evolution review | `/evolution`, or the `evolution N` badge on the input frame's bottom rule | The `board` read (protocol-change/099): candidates by kind with their approval, evidence and generation, the history of decisions and a read-only core card. `a`, `s`, `r` and `b` ask and only `y` sends; a staging selection draws on its row. The shared step reads a watched board again once it is a minute old (`tick.watch_evolution`) | `evolution`, `evolution_pending` (in `session_view`), `evolution_panel` |
@@ -1218,8 +1218,8 @@ same, and so is the separation of durable records from stream fragments. Five
 things changed:
 
 - The terminal no longer starts a private daemon per workspace. It resolves one
-  shared daemon, authenticates a control connection, and opens sessions from a
-  catalogue picker.
+  shared daemon, authenticates a control connection, and creates a session, or
+  opens one from a catalogue picker under `--resume`.
 - The conversation uses the v2 credited channel (snapshots in chunks, periodic
   catch-up, pushed notices) instead of v1 envelopes and full snapshots, over
   the shared `host/websocket` transport rather than Stratus directly.

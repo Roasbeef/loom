@@ -186,7 +186,7 @@ type Launch {
   Version
 
   Demo
-  Local(bootstrap.Options, selected: String)
+  Local(bootstrap.Options, landing: Landing)
 
   // `loom --vm` is a local launch that first makes the workspace's microVM
   // guest ready (`tui/vm_ensure`) and then continues as `Local` with the
@@ -631,7 +631,7 @@ fn interactive_vm(
           report: io.println_error,
         )
       {
-        Ok(chosen) -> interactive(Local(chosen, ""), record)
+        Ok(chosen) -> interactive(Local(chosen, ToNewSession), record)
         Error(vm_ensure.Failure(status:, reason:)) -> {
           list.each(vm_ensure.failure_lines(reason), io.println_error)
           ffi_terminal.halt(status)
@@ -1149,8 +1149,7 @@ fn interactive(launch: Launch, record: String) -> Nil {
     // The demo has no session, so the one image it shows is seeded into its
     // entries (`demo_image`), where a box finds the data to draw.
     Demo -> demo_image.seed(base)
-    Local(options, selected) ->
-      local_launch(base, options, ToCatalogue(selected))
+    Local(options, landing) -> local_launch(base, options, landing)
     ProjectWatch(options) -> local_launch(base, options, ToProjectBoard)
     Invalid(reason) ->
       tui_model.append_error(
@@ -1383,7 +1382,7 @@ fn leading_daemon_options(
 /// Establishes and coordinates parse words operations for the TUI runtime.
 fn parse_words(arguments: List(String)) -> Launch {
   case arguments {
-    [] -> Local(default_bootstrap_options(), "")
+    [] -> Local(default_bootstrap_options(), ToNewSession)
     ["--demo"] -> Demo
     ["version"] | ["--version"] -> Version
     ["version", ..] | ["--version", ..] -> Invalid(version_usage())
@@ -1481,6 +1480,24 @@ pub fn launch_options(
 ) -> Result(bootstrap.Options, String) {
   case parse_launch(arguments) {
     Local(options, _) -> Ok(options)
+    Invalid(reason) -> Error(reason)
+    _other -> Error("not a terminal launch")
+  }
+}
+
+/// Classifies a terminal launch's words as the launcher does, answering where
+/// a local launch lands. It is the test seam for `--resume`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert tui.launch_landing([]) == Ok(tui.ToNewSession)
+/// assert tui.launch_landing(["--resume"]) == Ok(tui.ToPicker)
+/// ```
+@internal
+pub fn launch_landing(arguments: List(String)) -> Result(Landing, String) {
+  case parse_launch(arguments) {
+    Local(_, landing) -> Ok(landing)
     Invalid(reason) -> Error(reason)
     _other -> Error("not a terminal launch")
   }
@@ -1627,6 +1644,10 @@ fn vm_refusals() -> List(#(String, String)) {
       "--vm creates a new session in the guest; --session opens an existing one, which stays where it was created",
     ),
     #(
+      "--resume",
+      "--vm creates a new session in the guest; --resume opens an existing one, which stays where it was created",
+    ),
+    #(
       "--worktree",
       "--vm runs the session in a guest of its own; --worktree makes a worktree on this machine, so drop one of them",
     ),
@@ -1717,6 +1738,87 @@ pub fn launch_vm_flags(
 
 /// Establishes and coordinates parse terminal launch operations for the TUI runtime.
 fn parse_plain_terminal_launch(arguments: List(String)) -> Launch {
+  case take_resume(arguments) {
+    Error(reason) -> Invalid(reason <> "\n" <> launch_usage())
+    Ok(#(None, rest)) -> parse_addressed_launch(rest)
+    Ok(#(Some(resumed), rest)) -> parse_resume_launch(rest, resumed)
+  }
+}
+
+/// What `--resume` asked for.
+type Resumption {
+  /// `--resume` alone: choose from the picker.
+  ResumeByPicker
+
+  /// `--resume <id>`: open that session.
+  ResumeById(id: String)
+}
+
+/// Takes `--resume` and the id that may follow it out of the words. The id is
+/// optional, so a following word that looks like a flag is left for its own
+/// parser.
+fn take_resume(
+  arguments: List(String),
+) -> Result(#(Option(Resumption), List(String)), String) {
+  // With no `--resume` the words are returned as written.
+  case list.split_while(arguments, fn(word) { word != "--resume" }) {
+    #(_, []) -> Ok(#(None, arguments))
+    #(before, [_, ..after]) -> {
+      // The next word is the id unless it starts another flag.
+      let #(resumed, rest) = case after {
+        [word, ..rest] ->
+          case string.starts_with(word, "-") {
+            True -> #(ResumeByPicker, after)
+            False -> #(ResumeById(word), rest)
+          }
+        [] -> #(ResumeByPicker, [])
+      }
+
+      // The words on both sides of the flag go on to their own parser.
+      let rest = list.append(before, rest)
+
+      // A second `--resume` would name a second session.
+      case list.contains(rest, "--resume") {
+        True -> Error("--resume was given more than once")
+        False -> Ok(#(Some(resumed), rest))
+      }
+    }
+  }
+}
+
+/// A `--resume` launch is a local launch that opens something that exists, so
+/// every flag that chooses where a new session goes is refused beside it.
+fn parse_resume_launch(arguments: List(String), resumed: Resumption) -> Launch {
+  let refused =
+    list.find(
+      ["--addr", "--session", "--executor", "--pool", "--worktree", "--base"],
+      list.contains(arguments, _),
+    )
+
+  // A conflicting flag is named; otherwise the rest are the local options.
+  case refused {
+    Ok(flag) ->
+      Invalid(
+        "--resume opens an existing session and cannot be combined with "
+        <> flag
+        <> "\n"
+        <> launch_usage(),
+      )
+    Error(Nil) ->
+      case parse_local_options(arguments, default_bootstrap_options()) {
+        Ok(options) ->
+          Local(options, case resumed {
+            ResumeByPicker -> ToPicker
+            ResumeById(id) -> ToSession(id)
+          })
+        Error(reason) -> Invalid(reason <> "\n" <> launch_usage())
+      }
+  }
+}
+
+/// The launches `--resume` does not claim: a remote one, which `--addr` and
+/// `--session` name together, and otherwise a local one.
+fn parse_addressed_launch(arguments: List(String)) -> Launch {
   case
     session_control.flag_value(arguments, "--addr"),
     session_control.flag_value(arguments, "--session")
@@ -1770,7 +1872,10 @@ fn parse_local_launch(
     rest,
     default_bootstrap_options(),
   ))
-  Local(bootstrap.Options(..options, placement: chosen), selected)
+  Local(bootstrap.Options(..options, placement: chosen), case selected {
+    "" -> ToNewSession
+    id -> ToSession(id)
+  })
 }
 
 /// Refuses a worktree for a launch that opens an existing session, which keeps
@@ -4111,7 +4216,7 @@ pub fn launch_token(arguments: List(String)) -> Result(String, String) {
 
 /// Establishes and coordinates launch usage operations for the TUI runtime.
 fn launch_usage() -> String {
-  "usage: loom [--workspace <path>] [--session <id>] "
+  "usage: loom [--workspace <path>] [--resume [<id>]] [--session <id>] "
   <> "[--server <path>] [--state-dir <path>] [--config <loom.toml>] "
   <> "[--model-profile <name>]\n"
   <> "       loom --executor <name> --workspace <registered name> "
@@ -4155,6 +4260,9 @@ fn launch_usage() -> String {
   <> "                      Release a scope an executor will not reopen itself.\n"
   <> "  vm setup|up|down|status\n"
   <> "                      Run a standing microVM executor.\n\n"
+  <> "  A plain launch starts a new session in the workspace.\n"
+  <> "  --resume chooses a saved session from a list instead, and\n"
+  <> "       --resume <id> opens that one (--session <id> is the same)\n"
   <> "  --config defaults to <state-dir>/loom.toml when that file exists\n"
   <> "  --model-profile names a [profiles.<name>] table of that file whose\n"
   <> "       roles a newly created session uses; a resumed session keeps its own\n"
@@ -4966,12 +5074,20 @@ fn live_base(base: Model) -> Model {
   )
 }
 
-/// Where a local launch lands once the daemon is attached.
-type Landing {
-  /// The session catalogue, or the named session when `selected` is not empty.
-  ToCatalogue(selected: String)
+/// Where a local launch lands once it has the daemon's control connection.
+@internal
+pub type Landing {
+  /// Create a session for the launch's workspace and open it. What a plain
+  /// `loom` does.
+  ToNewSession
 
-  /// The project board of the working directory.
+  /// Show the session picker (`--resume` with no id).
+  ToPicker
+
+  /// Open one existing session (`--session <id>` or `--resume <id>`).
+  ToSession(id: String)
+
+  /// Keep the project board open (`loom project board --watch`).
   ToProjectBoard
 }
 
@@ -5049,8 +5165,10 @@ fn offer_project(
 
   // With no state directory a no could not be remembered, so nothing is asked.
   let outcome = case landing, options.placement, state {
-    ToCatalogue(""), placement.OnThisHost, Ok(root)
-    | ToCatalogue(""), placement.InWorktree(..), Ok(root)
+    ToNewSession, placement.OnThisHost, Ok(root)
+    | ToNewSession, placement.InWorktree(..), Ok(root)
+    | ToPicker, placement.OnThisHost, Ok(root)
+    | ToPicker, placement.InWorktree(..), Ok(root)
     ->
       case daemon_selection.reconnect(host, process.self()) {
         Error(_) -> project_offer.NotOffered
@@ -5066,7 +5184,11 @@ fn offer_project(
           outcome
         }
       }
-    ToCatalogue(_), _, _ | ToProjectBoard, _, _ -> project_offer.NotOffered
+    ToNewSession, _, _
+    | ToPicker, _, _
+    | ToSession(..), _, _
+    | ToProjectBoard, _, _
+    -> project_offer.NotOffered
   }
 
   // The reply to the pause is not a choice, so any line opens loom.
@@ -5116,7 +5238,8 @@ fn input_ended() -> Nil {
 /// Attaches a local launch to the daemon it resolved, opening `selected` when
 /// one was named and the picker otherwise.
 ///
-/// This is the path `loom` and `loom --session <id>` take. It reads the owner
+/// This is the path `loom --session <id>` and `loom --resume` take; a plain
+/// `loom` lands on a new session instead. It reads the owner
 /// credential, adopts the control connection, and opens the chosen session
 /// through `session_control.open_chosen`, which says when `--model-profile`
 /// was ignored because the session already existed.
@@ -5139,7 +5262,10 @@ pub fn attach_daemon(
     control,
     address,
     token_path,
-    ToCatalogue(selected),
+    case selected {
+      "" -> ToPicker
+      id -> ToSession(id)
+    },
     fn(_host) { Nil },
   )
 }
@@ -5184,8 +5310,9 @@ fn attach_landing(
       // Flushed for the reason `connect_remote` gives: the first request
       // starts at launch rather than at the loop's first event.
       case landing {
-        ToCatalogue("") -> session_control.load_catalogue(model, "", None)
-        ToCatalogue(id) -> session_control.open_chosen(model, id)
+        ToNewSession -> session_control.create_session(model)
+        ToPicker -> session_control.load_catalogue(model, "", None)
+        ToSession(id) -> session_control.open_chosen(model, id)
         ToProjectBoard -> project_control.open(model)
       }
       |> runtime.flush
