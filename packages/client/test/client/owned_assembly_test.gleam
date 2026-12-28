@@ -83,6 +83,7 @@ pub fn settings() -> serve.Settings {
   serve.Settings(
     evolution_role: serve.Source,
     pack: None,
+    machines: None,
     project: None,
     project_instructions: None,
     project_files: None,

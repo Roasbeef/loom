@@ -184,6 +184,7 @@ pub fn settings_under(root: String) -> serve.Settings {
   serve.Settings(
     evolution_role: serve.Source,
     pack: None,
+    machines: None,
     project: None,
     project_instructions: None,
     project_files: None,

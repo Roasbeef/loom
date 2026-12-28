@@ -129,6 +129,7 @@ import session/session.{type Session}
 import storage/storage
 import telemetry/field
 import telemetry/log.{type Logger}
+import tools/directory_access
 import tools/tool
 import weft/poll
 
@@ -178,11 +179,27 @@ pub type Placement {
   )
 }
 
+/// Which of a session's workspaces an open attaches. A session has one of its
+/// own, and may also work on a second machine its owner attached to it
+/// (protocol-change/150).
+pub type Role {
+  /// The session's own workspace.
+  Primary
+
+  /// A workspace on the named executor, used beside the session's own. It
+  /// keeps its own scope record, so attaching it never touches the record of
+  /// the session's own workspace, and it gets none of the session's stored
+  /// grants: an approval names paths and hosts of the machine it was asked on.
+  Alongside(executor: String)
+}
+
 /// What an open needs to assemble the workspace half.
 pub type Registered {
   Registered(
     /// Where the workspace may be placed.
     placement: Placement,
+    /// Which of the session's workspaces this is.
+    role: Role,
     /// The orchestrator's session id, which keys the executor's ledger.
     session: String,
     /// The workspace's registered name. It is carried to the executor and
@@ -342,7 +359,7 @@ pub fn attach_classified(
   registered: Registered,
 ) -> Result(Hands, AttachFailure) {
   use stored <- result.try(
-    scope.read(registered.opened) |> result.map_error(AttachUnfinished),
+    read_record(registered) |> result.map_error(AttachUnfinished),
   )
 
   // This match resolves scope.executor_of(stored) before the enclosing validation continues.
@@ -448,7 +465,7 @@ fn attach_to(
   // same machine.
   let incarnation = scope.attach_at(stored)
   use Nil <- result.try(
-    scope.write(registered.opened, scope.Scope(incarnation, None, Some(name)))
+    write_record(registered, scope.Scope(incarnation, None, Some(name)))
     |> result.map_error(fn(reason) { Failed(unavailable(reason)) }),
   )
   use port <- result.try(
@@ -471,7 +488,7 @@ fn attach_to(
       workspace: registered.workspace,
       incarnation:,
       port:,
-      read_authority: fn(run) { wiring.read_authority(registered.opened, run) },
+      read_authority: authority_reader(registered),
       reconnect: reach.connect,
       remote_tools: tool_placement.runnable_workspace_names(),
       attach_within_ms: reach.attach_within_ms,
@@ -491,8 +508,8 @@ fn attach_to(
     Error(protocol.CapacityExhausted(..) as refusal) if first_open -> {
       owner_port.stop(port)
 
-      // This match resolves scope.clear(registered.opened) before the surrounding protocol step continues.
-      case scope.clear(registered.opened) {
+      // This match resolves clear_record(registered) before the surrounding protocol step continues.
+      case clear_record(registered) {
         Ok(Nil) -> Error(Declined(name, protocol.describe(refusal)))
         Error(reason) -> Error(Failed(unavailable(reason)))
       }
@@ -726,8 +743,8 @@ fn record_learned_close(
 ) -> Result(Hands, Attempt) {
   let updated = scope.Scope(held, Some(outcome), Some(candidate.executor.name))
 
-  // This match resolves scope.write(registered.opened, updated) before the surrounding protocol step continues.
-  case scope.write(registered.opened, updated) {
+  // This match resolves write_record(registered, updated) before the surrounding protocol step continues.
+  case write_record(registered, updated) {
     Ok(Nil) -> attach_to(registered, Some(updated), candidate, Healed)
     Error(reason) -> Error(Failed(unavailable(reason)))
   }
@@ -1038,7 +1055,7 @@ fn evolution_link(
         executor: candidate.executor.name,
         surface: joined,
         identity:,
-        authority: fn() { wiring.read_standing(registered.opened) },
+        authority: fn() { standing(registered) },
         patience_ms: remote_machine.default_patience_ms,
         logger: registered.logger,
       ))
@@ -1536,8 +1553,8 @@ fn close_scope(
   {
     Ok(closed) -> {
       let _written =
-        scope.write(
-          registered.opened,
+        write_record(
+          registered,
           scope.Scope(incarnation, Some(closed), Some(candidate.executor.name)),
         )
       Nil
@@ -1682,5 +1699,53 @@ fn send_close(
         _, _ -> Error(CloseUnanswered)
       }
     Error(Nil) -> Error(CloseUnanswered)
+  }
+}
+
+// The reserved cell that holds this workspace's scope record.
+fn record_key(role: Role) -> String {
+  case role {
+    Primary -> scope.key
+    Alongside(executor:) -> scope.key <> "/alongside/" <> executor
+  }
+}
+
+fn read_record(registered: Registered) -> Result(Option(Scope), String) {
+  scope.read_under(registered.opened, record_key(registered.role))
+}
+
+fn write_record(
+  registered: Registered,
+  record: scope.Scope,
+) -> Result(Nil, String) {
+  scope.write_under(registered.opened, record_key(registered.role), record)
+}
+
+fn clear_record(registered: Registered) -> Result(Nil, String) {
+  scope.clear_under(registered.opened, record_key(registered.role))
+}
+
+// What a call may do beyond the executor's own policy. The stored grants were
+// approved for the session's own machine, so a second machine is given none.
+/// The authority a call on this workspace is sent with.
+fn authority_reader(
+  registered: Registered,
+) -> fn(ToolRun) -> Result(wiring.Authority, String) {
+  case registered.role {
+    Primary -> fn(run) { wiring.read_authority(registered.opened, run) }
+    Alongside(..) -> fn(_run) {
+      Ok(wiring.Authority(access: directory_access.none(), standing: []))
+    }
+  }
+}
+
+// The standing authority a capture or an apply works under, by the same rule as
+// a call's.
+/// The standing authority of this workspace.
+fn standing(registered: Registered) -> Result(wiring.Authority, String) {
+  case registered.role {
+    Primary -> wiring.read_standing(registered.opened)
+    Alongside(..) ->
+      Ok(wiring.Authority(access: directory_access.none(), standing: []))
   }
 }
