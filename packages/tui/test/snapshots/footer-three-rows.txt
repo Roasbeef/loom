@@ -1,4 +1,4 @@
- ◆ demo · strand main              baseten-kimi-k…
+  demo                             baseten-kimi-k…
 
 
 
@@ -6,7 +6,7 @@
 
 
 
-╭─ To main · Enter sends ────────────────────────╮
-│ ready                                          │
-│ ›  / commands                                  │
-╰─ baseten-kimi-k3 › ctx — › $0.00 ──────────────╯
+── To main · Enter sends ─────────────────────────
+  ready
+  ›  / commands
+   baseten-kimi-k3 › ctx — › $0.00

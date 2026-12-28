@@ -157,9 +157,9 @@ pub fn a_wide_terminal_docks_the_rail_on_strands_test() {
 pub fn the_input_frame_spans_the_transcript_column_only_test() {
   let rows = rows_of(scene(), 200, 50)
   let assert Ok(top) = list.find(rows, string.contains(_, "To main"))
-    as "the input frame's top rule is on screen"
+    as "the input frame's rule is on screen"
   // The frame ends before the rail's separator, which is its own column.
-  assert string.slice(top, 142, 1) == "╮"
+  assert string.slice(top, 142, 1) == "─"
   assert string.slice(top, 143, 1) == "│"
 }
 

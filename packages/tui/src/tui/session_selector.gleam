@@ -1524,7 +1524,7 @@ fn tone(
   status: protocol.Lifecycle,
 ) -> #(style.Color, style.Modifier) {
   case presence, status {
-    NeedsYou, _ -> #(theme.danger, style.bold())
+    NeedsYou, _ -> #(theme.attention, style.bold())
     Working, _ -> #(theme.current, style.none())
     Inactive, protocol.RecoveryBlocked -> #(theme.danger, style.none())
     Idle, _ | Unobserved, _ | Inactive, _ -> #(theme.quiet, style.none())
@@ -1534,11 +1534,11 @@ fn tone(
 /// Determines visual glyph symbol representing session presence.
 fn glyph(presence: Presence, status: protocol.Lifecycle) -> String {
   case presence, status {
-    NeedsYou, _ -> "!"
-    Working, _ -> "●"
-    Idle, _ -> "○"
+    NeedsYou, _ -> "◆"
+    Working, _ -> "◐"
+    Idle, _ -> "·"
     Unobserved, _ -> "◌"
-    Inactive, protocol.RecoveryBlocked -> "×"
+    Inactive, protocol.RecoveryBlocked -> "■"
     Inactive, _ -> "·"
   }
 }
@@ -1811,7 +1811,7 @@ fn tabs_line(state: State, width: Int) -> span.Line {
           let look = case filter == state.filter, filter, count {
             True, _, _ -> style.new(theme.paper, theme.raised, style.bold())
             False, NeedsYouSessions, count if count > 0 ->
-              style.new(theme.danger, theme.graphite, style.none())
+              style.new(theme.attention, theme.graphite, style.none())
             False, _, _ -> theme.overlay_quiet()
           }
 

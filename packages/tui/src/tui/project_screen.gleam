@@ -1889,7 +1889,7 @@ fn heading_line(group: board.Group, width: Int) -> span.Line {
   // Only a stage that needs the person is drawn in the signal style, so the
   // quiet stages of the wide list recede.
   let look = case group.needs {
-    board.NeedsPerson -> theme.overlay_signal()
+    board.NeedsPerson -> theme.overlay_attention()
     board.NeedsNobody -> theme.overlay_quiet()
   }
 

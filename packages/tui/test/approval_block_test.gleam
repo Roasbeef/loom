@@ -69,7 +69,7 @@ pub fn the_block_sits_above_the_locked_input_frame_test() {
     let once = index_of(lines, "1  Allow once")
     let deny = index_of(lines, "3  Deny")
     let keys = index_of(lines, "Enter confirms")
-    let frame = index_of(lines, "╭─ To main · locked while deciding")
+    let frame = index_of(lines, "── To main · locked while deciding")
     assert rule < once && once < deny && deny < keys && keys < frame
     assert frame == keys + 1
     assert index_of(lines, "grant") > rule
@@ -109,7 +109,7 @@ pub fn the_heading_names_the_asker_and_counts_the_queue_test() {
     let lines =
       frame_scene.screen(model, size.0, size.1) |> frame.buffer_to_lines
     let assert Ok(heading) =
-      list.find(lines, string.contains(_, "? sub:tests · "))
+      list.find(lines, string.contains(_, "◆ sub:tests · "))
       as "the heading names the asking strand"
     assert string.contains(heading, "1 of 2")
     assert list.any(lines, string.contains(_, "2 need you"))

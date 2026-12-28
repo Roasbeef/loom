@@ -1187,7 +1187,7 @@ fn now_lines(row: Row, width: Int) -> List(span.Line) {
         "Needs approval: " <> row.decision,
         2,
         width,
-        style.new(theme.danger, theme.graphite, style.bold()),
+        style.new(theme.attention, theme.graphite, style.bold()),
       )
       |> list.append([
         span.line_new([
@@ -1208,7 +1208,7 @@ fn now_lines(row: Row, width: Int) -> List(span.Line) {
     [], agent_view.Failed ->
       list.append(
         clamped_styled(
-          "× " <> row.activity,
+          "■ " <> row.activity,
           2,
           width,
           style.new(theme.danger, theme.graphite, style.bold()),

@@ -702,7 +702,7 @@ fn cached_record_lines(
     let rendered_count = list.length(rendered)
     let line_gutters =
       list.index_map(rendered, fn(_, index) {
-        copy_gutter(line, index, rendered_count)
+        copy_gutter(line, index, rendered_count, strand)
       })
     #(
       list.append(list.reverse(rendered), rows),
@@ -1088,7 +1088,7 @@ fn rendered_lines(
     let rendered_count = list.length(rendered)
     let line_gutters =
       list.index_map(rendered, fn(_, index) {
-        copy_gutter(line, index, rendered_count)
+        copy_gutter(line, index, rendered_count, strand)
       })
     #(list.append(rows, rendered), list.append(gutters, line_gutters), pass)
   })
@@ -1142,8 +1142,12 @@ fn live_sources(model: Model) -> List(#(Speaker, Stream)) {
 }
 
 /// Computes width of indentation gutter for line copying.
-fn copy_gutter(line: Line, index: Int, row_count: Int) -> Int {
+///
+/// `strand` matters only to an answer: main's has no heading, so its first
+/// row is already a body row behind the gutter.
+fn copy_gutter(line: Line, index: Int, row_count: Int, strand: String) -> Int {
   case line.speaker {
+    Assistant if strand == "main" -> 2
     Assistant | Reasoning if index > 0 -> 2
 
     // A summary's rows sit under its header behind a two-cell indent.

@@ -1,8 +1,7 @@
 //// The identity line and the input frame, read off whole frames at 120 and
 //// 80 columns. The identity line names what a screenshot shows; the frame's
-//// rules carry what is live, so these tests pin where each fact sits, that
-//// the frame is closed on all four sides, and what gives way first when a
-//// rule runs out of room.
+//// two rows carry what is live, so these tests pin where each fact sits, that
+//// nothing is boxed, and what gives way first when a row runs out of room.
 
 import etui/geometry
 import frame_scene
@@ -37,29 +36,28 @@ pub fn the_identity_line_names_the_workspace_session_strand_and_model_test() {
   list.each([120, 80], fn(width) {
     let assert [identity, ..] = lines(attached(), width, 24)
       as "a frame has rows"
-    assert string.starts_with(identity, " ◆ pi-gui · fix readme badge")
-    assert string.contains(identity, "· strand main")
+    assert string.starts_with(identity, "  pi-gui · fix readme badge")
+    assert !string.contains(identity, "main")
     assert string.ends_with(identity, "Kimi-K3 · low")
   })
 }
 
-pub fn the_input_frame_is_closed_and_carries_the_live_status_test() {
+pub fn the_composer_is_unboxed_and_carries_the_live_status_test() {
   list.each([#(120, 40), #(80, 24)], fn(size) {
     let shown = lines(attached(), size.0, size.1)
-    let top = row_starting(shown, "╭─ To main · Enter sends")
-    let middle = row_starting(shown, "│ ›")
-    let bottom = row_starting(shown, "╰─")
-    assert string.ends_with(top, "○ main · idle ─╮")
-    assert string.ends_with(middle, "│")
+    let top = row_starting(shown, "── To main · Enter sends")
+    let middle = row_starting(shown, "  ›")
+    let bottom = row_starting(shown, "   Kimi")
+    assert string.ends_with(top, "──")
+    assert !string.contains(top, "idle")
+    assert !list.any(shown, string.contains(_, "│"))
     assert string.contains(middle, "/ commands")
     assert string.contains(bottom, "Kimi-K3")
     assert string.contains(bottom, "ctx —")
-    assert string.ends_with(bottom, "─╯")
     assert !string.contains(bottom, "need you")
     assert string.length(top) == size.0
-    assert string.length(bottom) == size.0
 
-    // The footer is gone: with no strip, the frame's bottom rule is the
+    // The footer is gone: with no strip, the composer's hint row is the
     // screen's last row.
     let assert Ok(last) = list.last(shown) as "a frame has rows"
     assert last == bottom
@@ -67,8 +65,8 @@ pub fn the_input_frame_is_closed_and_carries_the_live_status_test() {
 }
 
 pub fn a_wide_bottom_rule_names_the_effort_and_a_narrow_one_drops_it_test() {
-  let wide = lines(attached(), 120, 40) |> row_starting("╰─")
-  let narrow = lines(attached(), 80, 24) |> row_starting("╰─")
+  let wide = lines(attached(), 120, 40) |> row_starting("   Kimi")
+  let narrow = lines(attached(), 80, 24) |> row_starting("   Kimi")
   assert string.contains(wide, "Kimi-K3 · low › ctx — › est $0.00")
   assert string.contains(narrow, "Kimi-K3 › ctx — › $0.00")
 }
@@ -76,18 +74,18 @@ pub fn a_wide_bottom_rule_names_the_effort_and_a_narrow_one_drops_it_test() {
 pub fn a_running_strand_names_what_it_is_doing_on_the_top_rule_test() {
   // The unattached demo model has a streaming primary strand.
   let shown = lines(frame_scene.model(), 120, 40)
-  let top = row_starting(shown, "╭─ To main")
+  let top = row_starting(shown, "── To main")
   assert string.contains(top, "Enter queues · Tab steers")
   assert string.contains(top, "streaming")
-  assert string.contains(top, "Esc interrupts ─╮")
+  assert string.contains(top, "Esc interrupts ──")
 }
 
 pub fn a_narrow_frame_keeps_the_activity_in_the_band_test() {
   let shown = lines(frame_scene.model(), 60, 24)
-  let top = row_starting(shown, "╭─ To main")
+  let top = row_starting(shown, "── To main")
   assert !string.contains(top, "streaming")
   assert list.any(shown, fn(row) {
-    string.starts_with(row, "│") && string.contains(row, "streaming")
+    string.starts_with(row, "  ") && string.contains(row, "streaming")
   })
 }
 
@@ -108,9 +106,9 @@ pub fn a_long_recipient_does_not_cost_the_frame_its_status_test() {
       view: view_set.rail(base.view, option.Some(layout_memory.RailShown)),
     )
   let shown = lines(model, 120, 40)
-  let top = row_starting(shown, "╭─ To ")
+  let top = row_starting(shown, "── To ")
   let column = string.slice(top, 0, 75)
-  assert string.ends_with(column, "─╮")
+  assert string.ends_with(column, "──")
   assert string.contains(column, "idle")
     as "the status survives the long recipient"
   assert string.contains(column, "48f3") as "the recipient keeps its suffix"
