@@ -98,6 +98,21 @@ pub type Scope {
 /// // scope.read(opened) == Ok(None) for a session that never attached
 /// ```
 pub fn read(opened: Session) -> Result(Option(Scope), String) {
+  read_under(opened, key)
+}
+
+/// `read` for a cell under another reserved key, which is how a session keeps
+/// the record of a second machine apart from the record of its own.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // scope.read_under(opened, "client/remote/scope/alongside/mac")
+/// ```
+pub fn read_under(
+  opened: Session,
+  key: String,
+) -> Result(Option(Scope), String) {
   // This match resolves storage.get_register(opened.store, register.FactCustom, key) before the surrounding protocol step continues.
   // This match resolves storage.get_register(opened.store, register.FactCustom, key) before the enclosing validation continues.
   case storage.get_register(opened.store, register.FactCustom, key) {
@@ -156,6 +171,21 @@ pub fn executor_of(found: Option(Scope)) -> Option(String) {
 /// // scope.write(opened, scope.Scope(1, None, Some("box")))
 /// ```
 pub fn write(opened: Session, scope: Scope) -> Result(Nil, String) {
+  write_under(opened, key, scope)
+}
+
+/// `write` under another reserved key.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // scope.write_under(opened, "client/remote/scope/alongside/mac", cell)
+/// ```
+pub fn write_under(
+  opened: Session,
+  key: String,
+  scope: Scope,
+) -> Result(Nil, String) {
   storage.commit(
     opened.store,
     tx.Tx(
@@ -184,6 +214,17 @@ pub fn write(opened: Session, scope: Scope) -> Result(Nil, String) {
 /// // scope.clear(opened)
 /// ```
 pub fn clear(opened: Session) -> Result(Nil, String) {
+  clear_under(opened, key)
+}
+
+/// `clear` under another reserved key.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // scope.clear_under(opened, "client/remote/scope/alongside/mac")
+/// ```
+pub fn clear_under(opened: Session, key: String) -> Result(Nil, String) {
   storage.commit(
     opened.store,
     tx.Tx(writes: [tx.DeleteRegister(register.FactCustom, key)], expected: []),

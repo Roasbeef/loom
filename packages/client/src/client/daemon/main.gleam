@@ -52,6 +52,7 @@
 import argv
 import broker/exec
 import client/agency
+import client/also_machine
 import client/catalog
 import client/catalogue_page
 import client/child_join
@@ -3829,7 +3830,7 @@ pub fn prepare_startup(
         case registration.executor, registration.pool {
           "", "" ->
             serve.assemble_in_domain(
-              settings,
+              serve.Settings(..settings, machines: attachable(config)),
               identity,
               logger,
               owner,
@@ -3890,6 +3891,26 @@ pub fn prepare_startup(
     ),
   )
   |> result.map(fn(daemon) { #(config, daemon) })
+}
+
+/// The executors a session working on this machine may have attached beside it
+/// (protocol-change/150), or `None` when this daemon reaches none. The names
+/// are those configured when the session opens; a row is looked up again at
+/// each attach, so an executor re-enrolled since then is dialled as it is now.
+fn attachable(config: Config) -> Option(also_machine.Machines) {
+  let configured = executor_roster(config)
+  let membership = config.membership
+
+  // A daemon with no executor offers nothing.
+  case list.map(roster.rows(configured), fn(row) { row.name }) {
+    [] -> None
+    names ->
+      Some(
+        also_machine.Machines(names:, named: fn(name) {
+          workspace.candidate(membership, roster.rows(configured), name)
+        }),
+      )
+  }
 }
 
 /// Starts the registry of worktree services that sessions created in a worktree

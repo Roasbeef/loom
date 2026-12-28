@@ -748,6 +748,30 @@ pub fn add_directory(id: Int, path: String, access: String) -> String {
   ])
 }
 
+/// Attaches a second machine to the session, as `[executor, workspace]`, or
+/// detaches it with `None` (protocol-change/150).
+///
+/// ## Examples
+///
+/// ```gleam
+/// protocol.machine(7, option.Some(#("mac", "project")))
+/// ```
+pub fn machine(id: Int, attachment: Option(#(String, String))) -> String {
+  // `null` is how a session is detached.
+  let value = case attachment {
+    Some(#(executor, workspace)) ->
+      json.Object([
+        #("executor", json.String(executor)),
+        #("workspace", json.String(workspace)),
+      ])
+    None -> json.Null
+  }
+
+  command(id, "set_config", [
+    #("config", json.Object([#("machine", value)])),
+  ])
+}
+
 /// Encodes a by-name model switch for one strand.
 ///
 /// ## Examples

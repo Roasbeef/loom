@@ -1142,6 +1142,7 @@ fn settings(root: String, script: Subject(ScriptMessage)) -> serve.Settings {
   serve.Settings(
     evolution_role: serve.Source,
     pack: None,
+    machines: None,
     project: None,
     project_instructions: None,
     peer_directory: None,
