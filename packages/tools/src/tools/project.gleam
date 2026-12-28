@@ -106,6 +106,9 @@ pub const max_reason_chars = 500
 /// The most characters a worker's question or hand-back reason holds.
 pub const max_note_chars = 500
 
+/// The `remind` tool's name.
+pub const remind_tool_name = "remind"
+
 /// The project tools of a router, in the order the prompt lists them. The host
 /// gives a router the built-in tools it reads the code with beside these.
 ///
@@ -115,12 +118,12 @@ pub const max_note_chars = 500
 /// assert project.router_tool_names
 ///   == [
 ///     "route", "project_read", "reply", "ticket", "say", "note",
-///     "propose_setting",
+///     "propose_setting", "remind",
 ///   ]
 /// ```
 pub const router_tool_names = [
   route_tool_name, read_tool_name, reply_tool_name, ticket_tool_name,
-  say_tool_name, note_tool_name, setting_tool_name,
+  say_tool_name, note_tool_name, setting_tool_name, remind_tool_name,
 ]
 
 /// A worker's project tools.
@@ -259,6 +262,25 @@ pub type Runs {
 
   /// On the machine that owns the project.
   OnThisMachine
+}
+
+/// What `remind` asks for.
+pub type RemindAct {
+  /// Wake the router later with these words.
+  SetReminder(
+    /// What it tells itself.
+    text: String,
+    /// Minutes from now to the first firing.
+    in_minutes: Int,
+    /// Hours between firings, or none for one that fires once.
+    every_hours: Option(Int),
+  )
+
+  /// Take a reminder back.
+  DropReminder(
+    /// Its id.
+    reminder: String,
+  )
 }
 
 /// What the host did with one item.
@@ -462,6 +484,8 @@ pub type Projects {
     say: fn(Ctx, Saying) -> Result(Nil, Refusal),
     /// Keeps or drops a note, and answers its id.
     note: fn(Ctx, NoteAct) -> Result(String, Refusal),
+    /// Sets or drops one of the router's reminders and answers its id.
+    remind: fn(Ctx, RemindAct) -> Result(String, Refusal),
     /// Puts a proposed setting in front of the owner.
     setting: fn(Ctx, SettingChange) -> Result(Nil, Refusal),
     /// Records a worker's report.
@@ -487,6 +511,7 @@ pub fn router_tools(seam: Projects) -> List(Tool) {
     say_tool(seam.say),
     note_tool(seam.note),
     setting_tool(seam.setting),
+    remind_tool(seam.remind),
   ]
 }
 
@@ -1495,6 +1520,79 @@ fn decode_note_act(args: JsonValue) -> Result(NoteAct, String) {
       use note <- result.map(filled(args, "note"))
       DropNote(note:, post: model.TriggerId(post))
     }
+    other -> Error("unknown action `" <> other <> "`")
+  }
+}
+
+// --- remind -------------------------------------------------------------------
+
+/// The router's `remind` tool: the only way it starts a turn that no post and no
+/// ticket caused, so the host bounds how often.
+fn remind_tool(remind: fn(Ctx, RemindAct) -> Result(String, Refusal)) -> Tool {
+  tool.Tool(
+    name: remind_tool_name,
+    description: "Wake yourself later. `set` takes a `text` of at most "
+      <> int.to_string(max_kept_chars)
+      <> " characters saying what to look at, `in_minutes` (5 to 43200) and, "
+      <> "to repeat it, `every_hours` (4 or more; it stops after 30 days). "
+      <> "`drop` takes the id of a `reminder`. Use it for something that no "
+      <> "post and no ticket coming to rest would bring up: a date, a slow "
+      <> "external job, a routine check the owner asked for. `project` lists "
+      <> "what waits.",
+    prompt_snippet: Some(
+      "`remind` wakes you later, once or on a repeat, to check something.",
+    ),
+    schema: tool.object_schema(
+      [
+        #("action", tool.enum_property(["set", "drop"], "what to do")),
+        #("text", tool.string_property("for `set`: what to look at")),
+        #("in_minutes", tool.integer_property("for `set`: minutes from now")),
+        #("every_hours", tool.integer_property("for `set`, optional: repeat")),
+        #("reminder", tool.string_property("for `drop`: the reminder's id")),
+      ],
+      ["action"],
+    ),
+    replay: tool.Never,
+    execution_mode: tool.Exclusive,
+    requirements: empty_requirements,
+    run: fn(ctx, args) { run_remind(remind, ctx, args) },
+  )
+}
+
+/// Decodes the act and gives it to the seam.
+fn run_remind(
+  remind: fn(Ctx, RemindAct) -> Result(String, Refusal),
+  ctx: Ctx,
+  args: JsonValue,
+) -> ToolOutcome {
+  use act <- tool.with_arg(decode_remind_act(args))
+  use id <- tool.or_outcome(remind(ctx, act), refusal_outcome)
+
+  // The id is what a later `drop` names.
+  tool.success(case act {
+    SetReminder(..) -> "set as " <> id <> "."
+    DropReminder(..) -> "dropped " <> id <> "."
+  })
+}
+
+/// Reads one act on the reminders.
+fn decode_remind_act(args: JsonValue) -> Result(RemindAct, String) {
+  use action <- result.try(tool.required_string(args, "action"))
+
+  // The actions are a closed set.
+  case action {
+    "set" -> {
+      use text <- result.try(filled(args, "text"))
+      use text <- result.try(capped_at(text, "the text", max_kept_chars))
+      use minutes <- result.try(tool.optional_int(args, "in_minutes"))
+      use minutes <- result.try(option.to_result(
+        minutes,
+        "`set` needs `in_minutes`",
+      ))
+      use every <- result.map(tool.optional_int(args, "every_hours"))
+      SetReminder(text:, in_minutes: minutes, every_hours: every)
+    }
+    "drop" -> result.map(filled(args, "reminder"), DropReminder)
     other -> Error("unknown action `" <> other <> "`")
   }
 }

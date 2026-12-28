@@ -603,6 +603,10 @@ pub opaque type Message {
   )
   SayToOwner(saying: tools.Saying, reply: Subject(Result(Nil, tools.Refusal)))
   TakeNote(act: tools.NoteAct, reply: Subject(Result(String, tools.Refusal)))
+  SetReminder(
+    act: tools.RemindAct,
+    reply: Subject(Result(String, tools.Refusal)),
+  )
   ProposeSetting(
     wanted: tools.SettingChange,
     reply: Subject(Result(Nil, tools.Refusal)),
@@ -1816,6 +1820,11 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       process.send(reply, settle_reply_now(host, key, ruling, by))
       actor.continue(perform_due(host))
     }
+    SetReminder(act, reply) -> {
+      let #(next, answer) = remind_now(host, act)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
     TakeNote(act, reply) -> {
       let #(next, answer) = note_now(host, act)
       process.send(reply, answer)
@@ -1958,6 +1967,7 @@ fn tick(host: Host) -> Host {
   |> compact_when_due
   |> poll_when_due
   |> wake_when_due(now)
+  |> remind_when_due(now)
   |> perform_due
   |> compare_when_due(now)
 }
@@ -1982,6 +1992,55 @@ fn wake_when_due(host: Host, now: Int) -> Host {
             event.RouterTold(now, tickets),
           )
       }
+  }
+}
+
+/// Sends the reminder that is due, once the router is free and nothing else
+/// waits to be sent to it. The firing is recorded before the message goes, so a
+/// restart between the two loses one reminder and never repeats one.
+fn remind_when_due(host: Host, now: Int) -> Host {
+  let free =
+    host.engine.router == state.RouterIdle
+    && host.engine.ceiling == model.CeilingClear
+
+  // Most ticks find nothing due, and the queue is read only when one is.
+  case project_notebook.due(host.notebook, now), free {
+    Ok(reminder), True ->
+      case offer_queued(host) {
+        True -> host
+        False -> send_reminder(host, reminder, now)
+      }
+    Ok(_), False | Error(Nil), _ -> host
+  }
+}
+
+/// Records the firing and tells the router what it asked to be told.
+fn send_reminder(
+  host: Host,
+  reminder: project_notebook.Reminder,
+  now: Int,
+) -> Host {
+  case record(host, project_records.ReminderFired(reminder.id, now)) {
+    // Nothing is sent for a firing the ledger did not keep, or it would be sent
+    // again on every tick.
+    Error(_) -> host
+    Ok(next) -> {
+      let text =
+        Trigger(
+          source: project_news.source,
+          actor: project_news.source,
+          body: project_news.reminder(reminder.id, reminder.text),
+        )
+      let id = "remind-" <> reminder.id <> "-" <> int.to_string(reminder.due_ms)
+      admit(
+        next,
+        next.config.router_session,
+        id,
+        text,
+        peer_mail.MayWake,
+        fn(_) { next },
+      )
+    }
   }
 }
 
@@ -2323,7 +2382,10 @@ fn keep_record(host: Host, written: Record) -> Host {
     project_records.NoteKept(..)
     | project_records.NoteDropped(..)
     | project_records.SettingProposed(..)
-    | project_records.ProposalSettled(..) ->
+    | project_records.ProposalSettled(..)
+    | project_records.ReminderSet(..)
+    | project_records.ReminderFired(..)
+    | project_records.ReminderDropped(..) ->
       Host(..host, notebook: project_notebook.with(host.notebook, written))
     project_records.SettingChanged(key:, values:, by:, at_ms:) ->
       hold_setting(host, key, values, #(by, at_ms))
@@ -2909,6 +2971,50 @@ fn note_now(
   }
 }
 
+/// Sets or drops one of the router's reminders. No post is needed, unlike a
+/// note: the router reminding itself changes nothing anyone else reads, and the
+/// bounds on how many and how often are what keep it cheap.
+fn remind_now(
+  host: Host,
+  act: tools.RemindAct,
+) -> #(Host, Result(String, tools.Refusal)) {
+  let outcome = {
+    use #(id, written) <- result.try(case act {
+      tools.SetReminder(text:, in_minutes:, every_hours:) -> {
+        // The line number never comes twice, so it makes the reminder's id.
+        let id = "r-" <> int.to_string(host.last_seq + 1)
+        project_notebook.remindable(
+          host.notebook,
+          id,
+          text,
+          in_minutes * 60_000,
+          option.map(every_hours, fn(hours) { hours * 3_600_000 }),
+          host.ports.now_ms(),
+        )
+        |> result.map(fn(written) { #(id, written) })
+        |> result.map_error(tools.NotPermitted)
+      }
+      tools.DropReminder(reminder:) ->
+        case
+          list.any(host.notebook.reminders, fn(each) { each.id == reminder })
+        {
+          True -> Ok(#(reminder, project_records.ReminderDropped(reminder)))
+          False -> Error(tools.NotFound("there is no such reminder"))
+        }
+    })
+
+    record(host, written)
+    |> result.map(fn(next) { #(next, id) })
+    |> result.map_error(tools.Unavailable)
+  }
+
+  // A refused act leaves the host as it was.
+  case outcome {
+    Ok(#(next, id)) -> #(next, Ok(id))
+    Error(refusal) -> #(host, Error(refusal))
+  }
+}
+
 /// The record of a new note, with the owner's words beside the router's.
 fn kept_note(
   host: Host,
@@ -3137,6 +3243,19 @@ fn value_now(host: Host, key: project_overrides.Key) -> String {
   list.find(settings_view(host).entries, fn(entry) { entry.key == key })
   |> result.map(fn(entry) { string.join(entry.values, ", ") })
   |> result.unwrap("")
+}
+
+/// A reminder as the router's reading of the project carries it.
+fn reminder_json(reminder: project_notebook.Reminder) -> JsonValue {
+  json.Object([
+    #("id", json.String(reminder.id)),
+    #("text", json.String(reminder.text)),
+    #("due_ms", json.Int(reminder.due_ms)),
+    #(
+      "every_ms",
+      option.map(reminder.every_ms, json.Int) |> option.unwrap(json.Null),
+    ),
+  ])
 }
 
 /// A note as the board and the router's own reading carry it.
@@ -7471,6 +7590,7 @@ fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
       ),
     ),
     #("notes", json.Array(list.map(host.notebook.notes, note_json))),
+    #("reminders", json.Array(list.map(host.notebook.reminders, reminder_json))),
     #(
       "settings",
       json.Object(
@@ -7736,6 +7856,22 @@ pub fn take_note(
   act: tools.NoteAct,
 ) -> Result(String, tools.Refusal) {
   ask(handle, TakeNote(act, _))
+  |> result.map_error(tools.Unavailable)
+  |> result.flatten
+}
+
+/// Sets or drops one of the router's reminders.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.remind(handle, tools.DropReminder("r-4"))
+/// ```
+pub fn remind(
+  handle: Handle,
+  act: tools.RemindAct,
+) -> Result(String, tools.Refusal) {
+  ask(handle, SetReminder(act, _))
   |> result.map_error(tools.Unavailable)
   |> result.flatten
 }

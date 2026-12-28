@@ -32,6 +32,7 @@ import client/project_overrides
 import client/project_records.{type Record}
 import gleam/int
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
@@ -113,6 +114,104 @@ pub fn subject_word(subject: Subject) -> String {
   }
 }
 
+/// The most reminders a project has waiting. Each firing is a turn of the
+/// router's model, which the owner pays for.
+pub const max_reminders = 5
+
+/// The soonest a reminder may first fire.
+pub const min_delay_ms = 300_000
+
+/// The latest a reminder may first fire, and how long a repeating one lasts.
+pub const max_delay_ms = 2_592_000_000
+
+/// The shortest time between the firings of a repeating reminder.
+pub const min_every_ms = 14_400_000
+
+/// Something the router asked to be woken for.
+pub type Reminder {
+  Reminder(
+    /// Its id, which `drop` takes.
+    id: String,
+    /// What the router told itself.
+    text: String,
+    /// When it next fires.
+    due_ms: Int,
+    /// The time between firings, or none for one that fires once.
+    every_ms: Option(Int),
+    /// When a repeating one stops.
+    until_ms: Int,
+  )
+}
+
+/// The record of a new reminder, or why the times don't fit.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_notebook.remindable(book, "m-1", "check CI", 3_600_000, None, now)
+/// ```
+pub fn remindable(
+  book: Notebook,
+  id: String,
+  text: String,
+  delay_ms: Int,
+  every_ms: Option(Int),
+  now: Int,
+) -> Result(Record, String) {
+  let every_fits = case every_ms {
+    Some(gap) -> gap >= min_every_ms && gap <= max_delay_ms
+    None -> True
+  }
+
+  // Each refusal names the bound that was crossed.
+  case
+    list.length(book.reminders) < max_reminders,
+    delay_ms >= min_delay_ms && delay_ms <= max_delay_ms,
+    every_fits
+  {
+    False, _, _ -> Error("too many reminders are waiting; drop one first")
+    True, False, _ ->
+      Error("a reminder fires from 5 minutes to 30 days from now")
+    True, True, False ->
+      Error("a repeating reminder fires at most every 4 hours")
+    True, True, True ->
+      Ok(project_records.ReminderSet(
+        id:,
+        text:,
+        due_ms: now + delay_ms,
+        every_ms:,
+        until_ms: now + max_delay_ms,
+      ))
+  }
+}
+
+/// The reminder that has been due longest, if any.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_notebook.due(project_notebook.empty, 0) == Error(Nil)
+/// ```
+pub fn due(book: Notebook, now: Int) -> Result(Reminder, Nil) {
+  list.filter(book.reminders, fn(each) { each.due_ms <= now })
+  |> list.sort(fn(a, b) { int.compare(a.due_ms, b.due_ms) })
+  |> list.first
+}
+
+/// The reminders after one fired: a repeating one moves on from when it fired,
+/// so a daemon that slept sends it once and not once for every gap it missed.
+fn fired(reminders: List(Reminder), id: String, at_ms: Int) -> List(Reminder) {
+  list.filter_map(reminders, fn(each) {
+    case each.id == id, each.every_ms {
+      False, _ -> Ok(each)
+      True, None -> Error(Nil)
+      True, Some(gap) if at_ms + gap <= each.until_ms ->
+        Ok(Reminder(..each, due_ms: at_ms + gap))
+      True, Some(_) -> Error(Nil)
+    }
+  })
+}
+
 /// Everything kept, each list oldest first.
 pub type Notebook {
   Notebook(
@@ -122,6 +221,8 @@ pub type Notebook {
     open: List(Proposal),
     /// The newest proposals the owner declined.
     declined: List(Proposal),
+    /// The reminders that wait.
+    reminders: List(Reminder),
   )
 }
 
@@ -132,7 +233,7 @@ pub type Notebook {
 /// ```gleam
 /// assert project_notebook.empty.notes == []
 /// ```
-pub const empty = Notebook(notes: [], open: [], declined: [])
+pub const empty = Notebook(notes: [], open: [], declined: [], reminders: [])
 
 /// The settings a router may propose: how the project's work is done, and no
 /// more. The rest decide what a stranger can reach, so they stay the owner's to
@@ -310,6 +411,20 @@ pub fn with(book: Notebook, written: Record) -> Notebook {
       }
     project_records.ProposalSettled(id:, ruling:, by: _, at_ms: _) ->
       settled(book, id, ruling)
+    project_records.ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:) ->
+      Notebook(
+        ..book,
+        reminders: list.append(book.reminders, [
+          Reminder(id:, text:, due_ms:, every_ms:, until_ms:),
+        ]),
+      )
+    project_records.ReminderFired(id:, at_ms:) ->
+      Notebook(..book, reminders: fired(book.reminders, id, at_ms))
+    project_records.ReminderDropped(id:) ->
+      Notebook(
+        ..book,
+        reminders: list.filter(book.reminders, fn(each) { each.id != id }),
+      )
     _ -> book
   }
 }
@@ -373,7 +488,19 @@ pub fn records(book: Notebook) -> List(Record) {
       ]
     })
 
-  list.flatten([notes, declined, list.map(book.open, proposed)])
+  // A reminder is written as it now stands, so its next firing is kept.
+  let reminders =
+    list.map(book.reminders, fn(each) {
+      project_records.ReminderSet(
+        id: each.id,
+        text: each.text,
+        due_ms: each.due_ms,
+        every_ms: each.every_ms,
+        until_ms: each.until_ms,
+      )
+    })
+
+  list.flatten([notes, declined, list.map(book.open, proposed), reminders])
 }
 
 /// The record an open proposal came from.

@@ -114,6 +114,35 @@ pub type Record {
     recommended: Option(Int),
   )
 
+  /// The router asked to be woken later with its own words.
+  ReminderSet(
+    /// The reminder's id.
+    id: String,
+    /// What the router told itself.
+    text: String,
+    /// When it next fires, in milliseconds since the epoch.
+    due_ms: Int,
+    /// How long after each firing it fires again, or none for one that fires
+    /// once.
+    every_ms: Option(Int),
+    /// When a repeating reminder stops.
+    until_ms: Int,
+  )
+
+  /// A reminder was sent to the router.
+  ReminderFired(
+    /// The reminder.
+    id: String,
+    /// When.
+    at_ms: Int,
+  )
+
+  /// A reminder was taken back.
+  ReminderDropped(
+    /// The reminder.
+    id: String,
+  )
+
   /// The router asked for this ticket's worker to run on the machine that owns
   /// the project, whatever `workers_on` says.
   KeptHere(
@@ -475,6 +504,26 @@ fn record_json(record: Record) -> Json {
         #("options", json.array(options, json.string)),
         #("recommended", json.nullable(recommended, json.int)),
       ])
+    ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:) ->
+      json.object([
+        #("host", json.string("reminder")),
+        #("id", json.string(id)),
+        #("text", json.string(text)),
+        #("due_ms", json.int(due_ms)),
+        #("every_ms", json.nullable(every_ms, json.int)),
+        #("until_ms", json.int(until_ms)),
+      ])
+    ReminderFired(id:, at_ms:) ->
+      json.object([
+        #("host", json.string("reminder_fired")),
+        #("id", json.string(id)),
+        #("at_ms", json.int(at_ms)),
+      ])
+    ReminderDropped(id:) ->
+      json.object([
+        #("host", json.string("reminder_dropped")),
+        #("id", json.string(id)),
+      ])
     KeptHere(ticket:) ->
       json.object([
         #("host", json.string("kept_here")),
@@ -672,6 +721,23 @@ fn host_decoder() -> decode.Decoder(Record) {
         options:,
         recommended:,
       ))
+    }
+    "reminder" -> {
+      use id <- decode.field("id", decode.string)
+      use text <- decode.field("text", decode.string)
+      use due_ms <- decode.field("due_ms", decode.int)
+      use every_ms <- decode.field("every_ms", decode.optional(decode.int))
+      use until_ms <- decode.field("until_ms", decode.int)
+      decode.success(ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:))
+    }
+    "reminder_fired" -> {
+      use id <- decode.field("id", decode.string)
+      use at_ms <- decode.field("at_ms", decode.int)
+      decode.success(ReminderFired(id:, at_ms:))
+    }
+    "reminder_dropped" -> {
+      use id <- decode.field("id", decode.string)
+      decode.success(ReminderDropped(id:))
     }
     "kept_here" -> {
       use ticket <- decode.field("ticket", decode.string)
