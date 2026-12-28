@@ -239,3 +239,25 @@ pub fn an_entry_carries_its_marks_and_takes_the_owners_press_test() {
     })
     == "You, Router, Tidy, a thread"
 }
+
+// The heart is two code points, the second a selector that text hygiene removes,
+// so a mark is checked and not cleaned.
+pub fn a_mark_keeps_the_selector_and_a_word_is_no_mark_test() {
+  let row = fn(emoji) {
+    json.Object([
+      #("emoji", json.String(emoji)),
+      #("by", json.Array([json.String("owner")])),
+    ])
+  }
+
+  assert project_reactions.decode([
+      #(
+        "reactions",
+        json.Array([row("❤️"), row("👨\u{200d}👩"), row("no"), row("\u{202e}")]),
+      ),
+    ])
+    == [
+      project_reactions.Mark("❤️", ["owner"]),
+      project_reactions.Mark("👨\u{200d}👩", ["owner"]),
+    ]
+}

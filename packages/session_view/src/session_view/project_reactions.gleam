@@ -65,14 +65,31 @@ fn mark_row(value: JsonValue) -> Result(Mark, Nil) {
     json.Object(fields) ->
       case list.key_find(fields, "emoji"), list.key_find(fields, "by") {
         Ok(json.String(emoji)), Ok(json.Array(by)) ->
-          Ok(Mark(
-            emoji: text_hygiene.single_line(emoji),
-            by: list.filter_map(by, actor_row),
-          ))
+          case drawable(emoji) {
+            True -> Ok(Mark(emoji:, by: list.filter_map(by, actor_row)))
+            False -> Error(Nil)
+          }
         _, _ -> Error(Nil)
       }
     _ -> Error(Nil)
   }
+}
+
+/// Whether a mark's text may be drawn: one grapheme of at most forty bytes
+/// with no control or reordering character. It is not run through
+/// `text_hygiene`, which takes out the selector and the joiner an emoji such as
+/// the heart or a family is built with.
+fn drawable(emoji: String) -> Bool {
+  string.length(emoji) == 1
+  && string.byte_size(emoji) <= 40
+  && list.all(string.to_utf_codepoints(emoji), fn(point) {
+    let code = string.utf_codepoint_to_int(point)
+
+    code >= 0x20
+    && { code < 0x7F || code > 0x9F }
+    && { code < 0x202A || code > 0x202E }
+    && { code < 0x2066 || code > 0x2069 }
+  })
 }
 
 /// One actor's name.
