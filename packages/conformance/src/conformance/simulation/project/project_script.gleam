@@ -85,6 +85,14 @@ pub type Act {
   /// The relay sends again what it heard no answer about.
   Relays(messages: List(#(Message, Bool)))
 
+  /// The relay reads what the project has for the room and posts it. One that dies
+  /// before it stored the page asks for the same again.
+  ReadsOutbox(keeps: Keeping)
+
+  /// The owner rules on a reply that waits. The number picks which, and whether
+  /// it is sent.
+  Rules(pick: Int)
+
   /// The router decides what it holds, except the messages whose number leaves
   /// this remainder by four. Four leaves none.
   Routes(leaving: Int)
@@ -109,6 +117,15 @@ pub type Act {
 
   /// The owner writes a new note.
   EditsNote
+}
+
+/// What becomes of a page that a relay was given.
+pub type Keeping {
+  /// It is stored, with the last item's id.
+  Keeps
+
+  /// The relay dies first.
+  Loses
 }
 
 /// How the service answers a waiting request.
@@ -224,6 +241,8 @@ type Kind {
   ToPost
   ToComment
   ToRelay
+  ToReadOutbox
+  ToRule
   ToRoute
   ToRouteAhead
   ToEnd
@@ -255,6 +274,8 @@ fn draw_acts(
             #(5, ToPost),
             #(8, ToComment),
             #(4, ToRelay),
+            #(5, ToReadOutbox),
+            #(5, ToRule),
             #(4, ToRoute),
             #(1, ToRouteAhead),
             #(ends, ToEnd),
@@ -300,6 +321,12 @@ fn draw_act(
       let #(said, written, rng) = draw_comments(rng, count, written, [])
       #(Relays(said), written, rng)
     }
+    ToReadOutbox -> {
+      let #(keeping, rng) =
+        random.weighted(rng, [#(3, Keeps), #(1, Loses)], Keeps)
+      #(ReadsOutbox(keeping), written, rng)
+    }
+    ToRule -> picked(Rules)
     ToRoute -> {
       let #(leaving, rng) =
         random.weighted(rng, [#(3, 4), #(1, 0), #(1, 1), #(1, 2)], 4)

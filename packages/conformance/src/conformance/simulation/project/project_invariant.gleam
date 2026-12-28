@@ -8,6 +8,7 @@
 //// that built the request.
 
 import client/project_records
+import client/project_relay_outbox.{type Item}
 import conformance/simulation/project/project_script.{
   type Message, type Service, Alice, Bob, Hosted, Keyless, Local, Robot,
   Stranger,
@@ -263,6 +264,160 @@ pub fn nothing_lost(
       entry.0,
     )
   })
+}
+
+/// What the relay stored in the end is what happened. The replies are those the
+/// ledger let go, each once and in that order. For every message that was said to
+/// the agent, or that opened a ticket, the steps are ones that can follow each
+/// other and end where the engine has the message.
+pub fn room_told(
+  current: State,
+  posted: List(Item),
+  let_go: List(String),
+) -> List(Violation) {
+  let replies =
+    list.filter_map(posted, fn(item) {
+      case item.content {
+        project_relay_outbox.Reply(text:, ..) -> Ok(text)
+        project_relay_outbox.Progress(_) -> Error(Nil)
+      }
+    })
+
+  // The router's words name the message, as the key of the reply does.
+  let expected =
+    list.map(let_go, fn(key) {
+      "Which one? "
+      <> { string.split_once(key, ":") |> result.map(fn(found) { found.1 }) }
+      |> result.unwrap(key)
+    })
+
+  let steps_of = fn(request: String) {
+    list.filter_map(posted, fn(item) {
+      case item.content {
+        project_relay_outbox.Progress(step:) if item.about.request == request ->
+          Ok(step)
+        _ -> Error(Nil)
+      }
+    })
+  }
+
+  let progress =
+    dict.values(current.triggers)
+    |> list.filter(fn(stored) {
+      stored.trigger.source.value == project_world.relay
+    })
+    |> list.flat_map(fn(stored) {
+      let request =
+        string.drop_start(
+          stored.trigger.id.value,
+          string.length(project_world.relay) + 3,
+        )
+      let steps = steps_of(request)
+      list.append(
+        broken(
+          !follows(steps),
+          "outbox/steps-can-follow",
+          request <> ": " <> string.inspect(steps),
+        ),
+        broken(
+          !says(list.last(steps), stored, current),
+          "outbox/says-where-it-stands",
+          request
+            <> ": "
+            <> string.inspect(steps)
+            <> " for "
+            <> string.inspect(stored.fate),
+        ),
+      )
+    })
+
+  list.append(
+    broken(
+      replies != expected,
+      "outbox/replies-once-each",
+      string.inspect(replies) <> " for " <> string.inspect(expected),
+    ),
+    progress,
+  )
+}
+
+/// Whether one step can come after another, all the way through.
+fn follows(steps: List(project_relay_outbox.Step)) -> Bool {
+  case steps {
+    [] -> True
+    [project_relay_outbox.Declined, ..rest] -> follows(rest)
+    [project_relay_outbox.Stopped(_)] -> True
+    [project_relay_outbox.Opened(ticket), ..rest]
+    | [project_relay_outbox.Joined(ticket), ..rest] -> works(rest, ticket)
+    _ -> False
+  }
+}
+
+/// The same for a message that is the work of this ticket.
+fn works(steps: List(project_relay_outbox.Step), ticket: String) -> Bool {
+  case steps {
+    [] -> True
+    [project_relay_outbox.Ended(of, _)] -> of == ticket
+    [
+      project_relay_outbox.Ended(of, _),
+      project_relay_outbox.Reopened(on),
+      ..rest
+    ] -> of == ticket && on == ticket && works(rest, ticket)
+    _ -> False
+  }
+}
+
+/// Whether the last step is where the message stands.
+fn says(
+  last: Result(project_relay_outbox.Step, Nil),
+  stored: state.TriggerRecord,
+  current: State,
+) -> Bool {
+  let addressed = stored.trigger.inputs.addressing == model.Addressed
+  let ended = fn(id) {
+    case dict.get(current.tickets, id) {
+      Ok(ticket) -> ticket.outcome != None
+      Error(Nil) -> False
+    }
+  }
+
+  // Only the message that opens a ticket is reported on without being addressed.
+  case stored.fate, last {
+    state.Decided(state.Accepted(ticket:)), Ok(step) ->
+      stands(step, ended(ticket))
+    state.Decided(state.Accepted(_)), Error(Nil) -> False
+    _, Error(Nil) if !addressed -> True
+
+    // A message queued again and left to a person keeps the step it had.
+    state.Decided(state.Attached(ticket:)), Ok(step)
+    | state.Decided(state.Resumed(ticket:)), Ok(step)
+    | state.Decided(state.Delivered(ticket:)), Ok(step)
+    -> addressed && stands(step, ended(ticket))
+    state.Decided(state.StoppedTicket(_)), Ok(project_relay_outbox.Stopped(_))
+    -> addressed
+    state.Decided(state.Ignored), Ok(project_relay_outbox.Declined)
+    | state.Decided(state.RecordedOnly), Ok(project_relay_outbox.Declined)
+    | state.Decided(state.Shed), Ok(project_relay_outbox.Declined)
+    | state.Decided(state.WouldAccept), Ok(project_relay_outbox.Declined)
+    -> addressed
+    state.Decided(state.Unrouted(_)), Error(Nil)
+    | state.Decided(state.Held(_)), Error(Nil)
+    | state.Decided(state.OwnMessage), Error(Nil)
+    | state.Decided(state.Unrouted(_)), Ok(project_relay_outbox.Declined)
+    -> True
+    _, _ -> False
+  }
+}
+
+/// Whether a step says that its ticket is over exactly when it is.
+fn stands(step: project_relay_outbox.Step, over: Bool) -> Bool {
+  case step {
+    project_relay_outbox.Opened(_)
+    | project_relay_outbox.Joined(_)
+    | project_relay_outbox.Reopened(_) -> !over
+    project_relay_outbox.Ended(..) -> over
+    project_relay_outbox.Declined | project_relay_outbox.Stopped(_) -> False
+  }
 }
 
 fn offered(current: State, trigger: String) -> Bool {

@@ -299,6 +299,12 @@ pub fn config(
             allow: ["alice", "bob"],
             bots: ["dependabot[bot]"],
             account: "loom-bot",
+            // The owner's setting changes with every start, so what became of a
+            // reply has to come from the ledger and not from the setting.
+            replies: case life % 2 {
+              1 -> project_sources.RepliesWait
+              _ -> project_sources.RepliesGoToListed
+            },
           ),
         ],
         rules: [matching_all(rule, "github"), matching_all(relay_rule, relay)],

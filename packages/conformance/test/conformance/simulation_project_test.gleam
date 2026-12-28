@@ -10,9 +10,10 @@
 import conformance/simulation/project/project_runner
 import conformance/simulation/project/project_script.{
   type Script, type Step, Act, Alice, Bob, Closes, Comments, Dies, DiesWithin,
-  FollowUp, Hosted, Local, LosesNote, LosesWorker, Message, Noise, Offside,
-  Passes, Posts, Question, Relays, Requeues, Restart, Retries, Robot, Routes,
-  RoutesAhead, RunEnds, Script, Stranger, Weather, Work,
+  FollowUp, Hosted, Keeps, Local, Loses, LosesNote, LosesWorker, Message, Noise,
+  Offside, Passes, Posts, Question, ReadsOutbox, Relays, Requeues, Restart,
+  Retries, Robot, Routes, RoutesAhead, Rules, RunEnds, Script, Stranger, Weather,
+  Work,
 }
 import envoy
 import gleam/int
@@ -55,7 +56,10 @@ const reached_by_all = [
   "ticket/retried-during-a-pass", "ticket/lost-during-a-pass",
   "requeued/ignored", "requeued/answered", "requeued/unrouted",
   "requeued/during-a-pass", "relay/taken", "relay/repeated",
-  "relay/lost-with-the-actor", "relay/repeated-after-a-death",
+  "relay/lost-with-the-actor", "relay/repeated-after-a-death", "outbox/read",
+  "outbox/read-again", "outbox/reply", "outbox/opened", "outbox/joined",
+  "outbox/declined", "outbox/ended", "outbox/reopened",
+  "reply/let-go-by-setting", "reply/let-go-by-owner", "reply/discard",
 ]
 
 // --- pinned ------------------------------------------------------------------
@@ -90,6 +94,10 @@ fn pinned() -> List(#(String, String, Script)) {
     #("answer-then-death", "killed/before-a-pass-commits", dies_after(1, Local)),
     #("relay-lost", "relay/lost-with-the-actor", dies_while_relaying(1)),
     #("relay-half-written", "relay/lost-with-the-actor", dies_while_relaying(3)),
+    #("attaches", "decision/attach-explicit", attaches()),
+    #("room-told", "outbox/reopened", room_told()),
+    #("replies-ruled-on", "reply/let-go-by-owner", replies_ruled_on(9)),
+    #("ruling-lost", "reply/let-go-by-owner", replies_ruled_on(1)),
   ]
 }
 
@@ -290,6 +298,15 @@ fn resumes() -> Script {
   ])
 }
 
+/// The owner posts more about a ticket that their own post opened.
+fn attaches() -> Script {
+  script([
+    Act(Posts(Message(1, None, Work, 500))),
+    Weather(project_script.Answers(0, project_script.Truth)),
+    Act(Posts(Message(2, None, FollowUp(1), 500))),
+  ])
+}
+
 fn closed_under_a_pass() -> Script {
   Script(Local, [
     comments([
@@ -426,11 +443,69 @@ pub fn a_message_the_actor_died_on_is_delivered_once_test() {
   holds("relay-half-written")
 }
 
+/// A person's request in a room becomes a ticket, a second message joins it, the
+/// ticket is closed, and a third message has it worked on again. The relay reads
+/// between them and loses one page.
+fn room_told() -> Script {
+  let said = fn(number, meaning) {
+    Act(Relays([#(Message(number, Some(Alice), meaning, 500 + number), True)]))
+  }
+  let decided = [
+    Weather(project_script.Answers(0, project_script.Down)),
+    Weather(Passes(90_000)),
+    Weather(project_script.Answers(0, project_script.Down)),
+    Act(Routes(4)),
+  ]
+  script(
+    list.flatten([
+      [said(1, Work)],
+      decided,
+      [Act(ReadsOutbox(Loses)), said(2, FollowUp(1))],
+      decided,
+      [Act(Closes(0)), Act(ReadsOutbox(Keeps)), said(3, FollowUp(1))],
+      decided,
+    ]),
+  )
+}
+
+pub fn a_room_hears_of_its_work_from_start_to_end_test() {
+  holds("room-told")
+}
+
+/// Two strangers write what a rule matches, and the router asks each a question
+/// back. Their replies wait. The relay reads what there is, and then the owner
+/// drops one reply and sends the other, which comes after all the relay has read.
+/// The actor dies at this read of the clock while the owner sends it.
+fn replies_ruled_on(reads: Int) -> Script {
+  script([
+    Act(
+      Relays([
+        #(Message(1, Some(Stranger), Work, 502), False),
+        #(Message(2, Some(Stranger), Work, 504), False),
+        #(Message(3, Some(Alice), Work, 508), True),
+      ]),
+    ),
+    Act(RoutesAhead),
+    Act(RoutesAhead),
+    Act(ReadsOutbox(Keeps)),
+    Act(Rules(0)),
+    Weather(DiesWithin(reads, Restart(Hosted, True))),
+    Act(Rules(1)),
+    Act(ReadsOutbox(Keeps)),
+    Act(Rules(1)),
+  ])
+}
+
+pub fn a_reply_the_owner_sends_late_is_not_passed_over_test() {
+  holds("replies-ruled-on")
+  holds("ruling-lost")
+}
+
 pub fn the_other_pinned_scripts_hold_test() {
   list.each(
     [
-      "resumes-own", "resumes", "refused", "retried", "agent-then-death",
-      "answer-then-death", "never-answered",
+      "attaches", "resumes-own", "resumes", "refused", "retried",
+      "agent-then-death", "answer-then-death", "never-answered",
     ],
     holds,
   )
