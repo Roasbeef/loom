@@ -120,6 +120,7 @@ fn working(rig: Rig, post: String) -> #(model.TicketId, String) {
         model.title("Fix " <> post),
         "All of it.",
         None,
+        tools.AsSet,
       ),
     )
     as "the ticket opens"

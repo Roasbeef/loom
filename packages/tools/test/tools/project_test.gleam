@@ -268,6 +268,7 @@ pub fn the_ticket_tool_decodes_each_act_test() {
           model.title("Fix the menu"),
           "Do the menu.",
           None,
+          project.AsSet,
         )),
       ),
     )

@@ -820,6 +820,8 @@ type Host {
     /// Where the project's template stands. Replay rebuilds it from the two
     /// records the ledger keeps, and the rest is memory.
     template: template_state.Standing,
+    /// The tickets the router kept on this machine, whatever `workers_on` says.
+    kept_here: Set(String),
     /// The latest check the host recorded for each ticket, by ticket id. The
     /// ledger's `CheckRecorded` rows rebuild it on replay, so a restart shows
     /// the same result. The engine knows a check failed and who has the
@@ -1449,6 +1451,7 @@ fn rebuilt(
       texts: dict.new(),
       questions: dict.new(),
       replies: [],
+      kept_here: set.new(),
       offered_at_ms: 0,
       recovered: set.new(),
       kept_trees: dict.new(),
@@ -2259,6 +2262,8 @@ fn keep_record(host: Host, written: Record) -> Host {
           Host(..host, replies: [#(subject, purpose, body), ..host.replies])
       }
     project_records.HandedBack(..) -> host
+    project_records.KeptHere(ticket:) ->
+      Host(..host, kept_here: set.insert(host.kept_here, ticket))
     project_records.OwnerTold(..) -> host
     project_records.CheckRecorded(
       ticket:,
@@ -2744,11 +2749,20 @@ fn act_now(
 
   // Only a note has text to keep, and only an open names a ticket of its own.
   let outcome = case act {
-    tools.OpenTicket(post:, title:, brief:, agent:) -> {
+    tools.OpenTicket(post:, title:, brief:, agent:, runs:) -> {
       use Nil <- result.try(known_agent(host, agent))
       let does = event.RouterOpened(post, note, title, agent)
-      noted(host, id, brief, Some(post), does)
-      |> result.map(fn(next) { #(next, model.ticket_for(id)) })
+      use next <- result.try(noted(host, id, brief, Some(post), does))
+      let ticket = model.ticket_for(id)
+
+      // The choice is recorded before the next tick starts the worker.
+      case runs {
+        tools.AsSet -> Ok(#(next, ticket))
+        tools.OnThisMachine ->
+          record(next, project_records.KeptHere(ticket.value))
+          |> result.map(fn(kept) { #(kept, ticket) })
+          |> result.map_error(tools.Unavailable)
+      }
     }
     tools.WriteToWorker(ticket:, text:, post:) ->
       noted(host, id, text, post, event.RouterWrote(ticket, note, post))
@@ -3870,7 +3884,7 @@ fn start_worker(
               title: model.title_text(found.title),
               head: option.map(found.head, fn(commit) { commit.value }),
               agent: agent_for(host, found),
-              place: host.config.policy.place,
+              place: place_for(host, ticket),
             )
 
           // The Mandate is told to the daemon first, because the session's
@@ -6239,6 +6253,15 @@ fn jev_pin_held(
   string.starts_with(host.engine.router_model, jev.pin_prefix(service))
   && string.ends_with(host.engine.router_model, "/" <> router_model)
   && host.engine.prompt_revision == wanted.prompt_revision
+}
+
+/// Where a ticket's worker runs: the project's setting, unless the router kept
+/// this one on this machine.
+fn place_for(host: Host, ticket: String) -> Place {
+  case set.contains(host.kept_here, ticket) {
+    True -> project_place.Here
+    False -> host.config.policy.place
+  }
 }
 
 /// The catalogue agent chosen for a ticket's origin trigger, or none for the
@@ -9717,6 +9740,7 @@ fn from_document(
       texts: dict.new(),
       questions: dict.new(),
       replies: [],
+      kept_here: set.new(),
       recovered: set.new(),
       kept_trees: dict.new(),
       landed: dict.new(),

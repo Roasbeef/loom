@@ -114,6 +114,13 @@ pub type Record {
     recommended: Option(Int),
   )
 
+  /// The router asked for this ticket's worker to run on the machine that owns
+  /// the project, whatever `workers_on` says.
+  KeptHere(
+    /// The ticket.
+    ticket: String,
+  )
+
   /// A worker handed an input back.
   HandedBack(
     /// The ticket.
@@ -468,6 +475,11 @@ fn record_json(record: Record) -> Json {
         #("options", json.array(options, json.string)),
         #("recommended", json.nullable(recommended, json.int)),
       ])
+    KeptHere(ticket:) ->
+      json.object([
+        #("host", json.string("kept_here")),
+        #("ticket", json.string(ticket)),
+      ])
     HandedBack(ticket:, trigger:, reason:) ->
       json.object([
         #("host", json.string("handback")),
@@ -660,6 +672,10 @@ fn host_decoder() -> decode.Decoder(Record) {
         options:,
         recommended:,
       ))
+    }
+    "kept_here" -> {
+      use ticket <- decode.field("ticket", decode.string)
+      decode.success(KeptHere(ticket:))
     }
     "handback" -> {
       use ticket <- decode.field("ticket", decode.string)

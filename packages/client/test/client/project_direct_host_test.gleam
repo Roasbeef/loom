@@ -78,7 +78,13 @@ fn worker_told(told: Subject(Told)) -> Told {
 }
 
 fn open(post: String, title: String, brief: String) -> tools.TicketAct {
-  tools.OpenTicket(model.TriggerId(post), model.title(title), brief, None)
+  tools.OpenTicket(
+    model.TriggerId(post),
+    model.title(title),
+    brief,
+    None,
+    tools.AsSet,
+  )
 }
 
 fn card(handle: project_host.Handle, ticket: model.TicketId) -> String {
@@ -204,6 +210,7 @@ pub fn an_act_the_rules_refuse_changes_nothing_test() {
         model.title("t"),
         "b",
         Some("nobody"),
+        tools.AsSet,
       ),
     )
     as "there is no such agent"

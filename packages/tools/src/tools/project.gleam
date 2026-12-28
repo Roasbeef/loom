@@ -194,6 +194,8 @@ pub type TicketAct {
     brief: String,
     /// The catalogue agent, or none for the `[roles]` default.
     agent: Option(String),
+    /// Where its worker runs.
+    runs: Runs,
   )
 
   /// Write to a ticket's worker.
@@ -246,6 +248,17 @@ pub type SayIntent {
     /// Which of them the router would pick, as a position in `options`.
     recommended: Option(Int),
   )
+}
+
+/// Where a new ticket's worker runs. The router chooses between the two places
+/// the owner already allows: the project's own setting, and the machine that
+/// owns the project. It can't name any other machine.
+pub type Runs {
+  /// Wherever the project's `workers_on` setting puts workers.
+  AsSet
+
+  /// On the machine that owns the project.
+  OnThisMachine
 }
 
 /// What the host did with one item.
@@ -1162,7 +1175,17 @@ fn ticket_tool(
           "agent",
           tool.string_property(
             "for `open` only, and optional: the name of the agent that suits "
-            <> "the work, from `project_read` of `project`",
+            <> "the work, from `project_read` of `project`. Its profile sets "
+            <> "the model and how hard it thinks.",
+          ),
+        ),
+        #(
+          "runs",
+          tool.enum_property(
+            ["default", "here"],
+            "for `open` only, and optional: `default` runs the worker where "
+              <> "the project's workers run, and `here` on the machine that "
+              <> "owns the project",
           ),
         ),
       ],
@@ -1204,8 +1227,10 @@ fn decode_ticket_act(args: JsonValue) -> Result(TicketAct, String) {
       use post <- result.try(filled(args, "post"))
       use title <- result.try(filled(args, "title"))
       use brief <- result.try(brief_text(args))
-      use agent <- result.map(tool.optional_string(args, "agent"))
-      OpenTicket(model.TriggerId(post), model.title(title), brief, agent)
+      use agent <- result.try(tool.optional_string(args, "agent"))
+      use runs <- result.try(tool.optional_string(args, "runs"))
+      use runs <- result.map(decode_runs(runs))
+      OpenTicket(model.TriggerId(post), model.title(title), brief, agent, runs)
     }
     "message" -> {
       use ticket <- result.try(filled(args, "ticket"))
@@ -1390,6 +1415,15 @@ fn position_of(
       |> list.key_find(string.trim(word))
       |> result.map(Some)
       |> result.replace_error("`recommended` must be one of the `options`")
+  }
+}
+
+/// Reads `runs`, which defaults to the project's setting.
+fn decode_runs(word: Option(String)) -> Result(Runs, String) {
+  case word {
+    None | Some("default") -> Ok(AsSet)
+    Some("here") -> Ok(OnThisMachine)
+    Some(other) -> Error("unknown `runs` `" <> other <> "`")
   }
 }
 
