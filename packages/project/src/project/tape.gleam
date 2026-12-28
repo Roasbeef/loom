@@ -190,7 +190,7 @@ fn relation_at(
     |> list.filter(fn(link) { link.thread == trigger.thread })
     |> list.filter_map(fn(link) { dict.get(current.tickets, link.ticket) })
     |> list.any(fn(ticket) {
-      ticket.mandate.actor == trigger.actor && names_any(ticket, older)
+      state.same_sender(ticket, trigger) && names_any(ticket, older)
     })
 
   // Owning a ticket on the thread is what turns a follow-up explicit.
