@@ -380,11 +380,12 @@ pub type Pressed {
 /// still working in the drawer, so those leave it open.
 pub const door_classes = [
   "session-open", "folder", "rail-new", "foot-admin", "row-manage",
+  "rail-projects-title", "rail-projects-new",
 ]
 
 /// Whether a click inside the sidebar was on a button that leaves what the page
-/// shows, from the nodes the click passed through. A session's row, a folder,
-/// "+ New session", the foot's "Admin" and a row menu's "Rename, move or delete" are each
+/// shows, from the nodes the click passed through. A session's row, a folder or
+/// a project's row, the "Projects" heading and its "+", "+ New session", the foot's "Admin" and a row menu's "Rename, move or delete" are each
 /// a button of a door class, and pressing one closes the drawer wherever in the
 /// button the click landed. A click on the sidebar's padding, a heading or a
 /// button that works in place (a pill, the saved group's toggle, "Show more")
