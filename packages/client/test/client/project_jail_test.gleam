@@ -489,6 +489,16 @@ pub fn a_sealed_seat_has_no_network_once_the_owners_tools_apply_test() {
   assert sent(worker, Some(weak)) == protocol.NoNetwork
   assert sent(worker, None) == protocol.NoNetwork
   assert sent(worker, Some(strong)) == protocol.MachinePolicy
+  assert sent(project_standing.Router("p"), None) == protocol.WorkspaceOnly
+
+  // Only the owner's own ticket, and the router, may reach a second machine.
+  let offered = fn(standing, jail) {
+    serve.second_machine(Some(seat_with(standing, jail)))
+  }
+  assert offered(project_standing.Router("p"), None) == serve.MayAttach
+  assert offered(worker, Some(strong)) == serve.MayAttach
+  assert offered(worker, Some(weak)) == serve.NeverAttaches
+  assert offered(worker, None) == serve.NeverAttaches
   assert serve.confinement_of(
       None,
       catalog.ToolsConfig(..owner.tools, network: catalog.ToolNetworkOff),

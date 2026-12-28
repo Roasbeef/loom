@@ -371,6 +371,8 @@ pub fn machine_tool(
       <> "state that exist only there, or commands that must run on it. Ends "
       <> "your turn. If the owner allows it, the answer arrives as a message "
       <> "and you then pass `on` to bash, grep, fs_read, fs_write or fs_edit. "
+      <> "That machine has its own files: what you change there is not part "
+      <> "of the workspace you are in. "
       <> "Do not ask again while `on` already works.",
     prompt_snippet: Some(
       "`request_machine` asks the owner to let you work on another of their "

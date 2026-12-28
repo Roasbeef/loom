@@ -362,6 +362,36 @@ pub fn a_session_with_no_network_gets_none_from_a_machine_that_has_one_test() {
   stop(closed)
 }
 
+// A router's limit reaches the plane: the machine's table lets its own sessions
+// read everything, and this one reads its workspace and nothing past it.
+pub fn a_workspace_only_session_reads_nothing_past_its_workspace_test() {
+  let directory = absolute(fixtures.scratch("executor-workspace-only"))
+  let outside = absolute(fixtures.scratch("executor-outside")) <> "/secret"
+  let assert Ok(Nil) = simplifile.write(outside, "not yours\n")
+    as "the file beside the workspace is written"
+  let closed =
+    rig_confined(
+      None,
+      fixtures.quiet_services(),
+      directory,
+      protocol.WorkspaceOnly,
+    )
+  let ours = attached(closed, 0)
+  let census = ours.attached.census
+  assert census.census.base_policy.network == policy.NetworkOff
+  assert workspace.within_confinement(protocol.WorkspaceOnly, census) == Ok(Nil)
+
+  let read =
+    surface.run(
+      ours.surface,
+      call("fs_read", [#("path", json.String(outside))], 0),
+    )
+  let assert Ok(answer) = text_of(read)
+  assert string.contains(answer, "permission denied")
+  assert !string.contains(answer, "not yours")
+  stop(closed)
+}
+
 pub fn close_reports_all_retired_and_reopen_builds_a_new_plane_test() {
   let rig = rig()
   let _first = attached(rig, 0)

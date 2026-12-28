@@ -20,6 +20,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import storage/catalogue
 import tools/agent
+import tools/attention as attention_tools
 import tools/history
 import tools/project as project_tools
 import tools/tool.{type Tool, Tool}
@@ -205,12 +206,18 @@ pub fn unsaid(tools: List(Tool)) -> List(Tool) {
 /// assert list.contains(project_standing.withheld_from_helpers(), "route")
 /// ```
 pub fn withheld_from_helpers() -> List(String) {
-  list.flatten([project_tools.router_tool_names, helper_tools, recall_tools])
+  list.flatten([
+    project_tools.router_tool_names,
+    helper_tools,
+    recall_tools,
+    [attention_tools.machine_name],
+  ])
 }
 
 /// The tools a session of this standing may never exceed, or `Error` for no
-/// ceiling. A router holds its project tools and the built-ins it reads the
-/// code and its own past with. It has no `bash`, no tool that writes and no `code_mode`,
+/// ceiling. A router holds its project tools, the built-ins it reads the code
+/// and its own past with, and `request_machine`, which is registered only on a
+/// daemon with a second machine to give. It has no `bash`, no tool that writes and no `code_mode`,
 /// because `codemode/tool_gate` lets a capability with no matching tool
 /// proceed, so a router that could start a program could reach anything.
 ///
@@ -221,14 +228,20 @@ pub fn withheld_from_helpers() -> List(String) {
 ///   == Ok([
 ///     "route", "project_read", "reply", "ticket", "say", "note",
 ///     "propose_setting", "fs_read", "grep", "agent_spawn", "agent_wait",
-///     "history_search",
+///     "history_search", "request_machine",
 ///   ])
 /// ```
 pub fn tool_ceiling(standing: Standing) -> Result(List(String), Nil) {
   case standing {
     Ordinary | Member(..) -> Error(Nil)
     Router(..) ->
-      Ok(list.append(project_tools.router_tool_names, router_builtins()))
+      Ok(
+        list.flatten([
+          project_tools.router_tool_names,
+          router_builtins(),
+          [attention_tools.machine_name],
+        ]),
+      )
     Worker(..) -> Error(Nil)
   }
 }
