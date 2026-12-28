@@ -132,7 +132,9 @@
 #                            Does not share the Linux `deps` artifact:
 #                            different platform, different binaries.
 #     check (macos,          `make check`'s full package loop, restored
-#       advisory)            from `macos-build` rather than rebuilt.
+#       advisory)            from `macos-build` rather than rebuilt. Not
+#                            scheduled on pull requests: it cannot fail the
+#                            gate and it was most of a run's macOS minutes.
 #                            Advisory (owner-approved, issues #241/#127):
 #                            `continue-on-error: true` on the `make
 #                            check` step only, so a hosted runner's load
@@ -150,31 +152,15 @@
 #     gate (macos)           the fan-in, exactly like `gate (linux)`:
 #                            fails if `deps (macos)` or `e2e (macos)`
 #                            did not succeed, but never on the advisory
-#                            check's own outcome. The skip census reads
-#                            `check-macos.log`, `e2e-macos.log`, and
-#                            `e2e-codemode-macos.log` — now produced by
-#                            two different jobs — so this job downloads
-#                            both jobs' log artifacts and censuses them
-#                            together, running only when `check (macos,
-#                            advisory)` ran its `make check` step to a
-#                            real conclusion (`steps.check_macos.outcome
-#                            == 'success'`, carried across the job
-#                            boundary as a job output) rather than
-#                            aborting partway through — the same reason
-#                            the single job gated its own census on that
-#                            outcome before the split. Runs on `macos-
-#                            15`, not Linux, even though its own steps
-#                            are just downloading logs and running a
-#                            script: `skip_census.sh` reads its platform
-#                            from this job's own `uname -s` to pick
-#                            which `.github/declared-skips` lines apply,
-#                            and the declared skip these logs actually
-#                            contain (the /proc-less MCP-teardown skip)
-#                            is declared for `darwin`. A Linux fan-in
-#                            reads "linux" from its own kernel and the
-#                            declaration never matches, which failed the
-#                            census on run 34076756645 for a skip that
-#                            was completely expected.
+#                            check's own outcome. It runs on Linux, so it
+#                            never waits in the macOS queue, and names
+#                            `darwin` to `skip_census.sh` through
+#                            `LOOM_CENSUS_PLATFORM`. When the advisory
+#                            check ran and finished (pushes to `main`), the
+#                            census covers its logs and the end-to-end logs
+#                            together; on a pull request, where it is not
+#                            scheduled, the end-to-end logs are censused
+#                            with no declarations.
 #   jail-linux    the suites whose value is kernel enforcement, run on a
 #                 machine given bubblewrap and unprivileged user
 #                 namespaces. The self-test's ENFORCED/SKIPPED report is
@@ -435,10 +421,15 @@ jobs:
           # gofmt, vet, build, test) — because "the rest" means every
           # package scripts/check.sh's default list still owes a run to,
           # and both are cheap.
-          - bucket: fast
+          # Two halves since one `fast` job grew to 21 minutes and set the
+          # Linux gate's critical path: the JavaScript builds of the portable
+          # packages in one, the packages that compile SQLite in the other.
+          - bucket: fast-1
             packages: >-
-              host core json_codec machine prompt statem statem_parallel evalstat gepa project session_view web_view web_client web_mermaid telemetry provider broker executor
-              mcp lsp tools cap ext codemode harness tui lint sandbox vmm
+              host core json_codec machine prompt statem statem_parallel evalstat gepa project session_view web_view web_client web_mermaid
+          - bucket: fast-2
+            packages: >-
+              telemetry provider broker executor mcp lsp tools cap ext codemode harness tui lint sandbox vmm
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -744,6 +735,20 @@ jobs:
               "dist/loomd-$VERSION-linux-x86_64.tar.gz" \
               "dist/loom-$VERSION-linux-x86_64.tar.gz"
           } | tee -a build/ci-deliverables/distribution-linux.log
+
+      # The lean distribution is a second full release build, about five
+      # minutes, whose only product is a size measurement. `main` keeps the
+      # series; a pull request does not wait for it.
+      - name: Measure the distribution without code mode
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          measure() {
+            for path in "$@"; do
+              du -sh "$path"
+            done
+          }
+          VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' packages/client/gleam.toml | head -1)"
           DIST_CODEMODE=0 .github/scripts/hex_retry.sh make dist 2>&1 | tee -a build/ci-deliverables/distribution-linux.log
           {
             echo "==> measured distribution without code mode"
@@ -752,6 +757,7 @@ jobs:
               build/release/loom \
               "dist/loomd-$VERSION-linux-x86_64.tar.gz"
           } | tee -a build/ci-deliverables/distribution-linux.log
+
 
       # actions/upload-artifact v7.0.1
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -843,7 +849,8 @@ jobs:
             check-runtime-storage-session-events.log \
             check-conformance.log \
             check-eval.log \
-            check-fast.log
+            check-fast-1.log \
+            check-fast-2.log
   # --------------------------------------------------------- the second OS
   #
   # §0.3 requires exit criteria to pass "in CI on Linux and macOS". The
@@ -928,6 +935,12 @@ jobs:
   check-macos:
     name: check (macos, advisory, ${{ matrix.bucket }})
     needs: deps-macos
+    # Not on pull requests. These four jobs cannot fail the gate, yet they
+    # took about 110 of a run's 150 macOS minutes, and the account runs five
+    # macOS jobs at once: a handful of open branches queued every hard macOS
+    # job for hours behind advisory ones. They run on every push to `main`,
+    # and on any branch through `workflow_dispatch`.
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -1169,14 +1182,12 @@ jobs:
           retention-days: 14
 
   # The macOS fan-in — the same shape as `gate (linux)`: fail if anything
-  # it needs failed or was cancelled, and nothing else. Runs on
-  # `macos-15`, not `ubuntu-24.04`: skip_census.sh reads its platform
-  # from this job's own `uname -s` to decide which declared-skips lines
-  # apply, and the logs it censuses were produced on macOS runners. A
-  # Linux fan-in reads "linux" from its own kernel, the darwin-only
-  # declaration for the /proc-less MCP teardown skip never matches, and
-  # the census fails the run on a skip that is completely expected —
-  # measured on run 34076756645, where this mistake did exactly that.
+  # it needs failed or was cancelled, and nothing else. skip_census.sh
+  # picks its declared-skips lines by platform, and the logs censused here
+  # were produced on macOS, so each census step sets
+  # `LOOM_CENSUS_PLATFORM: darwin`. Without it a Linux fan-in reads "linux"
+  # from its own kernel and the darwin declarations never match, which
+  # failed the census on run 34076756645.
   gate-macos:
     name: gate (macos)
     needs:
@@ -1184,7 +1195,10 @@ jobs:
       - check-macos
       - e2e-macos
       - stock-compiler
-    runs-on: macos-15
+    # A fan-in reads results and logs, so it does not take a macOS runner:
+    # on one it waited up to fifty minutes in that queue to run for ten
+    # seconds. The census is told which platform's declarations apply.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     if: always()
     steps:
@@ -1210,6 +1224,11 @@ jobs:
             job=${pair%%=*}
             result=${pair#*=}
             echo "  ${job}: ${result}"
+            # The advisory check is not scheduled on a pull request.
+            if [ "${job}=${result}" = "check-macos=skipped" ] &&
+              [ '${{ github.event_name }}' = "pull_request" ]; then
+              continue
+            fi
             if [ "${result}" != "success" ]; then
               fail=1
             fi
@@ -1249,9 +1268,27 @@ jobs:
       # `check_outcome` job output.
       - name: Skip census
         if: needs.check-macos.outputs.check_outcome_client-1 == 'success' && needs.check-macos.outputs.check_outcome_client-2 == 'success' && needs.check-macos.outputs.check_outcome_client-3 == 'success' && needs.check-macos.outputs.check_outcome_rest == 'success'
+        env:
+          LOOM_CENSUS_PLATFORM: darwin
         run: |
           .github/scripts/skip_census.sh "gate (macos)" \
             check-macos-client-1.log check-macos-client-2.log check-macos-client-3.log check-macos-rest.log e2e-macos.log e2e-codemode-macos.log
+
+      # On a pull request there are no package logs, and every declared darwin
+      # skip comes from the package loop, so the end-to-end logs are censused
+      # against an empty declaration list.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        if: needs.check-macos.result == 'skipped'
+        with:
+          name: e2e-macos-logs
+
+      - name: Skip census (end to end only)
+        if: needs.check-macos.result == 'skipped'
+        env:
+          LOOM_DECLARED_SKIPS: /dev/null
+          LOOM_CENSUS_PLATFORM: darwin
+        run: |
+          .github/scripts/skip_census.sh "gate (macos, end to end)" e2e-macos.log e2e-codemode-macos.log
 
   # ------------------------------------------------------------- the jail
   #

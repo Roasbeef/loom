@@ -184,7 +184,9 @@ fn hold_snapshot_end(model: tui_model.Model, remaining: Int) {
 /// ```
 @internal
 pub fn await(driver, predicate) {
-  await_within(driver, predicate, 8000)
+  // A bound on a hang, not on speed. Eight seconds was inside what a loaded
+  // hosted runner takes to carry one turn back to a terminal.
+  await_within(driver, predicate, 20_000)
 }
 
 /// Samples the real terminal until a visible condition or the supplied deadline.

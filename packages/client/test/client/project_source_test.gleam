@@ -1656,8 +1656,14 @@ pub fn a_body_that_tries_to_close_the_fence_stays_inside_it_test() {
   let assert Ok([tools.Applied]) =
     project_host.route(handle, [accept("gh-c-201")])
   let worker = "session-project:p1:t-gh-c-201:1"
+  // The route answers before the delivery reaches the worker's endpoint, so
+  // the recorder is collected until it arrives: a single drain gives up after
+  // 200 ms of silence, which a loaded runner can spend between the two.
   let delivered =
-    worker_got(drain(rig.seen), worker)
+    collect(rig, fn(seen) {
+      list.any(worker_got(seen, worker), fn(got) { got.0 == "gh-c-201" })
+    })
+    |> worker_got(worker)
     |> list.find(fn(got) { got.0 == "gh-c-201" })
   let assert Ok(#(trigger, source, text)) = delivered
     as "the worker was handed the comment"

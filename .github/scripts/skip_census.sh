@@ -35,7 +35,9 @@ label=$1
 shift
 
 declarations=${LOOM_DECLARED_SKIPS:-"$(dirname "$0")/../declared-skips"}
-platform=$(uname -s | tr '[:upper:]' '[:lower:]')
+# A fan-in job may run on a different platform from the one whose logs it
+# reads, so it names that platform instead.
+platform=${LOOM_CENSUS_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
 
 emit() {
 	printf '%s\n' "$*"
