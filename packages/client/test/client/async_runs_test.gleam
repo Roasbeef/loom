@@ -566,6 +566,7 @@ fn start_harness() -> Harness {
             effects.ClearanceRefused(reason: "no tools in this harness")
           },
           run: fn(_) { effects.ToolFailed(reason: "no tools") },
+          action_digest: fn(_arguments) { "" },
           replay_still_safe: fn(_) { False },
           execution_mode: fn(_) { effects.ExclusiveExecution },
           recover: None,

@@ -263,6 +263,7 @@ fn start_harness_hooked(
             effects.ClearanceRefused(reason: "no tools in this harness")
           },
           run: fn(_run) { effects.ToolFailed(reason: "no tools") },
+          action_digest: fn(_arguments) { "" },
           replay_still_safe: fn(_name) { False },
           execution_mode: fn(_name) { effects.ExclusiveExecution },
           recover: None,

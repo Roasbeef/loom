@@ -2831,7 +2831,8 @@ eight pooled children placed three, three and two) and `catalogue_test` (the key
   (with a limit grant contributing its field and not its model-supplied
   magnitude), and `action_record_id` pairs that coarse want with `action_digest`
   so concurrent async questions for different actions on the same want do not
-  overwrite one another; `action_digest` is over the call's effective arguments
+  overwrite one another; `action_digest` (`harness/tool_table`'s, under the name
+  used here) is over the call's effective arguments
   canonicalised (objects key-sorted recursively, arrays left ordered), which is
   what an approval binds to; `action_preview` is its bounded human rendering,
   display-only and cut at 2 KB on a codepoint boundary; `Config.max_records`

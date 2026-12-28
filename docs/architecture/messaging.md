@@ -349,7 +349,8 @@ flow is:
    `CallScope` of `{operation, strand, step, source index, call id}`.
 2. A human's approval attaches grants to that record.
 3. On re-execution, a strand's clearance path loads only the approvals
-   whose scope matches the call it is clearing.
+   whose scope matches the call it is clearing and whose action digest
+   matches that call's arguments.
 4. It consumes each approval by compare-and-swap *before* composing its
    grants into policy, and passes forward only the grants whose
    consumption commit won.

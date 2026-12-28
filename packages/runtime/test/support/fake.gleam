@@ -148,6 +148,7 @@ pub fn effects(
           }
         }
       },
+      action_digest:,
       replay_still_safe: fn(name) {
         case list.key_find(registry, name) {
           Ok(operation.ReplaySafe) -> True
@@ -301,4 +302,11 @@ fn send_reply(
   let assert Ok(settled) = stream.settle(message)
     as "provider scripts must reply with settled assistant messages"
   process.send(events, stream.Settled(message: settled, accounting: report))
+}
+
+/// The digest a raiser stores for the action some arguments describe, and the
+/// one this surface answers the driver with. Production hashes the same text;
+/// here it stays readable in a failure.
+pub fn action_digest(arguments: core_json.JsonValue) -> String {
+  core_json.to_string(core_json.canonical(arguments))
 }

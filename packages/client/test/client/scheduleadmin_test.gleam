@@ -110,6 +110,7 @@ fn refusing_tools() -> effects.ToolSurface {
   effects.ToolSurface(
     clear: fn(_query) { effects.ClearanceRefused(reason: "no tools here") },
     run: fn(_run) { effects.ToolFailed(reason: "no tools here") },
+    action_digest: fn(_arguments) { "" },
     replay_still_safe: fn(_name) { False },
     execution_mode: fn(_name) { effects.ExclusiveExecution },
     recover: None,
