@@ -8,7 +8,7 @@
 //// ## Flow
 ////
 //// The attachment is one reserved cell in the session's store, written by the
-//// session's owner (`write`, `clear`, or a yes to `request_machine`, which
+//// session's owner (`write`, `clear`, or a yes to a machine request, which
 //// `client/attention` commits) and read on every routed call (`read`),
 //// so attaching and detaching take effect on the next call with no restart.
 ////
