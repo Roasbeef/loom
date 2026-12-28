@@ -759,6 +759,39 @@
   .pchat-bubble{padding:9px 14px;border-radius:16px 16px 4px 16px;background:var(--color-bg-user);white-space:pre-wrap;overflow-wrap:anywhere;}
   .pchat-under{display:flex;gap:8px;align-items:baseline;min-height:0;margin-top:3px;color:var(--color-fg-quiet);font-size:12px;}
   .pchat-under:empty{display:none;}
+  /* A message and the emoji on it (view/reaction_bar). The owner's sit at the
+     right with their message. The add control is quiet until a pointer is over
+     the message; a touch screen, which has no hover, always shows it. */
+  .pchat-said{display:flex;flex-direction:column;min-width:0;}
+  .pchat-mine{align-items:flex-end;}
+  .pchat-mine > .pchat-post{align-self:flex-end;}
+  .react-bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px;max-width:100%;margin-top:4px;}
+  .pchat-mine > .react-bar{justify-content:flex-end;}
+  .react-chip{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:0 9px;border:1px solid var(--color-divider);border-radius:999px;background:var(--color-bg-raised);color:var(--color-fg);font:13px/1 var(--font-sans);}
+  button.react-chip{cursor:pointer;}
+  .react-chip.react-mine{border-color:var(--color-current);background:color-mix(in srgb,var(--color-current) 12%,var(--color-bg-raised));}
+  .react-chip:disabled{opacity:.5;}
+  .react-count{color:var(--color-fg-quiet);font-variant-numeric:tabular-nums;}
+  .react-who{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
+  .react-add summary{display:inline-flex;align-items:center;justify-content:center;min-width:36px;min-height:28px;border-radius:999px;color:var(--color-fg-quiet);font:14px/1 var(--font-sans);list-style:none;cursor:pointer;}
+  .react-add summary::-webkit-details-marker{display:none;}
+  .react-add summary:hover,.react-add[open] summary{background:var(--color-bg-sunk);color:var(--color-fg);}
+  .react-add[open]{flex:1 1 100%;}
+  .pchat-mine .react-add[open]{text-align:right;}
+  .react-picker{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;padding:4px;border:1px solid var(--color-divider);border-radius:14px;background:var(--color-bg-raised);box-shadow:var(--shadow-float);width:fit-content;max-width:100%;}
+  .pchat-mine .react-picker{margin-left:auto;}
+  .react-choice{min-width:40px;min-height:40px;padding:0;border:0;border-radius:10px;background:transparent;font-size:20px;line-height:1;cursor:pointer;}
+  .react-choice:hover{background:var(--color-bg-sunk);}
+  .react-choice.react-mine{background:color-mix(in srgb,var(--color-current) 16%,transparent);}
+  .react-choice:disabled{opacity:.4;}
+  .react-refused{flex:1 1 100%;color:var(--color-danger-text);font-size:12px;}
+  @media (hover:hover){
+    .react-add:not([open]) summary{opacity:0;}
+    .pchat-said:hover .react-add summary,.inbox-thread li:hover .react-add summary,.react-add summary:focus-visible{opacity:1;}
+  }
+  @media (hover:none){
+    button.react-chip,.react-add summary{min-height:36px;min-width:44px;justify-content:center;}
+  }
   .pchat-fate{margin:0;color:var(--color-fg-quiet);font-size:12px;}
   button.pchat-link{padding:0;border:0;background:none;color:var(--color-current);font:12px/1.5 var(--font-sans);cursor:pointer;}
   .pchat-age{flex:0 0 auto;color:var(--color-fg-quiet);font-size:12px;}
