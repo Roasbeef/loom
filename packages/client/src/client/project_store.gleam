@@ -1,5 +1,5 @@
 //// The files a project's threads share: their contents on disk, and the record
-//// that names them (protocol-change/150).
+//// that names them (protocol-change/151).
 ////
 //// Each project keeps one directory, `<state>/projects/<id>/shared`, on the
 //// machine that holds the project:

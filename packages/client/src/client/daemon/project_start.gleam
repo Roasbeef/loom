@@ -160,7 +160,7 @@ pub type Control {
     /// What a person holds of a project beyond its board: its details, its
     /// member sessions, and archive and restore (protocol-change/138).
     places: project_places.Places,
-    /// The projects' shared files (protocol-change/150).
+    /// The projects' shared files (protocol-change/151).
     files: project_shelf.Shelf,
   )
 }
@@ -505,7 +505,7 @@ fn shared_directory(env: Env, project: String) -> Nil {
   }
 }
 
-/// The projects' shared files (protocol-change/150), as the owner reaches them.
+/// The projects' shared files (protocol-change/151), as the owner reaches them.
 ///
 /// ## Examples
 ///
@@ -1507,7 +1507,7 @@ pub fn reopen(env: Env) -> Nil {
       ])
     Ok(all) -> {
       // Every project's files are hidden before the first session of any opens,
-      // archived ones included: a state directory from before protocol-change/150
+      // archived ones included: a state directory from before protocol-change/151
       // has none of these directories, and a policy hides only what is there.
       list.each(all, fn(each) { shared_directory(env, each.id) })
       all
@@ -1695,7 +1695,7 @@ pub fn desk(
 
 /// The instructions of the project a session belongs to, as a block of its
 /// prompt, with the names of the shared files the owner pinned
-/// (protocol-change/150), or `None` for a session with no project or a project
+/// (protocol-change/151), or `None` for a session with no project or a project
 /// that says neither (protocol-change/138). They come from the catalogue and not from the
 /// project's actor, because a worker's builder runs while that actor waits for
 /// it. A read that fails refuses the build: a session that started without them

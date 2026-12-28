@@ -376,7 +376,7 @@ pub type Command {
   )
 
   /// A page of the project's shared files, after a name or from the beginning
-  /// (protocol-change/150). Owner-only, as every command on them is. Contents
+  /// (protocol-change/151). Owner-only, as every command on them is. Contents
   /// travel over HTTP and never in a frame.
   ProjectFiles(project: String, after: String)
 

@@ -1,5 +1,5 @@
 //// The owner's way to a project's shared files, over the control socket and over
-//// HTTP (protocol-change/150).
+//// HTTP (protocol-change/151).
 ////
 //// A list, a pin or a removal is a control command, because its request and its
 //// answer are small. The contents are not. A control frame holds 65,536 bytes, so

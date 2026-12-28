@@ -669,7 +669,7 @@ pub type Settings {
     /// rendered, and the pinned prompt keeps them from then on.
     project_instructions: Option(system_prompt.GuidanceFile),
     /// The session's way to its project's shared files, or `None` when it belongs
-    /// to no project (protocol-change/150). A router reads them, and any other
+    /// to no project (protocol-change/151). A router reads them, and any other
     /// session of a project reads and saves them.
     project_files: Option(project_files.Files),
     /// The operator's home directory, where the global `AGENTS.md`

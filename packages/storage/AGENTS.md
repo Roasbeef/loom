@@ -250,7 +250,7 @@ independent test oracle, including Unicode rejection and length boundaries.
   All three writes run in the caller's `atomic`. `restore_project` undoes
   `archive_project`. `delete` removes a membership row, so a member can be deleted.
 - `storage/project_files` is a project's own SQLite file of shared file versions
-  (protocol-change/150; DDL in `sql/project_files.sql`). It records names, digests,
+  (protocol-change/151; DDL in `sql/project_files.sql`). It records names, digests,
   authors, pins and times and never the contents, which `client/project_store`
   keeps. `save` takes a `place` function and runs it inside the immediate
   transaction, after the limits are checked and before the row is written, so a row never names

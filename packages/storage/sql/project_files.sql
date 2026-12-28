@@ -1,4 +1,4 @@
--- A project's shared files (protocol-change/150). One SQLite file per project,
+-- A project's shared files (protocol-change/151). One SQLite file per project,
 -- beside the directory that holds the contents, and never replicated. The file
 -- is its own database and holds no catalogue table. Times are Unix milliseconds
 -- read from the system clock, never the monotonic clock.

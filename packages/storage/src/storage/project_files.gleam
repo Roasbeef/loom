@@ -1,5 +1,5 @@
 //// The record of a project's shared files: which name stands for which contents,
-//// who saved it, and what each name stood for before (protocol-change/150).
+//// who saved it, and what each name stood for before (protocol-change/151).
 ////
 //// A project's threads work in clones of their own, so a document one of them
 //// wrote is gone from the others' sight until somebody commits it. A shared file

@@ -11801,7 +11801,7 @@ ordinary top-level worker session per ticket assignment
   carries them into the prompt. `server.create_session_in` reserves, joins and then opens
   a session created with a `project`, so its first prompt has them. `project_start.create`
   over an archived project answers it with its state and starts nothing.
-- `client/project_store` keeps a project's shared files (protocol-change/150): contents by
+- `client/project_store` keeps a project's shared files (protocol-change/151): contents by
   digest under `<state>/projects/<id>/shared/blobs`, versions in `files.db`
   (`storage/project_files`). It has no process. An upload is staged with `begin`, `add`
   and `finish`, and `finish` renames it into place inside the transaction that records it, so
