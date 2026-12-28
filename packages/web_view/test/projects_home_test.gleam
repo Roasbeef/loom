@@ -3002,6 +3002,10 @@ fn reacting(
                       "reactions",
                       json.Array([
                         json.Object([
+                          #("emoji", json.String("<")),
+                          #("by", json.Array([json.String("router")])),
+                        ]),
+                        json.Object([
                           #("emoji", json.String("<b>")),
                           #("by", json.Array([json.String("router")])),
                         ]),
@@ -3033,8 +3037,10 @@ pub fn a_reaction_is_sent_and_shown_once_the_daemon_takes_it_test() {
   let #(model, asked) = reacting(feed.Written)
   let before = drawn(model)
 
-  // What an agent left is text, and the picker offers the fixed row.
-  assert string.contains(before, "&lt;b&gt;")
+  // What an agent left is text, and a mark longer than one character is not
+  // drawn at all. The picker offers the fixed row.
+  assert string.contains(before, "&lt;")
+  assert !string.contains(before, "&lt;b&gt;")
   assert !string.contains(before, "<b></span>")
   assert string.contains(before, "aria-label=\"Add a reaction\"")
 
