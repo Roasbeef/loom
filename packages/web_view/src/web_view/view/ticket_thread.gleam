@@ -168,6 +168,7 @@ pub fn pane(offer: Offer(message)) -> Element(message) {
         ),
       ]),
       failure(ticket),
+      runs_on(ticket),
       pull_request(ticket),
       landed(ticket),
       checked(ticket, offer.now),
@@ -347,6 +348,17 @@ fn failure(ticket: board.Ticket) -> Element(message) {
     Some(why) ->
       html.p([attribute.class("inbox-meta")], [
         html.text("The worker failed: " <> why),
+      ])
+    None -> element.none()
+  }
+}
+
+/// The machine the worker runs on, when it is not the daemon's own.
+fn runs_on(ticket: board.Ticket) -> Element(message) {
+  case ticket.runs_on {
+    Some(place) ->
+      html.p([attribute.class("inbox-meta")], [
+        html.text(board.runs_on_words(place)),
       ])
     None -> element.none()
   }

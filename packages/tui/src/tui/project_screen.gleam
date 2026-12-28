@@ -2135,6 +2135,17 @@ fn worker_lines(ticket: board.Ticket, state: State, width: Int) -> List(Row) {
     None -> "No worker session is bound yet."
   }
 
+  // The machine is named only for a worker that is not on the daemon's own.
+  let runs_on = case ticket.runs_on {
+    Some(place) -> [
+      project_rows.plain(
+        text.truncate(board.runs_on_words(place), width, "…"),
+        theme.overlay_quiet(),
+      ),
+    ]
+    None -> []
+  }
+
   // The pull request line appears once the host has opened one.
   let pull_request = case ticket.pull_request {
     Some(address) -> [
@@ -2185,6 +2196,7 @@ fn worker_lines(ticket: board.Ticket, state: State, width: Int) -> List(Row) {
       ),
     ],
     failure,
+    runs_on,
     pull_request,
     landed,
     assignments,

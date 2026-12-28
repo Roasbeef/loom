@@ -1,5 +1,5 @@
 //// A session's way to its project's shared files: the closures
-//// `tools/project_files` takes, filled over the store (protocol-change/150).
+//// `tools/project_files` takes, filled over the store (protocol-change/151).
 ////
 //// A session may be put in a project, moved to another or taken out while it
 //// runs, and it keeps the tools it was built with. So nothing here is decided when

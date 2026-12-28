@@ -260,6 +260,23 @@ actual startup repeats validation and can still fail on runtime resources.
 
 # client
 
+## Pairing another machine (`loomd pair`)
+
+`client/pair_cli` publishes the running daemon with `tailscale serve` and
+prints the line another machine's app pastes, which carries the owner token.
+`plan` holds the decision: only a daemon on its fixed `[daemon] bind` is
+published, a file with no `[daemon]` table is given one, and no line the owner
+wrote is rewritten. `tailnet_name` reads `tailscale status --json`. Tests:
+`pair_cli_test`. Running `tailscale` itself is not tested.
+
+`client/pair_hands` is `loomd pair hands` and `loomd pair join`, which let one
+machine's sessions run their tools on another over the untrusted executor link.
+The dialling machine mints both leaves with `vm_link_pki` and appends
+`[executor_link]` and an `[executors.<name>]` row; the other appends
+`[executor_listener]` on its tailnet address and the workspaces its owner names.
+The line between them holds the listener's private key. Both only append, and
+refuse a table that is already there. Tests: `pair_hands_test`.
+
 ## Standing microVM guest (`loom vm`)
 
 `client.gleam` dispatches `loomd vm setup | up | ensure | down | status | logs |
@@ -2082,6 +2099,16 @@ no lock. Both the orchestrator port and the executor host answer through the
 carrier into a `Link`. `orchestrator_port.start_with_states` takes the endpoint,
 and `start_with_top` is it with `declining()`.
 
+The limits. `protocol.Confinement` (`MachinePolicy` or `NoNetwork`) is what a session
+tells the executor about its own policy. `serve.confinement_of` derives it from the
+project seat and its `[tools]` table, `Registered.confinement` and
+`owner_port.Config.confinement` carry it, and the host asks with
+`owner_link.confinement` before it builds a plane. An owner that does not answer
+fails the build. `executor_plane.confined` closes the network in the machine's
+`[tools]` table, because `workspace_policy.under_tools_config` composes that table
+over the base policy last, and `serve.tools_within` does the same for a seat on this
+machine. `workspace.within_confinement` checks the census after the attach.
+
 The author. `protocol.git_identity_of` trims both values and accepts the pair only
 if each is non-empty, at most `max_identity_bytes` (256) bytes and free of control
 characters. `owner_port.Config.git_identity` is the identity the orchestrator
@@ -2804,7 +2831,8 @@ eight pooled children placed three, three and two) and `catalogue_test` (the key
   (with a limit grant contributing its field and not its model-supplied
   magnitude), and `action_record_id` pairs that coarse want with `action_digest`
   so concurrent async questions for different actions on the same want do not
-  overwrite one another; `action_digest` is over the call's effective arguments
+  overwrite one another; `action_digest` (`harness/tool_table`'s, under the name
+  used here) is over the call's effective arguments
   canonicalised (objects key-sorted recursively, arrays left ordered), which is
   what an approval binds to; `action_preview` is its bounded human rendering,
   display-only and cut at 2 KB on a codepoint boundary; `Config.max_records`
@@ -11773,7 +11801,7 @@ ordinary top-level worker session per ticket assignment
   carries them into the prompt. `server.create_session_in` reserves, joins and then opens
   a session created with a `project`, so its first prompt has them. `project_start.create`
   over an archived project answers it with its state and starts nothing.
-- `client/project_store` keeps a project's shared files (protocol-change/150): contents by
+- `client/project_store` keeps a project's shared files (protocol-change/151): contents by
   digest under `<state>/projects/<id>/shared/blobs`, versions in `files.db`
   (`storage/project_files`). It has no process. An upload is staged with `begin`, `add`
   and `finish`, and `finish` renames it into place inside the transaction that records it, so
@@ -12071,9 +12099,19 @@ ordinary top-level worker session per ticket assignment
   `workspace_policy.private_masks` masks `<project>/template` for sessions and checks.
   The test pair is `project_template_test` (real sandbox, a loopback server for the network,
   `git-cow` when installed) and `project_template_host_test` (fake build port).
+- Workers on another machine (protocol-change/149): `workers_on` parses to
+  `project_place.Place` (`Here | OnExecutor | InPool`). `project_start.start_worker` still cuts the
+  assignment's clone here (always `Cold`), creates the session with `project_place.target`, opens it
+  and calls `project_remote.put` before any message. `observe_from` calls `project_remote.bring` and
+  then the usual intake. The clone's branch stays at the start and `HEAD` is detached at what came
+  back, so never move that branch. `project_host` runs both ports in `in_task` for such a session
+  (`start_elsewhere`, `observe_elsewhere`; messages `StartSettled`, `HeadSettled`) and asks
+  `Ports.place_of` and not the setting. `Env.states` is the daemon's `StateNode`; `start_states`
+  makes a real one when the daemon has an executor. Tests: `project_remote_test` (real executor
+  host) and `project_elsewhere_test` (the actor).
 - Settings held per project (protocol-change/106, "settings held per project"): `[project]` is the
   daemon's default and `check`, `setup`, `publish`, `max_workers` and `protected_paths` (and, with no key
-  in the file, `github_replies`) are also
+  in the file, `github_replies` and `workers_on`) are also
   held in each project's ledger. `client/project_overrides` is pure: `Key`, `Override` (only
   `parse` builds one, through `project_settings.command_text`, `path_patterns`, `publish_word` and
   `worker_count`, the functions the file is checked with), `Overrides`, `Values`, `effective` and

@@ -201,6 +201,7 @@ pub fn a_row_added_by_a_reload_serves_while_the_first_link_stays_test() {
       ),
       mcp: protocol.empty_mcp_plan(),
       git_identity: None,
+      confinement: protocol.MachinePolicy,
     ))
     as "the owner port starts"
 
@@ -437,6 +438,7 @@ fn tunnel_across_reload(repository: String) -> Nil {
       ),
       mcp: protocol.empty_mcp_plan(),
       git_identity: None,
+      confinement: protocol.MachinePolicy,
     ))
     as "the owner port starts"
   let assert Ok(registry) =

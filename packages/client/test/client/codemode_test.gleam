@@ -1595,6 +1595,7 @@ fn start_runtime_over(shape: fn(session.Session) -> session.Session) -> Live {
             effects.ClearanceRefused(reason: "no tools in this harness")
           },
           run: fn(_run) { effects.ToolFailed(reason: "no tools") },
+          action_digest: fn(_arguments) { "" },
           replay_still_safe: fn(_name) { False },
           execution_mode: fn(_name) { effects.ExclusiveExecution },
           recover: None,

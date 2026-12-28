@@ -2068,7 +2068,13 @@ pub fn the_saved_notice_does_not_promise_a_reread_test() {
   let saved =
     drawn(run(
       model,
-      home.ProjectSettingsSaved(project_page.Form("make verify", "", "4", "")),
+      home.ProjectSettingsSaved(project_page.Form(
+        "make verify",
+        "",
+        "4",
+        "",
+        "",
+      )),
     ))
 
   assert string.contains(saved, "Settings saved.")
@@ -2195,7 +2201,7 @@ pub fn the_settings_form_writes_only_what_changed_test() {
   let unchanged =
     run(
       model,
-      home.ProjectSettingsSaved(project_page.Form("make check", "", "4", "")),
+      home.ProjectSettingsSaved(project_page.Form("make check", "", "4", "", "")),
     )
   assert drain_paged(asked) == []
   assert string.contains(drawn(unchanged), "Nothing changed.")
@@ -2203,7 +2209,13 @@ pub fn the_settings_form_writes_only_what_changed_test() {
   let saved =
     run(
       model,
-      home.ProjectSettingsSaved(project_page.Form("make verify", "", "4", "")),
+      home.ProjectSettingsSaved(project_page.Form(
+        "make verify",
+        "",
+        "4",
+        "",
+        "",
+      )),
     )
   assert drain_paged(asked)
     == [Wrote("p1", 3, [#("check", Some(["make verify"]))], None)]

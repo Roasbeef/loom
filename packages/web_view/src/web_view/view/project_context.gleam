@@ -1,7 +1,7 @@
 //// The side column's Context tab and the pane that shows one shared file.
 ////
 //// Context is what every thread of the project is given: the owner's
-//// instructions and the shared files (protocol-change/150), with the pinned
+//// instructions and the shared files (protocol-change/151), with the pinned
 //// files first. It also holds the project's own name and the way to archive it.
 ////
 //// A file is a thread's words as often as the owner's, so it is drawn as text,

@@ -45,6 +45,7 @@ import client/roster
 import client/serve
 import client/session_directory
 import client/session_movers
+import client/state_node
 import client/system_prompt
 import client/workspace_policy
 import client/worktrees
@@ -464,7 +465,7 @@ pub fn a_graceful_stop_with_a_client_attached_fails_no_worker_test() {
   process.trap_exits(False)
 }
 
-// A project's shared files (protocol-change/150), from the owner's socket and HTTP
+// A project's shared files (protocol-change/151), from the owner's socket and HTTP
 // routes and from a session's own seam, over one real daemon.
 pub fn a_projects_files_are_shared_by_the_owner_and_its_sessions_test() {
   process.trap_exits(True)
@@ -1423,6 +1424,7 @@ fn boot_configured(
       },
       now_ms: ffi_os.system_time_ms,
       max_workers: 2,
+      states: state_node.none(),
       policy: project_host.idle_policy,
       jev: transport.client_with(None, 3000, fn(_, _, _) { Error("no network") }),
       logger: log.discard(),

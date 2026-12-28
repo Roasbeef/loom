@@ -61,6 +61,16 @@
 //// no secret crosses. The plan is not a field of `Attach`, because `Attach`
 //// keeps one shape across versions (see `version`).
 ////
+//// ## Confinement
+////
+//// The executor builds a scope's sandbox policy from its own configuration, so
+//// a session that must have less than that machine allows has to say so. It asks
+//// the owner port for the session's `Confinement` (`AskConfinement`) at the same
+//// point as the MCP plan. An owner that does not answer fails the build, because
+//// the missing answer may be the one that says less. The answer can only narrow:
+//// it names no address, path or permission, so nothing an orchestrator sends
+//// widens what the machine's owner configured.
+////
 //// ## Git identity
 ////
 //// The executor asks the owner port for the session's commit author
@@ -167,6 +177,12 @@ import tools/tool
 /// would fail to match it, so every executor must upgrade with its
 /// orchestrators.
 ///
+/// Version 8 added `AskConfinement`, the `OwnerMessage` by which an executor asks
+/// how much less than its own policy the session is allowed
+/// (protocol-change/148). An executor of version 7 would build such a session on
+/// its own policy and never ask, so the refusal of the older version is what
+/// keeps a confined session off it.
+///
 /// `Attach` must keep the shape it had in version 2. It is the first
 /// message a peer of any version sends, and the host matches the term it
 /// receives against this module's constructors: an `Attach` of another arity
@@ -175,7 +191,7 @@ import tools/tool
 /// travels in a message sent after the version check has passed, as the MCP
 /// plan does. Every other message may change shape, because a peer of another
 /// version never gets past the attach to send it.
-pub const version = 7
+pub const version = 8
 
 /// The name an execution's ledger row is admitted under, in the column a tool
 /// call's row holds its tool name in. No tool is named this, so a row is known
@@ -449,6 +465,18 @@ pub type HostPlan {
 /// ```
 pub fn empty_mcp_plan() -> McpPlan {
   McpPlan(served: [], expected: [], host: option.None)
+}
+
+/// How much less than its own policy an executor may give a session. It is fixed
+/// for the scope's life, as the authority it is derived from is fixed when a
+/// project's ticket opens.
+pub type Confinement {
+  /// The session runs under the policy the executor's owner configured.
+  MachinePolicy
+
+  /// The session's tools reach no network, whatever the executor's
+  /// configuration allows its other sessions.
+  NoNetwork
 }
 
 /// The most bytes of an author's name or email a `GitIdentity` carries.
@@ -992,6 +1020,12 @@ pub type OwnerMessage {
   /// identity to give or its identity does not pass `git_identity_of`, and a
   /// session on an executor that heard `None` behaves as it did before.
   AskGitIdentity(reply: Subject(Option(GitIdentity)))
+
+  /// The executor is building the scope's plane and asks how much less than its
+  /// own policy the session is allowed. Sent once per build, after the attach's
+  /// version check passed, as `AskMcpPlan` is. The error is for a link that lost the
+  /// owner: it fails the build, as no answer does.
+  AskConfinement(reply: Subject(Result(Confinement, String)))
 }
 
 /// The key of one call of a session's tool run.

@@ -1,4 +1,4 @@
-# protocol-change/150: a project's shared files
+# protocol-change/151: a project's shared files
 
 **Status**: PROPOSED 2026-12-27.
 **Affects**: six control commands (`projects.files`, `projects.file_versions`,

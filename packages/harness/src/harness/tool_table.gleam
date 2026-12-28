@@ -19,12 +19,15 @@
 ////
 //// `surface` assembles a `ToolSurface` from the declaration projection and a
 //// run function. `clear` decides a planned call, `replay_still_safe` and
-//// `execution_mode` answer the machine's declaration questions, and
-//// `completed` is the one place a tool's outcome becomes the effect plane's
-//// answer. `run_registry` is the whole run for a host with no workspace
-//// machinery: a fresh context, `tool.dispatch`, and `finished`.
+//// `execution_mode` answer the machine's declaration questions,
+//// `action_digest` names what a call would do so an approval can be bound to
+//// it, and `completed` is the one place a tool's outcome becomes the effect
+//// plane's answer. `run_registry` is the whole run for a host with no
+//// workspace machinery: a fresh context, `tool.dispatch`, and `finished`.
 
 import core/clock.{type Clock}
+import core/json.{type JsonValue}
+import gleam/bit_array
 import gleam/list
 import gleam/option.{None}
 import gleam/string
@@ -33,6 +36,7 @@ import machine/operation.{type ReplayPolicy}
 import machine/strand
 import provider/model
 import runtime/effects
+import tools/blob
 import tools/tool.{type Registry}
 
 /// Assembles the tool surface from a registry's declarations and a `run`
@@ -70,10 +74,45 @@ pub fn routed_surface(
       clear_active(declared, query, active_names(lookup, query.configuration))
     },
     run:,
+    action_digest:,
     replay_still_safe: fn(name) { replay_still_safe(declared, name) },
     execution_mode: fn(name) { execution_mode(declared, name) },
     recover: None,
   )
+}
+
+/// The digest of the *action* a call would take: its effective arguments,
+/// canonicalised and hashed.
+///
+/// This is what an approval is bound to, and it is deliberately not part of
+/// `client/escalate.record_id`. The id is the identity of the *question* and
+/// has to stay coarse, or a retry loop mints one row and one prompt per attempt
+/// (#45/#50). The digest is the identity of the *answer*: `claimed`
+/// hands an approval on only to a claimant that digests the same, and
+/// anything else re-opens the question (#65).
+///
+/// The arguments are the post-clearance `effects.ToolRun.arguments` —
+/// the exact `JsonValue` a resumed call re-executes with — so the digest
+/// binds the bytes that will actually run rather than a summary of them.
+/// Both sides of every comparison come through the same canonicalise →
+/// render pipeline, so field order and whitespace cannot re-prompt and
+/// any value difference does. Nothing is excluded: a field the consent
+/// layer overlooks is a field the model may vary after consent.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // tool_table.action_digest(run.arguments)
+/// ```
+///
+pub fn action_digest(arguments: JsonValue) -> String {
+  let rendered = json.to_string(json.canonical(arguments))
+  let digest = blob.ref_for(bit_array.from_string(rendered))
+
+  // Truncated exactly as `client/escalate.record_id` is, and for the same
+  // reason: 128 bits is far past what a session's escalation set can collide
+  // in.
+  string.slice(digest, at_index: 7, length: 32)
 }
 
 /// Clears one planned call at registry level: active and registered means

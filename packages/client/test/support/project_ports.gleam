@@ -13,6 +13,7 @@ import client/goalstate
 import client/internal/ffi_os
 import client/jev as transport
 import client/peer_mail
+import client/project_place
 import client/project_template
 import core/json
 import gleam/erlang/process.{type Subject}
@@ -58,6 +59,7 @@ pub fn inert() -> project_host.Ports {
     jev: transport.client_with(None, 3000, fn(_, _, _) { Error("no network") }),
     router_pin: fn() { None },
     about: fn() { Ok(project_host.About("repo", "", "")) },
+    place_of: fn(_) { project_place.Here },
     logger: log.discard(),
   )
 }

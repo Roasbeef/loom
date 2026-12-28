@@ -68,6 +68,7 @@ pub fn rig(scratch: String, gate: fixtures.Gate, asks: fixtures.Asks) -> Rig {
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: protocol.MachinePolicy,
     ))
     as "the port starts"
   Rig(

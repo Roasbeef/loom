@@ -162,6 +162,7 @@ fn serve_over(
         Some("Owner"),
         Some("owner@example.invalid"),
       )),
+      confinement: protocol.MachinePolicy,
     ))
     as "the owner port starts"
   Plane(

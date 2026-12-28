@@ -196,6 +196,7 @@ pub fn build_on(
       run: fn(run) {
         execute(ctl, vc, script, schedule, strand, effect_plane, run)
       },
+      action_digest:,
       replay_still_safe: fn(name) {
         list.key_find(script.registry, name) == Ok(ReplaySafe)
       },
@@ -761,10 +762,28 @@ fn raise_and_approve(
           #("wanted", json.Array([scripted_grant()])),
         ])
 
-      // Submit the escalation proposal to the session API.
-      case api.raise_escalation_for(runtime, "esc-sim", denial, scope: scope) {
-        Error(_) -> Error(Nil)
-        Ok(Nil) ->
+      // The claim names what the call would run, because the driver spends an
+      // approval only on the action it was given for.
+      let action =
+        escalation.Action(
+          tool: query.call.name,
+          digest: action_digest(query.call.arguments),
+          preview: "",
+        )
+      let raised =
+        api.claim_escalation(
+          runtime,
+          "esc-sim",
+          denial,
+          action:,
+          scope:,
+          max_asks: 1,
+        )
+
+      // Approve only a claim this call won.
+      case raised {
+        Error(_) | Ok(escalation.Exhausted(..)) -> Error(Nil)
+        Ok(escalation.Claimed(..)) ->
           case api.approve_escalation(runtime, "esc-sim", [scripted_grant()]) {
             Ok(Nil) -> Ok(Nil)
             Error(_) -> Error(Nil)
@@ -772,6 +791,12 @@ fn raise_and_approve(
       }
     }
   }
+}
+
+// The digest the scripted raiser stores and the driver compares. It is the
+// canonical text itself: nothing here needs it short.
+fn action_digest(arguments: json.JsonValue) -> String {
+  json.to_string(json.canonical(arguments))
 }
 
 fn scripted_grant() -> json.JsonValue {

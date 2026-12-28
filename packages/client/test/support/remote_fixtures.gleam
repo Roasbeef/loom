@@ -595,6 +595,8 @@ fn answer_plans(inbox: Subject(protocol.OwnerMessage)) -> Nil {
     protocol.AskMcpPlan(reply:) ->
       process.send(reply, protocol.empty_mcp_plan())
     protocol.AskGitIdentity(reply:) -> process.send(reply, None)
+    protocol.AskConfinement(reply:) ->
+      process.send(reply, Ok(protocol.MachinePolicy))
     _unanswered -> Nil
   }
   answer_plans(inbox)

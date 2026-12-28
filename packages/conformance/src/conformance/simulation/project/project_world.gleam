@@ -16,6 +16,7 @@ import client/daemon/project_host
 import client/goalstate
 import client/jev as transport
 import client/peer_mail
+import client/project_place
 import client/project_settings.{type Agent, Agent, JevRouter}
 import client/project_sources
 import client/project_template
@@ -349,6 +350,7 @@ fn ports(
         Error(reason) -> Error(reason)
       }
     },
+    place_of: fn(_) { project_place.Here },
     logger: log.discard(),
   )
 }

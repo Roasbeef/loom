@@ -76,6 +76,7 @@ pub fn every_key_round_trips_its_words_test() {
     #(overrides.AllowKey, ["alice", "bob"]),
     #(overrides.PresetsKey, ["failed-checks", "allowed-comments"]),
     #(overrides.RepliesKey, ["allowed"]),
+    #(overrides.PlaceKey, ["runner/repo"]),
   ]
   assert list.map(words, fn(each) { each.0 }) == overrides.keys
   assert result.all(

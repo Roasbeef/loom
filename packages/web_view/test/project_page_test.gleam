@@ -22,6 +22,7 @@ fn held() -> settings_view.Settings {
             row("setup", [], "default"),
             row("max_workers", ["4"], "default"),
             row("protected_paths", ["Makefile", ".github/**"], "default"),
+            row("workers_on", ["here"], "default"),
           ]),
         ),
       ]),
@@ -48,7 +49,7 @@ fn list_of(words: List(String)) -> List(json.JsonValue) {
 pub fn an_unchanged_form_asks_for_nothing_test() {
   assert project_page.changes(
       held(),
-      Form("make check", "", "4", "Makefile .github/**"),
+      Form("make check", "", "4", "Makefile .github/**", "here"),
     )
     == []
 }
@@ -59,16 +60,20 @@ pub fn an_unchanged_form_asks_for_nothing_test() {
 pub fn only_a_key_that_differs_is_sent_test() {
   assert project_page.changes(
       held(),
-      Form("make verify", " make deps ", "6", "docs/** Makefile"),
+      Form("make verify", " make deps ", "6", "docs/** Makefile", "box/loom"),
     )
     == [
       #("check", Some(["make verify"])),
       #("setup", Some(["make deps"])),
       #("max_workers", Some(["6"])),
       #("protected_paths", Some(["docs/**", "Makefile"])),
+      #("workers_on", Some(["box/loom"])),
     ]
 
-  assert project_page.changes(held(), Form("", "", "4", "Makefile .github/**"))
+  assert project_page.changes(
+      held(),
+      Form("", "", "4", "Makefile .github/**", "here"),
+    )
     == [#("check", None)]
 }
 

@@ -168,6 +168,7 @@ fn serve(label: String) -> Placement {
         Some("Owner"),
         Some("owner@example.invalid"),
       )),
+      confinement: protocol.MachinePolicy,
     ))
     as "the owner port starts"
   // The orchestrator's state root stands in for a daemon's, so it holds the

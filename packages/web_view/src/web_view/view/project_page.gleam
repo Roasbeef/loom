@@ -22,8 +22,8 @@
 //// a setting, is a text node. A decision is drawn from the fixed sentences of
 //// `session_view/project_board.decision_words`, which carry the ticket's id and
 //// never a trigger's text. The forms accept exactly their fields: the composer
-//// one (`request`), and the settings form four (`check`, `setup`,
-//// `max_workers`, `protected_paths`). The settings form is keyed by the revision
+//// one (`request`), and the settings form five (`check`, `setup`,
+//// `max_workers`, `protected_paths`, `workers_on`). The settings form is keyed by the revision
 //// read, so a saved write refreshes the boxes and a refused one keeps the text.
 ////
 //// ## Flow
@@ -1368,7 +1368,8 @@ fn settings_form(
       html.form(
         [
           attribute.class("place-composer"),
-          event.on("submit", four_fields(offer.save)) |> event.prevent_default,
+          event.on("submit", settings_fields(offer.save))
+            |> event.prevent_default,
         ],
         [
           sourced_box(held, "check", "Check", value("check")),
@@ -1384,6 +1385,12 @@ fn settings_form(
             "protected_paths",
             "Protected paths",
             value("protected_paths"),
+          ),
+          sourced_box(
+            held,
+            "workers_on",
+            "Workers run on (here, executor/workspace or pool:name/workspace)",
+            value("workers_on"),
           ),
           html.div([attribute.class("cbar")], [
             html.button(
@@ -1519,23 +1526,30 @@ fn one_field(
   }
 }
 
-/// The settings form's submit: its four fields in order and nothing else.
-fn four_fields(make: fn(Form) -> message) -> decode.Decoder(message) {
+/// The settings form's submit: its five fields in order and nothing else.
+fn settings_fields(make: fn(Form) -> message) -> decode.Decoder(message) {
   use fields <- decode.subfield(
     ["detail", "formData"],
     decode.list(form_field()),
   )
 
-  // The form has exactly these four fields, in this order.
+  // The form has exactly these five fields, in this order.
   case fields {
     [
       #("check", check),
       #("setup", setup),
       #("max_workers", workers),
       #("protected_paths", paths),
-    ] -> decode.success(make(project_page.Form(check, setup, workers, paths)))
+      #("workers_on", place),
+    ] ->
+      decode.success(
+        make(project_page.Form(check, setup, workers, paths, place)),
+      )
     _ ->
-      decode.failure(make(project_page.Form("", "", "", "")), "settings form")
+      decode.failure(
+        make(project_page.Form("", "", "", "", "")),
+        "settings form",
+      )
   }
 }
 

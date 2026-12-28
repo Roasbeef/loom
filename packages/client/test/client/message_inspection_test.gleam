@@ -81,6 +81,7 @@ fn runtime(seed: Int) -> api.Runtime {
         tools: effects.ToolSurface(
           clear: fn(_) { effects.ClearanceRefused("no tools") },
           run: fn(_) { effects.ToolFailed("no tools") },
+          action_digest: fn(_arguments) { "" },
           replay_still_safe: fn(_) { False },
           execution_mode: fn(_) { effects.ConcurrentExecution },
           recover: None,

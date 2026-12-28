@@ -94,10 +94,11 @@
 //// a fresh `Pending` question bound to the new action, and the model
 //// sees the byte-identical in-band refusal a first denial produces; it
 //// must never be able to tell that an approval existed and was set
-//// aside. The digest is computed here rather than in the runtime because
-//// this is where the arguments and `blob.ref_for` both are, and because
-//// the runtime storing an opaque string is what keeps tool semantics out
-//// of the consent layer.
+//// aside. The digest is computed by `harness/tool_table` rather than in the
+//// runtime, because the runtime handling an opaque string is what keeps tool
+//// semantics out of the consent layer. The strand driver, which can spend an
+//// approval too, reaches the same function through
+//// `effects.ToolSurface.action_digest`.
 ////
 //// Arguments are canonicalised before digesting — every object's fields
 //// stable-sorted by key, arrays left in the order they are in, since an
@@ -178,6 +179,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
+import harness/tool_table
 import runtime/api
 import runtime/escalation as durable
 import runtime/residency
@@ -698,23 +700,14 @@ fn limit_field(field: policy.LimitField) -> String {
 
 // --- what the consent is about ---------------------------------------------
 
-/// The digest of the *action* a refusal is asking permission for: the
-/// call's effective arguments, canonicalised and hashed.
+/// The digest of the *action* a refusal is asking permission for.
 ///
-/// This is what an approval is bound to, and it is deliberately not part
-/// of `record_id`. The id is the identity of the *question* and has to
-/// stay coarse, or a retry loop mints one row and one prompt per attempt
-/// (#45/#50). The digest is the identity of the *answer*: `claimed`
-/// hands an approval on only to a claimant that digests the same, and
-/// anything else re-opens the question (#65).
+/// This is `harness/tool_table.action_digest` under the name the consent layer
+/// uses. The strand driver compares a stored digest with one it computes
+/// through `effects.ToolSurface`, so both sides must run the same function.
 ///
-/// The arguments are the post-clearance `effects.ToolRun.arguments` —
-/// the exact `JsonValue` a resumed call re-executes with — so the digest
-/// binds the bytes that will actually run rather than a summary of them.
-/// Both sides of every comparison come through the same canonicalise →
-/// render pipeline, so field order and whitespace cannot re-prompt and
-/// any value difference does. Nothing is excluded: a field the consent
-/// layer overlooks is a field the model may vary after consent.
+/// The arguments are the post-clearance `effects.ToolRun.arguments`, the exact
+/// `JsonValue` a resumed call re-executes with.
 ///
 /// ## Examples
 ///
@@ -723,12 +716,7 @@ fn limit_field(field: policy.LimitField) -> String {
 /// ```
 ///
 pub fn action_digest(arguments: JsonValue) -> String {
-  let rendered = json.to_string(json.canonical(arguments))
-  let digest = blob.ref_for(bit_array.from_string(rendered))
-
-  // Truncated exactly as `record_id` is, and for the same reason: 128
-  // bits is far past what a session's escalation set can collide in.
-  string.slice(digest, at_index: 7, length: 32)
+  tool_table.action_digest(arguments)
 }
 
 /// A bounded human rendering of a call's arguments: the canonicalised

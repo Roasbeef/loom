@@ -3504,16 +3504,16 @@ pub fn leaf(runtime: Runtime) -> Result(Option(EntryId), ApiError) {
 /// the exact call the denial was raised for. The denial is the broker's
 /// structured denial as JSON — reason, source, and the wanted policy
 /// diff — and `scope` is the call identity (`{operation, strand, step,
-/// source index, call id}`) an approval will be spent on: the driver's
-/// clearance path loads a grant only for the clearance whose coordinates
-/// match, so approving this escalation can never widen any other call.
+/// source index, call id}`) an approval is about, so approving this
+/// escalation can never widen any other call.
 /// The record must be durable before the denial is surfaced for
 /// decision; the gateway (WP-L) drives approve/deny.
 ///
 /// The record names no *action*, so nothing inherits its approval on a
-/// later claim and `client/escalate` will not spend it: a caller that
-/// means "one re-execution of this exact call" wants `claim_escalation`,
-/// which carries what the call would run. This door stays for hosts that
+/// later claim, and neither `client/escalate` nor the strand driver's
+/// clearance will spend it: a caller that means "one re-execution of this
+/// exact call" wants `claim_escalation`, which carries what the call would
+/// run. This door stays for hosts that
 /// re-execute the denied action themselves, having never left it.
 ///
 /// ## Examples

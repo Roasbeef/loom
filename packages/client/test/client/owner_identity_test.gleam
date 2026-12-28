@@ -282,6 +282,7 @@ pub fn a_global_identity_reaches_the_executors_tool_environment_test() {
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: owner_identity.lookup(name, 20_000),
+      confinement: protocol.MachinePolicy,
     ))
   let inbox = owner_port.inbox(port)
 

@@ -1268,6 +1268,57 @@ fn unhooked(arguments: List(String)) -> List(String) {
   ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ..arguments]
 }
 
+/// The commit an assignment's clone was cut at, which its branch still names
+/// when no session has worked in it. The host asks only for the clone of a worker
+/// on another machine (`client/project_remote`); a local worker moves the branch.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_repo.start_of(trees, layout, "t-a-1")
+/// ```
+pub fn start_of(
+  trees: Worktrees,
+  layout: Layout,
+  name: String,
+) -> Result(String, String) {
+  use text <- result.try(
+    query(trees, clone_path(layout, name), [
+      "rev-parse",
+      "--verify",
+      "refs/heads/" <> worktrees.branch_of(name) <> "^{commit}",
+    ]),
+  )
+  let start = string.trim(text)
+  commit_name(start) |> result.replace(start)
+}
+
+/// Checks a commit out in an assignment's clone with `HEAD` detached, leaving
+/// the clone's branch at the commit it was cut at. The commit is already in the
+/// clone, and it is a remote worker's, so no hook runs.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_repo.move_head(trees, layout, "t-a-1", commit) == Ok(Nil)
+/// ```
+pub fn move_head(
+  trees: Worktrees,
+  layout: Layout,
+  name: String,
+  commit: String,
+) -> Result(Nil, String) {
+  let clone = clone_path(layout, name)
+  use Nil <- result.try(commit_name(commit))
+  change(
+    trees,
+    clone,
+    [clone],
+    unhooked(["checkout", "--quiet", "--force", "--detach", commit]),
+  )
+  |> result.replace(Nil)
+}
+
 /// Takes the commit an assignment's branch is at into the host repository, and
 /// reads the paths it changed there.
 ///

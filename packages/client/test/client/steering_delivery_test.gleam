@@ -105,6 +105,7 @@ pub fn local_and_remote_steering_reach_the_next_provider_context_test() {
               False,
             )
           },
+          action_digest: fn(_arguments) { "" },
           replay_still_safe: fn(_) { True },
           execution_mode: fn(_) { effects.ConcurrentExecution },
           recover: None,

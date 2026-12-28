@@ -1969,7 +1969,7 @@ its record and starts nothing. `projects.add_session` moves an ordinary session 
 and is `bad_request` for a router or a worker. `projects.remove_session` is `not_found` for a
 session that is not a member of that project. Both reply `{project, session}`.
 
-The six file commands work on the project's shared files (protocol-change/150). `projects.files`
+The six file commands work on the project's shared files (protocol-change/151). `projects.files`
 replies `{project, revision, files, next, usage}`, at most 50 files by name, and `next` is the name to
 send as `after`, or `null`. A full page may be the last one. A file is `{name, pinned, version, digest,
 size, saved_ms, saved_by}`, where `version` is a number that is never used twice in the project,

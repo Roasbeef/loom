@@ -63,8 +63,10 @@ import client/project_jail
 import client/project_judge
 import client/project_judge_session
 import client/project_packs
+import client/project_place.{type Place}
 import client/project_poller
 import client/project_publish
+import client/project_remote
 import client/project_repo
 import client/project_scan
 import client/project_settings
@@ -74,6 +76,8 @@ import client/project_template
 import client/project_transcript
 import client/projectseam
 import client/serve
+import client/session_states.{type SessionStates}
+import client/state_node.{type StateNode}
 import client/system_prompt
 import client/workspaces
 import client/worktrees.{type Worktrees}
@@ -128,6 +132,9 @@ pub type Env {
     /// its environment. A daemon with no key holds a client that answers every
     /// request with `NoKey`.
     jev: transport.Client,
+    /// What moves a repository to another machine and commits back, for a
+    /// project whose workers run elsewhere.
+    states: StateNode,
     /// Where startup reports.
     logger: Logger,
   )
@@ -153,7 +160,7 @@ pub type Control {
     /// What a person holds of a project beyond its board: its details, its
     /// member sessions, and archive and restore (protocol-change/138).
     places: project_places.Places,
-    /// The projects' shared files (protocol-change/150).
+    /// The projects' shared files (protocol-change/151).
     files: project_shelf.Shelf,
   )
 }
@@ -498,7 +505,7 @@ fn shared_directory(env: Env, project: String) -> Nil {
   }
 }
 
-/// The projects' shared files (protocol-change/150), as the owner reaches them.
+/// The projects' shared files (protocol-change/151), as the owner reaches them.
 ///
 /// ## Examples
 ///
@@ -688,8 +695,9 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     },
     observe_head: fn(request) {
       use trees <- result.try(trees)
-      observe(layout, trees, request)
+      observe_from(env, layout, trees, request)
     },
+    place_of: fn(session) { place_of(env.registry, session) },
     compare_heads: fn(heads) {
       use trees <- result.map(trees)
       project_repo.compare_heads(trees, layout, heads)
@@ -849,10 +857,25 @@ pub fn open_and_wait(
   registry: manager.Manager(serve.Resident),
   session: String,
 ) -> Result(Nil, String) {
+  open_within(registry, session, open_wait_ms)
+}
+
+/// How long the first open of a session on another machine may take. The
+/// executor makes the session's worktree and starts its helpers before it
+/// answers. Only a task waits this long, never a project's actor.
+const elsewhere_open_wait_ms = 180_000
+
+/// Opens a session and waits until it is resident, for as long as is given.
+fn open_within(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+  within_ms: Int,
+) -> Result(Nil, String) {
   case manager.open(registry, session) {
     Error(error) -> Error(string.inspect(error))
     Ok(manager.Resident(_)) -> Ok(Nil)
-    Ok(manager.Opening(operation)) -> settled(registry, session, operation)
+    Ok(manager.Opening(operation)) ->
+      settled(registry, session, operation, within_ms)
     Ok(other) -> Error("the session did not open: " <> string.inspect(other))
   }
 }
@@ -862,9 +885,10 @@ fn settled(
   registry: manager.Manager(serve.Resident),
   session: String,
   operation: String,
+  within_ms: Int,
 ) -> Result(Nil, String) {
   let waited =
-    poll.until(within: open_wait_ms, every: 25, attempt: fn() {
+    poll.until(within: within_ms, every: 25, attempt: fn() {
       case manager.operation(registry, session, operation) {
         Ok(manager.View(status: manager.Resident(_), ..)) -> poll.Done(Nil)
         Ok(manager.View(status: manager.Opening(_), ..)) -> poll.Retry
@@ -923,6 +947,85 @@ pub fn observe(
         project_repo.UncommittedChanges -> model.UncommittedChanges
       })
     project_repo.Declined(commit:, why:) -> project_host.NotTaken(commit:, why:)
+  }
+}
+
+/// Reads an assignment's head like `observe`, after bringing the commits here
+/// when the worker ran on another machine.
+///
+/// A worker's session may have been saved since it reported, so it is opened
+/// first. Uncommitted changes are on the other machine and the clone here never
+/// has any, so they are added to what the intake found.
+fn observe_from(
+  env: Env,
+  layout: project_repo.Layout,
+  trees: Worktrees,
+  request: project_host.ObserveRequest,
+) -> Result(project_host.Intake, String) {
+  case request.session {
+    None -> observe(layout, trees, request)
+    Some(session) ->
+      case place_of(env.registry, session) {
+        project_place.Here -> observe(layout, trees, request)
+        project_place.OnExecutor(..) | project_place.InPool(..) -> {
+          use Nil <- result.try(open_within(
+            env.registry,
+            session,
+            elsewhere_open_wait_ms,
+          ))
+          use states <- result.try(states_of(env.registry, session))
+          observe_brought(env.states, layout, trees, request, states)
+        }
+      }
+  }
+}
+
+/// Brings a remote worker's commits into its clone here and reads them.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_start.observe_brought(node, layout, trees, request, states)
+/// ```
+@internal
+pub fn observe_brought(
+  node: StateNode,
+  layout: project_repo.Layout,
+  trees: Worktrees,
+  request: project_host.ObserveRequest,
+  states: SessionStates,
+) -> Result(project_host.Intake, String) {
+  let name = tree_name(request.ticket, request.seq)
+  use brought <- result.try(project_remote.bring(
+    node,
+    trees,
+    layout,
+    name,
+    states,
+  ))
+
+  // A refused crossing names the commit the clone started at, since no other is
+  // here to name.
+  case brought {
+    project_remote.Whole -> observe(layout, trees, request)
+    project_remote.Unsaved -> {
+      use found <- result.map(observe(layout, trees, request))
+      unsaved(found)
+    }
+    project_remote.Refused(reason:) -> {
+      use start <- result.map(project_repo.start_of(trees, layout, name))
+      project_host.NotTaken(commit: start, why: reason)
+    }
+  }
+}
+
+/// An intake of a tree that also holds uncommitted changes, which only makes a
+/// commit the host would have accepted wait for a person.
+fn unsaved(found: project_host.Intake) -> project_host.Intake {
+  case found {
+    project_host.Taken(project_host.Observed(commit:, ..)) ->
+      project_host.Withheld(commit:, reason: model.UncommittedChanges)
+    project_host.Withheld(..) | project_host.NotTaken(..) -> found
   }
 }
 
@@ -1072,21 +1175,28 @@ fn start_worker(
   request: project_host.StartRequest,
   seed: project_repo.Seed,
 ) -> Result(String, String) {
-  use clone <- result.try(worker_clone_from(trees, layout, request, seed))
+  use place <- result.try(worker_place(env, request))
+  use clone <- result.try(worker_clone_from(
+    trees,
+    layout,
+    request,
+    seed_at(place, seed),
+  ))
   use #(profile, model) <- result.try(worker_roles(env, project, request))
+  let target = project_place.target(place, clone)
 
   // The reservation and the creation carry the same request, so the second
   // finds what the first made.
   let creation =
     manager.Creation(
       request_key: request.key,
-      workspace: clone,
+      workspace: target.workspace,
       name: request.title,
       configuration: "",
       profile:,
       model:,
-      executor: "",
-      pool: "",
+      executor: target.executor,
+      pool: target.pool,
       agency: agency_limits.empty,
       worktree: None,
     )
@@ -1109,7 +1219,7 @@ fn start_worker(
       seq: request.seq,
     )
   use Nil <- result.try(bind(env, worker))
-  use _opened <- result.map(
+  use _opened <- result.try(
     manager.create_scoped(
       env.registry,
       creation,
@@ -1120,7 +1230,106 @@ fn start_worker(
     )
     |> result.map_error(fn(error) { string.inspect(error) }),
   )
-  registration.id
+
+  // A session on another machine is not handed over until its tree holds the
+  // project's commit, because its first message may start its first turn.
+  case place {
+    project_place.Here -> Ok(registration.id)
+    project_place.OnExecutor(..) | project_place.InPool(..) ->
+      furnished(env, registration.id, clone)
+  }
+}
+
+/// Where this assignment's session runs: the place the request names, or the one
+/// an earlier attempt already registered. The setting can change between an
+/// interrupted start and its retry, and a retry that named the new place would
+/// be refused as a conflicting request.
+fn worker_place(
+  env: Env,
+  request: project_host.StartRequest,
+) -> Result(Place, String) {
+  let held =
+    in_catalogue(env, fn(store) { catalogue.by_request_key(store, request.key) })
+
+  // As for the roles, only an assignment with no registration yet chooses.
+  case held {
+    Ok(registration) -> Ok(place_in(registration))
+    Error(catalogue.Missing) -> Ok(request.place)
+    Error(error) -> Error(catalogue_text(error))
+  }
+}
+
+/// The place a registration was made for.
+fn place_in(registration: catalogue.Registration) -> Place {
+  project_place.of_registration(
+    registration.workspace,
+    registration.executor,
+    registration.pool,
+  )
+}
+
+/// Where a session runs. A session the registry cannot find is read as one of
+/// this machine's, whose clone is here to be read either way.
+fn place_of(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+) -> Place {
+  manager.get(registry, session)
+  |> result.map(fn(view) { place_in(view.registration) })
+  |> result.unwrap(project_place.Here)
+}
+
+/// What the clone kept here is cut from. The clone of a worker elsewhere is never
+/// worked in, so a copy of the template would be thrown away.
+fn seed_at(place: Place, seed: project_repo.Seed) -> project_repo.Seed {
+  case place {
+    project_place.Here -> seed
+    project_place.OnExecutor(..) | project_place.InPool(..) -> project_repo.Cold
+  }
+}
+
+/// Opens a worker's session on its executor and puts the clone's commit in its
+/// tree. A session that could not be furnished is stopped, which closes its scope
+/// and gives the executor its slot back until the next attempt opens it again.
+fn furnished(
+  env: Env,
+  session: String,
+  clone: String,
+) -> Result(String, String) {
+  let outcome = {
+    use Nil <- result.try(open_within(
+      env.registry,
+      session,
+      elsewhere_open_wait_ms,
+    ))
+    use states <- result.try(states_of(env.registry, session))
+    project_remote.put(env.states, clone, states)
+  }
+
+  // Only a session whose tree is ready is given to the project.
+  case outcome {
+    Ok(Nil) -> Ok(session)
+    Error(reason) -> {
+      let _stopped = manager.stop_session(env.registry, session)
+      Error(reason)
+    }
+  }
+}
+
+/// What a resident session can do with its workspace on an executor. The record
+/// belongs to this open of the session and is read again for each use.
+fn states_of(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+) -> Result(SessionStates, String) {
+  use resident <- result.try(
+    manager.resolve(registry, session)
+    |> result.map_error(fn(error) { string.inspect(error) }),
+  )
+  option.to_result(
+    resident.spawns.states,
+    "the worker's session has no workspace on an executor",
+  )
 }
 
 /// The profile and the model a worker's session is created with.
@@ -1298,7 +1507,7 @@ pub fn reopen(env: Env) -> Nil {
       ])
     Ok(all) -> {
       // Every project's files are hidden before the first session of any opens,
-      // archived ones included: a state directory from before protocol-change/150
+      // archived ones included: a state directory from before protocol-change/151
       // has none of these directories, and a policy hides only what is there.
       list.each(all, fn(each) { shared_directory(env, each.id) })
       all
@@ -1486,7 +1695,7 @@ pub fn desk(
 
 /// The instructions of the project a session belongs to, as a block of its
 /// prompt, with the names of the shared files the owner pinned
-/// (protocol-change/150), or `None` for a session with no project or a project
+/// (protocol-change/151), or `None` for a session with no project or a project
 /// that says neither (protocol-change/138). They come from the catalogue and not from the
 /// project's actor, because a worker's builder runs while that actor waits for
 /// it. A read that fails refuses the build: a session that started without them
@@ -1685,7 +1894,14 @@ fn sound_workspace(
         manager.get(registry, session)
         |> result.map_error(fn(error) { string.inspect(error) }),
       )
-      project_repo.sound_clone(view.registration.workspace)
+
+      // A worker elsewhere has no directory here to have replaced. Its executor
+      // made the tree and derives the jail from its own record of it.
+      case place_in(view.registration) {
+        project_place.Here ->
+          project_repo.sound_clone(view.registration.workspace)
+        project_place.OnExecutor(..) | project_place.InPool(..) -> Ok(Nil)
+      }
     }
     project_standing.Router(..)
     | project_standing.Ordinary

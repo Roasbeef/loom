@@ -3672,10 +3672,11 @@ fn tool_may_start(state: State, name: String) -> Bool {
 }
 
 // Clearance for one planned call: select the approvals attributed to
-// *exactly this call*, consume them, and only then clear through the
-// tool surface with the grants the consumption actually won.
+// *exactly this call* and to the action it would run, consume them, and
+// only then clear through the tool surface with the grants the
+// consumption actually won.
 //
-// Two orderings matter here, both security boundaries (design §5.3):
+// Three rules matter here, all security boundaries (design §5.3):
 //
 // - **Attribution before anything.** An approval names the exact
 //   `{operation, strand, step, source index, call id}` its denial was
@@ -3683,6 +3684,12 @@ fn tool_may_start(state: State, name: String) -> Bool {
 //   human approved for one call can never widen a different call, on
 //   this strand or any other. Unscoped records match nothing — failing
 //   to widen is the safe direction.
+// - **The action, not only the call.** A scope says which call may spend
+//   an approval and nothing about what a person read before saying yes.
+//   The record carries a digest of the arguments they were shown, so the
+//   grant goes only to a call which digests the same. An approval passed
+//   over here is not lost: if the broker refuses the call, the client
+//   claims the record and asks again about the arguments that would run.
 // - **Consume before clearing.** The capability is *exercised* the
 //   moment `tools.clear` composes the grants into policy, so the CAS
 //   that enforces "one re-execution per approval" must win before that
@@ -3692,7 +3699,7 @@ fn tool_may_start(state: State, name: String) -> Bool {
 //   — instead of dispatching under a grant somebody else already spent.
 //   A crash between the consumption commit and the dispatch spends the
 //   approval without an execution: fail-safe, never a silent widening.
-/// Clears a tool call with matching approved escalations.
+/// Clears a tool call with the approvals bound to it and to its arguments.
 fn clear_tool_call(
   state: State,
   loaded: Loaded,
@@ -3714,7 +3721,14 @@ fn clear_tool_call(
   let matching =
     list.filter(approved, fn(cell) {
       let #(_seq, record) = cell
+
+      // The digest costs a hash of the whole arguments, so only a record
+      // already scoped to this call pays for one.
       escalation.scoped_to(record, scope)
+      && escalation.bound_to(
+        record,
+        state.effects.tools.action_digest(call.arguments),
+      )
     })
   use grants <- or_key_halt(consume_escalations(state, matching))
 
@@ -3736,7 +3750,11 @@ fn clear_tool_call(
           effective_arguments:,
           replay:,
         ),
-        cleared: Cleared(step_id:, source_index:, grants:),
+        cleared: Cleared(
+          step_id:,
+          source_index:,
+          grants: grants_for_arguments(state, grants, call, effective_arguments),
+        ),
       )
     effects.ClearanceRefused(reason:) ->
       KeyObservation(planner.ObservedToolRefused(
@@ -3744,6 +3762,31 @@ fn clear_tool_call(
         result: synthetic_tool_error(call, reason, now),
         ending: planner.RefusalContinues,
       ))
+  }
+}
+
+// A clearance may hand back other arguments than it was asked about: a
+// `PreToolUse` hook rewrites a call this way. The grants were won for the
+// arguments the call arrived with, so a rewrite that changes the action
+// leaves them behind. They are already consumed, which costs a person one
+// more question and never runs an action they did not see.
+/// Keeps consumed grants only for the action they were approved for.
+fn grants_for_arguments(
+  state: State,
+  grants: List(JsonValue),
+  call: ToolCall,
+  effective_arguments: JsonValue,
+) -> List(JsonValue) {
+  let digest = state.effects.tools.action_digest
+
+  // Most clearances carry no grant, and those never pay for a hash.
+  case grants {
+    [] -> []
+    [_, ..] ->
+      case digest(effective_arguments) == digest(call.arguments) {
+        True -> grants
+        False -> []
+      }
   }
 }
 

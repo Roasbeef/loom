@@ -61,12 +61,13 @@
 //// mismatch is not a refusal but a fresh question: the record re-opens
 //// as `Pending` bound to the new action, and the human is asked again.
 ////
-//// The digest is computed by the client (`client/escalate.action_digest`
+//// The digest is computed above the runtime (`harness/tool_table.action_digest`
 //// over the call's effective arguments) and stored here as an opaque
-//// string. This module never renders, parses or compares anything about
-//// a tool's arguments — that would import tool semantics into the
-//// consent layer, and every field the consent layer decided to overlook
-//// would be a field the model may vary after consent.
+//// string. The driver's clearance compares it too, against one it asks
+//// `effects.ToolSurface.action_digest` for. This module never renders,
+//// parses or compares anything about a tool's arguments — that would import
+//// tool semantics into the consent layer, and every field the consent layer
+//// decided to overlook would be a field the model may vary after consent.
 ////
 //// Re-opening is what #66 is about, and the new mismatch edge would make
 //// it worse: a model that varies its arguments after each approval could

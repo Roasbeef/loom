@@ -4764,7 +4764,7 @@ fn place_command(
   })
 }
 
-/// One of the commands on a project's shared files (protocol-change/150): the
+/// One of the commands on a project's shared files (protocol-change/151): the
 /// owner gate, the daemon's shelf, and the refusal in its own words.
 fn file_command(
   config: Config(instance),
@@ -4778,7 +4778,7 @@ fn file_command(
   |> result.map_error(fn(refusal) { Refused(refusal.code, refusal.words, []) })
 }
 
-/// The two routes that carry a shared file's contents (protocol-change/150). They
+/// The two routes that carry a shared file's contents (protocol-change/151). They
 /// take the bearer the control socket takes and serve the owner alone. A request
 /// holds a control reservation while it runs, so uploads count against the
 /// daemon's connections as sockets do, and a daemon that is draining, which grants

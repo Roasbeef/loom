@@ -1257,7 +1257,7 @@ a post, and `propose_setting` to a `SettingChange`. Which settings may be propos
 
 ## `tools/project_files`
 
-The tools over a project's shared files (protocol-change/150): `project_files`, `project_file_read` and
+The tools over a project's shared files (protocol-change/151): `project_files`, `project_file_read` and
 `project_file_save`. The module owns schemas and wording and takes a `Files` seam, which
 `client/daemon/project_desk` fills. `tools` is for a worker or a member and `reading_tools` for the
 router, which gets no save and no `save_to`. A read opens with who saved the file, and says that anything

@@ -204,8 +204,12 @@ the safe direction.
 
 The strand driver has a second spending path. `strand_runtime`'s tool
 clearance loads the session's `Approved` records, keeps those whose scope
-equals the exact call being cleared, consumes each by compare-and-set, and
-passes only the grants whose consume won into `tools.clear`. The grants then
+equals the exact call being cleared and whose action digest equals that of
+the call's arguments, consumes each by compare-and-set, and passes only the
+grants whose consume won into `tools.clear`. The runtime computes no digest
+itself: it asks `ToolSurface.action_digest`, which is the function the raiser
+used. If the clearance answers with arguments that describe another action,
+as a rewriting `PreToolUse` hook does, the grants stay behind. Otherwise they
 travel on `ToolRun.grants` to the dispatch they authorized, and
 `client/wiring` decodes them into `Ctx.grants`. A replayed call carries no
 grants, because its clearance belonged to an earlier incarnation whose
@@ -682,7 +686,7 @@ is shown as what it is. [The terminal doc](terminal.md) and
   the same way. No grant can lift a `protected` path.
 - **Unattributable records widen nothing.** A record without a scope
   matches no clearance, and a record without an action matches no claimant
-  and satisfies no spend.
+  and satisfies no spend, by the seam or by the driver.
 - **Only the harness writes these facts.** `escalation/` and `client/` are
   reserved prefixes: `api.put_fact` refuses them and `api.facts` hides
   them, so a model cannot forge an approval, a remembered permission or a
@@ -704,7 +708,7 @@ is `packages/client/src/client/escalate.gleam`.
 | `broker/policy.gleam` | `Grant`, `compose`, `Narrowing`, and `wanted_grants`, which produce the diff a denial carries. |
 | `runtime/escalation.gleam` | The durable record: `CallScope`, `Action`, the `claimed` transition, `asked`, and the total decoder. |
 | `runtime/api.gleam` | The escalation surface: `claim_escalation`, `escalation_cell`, `approve_escalation_at`, `approve_escalation_with_fact_at`, `deny_escalation_at`, `consume_escalation_at`, and `edit_reserved_facts`, the guarded transaction a forget uses. |
-| `runtime/strand_runtime.gleam` | The driver's clearance, which consumes approvals scoped to the call being cleared. |
+| `runtime/strand_runtime.gleam` | The driver's clearance, which consumes approvals scoped to the call being cleared and bound to its arguments. |
 | `client/escalate.gleam` | Raising, claiming, parking and spending; `record_id`, `action_digest`, `action_preview`, and the defaults in `default_config`. |
 | `client/wiring.gleam` | `escalating_runner`, the `raise_refusal` seam, and `run_tool`'s capture of standing authority. |
 | `client/grants.gleam` | Decoding and encoding grants between the runtime's opaque JSON and typed `Grant` values. |

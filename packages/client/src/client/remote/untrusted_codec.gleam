@@ -664,6 +664,7 @@ pub fn decode_callback(
     }
     "mcp_plan" -> Ok(untrusted_wire.McpPlanCall)
     "git_identity" -> Ok(untrusted_wire.GitIdentityCall)
+    "confinement" -> Ok(untrusted_wire.ConfinementCall)
     "launch_execution" -> {
       use terms <- result.map(nested(fields, "terms", decode_terms))
       untrusted_wire.LaunchExecutionCall(terms:)
@@ -743,6 +744,11 @@ pub fn decode_answer(
     untrusted_wire.GitIdentityKind ->
       option_field(fields, "identity", decode_git_identity)
       |> result.map(untrusted_wire.GitIdentityAnswered)
+    untrusted_wire.ConfinementKind ->
+      decode_answer_field(fields, decode_confinement, fn(value) {
+        string_of(value, "error")
+      })
+      |> result.map(untrusted_wire.ConfinementAnswered)
     untrusted_wire.LaunchKind ->
       decode_answer_field(fields, Ok, fn(value) { string_of(value, "error") })
       |> result.map(untrusted_wire.LaunchAnswered)
@@ -2789,6 +2795,7 @@ fn encode_callback(callback: untrusted_wire.Callback) -> JsonValue {
       tagged("capability", [#("call", encode_cap_call(call))])
     untrusted_wire.McpPlanCall -> tagged("mcp_plan", [])
     untrusted_wire.GitIdentityCall -> tagged("git_identity", [])
+    untrusted_wire.ConfinementCall -> tagged("confinement", [])
     untrusted_wire.LaunchExecutionCall(terms:) ->
       tagged("launch_execution", [#("terms", encode_terms(terms))])
     untrusted_wire.InteractExecutionCall(
@@ -3141,6 +3148,7 @@ fn answer_tag(kind: untrusted_wire.AnswerKind) -> String {
     untrusted_wire.CapabilityKind -> "capability"
     untrusted_wire.McpPlanKind -> "mcp_plan"
     untrusted_wire.GitIdentityKind -> "git_identity"
+    untrusted_wire.ConfinementKind -> "confinement"
     untrusted_wire.LaunchKind -> "launch"
     untrusted_wire.InteractKind -> "interact"
   }
@@ -3213,6 +3221,10 @@ fn encode_answer(answer: untrusted_wire.Answer) -> JsonValue {
     untrusted_wire.GitIdentityAnswered(identity:) ->
       tagged(answer_tag(untrusted_wire.GitIdentityKind), [
         #("identity", encode_option(identity, encode_git_identity)),
+      ])
+    untrusted_wire.ConfinementAnswered(answer:) ->
+      tagged(answer_tag(untrusted_wire.ConfinementKind), [
+        #("answer", encode_result(answer, encode_confinement, json.String)),
       ])
     untrusted_wire.LaunchAnswered(answer:) ->
       tagged(answer_tag(untrusted_wire.LaunchKind), [
@@ -3605,6 +3617,30 @@ fn decode_git_identity(
   use name <- result.try(string_field(fields, "name"))
   use email <- result.map(string_field(fields, "email"))
   protocol.GitIdentity(name:, email:)
+}
+
+/// The JSON of a session's confinement, one word.
+fn encode_confinement(confinement: protocol.Confinement) -> JsonValue {
+  // The words are the wire's own and are read back by `decode_confinement`.
+  case confinement {
+    protocol.MachinePolicy -> json.String("machine_policy")
+    protocol.NoNetwork -> json.String("no_network")
+  }
+}
+
+/// Reads a session's confinement. A word this build does not know is corruption
+/// and never the wider answer.
+fn decode_confinement(
+  value: JsonValue,
+) -> Result(protocol.Confinement, CorruptionReport) {
+  use word <- result.try(string_of(value, "confinement"))
+
+  // An unknown word may be a limit this build cannot keep, so it is refused.
+  case word {
+    "machine_policy" -> Ok(protocol.MachinePolicy)
+    "no_network" -> Ok(protocol.NoNetwork)
+    other -> Error(corrupt("confinement", "a known confinement", other))
+  }
 }
 
 // --- the broker tunnel (protocol-change/117) -------------------------------------

@@ -73,6 +73,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
+import harness/tool_table
 import machine/operation
 import machine/strand as machine_strand
 import provider/gateway as provider_gateway
@@ -1396,6 +1397,7 @@ fn scripted_tools() -> effects.ToolSurface {
         terminate: False,
       )
     },
+    action_digest: tool_table.action_digest,
     replay_still_safe: fn(_name) { True },
     execution_mode: fn(_name) { effects.ConcurrentExecution },
     recover: None,

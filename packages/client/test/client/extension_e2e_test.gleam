@@ -871,6 +871,7 @@ fn refusing_tools() -> effects.ToolSurface {
     run: fn(_run) {
       effects.ToolFailed(reason: "the keeper session runs no tools")
     },
+    action_digest: fn(_arguments) { "" },
     replay_still_safe: fn(_name) { False },
     execution_mode: fn(_name) { effects.ExclusiveExecution },
     recover: None,
