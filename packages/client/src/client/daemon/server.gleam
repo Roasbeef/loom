@@ -1343,6 +1343,16 @@ fn web_document(
         True -> result_of(config, ui, request, origin, key, id, ref, None)
       }
 
+    // One shared file's bytes: a picture the viewer draws or a download it
+    // links to. It is a fetch of this origin's own, answered only for the
+    // owner's operating home page, the one page that is shown a project.
+    ui_http.SharedFile(key, project, version) ->
+      // This branch resolves ui_http navigation_allowed request before the operation continues.
+      case ui_http.navigation_allowed(request) {
+        False -> plain(403, "forbidden fetch")
+        True -> home_file_of(config, ui, request, origin, key, project, version)
+      }
+
     // The home page, kept to the same two rules as a session's: a navigation
     // from this origin or from outside any page, and a cookie under the key
     // that names a live page of the `Home` scope.
@@ -2562,6 +2572,52 @@ fn home_grant(
     |> result.map_error(fn(_) { refused_home(401, ending.AccessRevoked) }),
   )
   #(state, page, cookie, principal)
+}
+
+/// The answer for one version of a shared file the owner's page asked for: the
+/// home's grant, then the two checks that the page is the owner's and was
+/// minted to operate, which are what let it see a project at all
+/// (`ui_socket.home_projects_capability`). The bytes come from the project's own
+/// store, so a version of another project is not found.
+fn home_file_of(
+  config: Config(instance),
+  ui: Ui(instance),
+  request,
+  origin: ui_http.PageOrigin,
+  key: String,
+  project: String,
+  version: Int,
+) {
+  let found = {
+    use #(_, page, _, principal) <- result.try(home_grant(
+      config,
+      ui,
+      request,
+      origin,
+      key,
+    ))
+
+    // Only the owner's operating page is shown a project.
+    use Nil <- result.try(case principal.kind, ui_sessions.grant(page).ceiling {
+      access.OwnerPrincipal, access.Operator -> Ok(Nil)
+      access.OwnerPrincipal, access.Observer
+      | access.MemberPrincipal, access.Operator
+      | access.MemberPrincipal, access.Observer
+      -> Error(plain(403, "forbidden"))
+    })
+
+    use control <- result.map(option.to_result(
+      config.projects,
+      plain(404, "unknown file"),
+    ))
+
+    project_shelf.shown(control.files, project, version)
+  }
+
+  // A refusal is the answer it built.
+  case found {
+    Ok(answer) | Error(answer) -> answer
+  }
 }
 
 /// An admin page's `page_grant`: the cookie names a live UI session under this

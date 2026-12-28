@@ -130,6 +130,17 @@ pub type Route {
   /// `GET /ui/p/<key>/home`: the home page.
   HomePage(key: String)
 
+  /// The bytes of one version of a project's shared file, for the home page's
+  /// viewer.
+  SharedFile(
+    /// The page's key.
+    key: String,
+    /// The project's id.
+    project: String,
+    /// The version's number.
+    version: Int,
+  )
+
   /// `GET /ui/p/<key>/orchestrators/<name>/sessions/<id>`: the page of a
   /// session that runs on another orchestrator (protocol-change/094). The router
   /// has already checked that `orchestrator` has the grammar of a configured key
@@ -311,6 +322,15 @@ pub fn route(request: Request(body)) -> Route {
 
     http.Post, ["ui", "home"] -> ConfirmedExchange(ui_sessions.HomeExchange)
     http.Get, ["ui", "p", key, "home"] -> HomePage(key)
+
+    // One shared file of a project, for the owner's viewer
+    // (protocol-change/051, the addendum on shared files).
+    http.Get, ["ui", "p", key, "projects", project, "files", version] ->
+      // The number is bounded by what parses, and the id is looked up as is.
+      case int.parse(version) {
+        Ok(number) if number > 0 -> SharedFile(key, project, number)
+        Ok(_) | Error(Nil) -> Unknown
+      }
     http.Get, ["ui", "p", key, "orchestrators", name, "sessions", id] ->
       // This branch resolves relayed_target name id before the operation continues.
       case relayed_target(name, id) {
