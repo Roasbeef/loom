@@ -2057,9 +2057,13 @@ pub fn the_settings_form_shows_each_fields_source_test() {
   let html =
     drawn(run(paging(asked), home.ProjectPaneChosen(project_page.Settings)))
 
-  assert string.contains(html, "Check · set for this project")
-  assert string.contains(html, "Most workers at once · the default")
-  assert string.contains(html, "value=\"make check\"")
+  assert string.contains(
+    html,
+    ">make check</textarea><p class=\"settings-source\">set for this project</p>",
+  )
+  assert string.contains(html, ">Most workers at once</p>")
+  assert string.contains(html, ">the default</p>")
+  assert string.contains(html, ">make check</textarea>")
   assert !string.contains(html, "Settings saved.")
 }
 
@@ -2130,7 +2134,7 @@ pub fn unread_settings_are_read_with_the_next_board_test() {
   let newer = board_with_ticket_only("t-ask", 8)
   let refreshed =
     run(model, home.BoardsRead(home.board_reads(model), listed(newer)))
-  assert string.contains(drawn(refreshed), "value=\"make check\"")
+  assert string.contains(drawn(refreshed), ">make check</textarea>")
   assert drain_paged(asked) == [ReadSettings("p1")]
 
   let again =
@@ -2141,7 +2145,7 @@ pub fn unread_settings_are_read_with_the_next_board_test() {
         listed(board_with_ticket_only("t-ask", 9)),
       ),
     )
-  assert string.contains(drawn(again), "value=\"make check\"")
+  assert string.contains(drawn(again), ">make check</textarea>")
   assert drain_paged(asked) == []
 }
 
@@ -2222,7 +2226,7 @@ pub fn the_settings_form_writes_only_what_changed_test() {
   assert drain_paged(asked)
     == [Wrote("p1", 3, [#("check", Some(["make verify"]))], None)]
   assert string.contains(drawn(saved), "Settings saved.")
-  assert string.contains(drawn(saved), "value=\"make verify\"")
+  assert string.contains(drawn(saved), ">make verify</textarea>")
 }
 
 // Turning publishing on names the URL the settings showed.
@@ -2482,7 +2486,7 @@ pub fn a_refusal_stays_beside_its_rule_until_the_rule_is_acted_on_test() {
   let html = drawn(refused)
 
   assert string.contains(html, words)
-  assert at(html, words) > at(html, "PUBLISHING")
+  assert at(html, words) > at(html, ">Publishing</h3>")
   assert at(html, words) > at(html, "Set to auto")
 
   // A new board does not take it away.

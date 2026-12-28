@@ -2,7 +2,8 @@
 ////
 //// Context is what every thread of the project is given: the owner's
 //// instructions and the shared files (protocol-change/151), with the pinned
-//// files first. It also holds the project's own name and the way to archive it.
+//// files first. The project's own name and the way to archive it are drawn by the
+//// same offer under the settings' "General" heading (`general`).
 ////
 //// A file says who saved it, and its name goes into text nodes only; the
 //// buttons carry messages the server built. Opening one shows it in the viewer
@@ -10,7 +11,7 @@
 ////
 //// ## Flow
 ////
-//// `view` → `instructions` / `files` / `project`
+//// `view` → `instructions` / `files`, and `general` for the settings
 
 import gleam/int
 import gleam/list
@@ -76,7 +77,6 @@ pub fn view(offer: Offer(message)) -> List(Element(message)) {
     offer.note,
     instructions(offer),
     files(offer),
-    project(offer),
   ]
 }
 
@@ -227,9 +227,16 @@ fn meta(file: File, now: Int) -> String {
   <> project_place.size_words(file.size)
 }
 
-/// The project's name and the way to archive it.
-fn project(offer: Offer(message)) -> Element(message) {
-  card("Project", [
+/// The project's name and its archive, which the settings draw under
+/// "General".
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_context.general(offer)
+/// ```
+pub fn general(offer: Offer(message)) -> Element(message) {
+  html.div([attribute.class("settings-general")], [
     case offer.record {
       Some(record) ->
         keyed.div([], [

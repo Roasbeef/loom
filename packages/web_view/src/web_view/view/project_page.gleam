@@ -2,10 +2,10 @@
 ////
 //// The page is a heading over two columns. The middle is the conversation with
 //// the project's router and the box that writes to it (`view/project_chat`).
-//// The side column is chosen by the heading's tabs: the threads, grouped by
-//// whose move it is (`view/project_threads`); the context, which is the
-//// instructions, the shared files and the project's name
-//// (`view/project_context`); and the settings. A ticket, a shared file or the
+//// The side column is chosen by the heading's tabs, the threads grouped by
+//// whose move it is (`view/project_threads`) and the context, which is the
+//// instructions and the shared files (`view/project_context`), and by the
+//// heading's menu, which holds the settings. A ticket, a shared file or the
 //// router's decisions open in the side column, beside the conversation. The
 //// ticket is the inbox's own pane (`view/ticket_thread`, built by the home,
 //// which holds the ticket's thread), so a ticket has the same controls and
@@ -576,20 +576,7 @@ fn side(offer: Offer(message)) -> Element(message) {
       ),
       ..activity(offer)
     ]
-    project_page.Settings -> [
-      html.button(
-        [
-          attribute.type_("button"),
-          attribute.class("inbox-btn"),
-          event.on_click(offer.choose(project_page.Activity)),
-        ],
-        [html.text("What the router decided")],
-      ),
-      html.p([attribute.class("project-path")], [
-        html.text(offer.loaded.workspace),
-      ]),
-      ..settings_body(offer)
-    ]
+    project_page.Settings -> settings_body(offer)
   }
 
   html.aside(
@@ -1017,15 +1004,38 @@ fn overlap_row(offer: Offer(message), pair: board.Overlap) -> Element(message) {
 /// The body of the Settings pane: the notice the last act left, the settings,
 /// the GitHub source and the rules.
 fn settings_body(offer: Offer(message)) -> List(Element(message)) {
+  // What the page said about the last act on the project or its settings.
+  let notes = case offer.page.notice, offer.page.place_note {
+    Some(one), Some(two) -> [noted(one), noted(two)]
+    Some(note), None | None, Some(note) -> [noted(note)]
+    None, None -> []
+  }
+
   list.flatten([
-    case offer.page.notice {
-      Some(note) -> [noted(note)]
-      None -> []
-    },
+    notes,
+    [
+      section_head("General"),
+      project_context.general(context_offer(offer)),
+      // The whole path is a quiet line, as text: a path is never an
+      // attribute.
+      html.p([attribute.class("project-path")], [
+        html.text(offer.loaded.workspace),
+      ]),
+    ],
     settings(offer),
     remembered(offer),
     sources_section(sources_offer(offer)),
     rules_section(rules_offer(offer)),
+    [
+      html.button(
+        [
+          attribute.type_("button"),
+          attribute.class("settings-row"),
+          event.on_click(offer.choose(project_page.Activity)),
+        ],
+        [html.text("What the router decided ›")],
+      ),
+    ],
   ])
 }
 
@@ -1033,12 +1043,13 @@ fn settings_body(offer: Offer(message)) -> List(Element(message)) {
 fn settings(offer: Offer(message)) -> List(Element(message)) {
   case offer.page.settings {
     project_page.Unread -> [
-      html.p([attribute.class("home-folder-path")], [html.text("SETTINGS")]),
+      section_head("Runs"),
       html.p([attribute.class("home-empty")], [
         html.text("The settings have not been read."),
       ]),
     ]
     project_page.Held(held) -> [
+      section_head("Runs"),
       settings_form(offer, held),
       ..publishing(offer, held)
     ]
@@ -1458,7 +1469,7 @@ fn settings_form(
       "settings-" <> int.to_string(held.revision),
       html.form(
         [
-          attribute.class("place-composer"),
+          attribute.class("settings-form"),
           event.on("submit", settings_fields(offer.save))
             |> event.prevent_default,
         ],
@@ -1499,6 +1510,38 @@ fn settings_form(
   ])
 }
 
+/// The heading over one section of the settings.
+fn section_head(words: String) -> Element(message) {
+  html.h3([attribute.class("settings-head")], [html.text(words)])
+}
+
+/// The setting's box: a command wraps, in a box that shows all of it, and
+/// anything else is one line. A line break typed into a command is sent as a
+/// space, so the value is the one line a single box would have sent.
+fn field(name: String, label: String, value: String) -> Element(message) {
+  let shared = [
+    attribute.name(name),
+    attribute.class("settings-field"),
+    attribute.aria_label(label),
+    attribute.attribute("maxlength", "4096"),
+    attribute.autocomplete("off"),
+  ]
+
+  // The two commands are the settings long enough to need wrapping.
+  case name {
+    "check" | "setup" ->
+      html.textarea(
+        [
+          attribute.attribute("rows", "2"),
+          attribute.attribute("spellcheck", "false"),
+          ..shared
+        ],
+        value,
+      )
+    _ -> html.input([attribute.type_("text"), attribute.value(value), ..shared])
+  }
+}
+
 /// One box of the settings form with where its value comes from beside the
 /// label: `set for this project`, `from loom.toml` or `the default`. A key the
 /// daemon did not list is drawn as the default, which is what applies to it.
@@ -1515,19 +1558,10 @@ fn sourced_box(
     Error(Nil) -> settings.source_words(settings.FromDefault)
   }
 
-  html.div([], [
-    html.p([attribute.class("home-folder-path")], [
-      html.text(label <> " · " <> source),
-    ]),
-    html.input([
-      attribute.type_("text"),
-      attribute.name(name),
-      attribute.class("composer-typed"),
-      attribute.aria_label(label),
-      attribute.value(value),
-      attribute.attribute("maxlength", "4096"),
-      attribute.autocomplete("off"),
-    ]),
+  html.div([attribute.class("settings-item")], [
+    html.p([attribute.class("settings-label")], [html.text(label)]),
+    field(name, label, value),
+    html.p([attribute.class("settings-source")], [html.text(source)]),
   ])
 }
 
@@ -1568,7 +1602,7 @@ fn publishing(
   }
 
   [
-    html.p([attribute.class("home-folder-path")], [html.text("PUBLISHING")]),
+    section_head("Publishing"),
     case held.publish_url {
       Some(url) ->
         // Only the change from the state in force is offered, so the two
@@ -1617,6 +1651,13 @@ fn one_field(
   }
 }
 
+/// A command as one line, since a wrapping box lets a line break be typed.
+fn one_line(command: String) -> String {
+  command
+  |> string.replace("\r\n", " ")
+  |> string.replace("\n", " ")
+}
+
 /// The settings form's submit: its five fields in order and nothing else.
 fn settings_fields(make: fn(Form) -> message) -> decode.Decoder(message) {
   use fields <- decode.subfield(
@@ -1634,7 +1675,13 @@ fn settings_fields(make: fn(Form) -> message) -> decode.Decoder(message) {
       #("workers_on", place),
     ] ->
       decode.success(
-        make(project_page.Form(check, setup, workers, paths, place)),
+        make(project_page.Form(
+          one_line(check),
+          one_line(setup),
+          workers,
+          paths,
+          place,
+        )),
       )
     _ ->
       decode.failure(

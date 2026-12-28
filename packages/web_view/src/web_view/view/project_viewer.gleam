@@ -130,7 +130,8 @@ pub fn view(offer: Offer(message)) -> Element(message) {
   )
 }
 
-/// The top bar.
+/// The viewer's one row: close, the file's name, the way to the chat and a
+/// menu holding what is done to the file, with who saved it.
 fn bar(offer: Offer(message)) -> Element(message) {
   let name = offer.opened.name
 
@@ -141,10 +142,25 @@ fn bar(offer: Offer(message)) -> Element(message) {
   }
 
   html.header([attribute.class("viewer-bar")], [
-    html.span([attribute.class("viewer-kind")], [html.text(kind(name))]),
+    close_button(offer),
     html.h2([attribute.class("viewer-name")], [html.text(name)]),
-    html.span([attribute.class("viewer-age")], [html.text(meta)]),
-    html.div([attribute.class("viewer-tools")], tools(offer)),
+    element.fragment(dock_buttons(offer)),
+    html.details([attribute.class("viewer-menu")], [
+      html.summary(
+        [
+          attribute.class("viewer-button"),
+          attribute.aria_label("File actions"),
+        ],
+        [html.text("⋯")],
+      ),
+      html.div([attribute.class("viewer-tools")], [
+        html.p([attribute.class("viewer-age")], [
+          html.span([attribute.class("viewer-kind")], [html.text(kind(name))]),
+          html.text(" " <> meta),
+        ]),
+        ..tools(offer)
+      ]),
+    ]),
   ])
 }
 
@@ -163,7 +179,7 @@ fn age_line(file: File, now: Int) -> String {
   <> project_place.size_words(file.size)
 }
 
-/// The bar's controls: pin, remove, download, the conversation and close.
+/// The menu's controls: pin, remove and download.
 fn tools(offer: Offer(message)) -> List(Element(message)) {
   // Pin, remove and download need the file's row.
   let kept = case offer.found {
@@ -182,13 +198,13 @@ fn tools(offer: Offer(message)) -> List(Element(message)) {
           attribute.aria_label("Download"),
           attribute.title("Download"),
         ],
-        [html.text("↓")],
+        [html.text("Download")],
       ),
     ]
     Some(_) | None -> []
   }
 
-  list.flatten([kept, download, dock_buttons(offer), [close_button(offer)]])
+  list.append(kept, download)
 }
 
 /// The button that leaves the viewer.
@@ -377,7 +393,9 @@ fn block(
     Some(_) | None -> element.none()
   }
 
-  html.div([attribute.class("viewer-block")], [
+  // A tap focuses the block, which is what shows its comment button on a
+  // screen with no pointer to hover with.
+  html.div([attribute.class("viewer-block"), attribute.tabindex(0)], [
     drawn,
     html.button(
       [
@@ -387,7 +405,7 @@ fn block(
         attribute.title("Comment on this"),
         event.on_click(offer.act(project_page.PassagePicked(index))),
       ],
-      [html.text("Comment")],
+      [html.text("✎")],
     ),
     box,
   ])
