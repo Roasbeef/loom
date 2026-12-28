@@ -326,6 +326,7 @@ fn discard(request: Request(mist.Connection)) -> Nil {
   }
 }
 
+/// Reads on to the end of the body and keeps none of it.
 fn dropped(read: Result(mist.Chunk, mist.ReadError)) -> Nil {
   // A sender that went away has nobody left to answer, so it ends the read too.
   case read {
