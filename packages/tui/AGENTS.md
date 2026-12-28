@@ -140,6 +140,16 @@ refusal reason and existing remove-then-install guidance. The shared decoder
 owns the list and byte bounds; the terminal adds no diagnostic authority.
 
 
+## Marks and colour
+
+Each mark and colour has one meaning, and shape carries the state without
+colour: `◆` needs a person, `◐` working, `■` failed, `✓` finished, `·` idle or
+saved. Amber (`theme.attention`) is only what waits on a person, red
+(`theme.danger`) only failure, and `theme.signal` is the focus blue for
+operator controls. The advisor's `◇` keeps its own purple. Nothing is boxed
+around the composer: it is one rule that names the recipient and the activity,
+and one hint row. The identity line names a strand only when it is not `main`.
+
 ## Agent workspace
 
 `Ctrl+O`, `F2` and `/agents` open `agents.Inspector`, whose selection is a strand ID.
@@ -3599,10 +3609,10 @@ cannot find a placeholder in a row, because it matches whole graphemes and a
 placeholder is the base of one; the tests count codepoints.
 
 An operator's turn is one band, `› text`, wrapped under its own first word,
-with no title row. An answer opens with a heading naming the strand,
-`◆ main`, and its body sits under it at the gutter with no band; the
-heading is why `render.render_line` and `render.finish_markdown_rows` take
-the strand.
+with no title row. An answer sits at the gutter with no band. Main's answer
+carries no heading; another strand's opens with its name, `◆ sub:docs`, which
+is why `render.render_line`, `render.finish_markdown_rows` and
+`projection.copy_gutter` take the strand.
 
 The Collaboration tab projects a selected strand's background executions,
 readiness, outgoing peer links, named workflow intents, and peer-authored
