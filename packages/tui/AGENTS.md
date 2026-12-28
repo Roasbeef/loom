@@ -158,6 +158,17 @@ row while browsing are the query, so the two never share a key. The request is
 held in `View.picker_entry` until the catalogue page arrives, because the
 picker does not exist until then.
 
+## Waiting
+
+`Ctrl+N` opens `tui/waiting`, one list of everything that is stopped until the
+owner acts: approvals and failed runs from `sessions.activity`, open asks from
+`sessions.attention`, and project tickets that need a person. `waiting_jobs`
+reads them in one control job, bounded to the newest 48 sessions and eight
+projects, and whatever a bound or a failure left out is named in the report's
+`gaps`. A row never decides anything: Enter opens the session or the board
+where the whole of the thing is on screen. The screen does not poll; `r` reads
+again.
+
 ## Agent workspace
 
 `Ctrl+O`, `F2` and `/agents` open `agents.Inspector`, whose selection is a strand ID.
