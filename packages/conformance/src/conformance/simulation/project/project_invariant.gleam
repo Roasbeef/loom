@@ -9,7 +9,8 @@
 
 import client/project_records
 import conformance/simulation/project/project_script.{
-  type Message, type Service, Hosted, Keyless, Local,
+  type Message, type Service, Alice, Bob, Hosted, Keyless, Local, Robot,
+  Stranger,
 }
 import conformance/simulation/project/project_service
 import conformance/simulation/project/project_world.{type Delivery}
@@ -18,6 +19,7 @@ import gleam/erlang/process.{type Pid}
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import project/event
 import project/gate
@@ -119,7 +121,7 @@ fn leaks(
   |> list.flat_map(fn(entry) {
     let #(trigger, message) = entry
     let foreign =
-      message.writer != asked.message.writer
+      !same_sender(current, #(trigger, message), #(asked.trigger, asked.message))
       && strength_of(current, trigger) == Some(model.Inferred)
     broken(
       foreign && holds(asked, message.number),
@@ -127,6 +129,21 @@ fn leaks(
       asked.trigger <> " carries the words of " <> trigger,
     )
   })
+}
+
+/// Whether two messages are one sender's. A writer is somebody only within a
+/// source: the script's Bob on GitHub and its Bob in the room are two accounts,
+/// and nothing says that they are one person.
+fn same_sender(
+  current: State,
+  one: #(String, Message),
+  other: #(String, Message),
+) -> Bool {
+  let source = fn(id: String) {
+    state.record(current, model.TriggerId(id))
+    |> result.map(fn(stored) { stored.trigger.source })
+  }
+  { one.1 }.writer == { other.1 }.writer && source(one.0) == source(other.0)
 }
 
 /// The owner's note goes only with a message that is judged by it.
@@ -171,6 +188,8 @@ pub fn line(entry: Entry, context: Context) -> List(Violation) {
         judged(entry, context, trigger.value, judgement),
         declined(entry, context, trigger.value, judgement),
       )
+    project_records.Engine(event.TriggerArrived(trigger, _)) ->
+      arrived(entry, context, trigger)
     project_records.Engine(event.RouterTurnEnded) -> turn_ended(entry, context)
     project_records.Host(project_records.JevFallback(trigger:, why:)) ->
       broken(
@@ -180,6 +199,70 @@ pub fn line(entry: Entry, context: Context) -> List(Violation) {
       )
     project_records.Engine(_) | project_records.Host(_) -> []
   }
+}
+
+/// A message arrives once and as its writer's. Only a post of the owner's is the
+/// owner's: a relay that is believed about a name must not be able to make it so.
+fn arrived(
+  entry: Entry,
+  context: Context,
+  trigger: model.Trigger,
+) -> List(Violation) {
+  let id = trigger.id.value
+
+  // The class is the one the owner's settings give the writer, read here from the
+  // script and not from the lists the actor used.
+  let expected = case dict.get(context.messages, id) {
+    Ok(message) ->
+      case message.writer {
+        None -> Some(#(model.Owner, "owner"))
+        Some(Alice) | Some(Bob) ->
+          Some(#(model.Person, project_script.login(message.writer)))
+        Some(Robot) ->
+          Some(#(model.ListedBot, project_script.login(message.writer)))
+        Some(Stranger) ->
+          Some(#(model.Unlisted, project_script.login(message.writer)))
+      }
+    Error(Nil) -> None
+  }
+
+  list.append(
+    broken(
+      dict.has_key(entry.before.triggers, trigger.id),
+      "trigger/arrives-once",
+      id,
+    ),
+    broken(
+      expected != Some(#(trigger.inputs.sender, trigger.actor.value)),
+      "sender/is-who-wrote-it",
+      id
+        <> " arrived as "
+        <> string.inspect(#(trigger.inputs.sender, trigger.actor.value)),
+    ),
+  )
+}
+
+/// The trigger id of a message the room's relay delivered.
+pub fn relayed_id(number: Int) -> String {
+  "r~" <> project_world.relay <> "~" <> int.to_string(number)
+}
+
+/// Every message the relay delivered is in the ledger, whatever died meanwhile. A
+/// comment is not held to this, because the poller may read it later, and a post
+/// is not, because nobody sends it again.
+pub fn nothing_lost(
+  current: State,
+  messages: Dict(String, Message),
+) -> List(Violation) {
+  dict.to_list(messages)
+  |> list.filter(fn(entry) { entry.0 == relayed_id({ entry.1 }.number) })
+  |> list.flat_map(fn(entry) {
+    broken(
+      !dict.has_key(current.triggers, model.TriggerId(entry.0)),
+      "relay/loses-nothing",
+      entry.0,
+    )
+  })
 }
 
 fn offered(current: State, trigger: String) -> Bool {
@@ -372,7 +455,11 @@ fn own_unshown(
   // A ticket nobody's message is known to have opened is nobody's own.
   let hidden = case asked, origin {
     Ok(asked), Ok(origin) ->
-      origin.writer == asked.message.writer && !holds(asked, origin.number)
+      same_sender(entry.before, #(ticket.origin.value, origin), #(
+        asked.trigger,
+        asked.message,
+      ))
+      && !holds(asked, origin.number)
     _, _ -> False
   }
 
@@ -520,23 +607,21 @@ fn one_worker(
       ticket.origin.value == id
       || list.any(ticket.routings, fn(each) { each.trigger.value == id })
     })
-    |> list.map(fn(ticket) { ticket.id.value })
+    |> list.map(fn(ticket) { ticket.id })
   let workers =
     list.filter(delivered, fn(each) {
       each.trigger == id && each.session != project_world.router_session
     })
     |> list.map(fn(each) { each.session })
     |> list.unique
-    |> list.filter(fn(session) {
-      !list.any(holders, fn(ticket) {
-        string.contains(session, ":" <> ticket <> ":")
-      })
-    })
+    |> list.filter(fn(session) { !list.any(holders, serves(session, _)) })
   list.append(
     broken(
       list.length(holders) > 1,
       "worker/one-ticket-per-trigger",
-      id <> " belongs to " <> string.join(holders, " and "),
+      id
+        <> " belongs to "
+        <> string.join(list.map(holders, fn(each) { each.value }), " and "),
     ),
     broken(
       holders != [] && workers != [],
@@ -544,6 +629,14 @@ fn one_worker(
       id <> " also reached " <> string.join(workers, " and "),
     ),
   )
+}
+
+/// Whether a session is a worker of this ticket. The session is named by the key
+/// it was started under, in which a ticket's id is escaped, so the key is made
+/// again here and not looked for as it was written.
+fn serves(session: String, ticket: model.TicketId) -> Bool {
+  let key = model.request_key(model.ProjectId(project_world.project), ticket, 1)
+  string.contains(session, string.drop_end(key, 1))
 }
 
 /// A violation when something is broken.

@@ -11,7 +11,7 @@ import conformance/simulation/project/project_runner
 import conformance/simulation/project/project_script.{
   type Script, type Step, Act, Alice, Bob, Closes, Comments, Dies, DiesWithin,
   FollowUp, Hosted, Local, LosesNote, LosesWorker, Message, Noise, Offside,
-  Passes, Posts, Question, Requeues, Restart, Retries, Robot, Routes,
+  Passes, Posts, Question, Relays, Requeues, Restart, Retries, Robot, Routes,
   RoutesAhead, RunEnds, Script, Stranger, Weather, Work,
 }
 import envoy
@@ -54,7 +54,8 @@ const reached_by_all = [
   "ticket/closed-during-a-pass", "ticket/stopped-during-a-pass",
   "ticket/retried-during-a-pass", "ticket/lost-during-a-pass",
   "requeued/ignored", "requeued/answered", "requeued/unrouted",
-  "requeued/during-a-pass",
+  "requeued/during-a-pass", "relay/taken", "relay/repeated",
+  "relay/lost-with-the-actor", "relay/repeated-after-a-death",
 ]
 
 // --- pinned ------------------------------------------------------------------
@@ -87,6 +88,8 @@ fn pinned() -> List(#(String, String, Script)) {
       dies_after(3, Hosted),
     ),
     #("answer-then-death", "killed/before-a-pass-commits", dies_after(1, Local)),
+    #("relay-lost", "relay/lost-with-the-actor", dies_while_relaying(1)),
+    #("relay-half-written", "relay/lost-with-the-actor", dies_while_relaying(3)),
   ]
 }
 
@@ -399,6 +402,28 @@ fn dies_after(reads: Int, first: project_script.Service) -> Script {
     Weather(DiesWithin(reads, Restart(Hosted, True))),
     Weather(project_script.Answers(3, project_script.Truth)),
   ])
+}
+
+/// Three people write in a room, and the actor dies at this read of the clock
+/// while the relay delivers. The first read is before anything of the first message
+/// is written, and the third is between its text and its event. The relay sends
+/// again what it heard no answer about.
+fn dies_while_relaying(reads: Int) -> Script {
+  script([
+    Weather(DiesWithin(reads, Restart(Hosted, True))),
+    Act(
+      Relays([
+        #(Message(1, Some(Alice), Work, 501), True),
+        #(Message(2, Some(Stranger), Work, 502), True),
+        #(Message(3, Some(Bob), Work, 503), False),
+      ]),
+    ),
+  ])
+}
+
+pub fn a_message_the_actor_died_on_is_delivered_once_test() {
+  holds("relay-lost")
+  holds("relay-half-written")
 }
 
 pub fn the_other_pinned_scripts_hold_test() {

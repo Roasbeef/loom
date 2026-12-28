@@ -33,6 +33,7 @@ import client/codex/network
 import client/daemon/project_host.{type Handle}
 import client/project_poller
 import client/project_records
+import client/project_relay
 import conformance/simulation/project/project_invariant.{
   type Asked, type Violation, Asked, Entry, Violation,
 }
@@ -117,6 +118,11 @@ type Run {
     last_seq: Int,
     messages: Dict(String, Message),
     comments: List(String),
+    /// What the relay has heard no answer about, oldest first. It is the relay's
+    /// own memory, so it outlives the actor.
+    unanswered: List(project_relay.Delivery),
+    /// The newest delivery it heard was taken.
+    last_taken: Option(project_relay.Delivery),
     notes: Int,
     armed: Option(#(Int, Restart)),
     reached: Set(String),
@@ -166,6 +172,8 @@ pub fn run(script: Script, name: String) -> Outcome {
       last_seq: 0,
       messages: dict.new(),
       comments: [],
+      unanswered: [],
+      last_taken: None,
       notes: 0,
       armed: None,
       reached: set.new(),
@@ -187,6 +195,7 @@ pub fn run(script: Script, name: String) -> Outcome {
           run.engine,
           project_world.delivered(run.world),
         )
+        |> list.append(project_invariant.nothing_lost(run.engine, run.messages))
       kill(run.life.pid)
       Outcome(
         violations: list.append(list.reverse(run.violations), at_rest),
@@ -351,8 +360,6 @@ fn measure(ledger: Ledger, service: Service, now: Int) -> Nil {
         Hosted | Keyless -> model.Hosted
       },
     )
-  let source = model.SourceId("github")
-  let rule = model.RuleId(project_world.rule)
   let covers =
     model.Covers(
       lane: model.Live,
@@ -361,12 +368,22 @@ fn measure(ledger: Ledger, service: Service, now: Int) -> Nil {
       changed: 0,
       bound_points: 20,
     )
-  list.each(
+  let unlocked = fn(source: String, rule: String) {
+    let source = model.SourceId(source)
+    let rule = model.RuleId(rule)
     [
-      event.RouterPinSet(pin.prompt_revision, pin.model),
       event.VerdictRecorded(source, rule, pin, model.VerdictPassed, covers),
       event.ModeSet(source, rule, model.Auto),
-    ],
+    ]
+  }
+
+  // The pin comes first, because a verdict counts only under the pin in force.
+  list.each(
+    list.flatten([
+      [event.RouterPinSet(pin.prompt_revision, pin.model)],
+      unlocked("github", project_world.rule),
+      unlocked(project_world.relay, project_world.relay_rule),
+    ]),
     fn(each) {
       let assert Ok(_) =
         project_ledger.append(ledger, project_records.encode_event(each), now)
@@ -493,6 +510,8 @@ fn perform_act(run: Run, act: Act) -> Run {
     project_script.Comments(messages) ->
       list.fold(messages, run, fn(run, each) { write(run, each.0, each.1) })
       |> poll
+    project_script.Relays(messages) ->
+      list.fold(messages, run, fn(run, each) { relay(run, each.0, each.1) })
     project_script.Routes(leaving) -> route(run, leaving)
     project_script.RoutesAhead -> {
       list.each(run.engine.offered, fn(id) {
@@ -646,14 +665,7 @@ fn remember(run: Run, trigger: String, message: Message) -> Run {
 fn write(run: Run, message: Message, addressed: Bool) -> Run {
   let id = 1000 + message.number
 
-  // The logins are the ones the project's settings list, except the last.
-  let login = case message.writer {
-    Some(project_script.Alice) -> "alice"
-    Some(project_script.Bob) -> "bob"
-    Some(project_script.Robot) -> "dependabot[bot]"
-    Some(project_script.Stranger) | None -> "mallory"
-  }
-
+  let login = project_script.login(message.writer)
   let comment =
     json.Object([
       #("id", json.Int(id)),
@@ -716,6 +728,110 @@ fn awaiting(run: Run, what: String, waited: Int, holds: fn() -> Bool) -> Run {
       awaiting(run, what, waited + 1, holds)
     }
   }
+}
+
+// --- the room ----------------------------------------------------------------
+
+/// Delivers a message from the room, in a conversation of its own. One in four is
+/// sent twice although the first was answered, as by a relay that restarted from
+/// an older read position.
+fn relay(run: Run, message: Message, addressed: Bool) -> Run {
+  let number = int.to_string(message.number)
+  let delivery =
+    project_relay.Delivery(
+      source: project_world.relay,
+      request: number,
+      thread: "t" <> number,
+      sender: project_script.login(message.writer),
+      addressing: case addressed {
+        True -> model.Addressed
+        False -> model.Unaddressed
+      },
+      text: project_script.text(message, addressed),
+    )
+  let run =
+    remember(run, project_invariant.relayed_id(message.number), message)
+    |> deliver(delivery, Fresh)
+
+  // The mood is the script's, so the same messages repeat in every run of a seed.
+  case message.mood % 4 {
+    0 -> deliver(run, delivery, Again)
+    _ -> run
+  }
+}
+
+/// Whether the relay has sent this message before, as far as it knows.
+type Attempt {
+  Fresh
+  Again
+
+  /// It was sent to an actor that died before it answered.
+  AfterDeath
+}
+
+/// Sends one delivery and keeps it when nobody answers. The relay learns only
+/// what the answer says: it can't tell a message that was lost from one whose
+/// answer was.
+fn deliver(
+  run: Run,
+  delivery: project_relay.Delivery,
+  attempt: Attempt,
+) -> Run {
+  let answer =
+    project_host.relay(
+      run.life.handle,
+      project_relay.AsMember(project_world.relay_member),
+      delivery,
+    )
+
+  // Only a message sent for the first time, or to an actor that died, may be new.
+  case answer, attempt {
+    Ok(project_host.Posted(_)), Fresh ->
+      Run(..run, last_taken: Some(delivery)) |> reach("relay/taken")
+    Ok(project_host.Posted(_)), AfterDeath ->
+      Run(..run, last_taken: Some(delivery))
+      |> reach("relay/lost-with-the-actor")
+    Ok(project_host.Repeated(_)), Again -> reach(run, "relay/repeated")
+
+    // The actor answers before it reads its clock again, so no armed death falls
+    // between the write and the answer. The daemon can still lose one there.
+    Ok(project_host.Repeated(_)), AfterDeath -> run
+    Ok(project_host.Posted(_)), Again ->
+      break_check(run, "relay/knows-a-repeat", delivery.request)
+    Ok(project_host.Repeated(_)), Fresh ->
+      break_check(run, "relay/a-new-message-is-new", delivery.request)
+    Error(project_relay.Unavailable), _ ->
+      case process.is_alive(run.life.pid) {
+        True -> break_check(run, "relay/is-answered", delivery.request)
+        False -> keep(run, delivery)
+      }
+    Error(project_relay.NotAllowed), _ | Error(project_relay.Refused(_)), _ ->
+      break_check(run, "relay/is-taken", string.inspect(answer))
+  }
+}
+
+/// Keeps a delivery to send again, once however often it was tried.
+fn keep(run: Run, delivery: project_relay.Delivery) -> Run {
+  case list.contains(run.unanswered, delivery) {
+    True -> run
+    False -> Run(..run, unanswered: list.append(run.unanswered, [delivery]))
+  }
+}
+
+/// Sends again what a dead actor never answered, after the last message the relay
+/// did hear of, which it repeats because its own read position lags. A new life
+/// knows that one from the ledger alone.
+fn redeliver(run: Run) -> Run {
+  // Before the first delivery is answered there is nothing to repeat.
+  let run = case run.last_taken {
+    None -> run
+    Some(delivery) ->
+      deliver(run, delivery, Again) |> reach("relay/repeated-after-a-death")
+  }
+
+  list.fold(run.unanswered, Run(..run, unanswered: []), fn(run, delivery) {
+    deliver(run, delivery, AfterDeath)
+  })
 }
 
 // --- the router --------------------------------------------------------------
@@ -1293,7 +1409,7 @@ fn restart(run: Run, then: Restart) -> Run {
 
   // A ledger the actor cannot start from is a finding.
   case come_alive(run.world, run.waiting, run.path, then.service, lives) {
-    Ok(life) -> settle(Run(..run, life:))
+    Ok(life) -> settle(redeliver(settle(Run(..run, life:))))
     Error(reason) -> break_check(run, "restart/starts", reason)
   }
 }
