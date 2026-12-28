@@ -1098,6 +1098,7 @@ pub fn settings(root: String) -> serve.Settings {
     machines: None,
     project: None,
     project_instructions: None,
+    project_files: None,
     go_caches: None,
     released: None,
     profile_sandbox: option.None,

@@ -84,6 +84,7 @@ fn settings(root: String, file: String) -> serve.Settings {
     machines: None,
     project: None,
     project_instructions: None,
+    project_files: None,
     codemode_sockets: None,
     secrets: secret.env(),
     secret_failures: [],

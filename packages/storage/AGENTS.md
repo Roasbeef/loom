@@ -249,6 +249,15 @@ independent test oracle, including Unicode rejection and length boundaries.
   `remove_project_member` is `Missing` unless the session is that project's member.
   All three writes run in the caller's `atomic`. `restore_project` undoes
   `archive_project`. `delete` removes a membership row, so a member can be deleted.
+- `storage/project_files` is a project's own SQLite file of shared file versions
+  (protocol-change/151; DDL in `sql/project_files.sql`). It records names, digests,
+  authors, pins and times and never the contents, which `client/project_store`
+  keeps. `save` takes a `place` function and runs it inside the immediate
+  transaction, after the limits are checked and before the row is written, so a row never names
+  contents that aren't in place. `forget` drops the versions that ended before a
+  moment, and `sweep` hands the digests in use to a caller that deletes the rest
+  under the same lock; they are two calls because a deletion can't be rolled back
+  with the rows (`test/storage/project_files_test.gleam`).
 - `storage/project_ledger` is a project's own SQLite file (protocol-change/106,
   "Durable state"; DDL in `sql/project_ledger.sql`, queries in
   `src/storage/sql/project_ledger.sql`, `application_id` "PLDG", `user_version`
