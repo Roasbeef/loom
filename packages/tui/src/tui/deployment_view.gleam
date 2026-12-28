@@ -994,12 +994,32 @@ fn note_text(status: Status, node: Node) -> String {
   )
 }
 
+/// The daemon's session limit in words. A capacity at the parser's ceiling
+/// (`client/daemon/limits.capacity_ceiling`) is how a daemon says it has none.
+fn slot_limit_words(capacity: Int) -> String {
+  // The ceiling rations nothing, so no number is shown for it.
+  case capacity >= 1_000_000 {
+    True -> "unlimited slots"
+    False -> int.to_string(capacity) <> " slots"
+  }
+}
+
+/// What follows the count of held slots: the limit they are held out of, or
+/// that there is none.
+fn held_of(capacity: Int) -> String {
+  // As `slot_limit_words`, the ceiling is no limit at all.
+  case capacity >= 1_000_000 {
+    True -> " held, no limit"
+    False -> " of " <> int.to_string(capacity) <> " held"
+  }
+}
+
 /// Formats or decodes the orchestrator_words( component.
 fn orchestrator_words(found: OrchestratorFacts) -> List(String) {
   list.flatten([
     [
-      int.to_string(found.capacity)
-      <> " slots, "
+      slot_limit_words(found.capacity)
+      <> ", "
       <> int.to_string(found.resident)
       <> " resident",
     ],
@@ -1466,9 +1486,8 @@ fn orchestrator_lines(
     [
       "  slots: "
       <> int.to_string(facts.occupied)
-      <> " of "
-      <> int.to_string(facts.capacity)
-      <> " held, "
+      <> held_of(facts.capacity)
+      <> ", "
       <> int.to_string(facts.resident)
       <> " resident",
     ],
