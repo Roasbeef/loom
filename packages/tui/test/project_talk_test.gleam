@@ -20,6 +20,7 @@ fn page(from: Int, to: Int, earlier: Option(Int)) -> conversation.Conversation {
           trigger: "t",
           text: "line " <> int.to_string(seq) <> ".",
           extent: conversation.Whole,
+          marks: [],
         )
       }),
     earlier:,

@@ -28,6 +28,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import session_view/project_board
+import session_view/project_reactions
 import session_view/text_hygiene
 
 /// What became of a post.
@@ -111,6 +112,8 @@ pub type Entry {
     outcome: Outcome,
     /// The ticket it opened, joined, reopened or stopped.
     ticket: Option(String),
+    /// The emoji on it.
+    marks: List(project_reactions.Mark),
   )
 
   /// The router's reply to a post.
@@ -125,6 +128,8 @@ pub type Entry {
     text: String,
     /// Whether that is all of it.
     extent: Extent,
+    /// The emoji on it.
+    marks: List(project_reactions.Mark),
   )
 
   /// The router wrote without being asked.
@@ -143,6 +148,8 @@ pub type Entry {
     options: List(String),
     /// The title of the ticket it is about, which a stranger may have written.
     about: Option(String),
+    /// The emoji on it.
+    marks: List(project_reactions.Mark),
   )
 
   /// A ticket that came to need a person, or ended.
@@ -252,6 +259,37 @@ pub fn extended(
   }
 }
 
+/// The conversation after the daemon accepted the owner's press on the entry at
+/// line `seq`. The page that held it is not read again for one mark, and an
+/// entry above the newest page would not be.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_conversation.reacted(held, 41, "👍", project_reactions.Add)
+/// ```
+pub fn reacted(
+  held: Conversation,
+  seq: Int,
+  emoji: String,
+  change: project_reactions.Change,
+) -> Conversation {
+  let entries =
+    list.map(held.entries, fn(entry) {
+      let after = fn(marks) { project_reactions.applied(marks, emoji, change) }
+
+      // A ticket's line is the host's own, which nobody reacts to.
+      case entry.seq == seq, entry {
+        True, Post(marks:, ..) -> Post(..entry, marks: after(marks))
+        True, Answer(marks:, ..) -> Answer(..entry, marks: after(marks))
+        True, Message(marks:, ..) -> Message(..entry, marks: after(marks))
+        True, Ticket(..) | False, _ -> entry
+      }
+    })
+
+  Conversation(..held, entries:)
+}
+
 /// What became of a post, in words, or nothing when the answer below it says so.
 ///
 /// ## Examples
@@ -322,6 +360,7 @@ fn entry_row(value: JsonValue) -> Result(Entry, Nil) {
             trigger: line_in(fields, "trigger"),
             text: prose_in(fields, "text"),
             extent: extent_in(fields),
+            marks: project_reactions.decode(fields),
           ))
         Some("message") -> Ok(message_row(fields, seq))
         Some("ticket") -> Ok(ticket_row(fields, seq))
@@ -342,6 +381,7 @@ fn post_row(fields: List(#(String, JsonValue)), seq: Int) -> Entry {
     extent: extent_in(fields),
     outcome: outcome_of(line_in(fields, "outcome")),
     ticket: text_in(fields, "ticket") |> option.map(text_hygiene.single_line),
+    marks: project_reactions.decode(fields),
   )
 }
 
@@ -372,6 +412,7 @@ fn message_row(fields: List(#(String, JsonValue)), seq: Int) -> Entry {
     },
     options:,
     about: text_in(fields, "title") |> option.map(text_hygiene.single_line),
+    marks: project_reactions.decode(fields),
   )
 }
 
