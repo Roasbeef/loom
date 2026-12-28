@@ -76,6 +76,7 @@ import client/project_records.{
   OfferJob, PublishJob, RecoverJob, ReopenJob, ReplyJob, SendReply, StartJob,
   StopJob, TellJob, TemplateJob,
 }
+import client/project_relay
 import client/project_repo
 import client/project_retention
 import client/project_settings.{
@@ -587,6 +588,11 @@ type Reading {
 /// The requests the actor serves.
 pub opaque type Message {
   Post(request: String, text: String, reply: Subject(Result(Posted, String)))
+  Relay(
+    caller: project_relay.Caller,
+    delivery: project_relay.Delivery,
+    reply: Subject(Result(Posted, project_relay.Refusal)),
+  )
   RouteItems(items: List(tools.Item), reply: Subject(List(tools.ItemOutcome)))
   ReadResource(
     resource: tools.Resource,
@@ -995,6 +1001,26 @@ pub fn post(
   text: String,
 ) -> Result(Posted, String) {
   ask(handle, Post(request, text, _))
+  |> result.flatten
+}
+
+/// Takes a message a relay brought, under the name of whoever wrote it. The
+/// relay's own id for it names the trigger, so sending it again changes nothing.
+/// An actor that does not answer has refused nothing, so the relay is told to try
+/// again.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.relay(handle, project_relay.AsMember("chat-bridge"), delivery)
+/// ```
+pub fn relay(
+  handle: Handle,
+  caller: project_relay.Caller,
+  delivery: project_relay.Delivery,
+) -> Result(Posted, project_relay.Refusal) {
+  ask(handle, Relay(caller, delivery, _))
+  |> result.replace_error(project_relay.Unavailable)
   |> result.flatten
 }
 
@@ -1427,6 +1453,13 @@ fn rebuilt(
   inbox: Subject(Message),
   ledger: Ledger,
 ) -> Result(Host, String) {
+  // The configuration is the daemon's, and only the relays bound to this
+  // project's workspace are its own. Nothing after this line sees another's.
+  let sources =
+    project_sources.for_workspace(config.policy.sources, config.workspace)
+  let config =
+    Config(..config, policy: Policy(..config.policy, sources: sources))
+
   let fresh =
     Host(
       config:,
@@ -1694,6 +1727,11 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
   case message {
     Post(request, text, reply) -> {
       let #(next, answer) = post_now(host, request, text)
+      process.send(reply, answer)
+      actor.continue(perform_due(next))
+    }
+    Relay(caller, delivery, reply) -> {
+      let #(next, answer) = relay_now(host, caller, delivery)
       process.send(reply, answer)
       actor.continue(perform_due(next))
     }
@@ -2605,6 +2643,47 @@ fn post_now(
       case outcome {
         Ok(next) -> #(next, Ok(Posted(request)))
         Error(reason) -> #(host, Error(reason))
+      }
+    }
+  }
+}
+
+/// Records what a relay brought. The caller is judged before anything else is, so
+/// one that may not deliver learns nothing from a delivery's other faults.
+///
+/// A message whose trigger the engine holds, or held until retention dropped it,
+/// is a repeat. A relay that lost its read position may send a month of messages
+/// again, and none of them may become work twice.
+fn relay_now(
+  host: Host,
+  caller: project_relay.Caller,
+  delivery: project_relay.Delivery,
+) -> #(Host, Result(Posted, project_relay.Refusal)) {
+  let sources = host.config.policy.sources
+  let read = {
+    use relay <- result.try(project_relay.authorized(
+      sources.relays,
+      caller,
+      delivery.source,
+    ))
+    project_relay.arrival(relay, sources.rules, delivery, host.ports.now_ms())
+  }
+
+  // A write that fails leaves the host as it was, and the relay sends it again.
+  case read {
+    Error(refusal) -> #(host, Error(refusal))
+    Ok(arrival) -> {
+      let id = arrival.trigger.id
+      let known =
+        dict.has_key(host.engine.triggers, id)
+        || option.is_some(project_retention.find(host.gone, id.value))
+      use <- bool.guard(when: known, return: #(host, Ok(Repeated(id.value))))
+
+      // The answer goes out after the write, so a relay is never told of a
+      // message that is not in the ledger.
+      case take_arrival(host, arrival) {
+        Ok(next) -> #(next, Ok(Posted(id.value)))
+        Error(unchanged) -> #(unchanged, Error(project_relay.Unavailable))
       }
     }
   }
@@ -6343,14 +6422,18 @@ fn admit_as(
   }
 }
 
-/// The text a session is handed for a stored trigger. A GitHub body is cut at
-/// `project_github.inline_chars` with a pointer to the ledger, where the full
-/// text stays readable through `project_read`. The owner's own words are never
-/// cut: the owner is the one person whose message has no reason to be capped.
+/// The text a session is handed for a stored trigger. A GitHub or a relayed body
+/// is cut at `project_github.inline_chars` with a pointer to the ledger, where the
+/// full text stays readable through `project_read`. The owner's own words and the
+/// host's are never cut.
+///
+/// A relayed body is known by its trigger's id and not by its source's name. The
+/// relay may have left the configuration since, and its words are still an
+/// outsider's.
 fn delivered_text(text: Trigger, trigger: String) -> String {
-  case text.source {
-    "github" -> project_github.inline(text.body, trigger)
-    _ -> text.body
+  case text.source == "github" || project_relay.is_relayed(trigger) {
+    True -> project_github.inline(text.body, trigger)
+    False -> text.body
   }
 }
 
@@ -8871,7 +8954,7 @@ fn take_arrival(
       host,
       project_records.TriggerText(
         id,
-        "github",
+        arrival.trigger.source.value,
         arrival.trigger.actor.value,
         arrival.body,
       ),
@@ -9282,13 +9365,6 @@ fn github_link(host: Host, thread: model.ThreadId) -> Option(String) {
   }
 }
 
-/// How many stored triggers overload shed. Shedding is recorded per trigger,
-/// and this count is what makes the loss visible without listing each one.
-fn count_fate(host: Host, decision: state.Decision) -> Int {
-  dict.values(host.engine.triggers)
-  |> list.count(fn(stored) { stored.fate == state.Decided(decision) })
-}
-
 /// The board's record of the configured source: its interval, when it last and
 /// next polls, what its last pass left to read, how many triggers were shed, and
 /// each rule's current mode.
@@ -9336,53 +9412,77 @@ fn template_rows(host: Host) -> List(JsonValue) {
   }
 }
 
-/// The board's account of the GitHub source: its interval, when it last and
-/// next polls, what it shed, and each rule's mode and verdict. A project with
-/// no such source has none.
+/// The board's account of the outside sources: the GitHub one with its interval
+/// and when it last and next polls, then each relay, which the daemon never polls.
+/// Every row has what the source shed and its rules. A project with none has no
+/// row.
 fn source_rows(host: Host) -> List(JsonValue) {
-  // A project with no GitHub source has nothing to report.
-  case host.config.policy.sources.github {
+  let sources = host.config.policy.sources
+
+  // Only this source is polled, so only its row says when.
+  let github = case sources.github {
     None -> []
     Some(github) -> [
-      json.Object([
-        #("source", json.String("github")),
+      source_row(host, "github", [
         #("interval_s", json.Int(github.interval_s)),
         #("last_poll_ms", json.Int(host.watcher.last_ms)),
-        #("shed", json.Int(count_fate(host, state.Shed))),
         #("next_poll_ms", json.Int(host.watcher.due_ms)),
         #("note", json.String(host.watcher.note)),
-        #(
-          "rules",
-          json.Array(
-            list.map(host.config.policy.sources.rules, fn(rule) {
-              json.Object([
-                #("name", json.String(rule.name)),
-                #(
-                  "mode",
-                  json.String(
-                    mode_word(state.mode_of(
-                      host.engine,
-                      model.SourceId(rule.source),
-                      model.RuleId(rule.name),
-                    )),
-                  ),
-                ),
-                #(
-                  "verdict",
-                  project_verdict.standing_json(
-                    host.engine,
-                    model.SourceId(rule.source),
-                    model.RuleId(rule.name),
-                  ),
-                ),
-                #("run", run_json(host, rule.name)),
-              ])
-            }),
-          ),
-        ),
       ]),
     ]
   }
+
+  let relays =
+    list.map(sources.relays, fn(relay) {
+      source_row(host, relay.name, [#("note", json.String(""))])
+    })
+  list.append(github, relays)
+}
+
+/// One source's row: its name, what only its kind has, how many of its triggers
+/// were shed, and each of its rules with its mode and verdict.
+fn source_row(
+  host: Host,
+  name: String,
+  own: List(#(String, JsonValue)),
+) -> JsonValue {
+  let source = model.SourceId(name)
+  let shed =
+    dict.values(host.engine.triggers)
+    |> list.count(fn(stored) {
+      stored.trigger.source == source
+      && stored.fate == state.Decided(state.Shed)
+    })
+  let rules =
+    list.filter(host.config.policy.sources.rules, fn(rule) {
+      rule.source == name
+    })
+  json.Object(
+    list.flatten([
+      [#("source", json.String(name))],
+      own,
+      [
+        #("shed", json.Int(shed)),
+        #("rules", json.Array(list.map(rules, rule_json(host, source, _)))),
+      ],
+    ]),
+  )
+}
+
+/// A rule as its source's row shows it.
+fn rule_json(
+  host: Host,
+  source: model.SourceId,
+  rule: project_sources.Rule,
+) -> JsonValue {
+  let id = model.RuleId(rule.name)
+  let mode = state.mode_of(host.engine, source, id)
+  json.Object([
+    #("name", json.String(rule.name)),
+    #("mode", json.String(mode_word(mode))),
+    #("verdict", project_verdict.standing_json(host.engine, source, id)),
+    #("run", run_json(host, rule.name)),
+  ])
 }
 
 // --- retention ---------------------------------------------------------------
