@@ -239,18 +239,27 @@ fn empty(words: String) -> Element(message) {
 fn entry(offer: Offer(message), each: talk.Entry) -> Element(message) {
   case each {
     talk.Post(seq:, text:, extent:, outcome:, ticket:, at_ms:, marks:, ..) ->
-      with_marks(offer, post(offer, text, extent, outcome, ticket, at_ms), {
-        #("post", seq, marks)
-      })
-    talk.Answer(seq:, text:, extent:, at_ms:, marks:, ..) ->
-      with_marks(offer, answer(offer, text, extent, at_ms), {
-        #("answer", seq, marks)
-      })
-    talk.Message(seq:, text:, extent:, want:, options:, about:, at_ms:, marks:) ->
-      with_marks(
+      post(
         offer,
-        message_card(offer, text, extent, want, options, about, at_ms),
-        #("message", seq, marks),
+        text,
+        extent,
+        outcome,
+        ticket,
+        at_ms,
+        emoji(offer, seq, marks),
+      )
+    talk.Answer(seq:, text:, extent:, at_ms:, marks:, ..) ->
+      answer(offer, text, extent, at_ms, emoji(offer, seq, marks))
+    talk.Message(seq:, text:, extent:, want:, options:, about:, at_ms:, marks:) ->
+      message_card(
+        offer,
+        text,
+        extent,
+        want,
+        options,
+        about,
+        at_ms,
+        emoji(offer, seq, marks),
       )
     talk.Ticket(seq:, ticket:, title:, change:, stage:, at_ms:) ->
       turn(offer, seq, ticket, title, change, stage, at_ms)
@@ -265,6 +274,7 @@ fn post(
   outcome: talk.Outcome,
   ticket: Option(String),
   at_ms: Option(Int),
+  reactions: Element(message),
 ) -> Element(message) {
   // The ticket's id means nothing to a reader, so the line names the thread by
   // its title and pressing it opens the one meant.
@@ -296,7 +306,11 @@ fn post(
     html.div([attribute.class("pchat-bubble")], [
       html.text(cut(text, extent)),
     ]),
-    html.div([attribute.class("pchat-under")], [fate, age(offer, at_ms)]),
+    html.div([attribute.class("pchat-under")], [
+      fate,
+      age(offer, at_ms),
+      reactions,
+    ]),
   ])
 }
 
@@ -306,10 +320,11 @@ fn answer(
   text: String,
   extent: talk.Extent,
   at_ms: Option(Int),
+  reactions: Element(message),
 ) -> Element(message) {
   html.article([attribute.class("pchat-answer")], [
     prose(cut(text, extent)),
-    html.div([attribute.class("pchat-under")], [age(offer, at_ms)]),
+    html.div([attribute.class("pchat-under")], [age(offer, at_ms), reactions]),
   ])
 }
 
@@ -323,6 +338,7 @@ fn message_card(
   options: List(String),
   about: Option(String),
   at_ms: Option(Int),
+  reactions: Element(message),
 ) -> Element(message) {
   // Only a message that asks for an answer offers the choices.
   let answerable = case want {
@@ -367,30 +383,18 @@ fn message_card(
       ]),
       prose(cut(text, extent)),
       answerable,
-      html.div([attribute.class("pchat-under")], [age(offer, at_ms)]),
+      html.div([attribute.class("pchat-under")], [age(offer, at_ms), reactions]),
     ],
   )
 }
 
-/// A message with its emoji under it. The side the message sits on is the side
-/// its emoji sit on.
-fn with_marks(
+/// The emoji on the message at line `seq`, which sit on its age line.
+fn emoji(
   offer: Offer(message),
-  message: Element(message),
-  on: #(String, Int, List(project_reactions.Mark)),
+  seq: Int,
+  marks: List(project_reactions.Mark),
 ) -> Element(message) {
-  let #(kind, seq, marks) = on
-
-  // Only the owner's posts are on the right.
-  let side = case kind {
-    "post" -> "pchat-said pchat-mine"
-    _ -> "pchat-said"
-  }
-
-  html.div([attribute.class(side)], [
-    message,
-    reaction_bar.view(offer.reactions, "line:" <> int.to_string(seq), marks),
-  ])
+  reaction_bar.view(offer.reactions, "line:" <> int.to_string(seq), marks)
 }
 
 /// The board's row for a ticket, when it still holds one.
