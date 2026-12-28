@@ -27,6 +27,7 @@ import session_view/session_channel
 import session_view/shared_set
 import session_view/step as session_step
 import session_view/surfaces
+import tui/ask_board
 import tui/ask_control
 import tui/attachment
 import tui/buffered
@@ -35,9 +36,13 @@ import tui/herdr
 import tui/image_drain
 import tui/inbound
 import tui/interaction
+import tui/job
 import tui/job_runner
 import tui/layout
-import tui/model.{type Model, Caches, FrameCache, Model, View} as tui_model
+import tui/model.{
+  type Model, ActivityAsking, ActivityDue, ActivityResting, Caches, FrameCache,
+  Model, ReconnectAttempting, ReconnectIdle, ReconnectSpent, View,
+} as tui_model
 import tui/pacing
 import tui/render
 import tui/session_control
@@ -557,6 +562,10 @@ pub const self_wake_ceiling_ms = 250
 ///   holds frames whose wakes were spent on the ticks before.
 /// - A viewport walking toward its newest row polls at the frame interval,
 ///   one row a frame.
+/// - A job reply that has arrived and not been applied, or a session being
+///   created, polls at 8 ms (`job_step_waiting`). A job sends its value and
+///   its end as two replies and each reducer takes one a tick, so the next
+///   tick is what finishes the job, and nothing else would wake the loop.
 /// - A lane with a request in flight polls at 8 ms. Its reply usually lands
 ///   within a wake interval of the wake that let the loop send the request,
 ///   so the socket holds that reply's wake to the interval's end; the short
@@ -597,6 +606,10 @@ pub fn terminal_poll_timeout(model: Model) -> Int {
     0,
   )
 
+  // A job step is waited on by the person at the keyboard, so it is not left
+  // to the lane's deadline or the quiet poll.
+  use <- bool.lazy_guard(job_step_waiting(model), fn() { int.min(ordinary, 8) })
+
   // Determine polling interval based on viewport pacing status.
   case viewport_pacing(model) {
     // A backlog is work the loop owes the screen with nothing left to wake
@@ -621,6 +634,57 @@ pub fn terminal_poll_timeout(model: Model) -> Int {
       }
     }
   }
+}
+
+/// Whether a job step needs the next tick soon.
+///
+/// Every job slot's reducer takes one reply a tick, and a job that has
+/// finished is no longer counted by `job_runner.size`, so a held reply would
+/// otherwise sit until the lane's deadline, a second away. At launch that was
+/// two seconds between the daemon's answer and the session on screen. A
+/// session creation is waited on for its whole run, so its answer is taken as
+/// soon as it lands.
+fn job_step_waiting(model: Model) -> Bool {
+  let view = model.view
+
+  // Each slot below is asked the same question: is there a reply in it that
+  // no reducer has taken. First the picker's one control job.
+  let asked = case view.control_request {
+    Some(run) -> unread(run.job)
+    None -> False
+  }
+
+  // The picker's activity poll has a slot of its own.
+  let polled = case view.activity_poll {
+    ActivityAsking(job: awaiting, ..) -> unread(awaiting)
+    ActivityDue | ActivityResting(..) -> False
+  }
+
+  // So does the one reconnect after a daemon death.
+  let reconnecting = case view.reconnect {
+    ReconnectAttempting(job: awaiting) -> unread(awaiting)
+    ReconnectIdle | ReconnectSpent -> False
+  }
+
+  // And the image being handed to the platform's opener.
+  let image = case view.opening_image {
+    Some(awaiting) -> unread(awaiting)
+    None -> False
+  }
+
+  // A creation still resolving its configuration counts before any reply.
+  option.is_some(view.configuring)
+  || attachment.replies_held(view.candidate)
+  || asked
+  || polled
+  || reconnecting
+  || image
+  || ask_board.replies_held(view.asks)
+}
+
+// A slot's replies are taken oldest first, so any at all is work for a tick.
+fn unread(awaiting: job.Awaiting(reply)) -> Bool {
+  !list.is_empty(job.held(awaiting))
 }
 
 fn in_flight(model: Model) -> Bool {
