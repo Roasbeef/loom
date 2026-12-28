@@ -1804,6 +1804,21 @@ pub fn read_text(ctx: Ctx, path: String) -> Result(String, ToolOutcome) {
   |> result.map_error(read_error_outcome)
 }
 
+/// Reads a regular file's bytes for a caller holding the tool's `Ctx`, under the
+/// same policy, approval and size bound as `fs_read`. It is for a tool that hands
+/// a file on whole and never shows it, so the bytes need not be text.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // fs.read_whole(ctx, "report.pdf") == Ok(bytes)
+/// ```
+///
+pub fn read_whole(ctx: Ctx, path: String) -> Result(BitArray, ToolOutcome) {
+  use resolved <- result.try(resolve_invocation(ctx, path, Reading))
+  read_bytes(ctx.filesystem, resolved) |> result.map_error(read_error_outcome)
+}
+
 /// Reads a resolved path as text, subject to the large-file guard.
 ///
 /// **`resolved` must already have come out of `resolve_real`.** This

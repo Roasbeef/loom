@@ -12,6 +12,7 @@ import client/daemon/profiles
 import client/daemon/project_book
 import client/daemon/project_host
 import client/daemon/project_places
+import client/daemon/project_shelf
 import client/daemon/project_start
 import client/daemon/project_verdict
 import client/daemon/protocol
@@ -424,6 +425,7 @@ fn controlled(handle: project_host.Handle) -> project_start.Control {
   project_start.Control(
     book:,
     places: project_places.none(),
+    files: project_shelf.none(),
     create: fn(_, _, _) { Error(project_start.NotMade("not used")) },
     judge: fn(_) { Error("not used") },
     jev: project_verdict.jev_off(),
@@ -518,6 +520,7 @@ fn creating(handle: project_host.Handle) -> project_start.Control {
   project_start.Control(
     book:,
     places: project_places.none(),
+    files: project_shelf.none(),
     create: fn(workspace, _, profile) {
       Ok(project_start.Created(
         project: "p-made",
@@ -541,6 +544,7 @@ fn creating_for_a_new_folder(
   project_start.Control(
     book:,
     places: project_places.none(),
+    files: project_shelf.none(),
     create: fn(workspace, _, profile) {
       Ok(project_start.Created(
         project: "p-made",
