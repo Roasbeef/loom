@@ -743,13 +743,10 @@
   .project-titles{flex:0 1 auto;min-width:0;}
   .project-name{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 15px/1.35 var(--font-sans);}
   .project-path{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg-quiet);font:12px/1.35 var(--font-mono);}
-  .project-router{flex:0 0 auto;margin-left:auto;}
   .project-tabs{flex:0 0 auto;display:flex;gap:2px;margin-left:auto;padding:3px;border-radius:10px;background:var(--color-bg-sunk);}
-  .project-router + .project-tabs{margin-left:8px;}
   .project-tab{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:4px 12px;border:0;border-radius:8px;background:transparent;color:var(--color-fg-quiet);font:550 13px/1.4 var(--font-sans);cursor:pointer;}
   .project-tab-current{background:var(--color-bg-raised);color:var(--color-fg);box-shadow:var(--shadow-float);}
   .project-tab-chat{display:none;}
-  .project-count{min-width:18px;padding:0 5px;border-radius:9px;background:var(--color-signal);color:var(--color-on-signal);font:600 11px/18px var(--font-sans);text-align:center;}
   .pchat{min-width:0;min-height:0;display:flex;flex-direction:column;}
   .pchat-scroll{flex:1 1 0;min-height:0;display:flex;flex-direction:column-reverse;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;}
   .pchat-column{box-sizing:border-box;width:100%;max-width:720px;margin:0 auto;padding:0 20px;}
@@ -783,7 +780,6 @@
   .pchat-send{flex:0 0 auto;width:32px;height:32px;border:0;border-radius:50%;background:var(--color-primary-button);color:var(--color-bg);font:600 16px/1 var(--font-sans);cursor:pointer;}
   .pchat-send:disabled{opacity:.4;cursor:default;}
   .project-state{margin:0 0 2px;color:var(--color-fg-quiet);font-size:12px;}
-  .project-waiting{display:inline-flex;align-items:center;gap:8px;margin:0 0 6px;padding:5px 12px;border:1px solid color-mix(in srgb,var(--color-signal) 55%,var(--color-divider));border-radius:14px;background:var(--color-pill-wait-bg);color:var(--color-fg);font:550 12.5px/1.4 var(--font-sans);cursor:pointer;}
   .project-side{min-width:0;min-height:0;box-sizing:border-box;border-left:1px solid var(--color-divider);background:var(--color-bg-sunk);}
   .project-side-scroll{overflow:auto;padding:12px;overscroll-behavior:contain;scrollbar-width:thin;}
   .project-side-ticket{display:flex;flex-direction:column;overflow:hidden;background:var(--color-bg);}
@@ -795,6 +791,39 @@
   .project-side .home-note{margin:0 0 10px;}
   .project-side-scroll > .home-folder-path{margin:18px 4px 6px;}
   .project-side-scroll > .home-card-fact{margin:0 4px 10px;}
+  /* The project's menu. */
+  .project-menu{position:relative;flex:0 0 auto;}
+  .project-menu summary{display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:8px;color:var(--color-fg);font:600 18px/1 var(--font-sans);list-style:none;cursor:pointer;}
+  .project-menu summary::-webkit-details-marker{display:none;}
+  .project-menu summary:hover,.project-menu details[open] summary{background:var(--color-bg-sunk);}
+  .project-menu-list{position:absolute;right:0;top:40px;z-index:8;display:flex;flex-direction:column;min-width:190px;padding:4px;border:1px solid var(--color-divider);border-radius:10px;background:var(--color-bg-raised);box-shadow:var(--shadow-float);}
+  .project-menu-item{min-height:40px;padding:8px 10px;border:0;border-radius:7px;background:transparent;color:var(--color-fg);font:14px/1.4 var(--font-sans);text-align:left;cursor:pointer;}
+  .project-menu-item:hover{background:var(--color-bg-sunk);}
+  .project-tab .mark{width:7px;height:7px;}
+  /* The newest files, above the threads. */
+  .threads-files{margin:0 0 6px;}
+  .threads-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+  .threads-file{display:flex;flex-direction:column;gap:2px;min-width:0;min-height:44px;padding:8px 10px;border:1px solid var(--color-divider);border-radius:10px;background:var(--color-bg-raised);color:var(--color-fg);text-align:left;cursor:pointer;}
+  .threads-file > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  /* A thread that waits, as the conversation shows it. */
+  .pchat-waiting{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px;align-items:center;width:100%;padding:12px 14px;border:1px solid color-mix(in srgb,var(--color-signal) 55%,var(--color-divider));border-radius:14px;background:var(--color-pill-wait-bg);color:var(--color-fg);text-align:left;cursor:pointer;}
+  .pchat-waiting .pchat-turn-title{font:600 14px/1.45 var(--font-sans);}
+  .pchat-waiting-says{grid-column:2 / -1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;overflow-wrap:anywhere;font:14px/1.5 var(--font-sans);}
+  .pchat-turn-row{color:var(--color-fg-quiet);}
+  /* The ticket pane: the state line, the question and the quiet acts. */
+  .ticket-state{display:flex;flex-wrap:wrap;align-items:center;gap:0 4px;margin:0 0 12px;color:var(--color-fg-quiet);font:13px/1.45 var(--font-sans);}
+  .ticket-state .mark{margin-right:6px;}
+  .ticket-question{margin:0 0 12px;padding:12px;border:1px solid color-mix(in srgb,var(--color-signal) 55%,var(--color-divider));border-radius:14px;background:var(--color-pill-wait-bg);}
+  .ticket-question .inbox-quote{padding:0;border:0;background:transparent;font-size:15px;}
+  .ticket-question .inbox-meta{margin-top:6px;}
+  .ticket-question .inbox-form{display:flex;flex-direction:column;gap:8px;margin-top:10px;}
+  .ticket-question .inbox-primary{align-self:flex-end;min-height:40px;}
+  .ticket-told{margin:0 0 12px;font:13px/1.45 var(--font-sans);}
+  .ticket-details{margin:12px 0 0;}
+  .ticket-details summary{color:var(--color-fg-quiet);font:13px/1.45 var(--font-sans);cursor:pointer;}
+  .ticket-details .inbox-meta{margin-top:6px;}
+  .ticket-end{margin:18px 0 0;padding-top:10px;border-top:1px solid var(--color-divider);}
+  .inbox-btn.ticket-quiet{border-color:transparent;background:transparent;color:var(--color-fg-quiet);}
   .thread-dot-review{background:transparent;box-shadow:inset 0 0 0 1.5px var(--color-fg-quiet);}
   .threads-review .threads-head{color:var(--color-fg-quiet);}
   /* A document a thread saved, as a card in the conversation. */
@@ -904,8 +933,10 @@
     main.centre > .project-page{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);}
     .project-head{flex-wrap:wrap;gap:8px;padding:8px 10px;}
     .project-titles{flex:1 1 0;}
-    .project-router{margin-left:auto;}
-    .project-tabs,.project-router + .project-tabs{order:5;width:100%;margin:0;}
+    .project-tabs{order:5;width:100%;margin:0;}
+    .project-head .project-name{flex:1 1 0;}
+    /* The thread screen has one way back, the pane's own, and no tabs. */
+    .project-showing-side:has(> .project-side-ticket) > .project-head .project-back,.project-showing-side:has(> .project-side-ticket) > .project-head .project-tabs{display:none;}
     .project-tab{flex:1 1 0;justify-content:center;min-height:40px;padding:4px 6px;}
     .project-tab-chat{display:inline-flex;}
     .project-showing-chat > .project-side{display:none;}
