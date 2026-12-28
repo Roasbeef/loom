@@ -701,15 +701,16 @@ pub fn two_projects_keep_their_own_commands_and_templates_test() {
 // --- authority ---------------------------------------------------------------------------
 
 pub fn no_router_or_worker_tool_changes_a_projects_settings_test() {
-  // The router has seven project tools and a worker two. The one that names a
+  // The router has eight project tools and a worker three. The one that names a
   // setting proposes a value, and nothing a model, a worker or a GitHub comment
   // says puts one in force.
   assert tools.router_tool_names
     == [
       "route", "project_read", "reply", "ticket", "say", "note",
-      "propose_setting",
+      "propose_setting", "react",
     ]
-  assert tools.worker_tool_names == ["project_report", "project_handback"]
+  assert tools.worker_tool_names
+    == ["project_report", "project_handback", "react"]
   assert list.filter(
       list.append(tools.router_tool_names, tools.worker_tool_names),
       string.contains(_, "setting"),
