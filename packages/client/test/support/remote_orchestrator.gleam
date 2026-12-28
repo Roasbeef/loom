@@ -454,6 +454,7 @@ pub fn registered_in(
     executions: owner_port.no_executions(),
     mcp: protocol.empty_mcp_plan(),
     git_identity: option.None,
+    confinement: protocol.MachinePolicy,
     logger: log.discard(),
   )
 }

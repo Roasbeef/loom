@@ -103,6 +103,7 @@ fn serve_limited(rig: Rig, limits: exec_ledger.Limits) -> Plane {
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: protocol.MachinePolicy,
     ))
     as "the owner port starts"
   Plane(rig:, host_pid: started.pid, address: started.data, port:)

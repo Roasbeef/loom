@@ -616,6 +616,7 @@ fn open_runtime(clock: Clock) -> Runtime {
           run: fn(_run) {
             effects.ToolFailed(reason: "no tool plane in this harness")
           },
+          action_digest: fn(_arguments) { "" },
           replay_still_safe: fn(_name) { False },
           execution_mode: fn(_name) { effects.ExclusiveExecution },
           recover: None,

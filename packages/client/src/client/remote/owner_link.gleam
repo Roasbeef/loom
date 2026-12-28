@@ -256,6 +256,30 @@ pub fn mcp_plan(link: Link) -> Result(protocol.McpPlan, String) {
   })
 }
 
+/// Asks the current owner port how much less than this machine's own policy the
+/// session is allowed, which the host does once while it builds a scope's plane.
+///
+/// An owner that does not answer within the record budget fails the build, as a
+/// missing MCP plan does. Building on this machine's policy instead would give a
+/// session that must have no network whatever its neighbours have.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // owner_link.confinement(link) == Ok(protocol.MachinePolicy)
+/// ```
+pub fn confinement(link: Link) -> Result(protocol.Confinement, String) {
+  ask(link, record_wait_ms, protocol.AskConfinement)
+  |> result.map_error(fn(fault) {
+    // Both faults leave the limit unknown, and the build ends with either.
+    case fault {
+      call.NoReply -> "the session's owner did not send its limits"
+      call.CalleeGone -> "the session's owner is gone"
+    }
+  })
+  |> result.flatten
+}
+
 /// Asks the current owner port for the author the session's commits carry,
 /// which the host does once while it builds a scope's plane, after the
 /// attach's version check, as it asks for the MCP plan.

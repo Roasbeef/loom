@@ -66,7 +66,7 @@ A project is a catalogue row and a role over ordinary sessions, with no session 
 | `project_book` | A table of each project's `Handle` and each ticket's `Mandate` | Any decision: the table never calls into an actor |
 | `project_start` | Making a project, `ports_for`, `seat`, `instructions`, `reopen` | Ticket state |
 | `project_places` | The project record, the list, `update`, `archive`, `restore` and membership, over a `Reach` of closures | Tickets, and the catalogue connection, which it borrows for a turn |
-| `client/project_overrides`, `project_presets`, `project_proposal` | The nine keys a project holds (five settings, the GitHub source switch, its allow list, the rule presets and what happens to a reply), their precedence over `[project]`, and the table that proposes `setup` and `check` | Persistence, which `project_host` does, and any command run |
+| `client/project_overrides`, `project_presets`, `project_proposal` | The ten keys a project holds (five settings, the GitHub source switch, its allow list, the rule presets, what happens to a reply and where workers run), their precedence over `[project]`, and the table that proposes `setup` and `check` | Persistence, which `project_host` does, and any command run |
 | `storage/project_ledger` | The SQLite file's schema and its transactions | A process: it runs in the actor |
 | `client/project_repo`, `project_publish` | `host.git`, the template, per-ticket clones, check trees, the push and the pull request | Whether a commit may be published, which the engine decides |
 | `client/project_template`, `template_state` | A template build (cut, `setup`, base check, swap) and the pure state of where the template stands | When a build runs, which the actor decides, and the sandbox, which `worktrees` provides |
@@ -485,6 +485,33 @@ A worker's clone is under the state root, not a linked worktree, because a linke
 
 `project_repo.clone_from` builds under `tickets/.<name>.making` and renames, so the final name exists only for a whole clone, and a clone on disk is adopted and never replaced. With a warm seed the clone is a copy of the template (`git-cow copy`, or `cp -RPp` when no binary is found or it fails for a reason other than refusing the template, which is an error), then a fetch of the commit from `host.git` and `git checkout -b`, which leaves the template's ignored files in place. A copy's `.git/config` holds only what `git init` wrote: no remote, URL or credential helper. `FromOwner` clones the owner's checkout with `--no-hardlinks` and removes `origin`. `FromCommit` runs `git init --template=` and fetches one commit from `host.git` by path, so nothing in its config names `host.git`. `release` removes a clone only when `status` is clean and every ref's commit is in `host.git`, and otherwise records `TreeKept`.
 
+## Workers on another machine
+
+`workers_on` puts a project's workers on an executor or in a pool of them (protocol-change/149). The session's model loop, conversation and approvals stay in this daemon, and its tools run in a worktree the executor made. `client/project_place` is the setting's three forms. `client/project_remote` is the two crossings, over the bundles of protocol-change/107.
+
+```mermaid
+sequenceDiagram
+    participant Host as project_host
+    participant Task as task
+    participant Exec as executor
+    Host->>Task: start_session (place)
+    Task->>Task: cut the clone here
+    Task->>Exec: open the session
+    Task->>Exec: put: the clone's history, then check it out
+    Task->>Host: StartSettled(session)
+    Note over Host,Exec: the worker works and rests
+    Host->>Task: observe_head (session)
+    Task->>Exec: bring: commits on top of the start
+    Task->>Task: move the clone's HEAD, then the usual intake
+    Task->>Host: HeadSettled(intake)
+```
+
+The clone under `tickets/` is still cut and no session works in it. Its branch stays at the commit the worker was given, and `HEAD` is detached at the newest commit brought back, so everything after intake reads the same path for either kind of worker. Where a session runs is read from its registration (`Ports.place_of`), because the setting may have changed since.
+
+A ticket whose worker is elsewhere says so (`runs_on`) on the board, in the web ticket and in the terminal.
+
+Both crossings run in a task of fifteen minutes and are safe to repeat. `elsewhere_failed` tries a row ten times over about eight minutes and then fails the worker with the reason. A worker started by somebody other than the owner has no network there either, because its seat's limit travels with the attach (protocol-change/148).
+
 ## The template
 
 A check runs worker-authored code with the network off, and a real repository's build needs its dependencies first. The template is where the two meet. The host cuts a clean checkout of the recorded base commit from `host.git`, runs `[project].setup` in it with the network on, runs `check` once on it with the network off to show the clean base passes, and only then renames it to `<state>/projects/<id>/template`. `setup` never runs on anything a worker wrote. A project without `setup` has no template and keeps the behaviour of the sections above.
@@ -529,7 +556,7 @@ A `start` row for a new session is left untouched while the state is `Preparing`
 
 ## Settings
 
-`[project]` is the daemon's default. A project holds its own `check`, `setup`, `publish`, `max_workers`, `protected_paths`, `github`, `github_allow`, `presets` and `github_replies` in its ledger, and the value in force is the project's own, else the file's, else the built-in default. `client/project_overrides` is the pure part: the nine keys, `parse` (which calls the same functions `client/project_settings` validates the file with), the precedence, and `source_of`. `project_host` holds the rest, in four fields of `Host`: `file_values` (what the file gave at boot), `held` (what the project holds), `changed` (who and when, by key) and `revision`. `config.policy` (its `sources` too, through `sources_in_force`) and the engine's `max_workers` are always the values in force, recomputed by `in_force` whenever a `SettingChanged` record is folded, whether that is at replay or at a write.
+`[project]` is the daemon's default. A project holds its own `check`, `setup`, `publish`, `max_workers`, `protected_paths`, `github`, `github_allow`, `presets`, `github_replies` and `workers_on` in its ledger, and the value in force is the project's own, else the file's, else the built-in default. `client/project_overrides` is the pure part: the ten keys, `parse` (which calls the same functions `client/project_settings` validates the file with), the precedence, and `source_of`. `project_host` holds the rest, in four fields of `Host`: `file_values` (what the file gave at boot), `held` (what the project holds), `changed` (who and when, by key) and `revision`. `config.policy` (its `sources` too, through `sources_in_force`) and the engine's `max_workers` are always the values in force, recomputed by `in_force` whenever a `SettingChanged` record is folded, whether that is at replay or at a write.
 
 ```mermaid
 flowchart TD
@@ -655,7 +682,7 @@ This document rests on four reader summaries against `be5a7b58e`. Its constants 
 - The restart note is queued once per assignment, so a second restart of the same assignment reopens its session through the `reopen` row and doesn't tell the worker again.
 - One worker whose session had last been attached by a terminal read `worker_failed` after a graceful restart in a live drive. A graceful stop with terminals attached to two workers records no loss in `project_daemon_test`, and no cause is established. A refused build no longer rings, which closes one way a client's open of a project session could have failed an assignment. The control command `sessions.stop`, a page's stop and a session being made shareable each write a `daemon.session_stop` line with the principal, the session and the route (`control`, `page`, `shareable`), so the next occurrence can be attributed to a stop or ruled out. Stops by `top_host`, the session mover and the restart path write no such line.
 - A template that `git-cow` refuses (a socket or a link that `setup` left under `.git`, say) is found when the template is built: `probe_copy` copies the sealed tree once, with the copier the project's workers will use, to a scratch name before the swap, and exit 2 fails the build as a setup failure. A development tree with no `git-cow` has no copier to ask, and a plain copy accepts any tree.
-- `token_ceiling`, `queue_limit`, `attention_limit`, a source's `bots`, `account` and `interval_s`, and rules written in `loom.toml` are daemon-wide and need the file and a restart. Nine keys are held per project: the five settings, `github` (the source on or off, off unless the file has one), `github_allow` (who may start work, the credentials' own login when unset) and `presets` (rules from `client/project_presets`, each starting in `observe` and applying to named classes of sender, so a preset never admits a stranger) and `github_replies` (`held`, the default, or `allowed`, which sends a reply to somebody on the allow list without waiting). The web page sets them through `projects.set_settings`, and its rule controls ask the actor what `projects.set_mode`, `projects.labels`, `projects.label` and `projects.verdict` ask (`ui_projects.governed`), so a refusal of `auto` is the same sentence in both clients.
+- `token_ceiling`, `queue_limit`, `attention_limit`, a source's `bots`, `account` and `interval_s`, and rules written in `loom.toml` are daemon-wide and need the file and a restart. Ten keys are held per project: the five settings, `github` (the source on or off, off unless the file has one), `github_allow` (who may start work, the credentials' own login when unset) and `presets` (rules from `client/project_presets`, each starting in `observe` and applying to named classes of sender, so a preset never admits a stranger) and `github_replies` (`held`, the default, or `allowed`, which sends a reply to somebody on the allow list without waiting) and `workers_on` (see [Workers on another machine](#workers-on-another-machine)). The web page sets them through `projects.set_settings`, and its rule controls ask the actor what `projects.set_mode`, `projects.labels`, `projects.label` and `projects.verdict` ask (`ui_projects.governed`), so a refusal of `auto` is the same sentence in both clients.
 - Two clients that read the settings and write in the same moment get a `conflict` for the second. A write the ledger takes only in part (a failure after the first record) leaves the earlier records in force and the actor's memory at the state before the write, until the next restart replays them.
 - A project whose `setup` is cleared has no template, but the directory a former setup built stays on disk until the project is removed.
 - A copy that is reading the old template while a rebuild swaps it in can fail. The ticket's start retries, and a check's `DidNotFinish` is run again once. The window is the two renames of one swap, at most every ten minutes.
@@ -667,4 +694,4 @@ This document rests on four reader summaries against `be5a7b58e`. Its constants 
 - A re-run (`projects.recheck`) while another client's re-run is in flight starts a second check, and the second verdict is stale. The engine cannot see the host's pending check row.
 - A session that ended with `AssignmentEnded` as exited or crashed, with nothing owed, reads `idle`. The host never sends that event (a session that dies is `WorkerFailed`), so the state is reachable only from a ledger written by another producer, and the `stuck` invariant of the model-based test exempts it.
 - `git-cow` is built from a pinned commit by `make release` (`scripts/build-git-cow.sh`) and lands at `bin/git-cow`; the ladder looks there first (`install.git_cow`) and then on `PATH`. A release is built with the network, as it already is for the Go module cache.
-- Remote workers depend on the #1137 bundle work, so workers run on the owning machine. Whether `active_tool_names` alone closes every effect path for a router on a remote executor hasn't been tested.
+- A worker on another machine starts without `setup`, its checks still run here, and its repository must fit one bundle (256 MiB). The router itself always runs here.

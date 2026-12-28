@@ -245,25 +245,7 @@ fn clear_with_escalation_dance(
 ) -> effects.Clearance {
   let assert Some(rt) = get(cell) as "the runtime must be published"
   case recorder.bump(rec, "clearance:" <> query.call.id) {
-    1 -> {
-      let scope =
-        escalation.CallScope(
-          operation: query.operation,
-          strand: "main",
-          step_id: query.step_id,
-          source_index: query.source_index,
-          call_id: query.call.id,
-        )
-      let assert Ok(Nil) =
-        api.raise_escalation_for(rt, id, denial(), scope: scope)
-        as "raising the scoped escalation must commit"
-      let assert Ok(Nil) = api.approve_escalation(rt, id, [grant()])
-        as "approving the scoped escalation must commit"
-      // Die before returning: the restart's re-plan re-resolves this
-      // clearance from durable state, now with the approval in place.
-      process.kill(process.self())
-      effects.ClearanceRefused(reason: "unreachable: the driver was killed")
-    }
+    1 -> approve_and_restart(rt, id, query, for: query.call.arguments)
     _ -> {
       let _seen =
         recorder.bump(
@@ -291,6 +273,158 @@ fn clear_with_escalation_dance(
       )
     }
   }
+}
+
+// Files an escalation for exactly the call being cleared, approved for the
+// action `approved` describes, and dies before answering. The restart's
+// re-plan resolves the same clearance from durable state, now with the
+// approval in place.
+fn approve_and_restart(
+  rt: api.Runtime,
+  id: String,
+  query: effects.ClearanceQuery,
+  for approved: json.JsonValue,
+) -> effects.Clearance {
+  let scope =
+    escalation.CallScope(
+      operation: query.operation,
+      strand: "main",
+      step_id: query.step_id,
+      source_index: query.source_index,
+      call_id: query.call.id,
+    )
+  let action =
+    escalation.Action(
+      tool: query.call.name,
+      digest: fake.action_digest(approved),
+      preview: json.to_string(approved),
+    )
+  let assert Ok(escalation.Claimed(_)) =
+    api.claim_escalation(rt, id, denial(), action:, scope:, max_asks: 8)
+    as "raising the scoped escalation must commit"
+  let assert Ok(Nil) = api.approve_escalation(rt, id, [grant()])
+    as "approving the scoped escalation must commit"
+  process.kill(process.self())
+  effects.ClearanceRefused(reason: "unreachable: the driver was killed")
+}
+
+// The scope names the call and says nothing about what it runs, so the driver
+// has to compare the action as well. The approval here is scoped to exactly
+// the call being cleared and was given for other arguments. The call runs, as
+// any call does, without the grant, and the approval stays where it is.
+pub fn an_approval_for_other_arguments_is_not_spent_test() {
+  let ran =
+    run_across_restart(fn(rec, rt, query) {
+      case recorder.bump(rec, "clearance:" <> query.call.id) {
+        1 -> approve_and_restart(rt, "esc-1", query, for: other_arguments())
+        _ -> {
+          let _seen =
+            recorder.bump(
+              rec,
+              "clear-grants:" <> int.to_string(list.length(query.grants)),
+            )
+          effects.Cleared(
+            effective_arguments: query.call.arguments,
+            replay: ReplaySafe,
+          )
+        }
+      }
+    })
+  assert recorder.read(ran.rec, "clear-grants:0") == 1
+  assert recorder.read(ran.rec, "run-grants:0") == 1
+  assert recorder.read(ran.rec, "run-grants:1") == 0
+
+  // Passed over, not burned: the person's answer still stands for the action
+  // they were shown.
+  assert ran.record.status == escalation.Approved
+}
+
+// A clearance may answer with other arguments than it was asked about, which
+// is what a rewriting `PreToolUse` hook does. The approval matched the
+// arguments that arrived, so the grant must not follow the call onto the
+// arguments that replaced them.
+pub fn a_rewritten_call_does_not_keep_its_grants_test() {
+  let ran =
+    run_across_restart(fn(rec, rt, query) {
+      case recorder.bump(rec, "clearance:" <> query.call.id) {
+        1 -> approve_and_restart(rt, "esc-1", query, for: query.call.arguments)
+        _ ->
+          effects.Cleared(
+            effective_arguments: other_arguments(),
+            replay: ReplaySafe,
+          )
+      }
+    })
+  assert recorder.read(ran.rec, "run-grants:0") == 1
+  assert recorder.read(ran.rec, "run-grants:1") == 0
+
+  // The consume commits before the clearance answers, so this one is spent.
+  assert ran.record.status == escalation.Consumed
+}
+
+// What a run left behind: the counts its hooks recorded and the one
+// escalation record it filed.
+type Ran {
+  Ran(rec: Subject(recorder.Message), record: escalation.Escalation)
+}
+
+// One prompt, one `read` call and one answer, with the call's clearance
+// supplied by the test and the grants of every execution counted.
+fn run_across_restart(
+  clear: fn(Subject(recorder.Message), api.Runtime, effects.ClearanceQuery) ->
+    effects.Clearance,
+) -> Ran {
+  let rec = recorder.start()
+  let cell = holder()
+  let assert Ok(sess) =
+    session.open_memory(clock.stepping(from: 1_000_000, by: 7))
+    as "the memory session must open"
+  let base_effects =
+    fake.effects(
+      rec,
+      clock.stepping(from: 2_000_000, by: 25),
+      [#("read", ReplaySafe)],
+      fn(spec) {
+        case fake.turn(spec) {
+          0 -> fake.Reply(fake.tool_use("working", [#("c1", "read")], 4))
+          _ -> fake.Reply(fake.answer("done", 5))
+        }
+      },
+      fn(tool_run: effects.ToolRun) {
+        let _seen =
+          recorder.bump(
+            rec,
+            "run-grants:" <> int.to_string(list.length(tool_run.grants)),
+          )
+        fake.ToolReply(text: "out", is_error: False, terminate: False)
+      },
+    )
+  let eff =
+    effects.Effects(
+      ..base_effects,
+      tools: effects.ToolSurface(..base_effects.tools, clear: fn(query) {
+        let assert Some(rt) = get(cell) as "the runtime must be published"
+        clear(rec, rt, query)
+      }),
+    )
+  let assert Ok(rt) = api.open(sess, eff, options())
+    as "the session tree must boot"
+  put(cell, rt)
+
+  let assert Ok(op) = api.prompt(rt, [fake.user("dig in")])
+    as "the prompt must be accepted"
+  let assert Ok(last) = api.await_result(rt, op, within_ms: 15_000)
+    as "the run must finish across the scripted driver restart"
+  harness.assert_completed(last)
+  let assert Ok([record]) = api.escalations(rt)
+    as "the run must leave one escalation record"
+  process.kill(rt.tree.supervisor)
+  Ran(rec:, record:)
+}
+
+// Arguments no scripted call in this suite is made with.
+fn other_arguments() -> json.JsonValue {
+  json.Object([#("path", json.String("/somewhere/else"))])
 }
 
 // Step 1 of the grants channel, at its far end: an approval consumed at

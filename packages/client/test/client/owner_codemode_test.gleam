@@ -261,6 +261,7 @@ fn linked(
       executions: owner_port.no_executions(),
       mcp: remote_protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: remote_protocol.MachinePolicy,
     ))
     as "the owner port starts"
   let assert Ok(link) = owner_link.start(owner_port.inbox(port))

@@ -72,7 +72,7 @@ connection with `epmd -names`, `lsof` or `ss`.
 Nothing answers "what sessions do you hold".
 
 **Health.** The pieces exist and none is readable from a client. The executor's
-census is returned in `Attached` (`client/remote/protocol.gleam:243`) and kept by
+census is returned in `Attached` (`client/remote/protocol.gleam:259`) and kept by
 the live plane. The execution ledger holds the scope rows, the byte budget, the
 unacknowledged results and the scopes that block a reopen, and the only reader is
 `loomd executor release`, which runs with the daemon stopped. A move stalls with a
@@ -179,9 +179,9 @@ serves both through `detached` (`client/remote/orchestrator_port.gleam:705`), th
 path `Activate` uses: the computation runs in a run that dies with the requester and
 with the port, so a read never keeps an `Owns` question waiting. The port does not
 know the catalogue, the ledger or the movers. `start_with` takes one more closure
-record, and `start_orchestrator_port` (`client/daemon/main.gleam:1680`) builds it
+record, and `start_orchestrator_port` (`client/daemon/main.gleam:1686`) builds it
 from the registry, the movers and the executor host, the way it builds
-`catalogue_holds` (`client/daemon/main.gleam:1792`) and `peer_command`
+`catalogue_holds` (`client/daemon/main.gleam:1798`) and `peer_command`
 (`client/daemon/main.gleam:651`). The function runs on every daemon that has a
 `[distribution]` table, executors included, so a pure executor answers `Report`
 too. It answers with no orchestrator facts when it has no catalogue to describe.

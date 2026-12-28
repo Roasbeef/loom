@@ -243,6 +243,7 @@ fn drive(seed: String) -> Nil {
         host: owner_codemode.host_plan(Some(layer)),
       ),
       git_identity: None,
+      confinement: protocol.MachinePolicy,
     ))
     as "the owner port starts"
   let assert Ok(attachment) =

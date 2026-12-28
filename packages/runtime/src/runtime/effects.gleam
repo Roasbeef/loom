@@ -277,14 +277,15 @@ pub type Recovery {
 /// Clearance for one planned call: the pre-effect half of the broker's
 /// `clear_call`, collapsed to what the machine needs.
 ///
-/// Constructor invariants: `grants` are the payloads of the session's
-/// approved, unconsumed escalations (opaque grant JSON in the broker's
-/// escalation vocabulary — see `runtime/escalation`); the driver loads
-/// them from the durable store at clearance time and marks them consumed
-/// once the clearance passes, so an approval clears exactly one
-/// re-execution. The driver carries whatever it consumed onto the
-/// dispatch (`ToolRun.grants`), and production wiring decodes them there
-/// onto the tool `Ctx.grants`.
+/// Constructor invariants: `grants` are the payloads of the approved,
+/// unconsumed escalations scoped to this call and bound to the action its
+/// arguments describe (opaque grant JSON in the broker's escalation
+/// vocabulary — see `runtime/escalation`); the driver loads them from the
+/// durable store at clearance time and marks them consumed before it asks,
+/// so an approval clears exactly one re-execution. The driver carries what it
+/// consumed onto the dispatch (`ToolRun.grants`) unless the clearance answers
+/// with arguments that describe another action, and production wiring decodes
+/// them there onto the tool `Ctx.grants`.
 pub type ClearanceQuery {
   ClearanceQuery(
     operation: OpId,
@@ -318,10 +319,10 @@ pub type ExecutionMode {
   ConcurrentExecution
 }
 
-/// The tool surface: clearance, execution, the replay-still-safe check
-/// orphan recovery consults, the per-tool scheduling constraint parallel
-/// batches honor, and an optional recovery that asks the executor what
-/// became of an orphaned call.
+/// The tool surface: clearance, execution, the action digest an approval is
+/// bound to, the replay-still-safe check orphan recovery consults, the
+/// per-tool scheduling constraint parallel batches honor, and an optional
+/// recovery that asks the executor what became of an orphaned call.
 pub type ToolSurface {
   ToolSurface(
     /// Clears (or refuses) one planned call.
@@ -329,6 +330,13 @@ pub type ToolSurface {
     /// Runs one cleared call; called on the effect process and may block
     /// for the execution's duration.
     run: fn(ToolRun) -> ToolOutcome,
+    /// The digest of the action some arguments describe, computed exactly as
+    /// the raiser of an escalation computes the one it stores
+    /// (`escalation.Action.digest`). The driver compares the two before it
+    /// spends an approval, and this slot is how it does so without learning
+    /// anything about a tool's arguments. Two argument values may share a
+    /// digest only if approving one is approving the other.
+    action_digest: fn(JsonValue) -> String,
     /// Whether the named tool's *current* registration still declares
     /// safe replay (pi §4.5: both stored and current declarations must
     /// say safe for a re-execution).

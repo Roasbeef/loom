@@ -62,6 +62,31 @@ fn query(name: String, active: List(String)) -> effects.ClearanceQuery {
   )
 }
 
+// The driver compares the surface's digest with the one the client's raiser
+// stored, and the raiser calls `tool_table.action_digest`. A surface that
+// answered anything else would make every approval look foreign.
+pub fn the_surface_answers_the_digest_approvals_are_bound_to_test() {
+  let surface =
+    tool_table.surface(tool.declarations(registry()), fn(_run) {
+      effects.ToolFailed(reason: "unused")
+    })
+  let arguments =
+    json.Object([
+      #("timeout_ms", json.Int(5)),
+      #("command", json.String("true")),
+    ])
+  let reordered =
+    json.Object([
+      #("command", json.String("true")),
+      #("timeout_ms", json.Int(5)),
+    ])
+  let changed = json.Object([#("command", json.String("false"))])
+
+  assert surface.action_digest(arguments) == tool_table.action_digest(arguments)
+  assert surface.action_digest(arguments) == surface.action_digest(reordered)
+  assert surface.action_digest(arguments) != surface.action_digest(changed)
+}
+
 pub fn an_active_registered_tool_is_cleared_with_its_replay_policy_test() {
   let declared = tool.declarations(registry())
   assert tool_table.clear(declared, query("bash", ["bash", "grep"]))

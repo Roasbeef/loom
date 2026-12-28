@@ -22,6 +22,7 @@ fn ticket(
     title: Some("title of " <> id),
     stage:,
     session: None,
+    runs_on: None,
     mandate: None,
     opened_ms: Some(1000),
     question: Some(board.Question(seq: 7, text: "which database?", options: [])),

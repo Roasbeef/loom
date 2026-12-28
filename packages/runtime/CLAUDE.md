@@ -326,7 +326,10 @@ extended by the M3 runtime wave.
   model claims. `ToolRun.grants` carries what *this call's* clearance
   consumed — the far end of the channel `ClearanceQuery.grants` opens,
   and the reason an approval can change a policy decision at all. A
-  replayed call carries none.
+  replayed call carries none. `ToolSurface.action_digest` is the digest an
+  approval is bound to, supplied by the host so the runtime can compare
+  actions without reading arguments. It must be the function the raiser of
+  the escalation used.
 - `effects.Hooks.context` — the phase-3 slot: `fn(OpId,
   List(AgentMessage)) -> List(AgentMessage)`, applied in
   `strand_runtime` to a generation attempt's projection just before the
@@ -373,9 +376,10 @@ extended by the M3 runtime wave.
   awaiting a decision, its decision, and its single consumed
   re-execution. `CallScope` is the exact call identity (`{operation,
   strand, step, source index, call id}`) an approval is attributed to;
-  only the clearance whose coordinates match can spend it. `Action` is
+  only the clearance whose coordinates and action match can spend it.
+  `Action` is
   what the claimant would actually *run* — `{tool, digest, preview}`,
-  all three computed by `client/escalate` and stored here opaquely —
+  all three supplied by `client/escalate` and stored here opaquely —
   and it is what consent binds to (#65): the record id is a digest of
   the *want*, which says nothing about the command behind it.
   `claimed` is the transition that moves a record to a *later* call
@@ -866,13 +870,18 @@ extended by the M3 runtime wave.
 - **An approval is attributed, and consumed before its grants are used.**
   The record carries the exact `CallScope` it is currently raised for; a
   clearance loads only the approvals scoped to the call it is clearing
-  (unscoped records match nothing — an unattributable grant must not
-  widen anything), consumes them by CAS *first*, and passes into
+  and bound to the action its arguments describe, which it asks
+  `ToolSurface.action_digest` for (a record without a scope or without an
+  action matches nothing — an unattributable grant must not widen
+  anything), consumes them by CAS *first*, and passes into
   `tools.clear` only the grants whose consumption commit won. A lost CAS
   drops that record's grants and the clearance proceeds under the base
   policy; a crash after the consumption spends the approval without an
   execution. Both directions fail safe: one approval is worth at most one
-  widened execution, of exactly the call a human approved. What the
+  widened execution, of exactly the call a human approved. A clearance
+  that answers with arguments describing another action keeps none of the
+  grants it won, so a rewriting hook cannot carry an approval onto
+  arguments nobody saw. What the
   clearance won then travels onto the dispatch it authorized
   (`ToolRun.grants`), keyed by the call's own `{step, source index}`, so
   a carry left behind by a clearance whose dispatch never happened — a

@@ -1943,6 +1943,36 @@ bundle had been complete. Nothing was lost, and the log lines are the cost.
 | `the spawner's directory is not usable on this machine` | `directory` does not exist on the laptop, or is not a directory the daemon can resolve. |
 | `the orchestrator laptop did not answer in time` | The laptop is down, restarting (see the lease note above), or not pinned. The box keeps asking, so check `agent_roster` before spawning again. |
 
+## Pairing two of your own machines
+
+For two machines you own on one tailnet there is a shorter way than
+provisioning a distribution. It uses the untrusted link, so the machine that
+runs the tools never becomes an Erlang peer of the one that runs the model. Both
+need a `loom.toml`, which both commands add to.
+
+On the machine that runs the model (say the box):
+
+```sh
+loomd pair hands mac mac.tailnet-name.ts.net
+```
+
+It prints one line that holds a private key. On the machine whose files and
+commands the sessions should use:
+
+```sh
+loomd pair join 'loom-hands:…' --workspace app=/Users/me/code/app
+```
+
+The folders are chosen here and nowhere else. The listener binds the machine's
+Tailscale address on port 4370; `--listen` names another. Restart both daemons,
+then create a session on the box with executor `mac` and workspace `app`. Run
+the pair of commands the other way round for the reverse direction. A session
+whose tools run on a sleeping laptop waits until it wakes. A workspace under
+`/tmp` fails, since the jail replaces `/tmp`.
+
+This has been run between two daemons on one Linux host, not across two
+machines.
+
 ## 8. Verify it is working
 
 | Check | How | Status |

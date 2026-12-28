@@ -674,6 +674,7 @@ fn open_on_receiver(rig: Rig) -> #(workspace.Hands, session.Session) {
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: None,
+      confinement: protocol.MachinePolicy,
       logger: log.discard(),
     ))
     as "the receiver attaches to the executor"

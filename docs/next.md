@@ -24,6 +24,12 @@ or a question. Step six is protocol-change/147: `note` keeps what the owner said
 a check, a setup or a worker count in front of the owner to approve.
 None of the router's tools may name GitHub, so that another source can be added.
 
+The owner has also asked for workers on other machines, in two kinds. The first is
+built: `workers_on` puts a project's workers on an executor or a pool, with the model
+loop here (protocol-change/148 and 149). Not yet done for it: the router choosing a
+place, the board showing one, and `setup` on the other machine. The second kind, whole
+workers whose loop runs elsewhere and which go on while this daemon sleeps, is next.
+
 Two things are open from step one. The web view and the terminal's project page do
 not show the waiting replies, only the shell commands do. And no run has measured
 how the router uses `note`, `propose_setting`, `say` or a helper: `loom-router-29` was

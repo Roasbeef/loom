@@ -185,6 +185,7 @@ fn native_effects(
         process.receive(gate, 2000) |> should.equal(Ok(Nil))
         effects.ToolCompleted(result: reply("native", Failed), terminate: True)
       },
+      action_digest: fn(_arguments) { "" },
       replay_still_safe: fn(_name) { False },
       execution_mode: fn(_name) { effects.ExclusiveExecution },
       recover: None,

@@ -35,6 +35,7 @@ fn port_over(
       executions: owner_port.no_executions(),
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: protocol.MachinePolicy,
     ))
     as "the port starts"
   port
@@ -311,6 +312,7 @@ fn port_with_executions(
       executions:,
       mcp: protocol.empty_mcp_plan(),
       git_identity: option.None,
+      confinement: protocol.MachinePolicy,
     ))
     as "the port starts"
   port

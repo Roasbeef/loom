@@ -202,6 +202,9 @@ pub type OwnerReply {
   /// `AskGitIdentity`'s.
   GitIdentityReply(subject: Subject(Option(protocol.GitIdentity)))
 
+  /// `AskConfinement`'s.
+  ConfinementReply(subject: Subject(Result(protocol.Confinement, String)))
+
   /// `LaunchExecution`'s, with the launch's terms, from which a launch whose
   /// answer never comes is told the handle it may have been given.
   LaunchReply(
@@ -830,6 +833,12 @@ fn notice_answer(
       |> untrusted_wire.GitIdentityAnswered
       |> Some
 
+    untrusted_wire.ConfinementCall ->
+      asked(port, protocol.AskConfinement)
+      |> result.lazy_unwrap(fn() { Error(unavailable) })
+      |> untrusted_wire.ConfinementAnswered
+      |> Some
+
     // The launch's budget is clamped here, because the owner builds the
     // record's deadline from it and on a trusted executor the clamp happened
     // in the `code_mode` tool; here the executor's clamp is the attacker's. A
@@ -951,6 +960,8 @@ pub fn refused_answer(callback: Callback, reason: String) -> Option(Answer) {
       Some(untrusted_wire.McpPlanAnswered(protocol.empty_mcp_plan()))
     untrusted_wire.GitIdentityCall ->
       Some(untrusted_wire.GitIdentityAnswered(None))
+    untrusted_wire.ConfinementCall ->
+      Some(untrusted_wire.ConfinementAnswered(Error(reason)))
     untrusted_wire.LaunchExecutionCall(..) ->
       Some(untrusted_wire.LaunchAnswered(Error(reason)))
     untrusted_wire.InteractExecutionCall(..) ->
@@ -1407,6 +1418,8 @@ pub fn callback_of(message: OwnerMessage) -> Forward {
       Forwarded(untrusted_wire.McpPlanCall, Some(McpPlanReply(reply)))
     protocol.AskGitIdentity(reply:) ->
       Forwarded(untrusted_wire.GitIdentityCall, Some(GitIdentityReply(reply)))
+    protocol.AskConfinement(reply:) ->
+      Forwarded(untrusted_wire.ConfinementCall, Some(ConfinementReply(reply)))
     protocol.LaunchExecution(terms:, reply:) ->
       Forwarded(
         untrusted_wire.LaunchExecutionCall(terms),
@@ -1454,6 +1467,7 @@ pub fn answer_kind_of(reply: OwnerReply) -> AnswerKind {
     CapabilityReply(..) -> untrusted_wire.CapabilityKind
     McpPlanReply(..) -> untrusted_wire.McpPlanKind
     GitIdentityReply(..) -> untrusted_wire.GitIdentityKind
+    ConfinementReply(..) -> untrusted_wire.ConfinementKind
     LaunchReply(..) -> untrusted_wire.LaunchKind
     InteractReply(..) -> untrusted_wire.InteractKind
   }
@@ -1496,6 +1510,8 @@ pub fn answer_owner(reply: OwnerReply, answer: Answer) -> Result(Nil, Nil) {
       Ok(process.send(subject, plan))
     GitIdentityReply(subject), untrusted_wire.GitIdentityAnswered(identity) ->
       Ok(process.send(subject, identity))
+    ConfinementReply(subject), untrusted_wire.ConfinementAnswered(answer) ->
+      Ok(process.send(subject, answer))
     LaunchReply(subject:, ..), untrusted_wire.LaunchAnswered(answer) ->
       Ok(process.send(subject, answer))
     InteractReply(subject), untrusted_wire.InteractAnswered(answer) ->
@@ -1539,6 +1555,7 @@ pub fn fail_owner(reply: OwnerReply) -> Nil {
       )
     McpPlanReply(subject) -> process.send(subject, protocol.empty_mcp_plan())
     GitIdentityReply(subject) -> process.send(subject, None)
+    ConfinementReply(subject) -> process.send(subject, Error(unavailable))
     LaunchReply(subject:, terms:) ->
       process.send(subject, Error(owner_link.launch_unanswered(terms)))
     InteractReply(subject) -> process.send(subject, Error(unavailable))

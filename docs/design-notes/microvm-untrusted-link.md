@@ -141,7 +141,7 @@ The table is derived from the code: what the link carries is `untrusted_wire`'s
 broker the link puts in the census
 (`client/remote/untrusted_link.gleam:752` (`refusing_broker`)), which every
 non-tool caller reaches through `broker.over`
-(`client/remote/workspace.gleam:727` (`broker.over`)), and from the evolution
+(`client/remote/workspace.gleam:765` (`broker.over`)), and from the evolution
 census the link sets to `Uncompiled`.
 
 | Capability | Today, over distribution | Over the untrusted link as built | Missing |
@@ -156,7 +156,7 @@ census the link sets to `Uncompiled`.
 | Extensions discovered in the workspace | not offered for a remote workspace (`client/serve.gleam:4610` (`There`)) | same | same as today |
 | Extensions' owner-bound calls | works | works (capability callbacks under `about_work`) | nothing |
 | Project hooks | works: `hookrunner` clears each command through the census broker (`clear_call` at `client/hookrunner.gleam:250`, wired by `hookrunner.Context` at `client/serve.gleam:342`) | refused: every hook run is `RunError.Refused`; still refused after the tunnel (protocol-change/117, "Hooks stay refused") | a later change, after 117's preconditions |
-| Goal checks | works (`client/serve.gleam:7924` (`goal_check_wiring`)) | carried by the tunnel (protocol-change/117; refused before it) | nothing |
+| Goal checks | works (`client/serve.gleam:7955` (`goal_check_wiring`)) | carried by the tunnel (protocol-change/117; refused before it) | nothing |
 | Changes tab (worktree diff) | works (`client/serve.gleam:5191` (`observe_worktree`)) | carried by the tunnel (protocol-change/117; refused before it, with the broker's refusal in the tab) | nothing |
 | Session Git baseline | works: probed once at the first open (`client/serve.gleam:5180` (`prepare`)) | carried by the tunnel for a new session (protocol-change/117); a session that stored `Unavailable` before it keeps that (`start` at `client/session_git.gleam:59`, `starting_revision` at `client/worktree_diff.gleam:306`) | nothing for a new session |
 | Peer view of the worktree (multiplayer) | works (`worktree_diff.peer_observation`) | carried by the tunnel (protocol-change/117; refused before it) | nothing |
@@ -165,7 +165,7 @@ census the link sets to `Uncompiled`.
 | State transport (107) | works | works, pulled piece by piece (`untrusted_state_test`) | nothing |
 | Placed blobs, outcomes over 32 MiB (110) | works | works | nothing |
 | Remote evolution | works when the guest's census says `Compiles` | refused: the link sets `Uncompiled` | 109 slice 4 |
-| Operator directory additions | refused for any remote workspace (`client/remote/workspace.gleam:756` (`resolve_directory`)) | same | same as today |
+| Operator directory additions | refused for any remote workspace (`client/remote/workspace.gleam:794` (`resolve_directory`)) | same | same as today |
 | Permission grants and escalations | works | works; `escalate` must describe the call in flight exactly; the residual risk above applies | nothing |
 | Git author identity | works (`AskGitIdentity`) | works (`GitIdentityCall`) | nothing |
 | Working-directory facts in the prompt | works (census) | works (the wire census carries `workspace_plane.Census` and `PromptFacts`) | nothing |
@@ -253,7 +253,7 @@ What the daemon needs, read from the code:
   `untrusted_link.name_for(name)`.
 - `remote/workspace.candidate` sends an untrusted row to the link's name and
   never needs distribution (`client/remote/workspace.gleam:733` (`candidate`),
-  `client/remote/workspace.gleam:1101` (`untrusted_candidate`)).
+  `client/remote/workspace.gleam:1139` (`untrusted_candidate`)).
 
 ### The guest side
 
@@ -297,7 +297,7 @@ release that changes `up`.
 
 The daemon reads `[executors.*]` and `[executor_link]` once at start and never
 rereads them (`client/daemon/main.gleam:296` (`untrusted`)); links start only
-there (`client/daemon/main.gleam:5324` (`start_untrusted`)). No daemon-wide
+there (`client/daemon/main.gleam:5332` (`start_untrusted`)). No daemon-wide
 configuration reload exists: `limits` validates its keys again on a catalogue
 reload and never rebinds (`client/daemon/limits.gleam:138` (`listen_address`)),
 and `gateway`'s reload is a session's model catalogue. What does exist is the
@@ -363,7 +363,7 @@ reload command makes that case cheap. The pin makes a collision safe.
 
 Each non-tool caller gets the plane's `broker.Broker`: for a remote session it
 is `broker.over(census.broker, executor_clock)`
-(`client/remote/workspace.gleam:727` (`broker.over`)), and over distribution
+(`client/remote/workspace.gleam:765` (`broker.over`)), and over distribution
 `census.broker` is the executor plane's broker subject
 (`client/remote/remote_census.gleam:42` (`broker`)). The callers then call
 `broker.clear_call`, `broker.stdin` and `broker.cancel` directly:

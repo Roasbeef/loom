@@ -2037,7 +2037,8 @@ fn about_work(
     | untrusted_wire.StrandActivityCall(..)
     | untrusted_wire.WakeCall(..)
     | untrusted_wire.McpPlanCall
-    | untrusted_wire.GitIdentityCall -> Ok(Nil)
+    | untrusted_wire.GitIdentityCall
+    | untrusted_wire.ConfinementCall -> Ok(Nil)
   }
 }
 

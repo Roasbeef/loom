@@ -232,6 +232,9 @@ pub type Ticket {
     stage: Stage,
     /// The worker's session id, once one is bound.
     session: Option(String),
+    /// The machine its worker runs on, as the daemon writes it, or none for the
+    /// daemon's own machine and from a daemon that predates the field.
+    runs_on: Option(String),
     /// Why it was allowed, or none when the daemon did not say.
     mandate: Option(Mandate),
     /// When the opening message arrived, in Unix milliseconds. None is
@@ -1382,6 +1385,7 @@ fn ticket_row(value: JsonValue) -> Result(Ticket, Nil) {
     title: option.map(text_in(fields, "title"), text_hygiene.single_line),
     stage: stage_in(fields),
     session: option.map(text_in(fields, "session"), text_hygiene.single_line),
+    runs_on: option.map(text_in(fields, "runs_on"), text_hygiene.single_line),
     mandate: mandate_in(fields),
     opened_ms: int_in(fields, "opened_ms"),
     question: question_in(fields),
@@ -1411,6 +1415,17 @@ fn landed_in(fields: List(#(String, JsonValue))) -> Option(Landed) {
     )
   }
   option.from_result(found)
+}
+
+/// The line that says which machine a ticket's worker runs on.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_board.runs_on_words("box/loom") == "Runs on box/loom"
+/// ```
+pub fn runs_on_words(place: String) -> String {
+  "Runs on " <> place
 }
 
 /// The line that says where a ticket's work was landed. It names the commit,
