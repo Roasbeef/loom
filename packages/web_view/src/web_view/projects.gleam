@@ -297,6 +297,98 @@ pub type Governed {
   )
 }
 
+/// What the daemon said to a read of a page of a project's conversation.
+pub type ConversationRead {
+  /// The `projects.conversation` reply, to be decoded by
+  /// `session_view/project_conversation.decode`.
+  ConversationHeard(
+    /// The reply, as the daemon sent it.
+    body: JsonValue,
+  )
+
+  /// The daemon did not answer, or the page may not ask.
+  ConversationUnread
+}
+
+/// What the daemon said to a read of a project's record.
+pub type RecordRead {
+  /// The `projects.get` reply.
+  RecordHeard(
+    /// The reply, as the daemon sent it.
+    body: JsonValue,
+  )
+
+  /// The daemon did not answer, or the page may not ask.
+  RecordUnread
+}
+
+/// What the daemon said to a read of a project's shared files.
+pub type FilesRead {
+  /// The `projects.files` reply for the first page.
+  FilesHeard(
+    /// The reply, as the daemon sent it.
+    body: JsonValue,
+  )
+
+  /// The daemon did not answer, or the page may not ask.
+  FilesUnread
+}
+
+/// What the daemon said to a read of one shared file's contents.
+pub type FileRead {
+  /// The file is text. It is a thread's words as often as the owner's, so it is
+  /// drawn as untrusted.
+  FileText(
+    /// The contents.
+    text: String,
+  )
+
+  /// The file is not text, or is too large for the page to draw.
+  FileUnshown(
+    /// The daemon's sentence about why.
+    words: String,
+  )
+
+  /// There is no such file any more.
+  FileGone
+}
+
+/// Whether a shared file is pinned, or what a pin control asks for.
+pub type Pinning {
+  /// The owner pinned it, so every thread is told its name.
+  Pinned
+
+  /// It is not pinned.
+  Unpinned
+}
+
+/// What the owner changes of a project's record.
+pub type Edit {
+  /// Gives the project a name.
+  Rename(
+    /// The new name.
+    name: String,
+  )
+
+  /// Replaces the instructions every thread is given.
+  Instruct(
+    /// The new instructions, empty to clear them.
+    instructions: String,
+  )
+}
+
+/// What the daemon said to a change of a project's record or files.
+pub type PlaceWrite {
+  /// It was done.
+  Written
+
+  /// The daemon refused, in words.
+  NotWritten(
+    /// The daemon's sentence, drawn as a text node.
+    words: String,
+  )
+}
+
 /// What the daemon said to a request posted from the composer.
 pub type Posted {
   /// The request was recorded as an explicit trigger.
