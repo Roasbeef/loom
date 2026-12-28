@@ -199,12 +199,25 @@ fn state_line(offer: Offer(message)) -> Element(message) {
     False, board.NeedsNobody, _ -> #(mark.Quiet, "Not started")
   }
 
-  html.p([attribute.class("ticket-state")], [
-    mark.view(shape),
-    html.text(move <> " · "),
-    html.span([], [html.text(board.stage_word(stage))]),
-    html.text(" · " <> board.opened_words(offer.ticket.opened_ms, offer.now)),
-  ])
+  // A stage whose word only repeats whose move it is goes unsaid.
+  let named = case stage {
+    board.PersonAnswer | board.PersonReview | board.Working -> []
+    _ -> [
+      html.span([], [html.text(board.stage_word(stage))]),
+      html.text(" · "),
+    ]
+  }
+
+  html.p(
+    [attribute.class("ticket-state")],
+    list.flatten([
+      [mark.view(shape), html.text(move <> " · ")],
+      named,
+      [
+        html.text(board.opened_words(offer.ticket.opened_ms, offer.now)),
+      ],
+    ]),
+  )
 }
 
 /// The ticket's head and, when a worker session is bound and named, the worker:
