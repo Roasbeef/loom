@@ -577,6 +577,8 @@ pub type View {
     control_request: Option(ControlRequest),
     /// The session picker's activity poll, separate from the control job.
     activity_poll: ActivityPoll,
+    /// How the session picker whose page is being read was asked for.
+    picker_entry: session_selector.Entry,
     /// The open asks of the attached session and who has the keyboard for
     /// them. The composer keeps the keyboard until the owner names an ask.
     asks: ask_board.Board,

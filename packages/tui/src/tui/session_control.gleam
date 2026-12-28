@@ -486,6 +486,12 @@ fn finish_control(model: Model, result) {
       // collection starts over: the archive has no resident rows.
       let selector = session_selector.State(..selector, collection:)
 
+      // Ctrl+K asked for the list before it existed, so the query opens now.
+      let selector = case model.view.picker_entry {
+        session_selector.Finding -> session_selector.search(selector)
+        session_selector.Listing -> selector
+      }
+
       // Carry over previous selector state if same collection.
       let selector = case model.view.overlay {
         DaemonSelector(previous) if previous.collection == collection ->
@@ -502,6 +508,7 @@ fn finish_control(model: Model, result) {
         }),
         view: model.view
           |> view_set.overlay(DaemonSelector(selector))
+          |> view_set.picker_entry(session_selector.Listing)
           |> view_set.activity_poll(case model.view.activity_poll {
             ActivityAsking(..) -> model.view.activity_poll
             ActivityDue | ActivityResting(..) -> ActivityDue

@@ -19,6 +19,10 @@
 //// an index into that drawn order, `visible`, never into the raw page, so
 //// what Enter opens is always the row the marker is on.
 ////
+//// `/` or `Ctrl+K` turns the picker into a search: the letters that act on
+//// a row in ordinary browsing become text there, so finding and acting never
+//// share a key.
+////
 //// ## Flow
 ////
 //// `prioritize` → `new` → `observe` → `update` → `browsing` → `render`
@@ -63,6 +67,15 @@ import tui/agent_row
 import tui/daemon/protocol
 import tui/theme
 import tui/workspace
+
+/// How the picker was asked for, held until its catalogue page arrives.
+pub type Entry {
+  /// `/sessions` and `Left`: the list, with the row actions on its letters.
+  Listing
+
+  /// `Ctrl+K`: the list already taking a query, so typing narrows it at once.
+  Finding
+}
 
 /// The selected metadata collection, independent of runtime status.
 pub type Collection {
@@ -125,6 +138,13 @@ pub type Presence {
 pub type Prompt {
   /// Ordinary navigation; every key means what the help line says.
   Browsing
+
+  /// The rows are narrowed to those matching the text typed so far. Letters
+  /// are the query here and name no action.
+  Searching(
+    /// Matched against a row's name and workspace, ignoring case.
+    query: String,
+  )
 
   /// The selected session must be opened before it can receive a link.
   LinkUnavailable
@@ -407,7 +427,9 @@ pub fn place(row: protocol.Session) -> Place {
 /// ```
 pub fn groups(state: State) -> List(#(Place, List(protocol.Session))) {
   state.page.sessions
-  |> list.filter(fn(row) { admits(state.filter, presence(state, row)) })
+  |> list.filter(fn(row) {
+    admits(state.filter, presence(state, row)) && matches(state, row)
+  })
   |> list.fold([], fn(groups, row) {
     let here = place(row)
 
@@ -604,6 +626,7 @@ pub fn without(state: State, session_id: String) -> State {
 pub fn update(key: keys.Key, state: State) -> Action {
   case state.prompt {
     Browsing -> browsing(key, state)
+    Searching(query) -> searching(key, state, query)
     LinkUnavailable ->
       case key {
         keys.Escape -> Continue(State(..state, prompt: Browsing))
@@ -884,6 +907,7 @@ fn browsing(key: keys.Key, state: State) -> Action {
           }
         None -> Continue(state)
       }
+    keys.Char("/") | keys.Ctrl("k") -> Continue(search(state))
     keys.Char("l") -> link_selected(state)
     keys.Up ->
       Continue(State(..state, selected: int.max(0, state.selected - 1)))
@@ -936,6 +960,68 @@ fn browsing(key: keys.Key, state: State) -> Action {
       }
     keys.Left -> FirstPage
     _ -> Continue(state)
+  }
+}
+
+/// Starts a search over the rows the current tab shows.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // session_selector.search(selector).prompt == session_selector.Searching("")
+/// ```
+pub fn search(state: State) -> State {
+  reselect(state, State(..state, prompt: Searching("")))
+}
+
+/// Handles keys while the query is being typed. Escape drops the query and
+/// keeps the highlighted row, so a search can be used just to move the marker.
+fn searching(key: keys.Key, state: State, query: String) -> Action {
+  // The keys that move and open are browsing's own; the rest edit the query.
+  case key {
+    keys.Escape -> Continue(reselect(state, State(..state, prompt: Browsing)))
+    keys.Enter -> browsing(key, state)
+    keys.Up -> browsing(key, state)
+    keys.Down -> browsing(key, state)
+    keys.Backspace -> Continue(queried(state, string.drop_end(query, 1)))
+    keys.Ctrl("u") -> Continue(queried(state, ""))
+
+    keys.Char(character) -> {
+      let next = query <> text_hygiene.single_line(character)
+
+      // The same byte budget a session name has, so a paste cannot grow the
+      // query without bound.
+      case string.byte_size(next) <= 256 {
+        True -> Continue(queried(state, next))
+        False -> Continue(state)
+      }
+    }
+    _ -> Continue(state)
+  }
+}
+
+// A changed query puts the marker on the first match: the row a person was
+// on may no longer be listed, and the top match is the one Enter should open.
+fn queried(state: State, query: String) -> State {
+  State(..state, prompt: Searching(query), selected: 0)
+}
+
+/// Whether a row's name or workspace holds the query. Every row matches while
+/// nothing is being searched.
+fn matches(state: State, row: protocol.Session) -> Bool {
+  // Only a search narrows; every other prompt leaves the list as it was.
+  case state.prompt {
+    Searching(query) -> {
+      let needle = string.lowercase(query)
+      string.contains(string.lowercase(row.name), needle)
+      || string.contains(string.lowercase(row.workspace), needle)
+    }
+    Browsing
+    | LinkUnavailable
+    | Renaming(..)
+    | ConfirmingArchive(_)
+    | ConfirmingDelete(_)
+    | CreatingLimits(_) -> True
   }
 }
 
@@ -1127,7 +1213,7 @@ pub fn render(
       [
         span.span_styled(
           case state.collection {
-            Active -> " SESSIONS · Left from an empty composer "
+            Active -> " SESSIONS · Ctrl+K · / to find "
             Archived -> " SESSIONS · archived "
           },
           theme.overlay_signal(),
@@ -2115,12 +2201,12 @@ fn help_lines(state: State, width: Int) -> List(span.Line) {
       case state.collection {
         Active -> [
           hints(
-            ["↑↓ move", "Enter open", "Tab filter", "n new", "N limits"],
+            ["↑↓ move", "Enter open", "/ find", "Tab filter", "n new"],
             width,
           ),
           hints(
             list.flatten([
-              ["l link", "r rename", "d archive", "a archived"],
+              ["l link", "r rename", "d archive", "a archived", "N limits"],
               more,
               ["Esc close"],
             ]),
@@ -2135,6 +2221,14 @@ fn help_lines(state: State, width: Int) -> List(span.Line) {
           ),
         ]
       }
+
+    Searching(query) -> [
+      question(
+        "Find: " <> fit_tail(text_hygiene.single_line(query) <> "▏", width - 6),
+        width,
+      ),
+      hints(["↑↓ move", "Enter open", "Ctrl+U clear", "Esc back"], width),
+    ]
 
     LinkUnavailable -> [
       question("Open this saved session before linking it.", width),

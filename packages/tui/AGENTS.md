@@ -150,6 +150,14 @@ operator controls. The advisor's `◇` keeps its own purple. Nothing is boxed
 around the composer: it is one rule that names the recipient and the activity,
 and one hint row. The identity line names a strand only when it is not `main`.
 
+## Finding a session
+
+`Ctrl+K` opens the session picker already taking a query, and `/` starts one
+inside it. In `session_selector.Searching` the letters that rename or archive a
+row while browsing are the query, so the two never share a key. The request is
+held in `View.picker_entry` until the catalogue page arrives, because the
+picker does not exist until then.
+
 ## Agent workspace
 
 `Ctrl+O`, `F2` and `/agents` open `agents.Inspector`, whose selection is a strand ID.

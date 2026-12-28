@@ -1656,6 +1656,9 @@ fn update_main_key_composing(key: keys.Key, model: Model) -> Model {
     // reaches; F2 stays for anyone who learned it. Ctrl+A was the other
     // candidate and is the composer's start-of-line.
     _, _, keys.F(2) | _, _, keys.Ctrl("o") -> submit.open_agents(model)
+
+    // Ctrl+K jumps anywhere: the session list, already taking a query.
+    _, _, keys.Ctrl("k") -> submit.find_session(model)
     True, _, keys.Ctrl("d") ->
       Model(
         ..model,
