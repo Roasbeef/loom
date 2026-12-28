@@ -55,6 +55,11 @@ pub type Part {
   /// (protocol-change/133); otherwise it has `Broker` and `Helpers`.
   Workspace
 
+  /// A second machine attached beside the session's workspace: the scope
+  /// opened on it closed, after every call that could reach it has drained
+  /// (protocol-change/150).
+  Machine
+
   /// External MCP clients, after runtime calls have drained.
   Mcp
 
@@ -384,8 +389,8 @@ fn clean(
   cleanups: Dict(Part, fn() -> Result(Nil, String)),
 ) -> Result(Nil, Failure) {
   [
-    Runtime, ToolConfig, Evolution, Services, Broker, Helpers, Workspace, Mcp,
-    Storage, Namespace,
+    Runtime, ToolConfig, Evolution, Services, Broker, Helpers, Workspace,
+    Machine, Mcp, Storage, Namespace,
   ]
   |> list.try_each(fn(part) {
     case dict.get(cleanups, part) {

@@ -444,6 +444,7 @@ pub fn registered_in(
   local: clock.Clock,
 ) -> workspace.Registered {
   workspace.Registered(
+    role: workspace.Primary,
     placement:,
     session: "registered-session",
     workspace: "registered-name",

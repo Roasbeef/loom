@@ -196,6 +196,7 @@ import broker/internal/call
 import broker/policy.{type Grant}
 import client/advisor
 import client/advisor_pending
+import client/also_machine
 import client/approval_ceiling
 import client/attention
 import client/blocksummary
@@ -471,6 +472,7 @@ pub type Options {
     memory_overview: Option(memory_overview.Admin),
     /// Operator-owned additions to this session's filesystem authority.
     directories: Option(directories.Admin),
+    machine: Option(also_machine.Admin),
     /// The effect plane's own sweep of an aborted operation, called by
     /// the `abort` command with the operation it just marked cancelled.
     /// `client/serve` fills it with `broker.abort`; a host assembled
@@ -765,6 +767,7 @@ type State {
     memory_overview: Option(memory_overview.Admin),
     /// Operator-owned additions to this session's filesystem authority.
     directories: Option(directories.Admin),
+    machine: Option(also_machine.Admin),
   )
 }
 
@@ -795,6 +798,7 @@ pub fn default_options(session_id: String, runtime: api.Runtime) -> Options {
     proposals: None,
     memory_overview: None,
     directories: None,
+    machine: None,
     effect_abort: None,
     goal_control: None,
     evolution: None,
@@ -939,6 +943,19 @@ pub fn with_profile_desk(
 /// ```
 pub fn with_directories(options: Options, admin: directories.Admin) -> Options {
   Options(..options, directories: Some(admin))
+}
+
+/// Adds the door through which the owner attaches a second machine
+/// (protocol-change/150). Without it `set_config`'s `machine` is refused.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // gateway.with_machine(options, also_machine.admin(opened, ["mac"]))
+/// ```
+@internal
+pub fn with_machine(options: Options, admin: also_machine.Admin) -> Options {
+  Options(..options, machine: Some(admin))
 }
 
 /// Supplies the owner-only worktree reader, run outside the gateway actor.
@@ -1705,6 +1722,7 @@ fn start_with_delivery(
         proposals: options.proposals,
         memory_overview: options.memory_overview,
         directories: options.directories,
+        machine: options.machine,
       )
 
     // Prime: advance past everything already in the store, and learn
@@ -10116,6 +10134,38 @@ fn set_config(
   state
 }
 
+// Only the owner names a machine of theirs to a session: a participant of a
+// shared session would otherwise run commands on the owner's laptop.
+/// Attaches or detaches on the owner's word and answers the new setting.
+fn apply_machine(
+  state: State,
+  connection: Int,
+  value: JsonValue,
+) -> Result(#(State, JsonValue), String) {
+  // An attachment of anyone but the owner is refused.
+  use Nil <- result.try(case input_author(state, connection) {
+    Ok(FixtureAuthor(..)) -> Ok(Nil)
+    Ok(PrincipalAuthor(..)) ->
+      case dict.get(state.connections, connection) {
+        Ok(Connection(authentication: Authenticated(binding:, ..), ..))
+          if binding.authority == access.Owner
+        -> Ok(Nil)
+        Ok(_) | Error(Nil) ->
+          Error("only the session's owner attaches a machine")
+      }
+    Error(error) -> Error(error.1)
+  })
+
+  use admin <- result.try(option.to_result(
+    state.machine,
+    "this session cannot attach a machine: its daemon has no executor "
+      <> "configured, or the session does not work on this machine",
+  ))
+  use attached <- result.map(admin.set(value))
+
+  #(state, json.Object([#("machine", attached), ..base_config_fields(state)]))
+}
+
 /// Validates and applies configuration changes submitted by an operator.
 fn apply_operator_config(
   state: State,
@@ -10126,7 +10176,22 @@ fn apply_operator_config(
   // Evaluate control flow transition for apply operator config.
   case list.key_find(fields, "add_directory") {
     Error(Nil) ->
-      apply_config(state, strand, fields, connection_origin(state, connection))
+      case list.key_find(fields, "machine") {
+        Error(Nil) ->
+          apply_config(
+            state,
+            strand,
+            fields,
+            connection_origin(state, connection),
+          )
+        Ok(value) -> {
+          use <- bool.guard(
+            strand != None || list.length(fields) != 1,
+            Error("machine must be the only setting and must be session-scoped"),
+          )
+          apply_machine(state, connection, value)
+        }
+      }
     Ok(value) -> {
       use <- bool.guard(
         strand != None || list.length(fields) != 1,
@@ -10776,7 +10841,17 @@ fn effective_config(state: State, strand: Option(String)) -> JsonValue {
       }
   }
 
-  let base = list.append(base_config_fields(state), directories)
+  // A session offered no second machine says nothing about one.
+  let machine = case state.machine {
+    None -> []
+    Some(admin) ->
+      case admin.read() {
+        Ok(value) -> [#("machine", value)]
+        Error(reason) -> [#("machine_error", json.String(reason))]
+      }
+  }
+
+  let base = list.flatten([base_config_fields(state), directories, machine])
 
   // Evaluate control flow transition for effective config.
   case strand {

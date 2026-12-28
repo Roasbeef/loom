@@ -1303,6 +1303,7 @@ fn settings(
     tools: catalog.default_tools(),
     advisor: None,
     go_caches: None,
+    machines: None,
     project: None,
     project_instructions: None,
     project_files: None,

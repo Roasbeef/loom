@@ -429,7 +429,10 @@ pub fn mutating_submission(
     | command.Abort
     | command.Steer(_)
     | command.Queue(_) -> True
-    command.Approve(_) | command.Deny(_) | command.AddDirectory(..) -> True
+    command.Approve(_)
+    | command.Deny(_)
+    | command.AddDirectory(..)
+    | command.Machine(..) -> True
 
     // Forgetting remembered permissions is as approving is: it changes what
     // the session may do without asking, so it needs the attachment an

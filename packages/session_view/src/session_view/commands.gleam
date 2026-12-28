@@ -687,6 +687,11 @@ fn dispatch(
         cleared,
         protocol.add_directory(cleared.next_id, path, access),
       )
+    command.Machine(attachment) ->
+      outbound.send_frame(
+        cleared,
+        protocol.machine(cleared.next_id, attachment),
+      )
     command.Approve(id) -> decide(cleared, id, operator.AllowOnce)
     command.Deny(id) -> decide(cleared, id, operator.Deny)
     command.Fork(name) ->
@@ -973,6 +978,7 @@ fn submit_with_images(
     | command.PermissionsRowInvalid(_)
     | command.PermissionsArgument(_)
     | command.AddDirectory(..)
+    | command.Machine(..)
     | command.Approve(_)
     | command.Deny(_)
     | command.Fork(_)

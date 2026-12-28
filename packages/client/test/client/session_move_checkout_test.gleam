@@ -652,6 +652,7 @@ fn open_on_receiver(rig: Rig) -> #(workspace.Hands, session.Session) {
     )
   let assert Ok(arrived) =
     workspace.attach(workspace.Registered(
+      role: workspace.Primary,
       placement: host_rig.placement_of(
         [
           host_rig.candidate_over(

@@ -1095,6 +1095,7 @@ pub fn settings(root: String) -> serve.Settings {
     memory: memory_config.default_options(),
     tools: catalog.default_tools(),
     advisor: None,
+    machines: None,
     project: None,
     project_instructions: None,
     project_files: None,

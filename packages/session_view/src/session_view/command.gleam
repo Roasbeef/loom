@@ -9,6 +9,13 @@
 //// A `Session` command is the session's, and the shared step dispatches it
 //// the same way in every host. The host routes on the outer variant, so the
 //// shared dispatch never sees a command it can only refuse.
+////
+//// ## Flow
+////
+//// `parse` reads a submitted line into a `Command`, handing the families with
+//// their own arguments to `profile`, `unschedule`, `permissions_word`, `goal`
+//// and `machine_of`. While the line is being typed, `suggestions` offers the
+//// completions, and `move_selection` and `selected` follow the operator's pick.
 
 import gleam/int
 import gleam/list
@@ -125,6 +132,10 @@ pub type Session {
 
   /// Add read access to a directory, or write access with an explicit flag.
   AddDirectory(path: String, access: String)
+
+  /// Attach a second machine to the session, or detach it with `None`. The
+  /// pair is the executor's name and the workspace it serves.
+  Machine(attachment: Option(#(String, String)))
 
   /// Switch the active strand to one catalogue model by name.
   Model(
@@ -499,6 +510,7 @@ fn all_suggestions() -> List(Suggestion) {
     Suggestion("/compact", "compact the active strand", False),
     Suggestion("/abort", "abort the live operation", False),
     Suggestion("/approvals", "show captured approval decisions", False),
+    Suggestion("/machine", "also work on another of your machines", True),
     Suggestion(
       "/add-dir",
       "add session directory access (--write for writes)",
@@ -576,6 +588,9 @@ pub fn parse(input: String) -> Command {
       required_argument("rename", rest, fn(value) { Surface(Rename(value)) })
     "/approvals" -> Session(Approvals(None))
     "/add-dir" -> Session(MissingArgument("add-dir"))
+    "/machine" -> Session(MissingArgument("machine"))
+    "/machine off" -> Session(Machine(None))
+    "/machine " <> rest -> machine_of(rest)
     "/add-write-dir" -> Session(MissingArgument("add-write-dir"))
     "/approve" -> Session(MissingArgument("approve"))
     "/deny" -> Session(MissingArgument("deny"))
@@ -912,6 +927,7 @@ pub fn help_text() -> String {
   <> "/schedules        list session schedules\n"
   <> "/add-dir [--write] <path>  add directory access for this session\n"
   <> "/add-write-dir <path>  add read/write directory access\n"
+  <> "/machine <name> <workspace>  also work on another machine; /machine off\n"
   <> "/unschedule <name> [target]  retire one schedule\n"
   <> "/strand <name>    switch the active strand\n"
   <> "/fork <name>      fork the active strand\n"
@@ -981,5 +997,13 @@ pub fn parse_with_skills(input: String, skills: List(Suggestion)) -> Command {
         False -> unknown
       }
     other -> other
+  }
+}
+
+// `/machine` takes a name and a workspace, and nothing else.
+fn machine_of(rest: String) -> Command {
+  case string.split(rest, " ") |> list.filter(fn(word) { word != "" }) {
+    [executor, workspace] -> Session(Machine(Some(#(executor, workspace))))
+    _ -> Session(MissingArgument("machine"))
   }
 }

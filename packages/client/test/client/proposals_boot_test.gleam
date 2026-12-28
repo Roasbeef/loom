@@ -81,6 +81,7 @@ fn settings(root: String, file: String) -> serve.Settings {
     profile_desk: None,
     evolution_role: serve.Source,
     pack: None,
+    machines: None,
     project: None,
     project_instructions: None,
     project_files: None,

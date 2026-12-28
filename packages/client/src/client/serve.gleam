@@ -64,6 +64,7 @@ import broker/policy
 import broker/token
 import client/advisor
 import client/agency
+import client/also_machine
 import client/approval_ceiling
 import client/approval_evidence
 import client/async_codemode
@@ -225,6 +226,7 @@ import gleam/otp/static_supervisor as sup
 import gleam/otp/supervision
 import gleam/result
 import gleam/string
+import harness/tool_table
 import host/bootstrap
 import host/skill
 import machine/operation
@@ -780,6 +782,9 @@ pub type Settings {
     /// (protocol-change/133). `None` for every other session, which leaves
     /// nothing behind.
     released: Option(fn() -> Nil),
+    /// The executors a session of this daemon may have attached beside its own
+    /// workspace (protocol-change/150), or `None` for a host that has none.
+    machines: Option(also_machine.Machines),
     /// The sandbox preset of the profile this session runs under (`[profiles.
     /// <name>.sandbox]`), or `None` for a session with no profile or a
     /// profile without one. `resolve` records it without applying it;
@@ -2016,6 +2021,7 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
       RegisteredWorkspace -> None
     },
     released: None,
+    machines: None,
   ))
 }
 
@@ -4762,6 +4768,7 @@ fn assemble_in(
     There(placement) ->
       there(
         remote_workspace.Registered(
+          role: remote_workspace.Primary,
           placement:,
           session: settings.session_id,
           workspace: settings.workspace,
@@ -4790,6 +4797,61 @@ fn assemble_in(
         logger,
       )
   })
+
+  // A second machine is offered to a session that works on this one. A
+  // project's router and workers are held to their mandate's jail, which a
+  // second machine's own policy would escape, so they are offered none.
+  use alongside <- result.try(case home, settings.machines, settings.project {
+    Here(_), Some(machines), None -> {
+      use holder <- result.try(
+        also_machine.start(fn(attachment) {
+          remote_workspace.attach(remote_workspace.Registered(
+            role: remote_workspace.Alongside(attachment.executor),
+            placement: also_machine.placement(machines, attachment),
+            session: settings.session_id,
+            workspace: attachment.workspace,
+            opened:,
+            // An approval raised there would name that machine's paths and
+            // hosts, and the session stores approvals for its own, so the
+            // refusal settles in band.
+            owner: owner_services.OwnerServices(
+              ..owner_api,
+              escalate: fn(_refused) { escalate.Settle },
+            ),
+            clock:,
+            reconcile_every_ms: owner_port.default_reconcile_every_ms,
+            executions: async_codemode.remote(
+              async_name,
+              runtime: agency.runtime_supplier(agency_config),
+              clock:,
+              session: settings.session_id,
+            ),
+            mcp: protocol.McpPlan(served: [], expected: [], host: None),
+            git_identity: owner_identity.lookup(owner_identity.default(), 5000),
+            confinement: confinement_of(settings.project, settings.tools),
+            logger:,
+          ))
+        }),
+      )
+      use Nil <- result.map(
+        retain(
+          owner,
+          custody.Machine,
+          fn() { also_machine.close(holder) },
+          fn() { also_machine.unlink(holder) },
+        ),
+      )
+      Some(#(holder, machines))
+    }
+    Here(_), Some(_), Some(_) | Here(_), None, _ | There(_), _, _ -> Ok(None)
+  })
+
+  // Only a session offered a second machine gets the argument.
+  let half = case alongside {
+    Some(#(_, machines)) ->
+      Half(..half, decls: also_machine.offer(half.decls, machines.names))
+    None -> half
+  }
 
   let plane = half.plane
   let broker_actor = plane.broker
@@ -5338,7 +5400,23 @@ fn assemble_in(
   // tool surface below is copied exactly as the record the registry hung off
   // was. The two holders retire together, since both serve tools that run
   // until the runtime has drained.
-  use holders <- result.try(start_holders(wiring_config, plane.run))
+
+  // Calls that name a machine leave the plane's run for the holder's.
+  let workspace_run = case alongside {
+    Some(#(holder, _)) ->
+      also_machine.route(
+        plane.run,
+        holder,
+        opened,
+        attach_within_ms: also_machine.attach_within_ms,
+        refuse: fn(run, reason) {
+          tool_table.finished(tool.failure(reason), run, clock)
+        },
+      )
+    None -> plane.run
+  }
+
+  use holders <- result.try(start_holders(wiring_config, workspace_run))
   let #(holder, run_holder) = holders
 
   // A call is routed by the tool's name to the half that runs it. Owner-side
@@ -5913,6 +5991,7 @@ fn assemble_in(
               resolve_directory,
               directory_admission(profile_approvals),
             ))
+            |> with_machine_door(alongside, opened)
             |> hub.with_bus(event_bus)
             |> with_summary_demand(summary_route, summary_name)
             |> hub.with_worktree_diff(observe_worktree)
@@ -10008,6 +10087,7 @@ pub fn trial_settings(
     // a trial builds in its fresh fixture and must not share them.
     go_caches: None,
     released: None,
+    machines: None,
   )
 }
 
@@ -10180,5 +10260,19 @@ fn evolution_owned_refusal(
     evolution_store.CleanupUnconfirmed(..) ->
       evolution_store.Unavailable(evolution_store.describe(reason))
     _ordinary -> reason
+  }
+}
+
+// The hub's door for attaching a second machine, for a session offered one.
+/// Gives the hub the attach door when the session was offered one.
+fn with_machine_door(
+  options: hub.Options,
+  alongside: Option(#(also_machine.Holder, also_machine.Machines)),
+  opened: session.Session,
+) -> hub.Options {
+  case alongside {
+    Some(#(_, machines)) ->
+      hub.with_machine(options, also_machine.admin(opened, machines.names))
+    None -> options
   }
 }
