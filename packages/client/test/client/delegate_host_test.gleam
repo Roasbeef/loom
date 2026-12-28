@@ -154,6 +154,17 @@ fn is_resident(
   }
 }
 
+// Whether the session holds no slot any more, so that the next ask opens it.
+fn is_saved(
+  registry: manager.Manager(agency.DelegateEndpoint),
+  id: String,
+) -> Bool {
+  case manager.get(registry, id) {
+    Ok(manager.View(status: manager.Saved, ..)) -> True
+    _ -> False
+  }
+}
+
 fn context(
   registry: manager.Manager(agency.DelegateEndpoint),
   directory: String,
@@ -1313,7 +1324,10 @@ pub fn the_sweep_closes_an_idle_resident_session_and_deletes_nothing_test() {
       sessions,
     )
     == Ok(manager.Swept(deleted: 0, closed: 1))
-  assert eventually(fn() { !is_resident(registry, row.session_id) })
+
+  // The close is over once the slot has drained and the session reads as saved.
+  // While it is still stopping, an ask may be told to come back.
+  assert eventually(fn() { is_saved(registry, row.session_id) })
 
   // The row and the registration stay, and the next message reopens it.
   assert catalogue.delegate_of(store, row.session_id) == Ok(Some(row))
