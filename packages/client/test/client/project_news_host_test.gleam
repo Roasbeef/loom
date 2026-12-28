@@ -236,7 +236,7 @@ pub fn the_router_asks_the_owner_test() {
   let assert Error(tools.NotFound(_)) =
     say(tools.Update, Some(model.TicketId("t-z")))
     as "there is no such ticket"
-  assert say(tools.Question(["Yes", "No"]), None) == Ok(Nil)
+  assert say(tools.Question(["Yes", "No"], None), None) == Ok(Nil)
   assert needing() == 1
   assert string.contains(last(), "\"open\":true")
 

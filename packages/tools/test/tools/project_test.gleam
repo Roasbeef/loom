@@ -332,7 +332,11 @@ pub fn the_say_tool_decodes_an_update_and_a_question_test() {
     == #(
       False,
       Ok(
-        Said(project.Saying(project.Question(["Yes", "No"]), "Ship it?", about)),
+        Said(project.Saying(
+          project.Question(["Yes", "No"], None),
+          "Ship it?",
+          about,
+        )),
       ),
     )
 

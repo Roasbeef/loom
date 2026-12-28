@@ -24,7 +24,7 @@ import gleam/dynamic/decode
 import gleam/int
 import gleam/json.{type Json}
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None}
 import gleam/string
 import project/codec
 import project/event.{type Effect, type Event}
@@ -110,6 +110,8 @@ pub type Record {
     intent: event.Intent,
     /// The answers it suggests.
     options: List(String),
+    /// Which of them the router would pick.
+    recommended: Option(Int),
   )
 
   /// A worker handed an input back.
@@ -456,7 +458,7 @@ fn record_json(record: Record) -> Json {
         #("purpose", json.string(purpose)),
         #("body", json.string(body)),
       ])
-    OwnerTold(id:, body:, ticket:, intent:, options:) ->
+    OwnerTold(id:, body:, ticket:, intent:, options:, recommended:) ->
       json.object([
         #("host", json.string("told")),
         #("id", json.string(id)),
@@ -464,6 +466,7 @@ fn record_json(record: Record) -> Json {
         #("ticket", json.nullable(ticket, json.string)),
         #("asks", json.bool(intent == event.Asks)),
         #("options", json.array(options, json.string)),
+        #("recommended", json.nullable(recommended, json.int)),
       ])
     HandedBack(ticket:, trigger:, reason:) ->
       json.object([
@@ -643,7 +646,20 @@ fn host_decoder() -> decode.Decoder(Record) {
       use ticket <- decode.field("ticket", decode.optional(decode.string))
       use intent <- decode.field("asks", decode.map(decode.bool, intent_of))
       use options <- decode.field("options", decode.list(decode.string))
-      decode.success(OwnerTold(id:, body:, ticket:, intent:, options:))
+      // A line written before there was a recommendation has none.
+      use recommended <- decode.optional_field(
+        "recommended",
+        None,
+        decode.optional(decode.int),
+      )
+      decode.success(OwnerTold(
+        id:,
+        body:,
+        ticket:,
+        intent:,
+        options:,
+        recommended:,
+      ))
     }
     "handback" -> {
       use ticket <- decode.field("ticket", decode.string)

@@ -2206,7 +2206,14 @@ fn keep_line(host: Host, written: Record, seq: Int, at_ms: Int) -> Host {
           host.said,
         ),
       )
-    project_records.OwnerTold(id:, body:, ticket:, intent:, options:) ->
+    project_records.OwnerTold(
+      id:,
+      body:,
+      ticket:,
+      intent:,
+      options:,
+      recommended:,
+    ) ->
       Host(..kept, said: [
         project_conversation.Wrote(
           seq:,
@@ -2216,6 +2223,7 @@ fn keep_line(host: Host, written: Record, seq: Int, at_ms: Int) -> Host {
           ticket:,
           intent:,
           options:,
+          recommended:,
         ),
         ..host.said
       ])
@@ -3157,9 +3165,13 @@ fn say_now(
   saying: tools.Saying,
 ) -> #(Host, Result(Nil, tools.Refusal)) {
   // Only a question waits for the owner, and only it suggests answers.
-  let #(intent, options) = case saying.intent {
-    tools.Update -> #(event.Tells, [])
-    tools.Question(options:) -> #(event.Asks, options)
+  let #(intent, options, recommended) = case saying.intent {
+    tools.Update -> #(event.Tells, [], None)
+    tools.Question(options:, recommended:) -> #(
+      event.Asks,
+      options,
+      recommended,
+    )
   }
 
   let id = "say-" <> int.to_string(host.last_seq + 1)
@@ -3171,6 +3183,7 @@ fn say_now(
       ticket: option.map(saying.ticket, fn(ticket) { ticket.value }),
       intent:,
       options:,
+      recommended:,
     )
   let counts =
     event.RouterSaid(event.Note(id: model.TriggerId(id), at_ms: now), intent)

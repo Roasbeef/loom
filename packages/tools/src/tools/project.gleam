@@ -243,6 +243,8 @@ pub type SayIntent {
   Question(
     /// Answers the owner can pick from, at most `max_say_options`.
     options: List(String),
+    /// Which of them the router would pick, as a position in `options`.
+    recommended: Option(Int),
   )
 }
 
@@ -1279,6 +1281,13 @@ fn say_tool(say: fn(Ctx, Saying) -> Result(Nil, Refusal)) -> Tool {
         #("text", tool.string_property("the message")),
         #("ticket", tool.string_property("optional: the ticket it is about")),
         #(
+          "recommended",
+          tool.string_property(
+            "for `question` only, and optional: the option you would pick, "
+            <> "written exactly as it is in `options`",
+          ),
+        ),
+        #(
           "options",
           tool.string_array_property(
             "for `question` only, and optional: answers to pick from, each at "
@@ -1309,7 +1318,7 @@ fn run_say(
   // A model that has asked might wait, and nothing comes in this turn.
   case saying.intent {
     Update -> tool.success("the owner can read it.")
-    Question(_) ->
+    Question(..) ->
       tool.success(
         "asked. The answer comes as a post of the owner's, so do not wait for it.",
       )
@@ -1324,7 +1333,12 @@ fn decode_saying(args: JsonValue) -> Result(Saying, String) {
   use text <- result.try(capped_at(text, "the text", max_say_chars))
   use ticket <- result.try(tool.optional_string(args, "ticket"))
   use options <- result.try(tool.optional_string_list(args, "options"))
-  use intent <- result.map(decode_intent(word, option.unwrap(options, [])))
+  use recommended <- result.try(tool.optional_string(args, "recommended"))
+  use intent <- result.map(decode_intent(
+    word,
+    option.unwrap(options, []),
+    recommended,
+  ))
   Saying(intent:, text:, ticket: option.map(ticket, model.TicketId))
 }
 
@@ -1332,12 +1346,14 @@ fn decode_saying(args: JsonValue) -> Result(Saying, String) {
 fn decode_intent(
   word: String,
   options: List(String),
+  recommended: Option(String),
 ) -> Result(SayIntent, String) {
   let offered = list.map(options, string.trim)
 
   // The purposes are a closed set.
   case word, offered {
-    "update", [] -> Ok(Update)
+    "update", [] if recommended == None -> Ok(Update)
+    "update", [] -> Error("only a `question` takes `recommended`")
     "update", [_, ..] -> Error("only a `question` takes `options`")
     "question", _ -> {
       use <- bool.lazy_guard(
@@ -1351,10 +1367,29 @@ fn decode_intent(
           )
         },
       )
-      list.try_map(offered, capped_at(_, "an option", max_option_chars))
-      |> result.map(Question)
+      use answers <- result.try(
+        list.try_map(offered, capped_at(_, "an option", max_option_chars)),
+      )
+      use picked <- result.map(position_of(answers, recommended))
+      Question(options: answers, recommended: picked)
     }
     other, _ -> Error("unknown purpose `" <> other <> "`")
+  }
+}
+
+/// Where the recommended answer sits among the options. It must be one of them,
+/// so a card never marks an answer the owner can't pick.
+fn position_of(
+  options: List(String),
+  recommended: Option(String),
+) -> Result(Option(Int), String) {
+  case recommended {
+    None -> Ok(None)
+    Some(word) ->
+      list.index_map(options, fn(each, at) { #(each, at) })
+      |> list.key_find(string.trim(word))
+      |> result.map(Some)
+      |> result.replace_error("`recommended` must be one of the `options`")
   }
 }
 
