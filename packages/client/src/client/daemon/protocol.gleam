@@ -30,6 +30,7 @@
 
 import client/insight_recipient
 import client/peer_mail
+import client/project_reactions
 import client/project_records
 import client/workspaces
 import core/agency_limits.{
@@ -281,6 +282,15 @@ pub type Command {
   /// Adds the owner's text to a project as an explicit trigger, keyed by a
   /// request id so a repeat changes nothing. Owner-only.
   PostToProject(project: String, request: String, text: String)
+
+  /// Adds or takes back the owner's emoji on a message of a project
+  /// (protocol-change/152). Owner-only.
+  ReactInProject(
+    project: String,
+    target: String,
+    emoji: String,
+    change: project_reactions.Change,
+  )
 
   /// A person's stop of one ticket, which withdraws its mandate. Owner-only.
   StopTicket(project: String, ticket: String)
@@ -1018,6 +1028,21 @@ fn decode_fields(
       use request <- result.try(text_field(fields, "request_id", 64))
       use text <- result.map(text_field(fields, "text", 32_768))
       PostToProject(project, request, text)
+    }
+    "projects.react" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use target <- result.try(text_field(fields, "target", 192))
+      use emoji <- result.try(text_field(fields, "emoji", 64))
+      use change <- result.try(text_field(fields, "action", 8))
+
+      // The two words are the whole grammar.
+      case change {
+        "add" ->
+          Ok(ReactInProject(project, target, emoji, project_reactions.Add))
+        "remove" ->
+          Ok(ReactInProject(project, target, emoji, project_reactions.Remove))
+        _other -> Error("action is `add` or `remove`")
+      }
     }
     "projects.stop" -> {
       use project <- result.try(text_field(fields, "project", 64))

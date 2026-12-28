@@ -20,6 +20,7 @@
 //// either kind back at boot. `drafts` turns an event's effects into outbox rows,
 //// one `draft` each, and `job` reads a row back when it is due.
 
+import client/project_reactions
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json.{type Json}
@@ -170,6 +171,19 @@ pub type Record {
     trigger: String,
     /// The reason, as `project/jev.why_word` spells it.
     why: String,
+  )
+
+  /// Somebody left an emoji on a message, or took it back
+  /// (protocol-change/152).
+  Reacted(
+    /// The message.
+    target: project_reactions.Target,
+    /// Who: `owner`, `router`, or a ticket's id for its worker.
+    actor: String,
+    /// The emoji.
+    emoji: String,
+    /// Whether the mark was added or taken back.
+    change: project_reactions.Change,
   )
 
   /// The marker a compaction writes about itself, so that the event it
@@ -494,6 +508,20 @@ fn record_json(record: Record) -> Json {
         #("trigger", json.string(trigger)),
         #("why", json.string(why)),
       ])
+    Reacted(target:, actor:, emoji:, change:) ->
+      json.object([
+        #("host", json.string("reacted")),
+        #("target", json.string(project_reactions.target_word(target))),
+        #("actor", json.string(actor)),
+        #("emoji", json.string(emoji)),
+        #(
+          "added",
+          json.bool(case change {
+            project_reactions.Add -> True
+            project_reactions.Remove -> False
+          }),
+        ),
+      ])
     Retention(dropped:) ->
       json.object([
         #("host", json.string("retention")),
@@ -677,6 +705,13 @@ fn host_decoder() -> decode.Decoder(Record) {
       use why <- decode.field("why", decode.string)
       decode.success(JevFallback(trigger:, why:))
     }
+    "reacted" -> {
+      use target <- decode.field("target", target_decoder())
+      use actor <- decode.field("actor", decode.string)
+      use emoji <- decode.field("emoji", decode.string)
+      use change <- decode.field("added", decode.map(decode.bool, change_of))
+      decode.success(Reacted(target:, actor:, emoji:, change:))
+    }
     "retention" -> {
       use dropped <- decode.field("dropped", decode.int)
       decode.success(Retention(dropped:))
@@ -750,6 +785,25 @@ fn host_decoder() -> decode.Decoder(Record) {
       decode.success(ProposalSettled(id:, ruling:, by:, at_ms:))
     }
     _ -> decode.failure(HandedBack("", "", ""), "a known host record")
+  }
+}
+
+/// The change a stored `added` stands for.
+fn change_of(added: Bool) -> project_reactions.Change {
+  case added {
+    True -> project_reactions.Add
+    False -> project_reactions.Remove
+  }
+}
+
+/// A target word, refused when it names no message.
+fn target_decoder() -> decode.Decoder(project_reactions.Target) {
+  use word <- decode.then(decode.string)
+
+  // A word that is not a target is a corrupt line, not a mark on nothing.
+  case project_reactions.parse_target(word) {
+    Ok(target) -> decode.success(target)
+    Error(Nil) -> decode.failure(project_reactions.Line(1), "a reaction target")
   }
 }
 

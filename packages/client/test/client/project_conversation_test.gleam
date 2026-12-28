@@ -74,6 +74,7 @@ fn pages(
       said,
       dict.get(lines, _),
       fn(_) { text },
+      fn(_) { [] },
       before,
     )
   case page.next {

@@ -224,6 +224,7 @@ fn survives(entry: #(String, Record), newest: Newest) -> Bool {
     | project_records.SettingProposed(..)
     | project_records.ProposalSettled(..)
     | project_records.JevFallback(..)
+    | project_records.Reacted(..)
     | project_records.Retention(..) -> True
   }
 }
@@ -255,6 +256,10 @@ fn stays(record: Record, kept: State) -> Bool {
     | project_records.NoteDropped(..)
     | project_records.SettingProposed(..)
     | project_records.ProposalSettled(..) -> False
+
+    // The marks are written anew by the host from its table, so a mark taken
+    // back does not come along (`project_reactions.records`).
+    project_records.Reacted(..) -> False
     project_records.JevFallback(trigger:, ..) -> text_stays(trigger, kept)
     project_records.Retention(..) -> False
   }
@@ -303,6 +308,7 @@ fn is_reply(record: Record) -> Bool {
     | project_records.SettingProposed(..)
     | project_records.ProposalSettled(..)
     | project_records.JevFallback(..)
+    | project_records.Reacted(..)
     | project_records.Retention(..) -> False
   }
 }
@@ -328,6 +334,7 @@ fn is_note(record: Record) -> Bool {
     | project_records.SettingProposed(..)
     | project_records.ProposalSettled(..)
     | project_records.JevFallback(..)
+    | project_records.Reacted(..)
     | project_records.Retention(..) -> False
   }
 }
