@@ -84,6 +84,7 @@ fn an_ask(
     why: None,
     questions: [attention.Question("q1", prompt, attention.Confirm, [])],
     state:,
+    machine: None,
   )
 }
 

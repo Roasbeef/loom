@@ -17,6 +17,10 @@
 //// The notice tool takes the same path through `run_notice`, `notice_request`
 //// and `notice_outcome`, and never ends the run.
 ////
+//// `machine_tool` → `run_machine` → `machine_request` → `ask_outcome` is the
+//// third door, and it is an ask whose yes the daemon acts on
+//// (protocol-change/152).
+////
 //// ## Two tools, two different promises
 ////
 //// An `ask` records a question and stops the model, because the answer is a
@@ -86,6 +90,16 @@ pub type AskRequest {
     why: Option(String),
     /// The questions, keyed by position.
     questions: List(Question),
+  )
+}
+
+/// What `request_machine` asked for.
+pub type MachineAsk {
+  MachineAsk(
+    /// The machine and workspace to attach.
+    wanted: attention.MachineRequest,
+    /// Why the model needs it, for the owner.
+    why: String,
   )
 }
 
@@ -331,6 +345,122 @@ fn options_property() -> JsonValue {
       ),
     ),
   ])
+}
+
+/// The `request_machine` tool's name.
+pub const machine_name = "request_machine"
+
+/// The tool that asks the owner to attach a second machine
+/// (protocol-change/152). `names` are the executors the daemon is paired with,
+/// and `request` records the question; the answer comes back as a message, as
+/// an `ask`'s does, and a yes has already attached the machine by then.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // attention.machine_tool(["mac"], request)
+/// ```
+pub fn machine_tool(
+  names: List(String),
+  request: fn(Caller, MachineAsk) -> Result(String, Refusal),
+) -> Tool {
+  tool.Tool(
+    name: machine_name,
+    description: "Ask the owner to let this session also work on another of "
+      <> "their machines. Use it when the work needs that machine: files or "
+      <> "state that exist only there, or commands that must run on it. Ends "
+      <> "your turn. If the owner allows it, the answer arrives as a message "
+      <> "and you then pass `on` to bash, grep, fs_read, fs_write or fs_edit. "
+      <> "Do not ask again while `on` already works.",
+    prompt_snippet: Some(
+      "`request_machine` asks the owner to let you work on another of their "
+      <> "machines, when the task needs its files or its commands.",
+    ),
+    schema: tool.object_schema(
+      [
+        #("machine", tool.enum_property(names, "the machine you need")),
+        #(
+          "workspace",
+          tool.string_property(
+            "the name of the workspace registered on that machine, usually the "
+            <> "repository's folder name; ask the owner first if you cannot tell",
+          ),
+        ),
+        #(
+          "why",
+          tool.string_property(
+            "what you need it for, for the owner, at most "
+            <> int.to_string(attention.max_why_chars)
+            <> " characters",
+          ),
+        ),
+      ],
+      ["machine", "workspace", "why"],
+    ),
+    replay: tool.Never,
+    execution_mode: tool.Exclusive,
+    requirements: empty_requirements,
+    run: fn(ctx, args) { run_machine(names, request, ctx, args) },
+  )
+}
+
+/// Decodes one `request_machine` call, refusing a machine that is not paired.
+fn run_machine(
+  names: List(String),
+  request: fn(Caller, MachineAsk) -> Result(String, Refusal),
+  ctx: tool.Ctx,
+  args: JsonValue,
+) -> ToolOutcome {
+  use wanted <- tool.with_arg(machine_request(names, args))
+  use id <- tool.or_outcome(
+    request(agent.caller(ctx), wanted),
+    refusal_outcome,
+  )
+  ask_outcome(id)
+}
+
+/// The request a call's arguments spell, or the word that was wrong.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // attention.machine_request(["mac"], args)
+/// ```
+@internal
+pub fn machine_request(
+  names: List(String),
+  args: JsonValue,
+) -> Result(MachineAsk, String) {
+  use machine <- result.try(request_text(args, "machine"))
+  use workspace <- result.try(request_text(args, "workspace"))
+  use why <- result.try(request_text(args, "why"))
+  use <- bool.guard(
+    !list.contains(names, machine),
+    Error("machine must be one of the paired machines"),
+  )
+  use <- bool.guard(
+    string.length(why) > attention.max_why_chars,
+    Error("why is too long"),
+  )
+  Ok(MachineAsk(wanted: attention.MachineRequest(machine, workspace), why:))
+}
+
+/// A non-empty string argument.
+fn request_text(args: JsonValue, key: String) -> Result(String, String) {
+  case args {
+    json.Object(fields) ->
+      case list.key_find(fields, key) {
+        Ok(json.String(text)) if text != "" -> Ok(text)
+        Ok(_) | Error(Nil) -> Error(key <> " must be a non-empty string")
+      }
+
+    json.Null
+    | json.Bool(_)
+    | json.Int(_)
+    | json.Float(_)
+    | json.String(_)
+    | json.Array(_) -> Error("the arguments must be an object")
+  }
 }
 
 /// Runs one `ask` call: decode, record, and end the run on success.
