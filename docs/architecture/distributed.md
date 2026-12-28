@@ -1119,6 +1119,16 @@ executor cannot build the plane) fails every call with the builder's reason
 until the cause is fixed. The setup guide's troubleshooting section walks
 through the release.
 
+## A second machine beside a session
+
+A session that works on the daemon's own machine may have one executor attached
+beside it (protocol-change/150). `client/also_machine` holds the decision: the
+attachment cell, the `on` argument added to the five file and command tools, and
+the wrapper around the session's run that sends a call naming a machine to
+`remote/workspace.attach` with the role `Alongside`. That role keeps its own
+scope record, sends no stored authority and opens on the first call, so an
+executor that is asleep never stops a session from starting.
+
 ## Worktree workspaces
 
 A `[workspaces.<name>]` with `mode = "worktree"` gives each session its own

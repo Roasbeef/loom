@@ -1,3 +1,16 @@
+# A second machine beside a session (protocol-change/150)
+
+`client/also_machine` lets a session that works here also run `bash`, `grep`,
+`fs_read`, `fs_write` and `fs_edit` on a configured executor, named by the `on`
+argument. `serve.assemble_in` starts its holder for a `Here` home with
+`Settings.machines` set and no project seat, adds `on` to those schemas
+(`offer`), wraps `plane.run` (`route`), hands the hub `admin` for
+`set_config.machine` (owner only) and publishes the holder's close as the
+custody part `Machine`. The holder attaches on the first call with
+`remote_workspace.Alongside`: its own scope record, no stored authority,
+escalations settled. `daemon/main.attachable` fills `Settings.machines` from the
+executor roster. Tests: `also_machine_test`.
+
 # Host-defined code-mode seam (protocol-change/111)
 
 `client/host_seam` is a seam a host that embeds Loom defines for its sessions:
