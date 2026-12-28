@@ -35,6 +35,16 @@ not show the waiting replies, only the shell commands do. And no run has measure
 how the router uses `note`, `propose_setting`, `say` or a helper: `loom-router-29` was
 compared on routing and replies alone (`docs/review/router-private-2026-12-27.md`).
 
+## A project reached from a room (2026-12-28)
+
+`projects.relay` and `[[project.source]] kind = "relay"` let a program outside the
+daemon bring in what several people and agents write, each under their own name
+(protocol-change/156). The owner's lists give a name its class, and the program holds
+a member's credential that does nothing else in a project. Three things are left.
+Replies do not travel back: they are drafts on the board. The table is the daemon's and
+needs a restart, where the GitHub source's allow list is also a project's setting. And a
+member with no session can only be made by inviting it to one and revoking that.
+
 ## Projects in the terminal (2026-12-25)
 
 The terminal now has the rest of a project (protocol-change/138 and 139). On the
