@@ -828,7 +828,7 @@ fn load_page(host, command, collection, session, workspace) {
     id -> id
   }
 
-  Ok(job.PageLoaded(page, selected, collection))
+  Ok(job.PageLoaded(page, selected, collection, project_jobs.read_rows(host)))
 }
 
 // The row a picker opened with no attached session highlights: the

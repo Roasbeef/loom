@@ -51,6 +51,7 @@ fn selector(selected: Int) -> session_selector.State {
     session_selector.Browsing,
     session_selector.AllSessions,
     dict.new(),
+    dict.new(),
   )
 }
 
@@ -181,6 +182,7 @@ pub fn session_selector_scroll_keeps_the_selected_record_visible_test() {
       session_selector.Active,
       session_selector.Browsing,
       session_selector.AllSessions,
+      dict.new(),
       dict.new(),
     )
   let screen = geometry.rect_new(0, 0, 80, 16)
@@ -374,4 +376,73 @@ fn typed(
       session_selector.update(keys.Char(character), state)
     next
   })
+}
+
+fn in_project(
+  id: String,
+  name: String,
+  project: option.Option(String),
+) -> protocol.Session {
+  protocol.Session(
+    id,
+    "/work/" <> name,
+    name,
+    1,
+    protocol.Saved,
+    option.None,
+    option.None,
+    None,
+    project,
+  )
+}
+
+// Three rows: one in no project, one in a quiet project, one in a project with
+// tickets waiting.
+fn with_two_projects() -> session_selector.State {
+  let rows = [
+    in_project("s-loose", "scratch", None),
+    in_project("s-quiet", "docs", Some("p-quiet")),
+    in_project("s-busy", "fixes", Some("p-busy")),
+  ]
+
+  session_selector.new(protocol.Page(1, rows, None), "s-loose")
+  |> session_selector.with_projects([
+    session_selector.ProjectRow("p-quiet", "quiet one", "/work/q", 0),
+    session_selector.ProjectRow("p-busy", "busy one", "/work/b", 2),
+  ])
+}
+
+pub fn projects_head_the_list_with_waiting_ones_first_test() {
+  let state = with_two_projects()
+  let ids =
+    session_selector.visible(state) |> list.map(fn(row) { row.session_id })
+
+  assert ids == ["s-busy", "s-quiet", "s-loose"]
+  assert session_selector.selected_row(state)
+    |> option.map(fn(row) { row.session_id })
+    == Some("s-loose")
+}
+
+pub fn p_opens_the_project_of_the_highlighted_row_only_test() {
+  let state = with_two_projects()
+
+  // The current session is in no project, so p does nothing there.
+  assert session_selector.update(keys.Char("p"), state)
+    == session_selector.Continue(state)
+  assert session_selector.update(
+      keys.Char("p"),
+      session_selector.State(..state, selected: 0),
+    )
+    == session_selector.OpenProject("/work/b")
+}
+
+pub fn a_search_matches_the_project_name_test() {
+  let assert session_selector.Continue(searching) =
+    session_selector.update(keys.Char("/"), with_two_projects())
+    as "/ starts a search"
+  let found = typed(searching, "busy one")
+
+  assert session_selector.visible(found)
+    |> list.map(fn(row) { row.session_id })
+    == ["s-busy"]
 }

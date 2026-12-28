@@ -224,6 +224,7 @@ pub type ControlOutcome {
     page: control_protocol.Page,
     selected: String,
     collection: session_selector.Collection,
+    projects: List(session_selector.ProjectRow),
   )
 
   /// The daemon removed this registration and its database.

@@ -1,3 +1,4 @@
+import core/json
 import etui/backend
 import etui/buffer
 import etui/geometry
@@ -9,6 +10,8 @@ import gleam/string
 import tui
 import tui/frame
 import tui/model as tui_model
+import tui/project_jobs
+import tui/session_selector
 import tui/view_set
 import tui/waiting
 
@@ -164,4 +167,26 @@ pub fn ctrl_n_without_a_daemon_opens_nothing_test() {
   let after = tui.update(backend.KeyPress("ctrl+n"), model)
 
   assert after.view.overlay == tui_model.NoOverlay
+}
+
+pub fn project_rows_keep_only_whole_rows_test() {
+  let listed =
+    json.Object([
+      #(
+        "projects",
+        json.Array([
+          json.Object([
+            #("id", json.String("p1")),
+            #("name", json.String("loom")),
+            #("workspace", json.String("/w")),
+            #("needs_person", json.Int(3)),
+          ]),
+          json.Object([#("id", json.String("p2"))]),
+        ]),
+      ),
+    ])
+
+  assert project_jobs.project_rows(listed)
+    == [session_selector.ProjectRow("p1", "loom", "/w", 3)]
+  assert project_jobs.project_rows(json.Null) == []
 }

@@ -14,8 +14,10 @@
 //// A row's `Presence` joins the two, and the filter tabs, the glyph beside
 //// each row and the details pane all read that one join.
 ////
-//// Rows are drawn grouped by workspace in the order the page gives them, so
-//// the prioritized page (this workspace first) still leads. The highlight is
+//// Rows in a project are drawn under it, projects with tickets waiting first,
+//// and `p` opens the highlighted row's project. The rest are grouped by
+//// workspace in the order the page gives them, so the prioritized page (this
+//// workspace first) still leads among them. The highlight is
 //// an index into that drawn order, `visible`, never into the raw page, so
 //// what Enter opens is always the row the marker is on.
 ////
@@ -215,6 +217,23 @@ pub type State {
     filter: Filter,
     /// The latest activity reply for each resident identity on this page.
     activity: Dict(String, protocol.Activity),
+    /// The daemon's projects by id, which give a row in one its heading. Empty
+    /// for a daemon with no project table.
+    projects: Dict(String, ProjectRow),
+  )
+}
+
+/// What a project's heading says, from the daemon's `projects.list`.
+pub type ProjectRow {
+  ProjectRow(
+    /// The project's id, which a session's `project` names.
+    id: String,
+    /// The project's name.
+    name: String,
+    /// The directory it works in, which is what opens its page.
+    workspace: String,
+    /// How many of its tickets need a person.
+    needs: Int,
   )
 }
 
@@ -252,6 +271,9 @@ pub type Action {
   /// Return to the old conversation without opening any row.
   Close
 
+  /// Open the board of the project on a workspace.
+  OpenProject(workspace: String)
+
   /// Request the other collection without opening any session.
   ShowCollection(Collection)
 
@@ -282,10 +304,38 @@ pub type Action {
 /// // session_selector.new(page, default_id)
 /// ```
 pub fn new(page: protocol.Page, current: String) -> State {
-  let state = State(page, 0, current, Active, Browsing, AllSessions, dict.new())
+  let state =
+    State(
+      page,
+      0,
+      current,
+      Active,
+      Browsing,
+      AllSessions,
+      dict.new(),
+      dict.new(),
+    )
   State(
     ..state,
     selected: index_of(visible(state), current) |> option.unwrap(0),
+  )
+}
+
+/// Names the daemon's projects, which regroups the rows and keeps the
+/// highlight on the current session.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // session_selector.with_projects(state, rows)
+/// ```
+pub fn with_projects(state: State, rows: List(ProjectRow)) -> State {
+  let projects = rows |> list.map(fn(row) { #(row.id, row) }) |> dict.from_list
+  let state = State(..state, projects:)
+
+  State(
+    ..state,
+    selected: index_of(visible(state), state.current) |> option.unwrap(0),
   )
 }
 
@@ -397,6 +447,9 @@ pub type Place {
 
   /// A name registered on this executor, kept as the daemon sent it.
   Registered(executor: String, workspace: String)
+
+  /// A project, which holds its sessions wherever they run.
+  Project(row: ProjectRow)
 }
 
 /// The place a row's session lives.
@@ -413,10 +466,34 @@ pub fn place(row: protocol.Session) -> Place {
   }
 }
 
-/// The rows the filter admits, grouped by place.
+/// Puts a project's sessions under its heading; every other row is grouped by
+/// its place.
+fn heading_of(state: State, row: protocol.Session) -> Place {
+  // A project the daemon did not list is one this picker cannot name.
+  case row.project {
+    None -> place(row)
+    Some(id) ->
+      dict.get(state.projects, id)
+      |> result.map(Project)
+      |> result.lazy_unwrap(fn() { place(row) })
+  }
+}
+
+/// How early a group is drawn: projects with tickets waiting, then the other
+/// projects, then everything that is in no project.
+fn group_rank(place: Place) -> Int {
+  case place {
+    Project(row) if row.needs > 0 -> 0
+    Project(_) -> 1
+    Directory(_) | Registered(..) -> 2
+  }
+}
+
+/// The rows the filter admits, grouped by project or by place.
 ///
-/// Groups appear in the order their first row appears on the page, and rows
-/// keep page order within a group, so the prioritized page's own ordering
+/// Projects come first, those with tickets waiting ahead of the rest. Beyond
+/// that, groups appear in the order their first row appears on the page, and
+/// rows keep page order within a group, so the prioritized page's own ordering
 /// survives grouping.
 ///
 /// ## Examples
@@ -431,7 +508,7 @@ pub fn groups(state: State) -> List(#(Place, List(protocol.Session))) {
     admits(state.filter, presence(state, row)) && matches(state, row)
   })
   |> list.fold([], fn(groups, row) {
-    let here = place(row)
+    let here = heading_of(state, row)
 
     // Append row to matching place group.
     case list.key_find(groups, here) {
@@ -441,6 +518,7 @@ pub fn groups(state: State) -> List(#(Place, List(protocol.Session))) {
   })
   |> list.reverse
   |> list.map(fn(group) { #(group.0, list.reverse(group.1)) })
+  |> list.sort(fn(a, b) { int.compare(group_rank(a.0), group_rank(b.0)) })
 }
 
 /// The rows in the order they are drawn, which is the order `selected`
@@ -636,6 +714,15 @@ pub fn update(key: keys.Key, state: State) -> Action {
     ConfirmingDelete(session_id) -> confirming(key, state, Delete(session_id))
     ConfirmingArchive(session_id) -> confirming(key, state, Archive(session_id))
     CreatingLimits(draft) -> creating_limits(key, state, draft)
+  }
+}
+
+/// Opens the project of the highlighted row. A row in no project leaves the
+/// picker as it is.
+fn open_project(state: State) -> Action {
+  case selected_row(state) |> option.map(heading_of(state, _)) {
+    Some(Project(project)) -> OpenProject(project.workspace)
+    Some(Directory(_)) | Some(Registered(..)) | None -> Continue(state)
   }
 }
 
@@ -908,6 +995,7 @@ fn browsing(key: keys.Key, state: State) -> Action {
         None -> Continue(state)
       }
     keys.Char("/") | keys.Ctrl("k") -> Continue(search(state))
+    keys.Char("p") -> open_project(state)
     keys.Char("l") -> link_selected(state)
     keys.Up ->
       Continue(State(..state, selected: int.max(0, state.selected - 1)))
@@ -1015,6 +1103,7 @@ fn matches(state: State, row: protocol.Session) -> Bool {
       let needle = string.lowercase(query)
       string.contains(string.lowercase(row.name), needle)
       || string.contains(string.lowercase(row.workspace), needle)
+      || string.contains(string.lowercase(project_name(state, row)), needle)
     }
     Browsing
     | LinkUnavailable
@@ -1022,6 +1111,14 @@ fn matches(state: State, row: protocol.Session) -> Bool {
     | ConfirmingArchive(_)
     | ConfirmingDelete(_)
     | CreatingLimits(_) -> True
+  }
+}
+
+/// The name of the row's project, or nothing for a row in none.
+fn project_name(state: State, row: protocol.Session) -> String {
+  case heading_of(state, row) {
+    Project(project) -> project.name
+    Directory(_) | Registered(..) -> ""
   }
 }
 
@@ -1429,6 +1526,10 @@ fn fit_label(label: Label, width: Int) -> String {
 fn group_header(place: Place, count: Int, width: Int) -> span.Line {
   // Format workspace location string.
   let #(name, location) = case place {
+    Project(project) -> #(
+      text_hygiene.single_line(project.name),
+      "project · " <> home_relative(project.workspace) <> waiting_words(project),
+    )
     Directory(path) -> #(workspace_name(path), home_relative(path))
     Registered(executor:, workspace:) -> #(
       text_hygiene.single_line(workspace),
@@ -1455,6 +1556,14 @@ fn group_header(place: Place, count: Int, width: Int) -> span.Line {
     ),
     span.span_styled(tally, theme.overlay_quiet()),
   ])
+}
+
+/// What a project's heading adds when tickets wait in it.
+fn waiting_words(project: ProjectRow) -> String {
+  case project.needs > 0 {
+    True -> " · ◆ " <> int.to_string(project.needs) <> " need you · p opens"
+    False -> " · p opens"
+  }
 }
 
 /// Extracts basename of workspace directory path.

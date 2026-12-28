@@ -64,7 +64,7 @@ pub fn completed_rename_page_refresh_preserves_selected_identity_test() {
       key,
       weft.PulledOutcome(weft.Completed(
         0,
-        job.PageLoaded(page, row.session_id, session_selector.Active),
+        job.PageLoaded(page, row.session_id, session_selector.Active, []),
       )),
     ))
     |> runtime.hold(job.ControlArrived(key, weft.AllDelivered))

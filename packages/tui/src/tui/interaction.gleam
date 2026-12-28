@@ -852,6 +852,11 @@ fn update_daemon_selector(
         shared: shared_set.notice(model.shared, "session selection cancelled"),
         view: view_set.overlay(model.view, NoOverlay),
       )
+    session_selector.OpenProject(workspace) ->
+      project_control.open_at(
+        Model(..model, view: view_set.overlay(model.view, NoOverlay)),
+        workspace,
+      )
     session_selector.Choose(row) ->
       session_control.open_chosen(model, row.session_id)
     session_selector.Link(row) ->

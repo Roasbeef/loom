@@ -28,6 +28,8 @@ import tui/ask_board
 import tui/daemon
 import tui/daemon/protocol as control_protocol
 import tui/daemon/selection as daemon_selection
+import tui/project_jobs
+import tui/session_selector.{type ProjectRow}
 import tui/waiting.{type Item, type Report}
 
 /// The most pages of the catalogue read for sessions.
@@ -254,51 +256,22 @@ fn ticket_items(host: daemon_selection.Host) -> Part {
   }
 }
 
-/// One row of the project list that has a ticket waiting.
-type Project {
-  Project(id: String, name: String, workspace: String)
-}
-
 /// The projects whose row says a ticket needs a person.
 fn projects_needing(
   reply: control_protocol.Reply,
-) -> Result(List(Project), String) {
+) -> Result(List(ProjectRow), String) {
   case reply {
-    control_protocol.ProjectsReply(json.Object(fields)) ->
-      case list.key_find(fields, "projects") {
-        Ok(json.Array(rows)) -> Ok(list.filter_map(rows, needing_row))
-        Ok(_) | Error(Nil) -> Error("no projects in the list")
-      }
+    control_protocol.ProjectsReply(document) ->
+      Ok(
+        project_jobs.project_rows(document)
+        |> list.filter(fn(row) { row.needs > 0 }),
+      )
     _ -> Error("unexpected reply")
   }
 }
 
-/// A project row, when its count of waiting tickets is above zero.
-fn needing_row(row: json.JsonValue) -> Result(Project, Nil) {
-  case row {
-    json.Object(fields) ->
-      case
-        list.key_find(fields, "needs_person"),
-        list.key_find(fields, "id"),
-        list.key_find(fields, "workspace")
-      {
-        Ok(json.Int(count)), Ok(json.String(id)), Ok(json.String(workspace))
-          if count > 0
-        ->
-          Ok(
-            Project(id:, workspace:, name: case list.key_find(fields, "name") {
-              Ok(json.String(name)) -> name
-              Ok(_) | Error(Nil) -> id
-            }),
-          )
-        _, _, _ -> Error(Nil)
-      }
-    _ -> Error(Nil)
-  }
-}
-
 /// The waiting tickets of one project.
-fn board_items(host: daemon_selection.Host, project: Project) -> Part {
+fn board_items(host: daemon_selection.Host, project: ProjectRow) -> Part {
   let board =
     ask(
       host,

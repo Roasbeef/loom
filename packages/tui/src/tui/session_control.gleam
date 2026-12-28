@@ -475,7 +475,7 @@ fn staged(
 fn finish_control(model: Model, result) {
   // Match control result variant.
   case result {
-    Some(Ok(PageLoaded(page, selected, collection))) -> {
+    Some(Ok(PageLoaded(page, selected, collection, projects))) -> {
       let selector =
         session_selector.new(
           session_selector.prioritize(page, model.view.workspace.path),
@@ -485,7 +485,11 @@ fn finish_control(model: Model, result) {
       // A new page of the same collection is the same view to the operator,
       // so it keeps their filter and the last activity answers. A switch of
       // collection starts over: the archive has no resident rows.
-      let selector = session_selector.State(..selector, collection:)
+      let selector =
+        session_selector.with_projects(
+          session_selector.State(..selector, collection:),
+          projects,
+        )
 
       // Ctrl+K asked for the list before it existed, so the query opens now.
       let selector = case model.view.picker_entry {
