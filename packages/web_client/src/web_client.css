@@ -824,6 +824,20 @@
   .ticket-details .inbox-meta{margin-top:6px;}
   .ticket-end{margin:18px 0 0;padding-top:10px;border-top:1px solid var(--color-divider);}
   .inbox-btn.ticket-quiet{border-color:transparent;background:transparent;color:var(--color-fg-quiet);}
+  /* The settings, by section, with filled fields. */
+  .settings-head{margin:20px 4px 10px;font:600 13px/1.45 var(--font-sans);}
+  .settings-head:first-child,.home-note + .settings-head{margin-top:4px;}
+  .settings-form,.settings-item{display:flex;flex-direction:column;}
+  .settings-form{gap:14px;margin:0 4px;}
+  .settings-item{gap:4px;}
+  .settings-label{margin:0;font:550 13px/1.45 var(--font-sans);}
+  .settings-source{margin:0;color:var(--color-fg-quiet);font:12px/1.4 var(--font-sans);}
+  .settings-field,.settings-general input{box-sizing:border-box;width:100%;min-height:40px;padding:8px 10px;border:1px solid transparent;border-radius:10px;background:var(--color-bg-raised);color:var(--color-fg);font:13px/1.5 var(--font-mono);}
+  textarea.settings-field{resize:vertical;overflow-wrap:anywhere;}
+  .settings-field:focus-visible,.settings-general input:focus-visible{outline:2px solid var(--color-current);outline-offset:1px;}
+  .settings-general{margin:0 4px;}
+  .settings-general input{font-family:var(--font-sans);}
+  .settings-row{display:block;width:100%;min-height:44px;margin:20px 0 0;padding:10px 12px;border:1px solid var(--color-divider);border-radius:10px;background:var(--color-bg-raised);color:var(--color-fg);font:14px/1.4 var(--font-sans);text-align:left;cursor:pointer;}
   .thread-dot-review{background:transparent;box-shadow:inset 0 0 0 1.5px var(--color-fg-quiet);}
   .threads-review .threads-head{color:var(--color-fg-quiet);}
   /* A document a thread saved, as a card in the conversation. */
@@ -834,11 +848,15 @@
   /* The viewer (view/project_viewer): a shared file over the whole page, with
      the conversation column moved beside it. */
   .viewer{position:fixed;top:0;bottom:0;left:0;right:0;z-index:60;display:flex;flex-direction:column;background:var(--color-bg);color:var(--color-fg);}
-  .viewer-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 14px;border-bottom:1px solid var(--color-divider);}
+  .viewer-bar{position:relative;display:flex;align-items:center;gap:8px;min-height:48px;box-sizing:border-box;padding:6px 10px;border-bottom:1px solid var(--color-divider);}
   .viewer-kind{padding:1px 8px;border-radius:999px;background:var(--color-bg-sunk);color:var(--color-fg-quiet);font-size:11px;font-weight:600;}
-  .viewer-name{margin:0;min-width:0;max-width:100%;font-size:14px;font-weight:600;overflow-wrap:anywhere;}
-  .viewer-age{color:var(--color-fg-quiet);font-size:12px;}
-  .viewer-tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto;}
+  .viewer-name{flex:1 1 0;margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:600;}
+  .viewer-age{margin:0;padding:4px 8px 8px;color:var(--color-fg-quiet);font-size:12px;overflow-wrap:anywhere;}
+  .viewer-menu{flex:0 0 auto;}
+  .viewer-menu summary{list-style:none;}
+  .viewer-menu summary::-webkit-details-marker{display:none;}
+  .viewer-tools{position:absolute;right:10px;top:44px;z-index:4;display:flex;flex-direction:column;gap:6px;width:min(260px,calc(100% - 20px));box-sizing:border-box;padding:8px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-bg-raised);box-shadow:var(--shadow-float);}
+  .viewer-tools .viewer-button{min-height:40px;text-decoration:none;}
   .viewer-button{display:inline-flex;align-items:center;justify-content:center;min-width:34px;min-height:32px;padding:2px 10px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg);font:13px/1.4 var(--font-sans);text-decoration:none;cursor:pointer;}
   .viewer-button:disabled{opacity:.4;cursor:default;}
   .viewer-narrow{display:none;}
@@ -853,12 +871,15 @@
   .viewer-actual{max-width:none;flex:0 0 auto;}
   .viewer-double{max-width:none;flex:0 0 auto;zoom:2;}
   .viewer-zoom{align-self:center;display:flex;gap:6px;margin:0 0 12px;}
-  .viewer-page{box-sizing:border-box;width:100%;max-width:780px;margin:0 auto;padding:20px 20px 40px;}
-  .viewer-block{position:relative;padding:2px 0;}
+  .viewer-page{box-sizing:border-box;width:100%;max-width:780px;margin:0 auto;padding:20px 44px 40px 20px;}
+  .viewer-block{position:relative;padding:2px 0;border-radius:6px;outline:none;}
+  .viewer-block:focus-visible{outline:2px solid var(--color-current);}
   .viewer-block > .markdown > :first-child{margin-top:8px;}
   .viewer-text{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.55 var(--font-mono);}
-  button.viewer-comment{display:block;margin-left:auto;padding:2px 8px;border:0;border-radius:6px;background:transparent;color:var(--color-fg-quiet);font:12px/1.4 var(--font-sans);cursor:pointer;opacity:.7;}
-  button.viewer-comment:hover,button.viewer-comment:focus-visible{opacity:1;background:var(--color-bg-sunk);}
+  /* The comment button stands in the margin and takes no room. It shows on
+     the block a pointer is over, and on the one a tap or the keyboard chose. */
+  button.viewer-comment{position:absolute;top:2px;right:-36px;display:flex;align-items:center;justify-content:center;width:32px;height:32px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg);font:15px/1 var(--font-sans);cursor:pointer;opacity:0;pointer-events:none;}
+  .viewer-block:hover > button.viewer-comment,.viewer-block:focus-within > button.viewer-comment{opacity:1;pointer-events:auto;}
   .viewer-remark{margin:4px 0 12px;padding:12px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-bg-raised);box-shadow:0 4px 16px rgba(0,0,0,.12);}
   .viewer-quote{margin:0 0 8px;color:var(--color-fg-quiet);font-size:12px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:pre-wrap;}
   .viewer-box{box-sizing:border-box;width:100%;padding:8px 10px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg);color:var(--color-fg);font:14px/1.5 var(--font-sans);resize:vertical;}
@@ -879,8 +900,6 @@
   @media (max-width:899px){
     .viewer-wide{display:none;}
     .viewer-narrow{display:inline-flex;}
-    .viewer-name{flex:1 1 0;}
-    .viewer-tools{width:100%;justify-content:flex-end;}
     .viewer-box{font-size:16px;}
     .project-viewing.viewer-dock-fits .viewer,.project-viewing.viewer-dock-shown .viewer{right:0;}
     .project-viewing.viewer-dock-fits .pchat{position:static;z-index:auto;width:auto;border-left:0;}
@@ -947,7 +966,7 @@
     .pchat-column{padding:0 12px;}
     .pchat-post{max-width:92%;}
     .pchat-box{font-size:16px;}
-    .ctx-textarea,.ctx-rename input{font-size:16px;}
+    .ctx-textarea,.ctx-rename input,.settings-field{font-size:16px;}
   }
   .project-block{padding:10px 14px;border-bottom:1px solid var(--color-divider);}
   .project-line{margin:0 0 8px 0;color:var(--color-fg-quiet);font:13px/1.5 var(--font-sans);}
