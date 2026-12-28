@@ -1,17 +1,16 @@
-//// The side column's Context tab and the pane that shows one shared file.
+//// The side column's Context tab.
 ////
 //// Context is what every thread of the project is given: the owner's
 //// instructions and the shared files (protocol-change/151), with the pinned
 //// files first. It also holds the project's own name and the way to archive it.
 ////
-//// A file is a thread's words as often as the owner's, so it is drawn as text,
-//// or as the closed Markdown tree for a `.md` file, and it says who saved it.
-//// A file's name goes into text nodes only; the buttons carry messages the
-//// server built.
+//// A file says who saved it, and its name goes into text nodes only; the
+//// buttons carry messages the server built. Opening one shows it in the viewer
+//// (`view/project_viewer`).
 ////
 //// ## Flow
 ////
-//// `view` → `instructions` / `files` / `project` , and `file`
+//// `view` → `instructions` / `files` / `project`
 
 import gleam/int
 import gleam/list
@@ -23,12 +22,10 @@ import lustre/element/html
 import lustre/element/keyed
 import lustre/event
 import session_view/project_board as board
-import web_view/markdown_view
 import web_view/project_place.{type File, type Files, type Record}
-import web_view/projects
 import web_view/view/form_fields
 
-/// What the tab and the file pane are given.
+/// What the tab is given.
 pub type Offer(message) {
   Offer(
     /// The record, or none before it was read.
@@ -43,8 +40,6 @@ pub type Offer(message) {
     note: Element(message),
     /// Whether the page is asking to confirm an archive.
     archiving: Confirming,
-    /// The file whose removal is being confirmed, if any.
-    removing: Option(String),
   )
 }
 
@@ -66,10 +61,6 @@ pub type Acts(message) {
     archive: message,
     archive_confirmed: message,
     kept: message,
-    pin: fn(String, projects.Pinning) -> message,
-    remove: fn(String) -> message,
-    remove_confirmed: fn(String) -> message,
-    back: message,
   )
 }
 
@@ -308,99 +299,6 @@ fn project(offer: Offer(message)) -> Element(message) {
         ])
     },
   ])
-}
-
-/// One shared file, open beside the conversation.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // project_context.file(offer, project_place.Reading("plan.md"))
-/// ```
-pub fn file(
-  offer: Offer(message),
-  opened: project_place.Opened,
-) -> List(Element(message)) {
-  let name = opened.name
-  let found =
-    option.then(offer.files, fn(held) {
-      list.find(held.files, fn(each) { each.name == name })
-      |> option.from_result
-    })
-
-  [
-    html.button(
-      [
-        attribute.type_("button"),
-        attribute.class("side-back"),
-        event.on_click(offer.acts.back),
-      ],
-      [html.text("‹ Context")],
-    ),
-    html.h3([attribute.class("doc-title")], [html.text(name)]),
-    case found {
-      Some(each) ->
-        html.p([attribute.class("doc-meta")], [
-          html.text(meta(each, offer.now)),
-        ])
-      None -> element.none()
-    },
-    offer.note,
-    case found {
-      Some(each) -> file_controls(offer, each)
-      None -> element.none()
-    },
-    contents(opened),
-  ]
-}
-
-/// Pin and remove, with the second press removal asks for.
-fn file_controls(offer: Offer(message), file: File) -> Element(message) {
-  let button = fn(words, message) {
-    html.button(
-      [
-        attribute.type_("button"),
-        attribute.class("inbox-btn"),
-        event.on_click(message),
-      ],
-      [html.text(words)],
-    )
-  }
-
-  // The button offers the opposite of how the file stands.
-  let pin = case file.pin {
-    projects.Pinned ->
-      button("Unpin", offer.acts.pin(file.name, projects.Unpinned))
-    projects.Unpinned ->
-      button("Pin", offer.acts.pin(file.name, projects.Pinned))
-  }
-
-  html.div([attribute.class("inbox-acts")], case offer.removing {
-    Some(named) if named == file.name -> [
-      button("Remove it", offer.acts.remove_confirmed(file.name)),
-      button("Keep it", offer.acts.kept),
-    ]
-    Some(_) | None -> [pin, button("Remove", offer.acts.remove(file.name))]
-  })
-}
-
-/// The contents, or why there are none.
-fn contents(opened: project_place.Opened) -> Element(message) {
-  case opened {
-    project_place.Reading(_) -> quiet("Reading the file.")
-    project_place.Read(name:, content: projects.FileText(text:)) ->
-      html.div([attribute.class("doc-body")], [
-        case string.ends_with(string.lowercase(name), ".md") {
-          True ->
-            html.div([attribute.class("markdown")], markdown_view.quoted(text))
-          False -> html.pre([attribute.class("doc-text")], [html.text(text)])
-        },
-      ])
-    project_place.Read(content: projects.FileUnshown(words:), ..) ->
-      quiet(words)
-    project_place.Read(content: projects.FileGone, ..) ->
-      quiet("This file is no longer in the project.")
-  }
 }
 
 /// A titled block of the tab.

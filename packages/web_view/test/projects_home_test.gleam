@@ -2865,7 +2865,7 @@ pub fn the_context_and_a_file_are_drawn_as_text_test() {
   assert !string.contains(html, "<script>x")
 
   let html =
-    drawn(run(context, home.ProjectPaneChosen(project_page.File("plan.txt"))))
+    drawn(run(context, home.ProjectActed(project_page.FileOpened("plan.txt"))))
 
   assert process.receive(reads, 0) == Ok("plan.txt")
   assert string.contains(html, "&lt;img src=x")
@@ -2875,7 +2875,26 @@ pub fn the_context_and_a_file_are_drawn_as_text_test() {
 pub fn a_file_the_daemon_did_not_list_is_never_read_test() {
   let #(model, reads) = placed()
   let _ =
-    run(model, home.ProjectPaneChosen(project_page.File("../../etc/passwd")))
+    run(model, home.ProjectActed(project_page.FileOpened("../../etc/passwd")))
 
   assert process.receive(reads, 0) == Error(Nil)
+}
+
+pub fn a_comment_goes_to_the_project_quoting_the_passage_test() {
+  let #(model, _) = placed()
+  let viewing =
+    run(model, home.ProjectActed(project_page.FileOpened("plan.txt")))
+  let writing = run(viewing, home.ProjectActed(project_page.PassagePicked(0)))
+  let html = drawn(writing)
+
+  assert string.contains(html, "Goes to &lt;b&gt;Loom")
+  assert string.contains(html, "name=\"comment\"")
+
+  // The fixture refuses every post, so the comment says it did not go and
+  // offers to send again.
+  let html =
+    drawn(run(writing, home.ProjectActed(project_page.Commented("why?"))))
+
+  assert string.contains(html, "The daemon did not take that request.")
+  assert string.contains(html, "Send Again")
 }

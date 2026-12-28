@@ -52,6 +52,26 @@ pub type Offer(message) {
     ticket: fn(String) -> message,
     /// The message that asks for the page above what is shown.
     older: message,
+    /// The documents the project's threads made, drawn as cards.
+    documents: List(Document),
+    /// The message a document card sends, given the file's name.
+    open: fn(String) -> message,
+    /// The message that hides the column while the viewer is open.
+    dock: message,
+  )
+}
+
+/// A file a thread made, as its card in the conversation says it.
+pub type Document {
+  Document(
+    /// The file's name.
+    name: String,
+    /// The version number, which tells one card from another.
+    version: Int,
+    /// Who saved it, in words.
+    author: String,
+    /// When, in Unix milliseconds.
+    saved_ms: Int,
   )
 }
 
@@ -78,6 +98,19 @@ pub fn view(offer: Offer(message)) -> Element(message) {
       attribute.aria_label("Conversation with the router"),
     ],
     [
+      // Shown only while the column is docked beside the viewer.
+      html.div([attribute.class("pchat-docked-head")], [
+        html.h3([], [html.text("Project chat")]),
+        html.button(
+          [
+            attribute.type_("button"),
+            attribute.class("viewer-button"),
+            attribute.aria_label("Hide chat"),
+            event.on_click(offer.dock),
+          ],
+          [html.text("✕")],
+        ),
+      ]),
       html.div([attribute.class("pchat-scroll")], [log(offer)]),
       html.div([attribute.class("pchat-foot")], [
         html.div([attribute.class("pchat-column")], [
@@ -117,13 +150,75 @@ fn log(offer: Offer(message)) -> Element(message) {
             },
             keyed.div(
               [attribute.class("pchat-entries")],
-              list.map(entries, fn(each) {
-                #(int.to_string(each.seq), entry(offer, each))
-              }),
+              rows(offer, entries, held.earlier),
             ),
           ])
       }
   }
+}
+
+/// The entries with each document's card before the first entry that came after
+/// it was saved. A document older than the earliest entry shown, when there are
+/// entries above, belongs up there.
+fn rows(
+  offer: Offer(message),
+  entries: List(talk.Entry),
+  earlier: Option(Int),
+) -> List(#(String, Element(message))) {
+  // A card older than what is shown waits for the earlier page.
+  let start = case earlier, entries {
+    Some(_), [first, ..] -> option.unwrap(first.at_ms, 0)
+    Some(_), [] | None, _ -> 0
+  }
+
+  let cards =
+    offer.documents
+    |> list.filter(fn(each) { each.saved_ms >= start })
+    |> list.sort(fn(one, two) { int.compare(one.saved_ms, two.saved_ms) })
+
+  let #(done, left) =
+    list.fold(entries, #([], cards), fn(state, each) {
+      let #(done, cards) = state
+      let #(before, after) =
+        list.split_while(cards, fn(card) {
+          card.saved_ms < option.unwrap(each.at_ms, 0)
+        })
+      let done =
+        list.fold(before, done, fn(done, card) {
+          [document(offer, card), ..done]
+        })
+
+      #([#(int.to_string(each.seq), entry(offer, each)), ..done], after)
+    })
+
+  list.append(list.reverse(done), list.map(left, document(offer, _)))
+}
+
+/// The card a new document has in the conversation.
+fn document(
+  offer: Offer(message),
+  card: Document,
+) -> #(String, Element(message)) {
+  #(
+    "doc-" <> int.to_string(card.version),
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("pchat-doc"),
+        event.on_click(offer.open(card.name)),
+      ],
+      [
+        html.span([attribute.class("pchat-doc-title")], [html.text(card.name)]),
+        html.span([attribute.class("pchat-doc-meta")], [
+          html.text(
+            board.age_words(Some(card.saved_ms), offer.now)
+            <> " · "
+            <> card.author,
+          ),
+        ]),
+      ],
+    ),
+  )
 }
 
 /// The sentence a column with no entries shows.

@@ -326,6 +326,7 @@ import web_view/placements
 import web_view/project_create
 import web_view/project_page
 import web_view/project_place
+import web_view/project_remarks
 import web_view/projects as feed
 import web_view/relayed
 import web_view/relayed_session
@@ -1934,6 +1935,13 @@ pub type Msg {
 
   /// The daemon answered a read of one shared file.
   ProjectFileRead(project: String, name: String, content: feed.FileRead)
+
+  /// The daemon answered a comment on a document.
+  ProjectCommentSettled(
+    project: String,
+    id: String,
+    state: project_remarks.State,
+  )
 
   /// The daemon answered a change to the record or the files.
   ProjectPlaceWritten(
@@ -3942,21 +3950,6 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           effect.none(),
         )
 
-        // A file is read only when the list the page holds names it.
-        Projected(page), project_page.File(name:) ->
-          case lists_file(page, name) {
-            Named ->
-              file_reading(
-                Model(
-                  ..model,
-                  pane: Projected(project_page.choose(page, chosen)),
-                  ticket: None,
-                ),
-                page.project,
-                name,
-              )
-            Unnamed -> #(model, effect.none())
-          }
         ProjectCreating(_), _
         | GettingStarted, _
         | InsightsPage(_), _
@@ -4322,6 +4315,30 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
 
     ProjectPlaceWritten(project:, act:, write:) ->
       project_place_written(model, project, act, write)
+
+    // A comment to the project moves its conversation, so the boards are read.
+    ProjectCommentSettled(project:, id:, state:) ->
+      case model.pane {
+        Projected(page) if page.project == project ->
+          reading_boards(
+            Model(
+              ..model,
+              pane: Projected(
+                project_page.Page(
+                  ..page,
+                  comments: project_remarks.settled(page.comments, id, state),
+                ),
+              ),
+            ),
+          )
+        Projected(_)
+        | ProjectCreating(_)
+        | GettingStarted
+        | InsightsPage(_)
+        | NewSession
+        | SessionList
+        | Relayed(_) -> #(model, effect.none())
+      }
 
     ProjectPageClosed ->
       reading_boards(Model(..model, pane: resting_pane(model), ticket: None))
@@ -6529,7 +6546,6 @@ fn project_holding(
   }
 }
 
-/// Acts on a control of the conversation, the instructions, the name or the
 /// Reads the page of the conversation before the earliest one held, if the
 /// daemon said there is one.
 fn older_asked(model: Model, page: project_page.Page) -> #(Model, Effect(Msg)) {
@@ -6540,9 +6556,10 @@ fn older_asked(model: Model, page: project_page.Page) -> #(Model, Effect(Msg)) {
   }
 }
 
-/// shared files. A confirmation is only a change of the page; a change to the
-/// daemon goes out only from a connected page, and a removal or an archive only
-/// for what the page is confirming.
+/// Acts on a control of the conversation, the instructions, the name, the
+/// shared files or the viewer. A confirmation is only a change of the page; a
+/// change to the daemon goes out only from a connected page, and a removal or an
+/// archive only for what the page is confirming.
 fn project_acting(
   model: Model,
   act: project_page.Act,
@@ -6550,14 +6567,14 @@ fn project_acting(
   // A control of a page that is not open, or not connected, does nothing.
   case model.pane, model.start.projects, model.status {
     Projected(page), Some(Projects(place:, ..)), Connected -> {
+      let showing = fn(next) {
+        #(Model(..model, pane: Projected(next)), effect.none())
+      }
       let asking = fn(wanted) {
-        #(
-          Model(
-            ..model,
-            pane: Projected(project_page.Page(..page, asking: wanted)),
-          ),
-          effect.none(),
-        )
+        showing(project_page.Page(..page, asking: wanted))
+      }
+      let commenting = fn(comments) {
+        showing(project_page.Page(..page, comments:))
       }
       let writing = fn(send: fn(fn(feed.PlaceWrite) -> Nil) -> Nil) {
         #(model, {
@@ -6596,6 +6613,48 @@ fn project_acting(
             )
           }
         project_page.Kept -> asking(project_page.Idle)
+
+        // A file is read only when the list the page holds names it.
+        project_page.FileOpened(name:) ->
+          case lists_file(page, name) {
+            Named ->
+              file_reading(
+                Model(
+                  ..model,
+                  pane: Projected(project_page.view_file(page, name)),
+                ),
+                page.project,
+                name,
+              )
+            Unnamed -> #(model, effect.none())
+          }
+        project_page.FileClosed -> showing(project_page.view_closed(page))
+        project_page.Docked(dock:) -> showing(project_page.Page(..page, dock:))
+        project_page.Zoomed(zoom:) -> showing(project_page.Page(..page, zoom:))
+        project_page.PassagePicked(block:) ->
+          commenting(passage_picked(page, block))
+        project_page.CommentClosed ->
+          commenting(project_remarks.close(page.comments))
+        project_page.Commented(text:) -> commented(model, page, text)
+        project_page.CommentResent(id:) ->
+          case project_remarks.unsent(page.comments, id) {
+            Ok(remark) ->
+              comment_sending(
+                model,
+                project_page.Page(
+                  ..page,
+                  comments: project_remarks.settled(
+                    page.comments,
+                    id,
+                    project_remarks.Sending,
+                  ),
+                ),
+                remark,
+              )
+            Error(Nil) -> #(model, effect.none())
+          }
+        project_page.CommentDismissed(id:) ->
+          commenting(project_remarks.dismissed(page.comments, id))
         project_page.PinChosen(name:, pinning:) ->
           case lists_file(page, name) {
             Named -> writing(place.pin(page.project, name, pinning, _))
@@ -6619,6 +6678,180 @@ fn project_acting(
     | NewSession, _, _
     | SessionList, _, _
     | Relayed(_), _, _
+    -> #(model, effect.none())
+  }
+}
+
+/// The document the viewer holds, when it is a text file the list still names.
+fn open_document(
+  page: project_page.Page,
+) -> Result(#(project_remarks.Subject, String), Nil) {
+  // Only a file that was read as text can be commented on.
+  use #(name, content) <- result.try(case page.held.file {
+    Some(project_place.Read(name:, content: feed.FileText(text:))) ->
+      Ok(#(name, text))
+    Some(project_place.Read(..)) | Some(project_place.Reading(_)) | None ->
+      Error(Nil)
+  })
+
+  use held <- result.try(option.to_result(page.held.files, Nil))
+  use file <- result.map(list.find(held.files, fn(each) { each.name == name }))
+
+  #(project_remarks.Subject(name, file.version, file.ticket), content)
+}
+
+/// Opens the comment box on a block of the open document. A block the document
+/// does not have opens nothing.
+fn passage_picked(
+  page: project_page.Page,
+  block: Int,
+) -> project_remarks.Comments {
+  let picked = {
+    use #(subject, content) <- result.try(open_document(page))
+    use passage <- result.map(
+      project_remarks.passages(content) |> list.drop(block) |> list.first,
+    )
+
+    project_remarks.pick(page.comments, subject, block, passage)
+  }
+
+  result.unwrap(picked, page.comments)
+}
+
+/// Whether a session is running and this page may write to it. A page with no
+/// way to send to a thread treats every worker as away, so its comments go to
+/// the project.
+fn residency(model: Model, session: String) -> project_remarks.Residency {
+  let entry =
+    list.append(listing.entries(model.groups), model.machinery)
+    |> list.find(fn(each) { each.id == session })
+
+  // Running and writable, or treated as away.
+  case entry, model.start.thread_send {
+    Ok(sessions.Entry(residency: Live, ..)), Some(_) -> project_remarks.Running
+    Ok(_), _ | Error(Nil), _ -> project_remarks.Away
+  }
+}
+
+/// Sends what was typed about the picked passage, to whoever the rule names now.
+/// An empty box sends nothing, and one too long for a request says so and keeps
+/// its words.
+fn commented(
+  model: Model,
+  page: project_page.Page,
+  text: String,
+) -> #(Model, Effect(Msg)) {
+  let typed = string.trim(text)
+  let found = list.find(model.boards, fn(each) { each.id == page.project })
+
+  // Without an open box, words or a board there is nothing to send.
+  case page.comments.open, typed, found {
+    Some(draft), typed, Ok(loaded) if typed != "" -> {
+      // Without an open box, words or a board there is nothing to send.
+      let name = case page.held.record {
+        Some(record) if record.name != "" -> record.name
+        Some(_) | None -> project_page_view.folder_name(loaded.workspace)
+      }
+
+      let to =
+        project_remarks.recipient(draft.subject, name, loaded.board, residency(
+          model,
+          _,
+        ))
+      let message =
+        project_remarks.message(typed, draft.subject, draft.quote, to)
+      let over = string.byte_size(message) - project_page.request_limit
+
+      // The quote counts against the request the daemon takes.
+      case over > 0 {
+        True -> #(
+          Model(
+            ..model,
+            pane: Projected(
+              project_page.Page(
+                ..page,
+                place_note: Some(project_page.Refusal(
+                  "That is "
+                  <> int.to_string(over)
+                  <> " bytes over what a comment may hold.",
+                )),
+              ),
+            ),
+          ),
+          effect.none(),
+        )
+        False -> {
+          let id =
+            int.to_string(page.opened)
+            <> "-comment-"
+            <> int.to_string(page.comments.count)
+          let remark =
+            project_remarks.Remark(
+              id:,
+              subject: draft.subject,
+              text: typed,
+              message:,
+              to:,
+              state: project_remarks.Sending,
+            )
+
+          comment_sending(
+            model,
+            project_page.Page(
+              ..page,
+              comments: project_remarks.sent(page.comments, remark),
+              place_note: None,
+            ),
+            remark,
+          )
+        }
+      }
+    }
+    Some(_), _, _ | None, _, _ -> #(model, effect.none())
+  }
+}
+
+/// Asks the daemon to carry one comment: a message to the thread that wrote the
+/// document, or a request posted to the project under the comment's id.
+fn comment_sending(
+  model: Model,
+  page: project_page.Page,
+  remark: project_remarks.Remark,
+) -> #(Model, Effect(Msg)) {
+  let model = Model(..model, pane: Projected(page))
+  let settled = fn(dispatch, state) {
+    dispatch(ProjectCommentSettled(page.project, remark.id, state))
+  }
+
+  // The recipient was fixed when the comment was made, so a resend goes to the
+  // same reader.
+  case remark.to, model.start.projects, model.start.thread_send {
+    project_remarks.ToProject(_), Some(Projects(post:, ..)), _ -> #(model, {
+      use dispatch <- effect.from
+      post(page.project, remark.id, remark.message, fn(posted) {
+        settled(dispatch, case posted {
+          feed.Posted(_) | feed.Reposted(_) -> project_remarks.Sent
+          feed.NotPosted(code:) ->
+            project_remarks.Unsent(project_page.post_refusal(code))
+        })
+      })
+    })
+    project_remarks.ToThread(session:, title:, ..), _, Some(send) -> #(model, {
+      use dispatch <- effect.from
+      send(session, remark.message, operator.Prompt, fn(answer) {
+        settled(dispatch, case answer {
+          thread_send.Delivered(_) -> project_remarks.Sent
+          thread_send.Refused(_) ->
+            project_remarks.Unsent(thread_send.answer_words(
+              answer,
+              operator.Prompt,
+              title,
+            ))
+        })
+      })
+    })
+    project_remarks.ToProject(_), None, _
+    | project_remarks.ToThread(..), _, None
     -> #(model, effect.none())
   }
 }
@@ -6659,7 +6892,7 @@ fn project_place_written(
             Model(..model, pane: resting_pane(model), ticket: None),
           )
         project_page.RemoveConfirmed(..) -> {
-          let back = project_page.choose(page, project_page.Context)
+          let back = project_page.view_closed(page)
           files_reading(Model(..model, pane: Projected(back)), project)
         }
         project_page.PinChosen(..) -> files_reading(model, project)
@@ -6668,7 +6901,16 @@ fn project_place_written(
         project_page.OlderAsked
         | project_page.ArchiveAsked
         | project_page.Kept
-        | project_page.RemoveAsked(..) -> #(model, effect.none())
+        | project_page.RemoveAsked(..)
+        | project_page.FileOpened(..)
+        | project_page.FileClosed
+        | project_page.Docked(..)
+        | project_page.Zoomed(..)
+        | project_page.PassagePicked(..)
+        | project_page.CommentClosed
+        | project_page.Commented(..)
+        | project_page.CommentResent(..)
+        | project_page.CommentDismissed(..) -> #(model, effect.none())
       }
     }
     Projected(_), _
@@ -7277,6 +7519,7 @@ fn project_page_view_of(model: Model, page: project_page.Page) -> Element(Msg) {
         verdict_ask: ProjectVerdictAsked,
         verdict_keep: ProjectVerdictKept,
         act: ProjectActed,
+        residency: residency(model, _),
         back: ProjectPageClosed,
         list_shown: ProjectListShown,
       ))
@@ -8826,7 +9069,6 @@ fn project_ticket_pane(
     project_page.Ticket(_), _
     | project_page.Threads, _
     | project_page.Context, _
-    | project_page.File(_), _
     | project_page.Activity, _
     | project_page.Settings, _
     -> None

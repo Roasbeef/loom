@@ -55,11 +55,14 @@ import session_view/project_notebook
 import session_view/project_settings_view as settings
 import session_view/text_hygiene
 import web_view/project_page.{type Form, type Page, type Publishing, type Source}
+import web_view/project_place
+import web_view/project_remarks
 import web_view/projects.{type Loaded}
 import web_view/view/inbox_parts as parts
 import web_view/view/project_chat
 import web_view/view/project_context
 import web_view/view/project_threads
+import web_view/view/project_viewer
 
 /// What the page is given to draw.
 pub type Offer(message) {
@@ -96,8 +99,12 @@ pub type Offer(message) {
     verdict_ask: fn(String) -> message,
     /// The message that declines the confirmation.
     verdict_keep: message,
-    /// The message the conversation's and the Context tab's controls send.
+    /// The message the conversation's, the Context tab's and the viewer's
+    /// controls send.
     act: fn(project_page.Act) -> message,
+    /// Whether a worker's session is running, which decides where a comment on
+    /// its document goes.
+    residency: fn(String) -> project_remarks.Residency,
     /// The message that closes the page.
     back: message,
     /// The message that shows the conversation again on a narrow screen.
@@ -192,10 +199,82 @@ pub fn view(offer: Offer(message)) -> Element(message) {
         project_page.ListShown -> "project-showing-chat"
         project_page.PaneShown -> "project-showing-side"
       }),
+      attribute.class(case offer.page.viewing, offer.page.dock {
+        None, _ -> "project-plain"
+        Some(_), project_page.AsFits -> "project-viewing viewer-dock-fits"
+        Some(_), project_page.ChatShown -> "project-viewing viewer-dock-shown"
+        Some(_), project_page.ChatHidden -> "project-viewing viewer-dock-hidden"
+      }),
       attribute.aria_label("Project"),
     ],
-    [head(offer), chat(offer), side(offer)],
+    [head(offer), chat(offer), side(offer), viewer(offer)],
   )
+}
+
+/// The viewer over the page, while a shared file is open.
+fn viewer(offer: Offer(message)) -> Element(message) {
+  // Drawn only once the file that is open has been asked for.
+  case offer.page.viewing, offer.page.held.file {
+    Some(name), Some(opened) if opened.name == name -> {
+      let found =
+        option.then(offer.page.held.files, fn(held) {
+          list.find(held.files, fn(each) { each.name == name })
+          |> option.from_result
+        })
+
+      project_viewer.view(
+        project_viewer.Offer(
+          project: offer.page.project,
+          opened:,
+          found:,
+          now: offer.now,
+          dock: offer.page.dock,
+          zoom: offer.page.zoom,
+          comments: offer.page.comments,
+          recipient: recipient(offer, found),
+          removing: case offer.page.asking {
+            project_page.AskingRemove(asked) -> Some(asked)
+            project_page.Idle | project_page.AskingArchive -> None
+          },
+          note: case offer.page.place_note {
+            Some(note) -> noted(note)
+            None -> element.none()
+          },
+          act: offer.act,
+          thread: fn(id) { offer.choose(project_page.Ticket(id)) },
+        ),
+      )
+    }
+    Some(_), Some(_) | Some(_), None | None, _ -> element.none()
+  }
+}
+
+/// Who a comment on the open file would go to, as the box says it. Sending
+/// decides again from the state at that moment.
+fn recipient(
+  offer: Offer(message),
+  found: Option(project_place.File),
+) -> project_remarks.Recipient {
+  // A file the list no longer names has no writer.
+  let subject = case found {
+    Some(file) -> project_remarks.Subject(file.name, file.version, file.ticket)
+    None -> project_remarks.Subject("", 0, None)
+  }
+
+  project_remarks.recipient(
+    subject,
+    project_name(offer),
+    offer.loaded.board,
+    offer.residency,
+  )
+}
+
+/// The record's name, or the folder's while the record is unread.
+fn project_name(offer: Offer(message)) -> String {
+  case offer.page.held.record {
+    Some(record) if record.name != "" -> record.name
+    Some(_) | None -> folder_name(offer.loaded.workspace)
+  }
 }
 
 /// How the ticket pane is shown on a narrow screen: over the conversation once a
@@ -227,11 +306,7 @@ pub fn folder_name(path: String) -> String {
 /// The heading: the way back, the project's name, the router's state and the
 /// tabs.
 fn head(offer: Offer(message)) -> Element(message) {
-  // The record's name, or the folder's while the record is unread.
-  let name = case offer.page.held.record {
-    Some(record) if record.name != "" -> record.name
-    Some(_) | None -> folder_name(offer.loaded.workspace)
-  }
+  let name = project_name(offer)
 
   html.header([attribute.class("project-head")], [
     html.button(
@@ -322,7 +397,7 @@ fn tabs(offer: Offer(message)) -> Element(message) {
     tab(
       [html.text("Context")],
       "project-tab-side",
-      showing([right == project_page.Context, is_file(right)]),
+      showing([right == project_page.Context]),
       offer.choose(project_page.Context),
     ),
     tab(
@@ -349,32 +424,32 @@ fn is_ticket(right: project_page.Right) -> Bool {
     project_page.Ticket(_) -> True
     project_page.Threads
     | project_page.Context
-    | project_page.File(_)
     | project_page.Activity
     | project_page.Settings -> False
   }
 }
 
-/// Whether the side column is showing an opened shared file.
-fn is_file(right: project_page.Right) -> Bool {
-  case right {
-    project_page.File(_) -> True
-    project_page.Threads
-    | project_page.Context
-    | project_page.Ticket(_)
-    | project_page.Activity
-    | project_page.Settings -> False
-  }
-}
-
-/// How many things wait on the owner: tickets that need a person, replies the
-/// router wrote and settings it proposed.
+/// How many things wait for the owner: the tickets that need an answer or a
+/// look, the router's held replies and its proposals. It counts what the inbox's
+/// "need you" counts, so a review is not among them.
 fn waiting_on_you(offer: Offer(message)) -> Int {
   case offer.loaded.board {
     Some(held) ->
       list.length(board.needing(held))
+      - to_review(offer)
       + list.length(held.held)
       + list.length(held.proposals)
+    None -> 0
+  }
+}
+
+/// How many tickets wait to be read, which the inbox lists apart.
+fn to_review(offer: Offer(message)) -> Int {
+  case offer.loaded.board {
+    Some(held) ->
+      list.count(board.needing(held), fn(each) {
+        project_threads.is_review(each.stage)
+      })
     None -> 0
   }
 }
@@ -397,8 +472,46 @@ fn chat(offer: Offer(message)) -> Element(message) {
     footer: footer(offer),
     request: offer.request,
     ticket: fn(id) { offer.choose(project_page.Ticket(id)) },
+    documents: documents(offer),
+    open: fn(name) { offer.act(project_page.FileOpened(name)) },
+    dock: offer.act(project_page.Docked(project_page.ChatHidden)),
     older: offer.act(project_page.OlderAsked),
   ))
+}
+
+/// The files the project's threads made, which the conversation shows as cards
+/// where they were saved. What the owner added is no news to them.
+fn documents(offer: Offer(message)) -> List(project_chat.Document) {
+  // Only what has been read of the list can be a card.
+  let files = case offer.page.held.files {
+    Some(held) -> held.files
+    None -> []
+  }
+
+  let title = fn(id: Option(String)) {
+    use id <- option.then(id)
+    use held <- option.then(offer.loaded.board)
+
+    list.find(held.tickets, fn(each) { each.id == id })
+    |> option.from_result
+    |> option.map(board.title_words)
+  }
+
+  list.filter_map(files, fn(file) {
+    case file.origin, file.saved_ms {
+      project_place.ByProject, Some(saved_ms) ->
+        Ok(project_chat.Document(
+          name: file.name,
+          version: file.version,
+          author: case title(file.ticket) {
+            Some(words) -> "“" <> words <> "”"
+            None -> file.saved_by
+          },
+          saved_ms:,
+        ))
+      project_place.ByProject, None | project_place.ByOwner, _ -> Error(Nil)
+    }
+  })
 }
 
 /// What stands above the request box: a way to what waits on the owner, the
@@ -429,9 +542,27 @@ fn footer(offer: Offer(message)) -> List(Element(message)) {
   }
 
   // The count is a button only while something waits.
-  let waiting = case waiting_on_you(offer) {
-    0 -> element.none()
-    count ->
+  let need = waiting_on_you(offer)
+  let review = to_review(offer)
+  let words_waiting =
+    [
+      case need {
+        0 -> ""
+        1 -> "1 needs you"
+        many -> int.to_string(many) <> " need you"
+      },
+      case review {
+        0 -> ""
+        many -> int.to_string(many) <> " to review"
+      },
+    ]
+    |> list.filter(fn(each) { each != "" })
+    |> string.join(" · ")
+
+  // The count is a button only while something waits.
+  let waiting = case words_waiting {
+    "" -> element.none()
+    counted ->
       html.button(
         [
           attribute.type_("button"),
@@ -440,10 +571,7 @@ fn footer(offer: Offer(message)) -> List(Element(message)) {
         ],
         [
           html.span([attribute.class("thread-dot thread-dot-you")], []),
-          html.text(case count {
-            1 -> "1 thing waits on you"
-            _ -> int.to_string(count) <> " things wait on you"
-          }),
+          html.text(counted),
         ],
       )
   }
@@ -483,16 +611,6 @@ fn side(offer: Offer(message)) -> Element(message) {
   let body = case offer.page.right {
     project_page.Threads -> [threads(offer)]
     project_page.Context -> project_context.view(context_offer(offer))
-    project_page.File(name:) ->
-      case offer.page.held.file {
-        Some(opened) if opened.name == name ->
-          project_context.file(context_offer(offer), opened)
-        Some(_) | None -> [
-          html.p([attribute.class("ctx-quiet")], [
-            html.text("This file is no longer open."),
-          ]),
-        ]
-      }
     project_page.Ticket(_) ->
       case offer.ticket {
         Some(pane) -> [pane]
@@ -534,7 +652,6 @@ fn side(offer: Offer(message)) -> Element(message) {
         project_page.Ticket(_) -> "project-side-ticket"
         project_page.Threads
         | project_page.Context
-        | project_page.File(_)
         | project_page.Activity
         | project_page.Settings -> "project-side-scroll"
       }),
@@ -553,7 +670,6 @@ fn threads(offer: Offer(message)) -> Element(message) {
       project_page.Ticket(id) -> Some(id)
       project_page.Threads
       | project_page.Context
-      | project_page.File(_)
       | project_page.Activity
       | project_page.Settings -> None
     },
@@ -571,20 +687,12 @@ fn context_offer(offer: Offer(message)) -> project_context.Offer(message) {
     files: offer.page.held.files,
     now: offer.now,
     acts: project_context.Acts(
-      open: fn(name) { offer.choose(project_page.File(name)) },
+      open: fn(name) { offer.act(project_page.FileOpened(name)) },
       rename: fn(name) { offer.act(project_page.Renamed(name)) },
       instruct: fn(text) { offer.act(project_page.Instructed(text)) },
       archive: offer.act(project_page.ArchiveAsked),
       archive_confirmed: offer.act(project_page.ArchiveConfirmed),
       kept: offer.act(project_page.Kept),
-      pin: fn(name, pinning) {
-        offer.act(project_page.PinChosen(name, pinning))
-      },
-      remove: fn(name) { offer.act(project_page.RemoveAsked(name)) },
-      remove_confirmed: fn(name) {
-        offer.act(project_page.RemoveConfirmed(name))
-      },
-      back: offer.choose(project_page.Context),
     ),
     note: case offer.page.place_note {
       Some(note) -> noted(note)
@@ -594,10 +702,6 @@ fn context_offer(offer: Offer(message)) -> project_context.Offer(message) {
       project_page.AskingArchive -> project_context.Asking
       project_page.Idle | project_page.AskingRemove(_) ->
         project_context.Settled
-    },
-    removing: case offer.page.asking {
-      project_page.AskingRemove(name) -> Some(name)
-      project_page.Idle | project_page.AskingArchive -> None
     },
   )
 }

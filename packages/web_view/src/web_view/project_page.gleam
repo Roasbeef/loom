@@ -48,6 +48,7 @@ import session_view/project_held
 import session_view/project_notebook
 import session_view/project_settings_view.{type Settings, FromProject}
 import web_view/project_place
+import web_view/project_remarks
 import web_view/projects
 
 /// The most bytes of a request the page sends. The daemon takes more; this is
@@ -96,6 +97,14 @@ pub type Page {
     asking: Asking,
     /// What the daemon last said of a change to the record or the files.
     place_note: Option(Note),
+    /// The shared file the viewer is showing over the page, if any.
+    viewing: Option(String),
+    /// Whether the conversation is docked beside the viewer.
+    dock: Dock,
+    /// How large the viewer draws a picture.
+    zoom: Zoom,
+    /// The comments on the project's documents.
+    comments: project_remarks.Comments,
   )
 }
 
@@ -114,6 +123,30 @@ pub type Asking {
   )
 }
 
+/// Where the conversation is while the viewer is open.
+pub type Dock {
+  /// Beside the file on a wide screen, and hidden on a narrow one.
+  AsFits
+
+  /// Shown: beside the file, or in its place on a narrow screen.
+  ChatShown
+
+  /// Hidden.
+  ChatHidden
+}
+
+/// How large a picture is drawn.
+pub type Zoom {
+  /// Fitted to the viewer.
+  Fitted
+
+  /// Its own size.
+  Actual
+
+  /// Twice its size.
+  Double
+}
+
 /// What the right pane shows, chosen from the left pane's links.
 pub type Right {
   /// The tickets, grouped by whose move it is. A page opens on it.
@@ -121,12 +154,6 @@ pub type Right {
 
   /// The instructions, the shared files and the project's own name.
   Context
-
-  /// One shared file beside the conversation.
-  File(
-    /// The file's name, as the list named it.
-    name: String,
-  )
 
   /// The ticket whose id the left pane's row carries, drawn by the inbox's own
   /// ticket pane. A ticket the board no longer holds is drawn as a sentence.
@@ -162,19 +189,53 @@ pub type Reveal {
 /// assert page.reveal == project_page.PaneShown
 /// ```
 pub fn choose(page: Page, right: Right) -> Page {
-  // A confirmation belongs to the pane it was asked on, and a file is read
-  // again each time it is opened.
-  let held = case right {
-    File(name:) ->
-      project_place.Holdings(
-        ..page.held,
-        file: Some(project_place.Reading(name)),
-      )
-    Threads | Context | Ticket(_) | Activity | Settings ->
-      project_place.Holdings(..page.held, file: None)
-  }
+  // A confirmation belongs to the pane it was asked on, and choosing a pane
+  // leaves the viewer.
+  Page(..view_closed(page), right:, reveal: PaneShown)
+}
 
-  Page(..page, right:, reveal: PaneShown, held:, asking: Idle, place_note: None)
+/// Opens the viewer on a shared file, over whatever the page shows. The file
+/// is read again each time, and the conversation starts where it fits.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let page = project_page.view_file(project_page.open("p1", 1), "a.md")
+/// assert page.viewing == Some("a.md")
+/// ```
+pub fn view_file(page: Page, name: String) -> Page {
+  let held =
+    project_place.Holdings(..page.held, file: Some(project_place.Reading(name)))
+
+  Page(
+    ..page,
+    held:,
+    viewing: Some(name),
+    dock: AsFits,
+    zoom: Fitted,
+    comments: project_remarks.close(page.comments),
+    asking: Idle,
+    place_note: None,
+  )
+}
+
+/// Closes the viewer, which leaves the page as it was under it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let page = project_page.view_closed(project_page.open("p1", 1))
+/// assert page.viewing == None
+/// ```
+pub fn view_closed(page: Page) -> Page {
+  Page(
+    ..page,
+    held: project_place.Holdings(..page.held, file: None),
+    viewing: None,
+    comments: project_remarks.close(page.comments),
+    asking: Idle,
+    place_note: None,
+  )
 }
 
 /// The right pane's Back on a narrow screen: the left pane again. The choice
@@ -219,6 +280,33 @@ pub type Act {
 
   /// Remove the file, on the second press.
   RemoveConfirmed(name: String)
+
+  /// Open a shared file in the viewer.
+  FileOpened(name: String)
+
+  /// Close the viewer.
+  FileClosed
+
+  /// Put the conversation somewhere else while the viewer is open.
+  Docked(dock: Dock)
+
+  /// Draw the picture at another size.
+  Zoomed(zoom: Zoom)
+
+  /// Comment on a block of the open document, counted from the top.
+  PassagePicked(block: Int)
+
+  /// Put the comment box away.
+  CommentClosed
+
+  /// Send what was typed in the comment box.
+  Commented(text: String)
+
+  /// Send a comment that did not arrive again.
+  CommentResent(id: String)
+
+  /// Put a comment away.
+  CommentDismissed(id: String)
 }
 
 /// Where the read of the settings stands.
@@ -283,6 +371,10 @@ pub fn open(project: String, opened: Int) -> Page {
     held: project_place.empty(),
     asking: Idle,
     place_note: None,
+    viewing: None,
+    dock: AsFits,
+    zoom: Fitted,
+    comments: project_remarks.none(),
   )
 }
 
@@ -793,7 +885,13 @@ pub fn post_settled(page: Page, posted: projects.Posted) -> Page {
 
 /// A refusal of a post, in words. The daemon's code is the only thing that
 /// selects them.
-fn post_refusal(code: String) -> String {
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_page.post_refusal("not_found") == "That project is gone."
+/// ```
+pub fn post_refusal(code: String) -> String {
   case code {
     "not_found" -> "That project is gone."
     "forbidden" -> "Only the owner can post a request."

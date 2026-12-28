@@ -1,6 +1,6 @@
 //// What a project's page holds of the project besides its board: what the owner
 //// and the router have said to each other, the project's own record (name and
-//// instructions) and its shared files (protocol-change/106, 138, 139 and 150).
+//// instructions) and its shared files (protocol-change/106, 138, 139 and 151).
 ////
 //// The daemon serves all of these as the JSON the `projects.*` control commands
 //// reply, and this module decodes each totally. It is pure: the home owns the
@@ -57,7 +57,23 @@ pub type File {
     saved_ms: Option(Int),
     /// Who saved it, in words: "you", "a worker", "the router" or "a member".
     saved_by: String,
+    /// The current version's number, which a read of its bytes names, or zero
+    /// when the daemon sent none.
+    version: Int,
+    /// Whether a thread or the router made it, and not the owner.
+    origin: Origin,
+    /// The ticket of the thread that saved it.
+    ticket: Option(String),
   )
+}
+
+/// Who a file came from, as far as the page treats it differently.
+pub type Origin {
+  /// The owner added it.
+  ByOwner
+
+  /// A thread, the router or a member saved it.
+  ByProject
 }
 
 /// The first page of the shared files.
@@ -334,6 +350,14 @@ fn file(row: JsonValue) -> Result(File, Nil) {
       use name <- result.try(text_member(fields, "name"))
       use size <- result.map(int_member(fields, "size"))
 
+      // The writer is a part, and a ticket only when a worker saved it.
+      let by = case list.key_find(fields, "saved_by") {
+        Ok(json.Object(by)) -> by
+        Ok(_) | Error(Nil) -> []
+      }
+
+      let part = text_member(by, "part") |> result.unwrap("")
+
       File(
         name:,
         pin: case list.key_find(fields, "pinned") {
@@ -342,11 +366,13 @@ fn file(row: JsonValue) -> Result(File, Nil) {
         },
         size:,
         saved_ms: int_member(fields, "saved_ms") |> option.from_result,
-        saved_by: case list.key_find(fields, "saved_by") {
-          Ok(json.Object(by)) ->
-            saver(text_member(by, "part") |> result.unwrap(""))
-          Ok(_) | Error(Nil) -> saver("")
+        saved_by: saver(part),
+        version: int_member(fields, "version") |> result.unwrap(0),
+        origin: case string.lowercase(part) {
+          "owner" -> ByOwner
+          _ -> ByProject
         },
+        ticket: text_member(by, "ticket") |> option.from_result,
       )
     }
     _ -> Error(Nil)

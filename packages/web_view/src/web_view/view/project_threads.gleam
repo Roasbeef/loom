@@ -45,6 +45,9 @@ pub type Offer(message) {
 /// Which of the page's four groups a stage belongs to.
 type Move {
   YourMove
+
+  /// The owner reads it.
+  Reviewing
   InHand
   Resting
   Over
@@ -89,6 +92,14 @@ pub fn view(offer: Offer(message)) -> Element(message) {
     ),
     group(
       offer,
+      "Ready for review",
+      "threads-review",
+      list.length(of(Reviewing)),
+      [],
+      of(Reviewing),
+    ),
+    group(
+      offer,
       "Working",
       "threads-working",
       list.length(of(InHand)),
@@ -113,10 +124,37 @@ fn said(words: String) -> Element(message) {
   html.p([attribute.class("threads-empty")], [html.text(words)])
 }
 
+/// Whether a stage is one the owner reads rather than answers: the inbox lists
+/// these under "To review".
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_threads.is_review(board.PersonReview)
+/// ```
+pub fn is_review(stage: board.Stage) -> Bool {
+  case stage {
+    board.PersonReview | board.PersonCheck -> True
+    board.PersonDelivery
+    | board.PersonAnswer
+    | board.PersonBlocked
+    | board.PersonFailed
+    | board.Queued
+    | board.Idle
+    | board.Working
+    | board.Ended(_)
+    | board.UnknownStage(_) -> False
+  }
+}
+
 /// Which group a stage is in.
 fn move_of(stage: board.Stage) -> Move {
   case board.attention(stage), stage {
-    board.NeedsPerson, _ -> YourMove
+    board.NeedsPerson, _ ->
+      case is_review(stage) {
+        True -> Reviewing
+        False -> YourMove
+      }
     board.NeedsNobody, board.Working -> InHand
     board.NeedsNobody, board.Ended(_) -> Over
     board.NeedsNobody, _ -> Resting
@@ -250,6 +288,7 @@ pub fn status_words(each: board.Ticket, worker: Option(String)) -> String {
 fn dot_class(stage: board.Stage) -> String {
   case move_of(stage) {
     YourMove -> "thread-dot thread-dot-you"
+    Reviewing -> "thread-dot thread-dot-review"
     InHand -> "thread-dot thread-dot-working"
     Resting -> "thread-dot thread-dot-rest"
     Over -> "thread-dot thread-dot-done"
