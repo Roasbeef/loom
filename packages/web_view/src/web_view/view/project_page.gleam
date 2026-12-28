@@ -31,7 +31,7 @@
 //// `view` → `head` → `chat` → `side` → `activity` / `settings_body`
 ////
 //// 1. `view` lays out the heading and the two columns.
-//// 2. `head` draws the project's name, the router's session and the tabs.
+//// 2. `head` draws the project's name, the tabs and the menu.
 //// 3. `chat` draws the conversation and the request box.
 //// 4. `side` draws what the tabs chose: the threads, the context, a file, a
 ////    ticket, the decisions or the settings.
@@ -60,6 +60,7 @@ import web_view/project_place
 import web_view/project_remarks
 import web_view/projects.{type Loaded}
 import web_view/view/inbox_parts as parts
+import web_view/view/mark
 import web_view/view/project_chat
 import web_view/view/project_context
 import web_view/view/project_threads
@@ -287,8 +288,7 @@ pub fn opening(page: Page) -> parts.Opening {
   }
 }
 
-/// The heading: the way back, the project's name, the router's state and the
-/// tabs.
+/// The heading: the way back, the project's name, the tabs and the menu.
 fn head(offer: Offer(message)) -> Element(message) {
   let name = project_name(offer)
 
@@ -302,27 +302,50 @@ fn head(offer: Offer(message)) -> Element(message) {
       ],
       [html.text("‹")],
     ),
-    html.div([attribute.class("project-titles")], [
-      html.h2([attribute.class("project-name")], [html.text(name)]),
-      // The whole path is a quiet line of its own, as text: a path is never
-      // an attribute.
-      html.p([attribute.class("project-path")], [
-        html.text(offer.loaded.workspace),
-      ]),
-    ]),
-    case offer.open_router {
-      Some(press) ->
-        html.button(
-          [
-            attribute.type_("button"),
-            attribute.class("inbox-btn project-router"),
-            event.on_click(press),
-          ],
-          [html.text("Router's session")],
-        )
-      None -> element.none()
-    },
+    html.h2([attribute.class("project-name")], [html.text(name)]),
     tabs(offer),
+    menu(offer),
+  ])
+}
+
+/// The page's menu: the settings, and the router's session when the page may
+/// open it. It is keyed by what the side column shows, so a choice made from it
+/// leaves it closed.
+fn menu(offer: Offer(message)) -> Element(message) {
+  let item = fn(words, press) {
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("project-menu-item"),
+        event.on_click(press),
+      ],
+      [html.text(words)],
+    )
+  }
+
+  // One fixed word for each choice of the side column.
+  let chosen = case offer.page.right {
+    project_page.Threads -> "threads"
+    project_page.Context -> "context"
+    project_page.Ticket(_) -> "ticket"
+    project_page.Activity -> "activity"
+    project_page.Settings -> "settings"
+  }
+
+  keyed.div([attribute.class("project-menu")], [
+    #(
+      chosen,
+      html.details([], [
+        html.summary([attribute.aria_label("Project menu")], [html.text("⋯")]),
+        html.div([attribute.class("project-menu-list")], [
+          item("Settings", offer.choose(project_page.Settings)),
+          case offer.open_router {
+            Some(press) -> item("Router's session", press)
+            None -> element.none()
+          },
+        ]),
+      ]),
+    ),
   ])
 }
 
@@ -351,7 +374,6 @@ fn tabs(offer: Offer(message)) -> Element(message) {
     }
   }
   let right = offer.page.right
-  let waiting = waiting_on_you(offer)
 
   html.nav([attribute.class("project-tabs"), attribute.aria_label("Views")], [
     tab(
@@ -363,12 +385,9 @@ fn tabs(offer: Offer(message)) -> Element(message) {
     tab(
       [
         html.text("Threads"),
-        case waiting {
+        case waiting_on_you(offer) {
           0 -> element.none()
-          count ->
-            html.span([attribute.class("project-count")], [
-              html.text(int.to_string(count)),
-            ])
+          _ -> mark.view(mark.Needs)
         },
       ],
       "project-tab-side",
@@ -383,15 +402,6 @@ fn tabs(offer: Offer(message)) -> Element(message) {
       "project-tab-side",
       showing([right == project_page.Context]),
       offer.choose(project_page.Context),
-    ),
-    tab(
-      [html.text("Settings")],
-      "project-tab-side",
-      showing([
-        right == project_page.Settings,
-        right == project_page.Activity,
-      ]),
-      offer.choose(project_page.Settings),
     ),
   ])
 }
@@ -419,11 +429,6 @@ fn waiting_on_you(offer: Offer(message)) -> Int {
   option.map(offer.loaded.board, project_cards.needs_you) |> option.unwrap(0)
 }
 
-/// How many tickets wait to be read, which the inbox lists apart.
-fn to_review(offer: Offer(message)) -> Int {
-  option.map(offer.loaded.board, project_cards.to_review) |> option.unwrap(0)
-}
-
 /// The conversation column, with the router's state above the request box.
 fn chat(offer: Offer(message)) -> Element(message) {
   project_chat.view(project_chat.Offer(
@@ -442,6 +447,8 @@ fn chat(offer: Offer(message)) -> Element(message) {
     footer: footer(offer),
     request: offer.request,
     ticket: fn(id) { offer.choose(project_page.Ticket(id)) },
+    tickets: option.map(offer.loaded.board, fn(held) { held.tickets })
+      |> option.unwrap([]),
     documents: documents(offer),
     open: fn(name) { offer.act(project_page.FileOpened(name)) },
     dock: offer.act(project_page.Docked(project_page.ChatHidden)),
@@ -484,17 +491,12 @@ fn documents(offer: Offer(message)) -> List(project_chat.Document) {
   })
 }
 
-/// What stands above the request box: a way to what waits on the owner, the
-/// router's open question and its state.
+/// What stands above the request box: the router's open question, and its state
+/// only when there is something to say. An idle router with nothing queued is
+/// the ordinary case, so it draws no line.
 fn footer(offer: Offer(message)) -> List(Element(message)) {
   // The board carries the router's state only from a daemon that reports it.
   let router = option.then(offer.loaded.board, fn(held) { held.router })
-
-  // What the footer says of the router.
-  let words = case router {
-    Some(state) -> router_words(state)
-    None -> "The daemon did not report the router's state."
-  }
 
   // The router's question stands above the box that answers it. It is text a
   // model wrote after reading what strangers did, so it is only ever text.
@@ -511,46 +513,18 @@ fn footer(offer: Offer(message)) -> List(Element(message)) {
       |> option.lazy_unwrap(element.none)
   }
 
-  // The count is a button only while something waits.
-  let need = waiting_on_you(offer)
-  let review = to_review(offer)
-  let words_waiting =
-    [
-      case need {
-        0 -> ""
-        1 -> "1 needs you"
-        many -> int.to_string(many) <> " need you"
-      },
-      case review {
-        0 -> ""
-        many -> int.to_string(many) <> " to review"
-      },
-    ]
-    |> list.filter(fn(each) { each != "" })
-    |> string.join(" · ")
-
-  // The count is a button only while something waits.
-  let waiting = case words_waiting {
-    "" -> element.none()
-    counted ->
-      html.button(
-        [
-          attribute.type_("button"),
-          attribute.class("project-waiting"),
-          event.on_click(offer.choose(project_page.Threads)),
-        ],
-        [
-          html.span([attribute.class("thread-dot thread-dot-you")], []),
-          html.text(counted),
-        ],
-      )
+  let line = fn(words) {
+    html.p([attribute.class("project-state")], [html.text(words)])
   }
 
-  [
-    waiting,
-    asking,
-    html.p([attribute.class("project-state")], [html.text(words)]),
-  ]
+  // Unreported is said, because it is not the same as idle.
+  let state = case router {
+    Some(board.Router(phase: "idle", queued: 0, ..)) -> element.none()
+    Some(state) -> line(router_words(state))
+    None -> line("The daemon did not report the router's state.")
+  }
+
+  [asking, state]
 }
 
 /// The router's state in a sentence.
@@ -611,6 +585,9 @@ fn side(offer: Offer(message)) -> Element(message) {
         ],
         [html.text("What the router decided")],
       ),
+      html.p([attribute.class("project-path")], [
+        html.text(offer.loaded.workspace),
+      ]),
       ..settings_body(offer)
     ]
   }
@@ -647,7 +624,47 @@ fn threads(offer: Offer(message)) -> Element(message) {
     choose: fn(id) { offer.choose(project_page.Ticket(id)) },
     waiting: list.append(replies(offer), proposals(offer)),
     notes: overlaps(offer),
+    recent: recent_files(offer),
   ))
+}
+
+/// The newest files the threads saved, as a strip above the threads, or nothing
+/// when they saved none.
+fn recent_files(offer: Offer(message)) -> Element(message) {
+  // Four fit a phone's width in two rows.
+  let newest =
+    documents(offer)
+    |> list.sort(fn(one, two) { int.compare(two.saved_ms, one.saved_ms) })
+    |> list.take(4)
+
+  // A project whose threads saved nothing has no strip.
+  case newest {
+    [] -> element.none()
+    [_, ..] ->
+      html.section([attribute.class("threads-files")], [
+        html.h3([attribute.class("threads-head")], [html.text("Files")]),
+        html.div(
+          [attribute.class("threads-strip")],
+          list.map(newest, fn(each) {
+            html.button(
+              [
+                attribute.type_("button"),
+                attribute.class("threads-file"),
+                event.on_click(offer.act(project_page.FileOpened(each.name))),
+              ],
+              [
+                html.span([attribute.class("pchat-doc-title")], [
+                  html.text(each.name),
+                ]),
+                html.span([attribute.class("pchat-doc-meta")], [
+                  html.text(board.age_words(Some(each.saved_ms), offer.now)),
+                ]),
+              ],
+            )
+          }),
+        ),
+      ])
+  }
 }
 
 /// What the Context tab and the file pane are given.

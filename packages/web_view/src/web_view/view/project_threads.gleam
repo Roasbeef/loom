@@ -14,12 +14,14 @@
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/string
 import lustre/attribute
 import lustre/element.{type Element}
 import lustre/element/html
 import lustre/event
 import session_view/project_board as board
 import web_view/project_cards
+import web_view/view/mark
 
 /// What the tab is given to draw.
 pub type Offer(message) {
@@ -40,6 +42,8 @@ pub type Offer(message) {
     /// What the tickets have in common, drawn under them: the files two of them
     /// change.
     notes: List(Element(message)),
+    /// The files the threads saved last, drawn above the groups.
+    recent: Element(message),
   )
 }
 
@@ -81,13 +85,18 @@ pub fn view(offer: Offer(message)) -> Element(message) {
     Some(_), _, _ -> element.none()
   }
 
+  // The heading over what waits is the screen's one count.
+  let waiting = list.length(of(YourMove)) + list.length(offer.waiting)
+  let waiting_title = "Waiting on you · " <> int.to_string(waiting)
+
   html.div([attribute.class("threads")], [
+    offer.recent,
     empty,
     group(
       offer,
-      "Waiting on you",
+      waiting_title,
       "threads-you",
-      list.length(of(YourMove)) + list.length(offer.waiting),
+      waiting,
       offer.waiting,
       of(YourMove),
     ),
@@ -139,8 +148,8 @@ fn move_of(stage: board.Stage) -> Move {
   }
 }
 
-/// A heading with its count, over the extra cards and the rows. A group with
-/// nothing draws nothing.
+/// A heading over the extra cards and the rows. A group with nothing draws
+/// nothing.
 fn group(
   offer: Offer(message),
   title: String,
@@ -157,7 +166,7 @@ fn group(
         list.flatten([
           [
             html.h3([attribute.class("threads-head")], [
-              html.text(title <> " · " <> int.to_string(count)),
+              html.text(title),
             ]),
           ],
           extra,
@@ -180,7 +189,7 @@ fn ended(
         list.flatten([
           [
             html.summary([attribute.class("threads-head")], [
-              html.text("Ended · " <> int.to_string(list.length(tickets))),
+              html.text("Ended"),
             ]),
           ],
           list.map(tickets, row(offer, _)),
@@ -205,7 +214,7 @@ fn row(offer: Offer(message), each: board.Ticket) -> Element(message) {
       event.on_click(offer.choose(each.id)),
     ],
     [
-      html.span([attribute.class(dot_class(each.stage))], []),
+      mark.view(mark_of(each.stage)),
       html.span([attribute.class("thread-title")], [
         html.text(board.title_words(each)),
       ]),
@@ -215,14 +224,18 @@ fn row(offer: Offer(message), each: board.Ticket) -> Element(message) {
           None -> ""
         }),
       ]),
-      html.span([attribute.class("thread-status")], [
-        html.text(status_words(each, offer.worker(each))),
-      ]),
+      case status_words(each, offer.worker(each)) {
+        "" -> element.none()
+        words ->
+          html.span([attribute.class("thread-status")], [html.text(words)])
+      },
     ],
   )
 }
 
-/// Where a ticket stands, in one line.
+/// What a row says under its title, which is what the group's heading does not:
+/// the question, the failure, how it ended, a pull request and a named worker.
+/// Empty when there is nothing to add.
 ///
 /// ## Examples
 ///
@@ -230,46 +243,43 @@ fn row(offer: Offer(message), each: board.Ticket) -> Element(message) {
 /// // project_threads.status_words(ticket, None)
 /// ```
 pub fn status_words(each: board.Ticket, worker: Option(String)) -> String {
-  // The stage picks the sentence; a question or a failure fills it in.
+  // The stage picks the sentence; a question or a failure fills it in. A stage
+  // whose group already says it adds nothing.
   let base = case each.stage, each.question {
     board.PersonAnswer, Some(question) -> "Asks: " <> question.text
     board.PersonAnswer, None -> "The worker asked a question"
-    board.PersonReview, _ -> "Ready for your review"
     board.PersonCheck, _ -> "The check failed"
     board.PersonBlocked, _ -> "The worker is blocked"
     board.PersonFailed, _ ->
       option.unwrap(each.failure, "The worker reported failure")
     board.PersonDelivery, _ -> "A message never reached the worker"
     board.Queued, _ -> "Waiting for a free worker"
-    board.Idle, _ -> "Idle"
-    board.Working, _ -> "Working"
-    board.Ended(outcome), _ -> "Ended: " <> outcome
+    board.Ended(outcome), _ -> string.capitalise(outcome)
     board.UnknownStage(_), _ -> board.stage_word(each.stage)
+    board.PersonReview, _ | board.Idle, _ | board.Working, _ -> ""
   }
 
   // A pull request and a named worker add a word each.
   let published = case each.pull_request {
-    Some(_) -> " · pull request open"
+    Some(_) -> "Pull request open"
     None -> ""
   }
 
-  // A ticket nobody holds names nobody.
-  let by = case worker {
-    Some(name) -> " · " <> name
-    None -> ""
-  }
-
-  base <> published <> by
+  [base, published, option.unwrap(worker, "")]
+  |> list.filter(fn(part) { part != "" })
+  |> string.join(" · ")
 }
 
-/// The dot's class, by the group the stage is in.
-fn dot_class(stage: board.Stage) -> String {
-  case move_of(stage) {
-    YourMove -> "thread-dot thread-dot-you"
-    Reviewing -> "thread-dot thread-dot-review"
-    InHand -> "thread-dot thread-dot-working"
-    Resting -> "thread-dot thread-dot-rest"
-    Over -> "thread-dot thread-dot-done"
+/// The row's mark, by the group the stage is in. A reported failure is its own
+/// shape.
+fn mark_of(stage: board.Stage) -> mark.Mark {
+  case stage, move_of(stage) {
+    board.PersonFailed, _ -> mark.Failed
+    _, YourMove -> mark.Needs
+    _, Reviewing -> mark.Review
+    _, InHand -> mark.Working
+    _, Resting -> mark.Quiet
+    _, Over -> mark.Ended
   }
 }
 

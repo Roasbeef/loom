@@ -433,7 +433,7 @@ pub fn the_inbox_and_the_project_page_draw_one_ticket_view_test() {
   let ask_inbox = drawn(picked(model, "t-ask"))
   let ask_project = drawn(run(model, home.ProjectTicketOpened("p1", "t-ask")))
   list.each(
-    ["Send answer", "Close ticket", ">Stop<", "Your move", "Or message"],
+    ["Send answer", "Close ticket", ">Stop<", "From the worker"],
     fn(words) {
       assert string.contains(ask_inbox, words)
       assert string.contains(ask_project, words)
@@ -791,8 +791,8 @@ pub fn the_answer_form_is_keyed_by_ticket_and_question_test() {
   let first = drawn(picked(model, "t-ask"))
   let second = drawn(picked(model, "t-two"))
 
-  // The section is headed by what it is, not by the question's internal number.
-  assert string.contains(first, "s question</h2>")
+  // The card says who wrote it, not the question's internal number.
+  assert string.contains(first, "From the worker, written by a model")
   assert !string.contains(first, "Question 7")
 
   assert string.contains(

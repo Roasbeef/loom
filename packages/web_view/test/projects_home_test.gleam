@@ -658,7 +658,7 @@ pub fn pressing_a_ticket_reads_it_and_shows_why_it_was_allowed_test() {
 
   assert list.contains(drain(asked), ReadTicket("p1", "t-ask"))
   assert string.contains(html, "You asked for it in the composer. Policy v1.")
-  assert string.contains(html, "The worker&#39;s question")
+  assert string.contains(html, "From the worker, written by a model")
   assert string.contains(html, "which database?")
   assert string.contains(html, "Send answer")
   assert string.contains(html, "add storage")
@@ -1982,9 +1982,11 @@ pub fn the_list_then_the_inbox_shows_no_leaked_ticket_test() {
 // The header is the project's folder name, with the whole path as a quiet line
 // of text and never as an attribute.
 pub fn the_header_shows_the_folder_name_and_the_path_as_text_test() {
-  let html = drawn(paging(process.new_subject()))
+  let model = paging(process.new_subject())
+  assert string.contains(drawn(model), "<h2 class=\"project-name\">loom</h2>")
 
-  assert string.contains(html, "<h2 class=\"project-name\">loom</h2>")
+  // The path is a line of the settings, which the header's menu opens.
+  let html = drawn(run(model, home.ProjectPaneChosen(project_page.Settings)))
   assert string.contains(html, "<p class=\"project-path\">/src/loom</p>")
   assert !string.contains(html, "=\"/src/loom\"")
 }

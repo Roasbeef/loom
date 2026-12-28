@@ -26,6 +26,7 @@ import session_view/project_board as board
 import session_view/project_conversation as talk
 import web_view/markdown_view
 import web_view/view/form_fields
+import web_view/view/mark
 
 /// What the column is given to draw.
 pub type Offer(message) {
@@ -50,6 +51,8 @@ pub type Offer(message) {
     request: fn(String) -> message,
     /// The message a link to a ticket sends.
     ticket: fn(String) -> message,
+    /// The board's tickets, which say what each thread's state is now.
+    tickets: List(board.Ticket),
     /// The message that asks for the page above what is shown.
     older: message,
     /// The documents the project's threads made, drawn as cards.
@@ -237,8 +240,8 @@ fn entry(offer: Offer(message), each: talk.Entry) -> Element(message) {
       answer(offer, text, extent, at_ms)
     talk.Message(text:, extent:, want:, options:, about:, at_ms:, ..) ->
       message_card(offer, text, extent, want, options, about, at_ms)
-    talk.Ticket(ticket:, title:, change:, stage:, at_ms:, ..) ->
-      turn(offer, ticket, title, change, stage, at_ms)
+    talk.Ticket(seq:, ticket:, title:, change:, stage:, at_ms:) ->
+      turn(offer, seq, ticket, title, change, stage, at_ms)
   }
 }
 
@@ -251,9 +254,15 @@ fn post(
   ticket: Option(String),
   at_ms: Option(Int),
 ) -> Element(message) {
-  // The ticket's id means nothing to a reader, so the line says "this
-  // thread" and pressing it opens the one meant.
-  let named = option.map(ticket, fn(_) { "this thread" })
+  // The ticket's id means nothing to a reader, so the line names the thread by
+  // its title and pressing it opens the one meant.
+  let named =
+    option.map(ticket, fn(id) {
+      case found(offer, id) {
+        Ok(held) -> "“" <> board.title_words(held) <> "”"
+        Error(Nil) -> "this thread"
+      }
+    })
 
   // An answered post has its answer below it, so it says nothing more.
   let fate = case talk.outcome_words(outcome, named), ticket {
@@ -351,8 +360,106 @@ fn message_card(
   )
 }
 
-/// A ticket that came to need a person, or ended: one line that opens it.
+/// The board's row for a ticket, when it still holds one.
+fn found(offer: Offer(message), id: String) -> Result(board.Ticket, Nil) {
+  list.find(offer.tickets, fn(each) { each.id == id })
+}
+
+/// What happened to a thread, at the place it happened. While the thread still
+/// waits on the owner, its latest such line is a card holding what it asks;
+/// every other line is history, quiet and in the past tense.
 fn turn(
+  offer: Offer(message),
+  seq: Int,
+  ticket: String,
+  title: String,
+  change: talk.Change,
+  stage: board.Stage,
+  at_ms: Option(Int),
+) -> Element(message) {
+  case change, waiting(offer, seq, ticket) {
+    talk.NeedsPerson, Some(held) ->
+      waiting_card(offer, ticket, title, held, at_ms)
+    talk.NeedsPerson, None | talk.Ended, _ | talk.UnknownChange(_), _ ->
+      past(offer, ticket, title, change, stage, at_ms)
+  }
+}
+
+/// The board's ticket, when it waits on the owner now and this line is the
+/// newest one saying so.
+fn waiting(
+  offer: Offer(message),
+  seq: Int,
+  ticket: String,
+) -> Option(board.Ticket) {
+  // Only the newest "needs you" line of a ticket can be the live one.
+  let newest =
+    option.map(offer.conversation, fn(held) { list.reverse(held.entries) })
+    |> option.unwrap([])
+    |> list.find_map(fn(each) {
+      case each {
+        talk.Ticket(seq:, ticket: id, change: talk.NeedsPerson, ..)
+          if id == ticket
+        -> Ok(seq)
+        talk.Ticket(..) | talk.Post(..) | talk.Answer(..) | talk.Message(..) ->
+          Error(Nil)
+      }
+    })
+
+  // The board has the last word on whether it still waits.
+  case newest == Ok(seq), found(offer, ticket) {
+    True, Ok(held) ->
+      case board.attention(held.stage) {
+        board.NeedsPerson -> Some(held)
+        board.NeedsNobody -> None
+      }
+    True, Error(Nil) | False, _ -> None
+  }
+}
+
+/// A thread that waits: its mark and title over the question it asks, or over
+/// what stopped it. The words are a worker's, so they are text nodes.
+fn waiting_card(
+  offer: Offer(message),
+  ticket: String,
+  title: String,
+  held: board.Ticket,
+  at_ms: Option(Int),
+) -> Element(message) {
+  // A reported failure has its own shape; a review is not a question.
+  let shape = case held.stage {
+    board.PersonFailed -> mark.Failed
+    board.PersonReview -> mark.Review
+    _ -> mark.Needs
+  }
+
+  // What it asks, or why it stopped.
+  let says = case held.question, held.stage {
+    Some(asked), _ -> asked.text
+    None, board.PersonReview -> "Ready for your review"
+    None, board.PersonCheck -> "The check failed"
+    None, _ -> "Needs you: " <> board.stage_word(held.stage)
+  }
+
+  html.article([attribute.class("pchat-turn")], [
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("pchat-waiting"),
+        event.on_click(offer.ticket(ticket)),
+      ],
+      [
+        mark.view(shape),
+        html.span([attribute.class("pchat-turn-title")], [html.text(title)]),
+        age(offer, at_ms),
+        html.span([attribute.class("pchat-waiting-says")], [html.text(says)]),
+      ],
+    ),
+  ])
+}
+
+/// One past line: what happened, in the past tense.
+fn past(
   offer: Offer(message),
   ticket: String,
   title: String,
@@ -360,6 +467,12 @@ fn turn(
   stage: board.Stage,
   at_ms: Option(Int),
 ) -> Element(message) {
+  // A past need is said in the past tense; the rest already is.
+  let happened = case change {
+    talk.NeedsPerson -> "needed you: " <> board.stage_word(stage)
+    talk.Ended | talk.UnknownChange(_) -> talk.change_words(change, stage)
+  }
+
   html.article([attribute.class("pchat-turn")], [
     html.button(
       [
@@ -368,23 +481,12 @@ fn turn(
         event.on_click(offer.ticket(ticket)),
       ],
       [
-        html.span([attribute.class(dot_class(change))], []),
         html.span([attribute.class("pchat-turn-title")], [html.text(title)]),
-        html.span([attribute.class("pchat-turn-change")], [
-          html.text(talk.change_words(change, stage)),
-        ]),
+        html.span([attribute.class("pchat-turn-change")], [html.text(happened)]),
         age(offer, at_ms),
       ],
     ),
   ])
-}
-
-/// The mark of a turn: waiting on the owner, or done.
-fn dot_class(change: talk.Change) -> String {
-  case change {
-    talk.NeedsPerson -> "thread-dot thread-dot-you"
-    talk.Ended | talk.UnknownChange(_) -> "thread-dot thread-dot-done"
-  }
 }
 
 /// Untrusted words, as Markdown with every string a text node.
