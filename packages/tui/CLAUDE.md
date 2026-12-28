@@ -169,6 +169,14 @@ projects, and whatever a bound or a failure left out is named in the report's
 where the whole of the thing is on screen. The screen does not poll; `r` reads
 again.
 
+## Projects in the session picker
+
+A page load also reads `projects.list` (`project_jobs.read_rows`), and the
+picker draws a project's sessions under its name, projects with tickets
+waiting first and every other session grouped by workspace below them. `p`
+opens the highlighted row's project. A daemon with no project table, or a list
+that does not answer, leaves the picker grouped by workspace.
+
 ## Agent workspace
 
 `Ctrl+O`, `F2` and `/agents` open `agents.Inspector`, whose selection is a strand ID.
