@@ -47,6 +47,7 @@ import session_view/project_board as board
 import session_view/project_held
 import session_view/project_notebook
 import session_view/project_settings_view.{type Settings, FromProject}
+import web_view/project_place
 import web_view/projects
 
 /// The most bytes of a request the page sends. The daemon takes more; this is
@@ -89,11 +90,44 @@ pub type Page {
     /// What the daemon last refused of one rule, with the rule's name. It is drawn
     /// beside that rule and kept until the person acts on that rule again.
     rule_note: Option(#(String, Note)),
+    /// The conversation, the record and the files the page has read.
+    held: project_place.Holdings,
+    /// What the person was asked to confirm, or nothing.
+    asking: Asking,
+    /// What the daemon last said of a change to the record or the files.
+    place_note: Option(Note),
+  )
+}
+
+/// What a confirmation the page shows would do.
+pub type Asking {
+  /// Nothing is waiting to be confirmed.
+  Idle
+
+  /// Archive the project.
+  AskingArchive
+
+  /// Take a shared file off the list.
+  AskingRemove(
+    /// The file's name.
+    name: String,
   )
 }
 
 /// What the right pane shows, chosen from the left pane's links.
 pub type Right {
+  /// The tickets, grouped by whose move it is. A page opens on it.
+  Threads
+
+  /// The instructions, the shared files and the project's own name.
+  Context
+
+  /// One shared file beside the conversation.
+  File(
+    /// The file's name, as the list named it.
+    name: String,
+  )
+
   /// The ticket whose id the left pane's row carries, drawn by the inbox's own
   /// ticket pane. A ticket the board no longer holds is drawn as a sentence.
   Ticket(
@@ -128,7 +162,19 @@ pub type Reveal {
 /// assert page.reveal == project_page.PaneShown
 /// ```
 pub fn choose(page: Page, right: Right) -> Page {
-  Page(..page, right:, reveal: PaneShown)
+  // A confirmation belongs to the pane it was asked on, and a file is read
+  // again each time it is opened.
+  let held = case right {
+    File(name:) ->
+      project_place.Holdings(
+        ..page.held,
+        file: Some(project_place.Reading(name)),
+      )
+    Threads | Context | Ticket(_) | Activity | Settings ->
+      project_place.Holdings(..page.held, file: None)
+  }
+
+  Page(..page, right:, reveal: PaneShown, held:, asking: Idle, place_note: None)
 }
 
 /// The right pane's Back on a narrow screen: the left pane again. The choice
@@ -142,6 +188,37 @@ pub fn choose(page: Page, right: Right) -> Page {
 /// ```
 pub fn list_shown(page: Page) -> Page {
   Page(..page, reveal: ListShown)
+}
+
+/// What a press of the project page's own controls asks for: the ones on the
+/// conversation, the instructions, the name and the shared files.
+pub type Act {
+  /// Read the page of the conversation above the one shown.
+  OlderAsked
+
+  /// Give the project this name.
+  Renamed(name: String)
+
+  /// Replace the instructions with this text.
+  Instructed(instructions: String)
+
+  /// Ask to archive, which shows the confirmation.
+  ArchiveAsked
+
+  /// Archive, on the second press.
+  ArchiveConfirmed
+
+  /// Decline whatever confirmation is showing.
+  Kept
+
+  /// Pin a file or take its pin away.
+  PinChosen(name: String, pinning: projects.Pinning)
+
+  /// Ask to remove a file, which shows the confirmation.
+  RemoveAsked(name: String)
+
+  /// Remove the file, on the second press.
+  RemoveConfirmed(name: String)
 }
 
 /// Where the read of the settings stands.
@@ -199,10 +276,13 @@ pub fn open(project: String, opened: Int) -> Page {
     notice: None,
     labels: None,
     confirming: None,
-    right: Activity,
+    right: Threads,
     reveal: ListShown,
     request_note: None,
     rule_note: None,
+    held: project_place.empty(),
+    asking: Idle,
+    place_note: None,
   )
 }
 

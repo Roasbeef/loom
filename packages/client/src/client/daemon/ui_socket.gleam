@@ -1446,6 +1446,7 @@ pub fn upgrade_home(
               govern_for(standing, open, feed, project, request)
             })
           },
+          place: place_for(standing, open, feed),
           propose: fn(folder, deliver) {
             read_task(deliver, fn() {
               propose_for(
@@ -6276,6 +6277,78 @@ pub fn elsewhere_for(
     Ok(_) -> read(orchestrator, after)
     Error(_) -> page_elsewhere.Unread
   }
+}
+
+/// What a project's page reads and changes besides its board
+/// (protocol-change/106, 138, 139 and 150). Each call runs in a task of its own
+/// and begins with the same owner check as the board read (`authorized_owner`),
+/// so a page that may not ask reaches no actor, no catalogue row and no file.
+fn place_for(
+  standing: Standing(instance),
+  open: fn() -> Result(Int, Nil),
+  feed: ui_projects.Feed,
+) -> home.Place {
+  // The three arguments of the owner check are the same for every call.
+  let owner = #(standing, open)
+  let forbidden = page_projects.NotWritten("This page may not change that.")
+
+  home.Place(
+    conversation: fn(project, before, deliver) {
+      as_owner(owner, deliver, page_projects.ConversationUnread, fn() {
+        feed.conversation(project, before)
+      })
+    },
+    record: fn(project, deliver) {
+      as_owner(owner, deliver, page_projects.RecordUnread, fn() {
+        feed.record(project)
+      })
+    },
+    edit: fn(project, revision, edit, deliver) {
+      as_owner(owner, deliver, forbidden, fn() {
+        feed.edit(project, revision, edit)
+      })
+    },
+    archive: fn(project, deliver) {
+      as_owner(owner, deliver, forbidden, fn() { feed.archive(project) })
+    },
+    files: fn(project, deliver) {
+      as_owner(owner, deliver, page_projects.FilesUnread, fn() {
+        feed.files(project)
+      })
+    },
+    file: fn(project, name, deliver) {
+      as_owner(
+        owner,
+        deliver,
+        page_projects.FileUnshown("This page may not read it."),
+        fn() { feed.file(project, name) },
+      )
+    },
+    pin: fn(project, name, pinning, deliver) {
+      as_owner(owner, deliver, forbidden, fn() {
+        feed.pin(project, name, pinning)
+      })
+    },
+    remove: fn(project, name, deliver) {
+      as_owner(owner, deliver, forbidden, fn() { feed.remove(project, name) })
+    },
+  )
+}
+
+/// One read or change of a project, run in a task of its own, as the owner or
+/// not at all.
+fn as_owner(
+  owner: #(Standing(instance), fn() -> Result(Int, Nil)),
+  deliver: fn(answer) -> Nil,
+  refused: answer,
+  run: fn() -> answer,
+) -> Nil {
+  read_task(deliver, fn() {
+    case authorized_owner(owner.0, owner.1) {
+      Ok(_) -> run()
+      Error(_) -> refused
+    }
+  })
 }
 
 /// Every project's first board page as the owner's home may draw it

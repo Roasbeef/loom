@@ -16,6 +16,7 @@ import gleam/option.{None, Some}
 import gleam/string
 import lustre/effect
 import lustre/element
+import place_fixture
 import web_view/creations
 import web_view/home
 import web_view/projects as feed
@@ -85,6 +86,7 @@ fn projects_with(
   answer: fn(String, String, Int, String) -> feed.Answer,
 ) -> home.Projects {
   home.Projects(
+    place: place_fixture.silent(),
     settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
     govern: fn(_, _, _) { Nil },
     set_settings: fn(_, _, _, _, deliver) {

@@ -325,6 +325,7 @@ import web_view/passkeys.{type Passkey}
 import web_view/placements
 import web_view/project_create
 import web_view/project_page
+import web_view/project_place
 import web_view/projects as feed
 import web_view/relayed
 import web_view/relayed_session
@@ -911,6 +912,35 @@ pub type Projects {
       Option(String),
       fn(feed.Creation) -> Nil,
     ) -> Nil,
+    /// What the project's page reads and changes besides the board.
+    place: Place,
+  )
+}
+
+/// What a project's page reads and changes besides its board: the conversation
+/// with the router, the project's record and its shared files. Every function
+/// returns at once and answers from the daemon's own task, as `Projects` does,
+/// and the daemon checks the page and the owner again for each.
+pub type Place {
+  Place(
+    /// Starts the read of a page of the conversation: the newest entries, or the
+    /// ones before a ledger line.
+    conversation: fn(String, Option(Int), fn(feed.ConversationRead) -> Nil) ->
+      Nil,
+    /// Starts the read of the project's record.
+    record: fn(String, fn(feed.RecordRead) -> Nil) -> Nil,
+    /// Changes the record at the revision the page read.
+    edit: fn(String, Int, feed.Edit, fn(feed.PlaceWrite) -> Nil) -> Nil,
+    /// Archives the project.
+    archive: fn(String, fn(feed.PlaceWrite) -> Nil) -> Nil,
+    /// Starts the read of the first page of shared files.
+    files: fn(String, fn(feed.FilesRead) -> Nil) -> Nil,
+    /// Starts the read of one file's contents, named as the list named it.
+    file: fn(String, String, fn(feed.FileRead) -> Nil) -> Nil,
+    /// Pins a file or takes its pin away.
+    pin: fn(String, String, feed.Pinning, fn(feed.PlaceWrite) -> Nil) -> Nil,
+    /// Takes a file off the list, keeping its contents as an old version.
+    remove: fn(String, String, fn(feed.PlaceWrite) -> Nil) -> Nil,
   )
 }
 
@@ -1883,6 +1913,34 @@ pub type Msg {
 
   /// The daemon's word on a post. It is the effect's own message.
   ProjectPostSettled(project: String, posted: feed.Posted)
+
+  /// A control of the conversation, the instructions, the name or the shared
+  /// files was pressed.
+  ProjectActed(act: project_page.Act)
+
+  /// The daemon answered a read of a page of the conversation, asked for the
+  /// entries before `asked`, or the newest ones.
+  ProjectConversationRead(
+    project: String,
+    asked: Option(Int),
+    read: feed.ConversationRead,
+  )
+
+  /// The daemon answered a read of the project's record.
+  ProjectRecordRead(project: String, read: feed.RecordRead)
+
+  /// The daemon answered a read of the shared files.
+  ProjectFilesRead(project: String, read: feed.FilesRead)
+
+  /// The daemon answered a read of one shared file.
+  ProjectFileRead(project: String, name: String, content: feed.FileRead)
+
+  /// The daemon answered a change to the record or the files.
+  ProjectPlaceWritten(
+    project: String,
+    act: project_page.Act,
+    write: feed.PlaceWrite,
+  )
 
   /// The project page's Back was pressed.
   ProjectPageClosed
@@ -3801,7 +3859,11 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           // every board read, so a slow first answer does not leave the form
           // unread until the page is reopened.
           let #(heard, retrying) = unread_settings_reading(heard)
-          #(heard, effect.batch([reading, retrying]))
+
+          // The daemon pushes nothing about a project, so a board that moved
+          // is what says the conversation and the files may have.
+          let #(heard, following) = project_following(heard)
+          #(heard, effect.batch([reading, retrying, following]))
         }
 
         // A read that told nothing, or that a newer one overtook, still ends the
@@ -3869,6 +3931,8 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           }
         Projected(page), project_page.Activity
         | Projected(page), project_page.Settings
+        | Projected(page), project_page.Threads
+        | Projected(page), project_page.Context
         -> #(
           Model(
             ..model,
@@ -3877,6 +3941,22 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           ),
           effect.none(),
         )
+
+        // A file is read only when the list the page holds names it.
+        Projected(page), project_page.File(name:) ->
+          case lists_file(page, name) {
+            Named ->
+              file_reading(
+                Model(
+                  ..model,
+                  pane: Projected(project_page.choose(page, chosen)),
+                  ticket: None,
+                ),
+                page.project,
+                name,
+              )
+            Unnamed -> #(model, effect.none())
+          }
         ProjectCreating(_), _
         | GettingStarted, _
         | InsightsPage(_), _
@@ -4026,7 +4106,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         list.any(model.boards, fn(each) { each.id == project })
       {
         Some(_), Connected, True ->
-          project_settings_reading(
+          project_opening(
             Model(
               ..model,
               pane: Projected(project_page.open(project, model.start.now())),
@@ -4216,6 +4296,32 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         | SessionList
         | Relayed(_) -> #(model, effect.none())
       }
+
+    ProjectActed(act:) -> project_acting(model, act)
+
+    ProjectConversationRead(project:, asked:, read:) ->
+      project_holding(model, project, fn(held) {
+        let held = project_place.talk_heard(held, asked, read)
+
+        // A newest page that was not read is asked for again at the next board.
+        case asked, read {
+          None, feed.ConversationUnread ->
+            project_place.Holdings(..held, asked_at: None)
+          None, feed.ConversationHeard(..) | Some(_), _ -> held
+        }
+      })
+
+    ProjectRecordRead(project:, read:) ->
+      project_holding(model, project, project_place.record_heard(_, read))
+
+    ProjectFilesRead(project:, read:) ->
+      project_holding(model, project, project_place.files_heard(_, read))
+
+    ProjectFileRead(project:, name:, content:) ->
+      project_holding(model, project, project_place.file_heard(_, name, content))
+
+    ProjectPlaceWritten(project:, act:, write:) ->
+      project_place_written(model, project, act, write)
 
     ProjectPageClosed ->
       reading_boards(Model(..model, pane: resting_pane(model), ticket: None))
@@ -6257,6 +6363,325 @@ fn project_settings_reading(
   }
 }
 
+/// What a project's page reads as it opens: the settings, the conversation, the
+/// record and the shared files.
+fn project_opening(model: Model, project: String) -> #(Model, Effect(Msg)) {
+  let #(model, settings) = project_settings_reading(model, project)
+  let #(model, talk) = conversation_reading(model, project, None)
+  let #(model, record) = record_reading(model, project)
+  let #(model, files) = files_reading(model, project)
+
+  #(model, effect.batch([settings, talk, record, files]))
+}
+
+/// The open project's ledger revision, from the board the page holds.
+fn project_revision(model: Model, project: String) -> Option(Int) {
+  case list.find(model.boards, fn(each) { each.id == project }) {
+    Ok(feed.Loaded(board: Some(held), ..)) -> Some(held.revision)
+    Ok(feed.Loaded(board: None, ..)) | Error(Nil) -> None
+  }
+}
+
+/// Reads the newest page of the conversation and the files again when the board
+/// moved since they were last asked for.
+fn project_following(model: Model) -> #(Model, Effect(Msg)) {
+  case model.pane {
+    Projected(page) ->
+      case project_revision(model, page.project) {
+        Some(revision) ->
+          case project_place.due(page.held, revision) {
+            project_place.Stale -> {
+              let #(model, talk) =
+                conversation_reading(model, page.project, None)
+              let #(model, files) = files_reading(model, page.project)
+              #(model, effect.batch([talk, files]))
+            }
+            project_place.Fresh -> #(model, effect.none())
+          }
+        None -> #(model, effect.none())
+      }
+    ProjectCreating(_)
+    | GettingStarted
+    | InsightsPage(_)
+    | NewSession
+    | SessionList
+    | Relayed(_) -> #(model, effect.none())
+  }
+}
+
+/// Starts the read of a page of the conversation, and for the newest page notes
+/// the board's revision it was asked at.
+fn conversation_reading(
+  model: Model,
+  project: String,
+  before: Option(Int),
+) -> #(Model, Effect(Msg)) {
+  // Only an open project page on a daemon that offers projects reads.
+  case model.start.projects, model.pane {
+    Some(Projects(place:, ..)), Projected(page) -> {
+      // The newest page replaces what is held; an earlier one is added above it.
+      let page = case before {
+        None ->
+          project_page.Page(
+            ..page,
+            held: project_place.Holdings(
+              ..page.held,
+              asked_at: project_revision(model, project),
+            ),
+          )
+        Some(_) -> page
+      }
+
+      #(Model(..model, pane: Projected(page)), {
+        use dispatch <- effect.from
+        place.conversation(project, before, fn(read) {
+          dispatch(ProjectConversationRead(project, before, read))
+        })
+      })
+    }
+    Some(_), _ | None, _ -> #(model, effect.none())
+  }
+}
+
+/// Starts the read of the project's record.
+fn record_reading(model: Model, project: String) -> #(Model, Effect(Msg)) {
+  case model.start.projects {
+    Some(Projects(place:, ..)) -> #(model, {
+      use dispatch <- effect.from
+      place.record(project, fn(read) {
+        dispatch(ProjectRecordRead(project, read))
+      })
+    })
+    None -> #(model, effect.none())
+  }
+}
+
+/// Starts the read of the shared files.
+fn files_reading(model: Model, project: String) -> #(Model, Effect(Msg)) {
+  case model.start.projects {
+    Some(Projects(place:, ..)) -> #(model, {
+      use dispatch <- effect.from
+      place.files(project, fn(read) {
+        dispatch(ProjectFilesRead(project, read))
+      })
+    })
+    None -> #(model, effect.none())
+  }
+}
+
+/// Starts the read of one shared file.
+fn file_reading(
+  model: Model,
+  project: String,
+  name: String,
+) -> #(Model, Effect(Msg)) {
+  case model.start.projects {
+    Some(Projects(place:, ..)) -> #(model, {
+      use dispatch <- effect.from
+      place.file(project, name, fn(content) {
+        dispatch(ProjectFileRead(project, name, content))
+      })
+    })
+    None -> #(model, effect.none())
+  }
+}
+
+/// Whether the files the page holds name a file.
+type Naming {
+  Named
+  Unnamed
+}
+
+/// Whether the files this page holds name `name`. A file is read only by a
+/// name the daemon listed, never by one a client event made up.
+fn lists_file(page: project_page.Page, name: String) -> Naming {
+  case page.held.files {
+    Some(found) ->
+      case list.any(found.files, fn(each) { each.name == name }) {
+        True -> Named
+        False -> Unnamed
+      }
+    None -> Unnamed
+  }
+}
+
+/// Applies a read to the open page's holdings, when the read is for that page.
+fn project_holding(
+  model: Model,
+  project: String,
+  apply: fn(project_place.Holdings) -> project_place.Holdings,
+) -> #(Model, Effect(Msg)) {
+  case model.pane {
+    Projected(page) if page.project == project -> #(
+      Model(
+        ..model,
+        pane: Projected(project_page.Page(..page, held: apply(page.held))),
+      ),
+      effect.none(),
+    )
+    Projected(_)
+    | ProjectCreating(_)
+    | GettingStarted
+    | InsightsPage(_)
+    | NewSession
+    | SessionList
+    | Relayed(_) -> #(model, effect.none())
+  }
+}
+
+/// Acts on a control of the conversation, the instructions, the name or the
+/// Reads the page of the conversation before the earliest one held, if the
+/// daemon said there is one.
+fn older_asked(model: Model, page: project_page.Page) -> #(Model, Effect(Msg)) {
+  // The line to read before is absent once the first page is held.
+  case option.then(page.held.conversation, fn(held) { held.earlier }) {
+    Some(line) -> conversation_reading(model, page.project, Some(line))
+    None -> #(model, effect.none())
+  }
+}
+
+/// shared files. A confirmation is only a change of the page; a change to the
+/// daemon goes out only from a connected page, and a removal or an archive only
+/// for what the page is confirming.
+fn project_acting(
+  model: Model,
+  act: project_page.Act,
+) -> #(Model, Effect(Msg)) {
+  // A control of a page that is not open, or not connected, does nothing.
+  case model.pane, model.start.projects, model.status {
+    Projected(page), Some(Projects(place:, ..)), Connected -> {
+      let asking = fn(wanted) {
+        #(
+          Model(
+            ..model,
+            pane: Projected(project_page.Page(..page, asking: wanted)),
+          ),
+          effect.none(),
+        )
+      }
+      let writing = fn(send: fn(fn(feed.PlaceWrite) -> Nil) -> Nil) {
+        #(model, {
+          use dispatch <- effect.from
+          send(fn(write) {
+            dispatch(ProjectPlaceWritten(page.project, act, write))
+          })
+        })
+      }
+      let editing = fn(edit) {
+        case page.held.record {
+          Some(record) ->
+            writing(place.edit(page.project, record.revision, edit, _))
+          None -> #(model, effect.none())
+        }
+      }
+
+      // One arm per control on the page.
+      case act {
+        project_page.OlderAsked -> older_asked(model, page)
+        project_page.Renamed(name:) ->
+          case string.trim(name) {
+            "" -> #(model, effect.none())
+            name -> editing(feed.Rename(name))
+          }
+        project_page.Instructed(instructions:) ->
+          editing(feed.Instruct(instructions))
+        project_page.ArchiveAsked -> asking(project_page.AskingArchive)
+        project_page.ArchiveConfirmed ->
+          case page.asking {
+            project_page.AskingArchive ->
+              writing(place.archive(page.project, _))
+            project_page.Idle | project_page.AskingRemove(_) -> #(
+              model,
+              effect.none(),
+            )
+          }
+        project_page.Kept -> asking(project_page.Idle)
+        project_page.PinChosen(name:, pinning:) ->
+          case lists_file(page, name) {
+            Named -> writing(place.pin(page.project, name, pinning, _))
+            Unnamed -> #(model, effect.none())
+          }
+        project_page.RemoveAsked(name:) ->
+          asking(project_page.AskingRemove(name))
+        project_page.RemoveConfirmed(name:) ->
+          case page.asking == project_page.AskingRemove(name) {
+            True -> writing(place.remove(page.project, name, _))
+            False -> #(model, effect.none())
+          }
+      }
+    }
+    Projected(_), Some(_), Connecting
+    | Projected(_), Some(_), Ended(_)
+    | Projected(_), None, _
+    | ProjectCreating(_), _, _
+    | GettingStarted, _, _
+    | InsightsPage(_), _, _
+    | NewSession, _, _
+    | SessionList, _, _
+    | Relayed(_), _, _
+    -> #(model, effect.none())
+  }
+}
+
+/// The daemon's word on a change. A refusal is shown in its words. What was done
+/// is read back, so the page shows the daemon's state and not its own guess, and
+/// an archived project closes its page.
+fn project_place_written(
+  model: Model,
+  project: String,
+  act: project_page.Act,
+  write: feed.PlaceWrite,
+) -> #(Model, Effect(Msg)) {
+  // A refusal is said on the page it was asked from; a success re-reads it.
+  case model.pane, write {
+    Projected(page), feed.NotWritten(words:) if page.project == project -> #(
+      Model(
+        ..model,
+        pane: Projected(
+          project_page.Page(
+            ..page,
+            asking: project_page.Idle,
+            place_note: Some(project_page.Refusal(words)),
+          ),
+        ),
+      ),
+      effect.none(),
+    )
+    Projected(page), feed.Written if page.project == project -> {
+      let page =
+        project_page.Page(..page, asking: project_page.Idle, place_note: None)
+      let model = Model(..model, pane: Projected(page))
+
+      // Each act leaves a different reading behind it stale.
+      case act {
+        project_page.ArchiveConfirmed ->
+          reading_boards(
+            Model(..model, pane: resting_pane(model), ticket: None),
+          )
+        project_page.RemoveConfirmed(..) -> {
+          let back = project_page.choose(page, project_page.Context)
+          files_reading(Model(..model, pane: Projected(back)), project)
+        }
+        project_page.PinChosen(..) -> files_reading(model, project)
+        project_page.Renamed(..) | project_page.Instructed(..) ->
+          record_reading(model, project)
+        project_page.OlderAsked
+        | project_page.ArchiveAsked
+        | project_page.Kept
+        | project_page.RemoveAsked(..) -> #(model, effect.none())
+      }
+    }
+    Projected(_), _
+    | ProjectCreating(_), _
+    | GettingStarted, _
+    | InsightsPage(_), _
+    | NewSession, _
+    | SessionList, _
+    | Relayed(_), _
+    -> #(model, effect.none())
+  }
+}
+
 /// Sends a governance request the open page asked for. A page that is not
 /// connected, one already waiting on the daemon and a verdict the page is not
 /// confirming ask nothing.
@@ -6851,6 +7276,7 @@ fn project_page_view_of(model: Model, page: project_page.Page) -> Element(Msg) {
         govern: ProjectGoverning,
         verdict_ask: ProjectVerdictAsked,
         verdict_keep: ProjectVerdictKept,
+        act: ProjectActed,
         back: ProjectPageClosed,
         list_shown: ProjectListShown,
       ))
@@ -8393,11 +8819,14 @@ fn project_ticket_pane(
         model,
         opened,
         found,
-        ProjectListShown,
+        ProjectPaneChosen(project_page.Threads),
         project_page_view.opening(shown),
-        "‹ Project",
+        "‹ Threads",
       ))
     project_page.Ticket(_), _
+    | project_page.Threads, _
+    | project_page.Context, _
+    | project_page.File(_), _
     | project_page.Activity, _
     | project_page.Settings, _
     -> None
