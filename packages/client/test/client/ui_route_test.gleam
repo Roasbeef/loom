@@ -11730,6 +11730,7 @@ pub fn a_ticket_stop_and_retry_run_the_owner_check_before_the_actor_test() {
         set_settings: fn(_, _, _, _) {
           page_projects.SettingsDeclined("unused", "unused")
         },
+        react: fn(_, _, _, _) { page_projects.NotWritten("unused") },
         post: fn(_, _, _) { page_projects.NotPosted("unused") },
         create: fn(_, _, _, _) { page_projects.NotMade(creations.Unavailable) },
         boards: fn() { page_projects.Unread },
@@ -11805,6 +11806,7 @@ pub fn a_project_is_proposed_and_made_only_for_the_owner_and_a_usable_folder_tes
         set_settings: fn(_, _, _, _) {
           page_projects.SettingsDeclined("unused", "unused")
         },
+        react: fn(_, _, _, _) { page_projects.NotWritten("unused") },
         post: fn(_, _, _) { page_projects.NotPosted("unused") },
         propose: fn(folder) {
           process.send(reached, "propose " <> folder)

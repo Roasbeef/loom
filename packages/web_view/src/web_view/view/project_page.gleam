@@ -65,6 +65,7 @@ import web_view/view/project_chat
 import web_view/view/project_context
 import web_view/view/project_threads
 import web_view/view/project_viewer
+import web_view/view/reaction_bar
 
 /// What the page is given to draw.
 pub type Offer(message) {
@@ -87,6 +88,8 @@ pub type Offer(message) {
     /// The message that opens the router's session, or none when the page may
     /// not.
     open_router: Option(message),
+    /// What the emoji under each message are drawn from.
+    reactions: reaction_bar.Offer(message),
     /// The message the composer sends, given the request's text.
     request: fn(String) -> message,
     /// The message the settings form sends, given what its boxes held.
@@ -449,6 +452,7 @@ fn chat(offer: Offer(message)) -> Element(message) {
     ticket: fn(id) { offer.choose(project_page.Ticket(id)) },
     tickets: option.map(offer.loaded.board, fn(held) { held.tickets })
       |> option.unwrap([]),
+    reactions: offer.reactions,
     documents: documents(offer),
     open: fn(name) { offer.act(project_page.FileOpened(name)) },
     dock: offer.act(project_page.Docked(project_page.ChatHidden)),

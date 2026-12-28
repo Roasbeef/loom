@@ -43,6 +43,7 @@ import client/daemon/project_start
 import client/daemon/project_verdict
 import client/project_overrides
 import client/project_proposal
+import client/project_reactions
 import client/project_records
 import client/project_store
 import core/json.{type JsonValue}
@@ -54,6 +55,7 @@ import gleam/string
 import project/model as project_model
 import session_view/project_held
 import session_view/project_notebook
+import session_view/project_reactions as shared
 import storage/catalogue
 import storage/project_files
 import web_view/creations
@@ -111,6 +113,9 @@ pub type Feed {
       Option(String),
     ) -> projects.SettingsWrite,
     /// The owner's request as an explicit trigger, keyed by a request id.
+    /// The owner's emoji on a message, or taking it back: the project, the
+    /// target's word, the emoji and which of the two.
+    react: fn(String, String, String, shared.Change) -> projects.PlaceWrite,
     post: fn(String, String, String) -> projects.Posted,
     /// A person's act on a project's rules: a mode, the triggers that want a
     /// label, a label, or a live verdict. Each is the control command of the
@@ -177,6 +182,9 @@ pub fn feed(control: Option(project_start.Control)) -> Option(Feed) {
         settings_written(held, project, revision, changes, publish_to)
       },
       post: fn(project, request, text) { posted(held, project, request, text) },
+      react: fn(project, target, emoji, change) {
+        reacted(held, project, target, emoji, change)
+      },
       govern: fn(project, request) { governed(held, project, request) },
       conversation: fn(project, before) {
         conversation_of(held, project, before)
@@ -885,6 +893,36 @@ fn shelved(
   case answer {
     Ok(_) -> projects.Written
     Error(refusal) -> projects.NotWritten(refusal.words)
+  }
+}
+
+/// The page's word for a press, in the host's.
+fn host_change(change: shared.Change) -> project_reactions.Change {
+  case change {
+    shared.Add -> project_reactions.Add
+    shared.Remove -> project_reactions.Remove
+  }
+}
+
+/// The owner's mark on a message. The host judges the target and the emoji, and
+/// its refusal is said in its words.
+fn reacted(
+  control: project_start.Control,
+  project: String,
+  target: String,
+  emoji: String,
+  change: shared.Change,
+) -> projects.PlaceWrite {
+  // A project the daemon does not run holds no table to write.
+  let written = case project_book.get(control.book, project) {
+    Error(Nil) -> Error("That project is not running.")
+    Ok(handle) -> project_host.react(handle, target, emoji, host_change(change))
+  }
+
+  // The page draws what was done from this answer alone.
+  case written {
+    Ok(Nil) -> projects.Written
+    Error(words) -> projects.NotWritten(words)
   }
 }
 

@@ -6311,6 +6311,11 @@ fn place_for(
     archive: fn(project, deliver) {
       as_owner(owner, deliver, forbidden, fn() { feed.archive(project) })
     },
+    react: fn(project, target, emoji, change, deliver) {
+      as_owner(owner, deliver, forbidden, fn() {
+        feed.react(project, target, emoji, change)
+      })
+    },
     files: fn(project, deliver) {
       as_owner(owner, deliver, page_projects.FilesUnread, fn() {
         feed.files(project)

@@ -297,6 +297,8 @@ import lustre/server_component
 import session_view/move_candidates
 import session_view/operator
 import session_view/project_board as board
+import session_view/project_conversation as talk
+import session_view/project_reactions
 import session_view/project_settings_view as settings_view
 import web_view/actions
 import web_view/answer_rule
@@ -370,6 +372,7 @@ import web_view/view/project_create as project_create_view
 import web_view/view/project_page as project_page_view
 import web_view/view/projects as projects_view
 import web_view/view/projects_home
+import web_view/view/reaction_bar
 import web_view/view/relayed_session as relayed_view
 import web_view/view/resume.{type Resume}
 import web_view/view/review_thread as review_view
@@ -937,6 +940,16 @@ pub type Place {
     edit: fn(String, Int, feed.Edit, fn(feed.PlaceWrite) -> Nil) -> Nil,
     /// Archives the project.
     archive: fn(String, fn(feed.PlaceWrite) -> Nil) -> Nil,
+    /// Puts the owner's emoji on a message, or takes it back: the project, the
+    /// target's word and the emoji. The daemon checks the page, the owner and
+    /// the message again.
+    react: fn(
+      String,
+      String,
+      String,
+      project_reactions.Change,
+      fn(feed.PlaceWrite) -> Nil,
+    ) -> Nil,
     /// Starts the read of the first page of shared files.
     files: fn(String, fn(feed.FilesRead) -> Nil) -> Nil,
     /// Starts the read of one file's contents, named as the list named it.
@@ -1126,6 +1139,18 @@ pub type Status {
   /// A read said the page can no longer be served. The top bar words it with
   /// `ending`.
   Ended(ending: Ending)
+}
+
+/// The reactions on their way to the daemon.
+type Reacting {
+  Reacting(
+    /// The presses not yet answered, as target and emoji.
+    pressing: List(#(String, String)),
+    /// The last refusal: the target and the daemon's words.
+    refused: Option(#(String, String)),
+    /// How many presses have been answered.
+    settled: Int,
+  )
 }
 
 /// The component's state: what it was started with, the groups it draws and
@@ -1390,6 +1415,9 @@ pub opaque type Model {
     /// The project ticket whose thread the inbox's pane shows, if one is open.
     /// It is never open together with an attention item's thread.
     ticket: Option(ticket_rule.Opened),
+    /// The reactions on a project's messages that are with the daemon or were
+    /// refused.
+    reacting: Reacting,
   )
 }
 
@@ -1915,6 +1943,24 @@ pub type Msg {
   /// The daemon's word on a settings write. It is the effect's own message.
   ProjectSettingsSettled(project: String, write: feed.SettingsWrite)
 
+  /// A reaction was pressed on a message: the project, the message's target
+  /// word, the emoji and whether to leave it or take it back.
+  ReactionChosen(
+    project: String,
+    target: String,
+    emoji: String,
+    change: project_reactions.Change,
+  )
+
+  /// The daemon's word on a reaction. It is the effect's own message.
+  ReactionSettled(
+    project: String,
+    target: String,
+    emoji: String,
+    change: project_reactions.Change,
+    write: feed.PlaceWrite,
+  )
+
   /// The composer was submitted with its one field.
   ProjectRequested(text: String)
 
@@ -2403,6 +2449,7 @@ pub fn new(start: Start) -> Model {
     boards: [],
     board_reads: 0,
     ticket: None,
+    reacting: Reacting(pressing: [], refused: None, settled: 0),
   )
 }
 
@@ -4258,6 +4305,14 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         | SessionList
         | Relayed(_) -> #(model, effect.none())
       }
+
+    ReactionChosen(project:, target:, emoji:, change:) ->
+      reacting_chosen(model, project, target, emoji, change)
+
+    ReactionSettled(project:, target:, emoji:, change:, write:) -> #(
+      reacting_settled(model, project, target, emoji, change, write),
+      effect.none(),
+    )
 
     // The composer's text goes to the router once, under a request id the page
     // counts, so a press that arrives twice is one request.
@@ -6587,6 +6642,161 @@ fn older_asked(model: Model, page: project_page.Page) -> #(Model, Effect(Msg)) {
   }
 }
 
+/// Sends the owner's press on a reaction. One press of an emoji on a message is
+/// out at a time, so a second one before the daemon answers is dropped.
+fn reacting_chosen(
+  model: Model,
+  project: String,
+  target: String,
+  emoji: String,
+  change: project_reactions.Change,
+) -> #(Model, Effect(Msg)) {
+  let out = list.contains(model.reacting.pressing, #(target, emoji))
+
+  // Only a connected page with the capability, and nothing already out, sends.
+  case model.start.projects, model.status, out {
+    Some(Projects(place:, ..)), Connected, False -> #(
+      Model(
+        ..model,
+        reacting: Reacting(
+          ..model.reacting,
+          pressing: [#(target, emoji), ..model.reacting.pressing],
+          refused: None,
+        ),
+      ),
+      {
+        use dispatch <- effect.from
+        place.react(project, target, emoji, change, fn(write) {
+          dispatch(ReactionSettled(project, target, emoji, change, write))
+        })
+      },
+    )
+    Some(_), Connected, True
+    | Some(_), Connecting, _
+    | Some(_), Ended(_), _
+    | None, _, _
+    -> #(model, effect.none())
+  }
+}
+
+/// The daemon's word on a reaction. What it accepted is applied to the
+/// conversation and the ticket the page holds; a refusal is said under the
+/// message.
+fn reacting_settled(
+  model: Model,
+  project: String,
+  target: String,
+  emoji: String,
+  change: project_reactions.Change,
+  write: feed.PlaceWrite,
+) -> Model {
+  let reacting =
+    Reacting(
+      ..model.reacting,
+      pressing: list.filter(model.reacting.pressing, fn(each) {
+        each != #(target, emoji)
+      }),
+      settled: model.reacting.settled + 1,
+    )
+
+  // A target that is not a conversation line was not drawn by this page.
+  case write, line_of(target) {
+    feed.NotWritten(words:), _ ->
+      Model(
+        ..model,
+        reacting: Reacting(..reacting, refused: Some(#(target, words))),
+      )
+    feed.Written, Ok(line) ->
+      reaction_applied(Model(..model, reacting:), project, line, emoji, change)
+    feed.Written, Error(Nil) -> Model(..model, reacting:)
+  }
+}
+
+/// The ledger line a `line:<seq>` target names.
+fn line_of(target: String) -> Result(Int, Nil) {
+  case target {
+    "line:" <> seq -> int.parse(seq)
+    _ -> Error(Nil)
+  }
+}
+
+/// Puts an accepted reaction on what the page holds of the same project.
+fn reaction_applied(
+  model: Model,
+  project: String,
+  line: Int,
+  emoji: String,
+  change: project_reactions.Change,
+) -> Model {
+  // The open thread may be the same project's.
+  let ticket =
+    option.map(model.ticket, fn(opened) {
+      case opened.key.project == project {
+        True ->
+          ticket_rule.Opened(
+            ..opened,
+            detail: option.map(opened.detail, board.reacted(
+              _,
+              line,
+              emoji,
+              change,
+            )),
+          )
+        False -> opened
+      }
+    })
+  let model = Model(..model, ticket:)
+
+  // The conversation is held only while the project's page is open.
+  case model.pane {
+    Projected(page) if page.project == project ->
+      Model(
+        ..model,
+        pane: Projected(
+          project_page.Page(
+            ..page,
+            held: project_place.Holdings(
+              ..page.held,
+              conversation: option.map(page.held.conversation, talk.reacted(
+                _,
+                line,
+                emoji,
+                change,
+              )),
+            ),
+          ),
+        ),
+      )
+    Projected(_)
+    | ProjectCreating(_)
+    | GettingStarted
+    | InsightsPage(_)
+    | NewSession
+    | SessionList
+    | Relayed(_) -> model
+  }
+}
+
+/// What the views draw reactions from, for one project. A page that may not
+/// operate is handed no press.
+fn reaction_offer(model: Model, project: String) -> reaction_bar.Offer(Msg) {
+  reaction_bar.Offer(
+    press: case ticket_standing(model) {
+      ticket_rule.Operating ->
+        Some(fn(target, emoji, change) {
+          ReactionChosen(project, target, emoji, change)
+        })
+      ticket_rule.Watching -> None
+    },
+    pressing: model.reacting.pressing,
+    refused: model.reacting.refused,
+    settled: model.reacting.settled,
+    title: fn(id) {
+      feed.find(model.boards, project, id) |> result.map(board.title_words)
+    },
+  )
+}
+
 /// Acts on a control of the conversation, the instructions, the name, the
 /// shared files or the viewer. A confirmation is only a change of the page; a
 /// change to the daemon goes out only from a connected page, and a removal or an
@@ -7549,6 +7759,7 @@ fn project_page_view_of(model: Model, page: project_page.Page) -> Element(Msg) {
         worker: worker_name(model, _),
         ticket: project_ticket_pane(model, page),
         open_router: worker_press(model, loaded.router_session),
+        reactions: reaction_offer(model, loaded.id),
         request: ProjectRequested,
         save: ProjectSettingsSaved,
         publish: ProjectPublishChosen,
@@ -9213,6 +9424,7 @@ fn ticket_pane(
     opening:,
     back_words:,
     open_worker: option.then(ticket.session, worker_press(model, _)),
+    reactions: reaction_offer(model, opened.key.project),
   ))
 }
 

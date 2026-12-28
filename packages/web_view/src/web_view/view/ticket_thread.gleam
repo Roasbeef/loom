@@ -59,6 +59,7 @@ import web_view/project_cards
 import web_view/ticket_rule.{type Control, type Key, type Opened, type Waiting}
 import web_view/view/inbox_parts as parts
 import web_view/view/mark
+import web_view/view/reaction_bar
 
 /// The most characters of an answer the box takes.
 pub const answer_limit = 8192
@@ -101,6 +102,8 @@ pub type Offer(message) {
     /// ask for it. A ticket whose session the page cannot open draws words and
     /// no button.
     open_worker: Option(message),
+    /// What the emoji under each message of the thread are drawn from.
+    reactions: reaction_bar.Offer(message),
   )
 }
 
@@ -172,7 +175,7 @@ pub fn pane(offer: Offer(message)) -> Element(message) {
         html.text(ticket_rule.state_words(offer.opened.detail, ticket)),
       ]),
       worker_session(offer),
-      thread(offer.opened.detail),
+      thread(offer),
       details(offer),
       ending(offer),
     ],
@@ -283,8 +286,8 @@ fn worker_session(offer: Offer(message)) -> Element(message) {
 /// The messages the worker was given, oldest first, when the read of the ticket
 /// holds any. A message whose text the ledger does not hold says so, because an
 /// empty line would read as an empty message. Every word is a text node.
-fn thread(detail: Option(board.Detail)) -> Element(message) {
-  case option.map(detail, fn(read) { read.inputs }) {
+fn thread(offer: Offer(message)) -> Element(message) {
+  case option.map(offer.opened.detail, fn(read) { read.inputs }) {
     None | Some([]) -> element.none()
     Some(found) ->
       parts.section("Messages", [
@@ -301,6 +304,7 @@ fn thread(detail: Option(board.Detail)) -> Element(message) {
                   None -> "(the text is not in the ledger)"
                 }),
               ]),
+              reactions(offer, each),
             ])
           }),
         ),
@@ -352,7 +356,21 @@ fn details(offer: Offer(message)) -> Element(message) {
   ])
 }
 
-/// The words of the page's last statement about an act, or none.
+/// The emoji on one message the worker was given. A message with no
+/// conversation line has nothing a reaction could name.
+fn reactions(offer: Offer(message), each: board.Input) -> Element(message) {
+  case each.line {
+    Some(line) ->
+      reaction_bar.view(
+        offer.reactions,
+        "line:" <> int.to_string(line),
+        each.marks,
+      )
+    None -> element.none()
+  }
+}
+
+/// What the page last said about an act about an act, or none.
 fn notice_words(notice: Option(ticket_rule.Notice)) -> String {
   case notice {
     None -> ""

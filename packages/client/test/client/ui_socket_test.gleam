@@ -2430,6 +2430,7 @@ pub fn only_an_owners_operating_home_is_handed_the_projects_capability_test() {
         record: fn(_, _) { Nil },
         edit: fn(_, _, _, _) { Nil },
         archive: fn(_, _) { Nil },
+        react: fn(_, _, _, _, _) { Nil },
         files: fn(_, _) { Nil },
         file: fn(_, _, _) { Nil },
         pin: fn(_, _, _, _) { Nil },

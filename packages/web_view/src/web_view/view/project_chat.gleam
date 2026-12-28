@@ -24,9 +24,11 @@ import lustre/element/keyed
 import lustre/event
 import session_view/project_board as board
 import session_view/project_conversation as talk
+import session_view/project_reactions
 import web_view/markdown_view
 import web_view/view/form_fields
 import web_view/view/mark
+import web_view/view/reaction_bar
 
 /// What the column is given to draw.
 pub type Offer(message) {
@@ -51,6 +53,8 @@ pub type Offer(message) {
     request: fn(String) -> message,
     /// The message a link to a ticket sends.
     ticket: fn(String) -> message,
+    /// What the emoji under each message are drawn from.
+    reactions: reaction_bar.Offer(message),
     /// The board's tickets, which say what each thread's state is now.
     tickets: List(board.Ticket),
     /// The message that asks for the page above what is shown.
@@ -234,12 +238,20 @@ fn empty(words: String) -> Element(message) {
 /// One entry, by what it is.
 fn entry(offer: Offer(message), each: talk.Entry) -> Element(message) {
   case each {
-    talk.Post(text:, extent:, outcome:, ticket:, at_ms:, ..) ->
-      post(offer, text, extent, outcome, ticket, at_ms)
-    talk.Answer(text:, extent:, at_ms:, ..) ->
-      answer(offer, text, extent, at_ms)
-    talk.Message(text:, extent:, want:, options:, about:, at_ms:, ..) ->
-      message_card(offer, text, extent, want, options, about, at_ms)
+    talk.Post(seq:, text:, extent:, outcome:, ticket:, at_ms:, marks:, ..) ->
+      with_marks(offer, post(offer, text, extent, outcome, ticket, at_ms), {
+        #("post", seq, marks)
+      })
+    talk.Answer(seq:, text:, extent:, at_ms:, marks:, ..) ->
+      with_marks(offer, answer(offer, text, extent, at_ms), {
+        #("answer", seq, marks)
+      })
+    talk.Message(seq:, text:, extent:, want:, options:, about:, at_ms:, marks:) ->
+      with_marks(
+        offer,
+        message_card(offer, text, extent, want, options, about, at_ms),
+        #("message", seq, marks),
+      )
     talk.Ticket(seq:, ticket:, title:, change:, stage:, at_ms:) ->
       turn(offer, seq, ticket, title, change, stage, at_ms)
   }
@@ -358,6 +370,27 @@ fn message_card(
       html.div([attribute.class("pchat-under")], [age(offer, at_ms)]),
     ],
   )
+}
+
+/// A message with its emoji under it. The side the message sits on is the side
+/// its emoji sit on.
+fn with_marks(
+  offer: Offer(message),
+  message: Element(message),
+  on: #(String, Int, List(project_reactions.Mark)),
+) -> Element(message) {
+  let #(kind, seq, marks) = on
+
+  // Only the owner's posts are on the right.
+  let side = case kind {
+    "post" -> "pchat-said pchat-mine"
+    _ -> "pchat-said"
+  }
+
+  html.div([attribute.class(side)], [
+    message,
+    reaction_bar.view(offer.reactions, "line:" <> int.to_string(seq), marks),
+  ])
 }
 
 /// The board's row for a ticket, when it still holds one.

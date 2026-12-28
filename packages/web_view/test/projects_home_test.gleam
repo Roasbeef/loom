@@ -22,6 +22,7 @@ import place_fixture
 import session_view/project_board as board
 import session_view/project_held
 import session_view/project_notebook
+import session_view/project_reactions
 import web_view/creations
 import web_view/ending
 import web_view/get_started
@@ -2973,4 +2974,87 @@ pub fn the_projects_screen_counts_once_and_says_what_waits_test() {
   assert !string.contains(html, "need-pill")
   assert !string.contains(html, "need you")
   assert !string.contains(html, "project-path")
+}
+
+// A page whose conversation holds one post with the router's mark, and whose
+// place tells each reaction it was asked for and answers `write`.
+fn reacting(
+  write: feed.PlaceWrite,
+) -> #(home.Model, Subject(#(String, String, project_reactions.Change))) {
+  let asked = process.new_subject()
+  let #(start, _) = serving(mixed())
+  let assert Some(projects) = start.projects as "the fixture serves projects"
+  let place =
+    home.Place(
+      ..place_fixture.silent(),
+      conversation: fn(_, _, deliver) {
+        deliver(
+          feed.ConversationHeard(
+            json.Object([
+              #(
+                "entries",
+                json.Array([
+                  json.Object([
+                    #("kind", json.String("post")),
+                    #("seq", json.Int(4)),
+                    #("text", json.String("do it")),
+                    #(
+                      "reactions",
+                      json.Array([
+                        json.Object([
+                          #("emoji", json.String("<b>")),
+                          #("by", json.Array([json.String("router")])),
+                        ]),
+                      ]),
+                    ),
+                  ]),
+                ]),
+              ),
+            ]),
+          ),
+        )
+      },
+      react: fn(_, target, emoji, change, deliver) {
+        process.send(asked, #(target, emoji, change))
+        deliver(write)
+      },
+    )
+  let start =
+    home.Start(..start, projects: Some(home.Projects(..projects, place: place)))
+
+  #(run(opened(start), home.ProjectOpened("p1")), asked)
+}
+
+fn press(model: home.Model, change: project_reactions.Change) -> home.Model {
+  run(model, home.ReactionChosen("p1", "line:4", "👍", change))
+}
+
+pub fn a_reaction_is_sent_and_shown_once_the_daemon_takes_it_test() {
+  let #(model, asked) = reacting(feed.Written)
+  let before = drawn(model)
+
+  // What an agent left is text, and the picker offers the fixed row.
+  assert string.contains(before, "&lt;b&gt;")
+  assert !string.contains(before, "<b></span>")
+  assert string.contains(before, "aria-label=\"Add a reaction\"")
+
+  let after = press(model, project_reactions.Add)
+  assert process.receive(asked, 0)
+    == Ok(#("line:4", "👍", project_reactions.Add))
+  assert string.contains(drawn(after), "react-chip react-mine")
+
+  let back = press(after, project_reactions.Remove)
+  assert process.receive(asked, 0)
+    == Ok(#("line:4", "👍", project_reactions.Remove))
+  assert !string.contains(drawn(back), "react-chip react-mine")
+}
+
+pub fn a_refused_reaction_is_said_under_its_message_test() {
+  let #(model, _) =
+    reacting(feed.NotWritten("that message holds too many reactions"))
+  let html = drawn(press(model, project_reactions.Add))
+
+  assert string.contains(html, "react-refused")
+  assert string.contains(html, "that message holds too many reactions")
+  assert !string.contains(html, "react-chip react-mine")
 }
