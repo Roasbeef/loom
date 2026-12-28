@@ -248,7 +248,7 @@ pub type AskState {
 }
 
 /// The second machine an ask wants attached to the session
-/// (protocol-change/152). Only the owner's yes attaches it.
+/// (protocol-change/153). Only the owner's yes attaches it.
 pub type MachineRequest {
   MachineRequest(
     /// The `[executors.<name>]` of this daemon.

@@ -12,7 +12,7 @@ escalations settled. `daemon/main.attachable` fills `Settings.machines` from the
 executor roster. Tests: `also_machine_test`.
 
 A session offered one also gets the `request_machine` tool
-(protocol-change/152): `attention.request_machine` records an owner ask carrying
+(protocol-change/153): `attention.request_machine` records an owner ask carrying
 `core/attention.MachineRequest`, `attention.settle` writes the attachment cell
 (`client/also_cell`, its own module to avoid an import cycle) in the commit that
 records a yes, and `attention_door.answer` keeps that yes to the owner.

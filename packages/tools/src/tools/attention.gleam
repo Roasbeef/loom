@@ -19,7 +19,7 @@
 ////
 //// `machine_tool` → `run_machine` → `machine_request` → `ask_outcome` is the
 //// third door, and it is an ask whose yes the daemon acts on
-//// (protocol-change/152).
+//// (protocol-change/153).
 ////
 //// ## Two tools, two different promises
 ////
@@ -351,7 +351,7 @@ fn options_property() -> JsonValue {
 pub const machine_name = "request_machine"
 
 /// The tool that asks the owner to attach a second machine
-/// (protocol-change/152). `names` are the executors the daemon is paired with,
+/// (protocol-change/153). `names` are the executors the daemon is paired with,
 /// and `request` records the question; the answer comes back as a message, as
 /// an `ask`'s does, and a yes has already attached the machine by then.
 ///
@@ -412,10 +412,7 @@ fn run_machine(
   args: JsonValue,
 ) -> ToolOutcome {
   use wanted <- tool.with_arg(machine_request(names, args))
-  use id <- tool.or_outcome(
-    request(agent.caller(ctx), wanted),
-    refusal_outcome,
-  )
+  use id <- tool.or_outcome(request(agent.caller(ctx), wanted), refusal_outcome)
   ask_outcome(id)
 }
 

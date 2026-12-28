@@ -1129,7 +1129,7 @@ the wrapper around the session's run that sends a call naming a machine to
 scope record, sends no stored authority and opens on the first call, so an
 executor that is asleep never stops a session from starting.
 
-The same sessions get `request_machine` (protocol-change/152), which records an
+The same sessions get `request_machine` (protocol-change/153), which records an
 ask naming an executor and a workspace. `client/attention.settle` commits the
 attachment cell (`client/also_cell`) with the owner's yes, and
 `daemon/attention_door` refuses a yes from anyone else.
