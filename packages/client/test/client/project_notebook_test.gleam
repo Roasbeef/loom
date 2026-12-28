@@ -42,7 +42,7 @@ fn propose(book: Notebook, key: String, value: String) {
 // not touch is never proposed.
 pub fn only_settings_about_the_work_are_proposed_test() {
   assert propose(empty, "max_workers", "6")
-    == Ok(#(project_overrides.MaxWorkersKey, ["6"]))
+    == Ok(#(project_notebook.Setting(project_overrides.MaxWorkersKey), ["6"]))
   assert result.is_ok(propose(empty, "check", "make test"))
   assert result.is_error(propose(empty, "max_workers", "0"))
   assert list.all(
@@ -130,4 +130,20 @@ pub fn the_kept_records_fold_to_the_same_notebook_test() {
 
   // A setting a later build knows is history to this one.
   assert folded(empty, [proposal(1, "colour", "red")]) == empty
+}
+
+pub fn instructions_are_proposed_against_the_text_they_were_written_over_test() {
+  let book = project_notebook.empty
+
+  assert project_notebook.proposable_instructions(book, " Run make check. ", "")
+    == Ok(#(project_notebook.Instructions, ["Run make check.", ""]))
+  assert project_notebook.proposable_instructions(book, "Same.", "Same.\n")
+    == Error("the project already has that value")
+  let assert Error(_) =
+    project_notebook.proposable_instructions(
+      book,
+      string.repeat("x", project_notebook.max_instructions_chars + 1),
+      "",
+    )
+    as "a text no card can show is refused"
 }

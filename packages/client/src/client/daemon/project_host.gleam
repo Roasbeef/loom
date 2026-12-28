@@ -215,6 +215,8 @@ pub type Ports {
     /// What the owner says the project is, read from the catalogue each time so
     /// that a change needs no restart, or why it cannot be read.
     about: fn() -> Result(About, String),
+    /// Replaces the project's instructions with text the owner approved.
+    set_instructions: fn(String) -> Result(Nil, String),
     /// Where the actor reports.
     logger: Logger,
   )
@@ -229,6 +231,8 @@ pub type About {
     description: String,
     /// What the owner says belongs in it, or empty.
     routing_note: String,
+    /// What the owner tells every session of the project, or empty.
+    instructions: String,
   )
 }
 
@@ -2945,20 +2949,12 @@ fn propose_now(
   wanted: tools.SettingChange,
 ) -> #(Host, Result(Nil, tools.Refusal)) {
   let outcome = {
-    use #(key, values) <- result.try(
-      project_notebook.proposable(
-        host.notebook,
-        wanted.setting,
-        wanted.value,
-        fn(override) { !moves(host, project_overrides.Hold(override)) },
-      )
-      |> result.map_error(tools.NotPermitted),
-    )
+    use #(subject, values) <- result.try(proposal_of(host, wanted))
     record(
       host,
       project_records.SettingProposed(
         id: "s-" <> int.to_string(host.last_seq + 1),
-        key: project_overrides.key_word(key),
+        key: project_notebook.subject_word(subject),
         values:,
         reason: wanted.reason,
         at_ms: host.ports.now_ms(),
@@ -2971,6 +2967,36 @@ fn propose_now(
   case outcome {
     Ok(next) -> #(next, Ok(Nil))
     Error(refusal) -> #(host, Error(refusal))
+  }
+}
+
+/// What a router's request would change, checked against what is in force. The
+/// instructions are read from the catalogue at this moment, so the card shows
+/// the text the owner has now.
+fn proposal_of(
+  host: Host,
+  wanted: tools.SettingChange,
+) -> Result(#(project_notebook.Subject, List(String)), tools.Refusal) {
+  case wanted.setting == project_notebook.instructions_word {
+    True -> {
+      use about <- result.try(
+        host.ports.about() |> result.map_error(tools.Unavailable),
+      )
+      project_notebook.proposable_instructions(
+        host.notebook,
+        wanted.value,
+        about.instructions,
+      )
+      |> result.map_error(tools.NotPermitted)
+    }
+    False ->
+      project_notebook.proposable(
+        host.notebook,
+        wanted.setting,
+        wanted.value,
+        fn(override) { !moves(host, project_overrides.Hold(override)) },
+      )
+      |> result.map_error(tools.NotPermitted)
   }
 }
 
@@ -3020,10 +3046,21 @@ fn approved(
   proposal: project_notebook.Proposal,
   by: String,
 ) -> Result(Host, String) {
-  use override <- result.try(project_overrides.parse(
-    proposal.key,
-    proposal.values,
-  ))
+  case proposal.subject {
+    project_notebook.Setting(key) -> approved_setting(host, key, proposal, by)
+    project_notebook.Instructions ->
+      approved_instructions(host, proposal) |> result.replace(host)
+  }
+}
+
+/// A setting goes through the path of the owner's own change.
+fn approved_setting(
+  host: Host,
+  key: project_overrides.Key,
+  proposal: project_notebook.Proposal,
+  by: String,
+) -> Result(Host, String) {
+  use override <- result.try(project_overrides.parse(key, proposal.values))
   let change = project_overrides.Hold(override)
   let #(next, outcome) =
     change_settings_now(host, host.revision, [change], None, by)
@@ -3036,15 +3073,49 @@ fn approved(
   }
 }
 
+/// Writes approved instructions, unless the owner changed them since the card
+/// was made: approving it then would undo an edit they never saw beside it.
+fn approved_instructions(
+  host: Host,
+  proposal: project_notebook.Proposal,
+) -> Result(Nil, String) {
+  use about <- result.try(host.ports.about())
+
+  // A proposal holds the new text and the text it was written against.
+  case proposal.values {
+    [text, base] if base == about.instructions ->
+      host.ports.set_instructions(text)
+    [_, _] ->
+      Error(
+        "the instructions changed after this was proposed; decline it and ask "
+        <> "for it again",
+      )
+    _ -> Error("that proposal can't be read")
+  }
+}
+
 /// The proposals that would still change something. The owner may have set the
 /// value themselves since.
 fn waiting_proposals(host: Host) -> List(project_notebook.Proposal) {
   list.filter(host.notebook.open, fn(each) {
-    case project_overrides.parse(each.key, each.values) {
-      Ok(override) -> moves(host, project_overrides.Hold(override))
-      Error(_) -> False
+    case each.subject, each.values {
+      project_notebook.Setting(key), values ->
+        case project_overrides.parse(key, values) {
+          Ok(override) -> moves(host, project_overrides.Hold(override))
+          Error(_) -> False
+        }
+      project_notebook.Instructions, [text, ..] ->
+        instructions_now(host) != text
+      project_notebook.Instructions, [] -> False
     }
   })
+}
+
+/// The project's instructions, or empty when the catalogue can't be read.
+fn instructions_now(host: Host) -> String {
+  host.ports.about()
+  |> result.map(fn(about) { about.instructions })
+  |> result.unwrap("")
 }
 
 /// The value a setting has now, in one text, or empty when it has none.
@@ -3065,14 +3136,32 @@ fn note_json(note: project_notebook.Note) -> JsonValue {
   ])
 }
 
+/// The text a card shows as the new value. An instructions proposal also holds
+/// the text it was written against, which is not part of it.
+fn proposed_value(proposal: project_notebook.Proposal) -> String {
+  case proposal.subject, proposal.values {
+    project_notebook.Instructions, [text, ..] -> text
+    project_notebook.Instructions, [] -> ""
+    project_notebook.Setting(_), values -> string.join(values, ", ")
+  }
+}
+
+/// What a card shows as the value in force.
+fn subject_now(host: Host, subject: project_notebook.Subject) -> String {
+  case subject {
+    project_notebook.Setting(key) -> value_now(host, key)
+    project_notebook.Instructions -> instructions_now(host)
+  }
+}
+
 /// A proposal as the board carries it, with the present value beside the new
 /// one, since the owner approves the difference.
 fn proposal_json(host: Host, proposal: project_notebook.Proposal) -> JsonValue {
   json.Object([
     #("id", json.String(proposal.id)),
-    #("setting", json.String(project_overrides.key_word(proposal.key))),
-    #("value", json.String(string.join(proposal.values, ", "))),
-    #("now", json.String(value_now(host, proposal.key))),
+    #("setting", json.String(project_notebook.subject_word(proposal.subject))),
+    #("value", json.String(proposed_value(proposal))),
+    #("now", json.String(subject_now(host, proposal.subject))),
     #("reason", json.String(proposal.reason)),
     #("at_ms", json.Int(proposal.at_ms)),
   ])
@@ -7364,7 +7453,13 @@ fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
       json.Object(
         list.map(project_notebook.proposable_keys, fn(key) {
           #(project_overrides.key_word(key), json.String(value_now(host, key)))
-        }),
+        })
+        |> list.append([
+          #(
+            project_notebook.instructions_word,
+            json.String(instructions_now(host)),
+          ),
+        ]),
       ),
     ),
   ])

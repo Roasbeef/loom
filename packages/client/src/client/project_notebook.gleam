@@ -69,8 +69,8 @@ pub type Proposal {
   Proposal(
     /// The proposal's id, which `projects.settle_proposal` takes.
     id: String,
-    /// The setting.
-    key: project_overrides.Key,
+    /// What it would change.
+    subject: Subject,
     /// The proposed value, in the words the setting is written in.
     values: List(String),
     /// The router's reason.
@@ -78,6 +78,39 @@ pub type Proposal {
     /// When it was made, in milliseconds since the epoch.
     at_ms: Int,
   )
+}
+
+/// What a proposal would change.
+pub type Subject {
+  /// One of the proposable settings.
+  Setting(key: project_overrides.Key)
+
+  /// The project's instructions, which are kept in the catalogue and not among
+  /// the settings. The proposal's values are the new text and the text it was
+  /// written against, so an approval can't undo an edit made since.
+  Instructions
+}
+
+/// The word a proposal for the instructions is written under.
+pub const instructions_word = "instructions"
+
+/// The most characters of proposed instructions. A card is read on a phone, and
+/// a longer text is for the owner to write.
+pub const max_instructions_chars = 4000
+
+/// The word a subject is written under, in the ledger and on a card.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_notebook.subject_word(project_notebook.Instructions)
+///   == "instructions"
+/// ```
+pub fn subject_word(subject: Subject) -> String {
+  case subject {
+    Setting(key) -> project_overrides.key_word(key)
+    Instructions -> instructions_word
+  }
 }
 
 /// Everything kept, each list oldest first.
@@ -143,14 +176,16 @@ pub fn proposable(
   word: String,
   value: String,
   held: fn(project_overrides.Override) -> Bool,
-) -> Result(#(project_overrides.Key, List(String)), String) {
-  let words = list.map(proposable_keys, project_overrides.key_word)
+) -> Result(#(Subject, List(String)), String) {
+  let words =
+    list.map(proposable_keys, project_overrides.key_word)
+    |> list.append([instructions_word])
   use key <- result.try(
     list.find(proposable_keys, fn(key) {
       project_overrides.key_word(key) == word
     })
     |> result.map_error(fn(_) {
-      "only these settings can be proposed: " <> string.join(words, ", ")
+      "only these can be proposed: " <> string.join(words, ", ")
     }),
   )
 
@@ -158,12 +193,56 @@ pub fn proposable(
   // one that approving would refuse.
   use override <- result.try(project_overrides.parse(key, [value]))
   let #(_, values) = project_overrides.words(override)
-  let same = fn(each: Proposal) { each.key == key && each.values == values }
-  let others = list.filter(book.open, fn(each) { each.key != key })
+
+  room(book, Setting(key), values, held(override))
+}
+
+/// New instructions, checked against the ones the project has, or why they
+/// can't be proposed.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_notebook.proposable_instructions(book, "Run make check.", "")
+/// // -> Ok(#(project_notebook.Instructions, ["Run make check.", ""]))
+/// ```
+pub fn proposable_instructions(
+  book: Notebook,
+  value: String,
+  now: String,
+) -> Result(#(Subject, List(String)), String) {
+  let text = string.trim(value)
+
+  // A longer text than a card can show is not one the owner can judge there.
+  case string.length(text) {
+    0 -> Error("the instructions can't be empty; ask the owner to clear them")
+    long if long > max_instructions_chars ->
+      Error(
+        "the instructions are too long to propose; at most "
+        <> int.to_string(max_instructions_chars)
+        <> " characters",
+      )
+    _ -> room(book, Instructions, [text, now], text == string.trim(now))
+  }
+}
+
+/// Whether there is room on the owner's cards for this proposal.
+fn room(
+  book: Notebook,
+  subject: Subject,
+  values: List(String),
+  in_force: Bool,
+) -> Result(#(Subject, List(String)), String) {
+  // The second value of an instructions proposal is what it was written against,
+  // so only the text itself decides whether two proposals say the same.
+  let same = fn(each: Proposal) {
+    each.subject == subject && list.take(each.values, 1) == list.take(values, 1)
+  }
+  let others = list.filter(book.open, fn(each) { each.subject != subject })
 
   // Each refusal says what the router can do instead, if anything.
   case
-    held(override),
+    in_force,
     list.any(book.open, same),
     list.any(book.declined, same),
     list.length(others) < max_open
@@ -177,7 +256,18 @@ pub fn proposable(
       )
     False, False, False, False ->
       Error("too many proposals are waiting for the owner")
-    False, False, False, True -> Ok(#(key, values))
+    False, False, False, True -> Ok(#(subject, values))
+  }
+}
+
+/// The subject a ledger word names.
+fn subject_of(word: String) -> Result(Subject, Nil) {
+  case word == instructions_word {
+    True -> Ok(Instructions)
+    False ->
+      project_overrides.key_from_word(word)
+      |> result.map(Setting)
+      |> result.replace_error(Nil)
   }
 }
 
@@ -204,16 +294,18 @@ pub fn with(book: Notebook, written: Record) -> Notebook {
         notes: list.filter(book.notes, fn(note) { note.id != id }),
       )
     project_records.SettingProposed(id:, key:, values:, reason:, at_ms:) ->
-      case project_overrides.key_from_word(key) {
+      case subject_of(key) {
         Error(_) -> book
 
         // A new value for a setting takes the place of the one that waits, so
         // the owner never has two cards that undo each other.
-        Ok(key) ->
+        Ok(subject) ->
           Notebook(
             ..book,
-            open: list.filter(book.open, fn(each) { each.key != key })
-              |> list.append([Proposal(id:, key:, values:, reason:, at_ms:)]),
+            open: list.filter(book.open, fn(each) { each.subject != subject })
+              |> list.append([
+                Proposal(id:, subject:, values:, reason:, at_ms:),
+              ]),
           )
       }
     project_records.ProposalSettled(id:, ruling:, by: _, at_ms: _) ->
@@ -288,7 +380,7 @@ pub fn records(book: Notebook) -> List(Record) {
 fn proposed(each: Proposal) -> Record {
   project_records.SettingProposed(
     id: each.id,
-    key: project_overrides.key_word(each.key),
+    key: subject_word(each.subject),
     values: each.values,
     reason: each.reason,
     at_ms: each.at_ms,
