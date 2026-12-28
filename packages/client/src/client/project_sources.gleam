@@ -14,6 +14,11 @@
 ////   repository is not configured: it is the one the project's pinned push URL
 ////   names, so a source cannot be pointed at a repository the project does not
 ////   publish to.
+//// - `[[project.source]]` with `kind = "relay"` names a program that brings
+////   messages in from somewhere else and says who wrote each one
+////   (protocol-change/156). The table lists its people and bots as the GitHub
+////   one does, binds it to one workspace's project, and may name the one member
+////   credential that delivers for it. `client/project_relay` reads what it sends.
 //// - `[[project.rule]]` names what an inferred trigger may become. A rule
 ////   matches when any of its literal `match` strings occurs in the trigger's
 ////   text, compared without case. There are no patterns. `mode` is `off`,
@@ -36,8 +41,8 @@ import gleam/string
 import project/model.{type ApprovalGrant, type Mode, type Sender}
 import tom
 
-/// The most `[[project.source]]` tables. Only `github` exists in this slice.
-const max_sources = 1
+/// The most `[[project.source]]` tables: one GitHub source and eight relays.
+const max_sources = 9
 
 /// The most `[[project.rule]]` tables.
 const max_rules = 32
@@ -53,6 +58,24 @@ const max_match_bytes = 200
 
 /// The longest login or name, in bytes.
 const max_name_bytes = 64
+
+/// The longest name of a relay, in bytes. The name is part of every trigger id
+/// the relay makes, and a ticket id grown from one still has to fit the 128
+/// bytes a client may send back.
+const max_relay_name_bytes = 24
+
+/// The longest id of a principal, as the credential commands bound it.
+const max_principal_bytes = 128
+
+/// The longest path a relay's `workspace` holds, as `projects.create` bounds it.
+const max_workspace_bytes = 4096
+
+/// Names a relay may not take, because the project writes triggers and board rows
+/// of its own under them. A relay called `router` could pass a stranger's words
+/// off as the router's note.
+const reserved_names = [
+  "check", "composer", "github", "loom", "owner", "project", "router", "setup",
+]
 
 /// The fewest seconds between two polls. GitHub's authenticated REST limit is
 /// far above this, and a faster poll would spend it for nothing.
@@ -74,6 +97,8 @@ pub type Sources {
     attention_limit: Int,
     /// The GitHub source, or none when the owner configured none.
     github: Option(Github),
+    /// The relays, in file order, each under a name of its own.
+    relays: List(Relay),
     /// The rules, in file order. The first rule that matches a trigger wins.
     rules: List(Rule),
   )
@@ -93,12 +118,32 @@ pub type Github {
   )
 }
 
+/// A program that brings messages in from outside and names who wrote each one.
+pub type Relay {
+  Relay(
+    /// The source's name in the ledger, on the board and in a rule.
+    name: String,
+    /// The workspace of the one project it delivers to, as the project has it.
+    workspace: String,
+    /// The member whose credential delivers for it, or none when only the
+    /// owner's does.
+    principal: Option(String),
+    /// People whose messages may become explicit or inferred work.
+    allow: List(String),
+    /// Bots and agents whose messages may become inferred work.
+    bots: List(String),
+    /// The agent's own name there. Its messages are dropped, so the project
+    /// never answers itself.
+    account: String,
+  )
+}
+
 /// What an inferred trigger of a source may become.
 pub type Rule {
   Rule(
     /// The rule's name, which is its identity in the ledger.
     name: String,
-    /// The source the rule belongs to. Only `github` exists.
+    /// The source the rule belongs to: `github`, or the name of a relay.
     source: String,
     /// The mode the rule starts in, until a person sets another.
     mode: Mode,
@@ -123,7 +168,13 @@ pub type Rule {
 /// assert project_sources.none.github == option.None
 /// ```
 pub const none =
-  Sources(queue_limit: 100, attention_limit: 5, github: None, rules: [])
+  Sources(
+    queue_limit: 100,
+    attention_limit: 5,
+    github: None,
+    relays: [],
+    rules: [],
+  )
 
 /// Reads `source`, `rule`, `queue_limit` and `attention_limit` out of the
 /// `[project]` table's fields. The caller has already refused unknown keys.
@@ -148,13 +199,34 @@ pub fn from_fields(fields: Dict(String, tom.Toml)) -> Result(Sources, String) {
     0,
     1000,
   ))
-  use github <- result.try(github_source(fields))
+  use #(github, relays) <- result.try(source_tables(fields))
   use rules <- result.try(rule_tables(fields))
 
   // A rule that names a source the owner did not configure would never match
   // anything, so it is refused where the mistake was made.
-  use Nil <- result.try(rules_have_a_source(rules, github))
-  Ok(Sources(queue_limit:, attention_limit:, github:, rules:))
+  use Nil <- result.try(rules_have_a_source(rules, github, relays))
+  Ok(Sources(queue_limit:, attention_limit:, github:, relays:, rules:))
+}
+
+/// The sources as one project sees them: the relays bound to its workspace, and
+/// the rules without those of the relays left out. The file is the daemon's and a
+/// relay is one project's, so nothing past this point can offer a relay's messages
+/// or its rules to a project the owner did not name.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_sources.for_workspace(project_sources.none, "/work/a")
+///   == project_sources.none
+/// ```
+pub fn for_workspace(sources: Sources, workspace: String) -> Sources {
+  let #(here, elsewhere) =
+    list.partition(sources.relays, fn(relay) { relay.workspace == workspace })
+  let rules =
+    list.filter(sources.rules, fn(rule) {
+      !list.any(elsewhere, fn(relay) { relay.name == rule.source })
+    })
+  Sources(..sources, relays: here, rules:)
 }
 
 /// The tables of one array key, or none when the key is absent.
@@ -177,20 +249,66 @@ fn tables(
   }
 }
 
-/// The one GitHub source, if there is one.
-fn github_source(
-  fields: Dict(String, tom.Toml),
-) -> Result(Option(Github), String) {
-  use found <- result.try(tables(fields, "source", max_sources))
+/// One `[[project.source]]` table, once its kind is known.
+type Configured {
+  FromGithub(Github)
+  FromRelay(Relay)
+}
 
-  // Zero tables is the composer alone; one is the GitHub source.
-  case found {
-    [] -> Ok(None)
-    [first, ..] -> parse_source(first) |> result.map(Some)
+/// The GitHub source, if there is one, and the relays.
+fn source_tables(
+  fields: Dict(String, tom.Toml),
+) -> Result(#(Option(Github), List(Relay)), String) {
+  use found <- result.try(tables(fields, "source", max_sources))
+  use parsed <- result.try(list.try_map(found, parse_kind))
+
+  // The two kinds are told apart once, here, and never by name again.
+  let #(githubs, relays) =
+    list.fold(list.reverse(parsed), #([], []), fn(acc, each) {
+      case each {
+        FromGithub(github) -> #([github, ..acc.0], acc.1)
+        FromRelay(relay) -> #(acc.0, [relay, ..acc.1])
+      }
+    })
+
+  // A relay's name is its identity, and a project publishes to one repository.
+  use Nil <- result.try(unique_relays(relays, []))
+
+  // Zero tables of either kind is the composer alone.
+  case githubs {
+    [] -> Ok(#(None, relays))
+    [only] -> Ok(#(Some(only), relays))
+    [_, _, ..] ->
+      Error("project.source holds more than one with kind = \"github\"")
   }
 }
 
-/// Reads one `[[project.source]]` table.
+/// Relay names are unique, because the name is what a delivery is made to.
+fn unique_relays(
+  relays: List(Relay),
+  seen: List(String),
+) -> Result(Nil, String) {
+  case relays {
+    [] -> Ok(Nil)
+    [first, ..rest] ->
+      case list.contains(seen, first.name) {
+        True -> Error("project.source `" <> first.name <> "` is defined twice")
+        False -> unique_relays(rest, [first.name, ..seen])
+      }
+  }
+}
+
+/// Reads one table by its kind.
+fn parse_kind(fields: Dict(String, tom.Toml)) -> Result(Configured, String) {
+  case dict.get(fields, "kind") {
+    Ok(tom.String("github")) -> parse_source(fields) |> result.map(FromGithub)
+    Ok(tom.String("relay")) -> parse_relay(fields) |> result.map(FromRelay)
+    Ok(_) | Error(Nil) ->
+      Error("project.source.kind must be \"github\" or \"relay\"")
+  }
+}
+
+/// Reads one `[[project.source]]` table of the GitHub kind.
 fn parse_source(fields: Dict(String, tom.Toml)) -> Result(Github, String) {
   let place = "project.source"
   use Nil <- result.try(known_keys(
@@ -198,12 +316,6 @@ fn parse_source(fields: Dict(String, tom.Toml)) -> Result(Github, String) {
     ["kind", "allow", "bots", "account", "interval_s"],
     place,
   ))
-
-  // The only kind of source there is.
-  use Nil <- result.try(case dict.get(fields, "kind") {
-    Ok(tom.String("github")) -> Ok(Nil)
-    Ok(_) | Error(Nil) -> Error(place <> ".kind must be \"github\"")
-  })
 
   use allow <- result.try(logins(fields, "allow", place))
   use bots <- result.try(logins(fields, "bots", place))
@@ -216,6 +328,141 @@ fn parse_source(fields: Dict(String, tom.Toml)) -> Result(Github, String) {
     max_interval_s,
   ))
   Github(allow:, bots:, account:, interval_s:)
+}
+
+/// Reads one `[[project.source]]` table of the relay kind. The name, the
+/// workspace and the account have no default a daemon could guess safely, so
+/// each is required.
+fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
+  let place = "project.source"
+  use Nil <- result.try(known_keys(
+    dict.keys(fields),
+    ["kind", "name", "workspace", "principal", "allow", "bots", "account"],
+    place,
+  ))
+  use name <- result.try(relay_name(fields, place))
+  use workspace <- result.try(workspace_of(fields, place))
+  use principal <- result.try(principal_of(fields, place))
+
+  // A name the owner calls their own agent, a person or a bot by is held to
+  // what a delivery may carry, so a listed name can always be matched.
+  use allow <- result.try(logins(fields, "allow", place))
+  use bots <- result.try(logins(fields, "bots", place))
+  use found <- result.try(account(fields, place))
+  use account <- result.try(option.to_result(
+    found,
+    place <> ".account is required for a relay",
+  ))
+  use Nil <- result.map(list.try_each(
+    [account, ..list.append(allow, bots)],
+    sender_name,
+  ))
+  Relay(name:, workspace:, principal:, allow:, bots:, account:)
+}
+
+/// A relay's name: lowercase letters, digits and hyphens, and none the project
+/// uses itself.
+fn relay_name(
+  fields: Dict(String, tom.Toml),
+  place: String,
+) -> Result(String, String) {
+  // There is no name to fall back to, because a delivery is made to it.
+  use name <- result.try(case dict.get(fields, "name") {
+    Ok(tom.String(name)) -> Ok(name)
+    Ok(_) | Error(Nil) -> Error(place <> ".name is required and a string")
+  })
+
+  let letters = "abcdefghijklmnopqrstuvwxyz0123456789-"
+
+  // The charset is one a ticket id and a branch name carry unescaped.
+  case
+    drawn_from(name, letters, max_relay_name_bytes),
+    list.contains(reserved_names, name)
+  {
+    True, False -> Ok(name)
+    True, True -> Error(place <> ".name `" <> name <> "` is reserved")
+    False, _ ->
+      Error(
+        place <> ".name must be 1 to 24 lowercase letters, digits and hyphens",
+      )
+  }
+}
+
+/// The path of the project's workspace.
+fn workspace_of(
+  fields: Dict(String, tom.Toml),
+  place: String,
+) -> Result(String, String) {
+  let refusal = place <> ".workspace is required, an absolute path"
+
+  // It is compared with the project's own path, which is always absolute.
+  case dict.get(fields, "workspace") {
+    Ok(tom.String(path)) ->
+      case
+        string.starts_with(path, "/")
+        && string.byte_size(path) <= max_workspace_bytes
+      {
+        True -> Ok(path)
+        False -> Error(refusal)
+      }
+    Ok(_) | Error(Nil) -> Error(refusal)
+  }
+}
+
+/// The member that delivers, or none.
+fn principal_of(
+  fields: Dict(String, tom.Toml),
+  place: String,
+) -> Result(Option(String), String) {
+  let refusal = place <> ".principal must be a member id of 1 to 128 bytes"
+
+  // An empty id is a mistake and not a way to say that there is none.
+  case dict.get(fields, "principal") {
+    Error(Nil) -> Ok(None)
+    Ok(tom.String(id)) ->
+      case id != "" && string.byte_size(id) <= max_principal_bytes {
+        True -> Ok(Some(id))
+        False -> Error(refusal)
+      }
+    Ok(_) -> Error(refusal)
+  }
+}
+
+/// The name of whoever wrote a relayed message: a plain login that is not
+/// `owner`. The board shows the composer's posts under that word, so a sender of
+/// that name would be read as the owner wherever only the name is drawn.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_sources.sender_name("ada") == Ok(Nil)
+/// ```
+///
+/// ```gleam
+/// assert project_sources.sender_name("Owner") |> result.is_error
+/// ```
+pub fn sender_name(name: String) -> Result(Nil, String) {
+  use plain <- result.try(plain_login(name, "a relay's sender"))
+
+  // The case is ignored, because a reader of the board ignores it.
+  case string.lowercase(plain) {
+    "owner" -> Error("a relay's sender cannot be called `owner`")
+    _ -> Ok(Nil)
+  }
+}
+
+/// Whether a text is one to `limit` characters, all of them among `letters`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_sources.drawn_from("ab", "abc", 4)
+/// assert !project_sources.drawn_from("", "abc", 4)
+/// ```
+pub fn drawn_from(text: String, letters: String, limit: Int) -> Bool {
+  text != ""
+  && string.byte_size(text) <= limit
+  && list.all(string.to_graphemes(text), string.contains(letters, _))
 }
 
 /// A list of logins, empty when the key is absent.
@@ -271,15 +518,9 @@ fn account(
 pub fn plain_login(login: String, place: String) -> Result(String, String) {
   let letters =
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.[]"
-  let plain =
-    login != ""
-    && string.byte_size(login) <= max_name_bytes
-    && list.all(string.to_graphemes(login), fn(each) {
-      string.contains(letters, each)
-    })
 
   // A login that is not plain is refused whole, not trimmed.
-  case plain {
+  case drawn_from(login, letters, max_name_bytes) {
     True -> Ok(login)
     False ->
       Error(
@@ -308,10 +549,11 @@ fn parse_rule(fields: Dict(String, tom.Toml)) -> Result(Rule, String) {
   ))
   use name <- result.try(rule_name(fields, place))
 
-  // A rule belongs to a source, and there is one kind.
+  // Whether the source exists is asked once every table has been read.
   use source <- result.try(case dict.get(fields, "source") {
-    Ok(tom.String("github")) -> Ok("github")
-    Ok(_) | Error(Nil) -> Error(place <> ".source must be \"github\"")
+    Ok(tom.String(source)) -> Ok(source)
+    Ok(_) | Error(Nil) ->
+      Error(place <> ".source must be \"github\" or the name of a relay")
   })
 
   use mode <- result.try(mode_of(fields, place))
@@ -402,16 +644,33 @@ fn unique_names(rules: List(Rule), seen: List(String)) -> Result(Nil, String) {
   }
 }
 
-/// Every rule belongs to the configured source.
+/// Every rule belongs to a configured source.
 fn rules_have_a_source(
   rules: List(Rule),
   github: Option(Github),
+  relays: List(Relay),
 ) -> Result(Nil, String) {
-  case rules, github {
-    [], _ -> Ok(Nil)
-    [_, ..], Some(_) -> Ok(Nil)
-    [_, ..], None ->
+  let named = list.map(relays, fn(relay) { relay.name })
+
+  // A relay cannot take the name `github`, so the two never meet here.
+  let known = case github {
+    Some(_) -> ["github", ..named]
+    None -> named
+  }
+
+  // The first rule with nowhere to match is the one the owner is told about.
+  case list.find(rules, fn(rule) { !list.contains(known, rule.source) }) {
+    Error(Nil) -> Ok(Nil)
+    Ok(Rule(source: "github", ..)) ->
       Error("project.rule needs a [[project.source]] with kind = \"github\"")
+    Ok(rule) ->
+      Error(
+        "project.rule `"
+        <> rule.name
+        <> "` names the source `"
+        <> rule.source
+        <> "`, which no [[project.source]] has",
+      )
   }
 }
 

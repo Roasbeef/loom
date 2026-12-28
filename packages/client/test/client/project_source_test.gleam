@@ -100,6 +100,7 @@ fn sources(queue_limit: Int) -> project_sources.Sources {
     queue_limit:,
     attention_limit: 5,
     github: Some(github(["alice"], ["dependabot[bot]"])),
+    relays: [],
     rules: [rule("ci", "CI failure"), rule("deps", "bump")],
   )
 }

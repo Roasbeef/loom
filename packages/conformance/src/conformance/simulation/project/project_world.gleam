@@ -283,6 +283,7 @@ pub fn config(
           account: Some("loom-bot"),
           interval_s: project_sources.min_interval_s,
         )),
+        relays: [],
         rules: [
           project_sources.Rule(
             name: rule,
