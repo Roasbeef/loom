@@ -52,32 +52,32 @@ pub fn file_capacity_applies_and_the_flag_outranks_it_test() {
   let assert Ok(Nil) = bootstrap.ensure_private_directory(path)
     as "fixture directory exists"
   let selected = path <> "/capacity.toml"
-  assert simplifile.write(selected, "[daemon]\ncapacity = 64\n") == Ok(Nil)
+  assert simplifile.write(selected, "[daemon]\ncapacity = 96\n") == Ok(Nil)
 
-  // No flag: the file's 64 replaces the default of 8.
+  // No flag: the file's 96 replaces the default.
   let assert Ok(config) =
     entrypoint.parse(["--state-dir", path <> "/state", "--config", selected])
-  assert config.capacity == 8
+  assert config.capacity == limits.default_capacity
   assert config.capacity_source == entrypoint.CapacityDefault
   let assert Ok(daemon) = entrypoint.prepare(config, log.discard())
-  assert root.connection_limits(daemon).capacity == 64
+  assert root.connection_limits(daemon).capacity == 96
   assert root.shutdown(daemon, within: 5000) == Ok(Nil)
 
   // With the flag, the file's value is validated but the flag's wins,
-  // including when the flag names the default and the file names more.
+  // including when the file names more.
   let assert Ok(flagged) =
     entrypoint.parse([
       "--state-dir",
       path <> "/flag-state",
       "--capacity",
-      "8",
+      "64",
       "--config",
       selected,
     ])
-  assert flagged.capacity == 8
+  assert flagged.capacity == 64
   assert flagged.capacity_source == entrypoint.CapacityFlag
   let assert Ok(flagged_daemon) = entrypoint.prepare(flagged, log.discard())
-  assert root.connection_limits(flagged_daemon).capacity == 8
+  assert root.connection_limits(flagged_daemon).capacity == 64
   assert root.shutdown(flagged_daemon, within: 5000) == Ok(Nil)
 }
 
@@ -85,16 +85,18 @@ pub fn file_capacity_applies_and_the_flag_outranks_it_test() {
 // source, before any state directory is created.
 pub fn capacity_out_of_range_is_refused_by_both_parsers_test() {
   let assert Error(reason) =
-    entrypoint.parse(["--state-dir", "build/test_db/x", "--capacity", "1025"])
-  assert reason == "--capacity must be between 1 and 1024"
+    entrypoint.parse(["--state-dir", "build/test_db/x", "--capacity", "1000001"])
+  assert reason == "--capacity must be between 1 and 1000000"
 
   // Zero is not positive, so it keeps the positive-integer wording;
   // above the ceiling is the range wording, from the file as from the flag.
   assert limits.parse("[daemon]\ncapacity = 0\n")
     == Error("daemon.capacity must be a positive integer")
-  let expected = "daemon.capacity must be between 1 and " <> int.to_string(1024)
-  assert limits.parse("[daemon]\ncapacity = 1025\n") == Error(expected)
-  assert catalog.parse("[daemon]\ncapacity = 1025\n") == Error(expected)
+  let expected =
+    "daemon.capacity must be between 1 and "
+    <> int.to_string(limits.capacity_ceiling)
+  assert limits.parse("[daemon]\ncapacity = 1000001\n") == Error(expected)
+  assert catalog.parse("[daemon]\ncapacity = 1000001\n") == Error(expected)
 }
 
 pub fn invalid_connection_limits_are_refused_by_both_parsers_test() {

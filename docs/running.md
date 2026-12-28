@@ -221,7 +221,7 @@ shared domain services before closing the listener. Its flags:
 ```
 --state-dir <path>     private daemon state (default ~/.loom)
 --bind host:port       loopback listen address (default 127.0.0.1:0; port printed)
---capacity <n>         maximum retained session instances (default 8)
+--capacity <n>         maximum retained session instances (default no limit)
 --owner-name <name>    initial owner display name (default Owner)
 --ui                   serve the web view (also enabled by [daemon] ui = true)
 --helper <path>        loom-exec location (default: beside the server, then PATH, then ./bin)

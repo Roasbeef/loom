@@ -663,7 +663,7 @@ fn reproducible_arguments(config: Config) -> Result(Nil, Nil) {
     // re-reads the same file on the new tree. A `--capacity` flag is not, for
     // the same reason `--bind` is not — except when the flag names the
     // default: dropping it leaves the same number, so an owner who passes
-    // `--capacity 8` redundantly keeps the automatic update they always had.
+    // the default redundantly keeps the automatic update they always had.
     BindDefault, ViewOff, source, "Owner" ->
       case source {
         CapacityDefault | CapacityFile ->
