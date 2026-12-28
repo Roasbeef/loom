@@ -56,6 +56,7 @@ fn seam(asked: Subject(Asked)) -> project.Projects {
     },
     report: fn(_, _) { Ok(Nil) },
     handback: fn(_, _) { Ok(Nil) },
+    react: fn(_, _) { Ok(Nil) },
   )
 }
 

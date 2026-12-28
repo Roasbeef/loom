@@ -99,6 +99,7 @@ import client/peers
 import client/pools
 import client/project_overrides
 import client/project_proposal
+import client/project_reactions
 import client/project_records
 import client/project_standing
 import client/remote/orchestrator_port
@@ -3651,6 +3652,7 @@ fn control(
             | protocol.ProjectBoard(..)
             | protocol.ProjectConversation(..)
             | protocol.PostToProject(..)
+            | protocol.ReactInProject(..)
             | protocol.StopTicket(..)
             | protocol.ProjectTicket(..)
             | protocol.AnswerQuestion(..)
@@ -4208,6 +4210,7 @@ fn control_use(command: protocol.Command) {
     | protocol.AddProjectSession(..)
     | protocol.RemoveProjectSession(..)
     | protocol.PostToProject(..)
+    | protocol.ReactInProject(..)
     | protocol.StopTicket(..)
     | protocol.AnswerQuestion(..)
     | protocol.CloseTicket(..)
@@ -4639,6 +4642,10 @@ fn dispatch(
       project_command(config, principal, fn(control) {
         project_post(control, project, request, text)
       })
+    protocol.ReactInProject(project, target, emoji, change) ->
+      project_command_in_words(config, principal, fn(control) {
+        project_react(control, project, target, emoji, change)
+      })
     protocol.StopTicket(project, ticket) ->
       project_command_in_words(config, principal, fn(control) {
         project_stop(control, project, ticket)
@@ -4950,6 +4957,25 @@ fn project_post(
       #("repeated", json.Bool(repeated)),
     ]),
   )
+}
+
+/// `projects.react`: the owner's emoji on a message, or taking it back.
+fn project_react(
+  control: project_start.Control,
+  project: String,
+  target: String,
+  emoji: String,
+  change: project_reactions.Change,
+) -> Result(#(String, JsonValue), Refused) {
+  use handle <- result.try(
+    project_book.get(control.book, project)
+    |> result.map_error(fn(_) { control_refusal("not_found") }),
+  )
+  use Nil <- result.map(
+    project_host.react(handle, target, emoji, change)
+    |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
+  )
+  #("projects.react", json.Object([#("target", json.String(target))]))
 }
 
 /// `projects.stop`: a person's stop of one ticket, attributed to the owner.
@@ -6613,6 +6639,7 @@ fn dispatch_class(
     | protocol.ProjectBoard(..)
     | protocol.ProjectConversation(..)
     | protocol.PostToProject(..)
+    | protocol.ReactInProject(..)
     | protocol.StopTicket(..)
     | protocol.ProjectTicket(..)
     | protocol.AnswerQuestion(..)

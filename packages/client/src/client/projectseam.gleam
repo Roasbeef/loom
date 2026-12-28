@@ -72,6 +72,17 @@ pub fn seam(
       use handle <- running(find)
       project_host.propose_setting(handle, wanted)
     },
+    react: fn(_ctx, reaction) {
+      use handle <- running(find)
+
+      // The mark is the router's or the worker's by which session is calling.
+      let by = case session == router_session {
+        True -> project_host.TheRouter
+        False -> project_host.TheWorker(session:)
+      }
+
+      project_host.agent_react(handle, by, reaction)
+    },
     report: fn(_ctx, report) {
       use handle <- running(find)
       project_host.report(handle, session, report)

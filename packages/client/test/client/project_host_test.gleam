@@ -13,6 +13,7 @@ import client/daemon/project_host
 import client/daemon/project_start
 import client/internal/ffi_os
 import client/peer_mail
+import client/project_reactions
 import client/project_records
 import client/project_repo
 import client/project_settings
@@ -2098,4 +2099,126 @@ pub fn a_conversation_survives_a_restart_and_a_compaction_test() {
   assert conversation_json(again) == before
   stop(again)
   assert conversation_json(start(rig)) == before
+}
+
+// --- reactions ----------------------------------------------------------------
+
+/// The conversation as text, which is what a client reads.
+fn talk_text(handle: project_host.Handle) -> String {
+  let assert Ok(shown) = project_host.conversation(handle, None)
+    as "the conversation reads"
+  json.to_string(json.Array(shown.page.entries))
+}
+
+/// The line of the first entry, which is the first post.
+fn first_line(handle: project_host.Handle) -> Int {
+  let assert Ok(shown) = project_host.conversation(handle, None)
+    as "the conversation reads"
+  let assert [json.Object(fields), ..] = shown.page.entries
+    as "the conversation holds the post"
+  let assert Ok(json.Int(seq)) = list.key_find(fields, "seq")
+    as "an entry carries its line"
+  seq
+}
+
+pub fn the_owner_and_the_router_react_and_a_restart_keeps_both_test() {
+  let rig = rig("react")
+  let handle = start(rig)
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let line = "line:" <> int.to_string(first_line(handle))
+  assert !string.contains(talk_text(handle), "reactions")
+
+  let assert Ok(Nil) =
+    project_host.agent_react(
+      handle,
+      project_host.TheRouter,
+      tools.Reaction(Some(model.TriggerId("a")), "👀", tools.Leave),
+    )
+  let assert Ok(Nil) =
+    project_host.react(handle, line, "👍", project_reactions.Add)
+  let before = talk_text(handle)
+  assert string.contains(before, "\"by\":[\"router\"]")
+  assert string.contains(before, "\"by\":[\"owner\"]")
+
+  // A repeat writes no line, so the revision stays.
+  let assert Ok(shown) = project_host.conversation(handle, None) as "reads"
+  let assert Ok(Nil) =
+    project_host.react(handle, line, "👍", project_reactions.Add)
+  let assert Ok(again_shown) = project_host.conversation(handle, None)
+    as "reads"
+  assert again_shown.revision == shown.revision
+
+  stop(handle)
+  let again = start(rig)
+  assert talk_text(again) == before
+
+  // Compaction deletes the lines and keeps the marks.
+  let assert Ok(_) = project_host.compact(again)
+  assert talk_text(again) == before
+  let assert Ok(Nil) =
+    project_host.react(again, line, "👍", project_reactions.Remove)
+  assert !string.contains(talk_text(again), "\"owner\"")
+
+  // A mark taken back stays taken back after a restart.
+  stop(again)
+  let third = start(rig)
+  assert !string.contains(talk_text(third), "\"owner\"")
+  assert string.contains(talk_text(third), "\"by\":[\"router\"]")
+}
+
+pub fn a_reaction_to_nothing_or_of_no_emoji_is_refused_test() {
+  let rig = rig("react-refused")
+  let handle = start(rig)
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let line = "line:" <> int.to_string(first_line(handle))
+
+  let assert Error(_) =
+    project_host.react(handle, "line:999999", "👍", project_reactions.Add)
+  let assert Error(_) =
+    project_host.react(handle, "thread:t-none:1", "👍", project_reactions.Add)
+  let assert Error(_) =
+    project_host.react(handle, line, "thumbs up", project_reactions.Add)
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.agent_react(
+      handle,
+      project_host.TheRouter,
+      tools.Reaction(None, "👀", tools.Leave),
+    )
+  let assert Error(tools.NotFound(_)) =
+    project_host.agent_react(
+      handle,
+      project_host.TheRouter,
+      tools.Reaction(Some(model.TriggerId("nope")), "👀", tools.Leave),
+    )
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.agent_react(
+      handle,
+      project_host.TheWorker("stranger"),
+      tools.Reaction(None, "👀", tools.Leave),
+    )
+}
+
+pub fn a_worker_reacts_to_the_owners_newest_message_on_its_ticket_test() {
+  let rig = rig("react-worker")
+  let handle = start(rig)
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let assert Ok([tools.Applied]) = project_host.route(handle, [accept("a")])
+  let worker = "session-" <> first_key("t-a")
+
+  let assert Ok(Nil) =
+    project_host.agent_react(
+      handle,
+      project_host.TheWorker(worker),
+      tools.Reaction(None, "👍", tools.Leave),
+    )
+  assert string.contains(talk_text(handle), "\"by\":[\"t-a\"]")
+
+  // The thread's detail carries the same mark on the input, and the owner's
+  // mark on what the worker said is read back by its session record.
+  let assert Ok(Nil) =
+    project_host.react(handle, "thread:t-a:5", "🎉", project_reactions.Add)
+  let assert Ok(detail) = project_host.ticket(handle, "t-a") as "the ticket"
+  let text = json.to_string(detail)
+  assert string.contains(text, "\"by\":[\"t-a\"]")
+  assert string.contains(text, "\"seq\":5")
 }
