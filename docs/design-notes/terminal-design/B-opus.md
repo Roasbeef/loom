@@ -34,7 +34,7 @@ index is in section 14.
 [light](https://github.com/Roasbeef/loom/blob/dc70d25d42da531284225bf399f40f82e13539d4/docs/design-notes/terminal-design/B-opus-before-picker-120x40-light.png) ·
 [80×24 png](https://github.com/Roasbeef/loom/blob/dc70d25d42da531284225bf399f40f82e13539d4/docs/design-notes/terminal-design/B-opus-before-picker-80x24-dark.png)
 
-The before frames were rendered from `render` at `tui/session_selector.gleam:1157` with six fixture sessions, because `--demo` has no daemon and
+The before frames were rendered from `render` at `tui/session_selector.gleam:1252` with six fixture sessions, because `--demo` has no daemon and
 answers `←` with "daemon control is unavailable". What is wrong with it:
 
 - **Alignment.** A row is the name, then ` · ` and the short identity, so the
@@ -100,7 +100,7 @@ Everything drawn is already in the control protocol. A row is
 `Activity` at `tui/daemon/protocol.gleam:470`: state, strands, working,
 approvals, last outcome, last message and model, with up to four
 `GlanceLine` at `tui/daemon/protocol.gleam:490` rows. The filter counts are
-`counts` at `tui/session_selector.gleam:771`. "Created" uses `created_at`. A
+`counts` at `tui/session_selector.gleam:856`. "Created" uses `created_at`. A
 "last active" column would need a new control field, which is a
 protocol-change; this concept does not ask for one (question 6).
 

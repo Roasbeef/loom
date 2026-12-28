@@ -43,7 +43,7 @@ gets a "before" capture from the real client, a list of what is sloppy, an
 The "before" captures were made in a private tmux session from this worktree
 at `f9927f7d9`. The agent workspace is `gleam dev agents dark`, the shipped
 six-agent fixture through the shipped loop. The picker was drawn by the
-shipped `render` (`tui/session_selector.gleam:1157`) over a seven-session
+shipped `render` (`tui/session_selector.gleam:1252`) over a seven-session
 fixture page, because `--demo` has no daemon to list sessions from and
 `open_session_selector` (`tui/submit.gleam:156`) refuses without a control
 host. The frames are the real renderer's output either way.
@@ -63,7 +63,7 @@ host. The frames are the real renderer's output either way.
   picker adds a bracketed lifecycle tag, so the row reads
   `▸ ● ws · main · 01a0a1e2-af88                 current`. The identity is the
   same twelve characters on every row, so it tells the operator nothing, and
-  `row_lines` (`tui/session_selector.gleam:1348`) puts it there to keep two
+  `row_lines` (`tui/session_selector.gleam:1443`) puts it there to keep two
   same-named sessions apart, which the detail pane already does.
 - Nothing lines up. The name, the tag and the identity are one string, so
   the second column starts wherever the name ends.
