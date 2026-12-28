@@ -443,7 +443,30 @@ flowchart TD
 - **A name belongs to its source.** `state.same_sender` compares the source with the name wherever the engine asks whose ticket it is. A ticket from a room follows its pull request's GitHub thread, where the same name may be someone else's.
 - **Text.** Stored, cut and fenced as GitHub's is. `delivered_text` knows a relayed body by its trigger's id, so it stays cut after its relay has left the configuration.
 - **Repeats.** The relay sends until it is answered. The write comes before the answer, so a message the actor died on is either not there, and taken when it comes again, or there, and `repeated`. The project simulation kills the actor inside a delivery and requires each message once, under its writer's name.
-- **Replies.** None go back. A reply to a relayed message is a `reply` row at `never_ms`, a draft on the board.
+
+### The way back
+
+The daemon can't post in a room it does not know, so the relay reads what there is to post (protocol-change/157). `client/project_relay_outbox` is that outbox as a value, folded from the ledger's lines like the conversation.
+
+```mermaid
+flowchart TD
+    Event["an engine event"] --> Follow["follow: states before and after compared"]
+    Follow --> Item["item under the id line-place"]
+    Reply["the router's reply"] --> Draft["replied: a draft on the board"]
+    Draft -- "settle_reply send, or replies = allowed" --> Settled["RelayReplySettled"]
+    Draft -- "settle_reply discard" --> Gone["dropped"]
+    Settled --> Item
+    Item --> Page["projects.relay_outbox: what is after the cursor"]
+    Page -- "the relay stores it and asks after its last id" --> Read["RelayRead: forgotten"]
+    Page -- "the relay dies first" --> Page
+```
+
+- **Order.** An id is the ledger line that made the item and a place in it. A reply has none until it is released, so one the owner sends a day late comes after whatever the relay had read by then.
+- **Crashes.** An item is there exactly when its line is. The cursor a relay sends is also its receipt, and the relay's own copy is what keeps it from posting twice. The project's `RelayRead` only lets it forget.
+- **Progress.** `follow` compares where each relayed message stood with where it stands: undecided, declined, or on a ticket that is open or over. It reports messages said to the agent, and those that opened a ticket.
+- **The owner's hold.** A draft is in the board's `held` beside the GitHub replies, and `rule_on_reply` sends its key to the outbox. A reply that need not wait is written with its ruling in one append, so a replay never asks what the setting was.
+- **Compaction.** The snapshot document carries the unread items and the drafts, thirty days and 1000 of each at most.
+- **Checks.** The project simulation runs a relay that loses pages and an owner who rules late, with the actor dying between any two commits and the relay's setting changing at each restart. In the end the relay has stored each released reply once, in order, and the steps of each message say where the engine has it.
 
 ## Modes and the verdict
 
