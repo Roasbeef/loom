@@ -65,7 +65,7 @@ import tui/model.{
   AgentInspector, ApprovalInspector, ControlRequest, DaemonSelector,
   EvolutionReview, GoalInspector, MemoryOverview, Model, ModelSelector,
   NoOverlay, PeerLinkManager, ProjectScreen, ProposalReview, ReconnectAttempting,
-  ReconnectIdle, ReconnectSpent, View,
+  ReconnectIdle, ReconnectSpent, View, Waiting,
 } as tui_model
 import tui/peer_links
 import tui/placement
@@ -73,6 +73,7 @@ import tui/project_control
 import tui/recording
 import tui/session_selector
 import tui/view_set
+import tui/waiting_control
 import tui/workspace
 import weft
 
@@ -540,6 +541,7 @@ fn finish_control(model: Model, result) {
           | EvolutionReview(_)
           | MemoryOverview(_)
           | ProjectScreen(_)
+          | Waiting(_)
           | AccessManager(_) -> model.view.overlay
         }),
       )
@@ -571,6 +573,8 @@ fn finish_control(model: Model, result) {
     | Some(Ok(job.ProjectPlaceChanged(..) as outcome))
     | Some(Ok(job.ProjectPosted(..) as outcome)) ->
       project_control.finish(model, outcome)
+    Some(Ok(job.WaitingLoaded(report))) ->
+      waiting_control.observed(model, report)
     Some(Ok(job.AskAnswered(session:, ask:, delivery:))) ->
       ask_control.answered(model, session, ask, delivery)
     Some(Ok(SessionDeleted(id))) ->
@@ -602,6 +606,7 @@ fn catalogue_removed(model: Model, id: String, description: String) -> Model {
       | EvolutionReview(_)
       | MemoryOverview(_)
       | ProjectScreen(_)
+      | Waiting(_)
       | AccessManager(_) -> model.view.overlay
     }),
   )
@@ -1224,6 +1229,7 @@ fn finish_peer_workspace(
     | EvolutionReview(_)
     | MemoryOverview(_)
     | ProjectScreen(_)
+    | Waiting(_)
     | AccessManager(_) -> model
   }
 }
@@ -1301,6 +1307,7 @@ fn finish_peer_inspection(
     | EvolutionReview(_)
     | MemoryOverview(_)
     | ProjectScreen(_)
+    | Waiting(_)
     | AccessManager(_) -> model
   }
 }
@@ -1331,6 +1338,7 @@ fn finish_peer_operation(model: Model, document: json.JsonValue) {
     | EvolutionReview(_)
     | MemoryOverview(_)
     | ProjectScreen(_)
+    | Waiting(_)
     | AccessManager(_) -> model
   }
 }
@@ -1376,6 +1384,7 @@ fn finish_overlay_failure(model: Model, reason: String) {
     | MemoryOverview(_)
     | ApprovalInspector(_) -> tui_model.append_error(model, reason)
     ProjectScreen(_) -> project_control.failed(model, reason)
+    Waiting(_) -> waiting_control.failed(model, reason)
   }
 }
 
@@ -1515,6 +1524,7 @@ fn finish_access_listing(
     | EvolutionReview(_)
     | MemoryOverview(_)
     | ProjectScreen(_)
+    | Waiting(_)
     | ApprovalInspector(_) -> model
   }
 }
@@ -1547,6 +1557,7 @@ fn finish_memberships(
     | EvolutionReview(_)
     | MemoryOverview(_)
     | ProjectScreen(_)
+    | Waiting(_)
     | ApprovalInspector(_) -> model
   }
 }
@@ -1584,6 +1595,7 @@ fn finish_access_change(model: Model, document: json.JsonValue) -> Model {
     | EvolutionReview(_)
     | MemoryOverview(_)
     | ProjectScreen(_)
+    | Waiting(_)
     | ApprovalInspector(_) ->
       tui_model.append_system(model, "access change acknowledged")
   }
@@ -1623,6 +1635,7 @@ pub fn service_activity(model: Model) -> Model {
     // The project board is polled from the same tick, so the tick's chain of
     // services does not grow a step for it.
     ProjectScreen(_), _ -> project_control.service(model)
+    Waiting(_), _ -> waiting_control.service(model)
 
     // Everything else is the ask card's to poll: it reads only when no surface
     // owns the control request.

@@ -116,7 +116,9 @@ import tui/model.{
   type Model, AccessManager, AgentInspector, ApprovalInspector, DaemonSelector,
   EvolutionReview, FrameCache, GoalInspector, MemoryOverview, Model,
   ModelSelector, NoOverlay, PeerLinkManager, ProjectScreen, ProposalReview,
+  Waiting,
 } as tui_model
+import tui/waiting
 
 import tui/evolution_panel
 import tui/memory_panel
@@ -319,6 +321,7 @@ pub fn render_frame(
       )
     ProjectScreen(state) ->
       project_screen.render(base, screen, state, model.view.wall_ms)
+    Waiting(state) -> waiting.render(base, screen, state)
     ApprovalInspector(panel) ->
       approval_panel.render(
         base,
@@ -395,6 +398,7 @@ pub fn render_frame(
     | EvolutionReview(_), _
     | MemoryOverview(_), _
     | ProjectScreen(_), _
+    | Waiting(_), _
     | ApprovalInspector(_), _
     -> Error(Nil)
   }
@@ -1599,6 +1603,7 @@ fn note_context(model: Model, target: String) -> List(String) {
             | EvolutionReview(_)
             | MemoryOverview(_)
             | ProjectScreen(_)
+            | Waiting(_)
             | ApprovalInspector(_) -> ["No observed notes for " <> target]
           }
       }
@@ -1621,6 +1626,7 @@ fn missing_note_context(model: Model, target: String) -> List(String) {
     | EvolutionReview(_)
     | MemoryOverview(_)
     | ProjectScreen(_)
+    | Waiting(_)
     | ApprovalInspector(_) -> ["No observed notes for " <> target]
   }
 }
@@ -2290,6 +2296,7 @@ fn render_command_palette(
     | _, EvolutionReview(_)
     | _, MemoryOverview(_)
     | _, ProjectScreen(_)
+    | _, Waiting(_)
     | _, ApprovalInspector(_)
     -> buf
     _, NoOverlay -> {

@@ -51,6 +51,16 @@
 //// orders that message against the worker's `Prepared`, which comes from
 //// another process; if the `Prepared` arrives after the job is forgotten,
 //// the cost is one message left in the mailbox, not an open socket.
+////
+//// ## Flow
+////
+//// `start` → `receive` → `observed` → `cancel`
+////
+//// 1. `start` turns a `job.Spec` into a weft run and records it under its
+////    key, running control requests through `control_work`.
+//// 2. `receive` reads every running job's replies before a step.
+//// 3. `observed` forgets a job once its relay's last message has been read.
+//// 4. `cancel` stops one by key and closes any socket it left waiting.
 
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Selector, type Subject}
@@ -69,6 +79,7 @@ import tui/image_open
 import tui/job.{type Arrival, type ControlKey, type Key}
 import tui/project_jobs
 import tui/view_link
+import tui/waiting_jobs
 import weft
 
 /// The jobs this terminal has started and not yet heard the end of, by
@@ -708,6 +719,9 @@ fn control_deadline(request: job.ControlJob) -> Int {
     // Archiving waits for the project's actor and its router to end, and
     // restoring for both to start.
     job.ChangePlace(..) -> 35_000
+
+    // The Waiting screen asks every recent session and project in turn.
+    job.ReadWaiting -> 45_000
     job.LoadPeerWorkspace(..) -> 15_000
     job.LoadPage(..)
     | job.Rename(..)
@@ -738,6 +752,7 @@ fn control_work(
 
     // Dispatch control work according to requested operation variant.
     case request {
+      job.ReadWaiting -> result.map(waiting_jobs.read(host), job.WaitingLoaded)
       job.LoadPage(command:, collection:, session:, workspace:) ->
         load_page(host, command, collection, session, workspace)
       job.Rename(session:, name:) -> rename(host, session, name)

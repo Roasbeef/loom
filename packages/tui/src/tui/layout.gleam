@@ -74,7 +74,7 @@ import tui/input_frame
 import tui/model.{
   type Model, AccessManager, AgentInspector, ApprovalInspector, DaemonSelector,
   DiffVisible, EvolutionReview, GoalInspector, MemoryOverview, ModelSelector,
-  NoOverlay, PeerLinkManager, ProjectScreen, ProposalReview,
+  NoOverlay, PeerLinkManager, ProjectScreen, ProposalReview, Waiting,
 } as tui_model
 import tui/queue_editor
 import tui/queue_panel
@@ -329,7 +329,8 @@ pub fn rail_area(screen: Rect, model: Model) -> Rect {
     | ProposalReview(_)
     | EvolutionReview(_)
     | MemoryOverview(_)
-    | ProjectScreen(_) -> shown_rail_area(screen, model)
+    | ProjectScreen(_)
+    | Waiting(_) -> shown_rail_area(screen, model)
   }
 }
 
@@ -1580,6 +1581,7 @@ pub fn diff_borrow_eligible(model: Model) -> Bool {
     | EvolutionReview(_)
     | MemoryOverview(_)
     | ProjectScreen(_)
+    | Waiting(_)
     | ApprovalInspector(_) -> False
   }
   && !model.view.notes_open
