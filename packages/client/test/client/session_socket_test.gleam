@@ -234,7 +234,7 @@ fn fixture_serving(
         ))
       },
     ])
-    |> weft.deadline(40_000)
+    |> weft.deadline(90_000)
     |> weft.start
   case root.shutdown(daemon, within: setup_ms) {
     Ok(Nil) | Error("daemon root is unavailable") -> Nil
