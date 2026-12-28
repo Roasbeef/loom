@@ -756,17 +756,16 @@
   .pchat-older{display:block;margin:0 auto 12px;padding:5px 12px;border:1px solid var(--color-divider);border-radius:14px;background:transparent;color:var(--color-fg-quiet);font:12.5px/1.4 var(--font-sans);cursor:pointer;}
   .pchat-entries{display:flex;flex-direction:column;gap:18px;}
   .pchat-post{align-self:flex-end;max-width:85%;display:flex;flex-direction:column;align-items:flex-end;}
+  .pchat-post > .pchat-under{justify-content:flex-end;}
   .pchat-bubble{padding:9px 14px;border-radius:16px 16px 4px 16px;background:var(--color-bg-user);white-space:pre-wrap;overflow-wrap:anywhere;}
   .pchat-under{display:flex;gap:8px;align-items:baseline;min-height:0;margin-top:3px;color:var(--color-fg-quiet);font-size:12px;}
   .pchat-under:empty{display:none;}
   /* A message and the emoji on it (view/reaction_bar). The owner's sit at the
      right with their message. The add control is quiet until a pointer is over
      the message; a touch screen, which has no hover, always shows it. */
-  .pchat-said{display:flex;flex-direction:column;min-width:0;}
-  .pchat-mine{align-items:flex-end;}
-  .pchat-mine > .pchat-post{align-self:flex-end;}
+  .pchat-under{flex-wrap:wrap;align-items:center;}
+  .pchat-under > .react-bar{display:contents;}
   .react-bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px;max-width:100%;margin-top:4px;}
-  .pchat-mine > .react-bar{justify-content:flex-end;}
   .react-chip{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:0 9px;border:1px solid var(--color-divider);border-radius:999px;background:var(--color-bg-raised);color:var(--color-fg);font:13px/1 var(--font-sans);}
   button.react-chip{cursor:pointer;}
   .react-chip.react-mine{border-color:var(--color-current);background:color-mix(in srgb,var(--color-current) 12%,var(--color-bg-raised));}
@@ -777,20 +776,25 @@
   .react-add summary::-webkit-details-marker{display:none;}
   .react-add summary:hover,.react-add[open] summary{background:var(--color-bg-sunk);color:var(--color-fg);}
   .react-add[open]{flex:1 1 100%;}
-  .pchat-mine .react-add[open]{text-align:right;}
-  .react-picker{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;padding:4px;border:1px solid var(--color-divider);border-radius:14px;background:var(--color-bg-raised);box-shadow:var(--shadow-float);width:fit-content;max-width:100%;}
-  .pchat-mine .react-picker{margin-left:auto;}
-  .react-choice{min-width:40px;min-height:40px;padding:0;border:0;border-radius:10px;background:transparent;font-size:20px;line-height:1;cursor:pointer;}
+  .pchat-post .react-add[open]{text-align:right;}
+  .react-picker{display:flex;flex-wrap:wrap;gap:2px;margin-top:4px;padding:4px;border:1px solid var(--color-divider);border-radius:14px;background:var(--color-bg-raised);box-shadow:var(--shadow-float);width:fit-content;max-width:100%;}
+  .pchat-post .react-picker{margin-left:auto;}
+  .react-choice{min-width:38px;min-height:40px;padding:0;border:0;border-radius:10px;background:transparent;font-size:20px;line-height:1;cursor:pointer;}
   .react-choice:hover{background:var(--color-bg-sunk);}
   .react-choice.react-mine{background:color-mix(in srgb,var(--color-current) 16%,transparent);}
   .react-choice:disabled{opacity:.4;}
   .react-refused{flex:1 1 100%;color:var(--color-danger-text);font-size:12px;}
   @media (hover:hover){
     .react-add:not([open]) summary{opacity:0;}
-    .pchat-said:hover .react-add summary,.inbox-thread li:hover .react-add summary,.react-add summary:focus-visible{opacity:1;}
+    .pchat-post:hover .react-add summary,.pchat-answer:hover .react-add summary,.pchat-card:hover .react-add summary,.inbox-thread li:hover .react-add summary,.react-add summary:focus-visible{opacity:1;}
   }
   @media (hover:none){
-    button.react-chip,.react-add summary{min-height:36px;min-width:44px;justify-content:center;}
+    button.react-chip,.react-add summary{min-height:32px;min-width:40px;justify-content:center;}
+    /* A phone zooms into a field whose text is under 16px, and a finger wants
+       more than a line of text to land on. */
+    input:not([type="radio"]):not([type="checkbox"]),textarea,select{font-size:16px !important;}
+    button.pchat-link,.project-side .inbox-back,.ticket-details summary,.ctx-edit summary,.home-new{min-height:32px;}
+    .ticket-details summary,.ctx-edit summary{padding:6px 0;}
   }
   .pchat-fate{margin:0;color:var(--color-fg-quiet);font-size:12px;}
   button.pchat-link{padding:0;border:0;background:none;color:var(--color-current);font:12px/1.5 var(--font-sans);cursor:pointer;}
@@ -905,6 +909,10 @@
   .viewer-double{max-width:none;flex:0 0 auto;zoom:2;}
   .viewer-zoom{align-self:center;display:flex;gap:6px;margin:0 0 12px;}
   .viewer-page{box-sizing:border-box;width:100%;max-width:780px;margin:0 auto;padding:20px 44px 40px 20px;}
+  .viewer-page,.pchat-prose{overflow-wrap:anywhere;}
+  /* A table keeps its columns and scrolls inside its own box. */
+  .viewer-page .md-table,.pchat-prose .md-table{width:max-content;max-width:none;overflow-wrap:normal;}
+  .viewer-page .md-table td,.viewer-page .md-table th,.pchat-prose .md-table td,.pchat-prose .md-table th{max-width:18em;}
   .viewer-block{position:relative;padding:2px 0;border-radius:6px;outline:none;}
   .viewer-block:focus-visible{outline:2px solid var(--color-current);}
   .viewer-block > .markdown > :first-child{margin-top:8px;}
@@ -3506,3 +3514,6 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-thread h3{margin:0;font:650 12.5px/1.4 var(--font-sans);color:var(--color-fg-quiet);}
   .insights-thread .insights-card-head{cursor:default;}
   .insights-thread .insights-arrow{display:none;}
+/* Shown while the socket is down (assets/web_view_page.js). It is in the light
+   document, above the component. */
+.reconnecting{position:fixed;z-index:90;left:50%;top:calc(6px + env(safe-area-inset-top,0px));transform:translateX(-50%);margin:0;padding:6px 14px;border-radius:999px;background:var(--color-fg,#222);color:var(--color-bg,#fff);font:13px/1.4 var(--font-sans,sans-serif);white-space:nowrap;}
