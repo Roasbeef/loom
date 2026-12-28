@@ -43,7 +43,7 @@ gets a "before" capture from the real client, a list of what is sloppy, an
 The "before" captures were made in a private tmux session from this worktree
 at `f9927f7d9`. The agent workspace is `gleam dev agents dark`, the shipped
 six-agent fixture through the shipped loop. The picker was drawn by the
-shipped `render` (`tui/session_selector.gleam:1071`) over a seven-session
+shipped `render` (`tui/session_selector.gleam:1157`) over a seven-session
 fixture page, because `--demo` has no daemon to list sessions from and
 `open_session_selector` (`tui/submit.gleam:156`) refuses without a control
 host. The frames are the real renderer's output either way.
@@ -63,7 +63,7 @@ host. The frames are the real renderer's output either way.
   picker adds a bracketed lifecycle tag, so the row reads
   `▸ ● ws · main · 01a0a1e2-af88                 current`. The identity is the
   same twelve characters on every row, so it tells the operator nothing, and
-  `row_lines` (`tui/session_selector.gleam:1262`) puts it there to keep two
+  `row_lines` (`tui/session_selector.gleam:1348`) puts it there to keep two
   same-named sessions apart, which the detail pane already does.
 - Nothing lines up. The name, the tag and the identity are one string, so
   the second column starts wherever the name ends.
@@ -105,9 +105,9 @@ model and the strand rows come from `Activity`
 (`tui/daemon/protocol.gleam:325`) and `GlanceLine`
 (`tui/daemon/protocol.gleam:352`), which `observe`
 (`tui/session_selector.gleam:405`) folds in from the `sessions.activity` poll
-that `service_activity` (`tui/session_control.gleam:1602`) runs while the
-picker is open. The filter tabs are `Filter` (`tui/session_selector.gleam:82`)
-and the glyphs are `Presence` (`tui/session_selector.gleam:73`). The one
+that `service_activity` (`tui/session_control.gleam:1612`) runs while the
+picker is open. The filter tabs are `Filter` (`tui/session_selector.gleam:95`)
+and the glyphs are `Presence` (`tui/session_selector.gleam:91`). The one
 figure that does not exist is an age for a resident session's last activity:
 `created_at` is the only timestamp a row carries, so the mockup shows `created
 3d ago` for saved rows and no age for resident ones. A `last_activity_ms` on
@@ -406,7 +406,7 @@ strip today (`input_title_keys`, `tui/render.gleam:2225`).
 
 | Key, composer focused | Does | Today |
 |---|---|---|
-| `Shift+Tab` | show or hide the panel | toggles the rail (`toggle_agent_rail`, `tui/submit.gleam:441`) |
+| `Shift+Tab` | show or hide the panel | toggles the rail (`toggle_agent_rail`, `tui/submit.gleam:463`) |
 | `Ctrl+O`, `F2` | show the panel on Strands and give it the keyboard; at < 100 columns, open the workspace over the transcript | opens the workspace (`open_agents`, `tui/submit.gleam:60`) |
 | `↓` on an idle composer | enter the Strands list (the strip when the panel is hidden) | enters the strip (`down_from_composer`, `tui/interaction.gleam:1766`) |
 | `Ctrl+D` | focus the Changes tab's navigator | toggles the diff navigator's focus (`tui/interaction.gleam:1653`, the `worktree` focus) |
@@ -749,7 +749,7 @@ No single key sends a decision.
 | Sessions column, picker | rows, activity | yes, minus an age | section 1.1 |
 | Approval block | the exact escalation | yes | `approvals` (`session_view/model.gleam:436`), `render` (`tui/approval_panel.gleam:305`) |
 | Todo line | the strand's board | yes | `height` (`tui/todo_panel.gleam:50`), `todo_boards` (`session_view/model.gleam:391`) |
-| Scrollback position | rows above the tail | yes | `reading_history` (`tui/model.gleam:1378`), `viewport_backlog` (`tui/model.gleam:799`) |
+| Scrollback position | rows above the tail | yes | `reading_history` (`tui/model.gleam:1384`), `viewport_backlog` (`tui/model.gleam:799`) |
 | Images | bytes, type, pixel size | partly | `Image` (`session_view/transcript_image.gleam:29`) holds the bytes and type; the pixel size is decoded client-side from the PNG, JPEG, GIF or WebP header, no wire change; drawing needs etui |
 | Layout memory | the three preferences | new | section 10 |
 
