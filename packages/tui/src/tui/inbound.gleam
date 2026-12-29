@@ -71,6 +71,7 @@ import tui/model.{
   GoalInspector, MemoryOverview, Model, ModelSelector, NoOverlay,
   PeerLinkManager, ProjectScreen, PromptNext, ProposalReview,
   ReconnectAttempting, ReconnectIdle, ReconnectSpent, StrandWorkspace, View,
+  Waiting,
 } as tui_model
 import tui/model_selector
 import tui/note_panel
@@ -237,7 +238,8 @@ pub fn surroundings(model: Model) -> lane_fold.Surroundings {
       | ProposalReview(_)
       | EvolutionReview(_)
       | MemoryOverview(_)
-      | ProjectScreen(_) -> None
+      | ProjectScreen(_)
+      | Waiting(_) -> None
     },
     wanted: model.view.inspecting_approval,
   )
@@ -581,6 +583,7 @@ fn show_surface(
         EvolutionReview(state) -> EvolutionReview(state)
         MemoryOverview(state) -> MemoryOverview(state)
         ProjectScreen(state) -> ProjectScreen(state)
+        Waiting(state) -> Waiting(state)
         ApprovalInspector(panel) -> ApprovalInspector(panel)
       }
 

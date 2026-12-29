@@ -730,7 +730,10 @@ fn start(
   // name, so it takes its own entry. It exists by now, which is all the
   // unconditional entry waits for.
   let base =
-    workspace_policy.base_policy_for(root, machine.workspace.read_scope)
+    workspace_policy.base_policy_for(
+      root,
+      confined(machine, spec.confinement).workspace.read_scope,
+    )
     |> workspace_policy.admitting_config_mounts(machine.workspace.mounts)
     |> workspace_policy.protecting_state_root(machine.state_root)
     |> workspace_policy.protecting_blobs(blob_root)
@@ -964,7 +967,8 @@ pub fn author_of(spec: host.AttachSpec) -> Option(git_identity.Identity) {
 }
 
 /// This machine as one session may use it: the `[tools]` table with its network
-/// off for a session whose owner sent `NoNetwork`, and unchanged otherwise.
+/// off for a session whose owner sent a limit, the workspace's read scope
+/// narrowed to itself for `WorkspaceOnly`, and unchanged otherwise.
 ///
 /// The table is where the network is closed because the plane composes it over
 /// the base policy last (`workspace_policy.under_tools_config`), so a base with
@@ -980,18 +984,29 @@ pub fn confined(
   machine: Machine,
   confinement: protocol.Confinement,
 ) -> Machine {
-  // The answer can only close the network. Neither arm reads one from the owner.
+  // The answer can only narrow. No arm reads a value from the owner.
   case confinement {
     protocol.MachinePolicy -> machine
-    protocol.NoNetwork ->
+    protocol.NoNetwork -> without_network(machine)
+    protocol.WorkspaceOnly -> {
+      let closed = without_network(machine)
       Machine(
-        ..machine,
-        tools: catalog.ToolsConfig(
-          ..machine.tools,
-          network: catalog.ToolNetworkOff,
+        ..closed,
+        workspace: catalog.WorkspaceConfig(
+          ..closed.workspace,
+          read_scope: catalog.WorkspaceReads,
         ),
       )
+    }
   }
+}
+
+/// The machine with its `[tools]` network off.
+fn without_network(machine: Machine) -> Machine {
+  Machine(
+    ..machine,
+    tools: catalog.ToolsConfig(..machine.tools, network: catalog.ToolNetworkOff),
+  )
 }
 
 /// Constructs workspace specification record for plane preparation.

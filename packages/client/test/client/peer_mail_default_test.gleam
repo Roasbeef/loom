@@ -502,6 +502,7 @@ pub fn a_peer_message_does_not_wake_a_strand_waiting_on_the_owner_test() {
       why: None,
       questions: [attention.Question("q1", "Retry?", attention.Confirm, [])],
       state: attention.AskOpen,
+      machine: None,
     )
   let assert Ok(Nil) =
     api.put_reserved_fact(

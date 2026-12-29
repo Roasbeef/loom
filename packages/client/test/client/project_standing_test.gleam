@@ -38,8 +38,9 @@ pub fn the_router_ceiling_is_its_project_tools_and_the_reading_ones_test() {
   assert project_standing.tool_ceiling(project_standing.Router("p"))
     == Ok([
       "route", "project_read", "reply", "ticket", "say", "note",
-      "propose_setting", "project_files", "project_file_read", "fs_read", "grep",
-      "agent_spawn", "agent_wait", "history_search",
+      "propose_setting", "remind", "project_files", "project_file_read",
+      "fs_read", "grep", "agent_spawn", "agent_wait", "history_search",
+      "request_machine",
     ])
 
   // No bash and no code_mode, so no program can start from a router.

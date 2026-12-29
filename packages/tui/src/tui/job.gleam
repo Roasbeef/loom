@@ -51,6 +51,7 @@ import tui/bootstrap
 import tui/connection
 import tui/daemon/protocol as control_protocol
 import tui/session_selector
+import tui/waiting
 import tui/workspace
 import weft
 
@@ -215,11 +216,15 @@ pub fn take(
 /// which requested operation completed without adding overlapping pending
 /// fields to the model.
 pub type ControlOutcome {
+  /// What the Waiting screen read.
+  WaitingLoaded(report: waiting.Report)
+
   /// One authorized page and the identity to highlight in it.
   PageLoaded(
     page: control_protocol.Page,
     selected: String,
     collection: session_selector.Collection,
+    projects: List(session_selector.ProjectRow),
   )
 
   /// The daemon removed this registration and its database.
@@ -440,6 +445,9 @@ pub type Removal {
 /// copies the whole model into the task; a variant cannot capture the
 /// model at all.
 pub type ControlJob {
+  /// Reads everything across sessions and projects that waits on the owner.
+  ReadWaiting
+
   /// Lists one catalogue page. `session` and `workspace` choose the row to
   /// highlight: the attached session, or the workspace's default when none
   /// is attached.

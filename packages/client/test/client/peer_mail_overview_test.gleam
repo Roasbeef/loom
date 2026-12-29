@@ -106,6 +106,7 @@ fn open_ask(id: String, routing: records.Routing) -> records.Ask {
       ),
     ],
     state: records.AskOpen,
+    machine: None,
   )
 }
 

@@ -211,7 +211,7 @@ pub fn a_ticket_is_an_entry_when_it_needs_a_person_or_ends_test() {
 
 fn wrote(seq: Int, intent: event.Intent) -> Said {
   let id = "say-" <> int.to_string(seq)
-  Wrote(seq, 5, id, "Ship it?", Some("t-r-1"), intent, ["Yes", "No"])
+  Wrote(seq, 5, id, "Ship it?", Some("t-r-1"), intent, ["Yes", "No"], None)
 }
 
 // A question is open until the owner posts, and it says which ticket it is about.

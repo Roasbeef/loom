@@ -14,10 +14,16 @@
 //// A row's `Presence` joins the two, and the filter tabs, the glyph beside
 //// each row and the details pane all read that one join.
 ////
-//// Rows are drawn grouped by workspace in the order the page gives them, so
-//// the prioritized page (this workspace first) still leads. The highlight is
+//// Rows in a project are drawn under it, projects with tickets waiting first,
+//// and `p` opens the highlighted row's project. The rest are grouped by
+//// workspace in the order the page gives them, so the prioritized page (this
+//// workspace first) still leads among them. The highlight is
 //// an index into that drawn order, `visible`, never into the raw page, so
 //// what Enter opens is always the row the marker is on.
+////
+//// `/` or `Ctrl+K` turns the picker into a search: the letters that act on
+//// a row in ordinary browsing become text there, so finding and acting never
+//// share a key.
 ////
 //// ## Flow
 ////
@@ -63,6 +69,15 @@ import tui/agent_row
 import tui/daemon/protocol
 import tui/theme
 import tui/workspace
+
+/// How the picker was asked for, held until its catalogue page arrives.
+pub type Entry {
+  /// `/sessions` and `Left`: the list, with the row actions on its letters.
+  Listing
+
+  /// `Ctrl+K`: the list already taking a query, so typing narrows it at once.
+  Finding
+}
 
 /// The selected metadata collection, independent of runtime status.
 pub type Collection {
@@ -125,6 +140,13 @@ pub type Presence {
 pub type Prompt {
   /// Ordinary navigation; every key means what the help line says.
   Browsing
+
+  /// The rows are narrowed to those matching the text typed so far. Letters
+  /// are the query here and name no action.
+  Searching(
+    /// Matched against a row's name and workspace, ignoring case.
+    query: String,
+  )
 
   /// The selected session must be opened before it can receive a link.
   LinkUnavailable
@@ -195,6 +217,23 @@ pub type State {
     filter: Filter,
     /// The latest activity reply for each resident identity on this page.
     activity: Dict(String, protocol.Activity),
+    /// The daemon's projects by id, which give a row in one its heading. Empty
+    /// for a daemon with no project table.
+    projects: Dict(String, ProjectRow),
+  )
+}
+
+/// What a project's heading says, from the daemon's `projects.list`.
+pub type ProjectRow {
+  ProjectRow(
+    /// The project's id, which a session's `project` names.
+    id: String,
+    /// The project's name.
+    name: String,
+    /// The directory it works in, which is what opens its page.
+    workspace: String,
+    /// How many of its tickets need a person.
+    needs: Int,
   )
 }
 
@@ -232,6 +271,9 @@ pub type Action {
   /// Return to the old conversation without opening any row.
   Close
 
+  /// Open the board of the project on a workspace.
+  OpenProject(workspace: String)
+
   /// Request the other collection without opening any session.
   ShowCollection(Collection)
 
@@ -262,10 +304,38 @@ pub type Action {
 /// // session_selector.new(page, default_id)
 /// ```
 pub fn new(page: protocol.Page, current: String) -> State {
-  let state = State(page, 0, current, Active, Browsing, AllSessions, dict.new())
+  let state =
+    State(
+      page,
+      0,
+      current,
+      Active,
+      Browsing,
+      AllSessions,
+      dict.new(),
+      dict.new(),
+    )
   State(
     ..state,
     selected: index_of(visible(state), current) |> option.unwrap(0),
+  )
+}
+
+/// Names the daemon's projects, which regroups the rows and keeps the
+/// highlight on the current session.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // session_selector.with_projects(state, rows)
+/// ```
+pub fn with_projects(state: State, rows: List(ProjectRow)) -> State {
+  let projects = rows |> list.map(fn(row) { #(row.id, row) }) |> dict.from_list
+  let state = State(..state, projects:)
+
+  State(
+    ..state,
+    selected: index_of(visible(state), state.current) |> option.unwrap(0),
   )
 }
 
@@ -377,6 +447,9 @@ pub type Place {
 
   /// A name registered on this executor, kept as the daemon sent it.
   Registered(executor: String, workspace: String)
+
+  /// A project, which holds its sessions wherever they run.
+  Project(row: ProjectRow)
 }
 
 /// The place a row's session lives.
@@ -393,10 +466,34 @@ pub fn place(row: protocol.Session) -> Place {
   }
 }
 
-/// The rows the filter admits, grouped by place.
+/// Puts a project's sessions under its heading; every other row is grouped by
+/// its place.
+fn heading_of(state: State, row: protocol.Session) -> Place {
+  // A project the daemon did not list is one this picker cannot name.
+  case row.project {
+    None -> place(row)
+    Some(id) ->
+      dict.get(state.projects, id)
+      |> result.map(Project)
+      |> result.lazy_unwrap(fn() { place(row) })
+  }
+}
+
+/// How early a group is drawn: projects with tickets waiting, then the other
+/// projects, then everything that is in no project.
+fn group_rank(place: Place) -> Int {
+  case place {
+    Project(row) if row.needs > 0 -> 0
+    Project(_) -> 1
+    Directory(_) | Registered(..) -> 2
+  }
+}
+
+/// The rows the filter admits, grouped by project or by place.
 ///
-/// Groups appear in the order their first row appears on the page, and rows
-/// keep page order within a group, so the prioritized page's own ordering
+/// Projects come first, those with tickets waiting ahead of the rest. Beyond
+/// that, groups appear in the order their first row appears on the page, and
+/// rows keep page order within a group, so the prioritized page's own ordering
 /// survives grouping.
 ///
 /// ## Examples
@@ -407,9 +504,11 @@ pub fn place(row: protocol.Session) -> Place {
 /// ```
 pub fn groups(state: State) -> List(#(Place, List(protocol.Session))) {
   state.page.sessions
-  |> list.filter(fn(row) { admits(state.filter, presence(state, row)) })
+  |> list.filter(fn(row) {
+    admits(state.filter, presence(state, row)) && matches(state, row)
+  })
   |> list.fold([], fn(groups, row) {
-    let here = place(row)
+    let here = heading_of(state, row)
 
     // Append row to matching place group.
     case list.key_find(groups, here) {
@@ -419,6 +518,7 @@ pub fn groups(state: State) -> List(#(Place, List(protocol.Session))) {
   })
   |> list.reverse
   |> list.map(fn(group) { #(group.0, list.reverse(group.1)) })
+  |> list.sort(fn(a, b) { int.compare(group_rank(a.0), group_rank(b.0)) })
 }
 
 /// The rows in the order they are drawn, which is the order `selected`
@@ -604,6 +704,7 @@ pub fn without(state: State, session_id: String) -> State {
 pub fn update(key: keys.Key, state: State) -> Action {
   case state.prompt {
     Browsing -> browsing(key, state)
+    Searching(query) -> searching(key, state, query)
     LinkUnavailable ->
       case key {
         keys.Escape -> Continue(State(..state, prompt: Browsing))
@@ -613,6 +714,15 @@ pub fn update(key: keys.Key, state: State) -> Action {
     ConfirmingDelete(session_id) -> confirming(key, state, Delete(session_id))
     ConfirmingArchive(session_id) -> confirming(key, state, Archive(session_id))
     CreatingLimits(draft) -> creating_limits(key, state, draft)
+  }
+}
+
+/// Opens the project of the highlighted row. A row in no project leaves the
+/// picker as it is.
+fn open_project(state: State) -> Action {
+  case selected_row(state) |> option.map(heading_of(state, _)) {
+    Some(Project(project)) -> OpenProject(project.workspace)
+    Some(Directory(_)) | Some(Registered(..)) | None -> Continue(state)
   }
 }
 
@@ -884,6 +994,8 @@ fn browsing(key: keys.Key, state: State) -> Action {
           }
         None -> Continue(state)
       }
+    keys.Char("/") | keys.Ctrl("k") -> Continue(search(state))
+    keys.Char("p") -> open_project(state)
     keys.Char("l") -> link_selected(state)
     keys.Up ->
       Continue(State(..state, selected: int.max(0, state.selected - 1)))
@@ -936,6 +1048,77 @@ fn browsing(key: keys.Key, state: State) -> Action {
       }
     keys.Left -> FirstPage
     _ -> Continue(state)
+  }
+}
+
+/// Starts a search over the rows the current tab shows.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // session_selector.search(selector).prompt == session_selector.Searching("")
+/// ```
+pub fn search(state: State) -> State {
+  reselect(state, State(..state, prompt: Searching("")))
+}
+
+/// Handles keys while the query is being typed. Escape drops the query and
+/// keeps the highlighted row, so a search can be used just to move the marker.
+fn searching(key: keys.Key, state: State, query: String) -> Action {
+  // The keys that move and open are browsing's own; the rest edit the query.
+  case key {
+    keys.Escape -> Continue(reselect(state, State(..state, prompt: Browsing)))
+    keys.Enter -> browsing(key, state)
+    keys.Up -> browsing(key, state)
+    keys.Down -> browsing(key, state)
+    keys.Backspace -> Continue(queried(state, string.drop_end(query, 1)))
+    keys.Ctrl("u") -> Continue(queried(state, ""))
+
+    keys.Char(character) -> {
+      let next = query <> text_hygiene.single_line(character)
+
+      // The same byte budget a session name has, so a paste cannot grow the
+      // query without bound.
+      case string.byte_size(next) <= 256 {
+        True -> Continue(queried(state, next))
+        False -> Continue(state)
+      }
+    }
+    _ -> Continue(state)
+  }
+}
+
+// A changed query puts the marker on the first match: the row a person was
+// on may no longer be listed, and the top match is the one Enter should open.
+fn queried(state: State, query: String) -> State {
+  State(..state, prompt: Searching(query), selected: 0)
+}
+
+/// Whether a row's name or workspace holds the query. Every row matches while
+/// nothing is being searched.
+fn matches(state: State, row: protocol.Session) -> Bool {
+  // Only a search narrows; every other prompt leaves the list as it was.
+  case state.prompt {
+    Searching(query) -> {
+      let needle = string.lowercase(query)
+      string.contains(string.lowercase(row.name), needle)
+      || string.contains(string.lowercase(row.workspace), needle)
+      || string.contains(string.lowercase(project_name(state, row)), needle)
+    }
+    Browsing
+    | LinkUnavailable
+    | Renaming(..)
+    | ConfirmingArchive(_)
+    | ConfirmingDelete(_)
+    | CreatingLimits(_) -> True
+  }
+}
+
+/// The name of the row's project, or nothing for a row in none.
+fn project_name(state: State, row: protocol.Session) -> String {
+  case heading_of(state, row) {
+    Project(project) -> project.name
+    Directory(_) | Registered(..) -> ""
   }
 }
 
@@ -1127,7 +1310,7 @@ pub fn render(
       [
         span.span_styled(
           case state.collection {
-            Active -> " SESSIONS · Left from an empty composer "
+            Active -> " SESSIONS · Ctrl+K · / to find "
             Archived -> " SESSIONS · archived "
           },
           theme.overlay_signal(),
@@ -1343,6 +1526,10 @@ fn fit_label(label: Label, width: Int) -> String {
 fn group_header(place: Place, count: Int, width: Int) -> span.Line {
   // Format workspace location string.
   let #(name, location) = case place {
+    Project(project) -> #(
+      text_hygiene.single_line(project.name),
+      "project · " <> home_relative(project.workspace) <> waiting_words(project),
+    )
     Directory(path) -> #(workspace_name(path), home_relative(path))
     Registered(executor:, workspace:) -> #(
       text_hygiene.single_line(workspace),
@@ -1369,6 +1556,14 @@ fn group_header(place: Place, count: Int, width: Int) -> span.Line {
     ),
     span.span_styled(tally, theme.overlay_quiet()),
   ])
+}
+
+/// What a project's heading adds when tickets wait in it.
+fn waiting_words(project: ProjectRow) -> String {
+  case project.needs > 0 {
+    True -> " · ◆ " <> int.to_string(project.needs) <> " need you · p opens"
+    False -> " · p opens"
+  }
 }
 
 /// Extracts basename of workspace directory path.
@@ -1524,7 +1719,7 @@ fn tone(
   status: protocol.Lifecycle,
 ) -> #(style.Color, style.Modifier) {
   case presence, status {
-    NeedsYou, _ -> #(theme.danger, style.bold())
+    NeedsYou, _ -> #(theme.attention, style.bold())
     Working, _ -> #(theme.current, style.none())
     Inactive, protocol.RecoveryBlocked -> #(theme.danger, style.none())
     Idle, _ | Unobserved, _ | Inactive, _ -> #(theme.quiet, style.none())
@@ -1534,11 +1729,11 @@ fn tone(
 /// Determines visual glyph symbol representing session presence.
 fn glyph(presence: Presence, status: protocol.Lifecycle) -> String {
   case presence, status {
-    NeedsYou, _ -> "!"
-    Working, _ -> "●"
-    Idle, _ -> "○"
+    NeedsYou, _ -> "◆"
+    Working, _ -> "◐"
+    Idle, _ -> "·"
     Unobserved, _ -> "◌"
-    Inactive, protocol.RecoveryBlocked -> "×"
+    Inactive, protocol.RecoveryBlocked -> "■"
     Inactive, _ -> "·"
   }
 }
@@ -1811,7 +2006,7 @@ fn tabs_line(state: State, width: Int) -> span.Line {
           let look = case filter == state.filter, filter, count {
             True, _, _ -> style.new(theme.paper, theme.raised, style.bold())
             False, NeedsYouSessions, count if count > 0 ->
-              style.new(theme.danger, theme.graphite, style.none())
+              style.new(theme.attention, theme.graphite, style.none())
             False, _, _ -> theme.overlay_quiet()
           }
 
@@ -2115,12 +2310,12 @@ fn help_lines(state: State, width: Int) -> List(span.Line) {
       case state.collection {
         Active -> [
           hints(
-            ["↑↓ move", "Enter open", "Tab filter", "n new", "N limits"],
+            ["↑↓ move", "Enter open", "/ find", "Tab filter", "n new"],
             width,
           ),
           hints(
             list.flatten([
-              ["l link", "r rename", "d archive", "a archived"],
+              ["l link", "r rename", "d archive", "a archived", "N limits"],
               more,
               ["Esc close"],
             ]),
@@ -2135,6 +2330,14 @@ fn help_lines(state: State, width: Int) -> List(span.Line) {
           ),
         ]
       }
+
+    Searching(query) -> [
+      question(
+        "Find: " <> fit_tail(text_hygiene.single_line(query) <> "▏", width - 6),
+        width,
+      ),
+      hints(["↑↓ move", "Enter open", "Ctrl+U clear", "Esc back"], width),
+    ]
 
     LinkUnavailable -> [
       question("Open this saved session before linking it.", width),

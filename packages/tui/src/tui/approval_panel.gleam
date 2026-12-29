@@ -455,10 +455,7 @@ fn heading(state: State, waiting: Int, width: Int) -> span.Line {
   let words = fit(asker <> text_hygiene.single_line(question), room)
   let gap = int.max(1, width - 3 - string.length(words) - string.length(place))
   span.line_new([
-    span.span_styled(
-      " ? ",
-      style.new(theme.danger, style.Default, style.bold()),
-    ),
+    span.span_styled(" ◆ ", theme.attention_bold()),
     span.span_styled(words, style.new(theme.paper, style.Default, style.bold())),
     span.span_plain(string.repeat(" ", gap)),
     span.span_styled(place, theme.quiet_text()),

@@ -37,6 +37,7 @@ pub fn session_link_keeps_target_across_catalogue_refresh_test() {
       session_selector.Browsing,
       session_selector.AllSessions,
       dict.new(),
+      dict.new(),
     )
   let state = peer_links.from_session("source-id", "builder", selector, target)
   let state = peer_links.loaded(state, [], peer_links.Inspection([], []), None)

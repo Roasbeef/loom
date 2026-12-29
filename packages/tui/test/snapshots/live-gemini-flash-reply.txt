@@ -1,9 +1,8 @@
- ◆ replay · loom-rec-1788512865 · strand main                                                                           gemini-flash
+  replay · loom-rec-1788512865                                                                                          gemini-flash
  ◇ attached to session loom-rec-1788512865
 
  › Reply with exactly this sentence and nothing else: The recording works.
 
- ◆ main
    The recording works.
 
 
@@ -34,7 +33,8 @@
 
 
 
-╭─ To main · Enter sends ─────────────────────────────────────────────────────────────────────────────────────────── ○ main · idle ─╮
-│ main: done                                                                                                                        │
-│ ›  / commands                                                                                                                     │
-╰─ gemini-flash › ctx — › est — ────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+── To main · Enter sends ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  main: done
+  ›  / commands
+   gemini-flash › ctx — › est —

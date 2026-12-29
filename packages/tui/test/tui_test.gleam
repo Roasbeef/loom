@@ -1952,7 +1952,7 @@ pub fn a_drag_over_the_transcript_copies_what_it_highlighted_test() {
   assert selection.text(last, selected) == "alpha beta\n"
 }
 
-pub fn an_answer_opens_under_its_strand_name_test() {
+pub fn mains_answer_opens_bare_at_the_gutter_test() {
   let inbox = connection.new_inbox()
   let model = assistant_copy_model(inbox)
   let script =
@@ -1964,13 +1964,12 @@ pub fn an_answer_opens_under_its_strand_name_test() {
   let assert Ok(run) = tui.run_script(model, script)
   let assert Ok(last) = list.last(run.frames)
   let rows = frame.buffer_to_lines(last)
-  let assert Ok(heading_y) = row_containing(rows, "◆ main")
   let assert Ok(answer_y) = row_containing(rows, "  opening paragraph")
   let area = layout.hit_area(run.final, Position(2, 2))
 
-  // The heading names the strand and the body sits under it, unshaded: the
-  // heading, not a band, says whose words these are.
-  assert answer_y == heading_y + 1
+  // Main's words need no heading, and no band either: the plain gutter is
+  // what sets them apart from the operator's turn.
+  assert !list.any(rows, string.contains(_, "◆ main"))
   assert !list.any(rows, string.contains(_, "◆ opening paragraph"))
   assert buffer.get_cell(last, Position(geometry.right(area) - 1, answer_y)).style.bg
     == style.Default
@@ -2394,8 +2393,8 @@ pub fn a_live_recording_replays_to_its_settled_frame_test() {
   // The golden is only reproducible because the fixture ends settled. A
   // live strand paints the elapsed seconds of the *replay* into the
   // prompt border, so a fixture truncated mid-turn would flake under
-  // load; the idle border title is that property, asserted.
-  assert string.contains(text, "· idle")
+  // load; the composer naming no activity is that property, asserted.
+  assert !string.contains(text, "Esc interrupts")
   assert !string.contains(text, "Design-preview echo received.")
   assert count_occurrences(text, "Reply with exactly this sentence") == 1
   snapshot_test.assert_snapshot("live-gemini-flash-reply", text)

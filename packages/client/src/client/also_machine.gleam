@@ -8,7 +8,8 @@
 //// ## Flow
 ////
 //// The attachment is one reserved cell in the session's store, written by the
-//// session's owner (`write`, `clear`) and read on every routed call (`read`),
+//// session's owner (`write`, `clear`, or a yes to a machine request, which
+//// `client/attention` commits) and read on every routed call (`read`),
 //// so attaching and detaching take effect on the next call with no restart.
 ////
 //// The tools themselves are fixed when the session is assembled. `offer` adds
@@ -24,13 +25,15 @@
 //// ## What the second machine is not given
 ////
 //// Nothing approved on the session's own machine carries over: the calls run
-//// under the executor's own policy, and a refusal that would raise an approval
+//// under the executor's own policy, narrowed by the session's confinement
+//// (protocol-change/148 and 155), and a refusal that would raise an approval
 //// is settled as refused (`client/remote/workspace`, `Alongside`). Only the
 //// tools that start and finish inside one call travel. A background job, the
 //// job tools, `code_mode` and `working_directory` stay with the session's own
 //// workspace.
 
 import broker/internal/call
+import client/also_cell
 import client/remote/workspace as remote_workspace
 import client/wiring
 import core/json.{type JsonValue}
@@ -48,9 +51,8 @@ import storage/storage
 import tools/tool
 import weft/actor
 
-/// The reserved key of the attachment cell. The `client/` prefix keeps it out
-/// of reach of a model's `put_fact`.
-pub const key = "client/remote/also"
+/// The reserved key of the attachment cell (`client/also_cell`).
+pub const key = also_cell.key
 
 /// The tools that may run on a second machine: each starts and finishes inside
 /// one call, so nothing it leaves behind needs a tool that stayed home.
@@ -253,10 +255,7 @@ fn commit(opened: Session, write: tx.Write) -> Result(Nil, String) {
 }
 
 fn encode(attachment: Attachment) -> JsonValue {
-  json.Object([
-    #("executor", json.String(attachment.executor)),
-    #("workspace", json.String(attachment.workspace)),
-  ])
+  also_cell.value(attachment.executor, attachment.workspace)
 }
 
 /// Reads the cell or an operator's value, refusing anything but both names.

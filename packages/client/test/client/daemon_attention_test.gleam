@@ -595,6 +595,81 @@ pub fn members_act_by_their_role_and_bystanders_see_nothing_test() {
   })
 }
 
+pub fn only_the_owner_says_yes_to_a_machine_request_test() {
+  with_rig(fn(_registry, _port, _credential, _epoch, rig, _principal) {
+    let assert Ok(store) = catalogue.open(rig.state_root <> "/catalogue.db")
+      as "the catalogue opens"
+    let operator = string.repeat("1", 64)
+    let assert Ok(principal) =
+      access.create_member(
+        store,
+        "att-operator",
+        "att-operator",
+        digest_of(operator),
+      )
+      as "the member exists"
+    let assert Ok(Nil) =
+      access.grant(store, principal.id, rig.session, access.Operator)
+
+    // A request as the `request_machine` tool records it.
+    let request =
+      records.Ask(
+        header: records.Header(
+          id: "ask-00000000bb",
+          created_at: 1,
+          routing: records.ToOwner,
+          anchor: records.Anchor(caller("main").operation, "s", 0),
+          strand: "main",
+          parents: [],
+        ),
+        why: None,
+        questions: [records.Question("q1", "Allow?", records.Confirm, [])],
+        state: records.AskOpen,
+        machine: Some(records.MachineRequest("mac", "project")),
+      )
+    let assert Ok(Nil) =
+      api.put_reserved_fact(
+        rig.runtime,
+        records.ask_key(request.header.id),
+        records.encode_ask(request),
+      )
+
+    let seen = process.new_subject()
+    let send = recording_send(seen, thread_send.Delivered(thread_send.Admitted))
+    let yes =
+      json.Object([
+        #("answers", json.Object([#("q1", json.Bool(True))])),
+      ])
+    assert attention_door.answer(
+        rig.reach(digest_of(operator)),
+        send,
+        rig.session,
+        request.header.id,
+        open_revision(rig, request.header.id),
+        yes,
+      )
+      == Error(
+        Declined(Refusal(
+          "forbidden",
+          "only the session's owner attaches a machine",
+        )),
+      )
+    assert process.receive(seen, 0) == Error(Nil)
+
+    let assert Ok(_) =
+      attention_door.answer(
+        rig.reach(rig.owner),
+        send,
+        rig.session,
+        request.header.id,
+        open_revision(rig, request.header.id),
+        yes,
+      )
+      as "the owner may allow it"
+    assert catalogue.close(store) == Ok(Nil)
+  })
+}
+
 // --- the answer ---------------------------------------------------------------
 
 fn recording_send(
@@ -805,6 +880,7 @@ pub fn settling_writes_one_cell_and_the_next_insertion_prunes_test() {
           at: 1,
           answer: records.Answer([#("q1", records.Yes)], by: "owner"),
         ),
+        machine: None,
       )
     let assert Ok(Nil) =
       api.put_reserved_fact(

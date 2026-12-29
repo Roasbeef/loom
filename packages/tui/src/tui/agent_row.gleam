@@ -277,7 +277,7 @@ fn row(
 
   // Color action text with alert tint if agent requires operator attention.
   let action_style = case agent_view.needs_attention(line.status), shape {
-    True, _ -> style.new(theme.danger, background, style.none())
+    True, _ -> style.new(status_colour(line.status), background, style.none())
     False, StripRow -> style.new(theme.paper, background, style.none())
     False, TableRow -> style.new(theme.quiet, background, style.none())
   }
@@ -416,7 +416,7 @@ fn pad2(value: Int) -> String {
 ///
 /// ```gleam
 /// let #(glyph, _) = agent_row.glyph("main", agent_view.Failed, style.Default)
-/// assert glyph == "×"
+/// assert glyph == "■"
 /// ```
 @internal
 pub fn glyph(
@@ -425,8 +425,22 @@ pub fn glyph(
   background: style.Color,
 ) -> #(String, style.Style) {
   case id == agent_roster.advisor {
-    True -> #("◆", style.new(theme.advisor, background, style.none()))
+    True -> #("◇", style.new(theme.advisor, background, style.none()))
     False -> #(status_mark(status), status_style(status, background))
+  }
+}
+
+/// An agent that needs a person is amber, unless it got there by failing: red
+/// is kept for failure, so the two never read alike.
+fn status_colour(status: agent_view.Status) -> style.Color {
+  case status {
+    agent_view.Failed | agent_view.Halted -> theme.danger
+    agent_view.Working
+    | agent_view.Waiting
+    | agent_view.NeedsInput
+    | agent_view.Finished
+    | agent_view.Idle
+    | agent_view.Unavailable -> theme.attention
   }
 }
 
@@ -435,18 +449,18 @@ pub fn glyph(
 /// ## Examples
 ///
 /// ```gleam
-/// assert agent_row.status_mark(agent_view.NeedsInput) == "?"
+/// assert agent_row.status_mark(agent_view.NeedsInput) == "◆"
 /// ```
 @internal
 pub fn status_mark(status: agent_view.Status) -> String {
   case status {
-    agent_view.Working -> "●"
+    agent_view.Working -> "◐"
     agent_view.Waiting -> "◷"
-    agent_view.NeedsInput -> "?"
+    agent_view.NeedsInput -> "◆"
     agent_view.Finished -> "✓"
-    agent_view.Failed -> "×"
+    agent_view.Failed -> "■"
     agent_view.Halted -> "!"
-    agent_view.Idle -> "○"
+    agent_view.Idle -> "·"
     agent_view.Unavailable -> "-"
   }
 }
@@ -469,7 +483,8 @@ pub fn status_style(
     agent_view.Working -> style.new(theme.current, background, style.none())
     agent_view.Waiting | agent_view.Halted ->
       style.new(theme.signal, background, style.none())
-    agent_view.NeedsInput -> style.new(theme.danger, background, style.bold())
+    agent_view.NeedsInput ->
+      style.new(theme.attention, background, style.bold())
     agent_view.Failed -> style.new(theme.danger, background, style.none())
     agent_view.Finished -> style.new(theme.added, background, style.none())
     agent_view.Idle | agent_view.Unavailable ->
