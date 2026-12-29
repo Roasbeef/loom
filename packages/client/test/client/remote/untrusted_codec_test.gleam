@@ -1395,6 +1395,7 @@ pub fn every_answer_round_trips_test() {
   assert_answer(untrusted_wire.GitIdentityAnswered(identity: None))
   assert_answer(untrusted_wire.ConfinementAnswered(Ok(protocol.MachinePolicy)))
   assert_answer(untrusted_wire.ConfinementAnswered(Ok(protocol.NoNetwork)))
+  assert_answer(untrusted_wire.ConfinementAnswered(Ok(protocol.WorkspaceOnly)))
   assert_answer(untrusted_wire.ConfinementAnswered(Error("owner unavailable")))
 }
 

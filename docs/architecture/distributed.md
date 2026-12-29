@@ -682,7 +682,7 @@ below. After the attach the orchestrator reads the policy in the census and refu
 a plane that has a network the session must not have (`workspace.within_confinement`),
 which catches a scope that kept an older plane. An untrusted executor that lies
 about its policy is not caught, and holds the tools anyway. Today only a project's
-seat sends `NoNetwork` (`serve.confinement_of`).
+seat sends `NoNetwork` (`serve.confinement_of`). Version 9 adds `WorkspaceOnly` for a project's router (protocol-change/155).
 
 **The commit author.** `OwnerMessage` gained `AskGitIdentity`, which the
 executor's host sends once per scope build after the version check, as it sends
@@ -1133,6 +1133,10 @@ The same sessions get `request_machine` (protocol-change/153), which records an
 ask naming an executor and a workspace. `client/attention.settle` commits the
 attachment cell (`client/also_cell`) with the owner's yes, and
 `daemon/attention_door` refuses a yes from anyone else.
+
+A project's router and the workers of the owner's own tickets are offered one too
+(protocol-change/155). The router's attach is told `WorkspaceOnly`: no network, and
+reads limited to the attached workspace. A worker a rule opened is offered none.
 
 ## Worktree workspaces
 

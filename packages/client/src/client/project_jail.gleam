@@ -86,6 +86,24 @@ pub type ToolCeiling {
   )
 }
 
+/// The ceiling of a worker whose ticket the owner did not ask for. It is also
+/// refused `request_machine`: a stranger's message must not be able to make a
+/// worker ask for one of the owner's machines (protocol-change/155).
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !project_jail.allows(
+///   project_jail.inferred_worker_tools,
+///   "request_machine",
+/// )
+/// ```
+pub const inferred_worker_tools =
+  ToolCeiling(
+    refused_prefixes: ["agent_", "peer_"],
+    refused_names: ["ask", "request_machine"],
+  )
+
 /// A worker's jail: the three things a Mandate decides.
 pub type Jail {
   Jail(
@@ -99,10 +117,10 @@ pub type Jail {
   )
 }
 
-/// The ceiling every worker has. It does not vary with strength: no tool in
-/// the registry carries a credential or reaches beyond what the base policy
-/// allows, so the strength of a Mandate acts through the sandbox and the
-/// approval route instead.
+/// The ceiling of a worker the owner asked for. No tool under it carries a
+/// credential or reaches beyond what the base policy allows without the
+/// owner's yes, so the strength of a Mandate otherwise acts through the sandbox
+/// and the approval route.
 ///
 /// ## Examples
 ///
@@ -136,8 +154,18 @@ pub fn jail_for(
   Jail(
     sandbox: sandbox_of(worker.network, owner),
     approvals: worker.approvals,
-    tools: worker_tools,
+    tools: ceiling_of(worker.network),
   )
+}
+
+/// The ceiling that goes with a network class. Only the owner's own Mandate
+/// is given the owner's session policy, so the class is how the two kinds of
+/// worker are told apart here.
+fn ceiling_of(network: project_policy.NetworkClass) -> ToolCeiling {
+  case network {
+    project_policy.OwnerSessionPolicy -> worker_tools
+    project_policy.RegistriesOnly -> inferred_worker_tools
+  }
 }
 
 /// The base policy a worker runs under: the owner's, with the network the

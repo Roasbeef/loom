@@ -320,6 +320,16 @@ fn record_ask(
   |> reported(wiring, runtime)
 }
 
+/// Who is asking for a machine, which decides how the question reads.
+pub type Asker {
+  /// A session the owner or their ticket started.
+  AnySession
+
+  /// A project's router, which reads other people's messages, so the owner is
+  /// told that before they answer.
+  ProjectRouter
+}
+
 /// Records the owner's question behind `request_machine`: one yes-or-no
 /// ask that names the machine, which `settle` acts on when the answer is yes.
 ///
@@ -332,6 +342,7 @@ pub fn request_machine(
   wiring: Wiring,
   caller: Caller,
   request: tool_attention.MachineAsk,
+  asking asker: Asker,
 ) -> Result(String, tool_attention.Refusal) {
   let attention.MachineRequest(executor:, workspace:) = request.wanted
 
@@ -339,11 +350,7 @@ pub fn request_machine(
   let question =
     attention.Question(
       key: "q1",
-      prompt: "Let this session also run commands and edit files on "
-        <> executor
-        <> ", in its "
-        <> workspace
-        <> " workspace?",
+      prompt: machine_prompt(asker, executor, workspace),
       kind: attention.Confirm,
       options: [],
     )
@@ -356,6 +363,21 @@ pub fn request_machine(
     [question],
     Some(request.wanted),
   )
+}
+
+/// What the owner is asked, which says what a yes would let the asker do.
+fn machine_prompt(asker: Asker, executor: String, workspace: String) -> String {
+  let place = executor <> ", in its " <> workspace <> " workspace?"
+
+  // A router's yes buys reading only, and the owner should know who reads.
+  case asker {
+    AnySession ->
+      "Let this session also run commands and edit files on " <> place
+    ProjectRouter ->
+      "Let this project's router, which reads other people's messages, also "
+      <> "read files on "
+      <> place
+  }
 }
 
 /// Records a find and answers its id.

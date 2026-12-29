@@ -522,7 +522,12 @@ pub fn a_yes_to_a_machine_request_attaches_it_and_a_no_does_not_test() {
 
   // Asking attaches nothing.
   let assert Ok(refused) =
-    attention.request_machine(wiring, caller("main"), request)
+    attention.request_machine(
+      wiring,
+      caller("main"),
+      request,
+      asking: attention.AnySession,
+    )
     as "the request records"
   assert attached() == None
 
@@ -530,7 +535,12 @@ pub fn a_yes_to_a_machine_request_attaches_it_and_a_no_does_not_test() {
   assert attached() == None
 
   let assert Ok(allowed) =
-    attention.request_machine(wiring, caller("main"), request)
+    attention.request_machine(
+      wiring,
+      caller("main"),
+      request,
+      asking: attention.AnySession,
+    )
     as "the second request records"
   let assert Ok(_) = answer(runtime, allowed, records.Yes) as "the yes settles"
   let assert Some(cell) = attached() as "the machine is attached"

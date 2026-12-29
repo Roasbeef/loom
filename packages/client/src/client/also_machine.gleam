@@ -25,7 +25,8 @@
 //// ## What the second machine is not given
 ////
 //// Nothing approved on the session's own machine carries over: the calls run
-//// under the executor's own policy, and a refusal that would raise an approval
+//// under the executor's own policy, narrowed by the session's confinement
+//// (protocol-change/148 and 155), and a refusal that would raise an approval
 //// is settled as refused (`client/remote/workspace`, `Alongside`). Only the
 //// tools that start and finish inside one call travel. A background job, the
 //// job tools, `code_mode` and `working_directory` stay with the session's own

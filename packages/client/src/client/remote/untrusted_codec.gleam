@@ -3625,6 +3625,7 @@ fn encode_confinement(confinement: protocol.Confinement) -> JsonValue {
   case confinement {
     protocol.MachinePolicy -> json.String("machine_policy")
     protocol.NoNetwork -> json.String("no_network")
+    protocol.WorkspaceOnly -> json.String("workspace_only")
   }
 }
 
@@ -3639,6 +3640,7 @@ fn decode_confinement(
   case word {
     "machine_policy" -> Ok(protocol.MachinePolicy)
     "no_network" -> Ok(protocol.NoNetwork)
+    "workspace_only" -> Ok(protocol.WorkspaceOnly)
     other -> Error(corrupt("confinement", "a known confinement", other))
   }
 }

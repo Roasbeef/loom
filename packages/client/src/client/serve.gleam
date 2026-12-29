@@ -4800,52 +4800,58 @@ fn assemble_in(
   })
 
   // A second machine is offered to a session that works on this one. A
-  // project's router and workers are held to their mandate's jail, which a
-  // second machine's own policy would escape, so they are offered none.
-  use alongside <- result.try(case home, settings.machines, settings.project {
-    Here(_), Some(machines), None -> {
-      use holder <- result.try(
-        also_machine.start(fn(attachment) {
-          remote_workspace.attach(remote_workspace.Registered(
-            role: remote_workspace.Alongside(attachment.executor),
-            placement: also_machine.placement(machines, attachment),
-            session: settings.session_id,
-            workspace: attachment.workspace,
-            opened:,
-            // An approval raised there would name that machine's paths and
-            // hosts, and the session stores approvals for its own, so the
-            // refusal settles in band.
-            owner: owner_services.OwnerServices(
-              ..owner_api,
-              escalate: fn(_refused) { escalate.Settle },
-            ),
-            clock:,
-            reconcile_every_ms: owner_port.default_reconcile_every_ms,
-            executions: async_codemode.remote(
-              async_name,
-              runtime: agency.runtime_supplier(agency_config),
-              clock:,
+  // project's seats carry their limits with them (`confinement_of`), and the
+  // ones that may not reach another machine are offered none.
+  use alongside <- result.try(
+    case home, settings.machines, second_machine(settings.project) {
+      Here(_), Some(machines), MayAttach -> {
+        use holder <- result.try(
+          also_machine.start(fn(attachment) {
+            remote_workspace.attach(remote_workspace.Registered(
+              role: remote_workspace.Alongside(attachment.executor),
+              placement: also_machine.placement(machines, attachment),
               session: settings.session_id,
-            ),
-            mcp: protocol.McpPlan(served: [], expected: [], host: None),
-            git_identity: owner_identity.lookup(owner_identity.default(), 5000),
-            confinement: confinement_of(settings.project, settings.tools),
-            logger:,
-          ))
-        }),
-      )
-      use Nil <- result.map(
-        retain(
-          owner,
-          custody.Machine,
-          fn() { also_machine.close(holder) },
-          fn() { also_machine.unlink(holder) },
-        ),
-      )
-      Some(#(holder, machines))
-    }
-    Here(_), Some(_), Some(_) | Here(_), None, _ | There(_), _, _ -> Ok(None)
-  })
+              workspace: attachment.workspace,
+              opened:,
+              // An approval raised there would name that machine's paths and
+              // hosts, and the session stores approvals for its own, so the
+              // refusal settles in band.
+              owner: owner_services.OwnerServices(
+                ..owner_api,
+                escalate: fn(_refused) { escalate.Settle },
+              ),
+              clock:,
+              reconcile_every_ms: owner_port.default_reconcile_every_ms,
+              executions: async_codemode.remote(
+                async_name,
+                runtime: agency.runtime_supplier(agency_config),
+                clock:,
+                session: settings.session_id,
+              ),
+              mcp: protocol.McpPlan(served: [], expected: [], host: None),
+              git_identity: owner_identity.lookup(
+                owner_identity.default(),
+                5000,
+              ),
+              confinement: confinement_of(settings.project, settings.tools),
+              logger:,
+            ))
+          }),
+        )
+        use Nil <- result.map(
+          retain(
+            owner,
+            custody.Machine,
+            fn() { also_machine.close(holder) },
+            fn() { also_machine.unlink(holder) },
+          ),
+        )
+        Some(#(holder, machines))
+      }
+      Here(_), Some(_), NeverAttaches | Here(_), None, _ | There(_), _, _ ->
+        Ok(None)
+    },
+  )
 
   // Only a session offered a second machine gets the argument.
   let half = case alongside {
@@ -5180,7 +5186,12 @@ fn assemble_in(
         contributions.Contribution(contributions.BuiltIn, case alongside {
           Some(#(_, machines)) -> [
             attention_tools.machine_tool(machines.names, fn(caller, wanted) {
-              attention.request_machine(attention_wiring, caller, wanted)
+              attention.request_machine(
+                attention_wiring,
+                caller,
+                wanted,
+                asking: machine_asker(settings.project),
+              )
             }),
           ]
           None -> []
@@ -7502,7 +7513,10 @@ fn project_shaped(
           ),
           contributions.Contribution(
             contributions.BuiltIn,
-            built_in_named(found, project_standing.router_builtins())
+            built_in_named(found, [
+              attention_tools.machine_name,
+              ..project_standing.router_builtins()
+            ])
               |> project_standing.unsaid,
           ),
         ]
@@ -7906,6 +7920,56 @@ pub fn seat_project(
   }
 }
 
+/// How the owner's question names whoever wants a second machine.
+fn machine_asker(seat: Option(project_standing.Seat)) -> attention.Asker {
+  case seat {
+    Some(project_standing.Seat(standing: project_standing.Router(..), ..)) ->
+      attention.ProjectRouter
+    Some(project_standing.Seat(..)) | None -> attention.AnySession
+  }
+}
+
+/// Whether a session may work on a second machine beside its own.
+@internal
+pub type SecondMachine {
+  /// The owner may attach one, and the session may ask for it.
+  MayAttach
+
+  /// No second machine is offered, whatever an earlier cell says.
+  NeverAttaches
+}
+
+/// Which sessions are offered a second machine. An ordinary session is, and so
+/// are a project's router and the worker of a ticket the owner asked for. What
+/// the router gets of it is `WorkspaceOnly`. A worker a stranger's message
+/// started must not reach the owner's other machines (protocol-change/155).
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert serve.second_machine(None) == serve.MayAttach
+/// ```
+@internal
+pub fn second_machine(seat: Option(project_standing.Seat)) -> SecondMachine {
+  // The worker's jail already says which Mandate it holds, so the ceiling on
+  // its tools is what answers, and a worker with no jail is refused.
+  case seat {
+    None
+    | Some(project_standing.Seat(standing: project_standing.Router(..), ..)) ->
+      MayAttach
+    Some(project_standing.Seat(
+      standing: project_standing.Worker(..),
+      jail: Some(jail),
+      ..,
+    )) ->
+      case project_jail.allows(jail.tools, attention_tools.machine_name) {
+        True -> MayAttach
+        False -> NeverAttaches
+      }
+    Some(project_standing.Seat(..)) -> NeverAttaches
+  }
+}
+
 /// What a session on another machine is told of its seat's limits. A project's
 /// seat closes the network in the `[tools]` table (`tools_within`), which the
 /// executor never sees, so the executor is told in its own vocabulary. An
@@ -7925,6 +7989,9 @@ pub fn confinement_of(
   // An owner who has turned the network off for tools here gets a closed worker
   // there too, which is the narrower reading of a table that names no machine.
   case seat, tools.network {
+    // A router reads its own workspace and nothing past it, here or anywhere.
+    Some(project_standing.Seat(standing: project_standing.Router(..), ..)), _ ->
+      protocol.WorkspaceOnly
     Some(_), catalog.ToolNetworkOff -> protocol.NoNetwork
     Some(_), catalog.ToolNetworkFull
     | Some(_), catalog.ToolNetworkProxy(..)
