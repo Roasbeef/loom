@@ -48,7 +48,7 @@
 import client/project_github.{type Arrival, Arrival}
 import client/project_sources.{type Relay, type Rule}
 import gleam/list
-import gleam/option.{type Option, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import project/model.{type Addressing}
@@ -173,11 +173,45 @@ pub fn arrival(
         sender:,
         addressing: delivery.addressing,
         rule: rule_for(rules, relay, sender, body),
+        answers: answers_to(relay, sender, delivery.addressing),
       ),
       generation: 0,
       at_ms: now_ms,
     )
   Arrival(trigger:, bot: model.ActorId(relay.account), body:)
+}
+
+/// Whether the router may answer a message: the owner said what this relay's
+/// listed senders may be told, and one of them said it to the agent. The mark is
+/// kept with the message, so a later change of the table does not make an old one
+/// answerable. `listed_and_shared` is asked again when the answer is written.
+fn answers_to(
+  relay: Relay,
+  sender: model.Sender,
+  addressing: Addressing,
+) -> model.Answers {
+  case relay.share, addressing, sender {
+    Some(_), model.Addressed, model.Person
+    | Some(_), model.Addressed, model.ListedBot
+    -> model.AnswersAllowed
+    Some(_), model.Addressed, model.Unlisted
+    | Some(_), model.Addressed, model.Owner
+    | Some(_), model.Addressed, model.CiFailure
+    | Some(_), model.Unaddressed, _
+    | None, _, _
+    -> model.AnswersWithheld
+  }
+}
+
+/// Whether the relay's table, as it is now, lets the router answer this sender.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> False for a relay without `share`, whoever asks
+/// ```
+pub fn listed_and_shared(relay: Relay, sender: String) -> Bool {
+  option.is_some(relay.share) && class_of(relay, sender) != model.Unlisted
 }
 
 /// The first of the relay's rules that matches, as the gate reads it.

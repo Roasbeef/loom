@@ -93,6 +93,7 @@ pub fn heading(waiting: Held) -> String {
     "acknowledge" -> "Acknowledges a message"
     "clarify" -> "Asks a question"
     "decline" -> "Declines a request"
+    "answer" -> "Answers a question"
     _ -> "Replies"
   }
 

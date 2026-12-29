@@ -1243,7 +1243,8 @@ closures like `tools/schedule`; `client/projectseam` fills it. `route` decodes o
 twenty items into `project/model` values (a capped `TicketTitle`, `TriggerId`s, no free
 text for a worker), and each item is judged alone by the host. An `accept` may name a
 catalogue `agent`, which the host checks. `reply` with the purpose `answer` settles a
-post of the owner's (at most `max_answer_chars`); the other three leave the message to
+post of the owner's, or a message of a sender whose relay has a `share` (at most
+`max_answer_chars`, protocol-change/158; the host judges which); the other three leave the message to
 be routed. `parse_resource` is a closed grammar (`project`, `candidates`, `board[:N]`, `ticket:ID`, `trigger:ID`, `thread:ID`,
 `conversation:ID[:N]`, `diff:ID[:PATH]`, `files[:DIRECTORY]`), and a path that is absolute or
 holds `..` is refused there.

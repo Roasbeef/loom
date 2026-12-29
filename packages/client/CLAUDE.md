@@ -12161,6 +12161,11 @@ ordinary top-level worker session per ticket assignment
   `(line, place)` and a reply gets it when released, never when written, or a cursor passes
   it. A released reply is a `RelayReplySettled` line; `write_relay_reply` appends it with the
   reply when `relay_lets_go`. `held_rows` merges the drafts into the board's `held`.
+  The router answers into the room only with a `share` in the table (protocol-change/158).
+  `project_relay.answers_to` marks the arrival, and `project/asking` in the engine judges.
+  `answer_relayed` writes the words, `RoutedAnswer` and an unread answer's ruling in one
+  append, in that order, after `may_be_told` asked the present table again. `settled` makes
+  the message's step, `answered` or `declined`, when the ruling is known.
   Tests: `project_relay_test`, `project_relay_outbox_test` (properties), `project_source_test`
   (real actor and ledger), `project_daemon_test` (a member's credential over the socket) and
   the project simulation.

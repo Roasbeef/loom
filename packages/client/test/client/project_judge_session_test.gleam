@@ -42,6 +42,7 @@ fn frame(id: String, text: String, earlier: List(String)) -> tape.Frame {
         sender: model.Unlisted,
         addressing: model.Unaddressed,
         rule: None,
+        answers: model.AnswersWithheld,
       ),
       generation: 0,
       at_ms: 1000,

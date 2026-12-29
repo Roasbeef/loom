@@ -647,6 +647,7 @@ pub fn a_relays_member_names_each_sender_and_does_nothing_else_test() {
       bots: [],
       account: "loom-bot",
       replies: project_sources.RepliesWait,
+      share: None,
     )
   let daemon =
     boot_under(
@@ -2485,6 +2486,7 @@ fn deliver_unadmitted(path: String) -> Nil {
         sender: project_model.Unlisted,
         addressing: project_model.Unaddressed,
         rule: None,
+        answers: project_model.AnswersWithheld,
       ),
       generation: 0,
       at_ms: ffi_os.system_time_ms(),

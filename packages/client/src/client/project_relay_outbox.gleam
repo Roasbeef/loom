@@ -122,6 +122,10 @@ pub type Step {
   /// It will not be worked on.
   Declined
 
+  /// It was answered, and that was all it asked. The answer is the item before
+  /// this one.
+  Answered
+
   /// It stopped a ticket.
   Stopped(
     /// The ticket.
@@ -147,7 +151,7 @@ pub type Step {
 pub type Content {
   /// The router's words, which the owner let go.
   Reply(
-    /// `acknowledge`, `clarify` or `decline`.
+    /// `acknowledge`, `clarify`, `decline` or `answer`.
     purpose: String,
     /// The text. A model wrote it.
     text: String,
@@ -183,7 +187,7 @@ pub type Draft {
     at_ms: Int,
     /// The message it answers.
     about: About,
-    /// `acknowledge`, `clarify` or `decline`.
+    /// `acknowledge`, `clarify`, `decline` or `answer`.
     purpose: String,
     /// The router's text.
     text: String,
@@ -232,6 +236,10 @@ type Standing {
 
   /// Nothing will be done, unless a person queues it again.
   TurnedDown
+
+  /// The router answered it. Nobody has the words until the owner rules on them,
+  /// so `settled` makes the step and not `follow`.
+  WasAnswered
 
   /// It stopped a ticket, and that was all it asked.
   StoppedOne(ticket: String)
@@ -344,7 +352,13 @@ fn steps_between(
     OnTicket(ended: Some(_), ..), OnTicket(ticket:, ended: None, ..) -> [
       Reopened(ticket),
     ]
-    OnTicket(..), _ | TurnedDown, _ | StoppedOne(_), _ | Undecided, Undecided -> []
+    OnTicket(..), _
+    | TurnedDown, _
+    | WasAnswered, _
+    | StoppedOne(_), _
+    | Undecided, WasAnswered
+    | Undecided, Undecided
+    -> []
   }
 }
 
@@ -361,8 +375,8 @@ fn standing(current: State, stored: state.TriggerRecord) -> Standing {
     state.Decided(state.Ignored)
     | state.Decided(state.Shed)
     | state.Decided(state.WouldAccept)
-    | state.Decided(state.RecordedOnly)
-    | state.Decided(state.Answered) -> TurnedDown
+    | state.Decided(state.RecordedOnly) -> TurnedDown
+    state.Decided(state.Answered) -> WasAnswered
 
     // A held or an unrouted message waits for a person, who may still give it to
     // the router. The project's own message is not one anybody asked for.
@@ -449,13 +463,19 @@ pub fn replied(
 /// The outbox after the ruling on a draft at line `seq`. A draft that was sent
 /// becomes the newest item. A ruling on none changes nothing.
 ///
+/// The ruling on an answer is also when the message's own step is known. The room
+/// has the answer once it is sent, and gets nothing when it is dropped, which is
+/// what `Declined` says. A message that was queued again meanwhile is decided anew
+/// and gets the step of that decision.
+///
 /// ## Examples
 ///
 /// ```gleam
-/// // project_relay_outbox.settled(outbox, key, project_records.SendReply, 9, now)
+/// // project_relay_outbox.settled(outbox, state, key, project_records.SendReply, 9, now)
 /// ```
 pub fn settled(
   outbox: Outbox,
+  current: State,
   key: String,
   ruling: ReplyRuling,
   seq: Int,
@@ -469,9 +489,38 @@ pub fn settled(
     [draft, ..], SendReply -> {
       let content = Reply(purpose: draft.purpose, text: draft.text)
       let item = Item(id: Id(seq, 0), at_ms:, about: draft.about, content:)
-      Outbox(items: [item, ..outbox.items], drafts:)
+      let step = settling(current, draft, Answered, Id(seq, 1), at_ms)
+      Outbox(items: list.append(step, [item, ..outbox.items]), drafts:)
     }
-    [_, ..], DiscardReply | [], _ -> Outbox(..outbox, drafts:)
+    [draft, ..], DiscardReply -> {
+      let step = settling(current, draft, Declined, Id(seq, 0), at_ms)
+      Outbox(items: list.append(step, outbox.items), drafts:)
+    }
+    [], _ -> Outbox(..outbox, drafts:)
+  }
+}
+
+/// The step that the ruling on a draft takes its message through: one for an
+/// answer to a message that still stands as answered, and none otherwise.
+fn settling(
+  current: State,
+  draft: Draft,
+  step: Step,
+  id: Id,
+  at_ms: Int,
+) -> List(Item) {
+  let subject =
+    project_relay.trigger_id(draft.about.source, draft.about.request)
+  let stands =
+    dict.get(current.triggers, subject)
+    |> result.map(standing(current, _))
+
+  // The other purposes leave the message where it was.
+  case draft.purpose == project_records.answer_purpose, stands {
+    True, Ok(WasAnswered) -> [
+      Item(id:, at_ms:, about: draft.about, content: Progress(step)),
+    ]
+    True, _ | False, _ -> []
   }
 }
 
@@ -650,6 +699,7 @@ fn step_words(step: Step) -> #(String, Option(String), Option(String)) {
     Opened(ticket:) -> #("opened", Some(ticket), None)
     Joined(ticket:) -> #("joined", Some(ticket), None)
     Declined -> #("declined", None, None)
+    Answered -> #("answered", None, None)
     Stopped(ticket:) -> #("stopped", Some(ticket), None)
     Ended(ticket:, ending: Done) -> #("ended", Some(ticket), Some("done"))
     Ended(ticket:, ending: ClosedWithout) -> #(
@@ -671,6 +721,7 @@ fn step_of(
     "opened", Some(ticket), None -> Ok(Opened(ticket))
     "joined", Some(ticket), None -> Ok(Joined(ticket))
     "declined", None, None -> Ok(Declined)
+    "answered", None, None -> Ok(Answered)
     "stopped", Some(ticket), None -> Ok(Stopped(ticket))
     "ended", Some(ticket), Some("done") -> Ok(Ended(ticket, Done))
     "ended", Some(ticket), Some("closed") -> Ok(Ended(ticket, ClosedWithout))

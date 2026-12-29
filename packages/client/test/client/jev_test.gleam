@@ -41,7 +41,12 @@ fn request() -> jevelin.Request(jevelin.Evaluation(jev.Answers)) {
       source: model.SourceId("github"),
       thread: model.ThreadId("t1"),
       actor: model.ActorId("alice"),
-      inputs: model.Inputs(model.Person, model.Addressed, None),
+      inputs: model.Inputs(
+        model.Person,
+        model.Addressed,
+        None,
+        model.AnswersWithheld,
+      ),
       generation: 0,
       at_ms: 1,
     )

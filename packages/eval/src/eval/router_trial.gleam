@@ -392,7 +392,8 @@ fn automatic() -> List(event.Event) {
 /// person addressed to the agent, or one that only matched the rule.
 fn inputs_of(sent: Message) -> model.Inputs {
   case sent.addressed {
-    True if sent.by != owner -> model.Inputs(model.Person, model.Addressed, None)
+    True if sent.by != owner ->
+      model.Inputs(model.Person, model.Addressed, None, model.AnswersWithheld)
     True | False -> usual_inputs(sent.by)
   }
 }
@@ -402,12 +403,14 @@ const owner = "owner"
 /// The inputs of a message whose sender addressed nobody.
 fn usual_inputs(by: String) -> model.Inputs {
   case by == owner {
-    True -> model.Inputs(model.Owner, model.Addressed, None)
+    True ->
+      model.Inputs(model.Owner, model.Addressed, None, model.AnswersWithheld)
     False ->
       model.Inputs(
         model.Person,
         model.Unaddressed,
         Some(model.RuleMatch(rule, model.ApprovalsNotGranted)),
+        model.AnswersWithheld,
       )
   }
 }

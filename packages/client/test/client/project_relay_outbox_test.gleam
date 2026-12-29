@@ -15,6 +15,8 @@ import gleam/list
 import gleam/order
 import gleam/result
 import gleam/string
+import project/model
+import project/state
 import qcheck
 
 const reader_seed = 15_701
@@ -33,6 +35,19 @@ fn waits(outbox: Outbox, key: String, source: String) -> Outbox {
   let draft =
     Draft(key:, at_ms: 0, about: about(source), purpose: "", text: key)
   Outbox(..outbox, drafts: [draft, ..outbox.drafts])
+}
+
+/// A project that knows none of the messages. A ruling reads it only for the step
+/// that an answer makes, and the real actor's tests cover that.
+fn no_project() -> state.State {
+  state.start(state.Config(
+    project: model.ProjectId("p"),
+    workspace: "w",
+    max_workers: 2,
+    queue_limit: 4,
+    attention_limit: 3,
+    policy_version: "v1",
+  ))
 }
 
 // --- a relay that dies ------------------------------------------------------------
@@ -75,6 +90,7 @@ fn happens(world: World, what: #(Int, Int)) -> World {
         ..world,
         outbox: project_relay_outbox.settled(
           world.outbox,
+          no_project(),
           key,
           SendReply,
           line,
@@ -90,6 +106,7 @@ fn happens(world: World, what: #(Int, Int)) -> World {
         ..world,
         outbox: project_relay_outbox.settled(
           world.outbox,
+          no_project(),
           key,
           DiscardReply,
           line,

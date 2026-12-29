@@ -2315,6 +2315,7 @@ fn relays() -> List(project_sources.Relay) {
       bots: ["build-agent"],
       account: "loom-bot",
       replies: project_sources.RepliesWait,
+      share: None,
     )
   [
     room,
@@ -2673,6 +2674,176 @@ pub fn a_listed_sender_is_answered_unread_when_the_table_says_so_test() {
     })
   assert replies == ["Why, 1", "Why, 3"]
   assert list.map(held(handle), fn(waiting) { waiting.text }) == ["Why, 2"]
+}
+
+// --- answers into the room -----------------------------------------------------------
+
+// The relaying rig, with the room's table changed.
+fn with_room(
+  name: String,
+  change: fn(project_sources.Relay) -> project_sources.Relay,
+) -> Rig {
+  let rig = relaying(name)
+  retabled(rig, change)
+}
+
+fn retabled(
+  rig: Rig,
+  change: fn(project_sources.Relay) -> project_sources.Relay,
+) -> Rig {
+  let sources = rig.config.policy.sources
+  let relays = list.map(sources.relays, change)
+  let policy =
+    project_host.Policy(
+      ..rig.config.policy,
+      sources: project_sources.Sources(..sources, relays:),
+    )
+  Rig(..rig, config: project_host.Config(..rig.config, policy:))
+}
+
+fn sharing(relay: project_sources.Relay) -> project_sources.Relay {
+  project_sources.Relay(..relay, share: Some("The state of open work."))
+}
+
+fn answers(
+  handle: project_host.Handle,
+  subject: String,
+  text: String,
+) -> Result(Nil, tools.Refusal) {
+  project_host.queue_reply(
+    handle,
+    tools.Reply(model.TriggerId(subject), tools.Answer, text),
+  )
+}
+
+// A teammate and an agent ask. Each is answered in one line of the outbox, after
+// the owner sent it, with no ticket and no `declined` beside it. The agent needs no
+// rule for that, and the gate makes no work of its message.
+pub fn a_room_is_answered_within_what_the_owner_shares_test() {
+  let rig = with_room("relay-answers", sharing)
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "is the parser done?"))
+  let _ = relayed(handle, said("2", "build-agent", "is the lexer done?"))
+  let _ = relayed(handle, said("3", "mallory", "is the lexer done?"))
+  let got =
+    collect(rig, fn(seen) {
+      project_host.router_run_ended(handle, time(rig.clock) + 1000)
+      list.contains(router_got(seen), "r~room~2")
+    })
+  assert !list.contains(router_got(got), "r~room~3")
+  let assert Ok([tools.Declined(_)]) =
+    project_host.route(handle, [accept("r~room~2")])
+    as "an agent's message is no work without a rule"
+
+  // What the router reads names whom it may tell, and what.
+  let assert Ok(about) = project_host.read(handle, tools.About)
+    as "the router reads its project"
+  let shown = json.to_string(about)
+  assert string.contains(shown, "\"may_share\":\"The state of open work.\"")
+  assert string.contains(shown, "\"agents\":[\"build-agent\"]")
+
+  assert answers(handle, "r~room~2", "The lexer waits for a review.") == Ok(Nil)
+  assert result.is_error(answers(handle, "r~room~3", "It does."))
+  let assert [waiting] = held(handle) as "the answer waits for the owner"
+  assert #(waiting.to, waiting.purpose) == #("room/t1", "answer")
+
+  // The stranger is told that nothing will be done, as before.
+  let turned_down = #(
+    "3",
+    project_relay_outbox.Progress(project_relay_outbox.Declined),
+  )
+  assert contents(bridge_reads(handle, project_relay_outbox.start))
+    == [turned_down]
+  assert settled(handle, waiting.key, project_records.SendReply) == Ok(Nil)
+  let read = bridge_reads(handle, project_relay_outbox.start)
+  assert contents(read)
+    == [
+      turned_down,
+      #(
+        "2",
+        project_relay_outbox.Reply("answer", "The lexer waits for a review."),
+      ),
+      #("2", project_relay_outbox.Progress(project_relay_outbox.Answered)),
+    ]
+
+  // A restart gives the bridge the same item, and nothing is offered again.
+  stop(handle)
+  let handle = start(rig)
+  assert bridge_reads(handle, project_relay_outbox.start) == read
+  assert result.is_error(answers(handle, "r~room~2", "And again."))
+}
+
+// With `replies = "allowed"` as well the answer goes at once, with its ruling
+// beside it in the ledger.
+pub fn an_answer_goes_unread_when_the_table_says_so_test() {
+  let rig =
+    with_room("relay-answers-unread", fn(relay) {
+      project_sources.Relay(
+        ..sharing(relay),
+        replies: project_sources.RepliesGoToListed,
+      )
+    })
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "is the parser done?"))
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "r~room~1") })
+  assert result.is_error(answers(
+    handle,
+    "r~room~1",
+    string.repeat("\u{1}", 4000),
+  ))
+  assert answers(handle, "r~room~1", "It is.") == Ok(Nil)
+  assert held(handle) == []
+  assert contents(bridge_reads(handle, project_relay_outbox.start))
+    == [
+      #("1", project_relay_outbox.Reply("answer", "It is.")),
+      #("1", project_relay_outbox.Progress(project_relay_outbox.Answered)),
+    ]
+}
+
+// The room has no answer, so the message must not read as answered there. The
+// router asks something back first, and the ruling on that settles nothing.
+pub fn an_answer_the_owner_drops_declines_its_message_test() {
+  let rig = with_room("relay-answers-dropped", sharing)
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "is the parser done?"))
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "r~room~1") })
+  assert asks_back(handle, "r~room~1", "Which one?") == Ok(Nil)
+  let assert [question] = held(handle) as "the question waits for the owner"
+  assert settled(handle, question.key, project_records.DiscardReply) == Ok(Nil)
+  assert bridge_reads(handle, project_relay_outbox.start) == []
+
+  assert answers(handle, "r~room~1", "It is.") == Ok(Nil)
+  let assert [answer] = held(handle) as "the answer waits for the owner"
+  assert settled(handle, answer.key, project_records.DiscardReply) == Ok(Nil)
+  let read = bridge_reads(handle, project_relay_outbox.start)
+  assert contents(read)
+    == [#("1", project_relay_outbox.Progress(project_relay_outbox.Declined))]
+
+  // A restart reads the same step at the same place.
+  stop(handle)
+  assert bridge_reads(start(rig), project_relay_outbox.start) == read
+}
+
+// A message that came in while the owner allowed answers is not answered once they
+// don't, or once its sender is off the lists.
+pub fn a_leave_that_was_taken_back_stops_an_answer_test() {
+  let rig = with_room("relay-answers-withdrawn", sharing)
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "is the parser done?"))
+  stop(handle)
+  let silent = fn(relay) { project_sources.Relay(..relay, share: None) }
+  let unlisted = fn(relay) {
+    project_sources.Relay(..relay, allow: ["grace"], bots: [])
+  }
+  list.each([silent, unlisted], fn(change) {
+    let handle = start(retabled(rig, change))
+    let assert Error(tools.NotPermitted(_)) =
+      answers(handle, "r~room~1", "It is.")
+      as "the table is asked again"
+    stop(handle)
+  })
+  let handle = start(rig)
+  assert answers(handle, "r~room~1", "It is.") == Ok(Nil)
 }
 
 // A cursor from beyond the ledger belongs to another one, so whatever this one

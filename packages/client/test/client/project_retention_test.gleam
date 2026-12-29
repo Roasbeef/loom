@@ -37,7 +37,12 @@ fn holding(agent: option.Option(String)) -> state.State {
       source: model.SourceId("github"),
       thread: model.ThreadId("t1"),
       actor: model.ActorId("a1"),
-      inputs: model.Inputs(model.Owner, model.Addressed, None),
+      inputs: model.Inputs(
+        model.Owner,
+        model.Addressed,
+        None,
+        model.AnswersWithheld,
+      ),
       generation: 0,
       at_ms: 1,
     )

@@ -33,6 +33,7 @@ fn frame() -> tape.Frame {
         sender: model.Unlisted,
         addressing: model.Unaddressed,
         rule: None,
+        answers: model.AnswersWithheld,
       ),
       generation: 0,
       at_ms: 1,

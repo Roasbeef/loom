@@ -262,7 +262,8 @@ pub type ItemOutcome {
 /// A resource `project_read` can serve. Each is a ledger record or a card;
 /// none is a transcript or a file.
 pub type Resource {
-  /// What the project is: its name, its description and its agents.
+  /// What the project is: its name, its description, its agents and whom the
+  /// router may answer besides the owner.
   About
 
   /// The candidates offered to the router now.
@@ -328,7 +329,8 @@ pub type Purpose {
   /// Tell the sender why nothing will happen.
   Decline
 
-  /// Answer the owner's question. It settles the post, so no ticket opens.
+  /// Answer a question of the owner's, or of somebody the owner lets the router
+  /// answer. It settles the message, so no ticket opens.
   Answer
 }
 
@@ -817,7 +819,8 @@ fn read_tool(read: fn(Ctx, Resource) -> Result(JsonValue, Refusal)) -> Tool {
   tool.Tool(
     name: read_tool_name,
     description: "Read one record of the project. `resource` is one of "
-      <> "`project` (its name, description, what belongs in it and its agents), "
+      <> "`project` (its name, description, what belongs in it, its agents and "
+      <> "whom you may answer besides the owner), "
       <> "`candidates` (what you were shown), `board` or `board:N` (a page "
       <> "of tickets), `ticket:ID`, `trigger:ID`, `thread:ID`, "
       <> "`conversation:ID` (what was said and done in a ticket's session, "
@@ -976,15 +979,22 @@ fn reply_tool(reply: fn(Ctx, Reply) -> Result(Nil, Refusal)) -> Tool {
       <> int.to_string(max_reply_words)
       <> " words; one to a person outside the project waits until the owner sends it, and the "
       <> "message still has to be routed. Use `answer` instead of `route` when "
-      <> "a post of the owner's from the composer, among the candidates you "
-      <> "were just shown, asks for information and for no work. It settles the "
-      <> "post: no ticket opens, and you do not route that one as well. Route a "
-      <> "post that asks for work, or for both. An answer holds at most "
+      <> "a candidate you were just shown asks for information and for no work, "
+      <> "and it is a post of the owner's from the composer or its sender is "
+      <> "listed for its source under `sharing` in `project_read`'s `project`. "
+      <> "It settles the message: no ticket opens, and you do not route that one "
+      <> "as well. Route a message that asks for work, or for both. An answer "
+      <> "holds at most "
       <> int.to_string(max_answer_chars)
-      <> " characters and the owner reads it in the project. Read what it rests "
-      <> "on before you answer, and say when that does not tell you.",
+      <> " characters. The owner reads theirs in the project. Anybody else's is "
+      <> "posted where they asked, may wait for the owner to send it, and holds "
+      <> "only what `sharing` lets you tell them. While a post of the owner's is "
+      <> "in front of you, you may answer such a message again. Read what an "
+      <> "answer rests on before you give it, and say when that does not tell "
+      <> "you.",
     prompt_snippet: Some(
-      "`reply` answers a question of the owner's, or queues a few words to the "
+      "`reply` answers a question of the owner's or of somebody they let you "
+      <> "answer, or queues a few words to the "
       <> "sender of a message.",
     ),
     schema: tool.object_schema(
