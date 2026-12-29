@@ -680,7 +680,7 @@ created, and opens a pull request through `gh api`. It never merges. A checkout 
 | `file_mb` | integer | `256` | 1 to 4096 | The largest file a project's shared files hold, in MiB. |
 | `storage_mb` | integer | `5120` | `file_mb` to 1048576 | The most a project's shared files take on disk together, in MiB, with the old versions that are kept for 30 days. |
 | `attention_limit` | integer | `5` | 0 to 1000 | A source stops inferring new work while more than this many of its open tickets wait on a person. |
-| `source` | array of tables | none | at most one, `kind = "github"` | An event source besides the composer. See [`[[project.source]]`](#projectsource). |
+| `source` | array of tables | none | at most one of `kind = "github"` and eight of `kind = "relay"` | An event source besides the composer. See [`[[project.source]]`](#projectsource) and [`[[project.source]] relay`](#projectsource-relay). |
 | `rule` | array of tables | none | at most 32 | What an inferred trigger may become. See [`[[project.rule]]`](#projectrule). |
 | `router` | string | `model` | `model`, `jev` | Who decides where an incoming message goes first. `model` is the router session alone, as before. `jev` asks a typed decision service first and leaves what it cannot place to the router session. It is the daemon's, not a project's. The service is Jev's own unless `[jev] service` is `local`, and Jev's own is a third party that receives the message text, so this is the owner's act and off by default. See [`[jev]`](#jev). |
 | `jev_min_probability` | integer | `80` | 51 to 100 | With `router = "jev"`, how sure Jev must be, as a percent, to attach a message to an existing ticket. The other bars are fixed in code. |
@@ -788,11 +788,57 @@ the engine sees it.
 
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
-| `kind` | string | required | `github` | The source's kind. |
+| `kind` | string | required | `github` | The source's kind. The other kind is [`relay`](#projectsource-relay). |
 | `allow` | array of strings | none | at most 64 logins | People whose comments may start or steer work. Compared by equality, without case. |
 | `bots` | array of strings | none | at most 64 logins, such as `dependabot[bot]` | Bots whose comments may become inferred work. |
 | `account` | string | asked of GitHub | a login | The agent's own login. Its messages are dropped, and `@account` in a text addresses the agent. Unset, the daemon asks GitHub who the credentials belong to. |
 | `interval_s` | integer | `60` | 15 to 86400 | Seconds between two passes. |
+
+## `[[project.source]] relay`
+
+(From protocol-change 156.) A program outside the daemon that brings messages into one
+project from a place where several people or agents write, such as a chat channel or a
+forum. It sends each message with `projects.relay` ([client-protocol.md](client-protocol.md),
+section 3.32) and says who wrote it. This table says what each name is worth, so nobody in
+the room holds the owner's authority. A person in `allow` who addresses the agent asks for work
+as a listed GitHub login does. Everything else needs a rule, as for GitHub.
+
+```toml
+[[project.source]]
+kind = "relay"
+name = "room"
+workspace = "/src/parser"
+principal = "room-bridge"
+allow = ["ada", "grace"]
+bots = ["build-agent"]
+account = "loom-bot"
+```
+
+The daemon believes the relay about the writer's name, so put an agent in `bots` and never in
+`allow`: what an agent writes may have been written for it by somebody else. `principal` is a
+member of the daemon, and its credential can do nothing in a project but deliver here. A member is
+made by accepting an invitation. An invitation is to a session, so invite it to any session as an
+observer and then revoke that access; the member and its credential stay. Without `principal`
+the relay needs the owner's credential, which can do everything.
+
+The same credential reads what the project has for the room with `projects.relay_outbox`
+(protocol-change 157): what became of each message, and the router's replies. A reply waits on
+the board until the owner sends it. With `replies = "allowed"`, one to a sender in `allow` or
+`bots` goes to the room unread, and one to anybody else still waits. The table is read when the
+daemon starts.
+
+| Key | Type | Required, default | Allowed values | Meaning |
+| --- | --- | --- | --- | --- |
+| `kind` | string | required | `relay` | The source's kind. |
+| `name` | string | required | 1 to 24 lowercase letters, digits and `-`, unique; not `check`, `composer`, `github`, `loom`, `owner`, `project`, `router` or `setup` | The name a delivery, a rule and the board use. |
+| `workspace` | string | required | an absolute path | The workspace of the one project the relay delivers to, written as `loom project show` prints it. |
+| `principal` | string | none | a member's id, at most 128 bytes | The member whose credential may deliver besides the owner's. |
+| `allow` | array of strings | none | at most 64 names | People whose messages may start or steer work. Compared exactly, with case. |
+| `bots` | array of strings | none | at most 64 names | Bots and agents whose messages may become inferred work. |
+| `account` | string | required | a name | The agent's own name there. Its messages are dropped. |
+| `replies` | string | `held` | `held`, `allowed` | Whether the router's replies wait for the owner. It does not depend on `publish`. |
+
+A name here holds letters, digits and `-_.[]`, at most 64 bytes, and is not `owner`.
 
 ## `[[project.rule]]`
 
@@ -806,7 +852,7 @@ further. The owner's composer needs no rule and works in every mode.
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
 | `name` | string | required | letters, digits, `-`, `_`, `.`, at most 64 bytes, unique | The rule's identity in the ledger and on the board. |
-| `source` | string | required | `github` | The source the rule belongs to. |
+| `source` | string | required | `github`, or the `name` of a relay | The source the rule belongs to. It must have a table of its own. |
 | `mode` | string | `observe` | `off`, `observe`, `auto` | The rule's first mode. `off` ignores its inferred work. `observe` offers it to the router and records what the router would have done, without doing it; the board lists those under "would have done". `auto` is refused until the rule has a current passing verdict (see `projects.verdict`), so a rule written with it starts in `observe` unless one already exists. A change to the policy version, the router prompt or the router model makes the verdict stale and returns the rule to `observe`. A person changes the mode with `projects.set_mode`, and the change survives a restart. |
 | `match` | array of strings | required | 1 to 16 non-empty strings of at most 200 bytes | Literal strings, compared without case. There are no patterns. |
 | `approvals` | boolean | `false` | `true`, `false` | Whether work admitted by the rule may route approvals to a person. |
