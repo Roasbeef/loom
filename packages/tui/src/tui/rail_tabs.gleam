@@ -129,7 +129,7 @@ fn state_row(state: trace_view.State) -> Row {
     | trace_view.Rejected
     | trace_view.CompileFailed
     | trace_view.RunFailed
-    | trace_view.Failed -> Row(Bad, "× " <> trace_view.state_title(state))
+    | trace_view.Failed -> Row(Bad, "■ " <> trace_view.state_title(state))
   }
 }
 
@@ -139,7 +139,7 @@ fn call_row(line: String) -> Row {
   // Pick row tone according to line prefix.
   let tone = case
     string.starts_with(line, "CALLS ·"),
-    string.starts_with(line, "× "),
+    string.starts_with(line, "■ "),
     string.starts_with(line, "✓ ")
   {
     True, _, _ -> Heading

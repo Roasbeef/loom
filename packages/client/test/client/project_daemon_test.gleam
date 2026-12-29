@@ -103,7 +103,7 @@ const worker_model = "worker-1"
 const router_tools = [
   "agent_spawn", "agent_wait", "fs_read", "grep", "history_search", "note",
   "project_file_read", "project_files", "project_read", "propose_setting",
-  "react", "reply", "route", "say", "ticket",
+  "react", "remind", "reply", "route", "say", "ticket",
 ]
 
 /// What the scripted model saw or was asked, in the order it happened.
@@ -196,7 +196,7 @@ pub fn a_project_runs_two_tickets_and_survives_a_restart_test() {
     == "loom/t-b-1"
   assert project_rig.moved(owners, project_rig.digest(repository)) == ""
 
-  // The router offers exactly its eight tools, and a worker was never given
+  // The router offers exactly its own tools, and a worker was never given
   // the ones that route. The worker that tried to route was told so.
   let evidence = until_refused(seen, drain(seen))
   assert advertised(evidence, router_model) == [router_tools]

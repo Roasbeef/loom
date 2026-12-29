@@ -302,6 +302,7 @@ fn an_ask_of_main(runtime: api.Runtime) -> Nil {
       why: None,
       questions: [attention.Question("q1", "Retry?", attention.Confirm, [])],
       state: attention.AskOpen,
+      machine: None,
     )
   let assert Ok(Nil) =
     api.put_reserved_fact(

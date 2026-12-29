@@ -38,6 +38,7 @@ import tui/daemon
 import tui/daemon/protocol as control_protocol
 import tui/daemon/selection as daemon_selection
 import tui/job
+import tui/session_selector
 
 /// The words for a workspace with no project, which name the command that
 /// makes one.
@@ -390,6 +391,75 @@ pub fn change_rule(
     Error(daemon.Refused(_, message)) ->
       Ok(job.ProjectRuled(change, Error(message)))
     Error(other) -> Error(daemon_selection.failure(other))
+  }
+}
+
+/// The projects in use, for the session picker's headings. A daemon with no
+/// project table, or a list that does not answer, gives none, because the
+/// picker stands without headings.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_jobs.read_rows(host)
+/// ```
+pub fn read_rows(
+  host: daemon_selection.Host,
+) -> List(session_selector.ProjectRow) {
+  case ask(host, "projects.list", []) {
+    Ok(listed) -> project_rows(listed)
+    Error(_) -> []
+  }
+}
+
+/// The rows of a `projects.list` body. A row without an id, a name and a
+/// workspace cannot head a group and is left out.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_jobs.project_rows(json.Null) == []
+/// ```
+pub fn project_rows(
+  listed: json.JsonValue,
+) -> List(session_selector.ProjectRow) {
+  case listed {
+    json.Object(fields) ->
+      case list.key_find(fields, "projects") {
+        Ok(json.Array(rows)) -> list.filter_map(rows, project_row)
+        Ok(_) | Error(Nil) -> []
+      }
+    _ -> []
+  }
+}
+
+/// One project row, with no waiting tickets when the daemon gave no count.
+fn project_row(
+  row: json.JsonValue,
+) -> Result(session_selector.ProjectRow, Nil) {
+  case row {
+    json.Object(fields) ->
+      case
+        list.key_find(fields, "id"),
+        list.key_find(fields, "name"),
+        list.key_find(fields, "workspace")
+      {
+        Ok(json.String(id)), Ok(json.String(name)), Ok(json.String(workspace))
+        ->
+          Ok(
+            session_selector.ProjectRow(
+              id:,
+              name:,
+              workspace:,
+              needs: case list.key_find(fields, "needs_person") {
+                Ok(json.Int(count)) -> count
+                Ok(_) | Error(Nil) -> 0
+              },
+            ),
+          )
+        _, _, _ -> Error(Nil)
+      }
+    _ -> Error(Nil)
   }
 }
 

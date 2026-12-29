@@ -86,6 +86,7 @@ fn the_ask(id: String) -> attention.Ask {
       ),
     ],
     state: attention.AskOpen,
+    machine: None,
   )
 }
 

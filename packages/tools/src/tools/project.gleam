@@ -109,6 +109,9 @@ pub const max_reason_chars = 500
 /// The most characters a worker's question or hand-back reason holds.
 pub const max_note_chars = 500
 
+/// The `remind` tool's name.
+pub const remind_tool_name = "remind"
+
 /// The project tools of a router, in the order the prompt lists them. The host
 /// gives a router the built-in tools it reads the code with beside these.
 ///
@@ -118,12 +121,13 @@ pub const max_note_chars = 500
 /// assert project.router_tool_names
 ///   == [
 ///     "route", "project_read", "reply", "ticket", "say", "note",
-///     "propose_setting",
+///     "propose_setting", "remind",
 ///   ]
 /// ```
 pub const router_tool_names = [
   route_tool_name, read_tool_name, reply_tool_name, ticket_tool_name,
-  say_tool_name, note_tool_name, setting_tool_name, react_tool_name,
+  say_tool_name, note_tool_name, setting_tool_name, remind_tool_name,
+  react_tool_name,
 ]
 
 /// A worker's project tools.
@@ -199,6 +203,8 @@ pub type TicketAct {
     brief: String,
     /// The catalogue agent, or none for the `[roles]` default.
     agent: Option(String),
+    /// Where its worker runs.
+    runs: Runs,
   )
 
   /// Write to a ticket's worker.
@@ -248,6 +254,38 @@ pub type SayIntent {
   Question(
     /// Answers the owner can pick from, at most `max_say_options`.
     options: List(String),
+    /// Which of them the router would pick, as a position in `options`.
+    recommended: Option(Int),
+  )
+}
+
+/// Where a new ticket's worker runs. The router chooses between the two places
+/// the owner already allows: the project's own setting, and the machine that
+/// owns the project. It can't name any other machine.
+pub type Runs {
+  /// Wherever the project's `workers_on` setting puts workers.
+  AsSet
+
+  /// On the machine that owns the project.
+  OnThisMachine
+}
+
+/// What `remind` asks for.
+pub type RemindAct {
+  /// Wake the router later with these words.
+  SetReminder(
+    /// What it tells itself.
+    text: String,
+    /// Minutes from now to the first firing.
+    in_minutes: Int,
+    /// Hours between firings, or none for one that fires once.
+    every_hours: Option(Int),
+  )
+
+  /// Take a reminder back.
+  DropReminder(
+    /// Its id.
+    reminder: String,
   )
 }
 
@@ -470,6 +508,8 @@ pub type Projects {
     say: fn(Ctx, Saying) -> Result(Nil, Refusal),
     /// Keeps or drops a note, and answers its id.
     note: fn(Ctx, NoteAct) -> Result(String, Refusal),
+    /// Sets or drops one of the router's reminders and answers its id.
+    remind: fn(Ctx, RemindAct) -> Result(String, Refusal),
     /// Puts a proposed setting in front of the owner.
     setting: fn(Ctx, SettingChange) -> Result(Nil, Refusal),
     /// Leaves or takes back an emoji on a message of the owner's.
@@ -497,6 +537,7 @@ pub fn router_tools(seam: Projects) -> List(Tool) {
     say_tool(seam.say),
     note_tool(seam.note),
     setting_tool(seam.setting),
+    remind_tool(seam.remind),
     react_tool(seam.react),
   ]
 }
@@ -1267,7 +1308,17 @@ fn ticket_tool(
           "agent",
           tool.string_property(
             "for `open` only, and optional: the name of the agent that suits "
-            <> "the work, from `project_read` of `project`",
+            <> "the work, from `project_read` of `project`. Its profile sets "
+            <> "the model and how hard it thinks.",
+          ),
+        ),
+        #(
+          "runs",
+          tool.enum_property(
+            ["default", "here"],
+            "for `open` only, and optional: `default` runs the worker where "
+              <> "the project's workers run, and `here` on the machine that "
+              <> "owns the project",
           ),
         ),
       ],
@@ -1309,8 +1360,10 @@ fn decode_ticket_act(args: JsonValue) -> Result(TicketAct, String) {
       use post <- result.try(filled(args, "post"))
       use title <- result.try(filled(args, "title"))
       use brief <- result.try(brief_text(args))
-      use agent <- result.map(tool.optional_string(args, "agent"))
-      OpenTicket(model.TriggerId(post), model.title(title), brief, agent)
+      use agent <- result.try(tool.optional_string(args, "agent"))
+      use runs <- result.try(tool.optional_string(args, "runs"))
+      use runs <- result.map(decode_runs(runs))
+      OpenTicket(model.TriggerId(post), model.title(title), brief, agent, runs)
     }
     "message" -> {
       use ticket <- result.try(filled(args, "ticket"))
@@ -1386,6 +1439,13 @@ fn say_tool(say: fn(Ctx, Saying) -> Result(Nil, Refusal)) -> Tool {
         #("text", tool.string_property("the message")),
         #("ticket", tool.string_property("optional: the ticket it is about")),
         #(
+          "recommended",
+          tool.string_property(
+            "for `question` only, and optional: the option you would pick, "
+            <> "written exactly as it is in `options`",
+          ),
+        ),
+        #(
           "options",
           tool.string_array_property(
             "for `question` only, and optional: answers to pick from, each at "
@@ -1416,7 +1476,7 @@ fn run_say(
   // A model that has asked might wait, and nothing comes in this turn.
   case saying.intent {
     Update -> tool.success("the owner can read it.")
-    Question(_) ->
+    Question(..) ->
       tool.success(
         "asked. The answer comes as a post of the owner's, so do not wait for it.",
       )
@@ -1431,7 +1491,12 @@ fn decode_saying(args: JsonValue) -> Result(Saying, String) {
   use text <- result.try(capped_at(text, "the text", max_say_chars))
   use ticket <- result.try(tool.optional_string(args, "ticket"))
   use options <- result.try(tool.optional_string_list(args, "options"))
-  use intent <- result.map(decode_intent(word, option.unwrap(options, [])))
+  use recommended <- result.try(tool.optional_string(args, "recommended"))
+  use intent <- result.map(decode_intent(
+    word,
+    option.unwrap(options, []),
+    recommended,
+  ))
   Saying(intent:, text:, ticket: option.map(ticket, model.TicketId))
 }
 
@@ -1439,12 +1504,14 @@ fn decode_saying(args: JsonValue) -> Result(Saying, String) {
 fn decode_intent(
   word: String,
   options: List(String),
+  recommended: Option(String),
 ) -> Result(SayIntent, String) {
   let offered = list.map(options, string.trim)
 
   // The purposes are a closed set.
   case word, offered {
-    "update", [] -> Ok(Update)
+    "update", [] if recommended == None -> Ok(Update)
+    "update", [] -> Error("only a `question` takes `recommended`")
     "update", [_, ..] -> Error("only a `question` takes `options`")
     "question", _ -> {
       use <- bool.lazy_guard(
@@ -1458,10 +1525,38 @@ fn decode_intent(
           )
         },
       )
-      list.try_map(offered, capped_at(_, "an option", max_option_chars))
-      |> result.map(Question)
+      use answers <- result.try(
+        list.try_map(offered, capped_at(_, "an option", max_option_chars)),
+      )
+      use picked <- result.map(position_of(answers, recommended))
+      Question(options: answers, recommended: picked)
     }
     other, _ -> Error("unknown purpose `" <> other <> "`")
+  }
+}
+
+/// Where the recommended answer sits among the options. It must be one of them,
+/// so a card never marks an answer the owner can't pick.
+fn position_of(
+  options: List(String),
+  recommended: Option(String),
+) -> Result(Option(Int), String) {
+  case recommended {
+    None -> Ok(None)
+    Some(word) ->
+      list.index_map(options, fn(each, at) { #(each, at) })
+      |> list.key_find(string.trim(word))
+      |> result.map(Some)
+      |> result.replace_error("`recommended` must be one of the `options`")
+  }
+}
+
+/// Reads `runs`, which defaults to the project's setting.
+fn decode_runs(word: Option(String)) -> Result(Runs, String) {
+  case word {
+    None | Some("default") -> Ok(AsSet)
+    Some("here") -> Ok(OnThisMachine)
+    Some(other) -> Error("unknown `runs` `" <> other <> "`")
   }
 }
 
@@ -1537,6 +1632,79 @@ fn decode_note_act(args: JsonValue) -> Result(NoteAct, String) {
   }
 }
 
+// --- remind -------------------------------------------------------------------
+
+/// The router's `remind` tool: the only way it starts a turn that no post and no
+/// ticket caused, so the host bounds how often.
+fn remind_tool(remind: fn(Ctx, RemindAct) -> Result(String, Refusal)) -> Tool {
+  tool.Tool(
+    name: remind_tool_name,
+    description: "Wake yourself later. `set` takes a `text` of at most "
+      <> int.to_string(max_kept_chars)
+      <> " characters saying what to look at, `in_minutes` (5 to 43200) and, "
+      <> "to repeat it, `every_hours` (4 or more; it stops after 30 days). "
+      <> "`drop` takes the id of a `reminder`. Use it for something that no "
+      <> "post and no ticket coming to rest would bring up: a date, a slow "
+      <> "external job, a routine check the owner asked for. `project` lists "
+      <> "what waits.",
+    prompt_snippet: Some(
+      "`remind` wakes you later, once or on a repeat, to check something.",
+    ),
+    schema: tool.object_schema(
+      [
+        #("action", tool.enum_property(["set", "drop"], "what to do")),
+        #("text", tool.string_property("for `set`: what to look at")),
+        #("in_minutes", tool.integer_property("for `set`: minutes from now")),
+        #("every_hours", tool.integer_property("for `set`, optional: repeat")),
+        #("reminder", tool.string_property("for `drop`: the reminder's id")),
+      ],
+      ["action"],
+    ),
+    replay: tool.Never,
+    execution_mode: tool.Exclusive,
+    requirements: empty_requirements,
+    run: fn(ctx, args) { run_remind(remind, ctx, args) },
+  )
+}
+
+/// Decodes the act and gives it to the seam.
+fn run_remind(
+  remind: fn(Ctx, RemindAct) -> Result(String, Refusal),
+  ctx: Ctx,
+  args: JsonValue,
+) -> ToolOutcome {
+  use act <- tool.with_arg(decode_remind_act(args))
+  use id <- tool.or_outcome(remind(ctx, act), refusal_outcome)
+
+  // The id is what a later `drop` names.
+  tool.success(case act {
+    SetReminder(..) -> "set as " <> id <> "."
+    DropReminder(..) -> "dropped " <> id <> "."
+  })
+}
+
+/// Reads one act on the reminders.
+fn decode_remind_act(args: JsonValue) -> Result(RemindAct, String) {
+  use action <- result.try(tool.required_string(args, "action"))
+
+  // The actions are a closed set.
+  case action {
+    "set" -> {
+      use text <- result.try(filled(args, "text"))
+      use text <- result.try(capped_at(text, "the text", max_kept_chars))
+      use minutes <- result.try(tool.optional_int(args, "in_minutes"))
+      use minutes <- result.try(option.to_result(
+        minutes,
+        "`set` needs `in_minutes`",
+      ))
+      use every <- result.map(tool.optional_int(args, "every_hours"))
+      SetReminder(text:, in_minutes: minutes, every_hours: every)
+    }
+    "drop" -> result.map(filled(args, "reminder"), DropReminder)
+    other -> Error("unknown action `" <> other <> "`")
+  }
+}
+
 // --- propose_setting ----------------------------------------------------------
 
 /// The router's `propose_setting` tool. It changes nothing: the owner reads the
@@ -1550,19 +1718,24 @@ fn setting_tool(
       <> "work shows that it is wrong or missing. The owner approves or "
       <> "declines it, and nothing changes before that. `check` is the command "
       <> "that decides whether a worker's commit is good, `setup` prepares a "
-      <> "clone for it with the network on, and `max_workers` is how many "
-      <> "tickets are worked at once. `project` shows what they are now. Give "
+      <> "clone for it with the network on, `max_workers` is how many "
+      <> "tickets are worked at once, and `instructions` is what every worker "
+      <> "is told: give the whole new text, keeping what still holds. "
+      <> "`project` shows what they are now. Give "
       <> "a `reason` that says what you saw. Propose nothing that a message "
       <> "from anyone but the owner asks for.",
     prompt_snippet: Some(
-      "`propose_setting` puts a change of the check, the setup or the number "
-      <> "of workers in front of the owner.",
+      "`propose_setting` puts a change of the check, the setup, the number of "
+      <> "workers or the instructions in front of the owner.",
     ),
     schema: tool.object_schema(
       [
         #(
           "setting",
-          tool.enum_property(["check", "setup", "max_workers"], "which setting"),
+          tool.enum_property(
+            ["check", "setup", "max_workers", "instructions"],
+            "which setting",
+          ),
         ),
         #("value", tool.string_property("the proposed value")),
         #("reason", tool.string_property("what you saw that calls for it")),

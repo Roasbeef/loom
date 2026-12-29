@@ -413,6 +413,7 @@ fn seat_with(
       setting: fn(_, _) { Error(nothing) },
       report: fn(_, _) { Error(nothing) },
       handback: fn(_, _) { Error(nothing) },
+      remind: fn(_, _) { Error(nothing) },
       react: fn(_, _) { Error(nothing) },
     ),
     feed: None,

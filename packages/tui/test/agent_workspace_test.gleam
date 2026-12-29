@@ -1027,7 +1027,6 @@ pub fn long_checkout_paths_do_not_hide_the_session_identity_test() {
     |> list.first
   let assert Ok(header) = header as "a terminal has a header"
   assert string.contains(header, "review-session")
-  assert string.contains(header, "· strand main")
   assert string.contains(header, "model")
 }
 

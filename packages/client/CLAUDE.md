@@ -11,6 +11,12 @@ custody part `Machine`. The holder attaches on the first call with
 escalations settled. `daemon/main.attachable` fills `Settings.machines` from the
 executor roster. Tests: `also_machine_test`.
 
+A session offered one also gets the `request_machine` tool
+(protocol-change/153): `attention.request_machine` records an owner ask carrying
+`core/attention.MachineRequest`, `attention.settle` writes the attachment cell
+(`client/also_cell`, its own module to avoid an import cycle) in the commit that
+records a yes, and `attention_door.answer` keeps that yes to the owner.
+
 # Host-defined code-mode seam (protocol-change/111)
 
 `client/host_seam` is a seam a host that embeds Loom defines for its sessions:
@@ -11951,7 +11957,7 @@ ordinary top-level worker session per ticket assignment
   and `SessionOnly`, and the id derives from the canonical workspace path.
 - `client/projectseam` fills `tools/project`'s closures over the actor. `serve.Settings`
   gains `project`; a router's registry is `route`, `project_read`, `reply`, `ticket`, `say`,
-  `note` and `propose_setting` with the
+  `note`, `propose_setting` and `remind` with the
   built-in `fs_read`, `grep`, `agent_spawn`, `agent_wait` and `history_search`
   (`project_standing.router_builtins`, protocol-change/142) and nothing else (no `bash`,
   no `code_mode`, no extension), a worker's loses the peer and
@@ -12007,6 +12013,13 @@ ordinary top-level worker session per ticket assignment
   change. `proposable_keys` holds the three settings that may be proposed. `compacted` drops
   the four records from the lines it keeps and writes `project_notebook.records` instead. A
   router's `history_search` is narrowed to its own session by `serve.project_history`. Tests:
+  `project_notebook_test`, `project_news_host_test`.
+- A reminder (protocol-change/154) lives in the notebook beside the notes.
+  `remind_when_due` runs on the tick and records `reminder_fired` **before** it delivers,
+  so a restart loses one reminder and never repeats one. `propose_setting` of
+  `instructions` stores the text it was written over, and approval is refused when the
+  project's instructions moved. `ticket open` with `runs: here` records `kept_here`,
+  which `place_for` reads ahead of the project's `workers_on`. Tests:
   `project_notebook_test`, `project_news_host_test`.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with

@@ -53,6 +53,7 @@ fn ask() -> attention.Ask {
       Question("q8", "Say more", Fill(attention.LongText), []),
     ],
     state: AskOpen,
+    machine: None,
   )
 }
 
@@ -374,6 +375,7 @@ fn one_question(
     why: None,
     questions: [Question("q1", prompt, kind, options(labels))],
     state: AskOpen,
+    machine: None,
   )
 }
 
