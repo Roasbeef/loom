@@ -131,6 +131,7 @@ pub fn the_conversation_is_kept_and_an_older_document_reads_without_it_test() {
       Some("t-c1"),
       event.Asks,
       ["Yes"],
+      None,
     ),
   ]
   let document =

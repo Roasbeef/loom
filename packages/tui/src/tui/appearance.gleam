@@ -168,7 +168,8 @@ fn foreground(color: style.Color, palette: Palette) -> style.Color {
         value if value == theme.quiet || value == theme.muted ->
           style.Rgb(78, 93, 111)
         value if value == theme.current -> style.Rgb(0, 104, 125)
-        value if value == theme.signal -> style.Rgb(137, 77, 0)
+        value if value == theme.signal -> style.Rgb(52, 70, 168)
+        value if value == theme.attention -> style.Rgb(137, 77, 0)
         value if value == theme.advisor -> style.Rgb(106, 64, 161)
         value if value == theme.danger -> style.Rgb(178, 35, 59)
         value if value == theme.added -> style.Rgb(35, 111, 58)
@@ -177,7 +178,8 @@ fn foreground(color: style.Color, palette: Palette) -> style.Color {
     Terminal ->
       case color {
         value if value == theme.current -> style.Indexed(6)
-        value if value == theme.signal -> style.Indexed(3)
+        value if value == theme.signal -> style.Indexed(4)
+        value if value == theme.attention -> style.Indexed(3)
         value if value == theme.advisor -> style.Indexed(5)
         value if value == theme.danger -> style.Indexed(1)
         value if value == theme.added -> style.Indexed(2)

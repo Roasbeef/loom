@@ -755,7 +755,11 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
         name: details.name,
         description: details.description,
         routing_note: details.routing_note,
+        instructions: details.instructions,
       )
+    },
+    set_instructions: fn(text) {
+      set_instructions(env.registry, project.id, text)
     },
     logger: env.logger,
   )
@@ -1777,6 +1781,33 @@ fn details_of(
     Error(_) -> Error("the session registry is not answering")
     Ok(Error(error)) -> Error(catalogue_text(error))
     Ok(Ok(details)) -> Ok(details)
+  }
+}
+
+/// Replaces a project's instructions, keeping the rest of what the owner said
+/// about it. The write is refused when the details moved since they were read.
+fn set_instructions(
+  registry: manager.Manager(serve.Resident),
+  project: String,
+  text: String,
+) -> Result(Nil, String) {
+  let written =
+    manager.with_catalogue(registry, fn(store) {
+      use found <- result.try(catalogue.project(store, project))
+      use held <- result.try(option.to_result(found, catalogue.Missing))
+      use details <- result.try(catalogue.project_details(store, held))
+      catalogue.set_project_details(
+        store,
+        held,
+        catalogue.ProjectDetails(..details, instructions: text),
+      )
+    })
+
+  // The registry not answering and the catalogue refusing are both words.
+  case written {
+    Error(_) -> Error("the session registry is not answering")
+    Ok(Error(error)) -> Error(catalogue_text(error))
+    Ok(Ok(_)) -> Ok(Nil)
   }
 }
 

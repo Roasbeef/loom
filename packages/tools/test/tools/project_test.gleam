@@ -56,6 +56,7 @@ fn seam(asked: Subject(Asked)) -> project.Projects {
     },
     report: fn(_, _) { Ok(Nil) },
     handback: fn(_, _) { Ok(Nil) },
+    remind: fn(_, _) { Ok("r-1") },
   )
 }
 
@@ -268,6 +269,7 @@ pub fn the_ticket_tool_decodes_each_act_test() {
           model.title("Fix the menu"),
           "Do the menu.",
           None,
+          project.AsSet,
         )),
       ),
     )
@@ -332,7 +334,11 @@ pub fn the_say_tool_decodes_an_update_and_a_question_test() {
     == #(
       False,
       Ok(
-        Said(project.Saying(project.Question(["Yes", "No"]), "Ship it?", about)),
+        Said(project.Saying(
+          project.Question(["Yes", "No"], None),
+          "Ship it?",
+          about,
+        )),
       ),
     )
 

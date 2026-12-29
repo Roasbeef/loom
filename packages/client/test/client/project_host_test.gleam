@@ -2040,7 +2040,7 @@ pub fn the_router_may_name_an_agent_of_the_catalogue_test() {
   // settings it may propose a value for.
   let assert Ok(about) = project_host.read(handle, tools.About)
   assert json.to_string(about)
-    == "{\"name\":\"repo\",\"description\":\"\",\"routing_note\":\"\",\"agents\":[{\"name\":\"small\",\"use_for\":\"small fixes\"}],\"sharing\":[],\"notes\":[],\"settings\":{\"check\":\"\",\"setup\":\"\",\"max_workers\":\"2\"}}"
+    == "{\"name\":\"repo\",\"description\":\"\",\"routing_note\":\"\",\"agents\":[{\"name\":\"small\",\"use_for\":\"small fixes\"}],\"sharing\":[],\"notes\":[],\"reminders\":[],\"settings\":{\"check\":\"\",\"setup\":\"\",\"max_workers\":\"2\",\"instructions\":\"\"}}"
 }
 
 fn conversation_json(handle: project_host.Handle) -> String {

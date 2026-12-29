@@ -51,6 +51,7 @@ fn selector(selected: Int) -> session_selector.State {
     session_selector.Browsing,
     session_selector.AllSessions,
     dict.new(),
+    dict.new(),
   )
 }
 
@@ -146,8 +147,8 @@ pub fn two_session_picker_fits_its_content_test() {
   let screen = geometry.rect_new(0, 0, 116, 38)
   let painted =
     session_selector.render(buffer.buffer_new(screen), screen, selector(1), 0)
-  let title = row_with(painted, "SESSIONS · Left from an empty composer")
-  let help = row_with(painted, "Enter open · Tab filter")
+  let title = row_with(painted, "SESSIONS · Ctrl+K")
+  let help = row_with(painted, "Enter open · / find")
   assert help - title < 24
   assert row_with(painted, "All 2") == title + 2
   assert row_with(painted, "▸") == title + 6
@@ -181,6 +182,7 @@ pub fn session_selector_scroll_keeps_the_selected_record_visible_test() {
       session_selector.Active,
       session_selector.Browsing,
       session_selector.AllSessions,
+      dict.new(),
       dict.new(),
     )
   let screen = geometry.rect_new(0, 0, 80, 16)
@@ -311,4 +313,136 @@ pub fn creating_limits_prompt_accepts_custom_bounds_and_unlimited_depth_test() {
       session_strands: Some(300),
       depth_cap: Some(agency_limits.UnlimitedDepth),
     ))
+}
+
+// Two resident-free rows whose names differ, so a query can tell them apart.
+fn searchable() -> protocol.Page {
+  let rows =
+    ["alpha", "beta"]
+    |> list.map(fn(name) {
+      protocol.Session(
+        "s-" <> name,
+        "/work/loom",
+        name,
+        1,
+        protocol.Saved,
+        None,
+        None,
+        None,
+        None,
+      )
+    })
+  protocol.Page(1, rows, None)
+}
+
+pub fn slash_narrows_the_rows_and_escape_keeps_the_marker_test() {
+  let state = session_selector.new(searchable(), "s-alpha")
+  let assert session_selector.Continue(state) =
+    session_selector.update(keys.Char("/"), state)
+  let state = typed(state, "BET")
+  assert list.map(session_selector.visible(state), fn(row) { row.session_id })
+    == ["s-beta"]
+
+  // Letters that act on a row while browsing are text here.
+  let assert session_selector.Continue(state) =
+    session_selector.update(keys.Char("d"), state)
+  assert state.prompt == session_selector.Searching("BETd")
+  assert session_selector.visible(state) == []
+
+  let assert session_selector.Continue(state) =
+    session_selector.update(keys.Backspace, state)
+  let assert session_selector.Continue(state) =
+    session_selector.update(keys.Escape, state)
+  assert state.prompt == session_selector.Browsing
+  assert list.length(session_selector.visible(state)) == 2
+  let assert Some(row) = session_selector.selected_row(state)
+  assert row.session_id == "s-beta" as "the marker stays on the found row"
+}
+
+pub fn enter_in_a_search_opens_the_first_match_test() {
+  let state =
+    session_selector.new(searchable(), "s-alpha") |> session_selector.search
+  let assert session_selector.Choose(row) =
+    session_selector.update(keys.Enter, typed(state, "beta"))
+  assert row.session_id == "s-beta"
+}
+
+fn typed(
+  state: session_selector.State,
+  text: String,
+) -> session_selector.State {
+  list.fold(string.to_graphemes(text), state, fn(state, character) {
+    let assert session_selector.Continue(next) =
+      session_selector.update(keys.Char(character), state)
+    next
+  })
+}
+
+fn in_project(
+  id: String,
+  name: String,
+  project: option.Option(String),
+) -> protocol.Session {
+  protocol.Session(
+    id,
+    "/work/" <> name,
+    name,
+    1,
+    protocol.Saved,
+    option.None,
+    option.None,
+    None,
+    project,
+  )
+}
+
+// Three rows: one in no project, one in a quiet project, one in a project with
+// tickets waiting.
+fn with_two_projects() -> session_selector.State {
+  let rows = [
+    in_project("s-loose", "scratch", None),
+    in_project("s-quiet", "docs", Some("p-quiet")),
+    in_project("s-busy", "fixes", Some("p-busy")),
+  ]
+
+  session_selector.new(protocol.Page(1, rows, None), "s-loose")
+  |> session_selector.with_projects([
+    session_selector.ProjectRow("p-quiet", "quiet one", "/work/q", 0),
+    session_selector.ProjectRow("p-busy", "busy one", "/work/b", 2),
+  ])
+}
+
+pub fn projects_head_the_list_with_waiting_ones_first_test() {
+  let state = with_two_projects()
+  let ids =
+    session_selector.visible(state) |> list.map(fn(row) { row.session_id })
+
+  assert ids == ["s-busy", "s-quiet", "s-loose"]
+  assert session_selector.selected_row(state)
+    |> option.map(fn(row) { row.session_id })
+    == Some("s-loose")
+}
+
+pub fn p_opens_the_project_of_the_highlighted_row_only_test() {
+  let state = with_two_projects()
+
+  // The current session is in no project, so p does nothing there.
+  assert session_selector.update(keys.Char("p"), state)
+    == session_selector.Continue(state)
+  assert session_selector.update(
+      keys.Char("p"),
+      session_selector.State(..state, selected: 0),
+    )
+    == session_selector.OpenProject("/work/b")
+}
+
+pub fn a_search_matches_the_project_name_test() {
+  let assert session_selector.Continue(searching) =
+    session_selector.update(keys.Char("/"), with_two_projects())
+    as "/ starts a search"
+  let found = typed(searching, "busy one")
+
+  assert session_selector.visible(found)
+    |> list.map(fn(row) { row.session_id })
+    == ["s-busy"]
 }

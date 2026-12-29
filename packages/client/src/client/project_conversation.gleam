@@ -95,6 +95,8 @@ pub type Said {
     intent: event.Intent,
     /// The answers it suggests.
     options: List(String),
+    /// Which of the options the router would pick.
+    recommended: Option(Int),
   )
 
   /// A ticket came to need a person, or ended.
@@ -330,7 +332,7 @@ fn said_json(current: State, each: Said) -> JsonValue {
         #("trigger", json.String(trigger)),
         ..bounded(text)
       ])
-    Wrote(seq:, at_ms:, id:, text:, ticket:, intent:, options:) -> {
+    Wrote(seq:, at_ms:, id:, text:, ticket:, intent:, options:, recommended:) -> {
       let open = news.open_question(current) == Some(model.TriggerId(id))
 
       // A message need not be about a ticket.
@@ -352,6 +354,10 @@ fn said_json(current: State, each: Said) -> JsonValue {
         #("asks", json.Bool(intent == event.Asks)),
         #("open", json.Bool(open)),
         #("options", json.Array(list.map(options, json.String))),
+        #(
+          "recommended",
+          option.map(recommended, json.Int) |> option.unwrap(json.Null),
+        ),
         ..bounded(text)
       ])
     }
@@ -444,7 +450,7 @@ pub fn encode(each: Said) -> wire.Json {
         #("trigger", wire.string(trigger)),
         #("text", wire.string(text)),
       ])
-    Wrote(seq:, at_ms:, id:, text:, ticket:, intent:, options:) ->
+    Wrote(seq:, at_ms:, id:, text:, ticket:, intent:, options:, recommended:) ->
       wire.object([
         #("k", wire.string("message")),
         #("seq", wire.int(seq)),
@@ -454,6 +460,7 @@ pub fn encode(each: Said) -> wire.Json {
         #("ticket", wire.nullable(ticket, wire.string)),
         #("asks", wire.bool(intent == event.Asks)),
         #("options", wire.array(options, wire.string)),
+        #("recommended", wire.nullable(recommended, wire.int)),
       ])
     Changed(seq:, at_ms:, ticket:, stage:) ->
       wire.object([
@@ -494,7 +501,21 @@ pub fn decoder() -> decode.Decoder(Said) {
         decode.map(decode.bool, project_records.intent_of),
       )
       use options <- decode.field("options", decode.list(decode.string))
-      decode.success(Wrote(seq:, at_ms:, id:, text:, ticket:, intent:, options:))
+      use recommended <- decode.optional_field(
+        "recommended",
+        None,
+        decode.optional(decode.int),
+      )
+      decode.success(Wrote(
+        seq:,
+        at_ms:,
+        id:,
+        text:,
+        ticket:,
+        intent:,
+        options:,
+        recommended:,
+      ))
     }
     "ticket" -> {
       use ticket <- decode.field("ticket", decode.string)

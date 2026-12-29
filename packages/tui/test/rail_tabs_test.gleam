@@ -307,7 +307,7 @@ pub fn the_tab_words_an_unknown_status_by_the_tools_error_flag_test() {
       at(failed_with("anything_else"), 200, 50),
       rail.Trace,
     )
-  assert string.contains(text(errored), "× failed")
+  assert string.contains(text(errored), "■ failed")
   assert !string.contains(text(errored), "anything_else")
   let plain =
     submit.select_rail_tab(at(ended_with("anything_else"), 200, 50), rail.Trace)
@@ -675,14 +675,14 @@ pub fn a_program_that_did_not_run_is_worded_as_the_transcript_words_it_test() {
       at(failed_with("compile_failed"), 200, 50),
       rail.Trace,
     )
-  assert string.contains(text(compile), "× compile error")
+  assert string.contains(text(compile), "■ compile error")
   assert !string.contains(text(compile), "compile_failed")
   let vetting =
     submit.select_rail_tab(
       at(failed_with("vetting_rejected"), 200, 50),
       rail.Trace,
     )
-  assert string.contains(text(vetting), "× refused by vetting")
+  assert string.contains(text(vetting), "■ refused by vetting")
 }
 
 fn is_save(requested: effect.Effect) -> Bool {

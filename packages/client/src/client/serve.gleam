@@ -4489,13 +4489,14 @@ fn assemble_in(
   // holder, as the schedule plane does, because the tools are built before
   // `api.open` returns it. Its clock is the session's own, in Unix
   // milliseconds, since a record's `created_at` is read by people.
-  let attention_seam =
-    attention.seam(attention.Wiring(
+  let attention_wiring =
+    attention.Wiring(
       runtime: agency.runtime_supplier(agency_config),
       clock:,
       entropy:,
       report: attention_report,
-    ))
+    )
+  let attention_seam = attention.seam(attention_wiring)
   let peer_endpoint = agency.peer_endpoint(agency_config, settings.session_id)
   let peer_wiring =
     peers.Wiring(
@@ -5175,6 +5176,15 @@ fn assemble_in(
           contributions.BuiltIn,
           contributions.attention_tools(attention_seam),
         ),
+        // Only a session that can be given a second machine can ask for one.
+        contributions.Contribution(contributions.BuiltIn, case alongside {
+          Some(#(_, machines)) -> [
+            attention_tools.machine_tool(machines.names, fn(caller, wanted) {
+              attention.request_machine(attention_wiring, caller, wanted)
+            }),
+          ]
+          None -> []
+        }),
         contributions.Contribution(contributions.BuiltIn, case advisor_wiring {
           None -> []
           Some(wiring) -> [advise.tool(advisor.seam(wiring))]

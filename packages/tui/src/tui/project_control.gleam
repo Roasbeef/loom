@@ -42,6 +42,7 @@ import tui/model.{
   type Model, AccessManager, AgentInspector, ApprovalInspector, ControlRequest,
   DaemonSelector, EvolutionReview, GoalInspector, MemoryOverview, Model,
   ModelSelector, NoOverlay, PeerLinkManager, ProjectScreen, ProposalReview,
+  Waiting,
 } as tui_model
 import tui/project_details
 import tui/project_screen
@@ -70,6 +71,25 @@ pub fn open(model: Model) -> Model {
     Some(_) ->
       shown(model, project_screen.new(model.view.workspace.path))
       |> service
+  }
+}
+
+/// Opens the board of the project on `workspace`, which need not be the one
+/// this terminal was started in.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_control.open_at(model, "/work/repo")
+/// ```
+pub fn open_at(model: Model, workspace: String) -> Model {
+  case model.view.daemon_host {
+    None ->
+      tui_model.append_error(
+        model,
+        "daemon control is unavailable; reconnect explicitly",
+      )
+    Some(_) -> service(shown(model, project_screen.new(workspace)))
   }
 }
 
@@ -297,7 +317,8 @@ fn open_screen(model: Model) -> Option(project_screen.State) {
     | ApprovalInspector(_)
     | ProposalReview(_)
     | EvolutionReview(_)
-    | MemoryOverview(_) -> None
+    | MemoryOverview(_)
+    | Waiting(_) -> None
   }
 }
 
@@ -729,7 +750,8 @@ fn filed(
     | job.AccessListed(..)
     | job.MembershipsListed(..)
     | job.AccessChanged(..)
-    | job.AskAnswered(..) -> state
+    | job.AskAnswered(..)
+    | job.WaitingLoaded(..) -> state
   }
 }
 

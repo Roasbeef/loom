@@ -54,6 +54,7 @@ import tui/project_control
 import tui/queue_editor
 import tui/rail
 import tui/session_control
+import tui/session_selector
 import tui/side_surfaces
 import tui/view_set
 
@@ -169,6 +170,23 @@ pub fn open_session_selector(model: Model) -> Model {
         "daemon control is unavailable; reconnect explicitly",
       )
   }
+}
+
+/// Opens the session picker already taking a query, as `Ctrl+K` does.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // submit.find_session(model)
+/// ```
+@internal
+pub fn find_session(model: Model) -> Model {
+  open_session_selector(
+    Model(
+      ..model,
+      view: view_set.picker_entry(model.view, session_selector.Finding),
+    ),
+  )
 }
 
 /// Dispatches a surface UI command and updates model state.
