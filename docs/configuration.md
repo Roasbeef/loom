@@ -844,7 +844,7 @@ to agents, and then none until a person writes there.
 | `bots` | array of strings | none | at most 64 names | Bots and agents whose messages may become inferred work. |
 | `account` | string | required | a name | The agent's own name there. Its messages are dropped. |
 | `replies` | string | `held` | `held`, `allowed` | Whether the router's replies wait for the owner. It does not depend on `publish`. |
-| `share` | string | none | 1 to 2000 bytes | What the router may tell the people in `allow` and the agents in `bots` when they ask. Without it the router answers none of them. |
+| `share` | string | none | 1 to 2000 bytes | What the router may tell the people in `allow` and the agents in `bots` when they ask. Without it the router answers none of them. Every message that the relay marks as addressed from a name in `bots` may be answered, so a relay should not mark automatic status notes so. |
 
 A name here holds letters, digits and `-_.[]`, at most 64 bytes, and is not `owner`.
 
