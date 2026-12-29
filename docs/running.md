@@ -27,11 +27,12 @@ loom
 `loom` authenticates the daemon recorded under `~/.loom`, or starts
 `loomd` after checking that it can claim the private endpoint. An
 uncertain process identity or malformed endpoint blocks auto-start.
-The daemon is shared across workspaces. The client opens a session picker:
-press Enter to open
-the selected saved session, or choose New session to create one. Starting
-the daemon and listing its catalogue open no session runtimes; a daemon
-restart restores saved metadata until you explicitly open a session.
+The daemon is shared across workspaces. A plain `loom` creates a new session
+for the workspace and opens it. `loom --resume` opens the session picker
+instead: press Enter to open the selected saved session, or choose New session
+to create one. `loom --resume <id>` opens that session without the picker.
+Starting the daemon and listing its catalogue open no session runtimes; a
+daemon restart restores saved metadata until you explicitly open a session.
 
 Several terminals can attach to the same session or use independent
 sessions in that daemon. `/sessions` opens the catalogue picker again.
@@ -39,7 +40,8 @@ Switching replaces that terminal's attachment after validating the new
 session's snapshot; it leaves the previous session running for other
 clients.
 
-The launcher's options are `--workspace`, `--session <id>`, `--server`
+The launcher's options are `--workspace`, `--resume [<id>]`, `--session <id>`,
+`--server`
 (`LOOM_SERVER` is the environment form), `--state-dir`, and
 `--config <loom.toml>`. An explicit `--session` selects and opens that
 saved session without the picker. `--config` supplies the model catalogue
@@ -52,7 +54,7 @@ switches it. A session can also be pinned to one of the file's
 `[models.<name>]` entries for its main model from the web home's new-session
 form. It is not `--profile`, which enables BEAM
 profiling. `--executor <name> --workspace <registered name>` makes the
-picker's `n` create sessions in a workspace registered on one of the daemon's
+new session, and the picker's `n`, create sessions in a workspace registered on one of the daemon's
 `[executors.<name>]` (the name is not resolved as a path on this machine, and
 the flag cannot be combined with `--session`). `--pool <name> --workspace
 <registered name>` does the same for one of the daemon's `[pools.<name>]`, which
@@ -219,7 +221,7 @@ shared domain services before closing the listener. Its flags:
 ```
 --state-dir <path>     private daemon state (default ~/.loom)
 --bind host:port       loopback listen address (default 127.0.0.1:0; port printed)
---capacity <n>         maximum retained session instances (default 8)
+--capacity <n>         maximum retained session instances (default no limit)
 --owner-name <name>    initial owner display name (default Owner)
 --ui                   serve the web view (also enabled by [daemon] ui = true)
 --helper <path>        loom-exec location (default: beside the server, then PATH, then ./bin)

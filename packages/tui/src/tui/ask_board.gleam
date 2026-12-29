@@ -228,6 +228,22 @@ pub fn read_due(board: Board, now_ms: Int) -> Bool {
   }
 }
 
+/// Reports whether the runtime filed a reply for the read in progress that
+/// the drain has not taken yet.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // ask_board.replies_held(board)
+/// ```
+@internal
+pub fn replies_held(board: Board) -> Bool {
+  case board.phase {
+    Reading(job: awaiting) -> !list.is_empty(job.held(awaiting))
+    ReadDue | Resting(..) | Sending(..) -> False
+  }
+}
+
 /// The board while a read runs as the job `awaiting` collects.
 ///
 /// ## Examples

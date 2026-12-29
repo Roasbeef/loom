@@ -299,7 +299,7 @@ The daemon reads `[executors.*]` and `[executor_link]` once at start and never
 rereads them (`client/daemon/main.gleam:296` (`untrusted`)); links start only
 there (`client/daemon/main.gleam:5353` (`start_untrusted`)). No daemon-wide
 configuration reload exists: `limits` validates its keys again on a catalogue
-reload and never rebinds (`client/daemon/limits.gleam:138` (`listen_address`)),
+reload and never rebinds (`client/daemon/limits.gleam:144` (`listen_address`)),
 and `gateway`'s reload is a session's model catalogue. What does exist is the
 mechanism ledger mode uses for rows that change while the daemon runs, a
 `Roster` read at each use (`client/roster.gleam:51` (`reading`)), and the

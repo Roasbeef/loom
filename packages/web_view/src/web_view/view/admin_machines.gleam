@@ -429,7 +429,7 @@ fn facts(
       #(
         "Slots",
         option.map(orchestrator, fn(each) {
-          int.to_string(each.occupied) <> " of " <> int.to_string(each.capacity)
+          machines.slot_words(each.occupied, each.capacity)
         }),
       ),
       #(

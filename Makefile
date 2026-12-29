@@ -379,7 +379,7 @@ run-server: binaries ## Run the daemon from source: [STATE_DIR=path] [ARGS=--bes
 		--helper "$(abspath bin/loom-exec)" $(ARGS)
 
 .PHONY: run-tui
-run-tui: binaries server-shipment ## Open the daemon session picker: [STATE_DIR=path] [WORKSPACE=dir] [SESSION=id]; remote: ADDR=ws://host:port/v2/sessions/id/ws TOKEN_FILE=path
+run-tui: binaries server-shipment ## Start a session on a development daemon: [STATE_DIR=path] [WORKSPACE=dir] [SESSION=id]; remote: ADDR=ws://host:port/v2/sessions/id/ws TOKEN_FILE=path
 	@export LOOM_BUILD_VERSION="$(CLIENT_VERSION)" LOOM_BUILD_COMMIT="$(BUILD_COMMIT)"; \
 	if [ -n "$(ADDR)" ]; then \
 		test -n "$(SESSION)" && test -n "$(TOKEN_FILE)" || { \
@@ -437,7 +437,7 @@ bench-tool-latency: sandbox ## Measure cold/warm jailed commands and response si
 		bash scripts/test.sh broker --match broker@bench_exec_test:
 
 .PHONY: dev
-dev: ## Build a scratch daemon and open its session picker (interactive)
+dev: ## Build a scratch daemon and start a session on it (interactive)
 	@scripts/dev.sh
 
 # -------------------------------------------------------------- the sandbox

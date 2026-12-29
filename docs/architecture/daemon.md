@@ -84,7 +84,7 @@ the wrapper execs the VM, and `client/daemon/main` runs these steps:
    `$HOME/.loom`), `--bind` (a literal `127.0.0.1:port` or `[::1]:port`;
    port 0 asks the kernel for one; without the flag, step 3 takes
    `[daemon] bind` from the file, else `127.0.0.1:0`), `--capacity` (1 to
-   1024, default 8),
+   1000000, no limit by default),
    `--owner-name`, and `--ui`, which turns the web view on for the life of
    the daemon. The remaining flags (`--config`, `--helper`,
    `--read-scope`, `--network`, `--codemode-seed`, `--codemode-seams`,
@@ -458,8 +458,8 @@ sockets, and how much message payload, the listener will accept.
 
 | Limit | Set by | Default | What it bounds |
 |---|---|---|---|
-| Session capacity | `--capacity` (1 to 1024) | 8 | Session slots in every phase, including opening, stopping and blocked |
-| Domain capacity | same value | 8 | Domain slots, including closing and blocked |
+| Session capacity | `--capacity` (1 to 1000000) | no limit | Session slots in every phase, including opening, stopping and blocked |
+| Domain capacity | same value | no limit | Domain slots, including closing and blocked |
 | `max_connections` | `[daemon]` table | 64 | HTTP reservations and admitted WebSockets combined |
 | `max_reserved_message_bytes` | `[daemon]` table | 512 MiB | Sum of every admitted connection's charge |
 
