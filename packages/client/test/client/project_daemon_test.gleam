@@ -39,7 +39,9 @@ import client/owned_assembly_test
 import client/peer_mail
 import client/project_records
 import client/project_repo
+import client/project_sources
 import client/project_standing
+import client/project_store
 import client/roster
 import client/serve
 import client/session_directory
@@ -57,6 +59,10 @@ import core/tx
 import filepath
 import gleam/bit_array
 import gleam/erlang/process.{type Subject}
+import gleam/http as method
+import gleam/http/request
+import gleam/http/response
+import gleam/httpc
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -73,9 +79,11 @@ import provider/secret
 import session/session
 import simplifile
 import sqlight
+import storage/access
 import storage/catalogue
 import storage/domain as storage_domain
 import storage/exec_ledger
+import storage/project_files
 import storage/project_ledger
 import storage/storage
 import support/internal/ffi_ws
@@ -84,6 +92,7 @@ import support/provider as provider_test
 import support/worktree_rig
 import telemetry/log
 import tools/project as tools
+import tools/project_files as shared
 import weft/poll
 
 const router_model = "router-1"
@@ -93,7 +102,8 @@ const worker_model = "worker-1"
 /// Everything a router can call: what routes, and what reads the code.
 const router_tools = [
   "agent_spawn", "agent_wait", "fs_read", "grep", "history_search", "note",
-  "project_read", "propose_setting", "reply", "route", "say", "ticket",
+  "project_file_read", "project_files", "project_read", "propose_setting",
+  "remind", "reply", "route", "say", "ticket",
 ]
 
 /// What the scripted model saw or was asked, in the order it happened.
@@ -186,7 +196,7 @@ pub fn a_project_runs_two_tickets_and_survives_a_restart_test() {
     == "loom/t-b-1"
   assert project_rig.moved(owners, project_rig.digest(repository)) == ""
 
-  // The router offers exactly its seven tools, and a worker was never given
+  // The router offers exactly its own tools, and a worker was never given
   // the ones that route. The worker that tried to route was told so.
   let evidence = until_refused(seen, drain(seen))
   assert advertised(evidence, router_model) == [router_tools]
@@ -455,6 +465,340 @@ pub fn a_graceful_stop_with_a_client_attached_fails_no_worker_test() {
     as "the ledger holds the assignments"
   assert !string.contains(recorded, "worker_failed")
   process.trap_exits(False)
+}
+
+// A project's shared files (protocol-change/151), from the owner's socket and HTTP
+// routes and from a session's own seam, over one real daemon.
+pub fn a_projects_files_are_shared_by_the_owner_and_its_sessions_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-files")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let state = scratch <> "/state"
+  let daemon = boot(state, process.new_subject())
+  let created =
+    command(daemon, "projects.create", [
+      #("workspace", json.String(repository)),
+      #("name", json.String("Loom")),
+    ])
+  let project = text_of(created, "project")
+  let router = text_of(created, "router_session")
+  let id = #("project", json.String(project))
+  let root = "/v2/projects/" <> project <> "/files"
+  let put = fn(name, body) {
+    transfer(
+      daemon,
+      method.Put,
+      root <> "?name=" <> name,
+      daemon.credential,
+      body,
+    )
+  }
+
+  // More than one piece goes up and comes back byte for byte.
+  let large = bit_array.concat(list.repeat(<<0, 255, "loom":utf8>>, 400_000))
+  assert put("art%2Flogo.bin", large).status == 200
+  let listed = command(daemon, "projects.files", [id])
+  let assert json.Array([file]) = field(listed, "files") as "one file is listed"
+  assert field(file, "name") == json.String("art/logo.bin")
+  assert field(file, "size") == json.Int(bit_array.byte_size(large))
+  let assert json.Int(version) = field(file, "version")
+    as "the file has a version"
+  let fetched =
+    transfer(
+      daemon,
+      method.Get,
+      root <> "/" <> int.to_string(version),
+      daemon.credential,
+      <<>>,
+    )
+  assert fetched.status == 200
+  assert fetched.body == large
+  assert response.get_header(fetched, "content-disposition") == Ok("attachment")
+
+  // Nobody without the owner's credential reaches either route, and a name that
+  // leaves the project, a file too large and an unknown project are refused.
+  let stranger = string.repeat("0", string.length(daemon.credential))
+  assert transfer(daemon, method.Put, root <> "?name=x", stranger, <<1>>).status
+    == 401
+  assert transfer(
+      daemon,
+      method.Get,
+      root <> "/" <> int.to_string(version),
+      stranger,
+      <<>>,
+    ).status
+    == 401
+  assert put("..%2Fescape", <<1>>).status == 400
+
+  // The refusal is heard each time, although it was decided before the body had
+  // arrived. A daemon that closed on the unread rest would reset the connection.
+  let too_large = bit_array.concat(list.repeat(<<0>>, 3_000_001))
+  list.repeat(Nil, 20)
+  |> list.each(fn(_) {
+    assert put("large", too_large).status == 400
+  })
+  assert transfer(
+      daemon,
+      method.Put,
+      "/v2/projects/p-000000000000/files?name=x",
+      daemon.credential,
+      <<1>>,
+    ).status
+    == 404
+
+  // A session of the project saves over a file the owner wrote. The router reads
+  // the same files and saves none.
+  assert put("plan.md", <<"owner":utf8>>).status == 200
+  let member =
+    command(
+      daemon,
+      "sessions.create",
+      creation(repository, "files", Some(project)),
+    )
+  let joined = text_of(member, "session_id")
+  let desk = fn(session) {
+    let assert Ok(Some(seam)) =
+      project_start.desk(daemon.ready.registry, shared_files(state), session)
+      as "a session of a project has its files"
+    seam
+  }
+  let seam = desk(joined)
+  assert seam.save("plan.md", <<"thread":utf8>>)
+    == Ok(shared.Replaced(shared.Owner))
+  let assert Ok(read) = desk(router).read("plan.md", 100)
+    as "the router reads what the thread saved"
+  assert read.bytes == <<"thread":utf8>>
+  assert read.entry.author == shared.Another("another session of the project")
+  assert result.is_error(desk(router).save("plan.md", <<"router":utf8>>))
+
+  // The owner sees who saved each version and brings the first one back.
+  let history =
+    command(daemon, "projects.file_versions", [
+      id,
+      #("name", json.String("plan.md")),
+    ])
+  let assert json.Array([_thread, owners]) = field(history, "versions")
+    as "both versions are kept"
+  let restored =
+    command(daemon, "projects.restore_file", [
+      id,
+      #("version", field(owners, "version")),
+    ])
+  assert field(restored, "outcome") == json.String("replaced")
+  let assert Ok(back) = seam.read("plan.md", 100) as "the file is read again"
+  assert back.bytes == <<"owner":utf8>>
+
+  // A pinned file is named to the sessions opened afterwards.
+  let _ =
+    command(daemon, "projects.pin_file", [
+      id,
+      #("name", json.String("plan.md")),
+      #("pinned", json.Bool(True)),
+    ])
+  let assert Ok(Some(guidance)) =
+    project_start.instructions(
+      daemon.ready.registry,
+      shared_files(state),
+      joined,
+    )
+    as "the pin makes a block of the prompt"
+  assert string.contains(string.inspect(guidance), "`plan.md`")
+
+  // A session that left the project reads nothing with the seam it still holds.
+  let _ =
+    command(daemon, "projects.remove_session", [
+      id,
+      #("session", json.String(joined)),
+    ])
+  assert result.is_error(seam.read("plan.md", 100))
+  assert result.is_error(seam.save("late.md", <<"late":utf8>>))
+
+  // An archived project is read and not written.
+  let _ = command(daemon, "projects.archive", [id])
+  assert put("later.md", <<1>>).status == 409
+  assert refused(daemon, "projects.remove_file", [
+      id,
+      #("name", json.String("plan.md")),
+    ])
+    == "conflict"
+  let assert json.Array(kept) =
+    field(command(daemon, "projects.files", [id]), "files")
+    as "the archived project's files are listed"
+  assert list.length(kept) == 2
+  stop(daemon)
+  process.trap_exits(False)
+}
+
+// A relay's own credential (protocol-change/156), over the real daemon and its
+// control socket. The member the relay's table names delivers messages under
+// their writers' names, and that is all it does: it cannot post, read the board,
+// or tell a project that is not its own from one that does not exist.
+pub fn a_relays_member_names_each_sender_and_does_nothing_else_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-relay")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let other = worktree_rig.repository(scratch <> "/other")
+  let relay =
+    project_sources.Relay(
+      name: "room",
+      workspace: repository,
+      principal: Some("room-bridge"),
+      allow: ["ada", "grace"],
+      bots: [],
+      account: "loom-bot",
+      replies: project_sources.RepliesWait,
+    )
+  let daemon =
+    boot_under(
+      scratch <> "/state",
+      settings(process.new_subject()),
+      "",
+      project_host.Policy(
+        ..project_host.idle_policy,
+        sources: project_sources.Sources(..project_sources.none, relays: [relay]),
+      ),
+    )
+  let bridge = member(daemon, "room-bridge", "2")
+  let somebody = member(daemon, "somebody", "3")
+  let made = fn(workspace: String) {
+    text_of(
+      command(daemon, "projects.create", [
+        #("workspace", json.String(workspace)),
+        #("name", json.String("repo")),
+      ]),
+      "project",
+    )
+  }
+  let project = made(repository)
+  let elsewhere = made(other)
+
+  // The bridge delivers for a stranger, whose words are kept and open nothing.
+  let delivery = fn(project: String, request: String, sender: String) {
+    [
+      #("project", json.String(project)),
+      #("source", json.String("room")),
+      #("request_id", json.String(request)),
+      #("thread", json.String("t1")),
+      #("sender", json.String(sender)),
+      #("addressed", json.Bool(True)),
+      #("text", json.String("fix it, says " <> sender)),
+    ]
+  }
+  let sent = delivery(project, "1", "mallory")
+  let answer = fn(repeated) {
+    json.Object([
+      #("trigger", json.String("r~room~1")),
+      #("repeated", json.Bool(repeated)),
+    ])
+  }
+  assert command_as(daemon, bridge, "projects.relay", sent) == answer(False)
+  assert command_as(daemon, bridge, "projects.relay", sent) == answer(True)
+
+  // The owner's credential delivers too, and the sender keeps their own name.
+  assert text_of(
+      command(daemon, "projects.relay", delivery(project, "2", "ada")),
+      "trigger",
+    )
+    == "r~room~2"
+  let assert Ok(ledger) = project_ledger.open(ledger_path(daemon, project))
+    as "the ledger opens"
+  let assert Ok(lines) = project_ledger.replay(ledger, 0, 500)
+    as "the ledger is read"
+  let assert Ok(Nil) = project_ledger.close(ledger) as "the ledger closes"
+  let senders =
+    list.filter_map(lines, fn(stored) {
+      case project_records.decode_line(stored.event_json) {
+        Ok(project_records.Engine(event.TriggerArrived(trigger, _))) ->
+          Ok(#(trigger.actor.value, trigger.inputs.sender))
+        Ok(_) | Error(_) -> Error(Nil)
+      }
+    })
+  assert senders
+    == [
+      #("mallory", project_model.Unlisted),
+      #("ada", project_model.Person),
+    ]
+
+  // The bridge reads what became of the messages it brought. Mallory's asked the
+  // agent for something and will not be worked on.
+  let since = fn(project: String, after: String) {
+    [
+      #("project", json.String(project)),
+      #("source", json.String("room")),
+      #("after", json.String(after)),
+    ]
+  }
+  let first =
+    command_as(daemon, bridge, "projects.relay_outbox", since(project, ""))
+  let assert json.Array([json.Object(item)]) = field(first, "items")
+    as "one item waits"
+  let assert Ok(json.String(id)) = list.key_find(item, "id") as "it has an id"
+  assert list.filter(item, fn(each) { each.0 != "id" && each.0 != "at_ms" })
+    == [
+      #("kind", json.String("progress")),
+      #("request_id", json.String("1")),
+      #("thread", json.String("t1")),
+      #("step", json.String("declined")),
+      #("ticket", json.Null),
+      #("outcome", json.Null),
+    ]
+  assert command_as(daemon, bridge, "projects.relay_outbox", since(project, id))
+    == json.Object([#("items", json.Array([])), #("more", json.Bool(False))])
+
+  // Everything else is one answer, whoever asks and whatever is there.
+  let code = fn(credential: String, name: String, fields) {
+    text_of(command_as(daemon, credential, name, fields), "code")
+  }
+  assert code(bridge, "projects.relay", delivery(elsewhere, "3", "ada"))
+    == "forbidden"
+  assert code(bridge, "projects.relay", delivery("p-0", "3", "ada"))
+    == "forbidden"
+  assert code(somebody, "projects.relay", delivery(project, "3", "ada"))
+    == "forbidden"
+  assert code(bridge, "projects.relay_outbox", since(elsewhere, ""))
+    == "forbidden"
+  assert code(bridge, "projects.relay_outbox", since("p-0", "")) == "forbidden"
+  assert code(somebody, "projects.relay_outbox", since(project, ""))
+    == "forbidden"
+  assert code(bridge, "projects.relay_outbox", since(project, "9999-0"))
+    == "bad_request"
+  let named = [
+    #("project", json.String(project)),
+    #("request_id", json.String("3")),
+    #("text", json.String("fix it")),
+  ]
+  assert code(bridge, "projects.post", named) == "forbidden"
+  assert code(bridge, "projects.board", named) == "forbidden"
+
+  // The owner is told what is wrong, and so is the bridge about its own message.
+  assert refused(daemon, "projects.relay", delivery("p-0", "3", "ada"))
+    == "not_found"
+  assert refused(daemon, "projects.relay", delivery(elsewhere, "3", "ada"))
+    == "bad_request"
+  assert code(bridge, "projects.relay", delivery(project, "3", "owner"))
+    == "bad_request"
+  stop(daemon)
+  process.trap_exits(False)
+}
+
+// A member of the daemon with no session of its own, and its credential.
+fn member(daemon: Daemon, id: String, digit: String) -> String {
+  let credential = string.repeat(digit, 64)
+  let assert Ok(digest) =
+    credential
+    |> bit_array.from_string
+    |> bootstrap.sha256
+    |> bit_array.base16_encode
+    |> string.lowercase
+    |> access.credential_digest
+    as "the member's digest is valid"
+  let assert Ok(store) =
+    catalogue.open(daemon.ready.state_root <> "/catalogue.db")
+    as "the catalogue opens beside the daemon"
+  let assert Ok(_) = access.create_member(store, id, id, digest)
+    as "the member is enrolled"
+  let assert Ok(Nil) = catalogue.close(store) as "the catalogue closes"
+  credential
 }
 
 // A project as a place to work (protocol-change/138), over the real daemon and
@@ -1210,6 +1554,16 @@ fn boot_configured(
   settings: serve.Settings,
   configuration: String,
 ) -> Daemon {
+  boot_under(state, settings, configuration, project_host.idle_policy)
+}
+
+// The same daemon with a policy, which is what a `[project]` table is read into.
+fn boot_under(
+  state: String,
+  settings: serve.Settings,
+  configuration: String,
+  policy: project_host.Policy,
+) -> Daemon {
   let assert Ok(Nil) = simplifile.create_directory_all(state)
     as "the daemon's state directory exists"
   let assert Ok(book) = project_book.start() as "the project table starts"
@@ -1218,7 +1572,7 @@ fn boot_configured(
       root.Config(state, "Owner", 8, limits.defaults),
       manager.Assembly(
         domain_build: domain,
-        build: assemble(book, settings),
+        build: assemble(book, settings, shared_files(state)),
         drain: serve.drain_resident,
         fatal: serve.resident_children,
       ),
@@ -1261,7 +1615,7 @@ fn boot_configured(
       now_ms: ffi_os.system_time_ms,
       max_workers: 2,
       states: state_node.none(),
-      policy: project_host.idle_policy,
+      policy:,
       jev: transport.client_with(None, 3000, fn(_, _, _) { Error("no network") }),
       logger: log.discard(),
     )
@@ -1269,6 +1623,7 @@ fn boot_configured(
     project_start.Control(
       book:,
       places: project_start.places(env),
+      files: project_start.shelf(ready.registry, shared_files(state)),
       create: fn(workspace, name, profile) {
         project_start.create(env, workspace, name, profile)
       },
@@ -1374,11 +1729,48 @@ fn domain(
   )
 }
 
+// The projects' shared files with room for little, so that a limit is met without
+// writing gigabytes.
+fn shared_files(state: String) -> project_store.Store {
+  project_store.Store(
+    state_root: state,
+    limits: project_files.Limits(
+      file_bytes: 3_000_000,
+      project_bytes: 4_000_000,
+      files: 10,
+      versions: 20,
+    ),
+    now_ms: ffi_os.system_time_ms,
+  )
+}
+
+// One request to the daemon's file routes, with the owner's credential or another.
+fn transfer(
+  daemon: Daemon,
+  verb: method.Method,
+  path: String,
+  credential: String,
+  body: BitArray,
+) -> response.Response(BitArray) {
+  let assert Ok(base) =
+    request.to("http://127.0.0.1:" <> int.to_string(daemon.port) <> path)
+    as "the address is a URL"
+  let assert Ok(answer) =
+    base
+    |> request.set_method(verb)
+    |> request.set_header("authorization", "Bearer " <> credential)
+    |> request.set_body(body)
+    |> httpc.send_bits
+    as "the daemon answers"
+  answer
+}
+
 // A session's builder: the ordinary one, then seated for a project session so
 // that its tools, prompt and model follow from its standing.
 fn assemble(
   book: project_book.Book,
   base: serve.Settings,
+  files: project_store.Store,
 ) -> fn(
   catalogue.Registration,
   storage_domain.Domain,
@@ -1416,9 +1808,16 @@ fn assemble(
       )
     use project_instructions <- result.try(project_start.instructions(
       directory,
+      files,
       record.id,
     ))
-    let settings = serve.Settings(..settings, project_instructions:)
+    use project_files <- result.try(project_start.desk(
+      directory,
+      files,
+      record.id,
+    ))
+    let settings =
+      serve.Settings(..settings, project_instructions:, project_files:)
     use seat <- result.try(project_start.seat(
       directory,
       book,
@@ -1860,8 +2259,17 @@ fn command(
   name: String,
   fields: List(#(String, JsonValue)),
 ) -> JsonValue {
-  let #(socket, upgrade) =
-    wire.connect(daemon.port, daemon.credential, "/v2/control")
+  command_as(daemon, daemon.credential, name, fields)
+}
+
+// The same command under another principal's credential.
+fn command_as(
+  daemon: Daemon,
+  credential: String,
+  name: String,
+  fields: List(#(String, JsonValue)),
+) -> JsonValue {
+  let #(socket, upgrade) = wire.connect(daemon.port, credential, "/v2/control")
   assert string.contains(upgrade, "101 Switching Protocols")
   let _hello = wire.frame(socket, within_ms: 5000)
   let answer =

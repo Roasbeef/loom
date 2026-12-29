@@ -24,7 +24,7 @@ import gleam/dynamic/decode
 import gleam/int
 import gleam/json.{type Json}
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None}
 import gleam/string
 import project/codec
 import project/event.{type Effect, type Event}
@@ -97,6 +97,29 @@ pub type Record {
     body: String,
   )
 
+  /// A held reply to a relayed message was ruled on. It is a line of the ledger,
+  /// and not only a row's time, because the relay reads the reply in the order
+  /// of these lines.
+  RelayReplySettled(
+    /// The reply's key.
+    key: String,
+    /// The ruling.
+    ruling: ReplyRuling,
+    /// Who ruled: `owner`, or `setting` when the relay's table lets it go.
+    by: String,
+  )
+
+  /// A relay said that it has stored what the project had for it, up to and
+  /// including one item.
+  RelayRead(
+    /// The relay.
+    source: String,
+    /// The last item's ledger line.
+    seq: Int,
+    /// The last item's place in that line.
+    place: Int,
+  )
+
   /// The router wrote to the owner without being asked. It is for the project's
   /// conversation, which keeps it from this line on.
   OwnerTold(
@@ -110,6 +133,44 @@ pub type Record {
     intent: event.Intent,
     /// The answers it suggests.
     options: List(String),
+    /// Which of them the router would pick.
+    recommended: Option(Int),
+  )
+
+  /// The router asked to be woken later with its own words.
+  ReminderSet(
+    /// The reminder's id.
+    id: String,
+    /// What the router told itself.
+    text: String,
+    /// When it next fires, in milliseconds since the epoch.
+    due_ms: Int,
+    /// How long after each firing it fires again, or none for one that fires
+    /// once.
+    every_ms: Option(Int),
+    /// When a repeating reminder stops.
+    until_ms: Int,
+  )
+
+  /// A reminder was sent to the router.
+  ReminderFired(
+    /// The reminder.
+    id: String,
+    /// When.
+    at_ms: Int,
+  )
+
+  /// A reminder was taken back.
+  ReminderDropped(
+    /// The reminder.
+    id: String,
+  )
+
+  /// The router asked for this ticket's worker to run on the machine that owns
+  /// the project, whatever `workers_on` says.
+  KeptHere(
+    /// The ticket.
+    ticket: String,
   )
 
   /// A worker handed an input back.
@@ -456,7 +517,21 @@ fn record_json(record: Record) -> Json {
         #("purpose", json.string(purpose)),
         #("body", json.string(body)),
       ])
-    OwnerTold(id:, body:, ticket:, intent:, options:) ->
+    RelayReplySettled(key:, ruling:, by:) ->
+      json.object([
+        #("host", json.string("relay_reply")),
+        #("key", json.string(key)),
+        #("ruling", json.string(ruling_word(ruling))),
+        #("by", json.string(by)),
+      ])
+    RelayRead(source:, seq:, place:) ->
+      json.object([
+        #("host", json.string("relay_read")),
+        #("source", json.string(source)),
+        #("seq", json.int(seq)),
+        #("place", json.int(place)),
+      ])
+    OwnerTold(id:, body:, ticket:, intent:, options:, recommended:) ->
       json.object([
         #("host", json.string("told")),
         #("id", json.string(id)),
@@ -464,6 +539,32 @@ fn record_json(record: Record) -> Json {
         #("ticket", json.nullable(ticket, json.string)),
         #("asks", json.bool(intent == event.Asks)),
         #("options", json.array(options, json.string)),
+        #("recommended", json.nullable(recommended, json.int)),
+      ])
+    ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:) ->
+      json.object([
+        #("host", json.string("reminder")),
+        #("id", json.string(id)),
+        #("text", json.string(text)),
+        #("due_ms", json.int(due_ms)),
+        #("every_ms", json.nullable(every_ms, json.int)),
+        #("until_ms", json.int(until_ms)),
+      ])
+    ReminderFired(id:, at_ms:) ->
+      json.object([
+        #("host", json.string("reminder_fired")),
+        #("id", json.string(id)),
+        #("at_ms", json.int(at_ms)),
+      ])
+    ReminderDropped(id:) ->
+      json.object([
+        #("host", json.string("reminder_dropped")),
+        #("id", json.string(id)),
+      ])
+    KeptHere(ticket:) ->
+      json.object([
+        #("host", json.string("kept_here")),
+        #("ticket", json.string(ticket)),
       ])
     HandedBack(ticket:, trigger:, reason:) ->
       json.object([
@@ -611,6 +712,33 @@ pub fn intent_of(asks: Bool) -> event.Intent {
   }
 }
 
+/// The word a ruling is written and logged as.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_records.ruling_word(project_records.SendReply) == "send"
+/// ```
+pub fn ruling_word(ruling: ReplyRuling) -> String {
+  case ruling {
+    SendReply -> "send"
+    DiscardReply -> "discard"
+  }
+}
+
+/// Decodes the word `ruling_word` writes.
+fn ruling_decoder() -> decode.Decoder(ReplyRuling) {
+  use word <- decode.then(decode.string)
+
+  // A word that is neither fails the line. Reading it as either would post a
+  // text the owner dropped, or drop one they sent.
+  case word {
+    "send" -> decode.success(SendReply)
+    "discard" -> decode.success(DiscardReply)
+    _ -> decode.failure(DiscardReply, "a ruling on a reply")
+  }
+}
+
 /// Decodes a host record by its `host` word. A word it does not know fails the
 /// decoder, which `decode_line` then reads as an engine event.
 fn host_decoder() -> decode.Decoder(Record) {
@@ -637,13 +765,60 @@ fn host_decoder() -> decode.Decoder(Record) {
       use body <- decode.field("body", decode.string)
       decode.success(ReplyQueued(subject:, purpose:, body:))
     }
+    "relay_reply" -> {
+      use key <- decode.field("key", decode.string)
+      use ruling <- decode.field("ruling", ruling_decoder())
+      use by <- decode.field("by", decode.string)
+      decode.success(RelayReplySettled(key:, ruling:, by:))
+    }
+    "relay_read" -> {
+      use source <- decode.field("source", decode.string)
+      use seq <- decode.field("seq", decode.int)
+      use place <- decode.field("place", decode.int)
+      decode.success(RelayRead(source:, seq:, place:))
+    }
     "told" -> {
       use id <- decode.field("id", decode.string)
       use body <- decode.field("body", decode.string)
       use ticket <- decode.field("ticket", decode.optional(decode.string))
       use intent <- decode.field("asks", decode.map(decode.bool, intent_of))
       use options <- decode.field("options", decode.list(decode.string))
-      decode.success(OwnerTold(id:, body:, ticket:, intent:, options:))
+
+      // A line written before there was a recommendation has none.
+      use recommended <- decode.optional_field(
+        "recommended",
+        None,
+        decode.optional(decode.int),
+      )
+      decode.success(OwnerTold(
+        id:,
+        body:,
+        ticket:,
+        intent:,
+        options:,
+        recommended:,
+      ))
+    }
+    "reminder" -> {
+      use id <- decode.field("id", decode.string)
+      use text <- decode.field("text", decode.string)
+      use due_ms <- decode.field("due_ms", decode.int)
+      use every_ms <- decode.field("every_ms", decode.optional(decode.int))
+      use until_ms <- decode.field("until_ms", decode.int)
+      decode.success(ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:))
+    }
+    "reminder_fired" -> {
+      use id <- decode.field("id", decode.string)
+      use at_ms <- decode.field("at_ms", decode.int)
+      decode.success(ReminderFired(id:, at_ms:))
+    }
+    "reminder_dropped" -> {
+      use id <- decode.field("id", decode.string)
+      decode.success(ReminderDropped(id:))
+    }
+    "kept_here" -> {
+      use ticket <- decode.field("ticket", decode.string)
+      decode.success(KeptHere(ticket:))
     }
     "handback" -> {
       use ticket <- decode.field("ticket", decode.string)

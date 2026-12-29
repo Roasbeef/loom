@@ -24,6 +24,12 @@ or a question. Step six is protocol-change/147: `note` keeps what the owner said
 a check, a setup or a worker count in front of the owner to approve.
 None of the router's tools may name GitHub, so that another source can be added.
 
+Step seven is protocol-change/154: `remind` lets the router follow up on a
+schedule, a question can carry a recommended answer, `ticket` can keep one worker
+here, and `propose_setting` can offer new instructions. The web view and the
+desktop do not draw the recommended mark yet, and `loom-router-31` has not been
+measured.
+
 The owner has also asked for workers on other machines, in two kinds. The first is
 built: `workers_on` puts a project's workers on an executor or a pool, with the model
 loop here (protocol-change/148 and 149). Not yet done for it: the router choosing a
@@ -34,6 +40,18 @@ Two things are open from step one. The web view and the terminal's project page 
 not show the waiting replies, only the shell commands do. And no run has measured
 how the router uses `note`, `propose_setting`, `say` or a helper: `loom-router-29` was
 compared on routing and replies alone (`docs/review/router-private-2026-12-27.md`).
+
+## A project reached from a room (2026-12-28)
+
+`projects.relay` and `[[project.source]] kind = "relay"` let a program outside the
+daemon bring in what several people and agents write, each under their own name
+(protocol-change/156). The owner's lists give a name its class, and the program holds
+a member's credential that does nothing else in a project. `projects.relay_outbox` is the
+way back: the program reads the router's replies, which wait for the owner unless the
+table lets them go, and what became of each message (protocol-change/157). Three things
+are left. A relay polls, because there is no wait. The table is the daemon's and needs a
+restart, where the GitHub source's allow list is also a project's setting. And a
+member with no session can only be made by inviting it to one and revoking that.
 
 ## Projects in the terminal (2026-12-25)
 

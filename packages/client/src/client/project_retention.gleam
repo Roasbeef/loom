@@ -39,6 +39,7 @@
 
 import client/project_conversation.{type Said}
 import client/project_records.{type Record}
+import client/project_relay_outbox.{type Outbox}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/int
@@ -147,6 +148,9 @@ pub type Document {
     /// conversation shows, newest first. A document from before it reads as
     /// having none.
     said: List(Said),
+    /// What the project's relays have still to read. A document from before it
+    /// reads as holding nothing.
+    outbox: Outbox,
   )
 }
 
@@ -213,7 +217,13 @@ fn survives(entry: #(String, Record), newest: Newest) -> Bool {
     project_records.TriggerText(..)
     | project_records.QuestionText(..)
     | project_records.HandedBack(..)
+    | project_records.KeptHere(..)
+    | project_records.ReminderSet(..)
+    | project_records.ReminderFired(..)
+    | project_records.ReminderDropped(..)
     | project_records.OwnerTold(..)
+    | project_records.RelayReplySettled(..)
+    | project_records.RelayRead(..)
     | project_records.Recovered(..)
     | project_records.CheckRecorded(..)
     | project_records.TreeKept(..)
@@ -234,6 +244,7 @@ fn stays(record: Record, kept: State) -> Bool {
     project_records.TriggerText(trigger:, ..) -> text_stays(trigger, kept)
     project_records.QuestionText(ticket:, ..) -> ticket_stays(ticket, kept)
     project_records.HandedBack(ticket:, ..) -> ticket_stays(ticket, kept)
+    project_records.KeptHere(ticket:) -> ticket_stays(ticket, kept)
     project_records.Recovered(ticket:, ..) -> ticket_stays(ticket, kept)
     project_records.CheckRecorded(ticket:, ..) -> ticket_stays(ticket, kept)
     project_records.TreeKept(ticket:, ..) -> ticket_stays(ticket, kept)
@@ -244,6 +255,10 @@ fn stays(record: Record, kept: State) -> Bool {
     project_records.ReplyQueued(purpose:, ..) ->
       purpose != project_records.answer_purpose
     project_records.OwnerTold(..) -> False
+
+    // The document carries what these left in the relays' outbox.
+    project_records.RelayReplySettled(..) -> False
+    project_records.RelayRead(..) -> False
     project_records.SourceNote(..) -> True
     project_records.TemplateBuilt(..) -> True
     project_records.TemplateFailed(..) -> True
@@ -254,7 +269,10 @@ fn stays(record: Record, kept: State) -> Bool {
     project_records.NoteKept(..)
     | project_records.NoteDropped(..)
     | project_records.SettingProposed(..)
-    | project_records.ProposalSettled(..) -> False
+    | project_records.ProposalSettled(..)
+    | project_records.ReminderSet(..)
+    | project_records.ReminderFired(..)
+    | project_records.ReminderDropped(..) -> False
     project_records.JevFallback(trigger:, ..) -> text_stays(trigger, kept)
     project_records.Retention(..) -> False
   }
@@ -289,7 +307,13 @@ fn is_reply(record: Record) -> Bool {
     project_records.TriggerText(..)
     | project_records.QuestionText(..)
     | project_records.HandedBack(..)
+    | project_records.KeptHere(..)
+    | project_records.ReminderSet(..)
+    | project_records.ReminderFired(..)
+    | project_records.ReminderDropped(..)
     | project_records.OwnerTold(..)
+    | project_records.RelayReplySettled(..)
+    | project_records.RelayRead(..)
     | project_records.Recovered(..)
     | project_records.CheckRecorded(..)
     | project_records.SourceNote(..)
@@ -314,7 +338,13 @@ fn is_note(record: Record) -> Bool {
     project_records.TriggerText(..)
     | project_records.QuestionText(..)
     | project_records.HandedBack(..)
+    | project_records.KeptHere(..)
+    | project_records.ReminderSet(..)
+    | project_records.ReminderFired(..)
+    | project_records.ReminderDropped(..)
     | project_records.OwnerTold(..)
+    | project_records.RelayReplySettled(..)
+    | project_records.RelayRead(..)
     | project_records.Recovered(..)
     | project_records.CheckRecorded(..)
     | project_records.ReplyQueued(..)
@@ -417,7 +447,7 @@ fn keep_newest(entries: List(Gone), count: Int) -> List(Gone) {
 /// ## Examples
 ///
 /// ```gleam
-/// let document = project_retention.Document(Original, "{}", [], [], [], [])
+/// let document = project_retention.Document(Original, "{}", [], [], [], [], project_relay_outbox.empty)
 /// assert project_retention.decode(project_retention.encode(document)) == Ok(document)
 /// ```
 pub fn encode(document: Document) -> String {
@@ -436,6 +466,7 @@ pub fn encode(document: Document) -> String {
     ),
     #("gone", json.array(document.gone, gone_json)),
     #("said", json.array(document.said, project_conversation.encode)),
+    #("outbox", project_relay_outbox.encode(document.outbox)),
   ])
   |> json.to_string
 }
@@ -474,7 +505,7 @@ pub fn decode(text: String) -> Result(Document, String) {
   |> result.replace_error("the snapshot is not a project snapshot")
 }
 
-/// The document's decoder. Every field but `said` is required, and only versions
+/// The document's decoder. Every field but the last two is required, and only versions
 /// 1 to 4 are read.
 fn document_decoder() -> decode.Decoder(Document) {
   use version <- decode.field("v", decode.int)
@@ -488,8 +519,22 @@ fn document_decoder() -> decode.Decoder(Document) {
     decode.list(project_conversation.decoder()),
   )
 
+  use outbox <- decode.optional_field(
+    "outbox",
+    project_relay_outbox.empty,
+    project_relay_outbox.decoder(),
+  )
+
   let read = fn(layout) {
-    decode.success(Document(layout, state:, records:, arrivals:, gone:, said:))
+    decode.success(Document(
+      layout,
+      state:,
+      records:,
+      arrivals:,
+      gone:,
+      said:,
+      outbox:,
+    ))
   }
 
   // A document of a version this build does not know fails the decode, so a
@@ -501,7 +546,7 @@ fn document_decoder() -> decode.Decoder(Document) {
     4 -> read(WithNews)
     _ ->
       decode.failure(
-        Document(Original, "", [], [], [], []),
+        Document(Original, "", [], [], [], [], project_relay_outbox.empty),
         "a version 1 to 4 snapshot",
       )
   }

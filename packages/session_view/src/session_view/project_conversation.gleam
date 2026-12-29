@@ -141,6 +141,8 @@ pub type Entry {
     want: Want,
     /// The answers it suggests.
     options: List(String),
+    /// Which of them the router would pick.
+    recommended: Option(Int),
     /// The title of the ticket it is about, which a stranger may have written.
     about: Option(String),
   )
@@ -371,6 +373,7 @@ fn message_row(fields: List(#(String, JsonValue)), seq: Int) -> Entry {
       _, _ -> Nothing
     },
     options:,
+    recommended: int_in(fields, "recommended"),
     about: text_in(fields, "title") |> option.map(text_hygiene.single_line),
   )
 }

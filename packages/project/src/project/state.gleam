@@ -591,6 +591,21 @@ pub fn set_fate(state: State, id: TriggerId, fate: Fate) -> State {
   }
 }
 
+/// Whether the ticket was opened by a message of this trigger's sender. A name
+/// means something only within its source, so both must match: `bob` in a chat room
+/// need not be GitHub's `bob`, and a ticket the first one opened follows the thread
+/// of the pull request that the second may comment on.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> False for a trigger of another source, whoever its actor is
+/// ```
+pub fn same_sender(ticket: Ticket, trigger: Trigger) -> Bool {
+  ticket.mandate.source == trigger.source
+  && ticket.mandate.actor == trigger.actor
+}
+
 /// The tickets in creation order, oldest first.
 ///
 /// ## Examples

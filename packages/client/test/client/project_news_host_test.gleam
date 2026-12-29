@@ -20,6 +20,7 @@ import gleam/string
 import host/bootstrap
 import project/model
 import simplifile
+import support/cell
 import support/clock_dial
 import support/project_ports
 import tools/project as tools
@@ -120,6 +121,7 @@ fn working(rig: Rig, post: String) -> #(model.TicketId, String) {
         model.title("Fix " <> post),
         "All of it.",
         None,
+        tools.AsSet,
       ),
     )
     as "the ticket opens"
@@ -236,7 +238,7 @@ pub fn the_router_asks_the_owner_test() {
   let assert Error(tools.NotFound(_)) =
     say(tools.Update, Some(model.TicketId("t-z")))
     as "there is no such ticket"
-  assert say(tools.Question(["Yes", "No"]), None) == Ok(Nil)
+  assert say(tools.Question(["Yes", "No"], None), None) == Ok(Nil)
   assert needing() == 1
   assert string.contains(last(), "\"open\":true")
 
@@ -371,4 +373,87 @@ pub fn a_proposed_setting_waits_for_the_owner_test() {
     propose(rig.handle, "check", "make test")
     as "the owner said no"
   assert waiting(rig) == []
+}
+
+// A reminder is sent to the router at its hour and not before, once, and a
+// restart after the send does not send it again.
+pub fn a_reminder_wakes_the_router_once_test() {
+  let rig = rig("reminds")
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.remind(rig.handle, tools.SetReminder("Too soon.", 1, None))
+    as "a reminder is not a way to loop"
+  let assert Ok(id) =
+    project_host.remind(
+      rig.handle,
+      tools.SetReminder("See whether the release went out.", 10, None),
+    )
+    as "the reminder is set"
+  assert told_within(rig, 200) == []
+
+  clock_dial.advance(rig.dial, 10 * 60_000)
+  let text = news(rig)
+  assert string.contains(text, "See whether the release went out.")
+  assert string.contains(text, id)
+  project_host.router_run_ended(rig.handle, clock_dial.now(rig.dial))
+  assert told_within(rig, 300) == []
+
+  let again = restarted(rig)
+  assert told_within(again, 300) == []
+  let assert Error(tools.NotFound(_)) =
+    project_host.remind(again.handle, tools.DropReminder(id))
+    as "a fired reminder is gone"
+}
+
+// Approving proposed instructions writes them, and is refused when the owner has
+// changed the instructions since the card was made.
+pub fn proposed_instructions_are_written_when_approved_test() {
+  let held = cell.new("Run make check.")
+  let written = process.new_subject()
+  let rig = rig("instructs")
+  let ports =
+    project_host.Ports(
+      ..{ rig.config.ports }(),
+      about: fn() { Ok(project_host.About("repo", "", "", cell.get(held))) },
+      set_instructions: fn(text) {
+        process.send(written, text)
+        Ok(Nil)
+      },
+    )
+  let rig =
+    restarted(
+      Rig(
+        ..rig,
+        config: project_host.Config(..rig.config, ports: fn() { ports }),
+      ),
+    )
+  let propose = fn(value) {
+    let assert Ok(_) =
+      project_host.propose_setting(
+        rig.handle,
+        tools.SettingChange("instructions", value, "They are out of date."),
+      )
+      as "the change is proposed"
+    let assert [row] = board(rig).proposals as "one proposal waits"
+    let assert json.Object(fields) = row as "a row is an object"
+    let assert Ok(json.String(id)) = list.key_find(fields, "id")
+      as "a row has an id"
+    id
+  }
+  let approve = fn(id) {
+    project_host.settle_proposal(
+      rig.handle,
+      id,
+      project_records.Approve,
+      "owner",
+    )
+  }
+
+  let first = propose("Run make check and make lint.")
+  assert process.receive(written, 100) == Error(Nil)
+  cell.update(held, fn(_) { "Something the owner wrote." })
+  let assert Error(_) = approve(first) as "the text under it moved"
+
+  let second = propose("Run make lint too.")
+  assert approve(second) == Ok(Nil)
+  assert process.receive(written, 1000) == Ok("Run make lint too.")
 }

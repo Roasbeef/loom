@@ -267,6 +267,7 @@ import tools/codemode as codemode_tool
 import tools/evolution as evolution_tool
 import tools/history as history_tool
 import tools/project as project_tools
+import tools/project_files
 import tools/remember
 import tools/tool
 import weft/actor as owned_actor
@@ -669,6 +670,10 @@ pub type Settings {
     /// nothing (protocol-change/138). They reach the prompt when it is first
     /// rendered, and the pinned prompt keeps them from then on.
     project_instructions: Option(system_prompt.GuidanceFile),
+    /// The session's way to its project's shared files, or `None` when it belongs
+    /// to no project (protocol-change/151). A router reads them, and any other
+    /// session of a project reads and saves them.
+    project_files: Option(project_files.Files),
     /// The operator's home directory, where the global `AGENTS.md`
     /// default is looked for when the workspace has none of its own.
     /// `resolve` fills it from `HOME`, and `None` records that `HOME`
@@ -1933,6 +1938,7 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
     pack: None,
     project: None,
     project_instructions: None,
+    project_files: None,
     catalog: catalogue,
     secrets: secret_store,
     insights: insight_host.Wiring(
@@ -5203,6 +5209,10 @@ fn assemble_in(
     // there is no collision to refuse and no override to perform.
     |> contributions.deactivate(settings.deactivated_tools)
     |> project_shaped(settings.project, peers.tools(peer_wiring))
+    |> list.append(
+      file_tools(settings.project_files, settings.project)
+      |> contributions.deactivate(settings.deactivated_tools),
+    )
     |> contributions.registry
     |> result.map_error(contributions.collision_message),
   )
@@ -7525,6 +7535,27 @@ fn project_shaped(
           ])
         }
       }
+  }
+}
+
+/// The tools over the project's shared files, which are fewer for its router. They
+/// are added after the registry is shaped, because a router's shape drops whatever
+/// it does not name.
+fn file_tools(
+  files: Option(project_files.Files),
+  project: Option(project_standing.Seat),
+) -> List(contributions.Contribution) {
+  case files {
+    None -> []
+    Some(seam) -> [
+      contributions.Contribution(
+        contributions.BuiltIn,
+        case is_router(project) {
+          True -> project_files.reading_tools(seam)
+          False -> project_files.tools(seam)
+        },
+      ),
+    ]
   }
 }
 

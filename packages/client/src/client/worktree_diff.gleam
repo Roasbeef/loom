@@ -66,6 +66,10 @@ pub const settlement_grace_ms = 5000
 /// The maximum number of displayed files and per-file Git calls.
 pub const file_limit = 24
 
+/// The most files of one untracked folder that are listed one by one. A folder of
+/// more is a single entry, so that it can't fill the board by itself.
+const folder_files = 12
+
 /// The complete encoded board fits below the gateway's response ceiling.
 pub const board_byte_limit = 40_960
 
@@ -543,21 +547,64 @@ fn capture_untracked(
   capture: Capture,
   prefix: String,
 ) -> Result(#(Capture, List(Identity)), Error) {
-  use #(capture, records) <- result.try(untracked_records(capture, Collapsed))
+  use #(capture, records, _) <- result.try(untracked_records(capture, Collapsed))
 
   // When the attached directory is itself wholly untracked, Git collapses the
   // listing to that directory's own record, which names no entry inside it.
   // Only then is the flat listing needed; it is bounded like any other, so the
   // worst case is a cut list rather than a failure.
   use #(capture, records) <- result.try(case records == [prefix] {
-    True -> untracked_records(capture, Flat)
-    False -> Ok(#(capture, records))
+    True -> {
+      use #(capture, records, _) <- result.map(untracked_records(capture, Flat))
+      #(capture, records)
+    }
+    False -> Ok(opened_folders(capture, records))
   })
 
   use identities <- result.try(
     list.try_map(records, fn(path) { status_identity("?? " <> path, prefix) }),
   )
   Ok(#(capture, identities))
+}
+
+/// Replaces each small untracked directory with the files in it.
+///
+/// A new folder of a few documents is work somebody wants to read, and one record
+/// for the folder names none of it. A tool home of thousands is noise and stays
+/// one record, which is why Git is asked for the folders first. The files are a
+/// second listing, taken only when there is a folder to open. That listing is a
+/// help: when it fails or is cut, no count from it can be trusted and every folder
+/// stays closed.
+fn opened_folders(
+  capture: Capture,
+  records: List(String),
+) -> #(Capture, List(String)) {
+  use <- bool.guard(!list.any(records, string.ends_with(_, "/")), #(
+    capture,
+    records,
+  ))
+
+  // A listing that is not whole can't say how many files a folder has.
+  case untracked_records(capture, Flat) {
+    Error(_) | Ok(#(_, _, Limited)) -> #(capture, records)
+    Ok(#(capture, files, Complete)) -> #(
+      capture,
+      list.flat_map(records, opened(_, files)),
+    )
+  }
+}
+
+/// The files under one record, or the record itself when it is a file, a nested
+/// repository, or a folder of more than `folder_files`.
+fn opened(record: String, files: List(String)) -> List(String) {
+  use <- bool.guard(!string.ends_with(record, "/"), [record])
+  let within = list.filter(files, string.starts_with(_, record))
+
+  // A folder with nothing listed under it is a nested repository.
+  case within != [] && list.drop(within, folder_files) == [] {
+    True -> within
+    False -> [record]
+  }
 }
 
 /// How `untracked_records` asks Git to group untracked files.
@@ -569,11 +616,12 @@ type Listing {
   Flat
 }
 
-/// Runs the untracked listing and returns its whole NUL-terminated records.
+/// Runs the untracked listing and returns its whole NUL-terminated records, with
+/// whether the listing was cut.
 fn untracked_records(
   capture: Capture,
   listing: Listing,
-) -> Result(#(Capture, List(String)), Error) {
+) -> Result(#(Capture, List(String), Extent), Error) {
   // The two groupings differ only in whether Git folds an untracked directory
   // into one record.
   let grouping = case listing {
@@ -598,7 +646,7 @@ fn untracked_records(
   ))
   use Nil <- result.try(successful(output))
   use records <- result.try(whole_records(output.stdout, output.extent))
-  Ok(#(capture, records))
+  Ok(#(capture, records, output.extent))
 }
 
 /// Splits NUL-framed Git output into its whole records.

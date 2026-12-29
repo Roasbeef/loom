@@ -85,6 +85,7 @@ packages/client/src/client/jev_settings.gleam|services|call|[jev]|
 packages/client/src/client/jev_settings.gleam|local_from|call|[jev.local]|
 packages/client/src/client/insights_settings.gleam|from_fields|arms|[insights]|
 packages/client/src/client/project_sources.gleam|parse_source|call|[[project.source]]|
+packages/client/src/client/project_sources.gleam|parse_relay|call|[[project.source]] relay|
 packages/client/src/client/project_sources.gleam|parse_rule|call|[[project.rule]]|
 packages/client/src/client/distribution.gleam|table|call|[distribution]|
 packages/client/src/client/distribution.gleam|peer_row|call|[[distribution.peers]]|

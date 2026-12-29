@@ -187,6 +187,7 @@ pub fn settings_under(root: String) -> serve.Settings {
     machines: None,
     project: None,
     project_instructions: None,
+    project_files: None,
     peer_directory: None,
     peer_defaults: None,
     remote_reach: None,

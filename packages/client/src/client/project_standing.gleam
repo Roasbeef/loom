@@ -23,6 +23,7 @@ import tools/agent
 import tools/attention as attention_tools
 import tools/history
 import tools/project as project_tools
+import tools/project_files
 import tools/tool.{type Tool, Tool}
 
 /// A session's part in project mode.
@@ -208,6 +209,7 @@ pub fn unsaid(tools: List(Tool)) -> List(Tool) {
 pub fn withheld_from_helpers() -> List(String) {
   list.flatten([
     project_tools.router_tool_names,
+    project_files.reading_names,
     helper_tools,
     recall_tools,
     [attention_tools.machine_name],
@@ -227,8 +229,9 @@ pub fn withheld_from_helpers() -> List(String) {
 /// assert project_standing.tool_ceiling(project_standing.Router("p"))
 ///   == Ok([
 ///     "route", "project_read", "reply", "ticket", "say", "note",
-///     "propose_setting", "fs_read", "grep", "agent_spawn", "agent_wait",
-///     "history_search", "request_machine",
+///     "propose_setting", "remind", "project_files", "project_file_read",
+///     "fs_read", "grep", "agent_spawn", "agent_wait", "history_search",
+///     "request_machine",
 ///   ])
 /// ```
 pub fn tool_ceiling(standing: Standing) -> Result(List(String), Nil) {
@@ -238,6 +241,7 @@ pub fn tool_ceiling(standing: Standing) -> Result(List(String), Nil) {
       Ok(
         list.flatten([
           project_tools.router_tool_names,
+          project_files.reading_names,
           router_builtins(),
           [attention_tools.machine_name],
         ]),

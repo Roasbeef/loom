@@ -131,9 +131,7 @@ fn note_on_thread(
 /// Whether the sender already owns a ticket on the trigger's thread.
 fn relation_of(current: State, trigger: Trigger) -> gate.ThreadRelation {
   let owns =
-    list.any(subscribers(current, trigger), fn(ticket) {
-      ticket.mandate.actor == trigger.actor
-    })
+    list.any(subscribers(current, trigger), state.same_sender(_, trigger))
 
   // Owning a ticket on the thread is what turns a follow-up explicit.
   case owns {
