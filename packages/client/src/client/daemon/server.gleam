@@ -100,6 +100,8 @@ import client/pools
 import client/project_overrides
 import client/project_proposal
 import client/project_records
+import client/project_relay
+import client/project_relay_outbox
 import client/project_standing
 import client/remote/orchestrator_port
 import client/roster.{type Roster}
@@ -3595,6 +3597,8 @@ fn control(
             | protocol.ProjectBoard(..)
             | protocol.ProjectConversation(..)
             | protocol.PostToProject(..)
+            | protocol.RelayToProject(..)
+            | protocol.ReadRelayOutbox(..)
             | protocol.StopTicket(..)
             | protocol.ProjectTicket(..)
             | protocol.AnswerQuestion(..)
@@ -4152,6 +4156,8 @@ fn control_use(command: protocol.Command) {
     | protocol.AddProjectSession(..)
     | protocol.RemoveProjectSession(..)
     | protocol.PostToProject(..)
+    | protocol.RelayToProject(..)
+    | protocol.ReadRelayOutbox(..)
     | protocol.StopTicket(..)
     | protocol.AnswerQuestion(..)
     | protocol.CloseTicket(..)
@@ -4583,6 +4589,10 @@ fn dispatch(
       project_command(config, principal, fn(control) {
         project_post(control, project, request, text)
       })
+    protocol.RelayToProject(project, delivery) ->
+      project_relayed(config, principal, project, delivery)
+    protocol.ReadRelayOutbox(project, source, after) ->
+      project_relay_outbox_read(config, principal, project, source, after)
     protocol.StopTicket(project, ticket) ->
       project_command_in_words(config, principal, fn(control) {
         project_stop(control, project, ticket)
@@ -4880,20 +4890,97 @@ fn project_post(
     project_host.post(handle, request, text)
     |> result.replace_error("bad_request"),
   )
+  #("projects.post", posted_json(posted))
+}
 
-  // Both answers name the trigger, so a client can follow it on the board.
+/// `projects.relay`: a message from outside under the name of whoever wrote it.
+///
+/// It is the one project command a member may be allowed, so it does not pass
+/// `project_command`'s owner gate. The project's actor holds the relays and
+/// decides. A member is answered `forbidden` for a project that does not exist
+/// too, so what it may not use it can't find out about either.
+fn project_relayed(
+  config: Config(instance),
+  principal: access.Principal,
+  project: String,
+  delivery: project_relay.Delivery,
+) -> Result(#(String, JsonValue), Refused) {
+  use #(handle, caller) <- result.try(relay_caller(config, principal, project))
+  project_host.relay(handle, caller, delivery)
+  |> result.map(fn(posted) { #("projects.relay", posted_json(posted)) })
+  |> result.map_error(relay_refusal)
+}
+
+/// `projects.relay_outbox`: what a relay has to post in its room. It is allowed to
+/// whoever may deliver for that relay, and to nobody else.
+fn project_relay_outbox_read(
+  config: Config(instance),
+  principal: access.Principal,
+  project: String,
+  source: String,
+  after: project_relay_outbox.Id,
+) -> Result(#(String, JsonValue), Refused) {
+  use #(handle, caller) <- result.try(relay_caller(config, principal, project))
+  project_host.outbox(handle, caller, source, after)
+  |> result.map(fn(page) {
+    #(
+      "projects.relay_outbox",
+      json.Object([
+        #(
+          "items",
+          json.Array(list.map(page.items, project_relay_outbox.item_json)),
+        ),
+        #("more", json.Bool(page.rest == project_relay_outbox.More)),
+      ]),
+    )
+  })
+  |> result.map_error(relay_refusal)
+}
+
+/// The project a relay command names and who is asking. Only the owner may learn
+/// that a project does not exist.
+fn relay_caller(
+  config: Config(instance),
+  principal: access.Principal,
+  project: String,
+) -> Result(#(project_host.Handle, project_relay.Caller), Refused) {
+  // A member hears one word for everything it may not use.
+  let #(caller, missing) = case principal.kind {
+    access.OwnerPrincipal -> #(project_relay.AsOwner, "not_found")
+    access.MemberPrincipal -> #(
+      project_relay.AsMember(principal.id),
+      "forbidden",
+    )
+  }
+
+  option.to_result(config.projects, Nil)
+  |> result.try(fn(control) { project_book.get(control.book, project) })
+  |> result.map(fn(handle) { #(handle, caller) })
+  |> result.map_error(fn(_) { control_refusal(missing) })
+}
+
+/// A relay's refusal as the control protocol says it.
+fn relay_refusal(refusal: project_relay.Refusal) -> Refused {
+  case refusal {
+    project_relay.NotAllowed -> control_refusal("forbidden")
+    project_relay.Refused(words) -> Refused("bad_request", words, [])
+    project_relay.Unavailable -> control_refusal("unavailable")
+  }
+}
+
+/// The trigger a post or a delivery made, and whether an earlier copy made it.
+/// Both answers name the trigger, so a client can follow it on the board.
+fn posted_json(posted: project_host.Posted) -> JsonValue {
+  // The two differ only in whether this copy was the one that was written.
   let #(trigger, repeated) = case posted {
     project_host.Posted(trigger) -> #(trigger, False)
     project_host.Repeated(trigger) -> #(trigger, True)
   }
 
-  #(
-    "projects.post",
-    json.Object([
-      #("trigger", json.String(trigger)),
-      #("repeated", json.Bool(repeated)),
-    ]),
-  )
+  json.Object([
+    #("trigger", json.String(trigger)),
+    #("repeated", json.Bool(repeated)),
+  ])
 }
 
 /// `projects.stop`: a person's stop of one ticket, attributed to the owner.
@@ -6557,6 +6644,8 @@ fn dispatch_class(
     | protocol.ProjectBoard(..)
     | protocol.ProjectConversation(..)
     | protocol.PostToProject(..)
+    | protocol.RelayToProject(..)
+    | protocol.ReadRelayOutbox(..)
     | protocol.StopTicket(..)
     | protocol.ProjectTicket(..)
     | protocol.AnswerQuestion(..)

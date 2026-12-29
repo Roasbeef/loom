@@ -855,6 +855,8 @@ pub fn member_authority_is_checked_again_on_each_control_request_test() {
     let project_fields = [
       #("project", json.String("p-0123456789ab")),
       #("session", json.String("0198f000-0000-7000-8000-000000000001")),
+      #("request_id", json.String("1")),
+      #("text", json.String("please")),
       #("revision", json.Int(0)),
       #("name", json.String("plan.md")),
       #("pinned", json.Bool(True)),
@@ -876,7 +878,7 @@ pub fn member_authority_is_checked_again_on_each_control_request_test() {
         "projects.conversation", "projects.restore", "projects.add_session",
         "projects.remove_session", "projects.files", "projects.file_versions",
         "projects.pin_file", "projects.remove_file", "projects.restore_file",
-        "projects.clear_file_history",
+        "projects.clear_file_history", "projects.post",
       ],
       fn(command) {
         let denied =
@@ -891,6 +893,26 @@ pub fn member_authority_is_checked_again_on_each_control_request_test() {
           as "a member cannot read or change a project"
       },
     )
+
+    // A member may be allowed to relay into a project. One that is not hears the
+    // same word whatever the project is, and whether it exists.
+    let relayed =
+      send(
+        socket,
+        33,
+        "projects.relay",
+        json.Object([
+          #("project", json.String("p-0123456789ab")),
+          #("source", json.String("room")),
+          #("request_id", json.String("1")),
+          #("thread", json.String("t")),
+          #("sender", json.String("ada")),
+          #("addressed", json.Bool(True)),
+          #("text", json.String("please")),
+        ]),
+        within_ms: 1000,
+      )
+    assert field(field(relayed, "body"), "code") == json.String("forbidden")
     assert access.revoke_credential(store, digest) == Ok(Nil)
     let revoked = send(socket, 4, "status", json.Object([]), within_ms: 1000)
     assert field(field(revoked, "body"), "code") == json.String("unauthorized")
