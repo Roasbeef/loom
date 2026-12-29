@@ -57,7 +57,7 @@ import core/attention as records
 import core/attention_answer
 import core/json.{type JsonValue}
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import storage/access
 import web_view/thread_send
@@ -189,7 +189,7 @@ pub fn answer(
   revision: Int,
   wire: JsonValue,
 ) -> Result(Answered, AnswerFault) {
-  use #(principal, _authority) <- result.try(
+  use #(principal, authority) <- result.try(
     held_for_acting(reach, session) |> result.map_error(Declined),
   )
   use stored <- result.try(
@@ -204,7 +204,25 @@ pub fn answer(
       Declined(Refusal("bad_request", rejection.key <> ": " <> rejection.reason))
     }),
   )
+  use Nil <- result.try(
+    may_allow(ask, values, authority) |> result.map_error(Declined),
+  )
   deliver_then_settle(reach, send, session, ask, revision, values, principal)
+}
+
+/// Refuses a yes to a machine request from anyone but the session's owner: it
+/// attaches the owner's machine, which `/machine` already keeps to the owner.
+/// Anyone who may act can say no.
+fn may_allow(
+  ask: records.Ask,
+  values: List(#(String, records.Value)),
+  authority: access.Authority,
+) -> Result(Nil, Refusal) {
+  case ask.machine, list.key_find(values, "q1"), authority {
+    Some(_), Ok(records.Yes), access.Participant(_) ->
+      Error(Refusal("forbidden", "only the session's owner attaches a machine"))
+    Some(_), _, _ | None, _, _ -> Ok(Nil)
+  }
 }
 
 /// The ask a stored record is, when it can be answered at `revision`: an open

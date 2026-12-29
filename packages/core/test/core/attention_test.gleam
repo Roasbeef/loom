@@ -75,6 +75,7 @@ fn open_ask() -> attention.Ask {
     why: Some("The build is red."),
     questions: questions(),
     state: AskOpen,
+    machine: None,
   )
 }
 
@@ -195,6 +196,7 @@ pub fn a_generated_ask_round_trips_test() {
             },
           ),
           state: AskOpen,
+          machine: None,
         )
       assert attention.decode_ask(attention.encode_ask(ask)) == Ok(ask)
     },

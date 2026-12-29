@@ -178,6 +178,7 @@ pub fn a_relayed_prompt_is_not_held_by_an_open_ask_test() {
       why: None,
       questions: [attention.Question("q1", "Retry?", attention.Confirm, [])],
       state: attention.AskOpen,
+      machine: None,
     )
   let assert Ok(Nil) =
     api.put_reserved_fact(

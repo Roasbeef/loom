@@ -43,6 +43,7 @@ fn ask_of(questions: List(attention.Question)) -> attention.Ask {
     why: None,
     questions:,
     state: attention.AskOpen,
+    machine: None,
   )
 }
 

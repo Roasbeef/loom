@@ -65,6 +65,7 @@
 //// only the session knows: that `to` names a strand of it, and that the open
 //// bound has room.
 
+import client/also_cell
 import core/attention
 import core/attention_dismissal.{type Dismissal}
 import core/clock.{type Clock}
@@ -283,8 +284,20 @@ pub fn ask(
   caller: Caller,
   request: tool_attention.AskRequest,
 ) -> Result(String, tool_attention.Refusal) {
+  record_ask(wiring, caller, request.to, request.why, request.questions, None)
+}
+
+/// Writes one open ask, for a model's question and a machine request alike.
+fn record_ask(
+  wiring: Wiring,
+  caller: Caller,
+  to: Option(String),
+  why: Option(String),
+  questions: List(attention.Question),
+  machine: Option(attention.MachineRequest),
+) -> Result(String, tool_attention.Refusal) {
   use runtime <- result.try(borrow(wiring))
-  use routing <- result.try(routing_of(runtime, caller.strand, request.to))
+  use routing <- result.try(routing_of(runtime, caller.strand, to))
   let #(now, _clock) = clock.read(wiring.clock)
   let parents = parents_of(runtime, caller.strand)
   try_insert(
@@ -295,15 +308,54 @@ pub fn ask(
     fn(id) {
       attention.Ask(
         header: header(id, now, routing, caller, parents),
-        why: request.why,
-        questions: request.questions,
+        why:,
+        questions:,
         state: attention.AskOpen,
+        machine:,
       )
       |> attention.encode_ask
     },
     attempts,
   )
   |> reported(wiring, runtime)
+}
+
+/// Records the owner's question behind `request_machine`: one yes-or-no
+/// ask that names the machine, which `settle` acts on when the answer is yes.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // attention.request_machine(wiring, caller, request)
+/// ```
+pub fn request_machine(
+  wiring: Wiring,
+  caller: Caller,
+  request: tool_attention.MachineAsk,
+) -> Result(String, tool_attention.Refusal) {
+  let attention.MachineRequest(executor:, workspace:) = request.wanted
+
+  // It is the owner's machine, so the question never goes to a strand.
+  let question =
+    attention.Question(
+      key: "q1",
+      prompt: "Let this session also run commands and edit files on "
+        <> executor
+        <> ", in its "
+        <> workspace
+        <> " workspace?",
+      kind: attention.Confirm,
+      options: [],
+    )
+
+  record_ask(
+    wiring,
+    caller,
+    None,
+    Some(request.why),
+    [question],
+    Some(request.wanted),
+  )
 }
 
 /// Records a find and answers its id.
@@ -589,8 +641,14 @@ pub fn settle(
   let change =
     api.ReservedFactChange(key:, value: encoded, expected: Some(revision))
 
+  // A yes to a machine request attaches the machine in the same commit, so an
+  // answered ask and the attachment it allowed cannot disagree.
+  use attach <- result.try(attachment_of(runtime, stored, settlement))
+
   // A won write reads back its new revision; a lost one is `Moved`.
-  case api.edit_reserved_facts(runtime, [api.ReservedFactSet(change)]) {
+  case
+    api.edit_reserved_facts(runtime, [api.ReservedFactSet(change), ..attach])
+  {
     Ok(Nil) ->
       case read(runtime, id) {
         Ok(after) -> Ok(revision_of(after))
@@ -601,6 +659,60 @@ pub fn settle(
       Error(Failed(
         "the session store could not be used: " <> string.inspect(error),
       ))
+  }
+}
+
+/// The write that attaches the machine a settlement allowed, or no write. The
+/// attachment replaces an earlier one, so it expects whatever is there now.
+fn attachment_of(
+  runtime: api.Runtime,
+  stored: Stored,
+  settlement: Settlement,
+) -> Result(List(api.ReservedFactEdit), SettleFault) {
+  // Only a yes to a machine request writes anything beside the ask.
+  case allowed_machine(stored, settlement) {
+    None -> Ok([])
+    Some(attention.MachineRequest(executor:, workspace:)) -> {
+      use held <- result.try(
+        api.fact_cell(runtime, also_cell.key)
+        |> result.map_error(fn(error) { Failed(string.inspect(error)) }),
+      )
+
+      Ok([
+        api.ReservedFactSet(api.ReservedFactChange(
+          key: also_cell.key,
+          value: also_cell.value(executor, workspace),
+          expected: option.map(held, fn(cell) { cell.seq }),
+        )),
+      ])
+    }
+  }
+}
+
+/// The machine a settlement says yes to: an answer of yes to the first question
+/// of an ask that requested one, and nothing else.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // attention.allowed_machine(stored, settlement) == None for a no
+/// ```
+pub fn allowed_machine(
+  stored: Stored,
+  settlement: Settlement,
+) -> Option(attention.MachineRequest) {
+  case stored, settlement {
+    StoredAsk(ask:, ..), Answering(answer:) ->
+      case list.key_find(answer.values, "q1") {
+        Ok(attention.Yes) -> ask.machine
+        Ok(attention.No)
+        | Ok(attention.Picked(..))
+        | Ok(attention.PickedMany(..))
+        | Ok(attention.Typed(..))
+        | Ok(attention.Other(..))
+        | Error(Nil) -> None
+      }
+    StoredAsk(..), Closing(..) | StoredFind(..), _ -> None
   }
 }
 

@@ -247,6 +247,17 @@ pub type AskState {
   Answered(at: Int, answer: Answer)
 }
 
+/// The second machine an ask wants attached to the session
+/// (protocol-change/153). Only the owner's yes attaches it.
+pub type MachineRequest {
+  MachineRequest(
+    /// The `[executors.<name>]` of this daemon.
+    executor: String,
+    /// The workspace registered on that machine.
+    workspace: String,
+  )
+}
+
 /// A question, or up to four, put to the owner or to a strand.
 pub type Ask {
   Ask(
@@ -256,6 +267,9 @@ pub type Ask {
     /// One to four questions.
     questions: List(Question),
     state: AskState,
+    /// Set when answering yes to the first question attaches a second machine,
+    /// so the daemon acts on the answer as well as telling the model.
+    machine: Option(MachineRequest),
   )
 }
 
@@ -552,10 +566,26 @@ pub fn retired(settled: List(Settled), now now: Int) -> List(String) {
 /// assert attention.decode_ask(attention.encode_ask(ask)) == Ok(ask)
 /// ```
 pub fn encode_ask(ask: Ask) -> JsonValue {
+  // The request is written only when there is one, so an ordinary ask's cell is
+  // byte for byte what it was before there were requests.
+  let request = case ask.machine {
+    Some(MachineRequest(executor:, workspace:)) -> [
+      #(
+        "machine",
+        json.Object([
+          #("executor", json.String(executor)),
+          #("workspace", json.String(workspace)),
+        ]),
+      ),
+    ]
+    None -> []
+  }
+
   let content =
     json.Object([
       #("why", optional_string(ask.why)),
       #("questions", json.Array(list.map(ask.questions, encode_question))),
+      ..request
     ])
   json.Object(
     list.flatten([
@@ -792,8 +822,24 @@ pub fn decode_ask(value: JsonValue) -> Result(Ask, CorruptionReport) {
   use questions <- result.try(array_field(content, "questions"))
   use questions <- result.try(list.try_map(questions, decode_question))
   use status <- result.try(string_field(value, "status"))
+  use machine <- result.try(decode_machine_request(content))
   use state <- result.map(decode_ask_state(value, status, questions))
-  Ask(header:, why:, questions:, state:)
+  Ask(header:, why:, questions:, state:, machine:)
+}
+
+/// Reads the optional machine request, refusing one that names only half of it.
+fn decode_machine_request(
+  content: JsonValue,
+) -> Result(Option(MachineRequest), CorruptionReport) {
+  // Absent is an ordinary ask; present has to name both.
+  case field(content, "machine") {
+    Error(Nil) -> Ok(None)
+    Ok(found) -> {
+      use executor <- result.try(string_field(found, "executor"))
+      use workspace <- result.map(string_field(found, "workspace"))
+      Some(MachineRequest(executor:, workspace:))
+    }
+  }
 }
 
 /// Decodes a stored find. Total, as `decode_ask` is.

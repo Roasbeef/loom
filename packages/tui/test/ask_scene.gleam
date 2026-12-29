@@ -75,6 +75,7 @@ pub fn choice_ask(id: String, created_at: Int) -> attention.Ask {
       Question("q2", "Keep the independent parts?", Confirm, []),
     ],
     state: AskOpen,
+    machine: None,
   )
 }
 
@@ -94,6 +95,7 @@ pub fn kinds_ask(id: String) -> attention.Ask {
       Question("q3", "Which path?", Fill(attention.FilePath), []),
     ],
     state: AskOpen,
+    machine: None,
   )
 }
 
