@@ -20,6 +20,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import storage/catalogue
 import tools/agent
+import tools/attention as attention_tools
 import tools/history
 import tools/project as project_tools
 import tools/project_files
@@ -211,12 +212,14 @@ pub fn withheld_from_helpers() -> List(String) {
     project_files.reading_names,
     helper_tools,
     recall_tools,
+    [attention_tools.machine_name],
   ])
 }
 
 /// The tools a session of this standing may never exceed, or `Error` for no
-/// ceiling. A router holds its project tools and the built-ins it reads the
-/// code and its own past with. It has no `bash`, no tool that writes and no `code_mode`,
+/// ceiling. A router holds its project tools, the built-ins it reads the code
+/// and its own past with, and `request_machine`, which is registered only on a
+/// daemon with a second machine to give. It has no `bash`, no tool that writes and no `code_mode`,
 /// because `codemode/tool_gate` lets a capability with no matching tool
 /// proceed, so a router that could start a program could reach anything.
 ///
@@ -226,8 +229,9 @@ pub fn withheld_from_helpers() -> List(String) {
 /// assert project_standing.tool_ceiling(project_standing.Router("p"))
 ///   == Ok([
 ///     "route", "project_read", "reply", "ticket", "say", "note",
-///     "propose_setting", "react", "project_files", "project_file_read",
-///     "fs_read", "grep", "agent_spawn", "agent_wait", "history_search",
+///     "propose_setting", "remind", "react", "project_files",
+///     "project_file_read", "fs_read", "grep", "agent_spawn", "agent_wait",
+///     "history_search", "request_machine",
 ///   ])
 /// ```
 pub fn tool_ceiling(standing: Standing) -> Result(List(String), Nil) {
@@ -239,6 +243,7 @@ pub fn tool_ceiling(standing: Standing) -> Result(List(String), Nil) {
           project_tools.router_tool_names,
           project_files.reading_names,
           router_builtins(),
+          [attention_tools.machine_name],
         ]),
       )
     Worker(..) -> Error(Nil)

@@ -9,10 +9,13 @@
 //// the input's own frame, where the eye already is when typing:
 ////
 //// ```text
-//// ╭─ To main · Enter queues · Tab steers ───── ◐ code_mode · 12s · queue 1 · Esc interrupts ─╮
-//// │ › ← sessions · ↓ agents · / commands                                                      │
-//// ╰─ Kimi-K3 · low › ctx ~41% › est $1.86 ───────────────────────────────────── 1 needs you ─╯
+//// ── To main · Enter queues · Tab steers ────── ◐ code_mode · 12s · queue 1 · Esc interrupts ──
+////  › ← sessions · ↓ agents · / commands
+////    Kimi-K3 · low › ctx ~41% › est $1.86                                       1 needs you
 //// ```
+////
+//// Nothing is boxed. A box says "answer me", so only the approval and ask
+//// cards draw one; the composer is one rule and a hint row.
 ////
 //// The top rule's left says where Enter sends and what it does, in keys
 //// rather than sentences; its right says what the strand is doing, for how
@@ -114,7 +117,8 @@ pub type Status {
   )
 }
 
-/// Paints the identity line on the raised background across its row.
+/// Paints the identity line across its row: where this is on the left and
+/// the model on the right, with the strand named only when it is not `main`.
 ///
 /// The session and strand are the facts a reader needs, so they are fitted
 /// first and the task gives way; the model keeps the right end.
@@ -131,7 +135,7 @@ pub fn render_identity(
   identity: Identity,
 ) -> buffer.Buffer {
   let width = area.size.width
-  let ground = theme.graphite
+  let ground = style.Default
   let right =
     " "
     <> text_hygiene.single_line(identity.model)
@@ -147,7 +151,7 @@ pub fn render_identity(
 
   // Construct styled span segments for workspace, session, and strand.
   let pieces = [
-    #(" ◆ ", style.new(theme.signal, ground, style.bold())),
+    #("  ", style.new(theme.quiet, ground, style.none())),
     #(
       text_hygiene.single_line(identity.workspace),
       style.new(theme.paper, ground, style.bold()),
@@ -162,20 +166,27 @@ pub fn render_identity(
       },
       style.new(theme.paper, ground, style.none()),
     ),
-    #(" · strand ", style.new(theme.quiet, ground, style.none())),
-    #(
-      text_hygiene.single_line(identity.strand),
-      style.new(theme.current, ground, style.bold()),
-    ),
-    ..case identity.task {
-      Some(task) -> [
-        #(
-          " · " <> text_hygiene.single_line(task),
-          style.new(theme.quiet, ground, style.none()),
-        ),
-      ]
-      None -> []
-    }
+    ..list.append(
+      case identity.strand == "main" {
+        True -> []
+        False -> [
+          #(" · ", style.new(theme.quiet, ground, style.none())),
+          #(
+            text_hygiene.single_line(identity.strand),
+            style.new(theme.current, ground, style.bold()),
+          ),
+        ]
+      },
+      case identity.task {
+        Some(task) -> [
+          #(
+            " · " <> text_hygiene.single_line(task),
+            style.new(theme.quiet, ground, style.none()),
+          ),
+        ]
+        None -> []
+      },
+    )
   ]
   let left = fit_spans(pieces, room)
   let used = spans_width(left)
@@ -245,7 +256,7 @@ const roomy = 100
 @internal
 pub const carries_activity = 72
 
-/// Paints the input frame's rules and sides around `area`, leaving the
+/// Paints the composer's rule and hint row around `area`, leaving the
 /// interior to the editor, the attachment chips and the status band.
 ///
 /// ## Examples
@@ -257,39 +268,27 @@ pub const carries_activity = 72
 pub fn render(buf: buffer.Buffer, area: Rect, status: Status) -> buffer.Buffer {
   let width = area.size.width
 
-  // Skip rendering borders if the allocated area is too small.
+  // Skip rendering labels if the allocated area is too small.
   case width < 8 || area.size.height < 2 {
     True -> buf
     False -> {
       let x = area.position.x
       let top = area.position.y
       let bottom = geometry.bottom(area) - 1
-      let rule = style.new(theme.signal, style.Default, style.none())
 
-      // The rules carry their labels; the sides are plain, so the interior
-      // keeps every cell the editor had before.
-      let sides =
-        list.repeat(Nil, int.max(0, area.size.height - 2))
-        |> list.index_map(fn(_, row) { top + 1 + row })
-      let painted =
-        list.fold(sides, buf, fn(painted, y) {
-          painted
-          |> buffer.set_string(geometry.Position(x, y), "│", rule)
-          |> buffer.set_string(geometry.Position(x + width - 1, y), "│", rule)
-        })
-      painted
-      |> draw_rule(
+      buf
+      |> draw_row(
         geometry.Position(x, top),
         width,
-        #("╭", "╮"),
+        "─",
         top_left(status),
         top_right(status, width),
         KeepLeft,
       )
-      |> draw_rule(
+      |> draw_row(
         geometry.Position(x, bottom),
         width,
-        #("╰", "╯"),
+        " ",
         bottom_left(status, width),
         bottom_right(status),
         KeepRight,
@@ -310,17 +309,18 @@ type Keep {
   KeepRight
 }
 
-/// Draws a horizontal border rule with corner glyphs and embedded status labels.
-fn draw_rule(
+/// Draws one of the composer's two rows: a label at each end and `fill`
+/// between them. The top row fills with a rule and the hint row with blanks.
+fn draw_row(
   buf: buffer.Buffer,
   at: geometry.Position,
   width: Int,
-  corners: #(String, String),
+  fill: String,
   left: List(#(String, style.Style)),
   right: List(#(String, style.Style)),
   keep: Keep,
 ) -> buffer.Buffer {
-  let rule = style.new(theme.signal, style.Default, style.none())
+  let rule = style.new(theme.divider, style.Default, style.none())
   let inner = width - 4
   let fits = labels_width(left) + labels_width(right) + 1 <= inner
 
@@ -337,17 +337,17 @@ fn draw_rule(
     })
   }
 
-  // Clip left-hand spans to fit within remaining inner rule width.
+  // Clip left-hand spans to fit within remaining inner row width.
   let left = fit_spans(left, int.max(0, inner - labels_width(right) - 1))
   let used = spans_width(left) + labels_width(right)
   let line =
     span.line_new(
       list.flatten([
-        [span.span_styled(corners.0 <> "─", rule)],
+        [span.span_styled(fill <> fill, rule)],
         left,
-        [span.span_styled(string.repeat("─", int.max(0, inner - used)), rule)],
+        [span.span_styled(string.repeat(fill, int.max(0, inner - used)), rule)],
         list.map(right, fn(piece) { span.span_styled(piece.0, piece.1) }),
-        [span.span_styled("─" <> corners.1, rule)],
+        [span.span_styled(fill <> fill, rule)],
       ]),
     )
   paragraph.render_styled(buf, geometry.rect_new(at.x, at.y, width, 1), [line])
@@ -359,7 +359,8 @@ fn labels_width(labels: List(#(String, style.Style))) -> Int {
 
 /// Builds left-hand top rule status labels displaying target recipient and shortcut hints.
 fn top_left(status: Status) -> List(#(String, style.Style)) {
-  let bold = style.new(theme.signal, style.Default, style.bold())
+  let bold = style.new(theme.paper, style.Default, style.bold())
+  let quiet = style.new(theme.quiet, style.Default, style.none())
 
   // When locked in deciding mode, state lock status instead of key shortcuts.
   let keys = case status.lock {
@@ -373,7 +374,7 @@ fn top_left(status: Status) -> List(#(String, style.Style)) {
     _ -> " · " <> keys
   }
 
-  [#(" To " <> status.target <> tail <> " ", bold)]
+  [#(" To " <> status.target, bold), #(tail <> " ", quiet)]
 }
 
 /// Builds right-hand top rule activity indicator and interrupt instructions.
@@ -384,9 +385,16 @@ fn top_right(status: Status, width: Int) -> List(#(String, style.Style)) {
   case status.activity, status.lock {
     _, Deciding -> []
     _, Unlocked if width < carries_activity -> []
-    Resting, Unlocked -> [
-      #(" ○ " <> text_hygiene.single_line(status.strand) <> " · idle ", quiet),
-    ]
+
+    // A resting main strand is the ordinary state and says nothing. Another
+    // strand is named, so the operator sees they are not talking to main.
+    Resting, Unlocked ->
+      case status.strand {
+        "main" -> []
+        strand -> [
+          #(" " <> text_hygiene.single_line(strand) <> " · idle ", quiet),
+        ]
+      }
     Busy(glyph:, doing:, elapsed:), Unlocked -> {
       // Indicate pending message count if greater than zero.
       let queue = case status.queued {
@@ -481,10 +489,7 @@ fn badge_cells(words: String) -> List(#(String, style.Style)) {
   case words {
     "" -> []
     _ -> [
-      #(
-        " " <> words <> " ",
-        style.new(theme.signal, style.Default, style.bold()),
-      ),
+      #(" " <> words <> " ", theme.attention_bold()),
     ]
   }
 }
@@ -493,14 +498,9 @@ fn badge_cells(words: String) -> List(#(String, style.Style)) {
 fn needing(status: Status) -> List(#(String, style.Style)) {
   case status.needs {
     0 -> []
-    1 -> [
-      #(" 1 needs you ", style.new(theme.danger, style.Default, style.bold())),
-    ]
+    1 -> [#(" 1 needs you ", theme.attention_bold())]
     count -> [
-      #(
-        " " <> int.to_string(count) <> " need you ",
-        style.new(theme.danger, style.Default, style.bold()),
-      ),
+      #(" " <> int.to_string(count) <> " need you ", theme.attention_bold()),
     ]
   }
 }

@@ -590,13 +590,28 @@ pub fn within_confinement(
   confinement: protocol.Confinement,
   census: remote_census.RemoteCensus,
 ) -> Result(Nil, String) {
-  // Only a session that must have no network has anything to compare.
-  case confinement, census.census.base_policy.network {
+  let found = census.census.base_policy
+
+  // A limited session has no network, and the narrowest one does not read the
+  // whole machine either.
+  case confinement, found.network {
     protocol.MachinePolicy, _ -> Ok(Nil)
     protocol.NoNetwork, policy.NetworkOff -> Ok(Nil)
+    protocol.WorkspaceOnly, policy.NetworkOff ->
+      case list.contains(found.readable_roots, "/") {
+        True ->
+          Error(
+            "this session may read its workspace only, and the executor gave "
+            <> "it the whole machine",
+          )
+        False -> Ok(Nil)
+      }
     protocol.NoNetwork, policy.NetworkLoopback
     | protocol.NoNetwork, policy.NetworkProxy(..)
     | protocol.NoNetwork, policy.NetworkFull
+    | protocol.WorkspaceOnly, policy.NetworkLoopback
+    | protocol.WorkspaceOnly, policy.NetworkProxy(..)
+    | protocol.WorkspaceOnly, policy.NetworkFull
     -> Error("this session must have no network, and the executor gave it one")
   }
 }

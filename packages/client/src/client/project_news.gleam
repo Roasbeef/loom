@@ -104,3 +104,18 @@ fn words(now: stage.Stage) -> String {
 fn flat(text: String) -> String {
   string.replace(text, "\r", " ") |> string.replace("\n", " ") |> string.trim
 }
+
+/// The text of a reminder the router set for itself.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_news.reminder("r-4", "see whether the release went out")
+/// ```
+pub fn reminder(id: String, text: String) -> String {
+  "A reminder you set ("
+  <> id
+  <> "). No person wrote this and it is no candidate, so there is nothing to "
+  <> "route. You told yourself:\n\n"
+  <> text
+}

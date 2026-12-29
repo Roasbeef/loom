@@ -39,6 +39,7 @@ pub fn ask_of(ask_id: String, questions: List(attention.Question)) -> Ask {
     why: None,
     questions:,
     state: AskOpen,
+    machine: None,
   )
 }
 

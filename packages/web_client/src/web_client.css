@@ -806,6 +806,7 @@
   .pchat-options{display:flex;flex-direction:column;gap:6px;margin-top:10px;}
   .pchat-option{min-height:36px;padding:7px 12px;border:1px solid var(--color-divider);border-radius:10px;background:var(--color-bg);color:var(--color-fg);font:13px/1.45 var(--font-sans);text-align:left;cursor:pointer;}
   .pchat-option:hover:not(:disabled){border-color:var(--color-current);}
+  .pchat-recommended{color:var(--color-current);font-size:11px;font-style:normal;}
   .pchat-turn-row{display:flex;gap:8px;align-items:center;width:100%;padding:6px 8px;border:0;border-radius:8px;background:transparent;color:var(--color-fg-quiet);font:13px/1.45 var(--font-sans);text-align:left;cursor:pointer;}
   .pchat-turn-row:hover{background:var(--color-bg-raised);}
   .pchat-turn-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg);font-weight:550;}

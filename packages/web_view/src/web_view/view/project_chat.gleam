@@ -250,13 +250,23 @@ fn entry(offer: Offer(message), each: talk.Entry) -> Element(message) {
       )
     talk.Answer(seq:, text:, extent:, at_ms:, marks:, ..) ->
       answer(offer, text, extent, at_ms, emoji(offer, seq, marks))
-    talk.Message(seq:, text:, extent:, want:, options:, about:, at_ms:, marks:) ->
+    talk.Message(
+      seq:,
+      text:,
+      extent:,
+      want:,
+      options:,
+      recommended:,
+      about:,
+      at_ms:,
+      marks:,
+    ) ->
       message_card(
         offer,
         text,
         extent,
         want,
-        options,
+        choices(options, recommended),
         about,
         at_ms,
         emoji(offer, seq, marks),
@@ -314,6 +324,34 @@ fn post(
   ])
 }
 
+/// Whether the router would pick an answer itself.
+type Standing {
+  Recommended
+  Offered
+}
+
+/// One answer a question suggests.
+type Choice {
+  Choice(words: String, standing: Standing)
+}
+
+/// The suggested answers, with the one the router would pick marked. The
+/// daemon names it by its place in the list, counted from zero.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // choices(["yes", "no"], Some(1))
+/// ```
+fn choices(options: List(String), recommended: Option(Int)) -> List(Choice) {
+  list.index_map(options, fn(words, at) {
+    Choice(words, case recommended == Some(at) {
+      True -> Recommended
+      False -> Offered
+    })
+  })
+}
+
 /// The router's reply, as prose.
 fn answer(
   offer: Offer(message),
@@ -335,7 +373,7 @@ fn message_card(
   text: String,
   extent: talk.Extent,
   want: talk.Want,
-  options: List(String),
+  options: List(Choice),
   about: Option(String),
   at_ms: Option(Int),
   reactions: Element(message),
@@ -351,9 +389,18 @@ fn message_card(
               attribute.type_("button"),
               attribute.class("pchat-option"),
               attribute.disabled(offer.sending == Out),
-              event.on_click(offer.request(each)),
+              event.on_click(offer.request(each.words)),
             ],
-            [html.text(each)],
+            [
+              html.text(each.words),
+              case each.standing {
+                Recommended ->
+                  html.em([attribute.class("pchat-recommended")], [
+                    html.text(" recommended"),
+                  ])
+                Offered -> element.none()
+              },
+            ],
           )
         }),
       )

@@ -52,7 +52,7 @@ Every reducer reads and writes one record, `State(view)`
 (`tui/model.gleam:433` (`Model`)), whose `view` field already holds the
 terminal's etui render caches (`tui/model.gleam:369` (`Caches`)). The lane's
 outputs join the step's one outbox through `hold_channel`
-(`tui/model.gleam:1071` (`hold_channel`)), and `runtime.take` returns
+(`tui/model.gleam:1078` (`hold_channel`)), and `runtime.take` returns
 them with the model (`tui/runtime.gleam:361` (`take`)).
 
 The web view held the lane, an inbox and what it derived from the last
@@ -184,7 +184,7 @@ terminal, 4 handles, 3 split.
 | `captured` | a | The last cut and its view. |
 | `last_capture`, `notices` | a | Live-delivery witnesses the fixtures read. |
 | `daemon_host` | b | The control connection's key and build. |
-| `control_request`, `activity_poll`, `reconnect`, `creation_key`, `configuring` | b | Daemon-control job slots; their replies are `weft.Pulled` values (`tui/job.gleam:616` (`ControlReply`)), which R6 keeps out of `session_view`. |
+| `control_request`, `activity_poll`, `reconnect`, `creation_key`, `configuring` | b | Daemon-control job slots; their replies are `weft.Pulled` values (`tui/job.gleam:623` (`ControlReply`)), which R6 keeps out of `session_view`. |
 | `approvals` | a | Pending and settled reviews; both hosts project them. |
 | `prompted_approvals`, `inspecting_approval` | b | Which questions the terminal's inspector has opened; the page draws every pending record as a card. |
 | `unconfirmed` | a | The last mutation with a lost reply. |
@@ -333,7 +333,7 @@ the shared step an `Acted`. The `JobReplied` arrival
 it is filed into does.
 
 `Stamp` loses `wall_ms`. The one reader is the session creation key
-(`tui/session_control.gleam:853` (`wall_ms`)), which stays in the
+(`tui/session_control.gleam:872` (`wall_ms`)), which stays in the
 terminal, and the terminal's stamp gains it back beside the shared one. The web shell sets `now_ms` and `transport_ms` to the same
 reading.
 
@@ -407,7 +407,7 @@ reducers decide. Every `Channel` effect comes through `hold_channel`
 reducer queues is the channelless arrival
 (`session_view/lane_fold.gleam:1191` (`receive_unlaned`), the arrival of a message with no lane). The input's own recording line is queued by `start_step` before
 the reducer runs
-(`tui/model.gleam:1233` (`start_step`)); the terminal's shell keeps
+(`tui/model.gleam:1239` (`start_step`)); the terminal's shell keeps
 queuing it, ahead of the shared call, so the recording's order holds. The
 terminal maps `Recorded(recorder, message)` to
 `recording.append(recorder, recording.Arrived(message))`, which writes the
@@ -524,7 +524,7 @@ they reach that it misses.
   `mutation_refusal`, less the `clear_composer` call and the queue
   editor's `request_id`.
 - The command arms: `interrupt_active` (`session_view/commands.gleam:102`),
-  `stop_strand`, `switch_active_strand` (`tui/submit.gleam:610`),
+  `stop_strand`, `switch_active_strand` (`tui/submit.gleam:628`),
   `select_model`, `decide` (`session_view/commands.gleam:191`), `send_prompt_to`,
   `cancel_pending` and `service_history`.
 - The auxiliary reads and their edges: every `service_*_read` from
@@ -630,7 +630,7 @@ The worst cases in the code, and the cut for each:
    the shell's edge on `after.shared.approvals`, run after every shared
    call that can change it, which is where `apply_cut` and the `LookedUp`
    arm call them today. `prompted_approvals` moves to the view with them.
-   `decide_captured_approval` (`tui/inbound.gleam:366`
+   `decide_captured_approval` (`tui/inbound.gleam:372`
    (`decide_captured_approval`)) becomes the inspector producing
    `Acted(Decide(id, seq, choice))`, with `AllowForSession` mapped through
    `operator.Choice`, which already has it. *As landed (S3d′):* the close
@@ -650,7 +650,7 @@ The worst cases in the code, and the cut for each:
    (`tui/inbound.gleam:1091` (`request_visible_worktree`) reads
    `layout.diff_shown`); `request_history_for_view`, which becomes
    `Acted(OlderHistory)` for the same reason
-   (`tui/interaction.gleam:2417` (`request_history_for_view`) reads the
+   (`tui/interaction.gleam:2436` (`request_history_for_view`) reads the
    viewport); `publish_herdr`; `refresh_render_cache`; the viewport snap;
    and `refresh_frame_cache`. The compile-time boundary the comment above
    `apply_input` describes keeps its shape: the shared `update` applies
@@ -676,7 +676,7 @@ The worst cases in the code, and the cut for each:
    terminal function over `TuiModel`, and the calls it makes into shared
    reducers become `Acted` commands or direct calls through `hold_shared`.
    `update_ready_key`'s order, Escape before the drain
-   (`tui/interaction.gleam:2051` (`update_ready_key`)), is kept because
+   (`tui/interaction.gleam:2070` (`update_ready_key`)), is kept because
    the shell decides when to call the shared drain, as it does today.
 
 ## 4. What the web view deletes

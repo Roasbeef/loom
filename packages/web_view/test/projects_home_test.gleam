@@ -3055,6 +3055,39 @@ pub fn a_reaction_is_sent_and_shown_once_the_daemon_takes_it_test() {
   assert !string.contains(drawn(back), "react-chip react-mine")
 }
 
+pub fn a_questions_recommended_answer_says_so_test() {
+  let #(start, _) = serving(mixed())
+  let assert Some(projects) = start.projects as "the fixture serves projects"
+  let asking =
+    json.Object([
+      #("kind", json.String("message")),
+      #("seq", json.Int(7)),
+      #("text", json.String("Which way?")),
+      #("asks", json.Bool(True)),
+      #("open", json.Bool(True)),
+      #("options", json.Array([json.String("Left"), json.String("Right")])),
+      #("recommended", json.Int(1)),
+    ])
+  let place =
+    home.Place(..place_fixture.silent(), conversation: fn(_, _, deliver) {
+      deliver(
+        feed.ConversationHeard(
+          json.Object([#("entries", json.Array([asking]))]),
+        ),
+      )
+    })
+  let start =
+    home.Start(..start, projects: Some(home.Projects(..projects, place: place)))
+  let html = drawn(run(opened(start), home.ProjectOpened("p1")))
+
+  // Only the second answer, which the daemon counts from zero, is marked.
+  assert string.contains(
+    html,
+    "Right<em class=\"pchat-recommended\"> recommended</em>",
+  )
+  assert !string.contains(html, "Left<em")
+}
+
 pub fn a_refused_reaction_is_said_under_its_message_test() {
   let #(model, _) =
     reacting(feed.NotWritten("that message holds too many reactions"))

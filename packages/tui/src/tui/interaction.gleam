@@ -93,7 +93,7 @@ import tui/model.{
   EvolutionReview, FrameCache, GoalInspector, MemoryOverview, Model,
   ModelSelector, Newer, NoClipboard, NoOverlay, Older, PeerLinkManager,
   ProjectScreen, ProposalReview, ReconnectAttempting, ReconnectIdle,
-  ReconnectSpent, TerminalClipboard, View,
+  ReconnectSpent, TerminalClipboard, View, Waiting,
 } as tui_model
 import tui/model_selector
 import tui/note_panel
@@ -114,6 +114,8 @@ import tui/side_surfaces
 import tui/submit
 import tui/summary_panel
 import tui/view_set
+import tui/waiting
+import tui/waiting_control
 
 /// The rename overlay owns pasted text just as it owns character keys. It
 /// must never leave a pasted title in the hidden conversation composer.
@@ -160,7 +162,8 @@ pub fn handle_paste(
     | ProposalReview(_)
     | EvolutionReview(_)
     | MemoryOverview(_)
-    | AccessManager(_) -> model
+    | AccessManager(_)
+    | Waiting(_) -> model
   }
 }
 
@@ -637,6 +640,13 @@ fn update_normal_key(key: keys.Key, model: Model) -> Model {
             session_control.open_chosen,
             session_control.create_member,
           )
+        Waiting(state) ->
+          waiting_control.act(
+            model,
+            waiting.update(key, state),
+            session_control.open_chosen,
+            project_control.open_at,
+          )
         ApprovalInspector(panel) ->
           case approval_panel.update(key, panel) {
             approval_panel.Close ->
@@ -841,6 +851,11 @@ fn update_daemon_selector(
       Model(
         shared: shared_set.notice(model.shared, "session selection cancelled"),
         view: view_set.overlay(model.view, NoOverlay),
+      )
+    session_selector.OpenProject(workspace) ->
+      project_control.open_at(
+        Model(..model, view: view_set.overlay(model.view, NoOverlay)),
+        workspace,
       )
     session_selector.Choose(row) ->
       session_control.open_chosen(model, row.session_id)
@@ -1656,6 +1671,13 @@ fn update_main_key_composing(key: keys.Key, model: Model) -> Model {
     // reaches; F2 stays for anyone who learned it. Ctrl+A was the other
     // candidate and is the composer's start-of-line.
     _, _, keys.F(2) | _, _, keys.Ctrl("o") -> submit.open_agents(model)
+
+    // Ctrl+K jumps anywhere: the session list, already taking a query.
+    _, _, keys.Ctrl("k") -> submit.find_session(model)
+
+    // Ctrl+N lists everything that is waiting on the owner, and pressed again
+    // walks the list.
+    _, _, keys.Ctrl("n") -> waiting_control.open(model)
     True, _, keys.Ctrl("d") ->
       Model(
         ..model,

@@ -447,12 +447,11 @@ fn transcript_rows(pane: Pane) -> List(String) {
   |> list.reverse
 }
 
-// Every row of a message's body: what is left once the row carrying the
-// speaker mark, and the blank rows around the block, are gone.
+// Every row of a message's body: main's answer carries no heading, so this
+// is every row that is not blank.
 fn body_rows(rows: List(String)) -> List(String) {
   rows
-  |> list.drop_while(fn(row) { !string.contains(row, "◆") })
-  |> list.drop(1)
+  |> list.drop_while(fn(row) { row == "" })
   |> list.filter(fn(row) { row != "" })
 }
 

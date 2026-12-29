@@ -1,4 +1,4 @@
- ◆ demo · strand main                                       baseten-kimi-k3
+  demo                                                      baseten-kimi-k3
 
 
 
@@ -12,7 +12,7 @@
   │▸ /details  toggle reasoning and tool detail                          │
   │  /deny  reject an exact displayed request                            │
   ╰──────────────────────────────────────────────────────────────────────╯
-╭─ To main · Enter sends ────────────────────────────────── ○ main · idle ─╮
-│ ready                                                                    │
-│ › /de                                                                    │
-╰─ baseten-kimi-k3 › ctx — › $0.00 ────────────────────────────────────────╯
+── To main · Enter sends ───────────────────────────────────────────────────
+  ready
+  › /de
+   baseten-kimi-k3 › ctx — › $0.00

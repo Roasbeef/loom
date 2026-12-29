@@ -6,6 +6,7 @@
 //// The model-facing half (every bound the arguments decide) is pinned by
 //// `tools/attention_test`; the codec by `core/attention_test`.
 
+import client/also_cell
 import client/attention
 import client/internal/ffi_os
 import core/attention as records
@@ -173,6 +174,7 @@ fn settled_ask(id: String, at: Int) -> records.Ask {
       at:,
       answer: records.Answer(values: [#("q1", records.Yes)], by: "owner"),
     ),
+    machine: None,
   )
 }
 
@@ -503,6 +505,60 @@ fn numbers(count: Int) -> List(Int) {
 }
 
 // --- restart ---------------------------------------------------------------
+
+pub fn a_yes_to_a_machine_request_attaches_it_and_a_no_does_not_test() {
+  let runtime = open(path())
+  let wiring = wiring(runtime)
+  let request =
+    tool_attention.MachineAsk(
+      wanted: records.MachineRequest("mac", "project"),
+      why: "the fixtures are only there",
+    )
+  let attached = fn() {
+    let assert Ok(cell) = api.fact_cell(runtime, also_cell.key)
+      as "the attachment cell reads"
+    cell
+  }
+
+  // Asking attaches nothing.
+  let assert Ok(refused) =
+    attention.request_machine(
+      wiring,
+      caller("main"),
+      request,
+      asking: attention.AnySession,
+    )
+    as "the request records"
+  assert attached() == None
+
+  let assert Ok(_) = answer(runtime, refused, records.No) as "the no settles"
+  assert attached() == None
+
+  let assert Ok(allowed) =
+    attention.request_machine(
+      wiring,
+      caller("main"),
+      request,
+      asking: attention.AnySession,
+    )
+    as "the second request records"
+  let assert Ok(_) = answer(runtime, allowed, records.Yes) as "the yes settles"
+  let assert Some(cell) = attached() as "the machine is attached"
+  assert cell.value == also_cell.value("mac", "project")
+}
+
+/// Answers an open ask's one question.
+fn answer(runtime: api.Runtime, id: String, value: records.Value) {
+  let assert Ok(stored) = attention.read(runtime, id) as "the ask reads"
+
+  attention.settle(
+    runtime,
+    clock.fixed(at: now),
+    id,
+    attention.revision_of(stored),
+    attention.Answering(records.Answer(values: [#("q1", value)], by: "owner")),
+  )
+}
 
 pub fn a_record_survives_a_session_restart_test() {
   let scratch = path()

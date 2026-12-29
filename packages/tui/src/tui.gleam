@@ -168,6 +168,7 @@ import tui/render
 import tui/run
 import tui/runtime
 import tui/session_control
+import tui/session_selector
 import tui/session_table
 import tui/submit
 import tui/summary_panel
@@ -1066,6 +1067,7 @@ pub fn new_model_with_clock(
       client_build: build_identity.current(),
       control_request: None,
       activity_poll: tui_model.ActivityDue,
+      picker_entry: session_selector.Listing,
       asks: ask_board.empty(),
       reconnect: ReconnectIdle,
       creation_key: None,

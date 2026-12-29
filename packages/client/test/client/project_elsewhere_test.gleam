@@ -247,3 +247,35 @@ fn says(handle: project_host.Handle, words: String) -> Nil {
     as words
   Nil
 }
+
+// A ticket opened to run here asks for its worker on this machine, though the
+// project's workers run on another.
+pub fn a_ticket_kept_here_starts_on_this_machine_test() {
+  let asked = process.new_subject()
+  let config =
+    config("kept", fn(ports) {
+      project_host.Ports(
+        ..ports,
+        start_session: fn(request: project_host.StartRequest) {
+          process.send(asked, request.place)
+          Ok("session-" <> request.key)
+        },
+      )
+    })
+  let assert Ok(handle) = project_host.start(config) as "the actor starts"
+  let assert Ok(_) = project_host.post(handle, "a", "do a")
+    as "the post is taken"
+  let assert Ok(_) =
+    project_host.act_on_ticket(
+      handle,
+      tools.OpenTicket(
+        model.TriggerId("a"),
+        model.title("work on a"),
+        "All of it.",
+        None,
+        tools.OnThisMachine,
+      ),
+    )
+    as "the ticket opens"
+  assert process.receive(asked, 5000) == Ok(project_place.Here)
+}

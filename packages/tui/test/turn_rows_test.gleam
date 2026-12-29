@@ -3,10 +3,11 @@
 //// An operator's turn is one shaded band opened by the prompt's mark, with
 //// no title row: the band says who wrote it. A long line wraps under its own
 //// first word rather than under the mark, and indentation the operator
-//// typed stays where it was typed. An answer is the other way about: a
-//// heading row naming the strand, `◆ main`, and the body under it with no
-//// band at all. These tests paint whole frames at 120
-//// and 80 columns, since the wrap is what changes between the two.
+//// typed stays where it was typed. An answer is the other way about: plain
+//// rows with no band at all. Main's answer carries no heading, and another
+//// strand's is opened by its name, `◆ sub:docs`. These tests paint whole
+//// frames at 120 and 80 columns, since the wrap is what changes between the
+//// two.
 
 import etui/buffer
 import etui/geometry.{Position}
@@ -80,7 +81,7 @@ pub fn an_operator_turn_keeps_its_line_breaks_and_indentation_test() {
 
 // An answer opens with a heading naming the strand that gave it, and its
 // body sits under the heading at the gutter, with no band behind it.
-pub fn an_answer_opens_under_its_strands_name_test() {
+pub fn an_answer_is_unshaded_and_mains_has_no_heading_test() {
   [#(120, 40), #(80, 24)]
   |> list.each(fn(size) {
     let #(shown, lines) =
@@ -92,28 +93,29 @@ pub fn an_answer_opens_under_its_strands_name_test() {
         size.0,
         size.1,
       )
-    let assert Ok(y) = row_of(lines, "◆ main") as "the answer's heading"
-    let assert Ok(body) = list.drop(lines, y + 1) |> list.first
-      as "the body follows"
+    let assert Ok(y) = row_of(lines, "I will check it with a small program.")
+      as "the answer's first row"
+    let assert Ok(body) = list.drop(lines, y) |> list.first as "the body row"
     assert string.starts_with(body, "   I will check it with a small program.")
-    assert buffer.get_cell(shown, Position(size.0 - 2, y + 1)).style.bg
+    assert !list.any(lines, string.contains(_, "◆ main"))
+    assert buffer.get_cell(shown, Position(size.0 - 2, y)).style.bg
       != theme.user_background
   })
 }
 
-// The heading is the answer's only mark, so the answer still streaming has
-// it as well as the settled one: the live tail opens its first run with the
+// Another strand's heading is its answer's only mark, so the answer still
+// streaming has it as well as the settled one: the live tail opens its first run with the
 // same row `render_line` draws, on its first frame and on every later one.
 pub fn the_live_and_settled_answer_both_carry_the_heading_test() {
   let text = "I will check it.\n\nThen I will run the tests."
-  let settled = render.render_line(Line(Assistant, text), 80, "main")
+  let settled = render.render_line(Line(Assistant, text), 80, "sub:docs")
   let assert [heading, ..] = settled as "a settled answer draws rows"
-  assert row_text(heading) == "◆ main"
+  assert row_text(heading) == "◆ sub:docs"
   let layout =
     live_tail.Layout(
       room: render.markdown_room(Assistant, 80),
       finish: fn(rows, run) {
-        render.finish_markdown_rows(Assistant, rows, run, "main")
+        render.finish_markdown_rows(Assistant, rows, run, "sub:docs")
       },
     )
   let first = string.slice(text, 0, 8)
@@ -126,7 +128,7 @@ pub fn the_live_and_settled_answer_both_carry_the_heading_test() {
       layout,
     )
   let assert [live_heading, ..] = opening as "a live answer draws rows"
-  assert row_text(live_heading) == "◆ main"
+  assert row_text(live_heading) == "◆ sub:docs"
   let #(whole, _) =
     live_tail.rows(
       live_tail.begin(live_tail.finish(pass)),
@@ -144,12 +146,13 @@ fn row_text(row: span.Line) -> String {
 
 // The transcript's own lines, which no fold over entries sees, are
 // separated as entries are: a result row that closes bare has one blank
-// row between it and the answer heading under it.
+// row between it and the answer under it.
 pub fn a_result_row_and_the_answer_under_it_are_a_row_apart_test() {
   let lines =
     frame_scene.screen(frame_scene.model(), 120, 40) |> frame.buffer_to_lines
   let assert Ok(result) = row_of(lines, "└ read · packages/client/CLAUDE.md")
     as "the demo's result row"
-  let assert Ok(heading) = row_of(lines, "◆ main") as "the answer under it"
-  assert heading == result + 2
+  let assert Ok(answer) = row_of(lines, "Native client")
+    as "the answer under it"
+  assert answer == result + 2
 }

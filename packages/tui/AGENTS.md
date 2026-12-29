@@ -140,6 +140,43 @@ refusal reason and existing remove-then-install guidance. The shared decoder
 owns the list and byte bounds; the terminal adds no diagnostic authority.
 
 
+## Marks and colour
+
+Each mark and colour has one meaning, and shape carries the state without
+colour: `◆` needs a person, `◐` working, `■` failed, `✓` finished, `·` idle or
+saved. Amber (`theme.attention`) is only what waits on a person, red
+(`theme.danger`) only failure, and `theme.signal` is the focus blue for
+operator controls. The advisor's `◇` keeps its own purple. Nothing is boxed
+around the composer: it is one rule that names the recipient and the activity,
+and one hint row. The identity line names a strand only when it is not `main`.
+
+## Finding a session
+
+`Ctrl+K` opens the session picker already taking a query, and `/` starts one
+inside it. In `session_selector.Searching` the letters that rename or archive a
+row while browsing are the query, so the two never share a key. The request is
+held in `View.picker_entry` until the catalogue page arrives, because the
+picker does not exist until then.
+
+## Waiting
+
+`Ctrl+N` opens `tui/waiting`, one list of everything that is stopped until the
+owner acts: approvals and failed runs from `sessions.activity`, open asks from
+`sessions.attention`, and project tickets that need a person. `waiting_jobs`
+reads them in one control job, bounded to the newest 48 sessions and eight
+projects, and whatever a bound or a failure left out is named in the report's
+`gaps`. A row never decides anything: Enter opens the session or the board
+where the whole of the thing is on screen. The screen does not poll; `r` reads
+again.
+
+## Projects in the session picker
+
+A page load also reads `projects.list` (`project_jobs.read_rows`), and the
+picker draws a project's sessions under its name, projects with tickets
+waiting first and every other session grouped by workspace below them. `p`
+opens the highlighted row's project. A daemon with no project table, or a list
+that does not answer, leaves the picker grouped by workspace.
+
 ## Agent workspace
 
 `Ctrl+O`, `F2` and `/agents` open `agents.Inspector`, whose selection is a strand ID.
@@ -3599,10 +3636,10 @@ cannot find a placeholder in a row, because it matches whole graphemes and a
 placeholder is the base of one; the tests count codepoints.
 
 An operator's turn is one band, `› text`, wrapped under its own first word,
-with no title row. An answer opens with a heading naming the strand,
-`◆ main`, and its body sits under it at the gutter with no band; the
-heading is why `render.render_line` and `render.finish_markdown_rows` take
-the strand.
+with no title row. An answer sits at the gutter with no band. Main's answer
+carries no heading; another strand's opens with its name, `◆ sub:docs`, which
+is why `render.render_line`, `render.finish_markdown_rows` and
+`projection.copy_gutter` take the strand.
 
 The Collaboration tab projects a selected strand's background executions,
 readiness, outgoing peer links, named workflow intents, and peer-authored

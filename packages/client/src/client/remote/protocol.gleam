@@ -191,7 +191,7 @@ import tools/tool
 /// travels in a message sent after the version check has passed, as the MCP
 /// plan does. Every other message may change shape, because a peer of another
 /// version never gets past the attach to send it.
-pub const version = 8
+pub const version = 9
 
 /// The name an execution's ledger row is admitted under, in the column a tool
 /// call's row holds its tool name in. No tool is named this, so a row is known
@@ -477,6 +477,11 @@ pub type Confinement {
   /// The session's tools reach no network, whatever the executor's
   /// configuration allows its other sessions.
   NoNetwork
+
+  /// No network, and reads limited to the workspace, whatever the executor's
+  /// owner lets their own sessions read. A project's router reads strangers'
+  /// messages, so this is all it gets of another machine (protocol-change/155).
+  WorkspaceOnly
 }
 
 /// The most bytes of an author's name or email a `GitIdentity` carries.

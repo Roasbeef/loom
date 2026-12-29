@@ -1,15 +1,14 @@
- ◆ replay · demo · strand main                                      baseten-kimi-k3
+  replay · demo                                                     baseten-kimi-k3
  ◇ attached to session demo
 
  › run the tests
 
  ▸ tools · 1 call · 1 failed · Ctrl+g expands details
 
- × Bash(make check-tui)
+ ■ Bash(make check-tui)
    └ error: compilation failed
      test/tui_test.gleam:12
 
- ◆ main
    Looking at the failure now.
 
 
@@ -18,7 +17,8 @@
 
 
 
-╭─ To main · Enter sends ────────────────────────────────────────── ○ main · idle ─╮
-│ streaming text                                                                   │
-│ ›  / commands                                                                    │
-╰─ baseten-kimi-k3 › ctx — › $0.00 ────────────────────────────────────────────────╯
+
+── To main · Enter sends ───────────────────────────────────────────────────────────
+  streaming text
+  ›  / commands
+   baseten-kimi-k3 › ctx — › $0.00
