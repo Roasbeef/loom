@@ -24,6 +24,12 @@ or a question. Step six is protocol-change/147: `note` keeps what the owner said
 a check, a setup or a worker count in front of the owner to approve.
 None of the router's tools may name GitHub, so that another source can be added.
 
+Step seven is protocol-change/154: `remind` lets the router follow up on a
+schedule, a question can carry a recommended answer, `ticket` can keep one worker
+here, and `propose_setting` can offer new instructions. The web view and the
+desktop do not draw the recommended mark yet, and `loom-router-31` has not been
+measured.
+
 The owner has also asked for workers on other machines, in two kinds. The first is
 built: `workers_on` puts a project's workers on an executor or a pool, with the model
 loop here (protocol-change/148 and 149). Not yet done for it: the router choosing a

@@ -207,6 +207,7 @@ fn silent() -> tools.Projects {
     setting: fn(_, _) { Error(unused) },
     report: fn(_, _) { Error(unused) },
     handback: fn(_, _) { Error(unused) },
+    remind: fn(_, _) { Error(unused) },
   )
 }
 
@@ -541,7 +542,8 @@ fn ports(note: String) -> project_host.Ports {
     remote_url: fn() { None },
     jev: transport.client_with(None, 3000, fn(_, _, _) { Error(absent) }),
     router_pin: fn() { None },
-    about: fn() { Ok(project_host.About("project", "", note)) },
+    about: fn() { Ok(project_host.About("project", "", note, "")) },
+    set_instructions: fn(_) { Ok(Nil) },
     place_of: fn(_) { project_place.Here },
     logger: log.discard(),
   )

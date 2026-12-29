@@ -373,10 +373,11 @@ fn ports(
     router_pin: fn() { Some(router_pin) },
     about: fn() {
       case process.call(world, answer_ms, ReadNote) {
-        Ok(note) -> Ok(project_host.About("repo", "", note))
+        Ok(note) -> Ok(project_host.About("repo", "", note, ""))
         Error(reason) -> Error(reason)
       }
     },
+    set_instructions: fn(_) { Ok(Nil) },
     place_of: fn(_) { project_place.Here },
     logger: log.discard(),
   )
