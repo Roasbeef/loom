@@ -12144,6 +12144,18 @@ ordinary top-level worker session per ticket assignment
   Tests: `project_settings_host_test` (real actor and ledger, fake build), `project_overrides_test`,
   `project_proposal_test` (fixtures, a symlinked and a huge `Makefile`), `project_template_test`
   (the refused template) and `daemon_server_test` (a member is `forbidden`).
+- A relay (protocol-change/156) brings in messages that other people wrote, each under its
+  writer's name. `client/project_sources.Relay` is its table, bound to one workspace:
+  `project_host.rebuilt` cuts the configuration down with `for_workspace`, so another project's
+  relay and rules are never in `config.policy.sources`. `client/project_relay` is pure:
+  `authorized` (the owner, or the one member the table names), then `arrival`, which checks the
+  names, takes the class from `allow` and `bots` and never makes `Owner`. Ids and threads are
+  `r~<source>~<id>`; `is_relayed` is how `delivered_text` knows a body to cut. `relay_now`
+  answers a held or retired id as `Repeated` and writes through `take_arrival`.
+  `server.project_relayed` serves `projects.relay` without the owner gate, the only project
+  command that does, and answers a member `forbidden` for whatever does not exist.
+  Tests: `project_relay_test` (properties), `project_source_test` (real actor and ledger),
+  `project_daemon_test` (a member's credential over the socket) and the project simulation.
 - The GitHub source is four modules and a section of `project_host`.
   `client/project_github` decodes REST answers totally and translates each item
   into the gate's inputs (sender class from the owner's literal lists, an exact

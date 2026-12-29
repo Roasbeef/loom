@@ -100,6 +100,7 @@ import client/pools
 import client/project_overrides
 import client/project_proposal
 import client/project_records
+import client/project_relay
 import client/project_standing
 import client/remote/orchestrator_port
 import client/roster.{type Roster}
@@ -3595,6 +3596,7 @@ fn control(
             | protocol.ProjectBoard(..)
             | protocol.ProjectConversation(..)
             | protocol.PostToProject(..)
+            | protocol.RelayToProject(..)
             | protocol.StopTicket(..)
             | protocol.ProjectTicket(..)
             | protocol.AnswerQuestion(..)
@@ -4152,6 +4154,7 @@ fn control_use(command: protocol.Command) {
     | protocol.AddProjectSession(..)
     | protocol.RemoveProjectSession(..)
     | protocol.PostToProject(..)
+    | protocol.RelayToProject(..)
     | protocol.StopTicket(..)
     | protocol.AnswerQuestion(..)
     | protocol.CloseTicket(..)
@@ -4583,6 +4586,8 @@ fn dispatch(
       project_command(config, principal, fn(control) {
         project_post(control, project, request, text)
       })
+    protocol.RelayToProject(project, delivery) ->
+      project_relayed(config, principal, project, delivery)
     protocol.StopTicket(project, ticket) ->
       project_command_in_words(config, principal, fn(control) {
         project_stop(control, project, ticket)
@@ -4880,20 +4885,59 @@ fn project_post(
     project_host.post(handle, request, text)
     |> result.replace_error("bad_request"),
   )
+  #("projects.post", posted_json(posted))
+}
 
-  // Both answers name the trigger, so a client can follow it on the board.
+/// `projects.relay`: a message from outside under the name of whoever wrote it.
+///
+/// It is the one project command a member may be allowed, so it does not pass
+/// `project_command`'s owner gate. The project's actor holds the relays and
+/// decides. A member is answered `forbidden` for a project that does not exist
+/// too, so what it may not use it can't find out about either.
+fn project_relayed(
+  config: Config(instance),
+  principal: access.Principal,
+  project: String,
+  delivery: project_relay.Delivery,
+) -> Result(#(String, JsonValue), Refused) {
+  // Only the owner may learn that a project does not exist.
+  let #(caller, missing) = case principal.kind {
+    access.OwnerPrincipal -> #(project_relay.AsOwner, "not_found")
+    access.MemberPrincipal -> #(
+      project_relay.AsMember(principal.id),
+      "forbidden",
+    )
+  }
+
+  use handle <- result.try(
+    option.to_result(config.projects, Nil)
+    |> result.try(fn(control) { project_book.get(control.book, project) })
+    |> result.map_error(fn(_) { control_refusal(missing) }),
+  )
+  project_host.relay(handle, caller, delivery)
+  |> result.map(fn(posted) { #("projects.relay", posted_json(posted)) })
+  |> result.map_error(fn(refusal) {
+    case refusal {
+      project_relay.NotAllowed -> control_refusal("forbidden")
+      project_relay.Refused(words) -> Refused("bad_request", words, [])
+      project_relay.Unavailable -> control_refusal("unavailable")
+    }
+  })
+}
+
+/// The trigger a post or a delivery made, and whether an earlier copy made it.
+/// Both answers name the trigger, so a client can follow it on the board.
+fn posted_json(posted: project_host.Posted) -> JsonValue {
+  // The two differ only in whether this copy was the one that was written.
   let #(trigger, repeated) = case posted {
     project_host.Posted(trigger) -> #(trigger, False)
     project_host.Repeated(trigger) -> #(trigger, True)
   }
 
-  #(
-    "projects.post",
-    json.Object([
-      #("trigger", json.String(trigger)),
-      #("repeated", json.Bool(repeated)),
-    ]),
-  )
+  json.Object([
+    #("trigger", json.String(trigger)),
+    #("repeated", json.Bool(repeated)),
+  ])
 }
 
 /// `projects.stop`: a person's stop of one ticket, attributed to the owner.
@@ -6557,6 +6601,7 @@ fn dispatch_class(
     | protocol.ProjectBoard(..)
     | protocol.ProjectConversation(..)
     | protocol.PostToProject(..)
+    | protocol.RelayToProject(..)
     | protocol.StopTicket(..)
     | protocol.ProjectTicket(..)
     | protocol.AnswerQuestion(..)

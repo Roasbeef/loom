@@ -572,7 +572,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6309`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6353`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1265,7 +1265,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2241`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2268`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1851,7 +1851,7 @@ prints it, as text or, with `--json`, as the daemon sent it.
 
 Project mode's control commands (protocol-change/106, design note
 `docs/design-notes/project-mode.md`) and what makes a project a place to work
-(protocol-change/138). All are owner-only, and a daemon that
+(protocol-change/138). All but `projects.relay` are owner-only, and a daemon that
 started no project table answers every one `not_found`. A reply carries the
 engine's own spelling of a stage, and a client displays it and never derives it.
 
@@ -1874,6 +1874,7 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.board` | yes | `project` (string, required), `page` (integer, optional, zero-based) | `projects.board` |
 | `projects.conversation` | yes | `project` (string, required), `before` (positive integer or `null`, optional) | `projects.conversation` |
 | `projects.post` | no | `project`, `request_id` (at most 64 of letters, digits, `_`, `-`, `.`), `text` (string, required) | `projects.post` |
+| `projects.relay` | no | `project`, `source`, `request_id`, `thread`, `sender`, `text` (strings), `addressed` (boolean), all required | `projects.relay` |
 | `projects.stop` | no | `project`, `ticket` (strings, required) | `projects.stop` |
 | `projects.close` | no | `project`, `ticket` (strings, required) | `projects.close` |
 | `projects.ticket` | yes | `project`, `ticket` (strings, required) | `projects.ticket` |
@@ -1947,6 +1948,28 @@ this record. `projects.post` replies
 `{"trigger","repeated"}`; posting a `request_id` again changes nothing and answers
 `repeated: true`. Errors: `not_found` (no such project), `bad_request` (a refused
 post or stop), `forbidden` (a member principal), `unavailable`.
+
+`projects.relay` (protocol-change/156) brings in a message that somebody else wrote. A post is the
+owner speaking, and this is a program saying who spoke:
+
+```json
+{"v":2,"id":10,"cmd":"projects.relay","body":{"project":"p-0123456789ab","source":"room",
+ "request_id":"8841","thread":"general","sender":"ada","addressed":true,"text":"fix the parser"}}
+```
+
+`source` is the `name` of a `[[project.source]]` of the kind `relay` that is bound to this project's
+workspace. `request_id` is the relay's id for the message and `thread` its id for the conversation,
+each 1 to 64 letters, digits and hyphens. `sender` is at most 64 letters, digits and `-_.[]`, and not
+`owner`. The table's lists give it its class, which is never the owner's, whoever delivers.
+`addressed` says whether the message was said to the agent. `text` is at most 32768 bytes. The reply
+is `{"trigger","repeated"}`. A relay sends the same `request_id` again until it is answered: a
+message the project has is `repeated: true`, and the text sent with it is dropped.
+
+The owner may deliver, and so may the one member that the table's `principal` names. Any other
+member is answered `forbidden`, also for a project or a relay that does not exist. The owner is
+answered `not_found` for a project and `bad_request` in words for a relay. `bad_request` also names a
+field that is not well formed, and sending it again changes nothing. `unavailable` means to send it
+again.
 
 `projects.get`, `projects.update`, `projects.archive` and `projects.restore` reply the
 project's record: the members of a list row but `needs_person` and `counts`, and
@@ -5348,7 +5371,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:879`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:886`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one

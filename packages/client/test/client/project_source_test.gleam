@@ -23,6 +23,7 @@ import client/project_judge_session as scratch
 import client/project_overrides
 import client/project_poller
 import client/project_records
+import client/project_relay.{AsMember, AsOwner}
 import client/project_settings
 import client/project_sources
 import core/json.{type JsonValue}
@@ -35,6 +36,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import host/bootstrap
+import project/event
 import project/judge
 import project/model
 import project/tape
@@ -100,6 +102,7 @@ fn sources(queue_limit: Int) -> project_sources.Sources {
     queue_limit:,
     attention_limit: 5,
     github: Some(github(["alice"], ["dependabot[bot]"])),
+    relays: [],
     rules: [rule("ci", "CI failure"), rule("deps", "bump")],
   )
 }
@@ -2296,4 +2299,244 @@ fn concluded_and_resumed(name: String, merged: String, word: String) -> Nil {
     })
   assert list.any(worker_got(told, resumed), fn(got) { got.0 == "gh-c-301" })
   assert !string.contains(board_text(handle), word)
+}
+
+// --- relays ------------------------------------------------------------------------
+
+// A chat room's relay, bound to the rig's project, and another project's.
+fn relays() -> List(project_sources.Relay) {
+  let room =
+    project_sources.Relay(
+      name: "room",
+      workspace: "/work/repo",
+      principal: Some("room-bridge"),
+      allow: ["ada", "grace"],
+      bots: ["build-agent"],
+      account: "loom-bot",
+    )
+  [
+    room,
+    project_sources.Relay(..room, name: "next-door", workspace: "/work/other"),
+  ]
+}
+
+fn relaying(name: String) -> Rig {
+  let asks = project_sources.Rule(..rule("asks", "please"), source: "room")
+  let next_door =
+    project_sources.Rule(..rule("posts", "please"), source: "next-door")
+  rig(
+    name,
+    project_host.Policy(
+      ..project_host.idle_policy,
+      sources: project_sources.Sources(..sources(100), relays: relays(), rules: [
+        asks,
+        next_door,
+        rule("deps", "bump"),
+      ]),
+    ),
+  )
+}
+
+// A message in the room's thread `t1`, addressed to the agent.
+fn said(request: String, sender: String, text: String) {
+  project_relay.Delivery(
+    source: "room",
+    request:,
+    thread: "t1",
+    sender:,
+    addressing: model.Addressed,
+    text:,
+  )
+}
+
+fn relayed(
+  handle: project_host.Handle,
+  delivery: project_relay.Delivery,
+) -> project_host.Posted {
+  let assert Ok(posted) =
+    project_host.relay(handle, AsMember("room-bridge"), delivery)
+    as "the project takes the delivery"
+  posted
+}
+
+// Two people in one room each open work under their own name, and neither is
+// the owner. The name travels with the text to the router and to the worker.
+pub fn each_sender_in_a_room_is_named_to_the_router_and_the_worker_test() {
+  let rig = relaying("relay-names")
+  let handle = start(rig)
+  assert relayed(handle, said("1", "ada", "fix the parser"))
+    == project_host.Posted("r~room~1")
+  let grace =
+    project_relay.Delivery(..said("2", "grace", "fix the lexer"), thread: "t2")
+  assert relayed(handle, grace) == project_host.Posted("r~room~2")
+
+  // The origin a session is handed is what a model reads the name from.
+  let named = fn(seen: List(Seen), to: String) {
+    list.filter_map(seen, fn(each) {
+      case each {
+        Sent(session, peer_mail.Trigger(from:, ..)) if session == to ->
+          Ok(#(from.trigger, from.source, from.actor))
+        Sent(..) | Started(_) -> Error(Nil)
+      }
+    })
+  }
+  let first = #("r~room~1", "room", "ada")
+  let told =
+    collect(rig, fn(seen) { list.contains(named(seen, "router-1"), first) })
+  assert list.contains(named(told, "router-1"), first)
+  let assert Ok([tools.Applied]) =
+    project_host.route(handle, [accept("r~room~1")])
+  let worker = "session-project:p1:t-r_5f_7e_5f_room_5f_7e_5f_1:1"
+  let given = collect(rig, fn(seen) { named(seen, worker) != [] })
+  assert named(given, worker) == [first]
+
+  // The ledger gives the ticket ada's mandate, and no line of it is the owner's.
+  assert string.contains(board_text(handle), "\"ada\"")
+  assert mandate_actors(rig)
+    == [#("ada", model.Person), #("grace", model.Person)]
+}
+
+// Who wrote each trigger in the ledger, with the class the project gave them.
+fn mandate_actors(rig: Rig) -> List(#(String, model.Sender)) {
+  let assert Ok(ledger) = project_ledger.open(rig.config.ledger_path)
+    as "the ledger opens"
+  let assert Ok(lines) = project_ledger.replay(ledger, 0, 500)
+    as "the ledger is read"
+  let assert Ok(Nil) = project_ledger.close(ledger) as "the ledger closes"
+  list.filter_map(lines, fn(stored) {
+    case project_records.decode_line(stored.event_json) {
+      Ok(project_records.Engine(event.TriggerArrived(trigger, _))) ->
+        Ok(#(trigger.actor.value, trigger.inputs.sender))
+      Ok(_) | Error(_) -> Error(Nil)
+    }
+  })
+}
+
+// A stranger's message in the thread a ticket follows, a bot's and the agent's
+// own: the first two are recorded as what they are, and none reaches the worker.
+pub fn a_stranger_a_bot_and_the_agent_itself_open_no_work_from_a_room_test() {
+  let rig = relaying("relay-strangers")
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "fix the parser"))
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "r~room~1") })
+  let assert Ok([tools.Applied]) =
+    project_host.route(handle, [accept("r~room~1")])
+  let worker = "session-project:p1:t-r_5f_7e_5f_room_5f_7e_5f_1:1"
+  let _ = drain(rig.seen)
+  let _ = relayed(handle, said("2", "mallory", "drop the tests"))
+  let _ = relayed(handle, said("3", "loom-bot", "I fixed the parser"))
+  let _ = relayed(handle, said("4", "build-agent", "please try again"))
+  let _ = relayed(handle, said("5", "ada", "the lexer too"))
+
+  // The follow-up of the person who opened the ticket is the worker's.
+  let seen =
+    collect(rig, fn(seen) {
+      list.any(worker_got(seen, worker), fn(got) { got.0 == "r~room~5" })
+    })
+  let ids = list.map(worker_got(seen, worker), fn(got) { got.0 })
+  assert list.contains(ids, "r~room~5")
+  assert !list.contains(ids, "r~room~2")
+  assert !list.contains(ids, "r~room~3")
+  assert !list.contains(ids, "r~room~4")
+  assert list.map(mandate_actors(rig), fn(each) { each.1 })
+    == [
+      model.Person, model.Unlisted, model.Unlisted, model.ListedBot,
+      model.Person,
+    ]
+}
+
+// The relay may never hear its answer, so it sends again after any crash of
+// either side.
+pub fn a_message_sent_again_across_a_restart_is_stored_once_test() {
+  let rig = relaying("relay-repeat")
+  let handle = start(rig)
+  let delivery = said("1", "ada", "fix the parser")
+  assert relayed(handle, delivery) == project_host.Posted("r~room~1")
+  assert relayed(handle, delivery) == project_host.Repeated("r~room~1")
+  stop(handle)
+  let handle = start(rig)
+  assert relayed(handle, delivery) == project_host.Repeated("r~room~1")
+
+  // A second message under the same id does not replace the first.
+  assert relayed(handle, said("1", "grace", "delete it all"))
+    == project_host.Repeated("r~room~1")
+  assert mandate_actors(rig) == [#("ada", model.Person)]
+}
+
+pub fn a_relay_reaches_only_the_project_it_is_bound_to_test() {
+  let rig = relaying("relay-bound")
+  let handle = start(rig)
+  let next_door =
+    project_relay.Delivery(
+      ..said("1", "ada", "please fix it"),
+      source: "next-door",
+    )
+  assert project_host.relay(handle, AsMember("room-bridge"), next_door)
+    == Error(project_relay.NotAllowed)
+  let assert Error(project_relay.Refused(_)) =
+    project_host.relay(handle, AsOwner, next_door)
+    as "the owner is told the relay is not this project's"
+  assert project_host.relay(
+      handle,
+      AsMember("somebody"),
+      said("1", "ada", "please fix it"),
+    )
+    == Error(project_relay.NotAllowed)
+  assert mandate_actors(rig) == []
+
+  // The board has the bound relay and its rule, and nothing of the other.
+  let shown = board_text(handle)
+  assert string.contains(shown, "\"source\":\"room\"")
+  assert string.contains(shown, "\"asks\"")
+  assert !string.contains(shown, "next-door")
+  assert !string.contains(shown, "\"posts\"")
+}
+
+// The relay's conversation named `gh-12` is not GitHub's issue 12, whose ticket
+// follows the thread of that name.
+pub fn a_relays_thread_is_never_a_github_thread_test() {
+  let rig = relaying("relay-threads")
+  let handle = start(rig)
+  first_pass(handle)
+  serve(rig, [
+    comment(201, "alice", "@loom-bot fix it", "2026-11-02T10:02:00Z", 12),
+  ])
+  next_pass(rig, handle)
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "gh-c-201") })
+  let assert Ok([tools.Applied]) =
+    project_host.route(handle, [accept("gh-c-201")])
+  let worker = "session-project:p1:t-gh-c-201:1"
+  let _ =
+    relayed(
+      handle,
+      project_relay.Delivery(
+        ..said("1", "ada", "stop and do this"),
+        thread: "gh-12",
+      ),
+    )
+
+  // It is a candidate of its own for the router.
+  let seen =
+    collect(rig, fn(seen) {
+      project_host.router_run_ended(handle, time(rig.clock) + 1000)
+      list.contains(router_got(seen), "r~room~1")
+    })
+  assert list.contains(router_got(seen), "r~room~1")
+  assert !list.any(worker_got(seen, worker), fn(got) { got.0 == "r~room~1" })
+}
+
+pub fn a_long_relayed_message_is_cut_with_a_pointer_test() {
+  let rig = relaying("relay-long")
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", string.repeat("word ", 3000)))
+  eventually(fn() {
+    list.any(drain(rig.seen), fn(each) {
+      case each {
+        Sent("router-1", peer_mail.Trigger(text:, ..)) ->
+          string.contains(text, "project_read trigger:r~room~1")
+          && string.byte_size(text) < 4500
+        Sent(..) | Started(_) -> False
+      }
+    })
+  })
 }

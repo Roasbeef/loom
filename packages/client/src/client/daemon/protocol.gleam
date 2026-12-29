@@ -31,6 +31,7 @@
 import client/insight_recipient
 import client/peer_mail
 import client/project_records
+import client/project_relay
 import client/workspaces
 import core/agency_limits.{
   type AgencyLimits, AgencyLimits, BoundedDepth, UnlimitedDepth,
@@ -44,6 +45,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import project/model
 import storage/access
 import storage/catalogue
 import storage/domain
@@ -282,6 +284,11 @@ pub type Command {
   /// Adds the owner's text to a project as an explicit trigger, keyed by a
   /// request id so a repeat changes nothing. Owner-only.
   PostToProject(project: String, request: String, text: String)
+
+  /// Brings a message from outside into a project under the name of whoever wrote
+  /// it (protocol-change/156). The owner's, and the one member's that the relay's
+  /// table names.
+  RelayToProject(project: String, delivery: project_relay.Delivery)
 
   /// A person's stop of one ticket, which withdraws its mandate. Owner-only.
   StopTicket(project: String, ticket: String)
@@ -1039,6 +1046,26 @@ fn decode_fields(
       use request <- result.try(text_field(fields, "request_id", 64))
       use text <- result.map(text_field(fields, "text", 32_768))
       PostToProject(project, request, text)
+    }
+    "projects.relay" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use source <- result.try(text_field(fields, "source", 64))
+      use request <- result.try(text_field(fields, "request_id", 64))
+      use thread <- result.try(text_field(fields, "thread", 64))
+      use sender <- result.try(text_field(fields, "sender", 64))
+      use addressing <- result.try(addressed_field(fields))
+      use text <- result.map(text_field(fields, "text", 32_768))
+      RelayToProject(
+        project,
+        project_relay.Delivery(
+          source:,
+          request:,
+          thread:,
+          sender:,
+          addressing:,
+          text:,
+        ),
+      )
     }
     "projects.stop" -> {
       use project <- result.try(text_field(fields, "project", 64))
@@ -2370,6 +2397,19 @@ fn page_field(fields: List(#(String, JsonValue))) -> Result(Int, String) {
     Error(Nil) -> Ok(0)
     Ok(json.Int(page)) if page >= 0 && page <= 100_000 -> Ok(page)
     Ok(_) -> Error("expected a nonnegative page number")
+  }
+}
+
+/// Whether a relayed message was said to the agent. It is required, because it
+/// decides whether a listed person's words are a request, and neither answer is a
+/// safe one to assume for a relay that forgot it.
+fn addressed_field(
+  fields: List(#(String, JsonValue)),
+) -> Result(model.Addressing, String) {
+  case list.key_find(fields, "addressed") {
+    Ok(json.Bool(True)) -> Ok(model.Addressed)
+    Ok(json.Bool(False)) -> Ok(model.Unaddressed)
+    Ok(_) | Error(Nil) -> Error("addressed must be true or false")
   }
 }
 

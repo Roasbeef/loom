@@ -210,7 +210,7 @@ Upserting a row that is still due resets its `attempts` to 0.
 
 ## From a trigger to a ticket
 
-Each input is a `Trigger`, and the gate gives it a strength before any model sees it. A person's post arrives through `post_now`, and a GitHub item through `poll_settled`, each as a recorded `TriggerText` and then `TriggerArrived`.
+Each input is a `Trigger`, and the gate gives it a strength before any model sees it. A person's post arrives through `post_now`, a GitHub item through `poll_settled` and a relayed message through `relay_now`, each as a recorded `TriggerText` and then `TriggerArrived`.
 
 ```mermaid
 flowchart TD
@@ -233,7 +233,7 @@ flowchart TD
 | Sender and relation | `gate.classify` | Needs `auto` |
 | --- | --- | --- |
 | `Owner` | `Explicit` | No |
-| `Person`, addressing the agent or following up on their own ticket | `Explicit`, reaches that ticket's worker | No |
+| `Person`, addressing the agent or following up on a ticket they opened from the same source | `Explicit`, reaches that ticket's worker | No |
 | `Person`, not addressing it | `Inferred`, goes to the router | Yes |
 | `ListedBot`, `CiFailure` | `Inferred`, not past `max_generation` of 2, goes to the router | Yes |
 | `Unlisted`, with a matching rule | `Inferred`, goes to the router | Yes |
@@ -420,6 +420,30 @@ flowchart TD
 - **Load.** `queue_limit` (100) and `attention_limit` (5) bound a source, and `actor_cap` (20 per hour) bounds one actor. Shed work counts on the board, and an explicit trigger is never shed.
 - **Replies.** A reply on a GitHub thread becomes a `github_reply` row that is held for the owner (protocol-change/142), because the router has read the project's code. The board's `held` lists the rows at `never_ms`, and `projects.settle_reply` makes one due or drops it. The terminal's project page (`w`) and the web project page show each whole with the two rulings. A project whose `github_replies` is `allowed` writes the row due at once when its sender is a person on the allow list in force (`goes_unread`), and holds the rest. Sending is refused while publishing is off. `reply_body` replaces `@ < > #` and strips invisible characters, and a marker in the comment makes a repeated row post once.
 - **Retention.** `compact_now` runs at most daily after at least `min_events` (200) events. `snapshot.retire` drops ended tickets and settled triggers older than 30 days that nothing remaining names, keeping each dropped trigger's decision up to `max_gone` (20000), and never drops a labelled trigger. An ended ticket older than that can't be resumed.
+
+## Relays
+
+A relay is a program outside the daemon that brings messages from a room where several people or agents write, and names the writer of each (protocol-change/156). The daemon polls nothing for it. `projects.relay` reaches `project_host.relay`, and `relay_now` does the rest in the actor:
+
+```mermaid
+flowchart TD
+    Cmd["projects.relay: owner or member"] --> Auth{"project_relay.authorized:<br/>owner, or the table's principal"}
+    Auth -- "a member it doesn't name" --> No["forbidden, whatever exists"]
+    Auth -- "yes" --> Read["project_relay.arrival: names checked,<br/>class from allow and bots"]
+    Read -- "not plain" --> Bad["bad_request, in words"]
+    Read -- "ok" --> Known{"id in the engine,<br/>or kept by retention?"}
+    Known -- "yes" --> Rep["repeated, nothing written"]
+    Known -- "no" --> Arrive["take_arrival: TriggerText, TriggerArrived"]
+    Arrive -- "written" --> Posted["answered"]
+    Arrive -- "a write fails" --> Again["unavailable: the relay sends it again"]
+```
+
+- **Trust.** The daemon believes the relay about the name, the thread and whether the agent was addressed. `class_of` gives the name its class from the owner's lists, and no path gives it `Owner`. So a relay that lies speaks as somebody on its own lists.
+- **Scope.** `rebuilt` cuts the configuration down to the relays of the project's workspace before anything else reads it (`project_sources.for_workspace`). Ids and threads are `r~<source>~<id>`, which no other source writes, so a relay can't take a post's id or reach a ticket through a GitHub thread.
+- **A name belongs to its source.** `state.same_sender` compares the source with the name wherever the engine asks whose ticket it is. A ticket from a room follows its pull request's GitHub thread, where the same name may be someone else's.
+- **Text.** Stored, cut and fenced as GitHub's is. `delivered_text` knows a relayed body by its trigger's id, so it stays cut after its relay has left the configuration.
+- **Repeats.** The relay sends until it is answered. The write comes before the answer, so a message the actor died on is either not there, and taken when it comes again, or there, and `repeated`. The project simulation kills the actor inside a delivery and requires each message once, under its writer's name.
+- **Replies.** None go back. A reply to a relayed message is a `reply` row at `never_ms`, a draft on the board.
 
 ## Modes and the verdict
 
@@ -682,7 +706,7 @@ This document rests on four reader summaries against `be5a7b58e`. Its constants 
 - The restart note is queued once per assignment, so a second restart of the same assignment reopens its session through the `reopen` row and doesn't tell the worker again.
 - One worker whose session had last been attached by a terminal read `worker_failed` after a graceful restart in a live drive. A graceful stop with terminals attached to two workers records no loss in `project_daemon_test`, and no cause is established. A refused build no longer rings, which closes one way a client's open of a project session could have failed an assignment. The control command `sessions.stop`, a page's stop and a session being made shareable each write a `daemon.session_stop` line with the principal, the session and the route (`control`, `page`, `shareable`), so the next occurrence can be attributed to a stop or ruled out. Stops by `top_host`, the session mover and the restart path write no such line.
 - A template that `git-cow` refuses (a socket or a link that `setup` left under `.git`, say) is found when the template is built: `probe_copy` copies the sealed tree once, with the copier the project's workers will use, to a scratch name before the swap, and exit 2 fails the build as a setup failure. A development tree with no `git-cow` has no copier to ask, and a plain copy accepts any tree.
-- `token_ceiling`, `queue_limit`, `attention_limit`, a source's `bots`, `account` and `interval_s`, and rules written in `loom.toml` are daemon-wide and need the file and a restart. Ten keys are held per project: the five settings, `github` (the source on or off, off unless the file has one), `github_allow` (who may start work, the credentials' own login when unset) and `presets` (rules from `client/project_presets`, each starting in `observe` and applying to named classes of sender, so a preset never admits a stranger) and `github_replies` (`held`, the default, or `allowed`, which sends a reply to somebody on the allow list without waiting) and `workers_on` (see [Workers on another machine](#workers-on-another-machine)). The web page sets them through `projects.set_settings`, and its rule controls ask the actor what `projects.set_mode`, `projects.labels`, `projects.label` and `projects.verdict` ask (`ui_projects.governed`), so a refusal of `auto` is the same sentence in both clients.
+- `token_ceiling`, `queue_limit`, `attention_limit`, a relay's whole table, a source's `bots`, `account` and `interval_s`, and rules written in `loom.toml` are daemon-wide and need the file and a restart. Ten keys are held per project: the five settings, `github` (the source on or off, off unless the file has one), `github_allow` (who may start work, the credentials' own login when unset) and `presets` (rules from `client/project_presets`, each starting in `observe` and applying to named classes of sender, so a preset never admits a stranger) and `github_replies` (`held`, the default, or `allowed`, which sends a reply to somebody on the allow list without waiting) and `workers_on` (see [Workers on another machine](#workers-on-another-machine)). The web page sets them through `projects.set_settings`, and its rule controls ask the actor what `projects.set_mode`, `projects.labels`, `projects.label` and `projects.verdict` ask (`ui_projects.governed`), so a refusal of `auto` is the same sentence in both clients.
 - Two clients that read the settings and write in the same moment get a `conflict` for the second. A write the ledger takes only in part (a failure after the first record) leaves the earlier records in force and the actor's memory at the state before the write, until the next restart replays them.
 - A project whose `setup` is cleared has no template, but the directory a former setup built stays on disk until the project is removed.
 - A copy that is reading the old template while a rebuild swaps it in can fail. The ticket's start retries, and a check's `DidNotFinish` is run again once. The window is the two renames of one swap, at most every ten minutes.

@@ -39,6 +39,7 @@ import client/owned_assembly_test
 import client/peer_mail
 import client/project_records
 import client/project_repo
+import client/project_sources
 import client/project_standing
 import client/project_store
 import client/roster
@@ -78,6 +79,7 @@ import provider/secret
 import session/session
 import simplifile
 import sqlight
+import storage/access
 import storage/catalogue
 import storage/domain as storage_domain
 import storage/exec_ledger
@@ -625,6 +627,144 @@ pub fn a_projects_files_are_shared_by_the_owner_and_its_sessions_test() {
   assert list.length(kept) == 2
   stop(daemon)
   process.trap_exits(False)
+}
+
+// A relay's own credential (protocol-change/156), over the real daemon and its
+// control socket. The member the relay's table names delivers messages under
+// their writers' names, and that is all it does: it cannot post, read the board,
+// or tell a project that is not its own from one that does not exist.
+pub fn a_relays_member_names_each_sender_and_does_nothing_else_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-relay")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let other = worktree_rig.repository(scratch <> "/other")
+  let relay =
+    project_sources.Relay(
+      name: "room",
+      workspace: repository,
+      principal: Some("room-bridge"),
+      allow: ["ada", "grace"],
+      bots: [],
+      account: "loom-bot",
+    )
+  let daemon =
+    boot_under(
+      scratch <> "/state",
+      settings(process.new_subject()),
+      "",
+      project_host.Policy(
+        ..project_host.idle_policy,
+        sources: project_sources.Sources(..project_sources.none, relays: [relay]),
+      ),
+    )
+  let bridge = member(daemon, "room-bridge", "2")
+  let somebody = member(daemon, "somebody", "3")
+  let made = fn(workspace: String) {
+    text_of(
+      command(daemon, "projects.create", [
+        #("workspace", json.String(workspace)),
+        #("name", json.String("repo")),
+      ]),
+      "project",
+    )
+  }
+  let project = made(repository)
+  let elsewhere = made(other)
+
+  // The bridge delivers for a stranger, whose words are kept and open nothing.
+  let delivery = fn(project: String, request: String, sender: String) {
+    [
+      #("project", json.String(project)),
+      #("source", json.String("room")),
+      #("request_id", json.String(request)),
+      #("thread", json.String("t1")),
+      #("sender", json.String(sender)),
+      #("addressed", json.Bool(True)),
+      #("text", json.String("fix it, says " <> sender)),
+    ]
+  }
+  let sent = delivery(project, "1", "mallory")
+  let answer = fn(repeated) {
+    json.Object([
+      #("trigger", json.String("r~room~1")),
+      #("repeated", json.Bool(repeated)),
+    ])
+  }
+  assert command_as(daemon, bridge, "projects.relay", sent) == answer(False)
+  assert command_as(daemon, bridge, "projects.relay", sent) == answer(True)
+
+  // The owner's credential delivers too, and the sender keeps their own name.
+  assert text_of(
+      command(daemon, "projects.relay", delivery(project, "2", "ada")),
+      "trigger",
+    )
+    == "r~room~2"
+  let assert Ok(ledger) = project_ledger.open(ledger_path(daemon, project))
+    as "the ledger opens"
+  let assert Ok(lines) = project_ledger.replay(ledger, 0, 500)
+    as "the ledger is read"
+  let assert Ok(Nil) = project_ledger.close(ledger) as "the ledger closes"
+  let senders =
+    list.filter_map(lines, fn(stored) {
+      case project_records.decode_line(stored.event_json) {
+        Ok(project_records.Engine(event.TriggerArrived(trigger, _))) ->
+          Ok(#(trigger.actor.value, trigger.inputs.sender))
+        Ok(_) | Error(_) -> Error(Nil)
+      }
+    })
+  assert senders
+    == [
+      #("mallory", project_model.Unlisted),
+      #("ada", project_model.Person),
+    ]
+
+  // Everything else is one answer, whoever asks and whatever is there.
+  let code = fn(credential: String, name: String, fields) {
+    text_of(command_as(daemon, credential, name, fields), "code")
+  }
+  assert code(bridge, "projects.relay", delivery(elsewhere, "3", "ada"))
+    == "forbidden"
+  assert code(bridge, "projects.relay", delivery("p-0", "3", "ada"))
+    == "forbidden"
+  assert code(somebody, "projects.relay", delivery(project, "3", "ada"))
+    == "forbidden"
+  let named = [
+    #("project", json.String(project)),
+    #("request_id", json.String("3")),
+    #("text", json.String("fix it")),
+  ]
+  assert code(bridge, "projects.post", named) == "forbidden"
+  assert code(bridge, "projects.board", named) == "forbidden"
+
+  // The owner is told what is wrong, and so is the bridge about its own message.
+  assert refused(daemon, "projects.relay", delivery("p-0", "3", "ada"))
+    == "not_found"
+  assert refused(daemon, "projects.relay", delivery(elsewhere, "3", "ada"))
+    == "bad_request"
+  assert code(bridge, "projects.relay", delivery(project, "3", "owner"))
+    == "bad_request"
+  stop(daemon)
+  process.trap_exits(False)
+}
+
+// A member of the daemon with no session of its own, and its credential.
+fn member(daemon: Daemon, id: String, digit: String) -> String {
+  let credential = string.repeat(digit, 64)
+  let assert Ok(digest) =
+    credential
+    |> bit_array.from_string
+    |> bootstrap.sha256
+    |> bit_array.base16_encode
+    |> string.lowercase
+    |> access.credential_digest
+    as "the member's digest is valid"
+  let assert Ok(store) =
+    catalogue.open(daemon.ready.state_root <> "/catalogue.db")
+    as "the catalogue opens beside the daemon"
+  let assert Ok(_) = access.create_member(store, id, id, digest)
+    as "the member is enrolled"
+  let assert Ok(Nil) = catalogue.close(store) as "the catalogue closes"
+  credential
 }
 
 // A project as a place to work (protocol-change/138), over the real daemon and
@@ -1380,6 +1520,16 @@ fn boot_configured(
   settings: serve.Settings,
   configuration: String,
 ) -> Daemon {
+  boot_under(state, settings, configuration, project_host.idle_policy)
+}
+
+// The same daemon with a policy, which is what a `[project]` table is read into.
+fn boot_under(
+  state: String,
+  settings: serve.Settings,
+  configuration: String,
+  policy: project_host.Policy,
+) -> Daemon {
   let assert Ok(Nil) = simplifile.create_directory_all(state)
     as "the daemon's state directory exists"
   let assert Ok(book) = project_book.start() as "the project table starts"
@@ -1431,7 +1581,7 @@ fn boot_configured(
       now_ms: ffi_os.system_time_ms,
       max_workers: 2,
       states: state_node.none(),
-      policy: project_host.idle_policy,
+      policy:,
       jev: transport.client_with(None, 3000, fn(_, _, _) { Error("no network") }),
       logger: log.discard(),
     )
@@ -2075,8 +2225,17 @@ fn command(
   name: String,
   fields: List(#(String, JsonValue)),
 ) -> JsonValue {
-  let #(socket, upgrade) =
-    wire.connect(daemon.port, daemon.credential, "/v2/control")
+  command_as(daemon, daemon.credential, name, fields)
+}
+
+// The same command under another principal's credential.
+fn command_as(
+  daemon: Daemon,
+  credential: String,
+  name: String,
+  fields: List(#(String, JsonValue)),
+) -> JsonValue {
+  let #(socket, upgrade) = wire.connect(daemon.port, credential, "/v2/control")
   assert string.contains(upgrade, "101 Switching Protocols")
   let _hello = wire.frame(socket, within_ms: 5000)
   let answer =
