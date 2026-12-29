@@ -3,6 +3,8 @@
 
 import client/daemon/protocol
 import client/peer_mail
+import client/project_relay
+import client/project_relay_outbox
 import core/agency_limits
 import core/clock
 import core/ids
@@ -13,6 +15,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
+import project/model
 import qcheck
 import storage/access
 import storage/domain
@@ -582,6 +585,73 @@ pub fn peer_send_decodes_bounded_identity_and_payload_test() {
       )
     })
   })
+}
+
+// `projects.relay` (protocol-change/156) decodes to a delivery, and every field
+// of it is required. A relay that forgot to say whether the agent was addressed
+// is refused, because either guess could be wrong.
+pub fn project_relay_requires_every_field_test() {
+  let fields = [
+    #("project", json.String("p-1")),
+    #("source", json.String("room")),
+    #("request_id", json.String("42")),
+    #("thread", json.String("t")),
+    #("sender", json.String("ada")),
+    #("addressed", json.Bool(False)),
+    #("text", json.String("please")),
+  ]
+  assert protocol.decode(envelope(1, "projects.relay", fields))
+    == Ok(protocol.Request(
+      1,
+      protocol.RelayToProject(
+        "p-1",
+        project_relay.Delivery(
+          "room",
+          "42",
+          "t",
+          "ada",
+          model.Unaddressed,
+          "please",
+        ),
+      ),
+    ))
+  list.each(fields, fn(field) {
+    let missing = list.filter(fields, fn(each) { each.0 != field.0 })
+    assert result.is_error(
+      protocol.decode(envelope(1, "projects.relay", missing)),
+    )
+      as field.0
+    let blank = [#(field.0, json.String("")), ..missing]
+    assert result.is_error(
+      protocol.decode(envelope(1, "projects.relay", blank)),
+    )
+      as field.0
+  })
+}
+
+// `projects.relay_outbox` (protocol-change/157) also confirms what came before
+// `after`, so a relay that left the field out is refused and not taken for one
+// that starts over.
+pub fn project_relay_outbox_requires_its_cursor_test() {
+  let read = fn(after) {
+    protocol.decode(
+      envelope(1, "projects.relay_outbox", [
+        #("project", json.String("p-1")),
+        #("source", json.String("room")),
+        ..after
+      ]),
+    )
+  }
+  let asks = fn(after) {
+    Ok(protocol.Request(1, protocol.ReadRelayOutbox("p-1", "room", after)))
+  }
+  assert read([#("after", json.String(""))]) == asks(project_relay_outbox.start)
+  assert read([#("after", json.String("418-2"))])
+    == asks(project_relay_outbox.Id(418, 2))
+  list.each([[], [#("after", json.Null)], [#("after", json.Int(4))]], fn(after) {
+    assert result.is_error(read(after))
+  })
+  assert result.is_error(read([#("after", json.String("418"))]))
 }
 
 // `principals.rename` (protocol-change/065, the tenth pull request) decodes a

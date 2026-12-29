@@ -66,6 +66,7 @@ import client/daemon/project_book
 import client/daemon/project_host
 import client/daemon/project_places
 import client/daemon/project_settings_wire
+import client/daemon/project_shelf
 import client/daemon/project_start
 import client/daemon/project_verdict
 import client/daemon/protocol
@@ -100,6 +101,8 @@ import client/project_overrides
 import client/project_proposal
 import client/project_reactions
 import client/project_records
+import client/project_relay
+import client/project_relay_outbox
 import client/project_standing
 import client/remote/orchestrator_port
 import client/roster.{type Roster}
@@ -113,6 +116,7 @@ import gleam/bit_array
 import gleam/bytes_tree
 import gleam/dict
 import gleam/erlang/process
+import gleam/http
 import gleam/http/request.{type Request}
 import gleam/http/response.{type Response}
 import gleam/list
@@ -646,6 +650,11 @@ pub fn handle(
     ["v2", "control"] -> authenticated(config, request, None)
     ["v2", "sessions", id, "ws"] -> authenticated(config, request, Some(id))
     ["v2", "claim"] -> claim_route(config, request)
+    ["v2", "projects", project, "files"] if request.method == http.Put ->
+      shared_file(config, request, project_shelf.receive(_, request, project))
+    ["v2", "projects", project, "files", version]
+      if request.method == http.Get
+    -> shared_file(config, request, project_shelf.send(_, project, version))
     [] | ["ui", ..] ->
       // This branch resolves config ui before the operation continues.
       case config.ui {
@@ -3590,6 +3599,8 @@ fn control(
             | protocol.ProjectConversation(..)
             | protocol.PostToProject(..)
             | protocol.ReactInProject(..)
+            | protocol.RelayToProject(..)
+            | protocol.ReadRelayOutbox(..)
             | protocol.StopTicket(..)
             | protocol.ProjectTicket(..)
             | protocol.AnswerQuestion(..)
@@ -3609,6 +3620,12 @@ fn control(
             | protocol.SettleReply(..)
             | protocol.DropNote(..)
             | protocol.SettleProposal(..)
+            | protocol.ProjectFiles(..)
+            | protocol.ProjectFileVersions(..)
+            | protocol.PinProjectFile(..)
+            | protocol.RemoveProjectFile(..)
+            | protocol.RestoreProjectFile(..)
+            | protocol.ClearProjectFileHistory(..)
             | protocol.SessionActivity(..)
             | protocol.SessionAttention(..)
             | protocol.SavedAttention(..)
@@ -4109,6 +4126,8 @@ fn control_use(command: protocol.Command) {
     | protocol.ProjectSettings(..)
     | protocol.ProposeProject(..)
     | protocol.ProjectLabels(..)
+    | protocol.ProjectFiles(..)
+    | protocol.ProjectFileVersions(..)
     | protocol.DirectoryStatus
     | protocol.DeploymentStatus(_)
     | protocol.SessionsElsewhere(..)
@@ -4140,6 +4159,8 @@ fn control_use(command: protocol.Command) {
     | protocol.RemoveProjectSession(..)
     | protocol.PostToProject(..)
     | protocol.ReactInProject(..)
+    | protocol.RelayToProject(..)
+    | protocol.ReadRelayOutbox(..)
     | protocol.StopTicket(..)
     | protocol.AnswerQuestion(..)
     | protocol.CloseTicket(..)
@@ -4155,6 +4176,10 @@ fn control_use(command: protocol.Command) {
     | protocol.SettleReply(..)
     | protocol.DropNote(..)
     | protocol.SettleProposal(..)
+    | protocol.PinProjectFile(..)
+    | protocol.RemoveProjectFile(..)
+    | protocol.RestoreProjectFile(..)
+    | protocol.ClearProjectFileHistory(..)
     | protocol.CloseFind(..)
     | protocol.DismissStuck(..)
     | protocol.AnswerAsk(..)
@@ -4571,6 +4596,10 @@ fn dispatch(
       project_command_in_words(config, principal, fn(control) {
         project_react(control, project, target, emoji, change)
       })
+    protocol.RelayToProject(project, delivery) ->
+      project_relayed(config, principal, project, delivery)
+    protocol.ReadRelayOutbox(project, source, after) ->
+      project_relay_outbox_read(config, principal, project, source, after)
     protocol.StopTicket(project, ticket) ->
       project_command_in_words(config, principal, fn(control) {
         project_stop(control, project, ticket)
@@ -4614,6 +4643,30 @@ fn dispatch(
     protocol.SettleProposal(project, proposal, ruling) ->
       project_command_in_words(config, principal, fn(control) {
         project_settle_proposal(control, project, proposal, ruling)
+      })
+    protocol.ProjectFiles(project, after) ->
+      file_command(config, principal, "projects.files", fn(shelf) {
+        project_shelf.listed(shelf, project, after)
+      })
+    protocol.ProjectFileVersions(project, name) ->
+      file_command(config, principal, "projects.file_versions", fn(shelf) {
+        project_shelf.versions(shelf, project, name)
+      })
+    protocol.PinProjectFile(project, name, pin) ->
+      file_command(config, principal, "projects.pin_file", fn(shelf) {
+        project_shelf.pinned(shelf, project, name, pin)
+      })
+    protocol.RemoveProjectFile(project, name) ->
+      file_command(config, principal, "projects.remove_file", fn(shelf) {
+        project_shelf.removed(shelf, project, name)
+      })
+    protocol.RestoreProjectFile(project, version) ->
+      file_command(config, principal, "projects.restore_file", fn(shelf) {
+        project_shelf.restored(shelf, project, version)
+      })
+    protocol.ClearProjectFileHistory(project) ->
+      file_command(config, principal, "projects.clear_file_history", fn(shelf) {
+        project_shelf.cleared(shelf, project)
       })
     protocol.ProjectSettings(project) ->
       project_command_in_words(config, principal, fn(control) {
@@ -4728,6 +4781,69 @@ fn place_command(
   })
 }
 
+/// One of the commands on a project's shared files (protocol-change/151): the
+/// owner gate, the daemon's shelf, and the refusal in its own words.
+fn file_command(
+  config: Config(instance),
+  principal: access.Principal,
+  event: String,
+  run: fn(project_shelf.Shelf) -> Result(JsonValue, project_shelf.Refusal),
+) -> Result(#(String, JsonValue), Refused) {
+  use control <- project_command_in_words(config, principal)
+  run(control.files)
+  |> result.map(fn(body) { #(event, body) })
+  |> result.map_error(fn(refusal) { Refused(refusal.code, refusal.words, []) })
+}
+
+/// The two routes that carry a shared file's contents (protocol-change/151). They
+/// take the bearer the control socket takes and serve the owner alone. A request
+/// holds a control reservation while it runs, so uploads count against the
+/// daemon's connections as sockets do, and a daemon that is draining, which grants
+/// none, takes no more of them.
+fn shared_file(
+  config: Config(instance),
+  request: Request(mist.Connection),
+  serve: fn(project_shelf.Shelf) -> Response(mist.ResponseData),
+) -> Response(mist.ResponseData) {
+  let admitted = {
+    let refused = plain(401, "unauthorized or unavailable")
+    use state <- result.try(
+      ready(config, upgrade_log.Control) |> result.replace_error(refused),
+    )
+    use digest <- result.try(
+      credential(request) |> result.replace_error(refused),
+    )
+    use principal <- result.try(
+      asked(upgrade_log.Control, "authenticate", fn() {
+        manager.authenticate(state.registry, digest)
+      })
+      |> result.replace_error(refused),
+    )
+    use Nil <- result.try(
+      owner(principal) |> result.map_error(fn(_) { plain(403, "forbidden") }),
+    )
+    use control <- result.try(option.to_result(
+      config.projects,
+      plain(404, "unknown endpoint"),
+    ))
+    use permit <- result.map(
+      root.acquire(config.daemon, root.Control, within: 1000)
+      |> result.map_error(plain(503, _)),
+    )
+    #(control.files, permit)
+  }
+
+  // The body of a refused upload is never read, so its connection is not reused.
+  case admitted {
+    Error(response) -> response.set_header(response, "connection", "close")
+    Ok(#(shelf, permit)) -> {
+      let answer = serve(shelf)
+      root.release(config.daemon, permit)
+      answer
+    }
+  }
+}
+
 /// `projects.board`: one page of a project's tickets with the revision they
 /// were read at. An unknown project is `not_found`, and an actor that does not
 /// answer is `unavailable`.
@@ -4781,20 +4897,97 @@ fn project_post(
     project_host.post(handle, request, text)
     |> result.replace_error("bad_request"),
   )
+  #("projects.post", posted_json(posted))
+}
 
-  // Both answers name the trigger, so a client can follow it on the board.
+/// `projects.relay`: a message from outside under the name of whoever wrote it.
+///
+/// It is the one project command a member may be allowed, so it does not pass
+/// `project_command`'s owner gate. The project's actor holds the relays and
+/// decides. A member is answered `forbidden` for a project that does not exist
+/// too, so what it may not use it can't find out about either.
+fn project_relayed(
+  config: Config(instance),
+  principal: access.Principal,
+  project: String,
+  delivery: project_relay.Delivery,
+) -> Result(#(String, JsonValue), Refused) {
+  use #(handle, caller) <- result.try(relay_caller(config, principal, project))
+  project_host.relay(handle, caller, delivery)
+  |> result.map(fn(posted) { #("projects.relay", posted_json(posted)) })
+  |> result.map_error(relay_refusal)
+}
+
+/// `projects.relay_outbox`: what a relay has to post in its room. It is allowed to
+/// whoever may deliver for that relay, and to nobody else.
+fn project_relay_outbox_read(
+  config: Config(instance),
+  principal: access.Principal,
+  project: String,
+  source: String,
+  after: project_relay_outbox.Id,
+) -> Result(#(String, JsonValue), Refused) {
+  use #(handle, caller) <- result.try(relay_caller(config, principal, project))
+  project_host.outbox(handle, caller, source, after)
+  |> result.map(fn(page) {
+    #(
+      "projects.relay_outbox",
+      json.Object([
+        #(
+          "items",
+          json.Array(list.map(page.items, project_relay_outbox.item_json)),
+        ),
+        #("more", json.Bool(page.rest == project_relay_outbox.More)),
+      ]),
+    )
+  })
+  |> result.map_error(relay_refusal)
+}
+
+/// The project a relay command names and who is asking. Only the owner may learn
+/// that a project does not exist.
+fn relay_caller(
+  config: Config(instance),
+  principal: access.Principal,
+  project: String,
+) -> Result(#(project_host.Handle, project_relay.Caller), Refused) {
+  // A member hears one word for everything it may not use.
+  let #(caller, missing) = case principal.kind {
+    access.OwnerPrincipal -> #(project_relay.AsOwner, "not_found")
+    access.MemberPrincipal -> #(
+      project_relay.AsMember(principal.id),
+      "forbidden",
+    )
+  }
+
+  option.to_result(config.projects, Nil)
+  |> result.try(fn(control) { project_book.get(control.book, project) })
+  |> result.map(fn(handle) { #(handle, caller) })
+  |> result.map_error(fn(_) { control_refusal(missing) })
+}
+
+/// A relay's refusal as the control protocol says it.
+fn relay_refusal(refusal: project_relay.Refusal) -> Refused {
+  case refusal {
+    project_relay.NotAllowed -> control_refusal("forbidden")
+    project_relay.Refused(words) -> Refused("bad_request", words, [])
+    project_relay.Unavailable -> control_refusal("unavailable")
+  }
+}
+
+/// The trigger a post or a delivery made, and whether an earlier copy made it.
+/// Both answers name the trigger, so a client can follow it on the board.
+fn posted_json(posted: project_host.Posted) -> JsonValue {
+  // The two differ only in whether this copy was the one that was written.
   let #(trigger, repeated) = case posted {
     project_host.Posted(trigger) -> #(trigger, False)
     project_host.Repeated(trigger) -> #(trigger, True)
   }
 
-  #(
-    "projects.post",
-    json.Object([
-      #("trigger", json.String(trigger)),
-      #("repeated", json.Bool(repeated)),
-    ]),
-  )
+  json.Object([
+    #("trigger", json.String(trigger)),
+    #("repeated", json.Bool(repeated)),
+  ])
 }
 
 /// `projects.react`: the owner's emoji on a message, or taking it back.
@@ -6478,6 +6671,8 @@ fn dispatch_class(
     | protocol.ProjectConversation(..)
     | protocol.PostToProject(..)
     | protocol.ReactInProject(..)
+    | protocol.RelayToProject(..)
+    | protocol.ReadRelayOutbox(..)
     | protocol.StopTicket(..)
     | protocol.ProjectTicket(..)
     | protocol.AnswerQuestion(..)
@@ -6496,7 +6691,13 @@ fn dispatch_class(
     | protocol.LandTicket(..)
     | protocol.SettleReply(..)
     | protocol.DropNote(..)
-    | protocol.SettleProposal(..) -> Error("unavailable")
+    | protocol.SettleProposal(..)
+    | protocol.ProjectFiles(..)
+    | protocol.ProjectFileVersions(..)
+    | protocol.PinProjectFile(..)
+    | protocol.RemoveProjectFile(..)
+    | protocol.RestoreProjectFile(..)
+    | protocol.ClearProjectFileHistory(..) -> Error("unavailable")
 
     // The attention reads that refuse in words are served by `dispatch` too.
     protocol.ReadAttention(..)

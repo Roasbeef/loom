@@ -32,6 +32,8 @@ import client/insight_recipient
 import client/peer_mail
 import client/project_reactions
 import client/project_records
+import client/project_relay
+import client/project_relay_outbox
 import client/workspaces
 import core/agency_limits.{
   type AgencyLimits, AgencyLimits, BoundedDepth, UnlimitedDepth,
@@ -45,9 +47,11 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import project/model
 import storage/access
 import storage/catalogue
 import storage/domain
+import storage/project_files
 import web_view/timeline_feed
 
 /// The only control envelope version accepted by this module.
@@ -292,6 +296,19 @@ pub type Command {
     change: project_reactions.Change,
   )
 
+  /// Brings a message from outside into a project under the name of whoever wrote
+  /// it (protocol-change/156). The owner's, and the one member's that the relay's
+  /// table names.
+  RelayToProject(project: String, delivery: project_relay.Delivery)
+
+  /// Read what a relay has to post after the last item it stored
+  /// (protocol-change/157).
+  ReadRelayOutbox(
+    project: String,
+    source: String,
+    after: project_relay_outbox.Id,
+  )
+
   /// A person's stop of one ticket, which withdraws its mandate. Owner-only.
   StopTicket(project: String, ticket: String)
 
@@ -383,6 +400,26 @@ pub type Command {
     proposal: String,
     ruling: project_records.ProposalRuling,
   )
+
+  /// A page of the project's shared files, after a name or from the beginning
+  /// (protocol-change/151). Owner-only, as every command on them is. Contents
+  /// travel over HTTP and never in a frame.
+  ProjectFiles(project: String, after: String)
+
+  /// What one shared file's name stands for and stood for.
+  ProjectFileVersions(project: String, name: String)
+
+  /// Pins a shared file or takes its pin away.
+  PinProjectFile(project: String, name: String, pin: project_files.Pin)
+
+  /// Takes a shared file off the list. Its contents are kept as an old version.
+  RemoveProjectFile(project: String, name: String)
+
+  /// Makes a name stand for an old version's contents again.
+  RestoreProjectFile(project: String, version: Int)
+
+  /// Forgets every old version of the project's shared files now.
+  ClearProjectFileHistory(project: String)
 
   /// Asks the named resident sessions what they are doing
   /// (`protocol-change/050`). Owner-only; saved sessions are never opened.
@@ -1044,6 +1081,32 @@ fn decode_fields(
         _other -> Error("action is `add` or `remove`")
       }
     }
+    "projects.relay" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use source <- result.try(text_field(fields, "source", 64))
+      use request <- result.try(text_field(fields, "request_id", 64))
+      use thread <- result.try(text_field(fields, "thread", 64))
+      use sender <- result.try(text_field(fields, "sender", 64))
+      use addressing <- result.try(addressed_field(fields))
+      use text <- result.map(text_field(fields, "text", 32_768))
+      RelayToProject(
+        project,
+        project_relay.Delivery(
+          source:,
+          request:,
+          thread:,
+          sender:,
+          addressing:,
+          text:,
+        ),
+      )
+    }
+    "projects.relay_outbox" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use source <- result.try(text_field(fields, "source", 64))
+      use after <- result.map(after_field(fields))
+      ReadRelayOutbox(project, source, after)
+    }
     "projects.stop" -> {
       use project <- result.try(text_field(fields, "project", 64))
       use ticket <- result.map(text_field(fields, "ticket", 128))
@@ -1121,6 +1184,49 @@ fn decode_fields(
 
       SettleProposal(project, proposal, ruling)
     }
+    "projects.files" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use after <- result.map(optional_text_field(
+        fields,
+        "after",
+        project_files.name_limit,
+      ))
+      ProjectFiles(project, option.unwrap(after, ""))
+    }
+    "projects.file_versions" -> {
+      use #(project, name) <- result.map(project_file(fields))
+      ProjectFileVersions(project, name)
+    }
+    "projects.pin_file" -> {
+      use #(project, name) <- result.try(project_file(fields))
+      use pinned <- result.try(required(fields, "pinned"))
+
+      // The pin is a yes or a no, and anything else would be guessed at.
+      case pinned {
+        json.Bool(True) ->
+          Ok(PinProjectFile(project, name, project_files.Pinned))
+        json.Bool(False) ->
+          Ok(PinProjectFile(project, name, project_files.Unpinned))
+        _ -> Error("pinned must be true or false")
+      }
+    }
+    "projects.remove_file" -> {
+      use #(project, name) <- result.map(project_file(fields))
+      RemoveProjectFile(project, name)
+    }
+    "projects.restore_file" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use value <- result.try(required(fields, "version"))
+
+      // Versions are numbered from one.
+      case value {
+        json.Int(version) if version > 0 ->
+          Ok(RestoreProjectFile(project, version))
+        _ -> Error("expected a positive version")
+      }
+    }
+    "projects.clear_file_history" ->
+      text_field(fields, "project", 64) |> result.map(ClearProjectFileHistory)
     "projects.settings" ->
       text_field(fields, "project", 64) |> result.map(ProjectSettings)
     "projects.propose" ->
@@ -1767,6 +1873,15 @@ fn optional_text_field(
   }
 }
 
+/// The project and the name of one of its shared files.
+fn project_file(
+  fields: List(#(String, JsonValue)),
+) -> Result(#(String, String), String) {
+  use project <- result.try(text_field(fields, "project", 64))
+  use name <- result.map(text_field(fields, "name", project_files.name_limit))
+  #(project, name)
+}
+
 /// Extracts optional text that may be empty, which is how a writer clears it.
 fn optional_prose_field(
   fields: List(#(String, JsonValue)),
@@ -2322,6 +2437,36 @@ fn page_field(fields: List(#(String, JsonValue))) -> Result(Int, String) {
     Error(Nil) -> Ok(0)
     Ok(json.Int(page)) if page >= 0 && page <= 100_000 -> Ok(page)
     Ok(_) -> Error("expected a nonnegative page number")
+  }
+}
+
+/// Whether a relayed message was said to the agent. It is required, because it
+/// decides whether a listed person's words are a request, and neither answer is a
+/// safe one to assume for a relay that forgot it.
+fn addressed_field(
+  fields: List(#(String, JsonValue)),
+) -> Result(model.Addressing, String) {
+  case list.key_find(fields, "addressed") {
+    Ok(json.Bool(True)) -> Ok(model.Addressed)
+    Ok(json.Bool(False)) -> Ok(model.Unaddressed)
+    Ok(_) | Error(Nil) -> Error("addressed must be true or false")
+  }
+}
+
+/// The last item a relay stored, as `projects.relay_outbox` named it. It is
+/// required, because it also confirms, and a relay that lost its place has to say
+/// so with the empty text.
+fn after_field(
+  fields: List(#(String, JsonValue)),
+) -> Result(project_relay_outbox.Id, String) {
+  let refusal = "after must be the id of an item, or empty for the start"
+
+  // An id is read whole or refused. A cursor guessed too high confirms what the
+  // relay never had.
+  case list.key_find(fields, "after") {
+    Ok(json.String(text)) ->
+      project_relay_outbox.parse_id(text) |> result.replace_error(refusal)
+    Ok(_) | Error(Nil) -> Error(refusal)
   }
 }
 

@@ -1503,7 +1503,7 @@ fn replying_lines(state: State, skipped: Int, width: Int) -> List(Row) {
         [
           project_rows.plain("", theme.overlay_plain()),
           ..project_rows.wrapped(
-            "The router wrote this. Sending it posts it on GitHub as you.",
+            "The router wrote this. " <> project_held.sending(found),
             theme.overlay_quiet(),
             width,
           )

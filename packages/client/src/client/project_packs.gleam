@@ -34,7 +34,7 @@ import prompt/default
 
 /// The version of the router's pack. It is what tells a router made by an
 /// earlier build that its prompt and tools are out of date.
-pub const router_version = "loom-router-30"
+pub const router_version = "loom-router-31"
 
 /// The router's pack.
 ///

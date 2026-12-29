@@ -4,6 +4,7 @@
 
 import client/project_conversation
 import client/project_records
+import client/project_relay_outbox
 import client/project_retention.{
   Original, WithAgents, WithNews, WithOwnerPostsApart,
 }
@@ -59,7 +60,15 @@ fn holding(agent: option.Option(String)) -> state.State {
 }
 
 fn document(layout: project_retention.Layout) -> project_retention.Document {
-  project_retention.Document(layout, "{}", [], [], [], [])
+  project_retention.Document(
+    layout,
+    "{}",
+    [],
+    [],
+    [],
+    [],
+    project_relay_outbox.empty,
+  )
 }
 
 pub fn a_state_with_no_agent_keeps_the_original_layout_test() {

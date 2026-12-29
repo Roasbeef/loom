@@ -11821,6 +11821,19 @@ ordinary top-level worker session per ticket assignment
   carries them into the prompt. `server.create_session_in` reserves, joins and then opens
   a session created with a `project`, so its first prompt has them. `project_start.create`
   over an archived project answers it with its state and starts nothing.
+- `client/project_store` keeps a project's shared files (protocol-change/151): contents by
+  digest under `<state>/projects/<id>/shared/blobs`, versions in `files.db`
+  (`storage/project_files`). It has no process. An upload is staged with `begin`, `add`
+  and `finish`, and `finish` renames it into place inside the transaction that records it, so
+  the immediate transaction is the only lock and a save and a sweep can't race. Two
+  modules stand over it and decide who may do what: `client/daemon/project_shelf` for the
+  owner (command bodies, and the HTTP `receive` and `send`), and
+  `client/daemon/project_desk` for a session, which fills `tools/project_files`. The desk
+  asks for the session's standing on every call and takes the author from it, so never cache
+  one there. `serve.Settings.project_files` carries the seam, and `serve.file_tools` adds
+  the tools after `project_shaped`, whose router shape drops what it doesn't name.
+  `project_start.shared_directory` makes the directory before a session opens, because
+  `workspace_policy` masks only what exists.
 - `client/project_jail` maps `project/policy.WorkerPolicy` and the owner's session
   policy onto what a worker runs under: `sandbox` (the owner's policy for an
   explicit Mandate, `NetworkOff` for an inferred one, because nothing enforces a
@@ -12138,6 +12151,26 @@ ordinary top-level worker session per ticket assignment
   Tests: `project_settings_host_test` (real actor and ledger, fake build), `project_overrides_test`,
   `project_proposal_test` (fixtures, a symlinked and a huge `Makefile`), `project_template_test`
   (the refused template) and `daemon_server_test` (a member is `forbidden`).
+- A relay (protocol-change/156) brings in messages that other people wrote, each under its
+  writer's name. `client/project_sources.Relay` is its table, bound to one workspace:
+  `project_host.rebuilt` cuts the configuration down with `for_workspace`, so another project's
+  relay and rules are never in `config.policy.sources`. `client/project_relay` is pure:
+  `authorized` (the owner, or the one member the table names), then `arrival`, which checks the
+  names, takes the class from `allow` and `bots` and never makes `Owner`. Ids and threads are
+  `r~<source>~<id>`; `is_relayed` is how `delivered_text` knows a body to cut. `relay_now`
+  answers a held or retired id as `Repeated` and writes through `take_arrival`.
+  `server.project_relayed` serves `projects.relay` without the owner gate, the only project
+  command that does, and answers a member `forbidden` for whatever does not exist.
+  The way back (protocol-change/157) is `client/project_relay_outbox`, a pure fold over the
+  ledger's lines: `follow` in `moved` makes progress items, `replied` and `settled` in
+  `keep_line` make drafts and replies, `confirmed` forgets what a relay stored. `outbox_now`
+  serves `projects.relay_outbox` and writes `RelayRead` only when the cursor moved. An id is
+  `(line, place)` and a reply gets it when released, never when written, or a cursor passes
+  it. A released reply is a `RelayReplySettled` line; `write_relay_reply` appends it with the
+  reply when `relay_lets_go`. `held_rows` merges the drafts into the board's `held`.
+  Tests: `project_relay_test`, `project_relay_outbox_test` (properties), `project_source_test`
+  (real actor and ledger), `project_daemon_test` (a member's credential over the socket) and
+  the project simulation.
 - The GitHub source is four modules and a section of `project_host`.
   `client/project_github` decodes REST answers totally and translates each item
   into the gate's inputs (sender class from the owner's literal lists, an exact
