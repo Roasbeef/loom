@@ -1980,7 +1980,7 @@ fn route_turn(request: Request) -> String {
       request.reply_says,
       "asks for information and for no work",
     )
-    && string.contains(request.reply_says, "settles the post")
+    && string.contains(request.reply_says, "settles the message")
   let asks_of_code = string.contains(request.last_text, "what does README say?")
   let started = handle_in(request.last_raw)
   let heard = string.contains(request.last_raw, "HELPER-FOUND")
