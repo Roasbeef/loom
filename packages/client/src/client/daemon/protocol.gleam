@@ -32,6 +32,8 @@ import client/insight_recipient
 import client/peer_mail
 import client/project_reactions
 import client/project_records
+import client/project_relay
+import client/project_relay_outbox
 import client/workspaces
 import core/agency_limits.{
   type AgencyLimits, AgencyLimits, BoundedDepth, UnlimitedDepth,
@@ -45,6 +47,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import project/model
 import storage/access
 import storage/catalogue
 import storage/domain
@@ -291,6 +294,19 @@ pub type Command {
     target: String,
     emoji: String,
     change: project_reactions.Change,
+  )
+
+  /// Brings a message from outside into a project under the name of whoever wrote
+  /// it (protocol-change/156). The owner's, and the one member's that the relay's
+  /// table names.
+  RelayToProject(project: String, delivery: project_relay.Delivery)
+
+  /// Read what a relay has to post after the last item it stored
+  /// (protocol-change/157).
+  ReadRelayOutbox(
+    project: String,
+    source: String,
+    after: project_relay_outbox.Id,
   )
 
   /// A person's stop of one ticket, which withdraws its mandate. Owner-only.
@@ -1064,6 +1080,32 @@ fn decode_fields(
           Ok(ReactInProject(project, target, emoji, project_reactions.Remove))
         _other -> Error("action is `add` or `remove`")
       }
+    }
+    "projects.relay" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use source <- result.try(text_field(fields, "source", 64))
+      use request <- result.try(text_field(fields, "request_id", 64))
+      use thread <- result.try(text_field(fields, "thread", 64))
+      use sender <- result.try(text_field(fields, "sender", 64))
+      use addressing <- result.try(addressed_field(fields))
+      use text <- result.map(text_field(fields, "text", 32_768))
+      RelayToProject(
+        project,
+        project_relay.Delivery(
+          source:,
+          request:,
+          thread:,
+          sender:,
+          addressing:,
+          text:,
+        ),
+      )
+    }
+    "projects.relay_outbox" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use source <- result.try(text_field(fields, "source", 64))
+      use after <- result.map(after_field(fields))
+      ReadRelayOutbox(project, source, after)
     }
     "projects.stop" -> {
       use project <- result.try(text_field(fields, "project", 64))
@@ -2395,6 +2437,36 @@ fn page_field(fields: List(#(String, JsonValue))) -> Result(Int, String) {
     Error(Nil) -> Ok(0)
     Ok(json.Int(page)) if page >= 0 && page <= 100_000 -> Ok(page)
     Ok(_) -> Error("expected a nonnegative page number")
+  }
+}
+
+/// Whether a relayed message was said to the agent. It is required, because it
+/// decides whether a listed person's words are a request, and neither answer is a
+/// safe one to assume for a relay that forgot it.
+fn addressed_field(
+  fields: List(#(String, JsonValue)),
+) -> Result(model.Addressing, String) {
+  case list.key_find(fields, "addressed") {
+    Ok(json.Bool(True)) -> Ok(model.Addressed)
+    Ok(json.Bool(False)) -> Ok(model.Unaddressed)
+    Ok(_) | Error(Nil) -> Error("addressed must be true or false")
+  }
+}
+
+/// The last item a relay stored, as `projects.relay_outbox` named it. It is
+/// required, because it also confirms, and a relay that lost its place has to say
+/// so with the empty text.
+fn after_field(
+  fields: List(#(String, JsonValue)),
+) -> Result(project_relay_outbox.Id, String) {
+  let refusal = "after must be the id of an item, or empty for the start"
+
+  // An id is read whole or refused. A cursor guessed too high confirms what the
+  // relay never had.
+  case list.key_find(fields, "after") {
+    Ok(json.String(text)) ->
+      project_relay_outbox.parse_id(text) |> result.replace_error(refusal)
+    Ok(_) | Error(Nil) -> Error(refusal)
   }
 }
 

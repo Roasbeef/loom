@@ -4,7 +4,7 @@
 **Affects**: the control protocol by one new command, `projects.react`, and new optional
 fields on `projects.conversation` and `projects.ticket`; the project tools by `react`, held by
 the router and by workers; the project ledger by one host record, `reacted`; the router's prompt
-pack, now `loom-router-30`. No Part 1 interface changes.
+pack, now `loom-router-31`. No Part 1 interface changes.
 **Raised by**: the owner's request for reactions as in Claude's Projects, including that the
 model can reply with one.
 **Builds on**: [106](106-project-mode.md), [139](139-project-conversation.md) and

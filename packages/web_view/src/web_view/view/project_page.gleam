@@ -788,7 +788,7 @@ fn replies(offer: Offer(message)) -> List(Element(message)) {
         parts.band(
           "REPLIES TO SEND",
           Some(list.length(waiting)),
-          "The router wrote these. Sending one posts it on GitHub as you.",
+          "The router wrote these. None is posted until you send it.",
           parts.Plain,
         ),
         list.map(waiting, reply_row(offer, _)),
@@ -823,6 +823,7 @@ fn reply_row(
       html.pre([attribute.class("peek-text")], [
         html.text(text_hygiene.multiline(waiting.text)),
       ]),
+      html.p([], [html.text(project_held.sending(waiting))]),
     ]),
     html.div([attribute.class("inbox-acts")], [
       button("Send", project_held.Send),
