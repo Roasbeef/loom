@@ -276,7 +276,7 @@ fn draw_acts(
             #(4, ToRelay),
             #(5, ToReadOutbox),
             #(5, ToRule),
-            #(4, ToRoute),
+            #(10, ToRoute),
             #(1, ToRouteAhead),
             #(ends, ToEnd),
             #(1, ToStop),
@@ -313,12 +313,12 @@ fn draw_act(
     }
     ToComment -> {
       let #(count, rng) = random.int_between(rng, 1, 3)
-      let #(comments, written, rng) = draw_comments(rng, count, written, [])
+      let #(comments, written, rng) = draw_comments(rng, count, 15, written, [])
       #(Comments(comments), written, rng)
     }
     ToRelay -> {
       let #(count, rng) = random.int_between(rng, 1, 3)
-      let #(said, written, rng) = draw_comments(rng, count, written, [])
+      let #(said, written, rng) = draw_comments(rng, count, 50, written, [])
       #(Relays(said), written, rng)
     }
     ToReadOutbox -> {
@@ -348,6 +348,7 @@ fn draw_act(
 fn draw_comments(
   rng: Rng,
   left: Int,
+  addressed_in_100: Int,
   written: List(Message),
   so_far: List(#(Message, Bool)),
 ) -> #(List(#(Message, Bool)), List(Message), Rng) {
@@ -362,8 +363,8 @@ fn draw_comments(
           Alice,
         )
       let #(message, rng) = draw_message(rng, Some(writer), written)
-      let #(addressed, rng) = random.chance(rng, 15)
-      draw_comments(rng, left - 1, [message, ..written], [
+      let #(addressed, rng) = random.chance(rng, addressed_in_100)
+      draw_comments(rng, left - 1, addressed_in_100, [message, ..written], [
         #(message, addressed),
         ..so_far
       ])
@@ -398,7 +399,7 @@ fn draw_message(
       rng,
       [
         #(6, Work),
-        #(2, Question),
+        #(4, Question),
         #(2, Noise),
         #(2, Offside),
         #(
