@@ -230,6 +230,7 @@ pub fn open_asks_and_finds_are_listed_and_settled_ones_are_not_test() {
         at: now,
         answer: records.Answer([#("q1", records.Yes)], by: "owner"),
       ),
+      machine: None,
     )
   let closed =
     records.Find(
@@ -854,6 +855,7 @@ fn ask_of(index: Int, head: String) -> records.Ask {
     why: None,
     questions: [records.Question("q1", head, records.Confirm, [])],
     state: records.AskOpen,
+    machine: None,
   )
 }
 

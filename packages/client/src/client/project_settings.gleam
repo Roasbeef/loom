@@ -30,12 +30,15 @@
 //// startup and not silently.
 
 import client/project_sources.{type Sources}
+import client/project_store
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import project/protect
+import storage/project_files
 import tom
 
 /// The longest check command the table accepts, in bytes. A command is a line
@@ -108,6 +111,11 @@ pub type Settings {
     jev_min_probability: Int,
     /// The agents Jev may choose among for new work, at most `max_agents`.
     agents: List(Agent),
+    /// The most one shared file of a project holds, in mebibytes.
+    file_mb: Int,
+    /// The most a project's shared files hold together, old versions included,
+    /// in mebibytes.
+    storage_mb: Int,
   )
 }
 
@@ -130,6 +138,8 @@ pub const defaults =
     router: ModelRouter,
     jev_min_probability: 80,
     agents: [],
+    file_mb: 256,
+    storage_mb: 5120,
   )
 
 /// Validates the `[project]` table of a parsed configuration document.
@@ -182,6 +192,7 @@ fn from_fields(
         "check" | "setup" | "protected_paths" | "publish" -> Ok(Nil)
         "source" | "rule" | "queue_limit" | "attention_limit" -> Ok(Nil)
         "router" | "jev_min_probability" | "agent" -> Ok(Nil)
+        "file_mb" | "storage_mb" -> Ok(Nil)
         _ -> Error("unknown key `" <> key <> "` in [project]")
       }
     }),
@@ -213,8 +224,29 @@ fn from_fields(
     51,
     100,
   ))
-  use agents <- result.map(agent_catalogue(fields, names))
-  Settings(
+  use agents <- result.try(agent_catalogue(fields, names))
+  use file_mb <- result.try(bounded(
+    fields,
+    "file_mb",
+    defaults.file_mb,
+    1,
+    4096,
+  ))
+  use storage_mb <- result.try(bounded(
+    fields,
+    "storage_mb",
+    defaults.storage_mb,
+    1,
+    1_048_576,
+  ))
+
+  // A project that can't hold one file of the size it allows would refuse a
+  // file for a reason the owner never set.
+  use <- bool.guard(
+    when: storage_mb < file_mb,
+    return: Error("project.storage_mb must be at least project.file_mb"),
+  )
+  Ok(Settings(
     max_workers:,
     token_ceiling:,
     check:,
@@ -225,6 +257,24 @@ fn from_fields(
     router:,
     jev_min_probability:,
     agents:,
+    file_mb:,
+    storage_mb:,
+  ))
+}
+
+/// What a project's shared files may hold, as their store counts it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_settings.file_limits(project_settings.defaults)
+///   == project_store.default_limits
+/// ```
+pub fn file_limits(settings: Settings) -> project_files.Limits {
+  project_files.Limits(
+    ..project_store.default_limits,
+    file_bytes: settings.file_mb * 1_048_576,
+    project_bytes: settings.storage_mb * 1_048_576,
   )
 }
 

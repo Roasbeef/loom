@@ -48,8 +48,10 @@ import broker/policy
 import client/daemon/manager
 import client/daemon/profiles
 import client/daemon/project_book.{type Book}
+import client/daemon/project_desk
 import client/daemon/project_host
 import client/daemon/project_places
+import client/daemon/project_shelf
 import client/daemon/project_verdict
 import client/goalcheck
 import client/goalstate
@@ -69,6 +71,7 @@ import client/project_repo
 import client/project_scan
 import client/project_settings
 import client/project_standing
+import client/project_store
 import client/project_template
 import client/project_transcript
 import client/projectseam
@@ -96,6 +99,7 @@ import storage/domain
 import storage/sqlite
 import telemetry/field
 import telemetry/log.{type Logger}
+import tools/project_files
 import weft/poll
 
 /// Everything project startup needs from the daemon.
@@ -156,6 +160,8 @@ pub type Control {
     /// What a person holds of a project beyond its board: its details, its
     /// member sessions, and archive and restore (protocol-change/138).
     places: project_places.Places,
+    /// The projects' shared files (protocol-change/151).
+    files: project_shelf.Shelf,
   )
 }
 
@@ -478,8 +484,49 @@ fn ensure_running(
   // projects, and either may end abnormally while the project goes on.
   case project_book.get(env.book, project.id) {
     Ok(running) -> Ok(running)
-    Error(Nil) -> project_book.launch(env.book, config_of(env, project))
+    Error(Nil) -> {
+      shared_directory(env, project.id)
+      project_book.launch(env.book, config_of(env, project))
+    }
   }
+}
+
+/// Makes the directory of a project's shared files before any session of it is
+/// opened, because a session's policy hides only what is there when the policy is
+/// built. A failure is logged and stops nothing: the project works without files,
+/// and the first save says what is wrong.
+fn shared_directory(env: Env, project: String) -> Nil {
+  case project_store.prepare(env.state_root, project) {
+    Ok(Nil) -> Nil
+    Error(_) ->
+      log.warn(env.logger, "project.files_not_made", [
+        field.ident(key: "project", value: project),
+      ])
+  }
+}
+
+/// The projects' shared files (protocol-change/151), as the owner reaches them.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_start.shelf(registry, store)
+/// ```
+pub fn shelf(
+  registry: manager.Manager(serve.Resident),
+  store: project_store.Store,
+) -> project_shelf.Shelf {
+  project_shelf.Shelf(store:, project: fn(id) {
+    let read =
+      manager.with_catalogue(registry, fn(held) { catalogue.project(held, id) })
+
+    // A catalogue that can't be read says nothing about whether the project exists.
+    case read {
+      Ok(Ok(Some(project))) -> Ok(project.state)
+      Ok(Ok(None)) -> Error("not_found")
+      Ok(Error(_)) | Error(_) -> Error("unavailable")
+    }
+  })
 }
 
 /// What a project's actor is started with.
@@ -1462,11 +1509,16 @@ pub fn reopen(env: Env) -> Nil {
       log.warn(env.logger, "project.reopen_failed", [
         field.text(key: "reason", value: catalogue_text(error)),
       ])
-    Ok(all) ->
+    Ok(all) -> {
+      // Every project's files are hidden before the first session of any opens,
+      // archived ones included: a state directory from before protocol-change/151
+      // has none of these directories, and a policy hides only what is there.
+      list.each(all, fn(each) { shared_directory(env, each.id) })
       all
       |> list.filter(fn(each) { each.state == catalogue.ProjectActive })
       |> list.sort(fn(a, b) { int.compare(a.created_ms, b.created_ms) })
       |> list.each(reopen_one(env, _))
+    }
   }
 }
 
@@ -1623,9 +1675,32 @@ fn standing_of(
   }
 }
 
+/// A session's tools over its project's shared files, or `None` for a session
+/// with no project when it is built.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_start.desk(registry, store, session_id) == Ok(None)
+/// ```
+pub fn desk(
+  registry: manager.Manager(serve.Resident),
+  store: project_store.Store,
+  session: String,
+) -> Result(Option(project_files.Files), String) {
+  use standing <- result.map(standing_of(registry, session))
+  use _project <- option.map(project_standing.project_of(standing))
+  project_desk.seam(
+    shelf(registry, store),
+    fn() { standing_of(registry, session) },
+    session,
+  )
+}
+
 /// The instructions of the project a session belongs to, as a block of its
-/// prompt, or `None` for a session with no project or a project that says
-/// nothing (protocol-change/138). They come from the catalogue and not from the
+/// prompt, with the names of the shared files the owner pinned
+/// (protocol-change/151), or `None` for a session with no project or a project
+/// that says neither (protocol-change/138). They come from the catalogue and not from the
 /// project's actor, because a worker's builder runs while that actor waits for
 /// it. A read that fails refuses the build: a session that started without them
 /// would keep a prompt that leaves them out for good.
@@ -1633,10 +1708,11 @@ fn standing_of(
 /// ## Examples
 ///
 /// ```gleam
-/// // project_start.instructions(registry, session_id) == Ok(None)
+/// // project_start.instructions(registry, store, session_id) == Ok(None)
 /// ```
 pub fn instructions(
   registry: manager.Manager(serve.Resident),
+  store: project_store.Store,
   session: String,
 ) -> Result(Option(system_prompt.GuidanceFile), String) {
   use standing <- result.try(standing_of(registry, session))
@@ -1647,8 +1723,19 @@ pub fn instructions(
     Some(id) -> {
       use details <- result.map(details_of(registry, id))
 
+      // The pins are a help and not the owner's words, so a read of them that
+      // fails leaves them out and refuses no session.
+      let pins =
+        project_store.pinned(store, id, most_pins)
+        |> result.unwrap([])
+        |> pinned_words
+      let words =
+        [string.trim(details.instructions), pins]
+        |> list.filter(fn(each) { each != "" })
+        |> string.join("\n\n")
+
       // Text of blanks alone says nothing and renders no block.
-      case string.trim(details.instructions) {
+      case words {
         "" -> None
         text ->
           Some(system_prompt.GuidanceFile(
@@ -1658,6 +1745,22 @@ pub fn instructions(
           ))
       }
     }
+  }
+}
+
+/// The most pinned files a prompt names. A prompt is paid for on every request,
+/// and the rest are in the list.
+const most_pins = 20
+
+/// The pinned files as a prompt names them. Only the names go in: what a file says
+/// is read when it is needed, and is then current.
+fn pinned_words(names: List(String)) -> String {
+  case names {
+    [] -> ""
+    _ ->
+      "The owner pinned these shared files of the project. Read the ones that "
+      <> "bear on your work with `project_file_read` before you start:\n"
+      <> string.join(list.map(names, fn(name) { "- `" <> name <> "`" }), "\n")
   }
 }
 

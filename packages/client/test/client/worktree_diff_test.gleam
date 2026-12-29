@@ -540,6 +540,45 @@ pub fn untracked_directories_are_single_entries_test() {
   assert file(board, "vendor/").kind == worktree_diff.MetadataOnly
 }
 
+// A thread that writes its design into a new folder has written a document
+// somebody will open, and a line that says only `docs/` names nothing to open.
+pub fn a_small_new_folder_lists_its_files_test() {
+  use wiring <- worktree_wiring.with_fixture("untracked-small-folder")
+  setup(wiring, ["init", "--quiet"])
+  write(wiring, "tracked.txt", "before\n")
+  setup(wiring, ["add", "--", "."])
+  setup(wiring, [
+    "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c",
+    "commit.gpgsign=false", "commit", "--quiet", "-m", "tracked fixture",
+  ])
+  let folder = fn(name) {
+    let assert Ok(Nil) =
+      simplifile.create_directory_all(wiring.workspace <> "/" <> name)
+      as "the folder exists"
+    Nil
+  }
+  let fill = fn(name, count) {
+    int.range(from: 0, to: count, with: Nil, run: fn(_, index) {
+      write(wiring, name <> "/file-" <> int.to_string(index), "x\n")
+    })
+  }
+  folder("docs/plans")
+  write(wiring, "docs/overview.md", "# Overview\n")
+  write(wiring, "docs/plans/retry.md", "# Retry\n")
+
+  // Twelve files are opened and thirteen are not, whatever stands beside them.
+  folder("twelve")
+  fill("twelve", 12)
+  folder("thirteen")
+  fill("thirteen", 13)
+
+  let assert Ok(board) = worktree_diff.capture(wiring) as "the board is read"
+  assert string.contains(file(board, "docs/overview.md").patch, "+# Overview")
+  assert string.contains(file(board, "docs/plans/retry.md").patch, "+# Retry")
+  assert file(board, "thirteen/").kind == worktree_diff.MetadataOnly
+  assert board.total == 15
+}
+
 // A listing of loose files longer than the status bound is cut at a whole
 // record. The board is limited, not failed, and the tracked edit survives.
 pub fn an_oversized_untracked_listing_degrades_the_board_test() {

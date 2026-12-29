@@ -512,17 +512,10 @@ fn offerable(
     _, _, _ if ticket.origin == trigger.id -> False
     state.Withdrawn(_), _, _ -> False
     state.Granted, Inferred, Explicit -> False
-    state.Granted, Inferred, Inferred -> same_sender(ticket, trigger)
+    state.Granted, Inferred, Inferred -> state.same_sender(ticket, trigger)
     state.Granted, Explicit, Explicit -> True
     state.Granted, Explicit, Inferred -> True
   }
-}
-
-/// Whether the ticket was opened by a message of this trigger's sender. A name
-/// means something only within its source, so both must match.
-fn same_sender(ticket: state.Ticket, trigger: Trigger) -> Bool {
-  ticket.mandate.source == trigger.source
-  && ticket.mandate.actor == trigger.actor
 }
 
 /// Which open inferred tickets an inferred message may be about although its
@@ -548,7 +541,7 @@ fn unseen_by(
   case strength, hidden {
     Explicit, _ | Inferred, [] -> NoneUnseen
     Inferred, [_, ..] ->
-      case list.any(hidden, same_sender(_, trigger)) {
+      case list.any(hidden, state.same_sender(_, trigger)) {
         True -> OwnUnseen
         False -> OthersUnseen
       }
@@ -568,7 +561,7 @@ fn listed(
   // sender's own first line stands in for it.
   let #(title, opening) = case
     ticket.mandate.strength,
-    same_sender(ticket, trigger)
+    state.same_sender(ticket, trigger)
   {
     Explicit, _ -> #(
       Some(model.title_text(ticket.title)),

@@ -2,6 +2,7 @@
 //// what an older daemon's board looks like.
 
 import core/json
+import gleam/string
 import session_view/project_held
 
 pub fn the_held_replies_read_in_the_daemons_order_test() {
@@ -59,4 +60,11 @@ pub fn the_heading_says_what_the_reply_does_and_where_it_goes_test() {
   assert heading("clarify") == "Asks a question on #12"
   assert heading("decline") == "Declines a request on #12"
   assert heading("later") == "Replies on #12"
+}
+
+// Only a reply on a GitHub thread is posted under the owner's name.
+pub fn sending_says_github_only_of_a_github_thread_test() {
+  let to = fn(to) { project_held.sending(project_held.Held("k", to, "", "")) }
+  assert to("#12") == "Sending it posts it on GitHub as you."
+  assert !string.contains(to("room/t1"), "GitHub")
 }

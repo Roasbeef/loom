@@ -102,6 +102,7 @@ fn the_ask() -> attention.Ask {
       ),
     ],
     state: attention.AskOpen,
+    machine: None,
   )
 }
 
