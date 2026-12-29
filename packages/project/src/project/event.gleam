@@ -537,6 +537,10 @@ pub type Refusal {
   /// The trigger is not a post of the owner's, and only the owner is answered.
   NotTheOwnersPost(trigger: TriggerId)
 
+  /// The thread has had as many answers to agents as it takes before a person
+  /// writes in it again.
+  AnsweredEnough(trigger: TriggerId)
+
   /// An inferred trigger cannot join a ticket whose mandate is explicit. The
   /// router may accept it instead, which opens an inferred ticket of its own.
   InferredOntoExplicit(trigger: TriggerId, ticket: TicketId)

@@ -51,7 +51,12 @@ pub fn trigger(
     source:,
     thread: ThreadId(thread),
     actor: ActorId(actor),
-    inputs: Inputs(sender:, addressing:, rule: matched),
+    inputs: Inputs(
+      sender:,
+      addressing:,
+      rule: matched,
+      answers: model.AnswersWithheld,
+    ),
     generation:,
     at_ms: 1000,
   )
@@ -70,6 +75,20 @@ pub fn owner(id: String) -> Trigger {
 /// A listed person addressing the agent on a thread: explicit.
 pub fn addressed(id: String, thread: String, actor: String) -> Trigger {
   trigger(id, thread, actor, model.Person, Addressed, None, 0)
+}
+
+/// A message from a source that lets the router answer its listed senders.
+pub fn asking(
+  id: String,
+  thread: String,
+  actor: String,
+  sender: model.Sender,
+) -> Trigger {
+  let asked = trigger(id, thread, actor, sender, Addressed, None, 0)
+  Trigger(
+    ..asked,
+    inputs: Inputs(..asked.inputs, answers: model.AnswersAllowed),
+  )
 }
 
 /// A listed person speaking without addressing the agent: inferred, with a

@@ -623,14 +623,23 @@ pub fn trigger_decoder() -> Decoder(Trigger) {
 
 /// Write the inputs the gate decides strength from.
 fn inputs_json(inputs: Inputs) -> Json {
-  json.object([
+  let read = [
     #("sender", word(senders, inputs.sender)),
     #("addressing", word(addressings, inputs.addressing)),
     #("rule", json.nullable(inputs.rule, rule_match_json)),
-  ])
+  ]
+
+  // Most messages are not answered, and their lines stay as they were.
+  case inputs.answers {
+    model.AnswersWithheld -> json.object(read)
+    model.AnswersAllowed ->
+      json.object(list.append(read, [#("answers", json.string("allowed"))]))
+  }
 }
 
-/// Read the gate's inputs; the rule is `null` when none matched.
+/// Read the gate's inputs; the rule is `null` when none matched. A line without
+/// `answers` is one the router may not answer, as is every line from before the
+/// field.
 fn inputs_decoder() -> Decoder(Inputs) {
   use sender <- decode.field(
     "sender",
@@ -641,7 +650,16 @@ fn inputs_decoder() -> Decoder(Inputs) {
     word_decoder(addressings, model.Addressed, "Addressing"),
   )
   use rule <- decode.field("rule", decode.optional(rule_match_decoder()))
-  decode.success(Inputs(sender:, addressing:, rule:))
+  use answers <- decode.optional_field(
+    "answers",
+    model.AnswersWithheld,
+    word_decoder(
+      [#("allowed", model.AnswersAllowed)],
+      model.AnswersWithheld,
+      "Answers",
+    ),
+  )
+  decode.success(Inputs(sender:, addressing:, rule:, answers:))
 }
 
 fn rule_match_json(matched: RuleMatch) -> Json {

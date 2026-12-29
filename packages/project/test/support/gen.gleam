@@ -119,11 +119,14 @@ pub fn rule_match() -> Generator(RuleMatch) {
 }
 
 pub fn inputs() -> Generator(Inputs) {
-  qcheck.map3(
+  qcheck.map4(
     sender(),
     addressing(),
     qcheck.option_from(rule_match()),
-    fn(sender, addressing, rule) { model.Inputs(sender:, addressing:, rule:) },
+    one_of([model.AnswersWithheld, model.AnswersAllowed]),
+    fn(sender, addressing, rule, answers) {
+      model.Inputs(sender:, addressing:, rule:, answers:)
+    },
   )
 }
 

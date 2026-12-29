@@ -285,6 +285,7 @@ fn record_of(
         sender: model.Unlisted,
         addressing: model.Unaddressed,
         rule: None,
+        answers: model.AnswersWithheld,
       ),
       generation: 1,
       at_ms: note.at_ms,
