@@ -177,6 +177,17 @@ pub fn activity_poll(view: View, activity_poll) -> View {
   View(..view, activity_poll:)
 }
 
+/// Replaces `View.picker_entry`; the record documents the field.
+///
+/// ## Examples
+///
+/// ```gleam
+/// view_set.picker_entry(model.view, session_selector.Finding)
+/// ```
+pub fn picker_entry(view: View, picker_entry) -> View {
+  View(..view, picker_entry:)
+}
+
 /// Replaces `View.asks`; the record documents the field.
 ///
 /// ## Examples

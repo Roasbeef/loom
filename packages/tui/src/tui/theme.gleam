@@ -1,8 +1,8 @@
 //// The Loom terminal palette.
 ////
 //// The client uses an industrial control-room vocabulary: graphite fields,
-//// warm signal amber for operator actions, and cold cyan for live agent
-//// output. The terminal remains legible when true colour is unavailable
+//// a periwinkle focus colour for operator actions, amber only for
+//// what is waiting on a person, and cold cyan for live agent output. The terminal remains legible when true colour is unavailable
 //// because structure never depends on colour alone.
 
 import etui/style
@@ -22,8 +22,12 @@ pub const paper = style.Rgb(231, 237, 245)
 /// The subtle background identifying user-authored transcript blocks.
 pub const user_background = style.Rgb(38, 34, 29)
 
-/// Operator-controlled actions and prompts.
-pub const signal = style.Rgb(255, 189, 105)
+/// Operator-controlled actions, prompts and the focused row.
+pub const signal = style.Rgb(138, 164, 255)
+
+/// Something is waiting on a person. This is the only use of amber, so that
+/// amber anywhere on the screen means the same thing.
+pub const attention = style.Rgb(255, 189, 105)
 
 /// Agent output and live activity.
 pub const current = style.Rgb(110, 219, 232)
@@ -59,6 +63,22 @@ pub const removed_bg = style.Rgb(57, 27, 31)
 /// ```
 pub fn signal_bold() -> style.Style {
   style.new(signal, style.Default, style.bold())
+}
+
+/// The mark and words of something waiting on a person.
+///
+/// ## Examples
+///
+/// ```gleam
+/// span.span_styled("◆", theme.attention_bold())
+/// ```
+pub fn attention_bold() -> style.Style {
+  style.new(attention, style.Default, style.bold())
+}
+
+/// A bold "needs you" value on the shared modal background.
+pub fn overlay_attention() -> style.Style {
+  style.new(attention, graphite, style.bold())
 }
 
 /// A bold current style for assistant labels.

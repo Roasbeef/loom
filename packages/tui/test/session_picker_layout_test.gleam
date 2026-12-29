@@ -209,7 +209,7 @@ fn column(line: String, needle: String) -> Int {
 pub fn wide_picker_aligns_every_column_and_previews_the_selection_test() {
   let lines = painted(picker, 120, 40) |> frame.buffer_to_lines
   let working = line_with(lines, "herdr-update")
-  let needs = line_with(lines, "▸ ! main")
+  let needs = line_with(lines, "▸ ◆ main")
   let blocked = line_with(lines, "reconnect")
   let saved = line_with(lines, "fix readme badge")
 
@@ -242,7 +242,7 @@ pub fn wide_picker_aligns_every_column_and_previews_the_selection_test() {
 
 pub fn narrow_picker_expands_the_selection_and_counts_what_it_hides_test() {
   let lines = painted(picker, 80, 24) |> frame.buffer_to_lines
-  let needs = line_with(lines, "▸ ! main")
+  let needs = line_with(lines, "▸ ◆ main")
   let working = line_with(lines, "herdr-update")
 
   // No preview: the state word and the age follow the name, aligned.
@@ -253,7 +253,7 @@ pub fn narrow_picker_expands_the_selection_and_counts_what_it_hides_test() {
   // The highlighted row's second line carries its reason and message, cut
   // at a word with an ellipsis.
   let assert [_, second, ..] =
-    list.drop_while(lines, fn(line) { !string.contains(line, "▸ ! main") })
+    list.drop_while(lines, fn(line) { !string.contains(line, "▸ ◆ main") })
     as "the highlighted row is drawn"
   assert string.contains(second, "1 approval pending · Waiting on your")
   assert string.contains(second, "fetch…")
@@ -269,7 +269,7 @@ pub fn the_highlighted_row_is_one_raised_bar_test() {
   let assert Ok(#(y, line)) =
     lines
     |> list.index_map(fn(line, index) { #(index, line) })
-    |> list.find(fn(pair) { string.contains(pair.1, "▸ ! main") })
+    |> list.find(fn(pair) { string.contains(pair.1, "▸ ◆ main") })
     as "the highlighted row is drawn"
   let start = column(line, "▸")
   let divider = column(string.drop_start(line, start), "│") + start
@@ -376,7 +376,7 @@ pub fn nothing_behind_the_picker_shows_beside_it_test() {
     assert !list.any(shown, string.contains(_, "gateway paths ready"))
     assert !list.any(shown, string.contains(_, "Native client"))
     let assert [identity, ..] = shown as "a frame has rows"
-    assert string.contains(identity, "◆")
+    assert string.contains(identity, "loom")
   })
 }
 
@@ -394,7 +394,7 @@ pub fn only_the_cursor_mark_is_amber_test() {
   let assert Ok(#(y, line)) =
     lines
     |> list.index_map(fn(line, index) { #(index, line) })
-    |> list.find(fn(pair) { string.contains(pair.1, "› ● herdr-update") })
+    |> list.find(fn(pair) { string.contains(pair.1, "› ◐ herdr-update") })
     as "the attached row is marked"
   let at = column(line, "›")
   assert buffer.cell_fg(buffer.get_cell(buf, geometry.Position(at, y)))

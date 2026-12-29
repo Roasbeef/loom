@@ -193,7 +193,7 @@ fn transcript_rows(drawn: buffer.Buffer) -> List(String) {
   frame.buffer_to_lines(drawn)
   |> list.drop(1)
   |> list.take_while(fn(row) {
-    !string.starts_with(row, "╭─ To ") && !string.starts_with(row, " ↑ reading")
+    !string.starts_with(row, "── To ") && !string.starts_with(row, " ↑ reading")
   })
   |> list.reverse
   |> list.drop_while(empty_row)

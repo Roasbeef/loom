@@ -116,7 +116,9 @@ import tui/model.{
   type Model, AccessManager, AgentInspector, ApprovalInspector, DaemonSelector,
   EvolutionReview, FrameCache, GoalInspector, MemoryOverview, Model,
   ModelSelector, NoOverlay, PeerLinkManager, ProjectScreen, ProposalReview,
+  Waiting,
 } as tui_model
+import tui/waiting
 
 import tui/evolution_panel
 import tui/memory_panel
@@ -319,6 +321,7 @@ pub fn render_frame(
       )
     ProjectScreen(state) ->
       project_screen.render(base, screen, state, model.view.wall_ms)
+    Waiting(state) -> waiting.render(base, screen, state)
     ApprovalInspector(panel) ->
       approval_panel.render(
         base,
@@ -395,6 +398,7 @@ pub fn render_frame(
     | EvolutionReview(_), _
     | MemoryOverview(_), _
     | ProjectScreen(_), _
+    | Waiting(_), _
     | ApprovalInspector(_), _
     -> Error(Nil)
   }
@@ -996,10 +1000,12 @@ pub fn finish_markdown_rows(
           ])
         })
 
-      // Handle finish markdown rows branch dispatch.
-      case run {
-        live_tail.OpensLine -> [answer_heading(strand), ..body]
-        live_tail.ContinuesLine -> body
+      // The session's own voice needs no name: the heading is drawn only
+      // for another strand, whose answer would otherwise read as main's.
+      case run, strand {
+        live_tail.OpensLine, "main" -> body
+        live_tail.OpensLine, _ -> [answer_heading(strand), ..body]
+        live_tail.ContinuesLine, _ -> body
       }
     }
     Reasoning
@@ -1087,14 +1093,14 @@ fn speaker_mark(speaker: Speaker, text: String) -> #(String, style.Style) {
     ToolCall ->
       case string.starts_with(text, "✓ ") {
         True -> #("✓ ", theme.success_text())
-        False -> #("● ", theme.current_bold())
+        False -> #("◐ ", theme.current_bold())
       }
 
     // A result hangs under its call, two cells in, and the call keeps the
     // gutter with its own glyph, the way Codex draws a step.
     ToolResult -> #("  └ ", theme.quiet_text())
     ToolDetail | ToolPatch -> #("  ", theme.quiet_text())
-    ToolFailure -> #("× ", theme.danger_text())
+    ToolFailure -> #("■ ", theme.danger_text())
     Failure -> #("! error ", theme.danger_text())
     Spacer
     | SentMessage
@@ -1597,6 +1603,7 @@ fn note_context(model: Model, target: String) -> List(String) {
             | EvolutionReview(_)
             | MemoryOverview(_)
             | ProjectScreen(_)
+            | Waiting(_)
             | ApprovalInspector(_) -> ["No observed notes for " <> target]
           }
       }
@@ -1619,6 +1626,7 @@ fn missing_note_context(model: Model, target: String) -> List(String) {
     | EvolutionReview(_)
     | MemoryOverview(_)
     | ProjectScreen(_)
+    | Waiting(_)
     | ApprovalInspector(_) -> ["No observed notes for " <> target]
   }
 }
@@ -2288,6 +2296,7 @@ fn render_command_palette(
     | _, EvolutionReview(_)
     | _, MemoryOverview(_)
     | _, ProjectScreen(_)
+    | _, Waiting(_)
     | _, ApprovalInspector(_)
     -> buf
     _, NoOverlay -> {

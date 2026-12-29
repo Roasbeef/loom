@@ -155,17 +155,17 @@ fn index_of(lines: List(String), needle: String) -> Int {
 pub fn the_list_is_in_attention_order_after_main_test() {
   let lines = workspace(120, 40, selecting(docs)) |> frame.buffer_to_lines
   let order =
-    ["● main", "? docs-accuracy", "× grep-refs", "● adversarial", "✓ lint-pass"]
+    ["◐ main", "◆ docs-accuracy", "■ grep-refs", "◐ adversarial", "✓ lint-pass"]
     |> list.map(index_of(lines, _))
   assert order == list.sort(order, int.compare)
-  assert index_of(lines, "◆ advisor") > index_of(lines, "✓ lint-pass")
+  assert index_of(lines, "◇ advisor") > index_of(lines, "✓ lint-pass")
 }
 
 pub fn wide_workspace_aligns_its_columns_and_labels_its_detail_test() {
   let lines = workspace(120, 40, selecting(docs)) |> frame.buffer_to_lines
-  let main = line_with(lines, "● main")
-  let failed = line_with(lines, "× grep-refs")
-  let needs = line_with(lines, "▸ ? docs-accuracy-review")
+  let main = line_with(lines, "◐ main")
+  let failed = line_with(lines, "■ grep-refs")
+  let needs = line_with(lines, "▸ ◆ docs-accuracy-review")
 
   // The action, time and context columns line up across rows.
   assert column(main, "Waiting") == column(failed, "Provider")
@@ -200,7 +200,7 @@ pub fn wide_workspace_aligns_its_columns_and_labels_its_detail_test() {
 
 pub fn a_failed_agent_leads_with_its_error_once_test() {
   let lines = workspace(120, 40, selecting(grep)) |> frame.buffer_to_lines
-  assert string.contains(line_with(lines, "× Provider returned 429"), "after")
+  assert string.contains(line_with(lines, "■ Provider returned 429"), "after")
   assert string.contains(line_with(lines, "Enter opens its transcript"), "the")
   assert string.contains(line_with(lines, "repeated here"), "not repeated here")
   assert string.contains(line_with(lines, "failed ·"), "1m 03s · 144k ctx")
@@ -209,7 +209,7 @@ pub fn a_failed_agent_leads_with_its_error_once_test() {
 pub fn narrow_workspace_stacks_the_detail_under_the_list_test() {
   let lines = workspace(80, 24, selecting(grep)) |> frame.buffer_to_lines
   let rule = index_of(lines, "│ ────────────")
-  assert index_of(lines, "▸ × grep-refs") < rule
+  assert index_of(lines, "▸ ■ grep-refs") < rule
   assert index_of(lines, "1 Activity   2 Messages") == rule + 1
   assert index_of(lines, "failed · 1m 03s") > rule
   assert index_of(lines, "NOW") > rule
@@ -221,8 +221,8 @@ pub fn narrow_workspace_stacks_the_detail_under_the_list_test() {
 pub fn the_cursor_row_is_one_raised_bar_test() {
   let buf = workspace(120, 40, selecting(docs))
   let lines = frame.buffer_to_lines(buf)
-  let y = index_of(lines, "▸ ? docs-accuracy-review")
-  let line = line_with(lines, "▸ ? docs-accuracy-review")
+  let y = index_of(lines, "▸ ◆ docs-accuracy-review")
+  let line = line_with(lines, "▸ ◆ docs-accuracy-review")
   let start = column(line, "▸") - 1
   let cells =
     list.repeat(Nil, agent_row.table_width)
@@ -353,9 +353,9 @@ fn strip(width: Int, height: Int, rows: Int, focus: agent_strip.Focus) {
 
 pub fn seven_agents_fit_one_row_each_at_120_test() {
   let lines = strip(120, 40, 7, agent_strip.Composing)
-  let main = line_with(lines, "● main")
-  let tests = line_with(lines, "? tests")
-  let advisor = line_with(lines, "◆ advisor")
+  let main = line_with(lines, "◐ main")
+  let tests = line_with(lines, "◆ tests")
+  let advisor = line_with(lines, "◇ advisor")
 
   // The figures end at the edge, and their `·` lines up down the strip.
   assert column(main, " · 259k ctx") == column(tests, " ·   9k ctx")
@@ -384,8 +384,8 @@ pub fn the_strip_cuts_twins_in_the_middle_at_80_test() {
 pub fn the_strip_cursor_is_marked_and_raised_test() {
   let lines =
     strip(120, 40, 7, agent_strip.Browsing("sub:main/tests-aa11bb22cc33dd44"))
-  assert string.starts_with(line_with(lines, "? tests"), " ❯ ?")
-  assert string.starts_with(line_with(lines, "● main"), " › ●")
+  assert string.starts_with(line_with(lines, "◆ tests"), " ❯ ◆")
+  assert string.starts_with(line_with(lines, "◐ main"), " › ◐")
 }
 
 // --- the shared cuts -----------------------------------------------------
@@ -515,8 +515,8 @@ fn result_or(value: Result(a, Nil), fallback: a) -> a {
 pub fn only_the_cursor_mark_is_amber_in_the_table_test() {
   let buf = workspace(120, 40, selecting(docs))
   let lines = frame.buffer_to_lines(buf)
-  let y = index_of(lines, "› ● main")
-  let x = column(line_with(lines, "› ● main"), "›")
+  let y = index_of(lines, "› ◐ main")
+  let x = column(line_with(lines, "› ◐ main"), "›")
   assert buffer.cell_fg(buffer.get_cell(buf, geometry.Position(x, y)))
     == theme.quiet
 }

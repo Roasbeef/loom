@@ -46,7 +46,7 @@ pub fn the_card_sits_above_the_composer_and_names_who_asked_test() {
   list.each([#(120, 40), #(80, 24)], fn(size) {
     let frame = lines(two_asks(), size.0, size.1)
     let heading = index_of(frame, "Ask · waiting since 13:40 · main")
-    let input = index_of(frame, "╭─ To main")
+    let input = index_of(frame, "── To main")
     assert heading < input
     assert drawn(frame, "Closed items: fold under open ones, or keep a list?")
     assert list.all(frame, fn(line) { string.length(line) <= size.0 })
@@ -160,7 +160,7 @@ pub fn the_card_takes_rows_from_the_transcript_not_from_the_composer_test() {
   // The composer stays where it was; only the body above it is shorter.
   let screen = frame_scene.screen(bare, 100, 40) |> frame.buffer_to_lines
   let with_card = frame_scene.screen(asked, 100, 40) |> frame.buffer_to_lines
-  assert index_of(screen, "╭─ To main") == index_of(with_card, "╭─ To main")
+  assert index_of(screen, "── To main") == index_of(with_card, "── To main")
 }
 
 pub fn a_short_terminal_keeps_its_transcript_and_draws_no_card_test() {
