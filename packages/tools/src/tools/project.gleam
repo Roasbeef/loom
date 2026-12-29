@@ -69,6 +69,9 @@ pub const note_tool_name = "note"
 /// The router's tool for proposing a setting to the owner.
 pub const setting_tool_name = "propose_setting"
 
+/// The tool the router and a worker leave an emoji on a message with.
+pub const react_tool_name = "react"
+
 /// A worker's status tool.
 pub const report_tool_name = "project_report"
 
@@ -124,6 +127,7 @@ pub const remind_tool_name = "remind"
 pub const router_tool_names = [
   route_tool_name, read_tool_name, reply_tool_name, ticket_tool_name,
   say_tool_name, note_tool_name, setting_tool_name, remind_tool_name,
+  react_tool_name,
 ]
 
 /// A worker's project tools.
@@ -132,9 +136,11 @@ pub const router_tool_names = [
 ///
 /// ```gleam
 /// assert project.worker_tool_names
-///   == ["project_report", "project_handback"]
+///   == ["project_report", "project_handback", "react"]
 /// ```
-pub const worker_tool_names = [report_tool_name, handback_tool_name]
+pub const worker_tool_names = [
+  report_tool_name, handback_tool_name, react_tool_name,
+]
 
 /// What one routing item asks for.
 pub type Action {
@@ -465,6 +471,24 @@ pub type Refusal {
   Unavailable(reason: String)
 }
 
+/// Whether a call leaves an emoji or takes it back.
+pub type ReactionAct {
+  Leave
+  TakeBack
+}
+
+/// An emoji an agent leaves on a message of the owner's.
+pub type Reaction {
+  Reaction(
+    /// The message, or none for a worker's newest from the owner.
+    trigger: Option(model.TriggerId),
+    /// The emoji.
+    emoji: String,
+    /// Whether it is left or taken back.
+    act: ReactionAct,
+  )
+}
+
 /// The host's half of the project tools. Every function is total and returns a
 /// `Refusal`; none crashes. The seam owns the project, the session's standing
 /// and the ledger, and these tools know none of them.
@@ -488,6 +512,8 @@ pub type Projects {
     remind: fn(Ctx, RemindAct) -> Result(String, Refusal),
     /// Puts a proposed setting in front of the owner.
     setting: fn(Ctx, SettingChange) -> Result(Nil, Refusal),
+    /// Leaves or takes back an emoji on a message of the owner's.
+    react: fn(Ctx, Reaction) -> Result(Nil, Refusal),
     /// Records a worker's report.
     report: fn(Ctx, WorkerReport) -> Result(Nil, Refusal),
     /// Records a worker's hand-back.
@@ -495,7 +521,7 @@ pub type Projects {
   )
 }
 
-/// The router's seven tools over one seam.
+/// The router's eight tools over one seam.
 ///
 /// ## Examples
 ///
@@ -512,6 +538,7 @@ pub fn router_tools(seam: Projects) -> List(Tool) {
     note_tool(seam.note),
     setting_tool(seam.setting),
     remind_tool(seam.remind),
+    react_tool(seam.react),
   ]
 }
 
@@ -533,7 +560,7 @@ pub fn judge_tools(
   [route_tool(route)]
 }
 
-/// A worker's two tools over one seam.
+/// A worker's tools over one seam.
 ///
 /// ## Examples
 ///
@@ -541,7 +568,88 @@ pub fn judge_tools(
 /// // tool.registry(list.append(base, project.worker_tools(seam)))
 /// ```
 pub fn worker_tools(seam: Projects) -> List(Tool) {
-  [report_tool(seam.report), handback_tool(seam.handback)]
+  [
+    report_tool(seam.report),
+    handback_tool(seam.handback),
+    react_tool(seam.react),
+  ]
+}
+
+// --- react -------------------------------------------------------------------
+
+/// The emoji tool. Leaving a mark that is already there changes nothing, so a
+/// replay is safe.
+fn react_tool(react: fn(Ctx, Reaction) -> Result(Nil, Refusal)) -> Tool {
+  tool.Tool(
+    name: react_tool_name,
+    description: "Put an emoji on a message the owner wrote, as a person "
+      <> "would in a chat: 👀 to show you have seen it and are looking, 👍 "
+      <> "to agree or acknowledge, ✅ when a small ask is done. It is not a "
+      <> "reply: a question still needs words, and work still needs routing "
+      <> "or doing. `trigger` is the message's id; a worker may leave it out "
+      <> "to mean the owner's newest message on its ticket. `remove` takes "
+      <> "your emoji back. At most one emoji per message is usually right.",
+    prompt_snippet: Some(
+      "`react` puts an emoji on a message of the owner's, for an "
+      <> "acknowledgement that needs no words.",
+    ),
+    schema: tool.object_schema(
+      [
+        #("emoji", tool.string_property("one emoji, such as 👀 or 👍")),
+        #("trigger", tool.string_property("the owner's message")),
+        #(
+          "remove",
+          json.Object([
+            #("type", json.String("boolean")),
+            #("description", json.String("take your emoji back")),
+          ]),
+        ),
+      ],
+      ["emoji"],
+    ),
+    replay: tool.Safe,
+    execution_mode: tool.Exclusive,
+    requirements: empty_requirements,
+    run: fn(ctx, args) { run_react(react, ctx, args) },
+  )
+}
+
+/// Decodes the call, hands it to the host and words what was done.
+fn run_react(
+  react: fn(Ctx, Reaction) -> Result(Nil, Refusal),
+  ctx: Ctx,
+  args: JsonValue,
+) -> ToolOutcome {
+  use reaction <- tool.with_arg(decode_reaction(args))
+  use Nil <- tool.or_outcome(react(ctx, reaction), refusal_outcome)
+  tool.success(case reaction.act {
+    Leave -> "reacted " <> reaction.emoji
+    TakeBack -> "took " <> reaction.emoji <> " back"
+  })
+}
+
+/// Decodes a `react` call's arguments. The emoji is checked by the host, which
+/// owns what counts as one.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project.decode_reaction(json.Object([#("emoji", json.String("👀"))]))
+///   == Ok(project.Reaction(option.None, "👀", project.Leave))
+/// ```
+pub fn decode_reaction(args: JsonValue) -> Result(Reaction, String) {
+  use emoji <- result.try(tool.required_string(args, "emoji"))
+  use named <- result.try(tool.optional_string(args, "trigger"))
+  use remove <- result.map(tool.optional_bool(args, "remove"))
+
+  Reaction(
+    trigger: option.map(named, model.TriggerId),
+    emoji:,
+    act: case remove {
+      Some(True) -> TakeBack
+      Some(False) | None -> Leave
+    },
+  )
 }
 
 // --- route -------------------------------------------------------------------

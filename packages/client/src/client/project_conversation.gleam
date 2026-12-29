@@ -31,6 +31,7 @@
 //// Texts are the owner's and the router's. The router has read what strangers
 //// wrote, so a client draws an answer as untrusted text.
 
+import client/project_reactions
 import client/project_records
 import core/json.{type JsonValue}
 import gleam/dict
@@ -235,13 +236,14 @@ pub fn kept(said: List(Said), current: State) -> List(Said) {
 /// ## Examples
 ///
 /// ```gleam
-/// // project_conversation.page(state, said, arrived, text_of, None)
+/// // project_conversation.page(state, said, arrived, text_of, marks, None)
 /// ```
 pub fn page(
   current: State,
   said: List(Said),
   arrived: fn(String) -> Result(Int, Nil),
   text_of: fn(String) -> String,
+  marks: fn(Int) -> List(project_reactions.Mark),
   before: Option(Int),
 ) -> Page {
   let posts =
@@ -250,11 +252,22 @@ pub fn page(
     |> list.filter_map(fn(stored) {
       arrived(stored.trigger.id.value)
       |> result.map(fn(seq) {
-        #(seq, fn() { post_json(stored, seq, text_of(stored.trigger.id.value)) })
+        #(seq, fn() {
+          post_json(stored, seq, text_of(stored.trigger.id.value))
+          |> with_reactions(marks(seq))
+        })
       })
     })
   let rest =
-    list.map(said, fn(each) { #(each.seq, fn() { said_json(current, each) }) })
+    list.map(said, fn(each) {
+      // A ticket's change is the host's own line, which nobody reacts to.
+      let on_it = case each {
+        Replied(..) | Wrote(..) -> fn() { marks(each.seq) }
+        Changed(..) -> fn() { [] }
+      }
+
+      #(each.seq, fn() { with_reactions(said_json(current, each), on_it()) })
+    })
 
   // An entry is only encoded when the page has come to it, so a long
   // conversation costs a sort and not its text.
@@ -265,6 +278,23 @@ pub fn page(
   |> list.sort(fn(a, b) { int.compare(b.0, a.0) })
   |> list.chunk(fn(entry) { entry.0 })
   |> fill([], 0, 0)
+}
+
+/// An entry with the marks on it. One without any carries no field, so a
+/// conversation without reactions reads as it did before them.
+fn with_reactions(
+  entry: JsonValue,
+  marks: List(project_reactions.Mark),
+) -> JsonValue {
+  case entry, marks {
+    json.Object(fields), [_, ..] ->
+      json.Object(
+        list.append(fields, [
+          #("reactions", project_reactions.to_json(marks)),
+        ]),
+      )
+    _, _ -> entry
+  }
 }
 
 /// Takes lines' entries, newest first, while the page has room. The entries of

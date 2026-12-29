@@ -208,6 +208,7 @@ fn silent() -> tools.Projects {
     report: fn(_, _) { Error(unused) },
     handback: fn(_, _) { Error(unused) },
     remind: fn(_, _) { Error(unused) },
+    react: fn(_, _) { Ok(Nil) },
   )
 }
 

@@ -7,7 +7,7 @@ real tools over a real project actor, and compares what the router did.
 
 | Pack | What it is |
 | --- | --- |
-| `shipped` | `loom-router-29`: `held.pack` with the wording our second search found and a stricter rule about what a stranger may be told. `docs/review/router-private-2026-12-27.md` compares the two, and calls this one `careful`. |
+| `shipped` | `loom-router-32` adds a paragraph on `react` to `loom-router-31`, which adds reminders and follow-ups to `loom-router-29`, which is `held.pack` with the wording our second search found and a stricter rule about what a stranger may be told. `docs/review/router-private-2026-12-27.md` compares the two, and calls this one `careful`. |
 | `voicefound.pack` | `loom-router-23`, which `shipped` replaced: the routing rules of `terse.pack`, with the `conduct` section a search found. |
 | `terse.pack` | `loom-router-22`, which `shipped` replaced: the routing decisions as ordered rules, without the sections about files, code mode, the sandbox and compaction. |
 | `before.pack` | `loom-router-21`, which `terse.pack` replaced: the coding agent's default pack with its `delegation` section replaced. |

@@ -11811,6 +11811,13 @@ ordinary top-level worker session per ticket assignment
   `keep_line` (records), which live commits and replay share, and `Host.said` goes in
   the snapshot document because a compaction deletes the lines. An answer
   (`project_records.answer_purpose`) is kept there and never among the board's drafts.
+- `client/project_reactions` (protocol-change/152) is the pure table of emoji on a
+  project's messages, folded from `Reacted` ledger records, which no engine event
+  accompanies: a reaction is never a trigger. A target is a ledger line (post, answer,
+  router message) or a worker's session record. The owner's arrives by
+  `projects.react`, an agent's by the `react` tool through `projectseam`, which names
+  the router or the worker from the calling session. Compaction drops the lines and
+  writes the table's marks back as records, keeping only those whose message survives.
 - `client/daemon/project_places` answers `projects.list`, `get`, `update`, `archive`,
   `restore`, `add_session` and `remove_session` over a `Reach` of closures, so
   `project_places_test` runs it with a real catalogue and no daemon. An archive ends

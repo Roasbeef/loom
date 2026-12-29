@@ -70,6 +70,7 @@ import client/project_overrides.{type Change, type View}
 import client/project_place.{type Place}
 import client/project_poller
 import client/project_publish
+import client/project_reactions
 import client/project_records.{
   type Job, type ProposalRuling, type Record, type ReplyRuling, CheckJob,
   DeliverJob, DiscardReply, Engine as EngineLine, Host as HostLine, ObserveJob,
@@ -590,6 +591,19 @@ type Reading {
   Fetched(fn() -> Result(JsonValue, String))
 }
 
+/// The agent of the project's whose mark a call leaves. The seam says which
+/// from the calling session, so no model names itself.
+pub type Reactor {
+  /// The router.
+  TheRouter
+
+  /// The worker whose session this is.
+  TheWorker(
+    /// The calling session.
+    session: String,
+  )
+}
+
 /// The requests the actor serves.
 pub opaque type Message {
   Post(request: String, text: String, reply: Subject(Result(Posted, String)))
@@ -634,6 +648,17 @@ pub opaque type Message {
   WorkerHandedBack(
     session: String,
     handback: tools.Handback,
+    reply: Subject(Result(Nil, tools.Refusal)),
+  )
+  OwnerReacted(
+    target: String,
+    emoji: String,
+    change: project_reactions.Change,
+    reply: Subject(Result(Nil, String)),
+  )
+  AgentReacted(
+    by: Reactor,
+    reaction: tools.Reaction,
     reply: Subject(Result(Nil, tools.Refusal)),
   )
   ReadBoard(page: Int, reply: Subject(Board))
@@ -861,6 +886,9 @@ type Host {
     changed: Dict(String, #(String, Int)),
     /// The router's notes and its proposals, rebuilt from their records.
     notebook: project_notebook.Notebook,
+    /// The emoji on the project's messages, folded from `Reacted` records
+    /// (protocol-change/152).
+    reactions: project_reactions.Reactions,
     /// How many changes the project's settings have had.
     revision: Int,
     /// The digest of the commands the running template build was started
@@ -1181,6 +1209,43 @@ pub fn hand_back(
   handback: tools.Handback,
 ) -> Result(Nil, tools.Refusal) {
   ask(handle, WorkerHandedBack(session, handback, _))
+  |> result.map_error(tools.Unavailable)
+  |> result.flatten
+}
+
+/// Adds or takes back the owner's emoji on a message. `target` is
+/// `line:<seq>` for a post, answer or message of the conversation, or
+/// `thread:<ticket>:<seq>` for what a worker said (protocol-change/152).
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.react(handle, "line:12", "👍", project_reactions.Add)
+/// ```
+pub fn react(
+  handle: Handle,
+  target: String,
+  emoji: String,
+  change: project_reactions.Change,
+) -> Result(Nil, String) {
+  ask(handle, OwnerReacted(target, emoji, change, _))
+  |> result.flatten
+}
+
+/// Adds or takes back the emoji an agent of the project's leaves on a message
+/// of the owner's.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.agent_react(handle, project_host.TheRouter, reaction)
+/// ```
+pub fn agent_react(
+  handle: Handle,
+  by: Reactor,
+  reaction: tools.Reaction,
+) -> Result(Nil, tools.Refusal) {
+  ask(handle, AgentReacted(by, reaction, _))
   |> result.map_error(tools.Unavailable)
   |> result.flatten
 }
@@ -1559,6 +1624,7 @@ fn rebuilt(
       held: project_overrides.none,
       changed: dict.new(),
       notebook: project_notebook.empty,
+      reactions: project_reactions.empty(),
       revision: 0,
       building: None,
       jev_done: set.new(),
@@ -1817,6 +1883,16 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
     }
     WorkerHandedBack(session, handback, reply) -> {
       let #(next, answer) = hand_back_now(host, session, handback)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    OwnerReacted(target, emoji, change, reply) -> {
+      let #(next, answer) = owner_reacts(host, target, emoji, change)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    AgentReacted(by, reaction, reply) -> {
+      let #(next, answer) = agent_reacts(host, by, reaction)
       process.send(reply, answer)
       actor.continue(next)
     }
@@ -2472,6 +2548,17 @@ fn keep_record(host: Host, written: Record) -> Host {
     project_records.SourceNote(text:, ..) ->
       Host(..host, watcher: project_watcher.Watcher(..host.watcher, note: text))
     project_records.Retention(..) -> host
+    project_records.Reacted(target:, actor:, emoji:, change:) ->
+      Host(
+        ..host,
+        reactions: project_reactions.apply(
+          host.reactions,
+          target,
+          actor,
+          emoji,
+          change,
+        ),
+      )
 
     // A fallback is evidence for a reader. Nothing the actor decides depends on
     // it, but the board names the reason, so replay keeps the newest.
@@ -3972,6 +4059,225 @@ fn hand_back_now(
         Ok(next) -> #(next, Ok(Nil))
         Error(reason) -> #(host, Error(tools.Unavailable(reason)))
       }
+  }
+}
+
+/// The marks on messages the compaction keeps: a line that still holds a post,
+/// an answer or a message, and a thread whose ticket is still on the board.
+fn reactions_kept(
+  host: Host,
+  kept: State,
+  said: List(project_conversation.Said),
+) -> project_reactions.Reactions {
+  let lines =
+    dict.to_list(host.arrivals)
+    |> list.filter_map(fn(entry) {
+      case dict.has_key(kept.triggers, model.TriggerId(entry.0)) {
+        True -> Ok(entry.1)
+        False -> Error(Nil)
+      }
+    })
+    |> list.append(list.map(said, fn(each) { each.seq }))
+    |> set.from_list
+
+  project_reactions.kept(host.reactions, fn(target) {
+    case target {
+      project_reactions.Line(seq:) -> set.contains(lines, seq)
+      project_reactions.Said(ticket:, ..) ->
+        dict.has_key(kept.tickets, model.TicketId(ticket))
+    }
+  })
+}
+
+/// The owner's mark: the target and the emoji are decoded, and the message has
+/// to be one a person can see.
+fn owner_reacts(
+  host: Host,
+  word: String,
+  emoji: String,
+  change: project_reactions.Change,
+) -> #(Host, Result(Nil, String)) {
+  let checked = {
+    use target <- result.try(
+      project_reactions.parse_target(word)
+      |> result.map_error(fn(_) { "`" <> word <> "` names no message" }),
+    )
+    use <- bool.guard(
+      when: !project_reactions.valid_emoji(emoji),
+      return: Error("a reaction is one emoji"),
+    )
+    use <- bool.guard(
+      when: !reactable(host, target),
+      return: Error("there is no such message to react to"),
+    )
+    Ok(target)
+  }
+
+  // A refused word, emoji or message writes nothing.
+  case checked {
+    Error(reason) -> #(host, Error(reason))
+    Ok(target) -> mark(host, target, "owner", emoji, change)
+  }
+}
+
+/// Whether the owner can react to a target: a line that is a post or something
+/// the router said, or a thread of a ticket the project has.
+fn reactable(host: Host, target: project_reactions.Target) -> Bool {
+  case target {
+    project_reactions.Line(seq:) ->
+      list.any(host.said, fn(each) {
+        case each {
+          project_conversation.Replied(..) | project_conversation.Wrote(..) ->
+            each.seq == seq
+          project_conversation.Changed(..) -> False
+        }
+      })
+      || list.any(dict.to_list(host.arrivals), fn(entry) {
+        entry.1 == seq
+        && dict.has_key(host.engine.triggers, model.TriggerId(entry.0))
+      })
+    project_reactions.Said(ticket:, ..) ->
+      dict.has_key(host.engine.tickets, model.TicketId(ticket))
+  }
+}
+
+/// An agent's mark, which goes on a message of the owner's: the post the router
+/// names, or for a worker the message it names or else the newest the owner
+/// sent on its ticket.
+fn agent_reacts(
+  host: Host,
+  by: Reactor,
+  reaction: tools.Reaction,
+) -> #(Host, Result(Nil, tools.Refusal)) {
+  // The target is settled first, since who may react to what depends on who
+  // is asking.
+  case agent_target(host, by, reaction.trigger) {
+    Error(refusal) -> #(host, Error(refusal))
+    Ok(#(actor, target)) -> {
+      let #(next, marked) =
+        mark(host, target, actor, reaction.emoji, reaction_change(reaction.act))
+      #(next, result.map_error(marked, tools.NotPermitted))
+    }
+  }
+}
+
+fn reaction_change(act: tools.ReactionAct) -> project_reactions.Change {
+  case act {
+    tools.Leave -> project_reactions.Add
+    tools.TakeBack -> project_reactions.Remove
+  }
+}
+
+/// Who the mark is by, and the line it goes on.
+fn agent_target(
+  host: Host,
+  by: Reactor,
+  named: Option(model.TriggerId),
+) -> Result(#(String, project_reactions.Target), tools.Refusal) {
+  // The router names its message; a worker may leave it to its ticket.
+  use #(actor, chosen) <- result.try(case by {
+    TheRouter ->
+      named
+      |> option.map(fn(trigger) { Ok(#("router", trigger)) })
+      |> option.unwrap(
+        Error(tools.NotPermitted(
+          "say which message with `trigger`, the id of one of the owner's",
+        )),
+      )
+    TheWorker(session:) -> worker_target(host, session, named)
+  })
+
+  // Only a message the owner wrote takes an agent's mark.
+  let owners =
+    dict.get(host.engine.triggers, chosen)
+    |> result.map(fn(stored) { stored.trigger.inputs.sender == model.Owner })
+    |> result.unwrap(False)
+
+  // A comment from a stranger is not drawn in the conversation, and a mark on
+  // it would have nowhere to go.
+  case owners, dict.get(host.arrivals, chosen.value) {
+    True, Ok(seq) -> Ok(#(actor, project_reactions.Line(seq)))
+    True, Error(Nil) | False, _ ->
+      Error(tools.NotFound(
+        "you can only react to a message the owner wrote, and `"
+        <> chosen.value
+        <> "` is not one",
+      ))
+  }
+}
+
+/// A worker reacts to a message on its own ticket.
+fn worker_target(
+  host: Host,
+  session: String,
+  named: Option(model.TriggerId),
+) -> Result(#(String, model.TriggerId), tools.Refusal) {
+  use #(ticket, _) <- result.try(
+    assignment_of(host, session)
+    |> result.replace_error(tools.NotPermitted(
+      "this session is not bound to an assignment of the project",
+    )),
+  )
+  let on_thread =
+    dict.get(host.engine.triggers, ticket.origin)
+    |> result.try(fn(origin) {
+      dict.get(host.engine.threads, origin.trigger.thread)
+    })
+    |> result.map(fn(thread) {
+      list.map(thread.entries, fn(entry) { entry.trigger })
+    })
+    |> result.unwrap([])
+
+  // The thread keeps its entries newest first, so the first of the owner's is
+  // the newest.
+  let found = case named {
+    Some(trigger) -> list.find(on_thread, fn(each) { each == trigger })
+    None ->
+      list.find(on_thread, fn(each) {
+        dict.get(host.engine.triggers, each)
+        |> result.map(fn(stored) { stored.trigger.inputs.sender == model.Owner })
+        |> result.unwrap(False)
+      })
+  }
+
+  found
+  |> result.map(fn(trigger) { #(ticket.id.value, trigger) })
+  |> result.replace_error(tools.NotFound(
+    "your ticket holds no such message from the owner",
+  ))
+}
+
+/// Writes a mark, unless the table already says so or the message is full.
+fn mark(
+  host: Host,
+  target: project_reactions.Target,
+  actor: String,
+  emoji: String,
+  change: project_reactions.Change,
+) -> #(Host, Result(Nil, String)) {
+  let held = project_reactions.holds(host.reactions, target, actor, emoji)
+
+  // Whether the table already says what is asked, and whether an add would
+  // pass the bound.
+  let #(done, full) = case change {
+    project_reactions.Add -> #(
+      held,
+      !project_reactions.has_room(host.reactions, target, emoji),
+    )
+    project_reactions.Remove -> #(!held, False)
+  }
+
+  // Asking for what is already so writes no line, so a repeat costs nothing.
+  use <- bool.guard(when: done, return: #(host, Ok(Nil)))
+  use <- bool.guard(when: full, return: #(
+    host,
+    Error("that message holds as many different reactions as it can"),
+  ))
+
+  // The record is the mark: the table folds it in as it is written.
+  case record(host, project_records.Reacted(target, actor, emoji, change)) {
+    Ok(next) -> #(next, Ok(Nil))
+    Error(reason) -> #(host, Error(reason))
   }
 }
 
@@ -7034,6 +7340,9 @@ fn conversation_page(host: Host, before: Option(Int)) -> Conversation {
         |> result.map(fn(found) { found.body })
         |> result.unwrap("")
       },
+      fn(seq) {
+        project_reactions.on_target(host.reactions, project_reactions.Line(seq))
+      },
       before,
     ),
   )
@@ -8314,7 +8623,29 @@ fn ticket_detail(host: Host, ticket: String) -> Result(JsonValue, Nil) {
     #("ticket", ticket_json(host, found)),
     #("assignments", json.Array(list.map(found.assignments, assignment_json))),
     #("inputs", json.Array(inputs_json(host, found))),
+    ..thread_reactions(host, ticket)
   ])
+}
+
+/// The marks on what the ticket's worker said, by session record, or no field
+/// at all when there are none.
+fn thread_reactions(host: Host, ticket: String) -> List(#(String, JsonValue)) {
+  case project_reactions.in_thread(host.reactions, ticket) {
+    [] -> []
+    marked -> [
+      #(
+        "reactions",
+        json.Array(
+          list.map(marked, fn(entry) {
+            json.Object([
+              #("seq", json.Int(entry.0)),
+              #("reactions", project_reactions.to_json(entry.1)),
+            ])
+          }),
+        ),
+      ),
+    ]
+  }
 }
 
 /// One assignment as the detail shows it. The status is the engine's three
@@ -8398,8 +8729,28 @@ fn input_json(
   json.Object([
     #("trigger", json.String(entry.trigger.value)),
     #("delivery", json.String(delivery)),
-    ..described
+    ..list.append(described, input_reactions(host, entry.trigger.value))
   ])
+}
+
+/// An input's line in the conversation and the marks on it. A client reacts to
+/// the input by that line, so it is carried whether or not anything is on it.
+fn input_reactions(host: Host, trigger: String) -> List(#(String, JsonValue)) {
+  // A trigger whose arrival is not held has no line to react to.
+  case dict.get(host.arrivals, trigger) {
+    Error(Nil) -> []
+    Ok(seq) -> {
+      let line = #("line", json.Int(seq))
+
+      // The marks are left out when there are none.
+      case
+        project_reactions.on_target(host.reactions, project_reactions.Line(seq))
+      {
+        [] -> [line]
+        marks -> [line, #("reactions", project_reactions.to_json(marks))]
+      }
+    }
+  }
 }
 
 /// The name a person's turn is shown under. A turn typed into a worker is
@@ -10111,15 +10462,28 @@ fn compacted(
     project_records.Retention(list.length(dropped)),
   ))
   use lines <- result.try(surviving_lines(marked))
+  let said = project_conversation.kept(marked.said, kept)
+  let marks = reactions_kept(marked, kept, said)
   let document =
     project_retention.Document(
       layout: project_retention.layout_of(kept),
       state: snapshot.encode(kept),
       records: list.append(
         project_retention.select_records(lines, kept),
-        list.map(
-          project_notebook.records(marked.notebook),
-          project_records.encode_record,
+        list.append(
+          list.map(
+            project_notebook.records(marked.notebook),
+            project_records.encode_record,
+          ),
+          list.map(project_reactions.records(marks), fn(mark) {
+            let #(target, actor, emoji) = mark
+            project_records.encode_record(project_records.Reacted(
+              target,
+              actor,
+              emoji,
+              project_reactions.Add,
+            ))
+          }),
         ),
       ),
       arrivals: dict.to_list(
@@ -10133,7 +10497,7 @@ fn compacted(
         marked.last_seq,
         marked.gone,
       ),
-      said: project_conversation.kept(marked.said, kept),
+      said:,
       outbox: project_relay_outbox.kept(
         marked.outbox,
         now - project_retention.retain_ms,
@@ -10260,6 +10624,7 @@ fn from_document(
       held: project_overrides.none,
       changed: dict.new(),
       notebook: project_notebook.empty,
+      reactions: project_reactions.empty(),
       revision: 0,
       texts: dict.new(),
       questions: dict.new(),

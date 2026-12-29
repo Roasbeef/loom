@@ -103,7 +103,7 @@ const worker_model = "worker-1"
 const router_tools = [
   "agent_spawn", "agent_wait", "fs_read", "grep", "history_search", "note",
   "project_file_read", "project_files", "project_read", "propose_setting",
-  "remind", "reply", "route", "say", "ticket",
+  "react", "remind", "reply", "route", "say", "ticket",
 ]
 
 /// What the scripted model saw or was asked, in the order it happened.
@@ -2566,7 +2566,7 @@ pub fn the_router_sends_a_helper_to_read_the_code_test() {
   assert text_of(answered, "text")
     == "README says one, and nothing past it opens."
 
-  // The helper held the two tools that read, and the router its seven. The
+  // The helper held the two tools that read, and the router its eight. The
   // post was offered once, so no turn ended under it.
   let evidence = drain(seen)
   let offered =
