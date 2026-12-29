@@ -248,6 +248,25 @@ pub fn is_relayed(trigger: String) -> Bool {
   string.starts_with(trigger, prefix)
 }
 
+/// A relay's own id out of one that `trigger_id` or `thread_id` made for it, or
+/// nothing for any other id.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_relay.unscoped("chat", "r~chat~42") == Ok("42")
+/// assert project_relay.unscoped("chat", "gh-12") == Error(Nil)
+/// ```
+pub fn unscoped(source: String, id: String) -> Result(String, Nil) {
+  let scope = scoped(source, "")
+
+  // Another relay's name can begin with this one's, and the `~` tells them apart.
+  case string.starts_with(id, scope) {
+    True -> Ok(string.drop_start(id, string.length(scope)))
+    False -> Error(Nil)
+  }
+}
+
 /// What every id of a relay's begins with.
 const prefix = "r~"
 

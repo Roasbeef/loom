@@ -97,6 +97,29 @@ pub type Record {
     body: String,
   )
 
+  /// A held reply to a relayed message was ruled on. It is a line of the ledger,
+  /// and not only a row's time, because the relay reads the reply in the order
+  /// of these lines.
+  RelayReplySettled(
+    /// The reply's key.
+    key: String,
+    /// The ruling.
+    ruling: ReplyRuling,
+    /// Who ruled: `owner`, or `setting` when the relay's table lets it go.
+    by: String,
+  )
+
+  /// A relay said that it has stored what the project had for it, up to and
+  /// including one item.
+  RelayRead(
+    /// The relay.
+    source: String,
+    /// The last item's ledger line.
+    seq: Int,
+    /// The last item's place in that line.
+    place: Int,
+  )
+
   /// The router wrote to the owner without being asked. It is for the project's
   /// conversation, which keeps it from this line on.
   OwnerTold(
@@ -456,6 +479,20 @@ fn record_json(record: Record) -> Json {
         #("purpose", json.string(purpose)),
         #("body", json.string(body)),
       ])
+    RelayReplySettled(key:, ruling:, by:) ->
+      json.object([
+        #("host", json.string("relay_reply")),
+        #("key", json.string(key)),
+        #("ruling", json.string(ruling_word(ruling))),
+        #("by", json.string(by)),
+      ])
+    RelayRead(source:, seq:, place:) ->
+      json.object([
+        #("host", json.string("relay_read")),
+        #("source", json.string(source)),
+        #("seq", json.int(seq)),
+        #("place", json.int(place)),
+      ])
     OwnerTold(id:, body:, ticket:, intent:, options:) ->
       json.object([
         #("host", json.string("told")),
@@ -611,6 +648,33 @@ pub fn intent_of(asks: Bool) -> event.Intent {
   }
 }
 
+/// The word a ruling is written and logged as.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_records.ruling_word(project_records.SendReply) == "send"
+/// ```
+pub fn ruling_word(ruling: ReplyRuling) -> String {
+  case ruling {
+    SendReply -> "send"
+    DiscardReply -> "discard"
+  }
+}
+
+/// Decodes the word `ruling_word` writes.
+fn ruling_decoder() -> decode.Decoder(ReplyRuling) {
+  use word <- decode.then(decode.string)
+
+  // A word that is neither fails the line. Reading it as either would post a
+  // text the owner dropped, or drop one they sent.
+  case word {
+    "send" -> decode.success(SendReply)
+    "discard" -> decode.success(DiscardReply)
+    _ -> decode.failure(DiscardReply, "a ruling on a reply")
+  }
+}
+
 /// Decodes a host record by its `host` word. A word it does not know fails the
 /// decoder, which `decode_line` then reads as an engine event.
 fn host_decoder() -> decode.Decoder(Record) {
@@ -636,6 +700,18 @@ fn host_decoder() -> decode.Decoder(Record) {
       use purpose <- decode.field("purpose", decode.string)
       use body <- decode.field("body", decode.string)
       decode.success(ReplyQueued(subject:, purpose:, body:))
+    }
+    "relay_reply" -> {
+      use key <- decode.field("key", decode.string)
+      use ruling <- decode.field("ruling", ruling_decoder())
+      use by <- decode.field("by", decode.string)
+      decode.success(RelayReplySettled(key:, ruling:, by:))
+    }
+    "relay_read" -> {
+      use source <- decode.field("source", decode.string)
+      use seq <- decode.field("seq", decode.int)
+      use place <- decode.field("place", decode.int)
+      decode.success(RelayRead(source:, seq:, place:))
     }
     "told" -> {
       use id <- decode.field("id", decode.string)

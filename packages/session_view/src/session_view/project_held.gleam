@@ -19,6 +19,7 @@ import core/json.{type JsonValue}
 import gleam/int
 import gleam/list
 import gleam/result
+import gleam/string
 import session_view/text_hygiene
 
 /// One reply waiting for the owner.
@@ -26,7 +27,8 @@ pub type Held {
   Held(
     /// What `projects.settle_reply` takes to name it.
     key: String,
-    /// Where it would go, in the daemon's words, such as `#12`.
+    /// Where it would go, in the daemon's words, such as `#12`, or `room/t1` for
+    /// a relay's thread (protocol-change/157).
     to: String,
     /// `acknowledge`, `clarify` or `decline`.
     purpose: String,
@@ -95,6 +97,23 @@ pub fn heading(waiting: Held) -> String {
   }
 
   does <> " on " <> text_hygiene.single_line(waiting.to)
+}
+
+/// What sending one reply does. Only one on a GitHub thread is posted there and
+/// under the owner's name, and a client must not say so of any other.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_held.sending(project_held.Held("k", "room/t1", "clarify", "Which?"))
+///   == "Sending it lets the program that brought the message post it there."
+/// ```
+pub fn sending(waiting: Held) -> String {
+  case string.starts_with(waiting.to, "#") {
+    True -> "Sending it posts it on GitHub as you."
+    False ->
+      "Sending it lets the program that brought the message post it there."
+  }
 }
 
 /// The owner's word on a waiting reply.

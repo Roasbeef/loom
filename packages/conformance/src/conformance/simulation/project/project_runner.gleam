@@ -34,6 +34,7 @@ import client/daemon/project_host.{type Handle}
 import client/project_poller
 import client/project_records
 import client/project_relay
+import client/project_relay_outbox.{type Id, type Item}
 import conformance/simulation/project/project_invariant.{
   type Asked, type Violation, Asked, Entry, Violation,
 }
@@ -50,6 +51,7 @@ import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/order
 import gleam/result
 import gleam/set.{type Set}
 import gleam/string
@@ -123,6 +125,14 @@ type Run {
     unanswered: List(project_relay.Delivery),
     /// The newest delivery it heard was taken.
     last_taken: Option(project_relay.Delivery),
+    /// The last item the relay stored, and every item it stored, newest first.
+    /// They are the relay's own as well.
+    cursor: Id,
+    posted: List(Item),
+    /// Every item the relay was ever shown, by its id's text, stored or not.
+    shown: Dict(String, Item),
+    /// The ledger's replies that were let go, newest first, by key.
+    let_go: List(String),
     notes: Int,
     armed: Option(#(Int, Restart)),
     reached: Set(String),
@@ -174,6 +184,10 @@ pub fn run(script: Script, name: String) -> Outcome {
       comments: [],
       unanswered: [],
       last_taken: None,
+      cursor: project_relay_outbox.start,
+      posted: [],
+      shown: dict.new(),
+      let_go: [],
       notes: 0,
       armed: None,
       reached: set.new(),
@@ -189,13 +203,18 @@ pub fn run(script: Script, name: String) -> Outcome {
       // The first poll only sets where the source is read from.
       let run = settle(poll(run))
       let run = list.fold(script.steps, run, guarded)
-      let run = heal(guarded_reset(run), 80)
+      let run = heal(guarded_reset(run), 80) |> read_to_the_end(100)
       let at_rest =
         project_invariant.at_rest(
           run.engine,
           project_world.delivered(run.world),
         )
         |> list.append(project_invariant.nothing_lost(run.engine, run.messages))
+        |> list.append(project_invariant.room_told(
+          run.engine,
+          list.reverse(run.posted),
+          list.reverse(run.let_go),
+        ))
       kill(run.life.pid)
       Outcome(
         violations: list.append(list.reverse(run.violations), at_rest),
@@ -512,6 +531,8 @@ fn perform_act(run: Run, act: Act) -> Run {
       |> poll
     project_script.Relays(messages) ->
       list.fold(messages, run, fn(run, each) { relay(run, each.0, each.1) })
+    project_script.ReadsOutbox(keeping) -> read_outbox(run, keeping).0
+    project_script.Rules(pick) -> rule_on_reply(run, pick)
     project_script.Routes(leaving) -> route(run, leaving)
     project_script.RoutesAhead -> {
       list.each(run.engine.offered, fn(id) {
@@ -834,6 +855,167 @@ fn redeliver(run: Run) -> Run {
   })
 }
 
+/// The relay asks for what is after the last item it stored, and stores what it
+/// is given unless it dies first. The second answer is whether there is more.
+fn read_outbox(
+  run: Run,
+  keeping: project_script.Keeping,
+) -> #(Run, project_relay_outbox.Rest) {
+  let answer =
+    project_host.outbox(
+      run.life.handle,
+      project_relay.AsMember(project_world.relay_member),
+      project_world.relay,
+      run.cursor,
+    )
+
+  // An actor that dies while it is asked has told the relay nothing.
+  case answer {
+    Ok(page) -> #(take_page(run, page, keeping), page.rest)
+    Error(project_relay.Unavailable) ->
+      case process.is_alive(run.life.pid) {
+        True -> #(
+          break_check(run, "outbox/is-read", "unavailable"),
+          project_relay_outbox.NoMore,
+        )
+        False -> #(run, project_relay_outbox.NoMore)
+      }
+    Error(refusal) -> #(
+      break_check(run, "outbox/is-read", string.inspect(refusal)),
+      project_relay_outbox.NoMore,
+    )
+  }
+}
+
+/// Judges a page and keeps it. Every item is after the cursor, in order, and is
+/// what it was when the relay saw it before. One the relay had not seen is after
+/// everything it had, or a cursor could already have passed it by.
+fn take_page(
+  run: Run,
+  page: project_relay_outbox.Page,
+  keeping: project_script.Keeping,
+) -> Run {
+  let ids = [run.cursor, ..list.map(page.items, fn(item) { item.id })]
+  let ordered =
+    list.window_by_2(ids)
+    |> list.all(fn(pair) {
+      project_relay_outbox.compare(pair.0, pair.1) == order.Lt
+    })
+  let newest =
+    dict.values(run.shown)
+    |> list.map(fn(item) { item.id })
+    |> list.sort(project_relay_outbox.compare)
+    |> list.last
+    |> result.unwrap(project_relay_outbox.start)
+
+  // An item that changed under its id would be posted twice or not at all.
+  let wrong =
+    list.filter(page.items, fn(item) {
+      case dict.get(run.shown, project_relay_outbox.id_text(item.id)) {
+        Ok(before) -> before != item
+        Error(Nil) -> project_relay_outbox.compare(item.id, newest) != order.Gt
+      }
+    })
+
+  // One report names the page, whichever of the two it broke.
+  let run = case ordered, wrong {
+    True, [] -> run
+    _, _ -> break_check(run, "outbox/is-in-order", string.inspect(page.items))
+  }
+
+  let known = dict.size(run.shown)
+  let shown =
+    list.fold(page.items, run.shown, fn(shown, item) {
+      dict.insert(shown, project_relay_outbox.id_text(item.id), item)
+    })
+
+  // The first item ever shown is a path of its own.
+  let run = case page.items {
+    [_, ..] if known == 0 -> reach(run, "outbox/read")
+    _ -> run
+  }
+
+  let run = Run(..run, shown:)
+
+  // What the relay stores and where it stands are one write of its own.
+  case keeping, list.last(page.items) {
+    project_script.Loses, Ok(_) -> reach(run, "outbox/read-again")
+    project_script.Loses, Error(Nil) | project_script.Keeps, Error(Nil) -> run
+    project_script.Keeps, Ok(last) -> {
+      let run =
+        list.fold(page.items, run, fn(run, item) {
+          case item.content {
+            project_relay_outbox.Reply(..) -> reach(run, "outbox/reply")
+            project_relay_outbox.Progress(step:) ->
+              reach(run, "outbox/" <> step_name(step))
+          }
+        })
+      Run(
+        ..run,
+        cursor: last.id,
+        posted: list.append(list.reverse(page.items), run.posted),
+      )
+    }
+  }
+}
+
+/// The name a sweep knows a step by.
+fn step_name(step: project_relay_outbox.Step) -> String {
+  case step {
+    project_relay_outbox.Opened(_) -> "opened"
+    project_relay_outbox.Joined(_) -> "joined"
+    project_relay_outbox.Declined -> "declined"
+    project_relay_outbox.Stopped(_) -> "stopped"
+    project_relay_outbox.Ended(..) -> "ended"
+    project_relay_outbox.Reopened(_) -> "reopened"
+  }
+}
+
+/// Reads until nothing is left, so that what the relay has can be compared with
+/// what the project did.
+fn read_to_the_end(run: Run, left: Int) -> Run {
+  case read_outbox(run, project_script.Keeps), left {
+    #(run, _), 0 -> break_check(run, "outbox/ends", "it goes on")
+    #(run, project_relay_outbox.NoMore), _ -> run
+    #(run, project_relay_outbox.More), _ -> read_to_the_end(run, left - 1)
+  }
+}
+
+/// The owner sends or drops one of the replies the board says are waiting.
+fn rule_on_reply(run: Run, pick: Int) -> Run {
+  // The board's row begins with the key, and an actor that died shows none.
+  let waiting = case project_host.board(run.life.handle, 0) {
+    Ok(board) ->
+      list.filter_map(board.held, fn(row) {
+        case row {
+          json.Object([#("key", json.String(key)), ..]) -> Ok(key)
+          _ -> Error(Nil)
+        }
+      })
+    Error(_) -> []
+  }
+
+  // Most are sent, because only those go on.
+  let ruling = case pick % 3 {
+    0 -> project_records.DiscardReply
+    _ -> project_records.SendReply
+  }
+
+  // A pick counts round the replies there are.
+  case list.drop(waiting, pick % int.max(1, list.length(waiting))) {
+    [] -> run
+    [key, ..] ->
+      case project_host.settle_reply(run.life.handle, key, ruling, "owner") {
+        Ok(Nil) -> reach(run, "reply/" <> project_records.ruling_word(ruling))
+        Error(reason) ->
+          case process.is_alive(run.life.pid) {
+            True -> break_check(run, "reply/is-ruled-on", reason)
+            False -> run
+          }
+      }
+  }
+}
+
 // --- the router --------------------------------------------------------------
 
 /// The router decides what it was given and has not decided, one by one.
@@ -863,7 +1045,8 @@ fn route(run: Run, leaving: Int) -> Run {
 fn route_one(run: Run, id: String, message: Message) -> Run {
   let handle = run.life.handle
   let subject = model.TriggerId(id)
-  let run = during_pass(run, "router/decides-during-a-pass")
+  let run =
+    during_pass(run, "router/decides-during-a-pass") |> ask_back(id, message)
 
   // The router does with a message what its meaning calls for.
   case message.meaning, message.writer {
@@ -881,6 +1064,31 @@ fn route_one(run: Run, id: String, message: Message) -> Run {
       act_on(run, subject, join(run, id, message, of))
     project_script.Work, _ | project_script.Offside, _ ->
       act_on(run, subject, accept(run, id, message))
+  }
+}
+
+/// The router asks a question back about every other relayed message, before it
+/// decides the message.
+fn ask_back(run: Run, id: String, message: Message) -> Run {
+  use <- bool.guard(
+    when: !project_relay.is_relayed(id) || message.mood % 2 != 0,
+    return: run,
+  )
+  let asked =
+    tools.Reply(
+      subject: model.TriggerId(id),
+      purpose: tools.Clarify,
+      text: "Which one? " <> id,
+    )
+
+  // The project knows the message, so only a death leaves the question unasked.
+  case project_host.queue_reply(run.life.handle, asked) {
+    Ok(Nil) -> run
+    Error(refusal) ->
+      case process.is_alive(run.life.pid) {
+        True -> break_check(run, "reply/is-queued", string.inspect(refusal))
+        False -> run
+      }
   }
 }
 
@@ -1309,6 +1517,13 @@ fn spoke_once(run: Run, line: project_records.Line) -> Run {
 fn note_line(run: Run, line: project_records.Line) -> Run {
   // Only what a sweep must reach is named.
   case line {
+    project_records.Host(project_records.RelayReplySettled(
+      key:,
+      ruling: project_records.SendReply,
+      by:,
+    )) ->
+      Run(..run, let_go: [key, ..run.let_go])
+      |> reach("reply/let-go-by-" <> by)
     project_records.Host(project_records.JevFallback(why:, ..)) ->
       reach(run, "fallback/" <> why)
     project_records.Engine(event.RoutedIgnore(_, Some(_))) ->
@@ -1368,6 +1583,7 @@ fn shown(run: Run) -> String {
           json.Array(board.decisions),
           json.Array(board.unrouted),
           json.Array(board.replies),
+          json.Array(board.held),
           json.Array(board.would_have_done),
           board.router,
         ]),

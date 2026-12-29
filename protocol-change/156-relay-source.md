@@ -102,7 +102,8 @@ remembers a decided message's id after its text is dropped, for the newest 20000
   was tricked into writing could too.
 - Nothing travels back. The router's reply to a relayed message is a draft on the
   board, as for every thread that is not GitHub's. A relay that can carry replies
-  is a change of its own, because it sends text out of the machine.
+  is a change of its own, because it sends text out of the machine
+  ([157](157-relay-outbox.md)).
 - `workspace` must equal the project's own path. A path that names it another way
   binds the relay to no project, and the owner's delivery is told so.
 - A change to the table needs a restart, as for the GitHub source. A project's own

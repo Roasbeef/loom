@@ -101,6 +101,7 @@ import client/project_overrides
 import client/project_proposal
 import client/project_records
 import client/project_relay
+import client/project_relay_outbox
 import client/project_standing
 import client/remote/orchestrator_port
 import client/roster.{type Roster}
@@ -3597,6 +3598,7 @@ fn control(
             | protocol.ProjectConversation(..)
             | protocol.PostToProject(..)
             | protocol.RelayToProject(..)
+            | protocol.ReadRelayOutbox(..)
             | protocol.StopTicket(..)
             | protocol.ProjectTicket(..)
             | protocol.AnswerQuestion(..)
@@ -4155,6 +4157,7 @@ fn control_use(command: protocol.Command) {
     | protocol.RemoveProjectSession(..)
     | protocol.PostToProject(..)
     | protocol.RelayToProject(..)
+    | protocol.ReadRelayOutbox(..)
     | protocol.StopTicket(..)
     | protocol.AnswerQuestion(..)
     | protocol.CloseTicket(..)
@@ -4588,6 +4591,8 @@ fn dispatch(
       })
     protocol.RelayToProject(project, delivery) ->
       project_relayed(config, principal, project, delivery)
+    protocol.ReadRelayOutbox(project, source, after) ->
+      project_relay_outbox_read(config, principal, project, source, after)
     protocol.StopTicket(project, ticket) ->
       project_command_in_words(config, principal, fn(control) {
         project_stop(control, project, ticket)
@@ -4900,7 +4905,46 @@ fn project_relayed(
   project: String,
   delivery: project_relay.Delivery,
 ) -> Result(#(String, JsonValue), Refused) {
-  // Only the owner may learn that a project does not exist.
+  use #(handle, caller) <- result.try(relay_caller(config, principal, project))
+  project_host.relay(handle, caller, delivery)
+  |> result.map(fn(posted) { #("projects.relay", posted_json(posted)) })
+  |> result.map_error(relay_refusal)
+}
+
+/// `projects.relay_outbox`: what a relay has to post in its room. It is allowed to
+/// whoever may deliver for that relay, and to nobody else.
+fn project_relay_outbox_read(
+  config: Config(instance),
+  principal: access.Principal,
+  project: String,
+  source: String,
+  after: project_relay_outbox.Id,
+) -> Result(#(String, JsonValue), Refused) {
+  use #(handle, caller) <- result.try(relay_caller(config, principal, project))
+  project_host.outbox(handle, caller, source, after)
+  |> result.map(fn(page) {
+    #(
+      "projects.relay_outbox",
+      json.Object([
+        #(
+          "items",
+          json.Array(list.map(page.items, project_relay_outbox.item_json)),
+        ),
+        #("more", json.Bool(page.rest == project_relay_outbox.More)),
+      ]),
+    )
+  })
+  |> result.map_error(relay_refusal)
+}
+
+/// The project a relay command names and who is asking. Only the owner may learn
+/// that a project does not exist.
+fn relay_caller(
+  config: Config(instance),
+  principal: access.Principal,
+  project: String,
+) -> Result(#(project_host.Handle, project_relay.Caller), Refused) {
+  // A member hears one word for everything it may not use.
   let #(caller, missing) = case principal.kind {
     access.OwnerPrincipal -> #(project_relay.AsOwner, "not_found")
     access.MemberPrincipal -> #(
@@ -4909,20 +4953,19 @@ fn project_relayed(
     )
   }
 
-  use handle <- result.try(
-    option.to_result(config.projects, Nil)
-    |> result.try(fn(control) { project_book.get(control.book, project) })
-    |> result.map_error(fn(_) { control_refusal(missing) }),
-  )
-  project_host.relay(handle, caller, delivery)
-  |> result.map(fn(posted) { #("projects.relay", posted_json(posted)) })
-  |> result.map_error(fn(refusal) {
-    case refusal {
-      project_relay.NotAllowed -> control_refusal("forbidden")
-      project_relay.Refused(words) -> Refused("bad_request", words, [])
-      project_relay.Unavailable -> control_refusal("unavailable")
-    }
-  })
+  option.to_result(config.projects, Nil)
+  |> result.try(fn(control) { project_book.get(control.book, project) })
+  |> result.map(fn(handle) { #(handle, caller) })
+  |> result.map_error(fn(_) { control_refusal(missing) })
+}
+
+/// A relay's refusal as the control protocol says it.
+fn relay_refusal(refusal: project_relay.Refusal) -> Refused {
+  case refusal {
+    project_relay.NotAllowed -> control_refusal("forbidden")
+    project_relay.Refused(words) -> Refused("bad_request", words, [])
+    project_relay.Unavailable -> control_refusal("unavailable")
+  }
 }
 
 /// The trigger a post or a delivery made, and whether an earlier copy made it.
@@ -6602,6 +6645,7 @@ fn dispatch_class(
     | protocol.ProjectConversation(..)
     | protocol.PostToProject(..)
     | protocol.RelayToProject(..)
+    | protocol.ReadRelayOutbox(..)
     | protocol.StopTicket(..)
     | protocol.ProjectTicket(..)
     | protocol.AnswerQuestion(..)

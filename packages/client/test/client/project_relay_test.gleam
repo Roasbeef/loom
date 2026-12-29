@@ -10,7 +10,7 @@
 import client/project_relay.{
   type Delivery, AsMember, AsOwner, Delivery, NotAllowed, Refused,
 }
-import client/project_sources.{type Relay, Relay}
+import client/project_sources.{type Relay, Relay, RepliesWait}
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
@@ -68,6 +68,7 @@ fn room() -> Relay {
     allow: ["ada", "grace"],
     bots: ["build-agent", "grace"],
     account: "loom-bot",
+    replies: RepliesWait,
   )
 }
 
@@ -84,6 +85,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         allow: ["ada"],
         bots: ["build-agent"],
         account: "loom-bot",
+        replies: RepliesWait,
       ),
       Relay(
         name: "forum",
@@ -92,8 +94,21 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         allow: [],
         bots: [],
         account: "loom-bot",
+        replies: RepliesWait,
       ),
     ]
+}
+
+// A reply waits for the owner until the table says that it need not.
+pub fn a_relays_replies_wait_unless_the_table_lets_them_go_test() {
+  let replies = fn(line: String) {
+    let assert Ok(sources) = parse(room_table <> line) as "the table is read"
+    list.map(sources.relays, fn(relay) { relay.replies })
+  }
+  assert replies("") == [RepliesWait]
+  assert replies("replies = \"held\"\n") == [RepliesWait]
+  assert replies("replies = \"allowed\"\n")
+    == [project_sources.RepliesGoToListed]
 }
 
 pub fn a_relay_table_that_could_be_misread_is_refused_test() {
@@ -131,6 +146,8 @@ pub fn a_relay_table_that_could_be_misread_is_refused_test() {
   refused("\"loom-bot\"", "\"owner\"")
   refused("kind = \"relay\"", "kind = \"chat\"")
   refused("bots", "agents")
+  refused("account", "replies = \"send\"\naccount")
+  refused("account", "replies = true\naccount")
 
   // A name is one relay's, and there is one repository.
   assert result.is_error(parse(room_table <> room_table))

@@ -40,9 +40,11 @@ compared on routing and replies alone (`docs/review/router-private-2026-12-27.md
 `projects.relay` and `[[project.source]] kind = "relay"` let a program outside the
 daemon bring in what several people and agents write, each under their own name
 (protocol-change/156). The owner's lists give a name its class, and the program holds
-a member's credential that does nothing else in a project. Three things are left.
-Replies do not travel back: they are drafts on the board. The table is the daemon's and
-needs a restart, where the GitHub source's allow list is also a project's setting. And a
+a member's credential that does nothing else in a project. `projects.relay_outbox` is the
+way back: the program reads the router's replies, which wait for the owner unless the
+table lets them go, and what became of each message (protocol-change/157). Three things
+are left. A relay polls, because there is no wait. The table is the daemon's and needs a
+restart, where the GitHub source's allow list is also a project's setting. And a
 member with no session can only be made by inviting it to one and revoking that.
 
 ## Projects in the terminal (2026-12-25)

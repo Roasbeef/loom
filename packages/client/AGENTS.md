@@ -12154,8 +12154,16 @@ ordinary top-level worker session per ticket assignment
   answers a held or retired id as `Repeated` and writes through `take_arrival`.
   `server.project_relayed` serves `projects.relay` without the owner gate, the only project
   command that does, and answers a member `forbidden` for whatever does not exist.
-  Tests: `project_relay_test` (properties), `project_source_test` (real actor and ledger),
-  `project_daemon_test` (a member's credential over the socket) and the project simulation.
+  The way back (protocol-change/157) is `client/project_relay_outbox`, a pure fold over the
+  ledger's lines: `follow` in `moved` makes progress items, `replied` and `settled` in
+  `keep_line` make drafts and replies, `confirmed` forgets what a relay stored. `outbox_now`
+  serves `projects.relay_outbox` and writes `RelayRead` only when the cursor moved. An id is
+  `(line, place)` and a reply gets it when released, never when written, or a cursor passes
+  it. A released reply is a `RelayReplySettled` line; `write_relay_reply` appends it with the
+  reply when `relay_lets_go`. `held_rows` merges the drafts into the board's `held`.
+  Tests: `project_relay_test`, `project_relay_outbox_test` (properties), `project_source_test`
+  (real actor and ledger), `project_daemon_test` (a member's credential over the socket) and
+  the project simulation.
 - The GitHub source is four modules and a section of `project_host`.
   `client/project_github` decodes REST answers totally and translates each item
   into the gate's inputs (sender class from the owner's literal lists, an exact

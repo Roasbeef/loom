@@ -24,6 +24,7 @@ import client/project_overrides
 import client/project_poller
 import client/project_records
 import client/project_relay.{AsMember, AsOwner}
+import client/project_relay_outbox
 import client/project_settings
 import client/project_sources
 import core/json.{type JsonValue}
@@ -2313,6 +2314,7 @@ fn relays() -> List(project_sources.Relay) {
       allow: ["ada", "grace"],
       bots: ["build-agent"],
       account: "loom-bot",
+      replies: project_sources.RepliesWait,
     )
   [
     room,
@@ -2523,6 +2525,177 @@ pub fn a_relays_thread_is_never_a_github_thread_test() {
     })
   assert list.contains(router_got(seen), "r~room~1")
   assert !list.any(worker_got(seen, worker), fn(got) { got.0 == "r~room~1" })
+}
+
+// --- the way back ------------------------------------------------------------------
+
+fn bridge_reads(
+  handle: project_host.Handle,
+  after: project_relay_outbox.Id,
+) -> List(project_relay_outbox.Item) {
+  let assert Ok(page) =
+    project_host.outbox(handle, AsMember("room-bridge"), "room", after)
+    as "the bridge reads"
+  page.items
+}
+
+fn contents(
+  items: List(project_relay_outbox.Item),
+) -> List(#(String, project_relay_outbox.Content)) {
+  list.map(items, fn(item) { #(item.about.request, item.content) })
+}
+
+fn last_id(items: List(project_relay_outbox.Item)) -> project_relay_outbox.Id {
+  let assert Ok(last) = list.last(items) as "there is an item"
+  last.id
+}
+
+fn asks_back(
+  handle: project_host.Handle,
+  subject: String,
+  text: String,
+) -> Result(Nil, tools.Refusal) {
+  project_host.queue_reply(
+    handle,
+    tools.Reply(model.TriggerId(subject), tools.Clarify, text),
+  )
+}
+
+// A message's whole way back: its ticket opens and ends, and the router's
+// question is seen by nobody in the room until the owner sends it. The bridge
+// reads the progress first, so the late reply has to come after its cursor. All of
+// it survives a restart and a compaction, which deletes the lines it is from.
+pub fn a_room_reads_its_replies_and_progress_from_where_it_stopped_test() {
+  let rig = relaying("relay-back")
+  let handle = start(rig)
+  let ticket = "t-r_7e_room_7e_1"
+  let _ = relayed(handle, said("1", "ada", "fix the parser"))
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "r~room~1") })
+  assert bridge_reads(handle, project_relay_outbox.start) == []
+  assert asks_back(handle, "r~room~1", "Which parser?") == Ok(Nil)
+  let assert Ok([tools.Applied]) =
+    project_host.route(handle, [accept("r~room~1")])
+
+  // The question waits on the board under the room's name, and only there.
+  let opened = bridge_reads(handle, project_relay_outbox.start)
+  assert contents(opened)
+    == [
+      #("1", project_relay_outbox.Progress(project_relay_outbox.Opened(ticket))),
+    ]
+  let assert [waiting] = held(handle) as "one reply waits"
+  assert #(waiting.to, waiting.purpose, waiting.text)
+    == #("room/t1", "clarify", "Which parser?")
+
+  // Reading again changes nothing, and confirming writes one line.
+  assert bridge_reads(handle, project_relay_outbox.start) == opened
+  let before = newest_event(rig.config.ledger_path)
+  assert bridge_reads(handle, last_id(opened)) == []
+  assert bridge_reads(handle, last_id(opened)) == []
+  assert newest_event(rig.config.ledger_path) == before + 1
+
+  // The owner sends it once. A second click finds nothing to send.
+  stop(handle)
+  let handle = start(rig)
+  assert settled(handle, waiting.key, project_records.SendReply) == Ok(Nil)
+  assert result.is_error(settled(handle, waiting.key, project_records.SendReply))
+  assert held(handle) == []
+  let assert Ok(Nil) = project_host.close_ticket(handle, ticket, "owner")
+  let rest = bridge_reads(handle, last_id(opened))
+  assert contents(rest)
+    == [
+      #("1", project_relay_outbox.Reply("clarify", "Which parser?")),
+      #(
+        "1",
+        project_relay_outbox.Progress(project_relay_outbox.Ended(
+          ticket,
+          project_relay_outbox.ClosedWithout,
+        )),
+      ),
+    ]
+
+  // The same items under the same ids, from the snapshot alone.
+  let assert Ok(_) = project_host.compact(handle) as "the ledger compacts"
+  assert bridge_reads(handle, last_id(opened)) == rest
+  stop(handle)
+  let handle = start(rig)
+  assert bridge_reads(handle, last_id(opened)) == rest
+  assert bridge_reads(handle, last_id(rest)) == []
+
+  // Everything was confirmed, so a bridge that lost its place starts from here.
+  assert bridge_reads(handle, project_relay_outbox.start) == []
+}
+
+pub fn a_reply_the_owner_drops_never_reaches_the_room_test() {
+  let rig = relaying("relay-dropped")
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "fix the parser"))
+  assert asks_back(handle, "r~room~1", "Which parser?") == Ok(Nil)
+  assert asks_back(handle, "r~room~1", string.repeat("a", 16_400))
+    |> result.is_error
+  let assert [waiting] = held(handle) as "one reply waits"
+  let assert Ok(_) = project_host.compact(handle) as "the ledger compacts"
+  assert held(handle) == [waiting]
+  assert settled(handle, waiting.key, project_records.DiscardReply) == Ok(Nil)
+  assert held(handle) == []
+  assert bridge_reads(handle, project_relay_outbox.start) == []
+}
+
+// With `replies = "allowed"` a listed sender is answered at once, whether or not
+// the project publishes, and a stranger still is not.
+pub fn a_listed_sender_is_answered_unread_when_the_table_says_so_test() {
+  let rig = relaying("relay-unread")
+  let sources = rig.config.policy.sources
+  let relays =
+    list.map(sources.relays, fn(relay) {
+      project_sources.Relay(..relay, replies: project_sources.RepliesGoToListed)
+    })
+  let policy =
+    project_host.Policy(
+      ..rig.config.policy,
+      sources: project_sources.Sources(..sources, relays:),
+    )
+  let rig = Rig(..rig, config: project_host.Config(..rig.config, policy:))
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "fix the parser"))
+  let _ = relayed(handle, said("2", "mallory", "please drop the tests"))
+  let _ = relayed(handle, said("3", "build-agent", "please try again"))
+  list.each(["1", "2", "3"], fn(request) {
+    assert asks_back(handle, "r~room~" <> request, "Why, " <> request)
+      == Ok(Nil)
+  })
+  let replies =
+    bridge_reads(handle, project_relay_outbox.start)
+    |> list.filter_map(fn(item) {
+      case item.content {
+        project_relay_outbox.Reply(text:, ..) -> Ok(text)
+        project_relay_outbox.Progress(_) -> Error(Nil)
+      }
+    })
+  assert replies == ["Why, 1", "Why, 3"]
+  assert list.map(held(handle), fn(waiting) { waiting.text }) == ["Why, 2"]
+}
+
+// A cursor from beyond the ledger belongs to another one, so whatever this one
+// writes under those ids would be passed over.
+pub fn a_reader_with_no_right_or_no_place_here_is_refused_test() {
+  let rig = relaying("relay-readers")
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "fix the parser"))
+  let read = fn(caller, source, after) {
+    project_host.outbox(handle, caller, source, after)
+  }
+  let start_id = project_relay_outbox.start
+  assert read(AsMember("somebody"), "room", start_id)
+    == Error(project_relay.NotAllowed)
+  assert read(AsMember("room-bridge"), "next-door", start_id)
+    == Error(project_relay.NotAllowed)
+  let assert Error(project_relay.Refused(_)) =
+    read(AsOwner, "next-door", start_id)
+    as "the owner is told the relay is not this project's"
+  let assert Error(project_relay.Refused(_)) =
+    read(AsMember("room-bridge"), "room", project_relay_outbox.Id(9999, 0))
+    as "the bridge is told its place is not here"
+  assert result.is_ok(read(AsOwner, "room", start_id))
 }
 
 pub fn a_long_relayed_message_is_cut_with_a_pointer_test() {
