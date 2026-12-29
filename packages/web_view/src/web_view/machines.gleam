@@ -166,6 +166,26 @@ pub type ExecutorFacts {
   )
 }
 
+// The capacity a daemon reports when nothing limits it
+// (`client/daemon/limits.capacity_ceiling`).
+const no_limit = 1_000_000
+
+/// How many slots are held, out of the daemon's limit when it has one.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert machines.slot_words(3, 8) == "3 of 8"
+/// assert machines.slot_words(3, 1_000_000) == "3, no limit"
+/// ```
+pub fn slot_words(occupied: Int, capacity: Int) -> String {
+  // A limit at the ceiling rations nothing, so the number is left out.
+  case capacity >= no_limit {
+    True -> int.to_string(occupied) <> ", no limit"
+    False -> int.to_string(occupied) <> " of " <> int.to_string(capacity)
+  }
+}
+
 /// What an orchestrator reported about its capacity.
 pub type OrchestratorFacts {
   OrchestratorFacts(

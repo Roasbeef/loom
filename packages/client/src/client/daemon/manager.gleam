@@ -7915,6 +7915,10 @@ fn opened(
   }
 }
 
+// How many opening failures are remembered at once. The session limit no
+// longer bounds this in practice, so it has a bound of its own.
+const retained_failures = 1024
+
 // Records that this operation's builder failed, so a later read of that exact
 // operation is answered `StartFailed` rather than `StaleOperation`.
 //
@@ -7936,7 +7940,8 @@ fn remember_failure(
   // remember_failure distinguishes the the selected value outcomes before continuing the transition.
   case
     dict.has_key(book.failed_operations, id)
-    || dict.size(book.failed_operations) < book.limit
+    || dict.size(book.failed_operations)
+    < int.min(book.limit, retained_failures)
   {
     True ->
       Book(

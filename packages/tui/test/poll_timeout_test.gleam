@@ -237,3 +237,19 @@ pub fn an_adopting_tick_owes_one_more_batch_test() {
     )
     == 0
 }
+
+// A creation that is still resolving is waited on by the person who asked, so
+// an otherwise idle terminal does not sleep to the ceiling.
+pub fn a_session_creation_in_progress_polls_at_eight_milliseconds_test() {
+  let base = unattached()
+  let creating =
+    tui_model.Model(
+      ..base,
+      view: tui_model.View(
+        ..base.view,
+        configuring: Some(job.awaiting(job.first())),
+      ),
+    )
+
+  assert tick.terminal_poll_timeout(creating) == 8
+}

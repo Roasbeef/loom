@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-command dev loop: build the helper and native TUI, start an isolated
-# daemon, open its session picker, and stop that daemon when the TUI exits.
+# daemon, start a session on it, and stop that daemon when the TUI exits.
 # STATE_DIR can select persistent development state; otherwise each invocation
 # gets a fresh directory under build. SESSION is an optional saved session ID,
 # never a database path. Listing alone creates or resumes no session.
@@ -167,7 +167,7 @@ if [ "$SMOKE" = 1 ]; then
 fi
 
 # The terminal discovers and authenticates this daemon through its endpoint.
-# Enter/New explicitly admits a session; opening the picker causes no effects.
+# The launch creates a session, or opens SESSION when one is named.
 TUI_ARGS=(--state-dir "$STATE_DIR" --workspace "$WORKSPACE")
 if [ -n "$CONFIG" ]; then TUI_ARGS+=(--config "$CONFIG"); fi
 if [ -n "${SESSION:-}" ]; then TUI_ARGS+=(--session "$SESSION"); fi

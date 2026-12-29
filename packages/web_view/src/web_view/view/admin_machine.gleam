@@ -874,11 +874,7 @@ fn capacity(found: Findings) -> Element(message) {
         list.flatten([
           fact(
             "Runtimes reserved",
-            words(
-              int.to_string(facts.occupied)
-              <> " of "
-              <> int.to_string(facts.capacity),
-            ),
+            words(machines.slot_words(facts.occupied, facts.capacity)),
           ),
           fact("Resident sessions", words(int.to_string(facts.resident))),
           fact("Moves in flight", words(int.to_string(facts.moves_in_flight))),

@@ -572,7 +572,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6396`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6422`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1265,7 +1265,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2283`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2308`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1874,6 +1874,7 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.board` | yes | `project` (string, required), `page` (integer, optional, zero-based) | `projects.board` |
 | `projects.conversation` | yes | `project` (string, required), `before` (positive integer or `null`, optional) | `projects.conversation` |
 | `projects.post` | no | `project`, `request_id` (at most 64 of letters, digits, `_`, `-`, `.`), `text` (string, required) | `projects.post` |
+| `projects.react` | yes | `project`, `target`, `emoji` (strings, required), `action` (`add` or `remove`) | `projects.react` |
 | `projects.relay` | no | `project`, `source`, `request_id`, `thread`, `sender`, `text` (strings), `addressed` (boolean), all required | `projects.relay` |
 | `projects.relay_outbox` | no | `project`, `source`, `after` (strings, all required, `after` may be empty) | `projects.relay_outbox` |
 | `projects.stop` | no | `project`, `ticket` (strings, required) | `projects.stop` |
@@ -2181,6 +2182,19 @@ that sees it move reads the newest page again. An entry does not change once wri
   answers the router suggests, at most four, and a client sends the chosen one's words as a post. An
   open question adds one to the project's count of things that need a person, and its text is the
   board's `router.asking`, which is `null` when there is none.
+
+An entry that has reactions carries `reactions`: `[{"emoji":"👀","by":["router"]}]`, in the order each
+emoji first appeared. `by` holds `owner`, `router`, or a ticket's id for that ticket's worker. The field
+is absent where there are none, and a ticket entry never has one.
+
+`projects.react` adds or removes the owner's emoji (protocol-change/152). `target` is `line:<seq>` for a
+`post`, `answer` or `message` entry, or `thread:<ticket>:<seq>` for what a ticket's worker said, where
+`seq` is the session record. `emoji` is one emoji, at most 40 bytes. The command replies
+`{"target":"line:41"}`, is a no-op when the mark is already as asked, and is `bad_request` in words for a
+target that names no message, a text that is not one emoji, or a message that already has twelve
+different ones. A reaction is not a message: no model reads it and no ticket opens. `projects.ticket`
+carries `reactions` (`[{"seq":7,"reactions":[...]}]`, the worker's messages that have them) and each
+input carries `line`, its `line:` target's number, with `reactions` when it has any.
 
 A client leaves out an entry whose `kind` it does not know. `text` is external text and so is an answer, because the router has read what strangers wrote: draw it
 as untrusted text, fetch no image in it and open no link without a click. `truncated` is true for a text
@@ -5421,7 +5435,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:895`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:905`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one

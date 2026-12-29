@@ -136,6 +136,22 @@ pub fn busy(status: Status) -> Bool {
   status != Idle
 }
 
+/// Reports whether the runtime filed a reply for this attempt that `poll`
+/// has not taken yet. `poll` takes one a tick, so the loop polls again soon.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !attachment.replies_held(attachment.idle())
+/// ```
+@internal
+pub fn replies_held(status: Status) -> Bool {
+  case status {
+    Idle -> False
+    Opening(run:, ..) -> !list.is_empty(job.held(run.outcomes))
+  }
+}
+
 /// The attempt that waits for the attachment job started under `key`.
 ///
 /// The reducer queues `effect.StartJob(key, job.Attach(route, within_ms))`

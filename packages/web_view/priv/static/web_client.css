@@ -90,7 +90,7 @@
    input aa80277bc8213837b2b7ab022fe9e731d1218da1c9a5bc02a4ab3b58b1598a7d  packages/web_view/src/web_view/item_pane.gleam
    input e2f46c9b47af2adc01d463ad028befc8d2fc472ab6e4e8aa8ee5a9aeedbfbc04  packages/web_view/src/web_view/landing_rule.gleam
    input 15115b99658961486a60a8947a6a3f0d61bf3c62a1b9cebb9e545529fd3fd05d  packages/web_view/src/web_view/listing.gleam
-   input b286999f37ca723f49bd919ecda7f580cd6ccc1330c2ea27c8146d68eacb932e  packages/web_view/src/web_view/machines.gleam
+   input ac410767abf0c353780a5a6ff7735d1943dbb51018e9d22e940e60711468939a  packages/web_view/src/web_view/machines.gleam
    input 93cbeb90b4c2d39edeebfebc648d384951090998177f9f6769fc63801f6ce241  packages/web_view/src/web_view/markdown_view.gleam
    input 305d0be7424c3d5ba8caaf6d2a83dbc82c335df1fdb8a6701f7e37ac18e5a7a3  packages/web_view/src/web_view/names.gleam
    input b2e30fc25918cc1ae8e5cfe790fb43f9eb47c22405637e4988a65edf1b292a50  packages/web_view/src/web_view/notes.gleam
@@ -131,8 +131,8 @@
    input e2057fe672dcd7ee69fa9bea5f0b24afdf92fe85abfa8f7f646cda30b9f98ff6  packages/web_view/src/web_view/utf8_window.gleam
    input 7d0b1771c7a388077e42a86b5fc780379f08c49adb4ff1d8ccd9e9a1bde41b63  packages/web_view/src/web_view/view/admin_buttons.gleam
    input 57589da29d520e7f7f176009ea46cad14b3ffb096ba6aded6ea2c1cb6b6a7cae  packages/web_view/src/web_view/view/admin_claim.gleam
-   input 28984b802e767aa239cb89b9a5652a6980a3e42cf1959ece18a8feb22bb1e782  packages/web_view/src/web_view/view/admin_machine.gleam
-   input b07147281fe54743f3c48ca096050b7fc9c0c0d465757bc2bd44f64930efa10c  packages/web_view/src/web_view/view/admin_machines.gleam
+   input 20d67d6b03c35e488e8834e207f1955503f18e368b961608984f942c67d03f56  packages/web_view/src/web_view/view/admin_machine.gleam
+   input 6fb849035f478d4f08bff7d7bcdf5d7838fbb6f1185b40d642474688cefdd907  packages/web_view/src/web_view/view/admin_machines.gleam
    input 4dfbd3b25ec28f2a703573cbd34ba9003c5c6c47a43edb7018001c72b96c3c1e  packages/web_view/src/web_view/view/admin_people.gleam
    input 303493c7f22545a18cdbc6542ea34cfb04a1d928691ccab097fa213be2c9ed10  packages/web_view/src/web_view/view/admin_sessions.gleam
    input dc5d2c00a80ee0b7d31e6fb994f0b436a20803a452aac51761a098117ff833ec  packages/web_view/src/web_view/view/archiving.gleam

@@ -1,6 +1,21 @@
 # tui
 
 
+## Where a launch lands
+
+A plain `loom` creates a session for the workspace and opens it
+(`ToNewSession`, through `session_control.create_session`, the picker's `n`).
+`--resume` opens the picker (`ToPicker`); `--resume <id>` and `--session <id>`
+open that session (`ToSession`). `--resume` is refused beside `--session`,
+`--addr`, `--executor`, `--pool`, `--worktree`, `--base` and `--vm`, each of
+which chooses a session another way. Tests: `resume_launch_test`.
+
+A job sends its value and its end as two replies and each reducer takes one a
+tick. A finished job no longer counts in `job_runner.size`, so
+`tick.terminal_poll_timeout` polls at 8 ms while any slot holds a reply
+(`job_step_waiting`) or a session creation is resolving. Without it each step
+of a launch waited out the one-second idle ceiling.
+
 ## Worktree launch
 
 `--worktree [--base REF]` (protocol-change/133) is read by `placement.take_worktree`

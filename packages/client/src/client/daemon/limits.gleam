@@ -28,12 +28,17 @@ pub type Limits {
   )
 }
 
-/// Defaults leave room for twelve operator/control terminal pairs and eight
-/// concurrently open sessions.
+/// Defaults leave room for twelve operator/control terminal pairs and put no
+/// practical limit on open sessions.
 pub const defaults = Limits(64, 536_870_912, default_capacity)
 
-/// The built-in session-slot ceiling when neither source names one.
-pub const default_capacity = 8
+/// The session-slot count when neither source names one: effectively none.
+///
+/// A plain `loom` creates a session, a session stays resident until it is
+/// stopped, and a swarm opens many at once, so the daemon does not ration
+/// them unless the owner asks it to. It stays a number because the status
+/// reply carries one.
+pub const default_capacity = capacity_ceiling
 
 /// Rejects nonpositive settings before the daemon acquires any resources.
 ///
@@ -61,11 +66,10 @@ pub fn validate(limits: Limits) -> Result(Nil, String) {
   }
 }
 
-/// The largest capacity either source may name. A resident session costs on
-/// the order of ten MiB after the copy repairs already landed, so the
-/// ceiling is the parser's bound, not a memory budget; see
-/// docs/design-notes/startup-and-memory.md, "What is left".
-pub const capacity_ceiling = 1024
+/// The largest capacity either source may name, and the value that means no
+/// limit: more sessions than a host can hold in memory. A client that shows
+/// the count says "no limit" for it.
+pub const capacity_ceiling = 1_000_000
 
 /// Reads daemon limits without requiring a model catalogue to exist.
 ///
@@ -166,8 +170,7 @@ fn positive(fields, key, default) {
 fn capacity_of(fields: Dict(String, tom.Toml)) -> Result(Int, String) {
   use capacity <- result.try(positive(fields, "capacity", defaults.capacity))
 
-  // A positive value still owes the ceiling: 1024 is the parser's bound,
-  // not a memory budget.
+  // A positive value still owes the ceiling, the parser's bound.
   case capacity <= capacity_ceiling {
     True -> Ok(capacity)
     False ->

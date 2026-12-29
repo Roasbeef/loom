@@ -1237,8 +1237,8 @@ compiler gate intact.
 
 ## `tools/project`
 
-The router's `route`, `project_read`, `reply`, `ticket`, `say`, `note` and `propose_setting`, and a worker's `project_report` and
-`project_handback`. The module owns schemas and wording and takes a `Projects` seam of
+The router's `route`, `project_read`, `reply`, `ticket`, `say`, `note` and `propose_setting`, a worker's `project_report` and
+`project_handback`, and `react`, which both hold (protocol-change/152). The module owns schemas and wording and takes a `Projects` seam of
 closures like `tools/schedule`; `client/projectseam` fills it. `route` decodes one to
 twenty items into `project/model` values (a capped `TicketTitle`, `TriggerId`s, no free
 text for a worker), and each item is judged alone by the host. An `accept` may name a

@@ -92,8 +92,8 @@ cd ~/src/my-project
 loom
 ```
 
-`loom` starts or reconnects to the shared local daemon and opens the session
-picker. Choose **New session**, or select a saved session to resume. Use
+`loom` starts or reconnects to the shared local daemon and opens a new session
+for the directory. `loom --resume` opens the session picker instead. Use
 `/sessions` to switch sessions and `/model` to choose a configured model.
 
 See [Running Loom](docs/running.md) for daemon flags, explicit configuration,

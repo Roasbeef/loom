@@ -370,13 +370,13 @@ The survey of mailbox reads, at the commit this slice started from:
   (`packages/tui/src/tui.gleam:1500`, `packages/tui/src/tui.gleam:1520`), the
   key drain (`tui/interaction.gleam:2077` (`drain_connection`)) and the tick
   (`tui/tick.gleam:159` (`drain_connection`)). The attachment's reads:
-  `tui/attachment.gleam:492` (`prepare`),
-  `tui/attachment.gleam:537` (`drain`) and
-  `tui/attachment.gleam:604` (`settle`). The replay drain:
+  `tui/attachment.gleam:512` (`prepare`),
+  `tui/attachment.gleam:543` (`drain`) and
+  `tui/attachment.gleam:620` (`settle`). The replay drain:
   `tui/tick.gleam:294` (`drain_replay`).
 - **Left for S4 and S5.** The reconnect outcome
-  (`tui/tick.gleam:149` (`drain_reconnect`)), the control reply
-  (`tui/tick.gleam:148` (`drain_control`)), the picker's activity reply
+  (`tui/tick.gleam:155` (`drain_reconnect`)), the control reply
+  (`tui/tick.gleam:154` (`drain_control`)), the picker's activity reply
   (`tui/session_control.gleam:1673` (`drain_activity`)), and the session
   switch, which read through `sessions.receive` and `weft.pull` in
   `tui/sessions`, a module S5 deleted with the unreachable local switch.
@@ -592,7 +592,7 @@ stopped waiting for it. The drains take from the slot at the points they
 took from the mailbox: the tick's `drain_reconnect` and `drain_control`
 became `session_control.drain_reconnect` and `drain_control`, beside
 `drain_activity`, and `update_tick` calls all three where it called them
-before (`tui/tick.gleam:148` (`drain_control`)). `accept_control_event`,
+before (`tui/tick.gleam:154` (`drain_control`)). `accept_control_event`,
 `accept_reconnect_event`, `ControlEvent` and `ReconnectEvent` are gone,
 and so are the two comparisons of subjects they made. In the shipped loop
 neither comparison could fail, because the tick only ever read the
@@ -909,7 +909,7 @@ around it, at the commit this slice started from:
 | a new session's configuration: `HOME`, the canonical state root, the kind and canonical path of `--config`, or whether `<state-root>/loom.toml` exists | `bootstrap.session_configuration`, called by `create_session` at `tui/session_control.gleam:629` | in the step | a job, `Configure` at `tui/job_runner.gleam:333` |
 | the workspace of an opened or created session: the `.git` marker and `HEAD` | `daemon_selection.target`, which calls `discover_from` at `tui/daemon/selection.gleam:1083` | the attachment worker, since S5 | unchanged |
 | the owner token after a daemon death | `daemon_selection.relaunch`, which calls `read_private_bounded` at `tui/daemon/selection.gleam:159` | the relaunch worker, since S4 | unchanged |
-| the working directory's workspace, `--workspace`, `--token-file`, the owner token, daemon resolution, the recording header, a replayed recording, and the Herdr and palette environment | `discover` at `tui.gleam:1121`, `discover_from` at `tui.gleam:5002`, `read` at `tui.gleam:2430`, `read_private_bounded` at `tui.gleam:3617`, `start` at `tui.gleam:1295`, `decode_file` at `tui.gleam:4773`, `configure` at `tui/tick.gleam:61` | before the loop | unchanged |
+| the working directory's workspace, `--workspace`, `--token-file`, the owner token, daemon resolution, the recording header, a replayed recording, and the Herdr and palette environment | `discover` at `tui.gleam:1121`, `discover_from` at `tui.gleam:5121`, `read` at `tui.gleam:2535`, `read_private_bounded` at `tui.gleam:3725`, `start` at `tui.gleam:1295`, `decode_file` at `tui.gleam:4884`, `configure` at `tui/tick.gleam:67` | before the loop | unchanged |
 | the record-based session discovery that fed the local switch | `tui/sessions` and `tui/bootstrap` | deleted in S5 | gone; no definition or caller remains |
 
 Recording appends are writes, and have been effects since S3. Two reads in
