@@ -41,6 +41,14 @@ pub const port = 8009
 /// The rule that matches every simulated comment.
 pub const rule = "notes"
 
+/// The relay of the simulated room, the one member that delivers for it, and the
+/// rule that matches everything said there.
+pub const relay = "room"
+
+pub const relay_member = "room-bridge"
+
+pub const relay_rule = "said"
+
 /// The router's prompt revision and model, as the daemon computes them.
 pub const router_pin = #("sha256:router", "profile:default model:m")
 
@@ -283,19 +291,38 @@ pub fn config(
           account: Some("loom-bot"),
           interval_s: project_sources.min_interval_s,
         )),
-        rules: [
-          project_sources.Rule(
-            name: rule,
-            source: "github",
-            mode: model.Observe,
-            matches: ["please"],
-            approvals: model.ApprovalsNotGranted,
-            senders: [],
+        relays: [
+          project_sources.Relay(
+            name: relay,
+            workspace:,
+            principal: Some(relay_member),
+            allow: ["alice", "bob"],
+            bots: ["dependabot[bot]"],
+            account: "loom-bot",
+            // The owner's setting changes with every start, so what became of a
+            // reply has to come from the ledger and not from the setting.
+            replies: case life % 2 {
+              1 -> project_sources.RepliesWait
+              _ -> project_sources.RepliesGoToListed
+            },
           ),
         ],
+        rules: [matching_all(rule, "github"), matching_all(relay_rule, relay)],
       ),
     ),
     ports: fn() { ports(world, waiting, service, life) },
+  )
+}
+
+/// A rule of a source that matches every simulated message.
+fn matching_all(name: String, source: String) -> project_sources.Rule {
+  project_sources.Rule(
+    name:,
+    source:,
+    mode: model.Observe,
+    matches: ["please"],
+    approvals: model.ApprovalsNotGranted,
+    senders: [],
   )
 }
 

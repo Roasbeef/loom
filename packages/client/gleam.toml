@@ -24,7 +24,7 @@ tools = { path = "../tools" }
 evalstat = { path = "../evalstat" }
 codemode = { path = "../codemode" }
 mcp = { path = "../mcp" }
-gleam_mcp = { git = "https://github.com/Roasbeef/gleam-mcp.git", ref = "628f06381abc40626403dbe61d686c2920db5363" }
+gleam_mcp = { git = "https://github.com/Roasbeef/gleam-mcp.git", ref = "d16a4760d5c615e2d6dc4a84a91353e0bf02c07a" }
 lsp = { path = "../lsp" }
 telemetry = { path = "../telemetry" }
 session_view = { path = "../session_view" }
@@ -39,7 +39,7 @@ gleam_json = ">= 3.0.0 and < 4.0.0"
 gleam_crypto = ">= 1.0.0 and < 2.0.0"
 gose = "== 2.2.0"
 kryptos = ">= 1.5.0 and < 2.0.0"
-mist = { git = "https://github.com/Roasbeef/mist.git", ref = "28b43178ff57bfb619c64b8c3544831646d5fdb9" }
+mist = { git = "https://github.com/Roasbeef/mist.git", ref = "dfa40598ad0e6982967879f669e5ca5606d0242b" }
 simplifile = ">= 2.0.0 and < 3.0.0"
 argv = ">= 1.1.0 and < 2.0.0"
 tom = ">= 2.1.0 and < 3.0.0"

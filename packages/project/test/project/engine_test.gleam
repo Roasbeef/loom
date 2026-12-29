@@ -292,6 +292,26 @@ pub fn an_explicit_follow_up_still_reaches_the_explicit_worker_under_auto_test()
   assert effects == [Deliver(ticket_of("c1"), 1, TriggerId("f1"))]
 }
 
+// A name is somebody only within a source. A ticket opened by one source's `pat`
+// follows the thread of its pull request, where another source's `pat` may write,
+// and that one's words are a follow-up of nobody's.
+pub fn a_namesake_on_another_source_does_not_follow_up_on_the_ticket_test() {
+  let opened =
+    run(fresh(), [arrival(world.addressed("c1", "c1", "pat")), accept("c1")])
+  let strength = fn(trigger: model.Trigger) {
+    let assert Ok(stored) =
+      state.record(run(opened, [arrival(trigger)]), trigger.id)
+      as "the trigger is stored"
+    let assert gate.Admitted(strength, _, _) = stored.admission
+      as "a listed person is admitted"
+    strength
+  }
+  let said = world.overheard("f1", "c1")
+  assert strength(said) == model.Explicit
+  assert strength(model.Trigger(..said, source: model.SourceId("elsewhere")))
+    == model.Inferred
+}
+
 // The router cannot join inferred text to an explicit ticket, by attach or by
 // resume, and a refusal changes nothing.
 pub fn attach_and_resume_of_an_inferred_trigger_onto_an_explicit_ticket_are_refused_test() {

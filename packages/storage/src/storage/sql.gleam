@@ -3668,6 +3668,343 @@ pub fn history_source_entry_decoder() -> decode.Decoder(HistorySourceEntry) {
   decode.success(HistorySourceEntry(seq:, payload_bytes:))
 }
 
+pub type ProjectFilesRevision {
+  ProjectFilesRevision(revision: Int)
+}
+
+pub fn project_files_revision() {
+  let sql = "SELECT revision FROM file_revision WHERE slot = 1"
+  #(sql, [], project_files_revision_decoder())
+}
+
+pub fn project_files_revision_decoder() -> decode.Decoder(ProjectFilesRevision) {
+  use revision <- decode.field(0, decode.int)
+  decode.success(ProjectFilesRevision(revision:))
+}
+
+pub fn project_files_touch() {
+  let sql = "UPDATE file_revision SET revision = revision + 1 WHERE slot = 1"
+  #(sql, [])
+}
+
+pub type ProjectFilesCurrent {
+  ProjectFilesCurrent(
+    id: Int,
+    name: String,
+    digest: String,
+    size: Int,
+    author: String,
+    session: String,
+    ticket: String,
+    saved_ms: Int,
+    pinned: Int,
+  )
+}
+
+pub fn project_files_current(name name: String, limit limit: Int) {
+  let sql =
+    "SELECT file_version.id, file_version.name, file_version.digest, file_version.size,
+  file_version.author, file_version.session, file_version.ticket, file_version.saved_ms,
+  CAST(EXISTS (SELECT 1 FROM file_pin WHERE file_pin.name = file_version.name) AS INTEGER) AS pinned
+FROM file_version WHERE file_version.ended_ms IS NULL AND file_version.name > ?
+ORDER BY file_version.name LIMIT ?"
+  #(
+    sql,
+    [dev.ParamString(name), dev.ParamInt(limit)],
+    project_files_current_decoder(),
+  )
+}
+
+pub fn project_files_current_decoder() -> decode.Decoder(ProjectFilesCurrent) {
+  use id <- decode.field(0, decode.int)
+  use name <- decode.field(1, decode.string)
+  use digest <- decode.field(2, decode.string)
+  use size <- decode.field(3, decode.int)
+  use author <- decode.field(4, decode.string)
+  use session <- decode.field(5, decode.string)
+  use ticket <- decode.field(6, decode.string)
+  use saved_ms <- decode.field(7, decode.int)
+  use pinned <- decode.field(8, decode.int)
+  decode.success(ProjectFilesCurrent(
+    id:,
+    name:,
+    digest:,
+    size:,
+    author:,
+    session:,
+    ticket:,
+    saved_ms:,
+    pinned:,
+  ))
+}
+
+pub type ProjectFilesVersions {
+  ProjectFilesVersions(
+    id: Int,
+    digest: String,
+    size: Int,
+    author: String,
+    session: String,
+    ticket: String,
+    saved_ms: Int,
+    ended_ms: Option(Int),
+  )
+}
+
+pub fn project_files_versions(name name: String, limit limit: Int) {
+  let sql =
+    "SELECT id, digest, size, author, session, ticket, saved_ms, ended_ms
+FROM file_version WHERE name = ? ORDER BY id DESC LIMIT ?"
+  #(
+    sql,
+    [dev.ParamString(name), dev.ParamInt(limit)],
+    project_files_versions_decoder(),
+  )
+}
+
+pub fn project_files_versions_decoder() -> decode.Decoder(ProjectFilesVersions) {
+  use id <- decode.field(0, decode.int)
+  use digest <- decode.field(1, decode.string)
+  use size <- decode.field(2, decode.int)
+  use author <- decode.field(3, decode.string)
+  use session <- decode.field(4, decode.string)
+  use ticket <- decode.field(5, decode.string)
+  use saved_ms <- decode.field(6, decode.int)
+  use ended_ms <- decode.field(7, decode.optional(decode.int))
+  decode.success(ProjectFilesVersions(
+    id:,
+    digest:,
+    size:,
+    author:,
+    session:,
+    ticket:,
+    saved_ms:,
+    ended_ms:,
+  ))
+}
+
+pub type ProjectFilesVersion {
+  ProjectFilesVersion(
+    name: String,
+    digest: String,
+    size: Int,
+    author: String,
+    session: String,
+    ticket: String,
+    saved_ms: Int,
+    ended_ms: Option(Int),
+  )
+}
+
+pub fn project_files_version(id id: Int) {
+  let sql =
+    "SELECT name, digest, size, author, session, ticket, saved_ms, ended_ms
+FROM file_version WHERE id = ?"
+  #(sql, [dev.ParamInt(id)], project_files_version_decoder())
+}
+
+pub fn project_files_version_decoder() -> decode.Decoder(ProjectFilesVersion) {
+  use name <- decode.field(0, decode.string)
+  use digest <- decode.field(1, decode.string)
+  use size <- decode.field(2, decode.int)
+  use author <- decode.field(3, decode.string)
+  use session <- decode.field(4, decode.string)
+  use ticket <- decode.field(5, decode.string)
+  use saved_ms <- decode.field(6, decode.int)
+  use ended_ms <- decode.field(7, decode.optional(decode.int))
+  decode.success(ProjectFilesVersion(
+    name:,
+    digest:,
+    size:,
+    author:,
+    session:,
+    ticket:,
+    saved_ms:,
+    ended_ms:,
+  ))
+}
+
+pub type ProjectFilesDigestSize {
+  ProjectFilesDigestSize(size: Int)
+}
+
+pub fn project_files_digest_size(digest digest: String) {
+  let sql = "SELECT size FROM file_version WHERE digest = ? LIMIT 1"
+  #(sql, [dev.ParamString(digest)], project_files_digest_size_decoder())
+}
+
+pub fn project_files_digest_size_decoder() -> decode.Decoder(
+  ProjectFilesDigestSize,
+) {
+  use size <- decode.field(0, decode.int)
+  decode.success(ProjectFilesDigestSize(size:))
+}
+
+pub type ProjectFilesUsed {
+  ProjectFilesUsed(used: Int)
+}
+
+pub fn project_files_used() {
+  let sql =
+    "SELECT CAST(COALESCE(SUM(size), 0) AS INTEGER) AS used
+FROM (SELECT size FROM file_version GROUP BY digest)"
+  #(sql, [], project_files_used_decoder())
+}
+
+pub fn project_files_used_decoder() -> decode.Decoder(ProjectFilesUsed) {
+  use used <- decode.field(0, decode.int)
+  decode.success(ProjectFilesUsed(used:))
+}
+
+pub type ProjectFilesUsedNow {
+  ProjectFilesUsedNow(used: Int)
+}
+
+pub fn project_files_used_now() {
+  let sql =
+    "SELECT CAST(COALESCE(SUM(size), 0) AS INTEGER) AS used
+FROM (SELECT size FROM file_version WHERE ended_ms IS NULL GROUP BY digest)"
+  #(sql, [], project_files_used_now_decoder())
+}
+
+pub fn project_files_used_now_decoder() -> decode.Decoder(ProjectFilesUsedNow) {
+  use used <- decode.field(0, decode.int)
+  decode.success(ProjectFilesUsedNow(used:))
+}
+
+pub type ProjectFilesCount {
+  ProjectFilesCount(versions: Int, files: Int)
+}
+
+pub fn project_files_count() {
+  let sql =
+    "SELECT COUNT(*) AS versions, CAST(COALESCE(SUM(ended_ms IS NULL), 0) AS INTEGER) AS files
+FROM file_version"
+  #(sql, [], project_files_count_decoder())
+}
+
+pub fn project_files_count_decoder() -> decode.Decoder(ProjectFilesCount) {
+  use versions <- decode.field(0, decode.int)
+  use files <- decode.field(1, decode.int)
+  decode.success(ProjectFilesCount(versions:, files:))
+}
+
+pub type ProjectFilesInsert {
+  ProjectFilesInsert(id: Int)
+}
+
+pub fn project_files_insert(
+  name name: String,
+  digest digest: String,
+  size size: Int,
+  author author: String,
+  session session: String,
+  ticket ticket: String,
+  saved_ms saved_ms: Int,
+) {
+  let sql =
+    "INSERT INTO file_version (name, digest, size, author, session, ticket, saved_ms, ended_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, NULL) RETURNING id"
+  #(
+    sql,
+    [
+      dev.ParamString(name),
+      dev.ParamString(digest),
+      dev.ParamInt(size),
+      dev.ParamString(author),
+      dev.ParamString(session),
+      dev.ParamString(ticket),
+      dev.ParamInt(saved_ms),
+    ],
+    project_files_insert_decoder(),
+  )
+}
+
+pub fn project_files_insert_decoder() -> decode.Decoder(ProjectFilesInsert) {
+  use id <- decode.field(0, decode.int)
+  decode.success(ProjectFilesInsert(id:))
+}
+
+pub type ProjectFilesEnd {
+  ProjectFilesEnd(id: Int)
+}
+
+pub fn project_files_end(ended_ms ended_ms: Option(Int), name name: String) {
+  let sql =
+    "UPDATE file_version SET ended_ms = ? WHERE name = ? AND ended_ms IS NULL RETURNING id"
+  #(
+    sql,
+    [
+      dev.ParamNullable(option.map(ended_ms, fn(v) { dev.ParamInt(v) })),
+      dev.ParamString(name),
+    ],
+    project_files_end_decoder(),
+  )
+}
+
+pub fn project_files_end_decoder() -> decode.Decoder(ProjectFilesEnd) {
+  use id <- decode.field(0, decode.int)
+  decode.success(ProjectFilesEnd(id:))
+}
+
+pub fn project_files_pin(name name: String) {
+  let sql =
+    "INSERT INTO file_pin (name) VALUES (?) ON CONFLICT(name) DO NOTHING"
+  #(sql, [dev.ParamString(name)])
+}
+
+pub fn project_files_unpin(name name: String) {
+  let sql = "DELETE FROM file_pin WHERE name = ?"
+  #(sql, [dev.ParamString(name)])
+}
+
+pub type ProjectFilesPinned {
+  ProjectFilesPinned(name: String)
+}
+
+pub fn project_files_pinned(limit limit: Int) {
+  let sql = "SELECT name FROM file_pin ORDER BY name LIMIT ?"
+  #(sql, [dev.ParamInt(limit)], project_files_pinned_decoder())
+}
+
+pub fn project_files_pinned_decoder() -> decode.Decoder(ProjectFilesPinned) {
+  use name <- decode.field(0, decode.string)
+  decode.success(ProjectFilesPinned(name:))
+}
+
+pub type ProjectFilesForget {
+  ProjectFilesForget(digest: String)
+}
+
+pub fn project_files_forget(ended_ms ended_ms: Option(Int)) {
+  let sql =
+    "DELETE FROM file_version WHERE ended_ms IS NOT NULL AND ended_ms <= ? RETURNING digest"
+  #(
+    sql,
+    [dev.ParamNullable(option.map(ended_ms, fn(v) { dev.ParamInt(v) }))],
+    project_files_forget_decoder(),
+  )
+}
+
+pub fn project_files_forget_decoder() -> decode.Decoder(ProjectFilesForget) {
+  use digest <- decode.field(0, decode.string)
+  decode.success(ProjectFilesForget(digest:))
+}
+
+pub type ProjectFilesDigests {
+  ProjectFilesDigests(digest: String)
+}
+
+pub fn project_files_digests() {
+  let sql = "SELECT DISTINCT digest FROM file_version"
+  #(sql, [], project_files_digests_decoder())
+}
+
+pub fn project_files_digests_decoder() -> decode.Decoder(ProjectFilesDigests) {
+  use digest <- decode.field(0, decode.string)
+  decode.success(ProjectFilesDigests(digest:))
+}
+
 pub type ProjectLedgerAppend {
   ProjectLedgerAppend(seq: Int)
 }
