@@ -208,6 +208,7 @@ fn silent() -> tools.Projects {
     report: fn(_, _) { Error(unused) },
     handback: fn(_, _) { Error(unused) },
     remind: fn(_, _) { Error(unused) },
+    routine: fn(_, _) { Error(unused) },
     start: fn(_, _) { Error(unused) },
     react: fn(_, _) { Ok(Nil) },
   )
@@ -517,6 +518,9 @@ fn ports(note: String) -> project_host.Ports {
     start_session: fn(request) { Ok("worker-" <> request.key) },
     open_session: fn(_) { Ok(Nil) },
     remember_mandate: fn(_, _) { Nil },
+    remember_routine: fn(_, _) { Nil },
+    run_routine: fn(_) { Error("nothing here runs a routine") },
+    rest_routine: fn(_) { Nil },
     stop_session: fn(_) { Ok(Nil) },
     release_worktree: fn(_) { Ok(project_host.Removed) },
     endpoint_of: fn(session) {

@@ -111,6 +111,7 @@ fn author_of(
       Ok(project_files.Worker(session:, ticket:))
     project_standing.Member(..) -> Ok(project_files.Member(session:))
     project_standing.Router(..) -> Error("a router saves no files")
+    project_standing.Routine(..) -> Error("a routine saves no files")
     project_standing.Ordinary -> Error("this session is not in a project")
   }
 }

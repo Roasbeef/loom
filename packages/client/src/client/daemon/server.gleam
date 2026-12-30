@@ -103,6 +103,7 @@ import client/project_reactions
 import client/project_records
 import client/project_relay
 import client/project_relay_outbox
+import client/project_routines
 import client/project_standing
 import client/remote/orchestrator_port
 import client/roster.{type Roster}
@@ -3680,6 +3681,11 @@ fn control(
             | protocol.ProjectReminders(..)
             | protocol.SetReminder(..)
             | protocol.DropReminder(..)
+            | protocol.ProjectRoutines(..)
+            | protocol.ProjectRoutine(..)
+            | protocol.CreateRoutine(..)
+            | protocol.SettleRoutine(..)
+            | protocol.DropRoutine(..)
             | protocol.SettleProposal(..)
             | protocol.ProjectFiles(..)
             | protocol.ProjectFileVersions(..)
@@ -4188,6 +4194,8 @@ fn control_use(command: protocol.Command) {
     | protocol.ProposeProject(..)
     | protocol.ProjectLabels(..)
     | protocol.ProjectReminders(..)
+    | protocol.ProjectRoutines(..)
+    | protocol.ProjectRoutine(..)
     | protocol.ProjectFiles(..)
     | protocol.ProjectFileVersions(..)
     | protocol.DirectoryStatus
@@ -4240,6 +4248,9 @@ fn control_use(command: protocol.Command) {
     | protocol.DropNote(..)
     | protocol.SetReminder(..)
     | protocol.DropReminder(..)
+    | protocol.CreateRoutine(..)
+    | protocol.SettleRoutine(..)
+    | protocol.DropRoutine(..)
     | protocol.SettleProposal(..)
     | protocol.PinProjectFile(..)
     | protocol.RemoveProjectFile(..)
@@ -4728,6 +4739,34 @@ fn dispatch(
           "projects.drop_reminder",
           project_tools.DropReminder(reminder:),
         )
+      })
+    protocol.ProjectRoutines(project) ->
+      project_command_in_words(config, principal, fn(control) {
+        project_routines_listed(control, project)
+      })
+    protocol.ProjectRoutine(project, routine) ->
+      project_command_in_words(config, principal, fn(control) {
+        project_routine_read(control, project, routine)
+      })
+    protocol.CreateRoutine(project, draft) ->
+      project_command_in_words(config, principal, fn(control) {
+        use handle <- project_for_routine(control, project)
+        project_host.create_routine(handle, draft, "owner")
+        |> routine_changed("projects.create_routine")
+      })
+    protocol.SettleRoutine(project, routine, ruling) ->
+      project_command_in_words(config, principal, fn(control) {
+        use handle <- project_for_routine(control, project)
+        project_host.settle_routine(handle, routine, ruling, "owner")
+        |> result.replace(routine)
+        |> routine_changed("projects.settle_routine")
+      })
+    protocol.DropRoutine(project, routine) ->
+      project_command_in_words(config, principal, fn(control) {
+        use handle <- project_for_routine(control, project)
+        project_host.drop_routine(handle, routine, "owner")
+        |> result.replace(routine)
+        |> routine_changed("projects.drop_routine")
       })
     protocol.SettleProposal(project, proposal, ruling) ->
       project_command_in_words(config, principal, fn(control) {
@@ -5400,6 +5439,67 @@ fn project_remind(
     |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
   )
   #(named, json.Object([#("reminder", json.String(id))]))
+}
+
+/// Finds the running project that a routine command names.
+fn project_for_routine(
+  control: project_start.Control,
+  project: String,
+  carry_out: fn(project_host.Handle) -> Result(#(String, JsonValue), Refused),
+) -> Result(#(String, JsonValue), Refused) {
+  project_book.get(control.book, project)
+  |> result.map_error(fn(_) { control_refusal("not_found") })
+  |> result.try(carry_out)
+}
+
+/// What a command that changed a routine answers: the routine's id, or the
+/// project's own reason for refusing.
+fn routine_changed(
+  answer: Result(String, String),
+  named: String,
+) -> Result(#(String, JsonValue), Refused) {
+  answer
+  |> result.map(fn(id) {
+    #(named, json.Object([#("routine", json.String(id))]))
+  })
+  |> result.map_error(fn(words) { Refused("bad_request", words, []) })
+}
+
+/// The `projects.routines` step: every routine, oldest first and without its
+/// program. A project has at most twenty, which one frame holds.
+fn project_routines_listed(
+  control: project_start.Control,
+  project: String,
+) -> Result(#(String, JsonValue), Refused) {
+  use handle <- project_for_routine(control, project)
+  use all <- result.map(
+    project_host.routines(handle)
+    |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
+  )
+  #(
+    "projects.routines",
+    json.Object([
+      #("routines", json.Array(list.map(all, project_routines.row))),
+    ]),
+  )
+}
+
+/// The `projects.routine` step: one routine with the program the owner approves.
+fn project_routine_read(
+  control: project_start.Control,
+  project: String,
+  routine: String,
+) -> Result(#(String, JsonValue), Refused) {
+  use handle <- project_for_routine(control, project)
+  use all <- result.try(
+    project_host.routines(handle)
+    |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
+  )
+  project_routines.find(all, routine)
+  |> result.map_error(fn(_) { control_refusal("not_found") })
+  |> result.map(fn(found) {
+    #("projects.routine", project_routines.whole(found))
+  })
 }
 
 /// The `projects.settle_proposal` step: the owner approves or declines a setting
@@ -6879,6 +6979,11 @@ fn dispatch_class(
     | protocol.ProjectReminders(..)
     | protocol.SetReminder(..)
     | protocol.DropReminder(..)
+    | protocol.ProjectRoutines(..)
+    | protocol.ProjectRoutine(..)
+    | protocol.CreateRoutine(..)
+    | protocol.SettleRoutine(..)
+    | protocol.DropRoutine(..)
     | protocol.SettleProposal(..)
     | protocol.ProjectFiles(..)
     | protocol.ProjectFileVersions(..)
@@ -8225,7 +8330,8 @@ pub fn with_worktree(
 
 /// What a session record says of the project the session belongs to. A router
 /// carries `standing` `{"kind":"router","project"}` and a worker
-/// `{"kind":"worker","project","ticket"}`. A member carries `project`, the
+/// `{"kind":"worker","project","ticket"}`, and a routine's session
+/// `{"kind":"routine","project","routine"}`. A member carries `project`, the
 /// project's id, and no `standing`: a client leaves a session with a standing
 /// out of the list a person picks a conversation from, and a member is one of
 /// those conversations. An ordinary session carries neither.
@@ -8247,6 +8353,16 @@ fn belonging(held: project_standing.Standing) -> List(#(String, JsonValue)) {
           #("kind", json.String("worker")),
           #("project", json.String(project)),
           #("ticket", json.String(ticket)),
+        ]),
+      ),
+    ]
+    project_standing.Routine(project:, routine:) -> [
+      #(
+        "standing",
+        json.Object([
+          #("kind", json.String("routine")),
+          #("project", json.String(project)),
+          #("routine", json.String(routine)),
         ]),
       ),
     ]

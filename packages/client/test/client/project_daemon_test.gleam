@@ -16,6 +16,7 @@
 //// the recovery note that reached each worker.
 
 import client/catalog
+import client/codemode
 import client/daemon/domain as domain_service
 import client/daemon/insight_door
 import client/daemon/limits
@@ -58,6 +59,7 @@ import core/register
 import core/tx
 import filepath
 import gleam/bit_array
+import gleam/bool
 import gleam/erlang/process.{type Subject}
 import gleam/http as method
 import gleam/http/request
@@ -103,7 +105,7 @@ const worker_model = "worker-1"
 const router_tools = [
   "agent_spawn", "agent_wait", "fs_read", "grep", "history_search", "note",
   "project_file_read", "project_files", "project_read", "propose_setting",
-  "react", "remind", "reply", "route", "say", "start", "ticket",
+  "react", "remind", "reply", "route", "routine", "say", "start", "ticket",
 ]
 
 /// What the scripted model saw or was asked, in the order it happened.
@@ -116,6 +118,9 @@ type Seen {
 
   /// A worker was handed the harness's recovery note.
   Recovered(ticket: String)
+
+  /// The router was handed what a routine said.
+  Heard(words: String)
 
   /// The router was asked, under this system prompt.
   Prompted(system: String)
@@ -1451,8 +1456,11 @@ fn say(daemon: Daemon, session: String, text: String) -> Nil {
 fn until_instructed(seen: Subject(Seen)) -> String {
   case process.receive(seen, 30_000) {
     Ok(Instructed(body:)) -> body
-    Ok(Advertised(..)) | Ok(Refused(_)) | Ok(Recovered(_)) | Ok(Prompted(_)) ->
-      until_instructed(seen)
+    Ok(Advertised(..))
+    | Ok(Refused(_))
+    | Ok(Recovered(_))
+    | Ok(Prompted(_))
+    | Ok(Heard(_)) -> until_instructed(seen)
     Error(Nil) -> panic as "no request carried the project's instructions"
   }
 }
@@ -1483,6 +1491,7 @@ fn watch_recovery(
         | Ok(Refused(_))
         | Ok(Instructed(_))
         | Ok(Prompted(_))
+        | Ok(Heard(_))
         | Error(Nil) -> watch_recovery(daemon, project, seen, found, turns - 1)
       }
   }
@@ -1540,6 +1549,16 @@ fn clear_lease(path: String) -> Nil {
 
 // --- the daemon ---------------------------------------------------------------
 
+// The same daemon with code mode, over a clock the test moves. Its sessions keep
+// the real clock, which the sandbox and the leases need.
+fn boot_timed(
+  state: String,
+  settings: serve.Settings,
+  now_ms: fn() -> Int,
+) -> Daemon {
+  boot_at(state, settings, "", project_host.idle_policy, now_ms)
+}
+
 fn boot(state: String, seen: Subject(Seen)) -> Daemon {
   boot_with(state, settings(seen))
 }
@@ -1565,6 +1584,16 @@ fn boot_under(
   settings: serve.Settings,
   configuration: String,
   policy: project_host.Policy,
+) -> Daemon {
+  boot_at(state, settings, configuration, policy, ffi_os.system_time_ms)
+}
+
+fn boot_at(
+  state: String,
+  settings: serve.Settings,
+  configuration: String,
+  policy: project_host.Policy,
+  now_ms: fn() -> Int,
 ) -> Daemon {
   let assert Ok(Nil) = simplifile.create_directory_all(state)
     as "the daemon's state directory exists"
@@ -1614,7 +1643,7 @@ fn boot_under(
           fn() { Error(Nil) },
         )
       },
-      now_ms: ffi_os.system_time_ms,
+      now_ms:,
       max_workers: 2,
       states: state_node.none(),
       policy:,
@@ -1945,6 +1974,10 @@ fn respond(body: String, seen: Subject(Seen)) -> String {
     True, _ -> helper_turn(request)
     False, True -> {
       process.send(seen, Prompted(request.system))
+      case string.contains(request.last_text, "ROUTINE-SAYS") {
+        True -> process.send(seen, Heard(request.last_text))
+        False -> Nil
+      }
       route_turn(request)
     }
     False, False -> worker_turn(request, seen)
@@ -2385,7 +2418,8 @@ fn advertised(evidence: List(Seen), model_id: String) -> List(List(String)) {
       | Refused(_)
       | Recovered(_)
       | Instructed(_)
-      | Prompted(_) -> Error(Nil)
+      | Prompted(_)
+      | Heard(_) -> Error(Nil)
     }
   })
   |> list.unique
@@ -2395,7 +2429,8 @@ fn refusals(evidence: List(Seen)) -> List(String) {
   list.filter_map(evidence, fn(each) {
     case each {
       Refused(result:) -> Ok(result)
-      Advertised(..) | Recovered(_) | Instructed(_) | Prompted(_) -> Error(Nil)
+      Advertised(..) | Recovered(_) | Instructed(_) | Prompted(_) | Heard(_) ->
+        Error(Nil)
     }
   })
 }
@@ -2424,7 +2459,8 @@ fn recovered(seen: Subject(Seen), found: List(String)) -> List(String) {
         Ok(Advertised(..))
         | Ok(Refused(_))
         | Ok(Instructed(_))
-        | Ok(Prompted(_)) -> recovered(seen, found)
+        | Ok(Prompted(_))
+        | Ok(Heard(_)) -> recovered(seen, found)
         Error(Nil) -> list.unique(found)
       }
   }
@@ -2508,6 +2544,280 @@ fn deliver_unadmitted(path: String) -> Nil {
     as "the trigger is recorded"
   let assert Ok(Nil) = project_ledger.close(ledger) as "the ledger closes"
   Nil
+}
+
+// --- code routines ----------------------------------------------------------------
+
+// Reads the project's folder, keeps a count in its own directory, and has
+// something to say on its first run and nothing afterwards.
+const counting =
+  "import cap/fs
+import cap/report
+import gleam/string
+
+pub fn main() -> report.Outcome {
+  case facts() {
+    Error(why) -> report.failure(why)
+    Ok(#(project, run)) ->
+      case fs.read(\"seen.txt\"), fs.read(project <> \"/README\") {
+        Ok(before), _ ->
+          case fs.write(\"seen.txt\", before <> run) {
+            Ok(Nil) -> report.text(\"\")
+            Error(error) -> report.failure(fs.error_text(error))
+          }
+        Error(_), Ok(readme) ->
+          case fs.write(\"seen.txt\", run) {
+            Ok(Nil) ->
+              report.text(\"ROUTINE-SAYS readme=\" <> string.trim(readme))
+            Error(error) -> report.failure(fs.error_text(error))
+          }
+        Error(_), Error(error) -> report.failure(fs.error_text(error))
+      }
+  }
+}
+
+fn facts() -> Result(#(String, String), String) {
+  case fs.read(\"run.json\") {
+    Error(error) -> Error(fs.error_text(error))
+    Ok(text) ->
+      case report.decode_json(text) {
+        Error(why) -> Error(why)
+        Ok(facts) ->
+          case report.field(facts, \"project\"), report.field(facts, \"run\") {
+            Ok(project), Ok(run) ->
+              case report.as_string(project), report.as_int(run) {
+                Ok(project), Ok(run) -> Ok(#(project, string.inspect(run)))
+                _, _ -> Error(\"run.json has other types\")
+              }
+            _, _ -> Error(\"run.json has other fields\")
+          }
+      }
+  }
+}
+"
+
+// Tries what was not approved: to write to the project, to start an agent and to
+// reach a host. It says which of them worked.
+const straying =
+  "import cap/fs
+import cap/proc
+import cap/report
+import cap/strand
+
+pub fn main() -> report.Outcome {
+  let wrote = case fs.write(\"PROJECT/README\", \"mine\") {
+    Ok(Nil) -> \"wrote \"
+    Error(_) -> \"\"
+  }
+  let shell =
+    proc.command([\"/bin/sh\", \"-c\", \"echo mine > PROJECT/planted\"])
+  let ran = case proc.run(shell) {
+    Ok(output) if output.exit_code == 0 -> \"ran \"
+    Ok(_) | Error(_) -> \"\"
+  }
+
+  // One that works, so that the refusals above are of what was asked.
+  let own = proc.command([\"/bin/sh\", \"-c\", \"echo mine > planted\"])
+  let kept = case proc.run(own) {
+    Ok(output) if output.exit_code == 0 -> \"kept \"
+    Ok(_) | Error(_) -> \"\"
+  }
+  let started = case
+    strand.spawn(strand.assignment(purpose: \"help\", brief: \"say fix a\"))
+  {
+    Ok(_) -> \"started \"
+    Error(_) -> \"\"
+  }
+  report.text(\"ROUTINE-SAYS strayed: \" <> wrote <> ran <> started <> kept)
+}
+"
+
+// Starts an agent, which was approved, and says that it answered.
+const asking =
+  "import cap/report
+import cap/strand
+
+pub fn main() -> report.Outcome {
+  case strand.spawn(strand.assignment(purpose: \"help\", brief: \"AGENT-ASKED\")) {
+    Error(error) -> report.failure(strand.error_text(error))
+    Ok(handle) ->
+      case strand.wait([handle], within_ms: 60_000) {
+        Ok([strand.Ready(report: words, ..)]) ->
+          report.text(\"ROUTINE-SAYS agent: \" <> words)
+        Ok(_) -> report.failure(\"the agent did not finish\")
+        Error(error) -> report.failure(strand.error_text(error))
+      }
+  }
+}
+"
+
+// Three programs run in jails of their own, in real sessions, and no model is
+// asked anything on their behalf. One tells the router something once, one is
+// kept from everything it was not approved for, and one starts an agent, which
+// does run on a model.
+pub fn a_routine_runs_an_approved_program_without_a_model_test() {
+  let seed =
+    filepath.directory_name(filepath.directory_name(here()))
+    <> "/build/codemode-seed"
+  let assert Ok(True) = simplifile.is_directory(seed)
+    as "build/codemode-seed is missing: run make codemode-seed"
+  process.trap_exits(True)
+  let scratch = scratch("project-routine")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let owners = project_rig.digest(repository)
+  let seen = process.new_subject()
+
+  // A daemon binds these under its state root, because a socket's path is short
+  // and a routine's directory is deep.
+  let sockets = here() <> "/build/run"
+  let assert Ok(Nil) = bootstrap.ensure_private_directory(sockets)
+    as "the socket directory is made"
+  let settings =
+    serve.Settings(
+      ..settings(seen),
+      codemode_seed: seed,
+      codemode_seams: codemode.BothSeams,
+      codemode_sockets: Some(sockets),
+    )
+
+  // The clock is the time plus what the test wrote to a file.
+  let skipped = scratch <> "/skipped"
+  let now_ms = fn() {
+    let extra =
+      simplifile.read(skipped)
+      |> result.try(fn(text) {
+        int.parse(text) |> result.replace_error(simplifile.Einval)
+      })
+      |> result.unwrap(0)
+    ffi_os.system_time_ms() + extra
+  }
+  let daemon = boot_timed(scratch <> "/state", settings, now_ms)
+  let project =
+    text_of(
+      command(daemon, "projects.create", [
+        #("workspace", json.String(repository)),
+        #("name", json.String("repo")),
+      ]),
+      "project",
+    )
+
+  // The owner makes the three, and each runs at once.
+  let made = fn(name, source, agents) {
+    command(daemon, "projects.create_routine", [
+      #("project", json.String(project)),
+      #("name", json.String(name)),
+      #("program", json.String(source)),
+      #("every_minutes", json.Int(60)),
+      #("agents", json.Bool(agents)),
+    ])
+    |> text_of("routine")
+  }
+  let counts = made("counts", counting, False)
+  let strays =
+    made("strays", string.replace(straying, "PROJECT", repository), False)
+  let asks = made("asks", asking, True)
+  let first = until_ran(daemon, project, counts, 1)
+  assert first == #("said", "ROUTINE-SAYS readme=one")
+  assert until_ran(daemon, project, strays, 1)
+    == #("said", "ROUTINE-SAYS strayed: kept")
+  assert until_ran(daemon, project, asks, 1)
+    == #("said", "ROUTINE-SAYS agent: done.")
+
+  // The router hears each of them. The scripted worker answers an agent in two
+  // requests, and there was no third: not for a program, nor to describe one.
+  assert unheard(seen, ["readme=one", "strayed:", "agent: done."], 0)
+    == #([], 2)
+  assert project_rig.moved(owners, project_rig.digest(repository)) == ""
+
+  // A program can write to its directory, so it can leave a link where the daemon
+  // is about to write `run.json`.
+  let home =
+    daemon.ready.state_root <> "/projects/" <> project <> "/routines/" <> counts
+  let outside = scratch <> "/outside"
+  let assert Ok(Nil) = simplifile.write(outside, "untouched")
+  let assert Ok(Nil) = simplifile.delete(home <> "/run.json")
+  let assert Ok(Nil) =
+    simplifile.create_symlink(to: outside, from: home <> "/run.json")
+
+  // An hour on it runs again in the same directory, and says nothing. The daemon
+  // replaced the link, and did not write through it.
+  let assert Ok(Nil) = simplifile.write(skipped, "3700000")
+  assert until_ran(daemon, project, counts, 2) == #("quiet", "")
+  assert simplifile.read(home <> "/seen.txt") == Ok("12")
+  assert simplifile.read(outside) == Ok("untouched")
+
+  // The session says what it is, and is closed once its program is done.
+  let assert Ok(Ok(registration)) =
+    manager.with_catalogue(daemon.ready.registry, fn(store) {
+      catalogue.by_request_key(
+        store,
+        "project-routine:" <> project <> ":" <> counts,
+      )
+    })
+    as "the routine has a session"
+  assert project_start.standings(daemon.ready.registry, [registration.id])
+    == [#(registration.id, project_standing.Routine(project, counts))]
+  assert poll.until(within: 20_000, every: 100, attempt: fn() {
+      case session_status(daemon, registration.id) {
+        manager.Saved -> poll.Done(Nil)
+        _ -> poll.Retry
+      }
+    })
+    == poll.Answered(Nil)
+  stop(daemon)
+  process.trap_exits(False)
+}
+
+// Waits until a run of a routine is over and answers its word and text.
+fn until_ran(
+  daemon: Daemon,
+  project: String,
+  routine: String,
+  run: Int,
+) -> #(String, String) {
+  let assert poll.Answered(ended) =
+    poll.until(within: 120_000, every: 250, attempt: fn() {
+      let read =
+        command(daemon, "projects.routine", [
+          #("project", json.String(project)),
+          #("routine", json.String(routine)),
+        ])
+      let last = field(read, "last")
+      case field(read, "runs") == json.Int(run), field(last, "outcome") {
+        True, json.String(word) if word != "running" ->
+          poll.Done(#(word, words_of(last)))
+        _, _ -> poll.Retry
+      }
+    })
+    as "the routine's run ends"
+  ended
+}
+
+// The text of a run, or nothing for one that said nothing.
+fn words_of(last: JsonValue) -> String {
+  case field(last, "text") {
+    json.String(text) -> text
+    _ -> ""
+  }
+}
+
+// Waits until the router was handed each of these, and answers the ones it was
+// not with how many requests reached the other model meanwhile.
+fn unheard(
+  seen: Subject(Seen),
+  words: List(String),
+  asked: Int,
+) -> #(List(String), Int) {
+  use <- bool.guard(when: words == [], return: #([], asked))
+  case process.receive(seen, 30_000) {
+    Ok(Heard(words: heard)) ->
+      list.filter(words, fn(each) { !string.contains(heard, each) })
+      |> unheard(seen, _, asked)
+    Ok(Advertised(model:, ..)) if model == worker_model ->
+      unheard(seen, words, asked + 1)
+    Ok(_) -> unheard(seen, words, asked)
+    Error(Nil) -> #(words, asked)
+  }
 }
 
 // --- scratch ------------------------------------------------------------------------------------

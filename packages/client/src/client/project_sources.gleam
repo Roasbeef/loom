@@ -78,7 +78,8 @@ const max_share_bytes = 2000
 /// of its own under them. A relay called `router` could pass a stranger's words
 /// off as the router's note.
 const reserved_names = [
-  "check", "composer", "github", "loom", "owner", "project", "router", "setup",
+  "check", "composer", "github", "loom", "owner", "project", "router", "routine",
+  "setup",
 ]
 
 /// The fewest seconds between two polls. GitHub's authenticated REST limit is

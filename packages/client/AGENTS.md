@@ -11963,7 +11963,7 @@ ordinary top-level worker session per ticket assignment
   and `SessionOnly`, and the id derives from the canonical workspace path.
 - `client/projectseam` fills `tools/project`'s closures over the actor. `serve.Settings`
   gains `project`; a router's registry is `route`, `project_read`, `reply`, `ticket`, `say`,
-  `note`, `propose_setting` and `remind` with the
+  `note`, `propose_setting`, `remind` and `routine` with the
   built-in `fs_read`, `grep`, `agent_spawn`, `agent_wait` and `history_search`
   (`project_standing.router_builtins`, protocol-change/142) and nothing else (no `bash`,
   no `code_mode`, no extension), a worker's loses the peer and
@@ -12033,6 +12033,24 @@ ordinary top-level worker session per ticket assignment
   project's instructions moved. `ticket open` with `runs: here` records `kept_here`,
   which `place_for` reads ahead of the project's `workers_on`. Tests:
   `project_notebook_test`, `project_news_host_test`.
+- A code routine (protocol-change/161) is a program the owner approved, run on a schedule
+  with no model. `client/project_routines` is the list and its rules, held as
+  `Host.routines` and folded from `routine`, `routine_approved`, `routine_dropped`,
+  `routine_started`, `routine_ended` and `routine_told`. **`Program` is opaque and has no
+  update**, so an edit is another routine with an approval of its own. `run_routines`
+  runs on the tick and records the start **before** a task opens the session, and
+  `routine_told` is recorded **before** the router is woken. An end counts only for the
+  newest run (`awaits`), so a session that comes back late changes nothing. `lost` is a run
+  that a restart or a full daemon cut short, and does not count towards the five failures.
+  `client/routine_script.over` wraps the provider of a session whose `Seat.script` is set. It
+  answers only `routine_script.identity`, with one `code_mode` call and then an end, and
+  starts only for a message whose trigger origin is `routine_script.source`: a new way into a
+  session must not be able to forge that origin. Everything else about the session follows
+  from the standing `Routine`: `project_standing.routine_tools` (the ceiling),
+  `serve.routine_sandbox` and `routine_network` (the jail), and `serve.session_side_work`,
+  which turns off work that would ask a model. Tests: `project_routines_test`,
+  `routine_script_test`, `project_routine_host_test`, `project_jail_test` and
+  `project_daemon_test`.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with
   the router's pack and resolved model (`serve.routed_identity`) and the one tool
