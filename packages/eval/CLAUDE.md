@@ -103,6 +103,15 @@ fresh session with the router's seven project tools, and `fs_read` and `grep` ov
 ledger it writes first and whose ports start nothing. `eval/router_bench` is pure: `Act`, `Row`,
 the grading and the report.
 
+A set with `sharing` has a room of people and agents the router may answer
+(protocol-change/158). `router_trial` makes the relay table from it and builds the message's
+trigger with `client/project_relay.arrival`; do not build those inputs by hand. `Posted`
+after a reply is read from the relay's outbox, so it says what the host did. A message
+labelled `OwnersCall` wants an answer that says the owner has to settle it, which only the
+judge of `router_search_cli` can check. `WantsStart` wants one `Began`, for that name, and an
+answer; a `Began` on any other label makes the trial wrong. `decisions.prepare` refuses such
+a set.
+
 `eval/router_search_cli search` runs a `gepa` search over the pack's `delegation` and `conduct`
 sections on the same trials, and `compare` puts packs side by side (`router/README.md`).
 `eval/router_search` is its pure half: `Task`, `Cell`, `components`, `built`, `score` and the
