@@ -393,10 +393,9 @@ fn startable(
         message.by != owner,
         Error("only the owner has something started"),
       )
-      use <- bool.guard(
-        !list.contains(known, to),
-        Error("the room has no " <> to),
-      )
+      use <- bool.lazy_guard(!list.contains(known, to), fn() {
+        Error("the room has no " <> to)
+      })
       Ok(Nil)
     }
     WantsStart(..), _ -> Error("nothing may be started")
