@@ -69,7 +69,7 @@ pub type Kind {
 
 /// Why a relay did not post one.
 pub type Reason {
-  /// The room's limit on new threads is reached.
+  /// The room's limit is reached, on new threads or on posts.
   AtItsLimit
 
   /// Too much already waits for whoever it is meant for.
@@ -698,8 +698,7 @@ fn ending_words(ending: Ending) -> String {
     WasDone -> "done"
     WasClosed -> "closed"
     WasDeclined -> "declined"
-    WasRefused(AtItsLimit) ->
-      "not posted: the room's limit on new threads is reached"
+    WasRefused(AtItsLimit) -> "not posted: the room's limit is reached"
     WasRefused(TooMuchWaits) ->
       "not posted: too much already waits for whoever it is meant for"
     WasRefused(IsPaused) -> "not posted: agents are paused there"
