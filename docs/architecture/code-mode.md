@@ -231,7 +231,9 @@ The **cap prelude** is the set of modules a code-mode program may import:
 `cap/fs`, `cap/proc`, `cap/net`, `cap/git`, `cap/task`, `cap/actor`,
 `cap/report`, `cap/kv`, `cap/schedule`, `cap/job`, and `cap/search`, plus
 the modules a host adds where it has the door behind them: `cap/lsp`
-where a language server is configured, `cap/notes`, `cap/evolution` on a
+where a language server is configured, `cap/notes`, `cap/infer` (one question
+to a model, answered in a shape the program chose and the host checked,
+protocol-change/162), `cap/evolution` on a
 source session that owns an evolution plane, and the generated MCP
 façades. (`cap/search` offers read-only navigation and search over
 the workspace, so a program that only needs to find its way around a

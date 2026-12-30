@@ -39,8 +39,10 @@ Step nine is protocol-change/161: a project runs programs on a schedule with no 
 (`client/project_routines`, `client/routine_script`). The owner makes one with
 `loom project add-routine` or approves one the router proposed, and reads it first. Three
 things are left. The web page approves and removes them and has no form to make one. No run
-has measured when the router proposes one, and `loom-router-35` has not been measured. A
-program can start agents but can't ask a model one question with a typed answer.
+has measured when the router proposes one, and `loom-router-35` has not been measured. 
+A program can also ask a model one question with a typed answer (`cap/infer`,
+protocol-change/162), in a session's `code_mode` and in a routine whose owner allowed
+agents. No run has measured how often `summarize` models answer outside the shape.
 
 The owner has also asked for workers on other machines, in two kinds. The first is
 built: `workers_on` puts a project's workers on an executor or a pool, with the model

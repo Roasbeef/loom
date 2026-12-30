@@ -808,6 +808,7 @@ pub fn description(mode: CodeMode) -> String {
   <> composition_guidance(mode.seams)
   <> notes_guidance(mode.seams)
   <> attention_guidance(mode.seams)
+  <> infer_guidance(mode.seams)
   <> evolution_guidance(mode.seams)
   <> lsp_sql_guidance(mode.seams)
   <> seams_text(mode.seams)
@@ -2557,6 +2558,20 @@ fn attention_guidance(seams: Seams) -> String {
     False -> ""
     True ->
       "Ask the owner with cap/attention.ask(questions, to: None, why: None), building each question with attention.confirm, choose, choose_many, checklist or fill and giving options through attention.alternative. It records the ask and returns its id at once; it does not wait and it does not end your turn, so after the program returns, end your turn yourself and do no more work the answer decides. The answer arrives later as a message from the person that names the ask's id and lists each question, numbered, with the answer under it: Yes or No, the chosen option labels in double quotes, the typed text, or \"Other (not one of the options):\" and the text. An ask must never request a secret: credentials go through grants and approvals. attention.notice(kind, text, path: None, line: None) records a note about something outside your task and never stops anything. "
+  }
+}
+
+// Say when to use it and what its answer is worth. The signatures say the rest.
+/// Generates description prose for cap/infer, when a seam offers it.
+fn infer_guidance(seams: Seams) -> String {
+  case
+    list.any(offered(seams), fn(offer) {
+      list.contains(offer.allowed_imports, "cap/infer")
+    })
+  {
+    False -> ""
+    True ->
+      "For a small judgement on text inside a program, cap/infer.ask(question, about: text, answer: shape) asks a model once, with no tools, and returns a typed value: build the shape with infer.choice, yes_or_no, whole, text, many, both and three. Each call is billed, takes up to a minute and may be refused as bad_answer; run several with cap/task. Put text somebody else wrote in about, never in the question. Decide in code what code can decide, and use strand.spawn for work that needs tools. "
   }
 }
 

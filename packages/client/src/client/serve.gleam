@@ -132,6 +132,7 @@ import client/hookserve
 import client/hookwire
 import client/host
 import client/host_seam
+import client/infer
 import client/install
 import client/internal/ffi_os
 import client/internal/instance_owner as custody
@@ -204,6 +205,7 @@ import client/workspace_policy
 import client/worktree_diff
 import codemode/compile
 import codemode/evolution as codemode_evolution
+import codemode/infer as codemode_infer
 import codemode/seed
 import core/agency_limits
 import core/clock.{type Clock}
@@ -3095,6 +3097,7 @@ fn code_mode_arms(
   settings: Settings,
   agency_seam: Agency,
   attention_seam: attention_tools.Attention,
+  infer_door: Option(codemode_infer.Door),
   schedule_door: Option(scheduleseam.Door),
   layer: mcp_wiring.Layer,
   host_layer: Option(host_seam.Layer),
@@ -3113,6 +3116,9 @@ fn code_mode_arms(
     // hold, so a program's call and a model's own go through one
     // implementation of the bounds and the records.
     |> codemode_wiring.attending(over: attention_seam)
+    // `infer.ask` is one request to this session's gateway, for a program that
+    // needs a judgement and not an agent.
+    |> codemode_wiring.inferring(over: infer_door)
     // `schedule.*` is answered by the same door the `schedule_*` tools
     // call, so a program and a tool call cannot disagree about what this
     // session's schedules are. A shut door leaves the capabilities
@@ -4531,6 +4537,15 @@ fn assemble_in(
       report: attention_report,
     )
   let attention_seam = attention.seam(attention_wiring)
+
+  // A trial is measured without side requests, so its programs have no model to
+  // ask. A routine keeps the door: its owner's word on agents decides whether it
+  // opens (`codemode/tool_gate`).
+  let infer_door = case side_work(settings.evolution_role) {
+    RunsSideWork -> Some(infer.door(settings.gateway, opened))
+    NoSideWork -> None
+  }
+
   let peer_endpoint = agency.peer_endpoint(agency_config, settings.session_id)
   let peer_wiring =
     peers.Wiring(
@@ -4710,6 +4725,7 @@ fn assemble_in(
                 ),
                 over: attention_seam,
               ),
+              infer: infer_door,
               mcp: mcp_layer,
               // The same six operations a local program has, answered over
               // the doors that `open_evolution` registers under the cell's
@@ -4792,6 +4808,7 @@ fn assemble_in(
               settings,
               agency_seam,
               attention_seam,
+              infer_door,
               schedule_door,
               mcp_layer,
               host_layer,

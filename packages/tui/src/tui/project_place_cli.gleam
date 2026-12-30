@@ -232,7 +232,7 @@ const routine_usage =
   "add-routine needs a name, a file with the program and --every with a time, such as "
   <> "`add-routine \"new issues\" issues.gleam --every 1h --within 5m --host "
   <> "api.github.com --agents`; a time ends in m, h or d, --host may be repeated, "
-  <> "and --agents lets it start agents"
+  <> "and --agents lets it ask your models and start agents"
 
 /// Reads what follows `--every`, and gives back the flags that are not a
 /// routine's.

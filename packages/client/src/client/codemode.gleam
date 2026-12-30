@@ -264,6 +264,7 @@ import codemode/compile
 import codemode/enforcement
 import codemode/evolution as codemode_evolution
 import codemode/identity
+import codemode/infer
 import codemode/launch
 import codemode/lsp as codemode_lsp
 import codemode/notes
@@ -392,6 +393,9 @@ pub type Config {
     /// the `ask` and `notice` tools hold. None removes its imports,
     /// signatures, routing and quotas.
     attention: Option(codemode_attention.Door),
+    /// The model behind `infer.ask`. None removes its import, its signatures,
+    /// its routing and its quota.
+    infer: Option(infer.Door),
     /// Where the session keeps its content-addressed blobs, and
     /// therefore where a `report.emit` artifact lands.
     ///
@@ -704,6 +708,19 @@ pub fn serving(config: Config, seams: Seams, over agency: Agency) -> Config {
   )
 }
 
+/// The same host configuration, answering `infer.ask` with a model, or with
+/// nothing for a session that makes no requests beside its own turns.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // codemode.inferring(config, over: Some(infer.door(gateway, opened)))
+/// ```
+///
+pub fn inferring(config: Config, over door: Option(infer.Door)) -> Config {
+  Config(..config, infer: door)
+}
+
 /// The same host configuration, answering `attention.ask` and
 /// `attention.notice` with the closures the `ask` and `notice` tools hold.
 ///
@@ -889,6 +906,12 @@ pub fn seam_allowlist(
     Some(_) -> vet_policy.allow(noted, "cap/attention")
   }
 
+  // The inference door is admitted only when the host has a model behind it.
+  let noted = case infer_for(config.infer, seam) {
+    None -> noted
+    Some(_) -> vet_policy.allow(noted, "cap/infer")
+  }
+
   // Include evolution module when configured.
   let noted = case evolution_on(config, seam) {
     None -> noted
@@ -1064,6 +1087,12 @@ pub fn seam_caps_on(config: Config, seam: vet_policy.Seam) -> List(String) {
     Some(_) -> list.append(noted, codemode_attention.serviced_caps)
   }
 
+  // Add the inference capability on the same condition as its import.
+  let noted = case infer_for(config.infer, seam) {
+    None -> noted
+    Some(_) -> list.append(noted, infer.serviced_caps)
+  }
+
   // Add evolution capability when enabled.
   let noted = case evolution_on(config, seam) {
     None -> noted
@@ -1223,6 +1252,7 @@ pub fn default_config(
     watch: None,
     notes: None,
     attention: None,
+    infer: None,
     blob_root: default_blob_root(workspace),
     scratch: scratch.none(),
     // No scheduling plane by default, the same posture `scratch.none()`
@@ -2999,6 +3029,8 @@ pub type OwnerArms {
     notes: Option(notes.Door),
     /// The attention door `attention.*` answers over, when the seam admits it.
     attention: Option(codemode_attention.Door),
+    /// The model `infer.ask` answers over, when the seam admits it.
+    infer: Option(infer.Door),
     /// The scheduling door `schedule.*` answers over, or `None` when the
     /// operator shut it.
     schedules: Option(scheduleseam.Door),
@@ -3022,6 +3054,8 @@ pub type OwnerSide {
     notes: Option(notes.Door),
     /// The attention door behind `attention.*`.
     attention: Option(codemode_attention.Door),
+    /// The model behind `infer.ask`.
+    infer: Option(infer.Door),
     /// The scheduling door behind `schedule.*`.
     schedules: Option(scheduleseam.Door),
     /// The MCP servers behind `mcp.<server>`.
@@ -3073,6 +3107,7 @@ pub fn owner_side(config: Config) -> OwnerSide {
     surface: config.surface,
     notes: config.notes,
     attention: config.attention,
+    infer: config.infer,
     schedules: config.schedules,
     mcp: config.mcp,
     evolution: None,
@@ -3108,6 +3143,7 @@ pub fn owner_serving(
     surface: surface_of(seams, agency),
     notes: Some(notes.Door(put: agency.note, scan: agency.notes)),
     attention: None,
+    infer: None,
     schedules:,
     mcp: mcp_wiring.none(),
     evolution: None,
@@ -3156,6 +3192,7 @@ fn arms_of(side: OwnerSide, seam: vet_policy.Seam) -> OwnerArms {
     },
     notes: notes_for(side.notes, seam),
     attention: attention_for(side.attention, seam),
+    infer: infer_for(side.infer, seam),
     schedules: side.schedules,
     mcp: mcp_for(side.mcp, seam),
   )
@@ -3206,6 +3243,12 @@ fn owner_calls(
     None -> router
     Some(door) ->
       codemode_attention.routing(door, strand, source_index, over: router)
+  }
+
+  // Wrap router with the inference router if this session has a model to ask.
+  let router = case arms.infer {
+    None -> router
+    Some(door) -> infer.routing(door, over: router)
   }
 
   // Wrap router with notes router if notes door is available.
@@ -4543,6 +4586,12 @@ fn surface_ceilings(
     Some(_) -> list.append(ceilings, codemode_attention.ceilings())
   }
 
+  // Each inference is billed, so its quota comes with its door.
+  let ceilings = case infer_for(config.infer, vetting_seam(request.seam)) {
+    None -> ceilings
+    Some(_) -> list.append(ceilings, infer.ceilings())
+  }
+
   // Add evolution and observation ceilings when enabled.
 
   // Evolution ceilings apply only when evolution is configured on this seam.
@@ -4847,6 +4896,18 @@ fn attention_for(
   door: Option(codemode_attention.Door),
   seam: vet_policy.Seam,
 ) -> Option(codemode_attention.Door) {
+  case seam {
+    vet_policy.WorkspaceSeam | vet_policy.OrchestrationSeam -> door
+    vet_policy.ExtensionSeam | vet_policy.ResidentSeam -> None
+  }
+}
+
+/// Returns the model a program of this seam may ask. An installed extension and
+/// a resident hook run without anybody choosing to spend, so neither gets it.
+fn infer_for(
+  door: Option(infer.Door),
+  seam: vet_policy.Seam,
+) -> Option(infer.Door) {
   case seam {
     vet_policy.WorkspaceSeam | vet_policy.OrchestrationSeam -> door
     vet_policy.ExtensionSeam | vet_policy.ResidentSeam -> None
