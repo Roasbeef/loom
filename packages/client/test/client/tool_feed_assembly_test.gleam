@@ -5,6 +5,7 @@ import broker/token
 import client/call_feed
 import client/call_tap
 import client/catalog
+import client/codemode_live_test
 import client/daemon/main
 import client/daemon/manager
 import client/daemon/root
@@ -23,6 +24,7 @@ import gleam/bit_array
 import gleam/bytes_tree
 import gleam/erlang/process
 import gleam/http/response
+import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
@@ -198,13 +200,27 @@ fn here() -> String {
   directory
 }
 
-/// A daemon started from a file with these lines, as `loomd` starts it.
-fn prepared(lines: String) {
+/// Where a daemon of a test lives and what it runs with.
+type Place {
+  Place(path: String, helper: String, flags: List(String))
+}
+
+fn place() -> Place {
   let path =
     "build/test_db/tool-feed-"
     <> bit_array.base16_encode(token.production_entropy()(8))
   let assert Ok(Nil) = bootstrap.ensure_private_directory(path)
     as "the directory is made"
+  Place(path:, helper: here() <> "/../sandbox/loom-exec", flags: [])
+}
+
+/// A daemon started from a file with these lines, as `loomd` starts it.
+fn prepared(lines: String) {
+  prepared_at(place(), lines)
+}
+
+fn prepared_at(place: Place, lines: String) {
+  let Place(path:, helper:, flags:) = place
   let file = path <> "/loom.toml"
   assert simplifile.write(file, lines) == Ok(Nil)
   let assert Ok(config) =
@@ -214,7 +230,8 @@ fn prepared(lines: String) {
       "--config",
       file,
       "--helper",
-      here() <> "/../sandbox/loom-exec",
+      helper,
+      ..flags
     ])
     as "the flags are read"
   #(config, main.prepare_startup(config, log.discard()))
@@ -290,7 +307,11 @@ pub fn the_named_member_reads_the_feed_and_the_owner_does_not_test() {
 
 pub fn a_session_the_daemon_opens_is_in_the_feed_test() {
   // The session is told nothing about the feed. That it is recorded comes from the
-  // daemon alone. The provider's key is the secret here, and the model writes it.
+  // daemon alone. The secrets here are the provider's key and one that only the
+  // daemon uses, and the model writes both. The second is only in the environment, and
+  // `PATH` stands in for it because every machine has one.
+  let assert Ok(own) = secret.lookup(secret.env(), "PATH")
+    as "the environment has a path"
   let #(seen, report) =
     provider_http.with_watched_server(
       [
@@ -298,7 +319,9 @@ pub fn a_session_the_daemon_opens_is_in_the_feed_test() {
           "go",
           "c1",
           "fs_read",
-          json.Object([#("path", json.String(provider_http.dummy_key))]),
+          json.Object([
+            #("path", json.String(provider_http.dummy_key <> " " <> own)),
+          ]),
         ),
         provider_http.ComputedExchange(
           provider_http.AwaitAnyToolResult("c1"),
@@ -307,27 +330,93 @@ pub fn a_session_the_daemon_opens_is_in_the_feed_test() {
       ],
       provider_http.AlsoFailed,
       60_000,
-      recorded_turn,
+      fn(url, watch) { recorded_turn(place(), url, watch, 2) },
     )
   let assert Ok(_) = report as "the provider was asked twice"
 
   let assert [begun, ended] = seen as "one call began and ended"
   assert string.contains(begun, "\"event\":\"started\"")
-  assert string.contains(begun, "\"path\\\":\\\"<redacted>")
+  assert string.contains(begun, "\"path\\\":\\\"<redacted> <redacted>")
   assert string.contains(ended, "\"event\":\"finished\"")
   assert !string.contains(begun <> ended, provider_http.dummy_key)
+  assert !string.contains(begun <> ended, own)
+}
+
+pub fn a_program_of_a_session_is_in_the_feed_test() {
+  // The one thing only a real run can show is that the session gives its feed to its
+  // programs as well as to the model's own calls.
+  case codemode_live_test.prerequisites() {
+    Error(reason) ->
+      io.println_error("SKIP a_program_of_a_session_is_in_the_feed: " <> reason)
+    Ok(ready) -> recorded_program(ready)
+  }
+}
+
+fn recorded_program(ready: codemode_live_test.Ready) -> Nil {
+  // What the jail enforces is tested elsewhere, so a machine that can't bound memory
+  // runs this too.
+  let place =
+    Place(path: ready.root, helper: ready.helper_path, flags: [
+      "--best-effort",
+      "--codemode-seed",
+      ready.seed_root,
+    ])
+  let #(seen, report) =
+    provider_http.with_watched_server(
+      [
+        provider_http.ToolUseExchange(
+          "go",
+          "c1",
+          "code_mode",
+          json.Object([
+            #("program", json.String(codemode_live_test.program_source())),
+            #("within_ms", json.Int(120_000)),
+          ]),
+        ),
+        provider_http.ComputedExchange(
+          provider_http.AwaitAnyToolResult("c1"),
+          fn(_) { provider_http.ReplyText("done") },
+        ),
+      ],
+      provider_http.AlsoFailed,
+      170_000,
+      fn(url, watch) { recorded_turn(place, url, watch, 4) },
+    )
+  let assert Ok(_) = report as "the provider was asked twice"
+
+  // The program's own call is between the beginning and the end of the program.
+  let assert [begun, asked, answered, ended] = seen
+    as "two calls, one in the other"
+  list.each([begun, ended], fn(record) {
+    assert string.contains(record, "\"tool\":\"code_mode\"")
+    assert string.contains(record, "\"maker\":\"model\"")
+  })
+  list.each([asked, answered], fn(record) {
+    assert string.contains(record, "\"tool\":\"proc.run\"")
+    assert string.contains(record, "\"maker\":\"program\",\"ordinal\":0")
+  })
+  assert string.contains(asked, "\"event\":\"started\"")
+  assert string.contains(answered, "\"ending\":\"ok\"")
+  assert string.contains(ended, "\"ending\":\"ok\"")
+  let _cleaned = simplifile.delete_all([ready.root])
+  Nil
 }
 
 /// Runs one turn in a session that a real daemon opens over this provider, and
-/// answers the records in its feed.
-fn recorded_turn(url: String, watch: provider_http.Watch) -> List(String) {
+/// answers the records in its feed once there are so many.
+fn recorded_turn(
+  place: Place,
+  url: String,
+  watch: provider_http.Watch,
+  wanted: Int,
+) -> List(String) {
   let lines =
-    "[tool_feed]\nprincipal = \"watcher\"\n[secrets.FIXTURE_KEY]\ncommand = [\"echo\", \""
+    "[tool_feed]\nprincipal = \"watcher\"\n[jev]\napi_key_env = \"PATH\"\n[secrets.FIXTURE_KEY]\ncommand = [\"echo\", \""
     <> provider_http.dummy_key
     <> "\"]\n[models.fixture]\ndialect = \"anthropic\"\napi_key_env = \"FIXTURE_KEY\"\nbase_url = \""
     <> url
     <> "\"\nmodel_id = \"fixture\"\ncontext_window = 100000\nmax_output_tokens = 4096\n[roles]\nmain = [\"fixture\"]\n"
-  let #(_, started) = prepared(lines)
+  let #(_, started) = prepared_at(place, lines)
   let assert Ok(#(config, daemon)) = started as "the daemon starts"
   let assert Some(journal) = config.tool_feed.journal as "the journal is open"
   let assert Ok(ready) = root.ready(daemon, within: 5000) as "it is ready"
@@ -345,16 +434,16 @@ fn recorded_turn(url: String, watch: provider_http.Watch) -> List(String) {
 
   // The end is the last record of the turn.
   let assert poll.Answered(records) =
-    poll.until(within: 20_000, every: 20, attempt: fn() {
+    poll.until(within: 150_000, every: 20, attempt: fn() {
       let assert Ok(page) = call_feed.read(journal, name: "", after: 0)
         as "the journal is read"
-      case page.records {
-        [_, _, ..] as records ->
-          poll.Done(list.map(records, fn(record) { record.record_json }))
-        [] | [_] -> poll.Retry
+      case list.length(page.records) >= wanted {
+        True ->
+          poll.Done(list.map(page.records, fn(record) { record.record_json }))
+        False -> poll.Retry
       }
     })
-    as "the call is in the feed"
+    as "the calls are in the feed"
 
   // The model is asked again after the end is written. A daemon that is stopped between
   // the two never asks.

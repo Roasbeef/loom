@@ -96,6 +96,27 @@ pub fn making_room_goes_on_past_one_step_test() {
   assert numbers(store, 0) == [251]
 }
 
+pub fn a_record_that_was_not_written_dropped_nothing_test() {
+  // The disk refuses the new record after the oldest went to make room for it.
+  let #(path, store) = open_in("calls_failed")
+  assert journal.append(store, sized(100), 10, most_bytes: 100) == Ok(1)
+  let assert Ok(other) = sqlight.open(path)
+  let assert Ok(Nil) =
+    sqlight.exec(
+      "CREATE TRIGGER full BEFORE INSERT ON call_record
+       BEGIN SELECT RAISE(ABORT, 'full'); END",
+      on: other,
+    )
+
+  let assert Error(journal.Database(_)) =
+    journal.append(store, sized(100), 10, most_bytes: 100)
+  assert numbers(store, 0) == [1]
+
+  // The number was not used up either, so the reader sees no gap.
+  let assert Ok(Nil) = sqlight.exec("DROP TRIGGER full", on: other)
+  assert journal.append(store, sized(100), 10, most_bytes: 100) == Ok(2)
+}
+
 pub fn a_page_ends_where_it_is_full_test() {
   let #(_, store) = open_in("calls_page")
   list.each([1, 2, 3], fn(_) {

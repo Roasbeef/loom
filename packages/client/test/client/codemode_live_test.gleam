@@ -114,7 +114,8 @@ pub fn a_submitted_program_runs_and_reports_through_the_tool_test() {
 
 // --- the run ---------------------------------------------------------------
 
-type Ready {
+/// What a live run needs, with a directory of its own.
+pub type Ready {
   Ready(helper_path: String, seed_root: String, root: String)
 }
 
@@ -2110,7 +2111,8 @@ fn unreachable_agency() -> agent.Agency {
 
 // --- the rig ---------------------------------------------------------------
 
-fn prerequisites() -> Result(Ready, String) {
+/// Whether this machine can run a program, and with what.
+pub fn prerequisites() -> Result(Ready, String) {
   use Nil <- result.try(platform_prerequisite())
   use prepared <- result.try(prepare_live_run())
   reserve_live_run(prepared)

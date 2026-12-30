@@ -9,7 +9,7 @@
 //// file where its owner can't write.
 ////
 //// A file without the table means no feed: nothing is written, and the command that
-//// reads it answers `not_found`. A table the daemon can't read stops it at startup,
+//// reads it answers `forbidden`. A table the daemon can't read stops it at startup,
 //// so a misspelt key can't leave the calls unrecorded while the operator believes
 //// they are.
 

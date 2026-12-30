@@ -7,6 +7,7 @@ import gleam/bit_array
 import gleam/erlang/process
 import gleam/list
 import simplifile
+import sqlight
 import storage/call_journal
 import weft/poll
 
@@ -71,6 +72,24 @@ pub fn a_reader_ahead_of_the_journal_is_refused_test() {
     == Error(call_feed.Ahead(last: 1))
   let assert Ok(_) = call_feed.read(feed, name: page.name, after: 1)
     as "the last record can be confirmed"
+}
+
+pub fn a_record_that_is_not_on_disk_is_not_called_written_test() {
+  // The caller runs its tool on the word of this answer.
+  let path = path()
+  let feed = started(path)
+  let assert Ok(other) = sqlight.open(path) as "the file opens"
+  let assert Ok(Nil) =
+    sqlight.exec(
+      "CREATE TRIGGER full BEFORE INSERT ON call_record
+       BEGIN SELECT RAISE(ABORT, 'full'); END",
+      on: other,
+    )
+    as "the disk is full"
+
+  let assert Error(_) = call_feed.note(feed, "{}") as "nothing was written"
+  let assert Ok(page) = call_feed.read(feed, name: "", after: 0) as "a page"
+  assert numbers(page) == []
 }
 
 pub fn a_page_is_the_reply_of_the_command_test() {

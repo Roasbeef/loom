@@ -147,6 +147,49 @@ pub fn a_value_under_a_telling_name_is_left_out_test() {
   assert string.contains(record, "4096")
 }
 
+pub fn an_answers_value_under_a_telling_name_is_left_out_test() {
+  let given = json.Object([#("password", json.String("short"))])
+  let answer = call_record.masking([]) |> call_record.answer(given)
+  let record =
+    call_record.encode(
+      call(),
+      call_record.Finished(call_record.Succeeded, answer, 0),
+    )
+
+  assert part(record, "result", "text")
+    == json.String("{\"password\":\"<redacted>\"}")
+}
+
+pub fn what_looks_like_a_key_is_left_out_everywhere_test() {
+  // At both ends of a long text, and as the name of a tool, which a model can write
+  // as it likes.
+  let text =
+    key_shaped <> " " <> string.repeat("word ", 20_000) <> " " <> key_shaped
+  let named = call_record.Call(..call(), name: key_shaped)
+  let record =
+    call_record.masking([])
+    |> call_record.sentence(text)
+    |> call_record.Finished(call_record.Succeeded, _, 0)
+    |> call_record.encode(named, _)
+
+  let assert json.String(head) = part(record, "result", "text")
+    as "there is a beginning"
+  let assert json.String(tail) = part(record, "result", "end")
+    as "there is an end"
+  assert string.starts_with(head, "<redacted> word")
+  assert string.ends_with(tail, "word  <redacted>")
+  assert !string.contains(record, key_shaped)
+}
+
+pub fn a_digest_is_of_the_masked_text_test() {
+  // A digest of the text as it was would let the reader test guesses at a short
+  // secret.
+  let digest = fn(secrets, text) {
+    part(begun(secrets, command(text)), "arguments", "sha256")
+  }
+  assert digest([held], "echo " <> held) == digest([], "echo <redacted>")
+}
+
 pub fn a_long_text_keeps_both_ends_and_the_digest_of_the_whole_test() {
   let text = "first " <> string.repeat("word ", 20_000) <> "last"
   let given = command(text)

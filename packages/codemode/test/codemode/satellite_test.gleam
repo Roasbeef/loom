@@ -805,6 +805,9 @@ pub fn the_host_hears_how_an_admitted_call_ended_and_of_no_refused_one_test() {
       satellite.SatelliteConfig(
         ..change(config(fresh_dir(name))),
         settled: fn(request: satellite.CapRequest, outcome) {
+          // Slow, so that a program which had its answer first would be over before
+          // this is heard.
+          process.sleep(100)
           process.send(heard, #(request.cap, outcome))
         },
       )

@@ -219,6 +219,25 @@ pub fn a_call_lost_in_a_crash_is_written_down_as_lost_test() {
   assert string.contains(record, "\"ending\":\"lost\"")
 }
 
+pub fn a_call_that_never_reached_its_machine_is_written_down_so_test() {
+  // The watcher has to tell this from a call nobody knows the end of.
+  let seen = process.new_subject()
+  let surface =
+    call_tap.surface(
+      effects.ToolSurface(
+        ..tools(seen, effects.ToolFailed("ran")),
+        recover: Some(fn(_) { effects.NotStarted }),
+      ),
+      tap(seen),
+      clock.fixed(at: 0),
+    )
+  let assert Some(recover) = surface.recover as "the surface can recover"
+
+  assert recover(run_of("ls")) == effects.NotStarted
+  let assert [Wrote(record)] = drained(seen) as "one record"
+  assert string.contains(record, "\"ending\":\"never_ran\"")
+}
+
 // --- a program's calls --------------------------------------------------------
 
 fn program() -> codemode_tool.Request {
@@ -278,6 +297,7 @@ pub fn a_programs_call_is_written_down_at_its_programs_place_test() {
     assert !string.contains(record, held)
   })
   assert string.contains(ended, "denied: not <redacted>")
+  assert string.contains(ended, "\"ending\":\"error\"")
 }
 
 pub fn a_programs_call_that_cannot_be_written_down_is_refused_test() {
