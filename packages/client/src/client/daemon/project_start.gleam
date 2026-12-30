@@ -59,6 +59,7 @@ import client/install
 import client/internal/ffi_os
 import client/jev as transport
 import client/peer_mail
+import client/project_checker
 import client/project_jail
 import client/project_judge
 import client/project_judge_session
@@ -754,6 +755,9 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
       project_repo.names_in(trees, layout, directory)
     },
     gh_runner: fn() { project_poller.runner(project_publish.tools()) },
+    check_sender: fn(command, delivery) {
+      project_checker.ask(env.state_root <> "/relay-checks", command, delivery)
+    },
     remote_url: fn() { option.from_result(project_repo.pinned_url(layout)) },
     jev: env.jev,
     router_pin: fn() { Some(router_pin_of(env, project)) },

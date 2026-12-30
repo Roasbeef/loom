@@ -82,3 +82,27 @@ must remain recoverable on every definitely-not-sent path.
 The native two-terminal gate must accept ordinary prompts during reconciliation
 and paint their completed replies without keyboard-driven redraws. Focused
 tests do not replace that gate.
+
+## Addendum: a waiting read keeps a place of its own
+
+"Reuse the channel's existing bounded outgoing slot" gave one slot to two
+owners. The host also reads on its own account, most of all just after it
+attaches: the `models` reply issues a `skills` read, and when the first
+catch-up has already taken the lane that read waits. An operator who pressed
+Enter in that window was refused, because "another queued command" was a read
+they had not asked for. The draft stayed in the composer, but the next automatic read
+replaced the refusal with "Sent", so the prompt looked sent when it was not. The
+native two-terminal gate failed this way in about 6 of 100 rounds under load.
+
+The lane now holds one waiting mutation and, apart from it, one waiting read.
+Neither refuses the other. On each return to `Ready` the mutation goes first,
+because an operator is waiting for it, and the read is sent on the next. All
+the rules above still hold for the mutation: at most one, bound to its
+attachment, with authority rechecked before it is sent. A second waiting read
+is refused as before, and a waiting read is dropped silently when the lane
+closes.
+
+Dropping the waiting read in favour of the mutation was rejected, because
+nothing asks for the skill catalogue again. Making each automatic read wait
+for a free lane was rejected as the only fix: it leaves the hazard for the
+next read somebody adds, and for reads an operator asks for, such as `/models`.

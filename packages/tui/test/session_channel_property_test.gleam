@@ -54,7 +54,8 @@
 //// - L4: an in-flight request fails the lane on the first tick at or past
 ////   its deadline (10 s for a command, 30 s for a capture, not extended by
 ////   credits), and not before.
-//// - L5: admission follows ADR-010.
+//// - L5: admission follows ADR-010. A waiting read never refuses a mutation,
+////   a waiting mutation never refuses a read, and the mutation goes first.
 //// - N1: `next_due` is exact. A tick one millisecond before the reading it
 ////   names changes nothing, a tick at it acts, and a lane that names none
 ////   is left unchanged by a tick however late.
@@ -289,7 +290,9 @@ type Grant {
   Granted(transfer: Transfer, index: Int)
 }
 
-/// The one local command the lane holds without having written it.
+/// What one of the lane's two waiting slots holds without having written it:
+/// `Oracle.queued` is the slot for a mutation and `Oracle.reading` the slot
+/// for a read or a lookup.
 type Queued {
   NothingQueued
   QueuedMutation(label: String)
@@ -332,6 +335,9 @@ type Oracle {
     /// is what moves its idle refresh from 250 ms to 5 s.
     heard: Heard,
     queued: Queued,
+    /// The read or lookup waiting apart from `queued`, which is sent only
+    /// when no mutation waits.
+    reading: Queued,
     /// Labels of every mutation that crossed the wire.
     crossed: List(String),
     owed: Owed,
@@ -626,11 +632,21 @@ fn account(
 }
 
 fn released(oracle: Oracle, name: String, id: Int) -> Result(Oracle, String) {
-  let expected = case oracle.queued {
-    NothingQueued -> Error("I4 Submission(Sent) with no command waiting")
-    QueuedMutation(label) -> Ok(#("prompt", label))
-    QueuedRead(read) -> Ok(#(read, ""))
-    QueuedLookup -> Ok(#("escalations_get", ""))
+  // A waiting mutation goes first, so a read sent while one still waits does
+  // not match the frame this expects.
+  let emptied = case oracle.queued {
+    NothingQueued -> Oracle(..oracle, reading: NothingQueued)
+    QueuedMutation(_) | QueuedRead(_) | QueuedLookup ->
+      Oracle(..oracle, queued: NothingQueued)
+  }
+  let expected = case oracle.queued, oracle.reading {
+    QueuedMutation(label), _ -> Ok(#("prompt", label))
+    NothingQueued, QueuedRead(read) -> Ok(#(read, ""))
+    NothingQueued, QueuedLookup -> Ok(#("escalations_get", ""))
+    NothingQueued, NothingQueued ->
+      Error("I4 Submission(Sent) with no command waiting")
+    QueuedRead(_), _ | QueuedLookup, _ | NothingQueued, QueuedMutation(_) ->
+      Error("the oracle put a frame in the wrong slot")
   }
   use #(command, label) <- result.try(expected)
   use <- bool.lazy_guard(
@@ -646,7 +662,12 @@ fn released(oracle: Oracle, name: String, id: Int) -> Result(Oracle, String) {
       )
     },
   )
-  Ok(reach(Oracle(..oracle, queued: NothingQueued), "waiting command sent"))
+  let state = case oracle.queued, oracle.reading {
+    QueuedMutation(_), QueuedRead(_) | QueuedMutation(_), QueuedLookup ->
+      "waiting command sent before a waiting read"
+    _, _ -> "waiting command sent"
+  }
+  Ok(reach(emptied, state))
 }
 
 fn withdrawn(oracle: Oracle) -> Result(Oracle, String) {
@@ -837,6 +858,7 @@ fn closed(
       awaiting: Idle,
       grant: NoGrant,
       queued: NothingQueued,
+      reading: NothingQueued,
       owed: NothingOwed,
     ),
   )
@@ -1054,7 +1076,7 @@ fn submit_read(
     [],
     Quiet,
   ))
-  let refused = oracle.lane == Shut || oracle.queued != NothingQueued
+  let refused = oracle.lane == Shut || oracle.reading != NothingQueued
   let expected = admission(refused, oracle.awaiting)
   use after <- result.try(disposed(
     oracle,
@@ -1065,6 +1087,15 @@ fn submit_read(
     QueuedRead(name),
   ))
   Ok(#(channel, after))
+}
+
+// Files a waiting frame in the slot for its kind.
+fn holding(oracle: Oracle, waiting: Queued) -> Oracle {
+  case waiting {
+    QueuedMutation(_) -> Oracle(..oracle, queued: waiting)
+    QueuedRead(_) | QueuedLookup -> Oracle(..oracle, reading: waiting)
+    NothingQueued -> oracle
+  }
 }
 
 fn admission(refused: Bool, awaiting: Awaiting) -> Admission {
@@ -1083,8 +1114,8 @@ fn awaiting_mutation(awaiting: Awaiting) -> Bool {
 }
 
 // ADR-010: a submission is written at once on an idle lane, waits behind an
-// active request in the one local slot, or is refused definitely; waiting
-// writes nothing and allocates nothing.
+// active request in the one local slot for its kind, or is refused
+// definitely; waiting writes nothing and allocates nothing.
 fn disposed(
   before: Oracle,
   after: Oracle,
@@ -1105,7 +1136,7 @@ fn disposed(
       }
     WaitsBehind, session_channel.Waiting(name) ->
       case name == written.command && after.written == [] {
-        True -> Ok(reach(Oracle(..after, queued:), "waiting " <> name))
+        True -> Ok(reach(holding(after, queued), "waiting " <> name))
         False -> Error("a waiting command wrote a frame")
       }
     NotSent, session_channel.DefinitelyNotSent(_) ->
@@ -1126,6 +1157,8 @@ fn disposed(
   <> describe_awaiting(before.awaiting)
   <> " was outstanding (queued "
   <> string.inspect(before.queued)
+  <> ", reading "
+  <> string.inspect(before.reading)
   <> ", cut "
   <> string.inspect(before.cut)
   <> "), got "
@@ -1153,7 +1186,7 @@ fn look_up(
     Quiet,
   ))
   let refused =
-    oracle.lane == Shut || oracle.cut == None || oracle.queued != NothingQueued
+    oracle.lane == Shut || oracle.cut == None || oracle.reading != NothingQueued
   let expected = admission(refused, oracle.awaiting)
   use after <- result.try(read_admitted(
     oracle,
@@ -1190,6 +1223,7 @@ fn read_history(
     oracle.lane == Open
     && oracle.awaiting == Idle
     && oracle.queued == NothingQueued
+    && oracle.reading == NothingQueued
     && oracle.cut != None
   {
     True -> WritesNow
@@ -1218,7 +1252,7 @@ fn read_admitted(
   case expected, admitted, commands {
     WritesNow, Ok(Nil), [written] if written == command -> Ok(after)
     WaitsBehind, Ok(Nil), [] ->
-      Ok(reach(Oracle(..after, queued:), "waiting lookup"))
+      Ok(reach(holding(after, queued), "waiting lookup"))
     NotSent, Error(_), [] -> Ok(after)
     _, _, _ ->
       Error(
@@ -1964,6 +1998,7 @@ fn new_sut(role: Role) -> Sut {
       idle_since: 0,
       heard: HeardNothing,
       queued: NothingQueued,
+      reading: NothingQueued,
       crossed: [],
       owed: NothingOwed,
       cause: session_channel.Requested,
@@ -2090,7 +2125,8 @@ fn describe_awaiting(awaiting: Awaiting) -> String {
 // run, or a passing property would say nothing about it.
 const required = [
   "mutation sent", "waiting prompt", "waiting models", "waiting schedules",
-  "waiting lookup", "waiting command sent", "waiting withdrawn",
+  "waiting lookup", "waiting command sent",
+  "waiting command sent before a waiting read", "waiting withdrawn",
   "unknown outcome", "deadline", "refresh", "catch-up", "deferred notice",
   "stale reply", "duplicate outcome", "request refused",
 ]

@@ -20,6 +20,19 @@
 ////   The ids it makes carry that name, so it cannot write into a thread, or take
 ////   the id of a message, that belongs to GitHub, the composer or another relay.
 ////
+//// ## When the owner wants more than the relay's word
+////
+//// The table may name a program, its `checker`, that says whether a message is from
+//// the name on it (protocol-change/163). A room whose people sign what they write has
+//// such a proof, and the relay hands it over with the message without reading it. The
+//// daemon does not know what a proof looks like. It asks the program and takes a yes or
+//// a no.
+////
+//// A message that is not shown to be from its writer is kept under the name with a `?`
+//// before it. No list can hold such a name, so it is a stranger's message here and in
+//// every later look at the table. When the program gives no answer the message is not
+//// taken, and the relay brings it again.
+////
 //// ## Who may deliver
 ////
 //// The owner's credential may, and so may the one member the relay's table names.
@@ -36,13 +49,14 @@
 ////
 //// ## Flow
 ////
-//// `authorized` → `arrival` → `class_of`
+//// `authorized` → `to_check` → `arrival` → `class_of`
 ////
 //// 1. `authorized` finds the relay a delivery is for and decides whether the
 ////    caller may use it.
-//// 2. `arrival` checks the delivery's names, finds the first rule that matches and
+//// 2. `to_check` is the command to ask about the writer first, if there is one.
+//// 3. `arrival` checks the delivery's names, finds the first rule that matches and
 ////    builds the trigger with the text to store.
-//// 3. `class_of` is where a name becomes a class of sender, from the owner's lists
+//// 4. `class_of` is where a name becomes a class of sender, from the owner's lists
 ////    and nothing else.
 
 import client/project_github.{type Arrival, Arrival}
@@ -87,6 +101,27 @@ pub type Delivery {
     /// The thread or hand-off of the project's own that it came back about, if it
     /// is in one (protocol-change/160).
     post: Option(String),
+    /// What the relay has to show that the sender wrote it. Only a `checker` reads it.
+    proof: Option(String),
+  )
+}
+
+/// What is known of whether a message is from the name on it. An answer carries the
+/// command that gave it, so that one from before the table changed counts for nothing.
+pub type Standing {
+  /// Nobody was asked.
+  Unchecked
+
+  /// The program says that it is.
+  Shown(
+    /// The command that was run.
+    by: List(String),
+  )
+
+  /// The program says that this is not shown.
+  NotShown(
+    /// The command that was run.
+    by: List(String),
   )
 }
 
@@ -170,36 +205,79 @@ fn clipped(source: String) -> String {
   |> result.unwrap("?")
 }
 
+/// The command to ask whether a delivery is from its sender, or none when the relay's
+/// word is taken. The names are checked first, so a program is never started for a
+/// delivery that can't be taken.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_relay.to_check(relay, delivery) == Ok(Some(["/opt/bin/check"]))
+/// ```
+pub fn to_check(
+  relay: Relay,
+  delivery: Delivery,
+) -> Result(Option(List(String)), Refusal) {
+  plain_names(delivery) |> result.replace(relay.checker)
+}
+
+/// The name a delivery is kept under. An answer to another command than the table's,
+/// or none where the table has a command, is no answer, and the relay sends the message
+/// again.
+fn writer(
+  relay: Relay,
+  delivery: Delivery,
+  standing: Standing,
+) -> Result(String, Refusal) {
+  case relay.checker, standing {
+    None, _ -> Ok(delivery.sender)
+    Some(command), Shown(by:) if by == command -> Ok(delivery.sender)
+    Some(command), NotShown(by:) if by == command ->
+      Ok(unproved <> delivery.sender)
+    Some(_), Unchecked | Some(_), Shown(_) | Some(_), NotShown(_) ->
+      Error(Unavailable)
+  }
+}
+
+/// Goes before a name that is not shown to be the writer's. `sender_name` refuses it, so
+/// neither a list nor a delivery can hold such a name.
+const unproved = "?"
+
+/// Whether a delivery's own ids and its sender's name are plain.
+fn plain_names(delivery: Delivery) -> Result(Nil, Refusal) {
+  use Nil <- result.try(plain_id(delivery.request, "request_id"))
+  use Nil <- result.try(plain_id(delivery.thread, "thread"))
+  project_sources.sender_name(delivery.sender) |> result.map_error(Refused)
+}
+
 /// The trigger a delivery makes. It is the only place a relay's names enter the
 /// engine, and each is checked here or refused whole.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // project_relay.arrival(relay, rules, delivery, now)
+/// // project_relay.arrival(relay, rules, delivery, project_relay.Unchecked, now)
 /// // -> Ok(Arrival(trigger, ActorId("loom-bot"), "ship it"))
 /// ```
 pub fn arrival(
   relay: Relay,
   rules: List(Rule),
   delivery: Delivery,
+  standing: Standing,
   now_ms: Int,
 ) -> Result(Arrival, Refusal) {
-  use Nil <- result.try(plain_id(delivery.request, "request_id"))
-  use Nil <- result.try(plain_id(delivery.thread, "thread"))
-  use Nil <- result.map(
-    project_sources.sender_name(delivery.sender) |> result.map_error(Refused),
-  )
+  use Nil <- result.try(plain_names(delivery))
+  use name <- result.map(writer(relay, delivery, standing))
 
   // The rule is matched against what will be stored, as it is for GitHub.
   let body = project_github.bounded(delivery.text)
-  let sender = class_of(relay, delivery.sender)
+  let sender = class_of(relay, name)
   let trigger =
     model.Trigger(
       id: trigger_id(relay.name, delivery.request),
       source: model.SourceId(relay.name),
       thread: thread_id(relay.name, delivery.thread),
-      actor: model.ActorId(delivery.sender),
+      actor: model.ActorId(name),
       inputs: model.Inputs(
         sender:,
         addressing: delivery.addressing,

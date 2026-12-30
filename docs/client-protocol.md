@@ -1875,7 +1875,7 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.conversation` | yes | `project` (string, required), `before` (positive integer or `null`, optional) | `projects.conversation` |
 | `projects.post` | no | `project`, `request_id` (at most 64 of letters, digits, `_`, `-`, `.`), `text` (string, required) | `projects.post` |
 | `projects.react` | yes | `project`, `target`, `emoji` (strings, required), `action` (`add` or `remove`) | `projects.react` |
-| `projects.relay` | no | `project`, `source`, `request_id`, `thread`, `sender`, `text` (strings), `addressed` (boolean), all required, and `post` (string, optional) | `projects.relay` |
+| `projects.relay` | no | `project`, `source`, `request_id`, `thread`, `sender`, `text` (strings), `addressed` (boolean), all required, and `post` and `proof` (strings, optional) | `projects.relay` |
 | `projects.relay_outbox` | no | `project`, `source`, `after` (strings, all required, `after` may be empty) | `projects.relay_outbox` |
 | `projects.relay_outcome` | no | `project`, `source`, `post`, `outcome` (strings, required), `reason`, `by` (strings, optional) | `projects.relay_outcome` |
 | `projects.stop` | no | `project`, `ticket` (strings, required) | `projects.stop` |
@@ -1975,6 +1975,12 @@ each 1 to 64 letters, digits and hyphens. `sender` is at most 64 letters, digits
 `addressed` says whether the message was said to the agent. `text` is at most 32768 bytes. The reply
 is `{"trigger","repeated"}`. A relay sends the same `request_id` again until it is answered: a
 message the project has is `repeated: true`, and the text sent with it is dropped.
+
+`proof` is at most 49152 bytes of whatever the relay has to show that `sender` wrote the message.
+The daemon hands it to the program in the table's `checker` and does not read it
+(protocol-change/163). A message that program does not find to be the sender's is taken under the
+name with a `?` before it, and the reply does not say so. If the program gives no answer in ten
+seconds the relay is answered `unavailable`.
 
 The owner may deliver, and so may the one member that the table's `principal` names. Any other
 member is answered `forbidden`, also for a project or a relay that does not exist. The owner is

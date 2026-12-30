@@ -800,6 +800,7 @@ fn relay(run: Run, message: Message, addressed: Bool) -> Run {
       },
       text: project_script.text(message, addressed),
       post: in_thread_of(run, message.mood),
+      proof: None,
     )
   let run =
     remember(run, project_invariant.relayed_id(message.number), message)

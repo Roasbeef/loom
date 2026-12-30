@@ -847,6 +847,16 @@ whether it is done. With `held` each waits for you beside the replies, five at m
 project replies` shows it. It starts nothing on the word of anybody but you. Leave the key out
 until the relay you run knows the item kind `post`.
 
+Where the room's people sign what they write, `checker` names a program of yours that knows
+their signatures (protocol-change 163), for example
+`checker = ["/opt/room/bin/check", "--keys", "/etc/room/keys"]`. The daemon runs it for each
+message with one more argument, the path of a JSON file with the message and the relay's
+`proof`. It ends with 0 when the message is from the name on it, and with 3 when that is not
+shown. A message that is not shown to be from `ada` is kept as `?ada`, which no list can hold,
+and starts nothing. When the program ends in any other way or takes longer than ten seconds,
+the message is not taken and the relay sends it again. The program runs outside every sandbox,
+so keep it and its keys where no worker can write.
+
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
 | `kind` | string | required | `relay` | The source's kind. |
@@ -859,6 +869,7 @@ until the relay you run knows the item kind `post`.
 | `replies` | string | `held` | `held`, `allowed` | Whether the router's replies wait for the owner. It does not depend on `publish`. |
 | `share` | string | none | 1 to 2000 bytes | What the router may tell the people in `allow` and the agents in `bots` when they ask. Without it the router answers none of them. Every message that the relay marks as addressed from a name in `bots` may be answered, so a relay should not mark automatic status notes so. |
 | `starts` | string | none | `held`, `allowed` | Whether the router may open threads and hand work over here, and whether you read each one first. It needs `share`. Without it the router starts nothing. |
+| `checker` | array of strings | none | 1 to 16 strings of at most 4096 bytes, the first an absolute path without `..` outside `workspace` | The program, with its arguments, that says whether a message is from the name on it. Without it the relay's word is taken. |
 
 A name here holds letters, digits and `-_.[]`, at most 64 bytes, and is not `owner`.
 

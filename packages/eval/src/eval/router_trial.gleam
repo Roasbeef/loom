@@ -440,11 +440,13 @@ fn incoming(set: Set, sent: Message) -> Result(List(String), String) {
           addressing: model.Addressed,
           text: sent.text,
           post: None,
+          proof: None,
         )
       project_relay.arrival(
         relay(sharing),
         [for_strangers(sharing)],
         delivery,
+        project_relay.Unchecked,
         written_ms,
       )
       |> result.map(fn(made) { arrived(made.trigger, made.bot, made.body) })
@@ -474,6 +476,7 @@ fn relay(sharing: Sharing) -> project_sources.Relay {
       Some(decisions.OwnerReadsFirst) -> project_sources.StartsWait
       Some(decisions.PostedUnread) -> project_sources.StartsGo
     },
+    checker: None,
   )
 }
 
@@ -670,6 +673,7 @@ fn ports(note: String) -> project_host.Ports {
     diff: fn(_, _) { Error(absent) },
     names: fn(_) { Error(absent) },
     gh_runner: fn() { None },
+    check_sender: fn(_, _) { Error(absent) },
     remote_url: fn() { None },
     jev: transport.client_with(None, 3000, fn(_, _, _) { Error(absent) }),
     router_pin: fn() { None },
