@@ -32,7 +32,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import project/event.{type Refusal}
-import project/model.{type Trigger}
+import project/model.{type Trigger, type TriggerId}
 import project/state.{type State}
 
 /// The most answers a thread takes to messages of agents since a person last
@@ -126,4 +126,56 @@ pub fn owner_has_the_floor(current: State) -> Bool {
       None -> False
     }
   })
+}
+
+/// Whose messages a run of the router has read.
+pub type Company {
+  /// Nobody's but the owner's. A run with no message at all, such as one that a
+  /// reminder or a ticket at rest began, is the same.
+  OwnerOnly
+
+  /// Somebody else's as well.
+  OthersToo
+}
+
+/// Whose messages a batch adds to a run.
+///
+/// A message the project no longer knows counts as somebody else's, because
+/// nothing says that it was not.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert asking.company(state, []) == asking.OwnerOnly
+/// ```
+pub fn company(current: State, batch: List(TriggerId)) -> Company {
+  let owners =
+    list.all(batch, fn(id) {
+      dict.get(current.triggers, id)
+      |> result.map(fn(stored) { stored.trigger.inputs.sender == model.Owner })
+      |> result.unwrap(False)
+    })
+
+  // One message is enough, since the router reads the whole batch.
+  case owners {
+    True -> OwnerOnly
+    False -> OthersToo
+  }
+}
+
+/// Whether the router may begin something that nobody asked it for in so many
+/// words, such as a reminder.
+///
+/// The router acts for the owner and may also act on its own account. What it must
+/// not do is act for a teammate, an agent or a stranger, whose message can say
+/// that something was agreed. A run that read one is refused, unless a post of the
+/// owner's is in front of the router now.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert asking.may_begin(state, asking.OwnerOnly)
+/// ```
+pub fn may_begin(current: State, company: Company) -> Bool {
+  company == OwnerOnly || owner_has_the_floor(current)
 }
