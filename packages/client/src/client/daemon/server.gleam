@@ -3658,6 +3658,7 @@ fn control(
             | protocol.ReactInProject(..)
             | protocol.RelayToProject(..)
             | protocol.ReadRelayOutbox(..)
+            | protocol.ReportRelayOutcome(..)
             | protocol.StopTicket(..)
             | protocol.ProjectTicket(..)
             | protocol.AnswerQuestion(..)
@@ -4222,6 +4223,7 @@ fn control_use(command: protocol.Command) {
     | protocol.ReactInProject(..)
     | protocol.RelayToProject(..)
     | protocol.ReadRelayOutbox(..)
+    | protocol.ReportRelayOutcome(..)
     | protocol.StopTicket(..)
     | protocol.AnswerQuestion(..)
     | protocol.CloseTicket(..)
@@ -4661,6 +4663,8 @@ fn dispatch(
       })
     protocol.RelayToProject(project, delivery) ->
       project_relayed(config, principal, project, delivery)
+    protocol.ReportRelayOutcome(project, report) ->
+      project_relay_outcome(config, principal, project, report)
     protocol.ReadRelayOutbox(project, source, after) ->
       project_relay_outbox_read(config, principal, project, source, after)
     protocol.StopTicket(project, ticket) ->
@@ -5023,6 +5027,35 @@ fn project_relay_outbox_read(
           json.Array(list.map(page.items, project_relay_outbox.item_json)),
         ),
         #("more", json.Bool(page.rest == project_relay_outbox.More)),
+      ]),
+    )
+  })
+  |> result.map_error(relay_refusal)
+}
+
+/// `projects.relay_outcome`: what became of something the project started. The
+/// answer says whether it was news, and a relay goes on whichever it is.
+fn project_relay_outcome(
+  config: Config(instance),
+  principal: access.Principal,
+  project: String,
+  report: project_relay.Report,
+) -> Result(#(String, JsonValue), Refused) {
+  use #(handle, caller) <- result.try(relay_caller(config, principal, project))
+  project_host.relay_outcome(handle, caller, report)
+  |> result.map(fn(taken) {
+    // The three words are the whole answer, and none of them is an error.
+    let word = case taken {
+      project_relay.Recorded -> "recorded"
+      project_relay.AlreadyKnown -> "repeated"
+      project_relay.Forgotten -> "unknown"
+    }
+
+    #(
+      "projects.relay_outcome",
+      json.Object([
+        #("post", json.String(report.post)),
+        #("taken", json.String(word)),
       ]),
     )
   })
@@ -6824,6 +6857,7 @@ fn dispatch_class(
     | protocol.ReactInProject(..)
     | protocol.RelayToProject(..)
     | protocol.ReadRelayOutbox(..)
+    | protocol.ReportRelayOutcome(..)
     | protocol.StopTicket(..)
     | protocol.ProjectTicket(..)
     | protocol.AnswerQuestion(..)

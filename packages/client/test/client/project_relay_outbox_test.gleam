@@ -135,7 +135,8 @@ fn read(world: World) -> #(World, project_relay_outbox.Page) {
 fn store(world: World) -> World {
   let #(world, page) = read(world)
   list.fold(page.items, world, fn(world, item) {
-    let assert Reply(text:, ..) = item.content as "only replies are made"
+    let assert Item(content: Reply(text:, ..), ..) = item
+      as "only replies are made"
     World(..world, cursor: item.id, stored: [text, ..world.stored])
   })
 }
@@ -233,7 +234,7 @@ pub fn a_page_always_moves_on_and_always_fits_test() {
       assert project_relay_outbox.fits(text)
       Item(Id(index + 1, 0), 0, about("room"), Reply("clarify", text))
     })
-  let outbox = Outbox(list.reverse(items), [])
+  let outbox = Outbox(list.reverse(items), [], [])
   assert pages(outbox, project_relay_outbox.start, []) == items
   Nil
 }
@@ -269,10 +270,14 @@ pub fn what_nobody_reads_for_a_month_is_dropped_test() {
     Item(Id(seq, 0), at_ms, about(source), Progress(Declined))
   }
   let outbox =
-    Outbox([item(4, 90, "room"), item(3, 80, "forum"), item(2, 10, "room")], [
-      Draft("new", 85, about("room"), "clarify", "a"),
-      Draft("old", 5, about("room"), "clarify", "b"),
-    ])
+    Outbox(
+      [item(4, 90, "room"), item(3, 80, "forum"), item(2, 10, "room")],
+      [
+        Draft("new", 85, about("room"), "clarify", "a"),
+        Draft("old", 5, about("room"), "clarify", "b"),
+      ],
+      [],
+    )
   let kept = project_relay_outbox.kept(outbox, 50)
   assert list.map(kept.items, fn(item) { item.id.seq }) == [4, 3]
   assert list.map(kept.drafts, fn(draft) { draft.key }) == ["new"]
@@ -287,7 +292,8 @@ pub fn each_relay_keeps_its_own_newest_test() {
     })
     |> list.reverse
   let one = Item(Id(1, 0), 1, about("room"), Progress(Ended("t-1", Done)))
-  let kept = project_relay_outbox.kept(Outbox(list.append(many, [one]), []), 0)
+  let kept =
+    project_relay_outbox.kept(Outbox(list.append(many, [one]), [], []), 0)
   assert list.length(kept.items) == project_relay_outbox.max_kept + 1
   assert project_relay_outbox.page(kept, "room", project_relay_outbox.start).items
     == [one]

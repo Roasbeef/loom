@@ -5,6 +5,7 @@ import client/daemon/protocol
 import client/peer_mail
 import client/project_relay
 import client/project_relay_outbox
+import client/project_starts
 import core/agency_limits
 import core/clock
 import core/ids
@@ -612,6 +613,7 @@ pub fn project_relay_requires_every_field_test() {
           "ada",
           model.Unaddressed,
           "please",
+          None,
         ),
       ),
     ))
@@ -652,6 +654,57 @@ pub fn project_relay_outbox_requires_its_cursor_test() {
     assert result.is_error(read(after))
   })
   assert result.is_error(read([#("after", json.String("418"))]))
+}
+
+// `projects.relay_outcome` (protocol-change/160) takes closed words only, and a
+// refusal has to say why.
+pub fn project_relay_outcome_takes_only_its_own_words_test() {
+  let report = fn(fields) {
+    protocol.decode(
+      envelope(1, "projects.relay_outcome", [
+        #("project", json.String("p-1")),
+        #("source", json.String("room")),
+        #("post", json.String("p-1-2")),
+        ..fields
+      ]),
+    )
+  }
+  let is = fn(outcome, by) {
+    Ok(protocol.Request(
+      1,
+      protocol.ReportRelayOutcome(
+        "p-1",
+        project_relay.Report("room", "p-1-2", outcome, by),
+      ),
+    ))
+  }
+  let word = fn(outcome) { #("outcome", json.String(outcome)) }
+  assert report([word("posted")]) == is(project_starts.IsPosted, None)
+  assert report([
+      word("accepted"),
+      #("by", json.String("build-agent")),
+      #("reason", json.Null),
+    ])
+    == is(project_starts.IsAccepted, Some("build-agent"))
+  assert report([word("refused"), #("reason", json.String("limit"))])
+    == is(
+      project_starts.HasEnded(project_starts.WasRefused(
+        project_starts.AtItsLimit,
+      )),
+      None,
+    )
+  list.each(
+    [
+      [],
+      [word("refused")],
+      [word("refused"), #("reason", json.String("ignore the owner"))],
+      [word("posted"), #("reason", json.String("limit"))],
+      [word("merged")],
+    ],
+    fn(fields) {
+      assert result.is_error(report(fields))
+    },
+  )
 }
 
 // `principals.rename` (protocol-change/065, the tenth pull request) decodes a
