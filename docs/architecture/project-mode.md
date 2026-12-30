@@ -59,7 +59,7 @@ A project is a catalogue row and a role over ordinary sessions, with no session 
 | --- | --- | --- |
 | `project/engine`, `intake`, `queue`, `route`, `schedule`, `work` | Every transition of `State`, and the effects each one owes | Persistence, execution of effects, any clock |
 | `project/gate` | A trigger's strength, and whether a rule's mode lets inferred work proceed | Any model output, which it never reads |
-| `project/asking` | Whom the router may answer besides the owner, how often in a thread, and when again | What may be told, which is the owner's text and the router's to keep to |
+| `project/asking` | Whom the router may answer besides the owner, how often in a thread, and when again; and whether a run may begin something nobody asked for | What may be told, which is the owner's text and the router's to keep to |
 | `project/readiness`, `project/host` | The `Ready` state, buildable only from the opaque `CheckPassed` | Running a check |
 | `project/policy` | `WorkerPolicy` derived from a `Mandate` by type | The broker policy, which `client/project_jail` maps it onto |
 | `project/overlap` | Which open tickets' commits to compare, when, and what the board may say of the answer | Git, which `project_repo.compare_heads` runs, and any effect on a ticket |
@@ -447,7 +447,7 @@ flowchart TD
 
 ### Answers to the room
 
-With a relay's `share` the router may answer its listed senders and not the owner alone (protocol-change/158). `project/asking` holds the rule, and `route.answer`, `queue.consider` and `intake` read it.
+With a relay's `share` the router may answer its listed senders and not the owner alone (protocol-change/158). `project/asking` holds the rule, and `route.answer`, `queue.consider` and `intake` read it. A run that has read somebody else's message sets no reminder unless a message of the owner's is on offer too (`asking.may_begin`, protocol-change/159). The host keeps whose messages the run has read until the run ends, because the text stays in front of the router after the batch settles.
 
 ```mermaid
 flowchart TD
