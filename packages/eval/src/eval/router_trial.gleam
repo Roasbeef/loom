@@ -605,6 +605,7 @@ fn ticket_lines(ticket: Ticket, index: Int) -> List(String) {
 /// clock falls inside a trial.
 fn config(path: String, set: Set) -> project_host.Config {
   let note = set.note
+  let files = set.repository
 
   // Only a set with a room changes the policy, so the others keep the board and
   // the project card they were measured with.
@@ -630,13 +631,13 @@ fn config(path: String, set: Set) -> project_host.Config {
     tick_ms: 3_600_000,
     router_turn_ms: 3_600_000,
     policy:,
-    ports: fn() { ports(note) },
+    ports: fn() { ports(note, files) },
   )
 }
 
 /// A daemon's side that starts nothing. Sessions accept what they are sent, and
 /// whatever needs a worktree or a network says it has none.
-fn ports(note: String) -> project_host.Ports {
+fn ports(note: String, files: List(decisions.File)) -> project_host.Ports {
   let absent = "the router bench has none"
   project_host.Ports(
     now_ms: ffi_os.system_time_ms,
@@ -671,7 +672,7 @@ fn ports(note: String) -> project_host.Ports {
     land: fn(_, _) { Error(absent) },
     conversation: fn(_, _) { Error(absent) },
     diff: fn(_, _) { Error(absent) },
-    names: fn(_) { Error(absent) },
+    names: router_files.names_in(files, _),
     gh_runner: fn() { None },
     check_sender: fn(_, _) { Error(absent) },
     remote_url: fn() { None },
