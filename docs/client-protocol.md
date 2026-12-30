@@ -572,7 +572,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6604`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6704`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1265,7 +1265,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2407`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2516`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1895,6 +1895,11 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.set_reminder` | no | `project`, `text` (strings, required), `in_minutes` (integer, required), `every_hours` (integer, optional) | `projects.set_reminder` |
 | `projects.drop_reminder` | no | `project`, `reminder` (strings, required) | `projects.drop_reminder` |
 | `projects.settle_proposal` | no | `project`, `proposal` (strings, required), `ruling` (`approve` or `decline`) | `projects.settle_proposal` |
+| `projects.routines` | yes | `project` (string, required) | `projects.routines` |
+| `projects.routine` | yes | `project`, `routine` (strings, required) | `projects.routine` |
+| `projects.create_routine` | no | `project`, `name`, `program` (strings, required), `every_minutes` (integer, required), `within_minutes` (integer, optional), `hosts` (array of strings, optional), `agents` (boolean, optional) | `projects.create_routine` |
+| `projects.settle_routine` | no | `project`, `routine` (strings, required), `ruling` (`approve` or `decline`) | `projects.settle_routine` |
+| `projects.drop_routine` | no | `project`, `routine` (strings, required) | `projects.drop_routine` |
 | `projects.set_mode` | no | `project`, `rule` (strings, required), `mode` (`off`, `observe` or `auto`) | `projects.set_mode` |
 | `projects.labels` | yes | `project`, `rule` (strings, required) | `projects.labels` |
 | `projects.label` | no | `project`, `trigger` (strings, required), `label` (`accept` or `reject`) | `projects.label` |
@@ -2328,6 +2333,21 @@ since starts the list again, so a client drops the ids it already holds. `text` 
 minutes, and repeated at least 4 hours apart for thirty days. `projects.drop_reminder` takes back one,
 whoever set it. Both answer `{reminder}`, its id, and a refusal is `bad_request` in the project's words.
 There is no key for a retry, so a client that is not sure reads the list first.
+
+`projects.routines` answers the programs a project runs on a schedule, oldest first and at most twenty
+(protocol-change/161), as `routines`: an array of `{id, name, by, at_ms, standing, every_minutes,
+within_minutes, hosts, agents, runs}`. `by` is `owner` or `router`, and `standing` is `waiting`,
+`active` or `stopped`. An active one adds `due_ms`. One that has run adds `last`, `{outcome, at_ms}`,
+whose `outcome` is `running`, `quiet`, `said`, `failed` or `lost`, and which carries a `text` when the
+run left one. `projects.routine` answers one of them with its `program`, whole. The name, the text and
+the program are untrusted.
+
+`projects.create_routine` makes one for the owner, which approves it: 15 to 43,200 minutes between
+runs, 1 to 15 for one run (5 when it is left out), at most twenty hosts, and no agents unless `agents`
+is `true`. `projects.settle_routine` rules on one the router proposed, and `approve` also starts a
+stopped one again. A client offers it only beside the program it shows. `projects.drop_routine` removes
+one and ends its run. All three answer `{routine}`, its id, and a refusal is `bad_request` in the
+project's words. A daemon from before them refuses all five as unknown commands.
 
 ### 3.33 `executors.reload`
 
@@ -5475,7 +5495,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:922`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:945`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one
