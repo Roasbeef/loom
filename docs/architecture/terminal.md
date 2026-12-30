@@ -1273,7 +1273,7 @@ Paths are relative to the package's source root: `tui/...` is under
 | `tui/pacing` | Frame and viewport pacing and the poll cadence, as pure arithmetic. |
 | `tui/connection` | The terminal's event names over the shared `host/websocket` transport. |
 | `session_view/session_wire` | v2 command encoding and single-frame decoding: correlated replies versus pushes. |
-| `session_view/session_channel` | The credited conversation lane: phases, one outstanding request, one unsent mutation, the idle catch-up (250 ms, or `pushing_refresh_ms` once pushed to), `next_due`, pushed frames. |
+| `session_view/session_channel` | The credited conversation lane: phases, one outstanding request, one unsent mutation and one waiting read, the idle catch-up (250 ms, or `pushing_refresh_ms` once pushed to), `next_due`, pushed frames. |
 | `session_view/snapshot`, `session_view/snapshot_view` | Assembling a credited transfer into a validated cut, and projecting it into strands, operations, configuration and presence. |
 | `session_view/protocol` | The client's view of the ClientGateway event union and its command constructors. |
 | `tui/attachment` | One provisional session replacement, the reducer's view of its `job.Attach` job, and its adoption. |

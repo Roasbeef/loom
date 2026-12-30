@@ -326,16 +326,19 @@ pub fn tui_v2_two_terminals_validate_initial_cuts_and_share_a_real_turn_test() {
       await(alice.data, fn(sample) {
         list.contains(users(sample), "shared-v2-turn")
       })
+
+    // A sample pairs the newest model with the last frame painted, so the
+    // record can arrive one frame before the attribution it is drawn with.
+    // Waiting for both keeps the claim that Bob's screen names the author.
     let b =
       await(bob.data, fn(sample) {
         list.contains(users(sample), "shared-v2-turn")
+        && string.contains(sample.frame, "Owner:")
       })
     assert list.filter(users(a), fn(text) { text == "shared-v2-turn" })
       == ["shared-v2-turn"]
     assert list.filter(users(b), fn(text) { text == "shared-v2-turn" })
       == ["shared-v2-turn"]
-    assert string.contains(b.frame, "Owner:")
-      as "durable human attribution is rendered on the peer terminal"
     let a = await(alice.data, assistant_settled)
     let b = await(bob.data, assistant_settled)
     assert a.model.shared.records == b.model.shared.records
