@@ -40,7 +40,9 @@ The relay would drop it, and the owner would never learn that somebody had tried
 arguments. The path may not be under the project's workspace, where a worker could replace
 the program. Without the key nothing changes.
 
-**`proof`** in `projects.relay` is a string of at most 32768 bytes. Loom does not read it.
+**`proof`** in `projects.relay` is a string of at most 49152 bytes. Loom does not read it.
+A signature that quantum computers can't forge takes some 3300 bytes, and a proof may need one
+for each key on the way to the one that signed.
 
 **The question.** For each delivery from a caller that may deliver, and whose names are
 plain, the daemon writes a file that only its own user can read, and runs the command with

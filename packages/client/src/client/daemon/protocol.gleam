@@ -1135,7 +1135,7 @@ fn decode_fields(
       use addressing <- result.try(addressed_field(fields))
       use text <- result.try(text_field(fields, "text", 32_768))
       use post <- result.try(nullable_text_field(fields, "post", 64))
-      use proof <- result.map(nullable_text_field(fields, "proof", 32_768))
+      use proof <- result.map(nullable_text_field(fields, "proof", 49_152))
       RelayToProject(
         project,
         project_relay.Delivery(

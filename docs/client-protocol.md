@@ -1976,7 +1976,7 @@ each 1 to 64 letters, digits and hyphens. `sender` is at most 64 letters, digits
 is `{"trigger","repeated"}`. A relay sends the same `request_id` again until it is answered: a
 message the project has is `repeated: true`, and the text sent with it is dropped.
 
-`proof` is at most 32768 bytes of whatever the relay has to show that `sender` wrote the message.
+`proof` is at most 49152 bytes of whatever the relay has to show that `sender` wrote the message.
 The daemon hands it to the program in the table's `checker` and does not read it
 (protocol-change/163). A message that program does not find to be the sender's is taken under the
 name with a `?` before it, and the reply does not say so. If the program gives no answer in ten

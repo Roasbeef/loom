@@ -629,7 +629,8 @@ pub fn project_relay_requires_every_field_test() {
     proved("signed")
     as "a proof is taken"
   assert delivery.proof == Some("signed")
-  assert result.is_error(proved(string.repeat("p", 32_769)))
+  assert result.is_ok(proved(string.repeat("p", 49_152)))
+  assert result.is_error(proved(string.repeat("p", 49_153)))
   list.each(fields, fn(field) {
     let missing = list.filter(fields, fn(each) { each.0 != field.0 })
     assert result.is_error(
