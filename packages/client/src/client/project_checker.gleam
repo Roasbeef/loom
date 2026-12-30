@@ -1,5 +1,5 @@
 //// Asks the owner's own program whether a relayed message is from the name on it
-//// (protocol-change/162).
+//// (protocol-change/163).
 ////
 //// A relay says who wrote each message, and the daemon has no way of its own to look
 //// into that. Where the room's people sign what they write, somebody who knows that

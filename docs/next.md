@@ -66,7 +66,7 @@ table lets them go, and what became of each message (protocol-change/157). With 
 in the table the router also answers the people and agents on its lists, within what that
 text allows and at most three times to agents in a thread without a person
 (protocol-change/158). With a `checker` a program of the owner's says whether each message is
-from the name on it (protocol-change/162). No such program is in this repository. With `starts` in the table the router also opens threads there and
+from the name on it (protocol-change/163). No such program is in this repository. With `starts` in the table the router also opens threads there and
 hands work to listed agents, each after the owner's yes unless the table lets it go
 (protocol-change/160, `client/project_starts`). It can't pass a teammate's request on by
 itself. No run has measured how well it keeps to the text or when it chooses to start

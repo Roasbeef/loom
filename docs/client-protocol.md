@@ -1978,7 +1978,7 @@ message the project has is `repeated: true`, and the text sent with it is droppe
 
 `proof` is at most 32768 bytes of whatever the relay has to show that `sender` wrote the message.
 The daemon hands it to the program in the table's `checker` and does not read it
-(protocol-change/162). A message that program does not find to be the sender's is taken under the
+(protocol-change/163). A message that program does not find to be the sender's is taken under the
 name with a `?` before it, and the reply does not say so. If the program gives no answer in ten
 seconds the relay is answered `unavailable`.
 

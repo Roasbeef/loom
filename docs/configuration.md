@@ -847,7 +847,7 @@ project replies` shows it. It starts nothing on the word of anybody but you. Lea
 until the relay you run knows the item kind `post`.
 
 Where the room's people sign what they write, `checker` names a program of yours that knows
-their signatures (protocol-change 162), for example
+their signatures (protocol-change 163), for example
 `checker = ["/opt/room/bin/check", "--keys", "/etc/room/keys"]`. The daemon runs it for each
 message with one more argument, the path of a JSON file with the message and the relay's
 `proof`. It ends with 0 when the message is from the name on it, and with 3 when that is not

@@ -12210,7 +12210,7 @@ ordinary top-level worker session per ticket assignment
   names, takes the class from `allow` and `bots` and never makes `Owner`. Ids and threads are
   `r~<source>~<id>`; `is_relayed` is how `delivered_text` knows a body to cut. `relay_now`
   answers a held or retired id as `Repeated` and writes through `take_arrival`.
-  With a `checker` in the table (protocol-change/162) `project_host.relay` first gets the check
+  With a `checker` in the table (protocol-change/163) `project_host.relay` first gets the check
   from the actor (`RelayCheck`) and runs it in the calling process, never in the actor.
   `client/project_checker.ask` runs the program once (exit 0 `Shown`, 3 `NotShown`, else no
   answer and `Unavailable`). `project_relay.writer` takes only an answer of the table's present

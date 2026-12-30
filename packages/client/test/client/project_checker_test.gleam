@@ -1,5 +1,5 @@
 //// The owner's program that says who wrote a relayed message, run for real
-//// (protocol-change/162).
+//// (protocol-change/163).
 ////
 //// The program here is a shell script. What matters is that each way it can end is
 //// told apart, that it can read the message, and that nothing of the message stays

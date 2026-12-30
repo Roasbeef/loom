@@ -23,7 +23,7 @@
 //// ## When the owner wants more than the relay's word
 ////
 //// The table may name a program, its `checker`, that says whether a message is from
-//// the name on it (protocol-change/162). A room whose people sign what they write has
+//// the name on it (protocol-change/163). A room whose people sign what they write has
 //// such a proof, and the relay hands it over with the message without reading it. The
 //// daemon does not know what a proof looks like. It asks the program and takes a yes or
 //// a no.

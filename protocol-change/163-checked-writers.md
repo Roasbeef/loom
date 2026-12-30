@@ -1,4 +1,4 @@
-# protocol-change/162: the owner's program checks who wrote a relayed message
+# protocol-change/163: the owner's program checks who wrote a relayed message
 
 **Status**: PROPOSED 2026-12-30.
 **Affects**: a relay's key `checker` in `[[project.source]]`, and an optional `proof` in
