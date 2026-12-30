@@ -116,6 +116,8 @@ pub type Settings {
     /// The most a project's shared files hold together, old versions included,
     /// in mebibytes.
     storage_mb: Int,
+    /// The most reminders a project has waiting.
+    max_reminders: Int,
   )
 }
 
@@ -140,6 +142,7 @@ pub const defaults =
     agents: [],
     file_mb: 256,
     storage_mb: 5120,
+    max_reminders: 50,
   )
 
 /// Validates the `[project]` table of a parsed configuration document.
@@ -192,7 +195,7 @@ fn from_fields(
         "check" | "setup" | "protected_paths" | "publish" -> Ok(Nil)
         "source" | "rule" | "queue_limit" | "attention_limit" -> Ok(Nil)
         "router" | "jev_min_probability" | "agent" -> Ok(Nil)
-        "file_mb" | "storage_mb" -> Ok(Nil)
+        "file_mb" | "storage_mb" | "max_reminders" -> Ok(Nil)
         _ -> Error("unknown key `" <> key <> "` in [project]")
       }
     }),
@@ -240,6 +243,14 @@ fn from_fields(
     1_048_576,
   ))
 
+  use max_reminders <- result.try(bounded(
+    fields,
+    "max_reminders",
+    defaults.max_reminders,
+    0,
+    200,
+  ))
+
   // A project that can't hold one file of the size it allows would refuse a
   // file for a reason the owner never set.
   use <- bool.guard(
@@ -259,6 +270,7 @@ fn from_fields(
     agents:,
     file_mb:,
     storage_mb:,
+    max_reminders:,
   ))
 }
 

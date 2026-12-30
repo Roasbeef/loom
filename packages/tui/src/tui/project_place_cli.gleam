@@ -1,7 +1,8 @@
 //// `loom project show`, `edit`, `add-session`, `remove-session`, `archive`,
 //// `conversation`, `replies`, `send`, `discard`, `notes`, `forget`,
-//// `proposals`, `approve` and `decline`: a project as a place to work, from a
-//// shell (protocol-change/138, 139, 142 and 147).
+//// `reminders`, `remind`, `cancel-reminder`, `proposals`, `approve` and `decline`: a
+//// project as a place to work, from a shell (protocol-change/138, 139, 142, 147 and
+//// 159).
 ////
 //// Each verb is a value that `parse` makes and `run` carries out, so the launcher
 //// needs one arm for all of them. An edit reads the project first, because the
@@ -17,7 +18,7 @@
 //// ## Flow
 ////
 //// `parse` → `edits` → `run` → `edit` → `place_lines`, `talk_lines`,
-//// `held_lines`, `proposal_lines`, `note_lines`
+//// `held_lines`, `proposal_lines`, `note_lines`, `reminder_lines`
 
 import core/json.{type JsonValue}
 import gleam/bool
@@ -87,6 +88,16 @@ pub type Verb {
   /// Drop one of its notes.
   Forget(note: String)
 
+  /// Print what the router is woken for.
+  Reminders
+
+  /// Set a reminder: what to look at, how many minutes from now, and how many
+  /// hours apart when it repeats.
+  Remind(text: String, in_minutes: Int, every_hours: Option(Int))
+
+  /// Take a reminder back, whoever set it.
+  CancelReminder(reminder: String)
+
   /// Print the settings the router proposed.
   Proposals
 
@@ -123,6 +134,20 @@ pub fn parse(
     ["discard", key, ..flags] -> Ok(#(Discard(key), flags))
     ["notes", ..flags] -> Ok(#(Notes, flags))
     ["forget", note, ..flags] -> Ok(#(Forget(note), flags))
+    ["reminders", ..flags] -> Ok(#(Reminders, flags))
+    ["remind", text, "--in", wait, "--every", gap, ..flags] ->
+      case minutes(wait), hours(gap) {
+        Ok(wait), Ok(gap) -> Ok(#(Remind(text, wait, Some(gap)), flags))
+        _, _ -> Error(Some(remind_usage))
+      }
+    ["remind", text, "--in", wait, ..flags] ->
+      case minutes(wait) {
+        Ok(wait) -> Ok(#(Remind(text, wait, None), flags))
+        Error(Nil) -> Error(Some(remind_usage))
+      }
+    ["remind", ..] -> Error(Some(remind_usage))
+    ["cancel-reminder", reminder, ..flags] ->
+      Ok(#(CancelReminder(reminder), flags))
     ["proposals", ..flags] -> Ok(#(Proposals, flags))
     ["approve", proposal, ..flags] ->
       Ok(#(Settle(proposal, notebook.Approve), flags))
@@ -138,6 +163,36 @@ pub fn parse(
         #(changes, flags) -> Ok(#(Edit(changes), flags))
       }
     _ -> Error(None)
+  }
+}
+
+const remind_usage =
+  "remind needs a text and --in with a time, such as "
+  <> "`remind \"check the release\" --in 90m --every 24h`; a time ends in m, h or d, "
+  <> "and --every is in hours or days"
+
+/// Minutes from a time such as `90m`, `4h` or `2d`.
+fn minutes(written: String) -> Result(Int, Nil) {
+  use number <- result.try(int.parse(string.drop_end(written, 1)))
+
+  // The unit is asked for, because a bare number could be read as either.
+  case string.last(written) {
+    Ok("m") -> Ok(number)
+    Ok("h") -> Ok(number * 60)
+    Ok("d") -> Ok(number * 1440)
+    _ -> Error(Nil)
+  }
+}
+
+/// Whole hours from a time such as `4h` or `2d`. The daemon repeats by the hour,
+/// and rounding would change what the owner asked for.
+fn hours(written: String) -> Result(Int, Nil) {
+  use found <- result.try(minutes(written))
+
+  // A part of an hour is refused.
+  case found % 60 {
+    0 -> Ok(found / 60)
+    _ -> Error(Nil)
   }
 }
 
@@ -261,6 +316,30 @@ pub fn run(
       ))
       "the note is dropped"
     }
+    Reminders -> {
+      use found <- result.map(all_reminders(request, project, None, []))
+      string.join(reminder_lines(found), "\n")
+    }
+    Remind(text:, in_minutes:, every_hours:) -> {
+      let repeat =
+        option.map(every_hours, fn(gap) { [#("every_hours", json.Int(gap))] })
+      use _ <- result.map(request(
+        "projects.set_reminder",
+        list.flatten([
+          named(project),
+          [#("text", json.String(text)), #("in_minutes", json.Int(in_minutes))],
+          option.unwrap(repeat, []),
+        ]),
+      ))
+      "the reminder is set; a repeating one ends after 30 days"
+    }
+    CancelReminder(reminder:) -> {
+      use _ <- result.map(request(
+        "projects.drop_reminder",
+        list.append(named(project), [#("reminder", json.String(reminder))]),
+      ))
+      "the reminder is cancelled"
+    }
     Proposals -> {
       use board <- result.map(request("projects.board", named(project)))
       string.join(proposal_lines(notebook.proposals(board)), "\n")
@@ -334,6 +413,53 @@ fn note_lines(notes: List(notebook.Note)) -> List(String) {
       indented(note.text),
       indented("you wrote: " <> note.said),
     ])
+  })
+}
+
+/// Every page of the reminders. A page that adds nothing new ends the reading,
+/// since one that moved while it was read starts again from the first.
+fn all_reminders(
+  request: Request,
+  project: String,
+  after: Option(String),
+  sofar: List(notebook.Reminder),
+) -> Result(List(notebook.Reminder), String) {
+  let cursor =
+    option.map(after, fn(id) { [#("after", json.String(id))] })
+    |> option.unwrap([])
+  use body <- result.try(request(
+    "projects.reminders",
+    list.append(named(project), cursor),
+  ))
+  let known = list.map(sofar, fn(each) { each.id })
+  let fresh =
+    notebook.reminders(body)
+    |> list.filter(fn(each) { !list.contains(known, each.id) })
+  let all = list.append(sofar, fresh)
+
+  // A daemon that says there is more has more after the last one.
+  case more_follow(body), list.last(fresh) {
+    True, Ok(last) -> all_reminders(request, project, Some(last.id), all)
+    True, Error(Nil) | False, _ -> Ok(all)
+  }
+}
+
+fn more_follow(body: JsonValue) -> Bool {
+  case body {
+    json.Object(fields) -> list.key_find(fields, "more") == Ok(json.Bool(True))
+    _ -> False
+  }
+}
+
+/// Each reminder as its id and time, with its text indented below. The text may be
+/// the router's, so it is cleaned before it reaches a terminal.
+fn reminder_lines(waiting: List(notebook.Reminder)) -> List(String) {
+  use <- bool.guard(when: waiting == [], return: ["no reminder is set"])
+  list.flat_map(waiting, fn(each) {
+    [
+      text_hygiene.single_line(each.id) <> " (" <> each.when <> "):",
+      ..indented(each.text)
+    ]
   })
 }
 

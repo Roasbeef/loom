@@ -105,17 +105,25 @@ fn flat(text: String) -> String {
   string.replace(text, "\r", " ") |> string.replace("\n", " ") |> string.trim
 }
 
-/// The text of a reminder the router set for itself.
+/// The text of a reminder, with whose words it holds. The owner's is still no post:
+/// it was written for another day, and nothing that needs a post may cite it.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // project_news.reminder("r-4", "see whether the release went out")
+/// // project_news.reminder("r-4", "see whether the release went out", "router")
 /// ```
-pub fn reminder(id: String, text: String) -> String {
-  "A reminder you set ("
+pub fn reminder(id: String, text: String, by: String) -> String {
+  // Any other setter is the router, as in a record from before the field.
+  let #(whose, said) = case by {
+    "owner" -> #("A reminder the owner set (", "The owner wrote:")
+    _ -> #("A reminder you set (", "No person wrote this. You told yourself:")
+  }
+
+  whose
   <> id
-  <> "). No person wrote this and it is no candidate, so there is nothing to "
-  <> "route. You told yourself:\n\n"
+  <> "). It is no candidate, so there is nothing to route. "
+  <> said
+  <> "\n\n"
   <> text
 }

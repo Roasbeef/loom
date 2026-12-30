@@ -2770,6 +2770,17 @@ pub fn a_proposed_setting_and_a_note_are_shown_whole_test() {
           ]),
         ]),
       ),
+      #(
+        "reminders",
+        json.Array([
+          json.Object([
+            #("id", json.String("r-3")),
+            #("text", json.String("Read <i>CI</i>.")),
+            #("in_minutes", json.Int(180)),
+            #("by", json.String("owner")),
+          ]),
+        ]),
+      ),
     ])
   let page =
     sourcing(
@@ -2797,6 +2808,12 @@ pub fn a_proposed_setting_and_a_note_are_shown_whole_test() {
   let forget = feed.DropNote("m-2")
   let _ = run(approved, home.ProjectGoverning(forget))
   assert drain_governed(asked) == [Governing("p1", forget)]
+
+  assert string.contains(shown, "Read &lt;i&gt;CI&lt;/i&gt;.")
+  assert string.contains(shown, "in 3 hours, set by you")
+  let cancel = feed.DropReminder("r-3")
+  let _ = run(approved, home.ProjectGoverning(cancel))
+  assert drain_governed(asked) == [Governing("p1", cancel)]
 }
 
 // The settings say that every reply waits until the owner changes it.

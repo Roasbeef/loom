@@ -114,10 +114,6 @@ pub fn subject_word(subject: Subject) -> String {
   }
 }
 
-/// The most reminders a project has waiting. Each firing is a turn of the
-/// router's model, which the owner pays for.
-pub const max_reminders = 5
-
 /// The soonest a reminder may first fire.
 pub const min_delay_ms = 300_000
 
@@ -127,12 +123,12 @@ pub const max_delay_ms = 2_592_000_000
 /// The shortest time between the firings of a repeating reminder.
 pub const min_every_ms = 14_400_000
 
-/// Something the router asked to be woken for.
+/// Something the router is to be woken for.
 pub type Reminder {
   Reminder(
     /// Its id, which `drop` takes.
     id: String,
-    /// What the router told itself.
+    /// What the router is to look at.
     text: String,
     /// When it next fires.
     due_ms: Int,
@@ -140,18 +136,24 @@ pub type Reminder {
     every_ms: Option(Int),
     /// When a repeating one stops.
     until_ms: Int,
+    /// Who set it, `owner` or `router`.
+    by: String,
   )
 }
 
-/// The record of a new reminder, or why the times don't fit.
+/// The record of a new reminder, or why it doesn't fit. `limit` is how many the
+/// owner's file lets wait: each firing is a turn of the router's model, which the
+/// owner pays for.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // project_notebook.remindable(book, "m-1", "check CI", 3_600_000, None, now)
+/// // project_notebook.remindable(book, 50, "owner", "m-1", "check CI", 3_600_000, None, now)
 /// ```
 pub fn remindable(
   book: Notebook,
+  limit: Int,
+  by: String,
   id: String,
   text: String,
   delay_ms: Int,
@@ -166,11 +168,16 @@ pub fn remindable(
 
   // Each refusal names the bound that was crossed.
   case
-    list.length(book.reminders) < max_reminders,
+    list.length(book.reminders) < limit,
     delay_ms >= min_delay_ms && delay_ms <= max_delay_ms,
     every_fits
   {
-    False, _, _ -> Error("too many reminders are waiting; drop one first")
+    False, _, _ ->
+      Error(
+        "the project holds at most "
+        <> int.to_string(limit)
+        <> " reminders; drop one first",
+      )
     True, False, _ ->
       Error("a reminder fires from 5 minutes to 30 days from now")
     True, True, False ->
@@ -182,6 +189,7 @@ pub fn remindable(
         due_ms: now + delay_ms,
         every_ms:,
         until_ms: now + max_delay_ms,
+        by:,
       ))
   }
 }
@@ -412,11 +420,11 @@ pub fn with(book: Notebook, written: Record) -> Notebook {
       }
     project_records.ProposalSettled(id:, ruling:, by: _, at_ms: _) ->
       settled(book, id, ruling)
-    project_records.ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:) ->
+    project_records.ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:, by:) ->
       Notebook(
         ..book,
         reminders: list.append(book.reminders, [
-          Reminder(id:, text:, due_ms:, every_ms:, until_ms:),
+          Reminder(id:, text:, due_ms:, every_ms:, until_ms:, by:),
         ]),
       )
     project_records.ReminderFired(id:, at_ms:) ->
@@ -498,6 +506,7 @@ pub fn records(book: Notebook) -> List(Record) {
         due_ms: each.due_ms,
         every_ms: each.every_ms,
         until_ms: each.until_ms,
+        by: each.by,
       )
     })
 

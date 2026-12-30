@@ -52,7 +52,7 @@ import gleam/order
 import gleam/result
 import gleam/string
 import session_view/project_held.{type Held}
-import session_view/project_notebook.{type Note, type Proposal}
+import session_view/project_notebook.{type Note, type Proposal, type Reminder}
 import session_view/project_reactions
 import session_view/text_hygiene
 
@@ -316,6 +316,10 @@ pub type Board {
     proposals: List(Proposal),
     /// What the router keeps in mind, oldest first.
     remembered: List(Note),
+    /// What the router is woken for, oldest first. Only a host that has the
+    /// project beside it puts these on a board; elsewhere `projects.reminders`
+    /// gives them.
+    reminders: List(Reminder),
   )
 }
 
@@ -1365,6 +1369,7 @@ fn board_of(fields: List(#(String, JsonValue))) -> Result(Board, String) {
         held: project_held.decode(json.Object(fields)),
         proposals: project_notebook.proposals(json.Object(fields)),
         remembered: project_notebook.notes(json.Object(fields)),
+        reminders: project_notebook.reminders(json.Object(fields)),
       ))
     }
     None, _ -> Error("the board named no project")

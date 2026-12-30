@@ -436,6 +436,7 @@ pub fn a_daemon_with_no_project_table_has_no_feed_test() {
   assert ui_projects.feed(None) == None
 }
 
+// The page's board has the reminders as well, which a frame has no room for.
 pub fn the_feed_reads_the_same_board_body_the_control_command_serves_test() {
   let handle = start("feed-board")
   let _ = asking(handle)
@@ -445,7 +446,9 @@ pub fn the_feed_reads_the_same_board_body_the_control_command_serves_test() {
 
   assert listed.id == "p1"
   assert listed.workspace == "/work/repo"
-  assert listed.board == ui_projects.board_body("p1", shown)
+  let assert json.Object(fields) = ui_projects.board_body("p1", shown)
+  assert listed.board
+    == json.Object(list.append(fields, [#("reminders", json.Array([]))]))
   stop(handle)
 }
 
@@ -509,6 +512,38 @@ pub fn a_settings_write_naming_a_key_twice_is_malformed_test() {
   let once =
     "{\"v\":2,\"id\":5,\"cmd\":\"projects.set_settings\",\"body\":{\"project\":\"p1\",\"revision\":0,\"changes\":[{\"key\":\"check\",\"value\":[\"a\"]},{\"key\":\"setup\",\"value\":null}]}}"
   let assert Ok(_) = protocol.decode(once)
+}
+
+// The times are whole numbers above zero, and the text is as long as the router's
+// own may be.
+pub fn a_reminder_is_read_from_its_frame_test() {
+  let read = fn(cmd, body) {
+    protocol.decode(
+      "{\"v\":2,\"id\":5,\"cmd\":\"projects."
+      <> cmd
+      <> "\",\"body\":{\"project\":\"p1\""
+      <> body
+      <> "}}",
+    )
+  }
+  let assert Ok(_) = read("reminders", "")
+  let assert Ok(_) = read("reminders", ",\"after\":\"r-1\"")
+  let assert Ok(_) = read("drop_reminder", ",\"reminder\":\"r-1\"")
+  let assert Ok(_) =
+    read("set_reminder", ",\"text\":\"Look.\",\"in_minutes\":5")
+  let assert Ok(_) =
+    read(
+      "set_reminder",
+      ",\"text\":\"Look.\",\"in_minutes\":5,\"every_hours\":4",
+    )
+  let assert Error(_) = read("set_reminder", ",\"text\":\"Look.\"")
+  let assert Error(_) =
+    read("set_reminder", ",\"text\":\"Look.\",\"in_minutes\":-5")
+  let assert Error(_) =
+    read(
+      "set_reminder",
+      ",\"text\":\"" <> string.repeat("a", 501) <> "\",\"in_minutes\":5",
+    )
 }
 
 // The daemon half of making a project from the page: the feed makes the project
