@@ -7213,7 +7213,10 @@ fn may_send(page: project_page.Page, request: feed.Governance) -> Bool {
     | feed.SettleReply(..)
     | feed.SettleProposal(..)
     | feed.DropNote(..)
-    | feed.DropReminder(..) -> True
+    | feed.DropReminder(..)
+    | feed.ReadRoutine(..)
+    | feed.SettleRoutine(..)
+    | feed.DropRoutine(..) -> True
   }
 }
 
@@ -8019,7 +8022,8 @@ fn machinery_threads(model: Model) -> List(inbox_rule.Thread) {
 
 /// What a project session is called in the inbox: "Worker for ticket" and the
 /// ticket's title when the board holds it (its id otherwise), or "Router of" and
-/// the project's workspace. These words are the page's own around the daemon's
+/// the project's workspace. A
+/// routine's session has the routine's name. These words are the page's own around the daemon's
 /// ticket title, which is drawn as text.
 fn standing_name(model: Model, entry: Entry) -> String {
   case entry.standing {
@@ -8033,6 +8037,7 @@ fn standing_name(model: Model, entry: Entry) -> String {
         Ok(loaded) -> "Router of " <> loaded.workspace
         Error(Nil) -> "Router of " <> project
       }
+    sessions.ProjectRoutine(..) -> "Routine " <> sessions.label(entry)
     sessions.Ordinary -> sessions.label(entry)
   }
 }
