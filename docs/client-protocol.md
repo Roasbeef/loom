@@ -572,7 +572,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6627`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6658`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1265,7 +1265,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2375`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2417`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1851,7 +1851,7 @@ prints it, as text or, with `--json`, as the daemon sent it.
 
 Project mode's control commands (protocol-change/106, design note
 `docs/design-notes/project-mode.md`) and what makes a project a place to work
-(protocol-change/138). All but `projects.relay` and `projects.relay_outbox` are owner-only, and a daemon that
+(protocol-change/138). All but `projects.relay`, `projects.relay_outbox` and `projects.relay_outcome` are owner-only, and a daemon that
 started no project table answers every one `not_found`. A reply carries the
 engine's own spelling of a stage, and a client displays it and never derives it.
 
@@ -1875,8 +1875,9 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.conversation` | yes | `project` (string, required), `before` (positive integer or `null`, optional) | `projects.conversation` |
 | `projects.post` | no | `project`, `request_id` (at most 64 of letters, digits, `_`, `-`, `.`), `text` (string, required) | `projects.post` |
 | `projects.react` | yes | `project`, `target`, `emoji` (strings, required), `action` (`add` or `remove`) | `projects.react` |
-| `projects.relay` | no | `project`, `source`, `request_id`, `thread`, `sender`, `text` (strings), `addressed` (boolean), all required | `projects.relay` |
+| `projects.relay` | no | `project`, `source`, `request_id`, `thread`, `sender`, `text` (strings), `addressed` (boolean), all required, and `post` (string, optional) | `projects.relay` |
 | `projects.relay_outbox` | no | `project`, `source`, `after` (strings, all required, `after` may be empty) | `projects.relay_outbox` |
+| `projects.relay_outcome` | no | `project`, `source`, `post`, `outcome` (strings, required), `reason`, `by` (strings, optional) | `projects.relay_outcome` |
 | `projects.stop` | no | `project`, `ticket` (strings, required) | `projects.stop` |
 | `projects.close` | no | `project`, `ticket` (strings, required) | `projects.close` |
 | `projects.ticket` | yes | `project`, `ticket` (strings, required) | `projects.ticket` |
@@ -2019,6 +2020,31 @@ Progress is given for a message that was `addressed`, and for one that opened a 
 (protocol-change/158). A relay passes over a `step` or a `purpose` it does not know. A reply waits for
 `projects.settle_reply` first, unless the relay's table has `replies = "allowed"`. Its text encodes to
 at most 16384 bytes. A stranger's message may have shaped it, so a relay posts it as plain text.
+
+A `post` item is about no message (protocol-change/160). The router opens a thread with it, or hands
+work to an agent. `request_id` and `thread` are null:
+
+```json
+{"id":"452-0","kind":"post","request_id":null,"thread":null,"at_ms":1793613120000,
+ "post":"p-1793613119000-451","purpose":"handoff","to":"build-agent","title":"Look at CI",
+ "text":"It is red on main.","about":"8841"}
+```
+
+`post` names it for good, and the relay posts it once under that name. `purpose` is `thread` or
+`handoff`. `to` is a name on the table's lists, and null for a thread that is for the whole room.
+`about` is the `request_id` of the message that led to it, or null. `title` is one line of at most 120
+characters, and `text` at most 4000. A model wrote both. It is given only where the relay's table has
+`starts`, and with `held` only once the owner has sent it.
+
+`projects.relay_outcome` says what became of one: `posted`, `accepted`, `done`, `closed`, `declined`,
+or `refused` with a `reason` of `limit`, `waiting`, `paused`, `unknown_name` or `not_allowed`. `by` is
+who did it. The reply is `{"post","taken"}`, where `taken` is `recorded`, `repeated` for what the
+project knew already, or `unknown` for a start it never gave this relay or has forgotten. A relay
+goes on after each of them, and sends a report again only when it was not answered. The errors are
+those of `projects.relay`.
+
+A message in the thread of a `post` item carries its id as `post` in `projects.relay`. From the one in
+`to` it then counts as addressed.
 
 A relay's item is dropped unread after thirty days, and beyond the newest 1000. The errors are those of
 `projects.relay`. `bad_request` also answers an `after` that is not an id, and one this project never
@@ -5499,7 +5525,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:922`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:927`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one

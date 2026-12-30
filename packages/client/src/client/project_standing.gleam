@@ -229,7 +229,7 @@ pub fn withheld_from_helpers() -> List(String) {
 /// assert project_standing.tool_ceiling(project_standing.Router("p"))
 ///   == Ok([
 ///     "route", "project_read", "reply", "ticket", "say", "note",
-///     "propose_setting", "remind", "react", "project_files",
+///     "propose_setting", "remind", "start", "react", "project_files",
 ///     "project_file_read", "fs_read", "grep", "agent_spawn", "agent_wait",
 ///     "history_search", "request_machine",
 ///   ])

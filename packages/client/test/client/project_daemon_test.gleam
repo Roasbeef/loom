@@ -103,7 +103,7 @@ const worker_model = "worker-1"
 const router_tools = [
   "agent_spawn", "agent_wait", "fs_read", "grep", "history_search", "note",
   "project_file_read", "project_files", "project_read", "propose_setting",
-  "react", "remind", "reply", "route", "say", "ticket",
+  "react", "remind", "reply", "route", "say", "start", "ticket",
 ]
 
 /// What the scripted model saw or was asked, in the order it happened.
@@ -648,6 +648,7 @@ pub fn a_relays_member_names_each_sender_and_does_nothing_else_test() {
       account: "loom-bot",
       replies: project_sources.RepliesWait,
       share: None,
+      starts: project_sources.StartsNothing,
     )
   let daemon =
     boot_under(

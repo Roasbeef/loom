@@ -93,6 +93,14 @@ pub type Act {
   /// it is sent.
   Rules(pick: Int)
 
+  /// The router starts a thread or a hand-off in the room. The number picks which,
+  /// and for whom.
+  Starts(pick: Int)
+
+  /// The relay says what became of something it posted for the project. The number
+  /// picks which, and what became of it.
+  Reports(pick: Int)
+
   /// The router decides what it holds, except the messages whose number leaves
   /// this remainder by four. Four leaves none.
   Routes(leaving: Int)
@@ -243,6 +251,8 @@ type Kind {
   ToRelay
   ToReadOutbox
   ToRule
+  ToStart
+  ToReport
   ToRoute
   ToRouteAhead
   ToEnd
@@ -276,6 +286,8 @@ fn draw_acts(
             #(4, ToRelay),
             #(5, ToReadOutbox),
             #(5, ToRule),
+            #(5, ToStart),
+            #(7, ToReport),
             #(10, ToRoute),
             #(1, ToRouteAhead),
             #(ends, ToEnd),
@@ -327,6 +339,8 @@ fn draw_act(
       #(ReadsOutbox(keeping), written, rng)
     }
     ToRule -> picked(Rules)
+    ToStart -> picked(Starts)
+    ToReport -> picked(Reports)
     ToRoute -> {
       let #(leaving, rng) =
         random.weighted(rng, [#(3, 4), #(1, 0), #(1, 1), #(1, 2)], 4)

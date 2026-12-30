@@ -144,7 +144,21 @@ pub type Relay {
     /// What the router may tell the people and agents listed above when they ask,
     /// in the owner's words, or none when it answers nobody there.
     share: Option(String),
+    /// Whether the router may start threads there and hand work to its agents.
+    starts: RelayStarts,
   )
+}
+
+/// What happens to a thread or a hand-off the router starts at a relay.
+pub type RelayStarts {
+  /// The router starts nothing there.
+  StartsNothing
+
+  /// Each waits until the owner sends it.
+  StartsWait
+
+  /// Each goes out unread.
+  StartsGo
 }
 
 /// What happens to a reply the router writes to a relayed message.
@@ -366,6 +380,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
       "account",
       "replies",
       "share",
+      "starts",
     ],
     place,
   ))
@@ -374,6 +389,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
   use principal <- result.try(principal_of(fields, place))
   use replies <- result.try(replies_of(fields, place))
   use share <- result.try(share_of(fields, place))
+  use starts <- result.try(starts_of(fields, share, place))
 
   // A name the owner calls their own agent, a person or a bot by is held to
   // what a delivery may carry, so a listed name can always be matched.
@@ -397,6 +413,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
     account:,
     replies:,
     share:,
+    starts:,
   )
 }
 
@@ -479,6 +496,26 @@ fn replies_of(
     Error(Nil) | Ok(tom.String("held")) -> Ok(RepliesWait)
     Ok(tom.String("allowed")) -> Ok(RepliesGoToListed)
     Ok(_) -> Error(place <> ".replies must be \"held\" or \"allowed\"")
+  }
+}
+
+/// Whether the router may start anything at this relay. It needs a `share`, which
+/// is all the router knows of what may be said there.
+fn starts_of(
+  fields: Dict(String, tom.Toml),
+  share: Option(String),
+  place: String,
+) -> Result(RelayStarts, String) {
+  let refusal = place <> ".starts must be \"held\" or \"allowed\""
+
+  // Absent is no, and so is every table from before the key.
+  case dict.get(fields, "starts"), share {
+    Error(Nil), _ -> Ok(StartsNothing)
+    Ok(tom.String("held")), Some(_) -> Ok(StartsWait)
+    Ok(tom.String("allowed")), Some(_) -> Ok(StartsGo)
+    Ok(tom.String("held")), None | Ok(tom.String("allowed")), None ->
+      Error(place <> ".starts needs a `share`, which says what may be told")
+    Ok(_), _ -> Error(refusal)
   }
 }
 

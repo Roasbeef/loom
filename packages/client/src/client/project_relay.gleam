@@ -47,6 +47,7 @@
 
 import client/project_github.{type Arrival, Arrival}
 import client/project_sources.{type Relay, type Rule}
+import client/project_starts
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -83,7 +84,37 @@ pub type Delivery {
     addressing: Addressing,
     /// What it says.
     text: String,
+    /// The thread or hand-off of the project's own that it came back about, if it
+    /// is in one (protocol-change/160).
+    post: Option(String),
   )
+}
+
+/// What a relay says became of something the project started.
+pub type Report {
+  Report(
+    /// The relay's name in the configuration.
+    source: String,
+    /// The id the project gave it.
+    post: String,
+    /// What became of it.
+    outcome: project_starts.Outcome,
+    /// Who did it, as the relay names them.
+    by: Option(String),
+  )
+}
+
+/// What a report did.
+pub type Taken {
+  /// It is in the ledger.
+  Recorded
+
+  /// The project knew it already, or something later.
+  AlreadyKnown
+
+  /// The project never gave this relay that id, or has forgotten it. Nothing is
+  /// wrong with the relay, and it goes on.
+  Forgotten
 }
 
 /// Why a delivery was not taken.

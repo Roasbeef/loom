@@ -19,6 +19,7 @@
 ////
 //// `notice` → `line` for each ticket → `words` for its stage
 
+import client/project_starts
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
@@ -103,6 +104,60 @@ fn words(now: stage.Stage) -> String {
 /// Text on one line, so that it cannot look like another ticket's entry.
 fn flat(text: String) -> String {
   string.replace(text, "\r", " ") |> string.replace("\n", " ") |> string.trim
+}
+
+/// The text that tells the router how threads and hand-offs it started ended. The
+/// titles are its own, and every other word is the host's or a name of the relay's.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_news.endings(project_starts.untold(started))
+/// ```
+pub fn endings(started: List(project_starts.Started)) -> String {
+  "From the project itself. No person wrote this and it is no candidate, so there "
+  <> "is nothing to route. What you started has ended:\n\n"
+  <> string.join(list.map(started, ending_line), "\n")
+}
+
+/// One ending's line: its id, what it was, and how it ended.
+fn ending_line(start: project_starts.Started) -> String {
+  // A name is on the owner's lists or was checked as one, and is one word.
+  let by = option.map(start.by, fn(name) { " (" <> name <> ")" })
+
+  // The router reads whom it had asked.
+  let what = case start.kind {
+    project_starts.Thread(..) -> "the thread"
+    project_starts.HandOff(to:) -> "the hand-off to " <> to
+  }
+
+  "- "
+  <> start.id
+  <> ", "
+  <> what
+  <> " \""
+  <> flat(start.title)
+  <> "\": "
+  <> project_starts.stage_words(start.stage)
+  <> option.unwrap(by, "")
+}
+
+/// A relayed message with a first line that says which of the router's own threads
+/// it came back in. The card in `project_read` says the same, and there a stranger
+/// can't have written it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_news.answering(start, "On it.")
+/// ```
+pub fn answering(start: project_starts.Started, body: String) -> String {
+  "[In "
+  <> start.id
+  <> ", which you started: \""
+  <> flat(start.title)
+  <> "\"]\n\n"
+  <> body
 }
 
 /// The text of a reminder, with whose words it holds. The owner's is still no post:

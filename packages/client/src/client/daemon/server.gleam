@@ -3674,6 +3674,7 @@ fn control(
             | protocol.RelayToProject(..)
             | protocol.ReadRelayOutbox(..)
             | protocol.ReadToolCalls(..)
+            | protocol.ReportRelayOutcome(..)
             | protocol.StopTicket(..)
             | protocol.ProjectTicket(..)
             | protocol.AnswerQuestion(..)
@@ -4239,6 +4240,7 @@ fn control_use(command: protocol.Command) {
     | protocol.RelayToProject(..)
     | protocol.ReadRelayOutbox(..)
     | protocol.ReadToolCalls(..)
+    | protocol.ReportRelayOutcome(..)
     | protocol.StopTicket(..)
     | protocol.AnswerQuestion(..)
     | protocol.CloseTicket(..)
@@ -4678,6 +4680,8 @@ fn dispatch(
       })
     protocol.RelayToProject(project, delivery) ->
       project_relayed(config, principal, project, delivery)
+    protocol.ReportRelayOutcome(project, report) ->
+      project_relay_outcome(config, principal, project, report)
     protocol.ReadRelayOutbox(project, source, after) ->
       project_relay_outbox_read(config, principal, project, source, after)
     protocol.ReadToolCalls(feed, after) ->
@@ -5081,6 +5085,35 @@ fn tool_calls_read(
     Some(_) | None ->
       Error(Refused("forbidden", "the tool call feed is not yours to read", []))
   }
+}
+
+/// `projects.relay_outcome`: what became of something the project started. The
+/// answer says whether it was news, and a relay goes on whichever it is.
+fn project_relay_outcome(
+  config: Config(instance),
+  principal: access.Principal,
+  project: String,
+  report: project_relay.Report,
+) -> Result(#(String, JsonValue), Refused) {
+  use #(handle, caller) <- result.try(relay_caller(config, principal, project))
+  project_host.relay_outcome(handle, caller, report)
+  |> result.map(fn(taken) {
+    // The three words are the whole answer, and none of them is an error.
+    let word = case taken {
+      project_relay.Recorded -> "recorded"
+      project_relay.AlreadyKnown -> "repeated"
+      project_relay.Forgotten -> "unknown"
+    }
+
+    #(
+      "projects.relay_outcome",
+      json.Object([
+        #("post", json.String(report.post)),
+        #("taken", json.String(word)),
+      ]),
+    )
+  })
+  |> result.map_error(relay_refusal)
 }
 
 /// The project a relay command names and who is asking. Only the owner may learn
@@ -6879,6 +6912,7 @@ fn dispatch_class(
     | protocol.RelayToProject(..)
     | protocol.ReadRelayOutbox(..)
     | protocol.ReadToolCalls(..)
+    | protocol.ReportRelayOutcome(..)
     | protocol.StopTicket(..)
     | protocol.ProjectTicket(..)
     | protocol.AnswerQuestion(..)

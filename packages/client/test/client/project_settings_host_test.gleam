@@ -707,7 +707,7 @@ pub fn no_router_or_worker_tool_changes_a_projects_settings_test() {
   assert tools.router_tool_names
     == [
       "route", "project_read", "reply", "ticket", "say", "note",
-      "propose_setting", "remind", "react",
+      "propose_setting", "remind", "start", "react",
     ]
   assert tools.worker_tool_names
     == ["project_report", "project_handback", "react"]
