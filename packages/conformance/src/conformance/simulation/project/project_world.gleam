@@ -313,6 +313,7 @@ pub fn config(
             },
             // And the leave to start threads, in step with the replies.
             starts: starts(life),
+            checker: None,
           ),
         ],
         rules: [matching_all(rule, "github"), matching_all(relay_rule, relay)],
@@ -393,6 +394,7 @@ fn ports(
       process.call(world, answer_ms, ReadComments)
       |> option.map(fn(comments) { fn(arguments) { gh(comments, arguments) } })
     },
+    check_sender: fn(_, _) { Error("no simulated relay has a checker") },
     remote_url: fn() { Some("git@github.com:o/r.git") },
     jev: client_of(service, held_fetch(waiting, life)),
     router_pin: fn() { Some(router_pin) },
