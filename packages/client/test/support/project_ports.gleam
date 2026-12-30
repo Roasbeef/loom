@@ -28,6 +28,9 @@ pub fn inert() -> project_host.Ports {
     start_session: fn(request) { Ok("session-" <> request.key) },
     open_session: fn(_) { Ok(Nil) },
     remember_mandate: fn(_, _) { Nil },
+    remember_routine: fn(_, _) { Nil },
+    run_routine: fn(_) { Error("nothing here runs a routine") },
+    rest_routine: fn(_) { Nil },
     stop_session: fn(_) { Ok(Nil) },
     release_worktree: fn(_) { Ok(project_host.Removed) },
     endpoint_of: fn(session) {

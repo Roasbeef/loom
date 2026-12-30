@@ -21,6 +21,7 @@
 //// one `draft` each, and `job` reads a row back when it is due.
 
 import client/project_reactions
+import client/project_routines
 import client/project_starts
 import gleam/dynamic/decode
 import gleam/int
@@ -202,6 +203,64 @@ pub type Record {
   /// A reminder was taken back.
   ReminderDropped(
     /// The reminder.
+    id: String,
+  )
+
+  /// Somebody asked for a code routine (protocol-change/161). It runs nothing
+  /// until a `RoutineApproved` follows.
+  RoutineProposed(
+    /// The routine's id.
+    id: String,
+    /// What it would run. It never changes.
+    program: project_routines.Program,
+    /// Who asked, `owner` or `router`.
+    by: String,
+    /// When.
+    at_ms: Int,
+  )
+
+  /// The owner let a routine run, for the first time or after it had stopped.
+  RoutineApproved(
+    /// The routine.
+    id: String,
+    /// The owner's principal.
+    by: String,
+    /// When.
+    at_ms: Int,
+  )
+
+  /// A routine was declined or removed.
+  RoutineDropped(
+    /// The routine.
+    id: String,
+    /// Who did it.
+    by: String,
+  )
+
+  /// A run began. It is written before anything is run, so a restart in between
+  /// loses the run and never repeats it.
+  RoutineStarted(
+    /// The routine.
+    id: String,
+    /// When.
+    at_ms: Int,
+  )
+
+  /// A run ended.
+  RoutineEnded(
+    /// The routine.
+    id: String,
+    /// Which run.
+    run: Int,
+    /// When.
+    at_ms: Int,
+    /// How it went.
+    outcome: project_routines.Outcome,
+  )
+
+  /// The router was told what a routine had for it.
+  RoutineTold(
+    /// The routine.
     id: String,
   )
 
@@ -650,6 +709,46 @@ fn record_json(record: Record) -> Json {
         #("host", json.string("reminder_dropped")),
         #("id", json.string(id)),
       ])
+    RoutineProposed(id:, program:, by:, at_ms:) ->
+      json.object([
+        #("host", json.string("routine")),
+        #("id", json.string(id)),
+        #("program", project_routines.encode_program(program)),
+        #("by", json.string(by)),
+        #("at_ms", json.int(at_ms)),
+      ])
+    RoutineApproved(id:, by:, at_ms:) ->
+      json.object([
+        #("host", json.string("routine_approved")),
+        #("id", json.string(id)),
+        #("by", json.string(by)),
+        #("at_ms", json.int(at_ms)),
+      ])
+    RoutineDropped(id:, by:) ->
+      json.object([
+        #("host", json.string("routine_dropped")),
+        #("id", json.string(id)),
+        #("by", json.string(by)),
+      ])
+    RoutineStarted(id:, at_ms:) ->
+      json.object([
+        #("host", json.string("routine_started")),
+        #("id", json.string(id)),
+        #("at_ms", json.int(at_ms)),
+      ])
+    RoutineEnded(id:, run:, at_ms:, outcome:) ->
+      json.object([
+        #("host", json.string("routine_ended")),
+        #("id", json.string(id)),
+        #("run", json.int(run)),
+        #("at_ms", json.int(at_ms)),
+        ..project_routines.outcome_fields(outcome)
+      ])
+    RoutineTold(id:) ->
+      json.object([
+        #("host", json.string("routine_told")),
+        #("id", json.string(id)),
+      ])
     KeptHere(ticket:) ->
       json.object([
         #("host", json.string("kept_here")),
@@ -949,6 +1048,40 @@ fn host_decoder() -> decode.Decoder(Record) {
     "reminder_dropped" -> {
       use id <- decode.field("id", decode.string)
       decode.success(ReminderDropped(id:))
+    }
+    "routine" -> {
+      use id <- decode.field("id", decode.string)
+      use program <- decode.field("program", project_routines.program_decoder())
+      use by <- decode.field("by", decode.string)
+      use at_ms <- decode.field("at_ms", decode.int)
+      decode.success(RoutineProposed(id:, program:, by:, at_ms:))
+    }
+    "routine_approved" -> {
+      use id <- decode.field("id", decode.string)
+      use by <- decode.field("by", decode.string)
+      use at_ms <- decode.field("at_ms", decode.int)
+      decode.success(RoutineApproved(id:, by:, at_ms:))
+    }
+    "routine_dropped" -> {
+      use id <- decode.field("id", decode.string)
+      use by <- decode.field("by", decode.string)
+      decode.success(RoutineDropped(id:, by:))
+    }
+    "routine_started" -> {
+      use id <- decode.field("id", decode.string)
+      use at_ms <- decode.field("at_ms", decode.int)
+      decode.success(RoutineStarted(id:, at_ms:))
+    }
+    "routine_ended" -> {
+      use id <- decode.field("id", decode.string)
+      use run <- decode.field("run", decode.int)
+      use at_ms <- decode.field("at_ms", decode.int)
+      use outcome <- decode.then(project_routines.outcome_decoder())
+      decode.success(RoutineEnded(id:, run:, at_ms:, outcome:))
+    }
+    "routine_told" -> {
+      use id <- decode.field("id", decode.string)
+      decode.success(RoutineTold(id:))
     }
     "kept_here" -> {
       use ticket <- decode.field("ticket", decode.string)

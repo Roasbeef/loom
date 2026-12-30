@@ -14,7 +14,7 @@ and reaches the page), **PARTIAL** (some of it exists, or it exists but does not
    See Q3.
 2. **The home page and the sidebar already group sessions by "what needs you"** (Needs you / Working / Idle /
    Saved) from a polled `sessions.activity` read. But the page keeps only a four-word state and throws away
-   the row's `last_message`, `glances`, `approvals` count and `model` (`client/daemon/server.gleam:9223`).
+   the row's `last_message`, `glances`, `approvals` count and `model` (`client/daemon/server.gleam:9339`).
 3. **Project mode is already a coordinator.** One router session, worker sessions per ticket, a ledger, a
    board whose stages are literally "who acts next" (`person/answer`, `person/review`, `person/blocked`,
    `person/failed`), a worker question with an answer box, and GitHub PR creation and polling. The web home
@@ -118,7 +118,7 @@ words for a pending-proposal badge (`session_words(n)`), not a proposals engine.
   no current operation**; else `working` if any strand has a current operation; else `idle`; unknown word is
   `unknown` (same doc; implemented at `client/peer_mail.gleam:1519-1526`, words at `:1533-1537`).
 - The page tells a failure from an approval by the `approvals` count: `needs_you` with 0 approvals becomes
-  `Activity.Failed` (`web_view/sessions.gleam:227-208` type, `:240-245` `activity_from`, words at `:254`). In the
+  `Activity.Failed` (`web_view/sessions.gleam:235-216` type, `:240-245` `activity_from`, words at `:254`). In the
   sidebar grouping `Failed` lands in **Idle** with its own colour (`web_view/listing.gleam:294-298`, `bucket` arm
   `sessions.Live, Ok(sessions.Failed) -> Idle`).
 - **What is dropped:** the daemon reduces each row to `#(id, state)` before the page sees it
@@ -217,7 +217,7 @@ Legend for each row: **Origin** (package/module); **Durable?** store vs transien
 - **Stage = who acts next**, computed, never stored: `ended/<outcome>`, `person/delivery`, `person/answer`,
   `person/review`, `person/blocked`, `person/failed`, `queued`, `idle`, `working` (`project-mode.md` "A ticket's
   life"; decoder `session_view/project_board.gleam:66-100`; anything spelled `person/...` counts as needing a person).
-- Worker reports: `progress | waiting(+question) | blocked | failed | dropped` (`tools/project.gleam:1936-856`;
+- Worker reports: `progress | waiting(+question) | blocked | failed | dropped` (`tools/project.gleam:2083-896`;
   a question is allowed only beside `waiting`, `max_note_chars = 500`, lines 61-62, 841-845).
 - Web: home Projects section, "what is waiting on me in my projects?" Stage groups, most urgent first, then a
   ticket page with the worker's question and an answer box, Close, link to the worker session
@@ -227,7 +227,7 @@ Legend for each row: **Origin** (package/module); **Durable?** store vs transien
   question{seq,text,options}, pull_request, failure, actions[CanAnswer|CanClose|CanRetry|CanPublish|CanStop]`
   (`session_view/project_board.gleam:107-189`). Board also carries `would` (what `observe` rules would have done), `rules`
   with verdicts, and source `notes` such as a rate-limit end time (`project_board.gleam:305-299`).
-- Gaps: `options` is decoded but the daemon writes `"options": []` always (`client/daemon/project_host.gleam:8676`),
+- Gaps: `options` is decoded but the daemon writes `"options": []` always (`client/daemon/project_host.gleam:9291`),
   and the worker tool has no options or recommendation field. Durable: yes (ledger). Not wired: `token_ceiling`
   has no consumer (`project-mode.md` "Known gaps"). Status: #1164 merged on 2026-11-02 (the handoff's "draft" heading was stale and is corrected in `docs/next.md`, "Project mode");
   "never run" lists publishing against real GitHub.

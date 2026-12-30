@@ -81,6 +81,7 @@ import client/project_relay
 import client/project_relay_outbox
 import client/project_repo
 import client/project_retention
+import client/project_routines.{type Routine}
 import client/project_settings.{
   type Agent, type Router, JevRouter, ModelRouter, PublishOff,
   PublishPullRequest,
@@ -90,6 +91,7 @@ import client/project_starts
 import client/project_template
 import client/project_transcript
 import client/project_watcher
+import client/routine_script
 import client/template_state
 import client/worktree_git
 import core/json.{type JsonValue}
@@ -150,6 +152,16 @@ pub type Ports {
     /// worker. A session build cannot ask the actor instead, because the actor
     /// waits for that very build while it starts or opens a session.
     remember_mandate: fn(String, model.Mandate) -> Nil,
+    /// Tells the daemon what a routine runs, for the reason it is told a Mandate:
+    /// the routine's session is built from it. The actor calls it for every
+    /// approved routine when it starts, and for one as it is approved.
+    remember_routine: fn(String, project_routines.Program) -> Nil,
+    /// Opens a routine's session, making it the first time, and starts a run in
+    /// it. It answers the session, or why the run did not start. It waits for
+    /// the session, so the actor calls it only from a task of its own.
+    run_routine: fn(RoutineRun) -> Result(String, String),
+    /// Stops the session of a routine, if it is open, and leaves it saved.
+    rest_routine: fn(String) -> Nil,
     /// Stops a resident session, leaving it saved.
     stop_session: fn(String) -> Result(Nil, String),
     /// Removes the worktree of an assignment whose ticket has ended, or keeps
@@ -449,6 +461,22 @@ pub type StartRequest {
   )
 }
 
+/// A request to run a routine's program once.
+pub type RoutineRun {
+  RoutineRun(
+    /// The routine.
+    routine: String,
+    /// Its name, for the session's.
+    name: String,
+    /// The run's number, which its message and its report carry.
+    run: Int,
+    /// The time of the start, in Unix milliseconds.
+    now_ms: Int,
+    /// When the run before it began, or none for the first.
+    last_ms: Option(Int),
+  )
+}
+
 /// Which worktree to release.
 pub type ReleaseRequest {
   ReleaseRequest(
@@ -677,6 +705,43 @@ pub opaque type Message {
     reply: Subject(Result(String, tools.Refusal)),
   )
   ReadReminders(reply: Subject(List(JsonValue)))
+
+  /// The router asks for a routine, or takes one back that still waits.
+  AskForRoutine(
+    act: tools.RoutineAct,
+    reply: Subject(Result(String, tools.Refusal)),
+  )
+
+  /// The owner makes one, which approves it.
+  MakeRoutine(
+    draft: project_routines.Draft,
+    by: String,
+    reply: Subject(Result(String, String)),
+  )
+
+  /// The owner approves or declines one, or starts a stopped one again.
+  SettleRoutine(
+    id: String,
+    ruling: ProposalRuling,
+    by: String,
+    reply: Subject(Result(Nil, String)),
+  )
+  RemoveRoutine(id: String, by: String, reply: Subject(Result(Nil, String)))
+  ReadRoutines(reply: Subject(List(Routine)))
+
+  /// The task that starts a run ended: the session it runs in, or why there is
+  /// none.
+  RoutineLaunched(id: String, run: Int, answer: Result(String, String))
+
+  /// A run's program came to its end. It comes from the routine's session.
+  RoutineFinished(id: String, run: Int, outcome: project_routines.Outcome)
+
+  /// The turn that ran a routine is over, so its session may close.
+  RoutineRested(id: String)
+
+  /// The task that stops a routine's session has asked for it, so a run that
+  /// starts from now on is not the one that is stopped.
+  RoutineStopped(id: String)
   ProposeSetting(
     wanted: tools.SettingChange,
     reply: Subject(Result(Nil, tools.Refusal)),
@@ -932,6 +997,15 @@ type Host {
     changed: Dict(String, #(String, Int)),
     /// The router's notes and its proposals, rebuilt from their records.
     notebook: project_notebook.Notebook,
+    /// The project's code routines, oldest first (protocol-change/161).
+    routines: List(Routine),
+    /// The routine and the run that each session was last opened for, by session
+    /// id. Memory only: a run from before a restart is known by its absence.
+    routine_sessions: Dict(String, #(String, Int)),
+    /// The routines whose session is being stopped, and since when. None of them
+    /// starts a run, because the stop would end it. Memory only: a stop belongs to
+    /// a task that ends with the actor.
+    routines_resting: Dict(String, Int),
     /// The emoji on the project's messages, folded from `Reacted` records
     /// (protocol-change/152).
     reactions: project_reactions.Reactions,
@@ -1612,8 +1686,10 @@ fn boot(config: Config, inbox: Subject(Message)) -> Result(Host, String) {
     queue_template(
       pin_router_at_boot(
         configure_rules(
-          remember_mandates(
-            queue_reopens(recover_interrupted(rearm_router_clock(replayed))),
+          remember_routines(
+            remember_mandates(
+              queue_reopens(recover_interrupted(rearm_router_clock(replayed))),
+            ),
           ),
         ),
       ),
@@ -1720,6 +1796,9 @@ fn rebuilt(
       held: project_overrides.none,
       changed: dict.new(),
       notebook: project_notebook.empty,
+      routines: [],
+      routine_sessions: dict.new(),
+      routines_resting: dict.new(),
       reactions: project_reactions.empty(),
       revision: 0,
       building: None,
@@ -1873,6 +1952,19 @@ fn newest_offer(rows: List(project_ledger.Effect)) -> Option(String) {
 fn remember_mandates(host: Host) -> Host {
   list.each(state.tickets_oldest_first(host.engine), fn(ticket) {
     host.ports.remember_mandate(ticket.id.value, ticket.mandate)
+  })
+  host
+}
+
+/// Tells the daemon what every approved routine runs, for the same reason.
+fn remember_routines(host: Host) -> Host {
+  list.each(host.routines, fn(routine) {
+    // One that waits has no session, and must not get one.
+    case routine.standing {
+      project_routines.Waiting -> Nil
+      project_routines.Active | project_routines.Stopped ->
+        host.ports.remember_routine(routine.id, routine.program)
+    }
   })
   host
 }
@@ -2036,6 +2128,7 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
     Retire(reply) ->
       case working_now(host) {
         0 -> {
+          close_running_routines(host)
           process.send(reply, Ok(Nil))
           actor.stop()
         }
@@ -2052,7 +2145,11 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
     RouterRunEnded(at_ms) ->
       actor.continue(perform_due(router_ran_out(host, at_ms)))
     SessionGone(session, why) ->
-      actor.continue(perform_due(session_lost(host, session, why)))
+      actor.continue(
+        session_lost(host, session, why)
+        |> routine_session_lost(session, why)
+        |> perform_due,
+      )
     CloseTicket(ticket, by, reply) -> {
       let #(next, answer) = close_now(host, ticket, by)
       process.send(reply, answer)
@@ -2105,6 +2202,39 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       )
       actor.continue(host)
     }
+    AskForRoutine(act, reply) -> {
+      let #(next, answer) = ask_for_routine(host, act)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    MakeRoutine(draft, by, reply) -> {
+      let #(next, answer) = make_routine(host, draft, by)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    SettleRoutine(id, ruling, by, reply) -> {
+      let #(next, answer) = settle_routine_now(host, id, ruling, by)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    RemoveRoutine(id, by, reply) -> {
+      let #(next, answer) = remove_routine_now(host, id, by)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    ReadRoutines(reply) -> {
+      process.send(reply, host.routines)
+      actor.continue(host)
+    }
+    RoutineLaunched(id, run, answer) ->
+      actor.continue(routine_launched(host, id, run, answer))
+    RoutineFinished(id, run, outcome) ->
+      actor.continue(routine_ended(host, id, run, outcome))
+    RoutineRested(id) -> actor.continue(routine_rested(host, id))
+    RoutineStopped(id) ->
+      actor.continue(
+        Host(..host, routines_resting: dict.delete(host.routines_resting, id)),
+      )
     TakeNote(act, reply) -> {
       let #(next, answer) = note_now(host, act)
       process.send(reply, answer)
@@ -2249,6 +2379,9 @@ fn tick(host: Host) -> Host {
   |> wake_when_due(now)
   |> remind_when_due(now)
   |> tell_endings(now)
+  |> tell_routine(now)
+  |> give_up_silent(now)
+  |> run_routines(now)
   |> perform_due
   |> compare_when_due(now)
 }
@@ -2715,6 +2848,11 @@ fn keep_line(host: Host, written: Record, seq: Int, at_ms: Int) -> Host {
   }
 }
 
+/// The host with another list of routines.
+fn with_routines(host: Host, routines: List(Routine)) -> Host {
+  Host(..host, routines:)
+}
+
 /// The host with another list of what the router started.
 fn with_started(host: Host, started: List(project_starts.Started)) -> Host {
   Host(..host, outbox: project_relay_outbox.Outbox(..host.outbox, started:))
@@ -2840,6 +2978,24 @@ fn keep_record(host: Host, written: Record) -> Host {
       Host(..host, notebook: project_notebook.with(host.notebook, written))
     project_records.SettingChanged(key:, values:, by:, at_ms:) ->
       hold_setting(host, key, values, #(by, at_ms))
+    project_records.RoutineProposed(id:, program:, by:, at_ms:) ->
+      with_routines(
+        host,
+        project_routines.proposed(host.routines, id, program, by, at_ms),
+      )
+    project_records.RoutineApproved(id:, by: _, at_ms:) ->
+      with_routines(host, project_routines.approved(host.routines, id, at_ms))
+    project_records.RoutineDropped(id:, by: _) ->
+      with_routines(host, project_routines.dropped(host.routines, id))
+    project_records.RoutineStarted(id:, at_ms:) ->
+      with_routines(host, project_routines.started(host.routines, id, at_ms))
+    project_records.RoutineEnded(id:, run:, at_ms:, outcome:) ->
+      with_routines(
+        host,
+        project_routines.ended(host.routines, id, run, at_ms, outcome),
+      )
+    project_records.RoutineTold(id:) ->
+      with_routines(host, project_routines.told(host.routines, id))
   }
 }
 
@@ -3874,6 +4030,460 @@ fn remind_as(
     Ok(#(next, id)) -> #(next, Ok(id))
     Error(refusal) -> #(host, Error(refusal))
   }
+}
+
+// --- code routines ------------------------------------------------------------
+
+/// Proposes a routine for the router, or takes back one of the router's that
+/// still waits. As with a reminder, a run that has read somebody else's message
+/// does neither. An approved one is the owner's, and only they remove it.
+fn ask_for_routine(
+  host: Host,
+  act: tools.RoutineAct,
+) -> #(Host, Result(String, tools.Refusal)) {
+  let outcome = {
+    use <- bool.lazy_guard(
+      when: !asking.may_begin(host.engine, host.heard.0),
+      return: fn() {
+        Error(tools.NotPermitted(
+          "you have read a message from somebody other than the owner in this "
+          <> "run, so you may not propose a routine or take one back. Ask the "
+          <> "owner with `say` if it is worth it",
+        ))
+      },
+    )
+
+    // Proposing is bounded by the list, and taking back needs one that waits.
+    case act {
+      tools.ProposeRoutine(
+        name:,
+        program:,
+        every_minutes:,
+        within_minutes:,
+        hosts:,
+        starts_agents:,
+      ) ->
+        propose_routine(
+          host,
+          project_routines.Draft(
+            name:,
+            source: program,
+            every_minutes:,
+            within_minutes:,
+            hosts:,
+            agents: case starts_agents {
+              tools.StartsAgents -> project_routines.MayStart
+              tools.StartsNoAgents -> project_routines.StartsNone
+            },
+          ),
+          "router",
+        )
+        |> result.map_error(tools.NotPermitted)
+      tools.WithdrawRoutine(routine: id) -> {
+        use found <- result.try(
+          project_routines.find(host.routines, id)
+          |> result.replace_error(tools.NotFound("there is no such routine")),
+        )
+        use <- bool.guard(
+          when: found.standing != project_routines.Waiting
+            || found.by != "router",
+          return: Error(tools.NotPermitted(
+            "the owner approved that one, so only they remove it",
+          )),
+        )
+        record(host, project_records.RoutineDropped(id:, by: "router"))
+        |> result.map(fn(next) { #(next, id) })
+        |> result.map_error(tools.Unavailable)
+      }
+    }
+  }
+
+  // A refused act leaves the host as it was.
+  case outcome {
+    Ok(#(next, id)) -> #(next, Ok(id))
+    Error(refusal) -> #(host, Error(refusal))
+  }
+}
+
+/// Records a new routine, which waits, once its bounds hold and its program can be
+/// read. Nobody is asked to approve what could never run.
+fn propose_routine(
+  host: Host,
+  draft: project_routines.Draft,
+  by: String,
+) -> Result(#(Host, String), String) {
+  use program <- result.try(project_routines.drafted(host.routines, by, draft))
+  use Nil <- result.try(routine_script.readable(program.source))
+
+  // The line number never comes twice, so it makes the routine's id.
+  let id = "c-" <> int.to_string(host.last_seq + 1)
+  let at_ms = host.ports.now_ms()
+  record(host, project_records.RoutineProposed(id:, program:, by:, at_ms:))
+  |> result.map(fn(next) { #(next, id) })
+}
+
+/// Makes a routine for the owner and approves it. A crash between the two lines
+/// leaves one that waits for them, which is the safe half.
+fn make_routine(
+  host: Host,
+  draft: project_routines.Draft,
+  by: String,
+) -> #(Host, Result(String, String)) {
+  // A refusal of either line leaves what was written before it.
+  case propose_routine(host, draft, "owner") {
+    Error(words) -> #(host, Error(words))
+    Ok(#(next, id)) ->
+      case approve_routine(next, id, by) {
+        Ok(approved) -> #(approved, Ok(id))
+        Error(words) -> #(next, Error(words))
+      }
+  }
+}
+
+/// Lets a routine run. The daemon knows the program before the ledger says that it
+/// may run, so no session of it is ever built without one.
+fn approve_routine(host: Host, id: String, by: String) -> Result(Host, String) {
+  use found <- result.try(known_routine(host, id))
+  host.ports.remember_routine(id, found.program)
+  record(
+    host,
+    project_records.RoutineApproved(id:, by:, at_ms: host.ports.now_ms()),
+  )
+}
+
+fn known_routine(host: Host, id: String) -> Result(Routine, String) {
+  project_routines.find(host.routines, id)
+  |> result.replace_error("the project has no such routine")
+}
+
+/// Applies the owner's answer. Declining removes one that waits. It does not stop
+/// one that runs, because `projects.drop_routine` says that it does.
+fn settle_routine_now(
+  host: Host,
+  id: String,
+  ruling: ProposalRuling,
+  by: String,
+) -> #(Host, Result(Nil, String)) {
+  let outcome = {
+    use found <- result.try(known_routine(host, id))
+
+    // Approval also starts a stopped routine again. Declining is only for one
+    // that has never run.
+    case ruling, found.standing {
+      _, project_routines.Active -> Error("that routine is already approved")
+      project_records.Approve, _ -> approve_routine(host, id, by)
+      project_records.Decline, project_routines.Waiting ->
+        record(host, project_records.RoutineDropped(id:, by:))
+      project_records.Decline, project_routines.Stopped ->
+        Error("that routine has run already; drop it instead")
+    }
+  }
+
+  // A refused answer leaves the routine as it was.
+  case outcome {
+    Ok(next) -> #(next, Ok(Nil))
+    Error(words) -> #(host, Error(words))
+  }
+}
+
+/// Removes a routine for the owner, whatever its standing, and ends its run.
+fn remove_routine_now(
+  host: Host,
+  id: String,
+  by: String,
+) -> #(Host, Result(Nil, String)) {
+  let outcome = {
+    use _found <- result.try(known_routine(host, id))
+    record(host, project_records.RoutineDropped(id:, by:))
+  }
+
+  // The session is stopped once the ledger no longer has the routine, so what its
+  // run still reports is about nothing.
+  case outcome {
+    Ok(next) -> #(rest_routine(next, id), Ok(Nil))
+    Error(words) -> #(host, Error(words))
+  }
+}
+
+/// Starts the runs that are due. A run is written down before it starts, so a
+/// restart in between loses it. The router's ceiling stops these too: a routine
+/// that has something to say would only wait.
+fn run_routines(host: Host, now: Int) -> Host {
+  case host.engine.ceiling {
+    model.CeilingClear ->
+      project_routines.startable(host.routines, now)
+      |> list.filter(fn(routine) { !is_resting(host, routine.id, now) })
+      |> list.fold(host, fn(host, routine) { run_routine(host, routine, now) })
+    _ -> host
+  }
+}
+
+/// Whether a routine's session is being stopped. A stop that never reported was
+/// killed at its deadline, so it holds the routine back no longer than that.
+fn is_resting(host: Host, id: String, now: Int) -> Bool {
+  case dict.get(host.routines_resting, id) {
+    Ok(since) -> now - since <= routine_launch_ms
+    Error(Nil) -> False
+  }
+}
+
+/// Records one start and hands it to a task, because opening a session waits.
+fn run_routine(host: Host, routine: Routine, now: Int) -> Host {
+  let id = routine.id
+
+  // The start is in the ledger before anything runs, so that a restart never
+  // runs the same turn of the schedule twice.
+  case record(host, project_records.RoutineStarted(id:, at_ms: now)) {
+    // A start the ledger did not keep is tried again on the next tick.
+    Error(_) -> host
+    Ok(next) -> {
+      let run = routine.runs + 1
+      let last_ms =
+        project_routines.find(next.routines, id)
+        |> result.map(fn(found) { found.before_ms })
+        |> result.unwrap(None)
+      let request =
+        RoutineRun(
+          routine: id,
+          name: routine.program.name,
+          run:,
+          now_ms: now,
+          last_ms:,
+        )
+      let inbox = host.inbox
+      let start = host.ports.run_routine
+
+      // A start that overstays is killed and reports nothing, and the run is then
+      // given up as any silent one is.
+      aside(routine_launch_ms, fn() {
+        process.send(inbox, RoutineLaunched(id, run, start(request)))
+      })
+      next
+    }
+  }
+}
+
+/// How long opening a routine's session may take, in milliseconds. It is less than
+/// the grace a silent run is given.
+const routine_launch_ms = 300_000
+
+/// Runs `work` in a task of its own that nothing waits for, killed at the
+/// deadline.
+fn aside(within_ms: Int, work: fn() -> Nil) -> Nil {
+  let _witnessed =
+    weft.new([
+      fn() {
+        work()
+        Ok(Nil)
+      },
+    ])
+    |> weft.deadline(within_ms)
+    |> weft.start_witnessed
+  Nil
+}
+
+/// Remembers the session a run goes in, or gives the run up when it has none. A
+/// full daemon is no fault of the program's.
+fn routine_launched(
+  host: Host,
+  id: String,
+  run: Int,
+  answer: Result(String, String),
+) -> Host {
+  // The session is kept so that its end can be traced to the routine. A launch
+  // that failed is the end of the run.
+  case answer {
+    Ok(session) ->
+      Host(
+        ..host,
+        routine_sessions: dict.insert(host.routine_sessions, session, #(id, run)),
+      )
+    Error(reason) -> {
+      log.warn(host.ports.logger, "project.routine_not_started", [
+        field.ident(key: "routine", value: id),
+        field.text(key: "reason", value: reason),
+      ])
+      routine_ended(
+        host,
+        id,
+        run,
+        project_routines.Lost("the run did not start: " <> reason),
+      )
+    }
+  }
+}
+
+/// Records how a run went. Only the run that goes now counts: a session may report
+/// one twice, or one that was given up.
+fn routine_ended(
+  host: Host,
+  id: String,
+  run: Int,
+  outcome: project_routines.Outcome,
+) -> Host {
+  use <- bool.guard(
+    when: !project_routines.awaits(host.routines, id, run),
+    return: host,
+  )
+  let written =
+    project_records.RoutineEnded(
+      id:,
+      run:,
+      at_ms: host.ports.now_ms(),
+      outcome:,
+    )
+
+  // An end the ledger did not keep leaves the run going until it is overdue.
+  record(host, written) |> result.unwrap(host)
+}
+
+/// Closes a routine's session once the turn that reported is over. A turn that ends
+/// while a run goes is an older one's, or was cut short, and the session stays for
+/// the run that is waited for.
+fn routine_rested(host: Host, id: String) -> Host {
+  let going =
+    project_routines.find(host.routines, id)
+    |> result.map(project_routines.is_going)
+    |> result.unwrap(False)
+
+  // A dropped routine's session has nothing to stay open for either.
+  case going {
+    True -> host
+    False -> rest_routine(host, id)
+  }
+}
+
+/// Stops a routine's session from a task, because the registry may be busy. The
+/// routine starts nothing until the task has reported: a run that is due already
+/// would otherwise be opened in the session that this stops.
+///
+/// A second stop while one is under way asks for nothing, since the first ends the
+/// same session. Two would let the report of the first free the routine while the
+/// second could still stop the run that follows.
+fn rest_routine(host: Host, id: String) -> Host {
+  let now = host.ports.now_ms()
+  use <- bool.guard(when: is_resting(host, id, now), return: host)
+  let rest = host.ports.rest_routine
+  let inbox = host.inbox
+  aside(routine_launch_ms, fn() {
+    rest(id)
+    process.send(inbox, RoutineStopped(id))
+  })
+
+  Host(..host, routines_resting: dict.insert(host.routines_resting, id, now))
+}
+
+/// Stops the sessions of the runs that go while the project ends. The actor waits,
+/// because a task of its own would end with it.
+fn close_running_routines(host: Host) -> Nil {
+  list.filter(host.routines, project_routines.is_going)
+  |> list.each(fn(routine) { host.ports.rest_routine(routine.id) })
+}
+
+/// Gives up the run whose session ended under it. The end of a session the host
+/// stopped can arrive when the next run has begun, so it counts only for the run
+/// that the session was opened for.
+fn routine_session_lost(host: Host, session: String, why: String) -> Host {
+  case dict.get(host.routine_sessions, session) {
+    // A session that is no routine's ends nothing.
+    Error(Nil) -> host
+    Ok(#(id, run)) ->
+      routine_ended(
+        Host(
+          ..host,
+          routine_sessions: dict.delete(host.routine_sessions, session),
+        ),
+        id,
+        run,
+        project_routines.Lost("the routine's session ended: " <> why),
+      )
+  }
+}
+
+/// Gives up the runs that never reported. One that began before this life of the
+/// actor was most likely cut short by a restart, which is not the program's fault.
+fn give_up_silent(host: Host, now: Int) -> Host {
+  use host, routine <- list.fold(
+    project_routines.overdue(host.routines, now),
+    host,
+  )
+  let ours =
+    dict.values(host.routine_sessions)
+    |> list.contains(#(routine.id, routine.runs))
+
+  rest_routine(host, routine.id)
+  |> routine_ended(routine.id, routine.runs, case ours {
+    True -> project_routines.Failed("the run gave no result in time")
+    False -> project_routines.Lost("a restart cut the run short")
+  })
+}
+
+/// Tells the router what a routine said, or that one stopped, once it is free and
+/// nothing else waits to be sent to it. It is recorded as told before it goes, as
+/// a reminder's firing is.
+///
+/// A program can pass on what a stranger wrote, so the run that reads it has heard
+/// somebody else and may begin nothing.
+fn tell_routine(host: Host, now: Int) -> Host {
+  let free =
+    host.engine.router == state.RouterIdle
+    && host.engine.ceiling == model.CeilingClear
+
+  // Most ticks find nothing, and the queue is read only when one does.
+  case project_routines.untold(host.routines), free {
+    Ok(routine), True ->
+      case offer_queued(host) {
+        True -> host
+        False -> send_routine(host, routine, now)
+      }
+    Ok(_), False | Error(Nil), _ -> host
+  }
+}
+
+/// Records what the router is about to hear, and says it.
+fn send_routine(host: Host, routine: Routine, now: Int) -> Host {
+  case record(host, project_records.RoutineTold(routine.id)) {
+    // What the ledger did not keep would be said again on every tick.
+    Error(_) -> host
+    Ok(next) -> {
+      let told = Host(..next, heard: #(asking.OthersToo, now))
+      let text =
+        Trigger(
+          source: routine_script.source,
+          actor: routine.id,
+          body: project_news.routine(routine),
+        )
+      let id = "said-" <> routine.id <> "-" <> int.to_string(routine.runs)
+      admit(
+        told,
+        told.config.router_session,
+        id,
+        text,
+        peer_mail.MayWake,
+        fn(_) { told },
+      )
+    }
+  }
+}
+
+/// A routine as the router's reading of the project carries it. What the last run
+/// said or why it failed is left out: it may be a stranger's words, and this
+/// reading does not count as hearing them.
+fn routine_brief(routine: Routine) -> JsonValue {
+  json.Object([
+    #("id", json.String(routine.id)),
+    #("name", json.String(routine.program.name)),
+    #("by", json.String(routine.by)),
+    #("standing", json.String(project_routines.standing_word(routine.standing))),
+    #("every_minutes", json.Int(routine.program.every_ms / 60_000)),
+    #("runs", json.Int(routine.runs)),
+    #("last", case routine.last {
+      project_routines.NeverRan -> json.Null
+      project_routines.Going(..) -> json.String("running")
+      project_routines.Ended(outcome:, ..) ->
+        json.String(project_routines.outcome_words(outcome).0)
+    }),
+  ])
 }
 
 /// The record of a new note, with the owner's words beside the router's.
@@ -8325,6 +8935,11 @@ fn needing_now(host: Host) -> Int {
   |> list.count(fn(ticket) { stage.needs_person(state.stage_of(ticket)) })
   |> int.add(asked)
   |> int.add(list.length(waiting_proposals(host)))
+  |> int.add(
+    list.count(host.routines, fn(routine) {
+      routine.standing != project_routines.Active
+    }),
+  )
 }
 
 /// How many tickets hold a worker slot, whether or not a session is bound yet.
@@ -8913,6 +9528,7 @@ fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
         list.map(host.notebook.reminders, reminder_json(_, host.ports.now_ms())),
       ),
     ),
+    #("routines", json.Array(list.map(host.routines, routine_brief))),
     #(
       "settings",
       json.Object(
@@ -9307,6 +9923,113 @@ pub fn owners_reminder(
 /// ```
 pub fn reminders(handle: Handle) -> Result(List(JsonValue), String) {
   ask(handle, ReadReminders)
+}
+
+/// Proposes a routine for the router, or takes back one that waits. Answers its
+/// id.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.propose_or_withdraw(handle, tools.WithdrawRoutine("c-9"))
+/// ```
+pub fn propose_or_withdraw(
+  handle: Handle,
+  act: tools.RoutineAct,
+) -> Result(String, tools.Refusal) {
+  ask(handle, AskForRoutine(act, _))
+  |> result.map_error(tools.Unavailable)
+  |> result.flatten
+}
+
+/// Makes a routine for the owner, whose asking approves it. Answers its id.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.create_routine(handle, draft, "owner")
+/// ```
+pub fn create_routine(
+  handle: Handle,
+  draft: project_routines.Draft,
+  by: String,
+) -> Result(String, String) {
+  ask(handle, MakeRoutine(draft, by, _))
+  |> result.flatten
+}
+
+/// Approves or declines a routine for the owner. Approving one that has stopped
+/// starts it again.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.settle_routine(handle, "c-9", project_records.Approve, "owner")
+/// ```
+pub fn settle_routine(
+  handle: Handle,
+  id: String,
+  ruling: ProposalRuling,
+  by: String,
+) -> Result(Nil, String) {
+  ask(handle, SettleRoutine(id, ruling, by, _))
+  |> result.flatten
+}
+
+/// Removes a routine for the owner and ends its run.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.drop_routine(handle, "c-9", "owner")
+/// ```
+pub fn drop_routine(
+  handle: Handle,
+  id: String,
+  by: String,
+) -> Result(Nil, String) {
+  ask(handle, RemoveRoutine(id, by, _))
+  |> result.flatten
+}
+
+/// The project's routines, oldest first.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.routines(handle)
+/// ```
+pub fn routines(handle: Handle) -> Result(List(Routine), String) {
+  ask(handle, ReadRoutines)
+}
+
+/// Tells the actor how a run of a routine went. It is a cast, sent from the
+/// routine's own session, which must not wait on the ledger.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.routine_finished(handle, "c-9", 3, project_routines.Quiet)
+/// ```
+pub fn routine_finished(
+  handle: Handle,
+  id: String,
+  run: Int,
+  outcome: project_routines.Outcome,
+) -> Nil {
+  process.send(handle.commands, RoutineFinished(id, run, outcome))
+}
+
+/// Tells the actor that the turn which ran a routine is over. It is a cast, sent
+/// from the session's run-end hook.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.routine_turn_ended(handle, "c-9")
+/// ```
+pub fn routine_turn_ended(handle: Handle, id: String) -> Nil {
+  process.send(handle.commands, RoutineRested(id))
 }
 
 /// Drops one of the router's notes for the owner.
@@ -11344,6 +12067,7 @@ fn compacted(
         marked.outbox,
         now - project_retention.retain_ms,
       ),
+      routines: marked.routines,
     )
   use Nil <- result.try(
     project_ledger.compact_before(
@@ -11466,6 +12190,7 @@ fn from_document(
       held: project_overrides.none,
       changed: dict.new(),
       notebook: project_notebook.empty,
+      routines: document.routines,
       reactions: project_reactions.empty(),
       revision: 0,
       texts: dict.new(),

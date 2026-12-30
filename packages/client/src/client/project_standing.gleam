@@ -14,13 +14,17 @@
 //// does not replace them and carries no delegate case.
 
 import client/project_jail.{type Jail}
+import client/project_routines.{type Agents}
 import client/project_scan
+import client/routine_script.{type Script}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/string
 import storage/catalogue
 import tools/agent
 import tools/attention as attention_tools
+import tools/codemode
 import tools/history
 import tools/project as project_tools
 import tools/project_files
@@ -47,6 +51,14 @@ pub type Standing {
     seq: Int,
   )
 
+  /// The session runs the program of a code routine (protocol-change/161).
+  Routine(
+    /// The project's identity.
+    project: String,
+    /// The routine.
+    routine: String,
+  )
+
   /// An ordinary session the owner put in a project (protocol-change/138). It
   /// works as any ordinary session does and carries the project's instructions.
   Member(
@@ -61,7 +73,8 @@ pub type Seat {
   Seat(
     /// What the session is to its project.
     standing: Standing,
-    /// The host half of the project tools, filled for this session.
+    /// The host half of the project tools, filled for this session. A routine's
+    /// session is given none of those tools, so nothing in it calls this.
     seam: project_tools.Projects,
     /// Where a worker's commit scanner sends what it finds. A router has no
     /// log for the project to read, so it has none.
@@ -69,7 +82,8 @@ pub type Seat {
     /// What a router tells its project each time one of its runs ends, so the
     /// project can end the router's turn at once instead of at the deadline.
     /// A worker's runs say nothing to the project this way: its reports and the
-    /// scan of its log do.
+    /// scan of its log do. A routine's session tells it too, so that the project
+    /// closes the session.
     run_ended: Option(fn() -> Nil),
     /// The owner's workspace the project is bound to. A worker's own workspace
     /// is a clone the host made, which carries none of the owner's untracked
@@ -80,6 +94,9 @@ pub type Seat {
     /// each time the session is built. A router and an ordinary session have
     /// none.
     jail: Option(Jail),
+    /// What a routine's session runs in place of a model. Every other session
+    /// has none.
+    script: Option(Script),
   )
 }
 
@@ -95,7 +112,23 @@ pub type Mobility {
   )
 }
 
-/// Lifts the catalogue's answer.
+/// What a routine's binding has where a worker's has its ticket. The catalogue
+/// has one table for the sessions a project made, and no ticket's id has a slash.
+const routine_prefix = "routine/"
+
+/// The word a routine's session is bound under in the catalogue.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_standing.routine_binding("c-9") == "routine/c-9"
+/// ```
+pub fn routine_binding(routine: String) -> String {
+  routine_prefix <> routine
+}
+
+/// Lifts the catalogue's answer. A binding with a routine's prefix is a
+/// routine's, and any other is a worker's.
 ///
 /// ## Examples
 ///
@@ -108,15 +141,22 @@ pub fn from_catalogue(found: catalogue.ProjectStanding) -> Standing {
     catalogue.NotProject -> Ordinary
     catalogue.RouterOf(project:) -> Router(project:)
     catalogue.WorkerOf(project:, ticket:, seq:) ->
-      Worker(project:, ticket:, seq:)
+      case string.starts_with(ticket, routine_prefix) {
+        True ->
+          Routine(
+            project:,
+            routine: string.drop_start(ticket, string.length(routine_prefix)),
+          )
+        False -> Worker(project:, ticket:, seq:)
+      }
     catalogue.MemberOf(project:) -> Member(project:)
   }
 }
 
 /// Whether the session may move or be archived while its project lives. A
 /// router and a worker hold their places: the router is the project's
-/// resident, and a worker's worktree and assignment are bound to this
-/// machine. A member holds no place, so it is as free as an ordinary session.
+/// resident, a worker's worktree and assignment are bound to this machine, and
+/// so is a routine's directory. A member holds no place, so it is as free as an ordinary session.
 ///
 /// ## Examples
 ///
@@ -138,6 +178,8 @@ pub fn mobility(standing: Standing) -> Mobility {
         <> ") of project "
         <> project,
       )
+    Routine(project:, routine:) ->
+      Held("this session runs routine " <> routine <> " of project " <> project)
   }
 }
 
@@ -151,7 +193,10 @@ pub fn mobility(standing: Standing) -> Mobility {
 pub fn project_of(standing: Standing) -> Option(String) {
   case standing {
     Ordinary -> None
-    Router(project:) | Worker(project:, ..) | Member(project:) -> Some(project)
+    Router(project:)
+    | Worker(project:, ..)
+    | Routine(project:, ..)
+    | Member(project:) -> Some(project)
   }
 }
 
@@ -229,7 +274,7 @@ pub fn withheld_from_helpers() -> List(String) {
 /// assert project_standing.tool_ceiling(project_standing.Router("p"))
 ///   == Ok([
 ///     "route", "project_read", "reply", "ticket", "say", "note",
-///     "propose_setting", "remind", "start", "react", "project_files",
+///     "propose_setting", "remind", "routine", "start", "react", "project_files",
 ///     "project_file_read", "fs_read", "grep", "agent_spawn", "agent_wait",
 ///     "history_search", "request_machine",
 ///   ])
@@ -247,6 +292,43 @@ pub fn tool_ceiling(standing: Standing) -> Result(List(String), Nil) {
         ]),
       )
     Worker(..) -> Error(Nil)
+
+    // Which of these a routine may use depends on its program's approval, so
+    // the seat's own list (`routine_tools`) narrows this one.
+    Routine(..) -> Ok(routine_tools(project_routines.MayStart))
+  }
+}
+
+/// The built-in tools of a routine's session. `codemode/tool_gate` maps each
+/// capability of a program to the tool that stands for it, so this list is what
+/// the approved program may do: work in its directory, run commands there, keep
+/// notes, and start agents if that was approved. It has no `ask`, because nobody
+/// is there to answer, and no way to another session or to the project.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !list.contains(
+///   project_standing.routine_tools(project_routines.StartsNone),
+///   "agent_spawn",
+/// )
+/// ```
+pub fn routine_tools(agents: Agents) -> List(String) {
+  let own = [
+    codemode.tool_name, "bash", "fs_read", "fs_write", "fs_edit", "grep",
+    "agent_note", "agent_notes", "notice",
+  ]
+
+  // Without the owner's word the capabilities behind these four are refused.
+  case agents {
+    project_routines.StartsNone -> own
+    project_routines.MayStart ->
+      list.append(own, [
+        agent.spawn_tool_name,
+        agent.wait_tool_name,
+        "agent_send",
+        "agent_roster",
+      ])
   }
 }
 
@@ -259,7 +341,7 @@ pub fn tool_ceiling(standing: Standing) -> Result(List(String), Nil) {
 /// ```
 pub fn project_tool_names(standing: Standing) -> List(String) {
   case standing {
-    Ordinary | Member(..) -> []
+    Ordinary | Member(..) | Routine(..) -> []
     Router(..) -> project_tools.router_tool_names
     Worker(..) -> project_tools.worker_tool_names
   }

@@ -706,6 +706,9 @@ loom project proposals               # settings the router proposed; approve or 
 loom project notes                   # what the router remembers from you; forget ID drops one
 loom project reminders               # what the router is woken for; cancel-reminder ID takes one back
 loom project remind "read CI" --in 90m --every 24h  # sets one; leave --every out for once
+loom project routines                # programs that run on a schedule; routine ID prints one whole
+loom project add-routine ci watch.gleam --every 1h --host api.github.com  # approves and starts one
+loom project approve-routine <id>    # lets one the router proposed run; decline-routine, drop-routine
 loom project archive                 # puts it away
 loom project restore                 # brings back this directory's archived project
 loom project settings                # each key, its value, and where the value came from

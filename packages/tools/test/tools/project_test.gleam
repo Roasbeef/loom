@@ -25,6 +25,7 @@ type Asked {
   Said(project.Saying)
   Noted(project.NoteAct)
   Proposed(project.SettingChange)
+  Routine(project.RoutineAct)
 }
 
 fn seam(asked: Subject(Asked)) -> project.Projects {
@@ -57,6 +58,10 @@ fn seam(asked: Subject(Asked)) -> project.Projects {
     report: fn(_, _) { Ok(Nil) },
     handback: fn(_, _) { Ok(Nil) },
     remind: fn(_, _) { Ok("r-1") },
+    routine: fn(_, act) {
+      process.send(asked, Routine(act))
+      Ok("c-1")
+    },
     start: fn(_, opening) {
       case opening.opens {
         project.OpensThread(_) -> Ok(#("p-1", project.WaitsForOwner))
@@ -429,4 +434,65 @@ pub fn start_needs_somebody_to_hand_work_to_test() {
   assert start([#("action", "publish"), text])
   assert start([#("action", "thread")])
   assert start([#("action", "thread"), #("text", string.repeat("a", 4001))])
+}
+
+// What a routine may do is what the owner approves, so a call that leaves a part
+// out asks for less and never for more, and one with a wrong part asks nothing.
+pub fn a_routine_is_proposed_with_what_it_may_do_test() {
+  let base = [
+    #("action", json.String("propose")),
+    #("name", json.String("new issues")),
+    #("program", json.String("pub fn main() {}")),
+    #("every_minutes", json.Int(60)),
+  ]
+  assert call("routine", json.Object(base))
+    == #(
+      False,
+      Ok(
+        Routine(project.ProposeRoutine(
+          name: "new issues",
+          program: "pub fn main() {}",
+          every_minutes: 60,
+          within_minutes: None,
+          hosts: [],
+          starts_agents: project.StartsNoAgents,
+        )),
+      ),
+    )
+  let assert #(False, Ok(Routine(asked))) =
+    call(
+      "routine",
+      json.Object(
+        list.append(base, [
+          #("within_minutes", json.Int(10)),
+          #("hosts", json.Array([json.String("api.github.com")])),
+          #("agents", json.Bool(True)),
+        ]),
+      ),
+    )
+    as "the whole of it is read"
+  assert asked
+    == project.ProposeRoutine(
+      name: "new issues",
+      program: "pub fn main() {}",
+      every_minutes: 60,
+      within_minutes: Some(10),
+      hosts: ["api.github.com"],
+      starts_agents: project.StartsAgents,
+    )
+
+  // A missing gap, an agent that is a word and an action nobody knows.
+  assert call("routine", json.Object(list.take(base, 3))) == #(True, Error(Nil))
+  assert call("routine", json.Object([#("agents", json.String("yes")), ..base]))
+    == #(True, Error(Nil))
+  assert call("routine", json.Object([#("action", json.String("run"))]))
+    == #(True, Error(Nil))
+  assert call(
+      "routine",
+      json.Object([
+        #("action", json.String("withdraw")),
+        #("routine", json.String("c-1")),
+      ]),
+    )
+    == #(False, Ok(Routine(project.WithdrawRoutine("c-1"))))
 }
