@@ -1,6 +1,7 @@
 *.beam
 *.ez
 /packages/*/build
+/packages/build/
 erl_crash.dump
 /packages/sandbox/loom-exec
 /bin/
