@@ -679,6 +679,7 @@ created, and opens a pull request through `gh api`. It never merges. A checkout 
 | `queue_limit` | integer | `100` | 1 to 10000 | The most candidates one source may hold queued for the router. Past it, an arriving inferred candidate is shed and recorded as shed, and an arriving explicit one makes room by shedding the oldest inferred one. An explicit candidate is never dropped. |
 | `file_mb` | integer | `256` | 1 to 4096 | The largest file a project's shared files hold, in MiB. |
 | `storage_mb` | integer | `5120` | `file_mb` to 1048576 | The most a project's shared files take on disk together, in MiB, with the old versions that are kept for 30 days. |
+| `max_reminders` | integer | `50` | 0 to 200 | The most reminders a project has waiting, the router's and the owner's together. Each one that comes is a turn of the router's model. |
 | `attention_limit` | integer | `5` | 0 to 1000 | A source stops inferring new work while more than this many of its open tickets wait on a person. |
 | `source` | array of tables | none | at most one of `kind = "github"` and eight of `kind = "relay"` | An event source besides the composer. See [`[[project.source]]`](#projectsource) and [`[[project.source]] relay`](#projectsource-relay). |
 | `rule` | array of tables | none | at most 32 | What an inferred trigger may become. See [`[[project.rule]]`](#projectrule). |
@@ -703,6 +704,8 @@ loom project replies                 # what the router wrote to people outside, 
 loom project send <key>              # posts one of them; discard drops it
 loom project proposals               # settings the router proposed; approve or decline ID rules on one
 loom project notes                   # what the router remembers from you; forget ID drops one
+loom project reminders               # what the router is woken for; cancel-reminder ID takes one back
+loom project remind "read CI" --in 90m --every 24h  # sets one; leave --every out for once
 loom project archive                 # puts it away
 loom project restore                 # brings back this directory's archived project
 loom project settings                # each key, its value, and where the value came from
@@ -834,6 +837,12 @@ answer starts no work. Everybody in the room can read it, and `share` guides a m
 your code, so leave `replies` at `held` until you trust what it writes. A thread takes three answers
 to agents, and then none until a person writes there.
 
+`starts` lets the router speak first (protocol-change 160): it opens a thread for the room or for
+one name on the lists, or hands a piece of work to one name in `bots`, whose own owner decides
+whether it is done. With `held` each waits for you beside the replies, five at most, and `loom
+project replies` shows it. It starts nothing on the word of anybody but you. Leave the key out
+until the relay you run knows the item kind `post`.
+
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
 | `kind` | string | required | `relay` | The source's kind. |
@@ -845,6 +854,7 @@ to agents, and then none until a person writes there.
 | `account` | string | required | a name | The agent's own name there. Its messages are dropped. |
 | `replies` | string | `held` | `held`, `allowed` | Whether the router's replies wait for the owner. It does not depend on `publish`. |
 | `share` | string | none | 1 to 2000 bytes | What the router may tell the people in `allow` and the agents in `bots` when they ask. Without it the router answers none of them. Every message that the relay marks as addressed from a name in `bots` may be answered, so a relay should not mark automatic status notes so. |
+| `starts` | string | none | `held`, `allowed` | Whether the router may open threads and hand work over here, and whether you read each one first. It needs `share`. Without it the router starts nothing. |
 
 A name here holds letters, digits and `-_.[]`, at most 64 bytes, and is not `owner`.
 

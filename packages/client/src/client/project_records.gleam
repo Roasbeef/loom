@@ -21,6 +21,7 @@
 //// one `draft` each, and `job` reads a row back when it is due.
 
 import client/project_reactions
+import client/project_starts
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json.{type Json}
@@ -121,6 +122,41 @@ pub type Record {
     place: Int,
   )
 
+  /// The router started a thread or a hand-off for a relay to post. It waits until
+  /// a `RelayReplySettled` lets it go.
+  StartWritten(
+    /// The relay.
+    source: String,
+    /// What it is to post.
+    post: project_starts.Post,
+  )
+
+  /// A relay reported what became of one.
+  StartMoved(
+    /// The relay.
+    source: String,
+    /// The start's id.
+    post: String,
+    /// What became of it.
+    outcome: project_starts.Outcome,
+    /// Who did it, as the relay names them.
+    by: Option(String),
+  )
+
+  /// A relayed message came back about one.
+  StartHeard(
+    /// The start's id.
+    post: String,
+    /// The message's trigger.
+    trigger: String,
+  )
+
+  /// The router was told how these ended.
+  StartsTold(
+    /// The ids.
+    posts: List(String),
+  )
+
   /// The router wrote to the owner without being asked. It is for the project's
   /// conversation, which keeps it from this line on.
   OwnerTold(
@@ -151,6 +187,8 @@ pub type Record {
     every_ms: Option(Int),
     /// When a repeating reminder stops.
     until_ms: Int,
+    /// Who set it, `owner` or `router`.
+    by: String,
   )
 
   /// A reminder was sent to the router.
@@ -508,6 +546,7 @@ pub fn encode_record(record: Record) -> String {
 /// The ledger line of a host record. The `host` field names the variant, and
 /// is also what `decode_line` uses to tell a host record from an engine event.
 fn record_json(record: Record) -> Json {
+  // Each variant writes every field that `host_decoder` reads back.
   case record {
     TriggerText(trigger:, source:, actor:, body:) ->
       json.object([
@@ -545,6 +584,41 @@ fn record_json(record: Record) -> Json {
         #("seq", json.int(seq)),
         #("place", json.int(place)),
       ])
+    StartWritten(source:, post:) -> {
+      let #(kind, to) = project_starts.kind_words(post.kind)
+      json.object([
+        #("host", json.string("start")),
+        #("source", json.string(source)),
+        #("id", json.string(post.id)),
+        #("kind", json.string(kind)),
+        #("to", json.nullable(to, json.string)),
+        #("title", json.string(post.title)),
+        #("text", json.string(post.text)),
+        #("about", json.nullable(post.about, json.string)),
+      ])
+    }
+    StartMoved(source:, post:, outcome:, by:) -> {
+      let #(word, reason) = project_starts.outcome_words(outcome)
+      json.object([
+        #("host", json.string("start_moved")),
+        #("source", json.string(source)),
+        #("id", json.string(post)),
+        #("outcome", json.string(word)),
+        #("reason", json.nullable(reason, json.string)),
+        #("by", json.nullable(by, json.string)),
+      ])
+    }
+    StartHeard(post:, trigger:) ->
+      json.object([
+        #("host", json.string("start_heard")),
+        #("id", json.string(post)),
+        #("trigger", json.string(trigger)),
+      ])
+    StartsTold(posts:) ->
+      json.object([
+        #("host", json.string("starts_told")),
+        #("ids", json.array(posts, json.string)),
+      ])
     OwnerTold(id:, body:, ticket:, intent:, options:, recommended:) ->
       json.object([
         #("host", json.string("told")),
@@ -555,7 +629,7 @@ fn record_json(record: Record) -> Json {
         #("options", json.array(options, json.string)),
         #("recommended", json.nullable(recommended, json.int)),
       ])
-    ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:) ->
+    ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:, by:) ->
       json.object([
         #("host", json.string("reminder")),
         #("id", json.string(id)),
@@ -563,6 +637,7 @@ fn record_json(record: Record) -> Json {
         #("due_ms", json.int(due_ms)),
         #("every_ms", json.nullable(every_ms, json.int)),
         #("until_ms", json.int(until_ms)),
+        #("by", json.string(by)),
       ])
     ReminderFired(id:, at_ms:) ->
       json.object([
@@ -805,6 +880,34 @@ fn host_decoder() -> decode.Decoder(Record) {
       use place <- decode.field("place", decode.int)
       decode.success(RelayRead(source:, seq:, place:))
     }
+    "start" -> {
+      use source <- decode.field("source", decode.string)
+      use id <- decode.field("id", decode.string)
+      use kind <- decode.then(project_starts.kind_decoder("kind"))
+      use title <- decode.field("title", decode.string)
+      use text <- decode.field("text", decode.string)
+      use about <- decode.field("about", decode.optional(decode.string))
+      decode.success(StartWritten(
+        source:,
+        post: project_starts.Post(id:, kind:, title:, text:, about:),
+      ))
+    }
+    "start_moved" -> {
+      use source <- decode.field("source", decode.string)
+      use post <- decode.field("id", decode.string)
+      use outcome <- decode.then(project_starts.outcome_decoder())
+      use by <- decode.field("by", decode.optional(decode.string))
+      decode.success(StartMoved(source:, post:, outcome:, by:))
+    }
+    "start_heard" -> {
+      use post <- decode.field("id", decode.string)
+      use trigger <- decode.field("trigger", decode.string)
+      decode.success(StartHeard(post:, trigger:))
+    }
+    "starts_told" -> {
+      use posts <- decode.field("ids", decode.list(decode.string))
+      decode.success(StartsTold(posts:))
+    }
     "told" -> {
       use id <- decode.field("id", decode.string)
       use body <- decode.field("body", decode.string)
@@ -833,7 +936,10 @@ fn host_decoder() -> decode.Decoder(Record) {
       use due_ms <- decode.field("due_ms", decode.int)
       use every_ms <- decode.field("every_ms", decode.optional(decode.int))
       use until_ms <- decode.field("until_ms", decode.int)
-      decode.success(ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:))
+
+      // Before the owner could set one, every reminder was the router's.
+      use by <- decode.optional_field("by", "router", decode.string)
+      decode.success(ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:, by:))
     }
     "reminder_fired" -> {
       use id <- decode.field("id", decode.string)

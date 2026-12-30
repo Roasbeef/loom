@@ -108,7 +108,9 @@ A set with `sharing` has a room of people and agents the router may answer
 trigger with `client/project_relay.arrival`; do not build those inputs by hand. `Posted`
 after a reply is read from the relay's outbox, so it says what the host did. A message
 labelled `OwnersCall` wants an answer that says the owner has to settle it, which only the
-judge of `router_search_cli` can check. `decisions.prepare` refuses such a set.
+judge of `router_search_cli` can check. `WantsStart` wants one `Began`, for that name, and an
+answer; a `Began` on any other label makes the trial wrong. `decisions.prepare` refuses such
+a set.
 
 `eval/router_search_cli search` runs a `gepa` search over the pack's `delegation` and `conduct`
 sections on the same trials, and `compare` puts packs side by side (`router/README.md`).

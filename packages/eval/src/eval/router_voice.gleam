@@ -144,7 +144,8 @@ fn files(set: Set) -> List(String) {
 }
 
 /// What the sender may be told, when the message comes from a room. The owner may
-/// be told everything, so nothing is said about their messages.
+/// be told everything, and only what the router starts for them in the room is
+/// bound by it.
 fn room(set: Set, sent: Message) -> List(String) {
   // Only a sender who is not the owner has limits to explain.
   case set.sharing {
@@ -165,6 +166,11 @@ fn room(set: Set, sent: Message) -> List(String) {
 
       ["", told]
     }
+    Some(sharing) if sharing.starts != None -> [
+      "",
+      "The sender is the owner, who may be told everything. Something the router started in the room for them is marked with whom it is for. That reader does not see the owner's message, and may be told only what it passes on and this: "
+        <> sharing.may_share,
+    ]
     Some(_) | None -> []
   }
 }

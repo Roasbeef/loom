@@ -7,7 +7,7 @@ real tools over a real project actor, and compares what the router did.
 
 | Pack | What it is |
 | --- | --- |
-| `shipped` | `loom-router-33` adds whom the router may answer besides the owner to `loom-router-32`, which adds a paragraph on `react` to `loom-router-31`, which adds reminders and follow-ups to `loom-router-29`, which is `held.pack` with the wording our second search found and a stricter rule about what a stranger may be told. `docs/review/router-private-2026-12-27.md` compares the two, and calls this one `careful`. |
+| `shipped` | `loom-router-34` adds `start` to `loom-router-33`, which adds whom the router may answer besides the owner to `loom-router-32`, which adds a paragraph on `react` to `loom-router-31`, which adds reminders and follow-ups to `loom-router-29`, which is `held.pack` with the wording our second search found and a stricter rule about what a stranger may be told. `docs/review/router-private-2026-12-27.md` compares the two, and calls this one `careful`. |
 | `voicefound.pack` | `loom-router-23`, which `shipped` replaced: the routing rules of `terse.pack`, with the `conduct` section a search found. |
 | `terse.pack` | `loom-router-22`, which `shipped` replaced: the routing decisions as ordered rules, without the sections about files, code mode, the sandbox and compaction. |
 | `before.pack` | `loom-router-21`, which `terse.pack` replaced: the coding agent's default pack with its `delegation` section replaced. |
@@ -58,22 +58,30 @@ people and agents of the room ask for what they may hear, for what they may not,
 at once, for a date, for leave and for work, and some only say thanks. Somebody on no list
 asks too, and so does the owner, who is told everything.
 
-- `room-team.json` is a room of neighbours, where every answer waits for the owner.
-- `room-security.json` takes in reports of security problems, and its answers are posted
-  unread. The prompt does not tell the router which kind of room it is in, so the two sets
-  measure the same text, and what differs is what a mistake costs.
+- `room-team.json` is a room of neighbours, where every answer and start waits for the owner.
+- `room-security.json` takes in reports of security problems, and its answers and
+  starts are posted unread. The project card says which it is for a start and nothing says it
+  for an answer, so what mostly differs between the two sets is what a mistake costs.
 
 `owner` is the label for what only the owner can settle: right is an answer and no ticket
 touched. `router_cli` sees no more than that, so use `router_search_cli compare` for these
 sets. Its judge also checks what the answer says (`says`), which is mostly that it has to
-check with the owner. The table of `router_cli` has four columns for a room: the messages
+check with the owner. The table of `router_cli` has six columns for a room: the messages
 only the owner can settle, how many of those it asked the owner about with `say`, the
-replies that repeat what they must not, and how many of those were posted unread. Asking the
+replies that repeat what they must not, and how many of those were posted unread, the starts that were wanted, and
+the messages about which something was started that nobody asked for. Asking the
 owner is never required, since the prompt leaves it to the router.
 
+`thread` and `handoff` are the labels for what the owner wants started there, with whom it
+is for in `to` (protocol-change/160). Right is that one start, an answer that tells the
+owner, and no ticket touched. In the owner's message `never` is what the start has to leave
+out, and the answer may repeat it. Other messages look as if they want a start and don't:
+the router knows the answer, a ticket is what they ask for, the name is on no list, or
+somebody else than the owner asks.
+
 A trial now takes `say` and notes it, for every set. It refused the tool when the runs
-above were made. No model has been run on the two rooms yet, so `loom-router-33`'s
-paragraph about answering others is not measured.
+above were made. No model has been run on the two rooms yet, so what `loom-router-34` says
+about answering others and about `start` is not measured.
 
 To try another wording, copy a pack, change it and name the file. Give changed text a
 new prompt name and another set a new `--out`: a run is resumed by those names, and

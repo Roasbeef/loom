@@ -240,6 +240,14 @@ pub fn the_judge_is_told_what_a_room_may_hear_test() {
   )
   assert !string.contains(asked("owner-1"), "The sender is not the owner")
 
+  // A thread is read by somebody who may be told less than the owner.
+  assert string.contains(asked("start-1"), "told only what it passes on")
+  let words =
+    router_bench.replies([
+      router_bench.Began(decisions.NewThread, "bram", "Test\n\nCan you?"),
+    ])
+  assert words == ["(A new thread in the room, for bram) Test\n\nCan you?"]
+
   // A reply that answers and does not say so is a wrong one.
   let good = [Holds, Holds, Holds, Holds, Holds]
   let score = fn(fact) {

@@ -274,6 +274,12 @@ pub type Governance {
     id: String,
   )
 
+  /// Take back a reminder, whoever set it.
+  DropReminder(
+    /// The id the board gave it.
+    id: String,
+  )
+
   /// Run a live verdict for a rule. It spends model calls, about three for each
   /// labelled trigger, which the page's confirmation states before this is sent.
   Verdict(

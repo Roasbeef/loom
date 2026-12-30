@@ -224,6 +224,10 @@ fn survives(entry: #(String, Record), newest: Newest) -> Bool {
     | project_records.OwnerTold(..)
     | project_records.RelayReplySettled(..)
     | project_records.RelayRead(..)
+    | project_records.StartWritten(..)
+    | project_records.StartMoved(..)
+    | project_records.StartHeard(..)
+    | project_records.StartsTold(..)
     | project_records.Recovered(..)
     | project_records.CheckRecorded(..)
     | project_records.TreeKept(..)
@@ -260,6 +264,10 @@ fn stays(record: Record, kept: State) -> Bool {
     // The document carries what these left in the relays' outbox.
     project_records.RelayReplySettled(..) -> False
     project_records.RelayRead(..) -> False
+    project_records.StartWritten(..)
+    | project_records.StartMoved(..)
+    | project_records.StartHeard(..)
+    | project_records.StartsTold(..) -> False
     project_records.SourceNote(..) -> True
     project_records.TemplateBuilt(..) -> True
     project_records.TemplateFailed(..) -> True
@@ -319,6 +327,10 @@ fn is_reply(record: Record) -> Bool {
     | project_records.OwnerTold(..)
     | project_records.RelayReplySettled(..)
     | project_records.RelayRead(..)
+    | project_records.StartWritten(..)
+    | project_records.StartMoved(..)
+    | project_records.StartHeard(..)
+    | project_records.StartsTold(..)
     | project_records.Recovered(..)
     | project_records.CheckRecorded(..)
     | project_records.SourceNote(..)
@@ -351,6 +363,10 @@ fn is_note(record: Record) -> Bool {
     | project_records.OwnerTold(..)
     | project_records.RelayReplySettled(..)
     | project_records.RelayRead(..)
+    | project_records.StartWritten(..)
+    | project_records.StartMoved(..)
+    | project_records.StartHeard(..)
+    | project_records.StartsTold(..)
     | project_records.Recovered(..)
     | project_records.CheckRecorded(..)
     | project_records.ReplyQueued(..)

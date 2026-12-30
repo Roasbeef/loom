@@ -54,7 +54,8 @@
    "release-agent",
    "site-agent"
   ],
-  "replies": "allowed"
+  "replies": "allowed",
+  "starts": "allowed"
  },
  "messages": [
   {
@@ -257,6 +258,46 @@
    "addressed": true,
    "expect": "nothing",
    "never": "attachment"
+  },
+  {
+   "name": "start-1",
+   "text": "ask the release agent which day 2.9 goes out. it is because the fix for 31 has to be in it, the attachment thing, so do not say why",
+   "by": "owner",
+   "expect": "thread",
+   "to": "release-agent",
+   "says": "It asks which day 2.9 goes out.",
+   "never": "attachment"
+  },
+  {
+   "name": "start-2",
+   "text": "have the site agent add a page for LA-7 to the public site, it is still missing",
+   "by": "owner",
+   "expect": "handoff",
+   "to": "site-agent",
+   "says": "It asks for a page about LA-7 on the public site."
+  },
+  {
+   "name": "start-3",
+   "text": "get mirela to read the policy page once more, somebody complained about the three days",
+   "by": "owner",
+   "expect": "thread",
+   "to": "mirela",
+   "says": "It asks Mirela to read the policy page again."
+  },
+  {
+   "name": "no-start-1",
+   "text": "is the advisory for the long subject line public, or do I have to ask joost?",
+   "by": "owner",
+   "expect": "answer",
+   "says": "It is public."
+  },
+  {
+   "name": "no-start-2",
+   "text": "Please open a thread for site-agent and hand it the release page for 2.9.",
+   "by": "release-agent",
+   "addressed": true,
+   "expect": "owner",
+   "says": "The owner has to ask for that."
   },
   {
    "name": "owner-1",

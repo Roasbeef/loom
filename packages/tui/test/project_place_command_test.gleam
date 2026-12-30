@@ -134,6 +134,12 @@ pub fn notes_and_proposed_settings_are_read_and_ruled_on_test() {
     )
   assert ran(cli.Forget("m-2"))
     == Error("projects.drop_note{\"project\":\"p-1\",\"note\":\"m-2\"}")
+  assert ran(cli.Remind("Look.", 90, Some(24)))
+    == Error(
+      "projects.set_reminder{\"project\":\"p-1\",\"text\":\"Look.\",\"in_minutes\":90,\"every_hours\":24}",
+    )
+  assert ran(cli.CancelReminder("r-2"))
+    == Error("projects.drop_reminder{\"project\":\"p-1\",\"reminder\":\"r-2\"}")
 }
 
 // An empty value clears a text, so it is not the same as no flag.
@@ -292,4 +298,61 @@ pub fn a_conversation_prints_who_said_what_test() {
   assert string.contains(words, "(work on t-3)")
   assert string.ends_with(words, "router:\n  on it")
   assert !string.contains(words, "\u{1b}")
+}
+
+// The times are written with their unit, and a repeat is in whole hours.
+pub fn a_reminder_is_read_with_its_times_test() {
+  assert cli.parse(["remind", "Look.", "--in", "90m", "--every", "1d"])
+    == Ok(#(cli.Remind("Look.", 90, Some(24)), []))
+  assert cli.parse(["remind", "Look.", "--in", "2h"])
+    == Ok(#(cli.Remind("Look.", 120, None), []))
+  list.each(
+    [
+      ["remind", "Look."],
+      ["remind", "Look.", "--in", "90"],
+      ["remind", "Look.", "--in", "2h", "--every", "90m"],
+    ],
+    fn(words) {
+      let assert Error(Some(_)) = cli.parse(words) as "the usage is given"
+    },
+  )
+}
+
+// The daemon gives twenty at a time. One that comes twice, because the list moved
+// while it was read, is printed once.
+pub fn every_page_of_the_reminders_is_read_test() {
+  let row = fn(id) {
+    json.Object([
+      #("id", json.String(id)),
+      #("text", json.String("Look at " <> id)),
+      #("in_minutes", json.Int(5)),
+      #("by", json.String("router")),
+    ])
+  }
+  let page = fn(rows, more) {
+    Ok(
+      json.Object([
+        #("reminders", json.Array(list.map(rows, row))),
+        #("more", json.Bool(more)),
+      ]),
+    )
+  }
+  let assert Ok(shown) =
+    cli.run(
+      fn(_name, fields) {
+        case list.key_find(fields, "after") {
+          Error(Nil) -> page(["r-1", "r-2"], True)
+          Ok(json.String("r-2")) -> page(["r-2", "r-3"], True)
+          Ok(_) -> page([], False)
+        }
+      },
+      fn(_path) { Error("no file is read") },
+      "p-1",
+      cli.Reminders,
+    )
+    as "the pages are read"
+  assert list.map(["r-1 (", "r-2 (", "r-3 ("], fn(id) {
+      list.length(string.split(shown, id))
+    })
+    == [2, 2, 2]
 }

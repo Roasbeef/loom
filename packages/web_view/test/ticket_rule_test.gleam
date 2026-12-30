@@ -57,6 +57,7 @@ fn board_of(tickets: List(board.Ticket)) -> projects.Loaded {
         held: [],
         proposals: [],
         remembered: [],
+        reminders: [],
       ),
     ),
   )

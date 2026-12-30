@@ -59,7 +59,7 @@ A project is a catalogue row and a role over ordinary sessions, with no session 
 | --- | --- | --- |
 | `project/engine`, `intake`, `queue`, `route`, `schedule`, `work` | Every transition of `State`, and the effects each one owes | Persistence, execution of effects, any clock |
 | `project/gate` | A trigger's strength, and whether a rule's mode lets inferred work proceed | Any model output, which it never reads |
-| `project/asking` | Whom the router may answer besides the owner, how often in a thread, and when again | What may be told, which is the owner's text and the router's to keep to |
+| `project/asking` | Whom the router may answer besides the owner, how often in a thread, and when again; and whether a run may begin something nobody asked for | What may be told, which is the owner's text and the router's to keep to |
 | `project/readiness`, `project/host` | The `Ready` state, buildable only from the opaque `CheckPassed` | Running a check |
 | `project/policy` | `WorkerPolicy` derived from a `Mandate` by type | The broker policy, which `client/project_jail` maps it onto |
 | `project/overlap` | Which open tickets' commits to compare, when, and what the board may say of the answer | Git, which `project_repo.compare_heads` runs, and any effect on a ticket |
@@ -447,7 +447,7 @@ flowchart TD
 
 ### Answers to the room
 
-With a relay's `share` the router may answer its listed senders and not the owner alone (protocol-change/158). `project/asking` holds the rule, and `route.answer`, `queue.consider` and `intake` read it.
+With a relay's `share` the router may answer its listed senders and not the owner alone (protocol-change/158). `project/asking` holds the rule, and `route.answer`, `queue.consider` and `intake` read it. A run that has read somebody else's message sets no reminder unless a message of the owner's is on offer too (`asking.may_begin`, protocol-change/159). The host keeps whose messages the run has read until the run ends, because the text stays in front of the router after the batch settles.
 
 ```mermaid
 flowchart TD
@@ -492,6 +492,22 @@ flowchart TD
 - **The owner's hold.** A draft is in the board's `held` beside the GitHub replies, and `rule_on_reply` sends its key to the outbox. A reply that need not wait is written with its ruling in one append, so a replay never asks what the setting was.
 - **Compaction.** The snapshot document carries the unread items and the drafts, thirty days and 1000 of each at most.
 - **Checks.** The project simulation runs a relay that loses pages and an owner who rules late, with the actor dying between any two commits and the relay's setting changing at each restart. In the end the relay has stored each released reply once, in order, and the steps of each message say where the engine has it.
+
+### What the router starts
+
+A third kind of item is about no message (protocol-change/160): a thread the router opens, or a hand-off to one agent. `client/project_starts` is the list of them as a value, held in the outbox and folded from the same lines.
+
+| Stage | How it is reached | What may follow |
+|---|---|---|
+| `Held` | the router's `start` under `starts = "held"` | `Sent` or `Dropped`, by the owner |
+| `Sent` | the owner's ruling, or the one written with it under `allowed` | any report |
+| `Posted`, `Accepted` | the relay's `projects.relay_outcome` | a later report |
+| `Over` | a report of its end, or that it was not posted | the router is told, once |
+
+- **On whose word.** `start_now` asks `asking.may_begin`, as `remind` does, so nobody in the room can have the router write to a third.
+- **Reports.** A relay reports at least once, and `moved` counts only what goes forward, so a repeat or a late report writes nothing. The words are closed.
+- **Answers.** A delivery that names the start, from the one it was meant for, counts as addressed. `StartHeard` links the two, and the message's card and first line say so.
+- **Checks.** The simulation has the router start things under a table that changes with every restart, and the relay report twice and out of order while the actor dies. What the relay stored is what was let go, reports only go forward, and each end is told once.
 
 ## Modes and the verdict
 

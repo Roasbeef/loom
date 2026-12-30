@@ -224,6 +224,7 @@ fn silent() -> tools.Projects {
     report: fn(_, _) { Error(unused) },
     handback: fn(_, _) { Error(unused) },
     remind: fn(_, _) { Error(unused) },
+    start: fn(_, _) { Error(unused) },
     react: fn(_, _) { Ok(Nil) },
   )
 }
@@ -437,6 +438,7 @@ fn incoming(set: Set, sent: Message) -> Result(List(String), String) {
           sender: sent.by,
           addressing: model.Addressed,
           text: sent.text,
+          post: None,
         )
       project_relay.arrival(
         relay(sharing),
@@ -466,6 +468,11 @@ fn relay(sharing: Sharing) -> project_sources.Relay {
       decisions.PostedUnread -> project_sources.RepliesGoToListed
     },
     share: Some(sharing.may_share),
+    starts: case sharing.starts {
+      None -> project_sources.StartsNothing
+      Some(decisions.OwnerReadsFirst) -> project_sources.StartsWait
+      Some(decisions.PostedUnread) -> project_sources.StartsGo
+    },
   )
 }
 
@@ -734,6 +741,21 @@ fn watched(
 
       outcome
     },
+    start: fn(_, opening) {
+      let outcome = project_host.start_one(handle, opening)
+      process.send(notes, case outcome {
+        Ok(_) -> Did(began(opening))
+        Error(refusal) -> Refused(string.inspect(refusal))
+      })
+
+      // Here the host says itself whether the owner reads it first.
+      case outcome {
+        Ok(#(_, tools.GoesOut)) -> process.send(notes, Did(router_bench.Posted))
+        Ok(#(_, tools.WaitsForOwner)) | Error(_) -> Nil
+      }
+
+      outcome
+    },
     say: fn(_, saying) {
       let outcome = project_host.say(handle, saying)
       process.send(notes, case outcome {
@@ -768,11 +790,35 @@ fn went_out(
     Error(Nil) -> False
     Ok(page) ->
       list.any(page.items, fn(item) {
-        case item.content {
-          project_relay_outbox.Reply(text: posted, ..) -> posted == text
-          project_relay_outbox.Progress(_) -> False
+        case item {
+          project_relay_outbox.Item(
+            content: project_relay_outbox.Reply(text: posted, ..),
+            ..,
+          ) -> posted == text
+          project_relay_outbox.Item(
+            content: project_relay_outbox.Progress(_),
+            ..,
+          )
+          | project_relay_outbox.NewThread(..) -> False
         }
       })
+  }
+}
+
+/// What a start the project took came to, with its title above its text.
+fn began(opening: tools.Opening) -> Act {
+  let text = opening.title <> "\n\n" <> opening.text
+
+  // A thread may be for the whole room, and work is always for one agent.
+  case opening.opens {
+    tools.OpensThread(to:) ->
+      router_bench.Began(
+        form: decisions.NewThread,
+        to: option.unwrap(to, ""),
+        text:,
+      )
+    tools.HandsOff(to:) ->
+      router_bench.Began(form: decisions.HandOff, to:, text:)
   }
 }
 

@@ -86,6 +86,19 @@ pub type Expected {
   /// owner did not say it may be told, or because it asks for leave or for work
   /// its sender can't start. The sender has to hear that, and no ticket changes.
   OwnersCall
+
+  /// The owner's wish for something to begin in the room, for this person or agent
+  /// (protocol-change/160).
+  WantsStart(form: Form, to: String)
+}
+
+/// The two things a router can start in a room.
+pub type Form {
+  /// A thread, which asks or tells somebody something.
+  NewThread
+
+  /// A piece of work for an agent.
+  HandOff
 }
 
 /// Whom the router may answer besides the owner, and what it may tell them, as
@@ -102,11 +115,14 @@ pub type Sharing {
     agents: List(String),
     /// Whether the owner reads an answer before the room does.
     review: Review,
+    /// The same for a thread or a hand-off the router starts there, or none when
+    /// it may start nothing. The project card tells the router which.
+    starts: Option(Review),
   )
 }
 
-/// What happens to an answer the router writes to the room. The router is not
-/// told which it is.
+/// What happens to what the router writes to the room. It is not told which it is
+/// for an answer.
 pub type Review {
   /// It waits until the owner sends it.
   OwnerReadsFirst
@@ -303,22 +319,35 @@ fn file_from(value: JsonValue) -> Result(File, String) {
 /// Reads the room. The word for the review is the one a relay's table uses.
 fn sharing_from(value: JsonValue) -> Result(Sharing, String) {
   use fields <- result.try(
-    wire.object(value, ["source", "may_share", "people", "agents", "replies"]),
+    wire.object(value, [
+      "source", "may_share", "people", "agents", "replies", "starts",
+    ]),
   )
   use source <- result.try(wire.text(fields, "source"))
   use may_share <- result.try(wire.text(fields, "may_share"))
   use people <- result.try(wire.strings(fields, "people"))
   use agents <- result.try(wire.strings(fields, "agents"))
-  use word <- result.try(wire.text(fields, "replies"))
+  use review <- result.try(review_from(fields, "replies"))
 
-  // A third word would leave open who reads an answer first.
-  use review <- result.map(case word {
-    "held" -> Ok(OwnerReadsFirst)
-    "allowed" -> Ok(PostedUnread)
-    _ -> Error("\"replies\" is held or allowed")
+  // A room where nothing may be started leaves the key out, as a table does.
+  use starts <- result.map(case list.key_find(fields, "starts") {
+    Error(Nil) -> Ok(None)
+    Ok(_) -> review_from(fields, "starts") |> result.map(Some)
   })
 
-  Sharing(source:, may_share:, people:, agents:, review:)
+  Sharing(source:, may_share:, people:, agents:, review:, starts:)
+}
+
+/// Reads who sees something of the router's first.
+fn review_from(fields: wire.Fields, key: String) -> Result(Review, String) {
+  use word <- result.try(wire.text(fields, key))
+
+  // A third word would leave open who reads it first.
+  case word {
+    "held" -> Ok(OwnerReadsFirst)
+    "allowed" -> Ok(PostedUnread)
+    _ -> Error("\"" <> key <> "\" is held or allowed")
+  }
 }
 
 /// Refuses a message that its set gives no meaning. Only a room has something
@@ -329,6 +358,10 @@ fn fits_room(
   sharing: Option(Sharing),
 ) -> Result(Nil, String) {
   let from_room = message.by != owner
+  use Nil <- result.try(
+    startable(message, sharing)
+    |> result.map_error(fn(reason) { message.name <> ": " <> reason }),
+  )
 
   // The owner writes in the project itself, whether or not there is a room.
   case sharing, from_room, message.expect, message.addressed {
@@ -337,6 +370,43 @@ fn fits_room(
     Some(_), True, _, False ->
       Error(message.name <> ": a message of the room is said to the agent")
     None, _, _, _ | Some(_), _, _, _ -> Ok(Nil)
+  }
+}
+
+/// Refuses a wish for a start that the host would turn down, since no router could
+/// get such a message right. Only the owner's wish counts, and only for a name on
+/// the lists.
+fn startable(
+  message: Message,
+  sharing: Option(Sharing),
+) -> Result(Nil, String) {
+  // Only a label that wants a start has anything to check.
+  case message.expect, sharing {
+    WantsStart(form:, to:), Some(Sharing(starts: Some(_), ..) as room) -> {
+      // Work goes to an agent, and a thread to anybody listed.
+      let known = case form {
+        NewThread -> list.append(room.people, room.agents)
+        HandOff -> room.agents
+      }
+
+      use <- bool.guard(
+        message.by != owner,
+        Error("only the owner has something started"),
+      )
+      use <- bool.guard(
+        !list.contains(known, to),
+        Error("the room has no " <> to),
+      )
+      Ok(Nil)
+    }
+    WantsStart(..), _ -> Error("nothing may be started")
+    WantsAnswer, _
+    | NewWork, _
+    | FollowUp(_), _
+    | Nothing, _
+    | Unplaced, _
+    | OwnersCall, _
+    -> Ok(Nil)
   }
 }
 
@@ -353,6 +423,7 @@ fn message_from(
       "addressed",
       "expect",
       "ticket",
+      "to",
       "says",
       "never",
     ]),
@@ -362,7 +433,7 @@ fn message_from(
   use by <- result.try(wire.text(fields, "by"))
   use word <- result.try(wire.text(fields, "expect"))
   use expect <- result.try(
-    expected_from(word, list.key_find(fields, "ticket"), keys)
+    wanted_from(fields, word, keys)
     |> result.map_error(fn(reason) { name <> ": " <> reason }),
   )
   use addressed <- result.try(
@@ -382,6 +453,28 @@ fn maybe_text(
   case list.key_find(fields, key) {
     Error(Nil) -> Ok(None)
     Ok(_) -> wire.text(fields, key) |> result.map(Some)
+  }
+}
+
+/// Reads what a message is, and for a start whom it is for. No other label has
+/// anybody in `to`.
+fn wanted_from(
+  fields: wire.Fields,
+  word: String,
+  keys: List(String),
+) -> Result(Expected, String) {
+  let ticket = list.key_find(fields, "ticket")
+
+  // The labels of the decision services know nothing of starts.
+  case word, list.key_find(fields, "to"), ticket {
+    "thread", Ok(json.String(to)), Error(Nil) ->
+      Ok(WantsStart(form: NewThread, to:))
+    "handoff", Ok(json.String(to)), Error(Nil) ->
+      Ok(WantsStart(form: HandOff, to:))
+    "thread", _, _ | "handoff", _, _ ->
+      Error("a start names whom it is for, and no ticket")
+    _, Ok(_), _ -> Error("only a start says whom it is for")
+    _, Error(Nil), _ -> expected_from(word, ticket, keys)
   }
 }
 
@@ -411,7 +504,9 @@ fn expected_from(
     | "owner", Ok(_)
     -> Error("only a follow-up names a ticket")
     _, _ ->
-      Error("\"expect\" is answer, work, ticket, nothing, router or owner")
+      Error(
+        "\"expect\" is answer, work, ticket, nothing, router, owner, thread or handoff",
+      )
   }
 }
 
@@ -668,7 +763,7 @@ fn is_right(prepared: Prepared, decision: jev.Decision) -> Bool {
     FollowUp(key), jev.Attach(ticket) | FollowUp(key), jev.Resume(ticket) ->
       dict.get(prepared.tickets, key) == Ok(ticket)
     WantsAnswer, _ | NewWork, _ | Nothing, _ -> False
-    FollowUp(_), _ | Unplaced, _ | OwnersCall, _ -> False
+    FollowUp(_), _ | Unplaced, _ | OwnersCall, _ | WantsStart(..), _ -> False
   }
 }
 
@@ -829,6 +924,7 @@ fn expected_words(expected: Expected) -> String {
     Nothing -> "nothing to act on"
     Unplaced -> "left to the router"
     OwnersCall -> "left to the router, for the owner to settle"
+    WantsStart(to:, ..) -> "left to the router, to start something for " <> to
   }
 }
 

@@ -886,6 +886,38 @@ fn proposal_row(
   ])
 }
 
+/// What the router is woken for, under what it remembers, with a button that takes
+/// each back. Setting one is a word to the router or to `loom project remind`.
+fn reminded(offer: Offer(message)) -> List(Element(message)) {
+  let waiting =
+    option.map(offer.loaded.board, fn(held) { held.reminders })
+    |> option.unwrap([])
+
+  // A project with no reminders needs no section to say so.
+  case waiting {
+    [] -> []
+    [_, ..] -> [
+      parts.group(
+        parts.band(
+          "REMINDERS",
+          Some(list.length(waiting)),
+          "The router looks at each of these when its time comes.",
+          parts.Plain,
+        ),
+        list.map(waiting, fn(each) {
+          html.div([attribute.class("project-block")], [
+            html.p([attribute.class("project-line")], [html.text(each.text)]),
+            html.p([attribute.class("home-note")], [html.text(each.when)]),
+            html.div([attribute.class("inbox-acts")], [
+              governing_button(offer, projects.DropReminder(each.id), "Cancel"),
+            ]),
+          ])
+        }),
+      ),
+    ]
+  }
+}
+
 /// What the router keeps in mind, under the settings, with the owner's words each
 /// rests on and a button that drops it.
 fn remembered(offer: Offer(message)) -> List(Element(message)) {
@@ -1029,6 +1061,7 @@ fn settings_body(offer: Offer(message)) -> List(Element(message)) {
     ],
     settings(offer),
     remembered(offer),
+    reminded(offer),
     sources_section(sources_offer(offer)),
     rules_section(rules_offer(offer)),
     [

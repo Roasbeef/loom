@@ -86,6 +86,7 @@ import client/project_settings.{
   PublishPullRequest,
 }
 import client/project_sources.{type Sources}
+import client/project_starts
 import client/project_template
 import client/project_transcript
 import client/project_watcher
@@ -380,6 +381,8 @@ pub type Policy {
     /// The agents Jev may choose among for new work. A ticket's worker starts
     /// with the profile or model of the agent chosen for its origin trigger.
     agents: List(Agent),
+    /// The most reminders the project has waiting.
+    max_reminders: Int,
   )
 }
 
@@ -400,6 +403,7 @@ pub const idle_policy =
     jev_min_probability: 80,
     jev_model: jevelin.latest,
     agents: [],
+    max_reminders: 50,
   )
 
 /// Where a tree is cut from. It follows the commands in force when the request
@@ -621,6 +625,19 @@ pub opaque type Message {
     after: project_relay_outbox.Id,
     reply: Subject(Result(project_relay_outbox.Page, project_relay.Refusal)),
   )
+
+  /// A relay says what became of a thread or a hand-off.
+  RelayOutcome(
+    caller: project_relay.Caller,
+    report: project_relay.Report,
+    reply: Subject(Result(project_relay.Taken, project_relay.Refusal)),
+  )
+
+  /// The router starts a thread or a hand-off.
+  StartOne(
+    opening: tools.Opening,
+    reply: Subject(Result(#(String, tools.OpeningFate), tools.Refusal)),
+  )
   RouteItems(items: List(tools.Item), reply: Subject(List(tools.ItemOutcome)))
   ReadResource(
     resource: tools.Resource,
@@ -637,6 +654,11 @@ pub opaque type Message {
     act: tools.RemindAct,
     reply: Subject(Result(String, tools.Refusal)),
   )
+  OwnersReminder(
+    act: tools.RemindAct,
+    reply: Subject(Result(String, tools.Refusal)),
+  )
+  ReadReminders(reply: Subject(List(JsonValue)))
   ProposeSetting(
     wanted: tools.SettingChange,
     reply: Subject(Result(Nil, tools.Refusal)),
@@ -842,6 +864,11 @@ type Host {
     questions: Dict(#(String, Int), String),
     replies: List(#(String, String, String)),
     offered_at_ms: Int,
+    /// Whose messages the router's present run has read, and when the last of
+    /// them reached it. A turn settles with its batch and the run goes on, so
+    /// this outlives the turn: what a stranger wrote is still in front of the
+    /// router until the run ends.
+    heard: #(asking.Company, Int),
     recovered: Set(#(String, Int)),
     kept_trees: Dict(String, List(KeptTree)),
     /// Where each ticket's work was last put in the owner's own repository, by
@@ -1092,6 +1119,41 @@ pub fn outbox(
 ) -> Result(project_relay_outbox.Page, project_relay.Refusal) {
   ask(handle, ReadOutbox(caller, source, after, _))
   |> result.replace_error(project_relay.Unavailable)
+  |> result.flatten
+}
+
+/// Takes a relay's word on what became of a thread or a hand-off. A report that
+/// comes twice changes nothing, so a relay that lost the answer sends it again.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.relay_outcome(handle, caller, report) == Ok(project_relay.Recorded)
+/// ```
+pub fn relay_outcome(
+  handle: Handle,
+  caller: project_relay.Caller,
+  report: project_relay.Report,
+) -> Result(project_relay.Taken, project_relay.Refusal) {
+  ask(handle, RelayOutcome(caller, report, _))
+  |> result.replace_error(project_relay.Unavailable)
+  |> result.flatten
+}
+
+/// Starts a thread or a hand-off for the router, and answers its id and whether it
+/// waits for the owner.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.start_one(handle, opening) == Ok(#("p-1735560000000-418", tools.WaitsForOwner))
+/// ```
+pub fn start_one(
+  handle: Handle,
+  opening: tools.Opening,
+) -> Result(#(String, tools.OpeningFate), tools.Refusal) {
+  ask(handle, StartOne(opening, _))
+  |> result.map_error(tools.Unavailable)
   |> result.flatten
 }
 
@@ -1588,6 +1650,7 @@ fn rebuilt(
       replies: [],
       kept_here: set.new(),
       offered_at_ms: 0,
+      heard: #(asking.OwnerOnly, 0),
       recovered: set.new(),
       kept_trees: dict.new(),
       landed: dict.new(),
@@ -1713,8 +1776,12 @@ fn ask_for_build(host: Host) -> Host {
 /// turn before the row runs, and the row would then speak for a batch that the
 /// router no longer has.
 fn rearm_router_clock(host: Host) -> Host {
+  // Only a batch the router was given needs a clock, and it was read in this run.
   case host.engine.router, offer_queued(host) {
-    state.RouterBusy, False -> Host(..host, offered_at_ms: host.ports.now_ms())
+    state.RouterBusy, False -> {
+      let now = host.ports.now_ms()
+      Host(..host, offered_at_ms: now) |> hearing(host.engine.offered, now)
+    }
     state.RouterBusy, True | state.RouterIdle, _ -> host
   }
 }
@@ -1851,6 +1918,16 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       process.send(reply, answer)
       actor.continue(next)
     }
+    RelayOutcome(caller, report, reply) -> {
+      let #(next, answer) = outcome_now(host, caller, report)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    StartOne(opening, reply) -> {
+      let #(next, answer) = start_now(host, opening)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
     RouteItems(items, reply) -> {
       let #(next, outcomes) = route_now(host, items)
       process.send(reply, outcomes)
@@ -1978,6 +2055,19 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       let #(next, answer) = remind_now(host, act)
       process.send(reply, answer)
       actor.continue(next)
+    }
+    OwnersReminder(act, reply) -> {
+      let #(next, answer) = remind_as(host, act, "owner")
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    ReadReminders(reply) -> {
+      let now = host.ports.now_ms()
+      process.send(
+        reply,
+        list.map(host.notebook.reminders, reminder_json(_, now)),
+      )
+      actor.continue(host)
     }
     TakeNote(act, reply) -> {
       let #(next, answer) = note_now(host, act)
@@ -2122,6 +2212,7 @@ fn tick(host: Host) -> Host {
   |> poll_when_due
   |> wake_when_due(now)
   |> remind_when_due(now)
+  |> tell_endings(now)
   |> perform_due
   |> compare_when_due(now)
 }
@@ -2183,9 +2274,61 @@ fn send_reminder(
         Trigger(
           source: project_news.source,
           actor: project_news.source,
-          body: project_news.reminder(reminder.id, reminder.text),
+          body: project_news.reminder(reminder.id, reminder.text, reminder.by),
         )
       let id = "remind-" <> reminder.id <> "-" <> int.to_string(reminder.due_ms)
+      admit(
+        next,
+        next.config.router_session,
+        id,
+        text,
+        peer_mail.MayWake,
+        fn(_) { next },
+      )
+    }
+  }
+}
+
+/// Tells the router how what it started ended, once it is free and nothing else
+/// waits to be sent to it. Endings that come close together share one message. They
+/// are recorded as told before it goes, as a reminder's firing is.
+fn tell_endings(host: Host, now: Int) -> Host {
+  let free =
+    host.engine.router == state.RouterIdle
+    && host.engine.ceiling == model.CeilingClear
+
+  // Most ticks find nothing, and the queue is read only when one does.
+  case project_starts.untold(host.outbox.started), free {
+    [_, ..] as ended, True ->
+      case offer_queued(host) {
+        True -> host
+        False -> send_endings(host, ended, now)
+      }
+    [_, ..], False | [], _ -> host
+  }
+}
+
+/// Records what the router is about to hear, and says it.
+fn send_endings(
+  host: Host,
+  ended: List(project_starts.Started),
+  now: Int,
+) -> Host {
+  let ids = list.map(ended, fn(start) { start.id })
+
+  // The ledger has them as told before anything is sent.
+  case record_line(host, project_records.StartsTold(ids)) {
+    // What the ledger did not keep would be said again on every tick.
+    Error(_) -> host
+    Ok(next) -> {
+      let text =
+        Trigger(
+          source: project_news.source,
+          actor: project_news.source,
+          body: project_news.endings(ended),
+        )
+      let id =
+        "ended-" <> int.to_string(now) <> "-" <> int.to_string(next.last_seq)
       admit(
         next,
         next.config.router_session,
@@ -2221,6 +2364,14 @@ fn unsettled(host: Host) -> List(model.TicketId) {
 /// candidates still unrouted leaves them to the engine, which offers each again
 /// until its offers are spent.
 fn router_ran_out(host: Host, at_ms: Int) -> Host {
+  // The next run starts with nobody's words, unless this end is of a run from
+  // before the newest message.
+  let host = case at_ms >= host.heard.1 {
+    True -> Host(..host, heard: #(asking.OwnerOnly, 0))
+    False -> host
+  }
+
+  // Only an end from after the offer is the end of the turn that answers it.
   case
     host.engine.router,
     host.offered_at_ms > 0 && at_ms >= host.offered_at_ms
@@ -2228,6 +2379,18 @@ fn router_ran_out(host: Host, at_ms: Int) -> Host {
     state.RouterBusy, True -> committed_or_same(host, event.RouterTurnEnded)
     state.RouterBusy, False | state.RouterIdle, _ -> host
   }
+}
+
+/// Counts a batch into what the router's run has read. A run that heard somebody
+/// else stays so, whatever the owner adds to it.
+fn hearing(host: Host, batch: List(model.TriggerId), at_ms: Int) -> Host {
+  // The batch can only add somebody, never take them back.
+  let company = case host.heard.0 {
+    asking.OthersToo -> asking.OthersToo
+    asking.OwnerOnly -> asking.company(host.engine, batch)
+  }
+
+  Host(..host, heard: #(company, at_ms))
 }
 
 /// A session is no longer running. If it is the session of an assignment that
@@ -2451,6 +2614,20 @@ fn keep_line(host: Host, written: Record, seq: Int, at_ms: Int) -> Host {
           at_ms,
         ),
       )
+    project_records.StartWritten(source:, post:) ->
+      Host(
+        ..kept,
+        outbox: project_relay_outbox.Outbox(
+          ..host.outbox,
+          started: project_starts.written(
+            host.outbox.started,
+            post,
+            source,
+            project_relay_outbox.draft_key(seq, post.id),
+            at_ms,
+          ),
+        ),
+      )
     project_records.RelayRead(source:, seq: line, place:) ->
       Host(
         ..kept,
@@ -2502,6 +2679,11 @@ fn keep_line(host: Host, written: Record, seq: Int, at_ms: Int) -> Host {
   }
 }
 
+/// The host with another list of what the router started.
+fn with_started(host: Host, started: List(project_starts.Started)) -> Host {
+  Host(..host, outbox: project_relay_outbox.Outbox(..host.outbox, started:))
+}
+
 /// Folds one host record into the in-memory tables. Writing a record and
 /// replaying it both come through here, so the tables after a restart match
 /// the tables before it.
@@ -2531,6 +2713,21 @@ fn keep_record(host: Host, written: Record) -> Host {
     project_records.OwnerTold(..) -> host
     project_records.RelayReplySettled(..) -> host
     project_records.RelayRead(..) -> host
+    project_records.StartWritten(..) -> host
+
+    // A report was judged before it was written, so one that moves nothing is
+    // about a start that a compaction has dropped.
+    project_records.StartMoved(source:, post:, outcome:, by:) ->
+      project_starts.moved(host.outbox.started, source, post, outcome, by)
+      |> result.map(with_started(host, _))
+      |> result.unwrap(host)
+    project_records.StartHeard(post:, trigger:) ->
+      with_started(
+        host,
+        project_starts.heard(host.outbox.started, post, trigger),
+      )
+    project_records.StartsTold(posts:) ->
+      with_started(host, project_starts.told(host.outbox.started, posts))
     project_records.CheckRecorded(
       ticket:,
       commit:,
@@ -2926,7 +3123,12 @@ fn relay_now(
       caller,
       delivery.source,
     ))
-    project_relay.arrival(relay, sources.rules, delivery, host.ports.now_ms())
+    project_relay.arrival(
+      relay,
+      sources.rules,
+      expected(host, delivery),
+      host.ports.now_ms(),
+    )
   }
 
   // A write that fails leaves the host as it was, and the relay sends it again.
@@ -2940,12 +3142,248 @@ fn relay_now(
       use <- bool.guard(when: known, return: #(host, Ok(Repeated(id.value))))
 
       // The answer goes out after the write, so a relay is never told of a
-      // message that is not in the ledger.
-      case take_arrival(host, arrival) {
+      // message that is not in the ledger. The link to what it answers is written
+      // first, so that the router's first sight of the message has it.
+      case hear_back(host, delivery, id) |> take_arrival(arrival) {
         Ok(next) -> #(next, Ok(Posted(id.value)))
         Error(unchanged) -> #(unchanged, Error(project_relay.Unavailable))
       }
     }
+  }
+}
+
+/// The delivery with its flag set when it is the answer the router waits for: it
+/// came back about a thread or a hand-off, from the one that was meant for.
+fn expected(
+  host: Host,
+  delivery: project_relay.Delivery,
+) -> project_relay.Delivery {
+  let answers =
+    option.map(delivery.post, project_starts.is_the_answer(
+      host.outbox.started,
+      delivery.source,
+      _,
+      delivery.sender,
+    ))
+
+  // A relay's own flag is only ever added to.
+  case answers {
+    Some(True) ->
+      project_relay.Delivery(..delivery, addressing: model.Addressed)
+    Some(False) | None -> delivery
+  }
+}
+
+/// Remembers which of the router's own threads a message came back in. A link that
+/// can't be written costs the router a hint and never the message.
+fn hear_back(
+  host: Host,
+  delivery: project_relay.Delivery,
+  trigger: model.TriggerId,
+) -> Host {
+  let started = host.outbox.started
+  let link =
+    option.to_result(delivery.post, Nil)
+    |> result.try(fn(post) {
+      case
+        project_starts.is_new_answer(
+          started,
+          delivery.source,
+          post,
+          trigger.value,
+        )
+      {
+        True -> Ok(project_records.StartHeard(post, trigger.value))
+        False -> Error(Nil)
+      }
+    })
+
+  result.try(link, fn(link) { record(host, link) |> result.replace_error(Nil) })
+  |> result.unwrap(host)
+}
+
+/// Records what became of something the router started. Whoever may deliver for the
+/// relay may report for it. A report that is no news writes nothing.
+fn outcome_now(
+  host: Host,
+  caller: project_relay.Caller,
+  report: project_relay.Report,
+) -> #(Host, Result(project_relay.Taken, project_relay.Refusal)) {
+  let relays = host.config.policy.sources.relays
+  let allowed = {
+    use _relay <- result.try(project_relay.authorized(
+      relays,
+      caller,
+      report.source,
+    ))
+
+    // The name is shown to the router, so it is held to what a sender's is.
+    option.map(report.by, project_sources.sender_name)
+    |> option.unwrap(Ok(Nil))
+    |> result.map_error(project_relay.Refused)
+  }
+
+  let moves =
+    project_starts.moved(
+      host.outbox.started,
+      report.source,
+      report.post,
+      report.outcome,
+      report.by,
+    )
+
+  // Neither kind of old news is the relay's fault, so neither is a refusal.
+  case allowed, moves {
+    Error(refusal), _ -> #(host, Error(refusal))
+    Ok(Nil), Error(project_starts.NotKnown) -> #(
+      host,
+      Ok(project_relay.Forgotten),
+    )
+    Ok(Nil), Error(project_starts.NothingNew) -> #(
+      host,
+      Ok(project_relay.AlreadyKnown),
+    )
+    Ok(Nil), Ok(_) ->
+      case
+        record(
+          host,
+          project_records.StartMoved(
+            source: report.source,
+            post: report.post,
+            outcome: report.outcome,
+            by: report.by,
+          ),
+        )
+      {
+        Ok(next) -> #(next, Ok(project_relay.Recorded))
+        Error(_) -> #(host, Error(project_relay.Unavailable))
+      }
+  }
+}
+
+/// Starts a thread or a hand-off for the router. The run must be the owner's or the
+/// router's own (`asking.may_begin`), the relay's table must allow it, and whoever
+/// it is for must be on that table's lists.
+///
+/// The words are one line of the ledger and their ruling another. Where the table
+/// lets them go unread both are one append, as with a reply.
+fn start_now(
+  host: Host,
+  opening: tools.Opening,
+) -> #(Host, Result(#(String, tools.OpeningFate), tools.Refusal)) {
+  let now = host.ports.now_ms()
+  let line = host.last_seq + 1
+  let id = project_starts.id_at(now, line)
+
+  let outcome = {
+    // Another person's words may still be in front of the router.
+    use Nil <- result.try(case asking.may_begin(host.engine, host.heard.0) {
+      True -> Ok(Nil)
+      False ->
+        Error(tools.NotPermitted(
+          "you have read a message from somebody other than the owner in this "
+          <> "run, and only the owner or you yourself may start something. Ask "
+          <> "the owner with `say` if it is worth it",
+        ))
+    })
+
+    use relay <- result.try(
+      list.find(host.config.policy.sources.relays, fn(relay) {
+        relay.name == opening.source
+      })
+      |> result.replace_error(tools.NotFound("there is no such source")),
+    )
+    use about <- result.try(led_from(host, relay, opening.about))
+
+    // The tool's two forms are the list's two kinds.
+    let kind = case opening.opens {
+      tools.OpensThread(to:) -> project_starts.Thread(to:)
+      tools.HandsOff(to:) -> project_starts.HandOff(to:)
+    }
+
+    let title = string.trim(opening.title)
+    use Nil <- result.try(
+      project_starts.startable(
+        host.outbox.started,
+        relay,
+        kind,
+        title,
+        opening.text,
+      )
+      |> result.map_error(tools.NotPermitted),
+    )
+    use <- bool.guard(
+      when: !project_relay_outbox.fits(opening.text),
+      return: Error(tools.NotPermitted("the text is too long; shorten it")),
+    )
+
+    let post =
+      project_starts.Post(id:, kind:, title:, text: opening.text, about:)
+    let written = project_records.StartWritten(source: relay.name, post:)
+    write_start(host, relay, written, id, now)
+    |> result.map_error(tools.Unavailable)
+  }
+
+  // A refused start leaves the host as it was.
+  case outcome {
+    Ok(#(next, fate)) -> #(next, Ok(#(id, fate)))
+    Error(refusal) -> #(host, Error(refusal))
+  }
+}
+
+/// Writes a start, with its ruling where the relay's table gives it one.
+fn write_start(
+  host: Host,
+  relay: project_sources.Relay,
+  written: Record,
+  id: String,
+  now: Int,
+) -> Result(#(Host, tools.OpeningFate), String) {
+  let line = host.last_seq + 1
+  let ruled =
+    project_records.RelayReplySettled(
+      key: project_relay_outbox.draft_key(line, id),
+      ruling: project_records.SendReply,
+      by: "setting",
+    )
+
+  // `startable` has refused a relay that allows nothing.
+  case relay.starts {
+    project_sources.StartsGo ->
+      write_pair(
+        host,
+        keep_line(host, written, line, now) |> keep_line(ruled, line + 1, now),
+        project_records.encode_record(written),
+        project_records.encode_record(ruled),
+        now,
+        [],
+      )
+      |> result.map(fn(next) { #(next, tools.GoesOut) })
+      |> result.map_error(not_committed_text)
+    project_sources.StartsWait | project_sources.StartsNothing ->
+      record_line(host, written)
+      |> result.map(fn(next) { #(next, tools.WaitsForOwner) })
+  }
+}
+
+/// The relay's own id of the message that led to a start. It must be one that the
+/// same relay brought, because no other room knows it.
+fn led_from(
+  host: Host,
+  relay: project_sources.Relay,
+  about: Option(model.TriggerId),
+) -> Result(Option(String), tools.Refusal) {
+  case about {
+    None -> Ok(None)
+    Some(id) ->
+      dict.get(host.engine.triggers, id)
+      |> result.try(fn(stored) {
+        project_relay.unscoped(relay.name, stored.trigger.id.value)
+      })
+      |> result.map(Some)
+      |> result.map_error(fn(_) {
+        tools.NotFound("`about` names no message from `" <> relay.name <> "`")
+      })
   }
 }
 
@@ -3284,12 +3722,32 @@ fn note_now(
   }
 }
 
-/// Sets or drops one of the router's reminders. No post is needed, unlike a
-/// note: the router reminding itself changes nothing anyone else reads, and the
-/// bounds on how many and how often are what keep it cheap.
+/// Sets or drops a reminder for the router. No post is needed, unlike a note: the
+/// router reminding itself changes nothing anyone else reads. It is refused while
+/// the router's run has somebody else's message in it, or a teammate could talk
+/// it into a routine that the owner pays for, or out of one the owner wants.
 fn remind_now(
   host: Host,
   act: tools.RemindAct,
+) -> #(Host, Result(String, tools.Refusal)) {
+  case asking.may_begin(host.engine, host.heard.0) {
+    True -> remind_as(host, act, "router")
+    False -> #(
+      host,
+      Error(tools.NotPermitted(
+        "you have read a message from somebody other than the owner in this "
+        <> "run, and only the owner or you yourself may set or drop a reminder. "
+        <> "Ask the owner with `say` if it is worth it",
+      )),
+    )
+  }
+}
+
+/// Sets or drops a reminder in the name of whoever asked.
+fn remind_as(
+  host: Host,
+  act: tools.RemindAct,
+  by: String,
 ) -> #(Host, Result(String, tools.Refusal)) {
   let outcome = {
     // Setting is bounded by the notebook, and dropping needs a reminder to drop.
@@ -3299,6 +3757,8 @@ fn remind_now(
         let id = "r-" <> int.to_string(host.last_seq + 1)
         project_notebook.remindable(
           host.notebook,
+          host.config.policy.max_reminders,
+          by,
           id,
           text,
           in_minutes * 60_000,
@@ -3562,11 +4022,15 @@ fn value_now(host: Host, key: project_overrides.Key) -> String {
 }
 
 /// A reminder as the router's reading of the project carries it.
-fn reminder_json(reminder: project_notebook.Reminder) -> JsonValue {
+/// `in_minutes` is how far off it is, so that a reader with another clock is not
+/// misled.
+fn reminder_json(reminder: project_notebook.Reminder, now: Int) -> JsonValue {
   json.Object([
     #("id", json.String(reminder.id)),
     #("text", json.String(reminder.text)),
+    #("by", json.String(reminder.by)),
     #("due_ms", json.Int(reminder.due_ms)),
+    #("in_minutes", json.Int(int.max(reminder.due_ms - now, 0) / 60_000)),
     #(
       "every_ms",
       option.map(reminder.every_ms, json.Int) |> option.unwrap(json.Null),
@@ -7129,6 +7593,14 @@ fn agent_for(host: Host, found: Ticket) -> Option(Agent) {
   |> option.from_result
 }
 
+/// A message's text, headed by which of the router's own threads it is in.
+fn with_answered(host: Host, trigger: String, text: Trigger) -> Trigger {
+  case project_starts.answered_by(host.outbox.started, trigger) {
+    Ok(start) -> Trigger(..text, body: project_news.answering(start, text.body))
+    Error(Nil) -> text
+  }
+}
+
 /// Delivers a batch of candidate triggers to the router. The row settles only
 /// when every trigger was admitted, and that moment starts the router-turn
 /// clock. After ten failed attempts the turn is ended, which returns the
@@ -7143,6 +7615,9 @@ fn offer_to_router(
   // The turn's clock starts before the router is told, so that anything the
   // router does in answer to this batch is later than the stamp.
   let started = host.ports.now_ms()
+
+  // A delivery that fails half way has still shown the router some of it.
+  let host = hearing(host, list.map(triggers, model.TriggerId), started)
   let results =
     list.map(triggers, fn(trigger) {
       // A candidate whose text the host does not hold has nothing to send and
@@ -7150,6 +7625,8 @@ fn offer_to_router(
       case dict.get(host.texts, trigger) {
         Error(Nil) -> Admitted
         Ok(text) -> {
+          let text = with_answered(host, trigger, text)
+
           // A candidate offered again must reach the router again, and a
           // receipt keyed on the trigger alone would admit nothing the second
           // time, leaving the router asleep for a whole turn deadline. The
@@ -8335,8 +8812,20 @@ fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
       ),
     ),
     #("sharing", json.Array(sharing(host.config.policy.sources.relays))),
+    #(
+      "started",
+      json.Array(
+        list.take(host.outbox.started, max_started_shown)
+        |> list.map(started_json),
+      ),
+    ),
     #("notes", json.Array(list.map(host.notebook.notes, note_json))),
-    #("reminders", json.Array(list.map(host.notebook.reminders, reminder_json))),
+    #(
+      "reminders",
+      json.Array(
+        list.map(host.notebook.reminders, reminder_json(_, host.ports.now_ms())),
+      ),
+    ),
     #(
       "settings",
       json.Object(
@@ -8364,6 +8853,34 @@ fn sharing(relays: List(project_sources.Relay)) -> List(JsonValue) {
     #("may_share", json.String(share)),
     #("people", json.Array(list.map(relay.allow, json.String))),
     #("agents", json.Array(list.map(relay.bots, json.String))),
+    #(
+      "may_start",
+      json.String(case relay.starts {
+        project_sources.StartsNothing -> "no"
+        project_sources.StartsWait -> "yes, and the owner reads it first"
+        project_sources.StartsGo -> "yes"
+      }),
+    ),
+  ])
+}
+
+/// The most of its own threads and hand-offs the router is shown, newest first.
+const max_started_shown = 20
+
+/// One of them, with where it stands.
+fn started_json(start: project_starts.Started) -> JsonValue {
+  let #(kind, to) = project_starts.kind_words(start.kind)
+  let optional = fn(text) {
+    option.map(text, json.String) |> option.unwrap(json.Null)
+  }
+  json.Object([
+    #("id", json.String(start.id)),
+    #("source", json.String(start.source)),
+    #("kind", json.String(kind)),
+    #("to", optional(to)),
+    #("title", json.String(start.title)),
+    #("stands", json.String(project_starts.stage_words(start.stage))),
+    #("by", optional(start.by)),
   ])
 }
 
@@ -8417,8 +8934,20 @@ fn stored_card(
       #("actor", json.String(stored.trigger.actor.value)),
       #("thread", json.String(stored.trigger.thread.value)),
       #("text", json.String(text)),
+      ..answers_field(host, id)
     ]),
   )
+}
+
+/// Which of the router's own threads a message came back in, for its card.
+fn answers_field(
+  host: Host,
+  id: model.TriggerId,
+) -> List(#(String, JsonValue)) {
+  case project_starts.answered_by(host.outbox.started, id.value) {
+    Ok(start) -> [#("answers", started_json(start))]
+    Error(Nil) -> []
+  }
 }
 
 // --- refusals ----------------------------------------------------------------
@@ -8655,6 +9184,42 @@ pub fn propose_setting(
   ask(handle, ProposeSetting(wanted, _))
   |> result.map_error(tools.Unavailable)
   |> result.flatten
+}
+
+/// Sets or drops a reminder for the owner, who may do so whatever the router is
+/// reading. Answers the reminder's id.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.owners_reminder(handle, tools.DropReminder("r-4"))
+/// ```
+pub fn owners_reminder(
+  handle: Handle,
+  act: tools.RemindAct,
+) -> Result(String, String) {
+  ask(handle, OwnersReminder(act, _))
+  |> result.try(fn(answer) {
+    use refusal <- result.map_error(answer)
+
+    // The owner reads the words, and the kind is for a model.
+    case refusal {
+      tools.NotFound(words)
+      | tools.NotPermitted(words)
+      | tools.Unavailable(words) -> words
+    }
+  })
+}
+
+/// The reminders that wait, oldest first, as a client reads them.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.reminders(handle)
+/// ```
+pub fn reminders(handle: Handle) -> Result(List(JsonValue), String) {
+  ask(handle, ReadReminders)
 }
 
 /// Drops one of the router's notes for the owner.
@@ -10081,12 +10646,47 @@ fn held_rows(host: Host) -> List(JsonValue) {
       )
     })
 
+  let starts = list.filter_map(host.outbox.started, held_start)
+
   // The board is one frame, so the newest wait their turn.
   list.map(held_replies(host), fn(held) { #(held.key, held_json(held)) })
   |> list.append(relayed)
+  |> list.append(starts)
   |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
   |> list.take(project_ledger.due_page_limit)
   |> list.map(fn(row) { row.1 })
+}
+
+/// A thread or a hand-off that waits, as the board carries a reply that does. The
+/// owner reads its title above its text, and rules on it in the same way.
+fn held_start(
+  start: project_starts.Started,
+) -> Result(#(String, JsonValue), Nil) {
+  // Whom a held one is for stands where a reply has its thread.
+  let #(purpose, to) = case start.kind {
+    project_starts.Thread(to:) -> #("new thread", option.unwrap(to, "everyone"))
+    project_starts.HandOff(to:) -> #("hand-off", to)
+  }
+
+  // Everything else about a start is the router's and the relay's to know.
+  case start.stage {
+    project_starts.Held(key:, text:) ->
+      Ok(#(
+        key,
+        held_row(
+          key,
+          start.source <> "/" <> to,
+          purpose,
+          start.title <> "\n\n" <> text,
+          start.at_ms,
+        ),
+      ))
+    project_starts.Dropped
+    | project_starts.Sent
+    | project_starts.Posted
+    | project_starts.Accepted
+    | project_starts.Over(..) -> Error(Nil)
+  }
 }
 
 /// One held reply as the board carries it: its key, which the owner's ruling
@@ -10123,9 +10723,14 @@ fn rule_on_reply(
   ruling: ReplyRuling,
   by: String,
 ) -> #(Host, Result(Nil, String)) {
-  case project_relay_outbox.draft(host.outbox, key) {
-    Error(Nil) -> #(host, settle_reply_now(host, key, ruling, by))
-    Ok(_) ->
+  let relayed =
+    result.is_ok(project_relay_outbox.draft(host.outbox, key))
+    || project_starts.waits_under(host.outbox.started, key)
+
+  // A relayed text is a line of the ledger, and any other a row of the queue.
+  case relayed {
+    False -> #(host, settle_reply_now(host, key, ruling, by))
+    True ->
       case
         record_line(host, project_records.RelayReplySettled(key:, ruling:, by:))
       {

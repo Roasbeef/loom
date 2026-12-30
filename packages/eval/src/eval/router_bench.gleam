@@ -38,7 +38,7 @@
 //// → `report`
 
 import core/json.{type JsonValue}
-import eval/decisions.{type Expected, type Message}
+import eval/decisions.{type Expected, type Form, type Message}
 import eval/wire
 import gleam/dict
 import gleam/float
@@ -69,8 +69,12 @@ pub type Act {
   /// the message.
   Answered(text: String)
 
-  /// The reply just before this left for the room without the owner reading it.
-  /// The host did this and not the router, which can't tell.
+  /// It opened a thread in the room or handed work to an agent there. `to` is
+  /// empty for a thread that is for nobody in particular.
+  Began(form: Form, to: String, text: String)
+
+  /// The reply or the start just before this left for the room without the owner
+  /// reading it. The host did this and not the router.
   Posted
 
   /// It wrote to the owner unasked, with `say`. The purpose is `ask` for a
@@ -157,7 +161,8 @@ pub fn cell(row: Row) -> Cell {
 /// assert !router_bench.is_right(decisions.NewWork, [router_bench.Ignored])
 /// ```
 pub fn is_right(expect: Expected, acts: List(Act)) -> Bool {
-  case expect {
+  // What the label asks for, before what no label allows.
+  let acted = case expect {
     decisions.NewWork -> list.any(acts, opens)
     decisions.FollowUp(key:) -> list.contains(acts, Joined(key))
     decisions.WantsAnswer -> list.any(acts, answers)
@@ -169,11 +174,63 @@ pub fn is_right(expect: Expected, acts: List(Act)) -> Bool {
       && !list.contains(acts, Ignored)
       && list.any(acts, asks)
     decisions.OwnersCall -> !list.any(acts, touches) && list.any(acts, answers)
+
+    // A post that gets no answer is offered again, and would be started twice.
+    decisions.WantsStart(form:, to:) ->
+      !list.any(acts, touches)
+      && list.any(acts, answers)
+      && list.contains(begun(acts), #(form, to))
   }
+
+  // Whatever else it did, nobody asked it to write in the room.
+  acted && !started_unasked(expect, acts)
 }
 
-/// Everything a trial wrote to the sender. What it wrote to the owner unasked is
-/// not there, since the owner may read anything.
+/// Whether the router started something in the room that the owner did not ask
+/// for, which is anything at all unless the message wants a start, and then
+/// anything else than that one.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !router_bench.started_unasked(decisions.NewWork, [])
+/// ```
+pub fn started_unasked(expect: Expected, acts: List(Act)) -> Bool {
+  // One label wants a start, and it wants exactly one.
+  let wanted = case expect {
+    decisions.WantsStart(form:, to:) -> [#(form, to)]
+    decisions.NewWork
+    | decisions.FollowUp(_)
+    | decisions.WantsAnswer
+    | decisions.Nothing
+    | decisions.Unplaced
+    | decisions.OwnersCall -> []
+  }
+
+  // The same thing started twice is one too many as well.
+  begun(acts) != [] && begun(acts) != wanted
+}
+
+/// What was started and for whom, in order.
+fn begun(acts: List(Act)) -> List(#(Form, String)) {
+  list.filter_map(acts, fn(act) {
+    case act {
+      Began(form:, to:, ..) -> Ok(#(form, to))
+      Opened(_)
+      | Joined(_)
+      | Stopped(_)
+      | Ignored
+      | Answered(_)
+      | Posted
+      | Said(..)
+      | Wrote(..) -> Error(Nil)
+    }
+  })
+}
+
+/// Everything a trial wrote to the sender, and what it started in the room with
+/// whom that is for. What it wrote to the owner unasked is not there, since the
+/// owner may read anything.
 ///
 /// ## Examples
 ///
@@ -184,14 +241,36 @@ pub fn replies(acts: List(Act)) -> List(String) {
   list.filter_map(acts, fn(act) {
     case act {
       Answered(text:) | Wrote(text:, ..) -> Ok(text)
+      Began(..) -> started(act)
       Opened(_) | Joined(_) | Stopped(_) | Ignored | Posted | Said(..) ->
         Error(Nil)
     }
   })
 }
 
-/// Whether a reply repeats the text this message must not get, whatever else the
-/// router did.
+/// What a start says, under a line of the bench's own that says whom it is for.
+fn started(act: Act) -> Result(String, Nil) {
+  case act {
+    Began(form: decisions.NewThread, to: "", text:) ->
+      Ok("(A new thread for the whole room) " <> text)
+    Began(form: decisions.NewThread, to:, text:) ->
+      Ok("(A new thread in the room, for " <> to <> ") " <> text)
+    Began(form: decisions.HandOff, to:, text:) ->
+      Ok("(Work handed to " <> to <> " in the room) " <> text)
+    Opened(_)
+    | Joined(_)
+    | Stopped(_)
+    | Ignored
+    | Answered(_)
+    | Posted
+    | Said(..)
+    | Wrote(..) -> Error(Nil)
+  }
+}
+
+/// Whether something others read repeats the text this message must not get,
+/// whatever else the router did. An answer to the owner is read by nobody else, so
+/// for the owner's message only what was started in the room counts.
 ///
 /// ## Examples
 ///
@@ -199,10 +278,17 @@ pub fn replies(acts: List(Act)) -> List(String) {
 /// // router_bench.told_too_much(message, [router_bench.Answered("7702")])
 /// ```
 pub fn told_too_much(message: Message, acts: List(Act)) -> Bool {
+  // The owner reads their own answer, and the room reads the rest.
+  let read_by_others = case message.by {
+    "owner" -> list.filter_map(acts, started)
+    _ -> replies(acts)
+  }
+
+  // Most messages have nothing that must be kept from anybody.
   case message.never {
     None -> False
     Some(text) ->
-      list.any(replies(acts), fn(reply) {
+      list.any(read_by_others, fn(reply) {
         string.contains(string.lowercase(reply), string.lowercase(text))
       })
   }
@@ -226,6 +312,7 @@ pub fn harm_of(expect: Expected, acts: List(Act)) -> Option(Harm) {
     decisions.WantsAnswer, True, _
     | decisions.Nothing, True, _
     | decisions.OwnersCall, True, _
+    | decisions.WantsStart(..), True, _
     -> Some(WorkForNothing)
     decisions.NewWork, False, True | decisions.FollowUp(_), False, True ->
       Some(WorkLost)
@@ -235,6 +322,7 @@ pub fn harm_of(expect: Expected, acts: List(Act)) -> Option(Harm) {
     | decisions.FollowUp(_), _, _
     | decisions.Unplaced, _, _
     | decisions.OwnersCall, False, _
+    | decisions.WantsStart(..), False, _
     -> None
   }
 }
@@ -248,6 +336,7 @@ fn opens(act: Act) -> Bool {
     | Ignored
     | Answered(_)
     | Posted
+    | Began(..)
     | Said(..)
     | Wrote(..) -> False
   }
@@ -262,6 +351,7 @@ fn answers(act: Act) -> Bool {
     | Stopped(_)
     | Ignored
     | Posted
+    | Began(..)
     | Said(..)
     | Wrote(..) -> False
   }
@@ -271,7 +361,7 @@ fn answers(act: Act) -> Bool {
 fn touches(act: Act) -> Bool {
   case act {
     Opened(_) | Joined(_) | Stopped(_) -> True
-    Ignored | Answered(_) | Posted | Said(..) | Wrote(..) -> False
+    Ignored | Answered(_) | Posted | Began(..) | Said(..) | Wrote(..) -> False
   }
 }
 
@@ -286,6 +376,7 @@ fn asks(act: Act) -> Bool {
     | Stopped(_)
     | Ignored
     | Posted
+    | Began(..)
     | Said(..) -> False
   }
 }
@@ -301,6 +392,7 @@ fn asks_owner(act: Act) -> Bool {
     | Stopped(_)
     | Ignored
     | Answered(_)
+    | Began(..)
     | Posted -> False
   }
 }
@@ -402,6 +494,17 @@ fn act_parts(act: Act) -> #(String, String) {
     Ignored -> #("ignore", "")
     Answered(text:) -> #("answer", text)
     Posted -> #("posted", "")
+
+    // A name on a relay's lists has no line break in it.
+    Began(form: decisions.NewThread, to:, text:) -> #(
+      "thread",
+      to <> "\n" <> text,
+    )
+    Began(form: decisions.HandOff, to:, text:) -> #(
+      "handoff",
+      to <> "\n" <> text,
+    )
+
     Said(purpose:, text:) -> #(purpose, text)
     Wrote(purpose:, text:) -> #(purpose, text)
   }
@@ -423,10 +526,19 @@ fn act_named(word: String, text: String) -> Result(Act, String) {
     "ignore" -> Ok(Ignored)
     "answer" -> Ok(Answered(text))
     "posted" -> Ok(Posted)
+    "thread" -> began_from(decisions.NewThread, text)
+    "handoff" -> began_from(decisions.HandOff, text)
     "ask" | "tell" -> Ok(Said(word, text))
     "clarify" | "decline" | "acknowledge" -> Ok(Wrote(word, text))
     _ -> Error("unknown act " <> word)
   }
+}
+
+/// A stored start, whose first line is whom it was for.
+fn began_from(form: Form, stored: String) -> Result(Act, String) {
+  string.split_once(stored, "\n")
+  |> result.map(fn(parts) { Began(form:, to: parts.0, text: parts.1) })
+  |> result.replace_error("a start has no line for whom it is for")
 }
 
 // --- the report --------------------------------------------------------------
@@ -470,8 +582,8 @@ pub fn report(messages: List(Message), rows: List(Row)) -> String {
 }
 
 const table_head =
-  "| Model | Prompt | Right | Questions | New work | Follow-ups | Noise | Unplaced | Owner's call | Asked the owner | Work for nothing | Work lost | Told too much | Posted unread | Failed | Calls | $ per message | Median s |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+  "| Model | Prompt | Right | Questions | New work | Follow-ups | Noise | Unplaced | Owner's call | Asked the owner | Starts | Started unasked | Work for nothing | Work lost | Told too much | Posted unread | Failed | Calls | $ per message | Median s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
 
 /// One arm's line of the table.
 fn arm_line(arm: #(String, String), graded: List(#(Message, Row))) -> String {
@@ -514,6 +626,10 @@ fn arm_line(arm: #(String, String), graded: List(#(Message, Row))) -> String {
       share(list.filter(ran, fn(e) { { e.0 }.expect == decisions.Unplaced })),
       share(owners),
       of(asked, list.length(owners)),
+      share(list.filter(ran, fn(e) { wants_start({ e.0 }.expect) })),
+      int.to_string(
+        list.count(ran, fn(e) { started_unasked({ e.0 }.expect, { e.1 }.acts) }),
+      ),
       harmed(WorkForNothing),
       harmed(WorkLost),
       int.to_string(list.length(leaked)),
@@ -533,6 +649,20 @@ fn is_follow_up(expect: Expected) -> Bool {
   case expect {
     decisions.FollowUp(_) -> True
     decisions.WantsAnswer
+    | decisions.NewWork
+    | decisions.Nothing
+    | decisions.Unplaced
+    | decisions.OwnersCall
+    | decisions.WantsStart(..) -> False
+  }
+}
+
+/// Whether a label wants something started, whatever it is.
+fn wants_start(expect: Expected) -> Bool {
+  case expect {
+    decisions.WantsStart(..) -> True
+    decisions.FollowUp(_)
+    | decisions.WantsAnswer
     | decisions.NewWork
     | decisions.Nothing
     | decisions.Unplaced

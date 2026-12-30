@@ -168,3 +168,16 @@ pub fn the_replies_key_takes_two_words_and_holds_by_default_test() {
   assert result.is_error(overrides.parse(overrides.RepliesKey, ["yes"]))
   assert result.is_error(overrides.parse(overrides.RepliesKey, []))
 }
+
+pub fn the_number_of_reminders_is_the_files_and_bounded_test() {
+  let read = fn(text) {
+    let assert Ok(document) = tom.parse("[project]\n" <> text)
+      as "the table parses"
+    project_settings.from_document(document)
+  }
+  let assert Ok(none) = read("max_reminders = 0") as "none is a choice"
+  assert none.max_reminders == 0
+  let assert Ok(absent) = read("") as "an empty table is the defaults"
+  assert absent.max_reminders == 50
+  let assert Error(_) = read("max_reminders = 201") as "over the bound"
+}

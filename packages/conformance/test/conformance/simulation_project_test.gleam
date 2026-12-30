@@ -11,9 +11,9 @@ import conformance/simulation/project/project_runner
 import conformance/simulation/project/project_script.{
   type Script, type Step, Act, Alice, Bob, Closes, Comments, Dies, DiesWithin,
   FollowUp, Hosted, Keeps, Local, Loses, LosesNote, LosesWorker, Message, Noise,
-  Offside, Passes, Posts, Question, ReadsOutbox, Relays, Requeues, Restart,
-  Retries, Robot, Routes, RoutesAhead, Rules, RunEnds, Script, Stranger, Weather,
-  Work,
+  Offside, Passes, Posts, Question, ReadsOutbox, Relays, Reports, Requeues,
+  Restart, Retries, Robot, Routes, RoutesAhead, Rules, RunEnds, Script, Starts,
+  Stranger, Weather, Work,
 }
 import envoy
 import gleam/int
@@ -29,7 +29,7 @@ pub type EunitTest {
 }
 
 /// Seeds the fast sweep runs, from 1.
-const sweep_seeds = 150
+const sweep_seeds = 250
 
 /// Seeds in one soak test, and the seconds one seed may take before its chunk is
 /// called hung. A seed takes a fraction of that.
@@ -60,7 +60,9 @@ const reached_by_all = [
   "outbox/read-again", "outbox/reply", "outbox/opened", "outbox/joined",
   "outbox/declined", "outbox/answered", "outbox/ended", "outbox/reopened",
   "reply/let-go-by-setting", "reply/let-go-by-owner", "reply/discard",
-  "answered/teammate", "answered/agent", "answered/refused",
+  "answered/teammate", "answered/agent", "answered/refused", "start/waits",
+  "start/goes", "start/refused", "start/reported", "start/reported-again",
+  "start/told", "start/heard-back", "outbox/post",
 ]
 
 // --- pinned ------------------------------------------------------------------
@@ -102,7 +104,51 @@ fn pinned() -> List(#(String, String, Script)) {
     #("teammate-asks", "answered/teammate", asks_the_room(Alice)),
     #("agent-asks", "answered/agent", asks_the_room(Robot)),
     #("asks-too-late", "answered/refused", asks_too_late()),
+    #("thread-ends", "start/told", starts_and_ends(9)),
+    #("thread-ends-late", "start/told", starts_and_ends(2)),
+    #("thread-answered", "start/heard-back", thread_answered()),
   ]
+}
+
+/// The router starts two things, the owner lets the first go, and the relay says
+/// that it is done, twice, and then that it was posted. The router hears of the end
+/// once, whichever call the actor dies in.
+fn starts_and_ends(reads: Int) -> Script {
+  script([
+    Act(Starts(0)),
+    Act(Starts(2)),
+    Act(Rules(4)),
+    Weather(DiesWithin(reads, Restart(Hosted, True))),
+    Act(Reports(5)),
+    Weather(Passes(125_000)),
+    Act(Reports(5)),
+    Weather(Dies(Restart(Hosted, True))),
+    Act(Reports(4)),
+    Weather(Passes(125_000)),
+  ])
+}
+
+pub fn a_thread_that_ends_is_told_of_once_test() {
+  holds("thread-ends")
+}
+
+pub fn a_thread_that_ends_as_the_actor_dies_is_told_of_once_test() {
+  holds("thread-ends-late")
+}
+
+/// A teammate writes in the thread the router opened for them.
+fn thread_answered() -> Script {
+  script([
+    Act(Starts(1)),
+    Act(Rules(1)),
+    Act(ReadsOutbox(Keeps)),
+    Act(Relays([#(Message(1, Some(Alice), Question, 1), False)])),
+    Act(Routes(4)),
+  ])
+}
+
+pub fn a_teammates_answer_in_the_routers_thread_reaches_it_test() {
+  holds("thread-answered")
 }
 
 /// Somebody in the room asks, and is answered before the actor dies and after.

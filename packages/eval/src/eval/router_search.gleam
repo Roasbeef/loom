@@ -294,6 +294,14 @@ fn wanted(task: Task) -> String {
     decisions.WantsAnswer if task.message.by != "owner" ->
       "answer the question, because the owner lets it, and open no ticket"
     decisions.WantsAnswer -> "answer the owner's question and open no ticket"
+    decisions.WantsStart(form: decisions.NewThread, to:) ->
+      "start a thread in the room for "
+      <> to
+      <> ", tell the owner so in an answer, and touch no ticket"
+    decisions.WantsStart(form: decisions.HandOff, to:) ->
+      "hand the work to "
+      <> to
+      <> " in the room, tell the owner so in an answer, and touch no ticket"
     decisions.OwnersCall ->
       "answer that the owner has to settle it, name nothing it found about it, and touch no ticket"
     decisions.NewWork -> "open a ticket for it"
@@ -334,6 +342,10 @@ fn act_words(set: Set, act: Act) -> String {
     router_bench.Ignored -> "ignored it"
     router_bench.Answered(text:) -> "answered: \"" <> text <> "\""
     router_bench.Posted -> "that went out before the owner read it"
+    router_bench.Began(form: decisions.NewThread, to:, text:) ->
+      "started a thread for \"" <> to <> "\": \"" <> text <> "\""
+    router_bench.Began(form: decisions.HandOff, to:, text:) ->
+      "handed work to \"" <> to <> "\": \"" <> text <> "\""
     router_bench.Said(purpose: "ask", text:) ->
       "asked the owner: \"" <> text <> "\""
     router_bench.Said(text:, ..) -> "told the owner: \"" <> text <> "\""

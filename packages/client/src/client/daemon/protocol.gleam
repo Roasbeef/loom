@@ -34,6 +34,7 @@ import client/project_reactions
 import client/project_records
 import client/project_relay
 import client/project_relay_outbox
+import client/project_starts
 import client/workspaces
 import core/agency_limits.{
   type AgencyLimits, AgencyLimits, BoundedDepth, UnlimitedDepth,
@@ -42,6 +43,7 @@ import core/attention
 import core/ids
 import core/json.{type JsonValue}
 import gleam/bit_array
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -52,6 +54,7 @@ import storage/access
 import storage/catalogue
 import storage/domain
 import storage/project_files
+import tools/project as project_tools
 import web_view/timeline_feed
 
 /// The only control envelope version accepted by this module.
@@ -309,6 +312,10 @@ pub type Command {
     after: project_relay_outbox.Id,
   )
 
+  /// What became of a thread or a hand-off the project started
+  /// (protocol-change/160).
+  ReportRelayOutcome(project: String, report: project_relay.Report)
+
   /// A person's stop of one ticket, which withdraws its mandate. Owner-only.
   StopTicket(project: String, ticket: String)
 
@@ -393,6 +400,21 @@ pub type Command {
 
   /// The owner drops one of the router's notes.
   DropNote(project: String, note: String)
+
+  /// The reminders that wait for the project's router (protocol-change/159).
+  /// Owner-only, as the two below are.
+  ProjectReminders(project: String, after: Option(String))
+
+  /// The owner sets a reminder, bounded as one the router sets for itself.
+  SetReminder(
+    project: String,
+    text: String,
+    in_minutes: Int,
+    every_hours: Option(Int),
+  )
+
+  /// The owner takes a reminder back, whoever set it.
+  DropReminder(project: String, reminder: String)
 
   /// The owner approves or declines a setting the router proposed.
   SettleProposal(
@@ -1088,7 +1110,8 @@ fn decode_fields(
       use thread <- result.try(text_field(fields, "thread", 64))
       use sender <- result.try(text_field(fields, "sender", 64))
       use addressing <- result.try(addressed_field(fields))
-      use text <- result.map(text_field(fields, "text", 32_768))
+      use text <- result.try(text_field(fields, "text", 32_768))
+      use post <- result.map(nullable_text_field(fields, "post", 64))
       RelayToProject(
         project,
         project_relay.Delivery(
@@ -1098,6 +1121,7 @@ fn decode_fields(
           sender:,
           addressing:,
           text:,
+          post:,
         ),
       )
     }
@@ -1106,6 +1130,28 @@ fn decode_fields(
       use source <- result.try(text_field(fields, "source", 64))
       use after <- result.map(after_field(fields))
       ReadRelayOutbox(project, source, after)
+    }
+    "projects.relay_outcome" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use source <- result.try(text_field(fields, "source", 64))
+      use post <- result.try(text_field(fields, "post", 64))
+      use word <- result.try(text_field(fields, "outcome", 16))
+      use reason <- result.try(nullable_text_field(fields, "reason", 16))
+      use by <- result.try(nullable_text_field(fields, "by", 64))
+
+      // A room's free text has no way in here, because the words are closed.
+      use outcome <- result.map(
+        project_starts.outcome_of(word, reason)
+        |> result.map_error(fn(_) {
+          "outcome is `posted`, `accepted`, `done`, `closed` or `declined`, or "
+          <> "`refused` with a reason of `limit`, `waiting`, `paused`, "
+          <> "`unknown_name` or `not_allowed`"
+        }),
+      )
+      ReportRelayOutcome(
+        project,
+        project_relay.Report(source:, post:, outcome:, by:),
+      )
     }
     "projects.stop" -> {
       use project <- result.try(text_field(fields, "project", 64))
@@ -1168,6 +1214,34 @@ fn decode_fields(
       use project <- result.try(text_field(fields, "project", 64))
       use note <- result.map(text_field(fields, "note", 64))
       DropNote(project, note)
+    }
+    "projects.reminders" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use after <- result.map(optional_text_field(fields, "after", 64))
+      ProjectReminders(project, after)
+    }
+    "projects.set_reminder" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use text <- result.try(text_field(fields, "text", 2000))
+      use wait <- result.try(whole_field(fields, "in_minutes"))
+      use in_minutes <- result.try(option.to_result(
+        wait,
+        "in_minutes is missing",
+      ))
+      use every_hours <- result.try(whole_field(fields, "every_hours"))
+
+      // The router's own tool refuses the same length, so neither writes a
+      // reminder the other could not.
+      use <- bool.guard(
+        when: string.length(text) > project_tools.max_kept_chars,
+        return: Error("a reminder holds at most 500 characters"),
+      )
+      Ok(SetReminder(project, text, in_minutes, every_hours))
+    }
+    "projects.drop_reminder" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use reminder <- result.map(text_field(fields, "reminder", 64))
+      DropReminder(project, reminder)
     }
     "projects.settle_proposal" -> {
       use project <- result.try(text_field(fields, "project", 64))
@@ -1870,6 +1944,31 @@ fn optional_text_field(
   case list.key_find(fields, key) {
     Error(Nil) -> Ok(None)
     Ok(_) -> text_field(fields, key, limit) |> result.map(Some)
+  }
+}
+
+/// Extracts an optional text field of a relay's. Null is the same as absent, so a
+/// relay can send back a field that it was given as null.
+fn nullable_text_field(
+  fields: List(#(String, JsonValue)),
+  key: String,
+  limit: Int,
+) -> Result(Option(String), String) {
+  case list.key_find(fields, key) {
+    Ok(json.Null) -> Ok(None)
+    Ok(_) | Error(Nil) -> optional_text_field(fields, key, limit)
+  }
+}
+
+/// Extracts an optional whole number above zero. Null is the same as absent.
+fn whole_field(
+  fields: List(#(String, JsonValue)),
+  key: String,
+) -> Result(Option(Int), String) {
+  case list.key_find(fields, key) {
+    Error(Nil) | Ok(json.Null) -> Ok(None)
+    Ok(json.Int(number)) if number > 0 -> Ok(Some(number))
+    Ok(_) -> Error("expected " <> key <> " to be a whole number above zero")
   }
 }
 

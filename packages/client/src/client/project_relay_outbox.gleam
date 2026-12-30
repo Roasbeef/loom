@@ -14,6 +14,9 @@
 ////   engine's state before and after each event, so no model writes it and nothing
 ////   has to be held.
 ////
+//// A third kind is about no message: a **new thread** or a hand-off that the router
+//// starts itself (`project_starts`). It waits and is released as a reply is.
+////
 //// ## Nothing lost, and nothing twice
 ////
 //// Everything here is a fold over the ledger's lines, as the conversation is. An
@@ -43,6 +46,7 @@
 
 import client/project_records.{type ReplyRuling, DiscardReply, SendReply}
 import client/project_relay
+import client/project_starts.{type Started}
 import core/json.{type JsonValue}
 import gleam/bool
 import gleam/dict
@@ -166,6 +170,7 @@ pub type Content {
 
 /// Something for a relay to post.
 pub type Item {
+  /// It is about a message the relay delivered.
   Item(
     /// Its place in the order, and its name.
     id: Id,
@@ -175,6 +180,18 @@ pub type Item {
     about: About,
     /// What it says.
     content: Content,
+  )
+
+  /// It opens a thread of its own (protocol-change/160).
+  NewThread(
+    /// Its place in the order, and its name.
+    id: Id,
+    /// When it was made, in Unix milliseconds.
+    at_ms: Int,
+    /// The relay.
+    source: String,
+    /// What to post, for whom, and under which id.
+    post: project_starts.Post,
   )
 }
 
@@ -201,6 +218,10 @@ pub type Outbox {
     items: List(Item),
     /// Replies the owner has not ruled on, newest first.
     drafts: List(Draft),
+    /// The threads and hand-offs the router started, newest first. One that waits
+    /// for the owner is here and not among the drafts, because it goes on from
+    /// there.
+    started: List(Started),
   )
 }
 
@@ -224,7 +245,7 @@ pub type Rest {
 }
 
 /// An outbox with nothing in it.
-pub const empty = Outbox([], [])
+pub const empty = Outbox([], [], [])
 
 // --- progress -----------------------------------------------------------------
 
@@ -481,6 +502,10 @@ pub fn settled(
   seq: Int,
   at_ms: Int,
 ) -> Outbox {
+  use <- bool.lazy_guard(
+    when: project_starts.waits_under(outbox.started, key),
+    return: fn() { start_settled(outbox, key, ruling, seq, at_ms) },
+  )
   let #(named, drafts) =
     list.partition(outbox.drafts, fn(draft) { draft.key == key })
 
@@ -490,13 +515,49 @@ pub fn settled(
       let content = Reply(purpose: draft.purpose, text: draft.text)
       let item = Item(id: Id(seq, 0), at_ms:, about: draft.about, content:)
       let step = settling(current, draft, Answered, Id(seq, 1), at_ms)
-      Outbox(items: list.append(step, [item, ..outbox.items]), drafts:)
+      let items = list.append(step, [item, ..outbox.items])
+      Outbox(..outbox, items:, drafts:)
     }
     [draft, ..], DiscardReply -> {
       let step = settling(current, draft, Declined, Id(seq, 0), at_ms)
-      Outbox(items: list.append(step, outbox.items), drafts:)
+      Outbox(..outbox, items: list.append(step, outbox.items), drafts:)
     }
     [], _ -> Outbox(..outbox, drafts:)
+  }
+}
+
+/// The outbox after the ruling on a thread or a hand-off that waited. One that is
+/// let go becomes the newest item, as a reply does.
+fn start_settled(
+  outbox: Outbox,
+  key: String,
+  ruling: ReplyRuling,
+  seq: Int,
+  at_ms: Int,
+) -> Outbox {
+  // Only what is let go gets an id, as with a draft.
+  case ruling, project_starts.released(outbox.started, key) {
+    SendReply, Ok(#(source, post, started)) -> {
+      let item = NewThread(id: Id(seq, 0), at_ms:, source:, post:)
+      Outbox(..outbox, items: [item, ..outbox.items], started:)
+    }
+    SendReply, Error(Nil) -> outbox
+    DiscardReply, _ ->
+      Outbox(..outbox, started: project_starts.dropped(outbox.started, key))
+  }
+}
+
+/// The relay an item is for.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_relay_outbox.source_of(item) == "chat"
+/// ```
+pub fn source_of(item: Item) -> String {
+  case item {
+    Item(about:, ..) -> about.source
+    NewThread(source:, ..) -> source
   }
 }
 
@@ -563,7 +624,7 @@ pub fn fits(text: String) -> Bool {
 /// ```
 pub fn page(outbox: Outbox, source: String, after: Id) -> Page {
   list.filter(outbox.items, fn(item) {
-    item.about.source == source && compare(item.id, after) == order.Gt
+    source_of(item) == source && compare(item.id, after) == order.Gt
   })
   |> list.reverse
   |> fill([], 0, 0)
@@ -603,7 +664,7 @@ fn fill(
 pub fn confirmed(outbox: Outbox, source: String, through: Id) -> Outbox {
   let items =
     list.filter(outbox.items, fn(item) {
-      item.about.source != source || compare(item.id, through) == order.Gt
+      source_of(item) != source || compare(item.id, through) == order.Gt
     })
   Outbox(..outbox, items:)
 }
@@ -663,8 +724,42 @@ pub fn parse_id(text: String) -> Result(Id, Nil) {
 /// // -> {"id":"418-0","kind":"progress","request_id":"42","thread":"7",...}
 /// ```
 pub fn item_json(item: Item) -> JsonValue {
+  // Only an item about a message has the message's names.
+  let #(about, kind, fields) = case item {
+    NewThread(post:, ..) -> #(None, "post", post_fields(post))
+    Item(about:, content:, ..) -> {
+      let #(kind, fields) = content_fields(content)
+      #(Some(about), kind, fields)
+    }
+  }
+
+  json.Object([
+    #("id", json.String(id_text(item.id))),
+    #("kind", json.String(kind)),
+    #("request_id", nullable(option.map(about, fn(about) { about.request }))),
+    #("thread", nullable(option.map(about, fn(about) { about.thread }))),
+    #("at_ms", json.Int(item.at_ms)),
+    ..fields
+  ])
+}
+
+/// A new thread's own fields. `post` is the id the relay posts it under once.
+fn post_fields(post: project_starts.Post) -> List(#(String, JsonValue)) {
+  let #(purpose, to) = project_starts.kind_words(post.kind)
+  [
+    #("post", json.String(post.id)),
+    #("purpose", json.String(purpose)),
+    #("to", nullable(to)),
+    #("title", json.String(post.title)),
+    #("text", json.String(post.text)),
+    #("about", nullable(post.about)),
+  ]
+}
+
+/// The kind of an item about a message, and the fields that kind has.
+fn content_fields(content: Content) -> #(String, List(#(String, JsonValue))) {
   // Each kind has its own fields beside those every item has.
-  let #(kind, fields) = case item.content {
+  case content {
     Reply(purpose:, text:) -> #("reply", [
       #("purpose", json.String(purpose)),
       #("text", json.String(text)),
@@ -678,15 +773,6 @@ pub fn item_json(item: Item) -> JsonValue {
       ])
     }
   }
-
-  json.Object([
-    #("id", json.String(id_text(item.id))),
-    #("kind", json.String(kind)),
-    #("request_id", json.String(item.about.request)),
-    #("thread", json.String(item.about.thread)),
-    #("at_ms", json.Int(item.at_ms)),
-    ..fields
-  ])
 }
 
 fn nullable(text: Option(String)) -> JsonValue {
@@ -745,17 +831,18 @@ fn step_of(
 pub fn kept(outbox: Outbox, cutoff_ms: Int) -> Outbox {
   let recent = list.filter(outbox.items, fn(item) { item.at_ms >= cutoff_ms })
   let items =
-    list.map(recent, fn(item) { item.about.source })
+    list.map(recent, source_of)
     |> list.unique
     |> list.flat_map(fn(source) {
-      list.filter(recent, fn(item) { item.about.source == source })
+      list.filter(recent, fn(item) { source_of(item) == source })
       |> list.take(max_kept)
     })
     |> list.sort(fn(a, b) { compare(b.id, a.id) })
   let drafts =
     list.filter(outbox.drafts, fn(draft) { draft.at_ms >= cutoff_ms })
     |> list.take(max_kept)
-  Outbox(items:, drafts:)
+  let started = project_starts.kept(outbox.started, cutoff_ms, max_kept)
+  Outbox(items:, drafts:, started:)
 }
 
 /// Writes the outbox for the snapshot document.
@@ -769,13 +856,51 @@ pub fn encode(outbox: Outbox) -> wire.Json {
   wire.object([
     #("items", wire.array(outbox.items, encode_item)),
     #("drafts", wire.array(outbox.drafts, encode_draft)),
+    #("started", wire.array(outbox.started, project_starts.encode)),
   ])
 }
 
 /// Writes an item. The kinds are told apart by their fields when it is read.
 fn encode_item(item: Item) -> wire.Json {
-  // The step is kept in the words a relay reads.
-  let content = case item.content {
+  // A new thread has no message, so it names its relay itself.
+  let #(kind, fields) = case item {
+    Item(about:, content:, ..) -> #("about", [
+      #("about", encode_about(about)),
+      ..encode_content(content)
+    ])
+    NewThread(source:, post:, ..) -> #("post", encode_post(source, post))
+  }
+
+  wire.object([
+    #("kind", wire.string(kind)),
+    #("seq", wire.int(item.id.seq)),
+    #("place", wire.int(item.id.place)),
+    #("at_ms", wire.int(item.at_ms)),
+    ..fields
+  ])
+}
+
+/// Writes a new thread's fields.
+fn encode_post(
+  source: String,
+  post: project_starts.Post,
+) -> List(#(String, wire.Json)) {
+  let #(purpose, to) = project_starts.kind_words(post.kind)
+  [
+    #("source", wire.string(source)),
+    #("post", wire.string(post.id)),
+    #("purpose", wire.string(purpose)),
+    #("to", wire.nullable(to, wire.string)),
+    #("title", wire.string(post.title)),
+    #("text", wire.string(post.text)),
+    #("on", wire.nullable(post.about, wire.string)),
+  ]
+}
+
+/// Writes what an item says of its message, a step in the words a relay reads.
+fn encode_content(content: Content) -> List(#(String, wire.Json)) {
+  // A step is kept in the words a relay reads.
+  case content {
     Reply(purpose:, text:) -> [
       #("purpose", wire.string(purpose)),
       #("text", wire.string(text)),
@@ -789,14 +914,6 @@ fn encode_item(item: Item) -> wire.Json {
       ]
     }
   }
-
-  wire.object([
-    #("seq", wire.int(item.id.seq)),
-    #("place", wire.int(item.id.place)),
-    #("at_ms", wire.int(item.at_ms)),
-    #("about", encode_about(item.about)),
-    ..content
-  ])
 }
 
 /// Writes a draft, whose text and names are all that is left of it once the
@@ -830,7 +947,14 @@ fn encode_about(about: About) -> wire.Json {
 pub fn decoder() -> decode.Decoder(Outbox) {
   use items <- decode.field("items", decode.list(item_decoder()))
   use drafts <- decode.field("drafts", decode.list(draft_decoder()))
-  decode.success(Outbox(items:, drafts:))
+
+  // A snapshot from before the router could start anything has none.
+  use started <- decode.optional_field(
+    "started",
+    [],
+    decode.list(project_starts.decoder()),
+  )
+  decode.success(Outbox(items:, drafts:, started:))
 }
 
 /// Reads an item `encode_item` wrote.
@@ -838,11 +962,36 @@ fn item_decoder() -> decode.Decoder(Item) {
   use seq <- decode.field("seq", decode.int)
   use place <- decode.field("place", decode.int)
   use at_ms <- decode.field("at_ms", decode.int)
-  use about <- decode.field("about", about_decoder())
-  use content <- decode.then(
-    decode.one_of(progress_decoder(), or: [reply_decoder()]),
-  )
-  decode.success(Item(id: Id(seq:, place:), at_ms:, about:, content:))
+  let id = Id(seq:, place:)
+
+  // An item written before there were two kinds is about a message.
+  use kind <- decode.optional_field("kind", "about", decode.string)
+
+  // The kind says which fields follow.
+  case kind {
+    "post" -> {
+      use source <- decode.field("source", decode.string)
+      use post <- decode.then(post_decoder())
+      decode.success(NewThread(id:, at_ms:, source:, post:))
+    }
+    _ -> {
+      use about <- decode.field("about", about_decoder())
+      use content <- decode.then(
+        decode.one_of(progress_decoder(), or: [reply_decoder()]),
+      )
+      decode.success(Item(id:, at_ms:, about:, content:))
+    }
+  }
+}
+
+/// Reads what `encode_post` wrote.
+fn post_decoder() -> decode.Decoder(project_starts.Post) {
+  use id <- decode.field("post", decode.string)
+  use kind <- decode.then(project_starts.kind_decoder("purpose"))
+  use title <- decode.field("title", decode.string)
+  use text <- decode.field("text", decode.string)
+  use about <- decode.field("on", decode.optional(decode.string))
+  decode.success(project_starts.Post(id:, kind:, title:, text:, about:))
 }
 
 /// Reads a step from its word, its ticket and how that ended.
