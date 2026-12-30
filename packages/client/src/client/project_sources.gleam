@@ -70,6 +70,12 @@ const max_principal_bytes = 128
 /// The longest path a relay's `workspace` holds, as `projects.create` bounds it.
 const max_workspace_bytes = 4096
 
+/// The most words a relay's `checker` holds, the program among them.
+const max_checker_words = 16
+
+/// The longest word of a `checker`, in bytes.
+const max_checker_bytes = 4096
+
 /// The longest `share`, in bytes. The router reads it with the project's other
 /// notes each time it decides.
 const max_share_bytes = 2000
@@ -147,6 +153,9 @@ pub type Relay {
     share: Option(String),
     /// Whether the router may start threads there and hand work to its agents.
     starts: RelayStarts,
+    /// The program that says whether a message is really from the name on it, and
+    /// its arguments. None when the relay's word is taken.
+    checker: Option(List(String)),
   )
 }
 
@@ -382,6 +391,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
       "replies",
       "share",
       "starts",
+      "checker",
     ],
     place,
   ))
@@ -391,6 +401,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
   use replies <- result.try(replies_of(fields, place))
   use share <- result.try(share_of(fields, place))
   use starts <- result.try(starts_of(fields, share, place))
+  use checker <- result.try(checker_of(fields, workspace, place))
 
   // A name the owner calls their own agent, a person or a bot by is held to
   // what a delivery may carry, so a listed name can always be matched.
@@ -415,6 +426,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
     replies:,
     share:,
     starts:,
+    checker:,
   )
 }
 
@@ -498,6 +510,65 @@ fn replies_of(
     Ok(tom.String("allowed")) -> Ok(RepliesGoToListed)
     Ok(_) -> Error(place <> ".replies must be \"held\" or \"allowed\"")
   }
+}
+
+/// The command that checks who wrote a message, or none.
+///
+/// The program is outside the project's workspace, because a worker writes there and
+/// could put a program in its place that agrees with everything. Only the paths are
+/// compared, so a link that leads back into the workspace is the owner's to avoid.
+fn checker_of(
+  fields: Dict(String, tom.Toml),
+  workspace: String,
+  place: String,
+) -> Result(Option(List(String)), String) {
+  let refusal =
+    place
+    <> ".checker must be 1 to 16 strings, the first an absolute path outside the "
+    <> "workspace"
+  let word = fn(value) {
+    case value {
+      tom.String(text) if text != "" ->
+        case string.byte_size(text) <= max_checker_bytes {
+          True -> Ok(text)
+          False -> Error(refusal)
+        }
+      _ -> Error(refusal)
+    }
+  }
+
+  // An empty list is a mistake and not a way to say that nothing is checked.
+  case dict.get(fields, "checker") {
+    Error(Nil) -> Ok(None)
+    Ok(tom.Array(values)) -> {
+      use words <- result.try(list.try_map(values, word))
+      let fits = list.length(words) <= max_checker_words
+
+      // The first word is the program, and only its place matters.
+      case words, fits {
+        [program, ..], True ->
+          case is_outside(program, workspace) {
+            True -> Ok(Some(words))
+            False -> Error(refusal)
+          }
+        [], _ | [_, ..], False -> Error(refusal)
+      }
+    }
+    Ok(_) -> Error(refusal)
+  }
+}
+
+/// Whether a path is absolute, has no `..` in it, and is not under a directory.
+fn is_outside(path: String, directory: String) -> Bool {
+  let parts = fn(text) {
+    string.split(text, "/")
+    |> list.filter(fn(part) { part != "" && part != "." })
+  }
+  let named = parts(path)
+  let above = parts(directory)
+  string.starts_with(path, "/")
+  && !list.contains(named, "..")
+  && list.take(named, list.length(above)) != above
 }
 
 /// Whether the router may start anything at this relay. It needs a `share`, which

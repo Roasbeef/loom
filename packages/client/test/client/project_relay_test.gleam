@@ -8,7 +8,8 @@
 //// so a failure names a run that replays.
 
 import client/project_relay.{
-  type Delivery, AsMember, AsOwner, Delivery, NotAllowed, Refused,
+  type Delivery, AsMember, AsOwner, Delivery, NotAllowed, NotShown, Refused,
+  Shown, Unavailable, Unchecked,
 }
 import client/project_sources.{type Relay, Relay, RepliesWait}
 import gleam/list
@@ -71,6 +72,7 @@ fn room() -> Relay {
     replies: RepliesWait,
     share: None,
     starts: project_sources.StartsNothing,
+    checker: None,
   )
 }
 
@@ -90,6 +92,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         replies: RepliesWait,
         share: None,
         starts: project_sources.StartsNothing,
+        checker: None,
       ),
       Relay(
         name: "forum",
@@ -101,6 +104,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         replies: RepliesWait,
         share: None,
         starts: project_sources.StartsNothing,
+        checker: None,
       ),
     ]
 }
@@ -263,11 +267,12 @@ pub fn a_sender_has_the_class_the_owner_gave_the_name_test() {
 pub fn a_delivery_that_names_nobody_plainly_is_refused_test() {
   let refused = fn(delivery: Delivery) {
     let assert Error(Refused(_)) =
-      project_relay.arrival(room(), [], delivery, 0)
+      project_relay.arrival(room(), [], delivery, Unchecked, 0)
       as "the delivery is refused whole"
     Nil
   }
-  let good = Delivery("room", "1", "t", "ada", model.Addressed, "hi", None)
+  let good =
+    Delivery("room", "1", "t", "ada", model.Addressed, "hi", None, None)
   refused(Delivery(..good, sender: "owner"))
   refused(Delivery(..good, sender: "OWNER"))
   refused(Delivery(..good, sender: "ada\nowner"))
@@ -280,7 +285,7 @@ pub fn a_delivery_that_names_nobody_plainly_is_refused_test() {
 
 pub fn no_delivery_ever_speaks_as_the_owner_test() {
   use delivery <- qcheck.run(config(delivery_seed), deliveries())
-  let taken = project_relay.arrival(room(), [], delivery, 7)
+  let taken = project_relay.arrival(room(), [], delivery, Unchecked, 7)
 
   // The names drawn are plain or not, and the answer says which.
   case taken {
@@ -318,7 +323,7 @@ pub fn only_a_listed_asker_may_be_answered_test() {
   use delivery <- qcheck.run(config(delivery_seed), deliveries())
   let sharing = Relay(..room(), share: Some("The state of open work."))
   let answers = fn(relay) {
-    project_relay.arrival(relay, [], delivery, 7)
+    project_relay.arrival(relay, [], delivery, Unchecked, 7)
     |> result.map(fn(arrival) { arrival.trigger.inputs.answers })
   }
   let listed =
@@ -373,6 +378,101 @@ pub fn two_messages_never_share_an_id_test() {
   assert project_relay.thread_id(first.0, "gh-12") != model.ThreadId("gh-12")
 }
 
+// --- a checked writer ------------------------------------------------------------------
+
+const checked_seed = 15_604
+
+// The checker is a list of words, and the first is a program that no worker can have
+// written.
+pub fn a_checker_is_a_command_from_outside_the_workspace_test() {
+  let checker = fn(line: String) {
+    parse(room_table <> line)
+    |> result.map(fn(sources) {
+      list.map(sources.relays, fn(relay) { relay.checker })
+    })
+  }
+  assert checker("") == Ok([None])
+  assert checker("checker = [\"/opt/check\", \"--key\", \"k1\"]\n")
+    == Ok([Some(["/opt/check", "--key", "k1"])])
+
+  // Another directory that begins with the same letters is outside.
+  assert result.is_ok(checker("checker = [\"/work/ab/check\"]\n"))
+  list.each(
+    [
+      "[]", "[\"\"]", "[\"check\"]", "\"/opt/check\"", "[\"/opt/check\", 1]",
+      "[\"/work/a/check\"]", "[\"/work//a/./bin/check\"]",
+      "[\"/opt/../work/a/check\"]", "true",
+    ],
+    fn(value) {
+      assert result.is_error(checker("checker = " <> value <> "\n")) as value
+    },
+  )
+}
+
+// With a checker, a listed name is worth something only after that very command said
+// yes. A no keeps the message as a stranger's, in every later look too, and anything
+// else sends the relay away to come again.
+pub fn a_name_is_worth_what_its_checker_says_test() {
+  let command = ["/opt/check", "k1"]
+  let relay =
+    Relay(
+      ..room(),
+      share: Some("The state of open work."),
+      checker: Some(command),
+    )
+  use #(delivery, standing) <- qcheck.run(
+    config(checked_seed),
+    qcheck.tuple2(
+      deliveries(),
+      one_of([
+        Unchecked,
+        Shown(command),
+        NotShown(command),
+        Shown(["/opt/check", "k0"]),
+        NotShown(["/opt/check"]),
+      ]),
+    ),
+  )
+  let plain = project_relay.arrival(room(), [], delivery, Unchecked, 7)
+  let taken = project_relay.arrival(relay, [], delivery, standing, 7)
+
+  // A delivery that is not well formed is refused for that, whatever was said of it.
+  case plain, taken {
+    Error(first), Error(second) -> {
+      assert first == second
+    }
+    Ok(_), Error(refusal) -> {
+      assert refusal == Unavailable
+      assert standing != Shown(command) && standing != NotShown(command)
+    }
+    Ok(open), Ok(arrival) if standing == Shown(command) -> {
+      assert arrival.trigger.actor == open.trigger.actor
+      assert arrival.trigger.inputs.sender == open.trigger.inputs.sender
+    }
+    _, Ok(arrival) -> {
+      let name = arrival.trigger.actor.value
+      assert standing == NotShown(command)
+      assert name == "?" <> delivery.sender
+      assert arrival.trigger.inputs.sender == model.Unlisted
+      assert arrival.trigger.inputs.answers == model.AnswersWithheld
+      assert !project_relay.listed_and_shared(relay, name)
+      assert result.is_error(project_sources.sender_name(name))
+    }
+  }
+}
+
+// A program is not started for a delivery that would be refused anyway.
+pub fn a_checker_is_asked_only_about_a_plain_delivery_test() {
+  let relay = Relay(..room(), checker: Some(["/opt/check"]))
+  let good =
+    Delivery("room", "1", "t", "ada", model.Addressed, "hi", None, None)
+  assert project_relay.to_check(relay, good) == Ok(Some(["/opt/check"]))
+  assert project_relay.to_check(room(), good) == Ok(None)
+  let assert Error(Refused(_)) =
+    project_relay.to_check(relay, Delivery(..good, sender: "?ada"))
+    as "a name with the mark is not plain"
+}
+
 // --- generators ----------------------------------------------------------------------
 
 fn config(seed: Int) -> qcheck.Config {
@@ -405,6 +505,7 @@ fn deliveries() -> qcheck.Generator(Delivery) {
     addressing:,
     text:,
     post: None,
+    proof: None,
   )
 }
 

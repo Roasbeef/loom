@@ -654,6 +654,7 @@ pub fn a_relays_member_names_each_sender_and_does_nothing_else_test() {
       replies: project_sources.RepliesWait,
       share: None,
       starts: project_sources.StartsNothing,
+      checker: None,
     )
   let daemon =
     boot_under(

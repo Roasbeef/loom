@@ -58,6 +58,7 @@ pub fn inert() -> project_host.Ports {
     diff: fn(_, _) { Error("this test has no repository") },
     names: fn(_) { Error("this test has no repository") },
     gh_runner: fn() { None },
+    check_sender: fn(_, _) { Error("this test has no checker") },
     remote_url: fn() { None },
     jev: transport.client_with(None, 3000, fn(_, _, _) { Error("no network") }),
     router_pin: fn() { None },
