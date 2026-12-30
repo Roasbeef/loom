@@ -19,7 +19,7 @@ and reaches the page), **PARTIAL** (some of it exists, or it exists but does not
    board whose stages are literally "who acts next" (`person/answer`, `person/review`, `person/blocked`,
    `person/failed`), a worker question with an answer box, and GitHub PR creation and polling. The web home
    has a Projects section for it. It is owner-only, behind `[project]` config, documented as draft PR #1164
-   (`docs/next.md:189`), and the web `Question` has an `options` list that the daemon always sends empty.
+   (`docs/next-2026-12-30-before-projects-revamp.md:189`), and the web `Question` has an `options` list that the daemon always sends empty.
 4. **No push exists across sessions.** `sessions.activity` is request/response, at most 24 sessions, one fresh
    read per call; the daemon "does not cache, poll, or push activity" (`protocol-change/050-session-activity.md`,
    Decision). The event bus has an `Escalations` topic but "nothing publishes a hint yet" (`docs/architecture/events.md`,
@@ -301,7 +301,7 @@ Legend for each row: **Origin** (package/module); **Durable?** store vs transien
   (`worktrees.refresh_ms = 4000`, line 43). **Not shown to observer pages**; owner and invited operators only.
   This reverses the owner's 2026-09-29 ruling in `web-design.md` §6.3 and §10 item 4 (the 2026-10-05 "Changes
   tab reads the worktree" addendum, `051` line 4177).
-- "Git observation" in `docs/next.md:116` means this worktree read plus project hooks and goal checks, which are
+- "Git observation" in `docs/next-2026-12-30-before-projects-revamp.md:116` means this worktree read plus project hooks and goal checks, which are
   "refused on an untrusted executor" (slices 3-4 of protocol-change/109). It is not PR observation.
 - PRs: only project mode. The host pushes a branch with `git push --no-verify` and uses `gh` to find or create a
   PR on `project/<ticket>`; a poller reads GitHub issues, comments, review comments, default-branch CI and up to
@@ -420,7 +420,7 @@ Legend for each row: **Origin** (package/module); **Durable?** store vs transien
 | Two-press pattern for anything that decides | Proposals, evolution, forget, delete, move: the first press arms a question holding the row as drawn, the second sends exactly that; a press never decides a row that was not on screen | `web_view/proposals.gleam:1-26`; `web_view/evolution.gleam:1-30`; `web_view/remembered.gleam` |
 | Nothing from the session becomes markup | Session content drawn only as text nodes; no `href`/`src`/class/key/handler built from it; list keys come from daemon-assigned identities; `unsafe_raw_html` never used; handler messages carry only what the server drew | `051:646-667`; `docs/lustre.md` §3 "Never build handlers or attributes from session content" |
 | Only attached events arrive | Lustre dispatches a browser event only to a handler in the rendered tree; `ui_socket` admits an observer's click only at known paths (`older_path`, `home_path`, `strip_path`) and an owner's at `invite_path`, `rename_path`, `peers_path`, `remembered_path`, `projects_path`... Region **tree paths are load-bearing**, so moving a region needs the matching constant and test change | `web_view/component.gleam` path constants (see `home.gleam:353`); `web-view.md` Transport; `docs/lustre.md` §3 |
-| New routes/events/commands | The interfaces of spec Part 1 are frozen; changing one needs a `protocol-change/NNN.md` (the problem, what was considered, the decision, the cost; `001`, `006` precedent). Control commands such as `sessions.activity` were added as numbered proposals (050). A push or subscription across sessions would be one. 109 is the latest numbered range seen in `docs/next.md` | `CLAUDE.md` Ground rules; `protocol-change/050`; `docs/next.md:116` |
+| New routes/events/commands | The interfaces of spec Part 1 are frozen; changing one needs a `protocol-change/NNN.md` (the problem, what was considered, the decision, the cost; `001`, `006` precedent). Control commands such as `sessions.activity` were added as numbered proposals (050). A push or subscription across sessions would be one. 109 is the latest numbered range seen in `docs/next.md` | `CLAUDE.md` Ground rules; `protocol-change/050`; `docs/next-2026-12-30-before-projects-revamp.md:116` |
 | Rule Zero | Model-influenced code never runs in the harness VM; the page and any inbox feed run in the daemon, so any "ask/finding" record must be inert data decoded totally, never interpreted or executed | `docs/loom-design.md:49`; `CLAUDE.md` Overview |
 | Total decoders at every wire/durability boundary | Pure packages (`core`, `machine`, `prompt`) perform no I/O; every durability/wire boundary uses total decoders; unknown words are kept, not refused (e.g. `UnknownStage`, `UnknownPause`) | `CLAUDE.md` Ground rules; `session_view/project_board.gleam:20-30`; `session_view/goal_view.gleam:74-82` |
 | Calm layout | Owner rejected busier concepts; A2 keeps the transcript central, collapse persisted per workspace, strands cards "name + one status line", a strand needing input shows only its status line in the attention colour; the dock holds approvals above the composer; no coloured left bars, no shadows on cards (only `shadow-float` for floating things) | `web-design.md` §1, §2.4, §5 ("owner, 2026-10-03") |
@@ -449,7 +449,7 @@ Legend for each row: **Origin** (package/module); **Durable?** store vs transien
   observations.
 - **Remote/`distributed` sessions:** a child on another orchestrator mirrors its requests into the parent
   session's cells; the sidebar's relayed rows carry `needs` (2.1). Untrusted executors refuse "non-tool callers
-  (project hooks, goal checks, Git observation, the worktree diff)" (`docs/next.md:116-118`).
+  (project hooks, goal checks, Git observation, the worktree diff)" (`docs/next-2026-12-30-before-projects-revamp.md:116-118`).
 - **Multiplayer:** several operators see the same pending request and the first decision wins; presence/viewers
   show on the Session tab for operators only (`web-design.md` §10 item 12; `approvals.md` "Several operators").
 - **Name collisions to avoid:** `session_view/inbox.gleam` (message buffer); `project` "inbox" in project-mode (a worker's
