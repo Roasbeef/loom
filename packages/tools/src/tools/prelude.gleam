@@ -30,6 +30,7 @@
 ////   215a3ee1f03e0eff219cb883816afc22a914b25983feebdd681a8c4b6aaf996e  packages/cap/src/cap/execution.gleam
 ////   1023007f1155f92e80a7aa5b2af956929d4d123d491696a379bad82e205aee68  packages/cap/src/cap/fs.gleam
 ////   a7aeb71d04cfaaa60dcffa39e2a63a6aa9833d2e2d3633da885710b21cb37003  packages/cap/src/cap/git.gleam
+////   a1bfe20b6090740534976ac0edf5f170e2f2735d91afe7b1aa56329ca3aac1c2  packages/cap/src/cap/infer.gleam
 ////   ad2411b1504b20dfbce694b85da9c71d2747329dc4cffdec8442a55dc282c70c  packages/cap/src/cap/job.gleam
 ////   dee4b64d71d8039f5fb3dd93a98d599819302f15c27a1962ac1b3002ac31d323  packages/cap/src/cap/kv.gleam
 ////   9837e9f697891654642049d9cf55a475e2d4e836d0d3461890ac202331278664  packages/cap/src/cap/lsp.gleam
@@ -50,7 +51,7 @@
 ////   ea950e639b983ec34145565e194a51f32db158354b4399e9df0b1888d20c0205  packages/tools/dev/gen_prelude/interface.gleam
 ////   eefe3ffc20ce42f1645ccb4058927df05445301f4fb31aee2831c679c0385d37  packages/tools/dev/gen_prelude/wrap.gleam
 ////
-//// Body digest (every line after the marker): b90acea848116f57c048c01cc1eac0bc0c5eea1b1c8cfbba8a9e4c421accef5e
+//// Body digest (every line after the marker): 94d5724fe0d6054e7834918f788f916363a863ec579b16d46db69de597f85e22
 
 // --- generated body: the digests above cover every line below this one ---
 /// Every module of the capability prelude, in the order the
@@ -771,6 +772,135 @@ pub fn error_text(GitError) -> String
 pub fn log(limit: Int) -> Result(List(Commit), GitError)
 /// The working-tree status as porcelain entries.
 pub fn status() -> Result(List(StatusEntry), GitError)
+",
+  ),
+  #(
+    "cap/infer",
+    "### cap/infer
+One question to a model, answered with a value of a type you choose.
+
+/// Why there is no answer.
+pub type InferError {
+  /// The host refused the call or the answer. The code `bad_answer` means
+  /// that the model answered outside the shape, and asking again may
+  /// help. `model_failed` means that the request itself failed.
+  InferDenied(code: String, message: String)
+  /// The host could not be reached or answered with an invalid value.
+  InferUnavailable(reason: String)
+}
+/// What an answer may be, and how it is read.
+///
+/// Neither half can be set by itself, so what the model is told cannot
+/// disagree with what the program expects.
+pub type Shape(a)
+/// Puts one question to a model and returns its answer. `question` has at
+/// most 4,000 bytes, and `about`, which may be empty, 65,536. The call
+/// takes up to a minute, so run several at once with `cap/task`.
+/// Capability: infer.ask. The execution allows at most 64 calls.
+///
+///  ## Examples
+///
+///  ```gleam
+///  infer.ask(\"Does this ask for a refund?\", about: mail, answer: infer.yes_or_no())
+///  ```
+///
+pub fn ask(String, about: String, answer: Shape(a)) -> Result(a, InferError)
+/// Two named parts, joined by `into`. The names are shown to the model,
+/// so make them say what each part is.
+///
+///  ## Examples
+///
+///  ```gleam
+///  infer.both(
+///    #(\"urgent\", infer.yes_or_no()),
+///    #(\"reason\", infer.text(at_most: 200)),
+///    into: fn(urgent, reason) { #(urgent, reason) },
+///  )
+///  ```
+///
+pub fn both(#(String, Shape(a)), #(String, Shape(b)), into: fn(a, b) -> c) -> Shape(c)
+/// One of 1 to 64 labels, each standing for a value of your own. The
+/// model sees only the labels, so write them as plain words. No two may
+/// be the same.
+///
+///  ## Examples
+///
+///  ```gleam
+///  infer.choice([#(\"urgent\", 1), #(\"can wait\", 2)])
+///  ```
+///
+pub fn choice(List(#(String, a))) -> Shape(a)
+/// A one-line rendering of an `InferError`.
+///
+///  ## Examples
+///
+///  ```gleam
+///  assert infer.error_text(infer.InferUnavailable(\"no channel\"))
+///    == \"inference unavailable: no channel\"
+///  ```
+///
+pub fn error_text(InferError) -> String
+/// A list of at most `at_most` answers of one shape, which is at most
+/// 100. It may be empty.
+///
+///  ## Examples
+///
+///  ```gleam
+///  infer.many(infer.text(at_most: 80), at_most: 5)
+///  ```
+///
+pub fn many(Shape(a), at_most: Int) -> Shape(List(a))
+/// The same answer as another type.
+///
+///  ## Examples
+///
+///  ```gleam
+///  infer.whole(from: 1, to: 5) |> infer.map(Severity)
+///  ```
+///
+pub fn map(Shape(a), with: fn(a) -> b) -> Shape(b)
+/// A text of at most `at_most` characters, which is at most 4,000. Its
+/// words are the model's and may repeat what `about` said.
+///
+///  ## Examples
+///
+///  ```gleam
+///  infer.text(at_most: 200)
+///  ```
+///
+pub fn text(at_most: Int) -> Shape(String)
+/// Three named parts, joined by `into`.
+///
+///  ## Examples
+///
+///  ```gleam
+///  infer.three(
+///    #(\"kind\", kind),
+///    #(\"severity\", infer.whole(from: 1, to: 5)),
+///    #(\"title\", infer.text(at_most: 80)),
+///    into: Ticket,
+///  )
+///  ```
+///
+pub fn three(#(String, Shape(a)), #(String, Shape(b)), #(String, Shape(c)), into: fn(a, b, c) -> d) -> Shape(d)
+/// A whole number between two bounds, both of them allowed.
+///
+///  ## Examples
+///
+///  ```gleam
+///  infer.whole(from: 1, to: 5)
+///  ```
+///
+pub fn whole(from: Int, to: Int) -> Shape(Int)
+/// Yes, which reads as `True`, or no.
+///
+///  ## Examples
+///
+///  ```gleam
+///  infer.yes_or_no()
+///  ```
+///
+pub fn yes_or_no() -> Shape(Bool)
 ",
   ),
   #(
@@ -4507,6 +4637,27 @@ pub type GitError {
 pub type StatusEntry {
   StatusEntry(code: String, path: String)
 }
+",
+  ),
+  #(
+    "cap/infer",
+    "### cap/infer
+One question to a model, answered with a value of a type you choose.
+
+/// Why there is no answer.
+pub type InferError {
+  /// The host refused the call or the answer. The code `bad_answer` means
+  /// that the model answered outside the shape, and asking again may
+  /// help. `model_failed` means that the request itself failed.
+  InferDenied(code: String, message: String)
+  /// The host could not be reached or answered with an invalid value.
+  InferUnavailable(reason: String)
+}
+/// What an answer may be, and how it is read.
+///
+/// Neither half can be set by itself, so what the model is told cannot
+/// disagree with what the program expects.
+pub type Shape(a)
 ",
   ),
   #(
