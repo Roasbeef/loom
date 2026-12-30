@@ -2651,10 +2651,28 @@ pub fn main() -> report.Outcome {
 }
 "
 
-// Three programs run in jails of their own, in real sessions, and no model is
+// Hangs on its first run, and says nothing on any later one.
+const hanging =
+  "import cap/fs
+import cap/proc
+import cap/report
+
+pub fn main() -> report.Outcome {
+  case fs.read(\"hung\") {
+    Ok(_) -> report.text(\"\")
+    Error(_) -> {
+      let _ = fs.write(\"hung\", \"yes\")
+      let _ = proc.run(proc.command([\"/bin/sh\", \"-c\", \"sleep 280\"]))
+      report.failure(\"nobody stopped it\")
+    }
+  }
+}
+"
+
+// Four programs run in jails of their own, in real sessions, and no model is
 // asked anything on their behalf. One tells the router something once, one is
-// kept from everything it was not approved for, and one starts an agent, which
-// does run on a model.
+// kept from everything it was not approved for, one starts an agent, which does run
+// on a model, and one hangs until the project gives it up.
 pub fn a_routine_runs_an_approved_program_without_a_model_test() {
   let seed =
     filepath.directory_name(filepath.directory_name(here()))
@@ -2701,21 +2719,21 @@ pub fn a_routine_runs_an_approved_program_without_a_model_test() {
       "project",
     )
 
-  // The owner makes the three, and each runs at once.
-  let made = fn(name, source, agents) {
+  // The owner makes them, and each runs at once.
+  let made = fn(name, source, minutes, agents) {
     command(daemon, "projects.create_routine", [
       #("project", json.String(project)),
       #("name", json.String(name)),
       #("program", json.String(source)),
-      #("every_minutes", json.Int(60)),
+      #("every_minutes", json.Int(minutes)),
       #("agents", json.Bool(agents)),
     ])
     |> text_of("routine")
   }
-  let counts = made("counts", counting, False)
+  let counts = made("counts", counting, 60, False)
   let strays =
-    made("strays", string.replace(straying, "PROJECT", repository), False)
-  let asks = made("asks", asking, True)
+    made("strays", string.replace(straying, "PROJECT", repository), 60, False)
+  let asks = made("asks", asking, 60, True)
   let first = until_ran(daemon, project, counts, 1)
   assert first == #("said", "ROUTINE-SAYS readme=one")
   assert until_ran(daemon, project, strays, 1)
@@ -2729,10 +2747,24 @@ pub fn a_routine_runs_an_approved_program_without_a_model_test() {
     == #([], 2)
   assert project_rig.moved(owners, project_rig.digest(repository)) == ""
 
+  // One that hangs is given up when its next run is due already. That run waits
+  // until the session of the first is gone, and then goes well.
+  let hangs = made("hangs", hanging, 15, False)
+  let routines =
+    daemon.ready.state_root <> "/projects/" <> project <> "/routines/"
+  assert poll.until(within: 60_000, every: 100, attempt: fn() {
+      case simplifile.is_file(routines <> hangs <> "/hung") {
+        Ok(True) -> poll.Done(Nil)
+        Ok(False) | Error(_) -> poll.Retry
+      }
+    })
+    == poll.Answered(Nil)
+  let assert Ok(Nil) = simplifile.write(skipped, "960000")
+  assert until_ran(daemon, project, hangs, 2) == #("quiet", "")
+
   // A program can write to its directory, so it can leave a link where the daemon
   // is about to write `run.json`.
-  let home =
-    daemon.ready.state_root <> "/projects/" <> project <> "/routines/" <> counts
+  let home = routines <> counts
   let outside = scratch <> "/outside"
   let assert Ok(Nil) = simplifile.write(outside, "untouched")
   let assert Ok(Nil) = simplifile.delete(home <> "/run.json")

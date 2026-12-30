@@ -720,6 +720,10 @@ pub opaque type Message {
 
   /// The turn that ran a routine is over, so its session may close.
   RoutineRested(id: String)
+
+  /// The task that stops a routine's session has asked for it, so a run that
+  /// starts from now on is not the one that is stopped.
+  RoutineStopped(id: String)
   ProposeSetting(
     wanted: tools.SettingChange,
     reply: Subject(Result(Nil, tools.Refusal)),
@@ -977,9 +981,13 @@ type Host {
     notebook: project_notebook.Notebook,
     /// The project's code routines, oldest first (protocol-change/161).
     routines: List(Routine),
-    /// The session each routine of this life of the actor ran in, by session id.
-    /// Memory only: a run from before a restart is known by its absence.
-    routine_sessions: Dict(String, String),
+    /// The routine and the run that each session was last opened for, by session
+    /// id. Memory only: a run from before a restart is known by its absence.
+    routine_sessions: Dict(String, #(String, Int)),
+    /// The routines whose session is being stopped, and since when. None of them
+    /// starts a run, because the stop would end it. Memory only: a stop belongs to
+    /// a task that ends with the actor.
+    routines_resting: Dict(String, Int),
     /// The emoji on the project's messages, folded from `Reacted` records
     /// (protocol-change/152).
     reactions: project_reactions.Reactions,
@@ -1758,6 +1766,7 @@ fn rebuilt(
       notebook: project_notebook.empty,
       routines: [],
       routine_sessions: dict.new(),
+      routines_resting: dict.new(),
       reactions: project_reactions.empty(),
       revision: 0,
       building: None,
@@ -2186,6 +2195,10 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
     RoutineFinished(id, run, outcome) ->
       actor.continue(routine_ended(host, id, run, outcome))
     RoutineRested(id) -> actor.continue(routine_rested(host, id))
+    RoutineStopped(id) ->
+      actor.continue(
+        Host(..host, routines_resting: dict.delete(host.routines_resting, id)),
+      )
     TakeNote(act, reply) -> {
       let #(next, answer) = note_now(host, act)
       process.send(reply, answer)
@@ -4100,10 +4113,7 @@ fn remove_routine_now(
   // The session is stopped once the ledger no longer has the routine, so what its
   // run still reports is about nothing.
   case outcome {
-    Ok(next) -> {
-      rest_routine(next, id)
-      #(next, Ok(Nil))
-    }
+    Ok(next) -> #(rest_routine(next, id), Ok(Nil))
     Error(words) -> #(host, Error(words))
   }
 }
@@ -4115,8 +4125,18 @@ fn run_routines(host: Host, now: Int) -> Host {
   case host.engine.ceiling {
     model.CeilingClear ->
       project_routines.startable(host.routines, now)
+      |> list.filter(fn(routine) { !is_resting(host, routine.id, now) })
       |> list.fold(host, fn(host, routine) { run_routine(host, routine, now) })
     _ -> host
+  }
+}
+
+/// Whether a routine's session is being stopped. A stop that never reported was
+/// killed at its deadline, so it holds the routine back no longer than that.
+fn is_resting(host: Host, id: String, now: Int) -> Bool {
+  case dict.get(host.routines_resting, id) {
+    Ok(since) -> now - since <= routine_launch_ms
+    Error(Nil) -> False
   }
 }
 
@@ -4189,7 +4209,7 @@ fn routine_launched(
     Ok(session) ->
       Host(
         ..host,
-        routine_sessions: dict.insert(host.routine_sessions, session, id),
+        routine_sessions: dict.insert(host.routine_sessions, session, #(id, run)),
       )
     Error(reason) -> {
       log.warn(host.ports.logger, "project.routine_not_started", [
@@ -4241,17 +4261,29 @@ fn routine_rested(host: Host, id: String) -> Host {
 
   // A dropped routine's session has nothing to stay open for either.
   case going {
-    True -> Nil
+    True -> host
     False -> rest_routine(host, id)
   }
-
-  host
 }
 
-/// Stops a routine's session from a task, because stopping waits for it to drain.
-fn rest_routine(host: Host, id: String) -> Nil {
+/// Stops a routine's session from a task, because the registry may be busy. The
+/// routine starts nothing until the task has reported: a run that is due already
+/// would otherwise be opened in the session that this stops.
+///
+/// A second stop while one is under way asks for nothing, since the first ends the
+/// same session. Two would let the report of the first free the routine while the
+/// second could still stop the run that follows.
+fn rest_routine(host: Host, id: String) -> Host {
+  let now = host.ports.now_ms()
+  use <- bool.guard(when: is_resting(host, id, now), return: host)
   let rest = host.ports.rest_routine
-  aside(routine_launch_ms, fn() { rest(id) })
+  let inbox = host.inbox
+  aside(routine_launch_ms, fn() {
+    rest(id)
+    process.send(inbox, RoutineStopped(id))
+  })
+
+  Host(..host, routines_resting: dict.insert(host.routines_resting, id, now))
 }
 
 /// Stops the sessions of the runs that go while the project ends. The actor waits,
@@ -4261,25 +4293,21 @@ fn close_running_routines(host: Host) -> Nil {
   |> list.each(fn(routine) { host.ports.rest_routine(routine.id) })
 }
 
-/// Gives up the run whose session ended under it. The host stops a session only
-/// when no run goes, so its own stops change nothing here.
+/// Gives up the run whose session ended under it. The end of a session the host
+/// stopped can arrive when the next run has begun, so it counts only for the run
+/// that the session was opened for.
 fn routine_session_lost(host: Host, session: String, why: String) -> Host {
-  let found = {
-    use id <- result.try(dict.get(host.routine_sessions, session))
-    project_routines.find(host.routines, id)
-  }
-
-  // A session that is no routine's, or whose routine was dropped, ends nothing.
-  case found {
+  case dict.get(host.routine_sessions, session) {
+    // A session that is no routine's ends nothing.
     Error(Nil) -> host
-    Ok(routine) ->
+    Ok(#(id, run)) ->
       routine_ended(
         Host(
           ..host,
           routine_sessions: dict.delete(host.routine_sessions, session),
         ),
-        routine.id,
-        routine.runs,
+        id,
+        run,
         project_routines.Lost("the routine's session ended: " <> why),
       )
   }
@@ -4292,9 +4320,12 @@ fn give_up_silent(host: Host, now: Int) -> Host {
     project_routines.overdue(host.routines, now),
     host,
   )
-  let ours = list.contains(dict.values(host.routine_sessions), routine.id)
+  let ours =
+    dict.values(host.routine_sessions)
+    |> list.contains(#(routine.id, routine.runs))
+
   rest_routine(host, routine.id)
-  routine_ended(host, routine.id, routine.runs, case ours {
+  |> routine_ended(routine.id, routine.runs, case ours {
     True -> project_routines.Failed("the run gave no result in time")
     False -> project_routines.Lost("a restart cut the run short")
   })
