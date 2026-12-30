@@ -969,8 +969,15 @@ cause was not investigated).
 The scoped modules' `## Flow` comments name the local entrypoints and helper
 order. `surfaces` declares `NudgeAction` and `GoalAction` before the reads and
 reducers that return them. `session_channel` places `flush_queued` before
-`read_changed_goal`, matching their priority in `send_queued`, and documents
-the actual private `Phase` constructors and guards beside that type.
+`flush_queued_read` and `read_changed_goal`, matching their priority in
+`send_queued`, and documents the actual private `Phase` constructors and
+guards beside that type.
+
+A frame the lane cannot send yet waits in the slot for its kind:
+`Channel.queued` holds one operator mutation and `Channel.queued_read` one
+read. Automatic reads overlap the first capture after an attach, so a shared
+slot let one refuse the operator's prompt (ADR-010's addendum). `has_unsent`
+and `cancel_unsent` concern the mutation only.
 
 Keep the field owners explicit: `Channel.goal_refresh` is `Idle | Due`
 invalidation debt; `Shared.goal_refresh` is `worktree_view.Requested | Settled`

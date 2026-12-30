@@ -68,9 +68,11 @@
 ////    begin goes to `credit`, which asks for the next chunk, and an end
 ////    returns the lane to `Ready`.
 //// 4. `send_queued` runs on every return to `Ready`. It spends the waiting
-////    command through `flush_queued` first and a deferred notice second.
+////    command through `flush_queued` first, the waiting read through
+////    `flush_queued_read` second and a deferred notice last.
 //// 5. `submit` reaches the same command path from the operator: `admit`
-////    checks the role and the slot, and `send` puts the frame on the wire.
+////    checks the role and the slot, `hold` keeps a frame the lane cannot send
+////    yet, and `send` puts the frame on the wire.
 //// 6. `tick` fails an expired request, or issues the idle catch-up through
 ////    `capture_again`; `next_due` names when a tick can next act.
 //// 7. `fail` ends the lane on any violation or loss and calls `close`, which
@@ -80,7 +82,7 @@
 //// `apply_pushed` handles uncorrelated notices; `apply_reply` handles the
 //// outstanding request. A completed reply enters `send_queued`.
 //// `send_queued` gives `flush_queued` first use of the free slot, then calls
-//// `read_changed_goal`, then spends transcript capture debt if still ready.
+//// `flush_queued_read` and `read_changed_goal`, then spends transcript capture debt if still ready.
 //// `send` allocates the identity; `emit` records issuance before transmission.
 //// `take_outputs` hands those effects to the host in their decision order.
 //// `submit` admits operator intent through `admit`; `tick` owns timeouts and
@@ -96,9 +98,9 @@
 ////
 //// | state | receive | `GoalChanged` push | tick | submit | close | retire |
 //// | --- | --- | --- | --- | --- | --- | --- |
-//// | `AwaitingBegin` | `Receiving` on a valid begin; `Ready` on a resumed marker; a push is applied in place; anything else `Closed` | stays; the goal read is due, issued on the next return to `Ready` | `Closed` once the deadline passes | queued (`Waiting`); a mutation also needs a held cut and a mutating role, else refused | `Closed` | `Closed` |
-//// | `Receiving` | `Receiving` on a chunk; `Ready` on a valid end; a push is applied in place; anything else `Closed` | stays; the goal read is due, issued on the next return to `Ready` | `Closed` once the deadline passes | queued (`Waiting`); a mutation also needs a held cut and a mutating role, else refused | `Closed` | `Closed` |
-//// | `AwaitingReply` | `Ready` on the matching reply or a server refusal; `Receiving` on a lookup or history begin; a push is applied in place; anything else `Closed` | stays; the goal read is due, and the read in flight does not spend it | `Closed` once the deadline passes | queued (`Waiting`) if the slot is free; a mutation is refused while another is in flight or the role forbids | `Closed`, with no outcome reported | `Closed` |
+//// | `AwaitingBegin` | `Receiving` on a valid begin; `Ready` on a resumed marker; a push is applied in place; anything else `Closed` | stays; the goal read is due, issued on the next return to `Ready` | `Closed` once the deadline passes | queued (`Waiting`) if the slot for its kind is free; a mutation also needs a held cut and a mutating role, else refused | `Closed` | `Closed` |
+//// | `Receiving` | `Receiving` on a chunk; `Ready` on a valid end; a push is applied in place; anything else `Closed` | stays; the goal read is due, issued on the next return to `Ready` | `Closed` once the deadline passes | queued (`Waiting`) if the slot for its kind is free; a mutation also needs a held cut and a mutating role, else refused | `Closed` | `Closed` |
+//// | `AwaitingReply` | `Ready` on the matching reply or a server refusal; `Receiving` on a lookup or history begin; a push is applied in place; anything else `Closed` | stays; the goal read is due, and the read in flight does not spend it | `Closed` once the deadline passes | queued (`Waiting`) if the slot for its kind is free; a mutation is refused while another is in flight or the role forbids | `Closed`, with no outcome reported | `Closed` |
 //// | `Ready` | stays on other pushes; `AwaitingBegin` on a notice at or past the cut or a metadata push; any reply is `Closed` | `AwaitingReply` once `send_queued` issues `goal_get`, after any waiting command | `AwaitingBegin` once the refresh instant passes | `AwaitingReply` (`Sent`), or refused if the role or slot forbids | `Closed` | `Closed` |
 //// | `Closed` | ignored | ignored | nothing | refused | unchanged | unchanged |
 
@@ -344,8 +346,8 @@ type Projection {
 // The module doc's transition table gives every phase against every entry
 // point, checked against these constructors by lint R14. A malformed or
 // mismatched reply closes every open phase, every mutation also needs
-// can_mutate, and a second queued command is refused. Ready is the
-// intermediate state before send_queued may issue another request.
+// can_mutate, and a second queued command or a second queued read is refused.
+// Ready is the intermediate state before send_queued may issue another request.
 type Phase {
   /// Initial subscribe or catch-up awaits its begin marker.
   AwaitingBegin
@@ -415,7 +417,12 @@ pub opaque type Channel(socket, recorder) {
     deadline: Int,
     attachment: Option(snapshot.Attachment),
     cut: Option(snapshot.Captured),
+    /// The one operator command waiting for the reply in flight. Only a
+    /// mutation is held here, so a read can never be what refuses it.
     queued: Option(Outbound),
+    /// The one read waiting for the reply in flight. The host issues most of
+    /// these itself, so they wait apart from `queued` and are sent after it.
+    queued_read: Option(Outbound),
     refresh_at: Int,
     refresh: Refresh,
     /// One auxiliary read owed after a goal write notification.
@@ -500,6 +507,7 @@ pub fn start_resumed(
     attachment: Some(retained.attachment),
     cut: Some(retained),
     queued: None,
+    queued_read: None,
     refresh_at: now,
     refresh: Idle,
     goal_refresh: Idle,
@@ -558,6 +566,7 @@ fn initial(socket, expected, trace, now: Int) {
     attachment: None,
     cut: None,
     queued: None,
+    queued_read: None,
     refresh_at: now,
     refresh: Idle,
     goal_refresh: Idle,
@@ -649,6 +658,7 @@ pub fn state(channel: Channel(socket, recorder)) -> Channel(Nil, Nil) {
     attachment: channel.attachment,
     cut: channel.cut,
     queued: channel.queued,
+    queued_read: channel.queued_read,
     refresh_at: channel.refresh_at,
     refresh: channel.refresh,
     goal_refresh: channel.goal_refresh,
@@ -728,14 +738,43 @@ fn admit(channel: Channel(socket, recorder), frame: String, now: Int) {
   )
 
   // Send immediately if channel is ready, or queue if awaiting reply.
-  case channel.phase, channel.queued {
-    Ready, None -> {
+  case channel.phase {
+    Ready -> {
       let next = send(channel, outbound, now)
       Ok(#(next, Sent(outbound.name, next.request_id)))
     }
-    _, None ->
-      Ok(#(Channel(..channel, queued: Some(outbound)), Waiting(outbound.name)))
-    _, Some(_) -> Error("one command is already waiting for the current reply")
+    AwaitingBegin | Receiving(..) | AwaitingReply(..) | Closed -> {
+      use held <- result.map(hold(channel, outbound))
+      #(held, Waiting(outbound.name))
+    }
+  }
+}
+
+// The host reads on its own account right after it attaches, and those reads
+// overlap the first capture an operator can type against. With one slot for
+// both, a waiting read refused the prompt, and the next read's "Sent" notice
+// then covered the refusal. Each kind therefore waits in its own slot.
+/// Holds a frame behind the reply in flight, in the slot for its kind.
+fn hold(
+  channel: Channel(socket, recorder),
+  outbound: Outbound,
+) -> Result(Channel(socket, recorder), String) {
+  case outbound.intent, channel.queued, channel.queued_read {
+    Mutation, None, _ -> Ok(Channel(..channel, queued: Some(outbound)))
+    Mutation, Some(_), _ ->
+      Error("one command is already waiting for the current reply")
+    Read, _, None
+    | Lookup(_), _, None
+    | Listing, _, None
+    | Lineage(..), _, None
+    | History(..), _, None
+    -> Ok(Channel(..channel, queued_read: Some(outbound)))
+    Read, _, Some(_)
+    | Lookup(_), _, Some(_)
+    | Listing, _, Some(_)
+    | Lineage(..), _, Some(_)
+    | History(..), _, Some(_)
+    -> Error("one read is already waiting for the current reply")
   }
 }
 
@@ -801,10 +840,7 @@ pub fn mutation_available(channel: Channel(socket, recorder)) -> Bool {
 /// // session_channel.has_unsent(channel)
 /// ```
 pub fn has_unsent(channel: Channel(socket, recorder)) -> Bool {
-  case channel.queued {
-    Some(Outbound(intent: Mutation, ..)) -> True
-    Some(_) | None -> False
-  }
+  channel.queued != None
 }
 
 /// Cancels only the unsent mutation, preserving an outstanding read's credit.
@@ -1570,7 +1606,7 @@ pub fn close(channel: Channel(socket, recorder)) -> Channel(socket, recorder) {
     // close would describe an event that did not happen.
     Closed -> channel
     AwaitingBegin | Receiving(..) | AwaitingReply(..) | Ready ->
-      Channel(..channel, phase: Closed, queued: None)
+      Channel(..channel, phase: Closed, queued: None, queued_read: None)
       |> note(attempt.Closed)
       |> close_socket
   }
@@ -1788,10 +1824,10 @@ pub fn lookup(
   let outbound = Outbound(..outbound, intent: Lookup(ids))
 
   // Send lookup immediately if ready, or queue if awaiting reply.
-  case channel.phase, channel.queued {
-    Ready, None -> Ok(send(channel, outbound, now))
-    _, None -> Ok(Channel(..channel, queued: Some(outbound)))
-    _, Some(_) -> Error("one read is already queued")
+  case channel.phase {
+    Ready -> Ok(send(channel, outbound, now))
+    AwaitingBegin | Receiving(..) | AwaitingReply(..) | Closed ->
+      hold(channel, outbound)
   }
 }
 
@@ -1799,10 +1835,9 @@ pub fn lookup(
 /// cursor, so a page that opened after a decision can draw its row.
 ///
 /// The read is sent only to a synchronized lane with nothing out and nothing
-/// queued, and is never queued itself: a queued read would hold the lane's
-/// one queue slot, and an operator's first command would be refused behind
-/// a read the operator never asked for. A busy lane returns the reason, and
-/// the caller asks again at its next opportunity.
+/// queued, and is never queued itself: the lane holds one waiting read, and
+/// this one would take that place from a read which cannot ask again. A busy
+/// lane returns the reason, and the caller asks again at its next opportunity.
 /// The answer arrives as `LookedUp(records, [])`, the update an exact lookup
 /// produces, and is folded the same way, so a decision the page also saw
 /// live is one record in the ledger, keyed by the escalation's identity.
@@ -1912,6 +1947,7 @@ fn send_queued(
   now: Int,
 ) {
   let #(channel, updates) = flush_queued(channel, updates, now)
+  let #(channel, updates) = flush_queued_read(channel, updates, now)
   let #(channel, updates) = read_changed_goal(channel, updates, now)
 
   // Check if a deferred refresh catch-up can now be issued.
@@ -1952,7 +1988,7 @@ fn flush_queued(
 
       // The completed cut is authoritative before allocation or emission. The
       // original action, approval seq and encoded body remain untouched.
-      case outbound.intent == Mutation && !can_mutate(cleared) {
+      case !can_mutate(cleared) {
         True -> #(
           cleared,
           list.append(updates, [
@@ -1972,6 +2008,34 @@ fn flush_queued(
         }
       }
     }
+  }
+}
+
+// A waiting command may have just taken the free slot, and then the read keeps
+// waiting: the command's own reply returns the lane here to send it.
+/// Sends the waiting read if no waiting command took the free slot.
+fn flush_queued_read(
+  channel: Channel(socket, recorder),
+  updates: List(Update),
+  now: Int,
+) {
+  // Send the read only while the lane is still free after the command.
+  case channel.phase, channel.queued_read {
+    Ready, Some(outbound) -> {
+      let sent = send(Channel(..channel, queued_read: None), outbound, now)
+      #(
+        sent,
+        list.append(updates, [
+          Submission(Sent(outbound.name, sent.request_id)),
+        ]),
+      )
+    }
+    Ready, None
+    | AwaitingBegin, _
+    | Receiving(..), _
+    | AwaitingReply(..), _
+    | Closed, _
+    -> #(channel, updates)
   }
 }
 
@@ -2173,5 +2237,8 @@ pub fn is_read(command: String) -> Bool {
 /// // session_channel.ready_for_read(channel)
 /// ```
 pub fn ready_for_read(channel: Channel(socket, recorder)) -> Bool {
-  channel.phase == Ready && channel.queued == None && synchronized(channel)
+  channel.phase == Ready
+  && channel.queued == None
+  && channel.queued_read == None
+  && synchronized(channel)
 }

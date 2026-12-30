@@ -21,7 +21,8 @@ enum tUpKind { UP_CAPTURED, UP_SENT, UP_NOT_SENT, UP_ACKED, UP_UNKNOWN, UP_FAILE
 type tUp = (kind: tUpKind, cmd: int);
 
 // session_channel.Channel. `queuedIntent`/`queuedCmd` is the one retained
-// outbound slot (ADR-010); `hasCut`/`cutSeq` is `cut` and its next_seq;
+// command (ADR-010) and `queuedRead` the one retained read, which waits apart
+// from it (`queued_read`, ADR-010's addendum); `hasCut`/`cutSeq` is `cut` and its next_seq;
 // `due` is Refresh.Due.
 type tChan = (
   sock: machine,
@@ -32,6 +33,7 @@ type tChan = (
   cmd: int,
   queuedIntent: tIntent,
   queuedCmd: int,
+  queuedRead: bool,
   hasCut: bool,
   cutSeq: int,
   due: bool,
@@ -66,6 +68,7 @@ fun chanStart(sock: machine): tChan {
     cmd = -1,
     queuedIntent = NO_INTENT,
     queuedCmd = -1,
+    queuedRead = false,
     hasCut = false,
     cutSeq = 0,
     due = false,
@@ -157,8 +160,7 @@ fun chanCredit(c: tChan): tChan {
   return chanEmit(next, SNAPSHOT_NEXT, next.reqId, -1);
 }
 
-// session_channel.close (session_channel.gleam:1364): Closed, the unsent
-// slot dropped, the Shut queued. A lane is closed once: close on a lane that
+// session_channel.close: Closed, both waiting slots dropped, the Shut queued. A lane is closed once: close on a lane that
 // is already Closed returns it unchanged and queues no second Shut.
 fun chanClose(c: tChan): tChan {
   var next: tChan;
@@ -169,6 +171,7 @@ fun chanClose(c: tChan): tChan {
   next.phase = CLOSED;
   next.queuedIntent = NO_INTENT;
   next.queuedCmd = -1;
+  next.queuedRead = false;
   next.out += (sizeof(next.out), (kind = SHUT, sock = c.sock, req = (kind = READ, id = 0, cmd = -1)));
   return next;
 }
@@ -243,11 +246,26 @@ fun chanFlushQueued(c: tChan): tChan {
   return chanUp(next, UP_SENT, cmd);
 }
 
+// session_channel.flush_queued_read: the retained read is sent once no
+// retained command took the free slot.
+fun chanFlushQueuedRead(c: tChan): tChan {
+  var next: tChan;
+  next = c;
+  if (c.phase != READY || !c.queuedRead) {
+    return next;
+  }
+  next.queuedRead = false;
+  next = chanSend(next, READ_INTENT, -1);
+  return chanUp(next, UP_SENT, -1);
+}
+
 // session_channel.send_queued: every transition back to Ready passes here;
-// a waiting command goes first and a deferred notice after it.
+// a waiting command goes first, a waiting read next and a deferred notice
+// after them.
 fun chanSendQueued(c: tChan): tChan {
   var next: tChan;
   next = chanFlushQueued(c);
+  next = chanFlushQueuedRead(next);
   if (next.phase == READY && next.due && next.hasCut) {
     next.due = false;
     next = chanCaptureAgain(next);
@@ -308,13 +326,10 @@ fun chanAdmitRead(c: tChan): tChan {
   if (c.phase == CLOSED) {
     return next;
   }
-  if (c.phase == READY && c.queuedIntent == NO_INTENT) {
+  if (c.phase == READY) {
     return chanSend(next, READ_INTENT, -1);
   }
-  if (c.queuedIntent == NO_INTENT) {
-    next.queuedIntent = READ_INTENT;
-    next.queuedCmd = -1;
-  }
+  next.queuedRead = true;
   return next;
 }
 
