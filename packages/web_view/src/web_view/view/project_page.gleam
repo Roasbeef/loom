@@ -777,7 +777,7 @@ fn noted(note: project_page.Note) -> Element(message) {
   }
 }
 
-/// The router's replies to people outside the project, each whole, with the two
+/// What the router wants to send outside the project, each whole, with the two
 /// buttons that rule on it. They come first because somebody is waiting for
 /// each, and sending one posts it as the owner, which the section says.
 fn replies(offer: Offer(message)) -> List(Element(message)) {
@@ -791,7 +791,10 @@ fn replies(offer: Offer(message)) -> List(Element(message)) {
     [_, ..] -> [
       parts.group(
         parts.band(
-          "REPLIES TO SEND",
+          case list.any(waiting, project_held.is_start) {
+            True -> "TO SEND"
+            False -> "REPLIES TO SEND"
+          },
           Some(list.length(waiting)),
           "The router wrote these. None is posted until you send it.",
           parts.Plain,
