@@ -199,7 +199,7 @@ name is always tried first. Every name must be defined in `[models]`.
 | `main` | array of strings | required | model names | The model a session runs on. The first name is the identity new strands start with. |
 | `subagent` | array of strings | unrouted | model names | Strands an agent spawns. A spawned child with no route inherits its parent's model. |
 | `plan` | array of strings | unrouted | model names | Reserved. It is parsed and validated and has no caller yet. |
-| `summarize` | array of strings | unrouted | model names | Structural summaries and the glance loop. Unrouted, summaries use `main`, and the glance tries `subagent` and then `main`. A cheap entry here controls what those cost. |
+| `summarize` | array of strings | unrouted | model names | Structural summaries, the glance loop and the questions a program asks with `cap/infer`, which uses `main` when it is unrouted. Unrouted, summaries use `main`, and the glance tries `subagent` and then `main`. A cheap entry here controls what those cost. |
 | `vision` | array of strings | unrouted | model names, each reading images | Image-bearing requests whose strand model is text-only. An entry that declares `vision = false` is refused. |
 | `advisor` | array of strings | unrouted | model names | The advisor strand. With no `advisor` route there is no advisor. See [advisor](architecture/advisor.md). |
 | `router` | array of strings | unrouted | model names | A project's router session. Unrouted, it routes on `subagent` and then `main`. See [project mode](design-notes/project-mode.md). |

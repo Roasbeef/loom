@@ -3657,6 +3657,14 @@ eight pooled children placed three, three and two) and `catalogue_test` (the key
   holder. `contributions.attention_tools` registers both tools after
   `propose`; `project_jail.worker_tools.refused_names` refuses `ask` to a
   project worker, which keeps `notice`.
+- `client/infer.{door, answer}` is the model behind `cap/infer` (protocol-change/162): one
+  request with no tools to `auxiliary.target`, which is the `summarize` role or else
+  `main`. `codemode/infer` writes the prompt and holds the answer to the program's shape.
+  The usage row, phase `infer`, is written **before** the answer is used, and a failure is
+  told by `auxiliary.error_label` and never in the provider's words. A trial has no door.
+  A strand needs `agent_spawn` to use it (`codemode/tool_gate`), so a routine has it only
+  with its owner's word on agents. Tests: `infer_test` here and in `codemode` and `cap`,
+  `owner_codemode_test`, and the routine test of `project_daemon_test`.
 - `client/attention_hold.{open_asks, holds, hooks}` — the daemon's half of an
   open ask holding its strand (protocol-change/119, the 2026-11-23 addendum).
   `hooks` wraps the `context` slot so every request of a strand with an open

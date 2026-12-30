@@ -15,6 +15,7 @@ import client/peers
 import client/workflows
 import codemode/attention
 import codemode/evolution
+import codemode/infer
 import codemode/lsp as codemode_lsp
 import codemode/notes
 import codemode/observation as codemode_observation
@@ -31,6 +32,7 @@ fn every_serviced_cap() -> List(String) {
     orchestration.serviced_caps,
     notes.serviced_caps,
     attention.serviced_caps,
+    infer.serviced_caps,
     evolution.serviced_caps,
     workspace.serviced_caps,
     search_router.serviced_caps,
@@ -80,8 +82,8 @@ pub fn the_state_a_capability_needs_decides_its_side_test() {
   list.each(
     [
       "strand.spawn", "strand.roster", "notes.put", "attention.ask",
-      "attention.notice", "schedule.create", "schedule.list", "schedule.cancel",
-      "peer.send", "mcp.github", "ext.remember", "ext.recall",
+      "attention.notice", "infer.ask", "schedule.create", "schedule.list",
+      "schedule.cancel", "peer.send", "mcp.github", "ext.remember", "ext.recall",
       "execution.receive", "workflow.step", "evolution.propose",
       "evolution.invoke",
     ],
