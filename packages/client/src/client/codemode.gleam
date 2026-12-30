@@ -307,6 +307,18 @@ import tools/tool
 /// program's first capability call. `launch` enforces the same floor.
 pub const minimum_outstanding = 2
 
+/// Who is told of the calls a program makes.
+pub type Watch {
+  Watch(
+    /// Wraps the check of one execution's calls. It runs in the call's own worker
+    /// and may refuse a call the check let through.
+    admit: fn(codemode_tool.Request, satellite.Precheck) -> satellite.Precheck,
+    /// Told how each call of one execution ended, before the program is.
+    settled: fn(codemode_tool.Request) ->
+      fn(satellite.CapRequest, framing.CapOutcome) -> Nil,
+  )
+}
+
 /// Everything the production seam needs beyond one request.
 ///
 /// Constructor invariants: `work_root` is an absolute directory inside the
@@ -371,6 +383,9 @@ pub type Config {
     /// Adds a harness-bound capability router for this execution only.
     wrap_router: fn(codemode_tool.Request, satellite.CapRouter) ->
       satellite.CapRouter,
+    /// Who is told of every call a program makes, before it is served and after
+    /// it (protocol-change/164). `None` on a daemon that records no calls.
+    watch: Option(Watch),
     /// The shared blackboard data door, installed independently of agent
     /// orchestration. None removes its imports, signatures, and routing.
     notes: Option(notes.Door),
@@ -1234,6 +1249,7 @@ pub fn default_config(
     strand_tools: None,
     fixed_deadline: None,
     wrap_router: fn(_request, router) { router },
+    watch: None,
     notes: None,
     attention: None,
     infer: None,
@@ -2861,10 +2877,10 @@ pub fn exec_config(
       // The strand's tool list, asked in the call's worker. Bound to the
       // dispatching strand and call index, never to anything the program
       // names.
-      precheck: case config.strand_tools {
-        Some(holds) ->
-          tool_gate.precheck(holds, request.strand, request.source_index)
-        None -> satellite.no_precheck
+      precheck: watched_precheck(config, request),
+      settled: case config.watch {
+        Some(watch) -> watch.settled(request)
+        None -> satellite.unwatched
       },
       ceilings: surface_ceilings(config, request),
       call_timeout_ms: config.call_timeout_ms,
@@ -2878,6 +2894,27 @@ pub fn exec_config(
       accept_timeout_ms: config.accept_timeout_ms,
     )),
   )
+}
+
+/// The check each call of a program runs in its own worker: the strand's tool
+/// list, and around it the watcher's, which hears of a refusal and can refuse a
+/// call it was not able to write down.
+fn watched_precheck(
+  config: Config,
+  request: codemode_tool.Request,
+) -> satellite.Precheck {
+  // A host with no messaging plane has no tool list to hold a program to.
+  let gate = case config.strand_tools {
+    Some(holds) ->
+      tool_gate.precheck(holds, request.strand, request.source_index)
+    None -> satellite.no_precheck
+  }
+
+  // The watcher goes around the gate, since it records the gate's refusals.
+  case config.watch {
+    Some(watch) -> watch.admit(request, gate)
+    None -> gate
+  }
 }
 
 // The capability router one execution runs behind, and the strand every

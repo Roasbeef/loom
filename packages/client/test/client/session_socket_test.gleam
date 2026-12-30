@@ -202,6 +202,7 @@ fn fixture_serving(
       None,
       None,
       insight_door.off(),
+      None,
     )
   let ports = process.new_subject()
   let assert Ok(listener) =

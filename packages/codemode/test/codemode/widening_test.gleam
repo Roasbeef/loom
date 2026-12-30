@@ -400,6 +400,7 @@ fn pipeline_config(
       unlink_token_file: satellite.unlink_token_file,
       router: satellite.default_router,
       precheck: satellite.no_precheck,
+      settled: satellite.unwatched,
       ceilings: [],
       call_timeout_ms: 3000,
     ),

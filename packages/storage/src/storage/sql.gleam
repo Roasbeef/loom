@@ -728,6 +728,100 @@ pub fn delete_access_passkey(
   #(sql, [dev.ParamString(credential_id), dev.ParamString(principal_id)])
 }
 
+pub fn call_journal_begin(feed feed: String) {
+  let sql =
+    "INSERT INTO call_journal (slot, feed, last_seq, held_bytes) VALUES (1, ?, 0, 0)"
+  #(sql, [dev.ParamString(feed)])
+}
+
+pub type CallJournalHead {
+  CallJournalHead(feed: String, last_seq: Int, held_bytes: Int)
+}
+
+pub fn call_journal_head() {
+  let sql = "SELECT feed, last_seq, held_bytes FROM call_journal WHERE slot = 1"
+  #(sql, [], call_journal_head_decoder())
+}
+
+pub fn call_journal_head_decoder() -> decode.Decoder(CallJournalHead) {
+  use feed <- decode.field(0, decode.string)
+  use last_seq <- decode.field(1, decode.int)
+  use held_bytes <- decode.field(2, decode.int)
+  decode.success(CallJournalHead(feed:, last_seq:, held_bytes:))
+}
+
+pub fn call_journal_advance(
+  last_seq last_seq: Int,
+  held_bytes held_bytes: Int,
+) {
+  let sql =
+    "UPDATE call_journal SET last_seq = ?, held_bytes = ? WHERE slot = 1"
+  #(sql, [dev.ParamInt(last_seq), dev.ParamInt(held_bytes)])
+}
+
+pub fn call_journal_insert(
+  seq seq: Int,
+  at_ms at_ms: Int,
+  size size: Int,
+  record record: String,
+) {
+  let sql =
+    "INSERT INTO call_record (seq, at_ms, size, record) VALUES (?, ?, ?, ?)"
+  #(sql, [
+    dev.ParamInt(seq),
+    dev.ParamInt(at_ms),
+    dev.ParamInt(size),
+    dev.ParamString(record),
+  ])
+}
+
+pub type CallJournalAfter {
+  CallJournalAfter(seq: Int, at_ms: Int, size: Int, record: String)
+}
+
+pub fn call_journal_after(seq seq: Int, limit limit: Int) {
+  let sql =
+    "SELECT seq, at_ms, size, record FROM call_record WHERE seq > ? ORDER BY seq LIMIT ?"
+  #(sql, [dev.ParamInt(seq), dev.ParamInt(limit)], call_journal_after_decoder())
+}
+
+pub fn call_journal_after_decoder() -> decode.Decoder(CallJournalAfter) {
+  use seq <- decode.field(0, decode.int)
+  use at_ms <- decode.field(1, decode.int)
+  use size <- decode.field(2, decode.int)
+  use record <- decode.field(3, decode.string)
+  decode.success(CallJournalAfter(seq:, at_ms:, size:, record:))
+}
+
+pub type CallJournalOldest {
+  CallJournalOldest(seq: Int, size: Int)
+}
+
+pub fn call_journal_oldest(limit limit: Int) {
+  let sql = "SELECT seq, size FROM call_record ORDER BY seq LIMIT ?"
+  #(sql, [dev.ParamInt(limit)], call_journal_oldest_decoder())
+}
+
+pub fn call_journal_oldest_decoder() -> decode.Decoder(CallJournalOldest) {
+  use seq <- decode.field(0, decode.int)
+  use size <- decode.field(1, decode.int)
+  decode.success(CallJournalOldest(seq:, size:))
+}
+
+pub type CallJournalForget {
+  CallJournalForget(size: Int)
+}
+
+pub fn call_journal_forget(seq seq: Int) {
+  let sql = "DELETE FROM call_record WHERE seq <= ? RETURNING size"
+  #(sql, [dev.ParamInt(seq)], call_journal_forget_decoder())
+}
+
+pub fn call_journal_forget_decoder() -> decode.Decoder(CallJournalForget) {
+  use size <- decode.field(0, decode.int)
+  decode.success(CallJournalForget(size:))
+}
+
 pub fn initialize_catalogue_revision() {
   let sql =
     "

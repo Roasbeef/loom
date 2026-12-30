@@ -53,6 +53,8 @@ import argv
 import broker/exec
 import client/agency
 import client/also_machine
+import client/call_feed
+import client/call_tap
 import client/catalog
 import client/catalogue_page
 import client/child_join
@@ -171,6 +173,7 @@ import client/state_service
 import client/state_store
 import client/state_transfer
 import client/system_prompt
+import client/tool_feed_settings
 import client/top_host
 import client/untrusted_config
 import client/workspace_policy
@@ -320,7 +323,32 @@ pub type Config {
     /// `development` value says whether the daemon serves the Insights feed
     /// for trial (protocol-change/135). It defaults to off.
     insights: insights_settings.Settings,
+    /// The record of every tool call for a reader outside the daemon
+    /// (protocol-change/164).
+    tool_feed: ToolFeed,
   )
+}
+
+/// The feed of tool calls as the daemon holds it.
+pub type ToolFeed {
+  ToolFeed(
+    /// The `[tool_feed]` table, read once when the file is decoded.
+    settings: tool_feed_settings.Settings,
+    /// The process that holds the journal, started by `prepare_startup` when the
+    /// table is there.
+    journal: Option(call_feed.Feed),
+  )
+}
+
+/// A `ToolFeed` before startup: no table read and no journal open.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert main.unopened_tool_feed().journal == None
+/// ```
+pub fn unopened_tool_feed() -> ToolFeed {
+  ToolFeed(settings: tool_feed_settings.defaults, journal: None)
 }
 
 /// The Jev service as the daemon holds it: the `[jev]` table, read once when
@@ -755,6 +783,7 @@ pub fn parse(arguments: List(String)) -> Result(Config, String) {
       [],
       unbooted_jev(),
       insights_settings.defaults,
+      unopened_tool_feed(),
     )
   use config <- result.try(parse_loop(arguments, initial))
 
@@ -3689,6 +3718,12 @@ pub fn prepare_startup(
   // With the development flag off none is started.
   use insight_places <- result.try(start_insight_places(config.insights))
   let jev_key = config.jev.settings.api_key_env
+
+  // The journal of tool calls opens before the first session can run one. If it
+  // can't, the daemon doesn't start: it would have to refuse every call.
+  use journal <- result.try(start_tool_feed(config))
+  let config =
+    Config(..config, tool_feed: ToolFeed(..config.tool_feed, journal:))
   root.start(
     root.Config(
       config.state_root,
@@ -3825,6 +3860,18 @@ pub fn prepare_startup(
             directory,
             session_id,
             jev_key,
+          )
+
+        // Nothing a session's owner can set reaches this, so a session is
+        // recorded whether its owner likes it or not.
+        let settings =
+          serve.Settings(
+            ..settings,
+            tool_feed: option.map(journal, call_source(
+              _,
+              settings.insights.secret_names,
+              jev_key,
+            )),
           )
 
         // A workspace registered on an executor, or in a pool of them, is
@@ -4284,11 +4331,16 @@ fn decode_startup(
     insights_settings.from_document(document)
     |> result.map_error(fn(reason) { configuration <> ": " <> reason }),
   )
+  use calls <- result.try(
+    tool_feed_settings.from_document(document)
+    |> result.map_error(fn(reason) { configuration <> ": " <> reason }),
+  )
   Ok(#(
     Config(
       ..config,
       jev: Jev(..config.jev, settings:),
       insights:,
+      tool_feed: ToolFeed(settings: calls, journal: None),
       view:,
       peer_policy:,
       executors:,
@@ -5000,6 +5052,7 @@ pub fn listen_moving(
       ui:,
       projects:,
       insights: door,
+      calls: tool_calls(config.tool_feed),
     )
   let builder =
     mist.new(fn(request) { server.handle(routing, request) })
@@ -5018,6 +5071,41 @@ pub fn listen_moving(
     within: 15_000,
   ))
   Ok(Serving(daemon, ready, listener))
+}
+
+/// The feed of tool calls as the control socket serves it: the journal and the one
+/// principal that may read it.
+fn tool_calls(feed: ToolFeed) -> Option(server.ToolCalls) {
+  case feed.settings, feed.journal {
+    tool_feed_settings.RecordedFor(principal:), Some(journal) ->
+      Some(server.ToolCalls(reader: principal, journal:))
+    tool_feed_settings.RecordedFor(..), None | tool_feed_settings.Off, _ -> None
+  }
+}
+
+/// Opens the journal of tool calls when the configuration names a reader.
+fn start_tool_feed(config: Config) -> Result(Option(call_feed.Feed), String) {
+  case config.tool_feed.settings {
+    tool_feed_settings.Off -> Ok(None)
+    tool_feed_settings.RecordedFor(..) ->
+      call_feed.start(
+        config.state_root <> "/" <> call_feed.file_name,
+        ffi_os.system_time_ms,
+      )
+      |> result.map(Some)
+  }
+}
+
+/// What a session is given to write its calls down with.
+fn call_source(
+  journal: call_feed.Feed,
+  names: List(String),
+  jev_key: String,
+) -> call_tap.Source {
+  call_tap.Source(note: call_feed.note(journal, _), secret_names: [
+    jev_key,
+    ..names
+  ])
 }
 
 /// Starts the daemon's two places for insight requests when the development

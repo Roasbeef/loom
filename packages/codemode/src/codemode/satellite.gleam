@@ -546,6 +546,11 @@ pub type SatelliteConfig {
     /// process that is allowed to wait. `no_precheck` for a host with
     /// nothing to ask.
     precheck: Precheck,
+    /// Told how each call that passed its check ended, in the call's own worker
+    /// and before the program is. A broker's refusal and a call that ran out of
+    /// time count as endings; a call whose program was stopped has none.
+    /// `unwatched` for a host with nobody to tell.
+    settled: fn(CapRequest, CapOutcome) -> Nil,
     /// Lifetime admission ceilings, by capability. Empty for a seam that
     /// needs none; see `CapCeiling` for why the orchestration seam does.
     ceilings: List(CapCeiling),
@@ -618,6 +623,7 @@ type State {
     cwd: String,
     router: CapRouter,
     precheck: Precheck,
+    settled: fn(CapRequest, CapOutcome) -> Nil,
     // The lifetime admission ceilings this execution runs under, and the
     // tally they are checked against. Both live here rather than in the
     // router because the host is the one thing there is exactly one of
@@ -667,6 +673,18 @@ type State {
 ///
 pub fn no_precheck(_request: CapRequest) -> Result(Nil, CapDenial) {
   Ok(Nil)
+}
+
+/// The `settled` of a host that has nobody to tell how a call ended.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // satellite.unwatched(request, outcome) == Nil
+/// ```
+///
+pub fn unwatched(_request: CapRequest, _outcome: CapOutcome) -> Nil {
+  Nil
 }
 
 /// Runs a compiled artifact in a jailed satellite, servicing its
@@ -937,6 +955,7 @@ fn start_host(
         cwd: config.cwd,
         router: config.router,
         precheck: config.precheck,
+        settled: config.settled,
         ceilings: config.ceilings,
         admitted: dict.new(),
         clock:,
@@ -1241,9 +1260,10 @@ fn route_cap_call(
       ordinal: admitted_count(state, cap),
     )
 
-  // The worker needs this gate and its request, not the host's router,
-  // ledger or other in-flight calls. Project it before building the closure.
+  // The worker needs these two and its request, not the host's router, ledger
+  // or other in-flight calls. Project them before building the closures.
   let precheck = state.precheck
+  let settled = state.settled
 
   // Query capability router for handler plan or refusal.
   case state.router(request) {
@@ -1258,12 +1278,23 @@ fn route_cap_call(
         framing.CapErr(code: denial.code, message: denial.message),
       )
     Ok(plan) ->
-      admit_cap_call(state, now, id, cap, args, plan, fn() {
-        precheck(request)
-        |> result.map_error(fn(denial) {
-          framing.CapErr(code: denial.code, message: denial.message)
-        })
-      })
+      admit_cap_call(
+        state,
+        now,
+        id,
+        cap,
+        args,
+        plan,
+        Gate(
+          check: fn() {
+            precheck(request)
+            |> result.map_error(fn(denial) {
+              framing.CapErr(code: denial.code, message: denial.message)
+            })
+          },
+          settled: settled(request, _),
+        ),
+      )
   }
 }
 
@@ -1289,7 +1320,7 @@ fn admit_cap_call(
   cap: String,
   args: MsgPackValue,
   plan: CapPlan,
-  check: fn() -> Result(Nil, CapOutcome),
+  gate: Gate,
 ) -> State {
   let already = admitted_count(state, cap)
 
@@ -1321,7 +1352,7 @@ fn admit_cap_call(
             budget_denial(outstanding),
           )
         False ->
-          dispatch_cap_call(state, now, id, cap, args, already, plan, check)
+          dispatch_cap_call(state, now, id, cap, args, already, plan, gate)
       }
     }
   }
@@ -1339,7 +1370,7 @@ fn dispatch_cap_call(
   args: MsgPackValue,
   already: Int,
   plan: CapPlan,
-  check: fn() -> Result(Nil, CapOutcome),
+  gate: Gate,
 ) -> State {
   let #(ledger, seq) = call_record.admit(state.ledger, cap, args, now)
   let admitted = dict.insert(state.admitted, cap, already + 1)
@@ -1355,7 +1386,7 @@ fn dispatch_cap_call(
       ),
       state.broker,
       plan,
-      check,
+      gate,
       state.call_timeout_ms,
     )
   let inflight =
@@ -1540,12 +1571,23 @@ type Settling {
   Settling(started: fn(broker.CallHandle) -> Nil, done: fn(CapOutcome) -> Nil)
 }
 
+/// What one call's worker asks before the call and tells after it, both bound to
+/// the call's request.
+type Gate {
+  Gate(
+    /// Whether the call may go ahead.
+    check: fn() -> Result(Nil, CapOutcome),
+    /// Told how a call that went ahead ended.
+    settled: fn(CapOutcome) -> Nil,
+  )
+}
+
 /// Spawns an isolated worker task executing a cleared call or in-process service.
 fn spawn_worker(
   settling: Settling,
   broker: Broker,
   plan: CapPlan,
-  check: fn() -> Result(Nil, CapOutcome),
+  gate: Gate,
   call_timeout_ms: Int,
 ) -> Option(weft.Cancel) {
   let owner = process.self()
@@ -1561,9 +1603,18 @@ fn spawn_worker(
     // The precheck runs here, on the worker, so a slow answer delays this
     // one call and never the host actor. A refusal settles the call before
     // the plan is touched: nothing is served and nothing is cleared.
-    case check() {
+    case gate.check() {
       Error(outcome) -> settling.done(outcome)
-      Ok(Nil) ->
+      Ok(Nil) -> {
+        // The watcher hears of the ending first, so a program can't act on an
+        // answer that nobody was told of yet.
+        let settling =
+          Settling(..settling, done: fn(outcome) {
+            gate.settled(outcome)
+            settling.done(outcome)
+          })
+
+        // How it runs is the plan's, and how it ends is the same for all three.
         case plan {
           ClearedCall(spec:, render:) ->
             run_collector(settling, broker, spec, render, call_timeout_ms)
@@ -1577,6 +1628,7 @@ fn spawn_worker(
               option.map(service, fn(signal) { #(signal, owner) }),
             )
         }
+      }
     }
   })
   service
@@ -3502,7 +3554,7 @@ fn dispatch_invocation_call(
       host_settling(hosting, id),
       hosting.config.broker,
       plan,
-      fn() { Ok(Nil) },
+      Gate(check: fn() { Ok(Nil) }, settled: fn(_outcome) { Nil }),
       hosting.config.call_timeout_ms,
     )
   Hosting(

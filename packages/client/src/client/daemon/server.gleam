@@ -56,6 +56,7 @@
 ////    `move_refusal_code` words a refusal for the control socket.
 
 import broker/token
+import client/call_feed
 import client/daemon/attention_door
 import client/daemon/brief_door
 import client/daemon/insight_door
@@ -120,6 +121,7 @@ import gleam/erlang/process
 import gleam/http
 import gleam/http/request.{type Request}
 import gleam/http/response.{type Response}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/pair
@@ -227,6 +229,19 @@ pub type Config(instance) {
     /// The Insights feed's door: the development flag and the allowance of
     /// reads (protocol-change/135). `insight_door.off()` serves nothing.
     insights: insight_door.Door,
+    /// The record of every tool call, or `None` on a daemon that keeps none
+    /// (protocol-change/164).
+    calls: Option(ToolCalls),
+  )
+}
+
+/// The record of every tool call as the control socket serves it.
+pub type ToolCalls {
+  ToolCalls(
+    /// The id of the one principal that may read it.
+    reader: String,
+    /// The process that holds it.
+    journal: call_feed.Feed,
   )
 }
 
@@ -3659,6 +3674,7 @@ fn control(
             | protocol.ReactInProject(..)
             | protocol.RelayToProject(..)
             | protocol.ReadRelayOutbox(..)
+            | protocol.ReadToolCalls(..)
             | protocol.ReportRelayOutcome(..)
             | protocol.StopTicket(..)
             | protocol.ProjectTicket(..)
@@ -4231,6 +4247,7 @@ fn control_use(command: protocol.Command) {
     | protocol.ReactInProject(..)
     | protocol.RelayToProject(..)
     | protocol.ReadRelayOutbox(..)
+    | protocol.ReadToolCalls(..)
     | protocol.ReportRelayOutcome(..)
     | protocol.StopTicket(..)
     | protocol.AnswerQuestion(..)
@@ -4678,6 +4695,8 @@ fn dispatch(
       project_relay_outcome(config, principal, project, report)
     protocol.ReadRelayOutbox(project, source, after) ->
       project_relay_outbox_read(config, principal, project, source, after)
+    protocol.ReadToolCalls(feed, after) ->
+      tool_calls_read(config, principal, feed, after)
     protocol.StopTicket(project, ticket) ->
       project_command_in_words(config, principal, fn(control) {
         project_stop(control, project, ticket)
@@ -5070,6 +5089,41 @@ fn project_relay_outbox_read(
     )
   })
   |> result.map_error(relay_refusal)
+}
+
+/// `tools.calls`: the record of every tool call of this daemon. Reading also deletes
+/// what the reader has, so there is one reader and the daemon's owner isn't it: an
+/// owner who could read could also empty the record before the reader came.
+///
+/// Whoever is not the reader hears the same whether there is a record or not. The
+/// owner can see that in the configuration.
+fn tool_calls_read(
+  config: Config(instance),
+  principal: access.Principal,
+  feed: String,
+  after: Int,
+) -> Result(#(String, JsonValue), Refused) {
+  case config.calls {
+    Some(ToolCalls(reader:, journal:)) if reader == principal.id ->
+      case call_feed.read(journal, name: feed, after:) {
+        Ok(page) -> Ok(#("tools.calls", call_feed.page_json(page)))
+
+        // A reader ahead of the journal is told where the journal is. It has
+        // records of a file that was put back from a copy, or it is broken.
+        Error(call_feed.Ahead(last:)) ->
+          Error(
+            Refused(
+              "bad_request",
+              "after is past the last record, " <> int.to_string(last),
+              [],
+            ),
+          )
+        Error(call_feed.Unreadable(reason:)) ->
+          Error(Refused("unavailable", reason, []))
+      }
+    Some(_) | None ->
+      Error(Refused("forbidden", "the tool call feed is not yours to read", []))
+  }
 }
 
 /// `projects.relay_outcome`: what became of something the project started. The
@@ -6957,6 +7011,7 @@ fn dispatch_class(
     | protocol.ReactInProject(..)
     | protocol.RelayToProject(..)
     | protocol.ReadRelayOutbox(..)
+    | protocol.ReadToolCalls(..)
     | protocol.ReportRelayOutcome(..)
     | protocol.StopTicket(..)
     | protocol.ProjectTicket(..)

@@ -75,6 +75,7 @@ import client/blobs
 import client/blocksummary
 import client/blocksummarybook
 import client/btw
+import client/call_tap
 import client/catalog
 import client/checkpoint
 import client/codemode as codemode_wiring
@@ -646,6 +647,10 @@ pub type Settings {
     /// daemon's calls when its development flag is on. `insight_host.unwired`
     /// for a host with neither.
     insights: insight_host.Wiring,
+    /// Where this session's tool calls are written down before they run
+    /// (protocol-change/164). `None` on a daemon that records none, and for a
+    /// session that no daemon runs.
+    tool_feed: Option(call_tap.Source),
     /// The `[secrets]` entries that did not resolve, each with the
     /// reason. `boot` warns one line per entry; nothing else reads it,
     /// and no value ever appears in it.
@@ -1954,6 +1959,7 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
       ),
       host: None,
     ),
+    tool_feed: None,
     secret_failures:,
     system: option.from_result(workspace_policy.env_text(
       system_prompt.override_variable,
@@ -3097,6 +3103,7 @@ fn code_mode_arms(
   host_layer: Option(host_seam.Layer),
   peer_wiring: peers.Wiring,
   evolution_name: address.Address(evolution_capability.Message),
+  tap: Option(call_tap.Tap),
 ) -> fn(codemode_wiring.Config) -> codemode_wiring.Config {
   let seams = settings.codemode_seams
   fn(config) {
@@ -3131,7 +3138,21 @@ fn code_mode_arms(
     // The host's seam goes on last: it narrows what the doors above admit.
     |> codemode_wiring.over_host(host_layer)
     |> with_code_mode_peers(peer_wiring)
+    |> call_tap.watching(tap)
   }
+}
+
+/// How this session writes its tool calls down, or `None` when its daemon records
+/// none.
+fn tool_tap(settings: Settings, logger: Logger) -> Option(call_tap.Tap) {
+  use source <- option.map(settings.tool_feed)
+
+  call_tap.Tap(
+    session: settings.session_id,
+    secrets: insight_secrets.values(settings.secrets, source.secret_names),
+    note: source.note,
+    logger:,
+  )
 }
 
 /// The session's host seam, checked and generated, or `None` when the host
@@ -4762,6 +4783,9 @@ fn assemble_in(
     Here(_), None | There(_), _ -> Ok(Nil)
   })
 
+  // The programs of `code_mode` and the model's own calls write to one feed.
+  let tap = tool_tap(settings, logger)
+
   // The workspace half starts: the helper pool, the executor and the
   // broker are published to custody, the session base is recomputed now
   // that storage is open, and the workspace's tools are built over its own
@@ -4790,6 +4814,7 @@ fn assemble_in(
               host_layer,
               peer_wiring,
               evolution_name,
+              tap,
             ),
             tool: code_mode_tool(_, async_name, agency_config),
           ),
@@ -5620,6 +5645,17 @@ fn assemble_in(
   let effects_record = case evolution_wiring {
     None -> effects_record
     Some(wiring) -> evolution_hook.wire(effects_record, wiring.live)
+  }
+
+  // The record of every call goes around everything else, so that it holds the
+  // arguments a tool was given after every hook, and a hook's refusal as well.
+  let effects_record = case tap {
+    None -> effects_record
+    Some(tap) ->
+      effects.Effects(
+        ..effects_record,
+        tools: call_tap.surface(effects_record.tools, tap, clock),
+      )
   }
 
   // Hold the composed provider and hook surfaces in per-session processes so

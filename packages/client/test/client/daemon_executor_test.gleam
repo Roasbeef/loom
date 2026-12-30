@@ -69,6 +69,7 @@ fn config(
       [],
       main.unbooted_jev(),
       insights_settings.defaults,
+      main.unopened_tool_feed(),
     ),
     state_root: state,
     session_defaults: arguments,

@@ -432,6 +432,7 @@ pub fn fixture_insighting(
       ui: None,
       projects: None,
       insights:,
+      calls: None,
     )
   let ports = process.new_subject()
   let assert Ok(listener) =
@@ -2428,6 +2429,7 @@ pub fn a_homes_activity_read_is_a_state_word_for_each_held_answer_test() {
           ui: None,
           projects: None,
           insights: insight_door.off(),
+          calls: None,
         )
       let digest_of = fn(token) {
         let assert Ok(digest) =

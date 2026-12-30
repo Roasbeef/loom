@@ -12394,3 +12394,27 @@ model reads. `test/insight_routine_notices_test.gleam` builds a real notice from
 when one is not read as an injection, does not begin with a listed opening, or
 a listed opening is one no producer writes.
 
+## The feed of tool calls (protocol-change/164)
+
+- `client/tool_feed_settings` reads `[tool_feed]`: `Off`, or `RecordedFor(principal)`. `daemon/main`
+  holds it in `Config.tool_feed`. `prepare_startup` opens the journal before the root starts, and a
+  daemon that can't open it doesn't start.
+- `client/call_feed` is one `weft/actor` for the daemon, over `storage/call_journal` at
+  `<state root>/tool-calls.db`. `note` answers once a record is on disk. `read` confirms, deletes
+  and pages. It is linked to the startup process and never stops for a fault of the file.
+- `client/call_record` is pure and decides what a record holds. `prepared` removes the known
+  secrets from the whole text (`session_view/insight/exact`), cuts with `window` at a
+  character no key has, and only then uses `field.scrub_text`. The order is the invariant: cut
+  first and half a passphrase is left. `fitted` keeps any record within a page.
+- `client/call_tap` wraps. `surface` goes around `effects.ToolSurface` in `serve.assemble_in` after
+  every hook layer, so a hook added later has to stay inside it. `watch` is
+  `codemode.Config.watch`, which `exec_config` puts around the strand's precheck and in
+  `SatelliteConfig.settled`. Both record the beginning first and refuse the call if they can't.
+- `serve.Settings.tool_feed` is a `call_tap.Source`, set by the daemon's build closure alone. A trial
+  session keeps it, with its source's `secret_names`, because it runs with the same credentials.
+- `server.tool_calls_read` serves `tools.calls` to the one principal and answers everybody else
+  `forbidden`.
+- Not recorded: capability calls served on an executor, and calls refused by the router or a
+  ceiling.
+- Tests: `call_record_test`, `call_feed_test`, `call_tap_test`, `tool_feed_settings_test`, and
+  `tool_feed_assembly_test`, which runs an assembled session and a daemon started from a file.

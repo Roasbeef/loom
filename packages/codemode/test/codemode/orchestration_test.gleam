@@ -1397,6 +1397,7 @@ fn run_peer_with(
         write_token_file: satellite.private_token_writer(dir),
         unlink_token_file: satellite.unlink_token_file,
         precheck: satellite.no_precheck,
+        settled: satellite.unwatched,
         router: orchestration.router(seam(agency)),
         ceilings:,
         call_timeout_ms: 3000,

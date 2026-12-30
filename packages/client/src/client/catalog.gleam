@@ -691,7 +691,8 @@ pub fn parse_with_document(
   // `client/untrusted_config`'s: the two ends of the link to an untrusted
   // executor (protocol-change/109). `insights` is `client/insights_settings`':
   // whether the daemon is in development mode for the Insights feed
-  // (protocol-change/135).
+  // (protocol-change/135). `tool_feed` is `client/tool_feed_settings`': who
+  // reads the record of every tool call (protocol-change/164).
   use Nil <- result.try(known_keys(
     dict.keys(document),
     [
@@ -699,7 +700,7 @@ pub fn parse_with_document(
       "tools", "jobs", "secrets", "workspace", "advisor", "daemon", "lsp",
       "profiles", "peers", "retry", "persistent", "distribution", "executors",
       "pools", "workspaces", "orchestrators", "directory", "spawners", "project",
-      "jev", "insights", "executor_link", "executor_listener",
+      "jev", "insights", "tool_feed", "executor_link", "executor_listener",
     ],
     "the top level",
   ))
