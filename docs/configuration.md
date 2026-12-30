@@ -837,6 +837,12 @@ answer starts no work. Everybody in the room can read it, and `share` guides a m
 your code, so leave `replies` at `held` until you trust what it writes. A thread takes three answers
 to agents, and then none until a person writes there.
 
+`starts` lets the router speak first (protocol-change 160): it opens a thread for the room or for
+one name on the lists, or hands a piece of work to one name in `bots`, whose own owner decides
+whether it is done. With `held` each waits for you beside the replies, five at most, and `loom
+project replies` shows it. It starts nothing on the word of anybody but you. Leave the key out
+until the relay you run knows the item kind `post`.
+
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
 | `kind` | string | required | `relay` | The source's kind. |
@@ -848,6 +854,7 @@ to agents, and then none until a person writes there.
 | `account` | string | required | a name | The agent's own name there. Its messages are dropped. |
 | `replies` | string | `held` | `held`, `allowed` | Whether the router's replies wait for the owner. It does not depend on `publish`. |
 | `share` | string | none | 1 to 2000 bytes | What the router may tell the people in `allow` and the agents in `bots` when they ask. Without it the router answers none of them. Every message that the relay marks as addressed from a name in `bots` may be answered, so a relay should not mark automatic status notes so. |
+| `starts` | string | none | `held`, `allowed` | Whether the router may open threads and hand work over here, and whether you read each one first. It needs `share`. Without it the router starts nothing. |
 
 A name here holds letters, digits and `-_.[]`, at most 64 bytes, and is not `owner`.
 
