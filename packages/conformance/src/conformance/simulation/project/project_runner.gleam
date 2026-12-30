@@ -35,6 +35,8 @@ import client/project_poller
 import client/project_records
 import client/project_relay
 import client/project_relay_outbox.{type Id, type Item}
+import client/project_sources
+import client/project_starts
 import conformance/simulation/project/project_invariant.{
   type Asked, type Violation, Asked, Entry, Violation,
 }
@@ -135,6 +137,19 @@ type Run {
     replies: Dict(String, project_invariant.Reply),
     /// The words of those that were let go, newest first.
     let_go: List(String),
+    /// How many things the router tried to start, which makes each one's words its
+    /// own.
+    starts: Int,
+    /// The words of each start in the ledger, by the key it waits under.
+    started: Dict(String, String),
+    /// The furthest report the ledger has of each start.
+    stood: Dict(String, Int),
+    /// The starts the ledger says have ended, and those it says the router was told
+    /// of, newest first.
+    ended_starts: List(String),
+    told_starts: List(String),
+    /// What the relay has reported without an answer, oldest first.
+    unreported: List(project_relay.Report),
     notes: Int,
     armed: Option(#(Int, Restart)),
     reached: Set(String),
@@ -191,6 +206,12 @@ pub fn run(script: Script, name: String) -> Outcome {
       shown: dict.new(),
       replies: dict.new(),
       let_go: [],
+      starts: 0,
+      started: dict.new(),
+      stood: dict.new(),
+      ended_starts: [],
+      told_starts: [],
+      unreported: [],
       notes: 0,
       armed: None,
       reached: set.new(),
@@ -217,6 +238,10 @@ pub fn run(script: Script, name: String) -> Outcome {
           run.engine,
           list.reverse(run.posted),
           list.reverse(run.let_go),
+        ))
+        |> list.append(project_invariant.endings_told(
+          run.ended_starts,
+          run.told_starts,
         ))
       kill(run.life.pid)
       Outcome(
@@ -536,6 +561,8 @@ fn perform_act(run: Run, act: Act) -> Run {
       list.fold(messages, run, fn(run, each) { relay(run, each.0, each.1) })
     project_script.ReadsOutbox(keeping) -> read_outbox(run, keeping).0
     project_script.Rules(pick) -> rule_on_reply(run, pick)
+    project_script.Starts(pick) -> start_one(run, pick)
+    project_script.Reports(pick) -> report_one(run, pick)
     project_script.Routes(leaving) -> route(run, leaving)
     project_script.RoutesAhead -> {
       list.each(run.engine.offered, fn(id) {
@@ -772,6 +799,7 @@ fn relay(run: Run, message: Message, addressed: Bool) -> Run {
         False -> model.Unaddressed
       },
       text: project_script.text(message, addressed),
+      post: in_thread_of(run, message.mood),
     )
   let run =
     remember(run, project_invariant.relayed_id(message.number), message)
@@ -853,9 +881,147 @@ fn redeliver(run: Run) -> Run {
       deliver(run, delivery, Again) |> reach("relay/repeated-after-a-death")
   }
 
-  list.fold(run.unanswered, Run(..run, unanswered: []), fn(run, delivery) {
-    deliver(run, delivery, AfterDeath)
+  let run =
+    list.fold(run.unanswered, Run(..run, unanswered: []), fn(run, delivery) {
+      deliver(run, delivery, AfterDeath)
+    })
+  list.fold(run.unreported, Run(..run, unreported: []), send_report)
+}
+
+// --- what the router starts ---------------------------------------------------
+
+/// The things of the project's own that the relay has posted, newest first.
+fn threads(run: Run) -> List(project_starts.Post) {
+  list.filter_map(run.posted, fn(item) {
+    case item {
+      project_relay_outbox.NewThread(post:, ..) -> Ok(post)
+      project_relay_outbox.Item(..) -> Error(Nil)
+    }
   })
+}
+
+/// The project's own thread that a message is written in. Half of a room's
+/// messages are in the newest one, if there is any.
+fn in_thread_of(run: Run, mood: Int) -> Option(String) {
+  case mood % 2, threads(run) {
+    1, [newest, ..] -> Some(newest.id)
+    _, _ -> None
+  }
+}
+
+/// The router starts something, whatever it has read. Only what the owner's table
+/// of this life allows may be taken, and only as that table says.
+fn start_one(run: Run, pick: Int) -> Run {
+  let number = run.starts + 1
+  let run = Run(..run, starts: number)
+
+  // The last of the four names somebody on no list.
+  let opens = case pick % 4 {
+    0 -> tools.OpensThread(None)
+    1 -> tools.OpensThread(Some("alice"))
+    2 -> tools.HandsOff("dependabot[bot]")
+    _ -> tools.HandsOff("mallory")
+  }
+
+  let answer =
+    project_host.start_one(
+      run.life.handle,
+      tools.Opening(
+        source: project_world.relay,
+        opens:,
+        title: "Thread " <> int.to_string(number),
+        text: "start " <> int.to_string(number),
+        about: None,
+      ),
+    )
+
+  // A stranger is on nobody's list, so nothing is ever handed to one.
+  let allowed = case pick % 4, project_world.starts(run.lives) {
+    3, _ | _, project_sources.StartsNothing -> None
+    _, project_sources.StartsWait -> Some(tools.WaitsForOwner)
+    _, project_sources.StartsGo -> Some(tools.GoesOut)
+  }
+
+  // A refusal is always safe, because the run may have read somebody's message.
+  case answer, allowed {
+    Ok(#(_, tools.WaitsForOwner)), Some(tools.WaitsForOwner) ->
+      reach(run, "start/waits")
+    Ok(#(_, tools.GoesOut)), Some(tools.GoesOut) -> reach(run, "start/goes")
+    Ok(_), _ ->
+      break_check(run, "start/only-as-allowed", string.inspect(answer))
+    Error(_), _ -> reach(run, "start/refused")
+  }
+}
+
+/// The relay reads what there is to post and reports on one of the threads it has
+/// posted. It may skip a step, say one again or say an old one late, as a relay
+/// that restarts does.
+fn report_one(run: Run, pick: Int) -> Run {
+  let run = read_outbox(run, project_script.Keeps).0
+  let posted = threads(run)
+
+  // The ends are drawn as often as the steps before them.
+  let outcome = case pick % 8 {
+    0 | 1 -> project_starts.IsPosted
+    2 | 3 -> project_starts.IsAccepted
+    4 -> project_starts.HasEnded(project_starts.WasDone)
+    5 -> project_starts.HasEnded(project_starts.WasClosed)
+    6 -> project_starts.HasEnded(project_starts.WasDeclined)
+    _ ->
+      project_starts.HasEnded(project_starts.WasRefused(project_starts.IsPaused))
+  }
+
+  // The number picks a thread by something other than what became of it.
+  case list.drop(posted, run.last_seq % int.max(1, list.length(posted))) {
+    [] -> run
+    [post, ..] -> {
+      let report =
+        project_relay.Report(
+          source: project_world.relay,
+          post: post.id,
+          outcome:,
+          by: Some("alice"),
+        )
+
+      // An answer can be lost, and then the same report comes again. The oldest
+      // comes last from a relay that restarts from an older place.
+      case pick % 2 {
+        0 -> send_report(run, report)
+        _ ->
+          send_report(run, report)
+          |> send_report(report)
+          |> send_report(
+            project_relay.Report(..report, outcome: project_starts.IsPosted),
+          )
+      }
+    }
+  }
+}
+
+/// Sends a report, and keeps it when nobody answers. The relay was given the
+/// thread, so the project must know it.
+fn send_report(run: Run, report: project_relay.Report) -> Run {
+  let answer =
+    project_host.relay_outcome(
+      run.life.handle,
+      project_relay.AsMember(project_world.relay_member),
+      report,
+    )
+
+  // Only a dead actor leaves a report without an answer.
+  case answer {
+    Ok(project_relay.Recorded) -> reach(run, "start/reported")
+    Ok(project_relay.AlreadyKnown) -> reach(run, "start/reported-again")
+    Ok(project_relay.Forgotten) ->
+      break_check(run, "start/is-known", report.post)
+    Error(project_relay.Unavailable) ->
+      case process.is_alive(run.life.pid) {
+        True -> break_check(run, "start/is-answered", report.post)
+        False -> Run(..run, unreported: list.append(run.unreported, [report]))
+      }
+    Error(refusal) ->
+      break_check(run, "start/is-taken", string.inspect(refusal))
+  }
 }
 
 /// The relay asks for what is after the last item it stored, and stores what it
@@ -947,10 +1113,16 @@ fn take_page(
     project_script.Keeps, Ok(last) -> {
       let run =
         list.fold(page.items, run, fn(run, item) {
-          case item.content {
-            project_relay_outbox.Reply(..) -> reach(run, "outbox/reply")
-            project_relay_outbox.Progress(step:) ->
-              reach(run, "outbox/" <> step_name(step))
+          case item {
+            project_relay_outbox.NewThread(..) -> reach(run, "outbox/post")
+            project_relay_outbox.Item(
+              content: project_relay_outbox.Reply(..),
+              ..,
+            ) -> reach(run, "outbox/reply")
+            project_relay_outbox.Item(
+              content: project_relay_outbox.Progress(step:),
+              ..,
+            ) -> reach(run, "outbox/" <> step_name(step))
           }
         })
       Run(
@@ -1548,10 +1720,22 @@ fn note_line(run: Run, seq: Int, line: project_records.Line) -> Run {
       let words =
         dict.get(run.replies, key)
         |> result.map(fn(reply) { reply.text })
+        |> result.lazy_or(fn() { dict.get(run.started, key) })
         |> result.lazy_unwrap(fn() { "nothing under " <> key })
       Run(..run, let_go: [words, ..run.let_go])
       |> reach("reply/let-go-by-" <> by)
     }
+    project_records.Host(project_records.StartWritten(post:, ..)) -> {
+      let key = project_relay_outbox.draft_key(seq, post.id)
+      Run(..run, started: dict.insert(run.started, key, post.text))
+    }
+    project_records.Host(project_records.StartMoved(post:, outcome:, ..)) ->
+      note_report(run, post, outcome)
+    project_records.Host(project_records.StartsTold(posts:)) ->
+      Run(..run, told_starts: list.append(posts, run.told_starts))
+      |> reach("start/told")
+    project_records.Host(project_records.StartHeard(..)) ->
+      reach(run, "start/heard-back")
     project_records.Host(project_records.ReplyQueued(subject:, purpose:, body:)) -> {
       let key = project_relay_outbox.draft_key(seq, subject)
       let reply = project_invariant.Reply(subject:, purpose:, text: body, seq:)
@@ -1594,6 +1778,28 @@ fn note_line(run: Run, seq: Int, line: project_records.Line) -> Run {
       }
     _ -> run
   }
+}
+
+/// Judges a report the ledger took: each says more than the one before it.
+fn note_report(run: Run, post: String, outcome: project_starts.Outcome) -> Run {
+  // The three kinds of report are the order they may come in.
+  let at = case outcome {
+    project_starts.IsPosted -> 1
+    project_starts.IsAccepted -> 2
+    project_starts.HasEnded(_) -> 3
+  }
+
+  let before = dict.get(run.stood, post) |> result.unwrap(0)
+  let run = Run(..run, stood: dict.insert(run.stood, post, at))
+
+  // Only an end has to reach the router.
+  let run = case at {
+    3 -> Run(..run, ended_starts: [post, ..run.ended_starts])
+    _ -> run
+  }
+
+  use <- bool.guard(when: at > before, return: run)
+  break_check(run, "start/only-goes-forward", post)
 }
 
 // --- dying -------------------------------------------------------------------
@@ -1680,9 +1886,11 @@ fn restart(run: Run, then: Restart) -> Run {
 fn heal(run: Run, left: Int) -> Run {
   project_world.set_note(run.world, Ok(note_text(run.notes)))
 
-  // A turn whose triggers were all settled late still has to reach its deadline.
+  // A turn whose triggers were all settled late still has to reach its deadline,
+  // and what the router started may have ended with nothing after it to tell.
   let unsettled =
     run.engine.router == state.RouterBusy
+    || list.length(run.ended_starts) != list.length(run.told_starts)
     || list.any(dict.values(run.engine.triggers), fn(stored) {
       stored.fate == state.Offered || stored.fate == state.Awaiting
     })

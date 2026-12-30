@@ -311,6 +311,8 @@ pub fn config(
               True -> Some("What the board says of the tickets.")
               False -> None
             },
+            // And the leave to start threads, in step with the replies.
+            starts: starts(life),
           ),
         ],
         rules: [matching_all(rule, "github"), matching_all(relay_rule, relay)],
@@ -318,6 +320,15 @@ pub fn config(
     ),
     ports: fn() { ports(world, waiting, service, life) },
   )
+}
+
+/// What becomes of what the router starts in the actor's `life`th start.
+pub fn starts(life: Int) -> project_sources.RelayStarts {
+  case shares(life), life % 2 {
+    False, _ -> project_sources.StartsNothing
+    True, 1 -> project_sources.StartsWait
+    True, _ -> project_sources.StartsGo
+  }
 }
 
 /// Whether the actor's `life`th start may answer the room. Every third may not.
