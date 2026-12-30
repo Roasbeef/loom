@@ -656,7 +656,7 @@ pub fn project_relay_outbox_requires_its_cursor_test() {
   assert result.is_error(read([#("after", json.String("418"))]))
 }
 
-// `tools.calls` (protocol-change/161) deletes what it confirms, so a reader that
+// `tools.calls` (protocol-change/164) deletes what it confirms, so a reader that
 // left a field out is refused and not taken for one that starts over.
 pub fn the_tool_call_feed_requires_its_cursor_test() {
   let read = fn(fields) { protocol.decode(envelope(1, "tools.calls", fields)) }

@@ -1,6 +1,6 @@
 //// The `[tool_feed]` table: whether the daemon writes down every tool call for a
 //// program that watches it, and which principal that program is
-//// (protocol-change/161).
+//// (protocol-change/164).
 ////
 //// The table has one key, `principal`, and is read once, when the daemon starts.
 //// No command changes it or turns it off, because the people whose sessions are

@@ -1,4 +1,4 @@
-# protocol-change/161: one reader follows every tool call
+# protocol-change/164: one reader follows every tool call
 
 **Status**: PROPOSED 2026-12-30.
 **Affects**: the control protocol by one command, `tools.calls`, for one principal that the

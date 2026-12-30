@@ -129,7 +129,7 @@ is not in this list is refused.
 | `project` | table with arrays of `[[project.source]]`, `[[project.rule]]` and `[[project.agent]]` | Worker limits, finished-work policy, event sources and who routes a project (from protocol-change 106). | [`[project]`](#project) |
 | `jev` | table | How the daemon reaches the decision service that can route project messages first: Jev's own, or one on this machine (from protocol-changes 106 and 139). | [`[jev]`](#jev) |
 | `insights` | table | Whether the daemon is in development mode for the Insights feed (from protocol-change 135). | [`[insights]`](#insights) |
-| `tool_feed` | table | Who reads the record of every tool call (from protocol-change 161). | [`[tool_feed]`](#tool_feed) |
+| `tool_feed` | table | Who reads the record of every tool call (from protocol-change 164). | [`[tool_feed]`](#tool_feed) |
 | `distribution` | table and array of `[[distribution.peers]]` | Trusted TLS Erlang distribution (from protocol-change 078). | [`[distribution]`](#distribution) |
 | `executors` | table of `[executors.<name>]` | Machines a session's workspace may be registered on (from protocol-change 078). | [`[executors.<name>]`](#executorsname) |
 | `executor_link` | table | This orchestrator's certificate for the link to untrusted executors (from protocol-change 109). | [`[executor_link]`](#executor_link) |
@@ -707,6 +707,9 @@ loom project proposals               # settings the router proposed; approve or 
 loom project notes                   # what the router remembers from you; forget ID drops one
 loom project reminders               # what the router is woken for; cancel-reminder ID takes one back
 loom project remind "read CI" --in 90m --every 24h  # sets one; leave --every out for once
+loom project routines                # programs that run on a schedule; routine ID prints one whole
+loom project add-routine ci watch.gleam --every 1h --host api.github.com  # approves and starts one
+loom project approve-routine <id>    # lets one the router proposed run; decline-routine, drop-routine
 loom project archive                 # puts it away
 loom project restore                 # brings back this directory's archived project
 loom project settings                # each key, its value, and where the value came from
@@ -1001,7 +1004,7 @@ session off still works.
 
 ## `[tool_feed]`
 
-(From [protocol-change 161](../protocol-change/161-tool-call-feed.md).) Optional, read once when
+(From [protocol-change 164](../protocol-change/164-tool-call-feed.md).) Optional, read once when
 the daemon starts. With it the daemon writes down every tool call of every session before the call
 runs, and one member reads the record with the control command `tools.calls`
 ([client protocol](client-protocol.md)). Without it nothing is written.

@@ -1,5 +1,5 @@
 //// What the daemon writes down about one tool call for a reader outside it
-//// (protocol-change/161), and what it leaves out.
+//// (protocol-change/164), and what it leaves out.
 ////
 //// The reader is a program that watches what agents do. It has to see what a call
 //// was asked to do and what came of it, and neither is safe to hand on as it is:

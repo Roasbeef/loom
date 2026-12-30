@@ -1,4 +1,4 @@
-//// Where a session's tool calls are written down (protocol-change/161).
+//// Where a session's tool calls are written down (protocol-change/164).
 ////
 //// Everything an agent does to the world is a tool call, and there are two places a
 //// call is made: the strand driver runs the calls of the model through

@@ -214,7 +214,7 @@ session and sends it many invocations.
   other refusal keeps its own code and still stops the call.
   `SatelliteConfig.settled` is told in the same worker how each call that passed
   ended, before the program is; `satellite.unwatched` tells nobody
-  (protocol-change/161).
+  (protocol-change/164).
   `satellite.no_precheck` admits everything and is for configurations that
   need no gate. `holding(holds, caller, cap, tool)` asks the same question for a
   capability whose authorizing tool is named per call: a host module

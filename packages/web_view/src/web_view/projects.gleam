@@ -280,6 +280,27 @@ pub type Governance {
     id: String,
   )
 
+  /// Read one routine with its program, which is how the page comes to offer an
+  /// approval.
+  ReadRoutine(
+    /// The id the board gave it.
+    id: String,
+  )
+
+  /// Rule on a routine that waits or has stopped.
+  SettleRoutine(
+    /// The id the board gave it.
+    id: String,
+    /// The owner's word.
+    ruling: project_notebook.Ruling,
+  )
+
+  /// Remove a routine, whoever asked for it.
+  DropRoutine(
+    /// The id the board gave it.
+    id: String,
+  )
+
   /// Run a live verdict for a rule. It spends model calls, about three for each
   /// labelled trigger, which the page's confirmation states before this is sent.
   Verdict(

@@ -35,6 +35,13 @@ owner sets, sees and cancels them with `loom project remind`, `reminders` and
 `cancel-reminder`, and a run that read somebody else's message can't set one. The web
 page lists and cancels them and has no form to set one.
 
+Step nine is protocol-change/161: a project runs programs on a schedule with no model
+(`client/project_routines`, `client/routine_script`). The owner makes one with
+`loom project add-routine` or approves one the router proposed, and reads it first. Three
+things are left. The web page approves and removes them and has no form to make one. No run
+has measured when the router proposes one, and `loom-router-35` has not been measured. A
+program can start agents but can't ask a model one question with a typed answer.
+
 The owner has also asked for workers on other machines, in two kinds. The first is
 built: `workers_on` puts a project's workers on an executor or a pool, with the model
 loop here (protocol-change/148 and 149). Not yet done for it: the router choosing a
@@ -70,7 +77,7 @@ member with no session can only be made by inviting it to one and revoking that.
 ## A feed of every tool call (2026-12-30)
 
 `[tool_feed]` names one member, and every tool call of every session is then written down for it
-before the call runs, the calls of `code_mode` programs included (protocol-change/161). A call that
+before the call runs, the calls of `code_mode` programs included (protocol-change/164). A call that
 can't be written down is refused. `client/call_record` decides what a record holds, `client/call_tap`
 stands around the tools, `client/call_feed` owns the journal, and `tools.calls` reads it.
 

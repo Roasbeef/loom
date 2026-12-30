@@ -19,6 +19,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/order.{type Order}
 import gleam/string
 import session_view/project_board as board
+import session_view/project_routine
 import web_view/projects.{type Loaded}
 
 /// One project as the list and the rail draw it.
@@ -205,7 +206,8 @@ fn by_name(left: Card, right: Card) -> Order {
 }
 
 /// How many things on a board wait for the owner's word: the tickets that need
-/// an answer, the router's held replies and its proposals. A review is counted
+/// an answer, the router's held replies, its proposals, and the routines that wait
+/// or have stopped. A review is counted
 /// apart, as the inbox counts it.
 ///
 /// ## Examples
@@ -218,6 +220,7 @@ pub fn needs_you(found: board.Board) -> Int {
   - to_review(found)
   + list.length(found.held)
   + list.length(found.proposals)
+  + list.length(project_routine.waits(found.routines))
 }
 
 /// How many tickets on a board wait to be read.

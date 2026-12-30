@@ -324,7 +324,7 @@ pub type Config {
     /// for trial (protocol-change/135). It defaults to off.
     insights: insights_settings.Settings,
     /// The record of every tool call for a reader outside the daemon
-    /// (protocol-change/161).
+    /// (protocol-change/164).
     tool_feed: ToolFeed,
   )
 }

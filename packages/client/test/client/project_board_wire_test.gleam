@@ -436,7 +436,8 @@ pub fn a_daemon_with_no_project_table_has_no_feed_test() {
   assert ui_projects.feed(None) == None
 }
 
-// The page's board has the reminders as well, which a frame has no room for.
+// The page's board has the reminders and the routines as well, which a frame has
+// no room for.
 pub fn the_feed_reads_the_same_board_body_the_control_command_serves_test() {
   let handle = start("feed-board")
   let _ = asking(handle)
@@ -448,7 +449,12 @@ pub fn the_feed_reads_the_same_board_body_the_control_command_serves_test() {
   assert listed.workspace == "/work/repo"
   let assert json.Object(fields) = ui_projects.board_body("p1", shown)
   assert listed.board
-    == json.Object(list.append(fields, [#("reminders", json.Array([]))]))
+    == json.Object(
+      list.append(fields, [
+        #("reminders", json.Array([])),
+        #("routines", json.Array([])),
+      ]),
+    )
   stop(handle)
 }
 

@@ -30,8 +30,10 @@ import client/catalog
 import client/escalate
 import client/owned_assembly_test
 import client/project_jail
+import client/project_routines
 import client/project_standing
 import client/remote/protocol
+import client/routine_script
 import client/serve
 import client/workspace_policy
 import core/agency_limits
@@ -414,6 +416,7 @@ fn seat_with(
       report: fn(_, _) { Error(nothing) },
       handback: fn(_, _) { Error(nothing) },
       remind: fn(_, _) { Error(nothing) },
+      routine: fn(_, _) { Error(nothing) },
       start: fn(_, _) { Error(nothing) },
       react: fn(_, _) { Error(nothing) },
     ),
@@ -421,6 +424,7 @@ fn seat_with(
     run_ended: None,
     workspace: "/workspace",
     jail:,
+    script: None,
   )
 }
 
@@ -568,4 +572,69 @@ pub fn a_router_is_seated_without_the_advisor_a_worker_keeps_test() {
   assert seated(project_standing.Router("p")) == None
   assert seated(project_standing.Worker("p", "t-a", 1)) == advisor
   assert seated(project_standing.Member("p")) == advisor
+}
+
+// --- a routine's session ----------------------------------------------------------------
+
+fn routine_seat(hosts: List(String)) -> project_standing.Seat {
+  project_standing.Seat(
+    ..seat_with(project_standing.Routine("p", "c-9"), None),
+    workspace: "/owner/repo",
+    script: Some(
+      routine_script.Script(
+        routine: "c-9",
+        program: project_routines.Program(
+          name: "new issues",
+          source: "pub fn main() { Nil }",
+          every_ms: 3_600_000,
+          within_ms: 300_000,
+          hosts:,
+          agents: project_routines.StartsNone,
+        ),
+        finished: fn(_, _) { Nil },
+        now_ms: fn() { 0 },
+      ),
+    ),
+  )
+}
+
+// What the owner approved is the whole of what a routine reaches: its hosts and no
+// others, however open the owner's own tools are, and nothing at all when the
+// owner turned the network off.
+pub fn a_routine_reaches_the_hosts_it_was_approved_for_test() {
+  let owner = fn(network) {
+    let base = owned_assembly_test.settings()
+    serve.Settings(
+      ..base,
+      base_policy: owner_with(broker_policy.NetworkFull),
+      tools: catalog.ToolsConfig(..catalog.default_tools(), network:),
+    )
+  }
+  let reached = fn(network, hosts) {
+    composed_network(serve.seat_project(owner(network), routine_seat(hosts)))
+  }
+
+  let hosts = ["api.github.com"]
+  let assert broker_policy.NetworkProxy(allow:, deny: [], ..) =
+    reached(catalog.ToolNetworkFull, hosts)
+  assert allow == hosts
+  let assert broker_policy.NetworkProxy(allow:, deny: ["*.internal"], ..) =
+    reached(catalog.ToolNetworkProxy(["*"], ["*.internal"]), hosts)
+  assert allow == hosts
+  assert reached(catalog.ToolNetworkOff, hosts) == broker_policy.NetworkOff
+  assert reached(catalog.ToolNetworkFull, []) == broker_policy.NetworkOff
+}
+
+pub fn a_routine_is_seated_with_no_model_and_its_own_directory_test() {
+  let owner =
+    serve.Settings(
+      ..owned_assembly_test.settings(),
+      base_policy: owner_with(broker_policy.NetworkFull),
+    )
+  let seated = serve.seat_project(owner, routine_seat([]))
+  assert seated.model == routine_script.identity
+  assert seated.advisor == None
+  assert seated.base_policy.writable_roots == [owner.workspace]
+  assert seated.base_policy.readable_roots == [owner.workspace, "/owner/repo"]
+  assert serve.second_machine(Some(routine_seat([]))) == serve.NeverAttaches
 }

@@ -75,6 +75,7 @@ import client/project_store
 import client/project_template
 import client/project_transcript
 import client/projectseam
+import client/routine_script
 import client/serve
 import client/session_states.{type SessionStates}
 import client/state_node.{type StateNode}
@@ -83,6 +84,7 @@ import client/workspaces
 import client/worktrees.{type Worktrees}
 import core/agency_limits
 import core/ids
+import core/json
 import gleam/bit_array
 import gleam/bool
 import gleam/crypto
@@ -94,6 +96,7 @@ import gleam/string
 import host/bootstrap
 import project/model
 import project/policy as project_policy
+import simplifile
 import storage/catalogue
 import storage/domain
 import storage/sqlite
@@ -677,6 +680,11 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     remember_mandate: fn(ticket, mandate) {
       project_book.remember(env.book, project.id, ticket, mandate)
     },
+    remember_routine: fn(routine, program) {
+      project_book.remember_routine(env.book, project.id, routine, program)
+    },
+    run_routine: fn(request) { run_routine(env, project, layout, request) },
+    rest_routine: fn(routine) { rest_routine(env, project.id, routine) },
     open_session: fn(session) { open_and_wait(env.registry, session) },
     stop_session: fn(session) {
       manager.stop_session(env.registry, session)
@@ -1437,6 +1445,161 @@ fn release_tree(
   }
 }
 
+/// Opens a routine's session and starts one run in it. The first run makes the
+/// directory and the session, in the order a worker's are made and safe to repeat
+/// for the same reasons; a later run finds both.
+///
+/// The facts of the run are written before the session is told to start, so a
+/// program never reads those of the run before.
+fn run_routine(
+  env: Env,
+  project: catalogue.Project,
+  layout: project_repo.Layout,
+  request: project_host.RoutineRun,
+) -> Result(String, String) {
+  let directory = project_repo.routine_path(layout, request.routine)
+  use Nil <- result.try(bootstrap.ensure_private_directory(directory))
+  use Nil <- result.try(write_run(directory, project.workspace, request))
+
+  // The reservation and the creation carry the same request, so the second
+  // finds what the first made.
+  let creation =
+    manager.Creation(
+      request_key: routine_key(project.id, request.routine),
+      workspace: directory,
+      name: request.name,
+      configuration: "",
+      profile: None,
+      model: None,
+      executor: "",
+      pool: "",
+      agency: agency_limits.empty,
+      worktree: None,
+    )
+  use registration <- result.try(
+    manager.reserve(
+      env.registry,
+      creation,
+      directory: env.sessions,
+      generator: env.generator(),
+      scope: domain.WorkspacePrivate,
+      configuration: env.domain_configuration,
+    )
+    |> result.map_error(fn(error) { string.inspect(error) }),
+  )
+  use Nil <- result.try(bind(
+    env,
+    catalogue.ProjectWorker(
+      session_id: registration.id,
+      project: project.id,
+      ticket: project_standing.routine_binding(request.routine),
+      seq: 0,
+    ),
+  ))
+
+  // The creation only starts the open, and the run's message needs it done.
+  use _opened <- result.try(
+    manager.create_scoped(
+      env.registry,
+      creation,
+      directory: env.sessions,
+      generator: env.generator(),
+      scope: domain.WorkspacePrivate,
+      configuration: env.domain_configuration,
+    )
+    |> result.map_error(fn(error) { string.inspect(error) }),
+  )
+  use Nil <- result.try(open_and_wait(env.registry, registration.id))
+  start_run(env, registration.id, request)
+}
+
+/// Sends the message that starts a run. Its trigger names the run, and the text is
+/// only for whoever reads the transcript.
+fn start_run(
+  env: Env,
+  session: String,
+  request: project_host.RoutineRun,
+) -> Result(String, String) {
+  use resident <- result.try(
+    manager.resolve(env.registry, session)
+    |> result.replace_error("the routine's session closed again"),
+  )
+  let trigger = routine_script.trigger_of(request.routine, request.run)
+
+  // The receipt is the trigger's, so a repeat of one start is one message.
+  resident.peer.call(peer_mail.Trigger(
+    from: peer_mail.TriggerSource(
+      source: routine_script.source,
+      trigger:,
+      actor: request.routine,
+    ),
+    target: "main",
+    message_id: trigger,
+    text: "Run " <> int.to_string(request.run) <> " of this routine.",
+    wake: peer_mail.MayWake,
+  ))
+  |> result.replace(session)
+  |> result.map_error(fn(error) {
+    "the routine's session took no message: " <> string.inspect(error)
+  })
+}
+
+/// Writes `run.json`, which tells a program where the project is and when it last
+/// ran. The program can write to this directory and may have left a link there by
+/// that name, and a write through a link would reach the file behind it. So the
+/// text is written beside the directory, where no program writes, and moved in:
+/// a move replaces a link and does not follow it.
+fn write_run(
+  directory: String,
+  project: String,
+  request: project_host.RoutineRun,
+) -> Result(Nil, String) {
+  let staged = directory <> ".run"
+  let text =
+    json.to_string(
+      json.Object([
+        #("project", json.String(project)),
+        #("run", json.Int(request.run)),
+        #("now_ms", json.Int(request.now_ms)),
+        #(
+          "last_ms",
+          option.map(request.last_ms, json.Int) |> option.unwrap(json.Null),
+        ),
+      ]),
+    )
+  {
+    use Nil <- result.try(simplifile.write(to: staged, contents: text))
+    simplifile.rename(at: staged, to: directory <> "/run.json")
+  }
+  |> result.map_error(fn(error) {
+    "the routine's run.json can't be written: "
+    <> simplifile.describe_error(error)
+  })
+}
+
+/// Stops a routine's session if it has one. It is found by its request key,
+/// because after a restart nobody has told the project's actor its id.
+fn rest_routine(env: Env, project: String, routine: String) -> Nil {
+  let held =
+    in_catalogue(env, fn(store) {
+      catalogue.by_request_key(store, routine_key(project, routine))
+    })
+
+  // A routine that never ran has none, and one at rest already is left alone.
+  case held {
+    Ok(registration) -> {
+      let _stopped = manager.stop_session(env.registry, registration.id)
+      Nil
+    }
+    Error(_) -> Nil
+  }
+}
+
+/// The request key a routine's session is created under.
+fn routine_key(project: String, routine: String) -> String {
+  "project-routine:" <> project <> ":" <> routine
+}
+
 /// Binding is refused as a conflict when the session already has a standing, so
 /// a repeat after a restart reads the standing and accepts it when it is this
 /// very assignment.
@@ -1623,8 +1786,9 @@ pub fn seat(
   // worker needs that project's handle to carry its tools.
   let seated = case standing {
     project_standing.Ordinary | project_standing.Member(..) -> None
-    project_standing.Router(..) | project_standing.Worker(..) ->
-      project_standing.project_of(standing)
+    project_standing.Router(..)
+    | project_standing.Worker(..)
+    | project_standing.Routine(..) -> project_standing.project_of(standing)
   }
 
   // Without a project to look up there is nothing to seat.
@@ -1640,6 +1804,7 @@ pub fn seat(
       // A project that is not running has no tools to carry, so no seat.
       case find() {
         Ok(handle) -> {
+          use script <- result.try(script_of(book, standing, find))
           use jail <- result.map(jail_of(book, standing, owner))
           Some(project_standing.Seat(
             standing:,
@@ -1648,6 +1813,7 @@ pub fn seat(
             run_ended: router_signal(standing, find),
             workspace: handle.workspace,
             jail:,
+            script:,
           ))
         }
         Error(Nil) -> Error("project " <> project <> " is not running")
@@ -1689,7 +1855,18 @@ pub fn desk(
   session: String,
 ) -> Result(Option(project_files.Files), String) {
   use standing <- result.map(standing_of(registry, session))
-  use _project <- option.map(project_standing.project_of(standing))
+
+  // A routine's tools are those its owner approved, and these are not among
+  // them: its program reads the project's folder and writes to its own.
+  let member = case standing {
+    project_standing.Routine(..) -> None
+    project_standing.Ordinary
+    | project_standing.Router(..)
+    | project_standing.Worker(..)
+    | project_standing.Member(..) -> project_standing.project_of(standing)
+  }
+
+  use _project <- option.map(member)
   project_desk.seam(
     shelf(registry, store),
     fn() { standing_of(registry, session) },
@@ -1899,7 +2076,48 @@ fn jail_of(
       |> result.map(fn(mandate) {
         Some(project_jail.jail_for(project_policy.for_mandate(mandate), owner))
       })
+
+    // A routine's policy comes from its program's approval (`script_of`).
     project_standing.Router(..)
+    | project_standing.Routine(..)
+    | project_standing.Ordinary
+    | project_standing.Member(..) -> Ok(None)
+  }
+}
+
+/// What a routine's session runs, read from the book for the reason a Mandate is.
+/// The book knows the programs that were approved and no other, so a session whose
+/// routine it does not know is not built.
+fn script_of(
+  book: Book,
+  standing: project_standing.Standing,
+  find: projectseam.Finder,
+) -> Result(Option(routine_script.Script), String) {
+  case standing {
+    project_standing.Routine(project:, routine:) ->
+      project_book.recall_routine(book, project, routine)
+      |> result.map_error(fn(_) {
+        "project " <> project <> " has no approved routine " <> routine
+      })
+      |> result.map(fn(program) {
+        Some(
+          routine_script.Script(
+            routine:,
+            program:,
+            now_ms: ffi_os.system_time_ms,
+            finished: fn(run, outcome) {
+              // A project that has stopped reads the run as lost when it is back.
+              case find() {
+                Ok(handle) ->
+                  project_host.routine_finished(handle, routine, run, outcome)
+                Error(Nil) -> Nil
+              }
+            },
+          ),
+        )
+      })
+    project_standing.Worker(..)
+    | project_standing.Router(..)
     | project_standing.Ordinary
     | project_standing.Member(..) -> Ok(None)
   }
@@ -1911,14 +2129,15 @@ fn jail_of(
 /// worker's jail can write its own workspace, so a worker that replaced the
 /// directory with such a file would be given the owner's repository at its next
 /// start. Refusing to build the session closes that door without a second
-/// policy rule for ordinary sessions. Routers and ordinary sessions are not
-/// the host's clones and are not examined.
+/// policy rule for ordinary sessions. A routine's program writes to its
+/// workspace too, so its directory is held to the same. Routers and ordinary
+/// sessions are not the host's clones and are not examined.
 fn sound_workspace(
   registry: manager.Manager(serve.Resident),
   standing: project_standing.Standing,
   session: String,
 ) -> Result(Nil, String) {
-  // Only a worker's workspace is a clone the host made.
+  // The host made these two workspaces, and jailed code writes to both.
   case standing {
     project_standing.Worker(..) -> {
       use view <- result.try(
@@ -1934,13 +2153,21 @@ fn sound_workspace(
         project_place.OnExecutor(..) | project_place.InPool(..) -> Ok(Nil)
       }
     }
+    project_standing.Routine(..) -> {
+      use view <- result.try(
+        manager.get(registry, session)
+        |> result.map_error(fn(error) { string.inspect(error) }),
+      )
+      project_repo.sound_routine(view.registration.workspace)
+    }
     project_standing.Router(..)
     | project_standing.Ordinary
     | project_standing.Member(..) -> Ok(Nil)
   }
 }
 
-/// What a router's run end tells its project, stamped with the time it
+/// What a run end tells the project. A routine's says that its session may close.
+/// A router's is stamped with the time it
 /// happened so that the project can tell the end of the run that answered its
 /// current batch from the late end of an earlier one.
 fn router_signal(
@@ -1954,6 +2181,14 @@ fn router_signal(
         case find() {
           Ok(handle) ->
             project_host.router_run_ended(handle, ffi_os.system_time_ms())
+          Error(Nil) -> Nil
+        }
+      })
+    project_standing.Routine(routine:, ..) ->
+      Some(fn() {
+        // A project that is not running closes the session when it is back.
+        case find() {
+          Ok(handle) -> project_host.routine_turn_ended(handle, routine)
           Error(Nil) -> Nil
         }
       })
@@ -2009,6 +2244,7 @@ fn scan_feed(
   case standing {
     project_standing.Worker(..) -> Some(projectseam.feed(find, session))
     project_standing.Router(..)
+    | project_standing.Routine(..)
     | project_standing.Ordinary
     | project_standing.Member(..) -> None
   }

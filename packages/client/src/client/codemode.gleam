@@ -383,7 +383,7 @@ pub type Config {
     wrap_router: fn(codemode_tool.Request, satellite.CapRouter) ->
       satellite.CapRouter,
     /// Who is told of every call a program makes, before it is served and after
-    /// it (protocol-change/161). `None` on a daemon that records no calls.
+    /// it (protocol-change/164). `None` on a daemon that records no calls.
     watch: Option(Watch),
     /// The shared blackboard data door, installed independently of agent
     /// orchestration. None removes its imports, signatures, and routing.

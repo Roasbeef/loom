@@ -73,6 +73,7 @@ fn document(layout: project_retention.Layout) -> project_retention.Document {
     [],
     [],
     project_relay_outbox.empty,
+    routines: [],
   )
 }
 

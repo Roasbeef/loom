@@ -168,6 +168,14 @@ pub type Standing {
     /// The ticket's id.
     ticket: String,
   )
+
+  /// The session runs one code routine of a project.
+  ProjectRoutine(
+    /// The project's id.
+    project: String,
+    /// The routine's id.
+    routine: String,
+  )
 }
 
 /// What a member may do in one session. It is the membership's own role, and

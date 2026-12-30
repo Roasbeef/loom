@@ -1,5 +1,5 @@
 //// The one process that holds the daemon's journal of tool calls
-//// (protocol-change/161).
+//// (protocol-change/164).
 ////
 //// Every session of the daemon writes to it and one reader takes from it. The file
 //// is `storage/call_journal`'s. This process gives it one owner, so that the numbers

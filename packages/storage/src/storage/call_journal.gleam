@@ -1,5 +1,5 @@
 //// The daemon's record of the tool calls its sessions make, for one reader outside
-//// the daemon (protocol-change/161).
+//// the daemon (protocol-change/164).
 ////
 //// A program that watches what agents do needs every call, from every session,
 //// and it needs them after a restart of either side. The conversations hold the

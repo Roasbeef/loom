@@ -1,5 +1,5 @@
 //// The feed of tool calls through the real parts: a session as the daemon assembles
-//// it, and the daemon's start and its control socket (protocol-change/161).
+//// it, and the daemon's start and its control socket (protocol-change/164).
 
 import broker/token
 import client/call_feed

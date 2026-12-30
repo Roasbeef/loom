@@ -692,7 +692,7 @@ pub fn parse_with_document(
   // executor (protocol-change/109). `insights` is `client/insights_settings`':
   // whether the daemon is in development mode for the Insights feed
   // (protocol-change/135). `tool_feed` is `client/tool_feed_settings`': who
-  // reads the record of every tool call (protocol-change/161).
+  // reads the record of every tool call (protocol-change/164).
   use Nil <- result.try(known_keys(
     dict.keys(document),
     [

@@ -1,4 +1,4 @@
--- The daemon's record of the tool calls its sessions make (protocol-change/161),
+-- The daemon's record of the tool calls its sessions make (protocol-change/164),
 -- kept until the one member that may read it has read it. One SQLite file for the
 -- daemon, never replicated. Times are Unix milliseconds read from the system
 -- clock, never the monotonic clock.
