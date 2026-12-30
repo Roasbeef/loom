@@ -516,8 +516,8 @@ pub fn a_harness_only_capability_is_on_no_seam_test() {
   let harness_only = policy.harness_only_cap_modules()
   assert harness_only
     == [
-      "cap/notes", "cap/attention", "cap/lsp", "cap/lsp_sql", "cap/evolution",
-      "cap/mcp", "cap/runtime",
+      "cap/notes", "cap/attention", "cap/infer", "cap/lsp", "cap/lsp_sql",
+      "cap/evolution", "cap/mcp", "cap/runtime",
     ]
   assert list.all(harness_only, fn(name) {
     !policy.contains(policy.default(), name)

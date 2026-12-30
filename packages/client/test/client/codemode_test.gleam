@@ -227,6 +227,56 @@ pub fn the_program_runs_in_the_callers_workspace_test() {
   broker.stop(broker_actor)
 }
 
+// --- who is told of a program's calls --------------------------------------
+
+pub fn a_watcher_stands_around_the_strands_own_check_test() {
+  // The watcher hears what the tool list said, so it can write a refusal down, and
+  // it hears how a call ended.
+  let broker_actor = idle_broker()
+  let heard = process.new_subject()
+  let asked = request_for("turn-4:tools")
+  let config =
+    codemode.Config(
+      ..config_for(broker_actor),
+      strand_tools: Some(fn(_caller, _tool) { Error(agent.UnknownTool("bash")) }),
+      watch: Some(
+        codemode.Watch(
+          admit: fn(request, check) {
+            fn(call) {
+              let verdict = check(call)
+              process.send(heard, #(request == asked, result.is_ok(verdict)))
+              verdict
+            }
+          },
+          settled: fn(request) {
+            fn(_call, _outcome) {
+              process.send(heard, #(request == asked, True))
+            }
+          },
+        ),
+      ),
+    )
+  let built =
+    codemode.exec_config(config, asked, "/work/x", 9000, widened_by: [])
+  let call =
+    satellite.CapRequest(
+      cap: "proc.run",
+      args: msgpack.MapValue([]),
+      identity: identity.run_phase(built.identity),
+      base_policy: asked.base_policy,
+      demand: asked.demand,
+      env: [],
+      cwd: "/work",
+      ordinal: 0,
+    )
+
+  assert result.is_error(built.satellite.precheck(call))
+  assert process.receive(heard, 0) == Ok(#(True, False))
+  built.satellite.settled(call, framing.CapOk(msgpack.NilValue))
+  assert process.receive(heard, 0) == Ok(#(True, True))
+  broker.stop(broker_actor)
+}
+
 // --- what an approved escalation widens ------------------------------------
 
 pub fn an_approval_reaches_the_run_phase_test() {

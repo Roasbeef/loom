@@ -9868,6 +9868,8 @@ pub fn entries_with_standings(
           sessions.ProjectRouter(project:)
         Ok(project_standing.Worker(project:, ticket:, ..)) ->
           sessions.ProjectWorker(project:, ticket:)
+        Ok(project_standing.Routine(project:, routine:)) ->
+          sessions.ProjectRoutine(project:, routine:)
 
         // A member is a session a person started and reads, so the page lists
         // it with the ordinary ones.
@@ -9954,10 +9956,12 @@ pub fn with_projects(entries: List(sessions.Entry)) -> List(sessions.Entry) {
       // there is nothing here to stat and it is its own project.
       Some(_), _ -> entry
 
-      // A project's router and workers are the project's own and never a
+      // A project's router, workers and routines are the project's own and never a
       // project the list groups under.
-      None, sessions.ProjectRouter(_) | None, sessions.ProjectWorker(..) ->
-        entry
+      None, sessions.ProjectRouter(_)
+      | None, sessions.ProjectWorker(..)
+      | None, sessions.ProjectRoutine(..)
+      -> entry
       None, sessions.Ordinary ->
         sessions.Entry(..entry, project: ui_project.locate(entry.workspace))
     }

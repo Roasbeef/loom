@@ -129,6 +129,7 @@ is not in this list is refused.
 | `project` | table with arrays of `[[project.source]]`, `[[project.rule]]` and `[[project.agent]]` | Worker limits, finished-work policy, event sources and who routes a project (from protocol-change 106). | [`[project]`](#project) |
 | `jev` | table | How the daemon reaches the decision service that can route project messages first: Jev's own, or one on this machine (from protocol-changes 106 and 139). | [`[jev]`](#jev) |
 | `insights` | table | Whether the daemon is in development mode for the Insights feed (from protocol-change 135). | [`[insights]`](#insights) |
+| `tool_feed` | table | Who reads the record of every tool call (from protocol-change 164). | [`[tool_feed]`](#tool_feed) |
 | `distribution` | table and array of `[[distribution.peers]]` | Trusted TLS Erlang distribution (from protocol-change 078). | [`[distribution]`](#distribution) |
 | `executors` | table of `[executors.<name>]` | Machines a session's workspace may be registered on (from protocol-change 078). | [`[executors.<name>]`](#executorsname) |
 | `executor_link` | table | This orchestrator's certificate for the link to untrusted executors (from protocol-change 109). | [`[executor_link]`](#executor_link) |
@@ -199,7 +200,7 @@ name is always tried first. Every name must be defined in `[models]`.
 | `main` | array of strings | required | model names | The model a session runs on. The first name is the identity new strands start with. |
 | `subagent` | array of strings | unrouted | model names | Strands an agent spawns. A spawned child with no route inherits its parent's model. |
 | `plan` | array of strings | unrouted | model names | Reserved. It is parsed and validated and has no caller yet. |
-| `summarize` | array of strings | unrouted | model names | Structural summaries and the glance loop. Unrouted, summaries use `main`, and the glance tries `subagent` and then `main`. A cheap entry here controls what those cost. |
+| `summarize` | array of strings | unrouted | model names | Structural summaries, the glance loop and the questions a program asks with `cap/infer`, which uses `main` when it is unrouted. Unrouted, summaries use `main`, and the glance tries `subagent` and then `main`. A cheap entry here controls what those cost. |
 | `vision` | array of strings | unrouted | model names, each reading images | Image-bearing requests whose strand model is text-only. An entry that declares `vision = false` is refused. |
 | `advisor` | array of strings | unrouted | model names | The advisor strand. With no `advisor` route there is no advisor. See [advisor](architecture/advisor.md). |
 | `router` | array of strings | unrouted | model names | A project's router session. Unrouted, it routes on `subagent` and then `main`. See [project mode](design-notes/project-mode.md). |
@@ -706,6 +707,9 @@ loom project proposals               # settings the router proposed; approve or 
 loom project notes                   # what the router remembers from you; forget ID drops one
 loom project reminders               # what the router is woken for; cancel-reminder ID takes one back
 loom project remind "read CI" --in 90m --every 24h  # sets one; leave --every out for once
+loom project routines                # programs that run on a schedule; routine ID prints one whole
+loom project add-routine ci watch.gleam --every 1h --host api.github.com  # approves and starts one
+loom project approve-routine <id>    # lets one the router proposed run; decline-routine, drop-routine
 loom project archive                 # puts it away
 loom project restore                 # brings back this directory's archived project
 loom project settings                # each key, its value, and where the value came from
@@ -843,6 +847,16 @@ whether it is done. With `held` each waits for you beside the replies, five at m
 project replies` shows it. It starts nothing on the word of anybody but you. Leave the key out
 until the relay you run knows the item kind `post`.
 
+Where the room's people sign what they write, `checker` names a program of yours that knows
+their signatures (protocol-change 163), for example
+`checker = ["/opt/room/bin/check", "--keys", "/etc/room/keys"]`. The daemon runs it for each
+message with one more argument, the path of a JSON file with the message and the relay's
+`proof`. It ends with 0 when the message is from the name on it, and with 3 when that is not
+shown. A message that is not shown to be from `ada` is kept as `?ada`, which no list can hold,
+and starts nothing. When the program ends in any other way or takes longer than ten seconds,
+the message is not taken and the relay sends it again. The program runs outside every sandbox,
+so keep it and its keys where no worker can write.
+
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
 | `kind` | string | required | `relay` | The source's kind. |
@@ -855,6 +869,7 @@ until the relay you run knows the item kind `post`.
 | `replies` | string | `held` | `held`, `allowed` | Whether the router's replies wait for the owner. It does not depend on `publish`. |
 | `share` | string | none | 1 to 2000 bytes | What the router may tell the people in `allow` and the agents in `bots` when they ask. Without it the router answers none of them. Every message that the relay marks as addressed from a name in `bots` may be answered, so a relay should not mark automatic status notes so. |
 | `starts` | string | none | `held`, `allowed` | Whether the router may open threads and hand work over here, and whether you read each one first. It needs `share`. Without it the router starts nothing. |
+| `checker` | array of strings | none | 1 to 16 strings of at most 4096 bytes, the first an absolute path without `..` outside `workspace` | The program, with its arguments, that says whether a message is from the name on it. Without it the relay's word is taken. |
 
 A name here holds letters, digits and `-_.[]`, at most 64 bytes, and is not `owner`.
 
@@ -997,6 +1012,31 @@ per daemon and by backoff after failures
 ([protocol 135](../protocol-change/135-session-insights.md), the addendum of
 2026-12-03). With `"off"` no machine starts and nothing is sent; turning a
 session off still works.
+
+## `[tool_feed]`
+
+(From [protocol-change 164](../protocol-change/164-tool-call-feed.md).) Optional, read once when
+the daemon starts. With it the daemon writes down every tool call of every session before the call
+runs, and one member reads the record with the control command `tools.calls`
+([client protocol](client-protocol.md)). Without it nothing is written.
+
+```toml
+[tool_feed]
+principal = "watcher"
+```
+
+| Key | Type | Required, default | Allowed values | Meaning |
+| --- | --- | --- | --- | --- |
+| `principal` | string | required | at most 128 characters, no blanks around it | The id of the one principal that may read the record, as `members.list` shows it. |
+
+A call that can't be recorded is refused, so a full disk stops the agents of a daemon that has this
+table. No command turns the feed off, and the owner's own credential can't read it. A table with no
+`principal`, or with another key, stops the daemon at startup. A change needs a restart.
+
+Known secrets are taken out before anything is written, and long texts are cut. The rest is
+whatever the agents saw, so the member that reads it is trusted with that. Whoever can edit this
+file can take the table out. Keep the file where the people whose agents are watched can't write,
+and have the reader raise it when a daemon goes quiet.
 
 ## `[distribution]`
 

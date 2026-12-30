@@ -260,6 +260,23 @@ pub fn a_git_file_where_the_directory_was_is_not_a_sound_clone_test() {
   assert project_repo.sound_clone(clone) != Ok(Nil)
 }
 
+// A routine's directory starts with no `.git`. Its program may make a repository
+// there, and may not point the daemon at one that is somewhere else.
+pub fn a_routines_directory_may_hold_a_repository_and_not_name_one_test() {
+  let rig = worktree_rig.rig("routine-sound")
+  let home = rig.state <> "/routine"
+  let assert Ok(Nil) = simplifile.create_directory_all(home)
+  assert project_repo.sound_routine(home) == Ok(Nil)
+
+  let assert Ok(Nil) = simplifile.create_directory(home <> "/.git")
+  assert project_repo.sound_routine(home) == Ok(Nil)
+
+  let assert Ok(Nil) = simplifile.delete(home <> "/.git")
+  let assert Ok(Nil) =
+    simplifile.create_symlink(rig.root <> "/.git", home <> "/.git")
+  assert project_repo.sound_routine(home) != Ok(Nil)
+}
+
 // --- the jail ---------------------------------------------------------------------
 
 pub fn a_workers_jail_cannot_write_the_owners_repository_or_the_host_repository_test() {

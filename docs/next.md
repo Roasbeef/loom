@@ -35,6 +35,15 @@ owner sets, sees and cancels them with `loom project remind`, `reminders` and
 `cancel-reminder`, and a run that read somebody else's message can't set one. The web
 page lists and cancels them and has no form to set one.
 
+Step nine is protocol-change/161: a project runs programs on a schedule with no model
+(`client/project_routines`, `client/routine_script`). The owner makes one with
+`loom project add-routine` or approves one the router proposed, and reads it first. Three
+things are left. The web page approves and removes them and has no form to make one. No run
+has measured when the router proposes one, and `loom-router-35` has not been measured. 
+A program can also ask a model one question with a typed answer (`cap/infer`,
+protocol-change/162), in a session's `code_mode` and in a routine whose owner allowed
+agents. No run has measured how often `summarize` models answer outside the shape.
+
 The owner has also asked for workers on other machines, in two kinds. The first is
 built: `workers_on` puts a project's workers on an executor or a pool, with the model
 loop here (protocol-change/148 and 149). Not yet done for it: the router choosing a
@@ -56,14 +65,30 @@ way back: the program reads the router's replies, which wait for the owner unles
 table lets them go, and what became of each message (protocol-change/157). With a `share`
 in the table the router also answers the people and agents on its lists, within what that
 text allows and at most three times to agents in a thread without a person
-(protocol-change/158). No run has measured how well it keeps to the text, and
-`packages/eval`'s router trial has no case for it. With `starts` in the table the router also
-opens threads there and hands work to listed agents, each after the owner's yes unless the
-table lets it go (protocol-change/160, `client/project_starts`). It can't pass a teammate's
-request on by itself, and no run has measured when it chooses to start something. Three
-other things are left. A relay polls, because there is no wait. The table is the daemon's and needs a
+(protocol-change/158). With a `checker` a program of the owner's says whether each message is
+from the name on it (protocol-change/163). No such program is in this repository. With `starts` in the table the router also opens threads there and
+hands work to listed agents, each after the owner's yes unless the table lets it go
+(protocol-change/160, `client/project_starts`). It can't pass a teammate's request on by
+itself. No run has measured how well it keeps to the text or when it chooses to start
+something. The sets for one are there: `decisions/room-team.json` and `room-security.json` in
+`packages/eval`, the second with answers and starts that are posted unread
+(`packages/eval/router/README.md`). Three other things are left. A relay polls, because there
+is no wait. The table is the daemon's and needs a
 restart, where the GitHub source's allow list is also a project's setting. And a
 member with no session can only be made by inviting it to one and revoking that.
+
+## A feed of every tool call (2026-12-30)
+
+`[tool_feed]` names one member, and every tool call of every session is then written down for it
+before the call runs, the calls of `code_mode` programs included (protocol-change/164). A call that
+can't be written down is refused. `client/call_record` decides what a record holds, `client/call_tap`
+stands around the tools, `client/call_feed` owns the journal, and `tools.calls` reads it.
+
+Three things are left. The calls that a program makes on an executor are not in the feed, because
+that machine serves them: the owner port would have to carry them back. The reader can only
+watch, and letting it hold a call belongs in `call_tap.ran`, once it is settled what happens when it
+doesn't answer. And a member with no session can only be made by inviting it to one and
+revoking that, as for a relay.
 
 ## Projects in the terminal (2026-12-25)
 

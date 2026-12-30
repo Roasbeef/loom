@@ -1054,6 +1054,7 @@ fn run_peer(
         unlink_token_file: satellite.unlink_token_file,
         router: workspace.routing(seam, over: satellite.default_router),
         precheck: satellite.no_precheck,
+        settled: satellite.unwatched,
         ceilings:,
         call_timeout_ms: 3000,
       ),

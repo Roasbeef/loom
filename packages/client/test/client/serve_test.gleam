@@ -199,6 +199,7 @@ pub fn settings_under(root: String) -> serve.Settings {
     first_prompt: None,
     attention_report: None,
     insights: insight_host.unwired,
+    tool_feed: None,
     profile_desk: None,
     codemode_sockets: None,
     secrets: secret.env(),

@@ -713,6 +713,43 @@ pub fn refused_side_action_preserves_running_history_test() {
   assert after.transcript == shared.transcript
 }
 
+// A host reads on its own account right after it attaches, so its reads are
+// waiting when an operator first presses Enter. A waiting read must not refuse
+// the prompt, and the prompt must not cost the host its read.
+pub fn a_waiting_read_does_not_refuse_a_prompt_test() {
+  let shared = running_side()
+  let assert Some(lane) = shared.channel
+  let #(lane, first) =
+    session_channel.submit(lane, protocol.models(1), now: 200)
+  let assert session_channel.Sent("models", models) = first
+  let #(lane, read) =
+    session_channel.submit(lane, protocol.skills(1, 0), now: 200)
+  assert read == session_channel.Waiting("skills")
+
+  let #(lane, prompt) =
+    session_channel.submit(lane, protocol.prompt(1, "main", "hello"), now: 200)
+  assert prompt == session_channel.Waiting("prompt")
+  assert session_channel.has_unsent(lane)
+
+  // The operator's prompt takes the lane first and the read follows it.
+  let #(lane, updates) =
+    session_channel.receive(lane, reply(models, "error", refusal()), now: 201)
+  let assert [_, session_channel.Submission(session_channel.Sent("prompt", id))] =
+    updates
+  let #(_, updates) =
+    session_channel.receive(lane, reply(id, "error", refusal()), now: 202)
+  let assert [_, session_channel.Submission(session_channel.Sent("skills", _))] =
+    updates
+}
+
+// A server refusal, which answers any command and frees the lane.
+fn refusal() -> json.JsonValue {
+  json.Object([
+    #("code", json.String("busy")),
+    #("message", json.String("try again")),
+  ])
+}
+
 // Side polling waits for the lane's existing reply edge, even when its own
 // deadline has passed. No extra timer is needed to resume the read.
 pub fn busy_lane_hides_side_deadline_until_matching_reply_test() {

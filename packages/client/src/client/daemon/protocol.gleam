@@ -34,6 +34,7 @@ import client/project_reactions
 import client/project_records
 import client/project_relay
 import client/project_relay_outbox
+import client/project_routines
 import client/project_starts
 import client/workspaces
 import core/agency_limits.{
@@ -312,6 +313,11 @@ pub type Command {
     after: project_relay_outbox.Id,
   )
 
+  /// Read the record of every tool call after the last one stored, and confirm
+  /// that one (protocol-change/164). Allowed to the one principal that the daemon's
+  /// configuration names.
+  ReadToolCalls(feed: String, after: Int)
+
   /// What became of a thread or a hand-off the project started
   /// (protocol-change/160).
   ReportRelayOutcome(project: String, report: project_relay.Report)
@@ -415,6 +421,28 @@ pub type Command {
 
   /// The owner takes a reminder back, whoever set it.
   DropReminder(project: String, reminder: String)
+
+  /// The project's code routines, without their programs (protocol-change/161).
+  /// Owner-only, as the four below are.
+  ProjectRoutines(project: String)
+
+  /// One routine with its program, which the owner reads before approving it.
+  ProjectRoutine(project: String, routine: String)
+
+  /// The owner makes a routine, which approves it. The project's own rules judge
+  /// the draft, as they do one from the router.
+  CreateRoutine(project: String, draft: project_routines.Draft)
+
+  /// The owner approves or declines a routine that waits, or starts one that has
+  /// stopped.
+  SettleRoutine(
+    project: String,
+    routine: String,
+    ruling: project_records.ProposalRuling,
+  )
+
+  /// The owner removes a routine, whoever asked for it.
+  DropRoutine(project: String, routine: String)
 
   /// The owner approves or declines a setting the router proposed.
   SettleProposal(
@@ -1111,7 +1139,8 @@ fn decode_fields(
       use sender <- result.try(text_field(fields, "sender", 64))
       use addressing <- result.try(addressed_field(fields))
       use text <- result.try(text_field(fields, "text", 32_768))
-      use post <- result.map(nullable_text_field(fields, "post", 64))
+      use post <- result.try(nullable_text_field(fields, "post", 64))
+      use proof <- result.map(nullable_text_field(fields, "proof", 49_152))
       RelayToProject(
         project,
         project_relay.Delivery(
@@ -1122,6 +1151,7 @@ fn decode_fields(
           addressing:,
           text:,
           post:,
+          proof:,
         ),
       )
     }
@@ -1130,6 +1160,11 @@ fn decode_fields(
       use source <- result.try(text_field(fields, "source", 64))
       use after <- result.map(after_field(fields))
       ReadRelayOutbox(project, source, after)
+    }
+    "tools.calls" -> {
+      use feed <- result.try(feed_field(fields))
+      use after <- result.map(stored_field(fields))
+      ReadToolCalls(feed, after)
     }
     "projects.relay_outcome" -> {
       use project <- result.try(text_field(fields, "project", 64))
@@ -1242,6 +1277,39 @@ fn decode_fields(
       use project <- result.try(text_field(fields, "project", 64))
       use reminder <- result.map(text_field(fields, "reminder", 64))
       DropReminder(project, reminder)
+    }
+    "projects.routines" -> {
+      use project <- result.map(text_field(fields, "project", 64))
+      ProjectRoutines(project)
+    }
+    "projects.routine" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use routine <- result.map(text_field(fields, "routine", 64))
+      ProjectRoutine(project, routine)
+    }
+    "projects.create_routine" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use draft <- result.map(routine_draft(fields))
+      CreateRoutine(project, draft)
+    }
+    "projects.settle_routine" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use routine <- result.try(text_field(fields, "routine", 64))
+      use word <- result.try(text_field(fields, "ruling", 16))
+
+      // Any other word is refused, because a guess would run a program.
+      use ruling <- result.map(case word {
+        "approve" -> Ok(project_records.Approve)
+        "decline" -> Ok(project_records.Decline)
+        _ -> Error("ruling must be `approve` or `decline`")
+      })
+
+      SettleRoutine(project, routine, ruling)
+    }
+    "projects.drop_routine" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use routine <- result.map(text_field(fields, "routine", 64))
+      DropRoutine(project, routine)
     }
     "projects.settle_proposal" -> {
       use project <- result.try(text_field(fields, "project", 64))
@@ -1793,6 +1861,59 @@ fn required(
   key: String,
 ) -> Result(JsonValue, String) {
   list.key_find(fields, key) |> result.map_error(fn(_) { "missing " <> key })
+}
+
+/// The draft of a routine in a `projects.create_routine`. The program's byte bound
+/// is checked again with the rest of the draft, where the router's is.
+fn routine_draft(
+  fields: List(#(String, JsonValue)),
+) -> Result(project_routines.Draft, String) {
+  use name <- result.try(text_field(fields, "name", 400))
+  use source <- result.try(text_field(
+    fields,
+    "program",
+    project_routines.max_source_bytes,
+  ))
+  use gap <- result.try(whole_field(fields, "every_minutes"))
+  use every_minutes <- result.try(option.to_result(
+    gap,
+    "every_minutes is missing",
+  ))
+  use within_minutes <- result.try(whole_field(fields, "within_minutes"))
+  use hosts <- result.try(routine_hosts(fields))
+
+  // Whether it starts agents is a permission, so any value but the two is refused.
+  use agents <- result.map(case list.key_find(fields, "agents") {
+    Error(Nil) -> Ok(project_routines.StartsNone)
+    Ok(json.Bool(may)) -> Ok(project_routines.agents_of(may))
+    Ok(_) -> Error("agents must be true or false")
+  })
+
+  project_routines.Draft(
+    name:,
+    source:,
+    every_minutes:,
+    within_minutes:,
+    hosts:,
+    agents:,
+  )
+}
+
+/// The hosts of a draft, none when the field is left out.
+fn routine_hosts(
+  fields: List(#(String, JsonValue)),
+) -> Result(List(String), String) {
+  case list.key_find(fields, "hosts") {
+    Error(Nil) -> Ok([])
+    Ok(json.Array(found)) ->
+      list.try_map(found, fn(each) {
+        case each {
+          json.String(host) -> Ok(host)
+          _ -> Error("hosts must be a list of texts")
+        }
+      })
+    Ok(_) -> Error("hosts must be a list of texts")
+  }
 }
 
 /// Extracts a non-empty text field from a list of JSON fields.
@@ -2566,6 +2687,30 @@ fn after_field(
     Ok(json.String(text)) ->
       project_relay_outbox.parse_id(text) |> result.replace_error(refusal)
     Ok(_) | Error(Nil) -> Error(refusal)
+  }
+}
+
+/// The name of the journal a reader has records of, or the empty text when it has
+/// none. Required, because it decides whether anything is deleted.
+fn feed_field(fields: List(#(String, JsonValue))) -> Result(String, String) {
+  let refusal = "feed must be the name of a feed, or empty for the start"
+
+  // The name is compared and never stored, so its length is all there is to check.
+  case list.key_find(fields, "feed") {
+    Ok(json.String(name)) ->
+      case string.length(name) <= 64 {
+        True -> Ok(name)
+        False -> Error(refusal)
+      }
+    Ok(_) | Error(Nil) -> Error(refusal)
+  }
+}
+
+/// The number of the last record a reader stored, or 0 for none.
+fn stored_field(fields: List(#(String, JsonValue))) -> Result(Int, String) {
+  case list.key_find(fields, "after") {
+    Ok(json.Int(after)) if after >= 0 -> Ok(after)
+    Ok(_) | Error(Nil) -> Error("after must be the number of a record, or 0")
   }
 }
 

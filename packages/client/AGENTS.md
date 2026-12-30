@@ -3657,6 +3657,14 @@ eight pooled children placed three, three and two) and `catalogue_test` (the key
   holder. `contributions.attention_tools` registers both tools after
   `propose`; `project_jail.worker_tools.refused_names` refuses `ask` to a
   project worker, which keeps `notice`.
+- `client/infer.{door, answer}` is the model behind `cap/infer` (protocol-change/162): one
+  request with no tools to `auxiliary.target`, which is the `summarize` role or else
+  `main`. `codemode/infer` writes the prompt and holds the answer to the program's shape.
+  The usage row, phase `infer`, is written **before** the answer is used, and a failure is
+  told by `auxiliary.error_label` and never in the provider's words. A trial has no door.
+  A strand needs `agent_spawn` to use it (`codemode/tool_gate`), so a routine has it only
+  with its owner's word on agents. Tests: `infer_test` here and in `codemode` and `cap`,
+  `owner_codemode_test`, and the routine test of `project_daemon_test`.
 - `client/attention_hold.{open_asks, holds, hooks}` — the daemon's half of an
   open ask holding its strand (protocol-change/119, the 2026-11-23 addendum).
   `hooks` wraps the `context` slot so every request of a strand with an open
@@ -11963,7 +11971,7 @@ ordinary top-level worker session per ticket assignment
   and `SessionOnly`, and the id derives from the canonical workspace path.
 - `client/projectseam` fills `tools/project`'s closures over the actor. `serve.Settings`
   gains `project`; a router's registry is `route`, `project_read`, `reply`, `ticket`, `say`,
-  `note`, `propose_setting` and `remind` with the
+  `note`, `propose_setting`, `remind` and `routine` with the
   built-in `fs_read`, `grep`, `agent_spawn`, `agent_wait` and `history_search`
   (`project_standing.router_builtins`, protocol-change/142) and nothing else (no `bash`,
   no `code_mode`, no extension), a worker's loses the peer and
@@ -12033,6 +12041,24 @@ ordinary top-level worker session per ticket assignment
   project's instructions moved. `ticket open` with `runs: here` records `kept_here`,
   which `place_for` reads ahead of the project's `workers_on`. Tests:
   `project_notebook_test`, `project_news_host_test`.
+- A code routine (protocol-change/161) is a program the owner approved, run on a schedule
+  with no model. `client/project_routines` is the list and its rules, held as
+  `Host.routines` and folded from `routine`, `routine_approved`, `routine_dropped`,
+  `routine_started`, `routine_ended` and `routine_told`. **`Program` is opaque and has no
+  update**, so an edit is another routine with an approval of its own. `run_routines`
+  runs on the tick and records the start **before** a task opens the session, and
+  `routine_told` is recorded **before** the router is woken. An end counts only for the
+  newest run (`awaits`), so a session that comes back late changes nothing. `lost` is a run
+  that a restart or a full daemon cut short, and does not count towards the five failures.
+  `client/routine_script.over` wraps the provider of a session whose `Seat.script` is set. It
+  answers only `routine_script.identity`, with one `code_mode` call and then an end, and
+  starts only for a message whose trigger origin is `routine_script.source`: a new way into a
+  session must not be able to forge that origin. Everything else about the session follows
+  from the standing `Routine`: `project_standing.routine_tools` (the ceiling),
+  `serve.routine_sandbox` and `routine_network` (the jail), and `serve.session_side_work`,
+  which turns off work that would ask a model. Tests: `project_routines_test`,
+  `routine_script_test`, `project_routine_host_test`, `project_jail_test` and
+  `project_daemon_test`.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with
   the router's pack and resolved model (`serve.routed_identity`) and the one tool
@@ -12184,6 +12210,11 @@ ordinary top-level worker session per ticket assignment
   names, takes the class from `allow` and `bots` and never makes `Owner`. Ids and threads are
   `r~<source>~<id>`; `is_relayed` is how `delivered_text` knows a body to cut. `relay_now`
   answers a held or retired id as `Repeated` and writes through `take_arrival`.
+  With a `checker` in the table (protocol-change/163) `project_host.relay` first gets the check
+  from the actor (`RelayCheck`) and runs it in the calling process, never in the actor.
+  `client/project_checker.ask` runs the program once (exit 0 `Shown`, 3 `NotShown`, else no
+  answer and `Unavailable`). `project_relay.writer` takes only an answer of the table's present
+  command, and keeps an unproved writer as `?name`, which `sender_name` refuses everywhere.
   `server.project_relayed` serves `projects.relay` without the owner gate, the only project
   command that does, and answers a member `forbidden` for whatever does not exist.
   The way back (protocol-change/157) is `client/project_relay_outbox`, a pure fold over the
@@ -12363,3 +12394,27 @@ model reads. `test/insight_routine_notices_test.gleam` builds a real notice from
 when one is not read as an injection, does not begin with a listed opening, or
 a listed opening is one no producer writes.
 
+## The feed of tool calls (protocol-change/164)
+
+- `client/tool_feed_settings` reads `[tool_feed]`: `Off`, or `RecordedFor(principal)`. `daemon/main`
+  holds it in `Config.tool_feed`. `prepare_startup` opens the journal before the root starts, and a
+  daemon that can't open it doesn't start.
+- `client/call_feed` is one `weft/actor` for the daemon, over `storage/call_journal` at
+  `<state root>/tool-calls.db`. `note` answers once a record is on disk. `read` confirms, deletes
+  and pages. It is linked to the startup process and never stops for a fault of the file.
+- `client/call_record` is pure and decides what a record holds. `prepared` removes the known
+  secrets from the whole text (`session_view/insight/exact`), cuts with `window` at a
+  character no key has, and only then uses `field.scrub_text`. The order is the invariant: cut
+  first and half a passphrase is left. `fitted` keeps any record within a page.
+- `client/call_tap` wraps. `surface` goes around `effects.ToolSurface` in `serve.assemble_in` after
+  every hook layer, so a hook added later has to stay inside it. `watch` is
+  `codemode.Config.watch`, which `exec_config` puts around the strand's precheck and in
+  `SatelliteConfig.settled`. Both record the beginning first and refuse the call if they can't.
+- `serve.Settings.tool_feed` is a `call_tap.Source`, set by the daemon's build closure alone. A trial
+  session keeps it, with its source's `secret_names`, because it runs with the same credentials.
+- `server.tool_calls_read` serves `tools.calls` to the one principal and answers everybody else
+  `forbidden`.
+- Not recorded: capability calls served on an executor, and calls refused by the router or a
+  ceiling.
+- Tests: `call_record_test`, `call_feed_test`, `call_tap_test`, `tool_feed_settings_test`, and
+  `tool_feed_assembly_test`, which runs an assembled session and a daemon started from a file.

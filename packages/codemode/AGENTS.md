@@ -201,7 +201,7 @@ session and sends it many invocations.
   `job_poll`, `job.send` and `job.kill` to their tools, `fs.write`,
   `fs.edit` and `lsp.rename` to `fs_write`/`fs_edit`, `schedule.*` to
   `schedule_*`, `notes.put` to `agent_note`, `notes.get/list/read` to
-  `agent_notes`, `attention.ask` to `ask`, `attention.notice` to `notice`,
+  `agent_notes`, `attention.ask` to `ask`, `attention.notice` to `notice`, `infer.ask` to `agent_spawn`,
   `workflow.step` to `agent_spawn`, `peer.send` to
   `peer_send`). `open_caps` lists what stays open on purpose (reads, `kv.*`,
   `report.emit`, the `peer.*` reads, the `execution.*` channel, `mcp.*`),
@@ -212,6 +212,9 @@ session and sends it many invocations.
   before the plan is served or cleared. `holds` is `Agency.holds`, asked
   on every call; only a genuinely absent tool is `tool_not_held`, and any
   other refusal keeps its own code and still stops the call.
+  `SatelliteConfig.settled` is told in the same worker how each call that passed
+  ended, before the program is; `satellite.unwatched` tells nobody
+  (protocol-change/164).
   `satellite.no_precheck` admits everything and is for configurations that
   need no gate. `holding(holds, caller, cap, tool)` asks the same question for a
   capability whose authorizing tool is named per call: a host module

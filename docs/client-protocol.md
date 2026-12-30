@@ -173,7 +173,7 @@ links from another app).
 Without `--ui`, every `/ui/` path returns HTTP 404.
 
 Any other path returns HTTP 404.
-Source: `handle` (`client/daemon/server.gleam:643-187`).
+Source: `handle` (`client/daemon/server.gleam:658-187`).
 
 `<session-id>` MUST be the canonical session identifier the control
 endpoint reported. A path segment that is not a canonical session id is
@@ -421,7 +421,7 @@ carries the daemon epoch that most control commands must echo.
 | `ui.origins` | array of strings | optional | Present only when the daemon serves the view and `[daemon] ui_origins` lists at least one origin: each listed `https` origin as a browser writes it, the host lowercased and port 443 left out ([protocol-change/052](../protocol-change/052-web-view-remote-origin.md)). `loom ui --origin` and `--device` build their link on one of them. A client that does not know the field ignores it. |
 
 Source: (`client/daemon/server.gleam:577-617`); the `ui` field is
-`hello_view` (`client/daemon/server.gleam:3225`).
+`hello_view` (`client/daemon/server.gleam:3240`).
 
 The epoch changes when the daemon restarts. A client MUST discard
 ephemeral state and re-select a session on reconnecting to a different
@@ -572,7 +572,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6604`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6758`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1089,7 +1089,7 @@ While the daemon is draining, an existing control socket may still issue
 the read commands `status`, `sessions.list`, `sessions.get`,
 `sessions.default`, `operations.get`, `peers.inspect`, `sessions.activity`, `sessions.attention`, `sessions.saved_attention`, `attention.read`, `approval.read`, `session.brief`, `sessions.timeline`, `sessions.span`, `sessions.review`,
 `principals.list`, `principals.memberships`, and `ui.link`. Every mutating control command is refused. Source:
-`control_use` (`client/daemon/server.gleam:3600-1130`).
+`control_use` (`client/daemon/server.gleam:3615-1145`).
 
 That includes `sessions.delete`, which is a mutation like any other.
 
@@ -1265,7 +1265,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2407`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2526`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1875,7 +1875,7 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.conversation` | yes | `project` (string, required), `before` (positive integer or `null`, optional) | `projects.conversation` |
 | `projects.post` | no | `project`, `request_id` (at most 64 of letters, digits, `_`, `-`, `.`), `text` (string, required) | `projects.post` |
 | `projects.react` | yes | `project`, `target`, `emoji` (strings, required), `action` (`add` or `remove`) | `projects.react` |
-| `projects.relay` | no | `project`, `source`, `request_id`, `thread`, `sender`, `text` (strings), `addressed` (boolean), all required, and `post` (string, optional) | `projects.relay` |
+| `projects.relay` | no | `project`, `source`, `request_id`, `thread`, `sender`, `text` (strings), `addressed` (boolean), all required, and `post` and `proof` (strings, optional) | `projects.relay` |
 | `projects.relay_outbox` | no | `project`, `source`, `after` (strings, all required, `after` may be empty) | `projects.relay_outbox` |
 | `projects.relay_outcome` | no | `project`, `source`, `post`, `outcome` (strings, required), `reason`, `by` (strings, optional) | `projects.relay_outcome` |
 | `projects.stop` | no | `project`, `ticket` (strings, required) | `projects.stop` |
@@ -1895,6 +1895,11 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.set_reminder` | no | `project`, `text` (strings, required), `in_minutes` (integer, required), `every_hours` (integer, optional) | `projects.set_reminder` |
 | `projects.drop_reminder` | no | `project`, `reminder` (strings, required) | `projects.drop_reminder` |
 | `projects.settle_proposal` | no | `project`, `proposal` (strings, required), `ruling` (`approve` or `decline`) | `projects.settle_proposal` |
+| `projects.routines` | yes | `project` (string, required) | `projects.routines` |
+| `projects.routine` | yes | `project`, `routine` (strings, required) | `projects.routine` |
+| `projects.create_routine` | no | `project`, `name`, `program` (strings, required), `every_minutes` (integer, required), `within_minutes` (integer, optional), `hosts` (array of strings, optional), `agents` (boolean, optional) | `projects.create_routine` |
+| `projects.settle_routine` | no | `project`, `routine` (strings, required), `ruling` (`approve` or `decline`) | `projects.settle_routine` |
+| `projects.drop_routine` | no | `project`, `routine` (strings, required) | `projects.drop_routine` |
 | `projects.set_mode` | no | `project`, `rule` (strings, required), `mode` (`off`, `observe` or `auto`) | `projects.set_mode` |
 | `projects.labels` | yes | `project`, `rule` (strings, required) | `projects.labels` |
 | `projects.label` | no | `project`, `trigger` (strings, required), `label` (`accept` or `reject`) | `projects.label` |
@@ -1970,6 +1975,12 @@ each 1 to 64 letters, digits and hyphens. `sender` is at most 64 letters, digits
 `addressed` says whether the message was said to the agent. `text` is at most 32768 bytes. The reply
 is `{"trigger","repeated"}`. A relay sends the same `request_id` again until it is answered: a
 message the project has is `repeated: true`, and the text sent with it is dropped.
+
+`proof` is at most 49152 bytes of whatever the relay has to show that `sender` wrote the message.
+The daemon hands it to the program in the table's `checker` and does not read it
+(protocol-change/163). A message that program does not find to be the sender's is taken under the
+name with a `?` before it, and the reply does not say so. If the program gives no answer in ten
+seconds the relay is answered `unavailable`.
 
 The owner may deliver, and so may the one member that the table's `principal` names. Any other
 member is answered `forbidden`, also for a project or a relay that does not exist. The owner is
@@ -2328,6 +2339,21 @@ since starts the list again, so a client drops the ids it already holds. `text` 
 minutes, and repeated at least 4 hours apart for thirty days. `projects.drop_reminder` takes back one,
 whoever set it. Both answer `{reminder}`, its id, and a refusal is `bad_request` in the project's words.
 There is no key for a retry, so a client that is not sure reads the list first.
+
+`projects.routines` answers the programs a project runs on a schedule, oldest first and at most twenty
+(protocol-change/161), as `routines`: an array of `{id, name, by, at_ms, standing, every_minutes,
+within_minutes, hosts, agents, runs}`. `by` is `owner` or `router`, and `standing` is `waiting`,
+`active` or `stopped`. An active one adds `due_ms`. One that has run adds `last`, `{outcome, at_ms}`,
+whose `outcome` is `running`, `quiet`, `said`, `failed` or `lost`, and which carries a `text` when the
+run left one. `projects.routine` answers one of them with its `program`, whole. The name, the text and
+the program are untrusted.
+
+`projects.create_routine` makes one for the owner, which approves it: 15 to 43,200 minutes between
+runs, 1 to 15 for one run (5 when it is left out), at most twenty hosts, and no agents unless `agents`
+is `true`. `projects.settle_routine` rules on one the router proposed, and `approve` also starts a
+stopped one again. A client offers it only beside the program it shows. `projects.drop_routine` removes
+one and ends its run. All three answer `{routine}`, its id, and a refusal is `bad_request` in the
+project's words. A daemon from before them refuses all five as unknown commands.
 
 ### 3.33 `executors.reload`
 
@@ -2812,6 +2838,56 @@ every request, and a member is `forbidden`.
 fixed strings and `because` names the marker, such as `Makefile target unit`. `notes` lists marker
 files that were present and not read (a symbolic link, a file over 256 KiB). Nothing is applied: a
 client shows the proposal and sends `projects.set_settings` when the person confirms.
+
+### 3.36 `tools.calls`
+
+[Protocol 164](../protocol-change/164-tool-call-feed.md). The record of every tool call of every
+session, for the one principal that `[tool_feed]` in the daemon's configuration names. Everybody
+else is answered `forbidden`, the owner too, whether there is a record or not.
+
+```json
+{"v":2,"id":12,"cmd":"tools.calls","body":{"feed":"9f0c4e…","after":418}}
+```
+
+```json
+{"feed":"9f0c4e…","items":[
+  {"seq":419,"at_ms":1793613000000,"call":{"event":"started","session":"0198…","strand":"main",
+    "operation":"0198…","step":"turn-4:tools","index":0,"tool":"bash","maker":"model",
+    "arguments":{"text":"{\"command\":\"make test\"}","bytes":23,"sha256":"5d1e…"}}},
+  {"seq":420,"at_ms":1793613004000,"call":{"event":"finished","session":"0198…","strand":"main",
+    "operation":"0198…","step":"turn-4:tools","index":0,"tool":"bash","maker":"model",
+    "ending":"ok","result":{"text":"ok (3 s)","bytes":8,"sha256":"77a0…"},"images":0}}],
+ "more":false}
+```
+
+`feed` and `after` are both required. They name the journal and the last record the reader has
+stored, and are `""` and `0` for a reader that has none. The daemon deletes every record up to
+`after`, then answers with what follows, oldest first. So a reader stores a page together with
+its `feed` and the last `seq`, and only then asks again. With a `feed` that isn't this journal's,
+nothing is deleted and the page is the first one. `after` past the last record is `bad_request`,
+and `unavailable` means to ask again.
+
+`seq` has no holes. A number that is missing, or a new `feed`, means that records were lost: the
+reader was away until the bound was reached, or the file was removed. A page holds at most 48 kB of
+records, and `more` says that there are others. There is no wait, so a reader polls.
+
+`call` has one of three `event`s:
+
+- `started`: the call is about to run, with these `arguments`.
+- `refused`: it was refused before it ran, for this `reason`. `strand` is `null`.
+- `finished`: it ended. `ending` is `ok`, `error` (the tool answered with an error), `broke` (it gave
+  no answer), `lost` (where it ran stopped, and nobody knows what it did) or `never_ran`.
+
+A call and its end have the same `session`, `operation`, `step`, `index`, `tool`, `maker` and
+`ordinal`. A call that is approved after a refusal by the sandbox begins and ends twice. `maker` is
+`program` for a call that a `code_mode` program makes. Its `index` is the program's, `tool` is a
+capability such as `fs.write`, and `ordinal` counts the calls of that capability from 0. A
+`started` with no `finished` means that nobody knows how the call ended.
+
+`arguments`, `reason` and `result` are texts whose secrets were taken out. `bytes` and `sha256` are
+of the whole text after that. A long one has its beginning in `text` and its end in `end`. A text
+that the daemon could not search for secrets is `{"withheld":true,"bytes":…}`. A reader passes
+over a field, an `event` or an `ending` that it doesn't know.
 
 ## 4. The session endpoint
 
@@ -5475,7 +5551,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:922`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:950`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one

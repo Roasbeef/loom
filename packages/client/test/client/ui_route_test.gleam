@@ -524,6 +524,7 @@ fn fixture_lasting_with_root(
           }
         },
       )),
+      calls: None,
     )
   let ports = process.new_subject()
   let assert Ok(listener) =

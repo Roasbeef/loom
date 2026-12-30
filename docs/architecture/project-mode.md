@@ -430,6 +430,9 @@ A relay is a program outside the daemon that brings messages from a room where s
 flowchart TD
     Cmd["projects.relay: owner or member"] --> Auth{"project_relay.authorized:<br/>owner, or the table's principal"}
     Auth -- "a member it doesn't name" --> No["forbidden, whatever exists"]
+    Auth -- "yes, and a checker is set" --> Ask["project_checker.ask, in the caller's process"]
+    Ask -- "0 or 3" --> Read
+    Ask -- "anything else" --> Again
     Auth -- "yes" --> Read["project_relay.arrival: names checked,<br/>class from allow and bots"]
     Read -- "not plain" --> Bad["bad_request, in words"]
     Read -- "ok" --> Known{"id in the engine,<br/>or kept by retention?"}
@@ -440,6 +443,7 @@ flowchart TD
 ```
 
 - **Trust.** The daemon believes the relay about the name, the thread and whether the agent was addressed. `class_of` gives the name its class from the owner's lists, and no path gives it `Owner`. So a relay that lies speaks as somebody on its own lists.
+- **A checked name.** With `checker` in the table that is no longer enough (protocol-change/163). `project_host.relay` asks the actor for the check (`RelayCheck`), runs the owner's program in its own process, and brings the `Standing` back with the message. `project_relay.writer` believes only an answer from the command the table has at that moment. A name that is not shown is kept with `?` before it, so every later look at the lists finds a stranger.
 - **Scope.** `rebuilt` cuts the configuration down to the relays of the project's workspace before anything else reads it (`project_sources.for_workspace`). Ids and threads are `r~<source>~<id>`, which no other source writes, so a relay can't take a post's id or reach a ticket through a GitHub thread.
 - **A name belongs to its source.** `state.same_sender` compares the source with the name wherever the engine asks whose ticket it is. A ticket from a room follows its pull request's GitHub thread, where the same name may be someone else's.
 - **Text.** Stored, cut and fenced as GitHub's is. `delivered_text` knows a relayed body by its trigger's id, so it stays cut after its relay has left the configuration.
@@ -508,6 +512,30 @@ A third kind of item is about no message (protocol-change/160): a thread the rou
 - **Reports.** A relay reports at least once, and `moved` counts only what goes forward, so a repeat or a late report writes nothing. The words are closed.
 - **Answers.** A delivery that names the start, from the one it was meant for, counts as addressed. `StartHeard` links the two, and the message's card and first line say so.
 - **Checks.** The simulation has the router start things under a table that changes with every restart, and the relay report twice and out of order while the actor dies. What the relay stored is what was let go, reports only go forward, and each end is told once.
+
+## Code routines
+
+A reminder repeats a prompt. A routine repeats a program the owner approved, with no model (protocol-change/161). It pays for a model only when it starts an agent or asks a question with `cap/infer`, which one permission covers, or when it has something to tell the router.
+
+```mermaid
+flowchart LR
+    Owner["owner<br/>create, approve, drop"] --> List["project_routines<br/>the list and its rules"]
+    Router["router<br/>proposes, withdraws"] --> List
+    List -- "due, and nothing in the way" --> Start["RoutineStarted<br/>in the ledger"]
+    Start --> Session["the routine's session"]
+    Session --> Script["routine_script<br/>one code_mode call, then an end"]
+    Script --> Jail["vet, build, jail"]
+    Jail --> Ended["RoutineEnded"]
+    Ended -- "it said something" --> Told["RoutineTold, then<br/>the router wakes"]
+    Ended -- "quiet" --> List
+```
+
+- **The list.** `client/project_routines` is the list as a value, folded from six host records, and every rule about it. `Program` is opaque and nothing changes one, so what runs is what was read. `Waiting` becomes `Active` on the owner's word and `Stopped` after five failures in a row.
+- **No model.** `client/routine_script.over` wraps the session's provider and answers requests that name the identity `loom/routine`. It reads where the run stands from the conversation alone, so a session that comes back after a crash goes on from the same step. Requests that name any other model, which only an agent's strand makes, go to the provider.
+- **The session.** Its standing is `Routine`. `project_standing.routine_tools` is its ceiling, `serve.routine_sandbox` lets it write to `<state>/projects/<p>/routines/<id>` and read the project's folder, and its network is the approved hosts or nothing. It does no side work, such as titles and summaries, and the actor stops it when no run goes.
+- **`run.json`.** The daemon writes it beside the directory and renames it in, because the directory belongs to a program that could have left a link in its place.
+- **On whose word.** `propose_routine` asks `asking.may_begin`, as `remind` does. What a routine says counts as somebody else's words in the router's run.
+- **Checks.** `project_routines_test` runs random orders of the rules and replays them, `project_routine_host_test` drives the real actor, and `a_routine_runs_an_approved_program_without_a_model_test` runs three real programs in real jails and counts the requests a model gets.
 
 ## Modes and the verdict
 
@@ -669,7 +697,7 @@ flowchart TD
 | What does replay do with a line it cannot use? | It depends. A `setting` line whose key this build does not know, or whose value it would now refuse, is skipped: it is history and must not stop a project from starting. A line that does not decode (an unknown `host` word, a `setting` line of the wrong shape) stops the project's boot, so a build that predates the record refuses the ledger. |
 | What happens to a build in flight when `setup` changes? | `TemplateSettled` carries the digest the build started with. A different digest is dropped without being recorded, `building` clears, and the build that is wanted is queued. The row is not requeued while one runs, so two builds never share `.template.making`. |
 | What does a running worker see? | Nothing. Its session, clone and jail are untouched. A changed `max_workers` changes only how many new workers are scheduled. |
-| Who can reach a setting? | The owner, through three commands that `project_command_in_words` checks on every request. The router's project tools are `route`, `project_read`, `reply`, `ticket`, `say`, `note`, `propose_setting` and `react`, and the built-ins beside them read; a worker's are `project_report`, `project_handback` and `react`. `propose_setting` writes a proposal for `check`, `setup` or `max_workers`, which changes nothing until the owner's `projects.settle_proposal` sends it through `change_settings_now` (protocol-change/147). |
+| Who can reach a setting? | The owner, through three commands that `project_command_in_words` checks on every request. The router's project tools are `route`, `project_read`, `reply`, `ticket`, `say`, `note`, `propose_setting`, `remind`, `routine` and `react`, and the built-ins beside them read; a worker's are `project_report`, `project_handback` and `react`. `propose_setting` writes a proposal for `check`, `setup` or `max_workers`, which changes nothing until the owner's `projects.settle_proposal` sends it through `change_settings_now` (protocol-change/147). |
 | Why must a publish turn-on name its URL? | So a write that is about something else cannot start sending branches outward. The sentence that refuses it states the URL, and the check is on the whole write. |
 
 `client/project_proposal` is the derive-before-asking half. It reads at most twelve named files in the workspace root, as regular files, not through a link, within 256 KiB (`read`), then `propose` answers from a table that is pure over the files so that it is tested on fixtures. A `Makefile` is read for target names matching `[a-z][a-z0-9_-]{0,31}` in its first 5000 lines, and a `package.json` for script names; every command in a proposal is one of the module's own strings, picked by the presence of an allow-listed name. Repository text is untrusted and never reaches a proposal. `projects.propose` is a read: the owner confirms by sending `projects.set_settings`.

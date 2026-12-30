@@ -75,6 +75,7 @@ import client/blobs
 import client/blocksummary
 import client/blocksummarybook
 import client/btw
+import client/call_tap
 import client/catalog
 import client/checkpoint
 import client/codemode as codemode_wiring
@@ -131,6 +132,7 @@ import client/hookserve
 import client/hookwire
 import client/host
 import client/host_seam
+import client/infer
 import client/install
 import client/internal/ffi_os
 import client/internal/instance_owner as custody
@@ -153,6 +155,7 @@ import client/persistent_config
 import client/profile_switch
 import client/project_jail
 import client/project_packs
+import client/project_routines
 import client/project_scan
 import client/project_standing
 import client/proposals
@@ -168,6 +171,7 @@ import client/remote_spawn
 import client/remote_top
 import client/retryconf
 import client/return_apply
+import client/routine_script
 import client/rules
 import client/rulescan
 import client/schedule
@@ -201,6 +205,7 @@ import client/workspace_policy
 import client/worktree_diff
 import codemode/compile
 import codemode/evolution as codemode_evolution
+import codemode/infer as codemode_infer
 import codemode/seed
 import core/agency_limits
 import core/clock.{type Clock}
@@ -642,6 +647,10 @@ pub type Settings {
     /// daemon's calls when its development flag is on. `insight_host.unwired`
     /// for a host with neither.
     insights: insight_host.Wiring,
+    /// Where this session's tool calls are written down before they run
+    /// (protocol-change/164). `None` on a daemon that records none, and for a
+    /// session that no daemon runs.
+    tool_feed: Option(call_tap.Source),
     /// The `[secrets]` entries that did not resolve, each with the
     /// reason. `boot` warns one line per entry; nothing else reads it,
     /// and no value ever appears in it.
@@ -1950,6 +1959,7 @@ fn resolve(flags: Flags, placement: Placement) -> Result(Settings, String) {
       ),
       host: None,
     ),
+    tool_feed: None,
     secret_failures:,
     system: option.from_result(workspace_policy.env_text(
       system_prompt.override_variable,
@@ -3087,11 +3097,13 @@ fn code_mode_arms(
   settings: Settings,
   agency_seam: Agency,
   attention_seam: attention_tools.Attention,
+  infer_door: Option(codemode_infer.Door),
   schedule_door: Option(scheduleseam.Door),
   layer: mcp_wiring.Layer,
   host_layer: Option(host_seam.Layer),
   peer_wiring: peers.Wiring,
   evolution_name: address.Address(evolution_capability.Message),
+  tap: Option(call_tap.Tap),
 ) -> fn(codemode_wiring.Config) -> codemode_wiring.Config {
   let seams = settings.codemode_seams
   fn(config) {
@@ -3104,6 +3116,9 @@ fn code_mode_arms(
     // hold, so a program's call and a model's own go through one
     // implementation of the bounds and the records.
     |> codemode_wiring.attending(over: attention_seam)
+    // `infer.ask` is one request to this session's gateway, for a program that
+    // needs a judgement and not an agent.
+    |> codemode_wiring.inferring(over: infer_door)
     // `schedule.*` is answered by the same door the `schedule_*` tools
     // call, so a program and a tool call cannot disagree about what this
     // session's schedules are. A shut door leaves the capabilities
@@ -3123,7 +3138,21 @@ fn code_mode_arms(
     // The host's seam goes on last: it narrows what the doors above admit.
     |> codemode_wiring.over_host(host_layer)
     |> with_code_mode_peers(peer_wiring)
+    |> call_tap.watching(tap)
   }
+}
+
+/// How this session writes its tool calls down, or `None` when its daemon records
+/// none.
+fn tool_tap(settings: Settings, logger: Logger) -> Option(call_tap.Tap) {
+  use source <- option.map(settings.tool_feed)
+
+  call_tap.Tap(
+    session: settings.session_id,
+    secrets: insight_secrets.values(settings.secrets, source.secret_names),
+    note: source.note,
+    logger:,
+  )
 }
 
 /// The session's host seam, checked and generated, or `None` when the host
@@ -4409,6 +4438,16 @@ fn assemble_in(
   // environment must not retain the remaining session settings.
   let subagent_gateway = settings.gateway
 
+  // A routine's strand has no model for a child to inherit, so its children fall
+  // back to the one the main role routes to.
+  let subagent_roles = case settings.project {
+    Some(project_standing.Seat(script: Some(_), ..)) -> [
+      model.Subagent,
+      model.Main,
+    ]
+    Some(project_standing.Seat(script: None, ..)) | None -> [model.Subagent]
+  }
+
   // A delegate session's depth cap is its spawner's `max_depth`; every other
   let agency_base = agency.default_config(agency_name, clock)
 
@@ -4467,8 +4506,9 @@ fn assemble_in(
       // at boot, so the answer is a function of durable configuration.
       subagent_model: fn() {
         use resolved <- result.map(
-          provider_gateway.resolve(subagent_gateway, model.Subagent)
-          |> result.replace_error(Nil),
+          list.find_map(subagent_roles, fn(role) {
+            provider_gateway.resolve(subagent_gateway, role)
+          }),
         )
         #(
           machine_strand.ModelIdentity(
@@ -4497,6 +4537,15 @@ fn assemble_in(
       report: attention_report,
     )
   let attention_seam = attention.seam(attention_wiring)
+
+  // A trial is measured without side requests, so its programs have no model to
+  // ask. A routine keeps the door: its owner's word on agents decides whether it
+  // opens (`codemode/tool_gate`).
+  let infer_door = case side_work(settings.evolution_role) {
+    RunsSideWork -> Some(infer.door(settings.gateway, opened))
+    NoSideWork -> None
+  }
+
   let peer_endpoint = agency.peer_endpoint(agency_config, settings.session_id)
   let peer_wiring =
     peers.Wiring(
@@ -4676,6 +4725,7 @@ fn assemble_in(
                 ),
                 over: attention_seam,
               ),
+              infer: infer_door,
               mcp: mcp_layer,
               // The same six operations a local program has, answered over
               // the doors that `open_evolution` registers under the cell's
@@ -4733,6 +4783,9 @@ fn assemble_in(
     Here(_), None | There(_), _ -> Ok(Nil)
   })
 
+  // The programs of `code_mode` and the model's own calls write to one feed.
+  let tap = tool_tap(settings, logger)
+
   // The workspace half starts: the helper pool, the executor and the
   // broker are published to custody, the session base is recomputed now
   // that storage is open, and the workspace's tools are built over its own
@@ -4755,11 +4808,13 @@ fn assemble_in(
               settings,
               agency_seam,
               attention_seam,
+              infer_door,
               schedule_door,
               mcp_layer,
               host_layer,
               peer_wiring,
               evolution_name,
+              tap,
             ),
             tool: code_mode_tool(_, async_name, agency_config),
           ),
@@ -5477,10 +5532,13 @@ fn assemble_in(
       // rides the hub's relay rather than adding a third, so a reasoning
       // stream costs one more callback and no more processes.
       provider: hub.tap_provider_with(
-        hub.tap_preview_provider(built.provider, to: name),
+        hub.tap_preview_provider(
+          scripted(built.provider, settings.project),
+          to: name,
+        ),
         to: name,
         also: side_and_summary_tap(
-          side_work(settings.evolution_role),
+          session_side_work(settings),
           btw_name,
           opened,
           wiring.request_builder(wiring_config),
@@ -5587,6 +5645,17 @@ fn assemble_in(
   let effects_record = case evolution_wiring {
     None -> effects_record
     Some(wiring) -> evolution_hook.wire(effects_record, wiring.live)
+  }
+
+  // The record of every call goes around everything else, so that it holds the
+  // arguments a tool was given after every hook, and a hook's refusal as well.
+  let effects_record = case tap {
+    None -> effects_record
+    Some(tap) ->
+      effects.Effects(
+        ..effects_record,
+        tools: call_tap.surface(effects_record.tools, tap, clock),
+      )
   }
 
   // Hold the composed provider and hook surfaces in per-session processes so
@@ -6248,6 +6317,17 @@ fn assemble_in(
       _configured, _door -> Some(schedulescan_name)
     },
   ))
+}
+
+/// The side work of a whole session. A trial has none, and neither has a routine:
+/// nobody watches its runs, and its schedule promises no model request that its
+/// program did not ask for.
+fn session_side_work(settings: Settings) -> SideWork {
+  case settings.project {
+    Some(project_standing.Seat(script: Some(_), ..)) -> NoSideWork
+    Some(project_standing.Seat(script: None, ..)) | None ->
+      side_work(settings.evolution_role)
+  }
 }
 
 /// The daemon's calls for a session that may make insights: none for a trial,
@@ -7479,9 +7559,11 @@ fn project_history(
     |> option.unwrap(project_standing.Ordinary)
 
   // A worker talks to nobody outside its ticket, and a member is the owner's own
-  // conversation.
+  // conversation. A routine has no such tool, and is given the narrow seam in
+  // case a later one brings it.
   case standing {
-    project_standing.Router(..) -> history_tool.of_one_session(seam, session)
+    project_standing.Router(..) | project_standing.Routine(..) ->
+      history_tool.of_one_session(seam, session)
     project_standing.Ordinary
     | project_standing.Member(..)
     | project_standing.Worker(..) -> seam
@@ -7495,7 +7577,8 @@ fn project_history(
 /// extension at the source: a tool that was never registered cannot be
 /// activated, called, or reached by a capability. A worker keeps the rest and loses the peer tools and the
 /// `agent_*` tools, because it talks to the project through its report and to
-/// nothing else, and gains its two project tools.
+/// nothing else, and gains its two project tools. A routine keeps the built-ins
+/// that its approval names and gains nothing.
 fn project_shaped(
   found: List(contributions.Contribution),
   project: Option(project_standing.Seat),
@@ -7503,7 +7586,7 @@ fn project_shaped(
 ) -> List(contributions.Contribution) {
   case project {
     None -> found
-    Some(project_standing.Seat(standing:, seam:, ..)) ->
+    Some(project_standing.Seat(standing:, seam:, ..) as seat) ->
       case standing {
         project_standing.Ordinary | project_standing.Member(..) -> found
         project_standing.Router(..) -> [
@@ -7518,6 +7601,12 @@ fn project_shaped(
               ..project_standing.router_builtins()
             ])
               |> project_standing.unsaid,
+          ),
+        ]
+        project_standing.Routine(..) -> [
+          contributions.Contribution(
+            contributions.BuiltIn,
+            built_in_named(found, routine_tools(seat)),
           ),
         ]
         project_standing.Worker(..) -> {
@@ -7649,6 +7738,7 @@ fn project_role(project: Option(project_standing.Seat)) -> model.Role {
     Some(project_standing.Seat(standing: project_standing.Router(..), ..)) ->
       catalog.router_role
     Some(project_standing.Seat(standing: project_standing.Worker(..), ..))
+    | Some(project_standing.Seat(standing: project_standing.Routine(..), ..))
     | Some(project_standing.Seat(standing: project_standing.Ordinary, ..))
     | Some(project_standing.Seat(standing: project_standing.Member(..), ..))
     | None -> model.Main
@@ -7671,6 +7761,9 @@ fn with_project_ceiling(
         options,
         list.filter(registered, project_jail.allows(worker_tools(jail), _)),
       )
+    Some(
+      project_standing.Seat(standing: project_standing.Routine(..), ..) as seat,
+    ) -> hub.with_tool_ceiling(options, routine_tools(seat))
     Some(project_standing.Seat(standing:, ..)) ->
       case project_standing.tool_ceiling(standing) {
         Ok(ceiling) -> hub.with_tool_ceiling(options, ceiling)
@@ -7833,6 +7926,80 @@ fn router_sandbox(
   )
 }
 
+/// The base policy of a routine's seat: it writes to its own directory, and
+/// reads that and the project's folder. The masks the daemon laid over the
+/// owner's policy and the mounts an operator wrote down are kept, as for a
+/// router. The network is the `[tools]` table's to say (`routine_network`).
+fn routine_sandbox(
+  workspace: String,
+  project: String,
+  network: catalog.ToolNetwork,
+  owner: policy.SandboxPolicy,
+) -> policy.SandboxPolicy {
+  policy.SandboxPolicy(
+    ..owner,
+    writable_roots: [workspace],
+    readable_roots: [workspace, project],
+    network: case network {
+      catalog.ToolNetworkOff -> policy.NetworkOff
+      catalog.ToolNetworkFull -> policy.NetworkFull
+      catalog.ToolNetworkProxy(allow:, deny:) ->
+        policy.NetworkProxy(allow:, deny:, proxy: "")
+    },
+  )
+}
+
+/// The network of a routine: the hosts its owner approved, less those the
+/// `[tools]` table denies to everything. A routine with no hosts has none, and
+/// neither has any routine where the owner turned the network off.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert serve.routine_network([], catalog.ToolNetworkFull)
+///   == catalog.ToolNetworkOff
+/// ```
+@internal
+pub fn routine_network(
+  hosts: List(String),
+  owner: catalog.ToolNetwork,
+) -> catalog.ToolNetwork {
+  case hosts, owner {
+    [], _ | _, catalog.ToolNetworkOff -> catalog.ToolNetworkOff
+    [_, ..], catalog.ToolNetworkFull ->
+      catalog.ToolNetworkProxy(allow: hosts, deny: [])
+    [_, ..], catalog.ToolNetworkProxy(deny:, ..) ->
+      catalog.ToolNetworkProxy(allow: hosts, deny:)
+  }
+}
+
+/// The hosts a routine's seat was approved for. A seat with no script never
+/// comes from the daemon, and reads as one that may reach and start nothing.
+fn routine_hosts(seat: project_standing.Seat) -> List(String) {
+  option.map(seat.script, fn(script) { script.program.hosts })
+  |> option.unwrap([])
+}
+
+/// The tools a routine's seat was approved for, with the same reading of a seat
+/// that has no script.
+fn routine_tools(seat: project_standing.Seat) -> List(String) {
+  option.map(seat.script, fn(script) { script.program.agents })
+  |> option.unwrap(project_routines.StartsNone)
+  |> project_standing.routine_tools
+}
+
+/// The session's provider, with a routine's own strand answered by its script.
+fn scripted(
+  surface: effects.ProviderSurface,
+  project: Option(project_standing.Seat),
+) -> effects.ProviderSurface {
+  case project {
+    Some(project_standing.Seat(script: Some(script), ..)) ->
+      routine_script.over(surface, script)
+    Some(project_standing.Seat(script: None, ..)) | None -> surface
+  }
+}
+
 /// The escalation seam a session's refused calls go to. A worker whose
 /// Mandate refuses approvals gets the seam that writes no record and asks
 /// nobody. So does a router: it reads its own workspace and nothing past it, and
@@ -7846,6 +8013,11 @@ fn project_approvals(
     Some(project_standing.Seat(standing: project_standing.Worker(..), jail:, ..)) ->
       project_jail.escalations(worker_approvals(jail), person)
     Some(project_standing.Seat(standing: project_standing.Router(..), ..)) ->
+      project_jail.escalations(project_policy.ApprovalsRefused, person)
+
+    // Nobody is there when a routine runs, and its owner has already said what
+    // it may reach.
+    Some(project_standing.Seat(standing: project_standing.Routine(..), ..)) ->
       project_jail.escalations(project_policy.ApprovalsRefused, person)
     Some(project_standing.Seat(..)) | None -> person
   }
@@ -7900,6 +8072,30 @@ pub fn seat_project(
           session_strands: Some(project_standing.router_helpers),
           depth_cap: Some(agency_limits.BoundedDepth(1)),
         ),
+        remote_reach: None,
+      )
+    }
+    project_standing.Routine(..) -> {
+      let network = routine_network(routine_hosts(seat), settings.tools.network)
+      Settings(
+        ..seated,
+        model: routine_script.identity,
+        codemode_seed: worker_seed(
+          settings.codemode_seed,
+          seat.workspace,
+          usable_seed,
+        ),
+        // There is no conversation to advise, and nothing to draw insights from.
+        advisor: None,
+        insights: insight_host.Wiring(..settings.insights, host: None),
+        base_policy: routine_sandbox(
+          settings.workspace,
+          seat.workspace,
+          network,
+          settings.base_policy,
+        ),
+        tools: catalog.ToolsConfig(..settings.tools, network:),
+        // What it may reach was approved for this machine.
         remote_reach: None,
       )
     }
@@ -8303,7 +8499,7 @@ fn glance_wiring(
 ) -> Option(glance.Wiring) {
   // A trial runs no side work (`side_work`), so it gets no glance hook and
   // no glance loop; the summarizer is not even resolved for it.
-  case side_work(settings.evolution_role), glance.summarizer(settings.gateway) {
+  case session_side_work(settings), glance.summarizer(settings.gateway) {
     NoSideWork, _ -> None
     RunsSideWork, Error(reason) -> {
       log.warn(logger, "glance.unavailable", [
@@ -8341,10 +8537,7 @@ fn summary_route(
 ) -> Option(blocksummary.Route) {
   // A trial runs no side work (`side_work`), so no summarizer tap and no
   // machine exist for it whatever the catalogue routes.
-  case
-    side_work(settings.evolution_role),
-    blocksummary.route(settings.gateway)
-  {
+  case session_side_work(settings), blocksummary.route(settings.gateway) {
     NoSideWork, _ -> None
     RunsSideWork, Ok(route) -> Some(route)
     RunsSideWork, Error(reason) -> {

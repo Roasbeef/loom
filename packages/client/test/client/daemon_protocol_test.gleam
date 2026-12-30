@@ -614,9 +614,23 @@ pub fn project_relay_requires_every_field_test() {
           model.Unaddressed,
           "please",
           None,
+          None,
         ),
       ),
     ))
+
+  // What the relay has to show for the name may be there, and is bounded.
+  let proved = fn(proof) {
+    protocol.decode(
+      envelope(1, "projects.relay", [#("proof", json.String(proof)), ..fields]),
+    )
+  }
+  let assert Ok(protocol.Request(1, protocol.RelayToProject(_, delivery))) =
+    proved("signed")
+    as "a proof is taken"
+  assert delivery.proof == Some("signed")
+  assert result.is_ok(proved(string.repeat("p", 49_152)))
+  assert result.is_error(proved(string.repeat("p", 49_153)))
   list.each(fields, fn(field) {
     let missing = list.filter(fields, fn(each) { each.0 != field.0 })
     assert result.is_error(
@@ -654,6 +668,31 @@ pub fn project_relay_outbox_requires_its_cursor_test() {
     assert result.is_error(read(after))
   })
   assert result.is_error(read([#("after", json.String("418"))]))
+}
+
+// `tools.calls` (protocol-change/164) deletes what it confirms, so a reader that
+// left a field out is refused and not taken for one that starts over.
+pub fn the_tool_call_feed_requires_its_cursor_test() {
+  let read = fn(fields) { protocol.decode(envelope(1, "tools.calls", fields)) }
+  let feed = fn(name) { #("feed", json.String(name)) }
+  let after = fn(seq) { #("after", json.Int(seq)) }
+
+  assert read([feed(""), after(0)])
+    == Ok(protocol.Request(1, protocol.ReadToolCalls("", 0)))
+  assert read([feed("9f"), after(41)])
+    == Ok(protocol.Request(1, protocol.ReadToolCalls("9f", 41)))
+  [
+    [],
+    [feed("9f")],
+    [after(1)],
+    [feed("9f"), after(-1)],
+    [feed(string.repeat("f", 65)), after(1)],
+    [#("feed", json.Null), after(1)],
+    [feed("9f"), #("after", json.String("1"))],
+  ]
+  |> list.each(fn(fields) {
+    assert result.is_error(read(fields))
+  })
 }
 
 // `projects.relay_outcome` (protocol-change/160) takes closed words only, and a

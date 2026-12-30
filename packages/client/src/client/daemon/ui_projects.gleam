@@ -45,6 +45,7 @@ import client/project_overrides
 import client/project_proposal
 import client/project_reactions
 import client/project_records
+import client/project_routines
 import client/project_store
 import core/json.{type JsonValue}
 import gleam/bit_array
@@ -274,7 +275,9 @@ fn boards(control: project_start.Control) -> projects.Read {
         workspace: handle.workspace,
         name: name_of(control, handle.project),
         router_session: handle.router_session,
-        board: with_reminders(handle, board_body(handle.project, shown)),
+        board: board_body(handle.project, shown)
+          |> with_reminders(handle, _)
+          |> with_routines(handle, _),
       )
     })
   })
@@ -287,6 +290,20 @@ fn with_reminders(handle: project_host.Handle, board: JsonValue) -> JsonValue {
   case board, project_host.reminders(handle) {
     json.Object(fields), Ok(found) ->
       json.Object(list.append(fields, [#("reminders", json.Array(found))]))
+    _, _ -> board
+  }
+}
+
+/// The board with the project's routines on it, for the reason `with_reminders`
+/// gives, and without their programs, which the page asks for one at a time.
+fn with_routines(handle: project_host.Handle, board: JsonValue) -> JsonValue {
+  case board, project_host.routines(handle) {
+    json.Object(fields), Ok(found) ->
+      json.Object(
+        list.append(fields, [
+          #("routines", json.Array(list.map(found, project_routines.row))),
+        ]),
+      )
     _, _ -> board
   }
 }
@@ -708,6 +725,28 @@ fn governed(
           project_host.owners_reminder(handle, tools.DropReminder(id))
           |> result.replace(Nil)
           |> told(json.Object([#("reminder", json.String(id))]))
+        projects.ReadRoutine(id:) ->
+          project_host.routines(handle)
+          |> result.try(fn(all) {
+            project_routines.find(all, id)
+            |> result.replace_error("That routine is gone.")
+          })
+          |> result.map(project_routines.whole)
+          |> shown
+        projects.SettleRoutine(id:, ruling:) ->
+          project_host.settle_routine(
+            handle,
+            id,
+            case ruling {
+              project_notebook.Approve -> project_records.Approve
+              project_notebook.Decline -> project_records.Decline
+            },
+            "owner",
+          )
+          |> told(json.Object([#("routine", json.String(id))]))
+        projects.DropRoutine(id:) ->
+          project_host.drop_routine(handle, id, "owner")
+          |> told(json.Object([#("routine", json.String(id))]))
         projects.Verdict(rule:) ->
           case
             project_verdict.lane_of(Some("live"), None, control.jev, fn() {

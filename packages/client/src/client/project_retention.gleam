@@ -40,6 +40,7 @@
 import client/project_conversation.{type Said}
 import client/project_records.{type Record}
 import client/project_relay_outbox.{type Outbox}
+import client/project_routines.{type Routine}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/int
@@ -151,6 +152,9 @@ pub type Document {
     /// What the project's relays have still to read. A document from before it
     /// reads as holding nothing.
     outbox: Outbox,
+    /// The project's code routines. A document from before them reads as having
+    /// none.
+    routines: List(Routine),
   )
 }
 
@@ -221,6 +225,12 @@ fn survives(entry: #(String, Record), newest: Newest) -> Bool {
     | project_records.ReminderSet(..)
     | project_records.ReminderFired(..)
     | project_records.ReminderDropped(..)
+    | project_records.RoutineProposed(..)
+    | project_records.RoutineApproved(..)
+    | project_records.RoutineDropped(..)
+    | project_records.RoutineStarted(..)
+    | project_records.RoutineEnded(..)
+    | project_records.RoutineTold(..)
     | project_records.OwnerTold(..)
     | project_records.RelayReplySettled(..)
     | project_records.RelayRead(..)
@@ -283,6 +293,14 @@ fn stays(record: Record, kept: State) -> Bool {
     | project_records.ReminderFired(..)
     | project_records.ReminderDropped(..) -> False
 
+    // The document carries the routines as they stand.
+    project_records.RoutineProposed(..)
+    | project_records.RoutineApproved(..)
+    | project_records.RoutineDropped(..)
+    | project_records.RoutineStarted(..)
+    | project_records.RoutineEnded(..)
+    | project_records.RoutineTold(..) -> False
+
     // The marks are written anew by the host from its table, so a mark taken
     // back does not come along (`project_reactions.records`).
     project_records.Reacted(..) -> False
@@ -324,6 +342,12 @@ fn is_reply(record: Record) -> Bool {
     | project_records.ReminderSet(..)
     | project_records.ReminderFired(..)
     | project_records.ReminderDropped(..)
+    | project_records.RoutineProposed(..)
+    | project_records.RoutineApproved(..)
+    | project_records.RoutineDropped(..)
+    | project_records.RoutineStarted(..)
+    | project_records.RoutineEnded(..)
+    | project_records.RoutineTold(..)
     | project_records.OwnerTold(..)
     | project_records.RelayReplySettled(..)
     | project_records.RelayRead(..)
@@ -360,6 +384,12 @@ fn is_note(record: Record) -> Bool {
     | project_records.ReminderSet(..)
     | project_records.ReminderFired(..)
     | project_records.ReminderDropped(..)
+    | project_records.RoutineProposed(..)
+    | project_records.RoutineApproved(..)
+    | project_records.RoutineDropped(..)
+    | project_records.RoutineStarted(..)
+    | project_records.RoutineEnded(..)
+    | project_records.RoutineTold(..)
     | project_records.OwnerTold(..)
     | project_records.RelayReplySettled(..)
     | project_records.RelayRead(..)
@@ -470,7 +500,7 @@ fn keep_newest(entries: List(Gone), count: Int) -> List(Gone) {
 /// ## Examples
 ///
 /// ```gleam
-/// let document = project_retention.Document(Original, "{}", [], [], [], [], project_relay_outbox.empty)
+/// let document = project_retention.Document(Original, "{}", [], [], [], [], project_relay_outbox.empty, [])
 /// assert project_retention.decode(project_retention.encode(document)) == Ok(document)
 /// ```
 pub fn encode(document: Document) -> String {
@@ -490,6 +520,7 @@ pub fn encode(document: Document) -> String {
     #("gone", json.array(document.gone, gone_json)),
     #("said", json.array(document.said, project_conversation.encode)),
     #("outbox", project_relay_outbox.encode(document.outbox)),
+    #("routines", json.array(document.routines, project_routines.encode)),
   ])
   |> json.to_string
 }
@@ -528,7 +559,7 @@ pub fn decode(text: String) -> Result(Document, String) {
   |> result.replace_error("the snapshot is not a project snapshot")
 }
 
-/// The document's decoder. Every field but the last two is required, and only versions
+/// The document's decoder. Every field but the last three is required, and only versions
 /// 1 to 4 are read.
 fn document_decoder() -> decode.Decoder(Document) {
   use version <- decode.field("v", decode.int)
@@ -548,6 +579,12 @@ fn document_decoder() -> decode.Decoder(Document) {
     project_relay_outbox.decoder(),
   )
 
+  use routines <- decode.optional_field(
+    "routines",
+    [],
+    decode.list(project_routines.decoder()),
+  )
+
   let read = fn(layout) {
     decode.success(Document(
       layout,
@@ -557,6 +594,7 @@ fn document_decoder() -> decode.Decoder(Document) {
       gone:,
       said:,
       outbox:,
+      routines:,
     ))
   }
 
@@ -569,7 +607,7 @@ fn document_decoder() -> decode.Decoder(Document) {
     4 -> read(WithNews)
     _ ->
       decode.failure(
-        Document(Original, "", [], [], [], [], project_relay_outbox.empty),
+        Document(Original, "", [], [], [], [], project_relay_outbox.empty, []),
         "a version 1 to 4 snapshot",
       )
   }

@@ -234,9 +234,9 @@ pub fn tickets_path(layout: Layout) -> String {
 }
 
 /// Whether a path is a clone a project made for a worker: a directory under a
-/// project's `tickets` directory beneath a state root's `projects`. The host
-/// makes it for one assignment, so a list of folders to start a session in
-/// leaves it out.
+/// project's `tickets` directory beneath a state root's `projects`, or the
+/// directory of one of its routines. The host makes both for its own sessions, so
+/// a list of folders to start a session in leaves them out.
 ///
 /// ## Examples
 ///
@@ -245,7 +245,23 @@ pub fn tickets_path(layout: Layout) -> String {
 /// assert !project_repo.is_clone_path("/src/loom")
 /// ```
 pub fn is_clone_path(path: String) -> Bool {
-  string.contains(path, "/projects/p-") && string.contains(path, "/tickets/")
+  string.contains(path, "/projects/p-")
+  && {
+    string.contains(path, "/tickets/") || string.contains(path, "/routines/")
+  }
+}
+
+/// The directory a routine's session works in and keeps from one run to the
+/// next.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_repo.routine_path(project_repo.Layout("/s", "p-1", "/repo"), "c-9")
+///   == "/s/projects/p-1/routines/c-9"
+/// ```
+pub fn routine_path(layout: Layout, routine: String) -> String {
+  project_directory(layout) <> "/routines/" <> routine
 }
 
 /// The workspace of one assignment's worker: the clone `name` names.
@@ -433,6 +449,23 @@ pub fn sound_clone(path: String) -> Result(Nil, String) {
           )
       }
     Error(_) -> Error("the worker's clone has no .git directory")
+  }
+}
+
+/// Whether a routine's directory is safe to build a session on, for the reason
+/// `sound_clone` gives: its program writes there too. It starts out with no
+/// `.git`, and one that the program made has to be a real directory.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_repo.sound_routine("/state/projects/p-1/routines/c-9")
+/// ```
+pub fn sound_routine(path: String) -> Result(Nil, String) {
+  case simplifile.link_info(path <> "/.git") {
+    Error(simplifile.Enoent) -> Ok(Nil)
+    Error(_) -> Error("the routine's directory can't be read")
+    Ok(_) -> sound_clone(path)
   }
 }
 

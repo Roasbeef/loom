@@ -79,6 +79,9 @@ import tools/agent.{type Caller, type Refusal}
 /// - `notes.put` writes the same blackboard cell `agent_note` writes,
 ///   through the same Agency closure, so it needs `agent_note`. The three
 ///   `notes` reads see the same cells `agent_notes` reads, so they need it.
+/// - `infer.ask` spends on the owner's models, as an agent does, so it needs
+///   `agent_spawn`. A strand that may start no agent, such as a routine whose
+///   owner did not allow it, has no other way to spend through a program.
 /// - `attention.ask` and `attention.notice` record through the closures the
 ///   `ask` and `notice` tools hold, so each needs its tool. A strand without
 ///   `ask`, a project worker, can record a find from a program and cannot put
@@ -136,6 +139,7 @@ pub fn required_tool(cap: String) -> Option(String) {
     "notes.read" -> Some("agent_notes")
     "attention.ask" -> Some("ask")
     "attention.notice" -> Some("notice")
+    "infer.ask" -> Some("agent_spawn")
     "lsp.rename" -> Some("fs_edit")
     "workflow.step" -> Some("agent_spawn")
     "peer.send" -> Some("peer_send")

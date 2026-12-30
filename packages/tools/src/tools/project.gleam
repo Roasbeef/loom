@@ -109,6 +109,9 @@ pub const max_reason_chars = 500
 /// The most characters a worker's question or hand-back reason holds.
 pub const max_note_chars = 500
 
+/// The `routine` tool's name.
+pub const routine_tool_name = "routine"
+
 /// The `remind` tool's name.
 pub const remind_tool_name = "remind"
 
@@ -130,13 +133,13 @@ pub const max_start_text_chars = 4000
 /// assert project.router_tool_names
 ///   == [
 ///     "route", "project_read", "reply", "ticket", "say", "note",
-///     "propose_setting", "remind", "start", "react",
+///     "propose_setting", "remind", "routine", "start", "react",
 ///   ]
 /// ```
 pub const router_tool_names = [
   route_tool_name, read_tool_name, reply_tool_name, ticket_tool_name,
   say_tool_name, note_tool_name, setting_tool_name, remind_tool_name,
-  start_tool_name, react_tool_name,
+  routine_tool_name, start_tool_name, react_tool_name,
 ]
 
 /// A worker's project tools.
@@ -295,6 +298,40 @@ pub type RemindAct {
   DropReminder(
     /// Its id.
     reminder: String,
+  )
+}
+
+/// Whether a routine's program may start agents.
+pub type RoutineAgents {
+  /// It may, on the owner's models.
+  StartsAgents
+
+  /// It may not.
+  StartsNoAgents
+}
+
+/// What `routine` asks for.
+pub type RoutineAct {
+  /// Put a program in front of the owner, to be run on a schedule.
+  ProposeRoutine(
+    /// What it is called.
+    name: String,
+    /// The whole program.
+    program: String,
+    /// Minutes from one run to the next.
+    every_minutes: Int,
+    /// The most minutes one run may take, or none for the default.
+    within_minutes: Option(Int),
+    /// The hosts it has to reach.
+    hosts: List(String),
+    /// Whether it starts agents.
+    starts_agents: RoutineAgents,
+  )
+
+  /// Take back one that still waits for the owner.
+  WithdrawRoutine(
+    /// Its id.
+    routine: String,
   )
 }
 
@@ -555,6 +592,8 @@ pub type Projects {
     note: fn(Ctx, NoteAct) -> Result(String, Refusal),
     /// Sets or drops one of the router's reminders and answers its id.
     remind: fn(Ctx, RemindAct) -> Result(String, Refusal),
+    /// Proposes a code routine or takes one back, and answers its id.
+    routine: fn(Ctx, RoutineAct) -> Result(String, Refusal),
     /// Starts a thread or a hand-off and answers its id and whether it waits.
     start: fn(Ctx, Opening) -> Result(#(String, OpeningFate), Refusal),
     /// Puts a proposed setting in front of the owner.
@@ -585,6 +624,7 @@ pub fn router_tools(seam: Projects) -> List(Tool) {
     note_tool(seam.note),
     setting_tool(seam.setting),
     remind_tool(seam.remind),
+    routine_tool(seam.routine),
     start_tool(seam.start),
     react_tool(seam.react),
   ]
@@ -1758,6 +1798,115 @@ fn decode_remind_act(args: JsonValue) -> Result(RemindAct, String) {
       SetReminder(text:, in_minutes: minutes, every_hours: every)
     }
     "drop" -> result.map(filled(args, "reminder"), DropReminder)
+    other -> Error("unknown action `" <> other <> "`")
+  }
+}
+
+// --- routine ------------------------------------------------------------------
+
+/// The router's `routine` tool. It proposes and never runs: the owner reads the
+/// whole program and what it may reach before it is started for the first time.
+fn routine_tool(
+  routine: fn(Ctx, RoutineAct) -> Result(String, Refusal),
+) -> Tool {
+  tool.Tool(
+    name: routine_tool_name,
+    description: "Ask the owner to let a program run on a schedule, with no "
+      <> "model. `propose` takes a `name`, the whole `program`, "
+      <> "`every_minutes` (15 to 43200), and if it needs them "
+      <> "`within_minutes` (1 to 15, 5 if left out), the `hosts` it reaches "
+      <> "and `agents` when it starts agents or asks a model with `cap/infer`. The program is a `code_mode` "
+      <> "program in Gleam. Have a ticket's worker write and try it and save "
+      <> "it as a shared file, read that file, and propose it as it stands. "
+      <> "It keeps files in its own directory from one run to the next and "
+      <> "finds the project's folder in `run.json` there. It should end with "
+      <> "`report.text(\"\")` when nothing changed, and otherwise with the "
+      <> "words that wake you. Nothing in it can be changed later: propose "
+      <> "another instead. `withdraw` takes back a `routine` that still waits. "
+      <> "`project` lists them.",
+    prompt_snippet: Some(
+      "`routine` proposes a program that runs on a schedule with no model.",
+    ),
+    schema: tool.object_schema(
+      [
+        #("action", tool.enum_property(["propose", "withdraw"], "what to do")),
+        #("name", tool.string_property("for `propose`: one line")),
+        #("program", tool.string_property("for `propose`: the whole program")),
+        #("every_minutes", tool.integer_property("for `propose`: the gap")),
+        #(
+          "within_minutes",
+          tool.integer_property("for `propose`, optional: the longest run"),
+        ),
+        #(
+          "hosts",
+          tool.string_array_property(
+            "for `propose`, optional: hosts it reaches, such as api.github.com",
+          ),
+        ),
+        #(
+          "agents",
+          tool.boolean_property(
+            "for `propose`, optional: it starts agents or asks a model",
+          ),
+        ),
+        #("routine", tool.string_property("for `withdraw`: the routine's id")),
+      ],
+      ["action"],
+    ),
+    replay: tool.Never,
+    execution_mode: tool.Exclusive,
+    requirements: empty_requirements,
+    run: fn(ctx, args) { run_routine(routine, ctx, args) },
+  )
+}
+
+/// Decodes the act and gives it to the seam.
+fn run_routine(
+  routine: fn(Ctx, RoutineAct) -> Result(String, Refusal),
+  ctx: Ctx,
+  args: JsonValue,
+) -> ToolOutcome {
+  use act <- tool.with_arg(decode_routine_act(args))
+  use id <- tool.or_outcome(routine(ctx, act), refusal_outcome)
+
+  // The router must not tell anybody that a proposal runs.
+  tool.success(case act {
+    ProposeRoutine(..) ->
+      "proposed as " <> id <> ". It runs once the owner has approved it."
+    WithdrawRoutine(..) -> "withdrew " <> id <> "."
+  })
+}
+
+/// Reads one act on the routines. The bounds are the host's to check.
+fn decode_routine_act(args: JsonValue) -> Result(RoutineAct, String) {
+  use action <- result.try(tool.required_string(args, "action"))
+
+  // The actions are a closed set.
+  case action {
+    "propose" -> {
+      use name <- result.try(filled(args, "name"))
+      use program <- result.try(filled(args, "program"))
+      use every <- result.try(tool.optional_int(args, "every_minutes"))
+      use every_minutes <- result.try(option.to_result(
+        every,
+        "`propose` needs `every_minutes`",
+      ))
+      use within_minutes <- result.try(tool.optional_int(args, "within_minutes"))
+      use hosts <- result.try(tool.optional_string_list(args, "hosts"))
+      use agents <- result.map(tool.optional_bool(args, "agents"))
+      ProposeRoutine(
+        name:,
+        program:,
+        every_minutes:,
+        within_minutes:,
+        hosts: option.unwrap(hosts, []),
+        starts_agents: case agents {
+          Some(True) -> StartsAgents
+          Some(False) | None -> StartsNoAgents
+        },
+      )
+    }
+    "withdraw" -> result.map(filled(args, "routine"), WithdrawRoutine)
     other -> Error("unknown action `" <> other <> "`")
   }
 }

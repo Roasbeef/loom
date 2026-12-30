@@ -8,6 +8,7 @@ import gleam/option.{None, Some}
 import gleam/string
 import session_view/project_notebook as notebook
 import session_view/project_place as place
+import session_view/project_routine
 import tui
 import tui/project_place_cli as cli
 
@@ -355,4 +356,84 @@ pub fn every_page_of_the_reminders_is_read_test() {
       list.length(string.split(shown, id))
     })
     == [2, 2, 2]
+}
+
+// Making a routine approves it, so its permissions are spelled out or not given.
+pub fn a_routine_is_read_with_what_it_may_do_test() {
+  assert cli.parse(["add-routine", "issues", "p.gleam", "--every", "1h"])
+    == Ok(
+      #(
+        cli.AddRoutine(
+          "issues",
+          "p.gleam",
+          cli.RoutineTerms(60, None, [], project_routine.StartsNone),
+        ),
+        [],
+      ),
+    )
+  assert cli.parse([
+      "add-routine", "issues", "p.gleam", "--every", "1d", "--host", "a.b",
+      "--state-dir", "/s", "--within", "10m", "--host", "c.d", "--agents",
+    ])
+    == Ok(
+      #(
+        cli.AddRoutine(
+          "issues",
+          "p.gleam",
+          cli.RoutineTerms(
+            1440,
+            Some(10),
+            ["a.b", "c.d"],
+            project_routine.MayStart,
+          ),
+        ),
+        ["--state-dir", "/s"],
+      ),
+    )
+  list.each(
+    [
+      ["add-routine", "issues", "p.gleam"],
+      ["add-routine", "issues", "p.gleam", "--every", "60"],
+      ["add-routine", "issues", "p.gleam", "--every", "1h", "--within", "soon"],
+    ],
+    fn(words) {
+      let assert Error(Some(_)) = cli.parse(words) as "the usage is given"
+    },
+  )
+}
+
+// The list names no way to approve, because it does not show the program.
+pub fn a_routine_is_approved_beside_its_program_test() {
+  let row = fn(extra) {
+    json.Object(list.append(
+      [
+        #("id", json.String("c-4")),
+        #("name", json.String("new issues\u{1b}[2J")),
+        #("standing", json.String("waiting")),
+        #("by", json.String("router")),
+        #("every_minutes", json.Int(60)),
+        #("within_minutes", json.Int(5)),
+        #("hosts", json.Array([json.String("api.github.com")])),
+        #("agents", json.Bool(True)),
+        #("runs", json.Int(0)),
+      ],
+      extra,
+    ))
+  }
+  let answer = fn(name, _fields) {
+    case name {
+      "projects.routines" ->
+        Ok(json.Object([#("routines", json.Array([row([])]))]))
+      _ -> Ok(row([#("program", json.String("pub fn main() {}"))]))
+    }
+  }
+  let assert Ok(listed) = cli.run(answer, no_file, "p-1", cli.Routines)
+  assert string.contains(listed, "Reaches api.github.com.")
+  assert string.contains(listed, "May ask your models and start agents")
+  assert !string.contains(listed, "approve-routine")
+  assert !string.contains(listed, "\u{1b}")
+
+  let assert Ok(whole) = cli.run(answer, no_file, "p-1", cli.ReadRoutine("c-4"))
+  assert string.contains(whole, "  pub fn main() {}")
+  assert string.contains(whole, "approve-routine|decline-routine c-4")
 }

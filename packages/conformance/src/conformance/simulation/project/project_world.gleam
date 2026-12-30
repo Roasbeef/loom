@@ -313,6 +313,7 @@ pub fn config(
             },
             // And the leave to start threads, in step with the replies.
             starts: starts(life),
+            checker: None,
           ),
         ],
         rules: [matching_all(rule, "github"), matching_all(relay_rule, relay)],
@@ -360,6 +361,9 @@ fn ports(
     start_session: fn(request) { Ok("session-" <> request.key) },
     open_session: fn(_) { Ok(Nil) },
     remember_mandate: fn(_, _) { Nil },
+    remember_routine: fn(_, _) { Nil },
+    run_routine: fn(_) { Error("nothing here runs a routine") },
+    rest_routine: fn(_) { Nil },
     stop_session: fn(_) { Ok(Nil) },
     release_worktree: fn(_) { Ok(project_host.Removed) },
     endpoint_of: fn(session) {
@@ -390,6 +394,7 @@ fn ports(
       process.call(world, answer_ms, ReadComments)
       |> option.map(fn(comments) { fn(arguments) { gh(comments, arguments) } })
     },
+    check_sender: fn(_, _) { Error("no simulated relay has a checker") },
     remote_url: fn() { Some("git@github.com:o/r.git") },
     jev: client_of(service, held_fetch(waiting, life)),
     router_pin: fn() { Some(router_pin) },

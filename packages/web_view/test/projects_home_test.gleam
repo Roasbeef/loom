@@ -3114,3 +3114,58 @@ pub fn a_refused_reaction_is_said_under_its_message_test() {
   assert string.contains(html, "that message holds too many reactions")
   assert !string.contains(html, "react-chip react-mine")
 }
+
+// The page offers to approve a routine under its program and nowhere else, so
+// nobody approves one from the name the router gave it.
+pub fn a_routine_is_approved_under_its_program_test() {
+  let asked = process.new_subject()
+  let row = [
+    #("id", json.String("c-4")),
+    #("name", json.String("new <b>issues</b>")),
+    #("standing", json.String("waiting")),
+    #("by", json.String("router")),
+    #("every_minutes", json.Int(60)),
+    #("within_minutes", json.Int(5)),
+    #("hosts", json.Array([json.String("api.github.com")])),
+    #("agents", json.Bool(False)),
+    #("runs", json.Int(0)),
+  ]
+  let board =
+    json.Object([
+      #("project", json.String("p1")),
+      #("revision", json.Int(4)),
+      #("total", json.Int(0)),
+      #("tickets", json.Array([])),
+      #("routines", json.Array([json.Object(row)])),
+    ])
+  let whole =
+    json.Object(
+      list.append(row, [#("program", json.String("pub fn main() { <i> }"))]),
+    )
+  let page =
+    sourcing(
+      board,
+      sourced_settings("pull_request"),
+      asked,
+      feed.Governed(whole),
+    )
+    |> run(home.ProjectPaneChosen(project_page.Threads))
+  let before = drawn(page)
+  assert string.contains(before, "ROUTINES TO APPROVE")
+  assert string.contains(before, "new &lt;b&gt;issues&lt;/b&gt;")
+  assert string.contains(before, "Reaches api.github.com. Starts no agents.")
+  assert string.contains(before, "Read the program")
+  assert !string.contains(before, ">Approve<")
+
+  let read = feed.ReadRoutine("c-4")
+  let opened = run(page, home.ProjectGoverning(read))
+  assert drain_governed(asked) == [Governing("p1", read)]
+  let after = drawn(opened)
+  assert string.contains(after, "pub fn main() { &lt;i&gt; }")
+  assert string.contains(after, ">Approve<")
+
+  let approve = feed.SettleRoutine("c-4", project_notebook.Approve)
+  let settled = run(opened, home.ProjectGoverning(approve))
+  assert drain_governed(asked) == [Governing("p1", approve)]
+  assert !string.contains(drawn(settled), "pub fn main()")
+}

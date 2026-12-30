@@ -4,6 +4,7 @@
 import client/catalog
 import client/project_jail
 import client/project_packs
+import client/project_routines
 import client/project_settings
 import client/project_standing
 import gleam/dict
@@ -38,7 +39,7 @@ pub fn the_router_ceiling_is_its_project_tools_and_the_reading_ones_test() {
   assert project_standing.tool_ceiling(project_standing.Router("p"))
     == Ok([
       "route", "project_read", "reply", "ticket", "say", "note",
-      "propose_setting", "remind", "start", "react", "project_files",
+      "propose_setting", "remind", "routine", "start", "react", "project_files",
       "project_file_read", "fs_read", "grep", "agent_spawn", "agent_wait",
       "history_search", "request_machine",
     ])
@@ -164,4 +165,25 @@ pub fn route_takes_one_to_twenty_typed_items_test() {
   assert tools.parse_resource("board:2") == Ok(tools.Board(2))
   let assert Error(_) = tools.parse_resource("/etc/passwd")
   let assert Error(_) = tools.parse_resource("ticket:")
+}
+
+// A routine shares the workers' table and is told apart by its binding, so a
+// ticket never reads as a routine and a routine never as a ticket.
+pub fn a_routines_session_holds_its_place_and_only_its_own_tools_test() {
+  let bound = project_standing.routine_binding("c-9")
+  let routine = project_standing.Routine("p", "c-9")
+  assert project_standing.from_catalogue(catalogue.WorkerOf("p", bound, 0))
+    == routine
+  let assert project_standing.Held(_) = project_standing.mobility(routine)
+  assert project_standing.project_of(routine) == Some("p")
+
+  // Nobody is there to ask, and it reaches no other session and no project tool.
+  let without = project_standing.routine_tools(project_routines.StartsNone)
+  let with = project_standing.routine_tools(project_routines.MayStart)
+  assert project_standing.project_tool_names(routine) == []
+  list.each(["ask", "peer_send", "schedule_create", "advise"], fn(name) {
+    assert !list.contains(with, name)
+  })
+  assert list.filter(with, fn(name) { !list.contains(without, name) })
+    == ["agent_spawn", "agent_wait", "agent_send", "agent_roster"]
 }

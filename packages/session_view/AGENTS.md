@@ -969,8 +969,15 @@ cause was not investigated).
 The scoped modules' `## Flow` comments name the local entrypoints and helper
 order. `surfaces` declares `NudgeAction` and `GoalAction` before the reads and
 reducers that return them. `session_channel` places `flush_queued` before
-`read_changed_goal`, matching their priority in `send_queued`, and documents
-the actual private `Phase` constructors and guards beside that type.
+`flush_queued_read` and `read_changed_goal`, matching their priority in
+`send_queued`, and documents the actual private `Phase` constructors and
+guards beside that type.
+
+A frame the lane cannot send yet waits in the slot for its kind:
+`Channel.queued` holds one operator mutation and `Channel.queued_read` one
+read. Automatic reads overlap the first capture after an attach, so a shared
+slot let one refuse the operator's prompt (ADR-010's addendum). `has_unsent`
+and `cancel_unsent` concern the mutation only.
 
 Keep the field owners explicit: `Channel.goal_refresh` is `Idle | Due`
 invalidation debt; `Shared.goal_refresh` is `worktree_view.Requested | Settled`
@@ -1828,6 +1835,12 @@ proposal with no value is left out, because the owner could not see what they ap
 router wrote to people outside the project, which wait for the owner's `projects.settle_reply`. A row
 needs only its key. `Board.held` carries them, `heading` is the line over one, and `Ruling`, `ruling_word`
 and `ruled_words` are the two answers. The terminal's project page and the web project page draw them.
+
+`session_view/project_routine` decodes a project's code routines (protocol-change/161), as a row and
+whole. `facts` is the sentence the owner approves by, so it names every host and says whether agents
+may start, and a row that leaves either out is dropped and not shown as one with no permission.
+`last_words` tells the last run and `ruled_words` the owner's answer. `loom project` and the web
+project page draw them. `Board.routines` carries the list.
 
 ## Project board (protocol-change/106)
 

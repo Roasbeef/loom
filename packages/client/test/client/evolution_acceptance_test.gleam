@@ -598,6 +598,7 @@ pub fn settings(root: String, url: String) -> serve.Settings {
     first_prompt: None,
     attention_report: None,
     insights: insight_host.unwired,
+    tool_feed: None,
     peer_directory: None,
     codemode_sockets: Some(root <> "/run"),
     secrets: secret.from_list([]),

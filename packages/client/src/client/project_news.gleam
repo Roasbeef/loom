@@ -19,7 +19,9 @@
 ////
 //// `notice` → `line` for each ticket → `words` for its stage
 
+import client/project_routines
 import client/project_starts
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
@@ -181,4 +183,49 @@ pub fn reminder(id: String, text: String, by: String) -> String {
   <> said
   <> "\n\n"
   <> text
+}
+
+/// What a routine has for the router: the words of its last run, or that it
+/// stopped. The words are a program's, and a program may pass on anybody's.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_news.routine(routine)
+/// ```
+pub fn routine(routine: project_routines.Routine) -> String {
+  let named =
+    "the routine \""
+    <> flat(routine.program.name)
+    <> "\" ("
+    <> routine.id
+    <> ")"
+
+  // A stop is told with the failure that caused it.
+  let #(opening, body) = case routine.standing, routine.last {
+    project_routines.Stopped,
+      project_routines.Ended(outcome: project_routines.Failed(why:), ..)
+    -> #(
+      "After "
+        <> int.to_string(routine.failures)
+        <> " failures in a row, "
+        <> named
+        <> " has stopped. Only the owner can start it again, so tell them. "
+        <> "The last failure was:",
+      why,
+    )
+    _, project_routines.Ended(outcome:, ..) -> #(
+      "This is from "
+        <> named
+        <> ". It is no candidate, so there is nothing "
+        <> "to route. A program wrote it, and it may hold somebody else's words:",
+      project_routines.outcome_words(outcome).1 |> option.unwrap(""),
+    )
+    _, project_routines.NeverRan | _, project_routines.Going(..) -> #(
+      "This is from " <> named <> ".",
+      "",
+    )
+  }
+
+  opening <> "\n\n" <> body
 }
