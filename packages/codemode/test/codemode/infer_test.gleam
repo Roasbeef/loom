@@ -61,6 +61,143 @@ pub fn only_an_answer_of_the_shape_reaches_the_program_test() {
   })
 }
 
+// --- any shape ----------------------------------------------------------------------
+
+const seed = 20_261_230
+
+const cases = 3000
+
+// The next state of the generator, and a number below `bound`.
+fn draw(state: Int, bound: Int) -> #(Int, Int) {
+  let next = { state * 1_103_515_245 + 12_345 } % 2_147_483_648
+  #(next, next / 65_536 % bound)
+}
+
+// A shape that nests at most `left` levels, and an answer built to fit it.
+fn fitting(state: Int, left: Int) -> #(Int, infer.Shape, json.JsonValue) {
+  let #(state, kind) =
+    draw(state, case left {
+      1 -> 4
+      _ -> 7
+    })
+  let #(state, size) = draw(state, 4)
+  case kind {
+    0 -> {
+      let options =
+        list.repeat("", size + 1)
+        |> list.index_map(fn(_, at) { "\"é\n " <> int.to_string(at) })
+      let #(state, at) = draw(state, size + 1)
+      let assert [label, ..] = list.drop(options, at) as "it is one of them"
+      #(state, infer.Choice(options:), json.String(label))
+    }
+    1 -> #(state, infer.YesOrNo, json.Bool(size % 2 == 0))
+    2 -> {
+      let #(state, from) = draw(state, 2000)
+      let from = from - 1000
+      let #(state, over) = draw(state, size * 50 + 1)
+      let shape = infer.Whole(from:, to: from + size * 50)
+      #(state, shape, json.Int(from + over))
+    }
+    3 -> {
+      let #(state, length) = draw(state, size + 2)
+      let text = string.repeat("é", length)
+      #(state, infer.Text(at_most: size + 1), json.String(text))
+    }
+
+    // Every item has the one shape, so an item that fits is repeated.
+    4 -> {
+      let #(state, of, item) = fitting(state, left - 1)
+      let #(state, count) = draw(state, size + 2)
+      let shape = infer.Many(of:, at_most: size + 1)
+      #(state, shape, json.Array(list.repeat(item, count)))
+    }
+    _ -> {
+      let #(state, parts) =
+        list.repeat(Nil, size + 1)
+        |> list.index_map(fn(_, at) { "part " <> int.to_string(at) })
+        |> list.fold(#(state, []), fn(sofar, name) {
+          let #(state, shape, value) = fitting(sofar.0, left - 1)
+          #(state, [#(name, shape, value), ..sofar.1])
+        })
+      #(
+        state,
+        infer.Parts(parts: list.map(parts, fn(part) { #(part.0, part.1) })),
+        json.Object(list.map(parts, fn(part) { #(part.0, part.2) })),
+      )
+    }
+  }
+}
+
+// The answer with one fault, somewhere down in it.
+fn spoiled(
+  state: Int,
+  shape: infer.Shape,
+  value: json.JsonValue,
+) -> #(Int, json.JsonValue) {
+  let #(state, how) = draw(state, 3)
+  case shape, value {
+    infer.Choice(options:), _ -> #(state, case how {
+      0 -> json.String(string.concat(options) <> ".")
+      1 -> json.Null
+      _ -> json.Array([value])
+    })
+    infer.YesOrNo, _ -> #(state, case how {
+      0 -> json.Int(1)
+      1 -> json.String("true")
+      _ -> json.Null
+    })
+    infer.Whole(from:, to:), _ -> #(state, case how {
+      0 -> json.Int(from - 1)
+      1 -> json.Int(to + 1)
+      _ -> json.String(int.to_string(from))
+    })
+    infer.Text(at_most:), _ -> #(state, case how {
+      0 | 1 -> json.String(string.repeat("é", at_most + 1))
+      _ -> json.Bool(True)
+    })
+    infer.Many(of:, ..), json.Array([first, ..rest]) if how != 0 -> {
+      let #(state, bad) = spoiled(state, of, first)
+      #(state, json.Array(list.append(rest, [bad])))
+    }
+
+    // One item too many, each of which fits.
+    infer.Many(at_most:, ..), json.Array([first, ..]) -> #(
+      state,
+      json.Array(list.repeat(first, at_most + 1)),
+    )
+    infer.Many(..), _ -> #(state, json.Array([json.Null]))
+    infer.Parts(parts:), json.Object(fields) -> {
+      let #(state, at) = draw(state, list.length(parts))
+      let assert [#(name, of), ..] = list.drop(parts, at) as "it has the part"
+      let assert Ok(#(held, others)) = list.key_pop(fields, name)
+        as "the answer has the part"
+      case how {
+        0 -> #(state, json.Object(others))
+        1 -> #(state, json.Object([#("more", held), ..fields]))
+        _ -> {
+          let #(state, bad) = spoiled(state, of, held)
+          #(state, json.Object([#(name, bad), ..others]))
+        }
+      }
+    }
+    infer.Parts(..), _ -> #(state, json.Null)
+  }
+}
+
+// Whatever the shape, an answer that fits comes back as it was, and the same answer
+// with one fault anywhere in it does not come back at all.
+pub fn an_answer_reaches_the_program_exactly_when_it_fits_test() {
+  let wrapped = fn(value) { json.to_string(json.Object([#("answer", value)])) }
+  list.fold(list.repeat(Nil, cases), seed, fn(state, _) {
+    let #(state, shape, good) = fitting(state, 4)
+    assert infer.checked(wrapped(good), shape) == Ok(good)
+    let #(state, bad) = spoiled(state, shape, good)
+    let assert Error(_) = infer.checked(wrapped(bad), shape)
+      as { string.inspect(shape) <> " took " <> json.to_string(bad) }
+    state
+  })
+}
+
 // Parts come back in the order the program named them, whatever the model did.
 pub fn an_answer_in_parts_is_put_in_order_test() {
   let shape = infer.Parts(parts: [#("a", infer.YesOrNo), #("b", infer.YesOrNo)])
