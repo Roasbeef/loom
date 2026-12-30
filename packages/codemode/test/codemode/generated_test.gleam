@@ -122,6 +122,7 @@ fn exec_config(dir: String, build: compile.Builder) -> codemode.ExecConfig {
       write_token_file: satellite.private_token_writer(dir),
       unlink_token_file: satellite.unlink_token_file,
       precheck: satellite.no_precheck,
+      settled: satellite.unwatched,
       router: satellite.default_router,
       ceilings: [],
       call_timeout_ms: 3000,

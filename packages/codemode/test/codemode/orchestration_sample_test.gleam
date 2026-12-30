@@ -406,6 +406,7 @@ fn exec_config(
       write_token_file: satellite.private_token_writer(live.token_dir),
       unlink_token_file: satellite.unlink_token_file,
       precheck: satellite.no_precheck,
+      settled: satellite.unwatched,
       router: orchestration.router(orchestration.Orchestration(
         agency: reviewing_agency(live.workspace, seen),
         strand: "main",

@@ -2836,6 +2836,7 @@ pub fn exec_config(
           tool_gate.precheck(holds, request.strand, request.source_index)
         None -> satellite.no_precheck
       },
+      settled: satellite.unwatched,
       ceilings: surface_ceilings(config, request),
       call_timeout_ms: config.call_timeout_ms,
     ),

@@ -212,6 +212,9 @@ session and sends it many invocations.
   before the plan is served or cleared. `holds` is `Agency.holds`, asked
   on every call; only a genuinely absent tool is `tool_not_held`, and any
   other refusal keeps its own code and still stops the call.
+  `SatelliteConfig.settled` is told in the same worker how each call that passed
+  ended, before the program is; `satellite.unwatched` tells nobody
+  (protocol-change/161).
   `satellite.no_precheck` admits everything and is for configurations that
   need no gate. `holding(holds, caller, cap, tool)` asks the same question for a
   capability whose authorizing tool is named per call: a host module

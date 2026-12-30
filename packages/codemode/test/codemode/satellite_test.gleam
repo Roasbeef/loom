@@ -83,6 +83,7 @@ fn config(dir: String) -> satellite.SatelliteConfig {
     write_token_file: satellite.private_token_writer(dir),
     unlink_token_file: satellite.unlink_token_file,
     precheck: satellite.no_precheck,
+    settled: satellite.unwatched,
     router: satellite.default_router,
     ceilings: [],
     call_timeout_ms: 3000,
@@ -792,6 +793,50 @@ pub fn a_refused_precheck_settles_the_call_before_the_plan_runs_test() {
   assert value == msgpack.StringValue("tool_not_held")
   assert process.receive(ran, 100) == Error(Nil)
   broker.stop(broker)
+}
+
+pub fn the_host_hears_how_an_admitted_call_ended_and_of_no_refused_one_test() {
+  // A served call, one that ran out of time, and one the precheck refused. The
+  // refused one never began, so it has no ending.
+  let endings = fn(name, change) {
+    let broker = start_broker(echoing())
+    let heard = process.new_subject()
+    let cfg =
+      satellite.SatelliteConfig(
+        ..change(config(fresh_dir(name))),
+        settled: fn(request: satellite.CapRequest, outcome) {
+          process.send(heard, #(request.cap, outcome))
+        },
+      )
+    let _outcome =
+      satellite.run(
+        artifact(),
+        run_phase(budget.Budget(max_outstanding: 8, deadline_ms: t + 20_000)),
+        broker,
+        cfg,
+        satellite_peer.launcher(served_call_peer),
+      )
+    broker.stop(broker)
+    process.receive(heard, 0)
+  }
+  let serving = serving_router(process.new_subject())
+  let stalling = stalling_router(process.new_subject())
+
+  assert endings("settled-served", fn(cfg) {
+      satellite.SatelliteConfig(..cfg, router: serving)
+    })
+    == Ok(#("strand.wait", framing.CapOk(msgpack.StringValue("served"))))
+  let assert Ok(#("strand.wait", framing.CapErr(code: "unsettled", ..))) =
+    endings("settled-late", fn(cfg) {
+      satellite.SatelliteConfig(..cfg, router: stalling, call_timeout_ms: 100)
+    })
+    as "a call that ran out of time ended too"
+  assert endings("settled-refused", fn(cfg) {
+      satellite.SatelliteConfig(..cfg, router: serving, precheck: fn(_) {
+        Error(satellite.CapDenial(code: "tool_not_held", message: "no"))
+      })
+    })
+    == Error(Nil)
 }
 
 pub fn an_admitting_precheck_leaves_the_plan_to_run_test() {
