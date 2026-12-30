@@ -614,9 +614,22 @@ pub fn project_relay_requires_every_field_test() {
           model.Unaddressed,
           "please",
           None,
+          None,
         ),
       ),
     ))
+
+  // What the relay has to show for the name may be there, and is bounded.
+  let proved = fn(proof) {
+    protocol.decode(
+      envelope(1, "projects.relay", [#("proof", json.String(proof)), ..fields]),
+    )
+  }
+  let assert Ok(protocol.Request(1, protocol.RelayToProject(_, delivery))) =
+    proved("signed")
+    as "a proof is taken"
+  assert delivery.proof == Some("signed")
+  assert result.is_error(proved(string.repeat("p", 32_769)))
   list.each(fields, fn(field) {
     let missing = list.filter(fields, fn(each) { each.0 != field.0 })
     assert result.is_error(

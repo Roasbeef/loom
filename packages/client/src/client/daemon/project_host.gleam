@@ -205,6 +205,10 @@ pub type Ports {
     /// The runner for `gh`, or none on a machine without it. The poller and the
     /// reply outbox call GitHub through it and nothing else.
     gh_runner: fn() -> Option(project_poller.Runner),
+    /// Asks a relay's `checker` whether a message is from its sender. It waits for a
+    /// program, so it runs in the process that brought the message.
+    check_sender: fn(List(String), project_relay.Delivery) ->
+      Result(project_relay.Standing, String),
     /// The URL pinned for the project's pushes, which names the one repository
     /// its GitHub source reads, or none when the checkout had no origin.
     remote_url: fn() -> Option(String),
@@ -609,12 +613,26 @@ pub type Reactor {
   )
 }
 
+/// Finds out whether a message is from its sender, in the process that runs it.
+type Check =
+  fn() -> Result(project_relay.Standing, String)
+
 /// The requests the actor serves.
 pub opaque type Message {
   Post(request: String, text: String, reply: Subject(Result(Posted, String)))
+
+  /// A message is here from a relay. The answer is how to find out who wrote it.
+  RelayCheck(
+    caller: project_relay.Caller,
+    delivery: project_relay.Delivery,
+    reply: Subject(Result(Check, project_relay.Refusal)),
+  )
+
+  /// The same message, with what was found out.
   Relay(
     caller: project_relay.Caller,
     delivery: project_relay.Delivery,
+    standing: project_relay.Standing,
     reply: Subject(Result(Posted, project_relay.Refusal)),
   )
 
@@ -1097,7 +1115,21 @@ pub fn relay(
   caller: project_relay.Caller,
   delivery: project_relay.Delivery,
 ) -> Result(Posted, project_relay.Refusal) {
-  ask(handle, Relay(caller, delivery, _))
+  // The program runs here and not in the actor, which would do nothing else until the
+  // program ended. The actor judges the caller again when the answer is in.
+  use check <- result.try(asked(handle, RelayCheck(caller, delivery, _)))
+  use standing <- result.try(
+    check() |> result.replace_error(project_relay.Unavailable),
+  )
+  asked(handle, Relay(caller, delivery, standing, _))
+}
+
+/// Asks the actor something about a relay. No answer refuses nothing.
+fn asked(
+  handle: Handle,
+  message: fn(Subject(Result(answer, project_relay.Refusal))) -> Message,
+) -> Result(answer, project_relay.Refusal) {
+  ask(handle, message)
   |> result.replace_error(project_relay.Unavailable)
   |> result.flatten
 }
@@ -1908,8 +1940,12 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       process.send(reply, answer)
       actor.continue(perform_due(next))
     }
-    Relay(caller, delivery, reply) -> {
-      let #(next, answer) = relay_now(host, caller, delivery)
+    RelayCheck(caller, delivery, reply) -> {
+      process.send(reply, check_now(host, caller, delivery))
+      actor.continue(host)
+    }
+    Relay(caller, delivery, standing, reply) -> {
+      let #(next, answer) = relay_now(host, caller, delivery, standing)
       process.send(reply, answer)
       actor.continue(perform_due(next))
     }
@@ -3105,6 +3141,41 @@ fn post_now(
   }
 }
 
+/// How to find out whether a message is from its sender, as something for the process
+/// that brought it to do. The caller is judged first, so one that may not deliver can't
+/// make the daemon start a program.
+fn check_now(
+  host: Host,
+  caller: project_relay.Caller,
+  delivery: project_relay.Delivery,
+) -> Result(Check, project_relay.Refusal) {
+  use relay <- result.try(project_relay.authorized(
+    host.config.policy.sources.relays,
+    caller,
+    delivery.source,
+  ))
+  use command <- result.map(project_relay.to_check(relay, delivery))
+
+  // Only the port goes with the answer, so the host's state is not copied to the caller.
+  let ask_program = host.ports.check_sender
+  let logger = host.ports.logger
+
+  // Nothing runs yet. What is made here is run by whoever asked.
+  case command {
+    None -> fn() { Ok(project_relay.Unchecked) }
+    Some(command) -> fn() {
+      use reason <- result.map_error(ask_program(command, delivery))
+
+      // The relay only hears that it should come again. Why is for the owner, whose
+      // program it is.
+      log.warn(logger, "project.checker_failed", [
+        field.text("reason", reason),
+      ])
+      reason
+    }
+  }
+}
+
 /// Records what a relay brought. The caller is judged before anything else is, so
 /// one that may not deliver learns nothing from a delivery's other faults.
 ///
@@ -3115,6 +3186,7 @@ fn relay_now(
   host: Host,
   caller: project_relay.Caller,
   delivery: project_relay.Delivery,
+  standing: project_relay.Standing,
 ) -> #(Host, Result(Posted, project_relay.Refusal)) {
   let sources = host.config.policy.sources
   let read = {
@@ -3126,7 +3198,8 @@ fn relay_now(
     project_relay.arrival(
       relay,
       sources.rules,
-      expected(host, delivery),
+      expected(host, delivery, standing),
+      standing,
       host.ports.now_ms(),
     )
   }
@@ -3144,7 +3217,7 @@ fn relay_now(
       // The answer goes out after the write, so a relay is never told of a
       // message that is not in the ledger. The link to what it answers is written
       // first, so that the router's first sight of the message has it.
-      case hear_back(host, delivery, id) |> take_arrival(arrival) {
+      case hear_back(host, delivery, standing, id) |> take_arrival(arrival) {
         Ok(next) -> #(next, Ok(Posted(id.value)))
         Error(unchanged) -> #(unchanged, Error(project_relay.Unavailable))
       }
@@ -3153,13 +3226,15 @@ fn relay_now(
 }
 
 /// The delivery with its flag set when it is the answer the router waits for: it
-/// came back about a thread or a hand-off, from the one that was meant for.
+/// came back about a thread or a hand-off, from the one that was meant for. One that is
+/// not shown to be from that name is nobody's answer.
 fn expected(
   host: Host,
   delivery: project_relay.Delivery,
+  standing: project_relay.Standing,
 ) -> project_relay.Delivery {
   let answers =
-    option.map(delivery.post, project_starts.is_the_answer(
+    option.map(answered_post(delivery, standing), project_starts.is_the_answer(
       host.outbox.started,
       delivery.source,
       _,
@@ -3174,16 +3249,28 @@ fn expected(
   }
 }
 
+/// What of the project's own a message is an answer to, if its writer is known.
+fn answered_post(
+  delivery: project_relay.Delivery,
+  standing: project_relay.Standing,
+) -> Option(String) {
+  case standing {
+    project_relay.NotShown(_) -> None
+    project_relay.Unchecked | project_relay.Shown(_) -> delivery.post
+  }
+}
+
 /// Remembers which of the router's own threads a message came back in. A link that
 /// can't be written costs the router a hint and never the message.
 fn hear_back(
   host: Host,
   delivery: project_relay.Delivery,
+  standing: project_relay.Standing,
   trigger: model.TriggerId,
 ) -> Host {
   let started = host.outbox.started
   let link =
-    option.to_result(delivery.post, Nil)
+    option.to_result(answered_post(delivery, standing), Nil)
     |> result.try(fn(post) {
       case
         project_starts.is_new_answer(

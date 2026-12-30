@@ -430,6 +430,9 @@ A relay is a program outside the daemon that brings messages from a room where s
 flowchart TD
     Cmd["projects.relay: owner or member"] --> Auth{"project_relay.authorized:<br/>owner, or the table's principal"}
     Auth -- "a member it doesn't name" --> No["forbidden, whatever exists"]
+    Auth -- "yes, and a checker is set" --> Ask["project_checker.ask, in the caller's process"]
+    Ask -- "0 or 3" --> Read
+    Ask -- "anything else" --> Again
     Auth -- "yes" --> Read["project_relay.arrival: names checked,<br/>class from allow and bots"]
     Read -- "not plain" --> Bad["bad_request, in words"]
     Read -- "ok" --> Known{"id in the engine,<br/>or kept by retention?"}
@@ -440,6 +443,7 @@ flowchart TD
 ```
 
 - **Trust.** The daemon believes the relay about the name, the thread and whether the agent was addressed. `class_of` gives the name its class from the owner's lists, and no path gives it `Owner`. So a relay that lies speaks as somebody on its own lists.
+- **A checked name.** With `checker` in the table that is no longer enough (protocol-change/162). `project_host.relay` asks the actor for the check (`RelayCheck`), runs the owner's program in its own process, and brings the `Standing` back with the message. `project_relay.writer` believes only an answer from the command the table has at that moment. A name that is not shown is kept with `?` before it, so every later look at the lists finds a stranger.
 - **Scope.** `rebuilt` cuts the configuration down to the relays of the project's workspace before anything else reads it (`project_sources.for_workspace`). Ids and threads are `r~<source>~<id>`, which no other source writes, so a relay can't take a post's id or reach a ticket through a GitHub thread.
 - **A name belongs to its source.** `state.same_sender` compares the source with the name wherever the engine asks whose ticket it is. A ticket from a room follows its pull request's GitHub thread, where the same name may be someone else's.
 - **Text.** Stored, cut and fenced as GitHub's is. `delivered_text` knows a relayed body by its trigger's id, so it stays cut after its relay has left the configuration.

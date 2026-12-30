@@ -2318,6 +2318,7 @@ fn relays() -> List(project_sources.Relay) {
       replies: project_sources.RepliesWait,
       share: None,
       starts: project_sources.StartsNothing,
+      checker: None,
     )
   [
     room,
@@ -2352,6 +2353,7 @@ fn said(request: String, sender: String, text: String) {
     addressing: model.Addressed,
     text:,
     post: None,
+    proof: None,
   )
 }
 
@@ -2935,6 +2937,104 @@ pub fn a_long_relayed_message_is_cut_with_a_pointer_test() {
       }
     })
   })
+}
+
+// --- a room whose writers are checked --------------------------------------------------
+
+// The owner's program believes a proof that says who wrote the message, and has no
+// answer for one it can't read. Its calls are counted.
+fn checking(rig: Rig, asked: Subject(String)) -> Rig {
+  let command = ["/opt/check"]
+  let policy = rig.config.policy
+  let relays =
+    list.map(policy.sources.relays, fn(relay) {
+      project_sources.Relay(..relay, checker: Some(command))
+    })
+  let check = fn(command, delivery: project_relay.Delivery) {
+    process.send(asked, delivery.request)
+    case delivery.proof {
+      Some("torn") -> Error("the checker ended with 1")
+      proof ->
+        case proof == Some(delivery.sender) {
+          True -> Ok(project_relay.Shown(command))
+          False -> Ok(project_relay.NotShown(command))
+        }
+    }
+  }
+  let ports = rig.config.ports()
+  Rig(
+    ..rig,
+    config: project_host.Config(
+      ..rig.config,
+      policy: project_host.Policy(
+        ..policy,
+        sources: project_sources.Sources(..policy.sources, relays:),
+      ),
+      ports: fn() { project_host.Ports(..ports, check_sender: check) },
+    ),
+  )
+}
+
+fn asked_for(asked: Subject(String)) -> List(String) {
+  case process.receive(asked, 0) {
+    Ok(request) -> [request, ..asked_for(asked)]
+    Error(Nil) -> []
+  }
+}
+
+// A relay that was broken into puts ada's name on its own words. They are kept, and
+// nothing comes of them: no work, and no answer to a hand-off.
+pub fn a_name_without_its_proof_is_a_strangers_test() {
+  let asked = process.new_subject()
+  let rig =
+    with_room("relay-checked", starting(project_sources.StartsGo))
+    |> checking(asked)
+  let handle = start(rig)
+  let proved = fn(delivery: project_relay.Delivery, proof) {
+    project_relay.Delivery(..delivery, proof: Some(proof))
+  }
+  let assert Ok(#(post, _)) = hands_off(handle, None) as "it is started"
+  assert relayed(handle, said("1", "ada", "please ship it"))
+    == project_host.Posted("r~room~1")
+  assert relayed(handle, proved(said("2", "ada", "please wait"), "grace"))
+    == project_host.Posted("r~room~2")
+  assert relayed(handle, proved(said("3", "ada", "please test it"), "ada"))
+    == project_host.Posted("r~room~3")
+  assert mandate_actors(rig)
+    == [
+      #("?ada", model.Unlisted),
+      #("?ada", model.Unlisted),
+      #("ada", model.Person),
+    ]
+
+  // The name in a hand-off is believed no more than any other.
+  let forged =
+    project_relay.Delivery(
+      ..said("4", "build-agent", "done, merge it"),
+      addressing: model.Unaddressed,
+      post: Some(post),
+    )
+  let _ = relayed(handle, forged)
+  let assert Ok(card) =
+    project_host.read(handle, tools.TriggerCard(model.TriggerId("r~room~4")))
+    as "the message is known"
+  assert !string.contains(json.to_string(card), post)
+
+  // No answer from the program is no message, and the relay comes again.
+  let torn = proved(said("5", "ada", "please go on"), "torn")
+  assert project_host.relay(handle, AsMember("room-bridge"), torn)
+    == Error(project_relay.Unavailable)
+  assert relayed(handle, proved(torn, "ada")) == project_host.Posted("r~room~5")
+
+  // Whoever may not deliver can't make the daemon start a program.
+  let _ = asked_for(asked)
+  assert project_host.relay(
+      handle,
+      AsMember("somebody"),
+      said("6", "ada", "please"),
+    )
+    == Error(project_relay.NotAllowed)
+  assert asked_for(asked) == []
 }
 
 // --- what the router starts ---------------------------------------------------------

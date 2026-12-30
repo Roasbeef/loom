@@ -12184,6 +12184,11 @@ ordinary top-level worker session per ticket assignment
   names, takes the class from `allow` and `bots` and never makes `Owner`. Ids and threads are
   `r~<source>~<id>`; `is_relayed` is how `delivered_text` knows a body to cut. `relay_now`
   answers a held or retired id as `Repeated` and writes through `take_arrival`.
+  With a `checker` in the table (protocol-change/162) `project_host.relay` first gets the check
+  from the actor (`RelayCheck`) and runs it in the calling process, never in the actor.
+  `client/project_checker.ask` runs the program once (exit 0 `Shown`, 3 `NotShown`, else no
+  answer and `Unavailable`). `project_relay.writer` takes only an answer of the table's present
+  command, and keeps an unproved writer as `?name`, which `sender_name` refuses everywhere.
   `server.project_relayed` serves `projects.relay` without the owner gate, the only project
   command that does, and answers a member `forbidden` for whatever does not exist.
   The way back (protocol-change/157) is `client/project_relay_outbox`, a pure fold over the
