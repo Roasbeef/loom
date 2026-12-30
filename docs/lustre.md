@@ -586,6 +586,12 @@ The daemon answers it only after the page grant, the fetch-site check and its
 own check of the bytes (`web_view/image.serve`); see the addendum on images in
 `protocol-change/051`.
 
+A shared file of a project is shown the same way. The viewer
+(`web_view/view/project_viewer`) builds its picture's `src` and its download
+link's `href` from the project's identity and a version number, never from the
+file's name or content, and the daemon answers only the owner's operating page;
+see the addendum on shared files in `protocol-change/051`.
+
 ### Client components inside the server component
 
 A client component is a second Lustre runtime, in the browser, inside the

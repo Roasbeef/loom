@@ -8,16 +8,15 @@
 ////
 //// A row is `view/inbox_parts`' two-line row: a dot, the stage as words and how
 //// long ago the ticket opened, then a chip and the ticket's head. The pane's
-//// eyebrow says the stage in words, its title is the ticket's head and, when a
-//// worker session is bound, the worker's name (`ticket_rule.headline`: a failed
-//// check is titled by its failure), and its meta line states the worker
-//// session's state, the failure's classification, when the ticket opened and why
-//// it was allowed (`ticket_rule.state_words`). The body then draws the check's
-//// output, the worker's session as a button, the messages the worker was given,
-//// the worker's question, and "Your move" with the controls the daemon lists. A
-//// ticket with an open question has its answer box in the pane's message block,
-//// headed "Or message" and the worker's name, with Send in the outbox bar at the
-//// pane's foot. The board carries no branch and no diff stat, so none is drawn.
+//// title is the ticket's head and, when a worker session is bound, the worker's
+//// name (`ticket_rule.headline`: a failed check is titled by its failure), with
+//// one line under it saying whose move it is. The worker's question comes next,
+//// as a card holding the answer box and its Send, so a phone shows both without
+//// scrolling. Then what describes the work: the failure, the pull request, the
+//// check's output, "Your move" with the acts that carry it on, the worker's
+//// session, the messages it was given, and a folded "Details" line for the
+//// policy and each message's route. Close and Stop are quiet buttons at the
+//// end. The board carries no branch and no diff stat, so none is drawn.
 ////
 //// Everything a ticket holds, its title, its stage word, its question and
 //// options, its pull request and the daemon's reason for a failure, is drawn
@@ -34,15 +33,15 @@
 ////
 //// ## Flow
 ////
-//// `row` → `pane` → `checked` → `question` → `move` → `answer_block`
+//// `row` → `pane` → `question` → `checked` → `move` → `ending`
 ////
 //// 1. `row` draws one thread in the list.
-//// 2. `pane` draws the ticket's stage, title, facts and notice.
-//// 3. `checked` draws the check's sentence and output.
-//// 4. `question` draws what the worker asked.
-//// 5. `move` draws "Your move": a button for each act the daemon lists, or
-////    the confirmation for one that was pressed.
-//// 6. `answer_block` draws the answer box when the daemon lists an answer.
+//// 2. `pane` draws the ticket's title, standing and body in order.
+//// 3. `question` draws what the worker asked, and the answer box.
+//// 4. `checked` draws the check's sentence and output.
+//// 5. `move` draws "Your move": a button for each act that carries the work on,
+////    or the confirmation for one that was pressed.
+//// 6. `ending` draws Close and Stop, or their confirmation.
 
 import gleam/dynamic/decode
 import gleam/int
@@ -56,8 +55,11 @@ import lustre/element/html
 import lustre/element/keyed
 import lustre/event
 import session_view/project_board as board
+import web_view/project_cards
 import web_view/ticket_rule.{type Control, type Key, type Opened, type Waiting}
 import web_view/view/inbox_parts as parts
+import web_view/view/mark
+import web_view/view/reaction_bar
 
 /// The most characters of an answer the box takes.
 pub const answer_limit = 8192
@@ -100,6 +102,8 @@ pub type Offer(message) {
     /// ask for it. A ticket whose session the page cannot open draws words and
     /// no button.
     open_worker: Option(message),
+    /// What the emoji under each message of the thread are drawn from.
+    reactions: reaction_bar.Offer(message),
   )
 }
 
@@ -141,7 +145,9 @@ pub fn row(
   )
 }
 
-/// The pane of the open ticket thread.
+/// The pane of the open ticket thread. The question comes first, with its
+/// answer box directly under it, so a phone shows both without scrolling. What
+/// describes the ticket follows, and the two acts that end it come last.
 ///
 /// ## Examples
 ///
@@ -156,29 +162,64 @@ pub fn pane(offer: Offer(message)) -> Element(message) {
     offer.opening,
     offer.back,
     [
-      parts.eyebrow("Ticket", board.stage_word(ticket.stage), None),
       parts.title(titled(ticket, offer.worker)),
-      html.p([attribute.class("inbox-meta")], [
-        html.text(
-          ticket_rule.state_words(offer.opened.detail, ticket)
-          <> " "
-          <> string.capitalise(board.opened_words(ticket.opened_ms, offer.now))
-          <> ". "
-          <> board.mandate_words(ticket.mandate),
-        ),
-      ]),
+      state_line(offer),
+      question(offer),
+      told(offer),
       failure(ticket),
-      runs_on(ticket),
       pull_request(ticket),
       landed(ticket),
       checked(ticket, offer.now),
-      worker_session(offer),
-      thread(offer.opened.detail),
-      question(offer),
       move(offer),
+      html.p([attribute.class("inbox-meta")], [
+        html.text(ticket_rule.state_words(offer.opened.detail, ticket)),
+      ]),
+      worker_session(offer),
+      thread(offer),
+      details(offer),
+      ending(offer),
     ],
-    answer_block(offer),
-    outbox(offer),
+    [],
+    element.none(),
+  )
+}
+
+/// Where the ticket stands, on one quiet line: a state mark, whose move it is,
+/// the stage in words and how long ago the ticket opened.
+fn state_line(offer: Offer(message)) -> Element(message) {
+  let stage = offer.ticket.stage
+
+  // A review stage also needs a person, so it is asked about first.
+  let #(shape, move) = case
+    project_cards.is_review(stage),
+    board.attention(stage),
+    stage
+  {
+    True, _, _ -> #(mark.Review, "Ready for your review")
+    False, board.NeedsPerson, _ -> #(mark.Needs, "Waiting on you")
+    False, board.NeedsNobody, board.Working -> #(mark.Working, "In progress")
+    False, board.NeedsNobody, board.Ended(_) -> #(mark.Ended, "Finished")
+    False, board.NeedsNobody, _ -> #(mark.Quiet, "Not started")
+  }
+
+  // A stage whose word only repeats whose move it is goes unsaid.
+  let named = case stage {
+    board.PersonAnswer | board.PersonReview | board.Working -> []
+    _ -> [
+      html.span([], [html.text(board.stage_word(stage))]),
+      html.text(" · "),
+    ]
+  }
+
+  html.p(
+    [attribute.class("ticket-state")],
+    list.flatten([
+      [mark.view(shape), html.text(move <> " · ")],
+      named,
+      [
+        html.text(board.opened_words(offer.ticket.opened_ms, offer.now)),
+      ],
+    ]),
   )
 }
 
@@ -189,11 +230,6 @@ fn titled(ticket: board.Ticket, worker: Option(String)) -> String {
     Some(name) -> ticket_rule.headline(ticket) <> " · " <> name
     None -> ticket_rule.headline(ticket)
   }
-}
-
-/// What to call the worker in a heading that addresses it.
-fn worker_name(offer: Offer(message)) -> String {
-  option.unwrap(offer.worker, "the worker")
 }
 
 /// What the check made of the latest commit, as a sentence and, when the daemon
@@ -230,7 +266,7 @@ fn worker_session(offer: Offer(message)) -> Element(message) {
         html.button(
           [
             attribute.type_("button"),
-            attribute.class("inbox-btn"),
+            attribute.class("inbox-btn ticket-quiet"),
             event.on_click(press),
           ],
           [html.text("Open the worker's session")],
@@ -250,8 +286,8 @@ fn worker_session(offer: Offer(message)) -> Element(message) {
 /// The messages the worker was given, oldest first, when the read of the ticket
 /// holds any. A message whose text the ledger does not hold says so, because an
 /// empty line would read as an empty message. Every word is a text node.
-fn thread(detail: Option(board.Detail)) -> Element(message) {
-  case option.map(detail, fn(read) { read.inputs }) {
+fn thread(offer: Offer(message)) -> Element(message) {
+  case option.map(offer.opened.detail, fn(read) { read.inputs }) {
     None | Some([]) -> element.none()
     Some(found) ->
       parts.section("Messages", [
@@ -260,13 +296,7 @@ fn thread(detail: Option(board.Detail)) -> Element(message) {
           list.map(found, fn(each) {
             html.li([], [
               html.p([attribute.class("inbox-meta")], [
-                html.text(
-                  option.unwrap(each.actor, "someone")
-                  <> " via "
-                  <> option.unwrap(each.source, "a source")
-                  <> " · "
-                  <> board.delivery_words(each.delivery),
-                ),
+                html.text(option.unwrap(each.actor, "someone")),
               ]),
               html.p([], [
                 html.text(case each.text {
@@ -274,6 +304,7 @@ fn thread(detail: Option(board.Detail)) -> Element(message) {
                   None -> "(the text is not in the ledger)"
                 }),
               ]),
+              reactions(offer, each),
             ])
           }),
         ),
@@ -281,55 +312,65 @@ fn thread(detail: Option(board.Detail)) -> Element(message) {
   }
 }
 
-/// The bar at the pane's foot: the answer's Send when the page holds an Answer
-/// control for the open question, and what the page last said about an act.
-fn outbox(offer: Offer(message)) -> Element(message) {
-  let sending = offer.opened.progress == ticket_rule.Sending
-
-  // The answer's Send is drawn only for a question the daemon lists an Answer
-  // control for.
-  let answering = case offer.ticket.question {
-    Some(asked) -> list.contains(offer.controls, ticket_rule.Answer(asked.seq))
-    None -> False
-  }
-
-  // With nothing to answer the bar shows only what the page said about an act.
-  case answering, offer.opened.notice {
-    False, None -> element.none()
-    False, Some(_) ->
-      parts.outbox_bar(
-        "",
-        notice_words(offer.opened.notice),
-        [],
-        element.none(),
-      )
-    True, _ ->
-      parts.outbox_bar(
-        "Not sent.",
-        case notice_words(offer.opened.notice) {
-          "" -> "Nothing is sent until you press Send answer."
-          words -> words
-        },
-        [],
-        html.button(
-          [
-            attribute.type_("submit"),
-            attribute.attribute("form", answer_form_id),
-            attribute.class("inbox-primary"),
-            attribute.disabled(sending),
-          ],
-          [
-            html.text(case offer.opened.progress {
-              ticket_rule.Sending -> "Sending"
-              ticket_rule.Resting -> "Send answer"
-            }),
-          ],
-        ),
-      )
+/// What the page last said about an act, where the person is looking when they
+/// act: under the question's card.
+fn told(offer: Offer(message)) -> Element(message) {
+  case notice_words(offer.opened.notice) {
+    "" -> element.none()
+    words ->
+      html.p([attribute.class("ticket-told"), attribute.role("status")], [
+        html.text(words),
+      ])
   }
 }
 
-/// The words of the page's last statement about an act, or none.
+/// The policy that allowed the ticket, where its worker runs and how each
+/// message reached it: true, rarely wanted, and so folded away.
+fn details(offer: Offer(message)) -> Element(message) {
+  let ticket = offer.ticket
+
+  // Each message's route, in the words the ledger recorded.
+  let routes = case offer.opened.detail {
+    Some(read) ->
+      list.map(read.inputs, fn(each) {
+        html.p([attribute.class("inbox-meta")], [
+          html.text(
+            option.unwrap(each.actor, "someone")
+            <> " via "
+            <> option.unwrap(each.source, "a source")
+            <> " · "
+            <> board.delivery_words(each.delivery),
+          ),
+        ])
+      })
+    None -> []
+  }
+
+  html.details([attribute.class("ticket-details")], [
+    html.summary([], [html.text("Details")]),
+    html.p([attribute.class("inbox-meta")], [
+      html.text(board.mandate_words(ticket.mandate)),
+    ]),
+    runs_on(ticket),
+    ..routes
+  ])
+}
+
+/// The emoji on one message the worker was given. A message with no
+/// conversation line has nothing a reaction could name.
+fn reactions(offer: Offer(message), each: board.Input) -> Element(message) {
+  case each.line {
+    Some(line) ->
+      reaction_bar.view(
+        offer.reactions,
+        "line:" <> int.to_string(line),
+        each.marks,
+      )
+    None -> element.none()
+  }
+}
+
+/// What the page last said about an act about an act, or none.
 fn notice_words(notice: Option(ticket_rule.Notice)) -> String {
   case notice {
     None -> ""
@@ -337,10 +378,6 @@ fn notice_words(notice: Option(ticket_rule.Notice)) -> String {
     Some(ticket_rule.Refused(words)) -> words
   }
 }
-
-/// The id of the answer form, which the bar's Send names in its `form`
-/// attribute. Only one ticket's thread is open at a time.
-const answer_form_id = "inbox-answer-form"
 
 /// The daemon's reason for a worker that never reported, when it gave one.
 fn failure(ticket: board.Ticket) -> Element(message) {
@@ -387,15 +424,16 @@ fn landed(ticket: board.Ticket) -> Element(message) {
   }
 }
 
-/// The worker's question with its options, and the answer form when the page
-/// holds an Answer control for it. A ticket with no open question says so.
+/// The worker's question as a card: who wrote it, the question whole, its
+/// options, and the answer box with its Send when the page holds an Answer
+/// control for it. The words are a model's, which the card's caption says. A
+/// ticket with no open question draws no card.
 fn question(offer: Offer(message)) -> Element(message) {
   case offer.ticket.question {
-    None ->
-      html.p([attribute.class("inbox-meta")], [html.text("No open question.")])
+    None -> element.none()
     Some(asked) ->
-      parts.section("The worker's question", [
-        parts.quote_whole("The worker asks, untrusted text", asked.text),
+      html.section([attribute.class("ticket-question")], [
+        parts.quote_whole("From the worker, written by a model", asked.text),
         case asked.options {
           [] -> element.none()
           found ->
@@ -403,30 +441,17 @@ fn question(offer: Offer(message)) -> Element(message) {
               html.text("Options: " <> string.join(found, " · ")),
             ])
         },
+        case list.contains(offer.controls, ticket_rule.Answer(asked.seq)) {
+          True -> answer_form(offer, asked.seq)
+          False -> element.none()
+        },
       ])
   }
 }
 
-/// The message block: the answer box under "Or message" and the worker's name,
-/// or nothing when the page holds no Answer control for the open question. The
-/// box is keyed by how many answers were recorded, so a recorded answer leaves
-/// an empty box and a refused one keeps the text.
-fn answer_block(offer: Offer(message)) -> List(Element(message)) {
-  case offer.ticket.question {
-    Some(asked) ->
-      case list.contains(offer.controls, ticket_rule.Answer(asked.seq)) {
-        True -> [
-          parts.section("Or message " <> worker_name(offer), [
-            answer_form(offer, asked.seq),
-          ]),
-        ]
-        False -> []
-      }
-    None -> []
-  }
-}
-
-/// The answer form, drawn under the message block's heading.
+/// The answer form and its Send. The box is keyed by how many answers were
+/// recorded, so a recorded answer leaves an empty box and a refused one keeps
+/// the text.
 fn answer_form(offer: Offer(message), seq: Int) -> Element(message) {
   keyed.div([attribute.class("inbox-send")], [
     #(
@@ -440,7 +465,6 @@ fn answer_form(offer: Offer(message), seq: Int) -> Element(message) {
         <> int.to_string(offer.opened.answered),
       html.form(
         [
-          attribute.id(answer_form_id),
           attribute.class("inbox-form"),
           event.on("submit", submitted(seq, offer.answer))
             |> event.prevent_default,
@@ -456,6 +480,19 @@ fn answer_form(offer: Offer(message), seq: Int) -> Element(message) {
               attribute.attribute("maxlength", int.to_string(answer_limit)),
             ],
             "",
+          ),
+          html.button(
+            [
+              attribute.type_("submit"),
+              attribute.class("inbox-primary"),
+              attribute.disabled(offer.opened.progress == ticket_rule.Sending),
+            ],
+            [
+              html.text(case offer.opened.progress {
+                ticket_rule.Sending -> "Sending"
+                ticket_rule.Resting -> "Send answer"
+              }),
+            ],
           ),
         ],
       ),
@@ -488,52 +525,69 @@ fn form_field() -> decode.Decoder(#(String, String)) {
   decode.success(#(name, value))
 }
 
-/// The buttons for Close, Retry, Recheck, Publish, Land and Stop, in the rule's
-/// order, or the confirmation when one of the acts that cannot be undone was
-/// pressed. A page that holds no control says who can act.
-fn move(offer: Offer(message)) -> Element(message) {
-  let buttons =
-    list.filter(offer.controls, fn(control) {
-      case control {
-        ticket_rule.Answer(_) -> False
-        ticket_rule.Close
-        | ticket_rule.Retry
-        | ticket_rule.Recheck
-        | ticket_rule.Publish
-        | ticket_rule.Land
-        | ticket_rule.Stop -> True
-      }
-    })
+/// Whether a control ends the ticket, which puts it at the foot of the pane.
+type Weight {
+  Forward
+  Final
+}
 
-  // Whether the daemon lists an answer for the open question decides whether
-  // "Your move" is drawn over the answer box even when no button is left.
-  let answering = case offer.ticket.question {
-    Some(asked) -> list.contains(offer.controls, ticket_rule.Answer(asked.seq))
-    None -> False
+/// The weight of a control, or none for the answer, which the card draws.
+fn weight(control: Control) -> Option(Weight) {
+  case control {
+    ticket_rule.Answer(_) -> None
+    ticket_rule.Retry
+    | ticket_rule.Recheck
+    | ticket_rule.Publish
+    | ticket_rule.Land -> Some(Forward)
+    ticket_rule.Close | ticket_rule.Stop -> Some(Final)
   }
+}
 
-  // A page that may not operate draws words and no button. One that may draws
-  // the confirmation when an act was asked about, and otherwise one button for
-  // each control left, under the "Your move" heading.
-  case offer.standing, offer.opened.confirm, buttons {
-    ticket_rule.Watching, _, _ ->
+/// "Your move": the acts that carry the work on, or the confirmation of one that
+/// was pressed. A page that may not operate draws words and no button.
+fn move(offer: Offer(message)) -> Element(message) {
+  case offer.standing {
+    ticket_rule.Watching ->
       html.p([attribute.class("inbox-meta")], [
         html.text("Only the owner's operating page can act on a ticket."),
       ])
-    ticket_rule.Operating, ticket_rule.Asked(control), _ ->
-      parts.section("Your move", [
-        case list.contains(offer.controls, control) {
-          True -> confirmation(offer, control)
-          False -> buttons_row(offer, buttons)
-        },
-      ])
-    ticket_rule.Operating, ticket_rule.Unasked, [] ->
-      case answering {
-        True -> parts.section("Your move", [])
-        False -> element.none()
+    ticket_rule.Operating ->
+      case acts(offer, Forward) {
+        Some(drawn) -> parts.section("Your move", [drawn])
+        None -> element.none()
       }
-    ticket_rule.Operating, ticket_rule.Unasked, [_, ..] ->
-      parts.section("Your move", [buttons_row(offer, buttons)])
+  }
+}
+
+/// Close and Stop, as quiet actions at the end of the pane.
+fn ending(offer: Offer(message)) -> Element(message) {
+  case offer.standing, acts(offer, Final) {
+    ticket_rule.Operating, Some(drawn) ->
+      html.div([attribute.class("ticket-end")], [drawn])
+    ticket_rule.Operating, None | ticket_rule.Watching, _ -> element.none()
+  }
+}
+
+/// The buttons of one weight, or the confirmation when one of that weight was
+/// pressed and the daemon still lists it. None when there is nothing to draw.
+fn acts(offer: Offer(message), wanted: Weight) -> Option(Element(message)) {
+  let buttons =
+    list.filter(offer.controls, fn(control) { weight(control) == Some(wanted) })
+
+  // A confirmation replaces the buttons beside it, where the press was made.
+  case offer.opened.confirm, buttons {
+    ticket_rule.Asked(control), _ ->
+      case
+        weight(control) == Some(wanted),
+        list.contains(offer.controls, control),
+        buttons
+      {
+        True, True, _ -> Some(confirmation(offer, control))
+        _, _, [] -> None
+        _, _, [_, ..] -> Some(buttons_row(offer, buttons))
+      }
+    ticket_rule.Unasked, [] -> None
+    ticket_rule.Unasked, [_, ..] -> Some(buttons_row(offer, buttons))
   }
 }
 
@@ -567,9 +621,10 @@ fn buttons_row(
           html.button(
             [
               attribute.type_("button"),
-              attribute.class(case recommended {
-                True -> "inbox-primary"
-                False -> "inbox-btn"
+              attribute.class(case recommended, weight(control) {
+                True, _ -> "inbox-primary"
+                False, Some(Final) -> "inbox-btn ticket-quiet"
+                False, Some(Forward) | False, None -> "inbox-btn"
               }),
               attribute.disabled(offer.opened.progress == ticket_rule.Sending),
               event.on_click(offer.press(control)),

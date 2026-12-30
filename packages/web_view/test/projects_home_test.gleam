@@ -18,9 +18,11 @@ import gleam/option.{None, Some}
 import gleam/string
 import lustre/effect
 import lustre/element.{type Element}
+import place_fixture
 import session_view/project_board as board
 import session_view/project_held
 import session_view/project_notebook
+import session_view/project_reactions
 import web_view/creations
 import web_view/ending
 import web_view/get_started
@@ -146,7 +148,7 @@ fn detail_saying(seq: Int, text: String) -> json.JsonValue {
 }
 
 fn listed(document: json.JsonValue) -> feed.Read {
-  feed.Heard([feed.Listed("p1", "/src/loom", "router-1", document)])
+  feed.Heard([feed.Listed("p1", "/src/loom", "", "router-1", document)])
 }
 
 const now = 7_400_000
@@ -183,6 +185,7 @@ fn projects_with(
   answer: fn(String, String, Int, String) -> feed.Answer,
 ) -> home.Projects {
   home.Projects(
+    place: place_fixture.silent(),
     settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
     govern: fn(_, _, _) { Nil },
     set_settings: fn(_, _, _, _, deliver) {
@@ -656,7 +659,7 @@ pub fn pressing_a_ticket_reads_it_and_shows_why_it_was_allowed_test() {
 
   assert list.contains(drain(asked), ReadTicket("p1", "t-ask"))
   assert string.contains(html, "You asked for it in the composer. Policy v1.")
-  assert string.contains(html, "The worker&#39;s question")
+  assert string.contains(html, "From the worker, written by a model")
   assert string.contains(html, "which database?")
   assert string.contains(html, "Send answer")
   assert string.contains(html, "add storage")
@@ -834,6 +837,7 @@ pub fn a_refused_close_is_said_in_words_test() {
   let asked = process.new_subject()
   let projects =
     home.Projects(
+      place: place_fixture.silent(),
       settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
       govern: fn(_, _, _) { Nil },
       set_settings: fn(_, _, _, _, deliver) {
@@ -895,6 +899,7 @@ pub fn a_failed_start_shows_the_reason_and_offers_what_is_listed_test() {
     ])
   let projects =
     home.Projects(
+      place: place_fixture.silent(),
       settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
       govern: fn(_, _, _) { Nil },
       set_settings: fn(_, _, _, _, deliver) {
@@ -946,6 +951,7 @@ pub fn an_ended_ticket_has_no_close_button_test() {
   let done = ticket("t-done", "ended/closed", 1000, "done")
   let projects =
     home.Projects(
+      place: place_fixture.silent(),
       settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
       govern: fn(_, _, _) { Nil },
       set_settings: fn(_, _, _, _, deliver) {
@@ -1000,7 +1006,7 @@ pub fn a_phone_reveals_the_pane_and_back_shows_the_list_test() {
   let back = run(model, home.ProjectListShown)
   assert string.contains(drawn(back), "inbox-reading-default")
   assert !string.contains(drawn(back), "inbox-reading-pressed")
-  assert string.contains(drawn(back), "‹ Project")
+  assert string.contains(drawn(back), "‹ Threads")
 
   // The page's own back leaves for the list of projects.
   let left = run(model, home.ProjectPageClosed)
@@ -1315,6 +1321,7 @@ fn serving_check(output: String) -> home.Model {
   let ticket = checking(output)
   let projects =
     home.Projects(
+      place: place_fixture.silent(),
       settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
       govern: fn(_, _, _) { Nil },
       set_settings: fn(_, _, _, _, deliver) {
@@ -1922,7 +1929,10 @@ fn drain_paged(asked: Subject(Paged)) -> List(Paged) {
 // force with where each came from.
 pub fn a_project_page_shows_the_router_its_decisions_and_the_tickets_test() {
   let asked = process.new_subject()
-  let html = drawn(paging(asked))
+  let page = paging(asked)
+  let html =
+    drawn(page)
+    <> drawn(run(page, home.ProjectPaneChosen(project_page.Activity)))
 
   assert drain_paged(asked) == [ReadSettings("p1")]
   assert string.contains(
@@ -1934,7 +1944,7 @@ pub fn a_project_page_shows_the_router_its_decisions_and_the_tickets_test() {
     html,
     "Ignored, decided by the router, which Jev left: abstained",
   )
-  assert string.contains(html, "ANSWER<")
+  assert string.contains(html, "Waiting on you · 1")
   assert string.contains(html, "Showing 2 of 25 tickets.")
 
   // The list shows the ticket's title and never its raw id.
@@ -1973,11 +1983,12 @@ pub fn the_list_then_the_inbox_shows_no_leaked_ticket_test() {
 // The header is the project's folder name, with the whole path as a quiet line
 // of text and never as an attribute.
 pub fn the_header_shows_the_folder_name_and_the_path_as_text_test() {
-  let html = drawn(paging(process.new_subject()))
+  let model = paging(process.new_subject())
+  assert string.contains(drawn(model), "<h2 class=\"project-name\">loom</h2>")
 
-  assert string.contains(html, "<h2 class=\"project-name\">loom</h2>")
+  // The path is a line of the settings, which the header's menu opens.
+  let html = drawn(run(model, home.ProjectPaneChosen(project_page.Settings)))
   assert string.contains(html, "<p class=\"project-path\">/src/loom</p>")
-  assert string.contains(html, "<span>loom</span>")
   assert !string.contains(html, "=\"/src/loom\"")
 }
 
@@ -2019,14 +2030,15 @@ pub fn a_row_shows_a_worker_label_only_when_it_is_worth_showing_test() {
     })
   let named = drawn(run(opened(start), home.ProjectOpened("p1")))
 
-  assert string.contains(named, "<span class=\"inbox-head\">builder-7</span>")
+  assert string.contains(named, " · builder-7</span>")
 }
 
 // The activity pane names the ticket each decision opened by its title and says
 // the reason the decider gave, as text. A time follows a space: "5m ago".
 pub fn activity_rows_name_their_ticket_and_reason_test() {
   let asked = process.new_subject()
-  let html = drawn(paging(asked))
+  let html =
+    drawn(run(paging(asked), home.ProjectPaneChosen(project_page.Activity)))
 
   assert string.contains(html, "Ticket: ")
   assert string.contains(html, ">pick a database<")
@@ -2046,9 +2058,13 @@ pub fn the_settings_form_shows_each_fields_source_test() {
   let html =
     drawn(run(paging(asked), home.ProjectPaneChosen(project_page.Settings)))
 
-  assert string.contains(html, "Check · set for this project")
-  assert string.contains(html, "Most workers at once · the default")
-  assert string.contains(html, "value=\"make check\"")
+  assert string.contains(
+    html,
+    ">make check</textarea><p class=\"settings-source\">set for this project</p>",
+  )
+  assert string.contains(html, ">Most workers at once</p>")
+  assert string.contains(html, ">the default</p>")
+  assert string.contains(html, ">make check</textarea>")
   assert !string.contains(html, "Settings saved.")
 }
 
@@ -2119,7 +2135,7 @@ pub fn unread_settings_are_read_with_the_next_board_test() {
   let newer = board_with_ticket_only("t-ask", 8)
   let refreshed =
     run(model, home.BoardsRead(home.board_reads(model), listed(newer)))
-  assert string.contains(drawn(refreshed), "value=\"make check\"")
+  assert string.contains(drawn(refreshed), ">make check</textarea>")
   assert drain_paged(asked) == [ReadSettings("p1")]
 
   let again =
@@ -2130,7 +2146,7 @@ pub fn unread_settings_are_read_with_the_next_board_test() {
         listed(board_with_ticket_only("t-ask", 9)),
       ),
     )
-  assert string.contains(drawn(again), "value=\"make check\"")
+  assert string.contains(drawn(again), ">make check</textarea>")
   assert drain_paged(asked) == []
 }
 
@@ -2144,7 +2160,7 @@ pub fn the_selected_ticket_survives_a_board_refresh_test() {
   let refreshed =
     run(model, home.BoardsRead(home.board_reads(model), listed(newer)))
 
-  assert string.contains(drawn(refreshed), "inbox-reading-pressed")
+  assert string.contains(drawn(refreshed), "project-showing-side")
   assert string.contains(drawn(refreshed), "pick a database")
 
   let gone =
@@ -2211,7 +2227,7 @@ pub fn the_settings_form_writes_only_what_changed_test() {
   assert drain_paged(asked)
     == [Wrote("p1", 3, [#("check", Some(["make verify"]))], None)]
   assert string.contains(drawn(saved), "Settings saved.")
-  assert string.contains(drawn(saved), "value=\"make verify\"")
+  assert string.contains(drawn(saved), ">make verify</textarea>")
 }
 
 // Turning publishing on names the URL the settings showed.
@@ -2471,7 +2487,7 @@ pub fn a_refusal_stays_beside_its_rule_until_the_rule_is_acted_on_test() {
   let html = drawn(refused)
 
   assert string.contains(html, words)
-  assert at(html, words) > at(html, "PUBLISHING")
+  assert at(html, words) > at(html, ">Publishing</h3>")
   assert at(html, words) > at(html, "Set to auto")
 
   // A new board does not take it away.
@@ -2710,9 +2726,10 @@ pub fn a_waiting_reply_is_shown_whole_and_ruled_on_by_its_key_test() {
       asked,
       feed.Governed(json.Object([])),
     )
-  assert string.contains(drawn(page), "REPLIES TO SEND")
-  assert string.contains(drawn(page), "Asks a question on #12")
-  assert string.contains(drawn(page), "Which &lt;img src=x&gt; one?")
+  let waiting = drawn(run(page, home.ProjectPaneChosen(project_page.Threads)))
+  assert string.contains(waiting, "REPLIES TO SEND")
+  assert string.contains(waiting, "Asks a question on #12")
+  assert string.contains(waiting, "Which &lt;img src=x&gt; one?")
 
   let sent =
     run(page, home.ProjectGoverning(feed.SettleReply("k1", project_held.Send)))
@@ -2761,7 +2778,9 @@ pub fn a_proposed_setting_and_a_note_are_shown_whole_test() {
       asked,
       feed.Governed(json.Object([])),
     )
-  let shown = drawn(page)
+  let shown =
+    drawn(run(page, home.ProjectPaneChosen(project_page.Threads)))
+    <> drawn(run(page, home.ProjectPaneChosen(project_page.Settings)))
   assert string.contains(shown, "PROPOSED SETTINGS")
   assert string.contains(shown, "make lint")
   assert string.contains(shown, "make &lt;img src=x&gt;")
@@ -2791,4 +2810,290 @@ pub fn the_source_settings_offer_the_replies_switch_test() {
     ))
   assert string.contains(page, "Every reply waits for you to send it.")
   assert string.contains(page, "Send replies to the list")
+}
+
+// A project page over a daemon that serves hostile words for its name, its
+// instructions and a shared file. Each file read is told to the returned
+// subject.
+fn placed() -> #(home.Model, Subject(String)) {
+  let reads = process.new_subject()
+  let #(start, _) = serving(mixed())
+  let assert Some(projects) = start.projects as "the fixture serves projects"
+  let place =
+    home.Place(
+      ..place_fixture.silent(),
+      record: fn(_, deliver) {
+        deliver(
+          feed.RecordHeard(
+            json.Object([
+              #("revision", json.Int(2)),
+              #("name", json.String("<b>Loom</b>")),
+              #("instructions", json.String("</textarea><script>x</script>")),
+            ]),
+          ),
+        )
+      },
+      files: fn(_, deliver) {
+        deliver(
+          feed.FilesHeard(
+            json.Object([
+              #(
+                "files",
+                json.Array([
+                  json.Object([
+                    #("name", json.String("plan.txt")),
+                    #("size", json.Int(3)),
+                  ]),
+                ]),
+              ),
+            ]),
+          ),
+        )
+      },
+      file: fn(_, name, deliver) {
+        process.send(reads, name)
+        deliver(feed.FileText("<img src=x onerror=alert(1)>"))
+      },
+    )
+  let start =
+    home.Start(..start, projects: Some(home.Projects(..projects, place: place)))
+
+  #(run(opened(start), home.ProjectOpened("p1")), reads)
+}
+
+pub fn the_context_and_a_file_are_drawn_as_text_test() {
+  let #(model, reads) = placed()
+  let context = run(model, home.ProjectPaneChosen(project_page.Context))
+  let html = drawn(context)
+
+  assert string.contains(html, "&lt;b&gt;Loom")
+  assert string.contains(html, "plan.txt")
+  assert !string.contains(html, "<b>Loom")
+  assert !string.contains(html, "<script>x")
+
+  let html =
+    drawn(run(context, home.ProjectActed(project_page.FileOpened("plan.txt"))))
+
+  assert process.receive(reads, 0) == Ok("plan.txt")
+  assert string.contains(html, "&lt;img src=x")
+  assert !string.contains(html, "<img src=x")
+}
+
+pub fn a_file_the_daemon_did_not_list_is_never_read_test() {
+  let #(model, reads) = placed()
+  let _ =
+    run(model, home.ProjectActed(project_page.FileOpened("../../etc/passwd")))
+
+  assert process.receive(reads, 0) == Error(Nil)
+}
+
+pub fn a_comment_goes_to_the_project_quoting_the_passage_test() {
+  let #(model, _) = placed()
+  let viewing =
+    run(model, home.ProjectActed(project_page.FileOpened("plan.txt")))
+  let writing = run(viewing, home.ProjectActed(project_page.PassagePicked(0)))
+  let html = drawn(writing)
+
+  assert string.contains(html, "Goes to &lt;b&gt;Loom")
+  assert string.contains(html, "name=\"comment\"")
+
+  // The fixture refuses every post, so the comment says it did not go and
+  // offers to send again.
+  let html =
+    drawn(run(writing, home.ProjectActed(project_page.Commented("why?"))))
+
+  assert string.contains(html, "The daemon did not take that request.")
+  assert string.contains(html, "Send Again")
+}
+
+// --- the project-first home ---------------------------------------------------
+
+// The page as a browser first finds it: nobody has pressed anything, and the
+// activity read answers, so the first round closes and decides the centre.
+fn landed(start: home.Start) -> home.Model {
+  let quiet = home.Start(..start, activity: fn(_, deliver) { deliver([]) })
+
+  run(home.new(quiet), home.TimerReady(process.new_subject()))
+}
+
+// An owner with a project opens on the list of projects, which says what waits
+// and offers each waiting ticket, and the rail leads with the project.
+pub fn an_owner_with_a_project_lands_on_the_projects_test() {
+  let html = drawn(landed(serving(mixed()).0))
+
+  assert string.contains(html, "<h1>Projects</h1>")
+  assert string.contains(html, "class=\"project-row-open\"")
+  assert string.contains(html, "mark mark-needs")
+  assert at(html, "rail-projects") < at(html, "aria-label=\"Inbox folders\"")
+  assert !string.contains(html, "<span class=\"nm\">Projects</span>")
+}
+
+// The way back from a project's page is the list of projects, even for a person
+// who reached the project from the inbox, and the rail's heading leads there
+// from anywhere.
+pub fn the_projects_are_one_press_from_a_project_and_from_the_inbox_test() {
+  let inbox = run(landed(serving(mixed()).0), home.ShowingInbox)
+  assert string.contains(drawn(inbox), "<h1>Waiting</h1>")
+  assert string.contains(drawn(inbox), "class=\"waiting-filter\"")
+
+  let inside = run(inbox, home.ProjectOpened("p1"))
+  assert string.contains(drawn(inside), "<h1>Project</h1>")
+
+  let back = run(inside, home.ProjectPageClosed)
+  assert string.contains(drawn(back), "<h1>Projects</h1>")
+
+  let again = run(inbox, home.ShowingProjects)
+  assert string.contains(drawn(again), "<h1>Projects</h1>")
+}
+
+// With no project the page lands as it did: no list of projects, no section in
+// the rail, and a press for the list does nothing.
+pub fn an_owner_with_no_project_keeps_the_old_landing_test() {
+  let none =
+    projects_with(
+      process.new_subject(),
+      fn() { feed.Heard([]) },
+      fn(_, _) { feed.TicketGone },
+      fn(_, _, _, _) { feed.Recorded },
+    )
+  let model = landed(start_with(Some(none)))
+  let html = drawn(model)
+
+  assert !string.contains(html, "projects-home")
+  assert !string.contains(html, "rail-projects")
+  assert drawn(run(model, home.ShowingProjects)) == html
+}
+
+// The list of projects is ordered by need, holds one count, on "Waiting", and no
+// folder paths.
+pub fn the_projects_screen_counts_once_and_says_what_waits_test() {
+  let model = landed(serving(mixed()).0)
+  let html = drawn(model)
+
+  assert string.contains(html, "class=\"projects-waiting\"")
+  assert !string.contains(html, "need-pill")
+  assert !string.contains(html, "need you")
+  assert !string.contains(html, "project-path")
+}
+
+// A page whose conversation holds one post with the router's mark, and whose
+// place tells each reaction it was asked for and answers `write`.
+fn reacting(
+  write: feed.PlaceWrite,
+) -> #(home.Model, Subject(#(String, String, project_reactions.Change))) {
+  let asked = process.new_subject()
+  let #(start, _) = serving(mixed())
+  let assert Some(projects) = start.projects as "the fixture serves projects"
+  let place =
+    home.Place(
+      ..place_fixture.silent(),
+      conversation: fn(_, _, deliver) {
+        deliver(
+          feed.ConversationHeard(
+            json.Object([
+              #(
+                "entries",
+                json.Array([
+                  json.Object([
+                    #("kind", json.String("post")),
+                    #("seq", json.Int(4)),
+                    #("text", json.String("do it")),
+                    #(
+                      "reactions",
+                      json.Array([
+                        json.Object([
+                          #("emoji", json.String("<")),
+                          #("by", json.Array([json.String("router")])),
+                        ]),
+                        json.Object([
+                          #("emoji", json.String("<b>")),
+                          #("by", json.Array([json.String("router")])),
+                        ]),
+                      ]),
+                    ),
+                  ]),
+                ]),
+              ),
+            ]),
+          ),
+        )
+      },
+      react: fn(_, target, emoji, change, deliver) {
+        process.send(asked, #(target, emoji, change))
+        deliver(write)
+      },
+    )
+  let start =
+    home.Start(..start, projects: Some(home.Projects(..projects, place: place)))
+
+  #(run(opened(start), home.ProjectOpened("p1")), asked)
+}
+
+fn press(model: home.Model, change: project_reactions.Change) -> home.Model {
+  run(model, home.ReactionChosen("p1", "line:4", "👍", change))
+}
+
+pub fn a_reaction_is_sent_and_shown_once_the_daemon_takes_it_test() {
+  let #(model, asked) = reacting(feed.Written)
+  let before = drawn(model)
+
+  // What an agent left is text, and a mark longer than one character is not
+  // drawn at all. The picker offers the fixed row.
+  assert string.contains(before, "&lt;")
+  assert !string.contains(before, "&lt;b&gt;")
+  assert !string.contains(before, "<b></span>")
+  assert string.contains(before, "aria-label=\"Add a reaction\"")
+
+  let after = press(model, project_reactions.Add)
+  assert process.receive(asked, 0)
+    == Ok(#("line:4", "👍", project_reactions.Add))
+  assert string.contains(drawn(after), "react-chip react-mine")
+
+  let back = press(after, project_reactions.Remove)
+  assert process.receive(asked, 0)
+    == Ok(#("line:4", "👍", project_reactions.Remove))
+  assert !string.contains(drawn(back), "react-chip react-mine")
+}
+
+pub fn a_questions_recommended_answer_says_so_test() {
+  let #(start, _) = serving(mixed())
+  let assert Some(projects) = start.projects as "the fixture serves projects"
+  let asking =
+    json.Object([
+      #("kind", json.String("message")),
+      #("seq", json.Int(7)),
+      #("text", json.String("Which way?")),
+      #("asks", json.Bool(True)),
+      #("open", json.Bool(True)),
+      #("options", json.Array([json.String("Left"), json.String("Right")])),
+      #("recommended", json.Int(1)),
+    ])
+  let place =
+    home.Place(..place_fixture.silent(), conversation: fn(_, _, deliver) {
+      deliver(
+        feed.ConversationHeard(
+          json.Object([#("entries", json.Array([asking]))]),
+        ),
+      )
+    })
+  let start =
+    home.Start(..start, projects: Some(home.Projects(..projects, place: place)))
+  let html = drawn(run(opened(start), home.ProjectOpened("p1")))
+
+  // Only the second answer, which the daemon counts from zero, is marked.
+  assert string.contains(
+    html,
+    "Right<em class=\"pchat-recommended\"> recommended</em>",
+  )
+  assert !string.contains(html, "Left<em")
+}
+
+pub fn a_refused_reaction_is_said_under_its_message_test() {
+  let #(model, _) =
+    reacting(feed.NotWritten("that message holds too many reactions"))
+  let html = drawn(press(model, project_reactions.Add))
+
+  assert string.contains(html, "react-refused")
+  assert string.contains(html, "that message holds too many reactions")
+  assert !string.contains(html, "react-chip react-mine")
 }

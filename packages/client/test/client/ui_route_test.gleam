@@ -11716,12 +11716,21 @@ pub fn a_ticket_stop_and_retry_run_the_owner_check_before_the_actor_test() {
     let reached = process.new_subject()
     let feed =
       ui_projects.Feed(
+        conversation: fn(_, _) { page_projects.ConversationUnread },
+        record: fn(_) { page_projects.RecordUnread },
+        edit: fn(_, _, _) { page_projects.NotWritten("unused") },
+        archive: fn(_) { page_projects.NotWritten("unused") },
+        files: fn(_) { page_projects.FilesUnread },
+        file: fn(_, _) { page_projects.FileGone },
+        pin: fn(_, _, _) { page_projects.NotWritten("unused") },
+        remove: fn(_, _) { page_projects.NotWritten("unused") },
         propose: fn(_) { page_projects.ProposalRefused(creations.Unavailable) },
         settings: fn(_) { page_projects.SettingsUnread },
         govern: fn(_, _) { page_projects.GovernDeclined("x", "x") },
         set_settings: fn(_, _, _, _) {
           page_projects.SettingsDeclined("unused", "unused")
         },
+        react: fn(_, _, _, _) { page_projects.NotWritten("unused") },
         post: fn(_, _, _) { page_projects.NotPosted("unused") },
         create: fn(_, _, _, _) { page_projects.NotMade(creations.Unavailable) },
         boards: fn() { page_projects.Unread },
@@ -11784,11 +11793,20 @@ pub fn a_project_is_proposed_and_made_only_for_the_owner_and_a_usable_folder_tes
     let reached = process.new_subject()
     let feed =
       ui_projects.Feed(
+        conversation: fn(_, _) { page_projects.ConversationUnread },
+        record: fn(_) { page_projects.RecordUnread },
+        edit: fn(_, _, _) { page_projects.NotWritten("unused") },
+        archive: fn(_) { page_projects.NotWritten("unused") },
+        files: fn(_) { page_projects.FilesUnread },
+        file: fn(_, _) { page_projects.FileGone },
+        pin: fn(_, _, _) { page_projects.NotWritten("unused") },
+        remove: fn(_, _) { page_projects.NotWritten("unused") },
         settings: fn(_) { page_projects.SettingsUnread },
         govern: fn(_, _) { page_projects.GovernDeclined("x", "x") },
         set_settings: fn(_, _, _, _) {
           page_projects.SettingsDeclined("unused", "unused")
         },
+        react: fn(_, _, _, _) { page_projects.NotWritten("unused") },
         post: fn(_, _, _) { page_projects.NotPosted("unused") },
         propose: fn(folder) {
           process.send(reached, "propose " <> folder)

@@ -20,7 +20,7 @@
 ////
 //// ## Flow
 ////
-//// `feed` → `boards` → `ticket_of` → `answered` → `closed` → `acted` → `proposal_for` → `made`
+//// `feed` → `boards` → `ticket_of` → `answered` → `closed` → `acted` → `proposal_for` → `made`, and `conversation_of` → `record_of` → `edited` → `files_of` → `file_of` → `placed`
 ////
 //// 1. `feed` is the daemon's offer to a page, or nothing when there is no
 ////    project table.
@@ -29,26 +29,46 @@
 //// 3. `ticket_of` reads one ticket, and `answered`, `closed` and `acted` record
 ////    an answer, a close, and a stop or a retry, all named by ids the page took
 ////    from a board it holds.
+//// 4. `conversation_of`, `record_of`, `files_of` and `file_of` read what the
+////    project page draws beside its board, and `edited` and `placed` change the
+////    name, the instructions and a shared file's pin or existence.
 
 import client/daemon/profiles
 import client/daemon/project_book
 import client/daemon/project_host
+import client/daemon/project_places
 import client/daemon/project_settings_wire
+import client/daemon/project_shelf
 import client/daemon/project_start
 import client/daemon/project_verdict
 import client/project_overrides
 import client/project_proposal
+import client/project_reactions
 import client/project_records
+import client/project_store
 import core/json.{type JsonValue}
+import gleam/bit_array
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import project/model as project_model
 import session_view/project_held
 import session_view/project_notebook
+import session_view/project_reactions as shared
 import storage/catalogue
+import storage/project_files
 import web_view/creations
 import web_view/projects
+
+/// The most bytes of a shared file the page draws. A longer one says so.
+const shown_bytes = 65_536
+
+/// The most bytes of a project's name, as `projects.update` takes it.
+const name_bytes = 256
+
+/// The most bytes of a project's instructions, as `projects.update` takes them.
+const instruction_bytes = 16_384
 
 /// What the daemon reads and does for a page's projects.
 pub type Feed {
@@ -93,11 +113,31 @@ pub type Feed {
       Option(String),
     ) -> projects.SettingsWrite,
     /// The owner's request as an explicit trigger, keyed by a request id.
+    /// The owner's emoji on a message, or taking it back: the project, the
+    /// target's word, the emoji and which of the two.
+    react: fn(String, String, String, shared.Change) -> projects.PlaceWrite,
     post: fn(String, String, String) -> projects.Posted,
     /// A person's act on a project's rules: a mode, the triggers that want a
     /// label, a label, or a live verdict. Each is the control command of the
     /// same name, answered with its body.
     govern: fn(String, projects.Governance) -> projects.Governed,
+    /// A page of what the owner and the router have said, the newest entries or
+    /// the ones before a ledger line.
+    conversation: fn(String, Option(Int)) -> projects.ConversationRead,
+    /// The project's record: its name, instructions and revision.
+    record: fn(String) -> projects.RecordRead,
+    /// A change to the record at the revision the page read.
+    edit: fn(String, Int, projects.Edit) -> projects.PlaceWrite,
+    /// The archiving of a project, refused while a ticket is being worked.
+    archive: fn(String) -> projects.PlaceWrite,
+    /// The first page of the shared files.
+    files: fn(String) -> projects.FilesRead,
+    /// One shared file's contents, when they are text the page can draw.
+    file: fn(String, String) -> projects.FileRead,
+    /// A pin or an unpin of a shared file.
+    pin: fn(String, String, projects.Pinning) -> projects.PlaceWrite,
+    /// A removal of a shared file, which keeps its contents as an old version.
+    remove: fn(String, String) -> projects.PlaceWrite,
   )
 }
 
@@ -142,7 +182,24 @@ pub fn feed(control: Option(project_start.Control)) -> Option(Feed) {
         settings_written(held, project, revision, changes, publish_to)
       },
       post: fn(project, request, text) { posted(held, project, request, text) },
+      react: fn(project, target, emoji, change) {
+        reacted(held, project, target, emoji, change)
+      },
       govern: fn(project, request) { governed(held, project, request) },
+      conversation: fn(project, before) {
+        conversation_of(held, project, before)
+      },
+      record: fn(project) { record_of(held, project) },
+      edit: fn(project, revision, edit) {
+        edited(held, project, revision, edit)
+      },
+      archive: fn(project) { placed(held.places.archive(project)) },
+      files: fn(project) { files_of(held, project) },
+      file: fn(project, name) { file_of(held, project, name) },
+      pin: fn(project, name, pinning) { pinned(held, project, name, pinning) },
+      remove: fn(project, name) {
+        shelved(project_shelf.removed(held.files, project, name))
+      },
       propose: proposal_for,
       create: fn(workspace, check, setup, profile) {
         made(held, workspace, check, setup, profile)
@@ -214,12 +271,26 @@ fn boards(control: project_start.Control) -> projects.Read {
       projects.Listed(
         id: handle.project,
         workspace: handle.workspace,
+        name: name_of(control, handle.project),
         router_session: handle.router_session,
         board: board_body(handle.project, shown),
       )
     })
   })
   |> projects.Heard
+}
+
+/// The name the owner gave a project, or empty when it has none or its record
+/// cannot be read, in which case the page names it by its folder.
+fn name_of(control: project_start.Control, project: String) -> String {
+  case control.places.record(project) {
+    Ok(json.Object(fields)) ->
+      case list.key_find(fields, "name") {
+        Ok(json.String(name)) -> name
+        Ok(_) | Error(Nil) -> ""
+      }
+    Ok(_) | Error(_) -> ""
+  }
 }
 
 /// One ticket, or why there is none.
@@ -659,6 +730,199 @@ fn told(answer: Result(Nil, String), body: JsonValue) -> projects.Governed {
   case answer {
     Ok(Nil) -> projects.Governed(body)
     Error(words) -> projects.GovernDeclined("bad_request", words)
+  }
+}
+
+/// A page of the conversation, as `projects.conversation` replies it. A project
+/// that is gone or whose actor does not answer is unread, and the page keeps
+/// what it held.
+fn conversation_of(
+  control: project_start.Control,
+  project: String,
+  before: Option(Int),
+) -> projects.ConversationRead {
+  let read = {
+    use handle <- result.try(project_book.get(control.book, project))
+    project_host.conversation(handle, before) |> result.replace_error(Nil)
+  }
+
+  // The body is the control command's own.
+  case read {
+    Ok(shown) -> projects.ConversationHeard(conversation_body(project, shown))
+    Error(Nil) -> projects.ConversationUnread
+  }
+}
+
+/// The project's record, as `projects.get` replies it.
+fn record_of(
+  control: project_start.Control,
+  project: String,
+) -> projects.RecordRead {
+  case control.places.record(project) {
+    Ok(body) -> projects.RecordHeard(body)
+    Error(_) -> projects.RecordUnread
+  }
+}
+
+/// A change of the record's name or instructions, which leaves the other
+/// members as they are.
+fn edited(
+  control: project_start.Control,
+  project: String,
+  revision: Int,
+  edit: projects.Edit,
+) -> projects.PlaceWrite {
+  // Each edit changes one field and leaves the other as the record has it.
+  let change = case edit {
+    projects.Rename(name:) ->
+      project_places.Change(
+        revision:,
+        name: Some(name),
+        description: None,
+        instructions: None,
+        routing_note: None,
+      )
+    projects.Instruct(instructions:) ->
+      project_places.Change(
+        revision:,
+        name: None,
+        description: None,
+        instructions: Some(instructions),
+        routing_note: None,
+      )
+  }
+
+  // The limits the control command holds are the wire's, so a page that sends
+  // more is refused here rather than written.
+  case within_limits(edit) {
+    Ok(Nil) -> placed(control.places.update(project, change))
+    Error(words) -> projects.NotWritten(words)
+  }
+}
+
+/// The wire's bounds on a name and on instructions (`projects.update`).
+fn within_limits(edit: projects.Edit) -> Result(Nil, String) {
+  case edit {
+    projects.Rename(name:) ->
+      case string.byte_size(name) <= name_bytes {
+        True -> Ok(Nil)
+        False -> Error("A name is at most 256 bytes.")
+      }
+    projects.Instruct(instructions:) ->
+      case string.byte_size(instructions) <= instruction_bytes {
+        True -> Ok(Nil)
+        False -> Error("Instructions are at most 16384 bytes.")
+      }
+  }
+}
+
+/// The word for what a change to the project did.
+fn placed(
+  answer: Result(JsonValue, project_places.Refusal),
+) -> projects.PlaceWrite {
+  case answer {
+    Ok(_) -> projects.Written
+    Error(project_places.InWords(words:, ..)) -> projects.NotWritten(words)
+    Error(project_places.Coded(code:)) ->
+      projects.NotWritten("The daemon refused: " <> code <> ".")
+  }
+}
+
+/// The first page of the files, as `projects.files` replies it.
+fn files_of(
+  control: project_start.Control,
+  project: String,
+) -> projects.FilesRead {
+  case project_shelf.listed(control.files, project, "") {
+    Ok(body) -> projects.FilesHeard(body)
+    Error(_) -> projects.FilesUnread
+  }
+}
+
+/// One file's contents, when they are text of a size a page can draw.
+fn file_of(
+  control: project_start.Control,
+  project: String,
+  name: String,
+) -> projects.FileRead {
+  let found = {
+    use version <- result.try(project_store.find(
+      control.files.store,
+      project,
+      name,
+    ))
+    project_store.read(control.files.store, project, version, shown_bytes)
+  }
+
+  // Only text can be drawn; every other answer is said in words.
+  case found {
+    Ok(bytes) ->
+      case bit_array.to_string(bytes) {
+        Ok(text) -> projects.FileText(text)
+        Error(Nil) ->
+          projects.FileUnshown(
+            "This file is not text, so it is not drawn here.",
+          )
+      }
+    Error(project_store.NotFound) -> projects.FileGone
+    Error(project_store.Refused(words:))
+    | Error(project_store.Failed(words:)) -> projects.FileUnshown(words)
+  }
+}
+
+/// A pin or an unpin.
+fn pinned(
+  control: project_start.Control,
+  project: String,
+  name: String,
+  pinning: projects.Pinning,
+) -> projects.PlaceWrite {
+  // The page's pinning, in the shelf's own words.
+  let pin = case pinning {
+    projects.Pinned -> project_files.Pinned
+    projects.Unpinned -> project_files.Unpinned
+  }
+
+  shelved(project_shelf.pinned(control.files, project, name, pin))
+}
+
+/// The word for what a change to the shared files did.
+fn shelved(
+  answer: Result(JsonValue, project_shelf.Refusal),
+) -> projects.PlaceWrite {
+  case answer {
+    Ok(_) -> projects.Written
+    Error(refusal) -> projects.NotWritten(refusal.words)
+  }
+}
+
+/// The page's word for a press, in the host's.
+fn host_change(change: shared.Change) -> project_reactions.Change {
+  case change {
+    shared.Add -> project_reactions.Add
+    shared.Remove -> project_reactions.Remove
+  }
+}
+
+/// The owner's mark on a message. The host judges the target and the emoji, and
+/// its refusal is said in its words.
+fn reacted(
+  control: project_start.Control,
+  project: String,
+  target: String,
+  emoji: String,
+  change: shared.Change,
+) -> projects.PlaceWrite {
+  // A project the daemon does not run holds no table to write.
+  let written = case project_book.get(control.book, project) {
+    Error(Nil) -> Error("That project is not running.")
+    Ok(handle) -> project_host.react(handle, target, emoji, host_change(change))
+  }
+
+  // The page draws what was done from this answer alone.
+  case written {
+    Ok(Nil) -> projects.Written
+    Error(words) -> projects.NotWritten(words)
   }
 }
 

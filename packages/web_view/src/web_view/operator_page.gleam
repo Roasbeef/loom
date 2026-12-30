@@ -646,6 +646,7 @@ fn rail_folders(
       None -> "Counts are read on the inbox."
     },
     running: component.running_count(model),
+    projects: None,
   )
 }
 

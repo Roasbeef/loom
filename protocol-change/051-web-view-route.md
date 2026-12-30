@@ -6245,3 +6245,108 @@ collapse button is the way out for a reader who has not focused a card.
 `keydown` handler for each card that takes marks and for nothing else, the
 fall back of a session that left the page, and that an unknown session id is not
 expanded. `insights_home_test` keeps every handler path resolvable.
+
+## Addendum: a project's shared file opens in a viewer (2026-12-28)
+
+**Status**: PROPOSED, in effect when the pull request that builds it merges. It
+adds one `GET` route and one `img` address to the page. The socket admits no
+new message.
+
+### The problem
+
+The owner's home page lists a project's shared files (protocol-change/151) and
+could read a text file into its side column, but it could not show a picture or
+save a file. `GET /v2/projects/<id>/files/<version>` answers a bearer token,
+which a browser page does not hold and must not be given.
+
+### What was considered
+
+- **A `data:` URL built by the server component.** Rejected: the policy admits
+  no `data:` source, and every picture would cross the socket as text.
+- **Opening the `/v2` route to the page's cookie.** Rejected: the `/v2` routes
+  authenticate by bearer token alone, and a cookie there would put every one of
+  them in reach of a page.
+- **One `GET` route under the page's own key.** Accepted, on the pattern of the
+  transcript image.
+
+### The decision
+
+- `GET /ui/p/<key>/projects/<project>/files/<version>` answers one version of
+  one shared file. `<version>` is a positive integer.
+- It needs, in this order, the fetch-site check every page request has
+  (`ui_http.navigation_allowed`), the page grant under this key, and a grant
+  that is the owner's at the Operator ceiling. A member or an observer is
+  answered 403.
+- A raster picture, decided by its leading bytes and not by its name, and no
+  larger than a pasted image may be, is answered inline with that media type.
+  Every other file is `application/octet-stream` with
+  `Content-Disposition: attachment`. The response carries
+  `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`.
+- The download name is the file's name with quotes, backslashes, separators and
+  control characters replaced, so a name cannot end the header.
+- The viewer builds the address from the project's identity and the version
+  number the daemon listed. Nothing the file holds or is named reaches a `src`
+  or an `href`, so the rule for transcript images holds here too. The policy's
+  `img-src 'self'` already admits it.
+- Comments need no route and no storage. The viewer's comment box is a form
+  beneath `home.table_path`, already admitted, and a sent comment is an ordinary
+  message to the thread that wrote the file or to the project.
+
+### What a forged frame can do
+
+A forged message that opens a file is honoured only for a name the daemon
+listed. A forged comment sends a message the owner's page could already send,
+to the open file's own thread or project, and only while a text file is open.
+
+### What it costs
+
+One more route answers bytes a session or the owner wrote to the owner's
+browser. They are never answered as a type a browser would run.
+
+### Verification
+
+`ui_http_test` holds the route's parsing and the download name's escaping, and
+`projects_home_test` and `project_remarks_test` hold the viewer and the
+comment. The route was fetched in a browser against a real daemon.
+
+## Addendum: the home leads with the owner's projects (2026-12-28)
+
+**Status**: PROPOSED, in effect when the pull request that builds it merges. It
+moves no route, adds no message the socket must admit and moves no path.
+
+### The problem
+
+The home page opened on the inbox or the new-session form, and projects were one
+folder in the rail. An owner who works through projects, which the desktop app
+leads its sidebar with, had to find them.
+
+### The decision
+
+- When the first round of reads closes and the boards list a project, the centre
+  is the list of projects (`web_view/view/projects_home`). With no project the
+  landing rule is unchanged. A member or an observer is shown no project, so
+  their landing is unchanged too.
+- The list is ordered by need. Each project is a state mark, its name and one
+  line saying what waits or what runs. Anything that waits outside a project's
+  board has a row of its own.
+- A screen holds one count. It stands on "Waiting", in the rail and, on a narrow
+  screen, at the head of the list. The top bar draws none while there is a
+  project.
+- The rail is "Waiting", the projects and "All sessions". The inbox folders are
+  choices at the head of the "Waiting" page. The rail's folders and running
+  sessions are hidden by the stylesheet and stay in the tree, where the session
+  switcher reads them. With no project the rail and the bar are unchanged.
+- A project is called by the owner's name for it, which the daemon now sends
+  beside each board, or by its folder's name.
+- **Admission.** The list is beneath `home.table_path` and the rail's rows are
+  beneath `home.sidebar_path`. Both already admit a click.
+
+### What a forged frame can do
+
+A press for a project's page or one of its tickets is honoured only for a pair
+the last board read holds, as before.
+
+### Verification
+
+`landing_rule_test` holds the rule, and `projects_home_test` the landing, the
+way back and the unchanged page with no project.

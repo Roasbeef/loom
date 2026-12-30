@@ -116,7 +116,7 @@ pub fn the_composer_sends_once_and_counts_a_recorded_request_test() {
 pub fn choosing_a_pane_reveals_it_and_back_keeps_the_choice_test() {
   let page = project_page.open("p1", 1)
 
-  assert page.right == project_page.Activity
+  assert page.right == project_page.Threads
   assert page.reveal == project_page.ListShown
 
   let chosen = project_page.choose(page, project_page.Ticket("t-1"))

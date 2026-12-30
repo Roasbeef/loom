@@ -297,6 +297,8 @@ import lustre/server_component
 import session_view/move_candidates
 import session_view/operator
 import session_view/project_board as board
+import session_view/project_conversation as talk
+import session_view/project_reactions
 import session_view/project_settings_view as settings_view
 import web_view/actions
 import web_view/answer_rule
@@ -323,8 +325,11 @@ import web_view/orchestrators
 import web_view/page
 import web_view/passkeys.{type Passkey}
 import web_view/placements
+import web_view/project_cards
 import web_view/project_create
 import web_view/project_page
+import web_view/project_place
+import web_view/project_remarks
 import web_view/projects as feed
 import web_view/relayed
 import web_view/relayed_session
@@ -359,12 +364,15 @@ import web_view/view/home_table.{type Note}
 import web_view/view/inbox as inbox_view
 import web_view/view/inbox_parts
 import web_view/view/insights_view
+import web_view/view/mark
 import web_view/view/new_session
 import web_view/view/notice
 import web_view/view/passkeys as passkeys_view
 import web_view/view/project_create as project_create_view
 import web_view/view/project_page as project_page_view
 import web_view/view/projects as projects_view
+import web_view/view/projects_home
+import web_view/view/reaction_bar
 import web_view/view/relayed_session as relayed_view
 import web_view/view/resume.{type Resume}
 import web_view/view/review_thread as review_view
@@ -911,6 +919,45 @@ pub type Projects {
       Option(String),
       fn(feed.Creation) -> Nil,
     ) -> Nil,
+    /// What the project's page reads and changes besides the board.
+    place: Place,
+  )
+}
+
+/// What a project's page reads and changes besides its board: the conversation
+/// with the router, the project's record and its shared files. Every function
+/// returns at once and answers from the daemon's own task, as `Projects` does,
+/// and the daemon checks the page and the owner again for each.
+pub type Place {
+  Place(
+    /// Starts the read of a page of the conversation: the newest entries, or the
+    /// ones before a ledger line.
+    conversation: fn(String, Option(Int), fn(feed.ConversationRead) -> Nil) ->
+      Nil,
+    /// Starts the read of the project's record.
+    record: fn(String, fn(feed.RecordRead) -> Nil) -> Nil,
+    /// Changes the record at the revision the page read.
+    edit: fn(String, Int, feed.Edit, fn(feed.PlaceWrite) -> Nil) -> Nil,
+    /// Archives the project.
+    archive: fn(String, fn(feed.PlaceWrite) -> Nil) -> Nil,
+    /// Puts the owner's emoji on a message, or takes it back: the project, the
+    /// target's word and the emoji. The daemon checks the page, the owner and
+    /// the message again.
+    react: fn(
+      String,
+      String,
+      String,
+      project_reactions.Change,
+      fn(feed.PlaceWrite) -> Nil,
+    ) -> Nil,
+    /// Starts the read of the first page of shared files.
+    files: fn(String, fn(feed.FilesRead) -> Nil) -> Nil,
+    /// Starts the read of one file's contents, named as the list named it.
+    file: fn(String, String, fn(feed.FileRead) -> Nil) -> Nil,
+    /// Pins a file or takes its pin away.
+    pin: fn(String, String, feed.Pinning, fn(feed.PlaceWrite) -> Nil) -> Nil,
+    /// Takes a file off the list, keeping its contents as an old version.
+    remove: fn(String, String, fn(feed.PlaceWrite) -> Nil) -> Nil,
   )
 }
 
@@ -1092,6 +1139,18 @@ pub type Status {
   /// A read said the page can no longer be served. The top bar words it with
   /// `ending`.
   Ended(ending: Ending)
+}
+
+/// The reactions on their way to the daemon.
+type Reacting {
+  Reacting(
+    /// The presses not yet answered, as target and emoji.
+    pressing: List(#(String, String)),
+    /// The last refusal: the target and the daemon's words.
+    refused: Option(#(String, String)),
+    /// How many presses have been answered.
+    settled: Int,
+  )
 }
 
 /// The component's state: what it was started with, the groups it draws and
@@ -1356,6 +1415,9 @@ pub opaque type Model {
     /// The project ticket whose thread the inbox's pane shows, if one is open.
     /// It is never open together with an attention item's thread.
     ticket: Option(ticket_rule.Opened),
+    /// The reactions on a project's messages that are with the daemon or were
+    /// refused.
+    reacting: Reacting,
   )
 }
 
@@ -1388,6 +1450,9 @@ pub type Centre {
 
   /// The full session list.
   ListCentre
+
+  /// The owner's projects (`view/projects_home`).
+  ProjectsCentre
 }
 
 /// The thread the inbox's reading pane shows and how it came to be shown.
@@ -1878,11 +1943,64 @@ pub type Msg {
   /// The daemon's word on a settings write. It is the effect's own message.
   ProjectSettingsSettled(project: String, write: feed.SettingsWrite)
 
+  /// A reaction was pressed on a message: the project, the message's target
+  /// word, the emoji and whether to leave it or take it back.
+  ReactionChosen(
+    project: String,
+    target: String,
+    emoji: String,
+    change: project_reactions.Change,
+  )
+
+  /// The daemon's word on a reaction. It is the effect's own message.
+  ReactionSettled(
+    project: String,
+    target: String,
+    emoji: String,
+    change: project_reactions.Change,
+    write: feed.PlaceWrite,
+  )
+
   /// The composer was submitted with its one field.
   ProjectRequested(text: String)
 
   /// The daemon's word on a post. It is the effect's own message.
   ProjectPostSettled(project: String, posted: feed.Posted)
+
+  /// A control of the conversation, the instructions, the name or the shared
+  /// files was pressed.
+  ProjectActed(act: project_page.Act)
+
+  /// The daemon answered a read of a page of the conversation, asked for the
+  /// entries before `asked`, or the newest ones.
+  ProjectConversationRead(
+    project: String,
+    asked: Option(Int),
+    read: feed.ConversationRead,
+  )
+
+  /// The daemon answered a read of the project's record.
+  ProjectRecordRead(project: String, read: feed.RecordRead)
+
+  /// The daemon answered a read of the shared files.
+  ProjectFilesRead(project: String, read: feed.FilesRead)
+
+  /// The daemon answered a read of one shared file.
+  ProjectFileRead(project: String, name: String, content: feed.FileRead)
+
+  /// The daemon answered a comment on a document.
+  ProjectCommentSettled(
+    project: String,
+    id: String,
+    state: project_remarks.State,
+  )
+
+  /// The daemon answered a change to the record or the files.
+  ProjectPlaceWritten(
+    project: String,
+    act: project_page.Act,
+    write: feed.PlaceWrite,
+  )
 
   /// The project page's Back was pressed.
   ProjectPageClosed
@@ -2064,6 +2182,9 @@ pub type Msg {
   /// The link to the full session list, or a row menu's "Rename, move or
   /// delete": show the list.
   ShowingList
+
+  /// The rail's "Projects" heading: the list of every project.
+  ShowingProjects
 
   /// A sidebar machine pill: narrow the list to the machine the pill names. The
   /// name is the one the server drew, and the page honours it only if the list it
@@ -2328,6 +2449,7 @@ pub fn new(start: Start) -> Model {
     boards: [],
     board_reads: 0,
     ticket: None,
+    reacting: Reacting(pressing: [], refused: None, settled: 0),
   )
 }
 
@@ -3486,6 +3608,21 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
       effect.none(),
     )
 
+    // The list of projects takes the centre from whatever held it, as a folder
+    // does. A page with no project has no such list.
+    ShowingProjects ->
+      case model.boards {
+        [] -> #(model, effect.none())
+        [_, ..] -> #(
+          Model(
+            ..off_project(model),
+            pane: inbox_pane(model),
+            centre_choice: Decided(ProjectsCentre),
+          ),
+          effect.none(),
+        )
+      }
+
     ShowingList -> #(
       Model(
         ..off_project(model),
@@ -3801,7 +3938,11 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           // every board read, so a slow first answer does not leave the form
           // unread until the page is reopened.
           let #(heard, retrying) = unread_settings_reading(heard)
-          #(heard, effect.batch([reading, retrying]))
+
+          // The daemon pushes nothing about a project, so a board that moved
+          // is what says the conversation and the files may have.
+          let #(heard, following) = project_following(heard)
+          #(heard, effect.batch([reading, retrying, following]))
         }
 
         // A read that told nothing, or that a newer one overtook, still ends the
@@ -3869,6 +4010,8 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           }
         Projected(page), project_page.Activity
         | Projected(page), project_page.Settings
+        | Projected(page), project_page.Threads
+        | Projected(page), project_page.Context
         -> #(
           Model(
             ..model,
@@ -3877,6 +4020,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
           ),
           effect.none(),
         )
+
         ProjectCreating(_), _
         | GettingStarted, _
         | InsightsPage(_), _
@@ -4026,7 +4170,7 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         list.any(model.boards, fn(each) { each.id == project })
       {
         Some(_), Connected, True ->
-          project_settings_reading(
+          project_opening(
             Model(
               ..model,
               pane: Projected(project_page.open(project, model.start.now())),
@@ -4162,6 +4306,14 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         | Relayed(_) -> #(model, effect.none())
       }
 
+    ReactionChosen(project:, target:, emoji:, change:) ->
+      reacting_chosen(model, project, target, emoji, change)
+
+    ReactionSettled(project:, target:, emoji:, change:, write:) -> #(
+      reacting_settled(model, project, target, emoji, change, write),
+      effect.none(),
+    )
+
     // The composer's text goes to the router once, under a request id the page
     // counts, so a press that arrives twice is one request.
     ProjectRequested(text:) ->
@@ -4217,8 +4369,65 @@ pub fn update(model: Model, message: Msg) -> #(Model, Effect(Msg)) {
         | Relayed(_) -> #(model, effect.none())
       }
 
+    ProjectActed(act:) -> project_acting(model, act)
+
+    ProjectConversationRead(project:, asked:, read:) ->
+      project_holding(model, project, fn(held) {
+        let held = project_place.talk_heard(held, asked, read)
+
+        // A newest page that was not read is asked for again at the next board.
+        case asked, read {
+          None, feed.ConversationUnread ->
+            project_place.Holdings(..held, asked_at: None)
+          None, feed.ConversationHeard(..) | Some(_), _ -> held
+        }
+      })
+
+    ProjectRecordRead(project:, read:) ->
+      project_holding(model, project, project_place.record_heard(_, read))
+
+    ProjectFilesRead(project:, read:) ->
+      project_holding(model, project, project_place.files_heard(_, read))
+
+    ProjectFileRead(project:, name:, content:) ->
+      project_holding(model, project, project_place.file_heard(_, name, content))
+
+    ProjectPlaceWritten(project:, act:, write:) ->
+      project_place_written(model, project, act, write)
+
+    // A comment to the project moves its conversation, so the boards are read.
+    ProjectCommentSettled(project:, id:, state:) ->
+      case model.pane {
+        Projected(page) if page.project == project ->
+          reading_boards(
+            Model(
+              ..model,
+              pane: Projected(
+                project_page.Page(
+                  ..page,
+                  comments: project_remarks.settled(page.comments, id, state),
+                ),
+              ),
+            ),
+          )
+        Projected(_)
+        | ProjectCreating(_)
+        | GettingStarted
+        | InsightsPage(_)
+        | NewSession
+        | SessionList
+        | Relayed(_) -> #(model, effect.none())
+      }
+
     ProjectPageClosed ->
-      reading_boards(Model(..model, pane: resting_pane(model), ticket: None))
+      reading_boards(
+        Model(
+          ..model,
+          pane: resting_pane(model),
+          ticket: None,
+          centre_choice: after_project(model),
+        ),
+      )
 
     // The checklist opens for any page that lists projects or sessions, because
     // it only reads what the page holds. Its one button, New project, still goes
@@ -6257,6 +6466,705 @@ fn project_settings_reading(
   }
 }
 
+/// What a project's page reads as it opens: the settings, the conversation, the
+/// record and the shared files.
+fn project_opening(model: Model, project: String) -> #(Model, Effect(Msg)) {
+  let #(model, settings) = project_settings_reading(model, project)
+  let #(model, talk) = conversation_reading(model, project, None)
+  let #(model, record) = record_reading(model, project)
+  let #(model, files) = files_reading(model, project)
+
+  #(model, effect.batch([settings, talk, record, files]))
+}
+
+/// The open project's ledger revision, from the board the page holds.
+fn project_revision(model: Model, project: String) -> Option(Int) {
+  case list.find(model.boards, fn(each) { each.id == project }) {
+    Ok(feed.Loaded(board: Some(held), ..)) -> Some(held.revision)
+    Ok(feed.Loaded(board: None, ..)) | Error(Nil) -> None
+  }
+}
+
+/// Reads the newest page of the conversation and the files again when the board
+/// moved since they were last asked for.
+fn project_following(model: Model) -> #(Model, Effect(Msg)) {
+  case model.pane {
+    Projected(page) ->
+      case project_revision(model, page.project) {
+        Some(revision) ->
+          case project_place.due(page.held, revision) {
+            project_place.Stale -> {
+              let #(model, talk) =
+                conversation_reading(model, page.project, None)
+              let #(model, files) = files_reading(model, page.project)
+              #(model, effect.batch([talk, files]))
+            }
+            project_place.Fresh -> #(model, effect.none())
+          }
+        None -> #(model, effect.none())
+      }
+    ProjectCreating(_)
+    | GettingStarted
+    | InsightsPage(_)
+    | NewSession
+    | SessionList
+    | Relayed(_) -> #(model, effect.none())
+  }
+}
+
+/// Starts the read of a page of the conversation, and for the newest page notes
+/// the board's revision it was asked at.
+fn conversation_reading(
+  model: Model,
+  project: String,
+  before: Option(Int),
+) -> #(Model, Effect(Msg)) {
+  // Only an open project page on a daemon that offers projects reads.
+  case model.start.projects, model.pane {
+    Some(Projects(place:, ..)), Projected(page) -> {
+      // The newest page replaces what is held; an earlier one is added above it.
+      let page = case before {
+        None ->
+          project_page.Page(
+            ..page,
+            held: project_place.Holdings(
+              ..page.held,
+              asked_at: project_revision(model, project),
+            ),
+          )
+        Some(_) -> page
+      }
+
+      #(Model(..model, pane: Projected(page)), {
+        use dispatch <- effect.from
+        place.conversation(project, before, fn(read) {
+          dispatch(ProjectConversationRead(project, before, read))
+        })
+      })
+    }
+    Some(_), _ | None, _ -> #(model, effect.none())
+  }
+}
+
+/// Starts the read of the project's record.
+fn record_reading(model: Model, project: String) -> #(Model, Effect(Msg)) {
+  case model.start.projects {
+    Some(Projects(place:, ..)) -> #(model, {
+      use dispatch <- effect.from
+      place.record(project, fn(read) {
+        dispatch(ProjectRecordRead(project, read))
+      })
+    })
+    None -> #(model, effect.none())
+  }
+}
+
+/// Starts the read of the shared files.
+fn files_reading(model: Model, project: String) -> #(Model, Effect(Msg)) {
+  case model.start.projects {
+    Some(Projects(place:, ..)) -> #(model, {
+      use dispatch <- effect.from
+      place.files(project, fn(read) {
+        dispatch(ProjectFilesRead(project, read))
+      })
+    })
+    None -> #(model, effect.none())
+  }
+}
+
+/// Starts the read of one shared file.
+fn file_reading(
+  model: Model,
+  project: String,
+  name: String,
+) -> #(Model, Effect(Msg)) {
+  case model.start.projects {
+    Some(Projects(place:, ..)) -> #(model, {
+      use dispatch <- effect.from
+      place.file(project, name, fn(content) {
+        dispatch(ProjectFileRead(project, name, content))
+      })
+    })
+    None -> #(model, effect.none())
+  }
+}
+
+/// Whether the files the page holds name a file.
+type Naming {
+  Named
+  Unnamed
+}
+
+/// Whether the files this page holds name `name`. A file is read only by a
+/// name the daemon listed, never by one a client event made up.
+fn lists_file(page: project_page.Page, name: String) -> Naming {
+  case page.held.files {
+    Some(found) ->
+      case list.any(found.files, fn(each) { each.name == name }) {
+        True -> Named
+        False -> Unnamed
+      }
+    None -> Unnamed
+  }
+}
+
+/// Applies a read to the open page's holdings, when the read is for that page.
+fn project_holding(
+  model: Model,
+  project: String,
+  apply: fn(project_place.Holdings) -> project_place.Holdings,
+) -> #(Model, Effect(Msg)) {
+  case model.pane {
+    Projected(page) if page.project == project -> #(
+      Model(
+        ..model,
+        pane: Projected(project_page.Page(..page, held: apply(page.held))),
+      ),
+      effect.none(),
+    )
+    Projected(_)
+    | ProjectCreating(_)
+    | GettingStarted
+    | InsightsPage(_)
+    | NewSession
+    | SessionList
+    | Relayed(_) -> #(model, effect.none())
+  }
+}
+
+/// Reads the page of the conversation before the earliest one held, if the
+/// daemon said there is one.
+fn older_asked(model: Model, page: project_page.Page) -> #(Model, Effect(Msg)) {
+  // The line to read before is absent once the first page is held.
+  case option.then(page.held.conversation, fn(held) { held.earlier }) {
+    Some(line) -> conversation_reading(model, page.project, Some(line))
+    None -> #(model, effect.none())
+  }
+}
+
+/// Sends the owner's press on a reaction. One press of an emoji on a message is
+/// out at a time, so a second one before the daemon answers is dropped.
+fn reacting_chosen(
+  model: Model,
+  project: String,
+  target: String,
+  emoji: String,
+  change: project_reactions.Change,
+) -> #(Model, Effect(Msg)) {
+  let out = list.contains(model.reacting.pressing, #(target, emoji))
+
+  // Only a connected page with the capability, and nothing already out, sends.
+  case model.start.projects, model.status, out {
+    Some(Projects(place:, ..)), Connected, False -> #(
+      Model(
+        ..model,
+        reacting: Reacting(
+          ..model.reacting,
+          pressing: [#(target, emoji), ..model.reacting.pressing],
+          refused: None,
+        ),
+      ),
+      {
+        use dispatch <- effect.from
+        place.react(project, target, emoji, change, fn(write) {
+          dispatch(ReactionSettled(project, target, emoji, change, write))
+        })
+      },
+    )
+    Some(_), Connected, True
+    | Some(_), Connecting, _
+    | Some(_), Ended(_), _
+    | None, _, _
+    -> #(model, effect.none())
+  }
+}
+
+/// The daemon's word on a reaction. What it accepted is applied to the
+/// conversation and the ticket the page holds; a refusal is said under the
+/// message.
+fn reacting_settled(
+  model: Model,
+  project: String,
+  target: String,
+  emoji: String,
+  change: project_reactions.Change,
+  write: feed.PlaceWrite,
+) -> Model {
+  let reacting =
+    Reacting(
+      ..model.reacting,
+      pressing: list.filter(model.reacting.pressing, fn(each) {
+        each != #(target, emoji)
+      }),
+      settled: model.reacting.settled + 1,
+    )
+
+  // A target that is not a conversation line was not drawn by this page.
+  case write, line_of(target) {
+    feed.NotWritten(words:), _ ->
+      Model(
+        ..model,
+        reacting: Reacting(..reacting, refused: Some(#(target, words))),
+      )
+    feed.Written, Ok(line) ->
+      reaction_applied(Model(..model, reacting:), project, line, emoji, change)
+    feed.Written, Error(Nil) -> Model(..model, reacting:)
+  }
+}
+
+/// The ledger line a `line:<seq>` target names.
+fn line_of(target: String) -> Result(Int, Nil) {
+  case target {
+    "line:" <> seq -> int.parse(seq)
+    _ -> Error(Nil)
+  }
+}
+
+/// Puts an accepted reaction on what the page holds of the same project.
+fn reaction_applied(
+  model: Model,
+  project: String,
+  line: Int,
+  emoji: String,
+  change: project_reactions.Change,
+) -> Model {
+  // The open thread may be the same project's.
+  let ticket =
+    option.map(model.ticket, fn(opened) {
+      case opened.key.project == project {
+        True ->
+          ticket_rule.Opened(
+            ..opened,
+            detail: option.map(opened.detail, board.reacted(
+              _,
+              line,
+              emoji,
+              change,
+            )),
+          )
+        False -> opened
+      }
+    })
+  let model = Model(..model, ticket:)
+
+  // The conversation is held only while the project's page is open.
+  case model.pane {
+    Projected(page) if page.project == project ->
+      Model(
+        ..model,
+        pane: Projected(
+          project_page.Page(
+            ..page,
+            held: project_place.Holdings(
+              ..page.held,
+              conversation: option.map(page.held.conversation, talk.reacted(
+                _,
+                line,
+                emoji,
+                change,
+              )),
+            ),
+          ),
+        ),
+      )
+    Projected(_)
+    | ProjectCreating(_)
+    | GettingStarted
+    | InsightsPage(_)
+    | NewSession
+    | SessionList
+    | Relayed(_) -> model
+  }
+}
+
+/// What the views draw reactions from, for one project. A page that may not
+/// operate is handed no press.
+fn reaction_offer(model: Model, project: String) -> reaction_bar.Offer(Msg) {
+  reaction_bar.Offer(
+    press: case ticket_standing(model) {
+      ticket_rule.Operating ->
+        Some(fn(target, emoji, change) {
+          ReactionChosen(project, target, emoji, change)
+        })
+      ticket_rule.Watching -> None
+    },
+    pressing: model.reacting.pressing,
+    refused: model.reacting.refused,
+    settled: model.reacting.settled,
+    title: fn(id) {
+      feed.find(model.boards, project, id) |> result.map(board.title_words)
+    },
+  )
+}
+
+/// Acts on a control of the conversation, the instructions, the name, the
+/// shared files or the viewer. A confirmation is only a change of the page; a
+/// change to the daemon goes out only from a connected page, and a removal or an
+/// archive only for what the page is confirming.
+fn project_acting(
+  model: Model,
+  act: project_page.Act,
+) -> #(Model, Effect(Msg)) {
+  // A control of a page that is not open, or not connected, does nothing.
+  case model.pane, model.start.projects, model.status {
+    Projected(page), Some(Projects(place:, ..)), Connected -> {
+      let showing = fn(next) {
+        #(Model(..model, pane: Projected(next)), effect.none())
+      }
+      let asking = fn(wanted) {
+        showing(project_page.Page(..page, asking: wanted))
+      }
+      let commenting = fn(comments) {
+        showing(project_page.Page(..page, comments:))
+      }
+      let writing = fn(send: fn(fn(feed.PlaceWrite) -> Nil) -> Nil) {
+        #(model, {
+          use dispatch <- effect.from
+          send(fn(write) {
+            dispatch(ProjectPlaceWritten(page.project, act, write))
+          })
+        })
+      }
+      let editing = fn(edit) {
+        case page.held.record {
+          Some(record) ->
+            writing(place.edit(page.project, record.revision, edit, _))
+          None -> #(model, effect.none())
+        }
+      }
+
+      // One arm per control on the page.
+      case act {
+        project_page.OlderAsked -> older_asked(model, page)
+        project_page.Renamed(name:) ->
+          case string.trim(name) {
+            "" -> #(model, effect.none())
+            name -> editing(feed.Rename(name))
+          }
+        project_page.Instructed(instructions:) ->
+          editing(feed.Instruct(instructions))
+        project_page.ArchiveAsked -> asking(project_page.AskingArchive)
+        project_page.ArchiveConfirmed ->
+          case page.asking {
+            project_page.AskingArchive ->
+              writing(place.archive(page.project, _))
+            project_page.Idle | project_page.AskingRemove(_) -> #(
+              model,
+              effect.none(),
+            )
+          }
+        project_page.Kept -> asking(project_page.Idle)
+
+        // A file is read only when the list the page holds names it.
+        project_page.FileOpened(name:) ->
+          case lists_file(page, name) {
+            Named ->
+              file_reading(
+                Model(
+                  ..model,
+                  pane: Projected(project_page.view_file(page, name)),
+                ),
+                page.project,
+                name,
+              )
+            Unnamed -> #(model, effect.none())
+          }
+        project_page.FileClosed -> showing(project_page.view_closed(page))
+        project_page.Docked(dock:) -> showing(project_page.Page(..page, dock:))
+        project_page.Zoomed(zoom:) -> showing(project_page.Page(..page, zoom:))
+        project_page.PassagePicked(block:) ->
+          commenting(passage_picked(page, block))
+        project_page.CommentClosed ->
+          commenting(project_remarks.close(page.comments))
+        project_page.Commented(text:) -> commented(model, page, text)
+        project_page.CommentResent(id:) ->
+          case project_remarks.unsent(page.comments, id) {
+            Ok(remark) ->
+              comment_sending(
+                model,
+                project_page.Page(
+                  ..page,
+                  comments: project_remarks.settled(
+                    page.comments,
+                    id,
+                    project_remarks.Sending,
+                  ),
+                ),
+                remark,
+              )
+            Error(Nil) -> #(model, effect.none())
+          }
+        project_page.CommentDismissed(id:) ->
+          commenting(project_remarks.dismissed(page.comments, id))
+        project_page.PinChosen(name:, pinning:) ->
+          case lists_file(page, name) {
+            Named -> writing(place.pin(page.project, name, pinning, _))
+            Unnamed -> #(model, effect.none())
+          }
+        project_page.RemoveAsked(name:) ->
+          asking(project_page.AskingRemove(name))
+        project_page.RemoveConfirmed(name:) ->
+          case page.asking == project_page.AskingRemove(name) {
+            True -> writing(place.remove(page.project, name, _))
+            False -> #(model, effect.none())
+          }
+      }
+    }
+    Projected(_), Some(_), Connecting
+    | Projected(_), Some(_), Ended(_)
+    | Projected(_), None, _
+    | ProjectCreating(_), _, _
+    | GettingStarted, _, _
+    | InsightsPage(_), _, _
+    | NewSession, _, _
+    | SessionList, _, _
+    | Relayed(_), _, _
+    -> #(model, effect.none())
+  }
+}
+
+/// The document the viewer holds, when it is a text file the list still names.
+fn open_document(
+  page: project_page.Page,
+) -> Result(#(project_remarks.Subject, String), Nil) {
+  // Only a file that was read as text can be commented on.
+  use #(name, content) <- result.try(case page.held.file {
+    Some(project_place.Read(name:, content: feed.FileText(text:))) ->
+      Ok(#(name, text))
+    Some(project_place.Read(..)) | Some(project_place.Reading(_)) | None ->
+      Error(Nil)
+  })
+
+  use held <- result.try(option.to_result(page.held.files, Nil))
+  use file <- result.map(list.find(held.files, fn(each) { each.name == name }))
+
+  #(project_remarks.Subject(name, file.version, file.ticket), content)
+}
+
+/// Opens the comment box on a block of the open document. A block the document
+/// does not have opens nothing.
+fn passage_picked(
+  page: project_page.Page,
+  block: Int,
+) -> project_remarks.Comments {
+  let picked = {
+    use #(subject, content) <- result.try(open_document(page))
+    use passage <- result.map(
+      project_remarks.passages(content) |> list.drop(block) |> list.first,
+    )
+
+    project_remarks.pick(page.comments, subject, block, passage)
+  }
+
+  result.unwrap(picked, page.comments)
+}
+
+/// Whether a session is running and this page may write to it. A page with no
+/// way to send to a thread treats every worker as away, so its comments go to
+/// the project.
+fn residency(model: Model, session: String) -> project_remarks.Residency {
+  let entry =
+    list.append(listing.entries(model.groups), model.machinery)
+    |> list.find(fn(each) { each.id == session })
+
+  // Running and writable, or treated as away.
+  case entry, model.start.thread_send {
+    Ok(sessions.Entry(residency: Live, ..)), Some(_) -> project_remarks.Running
+    Ok(_), _ | Error(Nil), _ -> project_remarks.Away
+  }
+}
+
+/// Sends what was typed about the picked passage, to whoever the rule names now.
+/// An empty box sends nothing, and one too long for a request says so and keeps
+/// its words.
+fn commented(
+  model: Model,
+  page: project_page.Page,
+  text: String,
+) -> #(Model, Effect(Msg)) {
+  let typed = string.trim(text)
+  let found = list.find(model.boards, fn(each) { each.id == page.project })
+
+  // Without an open box, words or a board there is nothing to send.
+  case page.comments.open, typed, found {
+    Some(draft), typed, Ok(loaded) if typed != "" -> {
+      // Without an open box, words or a board there is nothing to send.
+      let name = case page.held.record {
+        Some(record) if record.name != "" -> record.name
+        Some(_) | None -> feed.folder_name(loaded.workspace)
+      }
+
+      let to =
+        project_remarks.recipient(draft.subject, name, loaded.board, residency(
+          model,
+          _,
+        ))
+      let message =
+        project_remarks.message(typed, draft.subject, draft.quote, to)
+      let over = string.byte_size(message) - project_page.request_limit
+
+      // The quote counts against the request the daemon takes.
+      case over > 0 {
+        True -> #(
+          Model(
+            ..model,
+            pane: Projected(
+              project_page.Page(
+                ..page,
+                place_note: Some(project_page.Refusal(
+                  "That is "
+                  <> int.to_string(over)
+                  <> " bytes over what a comment may hold.",
+                )),
+              ),
+            ),
+          ),
+          effect.none(),
+        )
+        False -> {
+          let id =
+            int.to_string(page.opened)
+            <> "-comment-"
+            <> int.to_string(page.comments.count)
+          let remark =
+            project_remarks.Remark(
+              id:,
+              subject: draft.subject,
+              text: typed,
+              message:,
+              to:,
+              state: project_remarks.Sending,
+            )
+
+          comment_sending(
+            model,
+            project_page.Page(
+              ..page,
+              comments: project_remarks.sent(page.comments, remark),
+              place_note: None,
+            ),
+            remark,
+          )
+        }
+      }
+    }
+    Some(_), _, _ | None, _, _ -> #(model, effect.none())
+  }
+}
+
+/// Asks the daemon to carry one comment: a message to the thread that wrote the
+/// document, or a request posted to the project under the comment's id.
+fn comment_sending(
+  model: Model,
+  page: project_page.Page,
+  remark: project_remarks.Remark,
+) -> #(Model, Effect(Msg)) {
+  let model = Model(..model, pane: Projected(page))
+  let settled = fn(dispatch, state) {
+    dispatch(ProjectCommentSettled(page.project, remark.id, state))
+  }
+
+  // The recipient was fixed when the comment was made, so a resend goes to the
+  // same reader.
+  case remark.to, model.start.projects, model.start.thread_send {
+    project_remarks.ToProject(_), Some(Projects(post:, ..)), _ -> #(model, {
+      use dispatch <- effect.from
+      post(page.project, remark.id, remark.message, fn(posted) {
+        settled(dispatch, case posted {
+          feed.Posted(_) | feed.Reposted(_) -> project_remarks.Sent
+          feed.NotPosted(code:) ->
+            project_remarks.Unsent(project_page.post_refusal(code))
+        })
+      })
+    })
+    project_remarks.ToThread(session:, title:, ..), _, Some(send) -> #(model, {
+      use dispatch <- effect.from
+      send(session, remark.message, operator.Prompt, fn(answer) {
+        settled(dispatch, case answer {
+          thread_send.Delivered(_) -> project_remarks.Sent
+          thread_send.Refused(_) ->
+            project_remarks.Unsent(thread_send.answer_words(
+              answer,
+              operator.Prompt,
+              title,
+            ))
+        })
+      })
+    })
+    project_remarks.ToProject(_), None, _
+    | project_remarks.ToThread(..), _, None
+    -> #(model, effect.none())
+  }
+}
+
+/// The daemon's word on a change. A refusal is shown in its words. What was done
+/// is read back, so the page shows the daemon's state and not its own guess, and
+/// an archived project closes its page.
+fn project_place_written(
+  model: Model,
+  project: String,
+  act: project_page.Act,
+  write: feed.PlaceWrite,
+) -> #(Model, Effect(Msg)) {
+  // A refusal is said on the page it was asked from; a success re-reads it.
+  case model.pane, write {
+    Projected(page), feed.NotWritten(words:) if page.project == project -> #(
+      Model(
+        ..model,
+        pane: Projected(
+          project_page.Page(
+            ..page,
+            asking: project_page.Idle,
+            place_note: Some(project_page.Refusal(words)),
+          ),
+        ),
+      ),
+      effect.none(),
+    )
+    Projected(page), feed.Written if page.project == project -> {
+      let page =
+        project_page.Page(..page, asking: project_page.Idle, place_note: None)
+      let model = Model(..model, pane: Projected(page))
+
+      // Each act leaves a different reading behind it stale.
+      case act {
+        project_page.ArchiveConfirmed ->
+          reading_boards(
+            Model(..model, pane: resting_pane(model), ticket: None),
+          )
+        project_page.RemoveConfirmed(..) -> {
+          let back = project_page.view_closed(page)
+          files_reading(Model(..model, pane: Projected(back)), project)
+        }
+        project_page.PinChosen(..) -> files_reading(model, project)
+        project_page.Renamed(..) | project_page.Instructed(..) ->
+          record_reading(model, project)
+        project_page.OlderAsked
+        | project_page.ArchiveAsked
+        | project_page.Kept
+        | project_page.RemoveAsked(..)
+        | project_page.FileOpened(..)
+        | project_page.FileClosed
+        | project_page.Docked(..)
+        | project_page.Zoomed(..)
+        | project_page.PassagePicked(..)
+        | project_page.CommentClosed
+        | project_page.Commented(..)
+        | project_page.CommentResent(..)
+        | project_page.CommentDismissed(..) -> #(model, effect.none())
+      }
+    }
+    Projected(_), _
+    | ProjectCreating(_), _
+    | GettingStarted, _
+    | InsightsPage(_), _
+    | NewSession, _
+    | SessionList, _
+    | Relayed(_), _
+    -> #(model, effect.none())
+  }
+}
+
 /// Sends a governance request the open page asked for. A page that is not
 /// connected, one already waiting on the daemon and a verdict the page is not
 /// confirming ask nothing.
@@ -6706,7 +7614,12 @@ pub fn view(model: Model) -> Element(Msg) {
     shell.Home,
     home_bar.with(
       title: case model.pane, landed_inbox(model) {
+        NewSession, True | SessionList, True if model.boards != [] -> "Waiting"
         NewSession, True | SessionList, True -> "Inbox"
+        NewSession, False
+        | SessionList, False
+          if model.centre_choice == Decided(ProjectsCentre) && model.boards != []
+        -> "Projects"
         NewSession, False -> "New session"
         SessionList, False -> "Sessions"
         ProjectCreating(_), _ -> "New project"
@@ -6724,7 +7637,9 @@ pub fn view(model: Model) -> Element(Msg) {
       tone: status_tone(model.status),
       notice: ended.home(ended_ending(model.status)),
       trailing: admin_offer(model),
-      needing: case landed_inbox(model) {
+      // With projects the count stands on the rail's "Waiting", so the bar
+      // says it no second time.
+      needing: case landed_inbox(model) && model.boards == [] {
         True -> needing_count(model)
         False -> 0
       },
@@ -6844,6 +7759,7 @@ fn project_page_view_of(model: Model, page: project_page.Page) -> Element(Msg) {
         worker: worker_name(model, _),
         ticket: project_ticket_pane(model, page),
         open_router: worker_press(model, loaded.router_session),
+        reactions: reaction_offer(model, loaded.id),
         request: ProjectRequested,
         save: ProjectSettingsSaved,
         publish: ProjectPublishChosen,
@@ -6851,6 +7767,8 @@ fn project_page_view_of(model: Model, page: project_page.Page) -> Element(Msg) {
         govern: ProjectGoverning,
         verdict_ask: ProjectVerdictAsked,
         verdict_keep: ProjectVerdictKept,
+        act: ProjectActed,
+        residency: residency(model, _),
         back: ProjectPageClosed,
         list_shown: ProjectListShown,
       ))
@@ -6902,10 +7820,146 @@ fn worker_press(model: Model, session: String) -> Option(Msg) {
 /// is the new session's, and the list otherwise. Both sit at `table_path`, so the
 /// admission is the same for both and no path moves.
 fn centre_body(model: Model) -> Element(Msg) {
-  case landed_inbox(model) {
-    True -> inbox_page(model)
-    False -> centre_pane(model)
+  case landed_inbox(model), landed_projects(model) {
+    True, _ -> inbox_page(model)
+    False, True -> projects_home_page(model)
+    False, False -> centre_pane(model)
   }
+}
+
+/// The list of every project, ordered by need, with what waits outside them.
+fn projects_home_page(model: Model) -> Element(Msg) {
+  projects_home.view(projects_home.Offer(
+    cards: project_cards.cards(model.boards) |> project_cards.by_need,
+    now: model.now,
+    open_project: ProjectOpened,
+    waiting: projects_home.Waiting(
+      count: folder_count(model, inbox_rule.Needing),
+      press: FolderPicked(inbox_rule.Everything),
+    ),
+    also: waiting_outside(model),
+    create: option.map(model.start.create, fn(_) { ProjectCreationOpened }),
+  ))
+}
+
+/// How many rows a folder holds.
+fn folder_count(model: Model, folder: inbox_rule.Folder) -> Int {
+  list.key_find(folder_counts(model), folder) |> result.unwrap(0)
+}
+
+/// The sessions that wait and that no project's row speaks for: an approval, an
+/// ask, a stuck strand or a saved session's need, and finished work to read.
+/// Each row names the first one, and its press lists them all.
+fn waiting_outside(model: Model) -> List(projects_home.Also(Msg)) {
+  let items = current_items(model)
+  let groups = model_groups(model)
+  let in_group = fn(which) {
+    list.key_find(groups, which)
+    |> result.unwrap([])
+    |> list.map(fn(thread: inbox_rule.Thread) { thread.id })
+  }
+  let needing =
+    list.flatten([
+      in_group(inbox_rule.NeedsYou),
+      list.map(attention_rule.needs_you(items), fn(item) { item.session }),
+      list.map(attention_rule.saved_needing(saved_threads(model)), fn(thread) {
+        thread.session
+      }),
+    ])
+
+  list.flatten([
+    outside(
+      model,
+      needing,
+      mark.Needs,
+      " needs you",
+      FolderPicked(inbox_rule.Needing),
+    ),
+    outside(
+      model,
+      in_group(inbox_rule.ToReview),
+      mark.Review,
+      " is ready to review",
+      FolderPicked(inbox_rule.Reviewing),
+    ),
+  ])
+}
+
+/// One row for the first of these sessions, or none when there is none.
+fn outside(
+  model: Model,
+  sessions: List(String),
+  state: mark.Mark,
+  words: String,
+  press: Msg,
+) -> List(projects_home.Also(Msg)) {
+  case sessions {
+    [] -> []
+    [first, ..] -> [
+      projects_home.Also(
+        mark: state,
+        line: session_name(model, first) <> words,
+        press:,
+      ),
+    ]
+  }
+}
+
+/// The choices at the head of the "Waiting" page, which stand in for the rail's
+/// folders on a page that leads with projects. Only a folder that holds
+/// something is offered, and the whole list always is.
+fn waiting_filters(model: Model) -> Element(Msg) {
+  // With no project the rail keeps its folders, and the list needs no choices.
+  case model.boards {
+    [] -> element.none()
+    [_, ..] -> {
+      let chosen = shown_folder(model)
+      let offered = [
+        inbox_rule.Everything,
+        ..list.filter_map(folder_counts(model), fn(entry) {
+          case entry {
+            #(inbox_rule.Projecting, _) | #(_, 0) -> Error(Nil)
+            #(folder, _) -> Ok(folder)
+          }
+        })
+      ]
+
+      html.div(
+        [attribute.class("waiting-filters"), attribute.role("group")],
+        list.map(offered, waiting_filter(_, chosen)),
+      )
+    }
+  }
+}
+
+/// One choice of the "Waiting" page, marked when it is the one in force.
+fn waiting_filter(
+  folder: inbox_rule.Folder,
+  chosen: inbox_rule.Folder,
+) -> Element(Msg) {
+  // The whole list is "All" here, where the rail's folder says how it is
+  // ordered.
+  let words = case folder {
+    inbox_rule.Everything -> "All"
+    inbox_rule.Needing
+    | inbox_rule.Reviewing
+    | inbox_rule.Finding
+    | inbox_rule.Updating
+    | inbox_rule.Projecting -> inbox_rule.folder_words(folder)
+  }
+
+  html.button(
+    [
+      attribute.type_("button"),
+      attribute.class("waiting-filter"),
+      attribute.attribute("aria-pressed", case folder == chosen {
+        True -> "true"
+        False -> "false"
+      }),
+      event.on_click(FolderPicked(folder)),
+    ],
+    [html.text(words)],
+  )
 }
 
 /// The running sessions the page lists that the daemon's last activity read
@@ -7075,6 +8129,7 @@ fn picture(model: Model) -> landing_rule.Picture {
     needing: tally.needing,
     finds: tally.finds,
     tickets: waiting_tickets(model),
+    projects: list.length(model.boards),
   )
 }
 
@@ -7096,8 +8151,9 @@ fn concluded(model: Model, close: landing_rule.Close) -> Model {
       Model(
         ..model,
         centre_choice: Decided(case landing_rule.landing(picture(model)) {
-          inbox_rule.Inbox -> InboxCentre
-          inbox_rule.Form -> FormCentre
+          landing_rule.Projects -> ProjectsCentre
+          landing_rule.Inbox -> InboxCentre
+          landing_rule.Form -> FormCentre
         }),
       )
     landing_rule.Closes, Decided(_) | landing_rule.Continues, _ -> model
@@ -7209,7 +8265,30 @@ fn landed_inbox(model: Model) -> Bool {
     | SessionList, Decided(FormCentre)
     | NewSession, Decided(ListCentre)
     | SessionList, Decided(ListCentre)
+    | NewSession, Decided(ProjectsCentre)
+    | SessionList, Decided(ProjectsCentre)
     -> False
+  }
+}
+
+/// Whether the centre is the list of projects: the page's pane is the composer's
+/// or the list's, the centre was decided for the projects, and there is still a
+/// project to list.
+fn landed_projects(model: Model) -> Bool {
+  case model.pane, model.centre_choice, model.boards {
+    NewSession, Decided(ProjectsCentre), [_, ..]
+    | SessionList, Decided(ProjectsCentre), [_, ..]
+    -> True
+    _, _, _ -> False
+  }
+}
+
+/// Where the way back from a project's page leads: the list of projects, on a
+/// page that has one.
+fn after_project(model: Model) -> CentreChoice {
+  case model.boards {
+    [] -> model.centre_choice
+    [_, ..] -> Decided(ProjectsCentre)
   }
 }
 
@@ -8345,6 +9424,7 @@ fn ticket_pane(
     opening:,
     back_words:,
     open_worker: option.then(ticket.session, worker_press(model, _)),
+    reactions: reaction_offer(model, opened.key.project),
   ))
 }
 
@@ -8393,11 +9473,13 @@ fn project_ticket_pane(
         model,
         opened,
         found,
-        ProjectListShown,
+        ProjectPaneChosen(project_page.Threads),
         project_page_view.opening(shown),
-        "‹ Project",
+        "‹ Threads",
       ))
     project_page.Ticket(_), _
+    | project_page.Threads, _
+    | project_page.Context, _
     | project_page.Activity, _
     | project_page.Settings, _
     -> None
@@ -8445,6 +9527,7 @@ fn inbox_page(model: Model) -> Element(Msg) {
         None -> None
       },
       hint: first_session_hint(model),
+      filters: waiting_filters(model),
       projects: case projects_offer(model) {
         projects_view.Hidden -> None
         shown -> Some(projects_view.section(shown))
@@ -9835,7 +10918,51 @@ fn rail_folders(model: Model) -> sidebar.Folders(Msg) {
       saved,
     ),
     running: running_sessions(model),
+    projects: rail_projects(model),
   )
+}
+
+/// The projects at the head of the rail, once the boards list any. With none the
+/// rail keeps its "Projects" folder, which is where the first one is made.
+fn rail_projects(model: Model) -> Option(sidebar.Projects(Msg)) {
+  case model.boards {
+    [] -> None
+    [_, ..] ->
+      Some(sidebar.Projects(
+        rows: list.map(project_cards.cards(model.boards), fn(card) {
+          sidebar.ProjectRow(
+            id: card.id,
+            name: card.name,
+            mark: projects_home.mark_of(card.standing),
+          )
+        }),
+        list: ShowingProjects,
+        open: ProjectOpened,
+        create: option.map(model.start.create, fn(_) { ProjectCreationOpened }),
+        at: case model.pane {
+          Projected(page) -> Some(sidebar.AtProject(page.project))
+          ProjectCreating(_)
+          | GettingStarted
+          | InsightsPage(_)
+          | NewSession
+          | SessionList
+          | Relayed(_) -> rail_place(model)
+        },
+        waiting: folder_count(model, inbox_rule.Needing),
+        show_waiting: FolderPicked(inbox_rule.Everything),
+        show_sessions: ShowingList,
+      ))
+  }
+}
+
+/// Which of the rail's places the centre shows, when it is one of them.
+fn rail_place(model: Model) -> Option(sidebar.Here) {
+  case landed_projects(model), landed_inbox(model), model.centre_choice {
+    True, _, _ -> Some(sidebar.AtList)
+    False, True, _ -> Some(sidebar.AtWaiting)
+    False, False, Decided(ListCentre) -> Some(sidebar.AtSessions)
+    False, False, _ -> None
+  }
 }
 
 /// The folders the rail draws and their counts, in the rail's order. The final
@@ -9849,8 +10976,7 @@ fn rail_folders(model: Model) -> sidebar.Folders(Msg) {
 fn offered_folders(model: Model) -> List(#(inbox_rule.Folder, Int)) {
   list.filter(all_folder_counts(model), fn(entry) {
     entry.0 != inbox_rule.Projecting
-    || entry.1 > 0
-    || model.start.projects != None
+    || { model.boards == [] && { entry.1 > 0 || model.start.projects != None } }
   })
 }
 

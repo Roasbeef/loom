@@ -732,10 +732,284 @@
   .projects-detail > td{padding-top:0;}
   .inbox-body-text > .home-folder-path{margin:20px 0 6px 0;}
   .inbox-body-text > .home-card-fact{margin:0 0 10px 0;}
-  .project-head button{flex:0 0 auto;white-space:nowrap;}
-  .project-head{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--color-divider);}
-  .project-name{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 14px/1.4 var(--font-sans);}
-  .project-path{margin:0;padding:6px 14px 0 14px;overflow-wrap:anywhere;color:var(--color-fg-quiet);font:12px/1.45 var(--font-sans);}
+  /* The project page (view/project_page, project_chat, project_threads and
+     project_context): a heading with tabs over two columns, the conversation in
+     the middle and the side column the tabs choose. On a narrow screen the
+     heading's "Chat" tab and the side tabs show one column at a time. */
+  main.centre:has(> .project-page){padding:0;}
+  main.centre > .project-page{flex:1 1 0;min-height:0;width:100%;max-width:none;margin:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,400px);grid-template-rows:auto minmax(0,1fr);overflow:hidden;font:14px/1.5 var(--font-sans);}
+  .project-head{grid-column:1 / -1;display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid var(--color-divider);}
+  .project-back{flex:0 0 auto;width:32px;height:32px;border:1px solid var(--color-divider);border-radius:8px;background:transparent;color:var(--color-fg);font:18px/1 var(--font-sans);cursor:pointer;}
+  .project-titles{flex:0 1 auto;min-width:0;}
+  .project-name{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 15px/1.35 var(--font-sans);}
+  .project-path{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg-quiet);font:12px/1.35 var(--font-mono);}
+  .project-tabs{flex:0 0 auto;display:flex;gap:2px;margin-left:auto;padding:3px;border-radius:10px;background:var(--color-bg-sunk);}
+  .project-tab{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:4px 12px;border:0;border-radius:8px;background:transparent;color:var(--color-fg-quiet);font:550 13px/1.4 var(--font-sans);cursor:pointer;}
+  .project-tab-current{background:var(--color-bg-raised);color:var(--color-fg);box-shadow:var(--shadow-float);}
+  .project-tab-chat{display:none;}
+  .pchat{min-width:0;min-height:0;display:flex;flex-direction:column;}
+  .pchat-scroll{flex:1 1 0;min-height:0;display:flex;flex-direction:column-reverse;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;}
+  .pchat-column{box-sizing:border-box;width:100%;max-width:720px;margin:0 auto;padding:0 20px;}
+  .pchat-scroll > .pchat-column{flex:0 0 auto;padding-top:16px;padding-bottom:8px;}
+  .pchat-foot{flex:0 0 auto;padding-bottom:12px;}
+  .pchat-empty{margin:24px auto;max-width:34ch;color:var(--color-fg-quiet);text-align:center;}
+  .pchat-older{display:block;margin:0 auto 12px;padding:5px 12px;border:1px solid var(--color-divider);border-radius:14px;background:transparent;color:var(--color-fg-quiet);font:12.5px/1.4 var(--font-sans);cursor:pointer;}
+  .pchat-entries{display:flex;flex-direction:column;gap:18px;}
+  .pchat-post{align-self:flex-end;max-width:85%;display:flex;flex-direction:column;align-items:flex-end;}
+  .pchat-post > .pchat-under{justify-content:flex-end;}
+  .pchat-bubble{padding:9px 14px;border-radius:16px 16px 4px 16px;background:var(--color-bg-user);white-space:pre-wrap;overflow-wrap:anywhere;}
+  .pchat-under{display:flex;gap:8px;align-items:baseline;min-height:0;margin-top:3px;color:var(--color-fg-quiet);font-size:12px;}
+  .pchat-under:empty{display:none;}
+  /* A message and the emoji on it (view/reaction_bar). The owner's sit at the
+     right with their message. The add control is quiet until a pointer is over
+     the message; a touch screen, which has no hover, always shows it. */
+  .pchat-under{flex-wrap:wrap;align-items:center;}
+  .pchat-under > .react-bar{display:contents;}
+  .react-bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px;max-width:100%;margin-top:4px;}
+  .react-chip{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:0 9px;border:1px solid var(--color-divider);border-radius:999px;background:var(--color-bg-raised);color:var(--color-fg);font:13px/1 var(--font-sans);}
+  button.react-chip{cursor:pointer;}
+  .react-chip.react-mine{border-color:var(--color-current);background:color-mix(in srgb,var(--color-current) 12%,var(--color-bg-raised));}
+  .react-chip:disabled{opacity:.5;}
+  .react-count{color:var(--color-fg-quiet);font-variant-numeric:tabular-nums;}
+  .react-who{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
+  .react-add summary{display:inline-flex;align-items:center;justify-content:center;min-width:36px;min-height:28px;border-radius:999px;color:var(--color-fg-quiet);font:14px/1 var(--font-sans);list-style:none;cursor:pointer;}
+  .react-add summary::-webkit-details-marker{display:none;}
+  .react-add summary:hover,.react-add[open] summary{background:var(--color-bg-sunk);color:var(--color-fg);}
+  .react-add[open]{flex:1 1 100%;}
+  .pchat-post .react-add[open]{text-align:right;}
+  .react-picker{display:flex;flex-wrap:wrap;gap:2px;margin-top:4px;padding:4px;border:1px solid var(--color-divider);border-radius:14px;background:var(--color-bg-raised);box-shadow:var(--shadow-float);width:fit-content;max-width:100%;}
+  .pchat-post .react-picker{margin-left:auto;}
+  .react-choice{min-width:38px;min-height:40px;padding:0;border:0;border-radius:10px;background:transparent;font-size:20px;line-height:1;cursor:pointer;}
+  .react-choice:hover{background:var(--color-bg-sunk);}
+  .react-choice.react-mine{background:color-mix(in srgb,var(--color-current) 16%,transparent);}
+  .react-choice:disabled{opacity:.4;}
+  .react-refused{flex:1 1 100%;color:var(--color-danger-text);font-size:12px;}
+  @media (hover:hover){
+    .react-add:not([open]) summary{opacity:0;}
+    .pchat-post:hover .react-add summary,.pchat-answer:hover .react-add summary,.pchat-card:hover .react-add summary,.inbox-thread li:hover .react-add summary,.react-add summary:focus-visible{opacity:1;}
+  }
+  @media (hover:none){
+    button.react-chip,.react-add summary{min-height:32px;min-width:40px;justify-content:center;}
+    /* A phone zooms into a field whose text is under 16px, and a finger wants
+       more than a line of text to land on. */
+    input:not([type="radio"]):not([type="checkbox"]),textarea,select{font-size:16px !important;}
+    button.pchat-link,.project-side .inbox-back,.ticket-details summary,.ctx-edit summary,.home-new{min-height:32px;}
+    .ticket-details summary,.ctx-edit summary{padding:6px 0;}
+  }
+  .pchat-fate{margin:0;color:var(--color-fg-quiet);font-size:12px;}
+  button.pchat-link{padding:0;border:0;background:none;color:var(--color-current);font:12px/1.5 var(--font-sans);cursor:pointer;}
+  .pchat-age{flex:0 0 auto;color:var(--color-fg-quiet);font-size:12px;}
+  .pchat-prose{overflow-wrap:anywhere;}
+  .pchat-card{box-sizing:border-box;padding:12px 14px;border:1px solid var(--color-divider);border-radius:14px;background:var(--color-bg-raised);}
+  .pchat-card-asking{border-color:color-mix(in srgb,var(--color-signal) 55%,var(--color-divider));}
+  .pchat-card-head{margin:0 0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg-quiet);font-size:12px;}
+  .pchat-options{display:flex;flex-direction:column;gap:6px;margin-top:10px;}
+  .pchat-option{min-height:36px;padding:7px 12px;border:1px solid var(--color-divider);border-radius:10px;background:var(--color-bg);color:var(--color-fg);font:13px/1.45 var(--font-sans);text-align:left;cursor:pointer;}
+  .pchat-option:hover:not(:disabled){border-color:var(--color-current);}
+  .pchat-recommended{color:var(--color-current);font-size:11px;font-style:normal;}
+  .pchat-turn-row{display:flex;gap:8px;align-items:center;width:100%;padding:6px 8px;border:0;border-radius:8px;background:transparent;color:var(--color-fg-quiet);font:13px/1.45 var(--font-sans);text-align:left;cursor:pointer;}
+  .pchat-turn-row:hover{background:var(--color-bg-raised);}
+  .pchat-turn-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-fg);font-weight:550;}
+  .pchat-turn-change{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .pchat-compose{margin-top:6px;}
+  .pchat-form{display:flex;gap:8px;align-items:flex-end;padding:8px 8px 8px 14px;border:1px solid var(--color-divider);border-radius:18px;background:var(--color-bg-raised);}
+  .pchat-form:focus-within{border-color:var(--color-current);}
+  .pchat-box{flex:1 1 0;min-width:0;max-height:40dvh;padding:4px 0;border:0;background:transparent;color:var(--color-fg);font:14px/1.45 var(--font-sans);resize:none;outline:none;field-sizing:content;}
+  .pchat-send{flex:0 0 auto;width:32px;height:32px;border:0;border-radius:50%;background:var(--color-primary-button);color:var(--color-bg);font:600 16px/1 var(--font-sans);cursor:pointer;}
+  .pchat-send:disabled{opacity:.4;cursor:default;}
+  .project-state{margin:0 0 2px;color:var(--color-fg-quiet);font-size:12px;}
+  .project-side{min-width:0;min-height:0;box-sizing:border-box;border-left:1px solid var(--color-divider);background:var(--color-bg-sunk);}
+  .project-side-scroll{overflow:auto;padding:12px;overscroll-behavior:contain;scrollbar-width:thin;}
+  .project-side-ticket{display:flex;flex-direction:column;overflow:hidden;background:var(--color-bg);}
+  .project-side .inbox-reading{display:flex;position:static;flex:1 1 0;min-height:0;}
+  .project-side .inbox-back{display:inline-block;margin:0 0 8px;padding:0;border:0;background:none;color:var(--color-current);font:13px/1.45 var(--font-sans);cursor:pointer;}
+  .project-side .inbox-body-text{padding:14px 16px;}
+  .project-side .inbox-message{padding:0 16px 16px;}
+  .project-side .inbox-outbox-bar{flex-wrap:wrap;padding:10px 16px;}
+  .project-side .home-note{margin:0 0 10px;}
+  .project-side-scroll > .home-folder-path{margin:18px 4px 6px;}
+  .project-side-scroll > .home-card-fact{margin:0 4px 10px;}
+  /* The project's menu. */
+  .project-menu{position:relative;flex:0 0 auto;}
+  .project-menu summary{display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:8px;color:var(--color-fg);font:600 18px/1 var(--font-sans);list-style:none;cursor:pointer;}
+  .project-menu summary::-webkit-details-marker{display:none;}
+  .project-menu summary:hover,.project-menu details[open] summary{background:var(--color-bg-sunk);}
+  .project-menu-list{position:absolute;right:0;top:40px;z-index:8;display:flex;flex-direction:column;min-width:190px;padding:4px;border:1px solid var(--color-divider);border-radius:10px;background:var(--color-bg-raised);box-shadow:var(--shadow-float);}
+  .project-menu-item{min-height:40px;padding:8px 10px;border:0;border-radius:7px;background:transparent;color:var(--color-fg);font:14px/1.4 var(--font-sans);text-align:left;cursor:pointer;}
+  .project-menu-item:hover{background:var(--color-bg-sunk);}
+  .project-tab .mark{width:7px;height:7px;}
+  /* The newest files, above the threads. */
+  .threads-files{margin:0 0 6px;}
+  .threads-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+  .threads-file{display:flex;flex-direction:column;gap:2px;min-width:0;min-height:44px;padding:8px 10px;border:1px solid var(--color-divider);border-radius:10px;background:var(--color-bg-raised);color:var(--color-fg);text-align:left;cursor:pointer;}
+  .threads-file > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  /* A thread that waits, as the conversation shows it. */
+  .pchat-waiting{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px;align-items:center;width:100%;padding:12px 14px;border:1px solid color-mix(in srgb,var(--color-signal) 55%,var(--color-divider));border-radius:14px;background:var(--color-pill-wait-bg);color:var(--color-fg);text-align:left;cursor:pointer;}
+  .pchat-waiting .pchat-turn-title{font:600 14px/1.45 var(--font-sans);}
+  .pchat-waiting-says{grid-column:2 / -1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;overflow-wrap:anywhere;font:14px/1.5 var(--font-sans);}
+  .pchat-turn-row{color:var(--color-fg-quiet);}
+  /* The ticket pane: the state line, the question and the quiet acts. */
+  .ticket-state{display:flex;flex-wrap:wrap;align-items:center;gap:0 4px;margin:0 0 12px;color:var(--color-fg-quiet);font:13px/1.45 var(--font-sans);}
+  .ticket-state .mark{margin-right:6px;}
+  .ticket-question{margin:0 0 12px;padding:12px;border:1px solid color-mix(in srgb,var(--color-signal) 55%,var(--color-divider));border-radius:14px;background:var(--color-pill-wait-bg);}
+  .ticket-question .inbox-quote{padding:0;border:0;background:transparent;font-size:15px;}
+  .ticket-question .inbox-meta{margin-top:6px;}
+  .ticket-question .inbox-form{display:flex;flex-direction:column;gap:8px;margin-top:10px;}
+  .ticket-question .inbox-primary{align-self:flex-end;min-height:40px;}
+  .ticket-told{margin:0 0 12px;font:13px/1.45 var(--font-sans);}
+  .ticket-details{margin:12px 0 0;}
+  .ticket-details summary{color:var(--color-fg-quiet);font:13px/1.45 var(--font-sans);cursor:pointer;}
+  .ticket-details .inbox-meta{margin-top:6px;}
+  .ticket-end{margin:18px 0 0;padding-top:10px;border-top:1px solid var(--color-divider);}
+  .inbox-btn.ticket-quiet{border-color:transparent;background:transparent;color:var(--color-fg-quiet);}
+  /* The settings, by section, with filled fields. */
+  .settings-head{margin:20px 4px 10px;font:600 13px/1.45 var(--font-sans);}
+  .settings-head:first-child,.home-note + .settings-head{margin-top:4px;}
+  .settings-form,.settings-item{display:flex;flex-direction:column;}
+  .settings-form{gap:14px;margin:0 4px;}
+  .settings-item{gap:4px;}
+  .settings-label{margin:0;font:550 13px/1.45 var(--font-sans);}
+  .settings-source{margin:0;color:var(--color-fg-quiet);font:12px/1.4 var(--font-sans);}
+  .settings-field,.settings-general input{box-sizing:border-box;width:100%;min-height:40px;padding:8px 10px;border:1px solid transparent;border-radius:10px;background:var(--color-bg-raised);color:var(--color-fg);font:13px/1.5 var(--font-mono);}
+  textarea.settings-field{resize:vertical;overflow-wrap:anywhere;}
+  .settings-field:focus-visible,.settings-general input:focus-visible{outline:2px solid var(--color-current);outline-offset:1px;}
+  .settings-general{margin:0 4px 6px;}
+  .settings-general input{font-family:var(--font-sans);}
+  .settings-row{display:block;width:100%;min-height:44px;margin:20px 0 0;padding:10px 12px;border:1px solid var(--color-divider);border-radius:10px;background:var(--color-bg-raised);color:var(--color-fg);font:14px/1.4 var(--font-sans);text-align:left;cursor:pointer;}
+  .thread-dot-review{background:transparent;box-shadow:inset 0 0 0 1.5px var(--color-fg-quiet);}
+  .threads-review .threads-head{color:var(--color-fg-quiet);}
+  /* A document a thread saved, as a card in the conversation. */
+  button.pchat-doc{align-self:flex-start;display:flex;flex-direction:column;gap:2px;max-width:100%;padding:10px 16px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-bg-raised);color:var(--color-fg);text-align:left;cursor:pointer;}
+  button.pchat-doc:hover{border-color:var(--color-fg-quiet);}
+  .pchat-doc-title{font-weight:600;overflow-wrap:anywhere;}
+  .pchat-doc-meta{color:var(--color-fg-quiet);font-size:12px;}
+  /* The viewer (view/project_viewer): a shared file over the whole page, with
+     the conversation column moved beside it. */
+  .viewer{position:fixed;top:0;bottom:0;left:0;right:0;z-index:60;display:flex;flex-direction:column;background:var(--color-bg);color:var(--color-fg);}
+  .viewer-bar{position:relative;display:flex;align-items:center;gap:8px;min-height:48px;box-sizing:border-box;padding:6px 10px;border-bottom:1px solid var(--color-divider);}
+  .viewer-kind{padding:1px 8px;border-radius:999px;background:var(--color-bg-sunk);color:var(--color-fg-quiet);font-size:11px;font-weight:600;}
+  .viewer-name{flex:1 1 0;margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:600;}
+  .viewer-age{margin:0;padding:4px 8px 8px;color:var(--color-fg-quiet);font-size:12px;overflow-wrap:anywhere;}
+  .viewer-menu{flex:0 0 auto;}
+  .viewer-menu summary{list-style:none;}
+  .viewer-menu summary::-webkit-details-marker{display:none;}
+  .viewer-tools{position:absolute;right:10px;top:44px;z-index:4;display:flex;flex-direction:column;gap:6px;width:min(260px,calc(100% - 20px));box-sizing:border-box;padding:8px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-bg-raised);box-shadow:var(--shadow-float);}
+  .viewer-tools .viewer-button{min-height:40px;text-decoration:none;}
+  .viewer-button{display:inline-flex;align-items:center;justify-content:center;min-width:34px;min-height:32px;padding:2px 10px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg);font:13px/1.4 var(--font-sans);text-decoration:none;cursor:pointer;}
+  .viewer-button:disabled{opacity:.4;cursor:default;}
+  .viewer-narrow{display:none;}
+  .viewer-body{flex:1 1 0;min-height:0;display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;}
+  .viewer-body > .home-note{margin:10px 16px 0;}
+  .viewer-said{margin:auto;padding:16px;color:var(--color-fg-quiet);text-align:center;}
+  .viewer-picture{flex:1 1 0;min-height:0;display:flex;flex-direction:column;background:var(--color-bg-sunk);}
+  .viewer-canvas{flex:1 1 0;min-height:0;display:flex;overflow:auto;padding:16px;}
+  .viewer-image{display:block;margin:auto;}
+  .viewer-fit{max-width:100%;max-height:100%;min-width:0;min-height:0;object-fit:contain;}
+  /* A picture at its own size or twice it scrolls inside the canvas. */
+  .viewer-actual{max-width:none;flex:0 0 auto;}
+  .viewer-double{max-width:none;flex:0 0 auto;zoom:2;}
+  .viewer-zoom{align-self:center;display:flex;gap:6px;margin:0 0 12px;}
+  .viewer-page{box-sizing:border-box;width:100%;max-width:780px;margin:0 auto;padding:20px 44px 40px 20px;}
+  .viewer-page,.pchat-prose{overflow-wrap:anywhere;}
+  /* A table keeps its columns and scrolls inside its own box. */
+  .viewer-page .md-table,.pchat-prose .md-table{width:max-content;max-width:none;overflow-wrap:normal;}
+  .viewer-page .md-table td,.viewer-page .md-table th,.pchat-prose .md-table td,.pchat-prose .md-table th{max-width:18em;}
+  .viewer-block{position:relative;padding:2px 0;border-radius:6px;outline:none;}
+  .viewer-block:focus-visible{outline:2px solid var(--color-current);}
+  .viewer-block > .markdown > :first-child{margin-top:8px;}
+  .viewer-text{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.55 var(--font-mono);}
+  /* The comment button stands in the margin and takes no room. It shows on
+     the block a pointer is over, and on the one a tap or the keyboard chose. */
+  button.viewer-comment{position:absolute;top:2px;right:-36px;display:flex;align-items:center;justify-content:center;width:32px;height:32px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg-raised);color:var(--color-fg);font:15px/1 var(--font-sans);cursor:pointer;opacity:0;pointer-events:none;}
+  .viewer-block:hover > button.viewer-comment,.viewer-block:focus-within > button.viewer-comment{opacity:1;pointer-events:auto;}
+  .viewer-remark{margin:4px 0 12px;padding:12px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-bg-raised);box-shadow:0 4px 16px rgba(0,0,0,.12);}
+  .viewer-quote{margin:0 0 8px;color:var(--color-fg-quiet);font-size:12px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:pre-wrap;}
+  .viewer-box{box-sizing:border-box;width:100%;padding:8px 10px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg);color:var(--color-fg);font:14px/1.5 var(--font-sans);resize:vertical;}
+  .viewer-remark-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin-top:8px;}
+  .viewer-goes{margin-right:auto;min-width:0;color:var(--color-fg-quiet);font-size:12px;overflow-wrap:anywhere;}
+  .viewer-send{border-color:var(--color-fg);background:var(--color-fg);color:var(--color-bg);}
+  .viewer-sent{flex:0 0 auto;max-height:35%;overflow:auto;margin:0;padding:8px 14px;border-top:1px solid var(--color-divider);background:var(--color-bg-raised);list-style:none;}
+  .viewer-sent-row{display:flex;align-items:center;gap:8px;padding:4px 0;}
+  .viewer-sent-words{flex:1 1 0;min-width:0;display:flex;flex-direction:column;}
+  .viewer-sent-text{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+  .viewer-state{color:var(--color-fg-quiet);font-size:12px;}
+  .viewer-failed{color:var(--color-danger-text);}
+  .pchat-docked-head{display:none;}
+  .project-viewing.viewer-dock-fits .viewer,.project-viewing.viewer-dock-shown .viewer{right:420px;}
+  .project-viewing.viewer-dock-fits .pchat,.project-viewing.viewer-dock-shown .pchat{position:fixed;top:0;bottom:0;right:0;width:420px;z-index:61;display:flex;flex-direction:column;background:var(--color-bg);border-left:1px solid var(--color-divider);}
+  .project-viewing .pchat-docked-head{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;border-bottom:1px solid var(--color-divider);}
+  .pchat-docked-head h3{margin:0;font-size:14px;}
+  @media (max-width:899px){
+    .viewer-wide{display:none;}
+    .viewer-narrow{display:inline-flex;}
+    .viewer-box{font-size:16px;}
+    .project-viewing.viewer-dock-fits .viewer,.project-viewing.viewer-dock-shown .viewer{right:0;}
+    .project-viewing.viewer-dock-fits .pchat{position:static;z-index:auto;width:auto;border-left:0;}
+    .project-viewing.viewer-dock-fits .pchat-docked-head{display:none;}
+    .project-viewing.viewer-dock-shown .pchat{left:0;width:auto;border-left:0;}
+  }
+  .project-side .project-block{margin:0 0 8px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-bg-raised);}
+  .side-back{display:inline-block;margin:0 0 10px;padding:0;border:0;background:none;color:var(--color-current);font:13px/1.45 var(--font-sans);cursor:pointer;}
+  .threads-group{margin:0 0 16px;}
+  .threads-head{margin:0 0 6px;padding:0 4px;color:var(--color-fg-quiet);font:600 12px/1.45 var(--font-sans);}
+  summary.threads-head{cursor:pointer;}
+  .threads-you > .threads-head{color:var(--color-signal-text);}
+  .threads-empty{margin:8px 4px;color:var(--color-fg-quiet);}
+  .threads .inbox-group{margin:0 0 8px;}
+  .thread{display:grid;grid-template-columns:14px minmax(0,1fr) auto;column-gap:8px;align-items:baseline;width:100%;box-sizing:border-box;min-height:52px;margin:0;padding:8px 8px;border:0;border-radius:10px;background:transparent;color:var(--color-fg);font:14px/1.45 var(--font-sans);text-align:left;cursor:pointer;}
+  .thread:hover{background:var(--color-bg-raised);}
+  .thread-selected{background:var(--color-bg-raised);box-shadow:inset 0 0 0 1px var(--color-divider);}
+  .thread-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550;}
+  .thread-age{color:var(--color-fg-quiet);font-size:12px;white-space:nowrap;}
+  .thread-status{grid-column:2 / -1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--color-fg-quiet);font-size:13px;overflow-wrap:anywhere;}
+  .thread-dot{display:inline-block;flex:0 0 auto;align-self:center;width:8px;height:8px;border-radius:50%;box-sizing:border-box;}
+  .thread > .thread-dot{align-self:start;margin-top:6px;justify-self:center;}
+  .thread-dot-you{background:var(--color-signal);}
+  .thread-dot-working{background:var(--color-current);animation:thread-pulse 1.6s ease-in-out infinite;}
+  .thread-dot-rest{border:1.5px solid var(--color-fg-faint);}
+  .thread-dot-done{background:var(--color-fg-faint);}
+  @keyframes thread-pulse{50%{opacity:.35;}}
+  @media (prefers-reduced-motion:reduce){.thread-dot-working{animation:none;}}
+  .ctx-card{margin:0 0 12px;padding:12px 14px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-bg-raised);}
+  .ctx-title{margin:0 0 8px;font:600 13px/1.45 var(--font-sans);}
+  .ctx-sub{margin:10px 0 2px;color:var(--color-fg-quiet);font:600 12px/1.45 var(--font-sans);}
+  .ctx-quiet{margin:0 0 8px;color:var(--color-fg-quiet);font-size:13px;overflow-wrap:anywhere;}
+  .ctx-instructions{max-height:12em;margin:0 0 8px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 var(--font-sans);}
+  .ctx-edit summary{color:var(--color-current);font-size:13px;cursor:pointer;}
+  .ctx-textarea{display:block;box-sizing:border-box;width:100%;margin:8px 0;padding:8px 10px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg);color:var(--color-fg);font:13px/1.5 var(--font-sans);resize:vertical;}
+  .ctx-files{margin:0;padding:0;list-style:none;}
+  .ctx-files li + li{border-top:1px solid var(--color-divider);}
+  .ctx-file{display:block;width:100%;padding:8px 2px;border:0;background:transparent;color:var(--color-fg);font:13.5px/1.45 var(--font-sans);text-align:left;cursor:pointer;}
+  .ctx-file:hover .ctx-file-name{color:var(--color-current);}
+  .ctx-file-name{display:block;overflow-wrap:anywhere;font-weight:550;}
+  .ctx-file-meta{display:block;color:var(--color-fg-quiet);font-size:12px;}
+  .ctx-rename{display:flex;gap:8px;margin:0 0 10px;}
+  .ctx-rename input{flex:1 1 0;min-width:0;}
+  .ctx-confirm{margin-top:4px;}
+  .doc-title{margin:0;font:600 17px/1.35 var(--font-sans);overflow-wrap:anywhere;}
+  .doc-meta{margin:2px 0 10px;color:var(--color-fg-quiet);font-size:12px;}
+  .doc-body{margin-top:12px;padding:14px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-bg);overflow-wrap:anywhere;}
+  .doc-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55 var(--font-mono);}
+  @media (max-width:899px){
+    main.centre > .project-page{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);}
+    .project-head{flex-wrap:wrap;gap:8px;padding:8px 10px;}
+    .project-titles{flex:1 1 0;}
+    .project-tabs{order:5;width:100%;margin:0;}
+    .project-head .project-name{flex:1 1 0;}
+    /* The thread screen has one way back, the pane's own, and no tabs. */
+    .project-showing-side:has(> .project-side-ticket) > .project-head .project-back,.project-showing-side:has(> .project-side-ticket) > .project-head .project-tabs{display:none;}
+    .project-tab{flex:1 1 0;justify-content:center;min-height:40px;padding:4px 6px;}
+    .project-tab-chat{display:inline-flex;}
+    .project-showing-chat > .project-side{display:none;}
+    .project-showing-side > .pchat{display:none;}
+    .project-showing-chat .project-tab-side.project-tab-current{background:transparent;color:var(--color-fg-quiet);box-shadow:none;}
+    .project-showing-side .project-tab-chat.project-tab-current{background:transparent;color:var(--color-fg-quiet);box-shadow:none;}
+    .project-side{border-left:0;}
+    .pchat-column{padding:0 12px;}
+    .pchat-post{max-width:92%;}
+    .pchat-box{font-size:16px;}
+    .ctx-textarea,.ctx-rename input,.settings-field{font-size:16px;}
+  }
   .project-block{padding:10px 14px;border-bottom:1px solid var(--color-divider);}
   .project-line{margin:0 0 8px 0;color:var(--color-fg-quiet);font:13px/1.5 var(--font-sans);}
   .project-block .place-composer{margin:0;}
@@ -994,6 +1268,50 @@
   .folder .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .folder .n{min-width:20px;color:var(--color-fg-quiet);font-size:12px;text-align:center;}
   .folder.need .n{padding:0 6px;border-radius:10px;background:var(--color-signal);color:var(--color-on-signal);font-weight:700;}
+  /* The state marks (view/mark): one shape for each state wherever it appears,
+     so that a state is never told by its colour alone. */
+  .mark{display:inline-block;flex:0 0 auto;width:9px;height:9px;box-sizing:border-box;}
+  .mark-needs{width:8px;height:8px;background:var(--color-signal);transform:rotate(45deg);}
+  .mark-review{border:2px solid var(--color-fg-quiet);border-radius:50%;}
+  .mark-working{border-style:solid;border-width:2px;border-color:transparent var(--color-current) var(--color-current);border-radius:50%;animation:mark-turn 1.6s linear infinite;}
+  .mark-failed{background:var(--color-danger-text);border-radius:2px;}
+  .mark-ended{width:5px;height:9px;margin:0 2px;border-style:solid;border-color:var(--color-fg-quiet);border-width:0 2px 2px 0;transform:rotate(45deg);}
+  .mark-quiet{border:1px solid var(--color-divider);border-radius:50%;}
+  @keyframes mark-turn{to{transform:rotate(360deg);}}
+  @media (prefers-reduced-motion:reduce){.mark-working{animation:none;}}
+  /* The rail of an owner with projects (view/sidebar): "Waiting", the projects,
+     and the way to every session. The folders and the running sessions are
+     hidden, not left out, because the session switcher reads the rows. */
+  .rail-projects{flex:0 0 auto;display:flex;flex-direction:column;padding:12px 10px 0;}
+  .rail-waiting{margin:0 0 14px;font-weight:600;}
+  .rail-projects-head{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+  button.rail-projects-title{flex:1 1 0;padding:2px 8px;border:0;border-radius:6px;background:transparent;color:var(--color-fg-quiet);font:600 12px/1.8 var(--font-sans);text-align:left;cursor:pointer;}
+  button.rail-projects-title:hover,button.rail-projects-title[aria-pressed="true"]{background:var(--color-bg-raised);color:var(--color-fg);}
+  button.rail-projects-new{flex:0 0 auto;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--color-fg-quiet);font:16px/1 var(--font-sans);cursor:pointer;}
+  button.rail-projects-new:hover{background:var(--color-bg-raised);color:var(--color-fg);}
+  .rail-project-list{max-height:48vh;overflow:auto;margin:0;padding:0;list-style:none;}
+  .rail-project .mark-quiet{visibility:hidden;}
+  .rail-sessions{margin-top:14px;color:var(--color-fg-quiet);}
+  .rail-project-needs{padding:0 6px;border-radius:10px;background:var(--color-pill-wait-bg);color:var(--color-signal-text);font-weight:700;}
+  .sidebar.projects-first .rail-folders[aria-label="Inbox folders"],.sidebar.projects-first .rail-heading,.sidebar.projects-first .filters,.sidebar.projects-first .side-scroll > section,.sidebar.projects-first .relayed-side,.sidebar.projects-first .rail-note{display:none;}
+  /* The list of projects (view/projects_home), the owner's first screen. */
+  .projects-home{box-sizing:border-box;width:100%;max-width:720px;margin:0 auto;padding:24px 20px 40px;overflow:auto;overscroll-behavior:contain;}
+  .projects-home-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 16px;}
+  .projects-home-head h2{margin:0;font-size:22px;font-weight:600;}
+  button.projects-waiting{display:flex;justify-content:space-between;align-items:center;width:100%;min-height:48px;margin:0 0 12px;padding:8px 14px;border:1px solid color-mix(in srgb,var(--color-signal) 40%,transparent);border-radius:14px;background:var(--color-pill-wait-bg);color:var(--color-signal-text);font:600 15px/1.45 var(--font-sans);cursor:pointer;}
+  @media (min-width:1212px){button.projects-waiting{display:none;}}
+  .project-rows{margin:0;padding:0;list-style:none;}
+  .project-row{border-bottom:1px solid var(--color-divider);}
+  button.project-row-open{display:grid;grid-template-columns:16px minmax(0,1fr);align-items:center;column-gap:10px;width:100%;min-height:60px;padding:12px 8px;border:0;border-radius:10px;background:transparent;color:var(--color-fg);font-family:var(--font-sans);text-align:left;cursor:pointer;}
+  button.project-row-open:hover{background:var(--color-bg-raised);}
+  button.project-row-open .mark{justify-self:center;}
+  .project-row-name{font-size:15px;font-weight:600;overflow-wrap:anywhere;}
+  .project-row-line{grid-column:2;color:var(--color-fg-quiet);font-size:13px;line-height:1.5;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;}
+  .project-card-note{margin:0;padding:0 8px 8px 34px;color:var(--color-fg-quiet);font-size:12px;}
+  /* The choices at the head of the "Waiting" page. */
+  .waiting-filters{display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;}
+  button.waiting-filter{min-height:32px;padding:2px 12px;border:1px solid var(--color-divider);border-radius:999px;background:transparent;color:var(--color-fg-quiet);font:13px/1.45 var(--font-sans);cursor:pointer;}
+  button.waiting-filter[aria-pressed="true"]{background:var(--color-bg-raised);color:var(--color-fg);font-weight:600;}
   .rail-heading{flex:0 0 auto;margin:18px 18px 6px 18px;color:var(--color-fg-quiet);font:600 11px/1.45 var(--font-sans);letter-spacing:.06em;text-transform:uppercase;}
   /* A group's heading names the state its rows share (running, saved, blocked),
      which no row repeats, so it stays in the rail, drawn as the rail's own "Watch
@@ -3197,3 +3515,6 @@ loom-mermaid { display: block; min-width: 0; margin: 12px 0; }
   .insights-thread h3{margin:0;font:650 12.5px/1.4 var(--font-sans);color:var(--color-fg-quiet);}
   .insights-thread .insights-card-head{cursor:default;}
   .insights-thread .insights-arrow{display:none;}
+/* Shown while the socket is down (assets/web_view_page.js). It is in the light
+   document, above the component. */
+.reconnecting{position:fixed;z-index:90;left:50%;top:calc(6px + env(safe-area-inset-top,0px));transform:translateX(-50%);margin:0;padding:6px 14px;border-radius:999px;background:var(--color-fg,#222);color:var(--color-bg,#fff);font:13px/1.4 var(--font-sans,sans-serif);white-space:nowrap;}

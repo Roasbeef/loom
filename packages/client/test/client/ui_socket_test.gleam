@@ -2425,6 +2425,17 @@ pub fn the_admin_socket_admits_only_clicks_beneath_the_sidebar_test() {
 pub fn only_an_owners_operating_home_is_handed_the_projects_capability_test() {
   let projects =
     home.Projects(
+      place: home.Place(
+        conversation: fn(_, _, _) { Nil },
+        record: fn(_, _) { Nil },
+        edit: fn(_, _, _, _) { Nil },
+        archive: fn(_, _) { Nil },
+        react: fn(_, _, _, _, _) { Nil },
+        files: fn(_, _) { Nil },
+        file: fn(_, _, _) { Nil },
+        pin: fn(_, _, _, _) { Nil },
+        remove: fn(_, _, _) { Nil },
+      ),
       propose: fn(_, _) { Nil },
       settings: fn(_, _) { Nil },
       govern: fn(_, _, _) { Nil },

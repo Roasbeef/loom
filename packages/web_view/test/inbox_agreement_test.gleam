@@ -10,12 +10,12 @@
 
 import core/json
 import gleam/erlang/process.{type Subject}
-import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import lustre/effect
 import lustre/element
+import place_fixture
 import web_view/creations
 import web_view/home
 import web_view/projects as feed
@@ -48,7 +48,7 @@ fn board_body(revision: Int, tickets: List(json.JsonValue)) -> json.JsonValue {
 }
 
 fn listed(document: json.JsonValue) -> feed.Read {
-  feed.Heard([feed.Listed("p1", "/src/loom", "router-1", document)])
+  feed.Heard([feed.Listed("p1", "/src/loom", "", "router-1", document)])
 }
 
 const now = 7_400_000
@@ -85,6 +85,7 @@ fn projects_with(
   answer: fn(String, String, Int, String) -> feed.Answer,
 ) -> home.Projects {
   home.Projects(
+    place: place_fixture.silent(),
     settings: fn(_, deliver) { deliver(feed.SettingsUnread) },
     govern: fn(_, _, _) { Nil },
     set_settings: fn(_, _, _, _, deliver) {
@@ -231,19 +232,16 @@ fn board() -> json.JsonValue {
   ])
 }
 
-// The count `n` as the top bar's pill draws it.
-fn pill(n: Int) -> String {
-  "<span class=\"need-pill\">" <> int.to_string(n) <> " need you</span>"
-}
-
 // The pill, the rail's "Needs you" count and the band's rows are one number: the
 // session's approval and the ticket that waits for an answer. The two tickets
 // whose work waits to be read are in "To review" and are not claimed by the pill.
 pub fn the_pill_the_folder_and_the_band_agree_with_tickets_in_the_page_test() {
-  let html = drawn(opened(serving(board()).0))
+  let html = drawn(run(opened(serving(board()).0), home.ShowingInbox))
 
-  assert string.contains(html, pill(2))
-    as "an approval and an answer, and no review"
+  // With a project the count stands on the rail's "Waiting" and the band, and
+  // the bar says it no second time. The rail's is not drawn on the page it
+  // leads to.
+  assert !string.contains(html, "need-pill")
   assert string.contains(
     html,
     "<span class=\"nm\">Needs you</span><span class=\"n\">2</span>",
@@ -268,7 +266,7 @@ pub fn tickets_that_only_wait_to_be_read_do_not_raise_the_pill_test() {
     ])
   let #(start, _) = serving(reading)
   let quiet = home.Start(..start, activity: fn(_, deliver) { deliver([]) })
-  let html = drawn(opened(quiet))
+  let html = drawn(run(opened(quiet), home.ShowingInbox))
 
   assert !string.contains(html, "need-pill")
   assert !string.contains(html, "Needs you<span class=\"inbox-count\">")

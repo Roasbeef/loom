@@ -45,6 +45,107 @@
     var waiting = view.querySelector("loom-waiting");
     if (waiting) { waiting.remove(); }
   }, { once: true });
+  keepPlace(view);
   view.setAttribute("csrf-token", nonce);
   view.setAttribute("route", location.pathname + "/ws");
+
+  // A phone drops the socket whenever its browser goes to the background.
+  // Lustre's runtime opens it again, but the server starts the component
+  // afresh, on the home, with empty boxes. So while the socket is down the
+  // page says so, and after it is back this presses the same controls the
+  // reader had pressed (the project, the tab, the thread) and puts the typed
+  // text back. It sends nothing a press or a keystroke would not send, and
+  // it keeps the words it needs in memory only, never in storage.
+  function keepPlace(view) {
+    var place = null;
+    var banner = null;
+    var one = function (selector, inside) {
+      return view.shadowRoot && view.shadowRoot.querySelector(selector, inside);
+    };
+    var words = function (selector) {
+      var found = one(selector);
+      return found ? found.textContent : "";
+    };
+    var value = function (selector) {
+      var found = one(selector);
+      return found ? found.value : "";
+    };
+    // The one control of this kind whose words are these, or none: a place
+    // two controls could mean is not guessed at.
+    var only = function (selector, wanted, within) {
+      var found = Array.prototype.filter.call(
+        view.shadowRoot.querySelectorAll(selector),
+        function (each) {
+          var named = within ? each.querySelector(within) : each;
+          return named && named.textContent === wanted;
+        }
+      );
+      return found.length === 1 ? found[0] : null;
+    };
+    var type = function (selector, text) {
+      var found = one(selector);
+      if (!found || !text) { return; }
+      found.value = text;
+      found.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    };
+    // Waits for the server's next render to hold what a step needs.
+    var when = function (find, then, tries) {
+      var found = find();
+      if (found) { then(found); return; }
+      if (tries > 0) {
+        setTimeout(function () { when(find, then, tries - 1); }, 200);
+      }
+    };
+    var restore = function (kept) {
+      if (!kept.project) { return; }
+      var find = function () {
+        return only("button.project-row-open", kept.project, ".project-row-name") ||
+          only("button.rail-project", kept.project, ".nm");
+      };
+      when(find, function (row) {
+        row.click();
+        when(function () { return only("button.project-tab", kept.tab); }, function (tab) {
+          tab.click();
+          type(".pchat textarea", kept.draft);
+          if (!kept.thread) { return; }
+          when(function () { return only("button.thread", kept.thread, ".thread-title"); }, function (thread) {
+            thread.click();
+            when(function () { return one(".ticket-question textarea"); }, function () {
+              type(".ticket-question textarea", kept.answer);
+            }, 25);
+          }, 25);
+        }, 25);
+      }, 50);
+    };
+
+    view.addEventListener("lustre:close", function () {
+      // A failed retry closes again with the first loss still unrestored.
+      if (!place) {
+        var tab = one(".project-tab-current");
+        var title = words(".project-side-ticket .inbox-title");
+        place = {
+          project: words(".project-name"),
+          tab: tab ? tab.textContent : "",
+          thread: title.split(" \u00b7 ")[0],
+          draft: value(".pchat textarea"),
+          answer: value(".ticket-question textarea")
+        };
+      }
+      if (!banner) {
+        banner = document.createElement("p");
+        banner.className = "reconnecting";
+        banner.setAttribute("role", "status");
+        banner.textContent = "Reconnecting\u2026";
+        document.body.appendChild(banner);
+      }
+    });
+    view.addEventListener("lustre:mount", function () {
+      if (banner) { banner.remove(); banner = null; }
+      if (place) {
+        var kept = place;
+        place = null;
+        restore(kept);
+      }
+    });
+  }
 })();

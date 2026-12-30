@@ -1,36 +1,42 @@
 //// A project's page (protocol-change/106, the addendum on the project page).
 ////
-//// The page is the inbox's two panes while one project is open. On the left are
-//// the project's router in one line, the request box that posts to the router
-//// and the project's tickets by stage; on the right is what a link of the left
-//// pane chose: the selected ticket, the router's activity or the project's
-//// settings. The ticket is the inbox's own pane (`view/ticket_thread`, built by
-//// the home, which holds the ticket's thread), so a ticket has the same controls
-//// and check output wherever it is opened. This module decides nothing:
-//// `web_view/project_page` holds the state and the rules, and every button
-//// carries a message the server built from a board it holds.
+//// The page is a heading over two columns. The middle is the conversation with
+//// the project's router and the box that writes to it (`view/project_chat`).
+//// The side column is chosen by the heading's tabs, the threads grouped by
+//// whose move it is (`view/project_threads`) and the context, which is the
+//// instructions and the shared files (`view/project_context`), and by the
+//// heading's menu, which holds the settings. A ticket, a shared file or the
+//// router's decisions open in the side column, beside the conversation. The
+//// ticket is the inbox's own pane (`view/ticket_thread`, built by the home,
+//// which holds the ticket's thread), so a ticket has the same controls and
+//// check output wherever it is opened. A narrow screen shows one column at a
+//// time, and the tabs move between them.
+////
+//// This module decides nothing: `web_view/project_page` holds the state and the
+//// rules, and every button carries a message the server built from a board or a
+//// read it holds.
 ////
 //// ## What is drawn
 ////
 //// Every word the daemon sent, a ticket's title, a decision's actor, a command in
 //// a setting, is a text node. A decision is drawn from the fixed sentences of
 //// `session_view/project_board.decision_words`, which carry the ticket's id and
-//// never a trigger's text. The two forms accept exactly their fields: the
-//// composer one (`request`), and the settings form five (`check`, `setup`,
+//// never a trigger's text. The forms accept exactly their fields: the composer
+//// one (`request`), and the settings form five (`check`, `setup`,
 //// `max_workers`, `protected_paths`, `workers_on`). The settings form is keyed by the revision
 //// read, so a saved write refreshes the boxes and a refused one keeps the text.
 ////
 //// ## Flow
 ////
-//// `view` → `list_pane` → `right_pane` → `activity` / `settings_body`
+//// `view` → `head` → `chat` → `side` → `activity` / `settings_body`
 ////
-//// 1. `view` lays out the two panes in the inbox's grid.
-//// 2. `list_pane` draws the heading, the router's line, the request box and the
-////    tickets by stage.
-//// 3. `right_pane` draws the ticket, the activity or the settings, by what the
-////    page chose.
-//// 4. `activity` draws each decision of the router, with its ticket and reason.
-//// 5. `settings_body` draws the settings form with each field's source, the
+//// 1. `view` lays out the heading and the two columns.
+//// 2. `head` draws the project's name, the tabs and the menu.
+//// 3. `chat` draws the conversation and the request box.
+//// 4. `side` draws what the tabs chose: the threads, the context, a file, a
+////    ticket, the decisions or the settings.
+//// 5. `activity` draws each decision of the router, with its ticket and reason.
+//// 6. `settings_body` draws the settings form with each field's source, the
 ////    publishing buttons, the GitHub source and the rules.
 
 import gleam/dynamic/decode
@@ -48,9 +54,18 @@ import session_view/project_held
 import session_view/project_notebook
 import session_view/project_settings_view as settings
 import session_view/text_hygiene
+import web_view/project_cards
 import web_view/project_page.{type Form, type Page, type Publishing, type Source}
+import web_view/project_place
+import web_view/project_remarks
 import web_view/projects.{type Loaded}
 import web_view/view/inbox_parts as parts
+import web_view/view/mark
+import web_view/view/project_chat
+import web_view/view/project_context
+import web_view/view/project_threads
+import web_view/view/project_viewer
+import web_view/view/reaction_bar
 
 /// What the page is given to draw.
 pub type Offer(message) {
@@ -61,8 +76,7 @@ pub type Offer(message) {
     loaded: Loaded,
     /// The time of the last read, in Unix milliseconds, which ages count from.
     now: Int,
-    /// The message a link of the left pane sends, given what the right pane is
-    /// to show.
+    /// The message a tab or a row sends, given what the side column is to show.
     choose: fn(project_page.Right) -> message,
     /// The worker's label for a ticket, when the home lists its session and the
     /// label is worth showing.
@@ -74,6 +88,8 @@ pub type Offer(message) {
     /// The message that opens the router's session, or none when the page may
     /// not.
     open_router: Option(message),
+    /// What the emoji under each message are drawn from.
+    reactions: reaction_bar.Offer(message),
     /// The message the composer sends, given the request's text.
     request: fn(String) -> message,
     /// The message the settings form sends, given what its boxes held.
@@ -88,9 +104,15 @@ pub type Offer(message) {
     verdict_ask: fn(String) -> message,
     /// The message that declines the confirmation.
     verdict_keep: message,
+    /// The message the conversation's, the Context tab's and the viewer's
+    /// controls send.
+    act: fn(project_page.Act) -> message,
+    /// Whether a worker's session is running, which decides where a comment on
+    /// its document goes.
+    residency: fn(String) -> project_remarks.Residency,
     /// The message that closes the page.
     back: message,
-    /// The message that shows the left pane again on a narrow screen.
+    /// The message that shows the conversation again on a narrow screen.
     list_shown: message,
   )
 }
@@ -165,9 +187,9 @@ fn rules_offer(offer: Offer(message)) -> RulesOffer(message) {
   )
 }
 
-/// The page: the inbox's two panes. The list on the left is the project's
-/// router line, the request box and its tickets by stage; the pane on the right
-/// is what the left pane's links chose.
+/// The page: a heading with its tabs, over the conversation and the side
+/// column. A wide screen shows both columns; a narrow one shows the one the tab
+/// chose.
 ///
 /// ## Examples
 ///
@@ -177,16 +199,91 @@ fn rules_offer(offer: Offer(message)) -> RulesOffer(message) {
 pub fn view(offer: Offer(message)) -> Element(message) {
   html.div(
     [
-      attribute.class("inbox"),
-      attribute.class("project-two-pane"),
+      attribute.class("project-page"),
+      attribute.class(case offer.page.reveal {
+        project_page.ListShown -> "project-showing-chat"
+        project_page.PaneShown -> "project-showing-side"
+      }),
+      attribute.class(case offer.page.viewing, offer.page.dock {
+        None, _ -> "project-plain"
+        Some(_), project_page.AsFits -> "project-viewing viewer-dock-fits"
+        Some(_), project_page.ChatShown -> "project-viewing viewer-dock-shown"
+        Some(_), project_page.ChatHidden -> "project-viewing viewer-dock-hidden"
+      }),
       attribute.aria_label("Project"),
     ],
-    [list_pane(offer), right_pane(offer)],
+    [head(offer), chat(offer), side(offer), viewer(offer)],
   )
 }
 
-/// How the right pane is shown on a narrow screen: over the list once a link
-/// chose it, and behind the list until then.
+/// The viewer over the page, while a shared file is open.
+fn viewer(offer: Offer(message)) -> Element(message) {
+  // Drawn only once the file that is open has been asked for.
+  case offer.page.viewing, offer.page.held.file {
+    Some(name), Some(opened) if opened.name == name -> {
+      let found =
+        option.then(offer.page.held.files, fn(held) {
+          list.find(held.files, fn(each) { each.name == name })
+          |> option.from_result
+        })
+
+      project_viewer.view(
+        project_viewer.Offer(
+          project: offer.page.project,
+          opened:,
+          found:,
+          now: offer.now,
+          dock: offer.page.dock,
+          zoom: offer.page.zoom,
+          comments: offer.page.comments,
+          recipient: recipient(offer, found),
+          removing: case offer.page.asking {
+            project_page.AskingRemove(asked) -> Some(asked)
+            project_page.Idle | project_page.AskingArchive -> None
+          },
+          note: case offer.page.place_note {
+            Some(note) -> noted(note)
+            None -> element.none()
+          },
+          act: offer.act,
+          thread: fn(id) { offer.choose(project_page.Ticket(id)) },
+        ),
+      )
+    }
+    Some(_), Some(_) | Some(_), None | None, _ -> element.none()
+  }
+}
+
+/// Who a comment on the open file would go to, as the box says it. Sending
+/// decides again from the state at that moment.
+fn recipient(
+  offer: Offer(message),
+  found: Option(project_place.File),
+) -> project_remarks.Recipient {
+  // A file the list no longer names has no writer.
+  let subject = case found {
+    Some(file) -> project_remarks.Subject(file.name, file.version, file.ticket)
+    None -> project_remarks.Subject("", 0, None)
+  }
+
+  project_remarks.recipient(
+    subject,
+    project_name(offer),
+    offer.loaded.board,
+    offer.residency,
+  )
+}
+
+/// The record's name, or the folder's while the record is unread.
+fn project_name(offer: Offer(message)) -> String {
+  case offer.page.held.record {
+    Some(record) if record.name != "" -> record.name
+    Some(_) | None -> projects.folder_name(offer.loaded.workspace)
+  }
+}
+
+/// How the ticket pane is shown on a narrow screen: over the conversation once a
+/// tab or a row chose the side column, and behind it until then.
 pub fn opening(page: Page) -> parts.Opening {
   case page.reveal {
     project_page.PaneShown -> parts.ByPress
@@ -194,113 +291,244 @@ pub fn opening(page: Page) -> parts.Opening {
   }
 }
 
-/// The left pane: the heading and its way back, the router's line, the request
-/// box, the tickets that change the same files and the tickets.
-fn list_pane(offer: Offer(message)) -> Element(message) {
-  html.div(
-    [attribute.class("inbox-list"), attribute.class("project-list")],
-    list.flatten([
-      [
-        html.div([attribute.class("project-head")], [
-          html.button(
-            [
-              attribute.type_("button"),
-              attribute.class("inbox-btn"),
-              event.on_click(offer.back),
-            ],
-            [html.text("‹ Projects")],
-          ),
-          html.h2([attribute.class("project-name")], [
-            html.text(folder_name(offer.loaded.workspace)),
-          ]),
-        ]),
-        // The whole path is a quiet line of its own, as text: a path is never
-        // an attribute.
-        html.p([attribute.class("project-path")], [
-          html.text(offer.loaded.workspace),
-        ]),
-        router_line(offer),
-      ],
-      composer(offer),
-      replies(offer),
-      proposals(offer),
-      overlaps(offer),
-      tickets(offer),
-    ]),
-  )
-}
+/// The heading: the way back, the project's name, the tabs and the menu.
+fn head(offer: Offer(message)) -> Element(message) {
+  let name = project_name(offer)
 
-/// A project's name as the crumb and the inbox's eyebrow say it: the last folder
-/// of its workspace path. A path with no folder in it is drawn as it is.
-///
-/// ## Examples
-///
-/// ```gleam
-/// // project_page_view.folder_name("/src/loom/") == "loom"
-/// ```
-pub fn folder_name(path: String) -> String {
-  case
-    list.last(list.filter(string.split(path, "/"), fn(each) { each != "" }))
-  {
-    Ok(name) -> name
-    Error(Nil) -> path
-  }
-}
-
-/// The router's state in one line, with the links that choose the right pane's
-/// Activity and Settings and the way to the router's session. A daemon that
-/// predates the read says nothing of the router's state, and the line says so.
-fn router_line(offer: Offer(message)) -> Element(message) {
-  // The board carries the router's state only from a daemon that reports it.
-  let words = case option.then(offer.loaded.board, fn(held) { held.router }) {
-    Some(state) -> router_words(state)
-    None -> "The daemon did not report the router's state."
-  }
-
-  // Each link chooses what the right pane shows.
-  let link = fn(label, right) {
+  html.header([attribute.class("project-head")], [
     html.button(
       [
         attribute.type_("button"),
-        attribute.class("inbox-btn"),
-        event.on_click(offer.choose(right)),
+        attribute.class("project-back"),
+        attribute.aria_label("Back to projects"),
+        event.on_click(offer.back),
       ],
-      [html.text(label)],
+      [html.text("‹")],
+    ),
+    html.h2([attribute.class("project-name")], [html.text(name)]),
+    tabs(offer),
+    menu(offer),
+  ])
+}
+
+/// The page's menu: the settings, and the router's session when the page may
+/// open it. It is keyed by what the side column shows, so a choice made from it
+/// leaves it closed.
+fn menu(offer: Offer(message)) -> Element(message) {
+  let item = fn(words, press) {
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("project-menu-item"),
+        event.on_click(press),
+      ],
+      [html.text(words)],
     )
   }
 
+  // One fixed word for each choice of the side column.
+  let chosen = case offer.page.right {
+    project_page.Threads -> "threads"
+    project_page.Context -> "context"
+    project_page.Ticket(_) -> "ticket"
+    project_page.Activity -> "activity"
+    project_page.Settings -> "settings"
+  }
+
+  keyed.div([attribute.class("project-menu")], [
+    #(
+      chosen,
+      html.details([], [
+        html.summary([attribute.aria_label("Project menu")], [html.text("⋯")]),
+        html.div([attribute.class("project-menu-list")], [
+          item("Settings", offer.choose(project_page.Settings)),
+          case offer.open_router {
+            Some(press) -> item("Router's session", press)
+            None -> element.none()
+          },
+        ]),
+      ]),
+    ),
+  ])
+}
+
+/// The tabs. "Chat" is only for a narrow screen, where the two columns do not
+/// fit side by side.
+fn tabs(offer: Offer(message)) -> Element(message) {
+  let tab = fn(label, class, current, press) {
+    html.button(
+      [
+        attribute.type_("button"),
+        attribute.class("project-tab"),
+        attribute.class(class),
+        attribute.class(case current {
+          Current -> "project-tab-current"
+          Other -> "project-tab-other"
+        }),
+        event.on_click(press),
+      ],
+      label,
+    )
+  }
+  let showing = fn(wanted: List(Bool)) {
+    case list.contains(wanted, True) {
+      True -> Current
+      False -> Other
+    }
+  }
+  let right = offer.page.right
+
+  html.nav([attribute.class("project-tabs"), attribute.aria_label("Views")], [
+    tab(
+      [html.text("Chat")],
+      "project-tab-chat",
+      showing([offer.page.reveal == project_page.ListShown]),
+      offer.list_shown,
+    ),
+    tab(
+      [
+        html.text("Threads"),
+        case waiting_on_you(offer) {
+          0 -> element.none()
+          _ -> mark.view(mark.Needs)
+        },
+      ],
+      "project-tab-side",
+      showing([
+        right == project_page.Threads,
+        is_ticket(right),
+      ]),
+      offer.choose(project_page.Threads),
+    ),
+    tab(
+      [html.text("Context")],
+      "project-tab-side",
+      showing([right == project_page.Context]),
+      offer.choose(project_page.Context),
+    ),
+  ])
+}
+
+/// Whether a tab is the one in use.
+type Tab {
+  Current
+  Other
+}
+
+/// Whether the side column is showing a ticket, which scrolls differently.
+fn is_ticket(right: project_page.Right) -> Bool {
+  case right {
+    project_page.Ticket(_) -> True
+    project_page.Threads
+    | project_page.Context
+    | project_page.Activity
+    | project_page.Settings -> False
+  }
+}
+
+/// How many things wait for the owner on this project's board
+/// (`project_cards.needs_you`).
+fn waiting_on_you(offer: Offer(message)) -> Int {
+  option.map(offer.loaded.board, project_cards.needs_you) |> option.unwrap(0)
+}
+
+/// The conversation column, with the router's state above the request box.
+fn chat(offer: Offer(message)) -> Element(message) {
+  project_chat.view(project_chat.Offer(
+    conversation: offer.page.held.conversation,
+    now: offer.now,
+    sent: offer.page.sent,
+    sending: case offer.page.composing {
+      project_page.Sending -> project_chat.Out
+      project_page.Ready -> project_chat.Open
+    },
+    limit: project_page.request_limit,
+    note: case offer.page.request_note {
+      Some(note) -> noted(note)
+      None -> element.none()
+    },
+    footer: footer(offer),
+    request: offer.request,
+    ticket: fn(id) { offer.choose(project_page.Ticket(id)) },
+    tickets: option.map(offer.loaded.board, fn(held) { held.tickets })
+      |> option.unwrap([]),
+    reactions: offer.reactions,
+    documents: documents(offer),
+    open: fn(name) { offer.act(project_page.FileOpened(name)) },
+    dock: offer.act(project_page.Docked(project_page.ChatHidden)),
+    older: offer.act(project_page.OlderAsked),
+  ))
+}
+
+/// The files the project's threads made, which the conversation shows as cards
+/// where they were saved. What the owner added is no news to them.
+fn documents(offer: Offer(message)) -> List(project_chat.Document) {
+  // Only what has been read of the list can be a card.
+  let files = case offer.page.held.files {
+    Some(held) -> held.files
+    None -> []
+  }
+
+  let title = fn(id: Option(String)) {
+    use id <- option.then(id)
+    use held <- option.then(offer.loaded.board)
+
+    list.find(held.tickets, fn(each) { each.id == id })
+    |> option.from_result
+    |> option.map(board.title_words)
+  }
+
+  list.filter_map(files, fn(file) {
+    case file.origin, file.saved_ms {
+      project_place.ByProject, Some(saved_ms) ->
+        Ok(project_chat.Document(
+          name: file.name,
+          version: file.version,
+          author: case title(file.ticket) {
+            Some(words) -> "“" <> words <> "”"
+            None -> file.saved_by
+          },
+          saved_ms:,
+        ))
+      project_place.ByProject, None | project_place.ByOwner, _ -> Error(Nil)
+    }
+  })
+}
+
+/// What stands above the request box: the router's open question, and its state
+/// only when there is something to say. An idle router with nothing queued is
+/// the ordinary case, so it draws no line.
+fn footer(offer: Offer(message)) -> List(Element(message)) {
+  // The board carries the router's state only from a daemon that reports it.
+  let router = option.then(offer.loaded.board, fn(held) { held.router })
+
   // The router's question stands above the box that answers it. It is text a
   // model wrote after reading what strangers did, so it is only ever text.
-  let asking =
-    option.then(offer.loaded.board, fn(held) { held.router })
-    |> option.then(fn(state) { state.asking })
-    |> option.map(fn(text) {
-      html.p([attribute.class("project-line")], [
-        html.text("The router asks you: " <> text),
-      ])
-    })
-    |> option.lazy_unwrap(element.none)
+  // The conversation holds the same question once it is read.
+  let asking = case offer.page.held.conversation {
+    Some(_) -> element.none()
+    None ->
+      option.then(router, fn(state) { state.asking })
+      |> option.map(fn(text) {
+        html.p([attribute.class("project-line")], [
+          html.text("The router asks you: " <> text),
+        ])
+      })
+      |> option.lazy_unwrap(element.none)
+  }
 
-  html.div([attribute.class("project-block")], [
-    html.p([attribute.class("project-line")], [html.text(words)]),
-    asking,
-    html.div([attribute.class("inbox-acts")], [
-      link("Activity", project_page.Activity),
-      link("Settings", project_page.Settings),
-      case offer.open_router {
-        Some(press) ->
-          html.button(
-            [
-              attribute.type_("button"),
-              attribute.class("inbox-btn"),
-              event.on_click(press),
-            ],
-            [html.text("Router's session")],
-          )
-        None -> element.none()
-      },
-    ]),
-  ])
+  let line = fn(words) {
+    html.p([attribute.class("project-state")], [html.text(words)])
+  }
+
+  // Unreported is said, because it is not the same as idle.
+  let state = case router {
+    Some(board.Router(phase: "idle", queued: 0, ..)) -> element.none()
+    Some(state) -> line(router_words(state))
+    None -> line("The daemon did not report the router's state.")
+  }
+
+  [asking, state]
 }
 
 /// The router's state in a sentence.
@@ -325,44 +553,134 @@ fn router_words(state: board.Router) -> String {
   }
 }
 
-/// The right pane: the ticket the left pane's row chose, the router's activity
-/// or the project's settings.
-fn right_pane(offer: Offer(message)) -> Element(message) {
-  case offer.page.right {
+/// The side column: what the tab, a row or a file chose.
+fn side(offer: Offer(message)) -> Element(message) {
+  // One body per choice of the side column.
+  let body = case offer.page.right {
+    project_page.Threads -> [threads(offer)]
+    project_page.Context -> project_context.view(context_offer(offer))
     project_page.Ticket(_) ->
       case offer.ticket {
-        Some(pane) -> pane
-        None ->
-          reading(offer, "Ticket", [
-            html.p([attribute.class("inbox-meta")], [
-              html.text("This ticket is not on the board."),
-            ]),
-          ])
+        Some(pane) -> [pane]
+        None -> [
+          html.p([attribute.class("ctx-quiet")], [
+            html.text("This ticket is not on the board."),
+          ]),
+          threads(offer),
+        ]
       }
-    project_page.Activity -> reading(offer, "Activity", activity(offer))
-    project_page.Settings -> reading(offer, "Settings", settings_body(offer))
+    project_page.Activity -> [
+      html.button(
+        [
+          attribute.type_("button"),
+          attribute.class("side-back"),
+          event.on_click(offer.choose(project_page.Settings)),
+        ],
+        [html.text("‹ Settings")],
+      ),
+      ..activity(offer)
+    ]
+    project_page.Settings -> settings_body(offer)
+  }
+
+  html.aside(
+    [
+      attribute.class("project-side"),
+      attribute.class(case offer.page.right {
+        project_page.Ticket(_) -> "project-side-ticket"
+        project_page.Threads
+        | project_page.Context
+        | project_page.Activity
+        | project_page.Settings -> "project-side-scroll"
+      }),
+    ],
+    body,
+  )
+}
+
+/// The Threads tab, with the router's replies and proposals in the group that
+/// waits on the owner and the overlaps under the tickets.
+fn threads(offer: Offer(message)) -> Element(message) {
+  project_threads.view(project_threads.Offer(
+    board: offer.loaded.board,
+    now: offer.now,
+    selected: case offer.page.right {
+      project_page.Ticket(id) -> Some(id)
+      project_page.Threads
+      | project_page.Context
+      | project_page.Activity
+      | project_page.Settings -> None
+    },
+    worker: offer.worker,
+    choose: fn(id) { offer.choose(project_page.Ticket(id)) },
+    waiting: list.append(replies(offer), proposals(offer)),
+    notes: overlaps(offer),
+    recent: recent_files(offer),
+  ))
+}
+
+/// The newest files the threads saved, as a strip above the threads, or nothing
+/// when they saved none.
+fn recent_files(offer: Offer(message)) -> Element(message) {
+  // Four fit a phone's width in two rows.
+  let newest =
+    documents(offer)
+    |> list.sort(fn(one, two) { int.compare(two.saved_ms, one.saved_ms) })
+    |> list.take(4)
+
+  // A project whose threads saved nothing has no strip.
+  case newest {
+    [] -> element.none()
+    [_, ..] ->
+      html.section([attribute.class("threads-files")], [
+        html.h3([attribute.class("threads-head")], [html.text("Files")]),
+        html.div(
+          [attribute.class("threads-strip")],
+          list.map(newest, fn(each) {
+            html.button(
+              [
+                attribute.type_("button"),
+                attribute.class("threads-file"),
+                event.on_click(offer.act(project_page.FileOpened(each.name))),
+              ],
+              [
+                html.span([attribute.class("pchat-doc-title")], [
+                  html.text(each.name),
+                ]),
+                html.span([attribute.class("pchat-doc-meta")], [
+                  html.text(board.age_words(Some(each.saved_ms), offer.now)),
+                ]),
+              ],
+            )
+          }),
+        ),
+      ])
   }
 }
 
-/// A reading pane of the project page that is not a ticket: an eyebrow naming
-/// the project, the title and the body, with the back control that shows the
-/// list on a narrow screen.
-fn reading(
-  offer: Offer(message),
-  title: String,
-  body: List(Element(message)),
-) -> Element(message) {
-  parts.pane_named(
-    "‹ Project",
-    opening(offer.page),
-    offer.list_shown,
-    [
-      parts.eyebrow("Project", folder_name(offer.loaded.workspace), None),
-      parts.title(title),
-      ..body
-    ],
-    [],
-    element.none(),
+/// What the Context tab and the file pane are given.
+fn context_offer(offer: Offer(message)) -> project_context.Offer(message) {
+  project_context.Offer(
+    record: offer.page.held.record,
+    files: offer.page.held.files,
+    now: offer.now,
+    acts: project_context.Acts(
+      open: fn(name) { offer.act(project_page.FileOpened(name)) },
+      rename: fn(name) { offer.act(project_page.Renamed(name)) },
+      instruct: fn(text) { offer.act(project_page.Instructed(text)) },
+      archive: offer.act(project_page.ArchiveAsked),
+      archive_confirmed: offer.act(project_page.ArchiveConfirmed),
+      kept: offer.act(project_page.Kept),
+    ),
+    note: case offer.page.place_note {
+      Some(note) -> noted(note)
+      None -> element.none()
+    },
+    archiving: case offer.page.asking {
+      project_page.AskingArchive -> project_context.Asking
+      project_page.Idle | project_page.AskingRemove(_) ->
+        project_context.Settled
+    },
   )
 }
 
@@ -440,64 +758,6 @@ fn named_ticket(
           ])
       }
   }
-}
-
-/// The request box and its button. The box is keyed by how many requests the page
-/// has sent, so a recorded request leaves an empty box.
-fn composer(offer: Offer(message)) -> List(Element(message)) {
-  let out = offer.page.composing == project_page.Sending
-
-  [
-    html.div([attribute.class("project-block")], [
-      keyed.div([attribute.class("relayed-reply")], [
-        #(
-          "request-" <> int.to_string(offer.page.sent),
-          html.form(
-            [
-              attribute.class("place-composer"),
-              event.on("submit", one_field("request", offer.request))
-                |> event.prevent_default,
-            ],
-            [
-              html.textarea(
-                [
-                  attribute.name("request"),
-                  attribute.class("composer-name"),
-                  attribute.aria_label("Request"),
-                  attribute.placeholder("Ask the project for work"),
-                  attribute.attribute("rows", "3"),
-                  attribute.attribute(
-                    "maxlength",
-                    int.to_string(project_page.request_limit),
-                  ),
-                ],
-                "",
-              ),
-              html.div([attribute.class("cbar")], [
-                html.button(
-                  [
-                    attribute.type_("submit"),
-                    attribute.class("place-send"),
-                    attribute.disabled(out),
-                  ],
-                  [
-                    html.text(case out {
-                      True -> "Sending"
-                      False -> "Send to the router"
-                    }),
-                  ],
-                ),
-              ]),
-            ],
-          ),
-        ),
-      ]),
-      case offer.page.request_note {
-        Some(note) -> noted(note)
-        None -> element.none()
-      },
-    ]),
-  ]
 }
 
 /// What the page said about an act, in words. A refusal stays until the next act.
@@ -746,110 +1006,41 @@ fn overlap_row(offer: Offer(message), pair: board.Overlap) -> Element(message) {
   ])
 }
 
-/// The tickets by stage, most urgent first, each as a row that chooses the
-/// ticket for the right pane. When the board holds more tickets than its first
-/// page, a line says how many it shows, because the rest are the quieter ones.
-fn tickets(offer: Offer(message)) -> List(Element(message)) {
-  case offer.loaded.board {
-    None -> [
-      html.p([attribute.class("inbox-empty")], [
-        html.text("This project's board could not be read."),
-      ]),
-    ]
-    Some(held) ->
-      case held.tickets {
-        [] -> [
-          html.p([attribute.class("inbox-empty")], [
-            html.text("No ticket yet."),
-          ]),
-        ]
-        rows ->
-          list.append(
-            list.map(board.groups(board.ordered(rows)), fn(stage) {
-              group(offer, stage)
-            }),
-            shown_of(held),
-          )
-      }
-  }
-}
-
-/// "Showing N of M" when the board holds more than it shows.
-fn shown_of(held: board.Board) -> List(Element(message)) {
-  let shown = list.length(held.tickets)
-
-  // A board that holds more than it shows says how many it shows.
-  case held.total > shown {
-    True -> [
-      html.p([attribute.class("inbox-empty")], [
-        html.text(
-          "Showing "
-          <> int.to_string(shown)
-          <> " of "
-          <> int.to_string(held.total)
-          <> " tickets. The ones that need you come first.",
-        ),
-      ]),
-    ]
-    False -> []
-  }
-}
-
-/// A stage heading and its tickets.
-fn group(offer: Offer(message), stage: board.Group) -> Element(message) {
-  parts.group(
-    parts.band(
-      string.uppercase(stage.word),
-      Some(list.length(stage.tickets)),
-      "",
-      parts.Plain,
-    ),
-    list.map(stage.tickets, fn(each) { ticket_row(offer, each) }),
-  )
-}
-
-/// One ticket as a row: its title, its stage as a chip, its worker, and its age.
-/// The row never shows the ticket's raw id.
-fn ticket_row(offer: Offer(message), each: board.Ticket) -> Element(message) {
-  let chosen = project_page.Ticket(each.id)
-
-  parts.row(
-    parts.Facts(
-      reading: parts.Read,
-      name: board.title_words(each),
-      age: option.map(each.opened_ms, fn(_) {
-        parts.Age(board.age_words(each.opened_ms, offer.now), parts.Ordinary)
-      }),
-      kind: board.stage_word(each.stage),
-      head: parts.words(worker(offer, each)),
-      selection: case offer.page.right == chosen {
-        True -> parts.Selected
-        False -> parts.Unselected
-      },
-    ),
-    offer.choose(chosen),
-  )
-}
-
-/// What follows a row's stage chip: the worker's label when the home has one that
-/// is not the ticket's own title or a placeholder, and nothing otherwise, so a
-/// row never repeats its stage or names a worker "worker".
-fn worker(offer: Offer(message), each: board.Ticket) -> String {
-  option.unwrap(offer.worker(each), "")
-}
-
 /// The body of the Settings pane: the notice the last act left, the settings,
 /// the GitHub source and the rules.
 fn settings_body(offer: Offer(message)) -> List(Element(message)) {
+  // What the page said about the last act on the project or its settings.
+  let notes = case offer.page.notice, offer.page.place_note {
+    Some(one), Some(two) -> [noted(one), noted(two)]
+    Some(note), None | None, Some(note) -> [noted(note)]
+    None, None -> []
+  }
+
   list.flatten([
-    case offer.page.notice {
-      Some(note) -> [noted(note)]
-      None -> []
-    },
+    notes,
+    [
+      section_head("General"),
+      project_context.general(context_offer(offer)),
+      // The whole path is a quiet line, as text: a path is never an
+      // attribute.
+      html.p([attribute.class("project-path")], [
+        html.text(offer.loaded.workspace),
+      ]),
+    ],
     settings(offer),
     remembered(offer),
     sources_section(sources_offer(offer)),
     rules_section(rules_offer(offer)),
+    [
+      html.button(
+        [
+          attribute.type_("button"),
+          attribute.class("settings-row"),
+          event.on_click(offer.choose(project_page.Activity)),
+        ],
+        [html.text("What the router decided ›")],
+      ),
+    ],
   ])
 }
 
@@ -857,12 +1048,13 @@ fn settings_body(offer: Offer(message)) -> List(Element(message)) {
 fn settings(offer: Offer(message)) -> List(Element(message)) {
   case offer.page.settings {
     project_page.Unread -> [
-      html.p([attribute.class("home-folder-path")], [html.text("SETTINGS")]),
+      section_head("Runs"),
       html.p([attribute.class("home-empty")], [
         html.text("The settings have not been read."),
       ]),
     ]
     project_page.Held(held) -> [
+      section_head("Runs"),
       settings_form(offer, held),
       ..publishing(offer, held)
     ]
@@ -1282,7 +1474,7 @@ fn settings_form(
       "settings-" <> int.to_string(held.revision),
       html.form(
         [
-          attribute.class("place-composer"),
+          attribute.class("settings-form"),
           event.on("submit", settings_fields(offer.save))
             |> event.prevent_default,
         ],
@@ -1323,6 +1515,38 @@ fn settings_form(
   ])
 }
 
+/// The heading over one section of the settings.
+fn section_head(words: String) -> Element(message) {
+  html.h3([attribute.class("settings-head")], [html.text(words)])
+}
+
+/// The setting's box: a command wraps, in a box that shows all of it, and
+/// anything else is one line. A line break typed into a command is sent as a
+/// space, so the value is the one line a single box would have sent.
+fn field(name: String, label: String, value: String) -> Element(message) {
+  let shared = [
+    attribute.name(name),
+    attribute.class("settings-field"),
+    attribute.aria_label(label),
+    attribute.attribute("maxlength", "4096"),
+    attribute.autocomplete("off"),
+  ]
+
+  // The two commands are the settings long enough to need wrapping.
+  case name {
+    "check" | "setup" ->
+      html.textarea(
+        [
+          attribute.attribute("rows", "2"),
+          attribute.attribute("spellcheck", "false"),
+          ..shared
+        ],
+        value,
+      )
+    _ -> html.input([attribute.type_("text"), attribute.value(value), ..shared])
+  }
+}
+
 /// One box of the settings form with where its value comes from beside the
 /// label: `set for this project`, `from loom.toml` or `the default`. A key the
 /// daemon did not list is drawn as the default, which is what applies to it.
@@ -1339,19 +1563,10 @@ fn sourced_box(
     Error(Nil) -> settings.source_words(settings.FromDefault)
   }
 
-  html.div([], [
-    html.p([attribute.class("home-folder-path")], [
-      html.text(label <> " · " <> source),
-    ]),
-    html.input([
-      attribute.type_("text"),
-      attribute.name(name),
-      attribute.class("composer-typed"),
-      attribute.aria_label(label),
-      attribute.value(value),
-      attribute.attribute("maxlength", "4096"),
-      attribute.autocomplete("off"),
-    ]),
+  html.div([attribute.class("settings-item")], [
+    html.p([attribute.class("settings-label")], [html.text(label)]),
+    field(name, label, value),
+    html.p([attribute.class("settings-source")], [html.text(source)]),
   ])
 }
 
@@ -1392,7 +1607,7 @@ fn publishing(
   }
 
   [
-    html.p([attribute.class("home-folder-path")], [html.text("PUBLISHING")]),
+    section_head("Publishing"),
     case held.publish_url {
       Some(url) ->
         // Only the change from the state in force is offered, so the two
@@ -1441,6 +1656,13 @@ fn one_field(
   }
 }
 
+/// A command as one line, since a wrapping box lets a line break be typed.
+fn one_line(command: String) -> String {
+  command
+  |> string.replace("\r\n", " ")
+  |> string.replace("\n", " ")
+}
+
 /// The settings form's submit: its five fields in order and nothing else.
 fn settings_fields(make: fn(Form) -> message) -> decode.Decoder(message) {
   use fields <- decode.subfield(
@@ -1458,7 +1680,13 @@ fn settings_fields(make: fn(Form) -> message) -> decode.Decoder(message) {
       #("workers_on", place),
     ] ->
       decode.success(
-        make(project_page.Form(check, setup, workers, paths, place)),
+        make(project_page.Form(
+          one_line(check),
+          one_line(setup),
+          workers,
+          paths,
+          place,
+        )),
       )
     _ ->
       decode.failure(

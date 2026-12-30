@@ -7,6 +7,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import session_view/project_board
 import session_view/project_conversation as conversation
+import session_view/project_reactions
 
 fn answer(seq: Int) -> conversation.Entry {
   conversation.Answer(
@@ -15,6 +16,7 @@ fn answer(seq: Int) -> conversation.Entry {
     trigger: "t",
     text: "answer",
     extent: conversation.Whole,
+    marks: [],
   )
 }
 
@@ -181,4 +183,81 @@ pub fn a_message_of_the_routers_decodes_test() {
   assert !string.contains(title, "\n")
   let assert conversation.Message(want: conversation.NoLonger, ..) = answered
     as "the owner has answered this one"
+}
+
+pub fn an_entry_carries_its_marks_and_takes_the_owners_press_test() {
+  let assert Ok(page) =
+    conversation.decode(
+      json.Object([
+        #(
+          "entries",
+          json.Array([
+            json.Object([
+              #("kind", json.String("post")),
+              #("seq", json.Int(4)),
+              #("text", json.String("go")),
+              #(
+                "reactions",
+                json.Array([
+                  json.Object([
+                    #("emoji", json.String("👀")),
+                    #("by", json.Array([json.String("router")])),
+                  ]),
+                  json.String("not a mark"),
+                ]),
+              ),
+            ]),
+          ]),
+        ),
+      ]),
+    )
+  let assert [conversation.Post(marks: held, ..)] = page.entries
+  assert held == [project_reactions.Mark("👀", ["router"])]
+
+  let added =
+    conversation.reacted(page, 4, "👀", project_reactions.Add)
+    |> conversation.reacted(4, "👍", project_reactions.Add)
+  let assert [conversation.Post(marks: both, ..)] = added.entries
+  assert both
+    == [
+      project_reactions.Mark("👀", ["router", "owner"]),
+      project_reactions.Mark("👍", ["owner"]),
+    ]
+
+  let back =
+    conversation.reacted(added, 4, "👍", project_reactions.Remove)
+    |> conversation.reacted(4, "👀", project_reactions.Remove)
+  assert back == page
+
+  // A line the page does not hold changes nothing.
+  assert conversation.reacted(page, 9, "👍", project_reactions.Add) == page
+  assert project_reactions.reactors(["owner", "router", "t-1", "t-2"], fn(id) {
+      case id {
+        "t-1" -> Ok("Tidy")
+        _ -> Error(Nil)
+      }
+    })
+    == "You, Router, Tidy, a thread"
+}
+
+// The heart is two code points, the second a selector that text hygiene removes,
+// so a mark is checked and not cleaned.
+pub fn a_mark_keeps_the_selector_and_a_word_is_no_mark_test() {
+  let row = fn(emoji) {
+    json.Object([
+      #("emoji", json.String(emoji)),
+      #("by", json.Array([json.String("owner")])),
+    ])
+  }
+
+  assert project_reactions.decode([
+      #(
+        "reactions",
+        json.Array([row("❤️"), row("👨\u{200d}👩"), row("no"), row("\u{202e}")]),
+      ),
+    ])
+    == [
+      project_reactions.Mark("❤️", ["owner"]),
+      project_reactions.Mark("👨\u{200d}👩", ["owner"]),
+    ]
 }

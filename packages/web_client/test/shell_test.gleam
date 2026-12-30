@@ -678,6 +678,12 @@ pub fn a_press_on_a_door_button_in_the_sidebar_closes_the_drawer_test() {
   assert !shell_rule.presses_door([shell_rule.Pressed("div", "folder")])
   assert shell_rule.presses_door([shell_rule.Pressed("button", "foot-admin")])
   assert shell_rule.presses_door([shell_rule.Pressed("button", "row-manage")])
+  assert shell_rule.presses_door([
+    shell_rule.Pressed("button", "rail-projects-title"),
+  ])
+  assert shell_rule.presses_door([
+    shell_rule.Pressed("button", "rail-projects-new"),
+  ])
   assert !shell_rule.presses_door([
     shell_rule.Pressed("h2", "sidebar-title"),
     shell_rule.Pressed("section", "state-group"),

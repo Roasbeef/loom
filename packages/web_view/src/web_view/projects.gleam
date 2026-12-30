@@ -23,9 +23,11 @@ import core/json.{type JsonValue}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import session_view/project_board
 import session_view/project_held
 import session_view/project_notebook
+import session_view/text_hygiene
 import web_view/creations
 
 /// The result of reading every project's board.
@@ -48,9 +50,11 @@ pub type Listed {
   Listed(
     /// The project's id, which a command names.
     id: String,
-    /// The workspace the project is bound to, which the section words as the
-    /// project's name.
+    /// The workspace the project is bound to.
     workspace: String,
+    /// The name the owner gave the project, or empty when it has none or the
+    /// record could not be read.
+    name: String,
     /// The router's session, which the project page opens.
     router_session: String,
     /// The `projects.board` reply, to be decoded by
@@ -297,6 +301,98 @@ pub type Governed {
   )
 }
 
+/// What the daemon said to a read of a page of a project's conversation.
+pub type ConversationRead {
+  /// The `projects.conversation` reply, to be decoded by
+  /// `session_view/project_conversation.decode`.
+  ConversationHeard(
+    /// The reply, as the daemon sent it.
+    body: JsonValue,
+  )
+
+  /// The daemon did not answer, or the page may not ask.
+  ConversationUnread
+}
+
+/// What the daemon said to a read of a project's record.
+pub type RecordRead {
+  /// The `projects.get` reply.
+  RecordHeard(
+    /// The reply, as the daemon sent it.
+    body: JsonValue,
+  )
+
+  /// The daemon did not answer, or the page may not ask.
+  RecordUnread
+}
+
+/// What the daemon said to a read of a project's shared files.
+pub type FilesRead {
+  /// The `projects.files` reply for the first page.
+  FilesHeard(
+    /// The reply, as the daemon sent it.
+    body: JsonValue,
+  )
+
+  /// The daemon did not answer, or the page may not ask.
+  FilesUnread
+}
+
+/// What the daemon said to a read of one shared file's contents.
+pub type FileRead {
+  /// The file is text. It is a thread's words as often as the owner's, so it is
+  /// drawn as untrusted.
+  FileText(
+    /// The contents.
+    text: String,
+  )
+
+  /// The file is not text, or is too large for the page to draw.
+  FileUnshown(
+    /// The daemon's sentence about why.
+    words: String,
+  )
+
+  /// There is no such file any more.
+  FileGone
+}
+
+/// Whether a shared file is pinned, or what a pin control asks for.
+pub type Pinning {
+  /// The owner pinned it, so every thread is told its name.
+  Pinned
+
+  /// It is not pinned.
+  Unpinned
+}
+
+/// What the owner changes of a project's record.
+pub type Edit {
+  /// Gives the project a name.
+  Rename(
+    /// The new name.
+    name: String,
+  )
+
+  /// Replaces the instructions every thread is given.
+  Instruct(
+    /// The new instructions, empty to clear them.
+    instructions: String,
+  )
+}
+
+/// What the daemon said to a change of a project's record or files.
+pub type PlaceWrite {
+  /// It was done.
+  Written
+
+  /// The daemon refused, in words.
+  NotWritten(
+    /// The daemon's sentence, drawn as a text node.
+    words: String,
+  )
+}
+
 /// What the daemon said to a request posted from the composer.
 pub type Posted {
   /// The request was recorded as an explicit trigger.
@@ -325,8 +421,10 @@ pub type Loaded {
   Loaded(
     /// The project's id.
     id: String,
-    /// The workspace, which names the project on the page.
+    /// The workspace the project is bound to.
     workspace: String,
+    /// The owner's name for the project, safe to draw, or empty.
+    name: String,
     /// The router's session id, which the project page opens.
     router_session: String,
     /// The decoded board, or none when the reply could not be decoded. A project
@@ -349,10 +447,43 @@ pub fn decode(listed: List(Listed)) -> List(Loaded) {
     Loaded(
       id: each.id,
       workspace: each.workspace,
+      name: text_hygiene.single_line(each.name),
       router_session: each.router_session,
       board: project_board.decode_board(each.board) |> option.from_result,
     )
   })
+}
+
+/// What a project is called: the owner's name for it, or its folder's when it
+/// has none.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // projects.title(loaded)
+/// ```
+pub fn title(loaded: Loaded) -> String {
+  case loaded.name {
+    "" -> folder_name(loaded.workspace)
+    name -> name
+  }
+}
+
+/// The last folder of a workspace path. A path with no folder in it is given as
+/// it is.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert projects.folder_name("/src/loom/") == "loom"
+/// ```
+pub fn folder_name(path: String) -> String {
+  case
+    list.last(list.filter(string.split(path, "/"), fn(each) { each != "" }))
+  {
+    Ok(name) -> name
+    Error(Nil) -> path
+  }
 }
 
 /// The ticket of a loaded project, when the page holds one by that id.

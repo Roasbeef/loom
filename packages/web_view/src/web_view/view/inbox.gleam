@@ -129,6 +129,9 @@ pub type Offer(message) {
     /// inbox's own region, where the socket admits a press, and it is nothing
     /// when its facts do not hold.
     hint: Element(message),
+    /// The choices that narrow the list, drawn at its head on a page whose rail
+    /// holds no folders, and empty elsewhere.
+    filters: Element(message),
     /// The Projects section (`web_view/view/projects`), drawn at the head of the
     /// list while the "Projects" folder is the one chosen, and nowhere else. A
     /// page that holds no projects capability passes none.
@@ -415,6 +418,7 @@ fn threads_list(offer: Offer(message)) -> Element(message) {
   }
 
   html.div([attribute.class("inbox-list")], [
+    offer.filters,
     offer.hint,
     watch_bar(offer),
 

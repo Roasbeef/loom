@@ -3,6 +3,7 @@
 //// origins may open the socket, and the headers every `/ui` response
 //// carries (protocol-change/051).
 
+import client/daemon/project_shelf
 import client/daemon/ui_http
 import client/daemon/ui_origin
 import client/daemon/ui_sessions
@@ -829,4 +830,19 @@ pub fn a_passkey_form_holds_exactly_its_fields_test() {
 
 fn dict_get(fields, name: String) {
   list.key_find(dict.to_list(fields), name)
+}
+
+// A shared file is named by the page's key, the project and a version number,
+// and anything that is not a positive number routes nowhere.
+pub fn a_shared_file_is_routed_by_a_version_number_test() {
+  assert ui_http.route(get("/ui/p/k1/projects/p-1/files/3", []))
+    == ui_http.SharedFile("k1", "p-1", 3)
+  assert ui_http.route(get("/ui/p/k1/projects/p-1/files/0", []))
+    == ui_http.Unknown
+  assert ui_http.route(get("/ui/p/k1/projects/p-1/files/a.md", []))
+    == ui_http.Unknown
+}
+
+pub fn a_downloads_name_cannot_break_its_header_test() {
+  assert project_shelf.header_name("notes/a \"b\"\r\n.md") == "a__b__.md"
 }

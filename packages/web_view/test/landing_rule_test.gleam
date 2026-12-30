@@ -6,7 +6,6 @@
 
 import gleam/list
 import gleam/option.{None, Some}
-import web_view/inbox_rule
 import web_view/landing_rule.{
   type Close, type Round, type Source, ActivitySource, BoardsSource, Closes,
   Continues, Due, FeedSource, ListSource, NotDue, SummarySource,
@@ -46,7 +45,7 @@ fn picture(
   finds: Int,
   tickets: Int,
 ) -> landing_rule.Picture {
-  landing_rule.Picture(reports:, needing:, finds:, tickets:)
+  landing_rule.Picture(reports:, needing:, finds:, tickets:, projects: 0)
 }
 
 // Whichever order the four reads after the list answer in, the round closes
@@ -176,17 +175,17 @@ pub fn a_running_session_lands_the_inbox_test() {
   let working = Report(sessions.Working, None, [], None, None, 0, None)
   let said = Report(sessions.Idle, Some("Done."), [], None, None, 0, None)
 
-  assert landing_rule.landing(picture([working], 0, 0, 0)) == inbox_rule.Inbox
-  assert landing_rule.landing(picture([said], 0, 0, 0)) == inbox_rule.Inbox
+  assert landing_rule.landing(picture([working], 0, 0, 0)) == landing_rule.Inbox
+  assert landing_rule.landing(picture([said], 0, 0, 0)) == landing_rule.Inbox
 }
 
 // Each kind of item that waits on a person lands the inbox with nothing running:
 // an approval, ask or stuck strand, which the page counts together, an open find,
 // and a project ticket.
 pub fn each_kind_of_waiting_item_lands_the_inbox_test() {
-  assert landing_rule.landing(picture([], 1, 0, 0)) == inbox_rule.Inbox
-  assert landing_rule.landing(picture([], 0, 1, 0)) == inbox_rule.Inbox
-  assert landing_rule.landing(picture([], 0, 0, 1)) == inbox_rule.Inbox
+  assert landing_rule.landing(picture([], 1, 0, 0)) == landing_rule.Inbox
+  assert landing_rule.landing(picture([], 0, 1, 0)) == landing_rule.Inbox
+  assert landing_rule.landing(picture([], 0, 0, 1)) == landing_rule.Inbox
 }
 
 // A quiet running session lands the inbox only when something else waits, which
@@ -194,14 +193,14 @@ pub fn each_kind_of_waiting_item_lands_the_inbox_test() {
 pub fn a_quiet_session_lands_the_form_unless_something_waits_test() {
   let quiet = Report(sessions.Idle, None, [], None, None, 0, None)
 
-  assert landing_rule.landing(picture([quiet], 0, 0, 0)) == inbox_rule.Form
-  assert landing_rule.landing(picture([quiet], 1, 0, 0)) == inbox_rule.Inbox
-  assert landing_rule.landing(picture([quiet], 0, 0, 1)) == inbox_rule.Inbox
+  assert landing_rule.landing(picture([quiet], 0, 0, 0)) == landing_rule.Form
+  assert landing_rule.landing(picture([quiet], 1, 0, 0)) == landing_rule.Inbox
+  assert landing_rule.landing(picture([quiet], 0, 0, 1)) == landing_rule.Inbox
 }
 
 // Nothing at all gives the form.
 pub fn nothing_gives_the_form_test() {
-  assert landing_rule.landing(picture([], 0, 0, 0)) == inbox_rule.Form
+  assert landing_rule.landing(picture([], 0, 0, 0)) == landing_rule.Form
 }
 
 // A later list that no longer starts a read still due releases it, since its
@@ -261,4 +260,16 @@ pub fn a_later_list_never_closes_a_closed_round_test() {
       feed: NotDue,
     )
     == #(round, Continues)
+}
+
+// An owner with a project opens on the projects whatever waits, since the
+// projects screen shows it and links to it.
+pub fn a_project_leads_whatever_else_waits_test() {
+  let quiet = picture([], 0, 0, 0)
+  let waiting = picture([], 2, 1, 3)
+
+  assert landing_rule.landing(landing_rule.Picture(..quiet, projects: 1))
+    == landing_rule.Projects
+  assert landing_rule.landing(landing_rule.Picture(..waiting, projects: 2))
+    == landing_rule.Projects
 }

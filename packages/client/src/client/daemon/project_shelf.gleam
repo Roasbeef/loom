@@ -35,7 +35,10 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import mist
+import session_view/pasted_image
+import simplifile
 import storage/catalogue
 import storage/project_files
 
@@ -383,6 +386,101 @@ pub fn send(
       |> response.set_header("x-loom-digest", found.digest)
   }
 }
+
+/// One version as the web page's viewer is given it. A picture of one of the
+/// four raster types the page draws is answered as that type, judged by its own
+/// first bytes and never by its name; everything else is an attachment of
+/// unnamed bytes. The store's name for the file is offered as the download's
+/// name, cut to characters a header can hold.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_shelf.shown(shelf, "p-1", 3)
+/// ```
+pub fn shown(
+  shelf: Shelf,
+  project: String,
+  version: Int,
+) -> Response(mist.ResponseData) {
+  let outcome = {
+    use _state <- result.try(known(shelf, project))
+    use #(found, path) <- result.try(
+      project_store.path(shelf.store, project, version) |> refused,
+    )
+    use body <- result.map(
+      mist.send_file(path, offset: 0, limit: None)
+      |> result.replace_error(Refusal(
+        "unavailable",
+        "the contents can't be read",
+      )),
+    )
+    #(found, picture_type(found, path), body)
+  }
+
+  // A refusal is a JSON object, as for the bearer route.
+  case outcome {
+    Error(refusal) -> answered(Error(refusal))
+    Ok(#(found, kind, body)) -> {
+      // A refusal is a JSON object, as for the bearer route.
+      let #(content_type, disposition) = case kind {
+        Some(mime_type) -> #(mime_type, "inline")
+        None -> #("application/octet-stream", "attachment")
+      }
+
+      response.new(200)
+      |> response.set_body(body)
+      |> response.set_header("content-type", content_type)
+      |> response.set_header(
+        "content-disposition",
+        disposition <> "; filename=\"" <> header_name(found.name) <> "\"",
+      )
+      |> response.set_header("x-content-type-options", "nosniff")
+      |> response.set_header("cache-control", "private, no-store")
+    }
+  }
+}
+
+/// The raster type a version's bytes are, when they are one and small enough
+/// for the page to draw.
+fn picture_type(found: project_files.Version, path: String) -> Option(String) {
+  // A file past the page's limit is downloaded and never drawn.
+  case found.size <= pasted_image.max_image_bytes {
+    True ->
+      simplifile.read_bits(path)
+      |> option.from_result
+      |> option.then(pasted_image.media_type)
+    False -> None
+  }
+}
+
+/// The last part of a file's name with everything but letters, digits, dots,
+/// dashes and underscores replaced, so it can sit in a header.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_shelf.header_name("notes/a \"b\".md") == "a__b_.md"
+/// ```
+pub fn header_name(name: String) -> String {
+  let last =
+    string.split(name, "/")
+    |> list.last
+    |> result.unwrap("file")
+
+  string.to_graphemes(last)
+  |> list.map(fn(mark) {
+    case string.contains(header_marks, mark) {
+      True -> mark
+      False -> "_"
+    }
+  })
+  |> string.concat
+}
+
+/// The characters a download's name keeps.
+const header_marks =
+  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_"
 
 /// Reads the whole of a body into an upload, a piece at a time. A body that ends
 /// before the length it declared clears the upload away.

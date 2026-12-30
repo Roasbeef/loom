@@ -91,6 +91,7 @@ fn no_folders() -> sidebar.Folders(Nil) {
     way: sidebar.Text,
     note: "",
     running: 0,
+    projects: None,
   )
 }
 

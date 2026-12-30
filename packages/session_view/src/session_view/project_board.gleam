@@ -53,6 +53,7 @@ import gleam/result
 import gleam/string
 import session_view/project_held.{type Held}
 import session_view/project_notebook.{type Note, type Proposal}
+import session_view/project_reactions
 import session_view/text_hygiene
 
 /// How long a host that shows the board waits before reading it again, in
@@ -741,6 +742,11 @@ pub type Input {
     actor: Option(String),
     /// Its text, when the ledger holds it. None is unknown, not empty.
     text: Option(String),
+    /// The conversation line it arrived at, which a reaction on it names, when
+    /// the daemon holds it.
+    line: Option(Int),
+    /// The emoji on it.
+    marks: List(project_reactions.Mark),
   )
 }
 
@@ -755,6 +761,35 @@ pub type Assignment {
     /// client does not know.
     status: String,
   )
+}
+
+/// A ticket's detail after the daemon accepted the owner's press on the input
+/// that arrived at `line`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_board.reacted(detail, 41, "👍", project_reactions.Add)
+/// ```
+pub fn reacted(
+  detail: Detail,
+  line: Int,
+  emoji: String,
+  change: project_reactions.Change,
+) -> Detail {
+  let inputs =
+    list.map(detail.inputs, fn(each) {
+      case each.line == Some(line) {
+        True ->
+          Input(
+            ..each,
+            marks: project_reactions.applied(each.marks, emoji, change),
+          )
+        False -> each
+      }
+    })
+
+  Detail(..detail, inputs:)
 }
 
 /// A ticket with its assignments and inputs.
@@ -2243,6 +2278,11 @@ fn input_row(value: JsonValue) -> Result(Input, Nil) {
               text_hygiene.single_line,
             ),
             text: option.map(text_in(fields, "text"), text_hygiene.multiline),
+            line: case list.key_find(fields, "line") {
+              Ok(json.Int(line)) -> Some(line)
+              Ok(_) | Error(Nil) -> None
+            },
+            marks: project_reactions.decode(fields),
           ))
         None -> Error(Nil)
       }
