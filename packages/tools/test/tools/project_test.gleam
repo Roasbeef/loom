@@ -57,6 +57,12 @@ fn seam(asked: Subject(Asked)) -> project.Projects {
     report: fn(_, _) { Ok(Nil) },
     handback: fn(_, _) { Ok(Nil) },
     remind: fn(_, _) { Ok("r-1") },
+    start: fn(_, opening) {
+      case opening.opens {
+        project.OpensThread(_) -> Ok(#("p-1", project.WaitsForOwner))
+        project.HandsOff(_) -> Ok(#("p-2", project.GoesOut))
+      }
+    },
     react: fn(_, _) { Ok(Nil) },
   )
 }
@@ -400,4 +406,27 @@ pub fn a_proposed_setting_needs_a_reason_test() {
   assert propose("") == #(True, Error(Nil))
   assert propose(string.repeat("a", project.max_reason_chars + 1))
     == #(True, Error(Nil))
+}
+
+// Work is handed to somebody, and the bounds are the host's.
+pub fn start_needs_somebody_to_hand_work_to_test() {
+  let start = fn(fields) {
+    call(
+      "start",
+      json.Object(
+        list.map(
+          [#("source", "room"), #("title", "Look at CI"), ..fields],
+          fn(field: #(String, String)) { #(field.0, json.String(field.1)) },
+        ),
+      ),
+    ).0
+  }
+  let text = #("text", "It is red.")
+  assert !start([#("action", "thread"), text])
+  assert !start([#("action", "thread"), #("to", "ada"), text])
+  assert !start([#("action", "handoff"), #("to", "build-agent"), text])
+  assert start([#("action", "handoff"), text])
+  assert start([#("action", "publish"), text])
+  assert start([#("action", "thread")])
+  assert start([#("action", "thread"), #("text", string.repeat("a", 4001))])
 }
