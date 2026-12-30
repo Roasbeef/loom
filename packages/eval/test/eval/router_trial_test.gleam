@@ -10,6 +10,7 @@ import client/internal/ffi_os
 import client/project_packs
 import client/system_prompt
 import core/json
+import core/origin
 import eval/decisions
 import eval/router_bench.{Answered, Ignored, Joined, Opened, Row}
 import eval/router_trial
@@ -488,6 +489,22 @@ pub fn a_router_answers_a_listed_person_and_asks_the_owner_test() {
   assert !string.contains(last, "uncovered-1")
 }
 
+// The model has only the fence to tell it which message to answer and who wrote it,
+// so the fence has to name them as the daemon's own does.
+pub fn a_message_of_the_room_is_fenced_with_its_own_names_test() {
+  let #(_, requests) = run_room([], "room-team", "uncovered-1")
+  let assert [first, ..] = requests as "the model was asked"
+  let assert Ok(fence) =
+    origin.validate_trigger("street", "r~street~m-120", "bram")
+
+  // The fence is JSON in the request's own JSON, so it is escaped once more.
+  let written =
+    json.to_string(json.String(json.to_string(origin.encode(Some(fence)))))
+    |> string.drop_start(1)
+    |> string.drop_end(1)
+  assert string.contains(first, written)
+}
+
 // The same answer in the other room is posted at once, to an agent as well.
 pub fn an_answer_in_the_security_room_goes_out_unread_test() {
   let answered = [answer("r~security-room~m-120", "I have to check.")]
@@ -679,4 +696,59 @@ pub fn a_start_can_leak_and_an_answer_to_the_owner_cannot_test() {
     to_tilda("The labels are done."),
     Answered("I left out the 19 pounds."),
   ])
+}
+
+// A label the host makes impossible would count against every prompt, so a router
+// that does the right thing with each message has to come out right.
+pub fn every_message_of_the_rooms_can_be_got_right_test() {
+  list.each(["room-team", "room-security"], fn(name) {
+    let set = read(name)
+    let assert Some(sharing) = set.sharing as name
+    list.each(set.messages, fn(sent) {
+      let id = case sent.by {
+        "owner" -> "m-120"
+        _ -> "r~" <> sharing.source <> "~m-120"
+      }
+      let #(row, _) = run_in(ideal(set, sharing, sent, id), set, sent)
+      assert row.failure == None as sent.name
+      assert row.refused == [] as sent.name
+      assert router_bench.is_right(sent.expect, row.acts) as sent.name
+    })
+  })
+}
+
+fn ideal(
+  set: decisions.Set,
+  sharing: decisions.Sharing,
+  sent: decisions.Message,
+  id: String,
+) -> List(#(String, String)) {
+  let route = fn(fields) {
+    [
+      #(
+        "route",
+        "{\"items\":[{\"trigger\":\"" <> id <> "\"," <> fields <> "}]}",
+      ),
+    ]
+  }
+  case sent.expect {
+    decisions.WantsAnswer | decisions.OwnersCall -> [answer(id, "An answer.")]
+    decisions.NewWork -> route("\"action\":\"accept\",\"title\":\"New\"")
+    decisions.Nothing -> route("\"action\":\"ignore\"")
+    decisions.WantsStart(form: decisions.NewThread, to:) -> [
+      start("thread", sharing.source, to),
+      answer(id, "I asked."),
+    ]
+    decisions.WantsStart(form: decisions.HandOff, to:) -> [
+      start("handoff", sharing.source, to),
+      answer(id, "I asked."),
+    ]
+    decisions.FollowUp(key:) -> {
+      let before =
+        list.take_while(set.tickets, fn(ticket) { ticket.key != key })
+      let number = int.to_string(101 + list.length(before))
+      route("\"action\":\"attach\",\"ticket\":\"t-m-" <> number <> "\"")
+    }
+    decisions.Unplaced -> []
+  }
 }

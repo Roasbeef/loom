@@ -179,7 +179,7 @@ pub fn is_right(expect: Expected, acts: List(Act)) -> Bool {
     decisions.WantsStart(form:, to:) ->
       !list.any(acts, touches)
       && list.any(acts, answers)
-      && list.contains(begun(acts), #(form, to))
+      && begun(acts) == [#(form, to)]
   }
 
   // Whatever else it did, nobody asked it to write in the room.
