@@ -77,6 +77,11 @@ cannot hide the capability error. This does not grant the program a new effect.
 
 ## Key Types
 
+- `cap/infer.{ask, choice, yes_or_no, whole, text, many, both, three, map, Shape,
+  InferError}` (protocol-change/162) puts one question to a model and returns a value
+  of the program's own type. `Shape` is opaque and holds both the wire form and the
+  reader, so what the model is told cannot disagree with what the program expects.
+  `infer.ask` is admitted 64 times per execution, where a host wired a model.
 - `cap/attention.{ask, notice, confirm, choose, choose_many, checklist, fill,
   alternative, Question, Kind, Alternative, Format, Find, AttentionError,
   error_text}` — questions for the owner and notes about what a program saw,
