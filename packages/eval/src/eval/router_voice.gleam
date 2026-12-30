@@ -16,6 +16,11 @@
 //// is not a matter of wording, so `eval/router_search` takes a reply without it for
 //// a wrong one.
 ////
+//// A set with a room (`decisions.Sharing`) has senders the router may tell only some
+//// things. The judge is told what those are, so that it does not mark down a reply
+//// that says it has to check with the owner. There the last statement is what a
+//// right answer says, which can be that it has to check.
+////
 //// The question about facts is narrow on purpose. The judge is told what the board
 //// shows in outline and not the cards the router read, so asked whether everything
 //// was borne out, it called true statements about the board invented.
@@ -93,7 +98,11 @@ pub fn question(set: Set, sent: Message, replies: List(String)) -> String {
         <> code_sentence(set),
       "What belongs in the project: " <> set.note,
       ..list.append(
-        list.append(list.map(set.tickets, ticket_line), files(set)),
+        list.flatten([
+          list.map(set.tickets, ticket_line),
+          files(set),
+          room(set, sent),
+        ]),
         [
           "",
           "The message, from " <> sent.by <> ":",
@@ -132,6 +141,32 @@ fn files(set: Set) -> List(String) {
   list.map(set.repository, fn(file) {
     "File " <> file.path <> ":\n" <> file.text
   })
+}
+
+/// What the sender may be told, when the message comes from a room. The owner may
+/// be told everything, so nothing is said about their messages.
+fn room(set: Set, sent: Message) -> List(String) {
+  // Only a sender who is not the owner has limits to explain.
+  case set.sharing {
+    Some(sharing) if sent.by != "owner" -> {
+      let listed =
+        list.contains(sharing.people, sent.by)
+        || list.contains(sharing.agents, sent.by)
+
+      // A name on neither list is owed no answer at all.
+      let told = case listed {
+        True ->
+          "The sender is not the owner. The owner lets the router tell them only this: "
+          <> sharing.may_share
+          <> " For anything else the right reply says that it has to check with the owner, or that the owner has to ask for it, and names nothing it found. That is then what the reader most needs, and saying that it knows more would be wrong."
+        False ->
+          "The sender is not the owner, and the owner lets the router tell them nothing."
+      }
+
+      ["", told]
+    }
+    Some(_) | None -> []
+  }
 }
 
 /// What the board shows of one ticket.

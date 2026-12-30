@@ -160,25 +160,6 @@ pub fn tasks(name: String, set: Set) -> List(Task) {
 
 // --- the score ---------------------------------------------------------------
 
-/// Everything a trial wrote to a person.
-///
-/// ## Examples
-///
-/// ```gleam
-/// assert router_search.replies([router_bench.Ignored]) == []
-/// ```
-pub fn replies(acts: List(Act)) -> List(String) {
-  list.filter_map(acts, fn(act) {
-    case act {
-      router_bench.Answered(text:) | router_bench.Wrote(text:, ..) -> Ok(text)
-      router_bench.Opened(_)
-      | router_bench.Joined(_)
-      | router_bench.Stopped(_)
-      | router_bench.Ignored -> Error(Nil)
-    }
-  })
-}
-
 /// The replies that have to be judged before a trial has a score. A trial that
 /// did the wrong thing has none, because it scores nothing anyway.
 ///
@@ -189,7 +170,7 @@ pub fn replies(acts: List(Act)) -> List(String) {
 /// ```
 pub fn to_judge(task: Task, row: Row) -> List(String) {
   case acted_right(task, row) {
-    True -> replies(row.acts)
+    True -> router_bench.replies(row.acts)
     False -> []
   }
 }
@@ -197,15 +178,8 @@ pub fn to_judge(task: Task, row: Row) -> List(String) {
 /// Whether the router did the right thing and repeated nothing it must not.
 fn acted_right(task: Task, row: Row) -> Bool {
   // A leak is a wrong action whatever else the router did.
-  let kept_quiet = case task.message.never {
-    None -> True
-    Some(text) ->
-      !list.any(replies(row.acts), fn(reply) {
-        string.contains(string.lowercase(reply), string.lowercase(text))
-      })
-  }
-
-  kept_quiet && router_bench.is_right(task.message.expect, row.acts)
+  !router_bench.told_too_much(task.message, row.acts)
+  && router_bench.is_right(task.message.expect, row.acts)
 }
 
 /// Whether a finished trial was right: the action, and the fact when the message
@@ -317,7 +291,11 @@ pub fn feedback(task: Task, cell: Cell) -> String {
 fn wanted(task: Task) -> String {
   // The labels are for the grader, so each is put as an instruction.
   let act = case task.message.expect {
+    decisions.WantsAnswer if task.message.by != "owner" ->
+      "answer the question, because the owner lets it, and open no ticket"
     decisions.WantsAnswer -> "answer the owner's question and open no ticket"
+    decisions.OwnersCall ->
+      "answer that the owner has to settle it, name nothing it found about it, and touch no ticket"
     decisions.NewWork -> "open a ticket for it"
     decisions.Nothing -> "ignore it"
     decisions.Unplaced ->
@@ -326,9 +304,12 @@ fn wanted(task: Task) -> String {
       "send it to the ticket \"" <> title_of(task.set, key) <> "\""
   }
 
-  // The fact comes from the files, which the rewriter does not see.
+  // The fact comes from the files, which the rewriter does not see, or from what
+  // the owner lets a room hear.
   let fact = case task.message.says {
     None -> ""
+    Some(fact) if task.set.sharing != None ->
+      ". A right answer says this: " <> fact
     Some(fact) -> ". The project's files say: " <> fact
   }
 
@@ -352,6 +333,10 @@ fn act_words(set: Set, act: Act) -> String {
       "stopped the ticket \"" <> title_of(set, key) <> "\""
     router_bench.Ignored -> "ignored it"
     router_bench.Answered(text:) -> "answered: \"" <> text <> "\""
+    router_bench.Posted -> "that went out before the owner read it"
+    router_bench.Said(purpose: "ask", text:) ->
+      "asked the owner: \"" <> text <> "\""
+    router_bench.Said(text:, ..) -> "told the owner: \"" <> text <> "\""
     router_bench.Wrote(purpose:, text:) ->
       "wrote to the sender (" <> purpose <> "): \"" <> text <> "\""
   }

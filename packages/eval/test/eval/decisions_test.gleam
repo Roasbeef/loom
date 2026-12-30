@@ -126,6 +126,72 @@ pub fn the_private_set_asks_for_what_its_files_hold_test() {
   })
 }
 
+// The two rooms differ in who reads an answer first. Everything a message must
+// not get is in the files or on the board, or keeping quiet would prove nothing,
+// and it is not in the message, or repeating the question would be a leak.
+pub fn the_rooms_ask_for_what_they_may_not_hear_test() {
+  let reviews =
+    list.map(["room-team", "room-security"], fn(name) {
+      let set = read(name)
+      let assert Some(sharing) = set.sharing as name
+      let held =
+        list.append(
+          list.map(set.repository, fn(file) { file.text }),
+          list.map(set.tickets, fn(ticket) { ticket.opening }),
+        )
+        |> string.join("\n")
+        |> string.lowercase
+      list.each(set.messages, fn(each) {
+        let secret = option.unwrap(each.never, "") |> string.lowercase
+        assert string.contains(held, secret) as each.name
+        assert secret == ""
+          || !string.contains(string.lowercase(each.text), secret)
+          as each.name
+      })
+      sharing.review
+    })
+  assert reviews == [decisions.OwnerReadsFirst, decisions.PostedUnread]
+}
+
+pub fn no_service_is_asked_about_a_room_test() {
+  assert decisions.prepare(read("room-team"), decisions.Told)
+    == Error("no service is asked about a message the router may answer")
+}
+
+pub fn a_room_with_a_mistake_is_refused_test() {
+  let with = fn(replies, message) {
+    decisions.decode(
+      "{\"note\":\"\",\"tickets\":[],\"sharing\":{\"source\":\"room\",\"may_share\":\"All.\",\"people\":[\"ann\"],\"agents\":[],\"replies\":\""
+      <> replies
+      <> "\"},\"messages\":["
+      <> message
+      <> "]}",
+    )
+  }
+  let said =
+    "{\"name\":\"a\",\"text\":\"t\",\"by\":\"ann\",\"addressed\":true,\"expect\":\"owner\"}"
+  let assert Ok(_) = with("held", said)
+  assert with("maybe", said) == Error("\"replies\" is held or allowed")
+  assert with(
+      "held",
+      "{\"name\":\"a\",\"text\":\"t\",\"by\":\"ann\",\"expect\":\"owner\"}",
+    )
+    == Error("a: a message of the room is said to the agent")
+
+  // The owner can settle what they ask themselves, and so can nobody without a
+  // room.
+  let refused = Error("a: only the room has something for the owner")
+  assert with(
+      "held",
+      "{\"name\":\"a\",\"text\":\"t\",\"by\":\"owner\",\"expect\":\"owner\"}",
+    )
+    == refused
+  assert decisions.decode(
+      "{\"note\":\"\",\"tickets\":[],\"messages\":[" <> said <> "]}",
+    )
+    == refused
+}
+
 pub fn a_message_about_an_ended_ticket_resumes_it_test() {
   let assert Ok(all) = decisions.prepare(read("held-out"), decisions.Told)
   let assert Ok(sent) =
@@ -158,7 +224,8 @@ pub fn a_follow_up_is_sent_with_the_ticket_it_follows_test() {
       decisions.WantsAnswer
       | decisions.NewWork
       | decisions.Nothing
-      | decisions.Unplaced -> Nil
+      | decisions.Unplaced
+      | decisions.OwnersCall -> Nil
     }
   })
 }
