@@ -601,7 +601,8 @@ fn rule_of(request: projects.Governance) -> Option(String) {
     projects.Label(trigger: _, judgement: _)
     | projects.SettleReply(key: _, ruling: _)
     | projects.SettleProposal(id: _, ruling: _)
-    | projects.DropNote(id: _) -> None
+    | projects.DropNote(id: _)
+    | projects.DropReminder(id: _) -> None
   }
 }
 
@@ -669,6 +670,8 @@ pub fn governed(
           )
         projects.DropNote(id: _) ->
           Page(..settled, notice: Some(Told("The note is dropped.")))
+        projects.DropReminder(id: _) ->
+          Page(..settled, notice: Some(Told("The reminder is cancelled.")))
         projects.Verdict(rule:) ->
           Page(
             ..settled,

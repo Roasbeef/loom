@@ -37,7 +37,8 @@ it is pinned for release.
   whether an inferred trigger may be accepted (`Auto`, a rule and a current
   verdict), recorded only (`Observe`) or refused.
 - `project/asking` decides whom the router may answer besides the owner, how often and
-  when. It reads the thread and the offered batch and keeps no state.
+  when, and by `company` and `may_begin` whether a run may begin something nobody asked for.
+  It reads the thread and the offered batch and keeps no state.
 - `project/host` holds `CheckPassed`, an opaque proof whose only constructor,
   `host.passed`, belongs to the host's event path and to the codec.
 - `project/readiness` owns `Readiness` and its transition table. `Ready`

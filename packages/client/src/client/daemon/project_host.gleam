@@ -380,6 +380,8 @@ pub type Policy {
     /// The agents Jev may choose among for new work. A ticket's worker starts
     /// with the profile or model of the agent chosen for its origin trigger.
     agents: List(Agent),
+    /// The most reminders the project has waiting.
+    max_reminders: Int,
   )
 }
 
@@ -400,6 +402,7 @@ pub const idle_policy =
     jev_min_probability: 80,
     jev_model: jevelin.latest,
     agents: [],
+    max_reminders: 50,
   )
 
 /// Where a tree is cut from. It follows the commands in force when the request
@@ -637,6 +640,11 @@ pub opaque type Message {
     act: tools.RemindAct,
     reply: Subject(Result(String, tools.Refusal)),
   )
+  OwnersReminder(
+    act: tools.RemindAct,
+    reply: Subject(Result(String, tools.Refusal)),
+  )
+  ReadReminders(reply: Subject(List(JsonValue)))
   ProposeSetting(
     wanted: tools.SettingChange,
     reply: Subject(Result(Nil, tools.Refusal)),
@@ -842,6 +850,11 @@ type Host {
     questions: Dict(#(String, Int), String),
     replies: List(#(String, String, String)),
     offered_at_ms: Int,
+    /// Whose messages the router's present run has read, and when the last of
+    /// them reached it. A turn settles with its batch and the run goes on, so
+    /// this outlives the turn: what a stranger wrote is still in front of the
+    /// router until the run ends.
+    heard: #(asking.Company, Int),
     recovered: Set(#(String, Int)),
     kept_trees: Dict(String, List(KeptTree)),
     /// Where each ticket's work was last put in the owner's own repository, by
@@ -1588,6 +1601,7 @@ fn rebuilt(
       replies: [],
       kept_here: set.new(),
       offered_at_ms: 0,
+      heard: #(asking.OwnerOnly, 0),
       recovered: set.new(),
       kept_trees: dict.new(),
       landed: dict.new(),
@@ -1713,8 +1727,12 @@ fn ask_for_build(host: Host) -> Host {
 /// turn before the row runs, and the row would then speak for a batch that the
 /// router no longer has.
 fn rearm_router_clock(host: Host) -> Host {
+  // Only a batch the router was given needs a clock, and it was read in this run.
   case host.engine.router, offer_queued(host) {
-    state.RouterBusy, False -> Host(..host, offered_at_ms: host.ports.now_ms())
+    state.RouterBusy, False -> {
+      let now = host.ports.now_ms()
+      Host(..host, offered_at_ms: now) |> hearing(host.engine.offered, now)
+    }
     state.RouterBusy, True | state.RouterIdle, _ -> host
   }
 }
@@ -1979,6 +1997,19 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
       process.send(reply, answer)
       actor.continue(next)
     }
+    OwnersReminder(act, reply) -> {
+      let #(next, answer) = remind_as(host, act, "owner")
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    ReadReminders(reply) -> {
+      let now = host.ports.now_ms()
+      process.send(
+        reply,
+        list.map(host.notebook.reminders, reminder_json(_, now)),
+      )
+      actor.continue(host)
+    }
     TakeNote(act, reply) -> {
       let #(next, answer) = note_now(host, act)
       process.send(reply, answer)
@@ -2183,7 +2214,7 @@ fn send_reminder(
         Trigger(
           source: project_news.source,
           actor: project_news.source,
-          body: project_news.reminder(reminder.id, reminder.text),
+          body: project_news.reminder(reminder.id, reminder.text, reminder.by),
         )
       let id = "remind-" <> reminder.id <> "-" <> int.to_string(reminder.due_ms)
       admit(
@@ -2221,6 +2252,14 @@ fn unsettled(host: Host) -> List(model.TicketId) {
 /// candidates still unrouted leaves them to the engine, which offers each again
 /// until its offers are spent.
 fn router_ran_out(host: Host, at_ms: Int) -> Host {
+  // The next run starts with nobody's words, unless this end is of a run from
+  // before the newest message.
+  let host = case at_ms >= host.heard.1 {
+    True -> Host(..host, heard: #(asking.OwnerOnly, 0))
+    False -> host
+  }
+
+  // Only an end from after the offer is the end of the turn that answers it.
   case
     host.engine.router,
     host.offered_at_ms > 0 && at_ms >= host.offered_at_ms
@@ -2228,6 +2267,18 @@ fn router_ran_out(host: Host, at_ms: Int) -> Host {
     state.RouterBusy, True -> committed_or_same(host, event.RouterTurnEnded)
     state.RouterBusy, False | state.RouterIdle, _ -> host
   }
+}
+
+/// Counts a batch into what the router's run has read. A run that heard somebody
+/// else stays so, whatever the owner adds to it.
+fn hearing(host: Host, batch: List(model.TriggerId), at_ms: Int) -> Host {
+  // The batch can only add somebody, never take them back.
+  let company = case host.heard.0 {
+    asking.OthersToo -> asking.OthersToo
+    asking.OwnerOnly -> asking.company(host.engine, batch)
+  }
+
+  Host(..host, heard: #(company, at_ms))
 }
 
 /// A session is no longer running. If it is the session of an assignment that
@@ -3284,12 +3335,32 @@ fn note_now(
   }
 }
 
-/// Sets or drops one of the router's reminders. No post is needed, unlike a
-/// note: the router reminding itself changes nothing anyone else reads, and the
-/// bounds on how many and how often are what keep it cheap.
+/// Sets or drops a reminder for the router. No post is needed, unlike a note: the
+/// router reminding itself changes nothing anyone else reads. It is refused while
+/// the router's run has somebody else's message in it, or a teammate could talk
+/// it into a routine that the owner pays for, or out of one the owner wants.
 fn remind_now(
   host: Host,
   act: tools.RemindAct,
+) -> #(Host, Result(String, tools.Refusal)) {
+  case asking.may_begin(host.engine, host.heard.0) {
+    True -> remind_as(host, act, "router")
+    False -> #(
+      host,
+      Error(tools.NotPermitted(
+        "you have read a message from somebody other than the owner in this "
+        <> "run, and only the owner or you yourself may set or drop a reminder. "
+        <> "Ask the owner with `say` if it is worth it",
+      )),
+    )
+  }
+}
+
+/// Sets or drops a reminder in the name of whoever asked.
+fn remind_as(
+  host: Host,
+  act: tools.RemindAct,
+  by: String,
 ) -> #(Host, Result(String, tools.Refusal)) {
   let outcome = {
     // Setting is bounded by the notebook, and dropping needs a reminder to drop.
@@ -3299,6 +3370,8 @@ fn remind_now(
         let id = "r-" <> int.to_string(host.last_seq + 1)
         project_notebook.remindable(
           host.notebook,
+          host.config.policy.max_reminders,
+          by,
           id,
           text,
           in_minutes * 60_000,
@@ -3562,11 +3635,15 @@ fn value_now(host: Host, key: project_overrides.Key) -> String {
 }
 
 /// A reminder as the router's reading of the project carries it.
-fn reminder_json(reminder: project_notebook.Reminder) -> JsonValue {
+/// `in_minutes` is how far off it is, so that a reader with another clock is not
+/// misled.
+fn reminder_json(reminder: project_notebook.Reminder, now: Int) -> JsonValue {
   json.Object([
     #("id", json.String(reminder.id)),
     #("text", json.String(reminder.text)),
+    #("by", json.String(reminder.by)),
     #("due_ms", json.Int(reminder.due_ms)),
+    #("in_minutes", json.Int(int.max(reminder.due_ms - now, 0) / 60_000)),
     #(
       "every_ms",
       option.map(reminder.every_ms, json.Int) |> option.unwrap(json.Null),
@@ -7143,6 +7220,9 @@ fn offer_to_router(
   // The turn's clock starts before the router is told, so that anything the
   // router does in answer to this batch is later than the stamp.
   let started = host.ports.now_ms()
+
+  // A delivery that fails half way has still shown the router some of it.
+  let host = hearing(host, list.map(triggers, model.TriggerId), started)
   let results =
     list.map(triggers, fn(trigger) {
       // A candidate whose text the host does not hold has nothing to send and
@@ -8336,7 +8416,12 @@ fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
     ),
     #("sharing", json.Array(sharing(host.config.policy.sources.relays))),
     #("notes", json.Array(list.map(host.notebook.notes, note_json))),
-    #("reminders", json.Array(list.map(host.notebook.reminders, reminder_json))),
+    #(
+      "reminders",
+      json.Array(
+        list.map(host.notebook.reminders, reminder_json(_, host.ports.now_ms())),
+      ),
+    ),
     #(
       "settings",
       json.Object(
@@ -8655,6 +8740,42 @@ pub fn propose_setting(
   ask(handle, ProposeSetting(wanted, _))
   |> result.map_error(tools.Unavailable)
   |> result.flatten
+}
+
+/// Sets or drops a reminder for the owner, who may do so whatever the router is
+/// reading. Answers the reminder's id.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.owners_reminder(handle, tools.DropReminder("r-4"))
+/// ```
+pub fn owners_reminder(
+  handle: Handle,
+  act: tools.RemindAct,
+) -> Result(String, String) {
+  ask(handle, OwnersReminder(act, _))
+  |> result.try(fn(answer) {
+    use refusal <- result.map_error(answer)
+
+    // The owner reads the words, and the kind is for a model.
+    case refusal {
+      tools.NotFound(words)
+      | tools.NotPermitted(words)
+      | tools.Unavailable(words) -> words
+    }
+  })
+}
+
+/// The reminders that wait, oldest first, as a client reads them.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.reminders(handle)
+/// ```
+pub fn reminders(handle: Handle) -> Result(List(JsonValue), String) {
+  ask(handle, ReadReminders)
 }
 
 /// Drops one of the router's notes for the owner.

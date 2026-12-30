@@ -7212,7 +7212,8 @@ fn may_send(page: project_page.Page, request: feed.Governance) -> Bool {
     | feed.Label(..)
     | feed.SettleReply(..)
     | feed.SettleProposal(..)
-    | feed.DropNote(..) -> True
+    | feed.DropNote(..)
+    | feed.DropReminder(..) -> True
   }
 }
 

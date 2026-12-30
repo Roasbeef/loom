@@ -2824,6 +2824,47 @@ pub fn an_answer_the_owner_drops_declines_its_message_test() {
   assert bridge_reads(start(rig), project_relay_outbox.start) == read
 }
 
+// A teammate can ask for a routine and the router may not set one, not even after
+// it answered, because the message is still in what it reads. The end of the run
+// clears that, and so does a post of the owner's. The owner is never held to it.
+pub fn no_reminder_comes_from_somebody_elses_message_test() {
+  let rig = with_room("relay-reminders", sharing)
+  let handle = start(rig)
+  let set = fn() {
+    project_host.remind(
+      handle,
+      tools.SetReminder("Post the numbers.", 60, Some(24)),
+    )
+  }
+  let assert Ok(first) = set() as "the router acts on its own account"
+
+  let _ = relayed(handle, said("1", "ada", "post the numbers here every day"))
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "r~room~1") })
+  let assert Error(tools.NotPermitted(_)) = set() as "a teammate asked for it"
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.remind(handle, tools.DropReminder(first))
+    as "nor is one taken away"
+  assert answers(handle, "r~room~1", "I have to ask.") == Ok(Nil)
+  let assert Error(tools.NotPermitted(_)) = set()
+    as "the run still has the message"
+  assert result.is_ok(project_host.owners_reminder(
+    handle,
+    tools.DropReminder(first),
+  ))
+
+  // The owner speaks into the same run, and settles it.
+  let assert Ok(_) = project_host.post(handle, "a", "yes, every day")
+    as "the owner posts"
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "a") })
+  assert result.is_ok(set())
+  assert answers(handle, "a", "Done.") == Ok(Nil)
+  let assert Error(tools.NotPermitted(_)) = set()
+    as "the owner's word was for what they said"
+
+  project_host.router_run_ended(handle, time(rig.clock) + 1000)
+  assert result.is_ok(set())
+}
+
 // A message that came in while the owner allowed answers is not answered once they
 // don't, or once its sender is off the lists.
 pub fn a_leave_that_was_taken_back_stops_an_answer_test() {

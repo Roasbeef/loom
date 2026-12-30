@@ -19,6 +19,7 @@ import gleam/option.{None, Some}
 import gleam/string
 import host/bootstrap
 import project/model
+import session_view/project_notebook
 import simplifile
 import support/cell
 import support/clock_dial
@@ -402,6 +403,41 @@ pub fn a_reminder_wakes_the_router_once_test() {
   let assert Error(tools.NotFound(_)) =
     project_host.remind(again.handle, tools.DropReminder(id))
     as "a fired reminder is gone"
+}
+
+// The owner's own reminder comes to the router as theirs, and the owner can take
+// back one that the router set.
+pub fn the_owner_sets_sees_and_cancels_reminders_test() {
+  let rig = rig("owners-reminder")
+  let assert Ok(id) =
+    project_host.owners_reminder(
+      rig.handle,
+      tools.SetReminder("Read the open pull requests.", 10, Some(24)),
+    )
+    as "the owner sets one"
+  let assert Ok(routers) =
+    project_host.remind(rig.handle, tools.SetReminder("Look at CI.", 20, None))
+    as "the router sets one"
+  let assert Ok(rows) = project_host.reminders(rig.handle) as "they are listed"
+  assert list.map(
+      project_notebook.reminders(
+        json.Object([#("reminders", json.Array(rows))]),
+      ),
+      fn(each) { #(each.id, each.when) },
+    )
+    == [
+      #(id, "in 10 minutes, then every 24 hours, set by you"),
+      #(routers, "in 20 minutes, set by the router"),
+    ]
+  assert project_host.owners_reminder(rig.handle, tools.DropReminder(routers))
+    == Ok(routers)
+
+  // Who set it survives a restart, and the router is told.
+  let again = restarted(rig)
+  clock_dial.advance(again.dial, 10 * 60_000)
+  let text = news(again)
+  assert string.contains(text, "A reminder the owner set")
+  assert string.contains(text, "Read the open pull requests.")
 }
 
 // Approving proposed instructions writes them, and is refused when the owner has

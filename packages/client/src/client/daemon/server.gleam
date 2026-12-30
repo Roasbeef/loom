@@ -140,6 +140,7 @@ import storage/snapshot as storage_snapshot
 import telemetry/field
 import telemetry/level
 import telemetry/log
+import tools/project as project_tools
 import web_view/attention_feed as page_attention
 import web_view/elsewhere as page_elsewhere
 import web_view/ending.{type Ending}
@@ -3675,6 +3676,9 @@ fn control(
             | protocol.LandTicket(..)
             | protocol.SettleReply(..)
             | protocol.DropNote(..)
+            | protocol.ProjectReminders(..)
+            | protocol.SetReminder(..)
+            | protocol.DropReminder(..)
             | protocol.SettleProposal(..)
             | protocol.ProjectFiles(..)
             | protocol.ProjectFileVersions(..)
@@ -4182,6 +4186,7 @@ fn control_use(command: protocol.Command) {
     | protocol.ProjectSettings(..)
     | protocol.ProposeProject(..)
     | protocol.ProjectLabels(..)
+    | protocol.ProjectReminders(..)
     | protocol.ProjectFiles(..)
     | protocol.ProjectFileVersions(..)
     | protocol.DirectoryStatus
@@ -4231,6 +4236,8 @@ fn control_use(command: protocol.Command) {
     | protocol.LandTicket(..)
     | protocol.SettleReply(..)
     | protocol.DropNote(..)
+    | protocol.SetReminder(..)
+    | protocol.DropReminder(..)
     | protocol.SettleProposal(..)
     | protocol.PinProjectFile(..)
     | protocol.RemoveProjectFile(..)
@@ -4695,6 +4702,28 @@ fn dispatch(
     protocol.DropNote(project, note) ->
       project_command_in_words(config, principal, fn(control) {
         project_drop_note(control, project, note)
+      })
+    protocol.ProjectReminders(project, after) ->
+      project_command_in_words(config, principal, fn(control) {
+        project_reminders(control, project, after)
+      })
+    protocol.SetReminder(project, text, in_minutes, every_hours) ->
+      project_command_in_words(config, principal, fn(control) {
+        project_remind(
+          control,
+          project,
+          "projects.set_reminder",
+          project_tools.SetReminder(text:, in_minutes:, every_hours:),
+        )
+      })
+    protocol.DropReminder(project, reminder) ->
+      project_command_in_words(config, principal, fn(control) {
+        project_remind(
+          control,
+          project,
+          "projects.drop_reminder",
+          project_tools.DropReminder(reminder:),
+        )
       })
     protocol.SettleProposal(project, proposal, ruling) ->
       project_command_in_words(config, principal, fn(control) {
@@ -5272,6 +5301,72 @@ fn project_drop_note(
     |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
   )
   #("projects.drop_note", json.Object([#("note", json.String(note))]))
+}
+
+/// The most reminders in one reply. A reply frame holds 65,536 bytes, and a
+/// reminder's 500 characters may take four bytes each.
+const reminders_page = 20
+
+/// The `projects.reminders` step: the reminders after the one named, oldest first.
+fn project_reminders(
+  control: project_start.Control,
+  project: String,
+  after: Option(String),
+) -> Result(#(String, JsonValue), Refused) {
+  use handle <- result.try(
+    project_book.get(control.book, project)
+    |> result.map_error(fn(_) { control_refusal("not_found") }),
+  )
+  use all <- result.map(
+    project_host.reminders(handle)
+    |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
+  )
+
+  // A reminder that has gone since it was named starts the list again, which
+  // shows some twice and hides none.
+  let rest = case after {
+    None -> all
+    Some(id) ->
+      case list.drop_while(all, fn(each) { !is_reminder(each, id) }) {
+        [_, ..rest] -> rest
+        [] -> all
+      }
+  }
+
+  let #(page, beyond) = list.split(rest, reminders_page)
+  #(
+    "projects.reminders",
+    json.Object([
+      #("reminders", json.Array(page)),
+      #("more", json.Bool(beyond != [])),
+    ]),
+  )
+}
+
+fn is_reminder(row: JsonValue, id: String) -> Bool {
+  case row {
+    json.Object(fields) -> list.key_find(fields, "id") == Ok(json.String(id))
+    _ -> False
+  }
+}
+
+/// The `projects.set_reminder` and `projects.drop_reminder` steps. Either answers
+/// the reminder's id.
+fn project_remind(
+  control: project_start.Control,
+  project: String,
+  named: String,
+  act: project_tools.RemindAct,
+) -> Result(#(String, JsonValue), Refused) {
+  use handle <- result.try(
+    project_book.get(control.book, project)
+    |> result.map_error(fn(_) { control_refusal("not_found") }),
+  )
+  use id <- result.map(
+    project_host.owners_reminder(handle, act)
+    |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
+  )
+  #(named, json.Object([#("reminder", json.String(id))]))
 }
 
 /// The `projects.settle_proposal` step: the owner approves or declines a setting
@@ -6747,6 +6842,9 @@ fn dispatch_class(
     | protocol.LandTicket(..)
     | protocol.SettleReply(..)
     | protocol.DropNote(..)
+    | protocol.ProjectReminders(..)
+    | protocol.SetReminder(..)
+    | protocol.DropReminder(..)
     | protocol.SettleProposal(..)
     | protocol.ProjectFiles(..)
     | protocol.ProjectFileVersions(..)

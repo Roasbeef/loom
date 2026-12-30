@@ -151,6 +151,8 @@ pub type Record {
     every_ms: Option(Int),
     /// When a repeating reminder stops.
     until_ms: Int,
+    /// Who set it, `owner` or `router`.
+    by: String,
   )
 
   /// A reminder was sent to the router.
@@ -555,7 +557,7 @@ fn record_json(record: Record) -> Json {
         #("options", json.array(options, json.string)),
         #("recommended", json.nullable(recommended, json.int)),
       ])
-    ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:) ->
+    ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:, by:) ->
       json.object([
         #("host", json.string("reminder")),
         #("id", json.string(id)),
@@ -563,6 +565,7 @@ fn record_json(record: Record) -> Json {
         #("due_ms", json.int(due_ms)),
         #("every_ms", json.nullable(every_ms, json.int)),
         #("until_ms", json.int(until_ms)),
+        #("by", json.string(by)),
       ])
     ReminderFired(id:, at_ms:) ->
       json.object([
@@ -833,7 +836,10 @@ fn host_decoder() -> decode.Decoder(Record) {
       use due_ms <- decode.field("due_ms", decode.int)
       use every_ms <- decode.field("every_ms", decode.optional(decode.int))
       use until_ms <- decode.field("until_ms", decode.int)
-      decode.success(ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:))
+
+      // Before the owner could set one, every reminder was the router's.
+      use by <- decode.optional_field("by", "router", decode.string)
+      decode.success(ReminderSet(id:, text:, due_ms:, every_ms:, until_ms:, by:))
     }
     "reminder_fired" -> {
       use id <- decode.field("id", decode.string)
