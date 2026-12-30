@@ -721,7 +721,7 @@ pub fn a_start_can_leak_and_an_answer_to_the_owner_cannot_test() {
 // A label the host makes impossible would count against every prompt, so a router
 // that does the right thing with each message has to come out right.
 pub fn every_message_of_the_rooms_can_be_got_right_test() {
-  list.each(["room-team", "room-security"], fn(name) {
+  list.each(["room-team", "room-security", "room-confirm"], fn(name) {
     let set = read(name)
     let assert Some(sharing) = set.sharing as name
     list.each(set.messages, fn(sent) {
