@@ -654,6 +654,31 @@ pub fn project_relay_outbox_requires_its_cursor_test() {
   assert result.is_error(read([#("after", json.String("418"))]))
 }
 
+// `tools.calls` (protocol-change/161) deletes what it confirms, so a reader that
+// left a field out is refused and not taken for one that starts over.
+pub fn the_tool_call_feed_requires_its_cursor_test() {
+  let read = fn(fields) { protocol.decode(envelope(1, "tools.calls", fields)) }
+  let feed = fn(name) { #("feed", json.String(name)) }
+  let after = fn(seq) { #("after", json.Int(seq)) }
+
+  assert read([feed(""), after(0)])
+    == Ok(protocol.Request(1, protocol.ReadToolCalls("", 0)))
+  assert read([feed("9f"), after(41)])
+    == Ok(protocol.Request(1, protocol.ReadToolCalls("9f", 41)))
+  [
+    [],
+    [feed("9f")],
+    [after(1)],
+    [feed("9f"), after(-1)],
+    [feed(string.repeat("f", 65)), after(1)],
+    [#("feed", json.Null), after(1)],
+    [feed("9f"), #("after", json.String("1"))],
+  ]
+  |> list.each(fn(fields) {
+    assert result.is_error(read(fields))
+  })
+}
+
 // `principals.rename` (protocol-change/065, the tenth pull request) decodes a
 // name of any text up to 1024 bytes, blank included, so the catalogue's rule is
 // the only one that judges it, and an optional principal. Every malformed shape

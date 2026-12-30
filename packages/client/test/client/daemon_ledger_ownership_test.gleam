@@ -60,6 +60,7 @@ fn config(handle: ledger_control.Handle) -> main.Config {
       [],
       main.unbooted_jev(),
       insights_settings.defaults,
+      main.unopened_tool_feed(),
     ),
     ledger: Some(handle),
   )

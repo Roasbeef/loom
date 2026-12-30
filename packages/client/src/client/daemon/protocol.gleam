@@ -309,6 +309,11 @@ pub type Command {
     after: project_relay_outbox.Id,
   )
 
+  /// Read the record of every tool call after the last one stored, and confirm
+  /// that one (protocol-change/161). Allowed to the one principal that the daemon's
+  /// configuration names.
+  ReadToolCalls(feed: String, after: Int)
+
   /// A person's stop of one ticket, which withdraws its mandate. Owner-only.
   StopTicket(project: String, ticket: String)
 
@@ -1106,6 +1111,11 @@ fn decode_fields(
       use source <- result.try(text_field(fields, "source", 64))
       use after <- result.map(after_field(fields))
       ReadRelayOutbox(project, source, after)
+    }
+    "tools.calls" -> {
+      use feed <- result.try(feed_field(fields))
+      use after <- result.map(stored_field(fields))
+      ReadToolCalls(feed, after)
     }
     "projects.stop" -> {
       use project <- result.try(text_field(fields, "project", 64))
@@ -2467,6 +2477,30 @@ fn after_field(
     Ok(json.String(text)) ->
       project_relay_outbox.parse_id(text) |> result.replace_error(refusal)
     Ok(_) | Error(Nil) -> Error(refusal)
+  }
+}
+
+/// The name of the journal a reader has records of, or the empty text when it has
+/// none. Required, because it decides whether anything is deleted.
+fn feed_field(fields: List(#(String, JsonValue))) -> Result(String, String) {
+  let refusal = "feed must be the name of a feed, or empty for the start"
+
+  // The name is compared and never stored, so its length is all there is to check.
+  case list.key_find(fields, "feed") {
+    Ok(json.String(name)) ->
+      case string.length(name) <= 64 {
+        True -> Ok(name)
+        False -> Error(refusal)
+      }
+    Ok(_) | Error(Nil) -> Error(refusal)
+  }
+}
+
+/// The number of the last record a reader stored, or 0 for none.
+fn stored_field(fields: List(#(String, JsonValue))) -> Result(Int, String) {
+  case list.key_find(fields, "after") {
+    Ok(json.Int(after)) if after >= 0 -> Ok(after)
+    Ok(_) | Error(Nil) -> Error("after must be the number of a record, or 0")
   }
 }
 
