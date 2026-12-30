@@ -26,6 +26,7 @@ import client/remote/owner_link
 import client/remote/owner_port
 import client/remote/protocol as remote_protocol
 import codemode/identity
+import codemode/infer as codemode_infer
 import codemode/orchestration
 import codemode/satellite
 import codemode/vet/policy as vet_policy
@@ -37,7 +38,7 @@ import core/msgpack
 import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import gleam/string
 import support/remote_fixtures as fixtures
 import tools/agent
@@ -1054,6 +1055,29 @@ pub fn the_module_is_admitted_only_where_the_door_is_wired_test() {
     codemode.seam_caps_on(without, vet_policy.WorkspaceSeam),
     "attention.ask",
   )
+  broker.stop(broker_actor)
+}
+
+// An installed extension and a resident hook run without anybody choosing to spend.
+pub fn a_model_is_offered_only_where_one_is_wired_test() {
+  let broker_actor = idle_broker()
+  let agency = agency_over(process.new_subject())
+  let without =
+    config_for(broker_actor)
+    |> codemode.serving(codemode.BothSeams, over: agency)
+  let door = codemode_infer.Door(ask: fn(_prompt) { Error("unused") })
+  let with = codemode.inferring(without, over: Some(door))
+  let admits = fn(config, seam) {
+    #(
+      vet_policy.contains(codemode.seam_allowlist(config, seam), "cap/infer"),
+      list.contains(codemode.seam_caps_on(config, seam), "infer.ask"),
+    )
+  }
+  assert admits(with, vet_policy.WorkspaceSeam) == #(True, True)
+  assert admits(with, vet_policy.OrchestrationSeam) == #(True, True)
+  assert admits(with, vet_policy.ExtensionSeam) == #(False, False)
+  assert admits(with, vet_policy.ResidentSeam) == #(False, False)
+  assert admits(without, vet_policy.WorkspaceSeam) == #(False, False)
   broker.stop(broker_actor)
 }
 

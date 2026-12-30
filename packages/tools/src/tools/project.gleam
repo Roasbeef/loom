@@ -1815,7 +1815,7 @@ fn routine_tool(
       <> "model. `propose` takes a `name`, the whole `program`, "
       <> "`every_minutes` (15 to 43200), and if it needs them "
       <> "`within_minutes` (1 to 15, 5 if left out), the `hosts` it reaches "
-      <> "and `agents` when it starts agents. The program is a `code_mode` "
+      <> "and `agents` when it starts agents or asks a model with `cap/infer`. The program is a `code_mode` "
       <> "program in Gleam. Have a ticket's worker write and try it and save "
       <> "it as a shared file, read that file, and propose it as it stands. "
       <> "It keeps files in its own directory from one run to the next and "
@@ -1845,7 +1845,9 @@ fn routine_tool(
         ),
         #(
           "agents",
-          tool.boolean_property("for `propose`, optional: it starts agents"),
+          tool.boolean_property(
+            "for `propose`, optional: it starts agents or asks a model",
+          ),
         ),
         #("routine", tool.string_property("for `withdraw`: the routine's id")),
       ],

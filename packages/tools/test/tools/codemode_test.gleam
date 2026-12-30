@@ -2207,6 +2207,18 @@ pub fn the_attention_guidance_is_offered_only_with_the_module_test() {
   assert !string.contains(described, "cap/attention")
 }
 
+pub fn the_inference_guidance_is_offered_only_with_the_module_test() {
+  let described = fn(imports) {
+    let offer =
+      codemode.SeamOffer(..workspace_offer(), allowed_imports: imports)
+    codemode.description(echoing_over(codemode.one_seam(offer)))
+  }
+  let with = described(["cap/infer", "cap/report"])
+  assert string.contains(with, "cap/infer.ask(question")
+  assert string.contains(with, "never in the question")
+  assert !string.contains(described(["cap/report"]), "cap/infer")
+}
+
 // A model fills fields from the schema, so a conditional requirement the
 // `required` list cannot express has to be in the property itself. With
 // run and launch require exactly one source input; interactions need

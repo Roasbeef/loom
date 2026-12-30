@@ -515,7 +515,7 @@ A third kind of item is about no message (protocol-change/160): a thread the rou
 
 ## Code routines
 
-A reminder repeats a prompt. A routine repeats a program the owner approved, with no model (protocol-change/161). It pays for a model only when it starts an agent, or when it has something to tell the router.
+A reminder repeats a prompt. A routine repeats a program the owner approved, with no model (protocol-change/161). It pays for a model only when it starts an agent or asks a question with `cap/infer`, which one permission covers, or when it has something to tell the router.
 
 ```mermaid
 flowchart LR
