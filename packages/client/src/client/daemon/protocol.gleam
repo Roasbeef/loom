@@ -42,6 +42,7 @@ import core/attention
 import core/ids
 import core/json.{type JsonValue}
 import gleam/bit_array
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -52,6 +53,7 @@ import storage/access
 import storage/catalogue
 import storage/domain
 import storage/project_files
+import tools/project as project_tools
 import web_view/timeline_feed
 
 /// The only control envelope version accepted by this module.
@@ -398,6 +400,21 @@ pub type Command {
 
   /// The owner drops one of the router's notes.
   DropNote(project: String, note: String)
+
+  /// The reminders that wait for the project's router (protocol-change/159).
+  /// Owner-only, as the two below are.
+  ProjectReminders(project: String, after: Option(String))
+
+  /// The owner sets a reminder, bounded as one the router sets for itself.
+  SetReminder(
+    project: String,
+    text: String,
+    in_minutes: Int,
+    every_hours: Option(Int),
+  )
+
+  /// The owner takes a reminder back, whoever set it.
+  DropReminder(project: String, reminder: String)
 
   /// The owner approves or declines a setting the router proposed.
   SettleProposal(
@@ -1179,6 +1196,34 @@ fn decode_fields(
       use note <- result.map(text_field(fields, "note", 64))
       DropNote(project, note)
     }
+    "projects.reminders" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use after <- result.map(optional_text_field(fields, "after", 64))
+      ProjectReminders(project, after)
+    }
+    "projects.set_reminder" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use text <- result.try(text_field(fields, "text", 2000))
+      use wait <- result.try(whole_field(fields, "in_minutes"))
+      use in_minutes <- result.try(option.to_result(
+        wait,
+        "in_minutes is missing",
+      ))
+      use every_hours <- result.try(whole_field(fields, "every_hours"))
+
+      // The router's own tool refuses the same length, so neither writes a
+      // reminder the other could not.
+      use <- bool.guard(
+        when: string.length(text) > project_tools.max_kept_chars,
+        return: Error("a reminder holds at most 500 characters"),
+      )
+      Ok(SetReminder(project, text, in_minutes, every_hours))
+    }
+    "projects.drop_reminder" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use reminder <- result.map(text_field(fields, "reminder", 64))
+      DropReminder(project, reminder)
+    }
     "projects.settle_proposal" -> {
       use project <- result.try(text_field(fields, "project", 64))
       use proposal <- result.try(text_field(fields, "proposal", 64))
@@ -1880,6 +1925,18 @@ fn optional_text_field(
   case list.key_find(fields, key) {
     Error(Nil) -> Ok(None)
     Ok(_) -> text_field(fields, key, limit) |> result.map(Some)
+  }
+}
+
+/// Extracts an optional whole number above zero. Null is the same as absent.
+fn whole_field(
+  fields: List(#(String, JsonValue)),
+  key: String,
+) -> Result(Option(Int), String) {
+  case list.key_find(fields, key) {
+    Error(Nil) | Ok(json.Null) -> Ok(None)
+    Ok(json.Int(number)) if number > 0 -> Ok(Some(number))
+    Ok(_) -> Error("expected " <> key <> " to be a whole number above zero")
   }
 }
 

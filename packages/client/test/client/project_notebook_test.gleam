@@ -156,7 +156,16 @@ pub fn a_reminder_is_bounded_and_moves_on_when_it_fires_test() {
   let minute = 60_000
   let hour = 60 * minute
   let set = fn(book, delay, every) {
-    project_notebook.remindable(book, "r-1", " Look again. ", delay, every, 0)
+    project_notebook.remindable(
+      book,
+      50,
+      "owner",
+      "r-1",
+      " Look again. ",
+      delay,
+      every,
+      0,
+    )
   }
 
   let assert Error(_) = set(empty, 4 * minute, None) as "too soon"
@@ -193,12 +202,24 @@ pub fn reminders_have_a_limit_test() {
   let full =
     folded(
       empty,
-      list.map(numbers(1, project_notebook.max_reminders), fn(number) {
+      list.map(numbers(1, 3), fn(number) {
         let id = "r-" <> int.to_string(number)
-        project_records.ReminderSet(id, "Text", number, None, 1000)
+        project_records.ReminderSet(id, "Text", number, None, 1000, "router")
       }),
     )
-  let assert Error(_) =
-    project_notebook.remindable(full, "r-9", "One more", 3_600_000, None, 0)
-    as "no room for another"
+  let add = fn(limit) {
+    project_notebook.remindable(
+      full,
+      limit,
+      "router",
+      "r-9",
+      "One more",
+      3_600_000,
+      None,
+      0,
+    )
+  }
+  assert add(3)
+    == Error("the project holds at most 3 reminders; drop one first")
+  assert result.is_ok(add(4))
 }

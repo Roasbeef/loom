@@ -58,6 +58,7 @@ import session_view/project_notebook
 import session_view/project_reactions as shared
 import storage/catalogue
 import storage/project_files
+import tools/project as tools
 import web_view/creations
 import web_view/projects
 
@@ -273,11 +274,21 @@ fn boards(control: project_start.Control) -> projects.Read {
         workspace: handle.workspace,
         name: name_of(control, handle.project),
         router_session: handle.router_session,
-        board: board_body(handle.project, shown),
+        board: with_reminders(handle, board_body(handle.project, shown)),
       )
     })
   })
   |> projects.Heard
+}
+
+/// The board with the project's reminders on it. The control socket's board leaves
+/// them out, because a frame is bounded and a project may hold two hundred.
+fn with_reminders(handle: project_host.Handle, board: JsonValue) -> JsonValue {
+  case board, project_host.reminders(handle) {
+    json.Object(fields), Ok(found) ->
+      json.Object(list.append(fields, [#("reminders", json.Array(found))]))
+    _, _ -> board
+  }
 }
 
 /// The name the owner gave a project, or empty when it has none or its record
@@ -693,6 +704,10 @@ fn governed(
         projects.DropNote(id:) ->
           project_host.forget_note(handle, id, "owner")
           |> told(json.Object([#("note", json.String(id))]))
+        projects.DropReminder(id:) ->
+          project_host.owners_reminder(handle, tools.DropReminder(id))
+          |> result.replace(Nil)
+          |> told(json.Object([#("reminder", json.String(id))]))
         projects.Verdict(rule:) ->
           case
             project_verdict.lane_of(Some("live"), None, control.jev, fn() {

@@ -30,6 +30,11 @@ here, and `propose_setting` can offer new instructions. The web view and the
 desktop do not draw the recommended mark yet, and `loom-router-31` has not been
 measured.
 
+Step eight is protocol-change/159: a project holds fifty reminders and not five, the
+owner sets, sees and cancels them with `loom project remind`, `reminders` and
+`cancel-reminder`, and a run that read somebody else's message can't set one. The web
+page lists and cancels them and has no form to set one.
+
 The owner has also asked for workers on other machines, in two kinds. The first is
 built: `workers_on` puts a project's workers on an executor or a pool, with the model
 loop here (protocol-change/148 and 149). Not yet done for it: the router choosing a

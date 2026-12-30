@@ -12022,7 +12022,13 @@ ordinary top-level worker session per ticket assignment
   `project_notebook_test`, `project_news_host_test`.
 - A reminder (protocol-change/154) lives in the notebook beside the notes.
   `remind_when_due` runs on the tick and records `reminder_fired` **before** it delivers,
-  so a restart loses one reminder and never repeats one. `propose_setting` of
+  so a restart loses one reminder and never repeats one. `[project] max_reminders` bounds
+  them. The owner's `projects.set_reminder` and `drop_reminder` (protocol-change/159) go
+  through `owners_reminder` and `remind_as`; the router's go through `remind_now`, which
+  asks `asking.may_begin` first. `Host.heard` is whose messages the router's **run** has
+  read: it outlives the turn, which settles with its batch, and `router_ran_out` clears it.
+  `projects.reminders` is paged and the control board has none; `ui_projects.with_reminders`
+  puts them on the page's own board. `propose_setting` of
   `instructions` stores the text it was written over, and approval is refused when the
   project's instructions moved. `ticket open` with `runs: here` records `kept_here`,
   which `place_for` reads ahead of the project's `workers_on`. Tests:

@@ -173,7 +173,7 @@ links from another app).
 Without `--ui`, every `/ui/` path returns HTTP 404.
 
 Any other path returns HTTP 404.
-Source: `handle` (`client/daemon/server.gleam:652-189`).
+Source: `handle` (`client/daemon/server.gleam:658-187`).
 
 `<session-id>` MUST be the canonical session identifier the control
 endpoint reported. A path segment that is not a canonical session id is
@@ -572,7 +572,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6532`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6627`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1265,7 +1265,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2318`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2375`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1890,6 +1890,9 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.land` | no | `project`, `ticket` (strings, required) | `projects.land` |
 | `projects.settle_reply` | no | `project`, `key` (strings, required), `ruling` (`send` or `discard`) | `projects.settle_reply` |
 | `projects.drop_note` | no | `project`, `note` (strings, required) | `projects.drop_note` |
+| `projects.reminders` | yes | `project` (string, required), `after` (string, optional) | `projects.reminders` |
+| `projects.set_reminder` | no | `project`, `text` (strings, required), `in_minutes` (integer, required), `every_hours` (integer, optional) | `projects.set_reminder` |
+| `projects.drop_reminder` | no | `project`, `reminder` (strings, required) | `projects.drop_reminder` |
 | `projects.settle_proposal` | no | `project`, `proposal` (strings, required), `ruling` (`approve` or `decline`) | `projects.settle_proposal` |
 | `projects.set_mode` | no | `project`, `rule` (strings, required), `mode` (`off`, `observe` or `auto`) | `projects.set_mode` |
 | `projects.labels` | yes | `project`, `rule` (strings, required) | `projects.labels` |
@@ -2288,6 +2291,17 @@ as `notes`: an array of `{id, text, post, owner_said, at_ms}`, where `text` is t
 `owner_said` is what the owner wrote in the post it rests on. Both commands are the owner's alone, no
 tool a model holds reaches them, and an id that no longer waits is `bad_request`. A daemon from before
 them sends neither array.
+
+`projects.reminders` answers what the router is woken for, oldest first and twenty at a time
+(protocol-change/159): `reminders`, an array of `{id, text, by, due_ms, in_minutes, every_ms}`, and
+`more`. `by` is `owner` or `router`, `in_minutes` is how far off it is by the daemon's clock, and
+`every_ms` is null for one that comes once. `after` names the last id a client has. One that has gone
+since starts the list again, so a client drops the ids it already holds. `text` is untrusted.
+
+`projects.set_reminder` sets one for the owner: at most 500 characters, first due in 5 to 43,200
+minutes, and repeated at least 4 hours apart for thirty days. `projects.drop_reminder` takes back one,
+whoever set it. Both answer `{reminder}`, its id, and a refusal is `bad_request` in the project's words.
+There is no key for a retry, so a client that is not sure reads the list first.
 
 ### 3.33 `executors.reload`
 
@@ -5485,7 +5499,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:905`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:922`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one

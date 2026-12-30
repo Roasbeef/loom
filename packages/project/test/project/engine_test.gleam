@@ -8,6 +8,7 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import project/action
+import project/asking
 import project/engine
 import project/event.{
   AcceptRefused, Deliver, OfferCandidates, PublishBranch, RequestCheck,
@@ -2026,6 +2027,23 @@ pub fn the_bound_holds_within_one_batch_test() {
     |> run([answer("c1"), event.RouterTurnEnded, answer("b3")])
   assert engine.apply(batch, answer("b4"))
     == Error(event.AnsweredEnough(TriggerId("b4")))
+}
+
+// One message of somebody else's marks the batch, also one the project has since
+// forgotten. The owner's word outweighs it only while it is on the table.
+pub fn a_run_that_heard_others_begins_nothing_test() {
+  let ids = list.map(_, TriggerId)
+  let both = run(fresh(), [bot_asks("b1", "th"), arrival(owner("c1"))])
+  assert asking.company(both, []) == asking.OwnerOnly
+  assert asking.company(both, ids(["c1"])) == asking.OwnerOnly
+  assert asking.company(both, ids(["c1", "b1"])) == asking.OthersToo
+  assert asking.company(both, ids(["gone"])) == asking.OthersToo
+
+  assert asking.may_begin(both, asking.OwnerOnly)
+  assert !asking.may_begin(both, asking.OthersToo)
+  let floor = run(both, [event.RouterTurnEnded])
+  assert asking.may_begin(floor, asking.OthersToo)
+  assert !asking.may_begin(run(floor, [answer("c1")]), asking.OthersToo)
 }
 
 // "I need to check with them" is an answer, and the rest of it comes when the

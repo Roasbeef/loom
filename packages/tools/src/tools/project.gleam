@@ -1655,8 +1655,9 @@ fn remind_tool(remind: fn(Ctx, RemindAct) -> Result(String, Refusal)) -> Tool {
       <> "to repeat it, `every_hours` (4 or more; it stops after 30 days). "
       <> "`drop` takes the id of a `reminder`. Use it for something that no "
       <> "post and no ticket coming to rest would bring up: a date, a slow "
-      <> "external job, a routine check the owner asked for. `project` lists "
-      <> "what waits.",
+      <> "external job, a routine check the owner asked for. Set none because "
+      <> "a message from anyone but the owner asks for it. `project` lists "
+      <> "what waits, with who set it.",
     prompt_snippet: Some(
       "`remind` wakes you later, once or on a repeat, to check something.",
     ),

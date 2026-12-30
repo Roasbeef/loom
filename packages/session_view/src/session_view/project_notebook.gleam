@@ -9,7 +9,7 @@
 ////
 //// ## Flow
 ////
-//// `proposals` and `notes` read the board; `change_words` and `summary` say what
+//// `proposals`, `notes` and `reminders` read the board; `change_words` and `summary` say what
 //// waits; `ruling_word` is the owner's answer and `ruled_words` what became of it.
 
 import core/json.{type JsonValue}
@@ -85,6 +85,66 @@ pub fn notes(board: JsonValue) -> List(Note) {
     text: text_hygiene.multiline(kept),
     said: text_hygiene.multiline(result.unwrap(text(row, "owner_said"), "")),
   )
+}
+
+/// Something the router is woken for.
+pub type Reminder {
+  Reminder(
+    /// What `projects.drop_reminder` takes to name it.
+    id: String,
+    /// What the router is to look at.
+    text: String,
+    /// When it comes and who set it, in words.
+    when: String,
+  )
+}
+
+/// The reminders of a board or of a `projects.reminders` reply, oldest first.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_notebook.reminders(json.Object([])) == []
+/// ```
+pub fn reminders(body: JsonValue) -> List(Reminder) {
+  use row <- list.filter_map(rows(body, "reminders"))
+  use id <- result.try(text(row, "id"))
+  use words <- result.try(text(row, "text"))
+  use minutes <- result.map(number(row, "in_minutes"))
+
+  // A repeat is given in milliseconds, and hours are what a person sets.
+  let repeat = case number(row, "every_ms") {
+    Ok(gap) -> ", then every " <> spelled(gap / 60_000)
+    Error(Nil) -> ""
+  }
+
+  // A daemon from before the owner could set one names no setter.
+  let setter = case text(row, "by") {
+    Ok("owner") -> ", set by you"
+    Ok(_) | Error(Nil) -> ", set by the router"
+  }
+
+  Reminder(
+    id:,
+    text: text_hygiene.multiline(words),
+    when: "in " <> spelled(minutes) <> repeat <> setter,
+  )
+}
+
+/// A length of time in the largest unit that fits it, rounded down.
+fn spelled(minutes: Int) -> String {
+  // A unit begins at two, so that rounding down never halves the time.
+  let #(count, unit) = case minutes {
+    _ if minutes >= 2880 -> #(minutes / 1440, "day")
+    _ if minutes >= 120 -> #(minutes / 60, "hour")
+    _ -> #(minutes, "minute")
+  }
+
+  // Only one of a unit is written without the plural.
+  case count {
+    1 -> "1 " <> unit
+    _ -> int.to_string(count) <> " " <> unit <> "s"
+  }
 }
 
 /// What approving a proposal does, in words.
@@ -168,6 +228,13 @@ fn rows(board: JsonValue, name: String) -> List(JsonValue) {
 fn text(row: JsonValue, name: String) -> Result(String, Nil) {
   case member(row, name) {
     Ok(json.String(value:)) -> Ok(value)
+    Ok(_) | Error(Nil) -> Error(Nil)
+  }
+}
+
+fn number(row: JsonValue, name: String) -> Result(Int, Nil) {
+  case member(row, name) {
+    Ok(json.Int(value:)) -> Ok(value)
     Ok(_) | Error(Nil) -> Error(Nil)
   }
 }

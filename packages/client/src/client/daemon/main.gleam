@@ -5383,6 +5383,7 @@ pub fn project_env(
       jev_min_probability: config.projects.settings.jev_min_probability,
       jev_model: config.jev.settings.model,
       agents: config.projects.settings.agents,
+      max_reminders: config.projects.settings.max_reminders,
     ),
     jev: config.jev.client,
     logger:,
