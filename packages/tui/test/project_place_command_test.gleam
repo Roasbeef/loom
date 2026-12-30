@@ -429,7 +429,7 @@ pub fn a_routine_is_approved_beside_its_program_test() {
   }
   let assert Ok(listed) = cli.run(answer, no_file, "p-1", cli.Routines)
   assert string.contains(listed, "Reaches api.github.com.")
-  assert string.contains(listed, "May start agents")
+  assert string.contains(listed, "May ask your models and start agents")
   assert !string.contains(listed, "approve-routine")
   assert !string.contains(listed, "\u{1b}")
 

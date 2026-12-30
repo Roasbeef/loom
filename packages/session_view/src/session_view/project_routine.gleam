@@ -193,7 +193,7 @@ pub fn facts(routine: Routine) -> String {
 
   // Agents cost model requests, so the sentence says whose.
   let starts = case routine.agents {
-    MayStart -> "May start agents on your models"
+    MayStart -> "May ask your models and start agents on them"
     StartsNone -> "Starts no agents"
   }
 

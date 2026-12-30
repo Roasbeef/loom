@@ -39,7 +39,7 @@ pub fn a_row_states_everything_the_owner_approves_test() {
   assert read.standing == routine.Waiting
   assert read.setter == routine.Router
   assert routine.facts(read)
-    == "Runs every 1 hour for up to 5 minutes. Reaches api.github.com. May start agents on your models."
+    == "Runs every 1 hour for up to 5 minutes. Reaches api.github.com. May ask your models and start agents on them."
 }
 
 // A row that leaves a permission out, or states one that can't be read, would be
