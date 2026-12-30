@@ -292,7 +292,7 @@ pub fn a_session_the_daemon_opens_is_in_the_feed_test() {
   // The session is told nothing about the feed. That it is recorded comes from the
   // daemon alone. The provider's key is the secret here, and the model writes it.
   let #(seen, report) =
-    provider_http.with_server_for(
+    provider_http.with_watched_server(
       [
         provider_http.ToolUseExchange(
           "go",
@@ -320,7 +320,7 @@ pub fn a_session_the_daemon_opens_is_in_the_feed_test() {
 
 /// Runs one turn in a session that a real daemon opens over this provider, and
 /// answers the records in its feed.
-fn recorded_turn(url: String) -> List(String) {
+fn recorded_turn(url: String, watch: provider_http.Watch) -> List(String) {
   let lines =
     "[tool_feed]\nprincipal = \"watcher\"\n[secrets.FIXTURE_KEY]\ncommand = [\"echo\", \""
     <> provider_http.dummy_key
@@ -355,6 +355,10 @@ fn recorded_turn(url: String) -> List(String) {
       }
     })
     as "the call is in the feed"
+
+  // The model is asked again after the end is written. A daemon that is stopped between
+  // the two never asks.
+  assert provider_http.await_exhausted(watch, 30_000) == Ok(Nil)
   assert root.shutdown(daemon, within: 20_000) == Ok(Nil)
   records
 }
