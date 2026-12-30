@@ -15,6 +15,7 @@ import broker/policy
 import codemode/attention
 import codemode/evolution
 import codemode/identity
+import codemode/infer
 import codemode/lsp
 import codemode/notes
 import codemode/observation
@@ -80,6 +81,7 @@ fn gated() -> List(#(String, String)) {
     #("notes.read", "agent_notes"),
     #("attention.ask", "ask"),
     #("attention.notice", "notice"),
+    #("infer.ask", "agent_spawn"),
     #("lsp.rename", "fs_edit"),
     #("workflow.step", "agent_spawn"),
     #("peer.send", "peer_send"),
@@ -142,6 +144,7 @@ pub fn every_serviced_capability_is_decided_test() {
       orchestration.serviced_caps,
       notes.serviced_caps,
       attention.serviced_caps,
+      infer.serviced_caps,
       workspace.serviced_caps,
       search.serviced_caps,
       lsp.serviced_caps,
