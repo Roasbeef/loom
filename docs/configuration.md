@@ -129,6 +129,7 @@ is not in this list is refused.
 | `project` | table with arrays of `[[project.source]]`, `[[project.rule]]` and `[[project.agent]]` | Worker limits, finished-work policy, event sources and who routes a project (from protocol-change 106). | [`[project]`](#project) |
 | `jev` | table | How the daemon reaches the decision service that can route project messages first: Jev's own, or one on this machine (from protocol-changes 106 and 139). | [`[jev]`](#jev) |
 | `insights` | table | Whether the daemon is in development mode for the Insights feed (from protocol-change 135). | [`[insights]`](#insights) |
+| `tool_feed` | table | Who reads the record of every tool call (from protocol-change 161). | [`[tool_feed]`](#tool_feed) |
 | `distribution` | table and array of `[[distribution.peers]]` | Trusted TLS Erlang distribution (from protocol-change 078). | [`[distribution]`](#distribution) |
 | `executors` | table of `[executors.<name>]` | Machines a session's workspace may be registered on (from protocol-change 078). | [`[executors.<name>]`](#executorsname) |
 | `executor_link` | table | This orchestrator's certificate for the link to untrusted executors (from protocol-change 109). | [`[executor_link]`](#executor_link) |
@@ -987,6 +988,31 @@ per daemon and by backoff after failures
 ([protocol 135](../protocol-change/135-session-insights.md), the addendum of
 2026-12-03). With `"off"` no machine starts and nothing is sent; turning a
 session off still works.
+
+## `[tool_feed]`
+
+(From [protocol-change 161](../protocol-change/161-tool-call-feed.md).) Optional, read once when
+the daemon starts. With it the daemon writes down every tool call of every session before the call
+runs, and one member reads the record with the control command `tools.calls`
+([client protocol](client-protocol.md)). Without it nothing is written.
+
+```toml
+[tool_feed]
+principal = "watcher"
+```
+
+| Key | Type | Required, default | Allowed values | Meaning |
+| --- | --- | --- | --- | --- |
+| `principal` | string | required | at most 128 characters, no blanks around it | The id of the one principal that may read the record, as `members.list` shows it. |
+
+A call that can't be recorded is refused, so a full disk stops the agents of a daemon that has this
+table. No command turns the feed off, and the owner's own credential can't read it. A table with no
+`principal`, or with another key, stops the daemon at startup. A change needs a restart.
+
+Known secrets are taken out before anything is written, and long texts are cut. The rest is
+whatever the agents saw, so the member that reads it is trusted with that. Whoever can edit this
+file can take the table out. Keep the file where the people whose agents are watched can't write,
+and have the reader raise it when a daemon goes quiet.
 
 ## `[distribution]`
 

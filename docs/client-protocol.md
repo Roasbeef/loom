@@ -173,7 +173,7 @@ links from another app).
 Without `--ui`, every `/ui/` path returns HTTP 404.
 
 Any other path returns HTTP 404.
-Source: `handle` (`client/daemon/server.gleam:637-187`).
+Source: `handle` (`client/daemon/server.gleam:652-189`).
 
 `<session-id>` MUST be the canonical session identifier the control
 endpoint reported. A path segment that is not a canonical session id is
@@ -421,7 +421,7 @@ carries the daemon epoch that most control commands must echo.
 | `ui.origins` | array of strings | optional | Present only when the daemon serves the view and `[daemon] ui_origins` lists at least one origin: each listed `https` origin as a browser writes it, the host lowercased and port 443 left out ([protocol-change/052](../protocol-change/052-web-view-remote-origin.md)). `loom ui --origin` and `--device` build their link on one of them. A client that does not know the field ignores it. |
 
 Source: (`client/daemon/server.gleam:577-617`); the `ui` field is
-`hello_view` (`client/daemon/server.gleam:3225`).
+`hello_view` (`client/daemon/server.gleam:3240`).
 
 The epoch changes when the daemon restarts. A client MUST discard
 ephemeral state and re-select a session on reconnecting to a different
@@ -572,7 +572,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6478`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6532`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1089,7 +1089,7 @@ While the daemon is draining, an existing control socket may still issue
 the read commands `status`, `sessions.list`, `sessions.get`,
 `sessions.default`, `operations.get`, `peers.inspect`, `sessions.activity`, `sessions.attention`, `sessions.saved_attention`, `attention.read`, `approval.read`, `session.brief`, `sessions.timeline`, `sessions.span`, `sessions.review`,
 `principals.list`, `principals.memberships`, and `ui.link`. Every mutating control command is refused. Source:
-`control_use` (`client/daemon/server.gleam:3600-1130`).
+`control_use` (`client/daemon/server.gleam:3615-1145`).
 
 That includes `sessions.delete`, which is a mutation like any other.
 
@@ -1265,7 +1265,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2308`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2318`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -2772,6 +2772,56 @@ every request, and a member is `forbidden`.
 fixed strings and `because` names the marker, such as `Makefile target unit`. `notes` lists marker
 files that were present and not read (a symbolic link, a file over 256 KiB). Nothing is applied: a
 client shows the proposal and sends `projects.set_settings` when the person confirms.
+
+### 3.36 `tools.calls`
+
+[Protocol 161](../protocol-change/161-tool-call-feed.md). The record of every tool call of every
+session, for the one principal that `[tool_feed]` in the daemon's configuration names. Everybody
+else is answered `forbidden`, the owner too, whether there is a record or not.
+
+```json
+{"v":2,"id":12,"cmd":"tools.calls","body":{"feed":"9f0c4e…","after":418}}
+```
+
+```json
+{"feed":"9f0c4e…","items":[
+  {"seq":419,"at_ms":1793613000000,"call":{"event":"started","session":"0198…","strand":"main",
+    "operation":"0198…","step":"turn-4:tools","index":0,"tool":"bash","maker":"model",
+    "arguments":{"text":"{\"command\":\"make test\"}","bytes":23,"sha256":"5d1e…"}}},
+  {"seq":420,"at_ms":1793613004000,"call":{"event":"finished","session":"0198…","strand":"main",
+    "operation":"0198…","step":"turn-4:tools","index":0,"tool":"bash","maker":"model",
+    "ending":"ok","result":{"text":"ok (3 s)","bytes":8,"sha256":"77a0…"},"images":0}}],
+ "more":false}
+```
+
+`feed` and `after` are both required. They name the journal and the last record the reader has
+stored, and are `""` and `0` for a reader that has none. The daemon deletes every record up to
+`after`, then answers with what follows, oldest first. So a reader stores a page together with
+its `feed` and the last `seq`, and only then asks again. With a `feed` that isn't this journal's,
+nothing is deleted and the page is the first one. `after` past the last record is `bad_request`,
+and `unavailable` means to ask again.
+
+`seq` has no holes. A number that is missing, or a new `feed`, means that records were lost: the
+reader was away until the bound was reached, or the file was removed. A page holds at most 48 kB of
+records, and `more` says that there are others. There is no wait, so a reader polls.
+
+`call` has one of three `event`s:
+
+- `started`: the call is about to run, with these `arguments`.
+- `refused`: it was refused before it ran, for this `reason`. `strand` is `null`.
+- `finished`: it ended. `ending` is `ok`, `error` (the tool answered with an error), `broke` (it gave
+  no answer), `lost` (where it ran stopped, and nobody knows what it did) or `never_ran`.
+
+A call and its end have the same `session`, `operation`, `step`, `index`, `tool`, `maker` and
+`ordinal`. A call that is approved after a refusal by the sandbox begins and ends twice. `maker` is
+`program` for a call that a `code_mode` program makes. Its `index` is the program's, `tool` is a
+capability such as `fs.write`, and `ordinal` counts the calls of that capability from 0. A
+`started` with no `finished` means that nobody knows how the call ended.
+
+`arguments`, `reason` and `result` are texts whose secrets were taken out. `bytes` and `sha256` are
+of the whole text after that. A long one has its beginning in `text` and its end in `end`. A text
+that the daemon could not search for secrets is `{"withheld":true,"bytes":…}`. A reader passes
+over a field, an `event` or an `ending` that it doesn't know.
 
 ## 4. The session endpoint
 

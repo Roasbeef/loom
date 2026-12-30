@@ -56,6 +56,19 @@ text allows and at most three times to agents in a thread without a person
 restart, where the GitHub source's allow list is also a project's setting. And a
 member with no session can only be made by inviting it to one and revoking that.
 
+## A feed of every tool call (2026-12-30)
+
+`[tool_feed]` names one member, and every tool call of every session is then written down for it
+before the call runs, the calls of `code_mode` programs included (protocol-change/161). A call that
+can't be written down is refused. `client/call_record` decides what a record holds, `client/call_tap`
+stands around the tools, `client/call_feed` owns the journal, and `tools.calls` reads it.
+
+Three things are left. The calls that a program makes on an executor are not in the feed, because
+that machine serves them: the owner port would have to carry them back. The reader can only
+watch, and letting it hold a call belongs in `call_tap.ran`, once it is settled what happens when it
+doesn't answer. And a member with no session can only be made by inviting it to one and
+revoking that, as for a relay.
+
 ## Projects in the terminal (2026-12-25)
 
 The terminal now has the rest of a project (protocol-change/138 and 139). On the
