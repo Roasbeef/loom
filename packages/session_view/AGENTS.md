@@ -1829,6 +1829,12 @@ router wrote to people outside the project, which wait for the owner's `projects
 needs only its key. `Board.held` carries them, `heading` is the line over one, and `Ruling`, `ruling_word`
 and `ruled_words` are the two answers. The terminal's project page and the web project page draw them.
 
+`session_view/project_routine` decodes a project's code routines (protocol-change/161), as a row and
+whole. `facts` is the sentence the owner approves by, so it names every host and says whether agents
+may start, and a row that leaves either out is dropped and not shown as one with no permission.
+`last_words` tells the last run and `ruled_words` the owner's answer. `loom project` and the web
+project page draw them. `Board.routines` carries the list.
+
 ## Project board (protocol-change/106)
 
 A ticket's `landed` is the branch its work was last put on (protocol-change/143), and `landed_words`
