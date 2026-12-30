@@ -46,6 +46,7 @@ import gleam/string
 import session_view/project_board as board
 import session_view/project_held
 import session_view/project_notebook
+import session_view/project_routine.{type Routine}
 import session_view/project_settings_view.{type Settings, FromProject}
 import web_view/project_place
 import web_view/project_remarks
@@ -77,6 +78,8 @@ pub type Page {
     /// The recorded triggers of one rule that want a label, as last read, or
     /// none before the person asked for them.
     labels: Option(board.Labels),
+    /// The routine whose program the person opened, as last read, or none.
+    routine: Option(Routine),
     /// The rule whose live verdict the person has asked for and not yet
     /// confirmed. The confirmation states the number of model calls.
     confirming: Option(String),
@@ -363,6 +366,7 @@ pub fn open(project: String, opened: Int) -> Page {
     sent: 0,
     notice: None,
     labels: None,
+    routine: None,
     confirming: None,
     right: Threads,
     reveal: ListShown,
@@ -602,7 +606,10 @@ fn rule_of(request: projects.Governance) -> Option(String) {
     | projects.SettleReply(key: _, ruling: _)
     | projects.SettleProposal(id: _, ruling: _)
     | projects.DropNote(id: _)
-    | projects.DropReminder(id: _) -> None
+    | projects.DropReminder(id: _)
+    | projects.ReadRoutine(id: _)
+    | projects.SettleRoutine(id: _, ruling: _)
+    | projects.DropRoutine(id: _) -> None
   }
 }
 
@@ -672,6 +679,22 @@ pub fn governed(
           Page(..settled, notice: Some(Told("The note is dropped.")))
         projects.DropReminder(id: _) ->
           Page(..settled, notice: Some(Told("The reminder is cancelled.")))
+        projects.ReadRoutine(id: _) -> routine_heard(settled, body)
+
+        // The program is put away with the answer, since the question it was
+        // opened for is settled.
+        projects.SettleRoutine(id: _, ruling:) ->
+          Page(
+            ..settled,
+            routine: None,
+            notice: Some(Told(project_routine.ruled_words(ruling))),
+          )
+        projects.DropRoutine(id: _) ->
+          Page(
+            ..settled,
+            routine: None,
+            notice: Some(Told("The routine is removed.")),
+          )
         projects.Verdict(rule:) ->
           Page(
             ..settled,
@@ -680,6 +703,21 @@ pub fn governed(
             ),
           )
       }
+  }
+}
+
+/// A read of one routine. One that comes without its program is not kept, because
+/// the page would offer to approve something the person can't see.
+fn routine_heard(page: Page, body: JsonValue) -> Page {
+  case project_routine.decode(body) {
+    Ok(project_routine.Routine(program: Some(_), ..) as read) ->
+      Page(..page, routine: Some(read), notice: None)
+    Ok(project_routine.Routine(program: None, ..)) | Error(Nil) ->
+      Page(
+        ..page,
+        routine: None,
+        notice: Some(Refusal("The routine could not be read.")),
+      )
   }
 }
 

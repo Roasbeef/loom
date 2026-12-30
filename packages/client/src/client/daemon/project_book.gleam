@@ -73,6 +73,7 @@ import broker/internal/call
 import client/daemon/project_host.{type Handle}
 import client/internal/ffi_os
 import client/outliving
+import client/project_routines
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/erlang/atom
@@ -145,6 +146,17 @@ type Message {
     ticket: String,
     reply: Subject(Result(model.Mandate, Nil)),
   )
+  RememberRoutine(
+    project: String,
+    routine: String,
+    program: project_routines.Program,
+    reply: Subject(Nil),
+  )
+  RecallRoutine(
+    project: String,
+    routine: String,
+    reply: Subject(Result(project_routines.Program, Nil)),
+  )
   SessionEnded(session: String, why: String)
   Stop(reply: Subject(Nil))
   ActorDown(down: process.Down)
@@ -153,12 +165,13 @@ type Message {
 }
 
 /// What the table process keeps: the running projects' handles, the Mandate of
-/// each ticket as `project/ticket`, and what it needs to start a project's
-/// actor again.
+/// each ticket as `project/ticket`, the program of each approved routine under
+/// the same kind of key, and what it needs to start a project's actor again.
 type Table {
   Table(
     handles: Dict(String, Handle),
     mandates: Dict(String, model.Mandate),
+    routines: Dict(String, project_routines.Program),
     watched: Dict(String, Watched),
     holds: Dict(String, Hold),
     homes: Dict(String, Home),
@@ -222,6 +235,7 @@ pub fn start_with(logger: Logger, restarts: Restarts) -> Result(Book, String) {
       actor.initialised(Table(
         handles: dict.new(),
         mandates: dict.new(),
+        routines: dict.new(),
         watched: dict.new(),
         holds: dict.new(),
         homes: dict.new(),
@@ -396,6 +410,23 @@ fn handle(table: Table, message: Message) -> actor.Next(Table, Message) {
       process.send(
         reply,
         dict.get(table.mandates, mandate_key(project, ticket)),
+      )
+      actor.continue(table)
+    }
+
+    // A program is acknowledged for the reason a Mandate is, and it never
+    // changes, so a second word about a routine says what the first did.
+    RememberRoutine(project, routine, program, reply) -> {
+      process.send(reply, Nil)
+      let key = mandate_key(project, routine)
+      actor.continue(
+        Table(..table, routines: dict.insert(table.routines, key, program)),
+      )
+    }
+    RecallRoutine(project, routine, reply) -> {
+      process.send(
+        reply,
+        dict.get(table.routines, mandate_key(project, routine)),
       )
       actor.continue(table)
     }
@@ -806,6 +837,51 @@ pub fn recall(
   ticket: String,
 ) -> Result(model.Mandate, Nil) {
   call.try_call(book.inbox, waiting: 2000, sending: Recall(project, ticket, _))
+  |> result.replace_error(Nil)
+  |> result.flatten
+}
+
+/// Records the program of a routine the owner approved, and returns once the
+/// table has it, for the reason `remember` does.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_book.remember_routine(book, "p-1a2b3c", "c-9", program)
+/// ```
+pub fn remember_routine(
+  book: Book,
+  project: String,
+  routine: String,
+  program: project_routines.Program,
+) -> Nil {
+  call.try_call(book.inbox, waiting: 2000, sending: RememberRoutine(
+    project,
+    routine,
+    program,
+    _,
+  ))
+  |> result.unwrap(Nil)
+}
+
+/// The program the project's actor told the table for a routine. A session
+/// builder reads it while the actor may be busy, as it reads a Mandate.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_book.recall_routine(book, "p-1a2b3c", "c-9")
+/// ```
+pub fn recall_routine(
+  book: Book,
+  project: String,
+  routine: String,
+) -> Result(project_routines.Program, Nil) {
+  call.try_call(book.inbox, waiting: 2000, sending: RecallRoutine(
+    project,
+    routine,
+    _,
+  ))
   |> result.replace_error(Nil)
   |> result.flatten
 }

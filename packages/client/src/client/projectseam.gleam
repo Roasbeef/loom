@@ -72,6 +72,11 @@ pub fn seam(
       use handle <- running(find)
       project_host.remind(handle, act)
     },
+    routine: fn(_ctx, act) {
+      use Nil <- as_router(router_session, session)
+      use handle <- running(find)
+      project_host.propose_or_withdraw(handle, act)
+    },
     start: fn(_ctx, opening) {
       use Nil <- as_router(router_session, session)
       use handle <- running(find)

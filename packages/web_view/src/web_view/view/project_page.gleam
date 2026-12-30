@@ -52,6 +52,7 @@ import lustre/event
 import session_view/project_board as board
 import session_view/project_held
 import session_view/project_notebook
+import session_view/project_routine
 import session_view/project_settings_view as settings
 import session_view/text_hygiene
 import web_view/project_cards
@@ -598,7 +599,7 @@ fn side(offer: Offer(message)) -> Element(message) {
   )
 }
 
-/// The Threads tab, with the router's replies and proposals in the group that
+/// The Threads tab, with the router's replies and proposals and the routines to approve in the group that
 /// waits on the owner and the overlaps under the tickets.
 fn threads(offer: Offer(message)) -> Element(message) {
   project_threads.view(project_threads.Offer(
@@ -613,7 +614,11 @@ fn threads(offer: Offer(message)) -> Element(message) {
     },
     worker: offer.worker,
     choose: fn(id) { offer.choose(project_page.Ticket(id)) },
-    waiting: list.append(replies(offer), proposals(offer)),
+    waiting: list.flatten([
+      replies(offer),
+      proposals(offer),
+      routines_waiting(offer),
+    ]),
     notes: overlaps(offer),
     recent: recent_files(offer),
   ))
@@ -918,6 +923,121 @@ fn reminded(offer: Offer(message)) -> List(Element(message)) {
   }
 }
 
+/// The routines that do nothing until the owner looks at them.
+fn routines_waiting(offer: Offer(message)) -> List(Element(message)) {
+  let waiting = project_routine.waits(routines(offer))
+
+  // A project with nothing waiting has no heading either.
+  case waiting {
+    [] -> []
+    [_, ..] -> [
+      parts.group(
+        parts.band(
+          "ROUTINES TO APPROVE",
+          Some(list.length(waiting)),
+          "Each runs a program on a schedule with no model. Read it first: "
+            <> "nothing runs until you approve.",
+          parts.Plain,
+        ),
+        list.map(waiting, routine_row(offer, _)),
+      ),
+    ]
+  }
+}
+
+/// The routines that run, under the reminders. Making one is a word to the router
+/// or to `loom project add-routine`.
+fn routines_running(offer: Offer(message)) -> List(Element(message)) {
+  let running =
+    routines(offer)
+    |> list.filter(fn(each) { each.standing == project_routine.Active })
+
+  // As above, no heading stands over nothing.
+  case running {
+    [] -> []
+    [_, ..] -> [
+      parts.group(
+        parts.band(
+          "ROUTINES",
+          Some(list.length(running)),
+          "Each of these programs runs on its schedule with no model.",
+          parts.Plain,
+        ),
+        list.map(running, routine_row(offer, _)),
+      ),
+    ]
+  }
+}
+
+fn routines(offer: Offer(message)) -> List(project_routine.Routine) {
+  option.map(offer.loaded.board, fn(held) { held.routines })
+  |> option.unwrap([])
+}
+
+/// One routine. The button that approves it stands under its program, so nobody
+/// approves one from its name.
+fn routine_row(
+  offer: Offer(message),
+  each: project_routine.Routine,
+) -> Element(message) {
+  // Only the routine whose program is on the page counts as read.
+  let opened = case offer.page.routine {
+    Some(project_routine.Routine(id:, program: Some(program), ..))
+      if id == each.id
+    -> Some(program)
+    Some(_) | None -> None
+  }
+
+  // What can be done with it depends on where it stands and what is open.
+  let id = each.id
+  let approve = fn(words) {
+    governing_button(
+      offer,
+      projects.SettleRoutine(id, project_notebook.Approve),
+      words,
+    )
+  }
+  let decline =
+    governing_button(
+      offer,
+      projects.SettleRoutine(each.id, project_notebook.Decline),
+      "Decline",
+    )
+  let remove = governing_button(offer, projects.DropRoutine(each.id), "Remove")
+  let read =
+    governing_button(offer, projects.ReadRoutine(each.id), "Read the program")
+
+  // Approving and starting again are offered only once the program is open.
+  let buttons = case each.standing, opened {
+    project_routine.Waiting, None -> [read, decline]
+    project_routine.Waiting, Some(_) -> [approve("Approve"), decline]
+    project_routine.Stopped, None -> [read, remove]
+    project_routine.Stopped, Some(_) -> [approve("Start again"), remove]
+    project_routine.Active, None -> [read, remove]
+    project_routine.Active, Some(_) -> [remove]
+  }
+
+  // What the last run said is a stranger's words as easily as the router's.
+  let said = case each.last {
+    Some(#(_, text)) if text != "" -> quoted("Last run", text)
+    Some(_) | None -> element.none()
+  }
+
+  html.div([attribute.class("project-block")], [
+    html.p([attribute.class("project-line")], [html.text(each.name)]),
+    html.p([attribute.class("home-note")], [
+      html.text(project_routine.facts(each)),
+    ]),
+    html.p([attribute.class("home-note")], [
+      html.text(project_routine.last_words(each)),
+    ]),
+    said,
+    option.map(opened, quoted("Program", _))
+      |> option.lazy_unwrap(element.none),
+    html.div([attribute.class("inbox-acts")], buttons),
+  ])
+}
+
 /// What the router keeps in mind, under the settings, with the owner's words each
 /// rests on and a button that drops it.
 fn remembered(offer: Offer(message)) -> List(Element(message)) {
@@ -1062,6 +1182,7 @@ fn settings_body(offer: Offer(message)) -> List(Element(message)) {
     settings(offer),
     remembered(offer),
     reminded(offer),
+    routines_running(offer),
     sources_section(sources_offer(offer)),
     rules_section(rules_offer(offer)),
     [

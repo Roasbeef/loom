@@ -54,6 +54,7 @@ import gleam/string
 import session_view/project_held.{type Held}
 import session_view/project_notebook.{type Note, type Proposal, type Reminder}
 import session_view/project_reactions
+import session_view/project_routine.{type Routine}
 import session_view/text_hygiene
 
 /// How long a host that shows the board waits before reading it again, in
@@ -320,6 +321,9 @@ pub type Board {
     /// project beside it puts these on a board; elsewhere `projects.reminders`
     /// gives them.
     reminders: List(Reminder),
+    /// The programs it runs on a schedule, oldest first, from the same host, and
+    /// without their text.
+    routines: List(Routine),
   )
 }
 
@@ -1370,6 +1374,7 @@ fn board_of(fields: List(#(String, JsonValue))) -> Result(Board, String) {
         proposals: project_notebook.proposals(json.Object(fields)),
         remembered: project_notebook.notes(json.Object(fields)),
         reminders: project_notebook.reminders(json.Object(fields)),
+        routines: project_routine.routines(json.Object(fields)),
       ))
     }
     None, _ -> Error("the board named no project")
