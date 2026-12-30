@@ -62,6 +62,21 @@ pub fn the_heading_says_what_the_reply_does_and_where_it_goes_test() {
   assert heading("later") == "Replies on #12"
 }
 
+// A thread or a hand-off the router starts answers nobody, and says so.
+pub fn a_start_is_not_worded_as_a_reply_test() {
+  let thread = project_held.Held("a", "room/ada", "new thread", "Title\n\nText")
+  let handoff = project_held.Held("b", "room/bot", "hand-off", "Title\n\nText")
+
+  assert project_held.heading(thread) == "Opens a thread on room for ada"
+  assert project_held.heading(handoff) == "Hands work to bot on room"
+  assert project_held.sending(handoff)
+    == "Sending it lets that source's program post it."
+  assert project_held.summary([thread])
+    == Ok("1 message waits for you to send it")
+  assert project_held.summary([thread, handoff])
+    == Ok("2 messages wait for you to send them")
+}
+
 // Only a reply on a GitHub thread is posted under the owner's name.
 pub fn sending_says_github_only_of_a_github_thread_test() {
   let to = fn(to) { project_held.sending(project_held.Held("k", to, "", "")) }

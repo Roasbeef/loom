@@ -357,7 +357,7 @@ pub fn run(
   }
 }
 
-/// The waiting replies, each with where it goes, its text and the word that
+/// What waits to be sent, each with what it does, its text and the word that
 /// names it. The text is drawn as untrusted, since a stranger's message shaped
 /// it and the owner is about to put their name to it.
 fn held_lines(waiting: List(project_held.Held)) -> List(String) {
@@ -366,7 +366,7 @@ fn held_lines(waiting: List(project_held.Held)) -> List(String) {
     _ ->
       list.flat_map(waiting, fn(held) {
         [
-          "to " <> text_hygiene.single_line(held.to) <> ":",
+          project_held.heading(held) <> ":",
           ..list.append(
             text_hygiene.multiline(held.text)
               |> string.split("\n")

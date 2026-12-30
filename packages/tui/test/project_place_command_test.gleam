@@ -68,7 +68,7 @@ pub fn the_waiting_replies_are_printed_and_ruled_on_test() {
   }
   assert ran(cli.Replies)
     == Ok(
-      "to #12:\n  Which one?\n  The first?\n  loom project send|discard 0007:gh-c-1",
+      "Asks a question on #12:\n  Which one?\n  The first?\n  loom project send|discard 0007:gh-c-1",
     )
   assert ran(cli.Send("k"))
     == Error(

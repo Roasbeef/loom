@@ -2735,7 +2735,7 @@ pub fn a_waiting_reply_is_shown_whole_and_ruled_on_by_its_key_test() {
     run(page, home.ProjectGoverning(feed.SettleReply("k1", project_held.Send)))
   assert drain_governed(asked)
     == [Governing("p1", feed.SettleReply("k1", project_held.Send))]
-  assert string.contains(drawn(sent), "The reply is on its way.")
+  assert string.contains(drawn(sent), "It is on its way.")
 }
 
 // A proposed setting is on the project's own pane with the value it would replace,
