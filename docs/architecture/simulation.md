@@ -583,7 +583,7 @@ script is a script, and a failure is shrunk by dropping steps from both halves.
 | `outbox/`, `reply/` | A relay is given each item after its cursor, in order and unchanged, and nothing turns up behind what it has seen; in the end it has stored every reply that was let go once, and the steps of each message can follow each other and end where the engine has it |
 | `sender/`, `relay/` | A message arrives once, under its writer's name and class, and as the owner's only when the owner posted it; a relayed one is never lost, and the actor knows a repeat from a new one, across a death too |
 
-`simulation_project_test` runs the pinned scripts and 150 seeds, and fails when a fault or a
+`simulation_project_test` runs the pinned scripts and 250 seeds, and fails when a fault or a
 decision on its list was reached by neither. `make soak-project-sim SOAK_PROJECT_SEEDS=5000`
 runs more, and `make replay-project-sim SIM_SEED=33` runs one. A failure prints its seed and the
 shrunk script, which can be pinned as it is printed.

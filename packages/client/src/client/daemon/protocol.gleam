@@ -34,6 +34,7 @@ import client/project_reactions
 import client/project_records
 import client/project_relay
 import client/project_relay_outbox
+import client/project_starts
 import client/workspaces
 import core/agency_limits.{
   type AgencyLimits, AgencyLimits, BoundedDepth, UnlimitedDepth,
@@ -310,6 +311,10 @@ pub type Command {
     source: String,
     after: project_relay_outbox.Id,
   )
+
+  /// What became of a thread or a hand-off the project started
+  /// (protocol-change/160).
+  ReportRelayOutcome(project: String, report: project_relay.Report)
 
   /// A person's stop of one ticket, which withdraws its mandate. Owner-only.
   StopTicket(project: String, ticket: String)
@@ -1105,7 +1110,8 @@ fn decode_fields(
       use thread <- result.try(text_field(fields, "thread", 64))
       use sender <- result.try(text_field(fields, "sender", 64))
       use addressing <- result.try(addressed_field(fields))
-      use text <- result.map(text_field(fields, "text", 32_768))
+      use text <- result.try(text_field(fields, "text", 32_768))
+      use post <- result.map(nullable_text_field(fields, "post", 64))
       RelayToProject(
         project,
         project_relay.Delivery(
@@ -1115,6 +1121,7 @@ fn decode_fields(
           sender:,
           addressing:,
           text:,
+          post:,
         ),
       )
     }
@@ -1123,6 +1130,28 @@ fn decode_fields(
       use source <- result.try(text_field(fields, "source", 64))
       use after <- result.map(after_field(fields))
       ReadRelayOutbox(project, source, after)
+    }
+    "projects.relay_outcome" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use source <- result.try(text_field(fields, "source", 64))
+      use post <- result.try(text_field(fields, "post", 64))
+      use word <- result.try(text_field(fields, "outcome", 16))
+      use reason <- result.try(nullable_text_field(fields, "reason", 16))
+      use by <- result.try(nullable_text_field(fields, "by", 64))
+
+      // A room's free text has no way in here, because the words are closed.
+      use outcome <- result.map(
+        project_starts.outcome_of(word, reason)
+        |> result.map_error(fn(_) {
+          "outcome is `posted`, `accepted`, `done`, `closed` or `declined`, or "
+          <> "`refused` with a reason of `limit`, `waiting`, `paused`, "
+          <> "`unknown_name` or `not_allowed`"
+        }),
+      )
+      ReportRelayOutcome(
+        project,
+        project_relay.Report(source:, post:, outcome:, by:),
+      )
     }
     "projects.stop" -> {
       use project <- result.try(text_field(fields, "project", 64))
@@ -1915,6 +1944,19 @@ fn optional_text_field(
   case list.key_find(fields, key) {
     Error(Nil) -> Ok(None)
     Ok(_) -> text_field(fields, key, limit) |> result.map(Some)
+  }
+}
+
+/// Extracts an optional text field of a relay's. Null is the same as absent, so a
+/// relay can send back a field that it was given as null.
+fn nullable_text_field(
+  fields: List(#(String, JsonValue)),
+  key: String,
+  limit: Int,
+) -> Result(Option(String), String) {
+  case list.key_find(fields, key) {
+    Ok(json.Null) -> Ok(None)
+    Ok(_) | Error(Nil) -> optional_text_field(fields, key, limit)
   }
 }
 

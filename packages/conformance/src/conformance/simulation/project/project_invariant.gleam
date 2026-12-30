@@ -311,7 +311,8 @@ pub fn nothing_lost(
   })
 }
 
-/// What the relay stored in the end is what happened. The replies are those the
+/// What the relay stored in the end is what happened. The replies, and the threads
+/// the router started, are those the
 /// ledger let go, by their words, each once and in that order. For every message that was said to
 /// the agent, or that opened a ticket, the steps are ones that can follow each
 /// other and end where the engine has the message.
@@ -322,17 +323,26 @@ pub fn room_told(
 ) -> List(Violation) {
   let replies =
     list.filter_map(posted, fn(item) {
-      case item.content {
-        project_relay_outbox.Reply(text:, ..) -> Ok(text)
-        project_relay_outbox.Progress(_) -> Error(Nil)
+      case item {
+        project_relay_outbox.Item(
+          content: project_relay_outbox.Reply(text:, ..),
+          ..,
+        ) -> Ok(text)
+        project_relay_outbox.NewThread(post:, ..) -> Ok(post.text)
+        project_relay_outbox.Item(..) -> Error(Nil)
       }
     })
 
   let steps_of = fn(request: String) {
     list.filter_map(posted, fn(item) {
-      case item.content {
-        project_relay_outbox.Progress(step:) if item.about.request == request ->
-          Ok(step)
+      case item {
+        project_relay_outbox.Item(
+          content: project_relay_outbox.Progress(step:),
+          about:,
+          ..,
+        )
+          if about.request == request
+        -> Ok(step)
         _ -> Error(Nil)
       }
     })
@@ -375,6 +385,20 @@ pub fn room_told(
       string.inspect(replies) <> " for " <> string.inspect(let_go),
     ),
     progress,
+  )
+}
+
+/// The router heard once how each thing it started ended, and of nothing else. A
+/// death between the ledger's line and the message may cost it the message, and
+/// never costs the line.
+pub fn endings_told(
+  ended: List(String),
+  told: List(String),
+) -> List(Violation) {
+  broken(
+    list.sort(ended, string.compare) != list.sort(told, string.compare),
+    "start/endings-told-once",
+    string.inspect(told) <> " for " <> string.inspect(ended),
   )
 }
 

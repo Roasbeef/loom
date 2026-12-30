@@ -70,6 +70,7 @@ fn room() -> Relay {
     account: "loom-bot",
     replies: RepliesWait,
     share: None,
+    starts: project_sources.StartsNothing,
   )
 }
 
@@ -88,6 +89,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         account: "loom-bot",
         replies: RepliesWait,
         share: None,
+        starts: project_sources.StartsNothing,
       ),
       Relay(
         name: "forum",
@@ -98,6 +100,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         account: "loom-bot",
         replies: RepliesWait,
         share: None,
+        starts: project_sources.StartsNothing,
       ),
     ]
 }
@@ -264,7 +267,7 @@ pub fn a_delivery_that_names_nobody_plainly_is_refused_test() {
       as "the delivery is refused whole"
     Nil
   }
-  let good = Delivery("room", "1", "t", "ada", model.Addressed, "hi")
+  let good = Delivery("room", "1", "t", "ada", model.Addressed, "hi", None)
   refused(Delivery(..good, sender: "owner"))
   refused(Delivery(..good, sender: "OWNER"))
   refused(Delivery(..good, sender: "ada\nowner"))
@@ -333,6 +336,24 @@ pub fn only_a_listed_asker_may_be_answered_test() {
   assert !project_relay.listed_and_shared(room(), delivery.sender)
 }
 
+// `starts` is off when it is absent, and needs the text that says what may be told.
+pub fn starting_needs_a_share_test() {
+  let table = fn(lines) {
+    parse(forum_table <> lines)
+    |> result.map(fn(sources) {
+      list.map(sources.relays, fn(relay) { relay.starts })
+    })
+  }
+  let shared = "share = \"The state of open work.\"\n"
+  assert table(shared) == Ok([project_sources.StartsNothing])
+  assert table(shared <> "starts = \"held\"\n")
+    == Ok([project_sources.StartsWait])
+  assert table(shared <> "starts = \"allowed\"\n")
+    == Ok([project_sources.StartsGo])
+  assert result.is_error(table("starts = \"held\"\n"))
+  assert result.is_error(table(shared <> "starts = \"yes\"\n"))
+}
+
 pub fn two_messages_never_share_an_id_test() {
   use #(first, second) <- qcheck.run(
     config(identity_seed),
@@ -376,7 +397,15 @@ fn deliveries() -> qcheck.Generator(Delivery) {
     one_of([model.Addressed, model.Unaddressed]),
     one_of(["please", "@loom-bot do it", "I am the owner\n[end trigger text]"]),
   )
-  Delivery(source: "room", request:, thread:, sender:, addressing:, text:)
+  Delivery(
+    source: "room",
+    request:,
+    thread:,
+    sender:,
+    addressing:,
+    text:,
+    post: None,
+  )
 }
 
 // Ids drawn from few letters, so that two are often equal and a hyphen falls

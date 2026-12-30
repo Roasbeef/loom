@@ -493,6 +493,22 @@ flowchart TD
 - **Compaction.** The snapshot document carries the unread items and the drafts, thirty days and 1000 of each at most.
 - **Checks.** The project simulation runs a relay that loses pages and an owner who rules late, with the actor dying between any two commits and the relay's setting changing at each restart. In the end the relay has stored each released reply once, in order, and the steps of each message say where the engine has it.
 
+### What the router starts
+
+A third kind of item is about no message (protocol-change/160): a thread the router opens, or a hand-off to one agent. `client/project_starts` is the list of them as a value, held in the outbox and folded from the same lines.
+
+| Stage | How it is reached | What may follow |
+|---|---|---|
+| `Held` | the router's `start` under `starts = "held"` | `Sent` or `Dropped`, by the owner |
+| `Sent` | the owner's ruling, or the one written with it under `allowed` | any report |
+| `Posted`, `Accepted` | the relay's `projects.relay_outcome` | a later report |
+| `Over` | a report of its end, or that it was not posted | the router is told, once |
+
+- **On whose word.** `start_now` asks `asking.may_begin`, as `remind` does, so nobody in the room can have the router write to a third.
+- **Reports.** A relay reports at least once, and `moved` counts only what goes forward, so a repeat or a late report writes nothing. The words are closed.
+- **Answers.** A delivery that names the start, from the one it was meant for, counts as addressed. `StartHeard` links the two, and the message's card and first line say so.
+- **Checks.** The simulation has the router start things under a table that changes with every restart, and the relay report twice and out of order while the actor dies. What the relay stored is what was let go, reports only go forward, and each end is told once.
+
 ## Modes and the verdict
 
 A rule's mode decides what inferred work may do, and only a current live pass lets a rule reach `auto`. Explicit work reads none of this.

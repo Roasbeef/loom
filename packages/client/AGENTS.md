@@ -12198,7 +12198,17 @@ ordinary top-level worker session per ticket assignment
   `answer_relayed` writes the words, `RoutedAnswer` and an unread answer's ruling in one
   append, in that order, after `may_be_told` asked the present table again. `settled` makes
   the message's step, `answered` or `declined`, when the ruling is known.
-  Tests: `project_relay_test`, `project_relay_outbox_test` (properties), `project_source_test`
+  With `starts` in the table the router's `start` opens threads and hands work over
+  (protocol-change/160). `client/project_starts` is the list and its rules, held as
+  `Outbox.started`. `start_now` asks `asking.may_begin` and writes `StartWritten`, with the
+  ruling in the same append under `allowed`. A held one is ruled on by the key it has in
+  `held_rows`, through `RelayReplySettled`, and becomes a `NewThread` item. `outcome_now`
+  takes a relay's report (`StartMoved`), which counts only when `moved` goes forward.
+  `tell_endings` runs on the tick and records `StartsTold` **before** it wakes the router.
+  `expected` marks an answer from the one a start was meant for as addressed, and
+  `StartHeard` links the message to the start for its card and first line.
+  Tests: `project_relay_test`, `project_relay_outbox_test` and `project_starts_test`
+  (properties), `project_source_test`
   (real actor and ledger), `project_daemon_test` (a member's credential over the socket) and
   the project simulation.
 - The GitHub source is four modules and a section of `project_host`.

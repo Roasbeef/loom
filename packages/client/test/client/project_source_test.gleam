@@ -27,6 +27,7 @@ import client/project_relay.{AsMember, AsOwner}
 import client/project_relay_outbox
 import client/project_settings
 import client/project_sources
+import client/project_starts
 import core/json.{type JsonValue}
 import core/message
 import core/origin
@@ -2316,6 +2317,7 @@ fn relays() -> List(project_sources.Relay) {
       account: "loom-bot",
       replies: project_sources.RepliesWait,
       share: None,
+      starts: project_sources.StartsNothing,
     )
   [
     room,
@@ -2349,6 +2351,7 @@ fn said(request: String, sender: String, text: String) {
     sender:,
     addressing: model.Addressed,
     text:,
+    post: None,
   )
 }
 
@@ -2543,7 +2546,11 @@ fn bridge_reads(
 fn contents(
   items: List(project_relay_outbox.Item),
 ) -> List(#(String, project_relay_outbox.Content)) {
-  list.map(items, fn(item) { #(item.about.request, item.content) })
+  list.map(items, fn(item) {
+    let assert project_relay_outbox.Item(about:, content:, ..) = item
+      as "these are about messages"
+    #(about.request, content)
+  })
 }
 
 fn last_id(items: List(project_relay_outbox.Item)) -> project_relay_outbox.Id {
@@ -2667,9 +2674,13 @@ pub fn a_listed_sender_is_answered_unread_when_the_table_says_so_test() {
   let replies =
     bridge_reads(handle, project_relay_outbox.start)
     |> list.filter_map(fn(item) {
-      case item.content {
-        project_relay_outbox.Reply(text:, ..) -> Ok(text)
-        project_relay_outbox.Progress(_) -> Error(Nil)
+      case item {
+        project_relay_outbox.Item(
+          content: project_relay_outbox.Reply(text:, ..),
+          ..,
+        ) -> Ok(text)
+        project_relay_outbox.Item(..) | project_relay_outbox.NewThread(..) ->
+          Error(Nil)
       }
     })
   assert replies == ["Why, 1", "Why, 3"]
@@ -2924,4 +2935,144 @@ pub fn a_long_relayed_message_is_cut_with_a_pointer_test() {
       }
     })
   })
+}
+
+// --- what the router starts ---------------------------------------------------------
+
+fn starting(
+  starts: project_sources.RelayStarts,
+) -> fn(project_sources.Relay) -> project_sources.Relay {
+  fn(relay) { project_sources.Relay(..sharing(relay), starts:) }
+}
+
+fn hands_off(
+  handle: project_host.Handle,
+  about: option.Option(String),
+) -> Result(#(String, tools.OpeningFate), tools.Refusal) {
+  project_host.start_one(
+    handle,
+    tools.Opening(
+      source: "room",
+      opens: tools.HandsOff("build-agent"),
+      title: "Look at CI",
+      text: "It is red on main.",
+      about: option.map(about, model.TriggerId),
+    ),
+  )
+}
+
+fn reports(
+  handle: project_host.Handle,
+  post: String,
+  outcome: project_starts.Outcome,
+) -> Result(project_relay.Taken, project_relay.Refusal) {
+  project_host.relay_outcome(
+    handle,
+    AsMember("room-bridge"),
+    project_relay.Report("room", post, outcome, Some("build-agent")),
+  )
+}
+
+// A hand-off from the router's words to its end: the owner reads it first, the
+// relay posts it once, the agent's answer in its thread is said to the router
+// though the relay did not say so, and the router hears once that it is done.
+pub fn a_hand_off_waits_for_the_owner_and_its_end_is_told_test() {
+  let rig = with_room("starts-hand-off", starting(project_sources.StartsWait))
+  let handle = start(rig)
+  let assert Ok(#(post, tools.WaitsForOwner)) = hands_off(handle, None)
+    as "it waits"
+  assert bridge_reads(handle, project_relay_outbox.start) == []
+  assert reports(handle, post, project_starts.IsPosted)
+    == Ok(project_relay.Forgotten)
+  let assert [waiting] = held(handle) as "the owner reads it"
+  assert #(waiting.to, waiting.purpose) == #("room/build-agent", "hand-off")
+  assert waiting.text == "Look at CI\n\nIt is red on main."
+  assert settled(handle, waiting.key, project_records.SendReply) == Ok(Nil)
+  assert held(handle) == []
+
+  // A restart has it under the same id.
+  stop(handle)
+  let handle = start(rig)
+  let assert [project_relay_outbox.NewThread(post: item, ..)] =
+    bridge_reads(handle, project_relay_outbox.start)
+    as "the relay has it to post"
+  assert item.id == post
+  assert reports(handle, post, project_starts.IsPosted)
+    == Ok(project_relay.Recorded)
+  assert reports(handle, post, project_starts.IsPosted)
+    == Ok(project_relay.AlreadyKnown)
+
+  // A stranger's report changes nothing and says nothing.
+  assert project_host.relay_outcome(
+      handle,
+      AsMember("somebody"),
+      project_relay.Report("room", post, project_starts.IsAccepted, None),
+    )
+    == Error(project_relay.NotAllowed)
+
+  let answer =
+    project_relay.Delivery(
+      ..said("7", "build-agent", "which job?"),
+      addressing: model.Unaddressed,
+      post: Some(post),
+    )
+  let _ = relayed(handle, answer)
+  let assert Ok(card) =
+    project_host.read(handle, tools.TriggerCard(model.TriggerId("r~room~7")))
+    as "the answer is known"
+  assert string.contains(json.to_string(card), "\"answers\":{\"id\":\"" <> post)
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "r~room~7") })
+  assert answers(handle, "r~room~7", "The one on main.") == Ok(Nil)
+  project_host.router_run_ended(handle, time(rig.clock) + 1000)
+
+  let done = project_starts.HasEnded(project_starts.WasDone)
+  assert reports(handle, post, done) == Ok(project_relay.Recorded)
+  let told =
+    collect(rig, fn(seen) {
+      list.any(router_got(seen), string.starts_with(_, "ended-"))
+    })
+  assert list.count(router_got(told), string.starts_with(_, "ended-")) == 1
+  assert reports(handle, post, done) == Ok(project_relay.AlreadyKnown)
+  let assert Ok(about) = project_host.read(handle, tools.About)
+    as "the router reads its project"
+  assert string.contains(json.to_string(about), "\"stands\":\"done\"")
+}
+
+// Where the table says so the hand-off goes at once, with its ruling beside it.
+pub fn a_start_goes_unread_when_the_table_says_so_test() {
+  let rig = with_room("starts-unread", starting(project_sources.StartsGo))
+  let handle = start(rig)
+  let assert Ok(#(_, tools.GoesOut)) = hands_off(handle, None) as "it goes"
+  assert held(handle) == []
+  assert list.length(bridge_reads(handle, project_relay_outbox.start)) == 1
+  let read = bridge_reads(handle, project_relay_outbox.start)
+  stop(handle)
+  assert bridge_reads(start(rig), project_relay_outbox.start) == read
+}
+
+// A teammate may ask for one, and the router may not start it on their word. Once
+// the owner speaks into the run it may, and it can say which message led to it.
+pub fn nothing_is_started_on_somebody_elses_word_test() {
+  let rig = with_room("starts-word", starting(project_sources.StartsGo))
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "get the build agent on this"))
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "r~room~1") })
+  let assert Error(tools.NotPermitted(_)) = hands_off(handle, None)
+    as "a teammate asked for it"
+  assert answers(handle, "r~room~1", "I have to ask.") == Ok(Nil)
+  let assert Ok(_) = project_host.post(handle, "a", "yes, hand it over")
+    as "the owner posts"
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "a") })
+  let assert Error(tools.NotFound(_)) = hands_off(handle, Some("a"))
+    as "the room does not know the owner's post"
+  assert result.is_ok(hands_off(handle, Some("r~room~1")))
+  let assert [post] =
+    list.filter_map(bridge_reads(handle, project_relay_outbox.start), fn(item) {
+      case item {
+        project_relay_outbox.NewThread(post:, ..) -> Ok(post)
+        project_relay_outbox.Item(..) -> Error(Nil)
+      }
+    })
+    as "it went out"
+  assert post.about == Some("1")
 }
