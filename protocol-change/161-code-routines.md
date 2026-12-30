@@ -58,7 +58,8 @@ because the page that shows a program removes those and would not show what runs
 **A run** takes place in a session of the routine's own, whose workspace is a directory that
 the daemon makes for it. The first is at once, so the owner sees it work, and the gap is
 counted from the start of one run to the start of the next. A run that is due while the last
-one still goes, or while what the last one said has not reached the router, waits. Two
+one still goes, while its session is being stopped, or while what it said has not reached
+the router, waits. Two
 routines of a project run at the same time and no more. While the router's token ceiling is
 reached none starts.
 
