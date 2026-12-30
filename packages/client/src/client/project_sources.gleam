@@ -70,6 +70,10 @@ const max_principal_bytes = 128
 /// The longest path a relay's `workspace` holds, as `projects.create` bounds it.
 const max_workspace_bytes = 4096
 
+/// The longest `share`, in bytes. The router reads it with the project's other
+/// notes each time it decides.
+const max_share_bytes = 2000
+
 /// Names a relay may not take, because the project writes triggers and board rows
 /// of its own under them. A relay called `router` could pass a stranger's words
 /// off as the router's note.
@@ -137,6 +141,9 @@ pub type Relay {
     account: String,
     /// Whether the router's replies wait for the owner.
     replies: RelayReplies,
+    /// What the router may tell the people and agents listed above when they ask,
+    /// in the owner's words, or none when it answers nobody there.
+    share: Option(String),
   )
 }
 
@@ -358,6 +365,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
       "bots",
       "account",
       "replies",
+      "share",
     ],
     place,
   ))
@@ -365,6 +373,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
   use workspace <- result.try(workspace_of(fields, place))
   use principal <- result.try(principal_of(fields, place))
   use replies <- result.try(replies_of(fields, place))
+  use share <- result.try(share_of(fields, place))
 
   // A name the owner calls their own agent, a person or a bot by is held to
   // what a delivery may carry, so a listed name can always be matched.
@@ -379,7 +388,16 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
     [account, ..list.append(allow, bots)],
     sender_name,
   ))
-  Relay(name:, workspace:, principal:, allow:, bots:, account:, replies:)
+  Relay(
+    name:,
+    workspace:,
+    principal:,
+    allow:,
+    bots:,
+    account:,
+    replies:,
+    share:,
+  )
 }
 
 /// A relay's name: lowercase letters, digits and hyphens, and none the project
@@ -461,6 +479,27 @@ fn replies_of(
     Error(Nil) | Ok(tom.String("held")) -> Ok(RepliesWait)
     Ok(tom.String("allowed")) -> Ok(RepliesGoToListed)
     Ok(_) -> Error(place <> ".replies must be \"held\" or \"allowed\"")
+  }
+}
+
+/// What the router may tell this relay's listed senders. Without it the router
+/// answers nobody but the owner, so a project never starts to talk because it was
+/// given a relay.
+fn share_of(
+  fields: Dict(String, tom.Toml),
+  place: String,
+) -> Result(Option(String), String) {
+  let refusal = place <> ".share must be a text of 1 to 2000 bytes"
+
+  // An empty text says neither what may be shared nor that nothing may.
+  case dict.get(fields, "share") {
+    Error(Nil) -> Ok(None)
+    Ok(tom.String(text)) ->
+      case string.trim(text), string.byte_size(text) <= max_share_bytes {
+        "", _ | _, False -> Error(refusal)
+        said, True -> Ok(Some(said))
+      }
+    Ok(_) -> Error(refusal)
   }
 }
 

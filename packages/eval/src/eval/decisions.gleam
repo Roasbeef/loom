@@ -387,9 +387,17 @@ fn trigger(id: String, by: String, addressed: Bool) -> model.Trigger {
 
   // The three rows of the gate's table a set can name.
   let inputs = case by == owner, addressed {
-    True, _ -> model.Inputs(model.Owner, model.Addressed, None)
-    False, True -> model.Inputs(model.Person, model.Addressed, None)
-    False, False -> model.Inputs(model.Person, model.Unaddressed, matched)
+    True, _ ->
+      model.Inputs(model.Owner, model.Addressed, None, model.AnswersWithheld)
+    False, True ->
+      model.Inputs(model.Person, model.Addressed, None, model.AnswersWithheld)
+    False, False ->
+      model.Inputs(
+        model.Person,
+        model.Unaddressed,
+        matched,
+        model.AnswersWithheld,
+      )
   }
 
   model.Trigger(

@@ -186,13 +186,20 @@ fn arrival() -> Generator(Event) {
         False -> thread
       }
 
+      // One source lets the router answer. It marks a stranger's message and an
+      // unaddressed one as well, which must change nothing.
+      let answers = case source {
+        "slack" -> model.AnswersAllowed
+        _ -> model.AnswersWithheld
+      }
+
       event.TriggerArrived(
         model.Trigger(
           id: TriggerId(id),
           source: model.SourceId(source),
           thread: model.ThreadId(thread),
           actor: model.ActorId(actor),
-          inputs: model.Inputs(who.0, who.1, rule.0),
+          inputs: model.Inputs(who.0, who.1, rule.0, answers),
           generation: rule.1,
           at_ms: 1,
         ),
@@ -790,8 +797,9 @@ fn check_step(
   check_inferred_delivery(sut, incoming, next, effects)
 }
 
-// An answer settles an offered post of the owner's and does nothing else. A turn
-// typed into a ticket's thread is no post.
+// An answer settles its message and does nothing else. The message is a post of
+// the owner's that is on the table, or one that its source lets the router answer.
+// That one is on the table too, or the owner's post is.
 fn check_answer(
   sut: Sut,
   incoming: Event,
@@ -800,28 +808,98 @@ fn check_answer(
 ) -> Result(Nil, statem.Violation) {
   case incoming {
     event.RoutedAnswer(trigger) -> {
-      let offered = case state.record(sut.state, trigger) {
+      let owner_there =
+        list.any(sut.state.offered, is_owners_post(sut.state, _))
+      let allowed = case state.record(sut.state, trigger) {
         Ok(stored) ->
-          stored.fate == state.Offered
-          && stored.trigger.inputs.sender == model.Owner
-          && stored.trigger.thread.value == trigger.value
+          case is_owners_post(sut.state, trigger) {
+            True -> stored.fate == state.Offered
+            False ->
+              may_ask(stored.trigger.inputs)
+              && { stored.fate == state.Offered || owner_there }
+          }
         Error(_) -> False
       }
       let settled = case state.record(next, trigger) {
         Ok(stored) -> stored.fate == state.Decided(state.Answered)
         Error(_) -> False
       }
-      holds(
-        ok: offered
+      use _ <- result.try(holds(
+        ok: allowed
           && settled
           && effects == []
           && next.tickets == sut.state.tickets
           && !list.contains(next.offered, trigger),
         tag: "answer",
-        detail: "an answer did more or less than settle an owner's offered post",
+        detail: "an answer did more or less than settle a message that may be answered",
+      ))
+      holds(
+        ok: owner_there || answers_to_agents(sut, trigger) < 3,
+        tag: "answer-loop",
+        detail: "a thread took a fourth answer to agents with no person in it",
       )
     }
     _ -> Ok(Nil)
+  }
+}
+
+// Whether a listed person or agent said it to the project over a source that
+// lets it be answered.
+fn may_ask(inputs: model.Inputs) -> Bool {
+  inputs.answers == model.AnswersAllowed
+  && inputs.addressing == model.Addressed
+  && { inputs.sender == model.Person || inputs.sender == model.ListedBot }
+}
+
+// How many messages of agents that came to the trigger's thread since a person
+// last wrote there have been answered, told from the log and not from what the engine keeps.
+// It is nothing for a message of a person's, which is not bounded.
+fn answers_to_agents(sut: Sut, trigger: TriggerId) -> Int {
+  let of = fn(id) {
+    state.record(sut.state, id)
+    |> result.map(fn(stored) { stored.trigger })
+  }
+  let sender = fn(id) {
+    of(id) |> result.map(fn(found: model.Trigger) { found.inputs.sender })
+  }
+  let thread = of(trigger) |> result.map(fn(found) { found.thread })
+
+  // The thread's messages since a person's, and of all messages those that were
+  // answered. Only the first arrival under an id counts, as a repeat changes
+  // nothing.
+  let #(recent, answered, _) =
+    list.fold(list.reverse(sut.log), #([], [], []), fn(acc, past) {
+      let #(recent, answered, seen) = acc
+      case past {
+        event.TriggerArrived(arrived, _) -> {
+          let person =
+            { sender(arrived.id) == Ok(model.Owner) }
+            || { sender(arrived.id) == Ok(model.Person) }
+          let here =
+            Ok(arrived.thread) == thread && !list.contains(seen, arrived.id)
+          let recent = case here, person {
+            True, True -> []
+            True, False -> [arrived.id, ..recent]
+            False, _ -> recent
+          }
+          #(recent, answered, [arrived.id, ..seen])
+        }
+        event.RoutedAnswer(id) -> #(recent, [id, ..answered], seen)
+        event.Requeued(id, _) -> #(
+          recent,
+          list.filter(answered, fn(other) { other != id }),
+          seen,
+        )
+        _ -> acc
+      }
+    })
+
+  case sender(trigger) {
+    Ok(model.ListedBot) ->
+      list.count(recent, fn(id) {
+        sender(id) == Ok(model.ListedBot) && list.contains(answered, id)
+      })
+    Ok(_) | Error(_) -> 0
   }
 }
 
@@ -1702,6 +1780,48 @@ pub fn the_engine_keeps_every_invariant_over_random_event_sequences_test() {
   }
 }
 
+// Two rooms full of agents that ask, one person who sometimes speaks and a router
+// that answers all it can. The mix above rarely gives one thread enough answers to
+// meet the bound, so the same invariants run over this one.
+fn talk(current: State) -> Generator(Event) {
+  let fresh = "q" <> int.to_string(dict.size(current.triggers))
+  let said = fn(sender, actor) {
+    qcheck.map(pool("th", 2), fn(thread) {
+      event.TriggerArrived(
+        world.asking(fresh, thread, actor, sender),
+        world.bot,
+      )
+    })
+  }
+  let answers = case current.offered {
+    [] -> said(model.ListedBot, "scout")
+    offered -> qcheck.map(gen.one_of(offered), event.RoutedAnswer)
+  }
+
+  qcheck.from_weighted_generators(#(10, answers), [
+    #(8, said(model.ListedBot, "scout")),
+    #(1, said(model.Person, "pat")),
+    #(6, qcheck.return(event.RouterTurnEnded)),
+    #(1, qcheck.return(event.TriggerArrived(world.owner(fresh), world.bot))),
+    #(2, qcheck.map(trigger_ids(current), event.RoutedAnswer)),
+    #(
+      1,
+      qcheck.map(trigger_ids(current), event.Requeued(
+        _,
+        model.PrincipalId("owner"),
+      )),
+    ),
+  ])
+}
+
+pub fn agents_that_answer_each_other_come_to_rest_test() {
+  let talking = statem.Spec(..spec(), command: talk)
+  case statem.check(talking, config()) {
+    Ok(Nil) -> Nil
+    Error(failure) -> panic as statem.report(failure, describe)
+  }
+}
+
 // The generator must reach the states the invariants are about, or the check
 // above could pass without ever testing them.
 pub fn the_generator_reaches_the_states_the_invariants_guard_test() {
@@ -1829,6 +1949,20 @@ pub fn the_generator_reaches_the_states_the_invariants_guard_test() {
     })
   })
     as "an answered post"
+  assert any_state(fn(s) {
+    list.any(dict.values(s.triggers), fn(r) {
+      r.fate == state.Decided(state.Answered)
+      && r.trigger.inputs.sender == model.Person
+    })
+  })
+    as "an answered teammate"
+  assert any_state(fn(s) {
+    list.any(dict.values(s.triggers), fn(r) {
+      r.fate == state.Decided(state.Answered)
+      && r.trigger.inputs.sender == model.ListedBot
+    })
+  })
+    as "an answered agent"
   assert list.any(finals, fn(pair) {
     { pair.0 }.offering == state.OwnerPostsFirst
     && { pair.0 }.queue != []

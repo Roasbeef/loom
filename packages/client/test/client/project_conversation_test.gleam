@@ -32,7 +32,7 @@ fn arrived(id: String, thread: String, sender: model.Sender) -> Event {
       source: model.SourceId("composer"),
       thread: model.ThreadId(thread),
       actor: model.ActorId("someone"),
-      inputs: model.Inputs(sender, model.Addressed, None),
+      inputs: model.Inputs(sender, model.Addressed, None, model.AnswersWithheld),
       generation: 0,
       at_ms: 5,
     ),

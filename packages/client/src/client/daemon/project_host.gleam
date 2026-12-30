@@ -108,6 +108,7 @@ import gleam/string
 import host/bootstrap
 import jevelin
 import project/action
+import project/asking
 import project/direct
 import project/engine
 import project/event.{type Event, type Refusal}
@@ -2443,6 +2444,7 @@ fn keep_line(host: Host, written: Record, seq: Int, at_ms: Int) -> Host {
         ..kept,
         outbox: project_relay_outbox.settled(
           host.outbox,
+          host.engine,
           key,
           ruling,
           seq,
@@ -2879,6 +2881,7 @@ fn post_now(
             sender: model.Owner,
             addressing: model.Addressed,
             rule: None,
+            answers: model.AnswersWithheld,
           ),
           generation: 0,
           at_ms: now,
@@ -3615,7 +3618,7 @@ fn proposal_json(host: Host, proposal: project_notebook.Proposal) -> JsonValue {
 
 // --- replies, reports, hand-backs --------------------------------------------
 
-/// Takes a router's reply. An answer settles the owner's post. Every other
+/// Takes a router's reply. An answer settles its message. Every other
 /// reply is a host record plus an outbox row in one transaction. The subject
 /// must be a trigger the engine knows, so the router cannot address a message
 /// that is not in this project.
@@ -3637,7 +3640,7 @@ fn reply_now(
     )
     Ok(stored) ->
       case queued.purpose, acknowledges_inferred_work(stored, queued.purpose) {
-        tools.Answer, _ -> answer_owner(host, queued)
+        tools.Answer, _ -> answer_with_words(host, queued, stored.trigger)
         _, True -> #(
           host,
           Error(tools.NotPermitted(
@@ -3650,6 +3653,19 @@ fn reply_now(
             False -> write_reply(host, queued)
           }
       }
+  }
+}
+
+/// Takes an answer to the owner, or to somebody a relay brought.
+fn answer_with_words(
+  host: Host,
+  queued: tools.Reply,
+  trigger: model.Trigger,
+) -> #(Host, Result(Nil, tools.Refusal)) {
+  // The two differ in where the words go, and in who reads them first.
+  case project_relay.is_relayed(trigger.id.value) {
+    True -> answer_relayed(host, queued, trigger)
+    False -> answer_owner(host, queued)
   }
 }
 
@@ -3694,6 +3710,114 @@ fn answer_owner(
       Error(tools.Unavailable(not_committed_text(failure))),
     )
   }
+}
+
+/// Writes an answer to a relayed message and settles the message, in one append
+/// for the reason `answer_owner` has. The engine judges who may be answered and
+/// how often. The relay's table is asked again here, because the owner may have
+/// taken the leave back since the message came in.
+///
+/// The words then wait for the owner as any relayed reply does, unless the table
+/// lets them go. That ruling is the last line of the same append, since the outbox
+/// reads from the engine that the message was answered.
+fn answer_relayed(
+  host: Host,
+  queued: tools.Reply,
+  trigger: model.Trigger,
+) -> #(Host, Result(Nil, tools.Refusal)) {
+  let settles = event.RoutedAnswer(queued.subject)
+  let outcome = {
+    use Nil <- result.try(may_be_told(host, trigger, queued.text))
+    let now = host.ports.now_ms()
+    use #(next, drafts) <- result.try(
+      judged(host, settles, 2, now) |> result.map_error(refused),
+    )
+    write_answer(host, next, queued, relay_ruling(host, trigger), now, drafts)
+  }
+
+  // A refused answer leaves the message on the table.
+  case outcome {
+    Ok(next) -> #(turn_settled(next), Ok(Nil))
+    Error(refusal) -> #(host, Error(refusal))
+  }
+}
+
+/// The ruling a relayed reply at the next line gets as it is written, if it need
+/// not wait.
+fn relay_ruling(host: Host, trigger: model.Trigger) -> Option(Record) {
+  use <- bool.guard(when: !relay_lets_go(host, trigger), return: None)
+  Some(project_records.RelayReplySettled(
+    key: project_relay_outbox.draft_key(host.last_seq + 1, trigger.id.value),
+    ruling: project_records.SendReply,
+    by: "setting",
+  ))
+}
+
+/// Appends the words, the event that settles their message and the ruling, and
+/// answers `next` with both records kept at the lines they have.
+fn write_answer(
+  host: Host,
+  next: Host,
+  queued: tools.Reply,
+  ruling: Option(Record),
+  now: Int,
+  drafts: List(project_ledger.EffectDraft),
+) -> Result(Host, tools.Refusal) {
+  let line = host.last_seq + 1
+  let words =
+    project_records.ReplyQueued(
+      queued.subject.value,
+      project_records.answer_purpose,
+      queued.text,
+    )
+  let ruled = option.map(ruling, fn(ruling) { [ruling] }) |> option.unwrap([])
+
+  let kept =
+    list.fold(ruled, keep_line(next, words, line, now), fn(host, ruling) {
+      keep_line(host, ruling, line + 2, now)
+    })
+
+  // The words come before the event, so a line that says a message was answered
+  // always has them behind it.
+  project_ledger.append_all(
+    host.ledger,
+    project_records.encode_record(words),
+    [
+      project_records.encode_event(event.RoutedAnswer(queued.subject)),
+      ..list.map(ruled, project_records.encode_record)
+    ],
+    now,
+    drafts,
+  )
+  |> result.map(fn(seq) { Host(..kept, last_seq: seq) })
+  |> result.map_error(fn(error) { tools.Unavailable(string.inspect(error)) })
+}
+
+/// Whether the project may write this text to a relayed message's sender now: the
+/// relay's table still lets them be answered, and the text fits an item.
+fn may_be_told(
+  host: Host,
+  trigger: model.Trigger,
+  text: String,
+) -> Result(Nil, tools.Refusal) {
+  let open =
+    list.any(host.config.policy.sources.relays, fn(relay) {
+      relay.name == trigger.source.value
+      && project_relay.listed_and_shared(relay, trigger.actor.value)
+    })
+
+  use <- bool.lazy_guard(when: !open, return: fn() {
+    Error(tools.NotPermitted(
+      "the owner does not let you answer the sender of "
+      <> trigger.id.value
+      <> "; route it",
+    ))
+  })
+  bool.guard(
+    when: !project_relay_outbox.fits(text),
+    return: Error(tools.NotPermitted("the answer is too long; shorten it")),
+    otherwise: fn() { Ok(Nil) },
+  )
 }
 
 /// Writes a message of the router's to the owner. The text and the event that
@@ -4353,6 +4477,7 @@ fn human_now(
             sender: model.Owner,
             addressing: model.Addressed,
             rule: None,
+            answers: model.AnswersWithheld,
           ),
           generation: 0,
           at_ms: host.ports.now_ms(),
@@ -6629,6 +6754,11 @@ fn candidates_under(
     use stored <- result.try(
       state.record(host.engine, id) |> result.replace_error(Nil),
     )
+
+    // Jev sorts work and has no result for a question, so a message the router
+    // may answer goes to the router. Jev would open a ticket for it or turn it
+    // down.
+    use <- bool.guard(when: asking.invited(stored.trigger), return: Error(Nil))
     use held <- result.try(dict.get(host.texts, trigger))
     use strength <- result.try(admitted_strength(stored))
 
@@ -8204,6 +8334,7 @@ fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
         }),
       ),
     ),
+    #("sharing", json.Array(sharing(host.config.policy.sources.relays))),
     #("notes", json.Array(list.map(host.notebook.notes, note_json))),
     #("reminders", json.Array(list.map(host.notebook.reminders, reminder_json))),
     #(
@@ -8220,6 +8351,19 @@ fn about_json(host: Host) -> Result(JsonValue, tools.Refusal) {
         ]),
       ),
     ),
+  ])
+}
+
+/// Whom the router may answer besides the owner, and what it may tell them. A
+/// relay the owner said nothing about is left out.
+fn sharing(relays: List(project_sources.Relay)) -> List(JsonValue) {
+  use relay <- list.filter_map(relays)
+  use share <- result.map(option.to_result(relay.share, Nil))
+  json.Object([
+    #("source", json.String(relay.name)),
+    #("may_share", json.String(share)),
+    #("people", json.Array(list.map(relay.allow, json.String))),
+    #("agents", json.Array(list.map(relay.bots, json.String))),
   ])
 }
 
@@ -8297,7 +8441,13 @@ fn refusal_text(refusal: Refusal) -> String {
     event.NotTheOwnersPost(trigger:) ->
       "message "
       <> trigger.value
-      <> " is not a post the owner made to the project, and only those are answered or opened as several tickets; route it"
+      <> " is not a post the owner made to the project, nor one the owner lets you answer; route it"
+    event.AnsweredEnough(trigger:) ->
+      "the thread of "
+      <> trigger.value
+      <> " has had "
+      <> int.to_string(asking.max_unattended)
+      <> " answers to agents since a person wrote there, which is the most; ignore the message, and tell the owner with `say` if they have to know"
     event.TooManyTickets(post:) ->
       "message "
       <> post.value

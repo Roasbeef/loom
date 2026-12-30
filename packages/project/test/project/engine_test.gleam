@@ -1931,6 +1931,167 @@ pub fn only_the_owner_is_answered_test() {
     == Error(event.NotTheOwnersPost(TriggerId("h1")))
 }
 
+// --- answers to others ----------------------------------------------------------------
+
+fn answer(id: String) -> event.Event {
+  event.RoutedAnswer(TriggerId(id))
+}
+
+fn bot_asks(id: String, thread: String) -> event.Event {
+  arrival(world.asking(id, thread, "scout", model.ListedBot))
+}
+
+// A question of a listed person's or agent's is answered when its source lets it
+// be. It opens nothing.
+pub fn a_listed_sender_is_answered_where_the_source_allows_it_test() {
+  let ada = arrival(world.asking("p1", "th", "ada", model.Person))
+  let answered =
+    run(fresh(), [ada, bot_asks("b1", "th-b"), answer("p1")])
+    |> run([event.RouterTurnEnded, answer("b1")])
+  assert fate_of(answered, "p1") == state.Decided(state.Answered)
+  assert fate_of(answered, "b1") == state.Decided(state.Answered)
+  assert dict.size(answered.tickets) == 0
+}
+
+// The mark on the message is not enough. A stranger is recorded as ever, one a
+// rule let in is offered and still not answered, and so is a listed person who
+// was not speaking to the agent.
+pub fn a_mark_does_not_let_a_stranger_be_answered_test() {
+  let stranger =
+    run(fresh(), [arrival(world.asking("s1", "th", "eve", model.Unlisted))])
+  assert fate_of(stranger, "s1") == state.Decided(state.RecordedOnly)
+
+  let ruled = fn(id, sender, addressing) {
+    let asked = world.asking(id, "th", "eve", sender)
+    model.Trigger(
+      ..asked,
+      inputs: model.Inputs(..asked.inputs, addressing:, rule: world.matched()),
+    )
+  }
+  let by_rule =
+    run(automated(), [arrival(ruled("s2", model.Unlisted, model.Addressed))])
+  assert fate_of(by_rule, "s2") == state.Offered
+  assert engine.apply(by_rule, answer("s2"))
+    == Error(event.NotTheOwnersPost(TriggerId("s2")))
+
+  let overheard =
+    run(automated(), [arrival(ruled("p1", model.Person, model.Unaddressed))])
+  assert engine.apply(overheard, answer("p1"))
+    == Error(event.NotTheOwnersPost(TriggerId("p1")))
+}
+
+// An agent's question reaches the router with no rule, and that is all it does:
+// the gate still refuses to make work of it.
+pub fn an_agents_question_starts_no_work_test() {
+  let offered = run(fresh(), [bot_asks("b1", "th")])
+  assert fate_of(offered, "b1") == state.Offered
+  assert engine.apply(offered, accept("b1"))
+    == Error(event.AcceptRefused(gate.NoMatchingRule))
+}
+
+// Two agents could answer each other for ever. The fourth question in a thread
+// waits until a person has written there.
+pub fn a_thread_of_agents_gets_three_answers_test() {
+  let ask = fn(current, id) {
+    run(current, [event.RouterTurnEnded, bot_asks(id, "th"), answer(id)])
+  }
+  let three = list.fold(["b1", "b2", "b3"], fresh(), ask)
+  let fourth = run(three, [event.RouterTurnEnded, bot_asks("b4", "th")])
+  assert fate_of(fourth, "b4") == state.Decided(state.Held(state.HeldByAnswers))
+
+  // Another thread has a count of its own, and a person's word starts this one
+  // again.
+  let elsewhere =
+    run(fourth, [event.RouterTurnEnded, bot_asks("b6", "th-2"), answer("b6")])
+  assert fate_of(elsewhere, "b6") == state.Decided(state.Answered)
+  let person = arrival(world.asking("p1", "th", "ada", model.Person))
+  let resumed =
+    run(fourth, [
+      event.RouterTurnEnded,
+      person,
+      answer("p1"),
+      event.RouterTurnEnded,
+    ])
+  assert fate_of(ask(resumed, "b7"), "b7") == state.Decided(state.Answered)
+}
+
+// Several questions can be on the table at once, so the bound is held again when
+// each is answered.
+pub fn the_bound_holds_within_one_batch_test() {
+  let two =
+    run(fresh(), [bot_asks("b1", "th"), bot_asks("b2", "th"), answer("b1")])
+    |> run([event.RouterTurnEnded, answer("b2"), event.RouterTurnEnded])
+  let batch =
+    run(two, [arrival(owner("c1")), bot_asks("b3", "th"), bot_asks("b4", "th")])
+    |> run([answer("c1"), event.RouterTurnEnded, answer("b3")])
+  assert engine.apply(batch, answer("b4"))
+    == Error(event.AnsweredEnough(TriggerId("b4")))
+}
+
+// "I need to check with them" is an answer, and the rest of it comes when the
+// owner has said something.
+pub fn a_settled_message_is_answered_again_on_the_owners_word_test() {
+  let once =
+    run(fresh(), [
+      arrival(world.asking("p1", "th", "ada", model.Person)),
+      answer("p1"),
+      event.RouterTurnEnded,
+    ])
+  assert engine.apply(once, answer("p1"))
+    == Error(event.NotOffered(TriggerId("p1")))
+
+  let told = run(once, [arrival(owner("c1"))])
+  let assert Ok(#(again, [])) = engine.apply(told, answer("p1"))
+    as "the owner has the floor"
+  assert again == told
+
+  // The owner's post settles as before, and with it the leave to write.
+  let over = run(again, [answer("c1")])
+  assert engine.apply(over, answer("p1"))
+    == Error(event.NotOffered(TriggerId("p1")))
+
+  // A message that became work is its ticket's to speak for.
+  let taken =
+    run(fresh(), [
+      arrival(world.asking("p2", "th", "ada", model.Person)),
+      accept("p2"),
+      event.RouterTurnEnded,
+      arrival(owner("c2")),
+    ])
+  assert engine.apply(taken, answer("p2"))
+    == Error(event.NotOffered(TriggerId("p2")))
+}
+
+// A question in the thread of a ticket goes to the router and not to the worker,
+// which could not reply. The router can still hand it on.
+pub fn a_question_in_a_tickets_thread_goes_to_the_router_test() {
+  let working =
+    run(fresh(), [
+      arrival(world.asking("p1", "th", "ada", model.Person)),
+      accept("p1"),
+      event.RouterTurnEnded,
+    ])
+  let #(asked, effects) =
+    step(working, arrival(world.asking("p2", "th", "ada", model.Person)))
+  assert effects == [OfferCandidates([TriggerId("p2")])]
+  assert fate_of(run(asked, [answer("p2")]), "p2")
+    == state.Decided(state.Answered)
+  let attach =
+    event.Routed(
+      model.Routing(
+        TriggerId("p2"),
+        model.Attach(ticket_of("p1")),
+        [],
+        [],
+        None,
+        None,
+      ),
+      None,
+    )
+  assert fate_of(run(asked, [attach]), "p2")
+    == state.Decided(state.Attached(ticket_of("p1")))
+}
+
 // Three candidates wait behind a busy router: a comment, a listed person and
 // the owner, in that order.
 fn three_waiting() -> List(event.Event) {

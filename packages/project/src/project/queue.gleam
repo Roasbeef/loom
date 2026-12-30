@@ -24,12 +24,13 @@ import gleam/dict
 import gleam/list
 import gleam/option
 import gleam/result
+import project/asking
 import project/event.{type Effect, OfferCandidates}
 import project/gate.{Admitted, NotAdmitted, Proceed, RecordOnly, Refuse}
 import project/model.{type TriggerId, CeilingReached, Explicit, Inferred}
 import project/state.{
-  type State, type TriggerRecord, Awaiting, Decided, HeldByAttention,
-  HeldByCeiling, HeldByGate, Offered, RouterBusy, RouterIdle,
+  type State, type TriggerRecord, Awaiting, Decided, HeldByAnswers,
+  HeldByAttention, HeldByCeiling, HeldByGate, Offered, RouterBusy, RouterIdle,
 }
 
 /// The most candidates one `OfferCandidates` effect carries.
@@ -98,8 +99,8 @@ fn consider_record(
   }
 }
 
-/// An inferred candidate passes the gate's view of its pair, the attention
-/// limit and the ceiling before it is even queued.
+/// An inferred candidate passes the gate's view of its pair, or the rule for
+/// answers when the gate would refuse it as work, and then the attention limit and the ceiling before it is even queued.
 fn consider_inferred(
   current: State,
   stored: TriggerRecord,
@@ -110,11 +111,14 @@ fn consider_inferred(
   let pair = state.pair(current, trigger.source, rule)
 
   // The gate's view of the pair decides whether an inferred candidate is worth
-  // a router turn.
-  case gate.acceptance(Inferred, pair) {
-    Refuse(reason) -> hold(current, trigger.id, HeldByGate(reason))
-    Proceed -> consider_load(current, stored, cap)
-    RecordOnly -> consider_load(current, stored, cap)
+  // a router turn. One that can't become work is still worth it when the router
+  // may answer it, and `route` refuses to do anything else with it.
+  case gate.acceptance(Inferred, pair), asking.may_answer(current, trigger) {
+    Proceed, _ | RecordOnly, _ | Refuse(_), Ok(Nil) ->
+      consider_load(current, stored, cap)
+    Refuse(_), Error(event.AnsweredEnough(_)) ->
+      hold(current, trigger.id, HeldByAnswers)
+    Refuse(reason), Error(_) -> hold(current, trigger.id, HeldByGate(reason))
   }
 }
 

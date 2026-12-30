@@ -625,6 +625,7 @@ fn arrival(trigger: String) -> event.Event {
         sender: model.Owner,
         addressing: model.Addressed,
         rule: None,
+        answers: model.AnswersWithheld,
       ),
       generation: 0,
       at_ms: 1,
@@ -1871,7 +1872,7 @@ fn arrived(id: String, sender: model.Sender) -> event.Event {
       source: model.SourceId("composer"),
       thread: model.ThreadId(id),
       actor: model.ActorId(id),
-      inputs: model.Inputs(sender, model.Addressed, None),
+      inputs: model.Inputs(sender, model.Addressed, None, model.AnswersWithheld),
       generation: 0,
       at_ms: 1,
     ),
@@ -2040,7 +2041,7 @@ pub fn the_router_may_name_an_agent_of_the_catalogue_test() {
   // settings it may propose a value for.
   let assert Ok(about) = project_host.read(handle, tools.About)
   assert json.to_string(about)
-    == "{\"name\":\"repo\",\"description\":\"\",\"routing_note\":\"\",\"agents\":[{\"name\":\"small\",\"use_for\":\"small fixes\"}],\"notes\":[],\"reminders\":[],\"settings\":{\"check\":\"\",\"setup\":\"\",\"max_workers\":\"2\",\"instructions\":\"\"}}"
+    == "{\"name\":\"repo\",\"description\":\"\",\"routing_note\":\"\",\"agents\":[{\"name\":\"small\",\"use_for\":\"small fixes\"}],\"sharing\":[],\"notes\":[],\"reminders\":[],\"settings\":{\"check\":\"\",\"setup\":\"\",\"max_workers\":\"2\",\"instructions\":\"\"}}"
 }
 
 fn conversation_json(handle: project_host.Handle) -> String {

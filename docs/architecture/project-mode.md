@@ -59,6 +59,7 @@ A project is a catalogue row and a role over ordinary sessions, with no session 
 | --- | --- | --- |
 | `project/engine`, `intake`, `queue`, `route`, `schedule`, `work` | Every transition of `State`, and the effects each one owes | Persistence, execution of effects, any clock |
 | `project/gate` | A trigger's strength, and whether a rule's mode lets inferred work proceed | Any model output, which it never reads |
+| `project/asking` | Whom the router may answer besides the owner, how often in a thread, and when again | What may be told, which is the owner's text and the router's to keep to |
 | `project/readiness`, `project/host` | The `Ready` state, buildable only from the opaque `CheckPassed` | Running a check |
 | `project/policy` | `WorkerPolicy` derived from a `Mandate` by type | The broker policy, which `client/project_jail` maps it onto |
 | `project/overlap` | Which open tickets' commits to compare, when, and what the board may say of the answer | Git, which `project_repo.compare_heads` runs, and any effect on a ticket |
@@ -245,7 +246,7 @@ The other paths that put thread text in front of a worker were checked and hold 
 
 1. **Offer.** `queue.offer` sends at most `max_offer` (20) candidates, explicit first, when the router is `RouterIdle`, and sets it `RouterBusy`. While any post of the owner's waits, the batch holds only the owner's (`queue.batch`), so no stranger's text is in the turn that answers one. That rule starts at the `OwnerPostsApart` line the host writes once at boot, because a replay makes the batches again and the routings before it came from mixed ones. `offer_to_router` delivers each under a receipt holding the key of its offer row, which is the number of the ledger line that made the offer, so a re-offer wakes the session, also after a person's requeue has started the count of offers again. A new offer means the turns of the earlier ones have ended, so only the newest offer row speaks: it settles any older one still queued, and a Jev answer for an older one is dropped.
 2. **Route.** The router's `route` tool carries a trigger id, a capped title and typed relations, and no free text for a worker. An accept may name an `agent` of `[[project.agent]]`, which the host checks and the `routed` event carries. `route_now` commits each item alone, so a refused item doesn't undo the others. `route.route` refuses a trigger that isn't `Offered`, a reference it doesn't hold, and anything the gate refuses. One post that asks for several pieces of work is opened with the router's `ticket` tool instead (protocol-change/145), as are a message to a worker, a new title and a close. `act_now` writes the router's text as a **note**, a trigger whose source is `router`, with the owner's post copied under it, and commits `RouterOpened`, `RouterWrote`, `RouterRenamed` or `RouterClosed`. `project/direct` holds the limits: a ticket's Mandate comes from the cited post, eight tickets for a post, three notes before the worker reports, and no reopening without a post.
-3. **Answer.** A post of the owner's that asks for information is settled by `reply` with the purpose `answer`. `answer_owner` writes the text and `RoutedAnswer` in one append, so a crash between them cannot have the post answered twice. `route.answer` refuses anyone's message but the owner's. No ticket opens, no outbox row is written, and `projects.requeue` takes the post back when work was wanted. The router answers from `project_read`, whose `project` resource gives the name, the description and the agents, and from the code (see [What a router can read](#what-a-router-can-read)). It also reads a ticket's conversation, its diff and the names in a directory (protocol-change/144). For those three `serve_resource` answers a closure that `project_host.read` runs in the tool call's own process, so no file or Git read runs in the actor.
+3. **Answer.** A post of the owner's that asks for information is settled by `reply` with the purpose `answer`. `answer_owner` writes the text and `RoutedAnswer` in one append, so a crash between them cannot have the post answered twice. `route.answer` refuses anyone else's message unless a relay's `share` lets the router answer it (Answers to the room, below). No ticket opens, no outbox row is written, and `projects.requeue` takes the post back when work was wanted. The router answers from `project_read`, whose `project` resource gives the name, the description and the agents, and from the code (see [What a router can read](#what-a-router-can-read)). It also reads a ticket's conversation, its diff and the names in a directory (protocol-change/144). For those three `serve_resource` answers a closure that `project_host.read` runs in the tool call's own process, so no file or Git read runs in the actor.
 4. **Accept under `observe`.** `gate.acceptance` returns `RecordOnly`, the trigger settles `WouldAccept`, and no ticket opens. These fill the board's "would have done" list, which `would_limit` caps at 50.
 5. **End the turn.** A router run that ends after the batch was delivered posts `RouterRunEnded`, and `tick` also ends a turn past `router_turn_ms` (15 minutes). A helper's run ends inside the turn, so `serve.project_run_end` asks the Agency whose run ended (`agency.runs_for`) and says nothing for a helper's, nor for an end that the Agency answered with a message. `queue.turn_ended` returns undecided candidates to the queue, and a candidate offered `max_offers` (3) times settles `Unrouted` for a person.
 6. **Wake.** After each event `news.follow` compares where every ticket stood before and after, and keeps the ids of those that came to rest or whose worker asks something new (protocol-change/146). What a person or the router did is not kept. On its tick the host sends one wake for the kept tickets when `news` allows it: the router idle, nothing queued, a minute since the last, under twenty in the hour, fewer than six for a ticket since a person spoke, and no check, head read or publish of the ticket's running. `RouterTold` opens the router's turn as an offer does, and `tell_router` composes the text at delivery with `project_news.notice`, from the source `project`. The rule starts at the `RouterHears` line that the host writes once at boot, because a replay of older lines would otherwise find news in them.
@@ -444,6 +445,30 @@ flowchart TD
 - **Text.** Stored, cut and fenced as GitHub's is. `delivered_text` knows a relayed body by its trigger's id, so it stays cut after its relay has left the configuration.
 - **Repeats.** The relay sends until it is answered. The write comes before the answer, so a message the actor died on is either not there, and taken when it comes again, or there, and `repeated`. The project simulation kills the actor inside a delivery and requires each message once, under its writer's name.
 
+### Answers to the room
+
+With a relay's `share` the router may answer its listed senders and not the owner alone (protocol-change/158). `project/asking` holds the rule, and `route.answer`, `queue.consider` and `intake` read it.
+
+```mermaid
+flowchart TD
+    Mark["project_relay.answers_to: share set,<br/>sender listed, message addressed"] --> In["inputs.answers, stored with the trigger"]
+    In --> Queue{"gate refuses it as work,<br/>and the thread had its answers?"}
+    Queue -- "yes" --> Held["held: answers"]
+    Queue -- "no" --> Offer["offered to the router"]
+    Offer --> Host{"may_be_told: does the table<br/>still allow it?"}
+    Host -- "no" --> Refused["refused, still on the table"]
+    Host -- "yes" --> Engine{"asking.may_answer"}
+    Engine -- "AnsweredEnough" --> Refused
+    Engine -- "ok" --> Line["ReplyQueued, a ruling if replies = allowed,<br/>RoutedAnswer: one append"]
+```
+
+- **No authority.** The gate does not read `answers`. An agent's question is offered without a rule, and `route.authorize` still refuses to make work of it.
+- **The loop ends.** `room_left` counts the agents' messages answered in a thread since a person's last one, and stops at `max_unattended`. The count is a function of the thread, so a replay finds the same.
+- **A later answer.** `answer_settled` takes one for a message off the table only while a post of the owner's is on it.
+- **Threads of tickets.** `follow_or_route` sends a message that may be answered to the router and not to the ticket's worker, which can't reply.
+- **Jev.** `candidates_under` leaves such a message out, so the router decides it.
+- **Checks.** `machine_test` runs the engine's rules over random events and over a script of agents that only ask. The project simulation asks from a room whose `share` comes and goes with each restart, and requires each answer to have its words in the ledger, a listed asker, and a table that allowed it.
+
 ### The way back
 
 The daemon can't post in a room it does not know, so the relay reads what there is to post (protocol-change/157). `client/project_relay_outbox` is that outbox as a value, folded from the ledger's lines like the conversation.
@@ -463,7 +488,7 @@ flowchart TD
 
 - **Order.** An id is the ledger line that made the item and a place in it. A reply has none until it is released, so one the owner sends a day late comes after whatever the relay had read by then.
 - **Crashes.** An item is there exactly when its line is. The cursor a relay sends is also its receipt, and the relay's own copy is what keeps it from posting twice. The project's `RelayRead` only lets it forget.
-- **Progress.** `follow` compares where each relayed message stood with where it stands: undecided, declined, or on a ticket that is open or over. It reports messages said to the agent, and those that opened a ticket.
+- **Progress.** `follow` compares where each relayed message stood with where it stands: undecided, declined, answered, or on a ticket that is open or over. An answer makes no step until the owner has ruled on it: `settled` then writes `answered` behind the reply, or `declined` if it was discarded. It reports messages said to the agent, and those that opened a ticket.
 - **The owner's hold.** A draft is in the board's `held` beside the GitHub replies, and `rule_on_reply` sends its key to the outbox. A reply that need not wait is written with its ruling in one append, so a replay never asks what the setting was.
 - **Compaction.** The snapshot document carries the unread items and the drafts, thirty days and 1000 of each at most.
 - **Checks.** The project simulation runs a relay that loses pages and an owner who rules late, with the actor dying between any two commits and the relay's setting changing at each restart. In the end the relay has stored each released reply once, in order, and the steps of each message say where the engine has it.

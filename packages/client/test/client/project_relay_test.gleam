@@ -69,6 +69,7 @@ fn room() -> Relay {
     bots: ["build-agent", "grace"],
     account: "loom-bot",
     replies: RepliesWait,
+    share: None,
   )
 }
 
@@ -86,6 +87,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         bots: ["build-agent"],
         account: "loom-bot",
         replies: RepliesWait,
+        share: None,
       ),
       Relay(
         name: "forum",
@@ -95,6 +97,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         bots: [],
         account: "loom-bot",
         replies: RepliesWait,
+        share: None,
       ),
     ]
 }
@@ -109,6 +112,25 @@ pub fn a_relays_replies_wait_unless_the_table_lets_them_go_test() {
   assert replies("replies = \"held\"\n") == [RepliesWait]
   assert replies("replies = \"allowed\"\n")
     == [project_sources.RepliesGoToListed]
+}
+
+// The router answers nobody through a relay until the owner says what it may tell.
+pub fn a_relay_says_what_may_be_shared_or_shares_nothing_test() {
+  let share = fn(line: String) {
+    parse(room_table <> line)
+    |> result.map(fn(sources) {
+      list.map(sources.relays, fn(relay) { relay.share })
+    })
+  }
+  assert share("") == Ok([None])
+  assert share("share = \" The state of open work. \"\n")
+    == Ok([Some("The state of open work.")])
+  assert result.is_error(share("share = \" \"\n"))
+  assert result.is_error(share("share = true\n"))
+  assert result.is_ok(share("share = \"" <> string.repeat("a", 2000) <> "\"\n"))
+  assert result.is_error(share(
+    "share = \"" <> string.repeat("a", 2001) <> "\"\n",
+  ))
 }
 
 pub fn a_relay_table_that_could_be_misread_is_refused_test() {
@@ -285,6 +307,30 @@ pub fn no_delivery_ever_speaks_as_the_owner_test() {
         }
     }
   }
+}
+
+// Whatever a delivery says, the router may answer it only when the owner said what
+// it may tell and a listed sender said it to the agent.
+pub fn only_a_listed_asker_may_be_answered_test() {
+  use delivery <- qcheck.run(config(delivery_seed), deliveries())
+  let sharing = Relay(..room(), share: Some("The state of open work."))
+  let answers = fn(relay) {
+    project_relay.arrival(relay, [], delivery, 7)
+    |> result.map(fn(arrival) { arrival.trigger.inputs.answers })
+  }
+  let listed =
+    list.contains(list.append(room().allow, room().bots), delivery.sender)
+  let asked = listed && delivery.addressing == model.Addressed
+  case answers(sharing) {
+    Ok(mark) -> {
+      assert { mark == model.AnswersAllowed } == asked
+      assert answers(room()) == Ok(model.AnswersWithheld)
+    }
+    Error(_) -> Nil
+  }
+
+  assert project_relay.listed_and_shared(sharing, delivery.sender) == listed
+  assert !project_relay.listed_and_shared(room(), delivery.sender)
 }
 
 pub fn two_messages_never_share_an_id_test() {

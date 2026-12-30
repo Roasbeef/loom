@@ -1157,11 +1157,26 @@ pub fn the_source_is_a_fixed_phrase_and_never_a_login_test() {
     body,
     "\"source\":\"a comment by a listed person, not addressed to the agent\"",
   )
-  assert jev.source_of(model.Inputs(model.Owner, model.Addressed, None))
+  assert jev.source_of(model.Inputs(
+      model.Owner,
+      model.Addressed,
+      None,
+      model.AnswersWithheld,
+    ))
     == jev.FromOwner
-  assert jev.source_of(model.Inputs(model.Person, model.Unaddressed, None))
+  assert jev.source_of(model.Inputs(
+      model.Person,
+      model.Unaddressed,
+      None,
+      model.AnswersWithheld,
+    ))
     == jev.FromPersonNotAddressing
-  assert jev.source_of(model.Inputs(model.Unlisted, model.Unaddressed, None))
+  assert jev.source_of(model.Inputs(
+      model.Unlisted,
+      model.Unaddressed,
+      None,
+      model.AnswersWithheld,
+    ))
     == jev.FromStranger
 }
 

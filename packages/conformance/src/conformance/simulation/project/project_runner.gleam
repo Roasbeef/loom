@@ -131,7 +131,9 @@ type Run {
     posted: List(Item),
     /// Every item the relay was ever shown, by its id's text, stored or not.
     shown: Dict(String, Item),
-    /// The ledger's replies that were let go, newest first, by key.
+    /// The router's replies in the ledger, by the key each has as a draft.
+    replies: Dict(String, project_invariant.Reply),
+    /// The words of those that were let go, newest first.
     let_go: List(String),
     notes: Int,
     armed: Option(#(Int, Restart)),
@@ -187,6 +189,7 @@ pub fn run(script: Script, name: String) -> Outcome {
       cursor: project_relay_outbox.start,
       posted: [],
       shown: dict.new(),
+      replies: dict.new(),
       let_go: [],
       notes: 0,
       armed: None,
@@ -965,6 +968,7 @@ fn step_name(step: project_relay_outbox.Step) -> String {
     project_relay_outbox.Opened(_) -> "opened"
     project_relay_outbox.Joined(_) -> "joined"
     project_relay_outbox.Declined -> "declined"
+    project_relay_outbox.Answered -> "answered"
     project_relay_outbox.Stopped(_) -> "stopped"
     project_relay_outbox.Ended(..) -> "ended"
     project_relay_outbox.Reopened(_) -> "reopened"
@@ -1058,12 +1062,29 @@ fn route_one(run: Run, id: String, message: Message) -> Run {
         )
       run
     }
-    project_script.Noise, _ | project_script.Question, Some(_) ->
-      act_on(run, subject, tools.Ignore)
+    project_script.Question, Some(_) -> answer_or_ignore(run, id)
+    project_script.Noise, _ -> act_on(run, subject, tools.Ignore)
     project_script.FollowUp(of:), _ ->
       act_on(run, subject, join(run, id, message, of))
     project_script.Work, _ | project_script.Offside, _ ->
       act_on(run, subject, accept(run, id, message))
+  }
+}
+
+/// The router answers whoever asks and learns from the refusal whom it may not
+/// answer, so every sender and every source is tried.
+fn answer_or_ignore(run: Run, id: String) -> Run {
+  let subject = model.TriggerId(id)
+  let said =
+    project_host.queue_reply(
+      run.life.handle,
+      tools.Reply(subject:, purpose: tools.Answer, text: "It is so: " <> id),
+    )
+
+  // What may not be answered is left alone.
+  case said {
+    Ok(Nil) -> run
+    Error(_) -> act_on(reach(run, "answered/refused"), subject, tools.Ignore)
   }
 }
 
@@ -1440,12 +1461,14 @@ fn take_line(run: Run, stored: project_ledger.StoredEvent) -> Run {
           delivered: project_world.delivered(run.world),
           offers: run.offers,
           service: run.service,
+          life: run.lives,
+          replies: run.replies,
         )
       let broke = project_invariant.line(entry, context)
       let run =
         Run(..run, violations: list.append(list.reverse(broke), run.violations))
         |> spoke_once(line)
-        |> note_line(line)
+        |> note_line(stored.seq, line)
 
       // Only the engine's own lines change its state.
       case line {
@@ -1514,16 +1537,34 @@ fn spoke_once(run: Run, line: project_records.Line) -> Run {
 }
 
 /// Names the decision a line records.
-fn note_line(run: Run, line: project_records.Line) -> Run {
+fn note_line(run: Run, seq: Int, line: project_records.Line) -> Run {
   // Only what a sweep must reach is named.
   case line {
     project_records.Host(project_records.RelayReplySettled(
       key:,
       ruling: project_records.SendReply,
       by:,
-    )) ->
-      Run(..run, let_go: [key, ..run.let_go])
+    )) -> {
+      let words =
+        dict.get(run.replies, key)
+        |> result.map(fn(reply) { reply.text })
+        |> result.lazy_unwrap(fn() { "nothing under " <> key })
+      Run(..run, let_go: [words, ..run.let_go])
       |> reach("reply/let-go-by-" <> by)
+    }
+    project_records.Host(project_records.ReplyQueued(subject:, purpose:, body:)) -> {
+      let key = project_relay_outbox.draft_key(seq, subject)
+      let reply = project_invariant.Reply(subject:, purpose:, text: body, seq:)
+      Run(..run, replies: dict.insert(run.replies, key, reply))
+    }
+    project_records.Engine(event.RoutedAnswer(trigger)) ->
+      case dict.get(run.messages, trigger.value) {
+        Ok(project_script.Message(writer: Some(project_script.Robot), ..)) ->
+          reach(run, "answered/agent")
+        Ok(project_script.Message(writer: Some(_), ..)) ->
+          reach(run, "answered/teammate")
+        Ok(project_script.Message(writer: None, ..)) | Error(Nil) -> run
+      }
     project_records.Host(project_records.JevFallback(why:, ..)) ->
       reach(run, "fallback/" <> why)
     project_records.Engine(event.RoutedIgnore(_, Some(_))) ->

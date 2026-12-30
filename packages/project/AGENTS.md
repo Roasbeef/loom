@@ -36,6 +36,8 @@ it is pinned for release.
   table plus the generation limit (`max_generation`); `acceptance` says
   whether an inferred trigger may be accepted (`Auto`, a rule and a current
   verdict), recorded only (`Observe`) or refused.
+- `project/asking` decides whom the router may answer besides the owner, how often and
+  when. It reads the thread and the offered batch and keeps no state.
 - `project/host` holds `CheckPassed`, an opaque proof whose only constructor,
   `host.passed`, belongs to the host's event path and to the codec.
 - `project/readiness` owns `Readiness` and its transition table. `Ready`
@@ -185,10 +187,17 @@ it is pinned for release.
   send it: a minute apart, twenty an hour, six for one ticket until a person speaks, none
   at the token ceiling. `RouterSaid` is bounded at twelve an hour, and its question
   stands until the owner's next post. The statem tag is `news`.
-- **Only the owner is answered.** `RoutedAnswer` needs an offered trigger whose
-  sender is `model.Owner`, settles it as `state.Answered` and has no effects
-  (statem tag `answer`). `Requeued` takes it back when work was wanted. The answer's
-  text is a host record.
+- **An answer opens nothing.** `RoutedAnswer` settles an offered trigger as
+  `state.Answered` and has no effects (statem tag `answer`). It takes an owner's post, or
+  a message whose source marked it `AnswersAllowed`, from a listed sender who addressed
+  the agent (`asking.invited`, protocol-change/158). `Requeued` takes it back when work
+  was wanted. The answer's text is a host record.
+- **Agents that answer each other come to rest.** A thread takes `asking.max_unattended`
+  answers to `ListedBot` messages that came since a person's last one (statem tag
+  `answer-loop`, reached by the `talk` script). The next is `Held(HeldByAnswers)`, or
+  refused as `AnsweredEnough` when it is already offered.
+- **A settled message is answered again only on the owner's word**, which is a post of
+  theirs in the offered batch (`asking.owner_has_the_floor`).
 - **Slots.** `max_workers` general slots plus one reserved for a ticket whose
   demand is `ByPerson`. `schedule.run` is the only place an assignment is
   made, and it skips withdrawn and ended tickets.

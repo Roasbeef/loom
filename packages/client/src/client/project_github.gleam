@@ -439,6 +439,7 @@ fn build(context: Context, note: Note) -> Arrival {
         rule: option.map(matched, fn(rule) {
           model.RuleMatch(model.RuleId(rule.name), rule.approvals)
         }),
+        answers: model.AnswersWithheld,
       ),
       generation:,
       at_ms: context.now_ms,
@@ -845,6 +846,7 @@ pub fn failure_arrival(
         rule: option.map(matched, fn(rule) {
           model.RuleMatch(model.RuleId(rule.name), rule.approvals)
         }),
+        answers: model.AnswersWithheld,
       ),
       generation:,
       at_ms: context.now_ms,

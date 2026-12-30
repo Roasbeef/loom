@@ -647,6 +647,7 @@ pub fn a_relays_member_names_each_sender_and_does_nothing_else_test() {
       bots: [],
       account: "loom-bot",
       replies: project_sources.RepliesWait,
+      share: None,
     )
   let daemon =
     boot_under(
@@ -1979,7 +1980,7 @@ fn route_turn(request: Request) -> String {
       request.reply_says,
       "asks for information and for no work",
     )
-    && string.contains(request.reply_says, "settles the post")
+    && string.contains(request.reply_says, "settles the message")
   let asks_of_code = string.contains(request.last_text, "what does README say?")
   let started = handle_in(request.last_raw)
   let heard = string.contains(request.last_raw, "HELPER-FOUND")
@@ -2485,6 +2486,7 @@ fn deliver_unadmitted(path: String) -> Nil {
         sender: project_model.Unlisted,
         addressing: project_model.Unaddressed,
         rule: None,
+        answers: project_model.AnswersWithheld,
       ),
       generation: 0,
       at_ms: ffi_os.system_time_ms(),

@@ -2003,13 +2003,17 @@ and no model wrote it. Its `step` is
 - `joined`: it was added to the ticket.
 - `declined`: it will not be worked on. `ticket` is null. The owner can have it looked at again, and
   then another step follows.
+- `answered`: the router answered it and opened no work (protocol-change/158). It follows the answer,
+  once that is sent. If the owner discards the answer the step is `declined`. `ticket` is null.
 - `stopped`: it stopped the ticket.
 - `ended`: the ticket is over, and `outcome` is `done` when its work was merged and `closed`
   otherwise. `outcome` is null on every other step.
 - `reopened`: a ticket that had ended is worked on again.
 
 Progress is given for a message that was `addressed`, and for one that opened a ticket without being. A
-`reply` is the router's text, with `acknowledge`, `clarify` or `decline` as its `purpose`. It waits for
+`reply` is the router's text, with `acknowledge`, `clarify`, `decline` or `answer` as its `purpose`. An
+`answer` settles the message, and is given only where the relay's table has a `share`
+(protocol-change/158). A relay passes over a `step` or a `purpose` it does not know. A reply waits for
 `projects.settle_reply` first, unless the relay's table has `replies = "allowed"`. Its text encodes to
 at most 16384 bytes. A stranger's message may have shaped it, so a relay posts it as plain text.
 

@@ -90,8 +90,8 @@ pub type Decision {
   /// The router ignored it.
   Ignored
 
-  /// The router answered it, and it asked for no work. Only an owner's post is
-  /// ever answered.
+  /// The router answered it, and it asked for no work. It is an owner's post, or a
+  /// message its source lets the router answer (`project/asking`).
   Answered
 
   /// Overload shed it. Only inferred triggers are ever shed.
@@ -138,6 +138,10 @@ pub type Hold {
 
   /// The project's token ceiling is reached.
   HeldByCeiling
+
+  /// An agent asked in a thread that has had its answers, and the gate would not
+  /// let the message become work.
+  HeldByAnswers
 }
 
 /// Where a stored trigger is in its life.

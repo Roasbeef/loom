@@ -562,7 +562,7 @@ when the script says so, so nothing sleeps and a seed takes a few hundredths of 
 
 A script is one list of steps. The semantic half is posts, batches of comments, messages that
 a relay delivers from a room and sends again when it heard no answer, the relay reading what
-there is to post, the router's questions back and the owner's rulings on them, its decisions, the end of its runs, and a person who stops, closes or retries a ticket or queues
+there is to post, the router's questions back and its answers, the owner's rulings on both, its decisions, the end of its runs, and a person who stops, closes or retries a ticket or queues
 a decided message again. The other half, drawn from its own stream, is what goes wrong: the
 service answers late, twice, out of order, with a new model, an unsafe model name, half an
 answer, something that is not JSON, a bad status, or not at all; time passes the end of a
@@ -579,6 +579,7 @@ script is a script, and a failure is shrunk by dropping steps from both halves.
 | `inferred/`, `note/`, `owner/` | Inferred work is taken on only when every open inferred ticket was shown, the note declines no possible follow-up, an owner's post is never declined, and an owner's question goes to the router |
 | `trigger/`, `fallback/`, `router/` | A trigger is decided once, answered once in each offer, and at the end is decided or with the router; nothing is recorded about one already decided; no router turn ends with a candidate the router was never told of, and the router hears of a trigger's offers in the order they were made |
 | `ticket/`, `worker/` | A stopped ticket takes nothing, and a trigger starts one worker |
+| `answer/` | An answer into a room goes to a listed sender who addressed the agent, while the owner's table allows it, with its words in the line before |
 | `outbox/`, `reply/` | A relay is given each item after its cursor, in order and unchanged, and nothing turns up behind what it has seen; in the end it has stored every reply that was let go once, and the steps of each message can follow each other and end where the engine has it |
 | `sender/`, `relay/` | A message arrives once, under its writer's name and class, and as the owner's only when the owner posted it; a relayed one is never lost, and the actor knows a repeat from a new one, across a death too |
 

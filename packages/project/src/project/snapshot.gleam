@@ -540,6 +540,7 @@ fn hold_json(hold: state.Hold) -> Json {
       ])
     state.HeldByAttention -> json.object([#("k", json.string("attention"))])
     state.HeldByCeiling -> json.object([#("k", json.string("ceiling"))])
+    state.HeldByAnswers -> json.object([#("k", json.string("answers"))])
   }
 }
 
@@ -558,6 +559,7 @@ fn hold_decoder() -> Decoder(state.Hold) {
     }
     "attention" -> decode.success(state.HeldByAttention)
     "ceiling" -> decode.success(state.HeldByCeiling)
+    "answers" -> decode.success(state.HeldByAnswers)
     _ -> decode.failure(state.HeldByAttention, "Hold")
   }
 }

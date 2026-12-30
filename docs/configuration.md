@@ -827,6 +827,13 @@ the board until the owner sends it. With `replies = "allowed"`, one to a sender 
 `bots` goes to the room unread, and one to anybody else still waits. The table is read when the
 daemon starts.
 
+The router answers questions from the room only when `share` says what it may tell
+(protocol-change 158), for example `share = "The state of open work and of public pull requests."`.
+It then answers the names in `allow` and `bots` when they address the agent, and nobody else. An
+answer starts no work. Everybody in the room can read it, and `share` guides a model that has read
+your code, so leave `replies` at `held` until you trust what it writes. A thread takes three answers
+to agents, and then none until a person writes there.
+
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
 | `kind` | string | required | `relay` | The source's kind. |
@@ -837,6 +844,7 @@ daemon starts.
 | `bots` | array of strings | none | at most 64 names | Bots and agents whose messages may become inferred work. |
 | `account` | string | required | a name | The agent's own name there. Its messages are dropped. |
 | `replies` | string | `held` | `held`, `allowed` | Whether the router's replies wait for the owner. It does not depend on `publish`. |
+| `share` | string | none | 1 to 2000 bytes | What the router may tell the people in `allow` and the agents in `bots` when they ask. Without it the router answers none of them. Every message that the relay marks as addressed from a name in `bots` may be answered, so a relay should not mark automatic status notes so. |
 
 A name here holds letters, digits and `-_.[]`, at most 64 bytes, and is not `owner`.
 

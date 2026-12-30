@@ -46,7 +46,7 @@ pub const slots = ["conduct", "delegation"]
 /// The most characters a rewritten slot may have. The router reads its prompt on
 /// every message, so a rewrite that lists every case it saw costs more than it
 /// gives.
-pub const max_slot_length = 8500
+pub const max_slot_length = 10_000
 
 /// A message with the set it is from, under the id a search knows it by.
 pub type Task {

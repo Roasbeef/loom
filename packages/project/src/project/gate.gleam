@@ -81,7 +81,7 @@ pub type Admission {
 ///   source: model.SourceId("composer"),
 ///   thread: model.ThreadId("th"),
 ///   actor: model.ActorId("me"),
-///   inputs: model.Inputs(model.Owner, model.Addressed, option.None),
+///   inputs: model.Inputs(model.Owner, model.Addressed, option.None, model.AnswersWithheld),
 ///   generation: 0,
 ///   at_ms: 0,
 /// )

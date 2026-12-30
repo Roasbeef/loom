@@ -66,7 +66,16 @@ pub type Context {
     offers: Dict(String, Int),
     /// The service in force.
     service: Service,
+    /// Which start of the actor wrote the line, counted from one.
+    life: Int,
+    /// The router's replies so far, by the key each has as a draft.
+    replies: Dict(String, Reply),
   )
+}
+
+/// One reply of the router's, as its line has it.
+pub type Reply {
+  Reply(subject: String, purpose: String, text: String, seq: Int)
 }
 
 /// What a request must never hold, and where it must go. `current` is the
@@ -191,6 +200,8 @@ pub fn line(entry: Entry, context: Context) -> List(Violation) {
       )
     project_records.Engine(event.TriggerArrived(trigger, _)) ->
       arrived(entry, context, trigger)
+    project_records.Engine(event.RoutedAnswer(trigger)) ->
+      told(entry, context, trigger.value)
     project_records.Engine(event.RouterTurnEnded) -> turn_ended(entry, context)
     project_records.Host(project_records.JevFallback(trigger:, why:)) ->
       broken(
@@ -200,6 +211,40 @@ pub fn line(entry: Entry, context: Context) -> List(Violation) {
       )
     project_records.Engine(_) | project_records.Host(_) -> []
   }
+}
+
+/// An answer into the room is to a listed writer who spoke to the agent, while the
+/// owner allows it, and its words are in the ledger just ahead of it. A death
+/// between the two would settle a message that nobody answered, or answer one
+/// that is offered again.
+fn told(entry: Entry, context: Context, trigger: String) -> List(Violation) {
+  let listed =
+    dict.get(context.messages, trigger)
+    |> result.map(fn(message) { message.writer != Some(Stranger) })
+    |> result.unwrap(False)
+  let addressed =
+    state.record(entry.before, model.TriggerId(trigger))
+    |> result.map(fn(stored) {
+      stored.trigger.inputs.addressing == model.Addressed
+    })
+    |> result.unwrap(False)
+
+  let worded =
+    list.any(dict.values(context.replies), fn(reply) {
+      reply.subject == trigger
+      && reply.purpose == project_records.answer_purpose
+      && reply.seq == entry.seq - 1
+    })
+
+  list.append(
+    broken(!worded, "answer/has-its-words", trigger),
+    broken(
+      string.starts_with(trigger, "r~")
+        && !{ listed && addressed && project_world.shares(context.life) },
+      "answer/only-where-allowed",
+      trigger <> " in life " <> int.to_string(context.life),
+    ),
+  )
 }
 
 /// A message arrives once and as its writer's. Only a post of the owner's is the
@@ -267,7 +312,7 @@ pub fn nothing_lost(
 }
 
 /// What the relay stored in the end is what happened. The replies are those the
-/// ledger let go, each once and in that order. For every message that was said to
+/// ledger let go, by their words, each once and in that order. For every message that was said to
 /// the agent, or that opened a ticket, the steps are ones that can follow each
 /// other and end where the engine has the message.
 pub fn room_told(
@@ -281,14 +326,6 @@ pub fn room_told(
         project_relay_outbox.Reply(text:, ..) -> Ok(text)
         project_relay_outbox.Progress(_) -> Error(Nil)
       }
-    })
-
-  // The router's words name the message, as the key of the reply does.
-  let expected =
-    list.map(let_go, fn(key) {
-      "Which one? "
-      <> { string.split_once(key, ":") |> result.map(fn(found) { found.1 }) }
-      |> result.unwrap(key)
     })
 
   let steps_of = fn(request: String) {
@@ -333,9 +370,9 @@ pub fn room_told(
 
   list.append(
     broken(
-      replies != expected,
+      replies != let_go,
       "outbox/replies-once-each",
-      string.inspect(replies) <> " for " <> string.inspect(expected),
+      string.inspect(replies) <> " for " <> string.inspect(let_go),
     ),
     progress,
   )
@@ -345,7 +382,8 @@ pub fn room_told(
 fn follows(steps: List(project_relay_outbox.Step)) -> Bool {
   case steps {
     [] -> True
-    [project_relay_outbox.Declined, ..rest] -> follows(rest)
+    [project_relay_outbox.Declined, ..rest]
+    | [project_relay_outbox.Answered, ..rest] -> follows(rest)
     [project_relay_outbox.Stopped(_)] -> True
     [project_relay_outbox.Opened(ticket), ..rest]
     | [project_relay_outbox.Joined(ticket), ..rest] -> works(rest, ticket)
@@ -400,10 +438,17 @@ fn says(
     | state.Decided(state.Shed), Ok(project_relay_outbox.Declined)
     | state.Decided(state.WouldAccept), Ok(project_relay_outbox.Declined)
     -> addressed
-    state.Decided(state.Unrouted(_)), Error(Nil)
+
+    // An answer that waits for the owner has no step yet, and one that the owner
+    // dropped reads as declined.
+    state.Decided(state.Answered), Error(Nil)
+    | state.Decided(state.Answered), Ok(project_relay_outbox.Answered)
+    | state.Decided(state.Answered), Ok(project_relay_outbox.Declined)
+    | state.Decided(state.Unrouted(_)), Error(Nil)
     | state.Decided(state.Held(_)), Error(Nil)
     | state.Decided(state.OwnMessage), Error(Nil)
     | state.Decided(state.Unrouted(_)), Ok(project_relay_outbox.Declined)
+    | state.Decided(state.Unrouted(_)), Ok(project_relay_outbox.Answered)
     -> True
     _, _ -> False
   }
@@ -416,7 +461,9 @@ fn stands(step: project_relay_outbox.Step, over: Bool) -> Bool {
     | project_relay_outbox.Joined(_)
     | project_relay_outbox.Reopened(_) -> !over
     project_relay_outbox.Ended(..) -> over
-    project_relay_outbox.Declined | project_relay_outbox.Stopped(_) -> False
+    project_relay_outbox.Declined
+    | project_relay_outbox.Answered
+    | project_relay_outbox.Stopped(_) -> False
   }
 }
 

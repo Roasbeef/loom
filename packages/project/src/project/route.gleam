@@ -21,6 +21,7 @@
 import gleam/list
 import gleam/option
 import gleam/result
+import project/asking
 import project/event.{type Refusal}
 import project/gate.{Admitted, NotAdmitted, Proceed, RecordOnly, Refuse}
 import project/model.{
@@ -279,22 +280,61 @@ pub fn ignore(current: State, trigger: TriggerId) -> Step {
   }
 }
 
-/// The router answered a post of the owner's. The post is settled, no ticket
-/// opens and no worker starts. The owner can requeue it when work was wanted.
+/// The router answered a post of the owner's, or a message of somebody the owner
+/// lets it answer. The message is settled, no ticket opens and no worker starts.
+/// The owner can requeue it when work was wanted.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// // -> Error(NotTheOwnersPost(id)) for a comment, whoever wrote it
+/// // -> Error(NotTheOwnersPost(id)) for a comment on GitHub, whoever wrote it
 /// ```
 pub fn answer(current: State, trigger: TriggerId) -> Step {
   use stored <- result.try(state.record(current, trigger))
 
-  // Only an offered candidate can be answered, and only when it is a post. An
-  // answer to anything else would be shown nowhere.
+  // An owner's post needs only to be on the table, as no answer to it leaves the
+  // project. Anybody else's has to pass `asking` as well.
   case stored.fate, model.is_post(stored.trigger) {
     Offered, True -> Ok(#(settle(current, trigger, state.Answered), []))
-    Offered, False -> Error(event.NotTheOwnersPost(trigger))
-    Decided(_), _ | state.Awaiting, _ -> Error(event.NotOffered(trigger))
+    Offered, False -> {
+      use Nil <- result.map(asking.may_answer(current, stored.trigger))
+      #(settle(current, trigger, state.Answered), [])
+    }
+    Decided(decision), False -> answer_settled(current, stored, decision)
+    Decided(_), True | state.Awaiting, _ -> Error(event.NotOffered(trigger))
+  }
+}
+
+/// Answer a message that is off the table. The owner's post on it is the reason,
+/// so the bound on agents does not apply. A message that became work has a ticket
+/// to speak for it.
+fn answer_settled(
+  current: State,
+  stored: TriggerRecord,
+  decision: state.Decision,
+) -> Step {
+  let id = stored.trigger.id
+  let asked =
+    asking.invited(stored.trigger) && asking.owner_has_the_floor(current)
+
+  // What the project turned down, answered or left alone has nobody else to
+  // answer it.
+  case asked, decision {
+    True, state.Answered
+    | True, state.Ignored
+    | True, state.Unrouted(_)
+    | True, state.Held(_)
+    -> Ok(#(settle(current, id, state.Answered), []))
+    True, state.OwnMessage
+    | True, state.RecordedOnly
+    | True, state.Delivered(_)
+    | True, state.Accepted(_)
+    | True, state.Attached(_)
+    | True, state.Resumed(_)
+    | True, state.StoppedTicket(_)
+    | True, state.Shed
+    | True, state.WouldAccept
+    | False, _
+    -> Error(event.NotOffered(id))
   }
 }

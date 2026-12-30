@@ -489,8 +489,19 @@ pub type RuleMatch {
   )
 }
 
-/// What the gate reads to decide a trigger's strength. All of it comes from
-/// the source and none from a model.
+/// Whether a source lets the router answer a message's sender. It gives the sender
+/// nothing else: the gate does not read it.
+pub type Answers {
+  /// The router answers nobody but the owner.
+  AnswersWithheld
+
+  /// The owner said what the project may tell the listed senders of this source,
+  /// and this message is one of theirs, said to the agent.
+  AnswersAllowed
+}
+
+/// What a source says about a message. The gate reads the first three to decide
+/// the trigger's strength. All of it comes from the source and none from a model.
 pub type Inputs {
   Inputs(
     /// Who sent it.
@@ -499,6 +510,8 @@ pub type Inputs {
     addressing: Addressing,
     /// The rule that matched it, if any.
     rule: Option(RuleMatch),
+    /// Whether the router may answer it.
+    answers: Answers,
   )
 }
 

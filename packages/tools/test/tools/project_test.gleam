@@ -209,7 +209,7 @@ pub fn the_reply_tool_says_when_to_answer_and_what_it_settles_test() {
   list.each(
     [
       "`answer` instead of `route`", "a post of the owner's",
-      "asks for information and for no work", "settles the post",
+      "asks for information and for no work", "settles the message", "`sharing`",
       "no ticket opens",
     ],
     fn(words) {

@@ -18,9 +18,11 @@
 //// in `Auto` with a current verdict, and no inferred text ever steers a
 //// worker holding an explicit mandate, whatever the mode.
 
+import gleam/bool
 import gleam/dict
 import gleam/list
 import gleam/option
+import project/asking
 import project/event.{type Effect}
 import project/gate.{Admitted, NotAdmitted, Proceed}
 import project/model.{
@@ -148,12 +150,19 @@ fn subscribers(current: State, trigger: Trigger) -> List(Ticket) {
 }
 
 /// A follow-up goes straight to the tickets that follow its thread. What no
-/// subscribed ticket takes is a candidate for the router.
+/// subscribed ticket takes is a candidate for the router, and so is a message the
+/// router may answer: a question about work under way is asked in the thread of
+/// that work, and a worker has no way to reply there. The router attaches what
+/// was meant for the worker.
 fn follow_or_route(
   current: State,
   trigger: Trigger,
   strength: model.Strength,
 ) -> #(State, List(Effect)) {
+  use <- bool.lazy_guard(when: asking.invited(trigger), return: fn() {
+    queue.consider(current, trigger.id)
+  })
+
   let takers =
     subscribers(current, trigger)
     |> list.filter(fn(ticket) { takes(current, ticket, trigger, strength) })

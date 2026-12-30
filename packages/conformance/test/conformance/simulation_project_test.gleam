@@ -58,8 +58,9 @@ const reached_by_all = [
   "requeued/during-a-pass", "relay/taken", "relay/repeated",
   "relay/lost-with-the-actor", "relay/repeated-after-a-death", "outbox/read",
   "outbox/read-again", "outbox/reply", "outbox/opened", "outbox/joined",
-  "outbox/declined", "outbox/ended", "outbox/reopened",
+  "outbox/declined", "outbox/answered", "outbox/ended", "outbox/reopened",
   "reply/let-go-by-setting", "reply/let-go-by-owner", "reply/discard",
+  "answered/teammate", "answered/agent", "answered/refused",
 ]
 
 // --- pinned ------------------------------------------------------------------
@@ -98,7 +99,45 @@ fn pinned() -> List(#(String, String, Script)) {
     #("room-told", "outbox/reopened", room_told()),
     #("replies-ruled-on", "reply/let-go-by-owner", replies_ruled_on(9)),
     #("ruling-lost", "reply/let-go-by-owner", replies_ruled_on(1)),
+    #("teammate-asks", "answered/teammate", asks_the_room(Alice)),
+    #("agent-asks", "answered/agent", asks_the_room(Robot)),
+    #("asks-too-late", "answered/refused", asks_too_late()),
   ]
+}
+
+/// Somebody in the room asks, and is answered before the actor dies and after.
+/// The second start lets the answer go unread.
+fn asks_the_room(writer: project_script.Writer) -> Script {
+  script([
+    Act(Relays([#(Message(1, Some(writer), Question, 1), True)])),
+    Act(Routes(4)),
+    Weather(Dies(Restart(Hosted, True))),
+    Act(Relays([#(Message(2, Some(writer), Question, 2), True)])),
+    Act(Routes(4)),
+  ])
+}
+
+pub fn a_teammate_is_answered_in_the_room_test() {
+  holds("teammate-asks")
+}
+
+pub fn an_agent_is_answered_in_the_room_test() {
+  holds("agent-asks")
+}
+
+/// The question comes in while the owner allows answers, and is decided by the
+/// third start, which does not.
+fn asks_too_late() -> Script {
+  script([
+    Weather(Dies(Restart(Hosted, True))),
+    Relays([#(Message(1, Some(Alice), Question, 1), True)]) |> Act,
+    Weather(Dies(Restart(Hosted, True))),
+    Act(Routes(4)),
+  ])
+}
+
+pub fn an_answer_after_the_leave_is_taken_back_is_refused_test() {
+  holds("asks-too-late")
 }
 
 /// Two people ask for work in one batch, while an earlier one is out. The first

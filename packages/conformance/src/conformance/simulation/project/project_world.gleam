@@ -305,6 +305,12 @@ pub fn config(
               1 -> project_sources.RepliesWait
               _ -> project_sources.RepliesGoToListed
             },
+            // So does the leave to answer. A message that came in while there was
+            // one may be decided when there is none.
+            share: case shares(life) {
+              True -> Some("What the board says of the tickets.")
+              False -> None
+            },
           ),
         ],
         rules: [matching_all(rule, "github"), matching_all(relay_rule, relay)],
@@ -312,6 +318,11 @@ pub fn config(
     ),
     ports: fn() { ports(world, waiting, service, life) },
   )
+}
+
+/// Whether the actor's `life`th start may answer the room. Every third may not.
+pub fn shares(life: Int) -> Bool {
+  life % 3 != 0
 }
 
 /// A rule of a source that matches every simulated message.
