@@ -56,12 +56,14 @@ way back: the program reads the router's replies, which wait for the owner unles
 table lets them go, and what became of each message (protocol-change/157). With a `share`
 in the table the router also answers the people and agents on its lists, within what that
 text allows and at most three times to agents in a thread without a person
-(protocol-change/158). No run has measured how well it keeps to the text, and
-`packages/eval`'s router trial has no case for it. With `starts` in the table the router also
-opens threads there and hands work to listed agents, each after the owner's yes unless the
-table lets it go (protocol-change/160, `client/project_starts`). It can't pass a teammate's
-request on by itself, and no run has measured when it chooses to start something. Three
-other things are left. A relay polls, because there is no wait. The table is the daemon's and needs a
+(protocol-change/158). With `starts` in the table the router also opens threads there and
+hands work to listed agents, each after the owner's yes unless the table lets it go
+(protocol-change/160, `client/project_starts`). It can't pass a teammate's request on by
+itself. No run has measured how well it keeps to the text or when it chooses to start
+something. The sets for one are there: `decisions/room-team.json` and `room-security.json` in
+`packages/eval`, the second with answers and starts that are posted unread
+(`packages/eval/router/README.md`). Three other things are left. A relay polls, because there
+is no wait. The table is the daemon's and needs a
 restart, where the GitHub source's allow list is also a project's setting. And a
 member with no session can only be made by inviting it to one and revoking that.
 

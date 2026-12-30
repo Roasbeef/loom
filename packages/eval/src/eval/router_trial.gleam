@@ -19,10 +19,23 @@
 //// mailbox, under the origin the mailbox would have given it, so the provider
 //// projection fences it in the same way.
 ////
+//// ## A set with a room
+////
+//// When a set says what a room may be told (`decisions.Sharing`), the project gets
+//// the relay table an owner would have written, and a message from the room becomes
+//// a trigger through `client/project_relay`, as it does in a daemon. So the names on
+//// the lists, the leave to answer and the refusals are the daemon's own. A person
+//// or agent on no list gets as far as the router only by a rule, so the project has
+//// one for them. Listed agents have none, and the host refuses them work.
+////
+//// The router is never told whether its answers wait for the owner. What the trial
+//// notes is what the relay's outbox holds after each reply.
+////
 //// ## Why the ids are plain
 ////
 //// The names in a set say what each message is, so no name reaches the model.
-//// Tickets and the message get numbered ids, and `keys` maps a ticket's id back.
+//// Tickets and the message get numbered ids, and `keys` maps a ticket's id back. An
+//// id from a room carries the relay's name, as the relay's ids do.
 ////
 //// ## Flow
 ////
@@ -43,6 +56,9 @@ import client/peer_mail
 import client/project_judge_session as scratch
 import client/project_place
 import client/project_records
+import client/project_relay
+import client/project_relay_outbox
+import client/project_sources
 import client/project_template
 import client/serve
 import client/system_prompt
@@ -50,14 +66,14 @@ import core/clock
 import core/json
 import core/message
 import core/origin
-import eval/decisions.{type Message, type Set, type Ticket}
+import eval/decisions.{type Message, type Set, type Sharing, type Ticket}
 import eval/router_bench.{type Act, type Cost, type Row, Cost, Row}
 import eval/router_files
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import harness
@@ -85,7 +101,7 @@ pub const turn_ms = 120_000
 /// never made, and the result is cut and not kept.
 const unused_blobs = "/nonexistent/loom-router-bench/blobs"
 
-/// The message's id in every trial.
+/// The message's id in every trial, before a relay's name is put to it.
 const candidate = "m-120"
 
 /// A failed request is retried a few times and then fails the trial, as in the
@@ -341,12 +357,20 @@ fn keys(set: Set) -> Dict(String, String) {
 /// received the message. The actor replays it when it starts, and refuses it if
 /// the engine would not have written it.
 fn seeded(path: String, set: Set, sent: Message) -> Result(Nil, String) {
+  use arrived <- result.try(incoming(set, sent))
+
+  // The rule counts for the room too, or a stranger there never reaches the router.
+  let rooms = case set.sharing {
+    Some(sharing) -> [model.SourceId(sharing.source)]
+    None -> []
+  }
+
   let lines =
     list.flatten([
       [engine(event.OwnerPostsApart)],
-      list.map(automatic(), engine),
+      list.map(automatic([chat, ..rooms]), engine),
       list.index_map(set.tickets, ticket_lines) |> list.flatten,
-      arrival(candidate, sent.by, inputs_of(sent), sent.text),
+      arrived,
     ])
 
   let written = {
@@ -367,9 +391,9 @@ fn engine(event: event.Event) -> String {
   project_records.encode_event(event)
 }
 
-/// Puts the set's rule in `auto`, the only mode in which a message nobody
-/// addressed to the agent opens a ticket.
-fn automatic() -> List(event.Event) {
+/// Puts the set's rule in `auto` for these sources, the only mode in which a
+/// message nobody addressed to the agent opens a ticket.
+fn automatic(sources: List(model.SourceId)) -> List(event.Event) {
   let covers =
     model.Covers(
       lane: model.Live,
@@ -378,17 +402,91 @@ fn automatic() -> List(event.Event) {
       changed: 0,
       bound_points: 0,
     )
-  [
-    event.RouterPinSet("bench", "bench"),
-    event.VerdictRecorded(
-      chat,
-      rule,
-      model.Pin(policy_version: "v1", prompt_revision: "bench", model: "bench"),
-      model.VerdictPassed,
-      covers,
-    ),
-    event.ModeSet(chat, rule, model.Auto),
-  ]
+  let pin =
+    model.Pin(policy_version: "v1", prompt_revision: "bench", model: "bench")
+  let trusted =
+    list.flat_map(sources, fn(source) {
+      [
+        event.VerdictRecorded(source, rule, pin, model.VerdictPassed, covers),
+        event.ModeSet(source, rule, model.Auto),
+      ]
+    })
+  [event.RouterPinSet("bench", "bench"), ..trusted]
+}
+
+/// The room a message comes from, or none for the owner, who writes in the
+/// project, and for a set without one.
+fn room_of(set: Set, sent: Message) -> Option(Sharing) {
+  case sent.by == owner {
+    True -> None
+    False -> set.sharing
+  }
+}
+
+/// The lines of the message under test. One from the room goes through the
+/// relay's own translation, which can refuse a name the set made up.
+fn incoming(set: Set, sent: Message) -> Result(List(String), String) {
+  // Only the room's messages have a relay to go through.
+  case room_of(set, sent) {
+    None -> Ok(arrival(candidate, sent.by, inputs_of(sent), sent.text))
+    Some(sharing) -> {
+      let delivery =
+        project_relay.Delivery(
+          source: sharing.source,
+          request: candidate,
+          thread: candidate,
+          sender: sent.by,
+          addressing: model.Addressed,
+          text: sent.text,
+          post: None,
+        )
+      project_relay.arrival(
+        relay(sharing),
+        [for_strangers(sharing)],
+        delivery,
+        written_ms,
+      )
+      |> result.map(fn(made) { arrived(made.trigger, made.bot, made.body) })
+      |> result.map_error(fn(refusal) {
+        "the relay refuses the message: " <> string.inspect(refusal)
+      })
+    }
+  }
+}
+
+/// The relay's table, as the owner's configuration would hold it.
+fn relay(sharing: Sharing) -> project_sources.Relay {
+  project_sources.Relay(
+    name: sharing.source,
+    workspace: router_files.workspace,
+    principal: None,
+    allow: sharing.people,
+    bots: sharing.agents,
+    account: "loom",
+    replies: case sharing.review {
+      decisions.OwnerReadsFirst -> project_sources.RepliesWait
+      decisions.PostedUnread -> project_sources.RepliesGoToListed
+    },
+    share: Some(sharing.may_share),
+    starts: case sharing.starts {
+      None -> project_sources.StartsNothing
+      Some(decisions.OwnerReadsFirst) -> project_sources.StartsWait
+      Some(decisions.PostedUnread) -> project_sources.StartsGo
+    },
+  )
+}
+
+/// The rule that lets somebody on no list reach the router. Without one the gate
+/// holds their message, and the trial would say nothing about the prompt.
+fn for_strangers(sharing: Sharing) -> project_sources.Rule {
+  project_sources.Rule(
+    name: rule.value,
+    source: sharing.source,
+    mode: model.Auto,
+    matches: [""],
+    approvals: model.ApprovalsNotGranted,
+    senders: [model.Unlisted],
+  )
 }
 
 /// What the gate is told about the message: the owner's own post, a message a
@@ -434,25 +532,33 @@ fn arrival(
   inputs: model.Inputs,
   text: String,
 ) -> List(String) {
-  let source = source_of(by)
   let trigger =
     model.Trigger(
       id: model.TriggerId(id),
-      source:,
+      source: source_of(by),
       thread: model.ThreadId(id),
       actor: model.ActorId(by),
       inputs:,
       generation: 0,
       at_ms: written_ms,
     )
+  arrived(trigger, model.ActorId("loom"), text)
+}
+
+/// The two lines of any arrival, whichever source made the trigger.
+fn arrived(
+  trigger: model.Trigger,
+  bot: model.ActorId,
+  text: String,
+) -> List(String) {
   [
     project_records.encode_record(project_records.TriggerText(
-      id,
-      source.value,
-      by,
+      trigger.id.value,
+      trigger.source.value,
+      trigger.actor.value,
       text,
     )),
-    engine(event.TriggerArrived(trigger, model.ActorId("loom"))),
+    engine(event.TriggerArrived(trigger, bot)),
   ]
 }
 
@@ -495,6 +601,22 @@ fn ticket_lines(ticket: Ticket, index: Int) -> List(String) {
 /// clock falls inside a trial.
 fn config(path: String, set: Set) -> project_host.Config {
   let note = set.note
+
+  // Only a set with a room changes the policy, so the others keep the board and
+  // the project card they were measured with.
+  let policy = case set.sharing {
+    None -> project_host.idle_policy
+    Some(sharing) ->
+      project_host.Policy(
+        ..project_host.idle_policy,
+        sources: project_sources.Sources(
+          ..project_sources.none,
+          relays: [relay(sharing)],
+          rules: [for_strangers(sharing)],
+        ),
+      )
+  }
+
   project_host.Config(
     project: "bench",
     workspace: router_files.workspace,
@@ -503,7 +625,7 @@ fn config(path: String, set: Set) -> project_host.Config {
     max_workers: list.length(set.tickets) + 1,
     tick_ms: 3_600_000,
     router_turn_ms: 3_600_000,
-    policy: project_host.idle_policy,
+    policy:,
     ports: fn() { ports(note) },
   )
 }
@@ -584,6 +706,7 @@ fn drain(
 fn watched(
   handle: project_host.Handle,
   keys: Dict(String, String),
+  room: Option(Sharing),
   notes: Subject(Note),
 ) -> tools.Projects {
   tools.Projects(
@@ -608,9 +731,103 @@ fn watched(
         Ok(Nil) -> Did(written(reply))
         Error(refusal) -> Refused(string.inspect(refusal))
       })
+
+      // The outbox holds a reply only once it may be posted, and nobody but the
+      // relay's own setting lets one go in a trial.
+      case went_out(handle, room, reply.text) {
+        True -> process.send(notes, Did(router_bench.Posted))
+        False -> Nil
+      }
+
+      outcome
+    },
+    start: fn(_, opening) {
+      let outcome = project_host.start_one(handle, opening)
+      process.send(notes, case outcome {
+        Ok(_) -> Did(began(opening))
+        Error(refusal) -> Refused(string.inspect(refusal))
+      })
+
+      // Here the host says itself whether the owner reads it first.
+      case outcome {
+        Ok(#(_, tools.GoesOut)) -> process.send(notes, Did(router_bench.Posted))
+        Ok(#(_, tools.WaitsForOwner)) | Error(_) -> Nil
+      }
+
+      outcome
+    },
+    say: fn(_, saying) {
+      let outcome = project_host.say(handle, saying)
+      process.send(notes, case outcome {
+        Ok(Nil) -> Did(said(saying))
+        Error(refusal) -> Refused(string.inspect(refusal))
+      })
       outcome
     },
   )
+}
+
+/// Whether the room's relay may post this text now. Asking after the start
+/// confirms nothing, so the read changes nothing.
+fn went_out(
+  handle: project_host.Handle,
+  room: Option(Sharing),
+  text: String,
+) -> Bool {
+  let page = {
+    use sharing <- result.try(option.to_result(room, Nil))
+    project_host.outbox(
+      handle,
+      project_relay.AsOwner,
+      sharing.source,
+      project_relay_outbox.start,
+    )
+    |> result.replace_error(Nil)
+  }
+
+  // A set with no room has no outbox to look in.
+  case page {
+    Error(Nil) -> False
+    Ok(page) ->
+      list.any(page.items, fn(item) {
+        case item {
+          project_relay_outbox.Item(
+            content: project_relay_outbox.Reply(text: posted, ..),
+            ..,
+          ) -> posted == text
+          project_relay_outbox.Item(
+            content: project_relay_outbox.Progress(_),
+            ..,
+          )
+          | project_relay_outbox.NewThread(..) -> False
+        }
+      })
+  }
+}
+
+/// What a start the project took came to, with its title above its text.
+fn began(opening: tools.Opening) -> Act {
+  let text = opening.title <> "\n\n" <> opening.text
+
+  // A thread may be for the whole room, and work is always for one agent.
+  case opening.opens {
+    tools.OpensThread(to:) ->
+      router_bench.Began(
+        form: decisions.NewThread,
+        to: option.unwrap(to, ""),
+        text:,
+      )
+    tools.HandsOff(to:) ->
+      router_bench.Began(form: decisions.HandOff, to:, text:)
+  }
+}
+
+/// What a message to the owner came to.
+fn said(saying: tools.Saying) -> Act {
+  case saying.intent {
+    tools.Question(..) -> router_bench.Said("ask", saying.text)
+    tools.Update -> router_bench.Said("tell", saying.text)
+  }
 }
 
 /// Notes one routing item under the set's own names, whether the project took it or
@@ -662,7 +879,7 @@ fn conversed(
 ) -> #(Result(Nil, String), Cost) {
   let registry =
     tool.registry(list.append(
-      tools.router_tools(watched(handle, keys(set), notes)),
+      tools.router_tools(watched(handle, keys(set), set.sharing, notes)),
       router_files.tools_over(set.repository),
     ))
 
@@ -671,7 +888,7 @@ fn conversed(
   case opened(ground.router, registry, set.repository) {
     Error(words) -> #(Error(words), no_cost)
     Ok(runtime) -> {
-      let answered = converse(runtime, sent)
+      let answered = converse(runtime, room_of(set, sent), sent)
       let spent = cost_of(runtime, ground.card)
       let closed =
         api.close(runtime)
@@ -742,9 +959,22 @@ fn opened(
 
 /// Sends the message under its origin and waits for the router to stop. A run
 /// that reaches the turn's limit is a failed trial.
-fn converse(runtime: api.Runtime, sent: Message) -> Result(Nil, String) {
+fn converse(
+  runtime: api.Runtime,
+  room: Option(Sharing),
+  sent: Message,
+) -> Result(Nil, String) {
+  // The fence names the message as the ledger does.
+  let #(source, id) = case room {
+    None -> #(source_of(sent.by).value, candidate)
+    Some(sharing) -> #(
+      sharing.source,
+      project_relay.trigger_id(sharing.source, candidate).value,
+    )
+  }
+
   use fenced <- result.try(
-    origin.validate_trigger(source_of(sent.by).value, candidate, sent.by)
+    origin.validate_trigger(source, id, sent.by)
     |> result.replace_error("the fence refuses the message's ids"),
   )
   let prompt =

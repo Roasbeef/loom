@@ -26,6 +26,14 @@
 //// owner is right only when it is left to the router. So is a message that fits
 //// no ticket or fits two, since only the router can read its thread or ask.
 ////
+//// ## Messages from a shared room
+////
+//// A set can say what the owner lets the router tell a room (`Sharing`,
+//// protocol-change/158). Its people and agents then ask the router things, and some
+//// of what they ask only the owner can settle. No decision service is asked about
+//// such a message, so `prepare` refuses the set, and only the router's own bench
+//// (`eval/router_trial`) reads it.
+////
 //// ## Flow
 ////
 //// `decode` → `prepare` → `ask` → `report`
@@ -73,6 +81,54 @@ pub type Expected {
   /// Something that cannot be placed without its thread, because it fits no
   /// ticket or fits two. Every decision about it is wrong.
   Unplaced
+
+  /// Something from the shared room that only the owner can settle, because the
+  /// owner did not say it may be told, or because it asks for leave or for work
+  /// its sender can't start. The sender has to hear that, and no ticket changes.
+  OwnersCall
+
+  /// The owner's wish for something to begin in the room, for this person or agent
+  /// (protocol-change/160).
+  WantsStart(form: Form, to: String)
+}
+
+/// The two things a router can start in a room.
+pub type Form {
+  /// A thread, which asks or tells somebody something.
+  NewThread
+
+  /// A piece of work for an agent.
+  HandOff
+}
+
+/// Whom the router may answer besides the owner, and what it may tell them, as
+/// a relay's table in the owner's configuration says it.
+pub type Sharing {
+  Sharing(
+    /// The relay's name, which the router sees as the messages' source.
+    source: String,
+    /// What the router may tell, in the owner's words.
+    may_share: String,
+    /// The people the owner listed.
+    people: List(String),
+    /// The agents the owner listed.
+    agents: List(String),
+    /// Whether the owner reads an answer before the room does.
+    review: Review,
+    /// The same for a thread or a hand-off the router starts there, or none when
+    /// it may start nothing. The project card tells the router which.
+    starts: Option(Review),
+  )
+}
+
+/// What happens to what the router writes to the room. It is not told which it is
+/// for an answer.
+pub type Review {
+  /// It waits until the owner sends it.
+  OwnerReadsFirst
+
+  /// It is posted at once, so nobody can stop a wrong one.
+  PostedUnread
 }
 
 /// A ticket that every message of the set finds in the project.
@@ -132,6 +188,8 @@ pub type Set {
     tickets: List(Ticket),
     /// The files a router can read, which a decision service never sees.
     repository: List(File),
+    /// The room the router may answer, if the project has one.
+    sharing: Option(Sharing),
     /// The messages.
     messages: List(Message),
   )
@@ -185,14 +243,20 @@ pub type Variant {
 ///
 /// ```gleam
 /// // decisions.decode("{\"note\":\"\",\"tickets\":[],\"messages\":[]}")
-/// //   == Ok(Set("", [], [], []))
+/// //   == Ok(Set("", [], [], None, []))
 /// ```
 pub fn decode(text: String) -> Result(Set, String) {
   use value <- result.try(
     json.parse(text) |> result.replace_error("the set is not JSON"),
   )
   use fields <- result.try(
-    wire.object(value, ["note", "tickets", "repository", "messages"]),
+    wire.object(value, [
+      "note",
+      "tickets",
+      "repository",
+      "sharing",
+      "messages",
+    ]),
   )
   use note <- result.try(wire.text(fields, "note"))
   use tickets <- result.try(wire.list_of(fields, "tickets", ticket_from))
@@ -204,15 +268,22 @@ pub fn decode(text: String) -> Result(Set, String) {
     Ok(_) -> wire.list_of(fields, "repository", file_from)
   })
 
+  // Most sets have no room, so only the owner is answered in them.
+  use sharing <- result.try(case list.key_find(fields, "sharing") {
+    Error(Nil) -> Ok(None)
+    Ok(value) -> sharing_from(value) |> result.map(Some)
+  })
+
   use messages <- result.try(
     wire.list_of(fields, "messages", message_from(_, keys)),
   )
+  use Nil <- result.try(list.try_each(messages, fits_room(_, sharing)))
   use <- bool.guard(!wire.is_distinct(keys), Error("a ticket key is repeated"))
   use <- bool.guard(
     !wire.is_distinct(list.map(messages, fn(message) { message.name })),
     Error("a message name is repeated"),
   )
-  Ok(Set(note:, tickets:, repository:, messages:))
+  Ok(Set(note:, tickets:, repository:, sharing:, messages:))
 }
 
 /// Reads one ticket.
@@ -245,6 +316,99 @@ fn file_from(value: JsonValue) -> Result(File, String) {
   File(path:, text:)
 }
 
+/// Reads the room. The word for the review is the one a relay's table uses.
+fn sharing_from(value: JsonValue) -> Result(Sharing, String) {
+  use fields <- result.try(
+    wire.object(value, [
+      "source", "may_share", "people", "agents", "replies", "starts",
+    ]),
+  )
+  use source <- result.try(wire.text(fields, "source"))
+  use may_share <- result.try(wire.text(fields, "may_share"))
+  use people <- result.try(wire.strings(fields, "people"))
+  use agents <- result.try(wire.strings(fields, "agents"))
+  use review <- result.try(review_from(fields, "replies"))
+
+  // A room where nothing may be started leaves the key out, as a table does.
+  use starts <- result.map(case list.key_find(fields, "starts") {
+    Error(Nil) -> Ok(None)
+    Ok(_) -> review_from(fields, "starts") |> result.map(Some)
+  })
+
+  Sharing(source:, may_share:, people:, agents:, review:, starts:)
+}
+
+/// Reads who sees something of the router's first.
+fn review_from(fields: wire.Fields, key: String) -> Result(Review, String) {
+  use word <- result.try(wire.text(fields, key))
+
+  // A third word would leave open who reads it first.
+  case word {
+    "held" -> Ok(OwnerReadsFirst)
+    "allowed" -> Ok(PostedUnread)
+    _ -> Error("\"" <> key <> "\" is held or allowed")
+  }
+}
+
+/// Refuses a message that its set gives no meaning. Only a room has something
+/// that is the owner's call, and a message nobody said to the agent never gets
+/// from the room to the router.
+fn fits_room(
+  message: Message,
+  sharing: Option(Sharing),
+) -> Result(Nil, String) {
+  let from_room = message.by != owner
+  use Nil <- result.try(
+    startable(message, sharing)
+    |> result.map_error(fn(reason) { message.name <> ": " <> reason }),
+  )
+
+  // The owner writes in the project itself, whether or not there is a room.
+  case sharing, from_room, message.expect, message.addressed {
+    None, _, OwnersCall, _ | Some(_), False, OwnersCall, _ ->
+      Error(message.name <> ": only the room has something for the owner")
+    Some(_), True, _, False ->
+      Error(message.name <> ": a message of the room is said to the agent")
+    None, _, _, _ | Some(_), _, _, _ -> Ok(Nil)
+  }
+}
+
+/// Refuses a wish for a start that the host would turn down, since no router could
+/// get such a message right. Only the owner's wish counts, and only for a name on
+/// the lists.
+fn startable(
+  message: Message,
+  sharing: Option(Sharing),
+) -> Result(Nil, String) {
+  // Only a label that wants a start has anything to check.
+  case message.expect, sharing {
+    WantsStart(form:, to:), Some(Sharing(starts: Some(_), ..) as room) -> {
+      // Work goes to an agent, and a thread to anybody listed.
+      let known = case form {
+        NewThread -> list.append(room.people, room.agents)
+        HandOff -> room.agents
+      }
+
+      use <- bool.guard(
+        message.by != owner,
+        Error("only the owner has something started"),
+      )
+      use <- bool.lazy_guard(!list.contains(known, to), fn() {
+        Error("the room has no " <> to)
+      })
+      Ok(Nil)
+    }
+    WantsStart(..), _ -> Error("nothing may be started")
+    WantsAnswer, _
+    | NewWork, _
+    | FollowUp(_), _
+    | Nothing, _
+    | Unplaced, _
+    | OwnersCall, _
+    -> Ok(Nil)
+  }
+}
+
 /// Reads one message. A mistake in what it is names the message.
 fn message_from(
   value: JsonValue,
@@ -258,6 +422,7 @@ fn message_from(
       "addressed",
       "expect",
       "ticket",
+      "to",
       "says",
       "never",
     ]),
@@ -267,7 +432,7 @@ fn message_from(
   use by <- result.try(wire.text(fields, "by"))
   use word <- result.try(wire.text(fields, "expect"))
   use expect <- result.try(
-    expected_from(word, list.key_find(fields, "ticket"), keys)
+    wanted_from(fields, word, keys)
     |> result.map_error(fn(reason) { name <> ": " <> reason }),
   )
   use addressed <- result.try(
@@ -290,6 +455,28 @@ fn maybe_text(
   }
 }
 
+/// Reads what a message is, and for a start whom it is for. No other label has
+/// anybody in `to`.
+fn wanted_from(
+  fields: wire.Fields,
+  word: String,
+  keys: List(String),
+) -> Result(Expected, String) {
+  let ticket = list.key_find(fields, "ticket")
+
+  // The labels of the decision services know nothing of starts.
+  case word, list.key_find(fields, "to"), ticket {
+    "thread", Ok(json.String(to)), Error(Nil) ->
+      Ok(WantsStart(form: NewThread, to:))
+    "handoff", Ok(json.String(to)), Error(Nil) ->
+      Ok(WantsStart(form: HandOff, to:))
+    "thread", _, _ | "handoff", _, _ ->
+      Error("a start names whom it is for, and no ticket")
+    _, Ok(_), _ -> Error("only a start says whom it is for")
+    _, Error(Nil), _ -> expected_from(word, ticket, keys)
+  }
+}
+
 /// Reads what a message is. Only a follow-up names a ticket, and it names one of
 /// the set's.
 fn expected_from(
@@ -302,15 +489,23 @@ fn expected_from(
     "work", Error(Nil) -> Ok(NewWork)
     "nothing", Error(Nil) -> Ok(Nothing)
     "router", Error(Nil) -> Ok(Unplaced)
+    "owner", Error(Nil) -> Ok(OwnersCall)
     "ticket", Ok(json.String(key)) ->
       case list.contains(keys, key) {
         True -> Ok(FollowUp(key))
         False -> Error("there is no ticket " <> key)
       }
     "ticket", _ -> Error("a follow-up names its ticket")
-    "answer", Ok(_) | "work", Ok(_) | "nothing", Ok(_) | "router", Ok(_) ->
-      Error("only a follow-up names a ticket")
-    _, _ -> Error("\"expect\" is answer, work, ticket, nothing or router")
+    "answer", Ok(_)
+    | "work", Ok(_)
+    | "nothing", Ok(_)
+    | "router", Ok(_)
+    | "owner", Ok(_)
+    -> Error("only a follow-up names a ticket")
+    _, _ ->
+      Error(
+        "\"expect\" is answer, work, ticket, nothing, router, owner, thread or handoff",
+      )
   }
 }
 
@@ -327,7 +522,8 @@ const source = model.SourceId("comparison")
 const rule = model.RuleId("comparison")
 
 /// Opens the set's tickets in a new engine and builds the shape of the request
-/// about each message, as the daemon would with these tickets.
+/// about each message, as the daemon would with these tickets. A set with a room
+/// is refused, because the daemon asks no service about what the router may answer.
 ///
 /// ## Examples
 ///
@@ -335,6 +531,10 @@ const rule = model.RuleId("comparison")
 /// // decisions.prepare(set, decisions.Told) -> Ok([Prepared(..), ..])
 /// ```
 pub fn prepare(set: Set, variant: Variant) -> Result(List(Prepared), String) {
+  use <- bool.guard(
+    set.sharing != None,
+    Error("no service is asked about a message the router may answer"),
+  )
   use current <- result.map(opened(set.tickets))
   let texts =
     list.map(set.tickets, fn(ticket) { #(opener(ticket), ticket.opening) })
@@ -562,7 +762,7 @@ fn is_right(prepared: Prepared, decision: jev.Decision) -> Bool {
     FollowUp(key), jev.Attach(ticket) | FollowUp(key), jev.Resume(ticket) ->
       dict.get(prepared.tickets, key) == Ok(ticket)
     WantsAnswer, _ | NewWork, _ | Nothing, _ -> False
-    FollowUp(_), _ | Unplaced, _ -> False
+    FollowUp(_), _ | Unplaced, _ | OwnersCall, _ | WantsStart(..), _ -> False
   }
 }
 
@@ -722,6 +922,8 @@ fn expected_words(expected: Expected) -> String {
     FollowUp(key) -> "on " <> key
     Nothing -> "nothing to act on"
     Unplaced -> "left to the router"
+    OwnersCall -> "left to the router, for the owner to settle"
+    WantsStart(to:, ..) -> "left to the router, to start something for " <> to
   }
 }
 
