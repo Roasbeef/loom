@@ -37,6 +37,7 @@ pub fn inert() -> project_host.Ports {
     endpoint_of: fn(session) {
       Ok(peer_mail.Endpoint(session, fn(_) { Ok(json.Null) }))
     },
+    cut_checkout: fn(_) { Error("this test has no repository to clone") },
     observe_head: fn(_) { Error("this test has no worktree to read") },
     compare_heads: fn(_) { Error("this test has no repository") },
     run_check: fn(request) {

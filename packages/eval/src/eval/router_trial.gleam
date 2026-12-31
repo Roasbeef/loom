@@ -477,6 +477,7 @@ fn relay(sharing: Sharing) -> project_sources.Relay {
       Some(decisions.PostedUnread) -> project_sources.StartsGo
     },
     checker: None,
+    team_size: 0,
   )
 }
 
@@ -649,6 +650,7 @@ fn ports(note: String, files: List(decisions.File)) -> project_host.Ports {
     run_routine: fn(_) { Error("nothing here runs a routine") },
     rest_routine: fn(_) { Nil },
     stop_session: fn(_) { Ok(Nil) },
+    cut_checkout: fn(_) { Error(absent) },
     release_worktree: fn(_) { Ok(project_host.Removed) },
     endpoint_of: fn(session) {
       Ok(peer_mail.Endpoint(session, fn(_) { Ok(json.Null) }))
@@ -829,6 +831,11 @@ fn began(opening: tools.Opening) -> Act {
       )
     tools.HandsOff(to:) ->
       router_bench.Began(form: decisions.HandOff, to:, text:)
+
+    // No case of the set wants a team, so asking for one counts as opening a thread that
+    // nobody wanted.
+    tools.AsksForTeam(..) ->
+      router_bench.Began(form: decisions.NewThread, to: "", text:)
   }
 }
 

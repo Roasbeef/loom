@@ -103,6 +103,7 @@ fn reach(store: catalogue.Catalogue) -> project_places.Reach {
     working: fn(project) { project_host.working_at_rest(config(project)) },
     stop_router: fn(_) { Ok(Nil) },
     now_ms: fn() { 100 },
+    may_run: fn(_) { Ok(Nil) },
     decision_service: None,
   )
 }

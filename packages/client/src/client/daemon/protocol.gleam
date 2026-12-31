@@ -36,6 +36,7 @@ import client/project_relay
 import client/project_relay_outbox
 import client/project_routines
 import client/project_starts
+import client/project_team
 import client/workspaces
 import core/agency_limits.{
   type AgencyLimits, AgencyLimits, BoundedDepth, UnlimitedDepth,
@@ -321,6 +322,17 @@ pub type Command {
   /// What became of a thread or a hand-off the project started
   /// (protocol-change/160).
   ReportRelayOutcome(project: String, report: project_relay.Report)
+
+  /// Brings a team that the owner signed for in a relay's room
+  /// (protocol-change/166). The owner's, and the one member's that the relay's table
+  /// names. Repeating it says how far the team is.
+  BringTeam(project: String, asking: project_team.Asking)
+
+  /// Ends a team for good, whether or not it was ever brought. The same two may.
+  EndTeam(project: String, source: String, team: String)
+
+  /// The teams of a project. Owner-only.
+  ProjectTeams(project: String)
 
   /// A person's stop of one ticket, which withdraws its mandate. Owner-only.
   StopTicket(project: String, ticket: String)
@@ -1196,6 +1208,40 @@ fn decode_fields(
         project,
         project_relay.Report(source:, post:, outcome:, by:),
       )
+    }
+    "projects.bring_team" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use source <- result.try(text_field(fields, "source", 64))
+      use team <- result.try(text_field(fields, "team", 64))
+      use proposer <- result.try(text_field(fields, "proposer", 64))
+      use until <- result.try(whole_field(fields, "until_ms"))
+      use until_ms <- result.try(option.to_result(
+        until,
+        "until_ms is when the team is to end, in Unix milliseconds",
+      ))
+      use members <- result.try(wanted_field(fields))
+      use proof <- result.map(text_field(fields, "proof", 49_152))
+      BringTeam(
+        project,
+        project_team.Asking(
+          source:,
+          team:,
+          proposer:,
+          until_ms:,
+          members:,
+          proof:,
+        ),
+      )
+    }
+    "projects.end_team" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use source <- result.try(text_field(fields, "source", 64))
+      use team <- result.map(text_field(fields, "team", 64))
+      EndTeam(project, source, team)
+    }
+    "projects.teams" -> {
+      use project <- result.map(text_field(fields, "project", 64))
+      ProjectTeams(project)
     }
     "projects.stop" -> {
       use project <- result.try(text_field(fields, "project", 64))
@@ -2690,6 +2736,36 @@ fn addressed_field(
     Ok(json.Bool(True)) -> Ok(model.Addressed)
     Ok(json.Bool(False)) -> Ok(model.Unaddressed)
     Ok(_) | Error(Nil) -> Error("addressed must be true or false")
+  }
+}
+
+/// The members of a team as a relay names them. `project_team.asked` judges what they say.
+/// Here each only has to be whole.
+fn wanted_field(
+  fields: List(#(String, JsonValue)),
+) -> Result(List(project_team.Wanted), String) {
+  case list.key_find(fields, "members") {
+    Ok(json.Array(items)) ->
+      list.try_map(items, fn(item) {
+        // One member that can't be read refuses the whole list, as the owner signed it whole.
+        case item {
+          json.Object(member) -> {
+            use name <- result.try(text_field(member, "name", 64))
+            use job <- result.try(text_field(
+              member,
+              "job",
+              project_team.max_job_bytes,
+            ))
+            use tokens <- result.try(whole_field(member, "tokens"))
+            option.to_result(tokens, "a member has `tokens` above zero")
+            |> result.map(fn(tokens) {
+              project_team.Wanted(name:, job:, tokens:)
+            })
+          }
+          _ -> Error("a member is an object")
+        }
+      })
+    Ok(_) | Error(Nil) -> Error("members must be an array")
   }
 }
 

@@ -65,6 +65,29 @@ pub type Kind {
     /// The agent.
     to: String,
   )
+
+  /// A team of the project's own, which its owner is asked for in the room
+  /// (protocol-change/166). `IsAccepted` says that the owner signed, and `WasClosed` that
+  /// it is over or was not wanted.
+  Team(
+    /// How long it is wanted, in hours.
+    hours: Int,
+    /// Who is to be in it.
+    parts: List(Part),
+  )
+}
+
+/// One member of a team that is asked for. The relay finds a name that ends in `part`, and
+/// a key for it, before it asks.
+pub type Part {
+  Part(
+    /// The part it plays.
+    part: String,
+    /// All of its job, in one line.
+    job: String,
+    /// The most tokens it may use.
+    tokens: Int,
+  )
 }
 
 /// Why a relay did not post one.
@@ -274,6 +297,26 @@ fn is_named(relay: Relay, kind: Kind) -> Result(Nil, String) {
         True -> Ok(Nil)
         False -> Error("no agent of `" <> relay.name <> "` has that name")
       }
+    Team(parts:, ..) -> is_wanted(relay, parts)
+  }
+}
+
+/// Whether the owner's table lets the router ask for a team of this size.
+fn is_wanted(relay: Relay, parts: List(Part)) -> Result(Nil, String) {
+  let size = list.length(parts)
+
+  // Without the key the router was not told of teams, and asks from an old prompt.
+  case relay.team_size {
+    0 -> Error("the owner lets you have no team at `" <> relay.name <> "`")
+    most if size > most ->
+      Error(
+        "the owner lets you have at most "
+        <> int.to_string(most)
+        <> " members at `"
+        <> relay.name
+        <> "`",
+      )
+    _ -> Ok(Nil)
   }
 }
 
@@ -494,6 +537,7 @@ pub fn is_the_answer(
   let to = case start.kind {
     Thread(to:) -> to
     HandOff(to:) -> Some(to)
+    Team(..) -> None
   }
 
   start.id == id && out(start, source) && to == Some(sender)
@@ -597,10 +641,53 @@ pub fn kind_words(kind: Kind) -> #(String, Option(String)) {
   case kind {
     Thread(to:) -> #("thread", to)
     HandOff(to:) -> #("handoff", Some(to))
+    Team(..) -> #("team", None)
   }
 }
 
-/// The kind that `kind_words` wrote.
+/// What a kind has beside its word and a name, written into the two forms a start is
+/// kept and told in. Only a team has anything.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_starts.plan_of(project_starts.HandOff("ada-bot")) == option.None
+/// ```
+pub fn plan_of(kind: Kind) -> Option(#(Int, List(Part))) {
+  case kind {
+    Team(hours:, parts:) -> Some(#(hours, parts))
+    Thread(..) | HandOff(..) -> None
+  }
+}
+
+/// A plan's own fields, for a record of the ledger or the snapshot. A start of another
+/// kind has none, so what was written before there were teams reads as it did.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_starts.plan_fields(project_starts.HandOff("ada-bot")) == []
+/// ```
+pub fn plan_fields(kind: Kind) -> List(#(String, wire.Json)) {
+  case plan_of(kind) {
+    None -> []
+    Some(#(hours, parts)) -> [
+      #("hours", wire.int(hours)),
+      #(
+        "members",
+        wire.array(parts, fn(part) {
+          wire.object([
+            #("part", wire.string(part.part)),
+            #("job", wire.string(part.job)),
+            #("tokens", wire.int(part.tokens)),
+          ])
+        }),
+      ),
+    ]
+  }
+}
+
+/// The kind that `kind_words` wrote, for the two that have nothing beside a name.
 ///
 /// ## Examples
 ///
@@ -745,6 +832,7 @@ pub fn encode(start: Started) -> wire.Json {
     #("stage", encode_stage(start.stage)),
     #("by", wire.nullable(start.by, wire.string)),
     #("heard", wire.array(start.heard, wire.string)),
+    ..plan_fields(start.kind)
   ])
 }
 
@@ -815,10 +903,26 @@ pub fn kind_decoder(field: String) -> decode.Decoder(Kind) {
   use to <- decode.field("to", decode.optional(decode.string))
 
   // A hand-off to nobody is not a value this module has.
-  case kind_of(word, to) {
-    Ok(kind) -> decode.success(kind)
-    Error(Nil) -> decode.failure(Thread(None), "a thread or a hand-off")
+  case word, kind_of(word, to) {
+    "team", _ -> team_decoder()
+    _, Ok(kind) -> decode.success(kind)
+    _, Error(Nil) -> decode.failure(Thread(None), "a thread or a hand-off")
   }
+}
+
+/// Reads what `plan_fields` wrote.
+fn team_decoder() -> decode.Decoder(Kind) {
+  use hours <- decode.field("hours", decode.int)
+  use parts <- decode.field(
+    "members",
+    decode.list({
+      use part <- decode.field("part", decode.string)
+      use job <- decode.field("job", decode.string)
+      use tokens <- decode.field("tokens", decode.int)
+      decode.success(Part(part:, job:, tokens:))
+    }),
+  )
+  decode.success(Team(hours:, parts:))
 }
 
 /// Reads an outcome from its word and its reason.

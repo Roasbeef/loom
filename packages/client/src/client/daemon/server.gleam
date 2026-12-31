@@ -107,6 +107,7 @@ import client/project_relay
 import client/project_relay_outbox
 import client/project_routines
 import client/project_standing
+import client/project_team
 import client/remote/orchestrator_port
 import client/roster.{type Roster}
 import client/session_directory
@@ -3671,12 +3672,15 @@ fn control(
             | protocol.RemoveProjectSession(..)
             | protocol.ProjectBoard(..)
             | protocol.ProjectConversation(..)
+            | protocol.ProjectTeams(..)
             | protocol.PostToProject(..)
             | protocol.ReactInProject(..)
             | protocol.RelayToProject(..)
             | protocol.ReadRelayOutbox(..)
             | protocol.ReadToolCalls(..)
             | protocol.ReportRelayOutcome(..)
+            | protocol.BringTeam(..)
+            | protocol.EndTeam(..)
             | protocol.StopTicket(..)
             | protocol.ProjectTicket(..)
             | protocol.AnswerQuestion(..)
@@ -4208,6 +4212,7 @@ fn control_use(command: protocol.Command) {
     | protocol.GetProject(..)
     | protocol.ProjectBoard(..)
     | protocol.ProjectConversation(..)
+    | protocol.ProjectTeams(..)
     | protocol.ProjectTicket(..)
     | protocol.ProjectSettings(..)
     | protocol.ProposeProject(..)
@@ -4253,6 +4258,8 @@ fn control_use(command: protocol.Command) {
     | protocol.ReadRelayOutbox(..)
     | protocol.ReadToolCalls(..)
     | protocol.ReportRelayOutcome(..)
+    | protocol.BringTeam(..)
+    | protocol.EndTeam(..)
     | protocol.StopTicket(..)
     | protocol.AnswerQuestion(..)
     | protocol.CloseTicket(..)
@@ -4698,6 +4705,18 @@ fn dispatch(
       project_relayed(config, principal, project, delivery)
     protocol.ReportRelayOutcome(project, report) ->
       project_relay_outcome(config, principal, project, report)
+    protocol.BringTeam(project, asking) ->
+      team_command(config, principal, "projects.bring_team", fn(door, caller) {
+        door.take(project, caller, asking)
+      })
+    protocol.EndTeam(project, source, team) ->
+      team_command(config, principal, "projects.end_team", fn(door, caller) {
+        door.end(project, caller, source, team)
+      })
+    protocol.ProjectTeams(project) ->
+      project_command(config, principal, fn(control) {
+        project_teams_read(control, project)
+      })
     protocol.ReadRelayOutbox(project, source, after) ->
       project_relay_outbox_read(config, principal, project, source, after)
     protocol.ReadToolCalls(feed, after) ->
@@ -5174,6 +5193,83 @@ fn project_relay_outcome(
     )
   })
   |> result.map_error(relay_refusal)
+}
+
+/// `projects.bring_team` and `projects.end_team`. Neither passes the owner's gate, since a
+/// relay's member may use both. The door judges whether this one may.
+fn team_command(
+  config: Config(instance),
+  principal: access.Principal,
+  name: String,
+  run: fn(project_start.TeamDoor, project_relay.Caller) ->
+    Result(project_team.Team, project_relay.Refusal),
+) -> Result(#(String, JsonValue), Refused) {
+  use control <- result.try(option.to_result(
+    config.projects,
+    control_refusal("forbidden"),
+  ))
+
+  // The credential says who is asking, and nothing in the command does.
+  let caller = case principal.kind {
+    access.OwnerPrincipal -> project_relay.AsOwner
+    access.MemberPrincipal -> project_relay.AsMember(principal.id)
+  }
+
+  run(control.teams, caller)
+  |> result.map(fn(team) { #(name, team_json(team)) })
+  |> result.map_error(relay_refusal)
+}
+
+/// The most teams one reply lists. The record keeps the rest.
+const listed_teams = 50
+
+/// `projects.teams`: a project's teams, the one that ends last first.
+fn project_teams_read(
+  control: project_start.Control,
+  project: String,
+) -> Result(#(String, JsonValue), String) {
+  use teams <- result.map(
+    control.teams.of(project) |> result.replace_error("unavailable"),
+  )
+  let shown =
+    list.sort(teams, fn(a, b) { int.compare(b.until_ms, a.until_ms) })
+    |> list.take(listed_teams)
+
+  #(
+    "projects.teams",
+    json.Object([
+      #("project", json.String(project)),
+      #("teams", json.Array(list.map(shown, team_json))),
+    ]),
+  )
+}
+
+/// A team as a reply shows it. Where a member works is told as its project and its relay,
+/// which is all that whoever delivers for it has to know. Its job is not repeated.
+fn team_json(team: project_team.Team) -> JsonValue {
+  let members =
+    list.index_map(team.members, fn(member, place) {
+      let #(work, project) = project_team.work_words(member.work)
+      json.Object([
+        #("name", json.String(member.name)),
+        #("tokens", json.Int(member.tokens)),
+        #("work", json.String(work)),
+        #(
+          "project",
+          option.map(project, json.String) |> option.unwrap(json.Null),
+        ),
+        #("source", json.String(project_team.relay_name(team.id, place))),
+      ])
+    })
+
+  json.Object([
+    #("team", json.String(team.team)),
+    #("source", json.String(team.source)),
+    #("proposer", json.String(team.proposer)),
+    #("until_ms", json.Int(team.until_ms)),
+    #("stage", json.String(project_team.stage_word(team.stage))),
+    #("members", json.Array(members)),
+  ])
 }
 
 /// The project a relay command names and who is asking. Only the owner may learn
@@ -7053,12 +7149,15 @@ fn dispatch_class(
     | protocol.RemoveProjectSession(..)
     | protocol.ProjectBoard(..)
     | protocol.ProjectConversation(..)
+    | protocol.ProjectTeams(..)
     | protocol.PostToProject(..)
     | protocol.ReactInProject(..)
     | protocol.RelayToProject(..)
     | protocol.ReadRelayOutbox(..)
     | protocol.ReadToolCalls(..)
     | protocol.ReportRelayOutcome(..)
+    | protocol.BringTeam(..)
+    | protocol.EndTeam(..)
     | protocol.StopTicket(..)
     | protocol.ProjectTicket(..)
     | protocol.AnswerQuestion(..)

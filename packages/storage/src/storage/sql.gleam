@@ -2056,6 +2056,24 @@ VALUES (?, ?, ?, ?)"
   ])
 }
 
+pub type ProjectWorkerSessions {
+  ProjectWorkerSessions(session_id: String)
+}
+
+pub fn project_worker_sessions(project_id project_id: String) {
+  let sql =
+    "SELECT session_id FROM catalogue_project_workers WHERE project_id = ?
+ORDER BY session_id"
+  #(sql, [dev.ParamString(project_id)], project_worker_sessions_decoder())
+}
+
+pub fn project_worker_sessions_decoder() -> decode.Decoder(
+  ProjectWorkerSessions,
+) {
+  use session_id <- decode.field(0, decode.string)
+  decode.success(ProjectWorkerSessions(session_id:))
+}
+
 pub type ProjectStandingOfSession {
   ProjectStandingOfSession(
     role: String,

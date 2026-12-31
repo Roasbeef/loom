@@ -677,6 +677,7 @@ fn record_json(record: Record) -> Json {
         #("title", json.string(post.title)),
         #("text", json.string(post.text)),
         #("about", json.nullable(post.about, json.string)),
+        ..project_starts.plan_fields(post.kind)
       ])
     }
     StartMoved(source:, post:, outcome:, by:) -> {

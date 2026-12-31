@@ -572,7 +572,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6806`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6902`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1265,7 +1265,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2548`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2594`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -2049,6 +2049,11 @@ work to an agent. `request_id` and `thread` are null:
 characters, and `text` at most 4000. A model wrote both. It is given only where the relay's table has
 `starts`, and with `held` only once the owner has sent it.
 
+With the `purpose` `team` it asks for a team (protocol-change/166). `to` is null, and there are two
+more fields: `hours`, how long it is wanted, and `members`, 1 to 8 of `{part, job, tokens}`. The relay
+finds a name and keys for each and has the owner asked in the room. It is given only where the table
+has `team_size`.
+
 `projects.relay_outcome` says what became of one: `posted`, `accepted`, `done`, `closed`, `declined`,
 or `refused` with a `reason` of `limit`, `waiting`, `paused`, `unknown_name` or `not_allowed`. `by` is
 who did it. The reply is `{"post","taken"}`, where `taken` is `recorded`, `repeated` for what the
@@ -2058,6 +2063,38 @@ those of `projects.relay`.
 
 A message in the thread of a `post` item carries its id as `post` in `projects.relay`. From the one in
 `to` it then counts as addressed.
+
+`projects.bring_team` (protocol-change/166) brings a team that the owner signed for:
+
+```json
+{"v":2,"id":12,"cmd":"projects.bring_team","body":{"project":"p-0123456789ab","source":"room",
+ "team":"<64 hexadecimal digits>","proposer":"ada-bot","until_ms":1793700000000,
+ "members":[{"name":"ada-bot-docs-7f3a","job":"Write the release notes.","tokens":5000000}],
+ "proof":"<what the checker reads>"}}
+```
+
+`team` is the room's digest of what was signed, and names the team for good. `proposer` is the
+`account` of the relay's table, and each name begins with it and a hyphen. `until_ms` is at most 31
+days ahead, a `job` is at most 4000 bytes, and there are at most `team_size` members. The program in
+`checker` is asked about the whole list, and `bad_request` answers one that it does not find signed.
+The reply is the team as it stands:
+
+```json
+{"team":"<the same>","source":"room","proposer":"ada-bot","until_ms":1793700000000,"stage":"going",
+ "members":[{"name":"ada-bot-docs-7f3a","tokens":5000000,"work":"working",
+  "project":"p-89abcdef0123","source":"team-0123456789ab-0"}]}
+```
+
+`stage` is `going`, `ending` or `ended`. `work` is `unmade`, `working`, `spent` when the tokens are
+used, or `stopped`. The members are made after the answer, so a relay sends the command again
+until each is `working`, and then delivers to that member's `project` and `source`. A repeat makes
+nothing twice, and a team that is over is answered as `ended` and never made again.
+
+`projects.end_team` has `project`, `source` and `team`, and ends it for good, with whatever its
+members are at. The answer means that this is on disk, and stopping them follows. One that was never
+brought is ended as well, so a list that comes later makes nobody. Both commands may be used by whoever
+may deliver for the relay, with the errors of `projects.relay`. `projects.teams` has `project`, is the
+owner's, and replies `{project, teams}`, at most 50, the one that ends last first.
 
 A relay's item is dropped unread after thirty days, and beyond the newest 1000. The errors are those of
 `projects.relay`. `bad_request` also answers an `after` that is not an id, and one this project never
@@ -5564,7 +5601,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:964`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:976`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one

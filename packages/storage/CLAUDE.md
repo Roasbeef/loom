@@ -230,7 +230,8 @@ independent test oracle, including Unicode rejection and length boundaries.
   constraint refusal, including a missing router or project, as `Conflict`;
   a session that already has a standing is `Conflict` too. `project`,
   `project_of_workspace` and `projects` read, `archive_project` is one
-  transaction and idempotent. `project_standing(session)` is the one lookup, in
+  transaction and idempotent. `project_worker_sessions(project)` is every worker it ever
+  had, ended ones too. `project_standing(session)` is the one lookup, in
   one statement, and answers `ProjectStanding`: `NotProject`, `RouterOf(project)`,
   `WorkerOf(project, ticket, seq)` or `MemberOf(project)`; a session found as more
   than one is `Invalid`, never `NotProject`. `ProjectStanding` is separate from the `Standing` types in
@@ -1089,6 +1090,7 @@ conversation entries but begins with an empty usage ledger.
 `sqlite.scan_entries_at` is the lease-free, identity-checked entry scan; the
 caller's query carries the limit. `sqlite.scan_strand_at` is the same read of one strand's branch from its own leaf. `sqlite.list_registers_at` is the same read
 for one register namespace and key prefix (the proposal queue's listing).
+`sqlite.usage_at` is the same read of what a session has used in all, from its own row.
 
 JSON byte boundaries use `json_codec` (ADR-023): OTP on Erlang, the pure
 reference on JavaScript. Native refusals retain complete core corruption

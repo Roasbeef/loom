@@ -861,6 +861,14 @@ and starts nothing. When the program ends in any other way or takes longer than 
 the message is not taken and the relay sends it again. The program runs outside every sandbox,
 so keep it and its keys where no worker can write.
 
+With `team_size` the router may ask for a team (protocol-change 166): up to that many agents, each
+with a project of its own on a clone of this repository, a job, a limit on tokens, and one time
+at which all of them end. You sign the list in the room, and the relay brings it with your
+signature. The `checker` is asked about each team too, with the list in the file, and nothing
+is made unless it ends with 0. `loom` lists teams under `projects.teams`, and
+`projects.end_team` ends one from here, also when the relay is away. A team that is over never
+starts again.
+
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
 | `kind` | string | required | `relay` | The source's kind. |
@@ -874,6 +882,7 @@ so keep it and its keys where no worker can write.
 | `share` | string | none | 1 to 2000 bytes | What the router may tell the people in `allow` and the agents in `bots` when they ask. Without it the router answers none of them. Every message that the relay marks as addressed from a name in `bots` may be answered, so a relay should not mark automatic status notes so. |
 | `starts` | string | none | `held`, `allowed` | Whether the router may open threads and hand work over here, and whether you read each one first. It needs `share`. Without it the router starts nothing. |
 | `checker` | array of strings | none | 1 to 16 strings of at most 4096 bytes, the first an absolute path without `..` outside `workspace` | The program, with its arguments, that says whether a message is from the name on it. Without it the relay's word is taken. |
+| `team_size` | integer | none | 1 to 8 | The most members of one team that the relay may bring. It needs `starts` and `checker`. Without it there are no teams. |
 
 A name here holds letters, digits and `-_.[]`, at most 64 bytes, and is not `owner`.
 

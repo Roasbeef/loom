@@ -514,6 +514,34 @@ A third kind of item is about no message (protocol-change/160): a thread the rou
 - **Answers.** A delivery that names the start, from the one it was meant for, counts as addressed. `StartHeard` links the two, and the message's card and first line say so.
 - **Checks.** The simulation has the router start things under a table that changes with every restart, and the relay report twice and out of order while the actor dies. What the relay stored is what was let go, reports only go forward, and each end is told once.
 
+### A team that the owner signed for
+
+A project's agent can ask for up to eight more (protocol-change/166). Asking is a fourth thing the router's `start` can do, and goes the way of a thread. What comes back is a list with the owner's signature, which the relay brings with `projects.bring_team`.
+
+```mermaid
+flowchart LR
+  R[router: start team] --> H[board: held]
+  H --> O[relay_outbox: post, purpose team]
+  O --> S[the owner signs in the room]
+  S --> B[projects.bring_team]
+  B --> C[checker: exit 0]
+  C --> T[project_teams: the record]
+  T --> M[a project for each member]
+```
+
+| Module | What it holds |
+|---|---|
+| `client/project_team` | the team as a value: what may be taken, what is next, who may run, and the file |
+| `client/daemon/project_teams` | the one process that writes a team's file and does what is next, one step at a time |
+| `client/daemon/project_start` | what a step does: a clone, a project, the first message, and the end of all three |
+
+- **The record comes first.** A team is `<state>/relay-teams/<id>.json`. It is written before a step and behind it. A step finds what an earlier try left, so a daemon that died in the middle does it again and makes nothing twice. A file that can't be read stops everything about its team.
+- **An end wins.** Both words are messages to the one process. One for a team it never had is written down as well, so the order in which they arrive changes nothing.
+- **Nothing starts a member again.** A member's workspace has the team's id and the member's place in its last folder. `ensure_running` and `Reach.may_run` read them there and ask the record before any actor starts.
+- **A forced end.** `project_host.end` stops each ticket that holds a slot and then the actor, in one turn. `put_down` archives the row and stops every session of the catalogue's list.
+- **Limits.** `sqlite.usage_at` reads what a session has used from its own row, without a lease. Each round adds them up for every member.
+- **Checks.** `project_team_test` runs 2000 generated histories, in which steps fail and the daemon dies between a step and its record. `project_teams_test` has the process over real files. `project_daemon_test` has a real daemon make a team in the sandbox, end it with a worker in the middle of a turn, and start again without it.
+
 ## Code routines
 
 A reminder repeats a prompt. A routine repeats a program the owner approved, with no model (protocol-change/161). It pays for a model only when it starts an agent or asks a question with `cap/infer`, which one permission covers, or when it has something to tell the router.

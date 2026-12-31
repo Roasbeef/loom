@@ -70,6 +70,7 @@ import client/daemon/profiles
 import client/daemon/project_book
 import client/daemon/project_host
 import client/daemon/project_start
+import client/daemon/project_teams
 import client/daemon/project_verdict
 import client/daemon/restart
 import client/daemon/root
@@ -5274,6 +5275,7 @@ fn shared_files(
 fn project_control(
   config: Config,
   ready: root.Ready(serve.Resident),
+  teams: Option(project_teams.Teams),
   logger: Logger,
 ) -> Option(project_start.Control) {
   case config.projects.book {
@@ -5284,6 +5286,8 @@ fn project_control(
         Ok(env) ->
           Some(project_start.Control(
             book:,
+            teams: option.map(teams, project_start.team_door(env, _))
+              |> option.lazy_unwrap(project_start.no_teams),
             places: project_start.places(env),
             files: project_start.shelf(
               env.registry,
@@ -5395,6 +5399,9 @@ pub fn project_env(
 /// live workers, once the registry is ready. A daemon with no projects does
 /// nothing here. Only rows the owner wrote open sessions at boot.
 ///
+/// The process that keeps the teams starts first and is answered, so that a team whose
+/// time ran out while the daemon was down begins to end while the others come back.
+///
 /// ## Examples
 ///
 /// ```gleam
@@ -5405,15 +5412,17 @@ pub fn reopen_projects(
   config: Config,
   daemon: root.Root(serve.Resident),
   logger: Logger,
-) -> Result(Nil, String) {
+) -> Result(Option(project_teams.Teams), String) {
   // A daemon without a book has no projects to reopen. Otherwise the registry
   // must be ready first, because reopening resumes sessions through it.
   case config.projects.book {
-    None -> Ok(Nil)
+    None -> Ok(None)
     Some(book) -> {
       use ready <- result.try(root.ready(daemon, within: 20_000))
-      use env <- result.map(project_env(config, ready, book, logger))
+      use env <- result.try(project_env(config, ready, book, logger))
+      use teams <- result.map(project_start.teams(env))
       project_start.reopen(env)
+      Some(teams)
     }
   }
 }
@@ -5447,7 +5456,7 @@ fn run(
         logger,
         ffi_os.system_time_ms(),
       ))
-      use Nil <- result.try(reopen_projects(config, daemon, logger))
+      use teams <- result.try(reopen_projects(config, daemon, logger))
       use movers <- result.try(start_movers(config, daemon, logger))
       use reads <- result.try(node_reads(config, daemon, executor, movers))
       use Nil <- result.try(start_orchestrator_port(
@@ -5467,7 +5476,7 @@ fn run(
       use Nil <- result.try(start_delegate_sweep(config, daemon, logger))
       use ui <- result.try(web_view(config, daemon))
       use ready <- result.try(root.ready(daemon, within: 20_000))
-      let projects = project_control(config, ready, logger)
+      let projects = project_control(config, ready, teams, logger)
       use serving <- result.try(
         listen_moving(
           config,

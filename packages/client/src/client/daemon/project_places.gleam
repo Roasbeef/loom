@@ -108,6 +108,9 @@ pub type Reach {
     stop_router: fn(Project) -> Result(Nil, String),
     /// The system clock in Unix milliseconds.
     now_ms: fn() -> Int,
+    /// Whether a project may be started, or why not. A member of a team that is over
+    /// may not (protocol-change/166).
+    may_run: fn(Project) -> Result(Nil, String),
     /// Which service decides where a message goes before the router does, as the
     /// record says it, or none when the router decides alone.
     decision_service: Option(String),
@@ -437,6 +440,12 @@ fn at_rest(reach: Reach, project: Project) -> Result(Nil, Refusal) {
 fn restore(reach: Reach, id: String) -> Result(JsonValue, Refusal) {
   use <- alone(reach, id)
   use found <- result.try(entry(reach, id))
+
+  // It is asked before the mark, or a project that can't run would be left active.
+  use Nil <- result.try(
+    reach.may_run(found.project)
+    |> result.map_error(InWords("bad_request", _)),
+  )
   use Nil <- result.try(
     written_alone(reach, fn(store) { catalogue.restore_project(store, id) }),
   )

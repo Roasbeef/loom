@@ -131,6 +131,7 @@ fn ending_line(start: project_starts.Started) -> String {
   let what = case start.kind {
     project_starts.Thread(..) -> "the thread"
     project_starts.HandOff(to:) -> "the hand-off to " <> to
+    project_starts.Team(..) -> "the team"
   }
 
   "- "

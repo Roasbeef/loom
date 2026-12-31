@@ -4369,6 +4369,21 @@ pub fn bind_worker(
   }
 }
 
+/// The sessions of every worker a project ever had, ended ones among them.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // catalogue.project_worker_sessions(store, "p-1") == Ok([])
+/// ```
+pub fn project_worker_sessions(
+  catalogue: Catalogue,
+  project_id: String,
+) -> Result(List(String), Error) {
+  query(catalogue, sql.project_worker_sessions(project_id))
+  |> result.map(list.map(_, fn(row) { row.session_id }))
+}
+
 /// What a session is to project mode, in one statement and so from one state of
 /// the catalogue.
 ///

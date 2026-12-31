@@ -12252,9 +12252,20 @@ ordinary top-level worker session per ticket assignment
   `tell_endings` runs on the tick and records `StartsTold` **before** it wakes the router.
   `expected` marks an answer from the one a start was meant for as addressed, and
   `StartHeard` links the message to the start for its card and first line.
-  Tests: `project_relay_test`, `project_relay_outbox_test` and `project_starts_test`
+  With `team_size` the router asks for a team in the same way, and `projects.bring_team`
+  brings the signed list (protocol-change/166). `client/project_team` is the pure half:
+  `asked` judges a list, `next` says the one thing to do, `may_run` whether a member's
+  project may have an actor, `sources_for` the one relay it has. `daemon/project_teams` is the
+  only writer of `<state>/relay-teams/<id>.json` and does one step per message, so an end is
+  read between two of them. `project_start.{make_member, stop_member}` are the steps, and
+  **every start of an actor asks `may_run`**: `ensure_running` and `Reach.may_run`. An end of
+  an unknown team is written too. A record that can't be read starts nothing.
+  Tests: `project_relay_test`, `project_relay_outbox_test`, `project_starts_test` and
+  `project_team_test`
   (properties), `project_source_test`
-  (real actor and ledger), `project_daemon_test` (a member's credential over the socket) and
+  (real actor and ledger), `project_teams_test` (the process over real files),
+  `project_daemon_test` (a member's credential over the socket, and a team from its list to
+  its end) and
   the project simulation.
 - The GitHub source is four modules and a section of `project_host`.
   `client/project_github` decodes REST answers totally and translates each item

@@ -753,7 +753,30 @@ fn post_fields(post: project_starts.Post) -> List(#(String, JsonValue)) {
     #("title", json.String(post.title)),
     #("text", json.String(post.text)),
     #("about", nullable(post.about)),
+    ..plan_fields(post.kind)
   ]
+}
+
+/// What only a team has: how long it is wanted, and who is to be in it.
+fn plan_fields(kind: project_starts.Kind) -> List(#(String, JsonValue)) {
+  case project_starts.plan_of(kind) {
+    None -> []
+    Some(#(hours, parts)) -> [
+      #("hours", json.Int(hours)),
+      #(
+        "members",
+        json.Array(
+          list.map(parts, fn(part) {
+            json.Object([
+              #("part", json.String(part.part)),
+              #("job", json.String(part.job)),
+              #("tokens", json.Int(part.tokens)),
+            ])
+          }),
+        ),
+      ),
+    ]
+  }
 }
 
 /// The kind of an item about a message, and the fields that kind has.
@@ -894,6 +917,7 @@ fn encode_post(
     #("title", wire.string(post.title)),
     #("text", wire.string(post.text)),
     #("on", wire.nullable(post.about, wire.string)),
+    ..project_starts.plan_fields(post.kind)
   ]
 }
 

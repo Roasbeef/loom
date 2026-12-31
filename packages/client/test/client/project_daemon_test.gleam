@@ -656,6 +656,7 @@ pub fn a_relays_member_names_each_sender_and_does_nothing_else_test() {
       share: None,
       starts: project_sources.StartsNothing,
       checker: None,
+      team_size: 0,
     )
   let daemon =
     boot_under(
@@ -788,6 +789,327 @@ pub fn a_relays_member_names_each_sender_and_does_nothing_else_test() {
     == "bad_request"
   stop(daemon)
   process.trap_exits(False)
+}
+
+// A team that the owner signed for the project's agent, over the real daemon and its
+// control socket (protocol-change/166). Two members get projects of their own on clones,
+// the owner's words start their work, and an end stops one with its worker at work. The
+// other loses its actor before the end and its daemon after it. Neither comes back.
+pub fn a_signed_team_works_and_its_end_is_for_good_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-team")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let owners = project_rig.digest(repository)
+  let checker = scratch <> "/check"
+  let policy = team_policy(repository, checker)
+  let seen = process.new_subject()
+  let daemon = boot_under(scratch <> "/state", settings(seen), "", policy)
+  let bridge = member(daemon, "room-bridge", "2")
+  let somebody = member(daemon, "somebody", "3")
+  let project =
+    text_of(
+      command(daemon, "projects.create", [
+        #("workspace", json.String(repository)),
+        #("name", json.String("repo")),
+      ]),
+      "project",
+    )
+  let digest = string.repeat("a", 64)
+  let signed =
+    team_fields(project, digest, ffi_os.system_time_ms() + 3_600_000, "ok")
+
+  // A stranger learns nothing, and a list that nobody signed makes nothing.
+  assert text_of(
+      command_as(daemon, somebody, "projects.bring_team", signed),
+      "code",
+    )
+    == "forbidden"
+  let unsigned =
+    team_fields(project, digest, ffi_os.system_time_ms() + 3_600_000, "no")
+  assert text_of(
+      command_as(daemon, bridge, "projects.bring_team", unsigned),
+      "code",
+    )
+    == "bad_request"
+  assert teams_of(daemon, project) == []
+
+  // The answer comes at once, and the members are made behind it.
+  assert text_of(
+      command_as(daemon, bridge, "projects.bring_team", signed),
+      "stage",
+    )
+    == "going"
+  let going =
+    await_team(daemon, project, fn(team) {
+      list.all(team_members(team), fn(each) {
+        field(each, "work") == json.String("working")
+      })
+    })
+  let assert [tester, fixer] = team_members(going) as "both are in it"
+  let #(first, second) = #(
+    text_of(tester, "project"),
+    text_of(fixer, "project"),
+  )
+  assert first != second && first != project
+
+  // Each works on what the owner signed, in a clone that is not the owner's.
+  let _ =
+    await_tickets(daemon, second, fn(tickets) {
+      stage_of(tickets, "fix b") == "working"
+    })
+  let _ =
+    await_tickets(daemon, first, fn(tickets) {
+      stage_of(tickets, "fix a") == "person/answer"
+    })
+  assert project_rig.moved(owners, project_rig.digest(repository)) == ""
+
+  // The relay reaches a member at the member's own source, and nobody else's.
+  let words = [
+    #("project", json.String(second)),
+    #("source", field(fixer, "source")),
+    #("request_id", json.String("7")),
+    #("thread", json.String("t1")),
+    #("sender", json.String("loom-bot-test-7f3a")),
+    #("addressed", json.Bool(True)),
+    #("text", json.String("the test is in")),
+    #("proof", json.String("ok")),
+  ]
+  assert field(command_as(daemon, bridge, "projects.relay", words), "repeated")
+    == json.Bool(False)
+  assert text_of(
+      command_as(daemon, bridge, "projects.relay", [
+        #("project", json.String(first)),
+        ..list.drop(words, 1)
+      ]),
+      "code",
+    )
+    == "forbidden"
+
+  // The end is on disk when it is answered, and it stops a worker in the middle.
+  let sessions = ticket_sessions(tickets_of(daemon, second))
+  let over = [
+    #("project", json.String(project)),
+    #("source", json.String("room")),
+    #("team", json.String(digest)),
+  ]
+  assert text_of(
+      command_as(daemon, somebody, "projects.end_team", over),
+      "code",
+    )
+    == "forbidden"
+  assert text_of(command_as(daemon, bridge, "projects.end_team", over), "stage")
+    != "going"
+  let ended =
+    await_team(daemon, project, fn(team) {
+      field(team, "stage") == json.String("ended")
+    })
+  assert list.all(team_members(ended), fn(each) {
+    field(each, "work") == json.String("stopped")
+  })
+  assert project_book.get(daemon.book, first) == Error(Nil)
+  assert project_book.get(daemon.book, second) == Error(Nil)
+  await_saved(daemon, sessions)
+
+  // Neither the list again nor the owner brings a member back.
+  assert text_of(
+      command_as(daemon, bridge, "projects.bring_team", signed),
+      "stage",
+    )
+    == "ended"
+  assert string.contains(
+    text_of(
+      command(daemon, "projects.restore", [#("project", json.String(second))]),
+      "message",
+    ),
+    "its team is over",
+  )
+  assert list.contains(
+    list.map(
+      projects_in(daemon, [#("state", json.String("archived"))]),
+      text_of(_, "id"),
+    ),
+    second,
+  )
+  stop(daemon)
+
+  // Nor does a restart, which does bring the project that asked for them.
+  let again = boot_under(scratch <> "/state", settings(seen), "", policy)
+  project_start.reopen(again.env)
+  let assert Ok(_) = project_book.get(again.book, project)
+    as "the owner's project is back"
+  assert project_book.get(again.book, first) == Error(Nil)
+  assert project_book.get(again.book, second) == Error(Nil)
+  stop(again)
+  assert project_rig.moved(owners, project_rig.digest(repository)) == ""
+  process.trap_exits(False)
+}
+
+// The time ran out while the daemon was down. Nobody says so, the relay is away, and
+// still the first round ends the team, and no member's project gets an actor.
+pub fn a_team_whose_time_ran_out_with_the_daemon_down_ends_at_boot_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-team-late")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let policy = team_policy(repository, scratch <> "/check")
+  let seen = process.new_subject()
+  let daemon = boot_under(scratch <> "/state", settings(seen), "", policy)
+  let project =
+    text_of(
+      command(daemon, "projects.create", [
+        #("workspace", json.String(repository)),
+        #("name", json.String("repo")),
+      ]),
+      "project",
+    )
+  let digest = string.repeat("b", 64)
+  let until = ffi_os.system_time_ms() + 3_600_000
+  let _ =
+    command(
+      daemon,
+      "projects.bring_team",
+      team_fields(project, digest, until, "ok"),
+    )
+  let going =
+    await_team(daemon, project, fn(team) {
+      list.all(team_members(team), fn(each) {
+        field(each, "work") == json.String("working")
+      })
+    })
+  let made = list.map(team_members(going), text_of(_, "project"))
+  let assert [_, second] = made as "both are in it"
+  let _ =
+    await_tickets(daemon, second, fn(tickets) {
+      stage_of(tickets, "fix b") == "working"
+    })
+  stop(daemon)
+
+  // The clock of the second daemon stands behind the end.
+  let late =
+    boot_at(scratch <> "/state", settings(seen), "", policy, fn() {
+      ffi_os.system_time_ms() + 7_200_000
+    })
+  project_start.reopen(late.env)
+  assert list.all(made, fn(project) {
+    project_book.get(late.book, project) == Error(Nil)
+  })
+  let _ =
+    await_team(late, project, fn(team) {
+      field(team, "stage") == json.String("ended")
+    })
+  assert list.all(made, fn(project) {
+    project_book.get(late.book, project) == Error(Nil)
+  })
+  stop(late)
+  process.trap_exits(False)
+}
+
+// A relay that may bring a team of two, and the owner's program, which says yes to a
+// question about a team that carries the word "ok" as its proof.
+fn team_policy(repository: String, checker: String) -> project_host.Policy {
+  let script =
+    "#!/bin/sh\ngrep -q '\"kind\":\"team\"' \"$1\" || exit 3\n"
+    <> "grep -q '\"proof\":\"ok\"' \"$1\" || exit 3\n"
+  let assert Ok(Nil) = simplifile.write(checker, script)
+    as "the checker is written"
+  let assert Ok(Nil) = simplifile.set_permissions_octal(checker, 0o700)
+    as "the checker can run"
+  let relay =
+    project_sources.Relay(
+      name: "room",
+      workspace: repository,
+      principal: Some("room-bridge"),
+      allow: ["ada"],
+      bots: [],
+      account: "loom-bot",
+      replies: project_sources.RepliesWait,
+      share: None,
+      starts: project_sources.StartsWait,
+      checker: Some([checker]),
+      team_size: 2,
+    )
+  project_host.Policy(
+    ..project_host.idle_policy,
+    sources: project_sources.Sources(..project_sources.none, relays: [relay]),
+  )
+}
+
+// The body of `projects.bring_team` for the two members of these tests.
+fn team_fields(
+  project: String,
+  digest: String,
+  until_ms: Int,
+  proof: String,
+) -> List(#(String, JsonValue)) {
+  let member = fn(name, job) {
+    json.Object([
+      #("name", json.String(name)),
+      #("job", json.String(job)),
+      #("tokens", json.Int(1_000_000)),
+    ])
+  }
+  [
+    #("project", json.String(project)),
+    #("source", json.String("room")),
+    #("team", json.String(digest)),
+    #("proposer", json.String("loom-bot")),
+    #("until_ms", json.Int(until_ms)),
+    #(
+      "members",
+      json.Array([
+        member("loom-bot-test-7f3a", "fix a"),
+        member("loom-bot-fix-7f3a", "fix b"),
+      ]),
+    ),
+    #("proof", json.String(proof)),
+  ]
+}
+
+fn teams_of(daemon: Daemon, project: String) -> List(JsonValue) {
+  let answer =
+    command(daemon, "projects.teams", [#("project", json.String(project))])
+  let assert json.Array(teams) = field(answer, "teams") as "teams are listed"
+  teams
+}
+
+fn team_members(team: JsonValue) -> List(JsonValue) {
+  let assert json.Array(members) = field(team, "members")
+    as "a team has members"
+  members
+}
+
+// Waits until the one team of a project is as wanted, and answers it.
+fn await_team(
+  daemon: Daemon,
+  project: String,
+  ready: fn(JsonValue) -> Bool,
+) -> JsonValue {
+  let outcome =
+    poll.until(within: 60_000, every: 250, attempt: fn() {
+      let assert [team] = teams_of(daemon, project) as "there is one team"
+      case ready(team) {
+        True -> poll.Done(team)
+        False -> poll.Retry
+      }
+    })
+  let assert poll.Answered(team) = outcome as "the team reaches that state"
+  team
+}
+
+// Waits until none of the sessions is resident.
+fn await_saved(daemon: Daemon, sessions: List(String)) -> Nil {
+  let outcome =
+    poll.until(within: 20_000, every: 100, attempt: fn() {
+      let gone =
+        list.all(sessions, fn(session) {
+          result.is_error(manager.resolve(daemon.ready.registry, session))
+        })
+      case gone {
+        True -> poll.Done(Nil)
+        False -> poll.Retry
+      }
+    })
+  let assert poll.Answered(Nil) = outcome as "no session of a member runs"
+  Nil
 }
 
 // A member of the daemon with no session of its own, and its credential.
@@ -1652,9 +1974,11 @@ fn boot_at(
       jev: transport.client_with(None, 3000, fn(_, _, _) { Error("no network") }),
       logger: log.discard(),
     )
+  let assert Ok(teams) = project_start.teams(env) as "the teams are kept"
   let control =
     project_start.Control(
       book:,
+      teams: project_start.team_door(env, teams),
       places: project_start.places(env),
       files: project_start.shelf(ready.registry, shared_files(state)),
       create: fn(workspace, name, profile) {
@@ -2015,7 +2339,7 @@ fn route_turn(request: Request) -> String {
     })
     |> list.map(fn(letter) {
       json.Object([
-        #("trigger", json.String(letter)),
+        #("trigger", json.String(trigger_for(request.last_text, letter))),
         #("action", json.String("accept")),
         #("title", json.String("fix " <> letter)),
       ])
@@ -2137,6 +2461,18 @@ fn route_turn(request: Request) -> String {
         "route",
         json.Object([#("items", json.Array(items))]),
       )
+  }
+}
+
+// The trigger a fix came in with. A post of these tests is named after its letter, and the
+// job of a team's member after the member's own relay.
+fn trigger_for(text: String, letter: String) -> String {
+  case string.split_once(text, "at the source `") {
+    Error(Nil) -> letter
+    Ok(#(_, rest)) ->
+      string.split_once(rest, "`")
+      |> result.map(fn(parts) { parts.0 })
+      |> result.unwrap(letter)
   }
 }
 

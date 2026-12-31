@@ -622,6 +622,35 @@ pub fn clone_from(
   }
 }
 
+/// Makes the checkout that a project of its own works in: one of a team's members
+/// (protocol-change/166). It is a clone like a worker's, at the owner's commit, and it
+/// may push where this project may, so it gets the pinned URL as its `origin`. A project
+/// that pushes nowhere gives none.
+///
+/// Doing it again finds the clone, and puts right one that was left without its remote.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_repo.checkout_for(trees, layout, "team-ab-0")
+/// ```
+pub fn checkout_for(
+  trees: Worktrees,
+  layout: Layout,
+  name: String,
+) -> Result(String, String) {
+  use path <- result.try(clone(trees, layout, name, FromOwner))
+  let has = query(trees, path, ["remote", "get-url", "origin"])
+
+  // The URL was held against `acceptable_url` when it was pinned.
+  case has, pinned_url(layout) {
+    Error(_), Ok(url) ->
+      change(trees, path, [path], ["remote", "add", "origin", url])
+      |> result.replace(path)
+    Ok(_), _ | _, Error(Nil) -> Ok(path)
+  }
+}
+
 /// Decides where a new clone begins. A commit is read back from the host
 /// repository, which both proves the host holds it and replaces a short name
 /// with the full one, and then compared with the owner's `HEAD`, fetched just
