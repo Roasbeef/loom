@@ -2842,7 +2842,7 @@ pub fn a_claude_agent_entry_names_its_program_and_its_token_test() {
   assert catalog.dialect_to_string(entry.dialect) == "claude-agent"
   assert entry.base_url == ""
   assert entry.api_key_env == "LOGIN"
-  assert catalog.output_cap(entry.dialect) == catalog.CapNotSent
+  assert catalog.output_cap(entry.dialect) == catalog.CapSent
 }
 
 pub fn a_claude_agent_entry_takes_no_address_and_no_other_login_test() {

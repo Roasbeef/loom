@@ -58,6 +58,7 @@ import client/call_tap
 import client/catalog
 import client/catalogue_page
 import client/child_join
+import client/claude_agent/desk as claude_desk
 import client/config_watch
 import client/daemon/insight_door
 import client/daemon/limits
@@ -204,6 +205,7 @@ import host/build_identity
 import host/endpoint
 import host/launch_metadata
 import mist
+import provider/gateway as provider_gateway
 import runtime/effects
 import session_view/operator
 import simplifile
@@ -3644,6 +3646,13 @@ pub fn prepare_startup(
     project_book.default_restarts,
   ))
 
+  // The Claude agents belong to the daemon rather than to a session, because a
+  // session's gateway is built anew at each open and an agent outlives it. No
+  // agent and no socket is opened until a model of that kind is asked.
+  use agents <- result.try(claude_desk.start(
+    config.state_root <> "/claude-agents",
+  ))
+
   // The registry of untrusted links is a running process too, so only startup
   // creates it. It starts empty, and `start_untrusted` fills it.
   use links <- result.try(untrusted_links.start(
@@ -3772,7 +3781,15 @@ pub fn prepare_startup(
           )
           |> diagnose_start(logger, identity, SettingsResolution),
         )
-        let settings = serve.Settings(..settings, released: placed.released)
+        let settings =
+          serve.Settings(
+            ..settings,
+            released: placed.released,
+            gateway: provider_gateway.with_agent_transport(
+              settings.gateway,
+              claude_desk.transport(agents),
+            ),
+          )
 
         // A router or a worker is built from its standing: the registry, the
         // prompt, the model and the tool ceiling all follow from it. An

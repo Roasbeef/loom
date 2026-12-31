@@ -1278,6 +1278,9 @@ fn validate_auth(
     }
     ClaudeAgent(command: _) -> {
       use Nil <- result.try(reject_api_key_profile(fields, place))
+
+      // The agent program knows its own server, so an address would be a
+      // setting that does nothing.
       use Nil <- result.try(case dict.has_key(fields, "base_url") {
         True -> Error(place <> ".base_url is not supported for claude-agent")
         False -> Ok(Nil)
@@ -4005,8 +4008,9 @@ pub fn dialect_to_string(dialect: Dialect) -> String {
 /// - `CodexSubscription` builds its body in `Subscription` mode, whose option
 ///   list is empty (`responses_request.gleam:122,162`), so nothing is sent.
 ///
-/// - `ClaudeAgent` sends no request body of its own, and the agent takes its
-///   limit from its own settings.
+/// - `ClaudeAgent` sends no request body of its own. The agent is started with
+///   the limit in its environment (`client/claude_agent/launch.environment`)
+///   and puts it in every request.
 ///
 /// ## Examples
 ///
@@ -4022,7 +4026,8 @@ pub fn output_cap(dialect: Dialect) -> OutputCap {
     OpenAiCompatible -> CapSent
     OpenAiResponses -> CapSent
     Gemini -> CapSent
-    CodexSubscription(profile: _) | ClaudeAgent(command: _) -> CapNotSent
+    ClaudeAgent(command: _) -> CapSent
+    CodexSubscription(profile: _) -> CapNotSent
   }
 }
 
