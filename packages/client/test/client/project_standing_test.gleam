@@ -95,6 +95,15 @@ pub fn neither_project_pack_tells_its_session_to_use_ask_test() {
   assert string.contains(project_packs.worker(), "loom-worker-20")
 }
 
+/// Setting a reminder settles nothing, so a router that only sets one leaves the
+/// post on the table and the owner reads that nobody could decide it.
+pub fn the_router_is_told_to_answer_a_post_that_asks_for_a_reminder_test() {
+  assert string.contains(
+    project_packs.router(),
+    "`answer` it with what you set or dropped",
+  )
+}
+
 // A worker keeps `notice` and is refused `ask`, named exactly so an extension
 // tool that merely begins with the word is not refused with it.
 pub fn a_worker_is_refused_ask_and_keeps_notice_test() {
