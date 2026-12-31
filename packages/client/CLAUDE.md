@@ -2926,6 +2926,21 @@ eight pooled children placed three, three and two) and `catalogue_test` (the key
   public Responses API with the native SIWC grant. Authenticated `/v1/models`
   exposes account-visible IDs only; context and reasoning properties remain
   catalogue configuration.
+- `catalog.ClaudeAgent(command)` requires a non-empty argv and an
+  `api_key_env`, and refuses `auth` and `base_url`. `catalog.gateway` registers
+  a `ClaudeAgentProvider`, and `serve.adapter_api` keeps the distinct
+  `"claude-agent"` durable identity.
+- `client/claude_agent/desk.{Desk, Message}` is one actor for the whole daemon,
+  started by `daemon/main` and given to each session's gateway with
+  `gateway.with_agent_transport`. It holds the table of agents, and alone decides
+  who may use one: two requests never share an agent. Its tool server listens on
+  loopback only.
+- `client/claude_agent/session` is one actor for each agent program. It ends the
+  program when a request is cancelled, a reply is cut short, or the program goes
+  on without being asked. `dialogue`, `reply`, `launch` and `tool_server` beside
+  it are pure. An agent is used again only if `dialogue.next` proves that it holds
+  the request's whole conversation; anything else starts a new one
+  (`docs/architecture/claude-agent.md`).
 - `client/codex/profile_control.{Command, ControlEvent}` is the native operator
   vocabulary, passed over an in-VM `Subject` and never over a wire.
   `Status`, `LoginBrowser`, `Logout`, and `Models` enter

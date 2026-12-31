@@ -68,3 +68,5 @@ document ever cited them under the old ones.
   a Landlock kernel and default-deny networking (issue #85).
 - [023](023-platform-json-keeps-the-portable-contract.md): select OTP at JSON
   byte boundaries while retaining the pure reference contract and fallback.
+- [024](024-a-claude-agent-stands-as-a-model.md): a signed-in Claude agent
+  program answers as a model provider, and Loom keeps the loop and the tools.

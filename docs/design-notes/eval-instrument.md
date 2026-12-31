@@ -340,7 +340,7 @@ pub type Knobs {
 `eval/arm.to_settings(arm, base: Settings) -> Result(Settings, String)`
 renders the components into `provider/profile.new` values (one `Profile` per
 distinct `Target` with `role: Any`), builds the profile map via
-`gateway.with_profiles` (`provider/gateway.gleam:602`), writes the pack to a per-arm
+`gateway.with_profiles` (`provider/gateway.gleam:663`), writes the pack to a per-arm
 file, and overrides `catalog.roles`. A component whose `Target.role` is not
 `Any` is **refused** with "per-role profiles need protocol-change 101" — so
 the axis exists in the data and step 7 can emit it, but nothing lies about
@@ -350,7 +350,7 @@ applying it.
 Agency children (`sub:{parent}/{slug}-{digest}`, `agency.child_name`), the
 advisor strand (`advisor`, `client/advisor.ensure_strand`) and the
 `summarize`/`vision` routes. Per-role profile selection would need the strand
-or role at `compose_profile` (`provider/gateway.gleam:2152`) and a 9th field in
+or role at `compose_profile` (`provider/gateway.gleam:2208`) and a 9th field in
 `prompt.encode_profile` (`evolution/prompt.gleam:118-137`), hence a persisted-format
 bump and protocol-change 101. Deferred.
 
