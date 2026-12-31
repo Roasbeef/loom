@@ -16,6 +16,7 @@ import client/catalog.{
   type Dialect, Anthropic, CapNotSent, CapSent, ClaudeAgent, CodexSubscription,
   Gemini, OpenAiCompatible, OpenAiResponses,
 }
+import client/claude_agent/dialogue
 import client/insight_failure.{A, B, Terminal}
 import client/insight_recipient
 import client/insight_route
@@ -32,6 +33,7 @@ import gleam/option.{None, Some}
 import gleam/string
 import provider/gateway as provider_gateway
 import provider/http
+import provider/model
 import provider/secret
 import session_view/insight/progress
 import session_view/insight/spend
@@ -90,8 +92,6 @@ type Observed {
   )
 }
 
-// Every dialect a session's insight can be sent to. A Claude agent is not one:
-// `insight_recipient` refuses it, so its arms below are never reached.
 fn dialects() -> List(Dialect) {
   let all = [
     Anthropic,
@@ -99,6 +99,7 @@ fn dialects() -> List(Dialect) {
     OpenAiResponses,
     Gemini,
     CodexSubscription(profile: "default"),
+    ClaudeAgent(command: ["agent"]),
   ]
   list.each(all, fn(dialect) {
     case dialect {
@@ -119,6 +120,13 @@ fn catalogue_text(dialect: Dialect) -> String {
   catalogue_with(dialect, registered_max)
 }
 
+// What the bridge tells an agent for a request: its words, as the opening
+// prompt, and its limit, which travels in the agent's environment.
+fn told(request: model.ProviderRequest) -> String {
+  string.inspect(dialogue.plain(dialogue.opening(request.messages)))
+  <> string.inspect(request.max_output_tokens)
+}
+
 // The catalogue with an entry whose own maximum output is `maximum`.
 fn catalogue_with(dialect: Dialect, maximum: Int) -> String {
   let common =
@@ -127,7 +135,10 @@ fn catalogue_with(dialect: Dialect, maximum: Int) -> String {
     <> int.to_string(maximum)
     <> "\n"
   let body = case dialect {
-    Anthropic | ClaudeAgent(command: _) ->
+    ClaudeAgent(command: _) ->
+      "dialect = \"claude-agent\"\ncommand = [\"agent\"]\n"
+      <> "api_key_env = \"KEY\"\n"
+    Anthropic ->
       "dialect = \"anthropic\"\nbase_url = \"https://fixture-a.invalid\"\n"
       <> "api_key_env = \"KEY\"\n"
     OpenAiCompatible ->
@@ -184,11 +195,19 @@ fn gateway_with(
           },
         ),
       )
-    Anthropic
-    | ClaudeAgent(command: _)
-    | OpenAiCompatible
-    | OpenAiResponses
-    | Gemini -> gateway
+    ClaudeAgent(command: _) ->
+      provider_gateway.with_agent_transport(
+        gateway,
+        provider_gateway.AgentTransport(
+          prepare_streaming: fn(_launch, _target, request, events) {
+            transport.prepare_streaming(
+              http.HttpRequest("POST", "/agent", [], told(request)),
+              events,
+            )
+          },
+        ),
+      )
+    Anthropic | OpenAiCompatible | OpenAiResponses | Gemini -> gateway
   }
 }
 
@@ -951,7 +970,11 @@ pub fn no_two_dialects_share_a_recipient_test() {
 
 pub fn no_fixture_names_a_real_model_test() {
   each_dialect(fn(dialect) {
-    let text = string.lowercase(catalogue_text(dialect))
+    // A Claude agent's dialect has the vendor's name in it, which isn't a
+    // model's.
+    let text =
+      string.lowercase(catalogue_text(dialect))
+      |> string.replace("\"claude-agent\"", "")
     list.each(
       ["claude", "gpt", "gemini-", "glm", "kimi", "llama", "o1", "o3", "sonnet"],
       fn(real) {
@@ -974,11 +997,11 @@ pub fn the_key_never_appears_in_a_failure_or_a_label_test() {
 
 fn default_base(dialect: Dialect) -> String {
   case dialect {
-    Anthropic | ClaudeAgent(command: _) -> "https://fixture-a.invalid"
+    Anthropic -> "https://fixture-a.invalid"
     OpenAiCompatible -> "https://fixture-o.invalid/v1"
     OpenAiResponses -> "https://fixture-r.invalid/v1"
     Gemini -> "https://fixture-g.invalid/v1beta"
-    CodexSubscription(profile: _) -> ""
+    CodexSubscription(profile: _) | ClaudeAgent(command: _) -> ""
   }
 }
 

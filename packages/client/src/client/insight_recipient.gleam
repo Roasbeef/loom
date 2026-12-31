@@ -69,14 +69,19 @@ pub type Kind {
 
   /// The ChatGPT subscription backend.
   CodexSubscription
+
+  /// A Claude agent program on this machine, signed in with its own login.
+  ClaudeAgent
 }
 
 /// The structured identity of a destination.
 ///
 /// Constructor invariants (`of_entry` and `of_json` enforce them with one
 /// function): for a subscription `scheme`, `host` and `path` are empty, `port`
-/// is 0, `key_name` is none and `profile` names the account; for every other
-/// dialect `scheme` is `http` or `https`, `host` is lower-case, `port` is 1 to
+/// is 0, `key_name` is none and `profile` names the account; for a Claude agent
+/// `scheme` and `host` are empty, `port` is 0, `profile` is none, `path` is the
+/// program with its arguments as a JSON list, and `key_name` names its login;
+/// for every other dialect `scheme` is `http` or `https`, `host` is lower-case, `port` is 1 to
 /// 65,535, `path` is empty or begins with a slash, and `profile` is none. No
 /// field holds a secret, a control character or a bidirectional mark.
 pub type Recipient {
@@ -89,7 +94,8 @@ pub type Recipient {
     host: String,
     /// The explicit port, or 443 for `https` and 80 for `http`; 0 for none.
     port: Int,
-    /// The path as written; its case and slashes are kept.
+    /// The path as written; its case and slashes are kept. For a Claude agent,
+    /// the program and its arguments.
     path: String,
     /// The name of the environment variable holding the key, never its value.
     key_name: Option(String),
@@ -116,6 +122,7 @@ pub fn kind_to_string(kind: Kind) -> String {
     OpenAiResponses -> "openai-responses"
     Gemini -> "gemini"
     CodexSubscription -> "codex-subscription"
+    ClaudeAgent -> "claude-agent"
   }
 }
 
@@ -127,6 +134,7 @@ fn kind_of_string(name: String) -> Result(Kind, String) {
     "openai-responses" -> Ok(OpenAiResponses)
     "gemini" -> Ok(Gemini)
     "codex-subscription" -> Ok(CodexSubscription)
+    "claude-agent" -> Ok(ClaudeAgent)
     _ -> Error("the recipient's dialect is not one this version knows")
   }
 }
@@ -161,11 +169,18 @@ pub fn of_entry(entry: CatalogModel) -> Result(Recipient, String) {
     catalog.OpenAiResponses -> network(OpenAiResponses, entry)
     catalog.Gemini -> network(Gemini, entry)
 
-    // The recipient is what a person agreed to send their sessions to, and it
-    // is recorded as an address or a login profile. An agent program has
-    // neither, so it cannot be named here until the record can hold one.
-    catalog.ClaudeAgent(command: _) ->
-      Error("a Claude agent has no address to agree to")
+    // The program decides where the text goes, and its arguments can name
+    // another server, so both are part of what the owner agrees to.
+    catalog.ClaudeAgent(command:) ->
+      check(Recipient(
+        dialect: ClaudeAgent,
+        scheme: "",
+        host: "",
+        port: 0,
+        path: json.to_string(json.Array(list.map(command, json.String))),
+        key_name: Some(entry.api_key_env),
+        profile: None,
+      ))
   }
 }
 
@@ -241,6 +256,7 @@ fn check(recipient: Recipient) -> Result(Recipient, String) {
   // A subscription and an address-bearing dialect have different shapes.
   case recipient.dialect {
     CodexSubscription -> check_subscription(recipient)
+    ClaudeAgent -> check_agent(recipient)
     Anthropic | OpenAi | OpenAiResponses | Gemini -> check_network(recipient)
   }
 }
@@ -263,6 +279,29 @@ fn check_subscription(recipient: Recipient) -> Result(Recipient, String) {
       }
     _, _ -> Error("a subscription recipient names only a profile")
   }
+}
+
+/// A Claude agent names a program and a login, and no address. The program is
+/// shown to the owner, so it is held to plain printable text of a bounded size.
+fn check_agent(recipient: Recipient) -> Result(Recipient, String) {
+  let sound =
+    recipient.scheme == ""
+    && recipient.host == ""
+    && recipient.port == 0
+    && recipient.profile == None
+    && recipient.path != ""
+    && string.byte_size(recipient.path) <= max_field_bytes
+    && list.all(string.to_utf_codepoints(recipient.path), fn(point) {
+      let value = string.utf_codepoint_to_int(point)
+      value >= 0x20 && value <= 0x7E
+    })
+    && option.map(recipient.key_name, key_name_ok) == Some(True)
+  use <- bool.guard(
+    when: !sound,
+    return: Error("the agent's program or login can't be named plainly"),
+  )
+
+  Ok(recipient)
 }
 
 /// An address-bearing dialect names a scheme, host, port, path and key name.
@@ -440,6 +479,14 @@ pub fn words(recipient: Recipient, model: String) -> String {
       <> shown(option.unwrap(recipient.profile, ""))
       <> "\", "
       <> named
+    ClaudeAgent ->
+      "the Claude agent program "
+      <> recipient.path
+      <> " on this machine, "
+      <> named
+      <> ", signed in with the login named \""
+      <> shown(option.unwrap(recipient.key_name, ""))
+      <> "\""
     Anthropic -> api("Anthropic API", recipient, named)
     OpenAi -> api("OpenAI-compatible API", recipient, named)
     OpenAiResponses -> api("OpenAI Responses API", recipient, named)

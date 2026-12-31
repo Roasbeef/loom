@@ -22,8 +22,6 @@ import session_view/insight/spend
 
 // Every dialect, built by a `case` with no wildcard: a new dialect fails to
 // compile here until it is added, as it does in `catalog.output_cap`.
-// Every dialect a session's insight can be sent to. A Claude agent is not one:
-// `insight_recipient` refuses it, so its arms below are never reached.
 fn dialects() -> List(Dialect) {
   let all = [
     Anthropic,
@@ -31,6 +29,7 @@ fn dialects() -> List(Dialect) {
     OpenAiResponses,
     Gemini,
     CodexSubscription(profile: "default"),
+    ClaudeAgent(command: ["agent"]),
   ]
   list.each(all, fn(dialect) {
     case dialect {
@@ -50,7 +49,10 @@ const limits = spend.Limits(450_000, 150_000)
 // The entry text for one dialect with a chosen maximum output.
 fn catalogue_text(dialect: Dialect, maximum: String) -> String {
   let body = case dialect {
-    Anthropic | ClaudeAgent(command: _) ->
+    ClaudeAgent(command: _) ->
+      "dialect = \"claude-agent\"\ncommand = [\"agent\"]\n"
+      <> "api_key_env = \"KEY\"\n"
+    Anthropic ->
       "dialect = \"anthropic\"\nbase_url = \"https://fixture-a.invalid\"\n"
       <> "api_key_env = \"KEY\"\n"
     OpenAiCompatible ->
