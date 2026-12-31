@@ -84,8 +84,8 @@ import client/project_repo
 import client/project_retention
 import client/project_routines.{type Routine}
 import client/project_settings.{
-  type Agent, type Router, JevRouter, ModelRouter, PublishOff,
-  PublishPullRequest,
+  type Agent, type LocalWork, type Router, JevRouter, LocalWorkAllowed,
+  LocalWorkRefused, ModelRouter, PublishOff, PublishPullRequest,
 }
 import client/project_sources.{type Sources}
 import client/project_starts
@@ -407,6 +407,8 @@ pub type Policy {
     agents: List(Agent),
     /// The most reminders the project has waiting.
     max_reminders: Int,
+    /// Whether this machine runs project work. The daemon's file decides it.
+    local_work: LocalWork,
   )
 }
 
@@ -428,6 +430,7 @@ pub const idle_policy =
     jev_model: jevelin.latest,
     agents: [],
     max_reminders: 50,
+    local_work: LocalWorkAllowed,
   )
 
 /// Where a tree is cut from. It follows the commands in force when the request
@@ -3169,11 +3172,19 @@ fn hold_setting(
 /// scheduled and nothing records the number they were scheduled under.
 fn in_force(host: Host) -> Host {
   let values = project_overrides.effective(host.file_values, host.held)
+
+  // A project may hold a command from before the daemon's file refused local
+  // work. It stays in the ledger and is not run.
+  let #(check, setup) = case host.config.policy.local_work {
+    LocalWorkAllowed -> #(values.check, values.setup)
+    LocalWorkRefused -> #(None, None)
+  }
+
   let policy =
     Policy(
       ..host.config.policy,
-      check: values.check,
-      setup: values.setup,
+      check:,
+      setup:,
       publish: values.publish,
       protected_paths: values.protected_paths,
       replies: values.replies,
@@ -3227,9 +3238,14 @@ fn change_settings_now(
 ) -> #(Host, Result(View, SettingsFailure)) {
   let moving = list.filter(changes, fn(change) { moves(host, change) })
 
-  // The revision is checked first, then the publish rule, and then the
-  // changes are written one record each.
-  case revision == host.revision, publish_refusal(host, moving, publishing_to) {
+  // The revision is checked first, then the rules, and then the changes are
+  // written one record each.
+  let refusal =
+    local_refusal(host, moving)
+    |> option.lazy_or(fn() { publish_refusal(host, moving, publishing_to) })
+
+  // A stale write is told so before its values are judged.
+  case revision == host.revision, refusal {
     False, _ -> #(host, Error(StaleSettings))
     True, Some(words) -> #(host, Error(RefusedSettings(words)))
     True, None -> {
@@ -3293,6 +3309,26 @@ fn moves(host: Host, change: Change) -> Bool {
       project_overrides.with(host.held, override) != host.held
     project_overrides.Release(key) ->
       project_overrides.without(host.held, key) != host.held
+  }
+}
+
+/// The sentence that refuses a value which would run project work on a machine
+/// that runs none, or nothing. Giving such a value back is always allowed.
+fn local_refusal(host: Host, changes: List(Change)) -> Option(String) {
+  let runs_here = fn(change) {
+    case change {
+      project_overrides.Hold(project_overrides.CheckIs(..))
+      | project_overrides.Hold(project_overrides.SetupIs(..))
+      | project_overrides.Hold(project_overrides.PlaceIs(project_place.Here)) ->
+        True
+      project_overrides.Hold(_) | project_overrides.Release(_) -> False
+    }
+  }
+
+  // The daemon's file outranks every project, whoever asks.
+  case host.config.policy.local_work, list.any(changes, runs_here) {
+    LocalWorkRefused, True -> Some(project_settings.no_local_work)
+    LocalWorkRefused, False | LocalWorkAllowed, _ -> None
   }
 }
 
@@ -3940,6 +3976,7 @@ fn act_now(
   let outcome = case act {
     tools.OpenTicket(post:, title:, brief:, agent:, runs:) -> {
       use Nil <- result.try(known_agent(host, agent))
+      use Nil <- result.try(may_run(host, runs))
       let does = event.RouterOpened(post, note, title, agent)
       use next <- result.try(noted(host, id, brief, Some(post), does))
       let ticket = model.ticket_for(id)
@@ -6162,13 +6199,18 @@ fn new_session(
   case template_state.admits(host.template) {
     False -> host
     True ->
-      case request.place {
-        project_place.Here ->
+      case request.place, host.config.policy.local_work {
+        // The daemon's file does not change while it runs, so trying again would
+        // only leave the ticket looking busy. The session builder refuses such a
+        // worker as well (`project_start.seat`).
+        project_place.Here, LocalWorkRefused ->
+          given_up(host, row, ticket.id, seq, project_settings.no_local_work)
+        project_place.Here, LocalWorkAllowed ->
           case host.ports.start_session(request) {
             Ok(session) -> started(host, row, ticket, seq, session)
             Error(reason) -> start_failed(host, row, ticket, seq, reason)
           }
-        project_place.OnExecutor(..) | project_place.InPool(..) ->
+        project_place.OnExecutor(..), _ | project_place.InPool(..), _ ->
           start_elsewhere(host, row, ticket, seq, request)
       }
   }
@@ -8498,6 +8540,16 @@ fn jev_pin_held(
   string.starts_with(host.engine.router_model, jev.pin_prefix(service))
   && string.ends_with(host.engine.router_model, "/" <> router_model)
   && host.engine.prompt_revision == wanted.prompt_revision
+}
+
+/// Refuses a ticket that the router would keep on a machine that runs no project
+/// work, before the ticket exists. The session builder would refuse its worker.
+fn may_run(host: Host, runs: tools.Runs) -> Result(Nil, tools.Refusal) {
+  case runs, host.config.policy.local_work {
+    tools.OnThisMachine, LocalWorkRefused ->
+      Error(tools.NotPermitted(project_settings.no_local_work))
+    tools.OnThisMachine, LocalWorkAllowed | tools.AsSet, _ -> Ok(Nil)
+  }
 }
 
 /// Where a ticket's worker runs: the project's setting, unless the router kept

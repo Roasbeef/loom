@@ -41,6 +41,7 @@ import client/peer_mail
 import client/project_lookup
 import client/project_records
 import client/project_repo
+import client/project_settings
 import client/project_sources
 import client/project_standing
 import client/project_store
@@ -298,6 +299,64 @@ pub fn a_project_runs_two_tickets_and_survives_a_restart_test() {
   assert ticket_titles(settled) == ["fix a", "fix b"]
   stop(third)
   assert project_rig.moved(owners, project_rig.digest(repository)) == ""
+  process.trap_exits(False)
+}
+
+// A daemon that runs no project work on its own machine starts no worker here,
+// says why on the ticket, and does not bring back one that an earlier
+// configuration started. The router, which has no shell, goes on as before.
+pub fn a_daemon_that_refuses_local_work_opens_no_worker_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-local-work")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let seen = process.new_subject()
+  let daemon = boot(scratch <> "/state", seen)
+
+  // Started while the machine still ran workers.
+  let created =
+    command(daemon, "projects.create", [
+      #("workspace", json.String(repository)),
+      #("name", json.String("repo")),
+    ])
+  let project = text_of(created, "project")
+  let router = text_of(created, "router_session")
+  let _ = post(daemon, project, "a", "fix a")
+  let before =
+    await_tickets(daemon, project, fn(tickets) {
+      stage_of(tickets, "fix a") == "person/answer"
+    })
+  let assert [worker] = ticket_sessions(before)
+  stop(daemon)
+
+  // The file now refuses it. The reopen brings the router back and not the worker.
+  let refusing =
+    boot_under(
+      scratch <> "/state",
+      settings(seen),
+      "",
+      project_host.Policy(
+        ..project_host.idle_policy,
+        local_work: project_settings.LocalWorkRefused,
+      ),
+    )
+  project_start.reopen(refusing.env)
+  let assert Ok(Nil) =
+    project_start.open_and_wait(refusing.ready.registry, router)
+    as "the router opens"
+  let assert Error(why) =
+    project_start.open_and_wait(refusing.ready.registry, worker)
+    as "the worker does not open, whoever asks"
+  assert string.contains(why, "local_work")
+
+  // A new ticket makes no session either.
+  let sessions = session_count(refusing)
+  let _ = post(refusing, project, "b", "fix b")
+  let _ =
+    await_tickets(refusing, project, fn(tickets) {
+      stage_of(tickets, "fix b") == "person/failed"
+    })
+  assert session_count(refusing) == sessions
+  stop(refusing)
   process.trap_exits(False)
 }
 
@@ -1527,6 +1586,66 @@ pub fn an_interrupted_project_or_worker_is_made_on_the_next_try_test() {
   process.trap_exits(False)
 }
 
+// A worker on an executor is registered under a workspace's name, which no
+// domain shared by a directory may hold. No executor answers here, so the start
+// itself fails, and what is judged is the registration it leaves behind.
+pub fn a_worker_on_an_executor_is_registered_by_its_workspaces_name_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-remote-worker")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let daemon =
+    boot_configured(
+      scratch <> "/state",
+      settings(process.new_subject()),
+      scratch <> "/loom.toml",
+    )
+  let project =
+    text_of(
+      command(daemon, "projects.create", [
+        #("workspace", json.String(repository)),
+        #("name", json.String("remote")),
+      ]),
+      "project",
+    )
+  let _ =
+    command(daemon, "projects.set_settings", [
+      #("project", json.String(project)),
+      #("revision", json.Int(0)),
+      #(
+        "changes",
+        json.Array([
+          json.Object([
+            #("key", json.String("workers_on")),
+            #("value", json.Array([json.String("builder/repo")])),
+          ]),
+        ]),
+      ),
+    ])
+  let _ = post(daemon, project, "a", "fix a")
+
+  // The worker's key is made from its ticket, so the row can be asked for.
+  let ticket = project_model.ticket_for(project_model.TriggerId("a"))
+  let key =
+    project_model.request_key(project_model.ProjectId(project), ticket, 1)
+  let registered = fn() {
+    manager.with_catalogue(daemon.ready.registry, fn(store) {
+      catalogue.by_request_key(store, key)
+    })
+  }
+  let assert poll.Answered(registration) =
+    poll.until(within: 20_000, every: 50, attempt: fn() {
+      case registered() {
+        Ok(Ok(found)) -> poll.Done(found)
+        Ok(Error(_)) | Error(_) -> poll.Retry
+      }
+    })
+    as "the worker's session is registered"
+  assert registration.workspace == "repo"
+  assert registration.executor == "builder"
+  stop(daemon)
+  process.trap_exits(False)
+}
+
 // The session a creation leaves behind when it stops right after reserving.
 fn reserved(
   daemon: Daemon,
@@ -1927,7 +2046,7 @@ fn boot_at(
       root.Config(state, "Owner", 8, limits.defaults),
       manager.Assembly(
         domain_build: domain,
-        build: assemble(book, settings, shared_files(state)),
+        build: assemble(book, settings, shared_files(state), policy.local_work),
         drain: serve.drain_resident,
         fatal: serve.resident_children,
       ),
@@ -2129,6 +2248,7 @@ fn assemble(
   book: project_book.Book,
   base: serve.Settings,
   files: project_store.Store,
+  local_work: project_settings.LocalWork,
 ) -> fn(
   catalogue.Registration,
   storage_domain.Domain,
@@ -2186,6 +2306,7 @@ fn assemble(
           "count_items", "write_item",
         ])
       }),
+      local_work,
     ))
     let seated = case seat {
       Some(found) -> serve.seat_project(settings, found)

@@ -1647,7 +1647,7 @@ fn start_worker(
       creation,
       directory: env.sessions,
       generator: env.generator(),
-      scope: domain.WorkspacePrivate,
+      scope: domain_scope(place),
       configuration: env.domain_configuration,
     )
     |> result.map_error(fn(error) { string.inspect(error) }),
@@ -1666,7 +1666,7 @@ fn start_worker(
       creation,
       directory: env.sessions,
       generator: env.generator(),
-      scope: domain.WorkspacePrivate,
+      scope: domain_scope(place),
       configuration: env.domain_configuration,
     )
     |> result.map_error(fn(error) { string.inspect(error) }),
@@ -1678,6 +1678,27 @@ fn start_worker(
     project_place.Here -> Ok(registration.id)
     project_place.OnExecutor(..) | project_place.InPool(..) ->
       furnished(env, registration.id, clone)
+  }
+}
+
+/// The memory domain a worker's session is registered under. One on this machine
+/// shares the domain of the directory it works in. One elsewhere names a
+/// workspace and has no path here, and two executors may use the same name, so the
+/// domain store holds it for the session alone, as it does for any session placed
+/// on an executor.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_start.domain_scope(project_place.Here)
+///   == domain.WorkspacePrivate
+/// ```
+@internal
+pub fn domain_scope(place: Place) -> domain.Scope {
+  case place {
+    project_place.Here -> domain.WorkspacePrivate
+    project_place.OnExecutor(..) | project_place.InPool(..) ->
+      domain.SessionOnly
   }
 }
 
@@ -2200,7 +2221,7 @@ fn catalogue_text(error: catalogue.Error) -> String {
 /// ## Examples
 ///
 /// ```gleam
-/// // project_start.seat(registry, book, session_id, policy, [])
+/// // project_start.seat(registry, book, session_id, policy, [], project_settings.LocalWorkAllowed)
 /// ```
 pub fn seat(
   registry: manager.Manager(serve.Resident),
@@ -2208,6 +2229,7 @@ pub fn seat(
   session: String,
   owner: policy.SandboxPolicy,
   lookups: List(project_lookup.Lookup),
+  local_work: project_settings.LocalWork,
 ) -> Result(Option(project_standing.Seat), String) {
   use standing <- result.try(standing_of(registry, session))
 
@@ -2225,7 +2247,12 @@ pub fn seat(
   case seated {
     None -> Ok(None)
     Some(project) -> {
-      use Nil <- result.try(sound_workspace(registry, standing, session))
+      use Nil <- result.try(sound_workspace(
+        registry,
+        standing,
+        session,
+        local_work,
+      ))
 
       // The session may outlive the actor, so the seat holds a lookup and not
       // the handle; only the workspace, which never changes, is read now.
@@ -2603,10 +2630,15 @@ fn script_of(
 /// policy rule for ordinary sessions. A routine's program writes to its
 /// workspace too, so its directory is held to the same. Routers and ordinary
 /// sessions are not the host's clones and are not examined.
+///
+/// This is also where a daemon that runs no project work refuses it. Every build
+/// of a worker or a routine passes here: a first start, a resumed ticket, a
+/// reopen at boot and a person opening a saved session.
 fn sound_workspace(
   registry: manager.Manager(serve.Resident),
   standing: project_standing.Standing,
   session: String,
+  local_work: project_settings.LocalWork,
 ) -> Result(Nil, String) {
   // The host made these two workspaces, and jailed code writes to both.
   case standing {
@@ -2619,12 +2651,15 @@ fn sound_workspace(
       // A worker elsewhere has no directory here to have replaced. Its executor
       // made the tree and derives the jail from its own record of it.
       case place_in(view.registration) {
-        project_place.Here ->
+        project_place.Here -> {
+          use Nil <- result.try(works_here(local_work))
           project_repo.sound_clone(view.registration.workspace)
+        }
         project_place.OnExecutor(..) | project_place.InPool(..) -> Ok(Nil)
       }
     }
     project_standing.Routine(..) -> {
+      use Nil <- result.try(works_here(local_work))
       use view <- result.try(
         manager.get(registry, session)
         |> result.map_error(fn(error) { string.inspect(error) }),
@@ -2634,6 +2669,14 @@ fn sound_workspace(
     project_standing.Router(..)
     | project_standing.Ordinary
     | project_standing.Member(..) -> Ok(Nil)
+  }
+}
+
+/// Whether this machine runs project work, as the refusal of what would.
+fn works_here(local_work: project_settings.LocalWork) -> Result(Nil, String) {
+  case local_work {
+    project_settings.LocalWorkAllowed -> Ok(Nil)
+    project_settings.LocalWorkRefused -> Error(project_settings.no_local_work)
   }
 }
 

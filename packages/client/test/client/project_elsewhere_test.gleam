@@ -9,6 +9,7 @@
 import client/daemon/project_host
 import client/internal/ffi_os
 import client/project_place
+import client/project_settings
 import core/json
 import gleam/erlang/process
 import gleam/int
@@ -246,6 +247,52 @@ fn says(handle: project_host.Handle, words: String) -> Nil {
     })
     as words
   Nil
+}
+
+// On a daemon that runs no project work, the router can't keep a ticket here: the
+// ticket is not opened, and no worker is asked for.
+pub fn a_ticket_is_not_kept_on_a_machine_that_runs_no_work_test() {
+  let asked = process.new_subject()
+  let plain =
+    config("unkept", fn(ports) {
+      project_host.Ports(
+        ..ports,
+        start_session: fn(request: project_host.StartRequest) {
+          process.send(asked, request.place)
+          Ok("session-" <> request.key)
+        },
+      )
+    })
+  let config =
+    project_host.Config(
+      ..plain,
+      policy: project_host.Policy(
+        ..plain.policy,
+        local_work: project_settings.LocalWorkRefused,
+      ),
+    )
+  let assert Ok(handle) = project_host.start(config) as "the actor starts"
+  let assert Ok(_) = project_host.post(handle, "a", "do a")
+    as "the post is taken"
+  let open = fn(runs) {
+    project_host.act_on_ticket(
+      handle,
+      tools.OpenTicket(
+        model.TriggerId("a"),
+        model.title("work on a"),
+        "All of it.",
+        None,
+        runs,
+      ),
+    )
+  }
+  assert open(tools.OnThisMachine)
+    == Error(tools.NotPermitted(project_settings.no_local_work))
+
+  // The same ticket goes where the project's workers go.
+  let assert Ok(_) = open(tools.AsSet) as "the ticket opens"
+  assert process.receive(asked, 5000) == Ok(place)
+  assert process.receive(asked, 200) == Error(Nil)
 }
 
 // A ticket opened to run here asks for its worker on this machine, though the

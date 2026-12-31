@@ -12192,8 +12192,15 @@ ordinary top-level worker session per ticket assignment
   back, so never move that branch. `project_host` runs both ports in `in_task` for such a session
   (`start_elsewhere`, `observe_elsewhere`; messages `StartSettled`, `HeadSettled`) and asks
   `Ports.place_of` and not the setting. `Env.states` is the daemon's `StateNode`; `start_states`
-  makes a real one when the daemon has an executor. Tests: `project_remote_test` (real executor
+  makes a real one when the daemon has an executor, and it reads `Config.executors` too, because the
+  link registry has no untrusted row until the links start. A session elsewhere is registered
+  `SessionOnly` (`project_start.domain_scope`). Tests: `project_remote_test` (real executor
   host) and `project_elsewhere_test` (the actor).
+- No project work here (protocol-change/167): `[project] local_work = "refused"` is
+  `project_settings.LocalWork` in `Policy`. `project_start.seat` refuses a worker here and a routine,
+  `may_run` refuses `runs: here`, `local_refusal` refuses a held check, setup or `here`, `in_force`
+  masks held ones, and `new_session` fails such a worker at once. A new way to run a program for a
+  project on this machine must ask `Policy.local_work`.
 - Settings held per project (protocol-change/106, "settings held per project"): `[project]` is the
   daemon's default and `check`, `setup`, `publish`, `max_workers` and `protected_paths` (and, with no key
   in the file, `github_replies` and `workers_on`) are also

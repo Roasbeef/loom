@@ -384,6 +384,34 @@ pub fn a_value_is_refused_in_the_files_words_test() {
 
 // --- no restart ------------------------------------------------------------------------
 
+// A daemon that runs no project work takes no value that would run some, and a
+// command the project already holds stays in its ledger and is not run.
+pub fn a_daemon_that_refuses_local_work_runs_no_held_command_test() {
+  let path = directory("local-work")
+  let seen = process.new_subject()
+  let allowed = project_host.idle_policy
+  let first = start(config(path, seen, hold(Open), allowed, None))
+  let assert Ok(_) = hold_value(first, overrides.SetupKey, ["make deps"])
+  assert process.receive(seen, 5000) == Ok(Built("make deps", None))
+  stop(first)
+
+  // The same ledger under a file that refuses. Releasing the command is allowed.
+  let refused =
+    project_host.Policy(
+      ..allowed,
+      local_work: project_settings.LocalWorkRefused,
+    )
+  let second = start(config(path, seen, hold(Open), refused, None))
+  let wanted =
+    Error(project_host.RefusedSettings(project_settings.no_local_work))
+  assert hold_value(second, overrides.CheckKey, ["make check"]) == wanted
+  assert hold_value(second, overrides.PlaceKey, ["here"]) == wanted
+  let assert Ok(_) = hold_value(second, overrides.PlaceKey, ["box/repo"])
+  let assert Ok(_) = release(second, overrides.SetupKey)
+  let assert Error(Nil) = process.receive(seen, 500) as "nothing was built"
+  stop(second)
+}
+
 pub fn a_changed_setup_rebuilds_the_template_without_a_restart_test() {
   let path = directory("rebuild")
   let seen = process.new_subject()

@@ -632,7 +632,9 @@ A worker's clone is under the state root, not a linked worktree, because a linke
 
 ## Workers on another machine
 
-`workers_on` puts a project's workers on an executor or in a pool of them (protocol-change/149). The session's model loop, conversation and approvals stay in this daemon, and its tools run in a worktree the executor made. `client/project_place` is the setting's three forms. `client/project_remote` is the two crossings, over the bundles of protocol-change/107.
+`workers_on` puts a project's workers on an executor or in a pool of them (protocol-change/149). The session's model loop, conversation and approvals stay in this daemon, and its tools run in a worktree the executor made. `client/project_place` is the setting's three forms. `client/project_remote` is the two crossings, over the bundles of protocol-change/107. A session elsewhere is registered with the `SessionOnly` memory domain, because it names a workspace and has no path here.
+
+`[project] local_work = "refused"` (protocol-change/167) keeps project work off this machine. `project_start.seat` refuses the session of a worker here and of a routine, which is the check that no other path can miss. `project_host` refuses earlier where it can say why: the `ticket` tool's `runs: here`, a held `check`, `setup` or `workers_on = here`, and a worker whose place is this machine, which is failed at once and not tried again. A `check` or `setup` already in a ledger is masked by `in_force`.
 
 ```mermaid
 sequenceDiagram
