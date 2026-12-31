@@ -73,6 +73,7 @@ fn room() -> Relay {
     share: None,
     starts: project_sources.StartsNothing,
     checker: None,
+    team_size: 0,
   )
 }
 
@@ -93,6 +94,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         share: None,
         starts: project_sources.StartsNothing,
         checker: None,
+        team_size: 0,
       ),
       Relay(
         name: "forum",
@@ -105,6 +107,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         share: None,
         starts: project_sources.StartsNothing,
         checker: None,
+        team_size: 0,
       ),
     ]
 }
@@ -359,6 +362,27 @@ pub fn starting_needs_a_share_test() {
   assert result.is_error(table(shared <> "starts = \"yes\"\n"))
 }
 
+// A team is several projects at work on the owner's money, so the table must let the
+// router ask and must name the program that says that the owner signed.
+pub fn a_team_needs_a_checker_and_leave_to_start_test() {
+  let table = fn(lines) {
+    parse(forum_table <> lines)
+    |> result.map(fn(sources) {
+      list.map(sources.relays, fn(relay) { relay.team_size })
+    })
+  }
+  let starts = "share = \"The state of open work.\"\nstarts = \"held\"\n"
+  let checker = "checker = [\"/opt/check\"]\n"
+  assert table(starts <> checker) == Ok([0])
+  assert table(starts <> checker <> "team_size = 1\n") == Ok([1])
+  assert table(starts <> checker <> "team_size = 8\n") == Ok([8])
+  assert result.is_error(table(starts <> checker <> "team_size = 0\n"))
+  assert result.is_error(table(starts <> checker <> "team_size = 9\n"))
+  assert result.is_error(table(starts <> checker <> "team_size = \"2\"\n"))
+  assert result.is_error(table(starts <> "team_size = 2\n"))
+  assert result.is_error(table(checker <> "team_size = 2\n"))
+}
+
 pub fn two_messages_never_share_an_id_test() {
   use #(first, second) <- qcheck.run(
     config(identity_seed),
@@ -419,6 +443,7 @@ pub fn a_name_is_worth_what_its_checker_says_test() {
       ..room(),
       share: Some("The state of open work."),
       checker: Some(command),
+      team_size: 0,
     )
   use #(delivery, standing) <- qcheck.run(
     config(checked_seed),

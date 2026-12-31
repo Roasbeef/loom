@@ -76,6 +76,9 @@ const max_checker_words = 16
 /// The longest word of a `checker`, in bytes.
 const max_checker_bytes = 4096
 
+/// The most members one team may have.
+const max_team_size = 8
+
 /// The longest `share`, in bytes. The router reads it with the project's other
 /// notes each time it decides.
 const max_share_bytes = 2000
@@ -156,6 +159,9 @@ pub type Relay {
     /// The program that says whether a message is really from the name on it, and
     /// its arguments. None when the relay's word is taken.
     checker: Option(List(String)),
+    /// The most members of a team that this relay may bring for its account, or 0
+    /// when it brings none (protocol-change/166).
+    team_size: Int,
   )
 }
 
@@ -392,6 +398,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
       "share",
       "starts",
       "checker",
+      "team_size",
     ],
     place,
   ))
@@ -402,6 +409,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
   use share <- result.try(share_of(fields, place))
   use starts <- result.try(starts_of(fields, share, place))
   use checker <- result.try(checker_of(fields, workspace, place))
+  use team_size <- result.try(team_size_of(fields, starts, checker, place))
 
   // A name the owner calls their own agent, a person or a bot by is held to
   // what a delivery may carry, so a listed name can always be matched.
@@ -427,6 +435,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
     share:,
     starts:,
     checker:,
+    team_size:,
   )
 }
 
@@ -588,6 +597,34 @@ fn starts_of(
     Ok(tom.String("held")), None | Ok(tom.String("allowed")), None ->
       Error(place <> ".starts needs a `share`, which says what may be told")
     Ok(_), _ -> Error(refusal)
+  }
+}
+
+/// How many members a team may have that the relay brings, or 0 for no teams.
+///
+/// It needs a `checker`: a team is a few projects with the owner's own work in them, and
+/// only what the owner signed may start one. It needs `starts` too, since asking for a
+/// team is a thing the router starts there.
+fn team_size_of(
+  fields: Dict(String, tom.Toml),
+  starts: RelayStarts,
+  checker: Option(List(String)),
+  place: String,
+) -> Result(Int, String) {
+  // Absent is no, and 0 is a mistake and not a way to say it.
+  case dict.get(fields, "team_size"), starts, checker {
+    Error(Nil), _, _ -> Ok(0)
+    Ok(tom.Int(size)), StartsWait, Some(_)
+    | Ok(tom.Int(size)), StartsGo, Some(_)
+      if size >= 1 && size <= max_team_size
+    -> Ok(size)
+    Ok(tom.Int(_)), StartsNothing, _ | Ok(tom.Int(_)), _, None ->
+      Error(
+        place
+        <> ".team_size needs `starts`, which lets the router ask for a team, and a "
+        <> "`checker`, which says that you signed it",
+      )
+    Ok(_), _, _ -> Error(place <> ".team_size must be 1 to 8")
   }
 }
 

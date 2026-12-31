@@ -916,8 +916,13 @@ fn start_one(run: Run, pick: Int) -> Run {
   let number = run.starts + 1
   let run = Run(..run, starts: number)
 
-  // The last of the four names somebody on no list.
-  let opens = case pick % 4 {
+  // The fourth names somebody on no list, and the last team is one too many.
+  let part = fn(name) { tools.Part(name, "a job", 100) }
+
+  // Each remainder is one kind, so that a run has all of them.
+  let opens = case pick % 6 {
+    4 -> tools.AsksForTeam(1, [part("a"), part("b")])
+    5 -> tools.AsksForTeam(1, [part("a"), part("b"), part("c")])
     0 -> tools.OpensThread(None)
     1 -> tools.OpensThread(Some("alice"))
     2 -> tools.HandsOff("dependabot[bot]")
@@ -937,8 +942,8 @@ fn start_one(run: Run, pick: Int) -> Run {
     )
 
   // A stranger is on nobody's list, so nothing is ever handed to one.
-  let allowed = case pick % 4, project_world.starts(run.lives) {
-    3, _ | _, project_sources.StartsNothing -> None
+  let allowed = case pick % 6, project_world.starts(run.lives) {
+    3, _ | 5, _ | _, project_sources.StartsNothing -> None
     _, project_sources.StartsWait -> Some(tools.WaitsForOwner)
     _, project_sources.StartsGo -> Some(tools.GoesOut)
   }

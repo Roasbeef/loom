@@ -314,6 +314,8 @@ pub fn config(
             // And the leave to start threads, in step with the replies.
             starts: starts(life),
             checker: None,
+            // A team of two may be asked for wherever anything may.
+            team_size: 2,
           ),
         ],
         rules: [matching_all(rule, "github"), matching_all(relay_rule, relay)],
@@ -367,6 +369,7 @@ fn ports(
     rest_routine: fn(_) { Nil },
     stop_session: fn(_) { Ok(Nil) },
     release_worktree: fn(_) { Ok(project_host.Removed) },
+    cut_checkout: fn(_) { Error("no simulated project makes a team") },
     endpoint_of: fn(session) {
       Ok(peer_mail.Endpoint(session, take_delivery(world, session, _)))
     },

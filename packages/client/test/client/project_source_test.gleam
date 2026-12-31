@@ -2319,6 +2319,7 @@ fn relays() -> List(project_sources.Relay) {
       share: None,
       starts: project_sources.StartsNothing,
       checker: None,
+      team_size: 0,
     )
   [
     room,
@@ -3136,6 +3137,61 @@ pub fn a_hand_off_waits_for_the_owner_and_its_end_is_told_test() {
   let assert Ok(about) = project_host.read(handle, tools.About)
     as "the router reads its project"
   assert string.contains(json.to_string(about), "\"stands\":\"done\"")
+}
+
+// A team is asked for as a thread is, and what the owner lets go of has every member in
+// it. The router is told how many it may have, and more than that never waits for anyone.
+pub fn a_team_is_read_whole_before_it_is_asked_for_test() {
+  let rig =
+    with_room("starts-team", fn(relay) {
+      project_sources.Relay(
+        ..starting(project_sources.StartsWait)(relay),
+        team_size: 1,
+      )
+    })
+  let handle = start(rig)
+  let asks = fn(parts) {
+    project_host.start_one(
+      handle,
+      tools.Opening(
+        source: "room",
+        opens: tools.AsksForTeam(24, parts),
+        title: "One for the docs",
+        text: "The release needs it.",
+        about: None,
+      ),
+    )
+  }
+  let docs = tools.Part("docs", "write the notes", 1000)
+  let assert Error(refusal) = asks([docs, tools.Part(..docs, part: "test")])
+    as "it is too many"
+  assert string.contains(string.inspect(refusal), "at most 1")
+  let assert Ok(about) = project_host.read(handle, tools.About)
+    as "the router reads its project"
+  assert string.contains(json.to_string(about), "\"team_of_at_most\":1")
+
+  let assert Ok(#(post, tools.WaitsForOwner)) = asks([docs]) as "it waits"
+  let assert [waiting] = held(handle) as "the owner reads it"
+  assert #(waiting.to, waiting.purpose) == #("room/you", "team")
+  assert string.ends_with(
+    waiting.text,
+    "For 24 hours:\n- docs, at most 1000 tokens: write the notes",
+  )
+  assert settled(handle, waiting.key, project_records.SendReply) == Ok(Nil)
+
+  // What the relay is given is the same list, after a restart too.
+  stop(handle)
+  let handle = start(rig)
+  let assert [project_relay_outbox.NewThread(post: item, ..)] =
+    bridge_reads(handle, project_relay_outbox.start)
+    as "the relay has it to ask for"
+  assert item.id == post
+  assert item.kind
+    == project_starts.Team(24, [
+      project_starts.Part("docs", "write the notes", 1000),
+    ])
+  assert reports(handle, post, project_starts.IsAccepted)
+    == Ok(project_relay.Recorded)
 }
 
 // Where the table says so the hand-off goes at once, with its ruling beside it.

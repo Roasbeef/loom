@@ -19,6 +19,8 @@ import tools/project
 import tools/tool.{type Ctx}
 
 type Asked {
+  Opened(project.Opens)
+
   Routed(List(project.Item))
   Replied(project.Reply)
   Acted(project.TicketAct)
@@ -66,6 +68,10 @@ fn seam(asked: Subject(Asked)) -> project.Projects {
       case opening.opens {
         project.OpensThread(_) -> Ok(#("p-1", project.WaitsForOwner))
         project.HandsOff(_) -> Ok(#("p-2", project.GoesOut))
+        project.AsksForTeam(..) -> {
+          process.send(asked, Opened(opening.opens))
+          Ok(#("p-3", project.WaitsForOwner))
+        }
       }
     },
     react: fn(_, _) { Ok(Nil) },
@@ -434,6 +440,69 @@ pub fn start_needs_somebody_to_hand_work_to_test() {
   assert start([#("action", "publish"), text])
   assert start([#("action", "thread")])
   assert start([#("action", "thread"), #("text", string.repeat("a", 4001))])
+}
+
+// The owner signs what the router asked for, so a list with a wrong part reaches nobody.
+pub fn a_team_is_asked_for_whole_or_not_at_all_test() {
+  let member = fn(part, job, tokens) {
+    json.Object([
+      #("part", json.String(part)),
+      #("job", json.String(job)),
+      #("tokens", json.Int(tokens)),
+    ])
+  }
+  let ask = fn(hours, members, more) {
+    call(
+      "start",
+      json.Object([
+        #("action", json.String("team")),
+        #("source", json.String("room")),
+        #("title", json.String("Two for the release")),
+        #("text", json.String("The release needs both.")),
+        #("hours", json.Int(hours)),
+        #("members", json.Array(members)),
+        ..more
+      ]),
+    )
+  }
+  let docs = member("docs", "write the notes", 1000)
+  assert ask(24, [docs, member("test", "run the suite", 5)], [])
+    == #(
+      False,
+      Ok(
+        Opened(
+          project.AsksForTeam(24, [
+            project.Part("docs", "write the notes", 1000),
+            project.Part("test", "run the suite", 5),
+          ]),
+        ),
+      ),
+    )
+
+  let refused = fn(answer) { answer == #(True, Error(Nil)) }
+  assert refused(ask(0, [docs], []))
+  assert refused(ask(721, [docs], []))
+  assert refused(ask(24, [], []))
+  assert refused(ask(24, list.repeat(docs, 9), []))
+  assert refused(ask(24, [docs, member("docs", "again", 5)], []))
+  assert refused(ask(24, [docs], [#("to", json.String("ada"))]))
+
+  // A part is the end of a name, and a job is one line of what is signed.
+  let wrong = [
+    member("Docs", "x", 1),
+    member("a b", "x", 1),
+    member(string.repeat("a", 13), "x", 1),
+    member("", "x", 1),
+    member("a", "", 1),
+    member("a", "one\ntwo", 1),
+    member("a", string.repeat("x", 161), 1),
+    member("a", "x", 0),
+    member("a", "x", 1_000_000_001),
+    json.String("docs"),
+  ]
+  list.each(wrong, fn(each) {
+    assert refused(ask(24, [each], []))
+  })
 }
 
 // What a routine may do is what the owner approves, so a call that leaves a part

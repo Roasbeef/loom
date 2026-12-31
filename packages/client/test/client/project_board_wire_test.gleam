@@ -424,6 +424,7 @@ fn controlled(handle: project_host.Handle) -> project_start.Control {
   project_book.put(book, handle)
   project_start.Control(
     book:,
+    teams: project_start.no_teams(),
     places: project_places.none(),
     files: project_shelf.none(),
     create: fn(_, _, _) { Error(project_start.NotMade("not used")) },
@@ -560,6 +561,7 @@ fn creating(handle: project_host.Handle) -> project_start.Control {
   project_book.put(book, handle)
   project_start.Control(
     book:,
+    teams: project_start.no_teams(),
     places: project_places.none(),
     files: project_shelf.none(),
     create: fn(workspace, _, profile) {
@@ -584,6 +586,7 @@ fn creating_for_a_new_folder(
   project_book.put(book, project_host.Handle(..handle, project: "p-made"))
   project_start.Control(
     book:,
+    teams: project_start.no_teams(),
     places: project_places.none(),
     files: project_shelf.none(),
     create: fn(workspace, _, profile) {

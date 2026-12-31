@@ -8,8 +8,9 @@ import client/project_relay_outbox.{Id, NewThread, Outbox}
 import client/project_sources
 import client/project_starts.{
   AtItsLimit, HandOff, HasEnded, Held, IsAccepted, IsPaused, IsPosted,
-  NobodyByThatName, NotKnown, NotLetThere, NothingNew, Over, Post, Thread, Told,
-  TooMuchWaits, Untold, WasClosed, WasDeclined, WasDone, WasRefused,
+  NobodyByThatName, NotKnown, NotLetThere, NothingNew, Over, Part, Post, Team,
+  Thread, Told, TooMuchWaits, Untold, WasClosed, WasDeclined, WasDone,
+  WasRefused,
 }
 import core/json
 import gleam/json as wire
@@ -37,6 +38,7 @@ fn room(starts: project_sources.RelayStarts) -> project_sources.Relay {
     share: Some("The state of open work."),
     starts:,
     checker: None,
+    team_size: 0,
   )
 }
 
@@ -103,6 +105,24 @@ pub fn only_what_the_owners_table_allows_is_started_test() {
     assert !tries(starts, HandOff("ada"))
   })
   assert !tries(project_sources.StartsNothing, Thread(None))
+}
+
+// A team is asked for only where the owner said how many it may have.
+pub fn a_team_is_no_bigger_than_the_owners_table_says_test() {
+  let tries = fn(size, asked) {
+    let relay =
+      project_sources.Relay(..room(project_sources.StartsWait), team_size: size)
+    project_starts.startable([], relay, team_of(asked), "t", "x")
+    |> result.is_ok
+  }
+  assert !tries(0, 1)
+  assert tries(2, 1)
+  assert tries(2, 2)
+  assert !tries(2, 3)
+}
+
+fn team_of(size: Int) -> project_starts.Kind {
+  Team(24, list.repeat(Part("docs", "write \"the\" notes", 1000), size))
 }
 
 pub fn words_are_bounded_and_a_title_is_one_line_test() {
@@ -248,6 +268,25 @@ pub fn a_start_is_an_item_once_it_is_let_go_test() {
   assert project_relay_outbox.settled(out, no_project(), "k", SendReply, 10, 8)
     == out
 
+  // A team has its plan beside the words, and nobody's name.
+  let asked = Post(..post("p-1"), kind: team_of(1))
+  let assert json.Object(fields) =
+    project_relay_outbox.item_json(NewThread(Id(9, 0), 7, "room", asked))
+    as "an item is an object"
+  assert list.key_find(fields, "purpose") == Ok(json.String("team"))
+  assert list.key_find(fields, "to") == Ok(json.Null)
+  assert list.key_find(fields, "hours") == Ok(json.Int(24))
+  assert list.key_find(fields, "members")
+    == Ok(
+      json.Array([
+        json.Object([
+          #("part", json.String("docs")),
+          #("job", json.String("write \"the\" notes")),
+          #("tokens", json.Int(1000)),
+        ]),
+      ]),
+    )
+
   // Another relay is not shown it.
   let page = project_relay_outbox.page(out, "forum", project_relay_outbox.start)
   assert page.items == []
@@ -261,6 +300,7 @@ pub fn a_snapshot_carries_every_stage_test() {
     |> result.unwrap([])
   }
   let held = project_starts.written([], post("p-1"), "room", "k", 5)
+  let asked = Post(..post("p-2"), kind: team_of(2))
   let every =
     list.flatten([
       held,
@@ -269,25 +309,32 @@ pub fn a_snapshot_carries_every_stage_test() {
       project_starts.heard(sent(), "p-1", "r~room~9"),
       list.flat_map(outcomes(), moved),
       project_starts.told(moved(HasEnded(WasDone)), ["p-1"]),
+      project_starts.written([], asked, "room", "k-2", 5),
     ])
-  let outbox = Outbox([NewThread(Id(9, 0), 7, "room", post("p-1"))], [], every)
+  let items = [
+    NewThread(Id(9, 0), 7, "room", post("p-1")),
+    NewThread(Id(9, 1), 7, "room", asked),
+  ]
+  let outbox = Outbox(items, [], every)
   let text = wire.to_string(project_relay_outbox.encode(outbox))
   assert wire.parse(text, project_relay_outbox.decoder()) == Ok(outbox)
 
   // Only one that waits has its text with it.
   let assert [Held(..), ..rest] = list.map(every, fn(start) { start.stage })
-    as "the first waits"
-  assert !list.any(rest, fn(stage) {
-    case stage {
-      Held(..) -> True
-      _ -> False
-    }
-  })
+    as "the first waits, and so does the team"
+  assert list.count(rest, fn(stage) {
+      case stage {
+        Held(..) -> True
+        _ -> False
+      }
+    })
+    == 1
 }
 
 pub fn a_record_reads_back_as_it_was_written_test() {
   let records = [
     project_records.StartWritten("room", post("p-1")),
+    project_records.StartWritten("room", Post(..post("p-1"), kind: team_of(2))),
     project_records.StartHeard("p-1", "r~room~9"),
     project_records.StartsTold(["p-1", "p-2"]),
     ..list.map(outcomes(), project_records.StartMoved(
