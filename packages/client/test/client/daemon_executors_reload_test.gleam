@@ -73,6 +73,26 @@ fn links() -> untrusted_links.Links {
   )
 }
 
+// The registry holds no untrusted row until the links start, and the states
+// start before them. A daemon whose only executor is an untrusted one must still
+// keep a store, or none of its projects can send that executor a repository.
+pub fn an_untrusted_executor_alone_gives_the_daemon_a_state_store_test() {
+  let state = state_with_link()
+  let assert Ok(registry) = untrusted_links.start(links(), log.discard())
+    as "the registry starts"
+  let assert Ok(parsed) = main.parse(["--state-dir", state])
+    as "the flags parse"
+  let alone = main.Config(..parsed, links: Some(registry))
+  let assert Ok(none) = main.start_states(alone, log.discard())
+    as "a daemon with no executor starts"
+  assert none.store == None
+
+  let linked = main.Config(..alone, executors: [untrusted("pod", 7443)])
+  let assert Ok(node) = main.start_states(linked, log.discard())
+    as "a daemon with an untrusted executor starts"
+  assert option.is_some(node.store)
+}
+
 fn unique(label: String) -> String {
   label <> "-" <> int.to_string(ffi_os.unique_positive_integer())
 }
