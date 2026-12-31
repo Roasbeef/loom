@@ -28,6 +28,9 @@ fn scratch() -> String {
   let assert Ok(root) = simplifile.current_directory() as "there is a directory"
   let here =
     root <> "/build/teams-" <> int.to_string(ffi_os.unique_positive_integer())
+
+  // The number is new in this run only, and an earlier run may have left its teams here.
+  let _ = simplifile.delete(here)
   let assert Ok(Nil) = simplifile.create_directory_all(here)
     as "the scratch is made"
   here

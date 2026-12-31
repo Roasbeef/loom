@@ -652,14 +652,19 @@ fn may_run(env: Env, workspace: String) -> Result(Nil, String) {
 }
 
 /// The name of the member whose project this is, for the program that checks messages.
-fn member_name(env: Env, workspace: String) -> Option(String) {
-  case team_of(env, workspace) {
-    Ok(Some(#(team, place))) ->
+/// Without a name the program answers for the proposer, so a record that can't be read is
+/// no answer at all, and the relay brings the message again.
+fn member_name(env: Env, workspace: String) -> Result(Option(String), String) {
+  use found <- result.try(team_of(env, workspace))
+
+  // Every other project has no name to give, and that is an answer.
+  case found {
+    None -> Ok(None)
+    Some(#(team, place)) ->
       list.drop(team.members, place)
       |> list.first
-      |> result.map(fn(member) { member.name })
-      |> option.from_result
-    Ok(None) | Error(_) -> None
+      |> result.map(fn(member) { Some(member.name) })
+      |> result.replace_error("the record of its team has no such member")
   }
 }
 
@@ -1159,11 +1164,12 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     },
     gh_runner: fn() { project_poller.runner(project_publish.tools()) },
     check_sender: fn(command, delivery) {
+      use to <- result.try(member_name(env, project.workspace))
       project_checker.ask(
         env.state_root <> "/relay-checks",
         command,
         delivery,
-        to: member_name(env, project.workspace),
+        to:,
       )
     },
     remote_url: fn() { option.from_result(project_repo.pinned_url(layout)) },

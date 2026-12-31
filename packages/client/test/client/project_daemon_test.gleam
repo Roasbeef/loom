@@ -1004,9 +1004,11 @@ pub fn a_team_whose_time_ran_out_with_the_daemon_down_ends_at_boot_test() {
 }
 
 // A relay that may bring a team of two, and the owner's program, which says yes to a
-// question that carries the word "ok" as its proof.
+// question about a team that carries the word "ok" as its proof.
 fn team_policy(repository: String, checker: String) -> project_host.Policy {
-  let script = "#!/bin/sh\ngrep -q '\"proof\":\"ok\"' \"$1\" || exit 3\n"
+  let script =
+    "#!/bin/sh\ngrep -q '\"kind\":\"team\"' \"$1\" || exit 3\n"
+    <> "grep -q '\"proof\":\"ok\"' \"$1\" || exit 3\n"
   let assert Ok(Nil) = simplifile.write(checker, script)
     as "the checker is written"
   let assert Ok(Nil) = simplifile.set_permissions_octal(checker, 0o700)
