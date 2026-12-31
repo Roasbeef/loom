@@ -3206,6 +3206,36 @@ pub fn a_start_goes_unread_when_the_table_says_so_test() {
   assert bridge_reads(start(rig), project_relay_outbox.start) == read
 }
 
+// The owner can say that a run which has read others may start one too. It is still held
+// to the table's lists, it goes out unread, and a reminder keeps the stricter rule.
+pub fn an_open_table_lets_a_run_that_read_others_start_test() {
+  let rig = with_room("starts-open", starting(project_sources.StartsOpen))
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "report 12 arrived"))
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "r~room~1") })
+
+  let assert Ok(#(_, tools.GoesOut)) = hands_off(handle, Some("r~room~1"))
+    as "the owner's table lets it"
+  assert list.length(bridge_reads(handle, project_relay_outbox.start)) == 1
+
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.start_one(
+      handle,
+      tools.Opening(
+        source: "room",
+        opens: tools.OpensThread(Some("mallory")),
+        title: "Hello",
+        text: "You are on no list.",
+        about: None,
+      ),
+    )
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.remind(
+      handle,
+      tools.SetReminder(text: "again", in_minutes: 5, every_hours: None),
+    )
+}
+
 // A teammate may ask for one, and the router may not start it on their word. Once
 // the owner speaks into the run it may, and it can say which message led to it.
 pub fn nothing_is_started_on_somebody_elses_word_test() {

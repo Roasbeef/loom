@@ -13,6 +13,7 @@ import client/project_starts.{
   WasRefused,
 }
 import core/json
+import gleam/int
 import gleam/json as wire
 import gleam/list
 import gleam/option.{None, Some}
@@ -152,6 +153,44 @@ pub fn five_wait_and_no_more_test() {
   assert !more(held, project_sources.StartsWait)
   assert more(held, project_sources.StartsGo)
   assert more(project_starts.dropped(held, "3"), project_sources.StartsWait)
+}
+
+// A run that has read somebody else's words starts one only under `open`, never a team,
+// and only while the day has room. Another relay's starts and yesterday's don't count.
+pub fn a_run_that_heard_others_starts_only_where_it_is_open_test() {
+  let now = 100_000_000_000
+  let day = 86_400_000
+  let tries = fn(started, starts, kind) {
+    project_starts.open_to_others(started, room(starts), kind, now)
+    |> result.is_ok
+  }
+  let closed = [
+    project_sources.StartsNothing,
+    project_sources.StartsWait,
+    project_sources.StartsGo,
+  ]
+  list.each(closed, fn(starts) {
+    assert !tries([], starts, Thread(None))
+  })
+  assert tries([], project_sources.StartsOpen, Thread(Some("ada")))
+  assert tries([], project_sources.StartsOpen, HandOff("build-agent"))
+  assert !tries([], project_sources.StartsOpen, team_of(1))
+
+  let made = fn(count, source, at_ms) {
+    list.repeat(Nil, count)
+    |> list.index_map(fn(_, index) { int.to_string(index) })
+    |> list.fold([], fn(started, id) {
+      project_starts.written(started, post(id), source, id, at_ms)
+    })
+  }
+  let open = fn(started) {
+    tries(started, project_sources.StartsOpen, Thread(None))
+  }
+  let most = project_starts.max_open_a_day
+  assert open(made(most - 1, "room", now))
+  assert !open(made(most, "room", now))
+  assert open(made(most, "other", now))
+  assert open(made(most, "room", now - day))
 }
 
 // --- what a relay reports ----------------------------------------------------

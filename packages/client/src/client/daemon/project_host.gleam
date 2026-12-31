@@ -3681,17 +3681,6 @@ fn start_now(
   let id = project_starts.id_at(now, line)
 
   let outcome = {
-    // Another person's words may still be in front of the router.
-    use Nil <- result.try(case asking.may_begin(host.engine, host.heard.0) {
-      True -> Ok(Nil)
-      False ->
-        Error(tools.NotPermitted(
-          "you have read a message from somebody other than the owner in this "
-          <> "run, and only the owner or you yourself may start something. Ask "
-          <> "the owner with `say` if it is worth it",
-        ))
-    })
-
     use relay <- result.try(
       list.find(host.config.policy.sources.relays, fn(relay) {
         relay.name == opening.source
@@ -3712,6 +3701,15 @@ fn start_now(
           }),
         )
     }
+
+    // Another person's words may still be in front of the router. The owner's table
+    // can say that it may start something all the same.
+    use Nil <- result.try(case asking.may_begin(host.engine, host.heard.0) {
+      True -> Ok(Nil)
+      False ->
+        project_starts.open_to_others(host.outbox.started, relay, kind, now)
+        |> result.map_error(tools.NotPermitted)
+    })
 
     let title = string.trim(opening.title)
     use Nil <- result.try(
@@ -3761,7 +3759,7 @@ fn write_start(
 
   // `startable` has refused a relay that allows nothing.
   case relay.starts {
-    project_sources.StartsGo ->
+    project_sources.StartsGo | project_sources.StartsOpen ->
       write_pair(
         host,
         keep_line(host, written, line, now) |> keep_line(ruled, line + 1, now),
@@ -9852,6 +9850,8 @@ fn sharing(relays: List(project_sources.Relay)) -> List(JsonValue) {
         project_sources.StartsNothing -> "no"
         project_sources.StartsWait -> "yes, and the owner reads it first"
         project_sources.StartsGo -> "yes"
+        project_sources.StartsOpen ->
+          "yes, also after you read somebody else's message or looked something up"
       }),
     ),
     #("team_of_at_most", json.Int(relay.team_size)),

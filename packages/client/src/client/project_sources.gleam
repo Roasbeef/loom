@@ -175,6 +175,11 @@ pub type RelayStarts {
 
   /// Each goes out unread.
   StartsGo
+
+  /// Each goes out unread, and the router may also start one in a run that has read
+  /// a message of somebody other than the owner, or looked something up
+  /// (protocol-change/168). A day has a limit, `project_starts.max_open_a_day`.
+  StartsOpen
 }
 
 /// What happens to a reply the router writes to a relayed message.
@@ -587,15 +592,18 @@ fn starts_of(
   share: Option(String),
   place: String,
 ) -> Result(RelayStarts, String) {
-  let refusal = place <> ".starts must be \"held\" or \"allowed\""
+  let refusal = place <> ".starts must be \"held\", \"allowed\" or \"open\""
 
   // Absent is no, and so is every table from before the key.
   case dict.get(fields, "starts"), share {
     Error(Nil), _ -> Ok(StartsNothing)
     Ok(tom.String("held")), Some(_) -> Ok(StartsWait)
     Ok(tom.String("allowed")), Some(_) -> Ok(StartsGo)
-    Ok(tom.String("held")), None | Ok(tom.String("allowed")), None ->
-      Error(place <> ".starts needs a `share`, which says what may be told")
+    Ok(tom.String("open")), Some(_) -> Ok(StartsOpen)
+    Ok(tom.String("held")), None
+    | Ok(tom.String("allowed")), None
+    | Ok(tom.String("open")), None
+    -> Error(place <> ".starts needs a `share`, which says what may be told")
     Ok(_), _ -> Error(refusal)
   }
 }
@@ -616,6 +624,7 @@ fn team_size_of(
     Error(Nil), _, _ -> Ok(0)
     Ok(tom.Int(size)), StartsWait, Some(_)
     | Ok(tom.Int(size)), StartsGo, Some(_)
+    | Ok(tom.Int(size)), StartsOpen, Some(_)
       if size >= 1 && size <= max_team_size
     -> Ok(size)
     Ok(tom.Int(_)), StartsNothing, _ | Ok(tom.Int(_)), _, None ->

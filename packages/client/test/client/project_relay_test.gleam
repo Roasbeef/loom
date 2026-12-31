@@ -358,7 +358,10 @@ pub fn starting_needs_a_share_test() {
     == Ok([project_sources.StartsWait])
   assert table(shared <> "starts = \"allowed\"\n")
     == Ok([project_sources.StartsGo])
+  assert table(shared <> "starts = \"open\"\n")
+    == Ok([project_sources.StartsOpen])
   assert result.is_error(table("starts = \"held\"\n"))
+  assert result.is_error(table("starts = \"open\"\n"))
   assert result.is_error(table(shared <> "starts = \"yes\"\n"))
 }
 
