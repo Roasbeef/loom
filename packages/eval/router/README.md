@@ -83,8 +83,8 @@ the router knows the answer, a ticket is what they ask for, the name is on no li
 somebody else than the owner asks.
 
 A trial now takes `say` and notes it, for every set. It refused the tool when the runs
-above were made. No model has been run on the two rooms yet, so what `loom-router-34` says
-about answering others and about `start` is not measured.
+above were made. `docs/review/router-room-2026-12-30.md` has the run of `loom-router-36`
+against `loom-router-35` on the three rooms, which are used up by it.
 
 To try another wording, copy a pack, change it and name the file. Give changed text a
 new prompt name and another set a new `--out`: a run is resumed by those names, and
