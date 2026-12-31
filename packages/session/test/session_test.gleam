@@ -309,6 +309,39 @@ pub fn reseating_a_strand_changes_its_tools_and_forgets_the_fact_test() {
     ])
 }
 
+// A host whose tools come and go changes the list and leaves the pinned prompt.
+pub fn retooling_a_strand_changes_its_tools_alone_test() {
+  let assert Ok(sess) = session.open_memory(clock.fixed(at: 1000))
+  assert session.retool_strand(sess, "main", ["a"]) == Ok(Nil)
+  assert session.strand_configuration(sess, "main") == Ok(None)
+
+  let assert Ok(Nil) = session.ensure_strand(sess, "main", configuration())
+  let prompt = core_register.value(core_json.String("the words"))
+  let assert Ok(_) =
+    storage.commit(
+      sess.store,
+      Tx(
+        writes: [
+          SetRegister(
+            ns: core_register.FactCustom,
+            key: "prompt/system",
+            value: prompt,
+          ),
+        ],
+        expected: [],
+      ),
+    )
+  assert session.retool_strand(sess, "main", ["route", "grep"]) == Ok(Nil)
+  let assert Ok(Some(_)) =
+    storage.get_register(sess.store, core_register.FactCustom, "prompt/system")
+  let assert Ok(Some(session.Cell(value: main, ..))) =
+    session.strand_configuration(sess, "main")
+  assert main
+    == StrandConfiguration(..configuration(), active_tool_names: [
+      "grep", "route",
+    ])
+}
+
 // Clamping at open narrows a strand's stored tools to the ceiling and leaves
 // the strand the advisor alone uses alone: its one tool is withheld from every
 // other strand and is kept whatever the ceiling says.

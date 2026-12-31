@@ -75,6 +75,8 @@ the rewrite exists for. WP-C plus WP-C-full.
   strand a new tool list and deletes one pinned `fact.custom` cell in the
   same transaction, so its tools and the words about them change together
   (`client/serve.renew_router`). A strand that does not exist is left alone.
+- `session/session.retool_strand` — the same with no fact dropped, for a
+  host whose tools come and go (`client/serve.refit_lookups`).
 - `session/session.Projection` — an opaque projection policy built with
   `projection()` then `with_projector(custom_type, ...)` and
   `with_transform(...)`; `CustomView` is what a custom-entry projector
