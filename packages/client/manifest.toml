@@ -25,6 +25,7 @@ packages = [
   { name = "gen_batch_server", version = "0.10.0", build_tools = ["rebar3"], requirements = [], otp_app = "gen_batch_server", source = "hex", outer_checksum = "391E2E634ABEC00F9229F766BCFF736E07CC66530495DFD4A164724ECAF7008F" },
   { name = "glaml", version = "3.0.2", build_tools = ["gleam"], requirements = ["gleam_stdlib", "yamerl"], source = "git", repo = "https://github.com/Roasbeef/glaml.git", commit = "084857ebd45aba028f583b7221db9860a86979b9" },
   { name = "glance", version = "6.1.0", build_tools = ["gleam"], requirements = ["gleam_stdlib", "glexer"], otp_app = "glance", source = "hex", outer_checksum = "9037EBBAD2A220CD46DADEDCDF9DFAC7406FD2959535334473E60C32F170622A" },
+  { name = "gleam_acp", version = "0.1.0", build_tools = ["gleam"], requirements = ["gleam_erlang", "gleam_json", "gleam_otp", "gleam_stdlib", "weft"], source = "git", repo = "https://github.com/Roasbeef/gleam-acp.git", commit = "515ad7f42f7128e0cb35e29855b1b165227a3caf" },
   { name = "gleam_crypto", version = "1.6.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_crypto", source = "hex", outer_checksum = "2DE9E4EF53CF6FEE049D4F765731F7178F7A11AEFAE00EEE63BF7536B354AD3F" },
   { name = "gleam_erlang", version = "1.3.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_erlang", source = "hex", outer_checksum = "1124AD3AA21143E5AF0FC5CF3D9529F6DB8CA03E43A55711B60B6B7B3874375C" },
   { name = "gleam_http", version = "4.3.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_http", source = "hex", outer_checksum = "82EA6A717C842456188C190AFB372665EA56CE13D8559BF3B1DD9E40F619EE0C" },
@@ -99,6 +100,7 @@ etui = { git = "https://github.com/Roasbeef/etui.git", ref = "09e0a964d2bfc71efd
 evalstat = { path = "../evalstat" }
 events = { path = "../events" }
 filepath = { version = ">= 1.0.0 and < 2.0.0" }
+gleam_acp = { git = "https://github.com/Roasbeef/gleam-acp.git", ref = "515ad7f42f7128e0cb35e29855b1b165227a3caf" }
 gleam_crypto = { version = ">= 1.0.0 and < 2.0.0" }
 gleam_erlang = { version = ">= 1.0.0 and < 2.0.0" }
 gleam_http = { version = ">= 4.0.0 and < 5.0.0" }
