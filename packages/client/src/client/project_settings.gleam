@@ -29,6 +29,7 @@
 //// refused instead of accepted and ignored, so a file that sets one fails at
 //// startup and not silently.
 
+import client/project_lookup.{type Lookup}
 import client/project_sources.{type Sources}
 import client/project_store
 import gleam/bool
@@ -118,6 +119,9 @@ pub type Settings {
     storage_mb: Int,
     /// The most reminders a project has waiting.
     max_reminders: Int,
+    /// The tools of MCP servers that each project's router may call
+    /// (`client/project_lookup`).
+    lookups: List(Lookup),
   )
 }
 
@@ -143,6 +147,7 @@ pub const defaults =
     file_mb: 256,
     storage_mb: 5120,
     max_reminders: 50,
+    lookups: [],
   )
 
 /// Validates the `[project]` table of a parsed configuration document.
@@ -163,15 +168,17 @@ pub fn from_document(
 }
 
 /// The `[profiles]` and `[models]` names of a document, which the agent
-/// catalogue's entries must name.
+/// catalogue's entries must name, and the `[mcp]` names, which a lookup must.
 type Names {
-  Names(profiles: List(String), models: List(String))
+  Names(profiles: List(String), models: List(String), servers: List(String))
 }
 
+/// Reads the names once, before any table that may name one.
 fn names_in(document: Dict(String, tom.Toml)) -> Names {
   Names(
     profiles: table_keys(document, "profiles"),
     models: table_keys(document, "models"),
+    servers: table_keys(document, "mcp"),
   )
 }
 
@@ -196,6 +203,7 @@ fn from_fields(
         "source" | "rule" | "queue_limit" | "attention_limit" -> Ok(Nil)
         "router" | "jev_min_probability" | "agent" -> Ok(Nil)
         "file_mb" | "storage_mb" | "max_reminders" -> Ok(Nil)
+        "lookup" -> Ok(Nil)
         _ -> Error("unknown key `" <> key <> "` in [project]")
       }
     }),
@@ -250,6 +258,7 @@ fn from_fields(
     0,
     200,
   ))
+  use lookups <- result.try(project_lookup.parse(fields, names.servers))
 
   // A project that can't hold one file of the size it allows would refuse a
   // file for a reason the owner never set.
@@ -271,6 +280,7 @@ fn from_fields(
     file_mb:,
     storage_mb:,
     max_reminders:,
+    lookups:,
   ))
 }
 
