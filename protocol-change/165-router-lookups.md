@@ -62,8 +62,8 @@ routines get none. The router's session starts the servers named for it and no o
 code-mode toolchain for that.
 
 **An argument can't carry much.** A tool is refused unless each of its arguments is a number, a
-boolean, a choice from a list, or a text with a stated limit of at most 200 characters. A schema that
-says anything Loom doesn't read, such as `$ref` or `anyOf`, refuses the tool. The router sees a schema
+boolean, a choice from a list, or a text with a stated limit of at most 200 characters. A tool
+whose arguments are combined or referred to, with `$ref` or `anyOf` for one, is refused too. The router sees a schema
 that Loom wrote from what it read, and a call is checked against the same reading before it is sent.
 This narrows what a call can carry and does not end it. Two hundred characters are enough for a
 short secret, so a server should be one the owner would tell what the router knows.
@@ -77,11 +77,13 @@ they read, and the router has the tool from the daemon's next start.
 **An answer is somebody else's words.** It says so on its first line, and a run that asked is treated
 like one that read a stranger's message: it can't set a reminder, propose a routine or start work until
 it ends, unless the owner's own message is in front of it. This holds from the moment of the call,
-whatever comes back. Only text is kept, up to 16 KiB. When a server refuses or fails, the router reads
-Loom's words for that and not the server's.
+whatever comes back. Only text is kept, up to 16 KiB. When a server can't be reached
+or refuses the call, the router reads Loom's words for that. A tool that ran and failed has given an answer,
+which is marked and cut like any other.
 
 **A run asks a little.** Eight calls in one run, one at a time, ten seconds each. The project's actor
-counts, so a session that is opened again in the middle of a run has no new eight.
+counts, so a session that is opened again in the middle of a run has no new eight. If the actor itself
+starts again, the run counts as one that asked.
 
 **One that can't be had is left out.** A server that does not start, a tool that is missing, or a name
 the router already has costs that tool, and a line in the log says which and why. The session opens

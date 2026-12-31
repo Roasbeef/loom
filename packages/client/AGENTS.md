@@ -12069,7 +12069,8 @@ ordinary top-level worker session per ticket assignment
   records `lookup_seen` and `lookup_accepted`, which a compaction keeps, since a form that was forgotten
   would pass for a first one. The actor tells the project table its pins at every start and change
   (`Ports.remember_lookups`), and `project_book.recall_lookups` **is an error for a project that has not
-  said**, never an empty list. `serve.refit_lookups` brings the strand's stored tools in line at each open. Helpers
+  said**, never an empty list. `serve.refit_lookups` brings the strand's stored tools in line at each open. An actor
+  that starts again takes it that the router's run had asked (`rearm_router_clock`), since no record says. Helpers
   have the lookups withheld. Tests: `project_lookup_test`, `project_lookup_host_test`, `project_book_test` and
   `project_daemon_test`, whose server is `test/support/lookup_fixture.escript`.
 - The live lane of a verdict asks a scratch judgement session, not the router.

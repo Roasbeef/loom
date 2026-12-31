@@ -863,10 +863,10 @@ fn admitted(
       }
     YesOrNo, core_json.Bool(value) -> Ok(json.Bool(value))
 
-    // One character can be a letter with any number of marks on it, so the bytes are
-    // bounded beside the characters.
+    // JSON Schema counts code points. What a reader takes for one character can be a
+    // letter with any number of marks on it.
     Words(most:), core_json.String(value) ->
-      case string.byte_size(value) <= most * 4 && string.length(value) <= most {
+      case list.length(string.to_utf_codepoints(value)) <= most {
         True -> Ok(json.String(value))
         False -> Error(Nil)
       }

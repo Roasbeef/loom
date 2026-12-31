@@ -7790,8 +7790,9 @@ fn lookup_tools(
 
 /// Brings the lookup tools of a router's strand in line with those registered. The
 /// strand's list is written when the router is first opened, and the owner may name
-/// a tool, drop one, or accept a changed one, any time after that. Nothing else in
-/// the list is touched, so what an operator took from the router stays taken.
+/// a tool, drop one, or accept a changed one, any time after that. The router's own
+/// tools are left as they are, even one that this open did not register, such as
+/// `request_machine` while there is no other machine: it may be back at the next.
 fn refit_lookups(
   opened: session.Session,
   project: Option(project_standing.Seat),
@@ -7811,7 +7812,15 @@ fn refit_lookups(
     None -> Ok(Nil)
     Some(cell) -> {
       let held = cell.value.active_tool_names
-      let kept = list.filter(held, list.contains(registered, _))
+      let own =
+        option.map(project, fn(seat) { seat.standing })
+        |> option.to_result(Nil)
+        |> result.try(project_standing.tool_ceiling)
+        |> result.unwrap([])
+      let kept =
+        list.filter(held, fn(name) {
+          list.contains(registered, name) || list.contains(own, name)
+        })
       let named =
         list.filter(lookup_names(project), list.contains(registered, _))
       let wanted = list.unique(list.append(kept, named))

@@ -3116,7 +3116,11 @@ pub fn the_router_looks_something_up_at_a_server_the_owner_named_test() {
   let helpers =
     list.filter_map(drain(seen), fn(each) {
       case each {
-        Advertised(tools:, ..) if tools != with_lookup -> Ok(tools)
+        Advertised(tools:, ..) ->
+          case list.contains(tools, "grep"), list.contains(tools, "route") {
+            True, False -> Ok(tools)
+            _, _ -> Error(Nil)
+          }
         _ -> Error(Nil)
       }
     })

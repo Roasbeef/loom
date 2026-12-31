@@ -164,6 +164,11 @@ pub fn a_changed_tool_waits_for_the_owner_over_a_restart_test() {
 
   let assert Ok(_) = project_host.compact(rig.handle) as "the ledger compacts"
   let again = restarted(rig)
+
+  // Nobody knows whether the router's run looked something up before the actor went.
+  assert acts(again) == [False, False]
+  project_host.router_run_ended(again.handle, clock_dial.now(again.dial))
+  assert acts(again) == [True, True]
   assert told(again) == [waiting]
   assert project_host.lookups(again.handle) == Ok([waiting])
 

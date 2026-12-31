@@ -1908,13 +1908,23 @@ fn ask_for_build(host: Host) -> Host {
 /// asks Jev first, and sets the clock then. A clock started here could end the
 /// turn before the row runs, and the row would then speak for a batch that the
 /// router no longer has.
+///
+/// How far the router's run had come is lost with the actor too. A lookup leaves no
+/// record, so a project whose router may make them takes it that the run made one.
+/// The end of that run clears it, as it would have.
 fn rearm_router_clock(host: Host) -> Host {
+  let now = host.ports.now_ms()
+
+  // A run can outlast its batch, so this doesn't ask whether one is on offer.
+  let host = case host.known {
+    [] -> host
+    [_, ..] -> Host(..host, heard: #(asking.OthersToo, now))
+  }
+
   // Only a batch the router was given needs a clock, and it was read in this run.
   case host.engine.router, offer_queued(host) {
-    state.RouterBusy, False -> {
-      let now = host.ports.now_ms()
+    state.RouterBusy, False ->
       Host(..host, offered_at_ms: now) |> hearing(host.engine.offered, now)
-    }
     state.RouterBusy, True | state.RouterIdle, _ -> host
   }
 }
@@ -4122,7 +4132,13 @@ fn saw_lookups_now(host: Host, forms: List(Form)) -> Host {
     record(host, project_records.LookupSeen(name: form.name, digest:, text:))
   {
     Ok(next) -> remember_lookups(next)
-    Error(_) -> host
+    Error(error) -> {
+      log.warn(host.ports.logger, "project.lookup_unpinned", [
+        field.text(key: "tool", value: form.name),
+        field.text(key: "reason", value: string.inspect(error)),
+      ])
+      host
+    }
   }
 }
 

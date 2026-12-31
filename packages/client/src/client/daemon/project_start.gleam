@@ -687,7 +687,14 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
       project_book.remember_routine(env.book, project.id, routine, program)
     },
     remember_lookups: fn(known) {
-      project_book.remember_lookups(env.book, project.id, known)
+      // The table then holds what it was told before, until the actor's next start.
+      case project_book.remember_lookups(env.book, project.id, known) {
+        Ok(Nil) -> Nil
+        Error(reason) ->
+          log.warn(env.logger, "project.lookups_untold", [
+            field.text(key: "reason", value: reason),
+          ])
+      }
     },
     run_routine: fn(request) { run_routine(env, project, layout, request) },
     rest_routine: fn(routine) { rest_routine(env, project.id, routine) },

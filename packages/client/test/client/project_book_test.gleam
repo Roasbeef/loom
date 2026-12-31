@@ -107,10 +107,10 @@ pub fn waiting_requests_run_one_at_a_time_and_all_run_test() {
 pub fn the_forms_of_a_project_not_heard_from_are_an_error_test() {
   let assert Ok(book) = project_book.start() as "the table starts"
   let assert Error(_) = project_book.recall_lookups(book, "p-1")
-  project_book.remember_lookups(book, "p-1", [])
+  assert project_book.remember_lookups(book, "p-1", []) == Ok(Nil)
   assert project_book.recall_lookups(book, "p-1") == Ok([])
   let known = [Known("tracker_find_item", "sha256-1", "Find an item.", None)]
-  project_book.remember_lookups(book, "p-1", known)
+  assert project_book.remember_lookups(book, "p-1", known) == Ok(Nil)
   assert project_book.recall_lookups(book, "p-1") == Ok(known)
   let assert Error(_) = project_book.recall_lookups(book, "p-2")
   project_book.stop(book)

@@ -915,13 +915,13 @@ pub fn remember_lookups(
   book: Book,
   project: String,
   known: List(Known),
-) -> Nil {
+) -> Result(Nil, String) {
   call.try_call(book.inbox, waiting: 2000, sending: RememberLookups(
     project,
     known,
     _,
   ))
-  |> result.unwrap(Nil)
+  |> result.replace_error("the project table is not answering")
 }
 
 /// The forms the project's actor told the table, for a session builder. An actor tells
