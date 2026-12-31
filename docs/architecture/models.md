@@ -75,7 +75,9 @@ The entry fields:
   adapters map them to their existing `high` setting. Model support remains
   provider-specific. `unsupported` means the model has no reasoning mode;
   it maps to `off`,
-  which sends no reasoning field at all. A Gemini 3 model cannot stop
+  which names no level. The `anthropic` dialect sends a level as an effort to
+  Claude 4.6 and later and as a token budget to everything else. Claude 5 and
+  later reason with `off` too, at their own default. A Gemini 3 model cannot stop
   reasoning, so for it `off` means the model reasons at its own default and
   shows none of the reasoning.
 

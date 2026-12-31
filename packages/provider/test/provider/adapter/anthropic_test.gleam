@@ -10,6 +10,7 @@ import gleam/string
 import provider/adapter/anthropic
 import provider/anthropic_merge_fixture
 import provider/fixture.{sse_event}
+import provider/http
 import provider/internal/wire
 import provider/model
 import provider/retry
@@ -39,6 +40,94 @@ pub fn extended_levels_use_high_request_test() {
       )
       == expected
   })
+}
+
+/// The request for one model at one level.
+fn request_at(
+  model_id: String,
+  level: model.ThinkingLevel,
+) -> http.HttpRequest {
+  let target =
+    model.ResolvedModel(
+      ..fixture.resolved(provider: "anthropic", model_id:),
+      thinking: level,
+    )
+  anthropic.build_request(
+    base_url: "https://example.com",
+    api_key: "key",
+    resolved: target,
+    request: fixture.request_for(target),
+  )
+}
+
+const drop_block =
+  "\"thinking\":{\"type\":\"adaptive\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}}"
+
+pub fn a_current_model_is_asked_by_effort_and_never_by_budget_test() {
+  list.each(
+    [
+      #(model.ThinkingLow, "low"),
+      #(model.ThinkingMedium, "medium"),
+      #(model.ThinkingHigh, "high"),
+      #(model.ThinkingMax, "high"),
+    ],
+    fn(row) {
+      let sent = request_at("claude-opus-5-6", row.0)
+      assert string.contains(sent.body, drop_block)
+      assert string.contains(
+        sent.body,
+        "\"output_config\":{\"effort\":\"" <> row.1 <> "\"}",
+      )
+      assert !string.contains(sent.body, "budget_tokens")
+    },
+  )
+}
+
+pub fn a_current_model_keeps_a_changed_history_at_every_level_test() {
+  // These reason with no level set, so their replayed blocks need it there too.
+  list.each(
+    [
+      "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5",
+      "claude-fable-5-2", "us.anthropic.claude-opus-5-6",
+    ],
+    fn(model_id) {
+      let sent = request_at(model_id, model.ThinkingOff)
+      assert string.contains(sent.body, drop_block)
+      assert !string.contains(sent.body, "output_config")
+      assert list.key_find(sent.headers, "anthropic-beta")
+        == Ok("thinking-binding-controls-2026-08-01")
+    },
+  )
+}
+
+pub fn claude_4_6_to_4_8_reason_only_when_asked_test() {
+  list.each(["claude-opus-4-6", "claude-opus-4-8"], fn(model_id) {
+    let off = request_at(model_id, model.ThinkingOff)
+    assert !string.contains(off.body, "\"thinking\"")
+
+    let high = request_at(model_id, model.ThinkingHigh)
+    assert string.contains(high.body, "\"thinking\":{\"type\":\"adaptive\"}")
+    assert string.contains(high.body, "\"effort\":\"high\"")
+    assert list.key_find(high.headers, "anthropic-beta") == Error(Nil)
+  })
+}
+
+pub fn older_and_other_models_keep_the_token_budget_test() {
+  list.each(
+    [
+      "claude-haiku-4-5", "claude-opus-4-20250514", "claude-opus-4-1",
+      "claude-3-7-sonnet-latest", "moonshotai/Kimi-K3",
+    ],
+    fn(model_id) {
+      let sent = request_at(model_id, model.ThinkingMedium)
+      assert string.contains(
+        sent.body,
+        "\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":8192}",
+      )
+      assert !string.contains(sent.body, "output_config")
+      assert list.key_find(sent.headers, "anthropic-beta") == Error(Nil)
+    },
+  )
 }
 
 fn machine() -> stream.ResponseMachine(anthropic.Accumulator) {

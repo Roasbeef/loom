@@ -45,8 +45,9 @@
 ////
 //// `build_request` → `encode_messages` → `response_machine` → `on_chunk` → `handle_sse` → `handle_message` → `settle`
 ////
-//// 1. `build_request` assembles the wire body (model, limits, thinking
-////    budget, system, tools) and hands the transcript to `encode_messages`.
+//// 1. `build_request` assembles the wire body (model, limits, system, tools,
+////    and thinking as `generation_of` the model takes it) and hands the
+////    transcript to `encode_messages`.
 //// 2. `encode_messages` turns each `AgentMessage` into a wire turn with
 ////    `to_turn`, merges neighbours of one role with `merge_turns`, and lets
 ////    `mark_tail_user_turns` place the rolling cache breakpoints.
@@ -149,8 +150,9 @@ type BlockAcc {
 /// Builds the streaming Messages API request. The API key flows into the
 /// `x-api-key` header and nowhere else.
 ///
-/// Thinking levels map to `thinking.budget_tokens` 2048 / 8192 / 16384
-/// (low / medium / high); `ThinkingOff` sends no thinking field.
+/// How a thinking level is written depends on the model's generation; see
+/// `thinking_fields`. A model that checks its replayed reasoning also gets
+/// the beta header that lets a changed history through.
 /// `CustomMessage` values are skipped — projection owns their meaning —
 /// and consecutive same-role turns (tool results in particular) merge
 /// into one wire message as the API requires.
@@ -202,14 +204,7 @@ pub fn build_request_with_prefix(
   let max_tokens =
     option.unwrap(request.max_output_tokens, resolved.max_output_tokens)
 
-  // Map thinking configuration to token budget if enabled.
-  let thinking = case resolved.thinking {
-    ThinkingOff -> None
-    ThinkingLow -> Some(2048)
-    ThinkingMedium -> Some(8192)
-    ThinkingHigh | model.ThinkingXHigh | model.ThinkingMax -> Some(16_384)
-    model.ThinkingPersistent -> None
-  }
+  let generation = generation_of(resolved.model_id)
 
   let body =
     json.Object(
@@ -223,18 +218,7 @@ pub fn build_request_with_prefix(
           Some(system) -> [#("system", encode_system(system))]
           None -> []
         },
-        case thinking {
-          Some(budget) -> [
-            #(
-              "thinking",
-              json.Object([
-                #("type", json.String("enabled")),
-                #("budget_tokens", json.Int(budget)),
-              ]),
-            ),
-          ]
-          None -> []
-        },
+        thinking_fields(generation, resolved.thinking),
         case request.tools {
           [] -> []
           tools -> [#("tools", encode_tools(tools))]
@@ -258,9 +242,125 @@ pub fn build_request_with_prefix(
       #("anthropic-version", "2023-06-01"),
       #("content-type", "application/json"),
       #("accept", "text/event-stream"),
+      ..beta_headers(generation)
     ],
     body: json_codec.to_string(body),
   )
+}
+
+/// How a model takes its reasoning settings. The Messages API changed this
+/// twice, and each generation refuses the settings of another with a 400.
+type Generation {
+  /// Reasons only when given a token budget. Every model that is not a Claude
+  /// model is here too, because other vendors' endpoints copied this form.
+  Budgeted
+
+  /// Claude 4.6 to 4.8. Reasons when asked to, as much as it sees fit.
+  Adaptive
+
+  /// Claude 5 and later. Reasons unless told otherwise, and the newest of them
+  /// cannot be told. They also bind a reasoning block to the conversation
+  /// before it, and refuse a request that replays one after a change.
+  AlwaysAdaptive
+}
+
+/// The generation a model id names. An unknown Claude id counts as the newest,
+/// so a model released after this was written is asked in the current form.
+fn generation_of(model_id: String) -> Generation {
+  let names = fn(parts) { list.any(parts, string.contains(model_id, _)) }
+
+  use <- bool.guard(when: !names(["claude-"]), return: Budgeted)
+  use <- bool.guard(when: names(budgeted_versions), return: Budgeted)
+  use <- bool.guard(when: names(adaptive_versions), return: Adaptive)
+  AlwaysAdaptive
+}
+
+/// What the ids of the Claude models before 4.6 contain. `-4-2` is the date of
+/// the first Claude 4 models (`claude-opus-4-20250514`), and `-4@` is the same
+/// date as Vertex AI writes it.
+const budgeted_versions = [
+  "claude-2", "claude-3", "claude-instant", "-4-0", "-4-1", "-4-2", "-4-5",
+  "-4@",
+]
+
+/// What the ids of Claude 4.6 to 4.8 contain.
+const adaptive_versions = ["-4-6", "-4-7", "-4-8"]
+
+/// The request fields that carry a thinking level.
+///
+/// Levels map to `thinking.budget_tokens` 2048 / 8192 / 16384 on a `Budgeted`
+/// model, and to `output_config.effort` on the others. `ThinkingOff` names no
+/// level. A model that reasons anyway then does so at its own default.
+fn thinking_fields(
+  generation: Generation,
+  level: model.ThinkingLevel,
+) -> List(#(String, JsonValue)) {
+  case generation, budget_and_effort(level) {
+    Budgeted, Some(#(budget, _effort)) -> [
+      thinking_field([
+        #("type", json.String("enabled")),
+        #("budget_tokens", json.Int(budget)),
+      ]),
+    ]
+    Budgeted, None | Adaptive, None -> []
+    Adaptive, Some(#(_budget, effort)) -> [
+      thinking_field([#("type", json.String("adaptive"))]),
+      effort_field(effort),
+    ]
+    AlwaysAdaptive, None -> [bound_thinking_field()]
+    AlwaysAdaptive, Some(#(_budget, effort)) -> [
+      bound_thinking_field(),
+      effort_field(effort),
+    ]
+  }
+}
+
+/// A level as a token budget and as an effort, or `None` for no level.
+fn budget_and_effort(level: model.ThinkingLevel) -> Option(#(Int, String)) {
+  case level {
+    ThinkingOff | model.ThinkingPersistent -> None
+    ThinkingLow -> Some(#(2048, "low"))
+    ThinkingMedium -> Some(#(8192, "medium"))
+    ThinkingHigh | model.ThinkingXHigh | model.ThinkingMax ->
+      Some(#(16_384, "high"))
+  }
+}
+
+/// Encodes the `thinking` request field.
+fn thinking_field(fields: List(#(String, JsonValue))) -> #(String, JsonValue) {
+  #("thinking", json.Object(fields))
+}
+
+/// Encodes an effort as the `output_config` request field.
+fn effort_field(effort: String) -> #(String, JsonValue) {
+  #("output_config", json.Object([#("effort", json.String(effort))]))
+}
+
+// A session outlives the bytes its reasoning was bound to. A compaction puts a
+// checkpoint in front of a tail it keeps verbatim, an old image becomes a
+// placeholder, and a daemon upgrade can change the tool definitions. By
+// default the API answers the next request with a 400, and since the history
+// stays as it is, every request after that too. `drop_block` leaves out the
+// reasoning that no longer fits and keeps the conversation going.
+/// Encodes adaptive thinking that survives a change to the history before it.
+fn bound_thinking_field() -> #(String, JsonValue) {
+  thinking_field([
+    #("type", json.String("adaptive")),
+    #(
+      "block_binding",
+      json.Object([#("prefix_mismatch_behavior", json.String("drop_block"))]),
+    ),
+  ])
+}
+
+/// The beta header `block_binding` needs. The API refuses the field without it.
+fn beta_headers(generation: Generation) -> List(#(String, String)) {
+  case generation {
+    Budgeted | Adaptive -> []
+    AlwaysAdaptive -> [
+      #("anthropic-beta", "thinking-binding-controls-2026-08-01"),
+    ]
+  }
 }
 
 /// Encodes a tool specification into an Anthropic tool definition object.
