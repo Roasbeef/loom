@@ -12,6 +12,7 @@ import gleam/string
 import project/engine
 import project/event.{type Event}
 import project/model
+import project/queue
 import project/state.{type State}
 
 fn config() -> state.Config {
@@ -112,7 +113,9 @@ pub fn the_pages_hold_every_entry_once_and_fit_a_frame_test() {
   let said =
     list.index_map(ids, fn(id, index) { #(id, index) })
     |> list.filter(fn(pair) { pair.1 % 3 == 0 })
-    |> list.map(fn(pair) { Replied(pair.1 * 2 + 2, 5, pair.0, "ok") })
+    |> list.map(fn(pair) {
+      Replied(pair.1 * 2 + 2, 5, pair.0, "ok", event.Tells)
+    })
   let expected =
     list.append(dict.values(lines), list.map(said, fn(each) { each.seq }))
     |> list.sort(int.compare)
@@ -160,9 +163,10 @@ pub fn only_the_owners_posts_to_the_project_are_posts_test() {
     ])
   let lines = dict.from_list([#("r-1", 1), #("gh-1", 2), #("h-1", 3)])
   assert pages(current, [], lines, "", None) |> list.flatten |> seqs == [1]
-  assert project_conversation.reply(current, 4, 0, "r-1", "yes")
-    == [Replied(4, 0, "r-1", "yes")]
-  assert project_conversation.reply(current, 4, 0, "gh-1", "yes") == []
+  assert project_conversation.reply(current, 4, 0, "r-1", "answer", "yes")
+    == [Replied(4, 0, "r-1", "yes", event.Tells)]
+  assert project_conversation.reply(current, 4, 0, "gh-1", "answer", "yes")
+    == []
 }
 
 pub fn a_post_says_what_became_of_it_test() {
@@ -181,6 +185,32 @@ pub fn a_post_says_what_became_of_it_test() {
     == #(json.String("ignored"), json.Null)
   assert outcome([accepted("r-1")])
     == #(json.String("ticket"), json.String("t-r-1"))
+}
+
+// The router leaves a post it asked about undecided. The owner reads the question
+// and not that nobody could decide. Another reply explains nothing about it.
+pub fn an_undecided_post_the_router_asked_about_says_so_test() {
+  let offered =
+    list.repeat(event.RouterTurnEnded, queue.max_offers)
+    |> list.prepend(arrived("r-1", "r-1", model.Owner))
+    |> list.prepend(event.RouterHears)
+  let undecided = ran(offered)
+  let outcome = fn(said) {
+    let assert [[entry, ..]] =
+      pages(undecided, said, dict.from_list([#("r-1", 1)]), "fix it", None)
+      as "one page holds the post"
+    field(entry, "outcome")
+  }
+  let reply = fn(trigger, purpose) {
+    project_conversation.reply(undecided, 4, 0, trigger, purpose, "Which one?")
+  }
+  assert outcome([]) == json.String("unrouted")
+  assert outcome(reply("r-1", "acknowledge")) == json.String("unrouted")
+  assert outcome(reply("r-1", "clarify")) == json.String("asked")
+
+  // A question about another post says nothing about this one.
+  assert outcome([Replied(4, 0, "r-2", "Which one?", event.Asks)])
+    == json.String("unrouted")
 }
 
 // Work that goes on is no entry. A question, an end and nothing else are.

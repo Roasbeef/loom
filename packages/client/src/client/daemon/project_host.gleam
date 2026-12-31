@@ -2930,7 +2930,14 @@ fn keep_line(host: Host, written: Record, seq: Int, at_ms: Int) -> Host {
           at_ms,
         ),
         said: list.append(
-          project_conversation.reply(host.engine, seq, at_ms, subject, body),
+          project_conversation.reply(
+            host.engine,
+            seq,
+            at_ms,
+            subject,
+            purpose,
+            body,
+          ),
           host.said,
         ),
       )
@@ -5321,7 +5328,7 @@ fn write_reply(
 fn purpose_word(purpose: tools.Purpose) -> String {
   case purpose {
     tools.Acknowledge -> "acknowledge"
-    tools.Clarify -> "clarify"
+    tools.Clarify -> project_conversation.clarify_purpose
     tools.Decline -> "decline"
     tools.Answer -> project_records.answer_purpose
   }

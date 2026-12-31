@@ -63,6 +63,9 @@ const text_bytes = 40_000
 /// encodes to at most six bytes, so these always fit `text_bytes`.
 const cut_chars = 6600
 
+/// The purpose of a reply that asks the sender something, as `ReplyQueued` has it.
+pub const clarify_purpose = "clarify"
+
 /// The most messages of the router's own that outlive a compaction.
 pub const max_written = 100
 
@@ -78,6 +81,8 @@ pub type Said {
     trigger: String,
     /// The text.
     text: String,
+    /// Whether it asks the owner something, which leaves the post undecided.
+    intent: event.Intent,
   )
 
   /// The router wrote to the owner without being asked.
@@ -132,19 +137,23 @@ pub type Page {
 /// ## Examples
 ///
 /// ```gleam
-/// // project_conversation.reply(state, 43, now, "r-7", "Nothing is left.")
+/// // project_conversation.reply(state, 43, now, "r-7", "clarify", "Which one?")
 /// ```
 pub fn reply(
   current: State,
   seq: Int,
   at_ms: Int,
   trigger: String,
+  purpose: String,
   text: String,
 ) -> List(Said) {
+  let intent = project_records.intent_of(purpose == clarify_purpose)
+
+  // The conversation is the owner's, so a reply to anybody else is no entry.
   case dict.get(current.triggers, model.TriggerId(trigger)) {
     Ok(stored) ->
       case model.is_post(stored.trigger) {
-        True -> [Replied(seq:, at_ms:, trigger:, text:)]
+        True -> [Replied(seq:, at_ms:, trigger:, text:, intent:)]
         False -> []
       }
     Error(Nil) -> []
@@ -253,7 +262,7 @@ pub fn page(
       arrived(stored.trigger.id.value)
       |> result.map(fn(seq) {
         #(seq, fn() {
-          post_json(stored, seq, text_of(stored.trigger.id.value))
+          post_json(stored, seq, text_of(stored.trigger.id.value), said)
           |> with_reactions(marks(seq))
         })
       })
@@ -332,8 +341,13 @@ fn fill(
 }
 
 /// A post as an entry: the owner's text, and what has become of it by now.
-fn post_json(stored: state.TriggerRecord, seq: Int, text: String) -> JsonValue {
-  let #(outcome, ticket) = outcome_of(stored.fate)
+fn post_json(
+  stored: state.TriggerRecord,
+  seq: Int,
+  text: String,
+  said: List(Said),
+) -> JsonValue {
+  let #(outcome, ticket) = outcome_of(stored, said)
   json.Object([
     #("kind", json.String("post")),
     #("seq", json.Int(seq)),
@@ -354,7 +368,7 @@ fn said_json(current: State, each: Said) -> JsonValue {
   // What was said is as it was written. What a ticket is called, and whether a
   // question is still open, are read from the state now.
   case each {
-    Replied(seq:, at_ms:, trigger:, text:) ->
+    Replied(seq:, at_ms:, trigger:, text:, intent: _) ->
       json.Object([
         #("kind", json.String("answer")),
         #("seq", json.Int(seq)),
@@ -437,8 +451,11 @@ fn bounded(text: String) -> List(#(String, JsonValue)) {
 
 /// What became of a post, in the conversation's words, and the ticket it opened,
 /// joined, reopened or stopped.
-fn outcome_of(fate: state.Fate) -> #(String, Option(model.TicketId)) {
-  case fate {
+fn outcome_of(
+  stored: state.TriggerRecord,
+  said: List(Said),
+) -> #(String, Option(model.TicketId)) {
+  case stored.fate {
     state.Awaiting | state.Offered | state.Decided(state.Held(_)) -> #(
       "waiting",
       None,
@@ -449,7 +466,15 @@ fn outcome_of(fate: state.Fate) -> #(String, Option(model.TicketId)) {
     | state.Decided(state.Resumed(ticket:))
     | state.Decided(state.Delivered(ticket:)) -> #("ticket", Some(ticket))
     state.Decided(state.StoppedTicket(ticket:)) -> #("stopped", Some(ticket))
-    state.Decided(state.Unrouted(_)) -> #("unrouted", None)
+
+    // The router leaves a post it asked about undecided, as it is told to. The
+    // engine counts that as no decision, and only the reply says that there was
+    // a reason.
+    state.Decided(state.Unrouted(_)) ->
+      case asked_about(said, stored.trigger.id) {
+        True -> #("asked", None)
+        False -> #("unrouted", None)
+      }
 
     // Only `Ignored` is reached by an owner's post. The gate admits every one
     // of them, and only inferred work is shed or observed.
@@ -459,6 +484,16 @@ fn outcome_of(fate: state.Fate) -> #(String, Option(model.TicketId)) {
     | state.Decided(state.OwnMessage)
     | state.Decided(state.RecordedOnly) -> #("ignored", None)
   }
+}
+
+/// Whether the router asked the owner something about a post.
+fn asked_about(said: List(Said), post: model.TriggerId) -> Bool {
+  list.any(said, fn(each) {
+    case each {
+      Replied(trigger:, intent: event.Asks, ..) -> trigger == post.value
+      Replied(..) | Wrote(..) | Changed(..) -> False
+    }
+  })
 }
 
 // --- the snapshot document -----------------------------------------------------
@@ -472,13 +507,14 @@ fn outcome_of(fate: state.Fate) -> #(String, Option(model.TicketId)) {
 /// ```
 pub fn encode(each: Said) -> wire.Json {
   case each {
-    Replied(seq:, at_ms:, trigger:, text:) ->
+    Replied(seq:, at_ms:, trigger:, text:, intent:) ->
       wire.object([
         #("k", wire.string("reply")),
         #("seq", wire.int(seq)),
         #("at_ms", wire.int(at_ms)),
         #("trigger", wire.string(trigger)),
         #("text", wire.string(text)),
+        #("asks", wire.bool(intent == event.Asks)),
       ])
     Wrote(seq:, at_ms:, id:, text:, ticket:, intent:, options:, recommended:) ->
       wire.object([
@@ -520,7 +556,15 @@ pub fn decoder() -> decode.Decoder(Said) {
     "reply" -> {
       use trigger <- decode.field("trigger", decode.string)
       use text <- decode.field("text", decode.string)
-      decode.success(Replied(seq:, at_ms:, trigger:, text:))
+
+      // A document from before replies kept this can't say, so its posts keep
+      // the word they had.
+      use intent <- decode.optional_field(
+        "asks",
+        event.Tells,
+        decode.map(decode.bool, project_records.intent_of),
+      )
+      decode.success(Replied(seq:, at_ms:, trigger:, text:, intent:))
     }
     "message" -> {
       use id <- decode.field("id", decode.string)
@@ -552,6 +596,7 @@ pub fn decoder() -> decode.Decoder(Said) {
       use stage <- decode.field("stage", decode.string)
       decode.success(Changed(seq:, at_ms:, ticket:, stage:))
     }
-    _ -> decode.failure(Replied(0, 0, "", ""), "a conversation entry")
+    _ ->
+      decode.failure(Replied(0, 0, "", "", event.Tells), "a conversation entry")
   }
 }
