@@ -13,8 +13,8 @@
 
 import client/auxiliary
 import client/catalog.{
-  type Dialect, Anthropic, CapNotSent, CapSent, CodexSubscription, Gemini,
-  OpenAiCompatible, OpenAiResponses,
+  type Dialect, Anthropic, CapNotSent, CapSent, ClaudeAgent, CodexSubscription,
+  Gemini, OpenAiCompatible, OpenAiResponses,
 }
 import client/insight_failure.{A, B, Terminal}
 import client/insight_recipient
@@ -90,6 +90,8 @@ type Observed {
   )
 }
 
+// Every dialect a session's insight can be sent to. A Claude agent is not one:
+// `insight_recipient` refuses it, so its arms below are never reached.
 fn dialects() -> List(Dialect) {
   let all = [
     Anthropic,
@@ -101,6 +103,7 @@ fn dialects() -> List(Dialect) {
   list.each(all, fn(dialect) {
     case dialect {
       Anthropic
+      | ClaudeAgent(command: _)
       | OpenAiCompatible
       | OpenAiResponses
       | Gemini
@@ -124,7 +127,7 @@ fn catalogue_with(dialect: Dialect, maximum: Int) -> String {
     <> int.to_string(maximum)
     <> "\n"
   let body = case dialect {
-    Anthropic ->
+    Anthropic | ClaudeAgent(command: _) ->
       "dialect = \"anthropic\"\nbase_url = \"https://fixture-a.invalid\"\n"
       <> "api_key_env = \"KEY\"\n"
     OpenAiCompatible ->
@@ -181,7 +184,11 @@ fn gateway_with(
           },
         ),
       )
-    Anthropic | OpenAiCompatible | OpenAiResponses | Gemini -> gateway
+    Anthropic
+    | ClaudeAgent(command: _)
+    | OpenAiCompatible
+    | OpenAiResponses
+    | Gemini -> gateway
   }
 }
 
@@ -208,7 +215,7 @@ fn usage_fields(reply: Reply, complete: String, malformed: String) -> String {
 fn answer_text(dialect: Dialect, reply: Reply) -> String {
   let cut = reply == CutShort
   case dialect {
-    Anthropic -> {
+    Anthropic | ClaudeAgent(command: _) -> {
       let start_usage =
         usage_fields(
           reply,
@@ -367,7 +374,8 @@ fn partial_text(dialect: Dialect) -> String {
       data(
         "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Ans\"}],\"role\":\"model\"},\"index\":0}]}",
       )
-    Anthropic -> first_events(answer_text(dialect, WithUsage), 3)
+    Anthropic | ClaudeAgent(command: _) ->
+      first_events(answer_text(dialect, WithUsage), 3)
     OpenAiCompatible | OpenAiResponses | CodexSubscription(profile: _) ->
       first_events(answer_text(dialect, WithUsage), 1)
   }
@@ -427,6 +435,7 @@ fn without_end(dialect: Dialect) -> String {
   case dialect {
     Gemini -> whole
     Anthropic
+    | ClaudeAgent(command: _)
     | OpenAiCompatible
     | OpenAiResponses
     | CodexSubscription(profile: _) -> {
@@ -965,7 +974,7 @@ pub fn the_key_never_appears_in_a_failure_or_a_label_test() {
 
 fn default_base(dialect: Dialect) -> String {
   case dialect {
-    Anthropic -> "https://fixture-a.invalid"
+    Anthropic | ClaudeAgent(command: _) -> "https://fixture-a.invalid"
     OpenAiCompatible -> "https://fixture-o.invalid/v1"
     OpenAiResponses -> "https://fixture-r.invalid/v1"
     Gemini -> "https://fixture-g.invalid/v1beta"

@@ -160,6 +160,12 @@ pub fn of_entry(entry: CatalogModel) -> Result(Recipient, String) {
     catalog.OpenAiCompatible -> network(OpenAi, entry)
     catalog.OpenAiResponses -> network(OpenAiResponses, entry)
     catalog.Gemini -> network(Gemini, entry)
+
+    // The recipient is what a person agreed to send their sessions to, and it
+    // is recorded as an address or a login profile. An agent program has
+    // neither, so it cannot be named here until the record can hold one.
+    catalog.ClaudeAgent(command: _) ->
+      Error("a Claude agent has no address to agree to")
   }
 }
 
