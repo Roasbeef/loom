@@ -116,23 +116,6 @@ type Source {
   ClaudeAgent
 }
 
-/// The `api` string a source stamps on its messages.
-fn source_api(source: Source) -> String {
-  case source {
-    MessagesApi -> api_name
-    ClaudeAgent -> agent_api_name
-  }
-}
-
-/// How a source's tokens were paid for. A plan's tokens have no price of their
-/// own, so they are never reported as ordinary API usage.
-fn source_billing(source: Source) -> usage_evidence.Billing {
-  case source {
-    MessagesApi -> usage_evidence.Api
-    ClaudeAgent -> usage_evidence.Other
-  }
-}
-
 // Output at or below this token count is "negligible" for the overflow
 // computation: a response this short cannot be a substantive answer that
 // merely tripped a counter (spec §1.5 requires the negligible-output
@@ -180,6 +163,23 @@ type BlockAcc {
 }
 
 // --- request construction -----------------------------------------------
+
+/// The `api` string a source stamps on its messages.
+fn source_api(source: Source) -> String {
+  case source {
+    MessagesApi -> api_name
+    ClaudeAgent -> agent_api_name
+  }
+}
+
+/// How a source's tokens were paid for. A plan's tokens have no price of their
+/// own, so they are never reported as ordinary API usage.
+fn source_billing(source: Source) -> usage_evidence.Billing {
+  case source {
+    MessagesApi -> usage_evidence.Api
+    ClaudeAgent -> usage_evidence.Other
+  }
+}
 
 /// Builds the streaming Messages API request. The API key flows into the
 /// `x-api-key` header and nowhere else.

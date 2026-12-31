@@ -62,7 +62,7 @@ pub fn new(
     && list.contains(
       [
         "anthropic-messages", "openai-completions", "openai-responses",
-        "gemini-generate-content",
+        "gemini-generate-content", "claude-agent",
       ],
       api,
     )
