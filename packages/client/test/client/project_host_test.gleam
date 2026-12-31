@@ -13,6 +13,7 @@ import client/daemon/project_host
 import client/daemon/project_start
 import client/internal/ffi_os
 import client/peer_mail
+import client/project_news
 import client/project_reactions
 import client/project_records
 import client/project_repo
@@ -1004,6 +1005,44 @@ pub fn each_offer_of_a_candidate_reaches_the_router_under_its_own_receipt_test()
   let told = receipts(drain(rig.seen), "a")
   assert list.length(told) == 3
   assert list.unique(told) == told
+}
+
+// A model that wrote its answer as plain text hears the same message again, and
+// without a word about it writes the same answer to nobody each time. The first
+// offer says nothing, and neither does the first after a person's requeue.
+pub fn a_candidate_offered_again_says_that_nothing_reached_anybody_test() {
+  let rig = rig("again")
+  let config =
+    project_host.Config(..rig.config, tick_ms: 50, router_turn_ms: 100)
+  let assert Ok(handle) = project_host.start(config) as "the actor starts"
+  let assert Ok(_) = project_host.post(handle, "a", "How far is it?")
+  let unrouted = fn() {
+    let assert Ok(shown) = project_host.board(handle, 0)
+    shown.unrouted != []
+  }
+  let expected = [
+    "How far is it?",
+    project_news.again("How far is it?"),
+    project_news.again("How far is it?"),
+  ]
+  let assert Ok(Nil) = poll_until(unrouted)
+  assert offered_texts(drain(rig.seen), "a") == expected
+
+  let assert Ok(Nil) = project_host.requeue(handle, "a", "owner")
+  let assert Ok(Nil) = poll_until(unrouted)
+  assert offered_texts(drain(rig.seen), "a") == expected
+}
+
+// What the router was sent for one candidate, in order.
+fn offered_texts(seen: List(Seen), trigger: String) -> List(String) {
+  list.filter_map(seen, fn(each) {
+    case each {
+      Sent("router-1", peer_mail.Trigger(from:, text:, ..))
+        if from.trigger == trigger
+      -> Ok(text)
+      Sent(..) | Started(_) -> Error(Nil)
+    }
+  })
 }
 
 // A session admits nothing for a receipt it has seen. A person's requeue starts

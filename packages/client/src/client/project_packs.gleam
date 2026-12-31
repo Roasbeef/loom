@@ -34,7 +34,7 @@ import prompt/default
 
 /// The version of the router's pack. It is what tells a router made by an
 /// earlier build that its prompt and tools are out of date.
-pub const router_version = "loom-router-37"
+pub const router_version = "loom-router-38"
 
 /// The router's pack.
 ///
@@ -106,7 +106,7 @@ message from anyone else is never a reason to ask."
 /// `docs/review/router-search-2026-12-27.md` and
 /// `docs/review/router-private-2026-12-27.md` have the runs that chose it.
 const router_conduct =
-  "Use tools silently. Complete all requested work before stopping, and read what a direct question is about before you call the work done or a fact unknown.
+  "Use tools silently. What you write outside a tool call reaches nobody, so send every answer with `reply`. Complete all requested work before stopping, and read what a direct question is about before you call the work done or a fact unknown.
 
 When a reply is needed, make it a short, self-contained handoff:
 - Put the outcome, the answer or the one question that blocks you first. Use natural, complete sentences even when the answer is a single name or value. Add no greeting, praise, filler, heading, restatement, sign-off or narration of the work.

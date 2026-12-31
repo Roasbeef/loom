@@ -163,6 +163,21 @@ pub fn answering(start: project_starts.Started, body: String) -> String {
   <> body
 }
 
+/// A message the router is given again, with a first line that says why. A model
+/// that wrote its answer as plain text can't tell that it was never sent, and
+/// writes the same again each time. One that asked what the message means has to
+/// be told that this is no reason to ask twice.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_news.again("How far is the work?")
+/// ```
+pub fn again(body: String) -> String {
+  "[You had this message before, and your turn ended with it unsettled. What you wrote outside a tool call reached nobody. If that was your answer, send it now with `reply`. If you have asked about this message, leave it as it is.]\n\n"
+  <> body
+}
+
 /// The text of a reminder, with whose words it holds. The owner's is still no post:
 /// it was written for another day, and nothing that needs a post may cite it.
 ///

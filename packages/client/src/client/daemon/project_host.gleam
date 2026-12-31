@@ -8549,7 +8549,8 @@ fn offer_to_router(
       case dict.get(host.texts, trigger) {
         Error(Nil) -> Admitted
         Ok(text) -> {
-          let text = with_answered(host, trigger, text)
+          let text =
+            with_answered(host, trigger, text) |> with_offers(host, trigger, _)
 
           // A candidate offered again must reach the router again, and a
           // receipt keyed on the trigger alone would admit nothing the second
@@ -8583,6 +8584,16 @@ fn offer_to_router(
           |> settle(row)
         False -> defer(host, row)
       }
+  }
+}
+
+/// A message's text, headed by a line that says so when its turn is not the first.
+/// The count is the engine's, which a person's requeue starts again: what the
+/// router did before a person asked for a fresh look is not held against it.
+fn with_offers(host: Host, trigger: String, text: Trigger) -> Trigger {
+  case state.offer_count(host.engine, model.TriggerId(trigger)) > 1 {
+    True -> Trigger(..text, body: project_news.again(text.body))
+    False -> text
   }
 }
 

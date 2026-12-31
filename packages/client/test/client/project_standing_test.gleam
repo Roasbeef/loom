@@ -95,6 +95,15 @@ pub fn neither_project_pack_tells_its_session_to_use_ask_test() {
   assert string.contains(project_packs.worker(), "loom-worker-20")
 }
 
+/// A model that is not told so ends its turn with an answer as plain text, which
+/// the owner never sees.
+pub fn the_router_is_told_that_plain_text_reaches_nobody_test() {
+  assert string.contains(
+    project_packs.router(),
+    "What you write outside a tool call reaches nobody",
+  )
+}
+
 /// Setting a reminder settles nothing, so a router that only sets one leaves the
 /// post on the table and the owner reads that nobody could decide it.
 pub fn the_router_is_told_to_answer_a_post_that_asks_for_a_reminder_test() {
