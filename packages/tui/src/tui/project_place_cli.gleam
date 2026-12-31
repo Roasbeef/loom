@@ -1,7 +1,7 @@
 //// `loom project show`, `edit`, `add-session`, `remove-session`, `archive`,
 //// `conversation`, `replies`, `send`, `discard`, `notes`, `forget`,
 //// `reminders`, `remind`, `cancel-reminder`, `routines`, `routine`, `add-routine`,
-//// `approve-routine`, `decline-routine`, `drop-routine`, `proposals`, `approve` and `decline`: a
+//// `approve-routine`, `decline-routine`, `drop-routine`, `lookups`, `lookup`, `accept-lookup`, `proposals`, `approve` and `decline`: a
 //// project as a place to work, from a shell (protocol-change/138, 139, 142, 147 and
 //// 159).
 ////
@@ -115,6 +115,16 @@ pub type Verb {
   /// Remove one, whoever asked for it.
   DropRoutine(routine: String)
 
+  /// Print the tools the router looks things up with.
+  Lookups
+
+  /// Print what the server says about one of them, and what it says now if that
+  /// waits.
+  ReadLookup(tool: String)
+
+  /// Accept the form of one that has this digest.
+  AcceptLookup(tool: String, digest: String)
+
   /// Print the settings the router proposed.
   Proposals
 
@@ -205,6 +215,10 @@ pub fn parse(
     ["decline-routine", routine, ..flags] ->
       Ok(#(SettleRoutine(routine, notebook.Decline), flags))
     ["drop-routine", routine, ..flags] -> Ok(#(DropRoutine(routine), flags))
+    ["lookups", ..flags] -> Ok(#(Lookups, flags))
+    ["lookup", tool, ..flags] -> Ok(#(ReadLookup(tool), flags))
+    ["accept-lookup", tool, digest, ..flags] ->
+      Ok(#(AcceptLookup(tool, digest), flags))
     ["proposals", ..flags] -> Ok(#(Proposals, flags))
     ["approve", proposal, ..flags] ->
       Ok(#(Settle(proposal, notebook.Approve), flags))
@@ -441,6 +455,27 @@ pub fn run(
       use body <- result.map(request("projects.routines", named(project)))
       string.join(routine_lines(project_routine.routines(body)), "\n")
     }
+    Lookups -> {
+      use body <- result.map(request("projects.lookups", named(project)))
+      string.join(lookup_lines(body), "\n")
+    }
+    ReadLookup(tool:) -> {
+      use body <- result.map(request(
+        "projects.lookups",
+        list.append(named(project), [#("tool", json.String(tool))]),
+      ))
+      string.join(lookup_lines(body), "\n")
+    }
+    AcceptLookup(tool:, digest:) -> {
+      use _ <- result.map(request(
+        "projects.accept_lookup",
+        list.append(named(project), [
+          #("tool", json.String(tool)),
+          #("digest", json.String(digest)),
+        ]),
+      ))
+      "accepted; the router has the tool from the daemon's next start"
+    }
     ReadRoutine(routine:) -> {
       use body <- result.try(request(
         "projects.routine",
@@ -537,6 +572,47 @@ fn proposal_lines(waiting: List(notebook.Proposal)) -> List(String) {
       indented("why: " <> proposal.reason),
       ["  loom project approve|decline " <> id],
     ])
+  })
+}
+
+/// The router's lookups. A server's words are there only where one was asked for,
+/// and are printed whole, because the owner is about to rule on them.
+fn lookup_lines(body: json.JsonValue) -> List(String) {
+  let rows = notebook.lookups(body)
+  use <- bool.guard(when: rows == [], return: [
+    "the router looks nothing up",
+  ])
+  list.flat_map(rows, fn(lookup) {
+    let name = text_hygiene.single_line(lookup.tool)
+
+    // The list of all of them has no words.
+    let said = case lookup.text {
+      "" -> []
+      text -> indented(text)
+    }
+
+    // A changed tool says how to read it, and once read, how to accept it.
+    let next = case lookup.standing, lookup.offered {
+      notebook.InUse, _ -> []
+      notebook.Changed, None -> [
+        "  its server changed it, so the router goes without: "
+        <> "loom project lookup "
+        <> name,
+      ]
+      notebook.Changed, Some(#(digest, text)) ->
+        list.flatten([
+          ["  its server now says:"],
+          indented(text),
+          [
+            "  loom project accept-lookup "
+            <> name
+            <> " "
+            <> text_hygiene.single_line(digest),
+          ],
+        ])
+    }
+
+    list.flatten([[name <> ":"], said, next])
   })
 }
 

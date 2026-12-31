@@ -12059,6 +12059,20 @@ ordinary top-level worker session per ticket assignment
   which turns off work that would ask a model. Tests: `project_routines_test`,
   `routine_script_test`, `project_routine_host_test`, `project_jail_test` and
   `project_daemon_test`.
+- A lookup (protocol-change/165) is a read-only tool of an MCP server that the owner lets one
+  project's router call. `client/project_lookup` holds the rules and does nothing: `read_form` refuses a
+  tool with an open argument, `standing` compares a form's digest with the one the project knows, `arguments`
+  checks a call and `answer` marks and cuts a reply. `client/project_lookup_tools.offered` makes the
+  tools from the servers' listings (`mcp.Server.listed`) and a `Desk`. **A call asks
+  `project_host.admit_lookup` before it asks the server**: the actor counts eight in a run and sets
+  `Host.heard`, so the run has read somebody else's words whatever comes back. The pins are the
+  records `lookup_seen` and `lookup_accepted`, which a compaction keeps, since a form that was forgotten
+  would pass for a first one. The actor tells the project table its pins at every start and change
+  (`Ports.remember_lookups`), and `project_book.recall_lookups` **is an error for a project that has not
+  said**, never an empty list. `serve.refit_lookups` brings the strand's stored tools in line at each open. An actor
+  that starts again takes it that the router's run had asked (`rearm_router_clock`), since no record says. Helpers
+  have the lookups withheld. Tests: `project_lookup_test`, `project_lookup_host_test`, `project_book_test` and
+  `project_daemon_test`, whose server is `test/support/lookup_fixture.escript`.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with
   the router's pack and resolved model (`serve.routed_identity`) and the one tool

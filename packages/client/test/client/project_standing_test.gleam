@@ -3,6 +3,7 @@
 
 import client/catalog
 import client/project_jail
+import client/project_lookup
 import client/project_packs
 import client/project_routines
 import client/project_settings
@@ -116,6 +117,19 @@ pub fn the_project_table_defaults_and_refuses_unknown_keys_test() {
   let assert Error(_) = project_settings.from_document(unknown)
   let assert Ok(too_many) = tom.parse("[project]\nmax_workers = 99\n")
   let assert Error(_) = project_settings.from_document(too_many)
+}
+
+// A lookup names a server of the same file, and the settings carry it
+// (`project_lookup_test` has the rest of its table).
+pub fn a_lookup_names_a_server_the_file_has_test() {
+  let lookup =
+    "[[project.lookup]]\nworkspace = \"/w\"\nserver = \"tracker\"\ntools = [\"find\"]\n"
+  let assert Ok(alone) = tom.parse(lookup)
+  let assert Error(_) = project_settings.from_document(alone)
+  let assert Ok(document) =
+    tom.parse("[mcp.tracker]\ncommand = [\"/bin/tracker\"]\n" <> lookup)
+  let assert Ok(settings) = project_settings.from_document(document)
+  assert settings.lookups == [project_lookup.Lookup("/w", "tracker", ["find"])]
 }
 
 // The catalogue parser checks the top-level keys of the file for every reader,

@@ -63,6 +63,8 @@ import client/project_checker
 import client/project_jail
 import client/project_judge
 import client/project_judge_session
+import client/project_lookup
+import client/project_lookup_tools
 import client/project_packs
 import client/project_place.{type Place}
 import client/project_poller
@@ -683,6 +685,16 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     },
     remember_routine: fn(routine, program) {
       project_book.remember_routine(env.book, project.id, routine, program)
+    },
+    remember_lookups: fn(known) {
+      // The table then holds what it was told before, until the actor's next start.
+      case project_book.remember_lookups(env.book, project.id, known) {
+        Ok(Nil) -> Nil
+        Error(reason) ->
+          log.warn(env.logger, "project.lookups_untold", [
+            field.text(key: "reason", value: reason),
+          ])
+      }
     },
     run_routine: fn(request) { run_routine(env, project, layout, request) },
     rest_routine: fn(routine) { rest_routine(env, project.id, routine) },
@@ -1775,13 +1787,14 @@ fn catalogue_text(error: catalogue.Error) -> String {
 /// ## Examples
 ///
 /// ```gleam
-/// // project_start.seat(registry, book, session_id)
+/// // project_start.seat(registry, book, session_id, policy, [])
 /// ```
 pub fn seat(
   registry: manager.Manager(serve.Resident),
   book: Book,
   session: String,
   owner: policy.SandboxPolicy,
+  lookups: List(project_lookup.Lookup),
 ) -> Result(Option(project_standing.Seat), String) {
   use standing <- result.try(standing_of(registry, session))
 
@@ -1809,6 +1822,12 @@ pub fn seat(
       case find() {
         Ok(handle) -> {
           use script <- result.try(script_of(book, standing, find))
+          use desk <- result.try(desk_of(
+            book,
+            standing,
+            find,
+            project_lookup.for_workspace(lookups, handle.workspace),
+          ))
           use jail <- result.map(jail_of(book, standing, owner))
           Some(project_standing.Seat(
             standing:,
@@ -1818,6 +1837,7 @@ pub fn seat(
             workspace: handle.workspace,
             jail:,
             script:,
+            lookups: desk,
           ))
         }
         Error(Nil) -> Error("project " <> project <> " is not running")
@@ -2086,6 +2106,43 @@ fn jail_of(
     | project_standing.Routine(..)
     | project_standing.Ordinary
     | project_standing.Member(..) -> Ok(None)
+  }
+}
+
+/// What a router may look up, with the forms its project knows, read from the book
+/// for the reason a Mandate is. Any other session gets nothing.
+fn desk_of(
+  book: Book,
+  standing: project_standing.Standing,
+  find: projectseam.Finder,
+  lookups: List(project_lookup.Lookup),
+) -> Result(project_lookup_tools.Desk, String) {
+  // A router whose owner named no tool has nothing to ask the book.
+  case standing, lookups {
+    project_standing.Router(project:), [_, ..] -> {
+      use known <- result.map(project_book.recall_lookups(book, project))
+      project_lookup_tools.Desk(
+        lookups:,
+        known:,
+        saw: fn(forms) {
+          case find() {
+            Ok(handle) -> project_host.saw_lookups(handle, forms)
+            Error(Nil) -> Nil
+          }
+        },
+        admit: fn() {
+          find()
+          |> result.replace_error("the project is not running")
+          |> result.try(project_host.admit_lookup)
+        },
+      )
+    }
+    project_standing.Router(..), []
+    | project_standing.Worker(..), _
+    | project_standing.Routine(..), _
+    | project_standing.Ordinary, _
+    | project_standing.Member(..), _
+    -> Ok(project_lookup_tools.none())
   }
 }
 

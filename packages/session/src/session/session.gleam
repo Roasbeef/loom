@@ -929,10 +929,41 @@ pub fn reseat_strand(
   tools: List(String),
   forgetting fact: String,
 ) -> Result(Nil, SessionError) {
-  use found <- result.try(strand_configuration(session, strand))
-
   // The dropped fact goes even when it was never written: deleting an absent
   // cell changes nothing.
+  replace_tools(session, strand, tools, [
+    DeleteRegister(ns: register.FactCustom, key: fact),
+  ])
+}
+
+/// Gives one strand a new list of tools and leaves everything else it holds, before
+/// the runtime opens. It is for a host whose tools come and go while the strand's
+/// prompt says nothing about them. A strand that does not exist yet is left to its
+/// seed, and a list that moved since it was read is reported and not written.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // session.retool_strand(session, "main", ["fs_read", "grep"])
+/// ```
+pub fn retool_strand(
+  session: Session,
+  strand: String,
+  tools: List(String),
+) -> Result(Nil, SessionError) {
+  replace_tools(session, strand, tools, [])
+}
+
+/// Writes a strand's new list, sorted, with whatever has to change beside it.
+fn replace_tools(
+  session: Session,
+  strand: String,
+  tools: List(String),
+  beside: List(tx.Write),
+) -> Result(Nil, SessionError) {
+  use found <- result.try(strand_configuration(session, strand))
+
+  // A strand with no stored configuration is seeded when it is made.
   case found {
     None -> Ok(Nil)
     Some(cell) -> {
@@ -949,7 +980,7 @@ pub fn reseat_strand(
               key: strand,
               value: register.value(codec.encode_configuration(renewed)),
             ),
-            DeleteRegister(ns: register.FactCustom, key: fact),
+            ..beside
           ],
           expected: [
             Expect(ns: register.StrandConfig, key: strand, seq: Some(cell.seq)),

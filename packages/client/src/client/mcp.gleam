@@ -34,9 +34,11 @@
 //// 6. `close_prepared`, `close` and `stop` retire the clients, with `close`
 ////    waiting for transport proof under one shared deadline.
 ////
-//// ## MCP reaches a model through code mode, and nowhere else
+//// ## MCP reaches a model through code mode, with one exception
 ////
-//// Nothing here registers a tool. A server's tools are a *module* a
+//// A project's router has no code mode. Its owner may name a few read-only tools
+//// for it, and `client/project_lookup_tools` registers those from the listing kept
+//// in `Server` (protocol-change/165). Nothing here registers a tool. A server's tools are a *module* a
 //// program may import — `import cap/mcp/github` — which is what makes
 //// the cost of a 300-tool server the same as a 3-tool one: the model
 //// reads a rendered module surface it was going to pay for anyway
@@ -182,13 +184,15 @@ pub const default_call_timeout_ms = 60_000
 /// Constructor invariants: `name` is the catalogue key, which is also
 /// the `mcp.<name>` capability suffix and the module's last segment;
 /// `client` is started and handshaken; `generated.module_name` is
-/// `cap/mcp/<name>`.
+/// `cap/mcp/<name>`; `listed` is the listing itself, which a project's router
+/// is given named tools of (`client/project_lookup_tools`).
 pub type Server {
   Server(
     name: String,
     client: mcp_client.Client,
     generated: codegen.Generated,
     tools: Int,
+    listed: List(protocol.ToolDescriptor),
   )
 }
 
@@ -829,6 +833,7 @@ fn start_one(
     client:,
     generated:,
     tools: list.length(tools),
+    listed: tools,
   ))
 }
 

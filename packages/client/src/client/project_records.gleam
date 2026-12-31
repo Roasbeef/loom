@@ -264,6 +264,29 @@ pub type Record {
     id: String,
   )
 
+  /// A server showed a tool the owner lets the router call, in a form the project
+  /// did not know (protocol-change/165). The first is used and a later one waits.
+  LookupSeen(
+    /// The name the router calls the tool by.
+    name: String,
+    /// The form's digest.
+    digest: String,
+    /// What the form says.
+    text: String,
+  )
+
+  /// The owner accepted the form that waited.
+  LookupAccepted(
+    /// The name the router calls the tool by.
+    name: String,
+    /// The digest of the form they read.
+    digest: String,
+    /// The owner's principal.
+    by: String,
+    /// When.
+    at_ms: Int,
+  )
+
   /// The router asked for this ticket's worker to run on the machine that owns
   /// the project, whatever `workers_on` says.
   KeptHere(
@@ -749,6 +772,21 @@ fn record_json(record: Record) -> Json {
         #("host", json.string("routine_told")),
         #("id", json.string(id)),
       ])
+    LookupSeen(name:, digest:, text:) ->
+      json.object([
+        #("host", json.string("lookup_seen")),
+        #("name", json.string(name)),
+        #("digest", json.string(digest)),
+        #("text", json.string(text)),
+      ])
+    LookupAccepted(name:, digest:, by:, at_ms:) ->
+      json.object([
+        #("host", json.string("lookup_accepted")),
+        #("name", json.string(name)),
+        #("digest", json.string(digest)),
+        #("by", json.string(by)),
+        #("at_ms", json.int(at_ms)),
+      ])
     KeptHere(ticket:) ->
       json.object([
         #("host", json.string("kept_here")),
@@ -1082,6 +1120,19 @@ fn host_decoder() -> decode.Decoder(Record) {
     "routine_told" -> {
       use id <- decode.field("id", decode.string)
       decode.success(RoutineTold(id:))
+    }
+    "lookup_seen" -> {
+      use name <- decode.field("name", decode.string)
+      use digest <- decode.field("digest", decode.string)
+      use text <- decode.field("text", decode.string)
+      decode.success(LookupSeen(name:, digest:, text:))
+    }
+    "lookup_accepted" -> {
+      use name <- decode.field("name", decode.string)
+      use digest <- decode.field("digest", decode.string)
+      use by <- decode.field("by", decode.string)
+      use at_ms <- decode.field("at_ms", decode.int)
+      decode.success(LookupAccepted(name:, digest:, by:, at_ms:))
     }
     "kept_here" -> {
       use ticket <- decode.field("ticket", decode.string)

@@ -387,7 +387,13 @@ fn live_layer() -> mcp_wiring.Layer {
     as "a one-tool listing generates"
   mcp_wiring.Layer(
     servers: [
-      mcp_wiring.Server(name: "alpha", client:, generated:, tools: 1),
+      mcp_wiring.Server(
+        name: "alpha",
+        client:,
+        generated:,
+        tools: 1,
+        listed: [],
+      ),
     ],
     call_timeout_ms: 30_000,
     custody: [client],
@@ -996,6 +1002,7 @@ fn fixture_mcp_layer(
         client:,
         generated:,
         tools: list.length(listed),
+        listed: [],
       ),
     ],
     call_timeout_ms: 30_000,

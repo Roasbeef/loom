@@ -5243,6 +5243,7 @@ fn seated(
         book,
         session,
         settings.base_policy,
+        config.projects.settings.lookups,
       ))
 
       // Only the router and the workers of a project are seated. Every other

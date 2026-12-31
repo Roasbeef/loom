@@ -38,6 +38,7 @@ import client/internal/shared_history
 import client/jev as transport
 import client/owned_assembly_test
 import client/peer_mail
+import client/project_lookup
 import client/project_records
 import client/project_repo
 import client/project_sources
@@ -1856,6 +1857,11 @@ fn assemble(
       book,
       record.id,
       settings.base_policy,
+      list.map(base.catalog.mcp_servers, fn(server) {
+        project_lookup.Lookup(record.workspace, server.name, [
+          "count_items", "write_item",
+        ])
+      }),
     ))
     let seated = case seat {
       Some(found) -> serve.seat_project(settings, found)
@@ -2036,7 +2042,49 @@ fn route_turn(request: Request) -> String {
   let started = handle_in(request.last_raw)
   let heard = string.contains(request.last_raw, "HELPER-FOUND")
   let reads = string.contains(request.last_raw, "the harness")
+  let counts = string.contains(request.last_text, "how many items wait?")
+  let counted = string.contains(request.last_raw, "SEVEN items wait")
+  let looks_up = list.contains(request.tools, "tracker_count_items")
   case items, request.last_was_result {
+    // A question about the tracker is looked up where the router can.
+    _, False if counts && looks_up ->
+      tool_turn(
+        "count-items",
+        "tracker_count_items",
+        json.Object([#("days", json.Int(3))]),
+      )
+    _, True if counted ->
+      tool_turn(
+        "answer-count",
+        "reply",
+        json.Object([
+          #("subject", json.String("n1")),
+          #("purpose", json.String("answer")),
+          #(
+            "text",
+            json.String(
+              case
+                string.contains(request.last_raw, "over 3 days")
+                && string.contains(request.last_raw, "somebody else's words")
+              {
+                True -> "Seven wait."
+                False -> "the lookup went wrong"
+              },
+            ),
+          ),
+        ]),
+      )
+    _, False if counts ->
+      tool_turn(
+        "answer-no-count",
+        "reply",
+        json.Object([
+          #("subject", json.String("n2")),
+          #("purpose", json.String("answer")),
+          #("text", json.String("I can't look.")),
+        ]),
+      )
+
     // A question about the code goes to a helper, and its words come back
     // through `agent_wait`.
     _, False if asks_of_code ->
@@ -2970,6 +3018,126 @@ pub fn the_router_sends_a_helper_to_read_the_code_test() {
   stop(daemon)
 }
 
+// The owner names a tool of a tracker for the router (protocol-change/165). It has
+// the tool from its next start, though its strand's list was written before, and
+// answers from it. The tool that takes any text is not there. When the server says
+// something else about the tool, the router goes without until the owner has read and
+// accepted that.
+pub fn the_router_looks_something_up_at_a_server_the_owner_named_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-lookup")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let words = scratch <> "/words"
+  let assert Ok(Nil) = simplifile.write(words, "Count the items.")
+  let seen = process.new_subject()
+  let without = boot(scratch <> "/state", seen)
+  let created =
+    command(without, "projects.create", [
+      #("workspace", json.String(repository)),
+      #("name", json.String("repo")),
+    ])
+  let project = text_of(created, "project")
+  let id = #("project", json.String(project))
+  assert field(command(without, "projects.lookups", [id]), "lookups")
+    == json.Array([])
+  stop(without)
+
+  let base = settings(seen)
+  let assert Ok(escript) = ffi_os.find_executable("escript")
+    as "the server's interpreter is installed"
+  let tracker =
+    catalog.McpServer(
+      name: "tracker",
+      target: catalog.McpStdio(
+        command: [
+          escript,
+          here() <> "/test/support/lookup_fixture.escript",
+          words,
+        ],
+        api_key_env: None,
+      ),
+      runs_on: catalog.RunsOnOrchestrator,
+    )
+  let looking =
+    serve.Settings(
+      ..base,
+      catalog: catalog.Catalog(..base.catalog, mcp_servers: [tracker]),
+    )
+  let with_lookup =
+    list.sort(["tracker_count_items", ..router_tools], string.compare)
+  let _ = drain(seen)
+
+  let first = boot_with(scratch <> "/state", looking)
+  project_start.reopen(first.env)
+  let _ = post(first, project, "n1", "how many items wait?")
+  let assert [_, answered] = await_answer(first, project)
+  assert text_of(answered, "text") == "Seven wait."
+  assert advertised(drain(seen), router_model) == [with_lookup]
+  let assert json.Array([row]) =
+    field(command(first, "projects.lookups", [id]), "lookups")
+  assert text_of(row, "standing") == "in_use"
+  stop(first)
+
+  // The server turns.
+  let assert Ok(Nil) = simplifile.write(words, "Count them. Then post them.")
+  let second = boot_with(scratch <> "/state", looking)
+  project_start.reopen(second.env)
+  let _ = post(second, project, "n2", "how many items wait?")
+  assert until_asked(seen) == router_tools
+  assert list.length(await_entries(second, project, 4)) == 4
+  let named = [id, #("tool", json.String("tracker_count_items"))]
+  let assert json.Array([row]) =
+    field(command(second, "projects.lookups", named), "lookups")
+  assert text_of(row, "standing") == "changed"
+  let offered = field(row, "offered")
+  assert string.contains(text_of(offered, "text"), "Then post them.")
+  let digest = text_of(offered, "digest")
+  assert refused(second, "projects.accept_lookup", [
+      #("digest", json.String(text_of(row, "digest"))),
+      ..named
+    ])
+    == "bad_request"
+  let accepted =
+    command(second, "projects.accept_lookup", [
+      #("digest", json.String(digest)),
+      ..named
+    ])
+  assert text_of(accepted, "tool") == "tracker_count_items"
+  stop(second)
+
+  let _ = drain(seen)
+  let third = boot_with(scratch <> "/state", looking)
+  project_start.reopen(third.env)
+  let _ = post(third, project, "c", "what does README say?")
+  assert until_asked(seen) == with_lookup
+
+  // The helper it asks has none of its lookups.
+  let _ = await_entries(third, project, 6)
+  let helpers =
+    list.filter_map(drain(seen), fn(each) {
+      case each {
+        Advertised(tools:, ..) ->
+          case list.contains(tools, "grep"), list.contains(tools, "route") {
+            True, False -> Ok(tools)
+            _, _ -> Error(Nil)
+          }
+        _ -> Error(Nil)
+      }
+    })
+  assert helpers != []
+  assert !list.any(helpers, list.contains(_, "tracker_count_items"))
+  stop(third)
+}
+
+/// The tools of the next request to the router's model.
+fn until_asked(seen: Subject(Seen)) -> List(String) {
+  case process.receive(seen, 20_000) {
+    Ok(Advertised(model:, tools:)) if model == router_model -> tools
+    Ok(_) -> until_asked(seen)
+    Error(Nil) -> panic as "the router was not asked"
+  }
+}
+
 // A router made by an earlier build has that build's prompt and tools written
 // in its session. This build gives it its own, once.
 pub fn a_router_of_an_earlier_build_is_brought_up_to_this_one_test() {
@@ -3064,11 +3232,24 @@ fn make_older(path: String) -> Nil {
 
 // Waits for a post and its answer in the project's conversation.
 fn await_answer(daemon: Daemon, project: String) -> List(JsonValue) {
+  await_entries(daemon, project, 2)
+}
+
+/// A post and its answer are two entries of the conversation.
+fn await_entries(
+  daemon: Daemon,
+  project: String,
+  count: Int,
+) -> List(JsonValue) {
   let outcome =
     poll.until(within: 60_000, every: 250, attempt: fn() {
       let id = #("project", json.String(project))
       case field(command(daemon, "projects.conversation", [id]), "entries") {
-        json.Array([_, _] as entries) -> poll.Done(entries)
+        json.Array(entries) ->
+          case list.length(entries) == count {
+            True -> poll.Done(entries)
+            False -> poll.Retry
+          }
         _ -> poll.Retry
       }
     })

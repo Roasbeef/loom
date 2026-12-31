@@ -444,6 +444,15 @@ pub type Command {
   /// The owner removes a routine, whoever asked for it.
   DropRoutine(project: String, routine: String)
 
+  /// The tools of MCP servers that the project's router may look things up with
+  /// (protocol-change/165), or one of them with what its server says about it.
+  /// Owner-only, as the one below is.
+  ProjectLookups(project: String, tool: Option(String))
+
+  /// The owner accepts another form of such a tool, by the digest of the one they
+  /// read.
+  AcceptLookup(project: String, tool: String, digest: String)
+
   /// The owner approves or declines a setting the router proposed.
   SettleProposal(
     project: String,
@@ -1277,6 +1286,17 @@ fn decode_fields(
       use project <- result.try(text_field(fields, "project", 64))
       use reminder <- result.map(text_field(fields, "reminder", 64))
       DropReminder(project, reminder)
+    }
+    "projects.lookups" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use tool <- result.map(optional_text_field(fields, "tool", 64))
+      ProjectLookups(project, tool)
+    }
+    "projects.accept_lookup" -> {
+      use project <- result.try(text_field(fields, "project", 64))
+      use tool <- result.try(text_field(fields, "tool", 64))
+      use digest <- result.map(text_field(fields, "digest", 128))
+      AcceptLookup(project, tool, digest)
     }
     "projects.routines" -> {
       use project <- result.map(text_field(fields, "project", 64))

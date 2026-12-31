@@ -73,6 +73,7 @@ import broker/internal/call
 import client/daemon/project_host.{type Handle}
 import client/internal/ffi_os
 import client/outliving
+import client/project_lookup.{type Known}
 import client/project_routines
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
@@ -157,6 +158,8 @@ type Message {
     routine: String,
     reply: Subject(Result(project_routines.Program, Nil)),
   )
+  RememberLookups(project: String, known: List(Known), reply: Subject(Nil))
+  RecallLookups(project: String, reply: Subject(Result(List(Known), Nil)))
   SessionEnded(session: String, why: String)
   Stop(reply: Subject(Nil))
   ActorDown(down: process.Down)
@@ -166,12 +169,13 @@ type Message {
 
 /// What the table process keeps: the running projects' handles, the Mandate of
 /// each ticket as `project/ticket`, the program of each approved routine under
-/// the same kind of key, and what it needs to start a project's actor again.
+/// the same kind of key, the lookup forms of each project, and what it needs to start a project's actor again.
 type Table {
   Table(
     handles: Dict(String, Handle),
     mandates: Dict(String, model.Mandate),
     routines: Dict(String, project_routines.Program),
+    lookups: Dict(String, List(Known)),
     watched: Dict(String, Watched),
     holds: Dict(String, Hold),
     homes: Dict(String, Home),
@@ -236,6 +240,7 @@ pub fn start_with(logger: Logger, restarts: Restarts) -> Result(Book, String) {
         handles: dict.new(),
         mandates: dict.new(),
         routines: dict.new(),
+        lookups: dict.new(),
         watched: dict.new(),
         holds: dict.new(),
         homes: dict.new(),
@@ -428,6 +433,18 @@ fn handle(table: Table, message: Message) -> actor.Next(Table, Message) {
         reply,
         dict.get(table.routines, mandate_key(project, routine)),
       )
+      actor.continue(table)
+    }
+
+    // The forms move when the owner accepts one, so the last word counts.
+    RememberLookups(project, known, reply) -> {
+      process.send(reply, Nil)
+      actor.continue(
+        Table(..table, lookups: dict.insert(table.lookups, project, known)),
+      )
+    }
+    RecallLookups(project, reply) -> {
+      process.send(reply, dict.get(table.lookups, project))
       actor.continue(table)
     }
 
@@ -884,4 +901,47 @@ pub fn recall_routine(
   ))
   |> result.replace_error(Nil)
   |> result.flatten
+}
+
+/// Records the forms a project knows of the tools its router may look things up
+/// with, and returns once the table has them, for the reason `remember` does.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_book.remember_lookups(book, "p-1a2b3c", known)
+/// ```
+pub fn remember_lookups(
+  book: Book,
+  project: String,
+  known: List(Known),
+) -> Result(Nil, String) {
+  call.try_call(book.inbox, waiting: 2000, sending: RememberLookups(
+    project,
+    known,
+    _,
+  ))
+  |> result.replace_error("the project table is not answering")
+}
+
+/// The forms the project's actor told the table, for a session builder. An actor tells
+/// the table as it starts, even when it knows none, so a project the table has not
+/// heard from is an error, as a table that does not answer is. An empty list in
+/// either place would let a changed tool pass for a new one.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_book.recall_lookups(book, "p-1a2b3c")
+/// ```
+pub fn recall_lookups(
+  book: Book,
+  project: String,
+) -> Result(List(Known), String) {
+  call.try_call(book.inbox, waiting: 2000, sending: RecallLookups(project, _))
+  |> result.replace_error("the project table is not answering")
+  |> result.try(result.replace_error(
+    _,
+    "project " <> project <> " has not said which lookups it knows",
+  ))
 }

@@ -98,6 +98,7 @@ import client/orchestrators
 import client/peer_mail
 import client/peers
 import client/pools
+import client/project_lookup
 import client/project_overrides
 import client/project_proposal
 import client/project_reactions
@@ -3698,6 +3699,8 @@ fn control(
             | protocol.SetReminder(..)
             | protocol.DropReminder(..)
             | protocol.ProjectRoutines(..)
+            | protocol.ProjectLookups(..)
+            | protocol.AcceptLookup(..)
             | protocol.ProjectRoutine(..)
             | protocol.CreateRoutine(..)
             | protocol.SettleRoutine(..)
@@ -4211,6 +4214,7 @@ fn control_use(command: protocol.Command) {
     | protocol.ProjectLabels(..)
     | protocol.ProjectReminders(..)
     | protocol.ProjectRoutines(..)
+    | protocol.ProjectLookups(..)
     | protocol.ProjectRoutine(..)
     | protocol.ProjectFiles(..)
     | protocol.ProjectFileVersions(..)
@@ -4267,6 +4271,7 @@ fn control_use(command: protocol.Command) {
     | protocol.DropReminder(..)
     | protocol.CreateRoutine(..)
     | protocol.SettleRoutine(..)
+    | protocol.AcceptLookup(..)
     | protocol.DropRoutine(..)
     | protocol.SettleProposal(..)
     | protocol.PinProjectFile(..)
@@ -4758,6 +4763,22 @@ fn dispatch(
           "projects.drop_reminder",
           project_tools.DropReminder(reminder:),
         )
+      })
+    protocol.ProjectLookups(project, tool) ->
+      project_command_in_words(config, principal, fn(control) {
+        project_lookups_read(control, project, tool)
+      })
+    protocol.AcceptLookup(project, tool, digest) ->
+      project_command_in_words(config, principal, fn(control) {
+        use handle <- project_for_routine(control, project)
+        project_host.accept_lookup(handle, tool, digest, "owner")
+        |> result.map(fn(_) {
+          #(
+            "projects.accept_lookup",
+            json.Object([#("tool", json.String(tool))]),
+          )
+        })
+        |> result.map_error(fn(words) { Refused("bad_request", words, []) })
       })
     protocol.ProjectRoutines(project) ->
       project_command_in_words(config, principal, fn(control) {
@@ -5517,6 +5538,31 @@ fn routine_changed(
     #(named, json.Object([#("routine", json.String(id))]))
   })
   |> result.map_error(fn(words) { Refused("bad_request", words, []) })
+}
+
+/// The `projects.lookups` step. The list has no server's words in it, so any number
+/// of tools fits a frame, and one that is named comes with both of its forms.
+fn project_lookups_read(
+  control: project_start.Control,
+  project: String,
+  tool: Option(String),
+) -> Result(#(String, JsonValue), Refused) {
+  use handle <- project_for_routine(control, project)
+  use known <- result.try(
+    project_host.lookups(handle)
+    |> result.map_error(fn(words) { Refused("bad_request", words, []) }),
+  )
+
+  // The server's words go out only for the tool that was asked about.
+  use rows <- result.map(case tool {
+    None -> Ok(list.map(known, project_lookup.row))
+    Some(name) ->
+      list.find(known, fn(each) { each.name == name })
+      |> result.map(fn(found) { [project_lookup.whole_row(found)] })
+      |> result.map_error(fn(_) { control_refusal("not_found") })
+  })
+
+  #("projects.lookups", json.Object([#("lookups", json.Array(rows))]))
 }
 
 /// The `projects.routines` step: every routine, oldest first and without its
@@ -7035,6 +7081,8 @@ fn dispatch_class(
     | protocol.SetReminder(..)
     | protocol.DropReminder(..)
     | protocol.ProjectRoutines(..)
+    | protocol.ProjectLookups(..)
+    | protocol.AcceptLookup(..)
     | protocol.ProjectRoutine(..)
     | protocol.CreateRoutine(..)
     | protocol.SettleRoutine(..)

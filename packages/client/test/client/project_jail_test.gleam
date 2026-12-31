@@ -30,6 +30,7 @@ import client/catalog
 import client/escalate
 import client/owned_assembly_test
 import client/project_jail
+import client/project_lookup_tools
 import client/project_routines
 import client/project_standing
 import client/remote/protocol
@@ -425,6 +426,7 @@ fn seat_with(
     workspace: "/workspace",
     jail:,
     script: None,
+    lookups: project_lookup_tools.none(),
   )
 }
 

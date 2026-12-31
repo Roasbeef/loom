@@ -154,6 +154,8 @@ import client/permissions
 import client/persistent_config
 import client/profile_switch
 import client/project_jail
+import client/project_lookup
+import client/project_lookup_tools
 import client/project_packs
 import client/project_routines
 import client/project_scan
@@ -4660,10 +4662,21 @@ fn assemble_in(
   // run there from its own tables; the attach names them and nothing else.
   // This side does not yet know whether the executor offers code mode, so a
   // server started for an executor that does not is an accepted waste.
-  use mcp_layer <- result.try(case home {
-    Here(prepared) ->
+  //
+  // A project's router has no code mode and may have a few of the servers' tools
+  // instead, so it starts the servers its owner named for it and no other, with
+  // or without a toolchain, on this machine.
+  use mcp_layer <- result.try(case is_router(settings.project), home {
+    True, _ ->
+      started_mcp(
+        looked_up(settings.catalog.mcp_servers, settings.project),
+        settings.secrets,
+        logger,
+        owner,
+      )
+    False, Here(prepared) ->
       code_mode_mcp(settings, prepared.census.toolchain, logger, owner)
-    There(_) ->
+    False, There(_) ->
       started_mcp(
         orchestrator_placed(settings.catalog.mcp_servers),
         settings.secrets,
@@ -5264,6 +5277,7 @@ fn assemble_in(
     // there is no collision to refuse and no override to perform.
     |> contributions.deactivate(settings.deactivated_tools)
     |> project_shaped(settings.project, peers.tools(peer_wiring))
+    |> list.append(lookup_tools(settings.project, mcp_layer, logger))
     |> list.append(
       file_tools(settings.project_files, settings.project)
       |> contributions.deactivate(settings.deactivated_tools),
@@ -5348,6 +5362,11 @@ fn assemble_in(
     settings,
     tool.names(tool_registry),
     logger,
+  ))
+  use Nil <- result.try(refit_lookups(
+    opened,
+    settings.project,
+    tool.names(tool_registry),
   ))
   use pinned <- result.try(system_prompt.pinned_for(opened, settings.demand))
   use assembled <- result.try(
@@ -7711,6 +7730,114 @@ fn renew_router(
   }
 }
 
+/// The configured servers that a router's lookups name.
+fn looked_up(
+  servers: List(catalog.McpServer),
+  project: Option(project_standing.Seat),
+) -> List(catalog.McpServer) {
+  let named = list.map(lookups_of(project), fn(lookup) { lookup.server })
+  list.filter(servers, fn(server) { list.contains(named, server.name) })
+}
+
+/// The tables of the session's seat. Only a router's has any.
+fn lookups_of(
+  project: Option(project_standing.Seat),
+) -> List(project_lookup.Lookup) {
+  case project {
+    Some(seat) -> seat.lookups.lookups
+    None -> []
+  }
+}
+
+/// The names of a router's lookup tools, whether or not each was registered. The
+/// sites that keep a tool from somebody read these.
+fn lookup_names(project: Option(project_standing.Seat)) -> List(String) {
+  project_lookup.tool_names(lookups_of(project))
+}
+
+/// The lookup tools of a router (protocol-change/165), and a line for each one it
+/// goes without. The project hears of every form the servers showed.
+///
+/// They are added after the registry is shaped, as the shared files' tools are.
+fn lookup_tools(
+  project: Option(project_standing.Seat),
+  layer: mcp_wiring.Layer,
+  logger: log.Logger,
+) -> List(contributions.Contribution) {
+  // Only a router has a desk that names anything, and only it is asked.
+  case project {
+    Some(project_standing.Seat(
+      standing: project_standing.Router(..) as router,
+      lookups: desk,
+      ..,
+    )) -> {
+      let taken =
+        project_standing.tool_ceiling(router)
+        |> result.unwrap([])
+      let offer = project_lookup_tools.offered(layer, desk, taken)
+      list.each(offer.refused, fn(refused) {
+        log.warn(logger, "project.lookup_refused", [
+          field.text(key: "tool", value: refused.0),
+          field.text(key: "reason", value: refused.1),
+        ])
+      })
+      desk.saw(offer.forms)
+      [contributions.Contribution(contributions.BuiltIn, offer.tools)]
+    }
+    Some(project_standing.Seat(..)) | None -> []
+  }
+}
+
+/// Brings the lookup tools of a router's strand in line with those registered. The
+/// strand's list is written when the router is first opened, and the owner may name
+/// a tool, drop one, or accept a changed one, any time after that. The router's own
+/// tools are left as they are, even one that this open did not register, such as
+/// `request_machine` while there is no other machine: it may be back at the next.
+fn refit_lookups(
+  opened: session.Session,
+  project: Option(project_standing.Seat),
+  registered: List(String),
+) -> Result(Nil, String) {
+  use <- bool.guard(when: !is_router(project), return: Ok(Nil))
+  let words = fn(error) {
+    "the router's lookups could not be brought up to date: "
+    <> string.inspect(error)
+  }
+  use found <- result.try(
+    session.strand_configuration(opened, "main") |> result.map_error(words),
+  )
+
+  // The first open seeds the strand with everything that is registered.
+  case found {
+    None -> Ok(Nil)
+    Some(cell) -> {
+      let held = cell.value.active_tool_names
+      let own =
+        option.map(project, fn(seat) { seat.standing })
+        |> option.to_result(Nil)
+        |> result.try(project_standing.tool_ceiling)
+        |> result.unwrap([])
+      let kept =
+        list.filter(held, fn(name) {
+          list.contains(registered, name) || list.contains(own, name)
+        })
+      let named =
+        list.filter(lookup_names(project), list.contains(registered, _))
+      let wanted = list.unique(list.append(kept, named))
+
+      // Most opens find nothing to change.
+      case
+        list.sort(wanted, string.compare) == list.sort(held, string.compare)
+      {
+        True -> Ok(Nil)
+        False ->
+          session.retool_strand(opened, "main", wanted)
+          |> result.map_error(words)
+      }
+    }
+  }
+}
+
 /// Whether the session is seated as a project's router.
 fn is_router(project: Option(project_standing.Seat)) -> Bool {
   case project {
@@ -7725,7 +7852,10 @@ fn is_router(project: Option(project_standing.Seat)) -> Bool {
 fn withheld_tools(project: Option(project_standing.Seat)) -> List(String) {
   case project {
     Some(project_standing.Seat(standing: project_standing.Router(..), ..)) ->
-      project_standing.withheld_from_helpers()
+      list.append(
+        project_standing.withheld_from_helpers(),
+        lookup_names(project),
+      )
     Some(project_standing.Seat(..)) | None -> []
   }
 }
@@ -7747,7 +7877,7 @@ fn project_role(project: Option(project_standing.Seat)) -> model.Role {
 
 /// Gives the gateway the tool ceiling of a router or a worker, so an
 /// operator's `set_config` cannot name a tool above it. A router's ceiling is
-/// its project tools and the ones it reads the code with. A worker's is the registered tools its jail allows, which
+/// its project tools, the ones it reads the code with and its lookups. A worker's is the registered tools its jail allows, which
 /// keeps the peer and `agent_*` tools out of its active set even if a later
 /// registry were to hold them. Other sessions have no ceiling.
 fn with_project_ceiling(
@@ -7766,7 +7896,11 @@ fn with_project_ceiling(
     ) -> hub.with_tool_ceiling(options, routine_tools(seat))
     Some(project_standing.Seat(standing:, ..)) ->
       case project_standing.tool_ceiling(standing) {
-        Ok(ceiling) -> hub.with_tool_ceiling(options, ceiling)
+        Ok(ceiling) ->
+          hub.with_tool_ceiling(
+            options,
+            list.append(ceiling, lookup_names(project)),
+          )
         Error(Nil) -> options
       }
     None -> options

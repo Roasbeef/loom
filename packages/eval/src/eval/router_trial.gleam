@@ -645,6 +645,7 @@ fn ports(note: String, files: List(decisions.File)) -> project_host.Ports {
     open_session: fn(_) { Ok(Nil) },
     remember_mandate: fn(_, _) { Nil },
     remember_routine: fn(_, _) { Nil },
+    remember_lookups: fn(_) { Nil },
     run_routine: fn(_) { Error("nothing here runs a routine") },
     rest_routine: fn(_) { Nil },
     stop_session: fn(_) { Ok(Nil) },

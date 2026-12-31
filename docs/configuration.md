@@ -126,7 +126,7 @@ is not in this list is refused.
 | `persistent` | table | Optional time and token limits per persistent run. | [`[persistent]`](#persistent) |
 | `retry` | table | Provider retry ladder. | [`[retry]`](#retry) |
 | `peers` | table | Default peer links (from protocol-change 077). | [`[peers]`](#peers) |
-| `project` | table with arrays of `[[project.source]]`, `[[project.rule]]` and `[[project.agent]]` | Worker limits, finished-work policy, event sources and who routes a project (from protocol-change 106). | [`[project]`](#project) |
+| `project` | table with arrays of `[[project.source]]`, `[[project.rule]]`, `[[project.agent]]` and `[[project.lookup]]` | Worker limits, finished-work policy, event sources and who routes a project and what its router may ask (from protocol-change 106). | [`[project]`](#project) |
 | `jev` | table | How the daemon reaches the decision service that can route project messages first: Jev's own, or one on this machine (from protocol-changes 106 and 139). | [`[jev]`](#jev) |
 | `insights` | table | Whether the daemon is in development mode for the Insights feed (from protocol-change 135). | [`[insights]`](#insights) |
 | `tool_feed` | table | Who reads the record of every tool call (from protocol-change 164). | [`[tool_feed]`](#tool_feed) |
@@ -687,6 +687,7 @@ created, and opens a pull request through `gh api`. It never merges. A checkout 
 | `router` | string | `model` | `model`, `jev` | Who decides where an incoming message goes first. `model` is the router session alone, as before. `jev` asks a typed decision service first and leaves what it cannot place to the router session. It is the daemon's, not a project's. The service is Jev's own unless `[jev] service` is `local`, and Jev's own is a third party that receives the message text, so this is the owner's act and off by default. See [`[jev]`](#jev). |
 | `jev_min_probability` | integer | `80` | 51 to 100 | With `router = "jev"`, how sure Jev must be, as a percent, to attach a message to an existing ticket. The other bars are fixed in code. |
 | `agent` | array of tables | none | at most 16 | The agents Jev may choose among for new work. See [`[[project.agent]]`](#projectagent). |
+| `lookup` | array of tables | none | at most eight tools for one project | The tools of MCP servers that a project's router may call. See [`[[project.lookup]]`](#projectlookup). |
 
 ### Per-project settings
 
@@ -710,6 +711,9 @@ loom project remind "read CI" --in 90m --every 24h  # sets one; leave --every ou
 loom project routines                # programs that run on a schedule; routine ID prints one whole
 loom project add-routine ci watch.gleam --every 1h --host api.github.com  # approves and starts one
 loom project approve-routine <id>    # lets one the router proposed run; decline-routine, drop-routine
+loom project lookups                 # the tools the router asks other servers with
+loom project lookup <tool>           # one whole, with what its server changed about it
+loom project accept-lookup <tool> <digest>  # accepts that change, from the daemon's next start
 loom project archive                 # puts it away
 loom project restore                 # brings back this directory's archived project
 loom project settings                # each key, its value, and where the value came from
@@ -909,6 +913,32 @@ fixed confidence the project's chain is used.
 | `use_for` | string | required | 1 to 200 characters | What the agent suits, in the owner's words. Jev reads it, so it leaves the machine with the message. |
 | `profile` | string | none | a `[profiles.<name>]` of the file | The profile the worker's session starts with. |
 | `model` | string | none | a `[models.<name>]` of the file | The model the worker's `main` role is pinned to. An entry names a `profile`, a `model` or both. |
+
+## `[[project.lookup]]`
+
+(From protocol-change 165.) Tools of one [`[mcp.<name>]`](#mcpname) server that one project's router
+may call, to ask another system a question. A router has no `code_mode`, so without this it can call
+no MCP tool. Workers, helpers and routines don't get these.
+
+| Key | Type | Required, default | Allowed values | Meaning |
+| --- | --- | --- | --- | --- |
+| `workspace` | string | required | an absolute path | The project's workspace, as `loom project show` prints it. |
+| `server` | string | required | an `[mcp.<name>]` of the file | The server that has the tools. |
+| `tools` | array of strings | required | 1 to 8 names, each once; eight for one project over all its tables | The tools, by the server's own names. The router calls each one `<server>_<tool>`. |
+
+- **Name only tools that read.** Loom can't tell whether a tool writes. A stranger's message can lead
+  the router to call one, so a tool that writes doesn't belong here. A credential for the server
+  that can only read is a better guard than the list.
+- Each argument of a tool must be a number, a boolean, a choice from a list, or a text with a stated
+  limit (`maxLength`) of at most 200 characters. A tool with any other argument is left out.
+- A run of the router makes at most eight calls, one at a time, of ten seconds each. It reads at most 16 KiB
+  of text from an answer.
+- What an answer says counts as somebody else's words. For the rest of that run the router can't set a
+  reminder, propose a routine or start work, unless your own message is in front of it.
+- Loom remembers what the server says about each tool. When that changes, the router goes without the
+  tool until you read the change with `loom project lookup <tool>` and accept it.
+- A tool that is left out is named in the log, as `project.lookup_refused`, with the reason. A change to
+  this table takes effect at the daemon's next start.
 
 ## `[jev]`
 

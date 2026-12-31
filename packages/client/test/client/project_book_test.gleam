@@ -4,8 +4,10 @@
 //// waiter dies, and that one project's holder is no other project's concern.
 
 import client/daemon/project_book
+import client/project_lookup.{Known}
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/list
+import gleam/option.{None}
 
 // Takes a project in a process of its own and keeps it until it is told to go.
 // The answer is the process that runs the held work, and where to say go.
@@ -98,5 +100,18 @@ pub fn waiting_requests_run_one_at_a_time_and_all_run_test() {
     assert process.receive(events, 5000) == Ok(True)
     assert process.receive(events, 5000) == Ok(False)
   })
+  project_book.stop(book)
+}
+
+// A session built before its project has said what it knows is not built on nothing.
+pub fn the_forms_of_a_project_not_heard_from_are_an_error_test() {
+  let assert Ok(book) = project_book.start() as "the table starts"
+  let assert Error(_) = project_book.recall_lookups(book, "p-1")
+  assert project_book.remember_lookups(book, "p-1", []) == Ok(Nil)
+  assert project_book.recall_lookups(book, "p-1") == Ok([])
+  let known = [Known("tracker_find_item", "sha256-1", "Find an item.", None)]
+  assert project_book.remember_lookups(book, "p-1", known) == Ok(Nil)
+  assert project_book.recall_lookups(book, "p-1") == Ok(known)
+  let assert Error(_) = project_book.recall_lookups(book, "p-2")
   project_book.stop(book)
 }
