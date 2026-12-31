@@ -1647,7 +1647,7 @@ fn start_worker(
       creation,
       directory: env.sessions,
       generator: env.generator(),
-      scope: domain.WorkspacePrivate,
+      scope: domain_scope(place),
       configuration: env.domain_configuration,
     )
     |> result.map_error(fn(error) { string.inspect(error) }),
@@ -1666,7 +1666,7 @@ fn start_worker(
       creation,
       directory: env.sessions,
       generator: env.generator(),
-      scope: domain.WorkspacePrivate,
+      scope: domain_scope(place),
       configuration: env.domain_configuration,
     )
     |> result.map_error(fn(error) { string.inspect(error) }),
@@ -1678,6 +1678,27 @@ fn start_worker(
     project_place.Here -> Ok(registration.id)
     project_place.OnExecutor(..) | project_place.InPool(..) ->
       furnished(env, registration.id, clone)
+  }
+}
+
+/// The memory domain a worker's session is registered under. One on this machine
+/// shares the domain of the directory it works in. One elsewhere names a
+/// workspace and has no path here, and two executors may use the same name, so the
+/// domain store holds it for the session alone, as it does for any session placed
+/// on an executor.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_start.domain_scope(project_place.Here)
+///   == domain.WorkspacePrivate
+/// ```
+@internal
+pub fn domain_scope(place: Place) -> domain.Scope {
+  case place {
+    project_place.Here -> domain.WorkspacePrivate
+    project_place.OnExecutor(..) | project_place.InPool(..) ->
+      domain.SessionOnly
   }
 }
 

@@ -1527,6 +1527,66 @@ pub fn an_interrupted_project_or_worker_is_made_on_the_next_try_test() {
   process.trap_exits(False)
 }
 
+// A worker on an executor is registered under a workspace's name, which no
+// domain shared by a directory may hold. No executor answers here, so the start
+// itself fails, and what is judged is the registration it leaves behind.
+pub fn a_worker_on_an_executor_is_registered_by_its_workspaces_name_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-remote-worker")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let daemon =
+    boot_configured(
+      scratch <> "/state",
+      settings(process.new_subject()),
+      scratch <> "/loom.toml",
+    )
+  let project =
+    text_of(
+      command(daemon, "projects.create", [
+        #("workspace", json.String(repository)),
+        #("name", json.String("remote")),
+      ]),
+      "project",
+    )
+  let _ =
+    command(daemon, "projects.set_settings", [
+      #("project", json.String(project)),
+      #("revision", json.Int(0)),
+      #(
+        "changes",
+        json.Array([
+          json.Object([
+            #("key", json.String("workers_on")),
+            #("value", json.Array([json.String("builder/repo")])),
+          ]),
+        ]),
+      ),
+    ])
+  let _ = post(daemon, project, "a", "fix a")
+
+  // The worker's key is made from its ticket, so the row can be asked for.
+  let ticket = project_model.ticket_for(project_model.TriggerId("a"))
+  let key =
+    project_model.request_key(project_model.ProjectId(project), ticket, 1)
+  let registered = fn() {
+    manager.with_catalogue(daemon.ready.registry, fn(store) {
+      catalogue.by_request_key(store, key)
+    })
+  }
+  let assert poll.Answered(registration) =
+    poll.until(within: 20_000, every: 50, attempt: fn() {
+      case registered() {
+        Ok(Ok(found)) -> poll.Done(found)
+        Ok(Error(_)) | Error(_) -> poll.Retry
+      }
+    })
+    as "the worker's session is registered"
+  assert registration.workspace == "repo"
+  assert registration.executor == "builder"
+  stop(daemon)
+  process.trap_exits(False)
+}
+
 // The session a creation leaves behind when it stops right after reserving.
 fn reserved(
   daemon: Daemon,
