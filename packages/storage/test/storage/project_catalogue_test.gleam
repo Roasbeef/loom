@@ -270,6 +270,10 @@ pub fn the_wrappers_answer_a_refusal_as_conflict_test() {
   assert bind(worker(router_a, "p1", "t3", 0)) == Error(catalogue.Conflict)
   assert bind(worker(worker_b, "p9", "t1", 1)) == Error(catalogue.Conflict)
   assert bind(worker(worker_b, "p1", "t1", 1)) == Ok(Nil)
+  assert catalogue.project_worker_sessions(store, "p1")
+    |> result.map(list.sort(_, string.compare))
+    == Ok(list.sort([worker_a, worker_b], string.compare))
+  assert catalogue.project_worker_sessions(store, "p9") == Ok([])
 
   // A session that is a worker cannot become a router.
   assert create(project("p3", "/work/third", worker_a))
