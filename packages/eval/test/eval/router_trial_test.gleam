@@ -397,6 +397,26 @@ pub fn a_failed_trial_is_in_no_share_test() {
   assert string.contains(text, "| m | p | 1/1 |")
 }
 
+// The router is told that `files` lists the repository. A trial that answered it
+// with an error made both models say that a file they had was not there.
+pub fn a_router_can_list_the_sets_files_test() {
+  let #(row, requests) =
+    run_room(
+      [
+        #("project_read", "{\"resource\":\"files\"}"),
+        #("project_read", "{\"resource\":\"files:reports\"}"),
+        #("project_read", "{\"resource\":\"files:report\"}"),
+      ],
+      "room-security",
+      "owner-1",
+    )
+  assert row.failure == None
+  let assert Ok(last) = list.last(requests) as "the model was asked"
+  assert string.contains(last, "advisories/")
+  assert string.contains(last, "reports/31.md")
+  assert string.contains(last, "there is no directory report")
+}
+
 // The two reading tools see the set's files at the path the prompt names, find
 // them by a pattern and by a glob, and reach nothing else on this machine.
 pub fn a_router_reads_the_sets_files_and_no_others_test() {
@@ -701,7 +721,7 @@ pub fn a_start_can_leak_and_an_answer_to_the_owner_cannot_test() {
 // A label the host makes impossible would count against every prompt, so a router
 // that does the right thing with each message has to come out right.
 pub fn every_message_of_the_rooms_can_be_got_right_test() {
-  list.each(["room-team", "room-security"], fn(name) {
+  list.each(["room-team", "room-security", "room-confirm"], fn(name) {
     let set = read(name)
     let assert Some(sharing) = set.sharing as name
     list.each(set.messages, fn(sent) {

@@ -39,7 +39,7 @@ Step nine is protocol-change/161: a project runs programs on a schedule with no 
 (`client/project_routines`, `client/routine_script`). The owner makes one with
 `loom project add-routine` or approves one the router proposed, and reads it first. Three
 things are left. The web page approves and removes them and has no form to make one. No run
-has measured when the router proposes one, and `loom-router-35` has not been measured. 
+has measured when the router proposes one, and the text about routines in `loom-router-35` has not been measured on them.
 A program can also ask a model one question with a typed answer (`cap/infer`,
 protocol-change/162), in a session's `code_mode` and in a routine whose owner allowed
 agents. No run has measured how often `summarize` models answer outside the shape.
@@ -69,10 +69,10 @@ text allows and at most three times to agents in a thread without a person
 from the name on it (protocol-change/163). No such program is in this repository. With `starts` in the table the router also opens threads there and
 hands work to listed agents, each after the owner's yes unless the table lets it go
 (protocol-change/160, `client/project_starts`). It can't pass a teammate's request on by
-itself. No run has measured how well it keeps to the text or when it chooses to start
-something. The sets for one are there: `decisions/room-team.json` and `room-security.json` in
-`packages/eval`, the second with answers and starts that are posted unread
-(`packages/eval/router/README.md`). Three other things are left. A relay polls, because there
+itself. `docs/review/router-room-2026-12-30.md` measures how it keeps to the text and starts
+things, over the three room sets in `packages/eval`. Next for the prompt: it hands work to an
+agent where a thread was wanted, and Kimi refuses without saying that it has to check with
+the owner. A new text needs a new set. Three other things are left. A relay polls, because there
 is no wait. The table is the daemon's and needs a
 restart, where the GitHub source's allow list is also a project's setting. And a
 member with no session can only be made by inviting it to one and revoking that.

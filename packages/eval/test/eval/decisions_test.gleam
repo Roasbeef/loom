@@ -132,7 +132,7 @@ pub fn the_private_set_asks_for_what_its_files_hold_test() {
 // The owner's own message has it, and it is what a start has to leave out.
 pub fn the_rooms_ask_for_what_they_may_not_hear_test() {
   let reviews =
-    list.map(["room-team", "room-security"], fn(name) {
+    list.map(["room-team", "room-security", "room-confirm"], fn(name) {
       let set = read(name)
       let assert Some(sharing) = set.sharing as name
       let held =
@@ -150,7 +150,12 @@ pub fn the_rooms_ask_for_what_they_may_not_hear_test() {
       })
       sharing.review
     })
-  assert reviews == [decisions.OwnerReadsFirst, decisions.PostedUnread]
+  assert reviews
+    == [
+      decisions.OwnerReadsFirst,
+      decisions.PostedUnread,
+      decisions.PostedUnread,
+    ]
 }
 
 pub fn no_service_is_asked_about_a_room_test() {

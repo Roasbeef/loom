@@ -17,7 +17,8 @@
 ////
 //// ## Flow
 ////
-//// `tools_over` → `filesystem`, `search` → `wanted_files`, `matches_in`
+//// `tools_over` → `filesystem`, `search` → `wanted_files`, `matches_in`. A trial's
+//// project host takes `names_in` to list a directory.
 
 import client/project_standing
 import core/json.{type JsonValue}
@@ -100,6 +101,47 @@ pub fn filesystem(files: List(File)) -> tool.FileSystem {
     },
     rename: fn(path, _) { read_only(path) },
   )
+}
+
+/// The names in one directory of the files, as `project_read` of `files` has them:
+/// whole paths, a directory's with a slash after it, and how many were left out,
+/// which is none. An empty `directory` is the repository's own.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert router_files.names_in([File("src/a.py", "")], "") == Ok(#(["src/"], 0))
+/// ```
+pub fn names_in(
+  files: List(File),
+  directory: String,
+) -> Result(#(List(String), Int), String) {
+  // The slash keeps `rep` from listing `reports/`.
+  let prefix = case relative(directory) {
+    "" -> ""
+    place -> place <> "/"
+  }
+
+  // What is deeper than one level shows as the directory it is in.
+  let names =
+    list.filter(files, fn(file) { string.starts_with(file.path, prefix) })
+    |> list.map(fn(file) {
+      let rest = string.drop_start(file.path, string.length(prefix))
+
+      // A path with a slash left is in a directory below this one.
+      case string.split_once(rest, "/") {
+        Ok(#(folder, _)) -> prefix <> folder <> "/"
+        Error(Nil) -> file.path
+      }
+    })
+    |> list.unique
+    |> list.sort(string.compare)
+
+  // The real one knows an empty repository from a directory that is not there.
+  case names {
+    [] if prefix != "" -> Error("there is no directory " <> directory)
+    _ -> Ok(#(names, 0))
+  }
 }
 
 /// Runs one `grep` call over the files and answers in the tool's own form.

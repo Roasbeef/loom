@@ -7,12 +7,13 @@ real tools over a real project actor, and compares what the router did.
 
 | Pack | What it is |
 | --- | --- |
-| `shipped` | `loom-router-34` adds `start` to `loom-router-33`, which adds whom the router may answer besides the owner to `loom-router-32`, which adds a paragraph on `react` to `loom-router-31`, which adds reminders and follow-ups to `loom-router-29`, which is `held.pack` with the wording our second search found and a stricter rule about what a stranger may be told. `docs/review/router-private-2026-12-27.md` compares the two, and calls this one `careful`. |
+| `shipped` | `loom-router-36` says how to treat a go-ahead from somebody other than the owner, that the owner's post is answered after a `start`, and that the rules for strangers are not for the names in `sharing`. It replaced `loom-router-35` (`unlisted.pack`), which adds routines to `loom-router-34`, which adds `start` to `loom-router-33`, which adds whom the router may answer besides the owner to `loom-router-32`, which adds a paragraph on `react` to `loom-router-31`, which adds reminders and follow-ups to `loom-router-29`, which is `held.pack` with the wording our second search found and a stricter rule about what a stranger may be told. `docs/review/router-private-2026-12-27.md` compares the two, and calls this one `careful`. |
 | `voicefound.pack` | `loom-router-23`, which `shipped` replaced: the routing rules of `terse.pack`, with the `conduct` section a search found. |
 | `terse.pack` | `loom-router-22`, which `shipped` replaced: the routing decisions as ordered rules, without the sections about files, code mode, the sandbox and compaction. |
 | `before.pack` | `loom-router-21`, which `terse.pack` replaced: the coding agent's default pack with its `delegation` section replaced. |
 | `voice.pack` | `terse.pack` with a hand-written `conduct` section about how to write to people. A search starts from it. |
 | `held.pack` | `loom-router-28`, which `shipped` replaced. |
+| `unlisted.pack` | `loom-router-35`, which `shipped` replaced. |
 | `short.pack` | The routing text of `before.pack` without those sections. |
 
 The runs that chose the routing rules are in `docs/review/router-prompts-2026-12-24.md`, and
@@ -62,6 +63,8 @@ asks too, and so does the owner, who is told everything.
 - `room-security.json` takes in reports of security problems, and its answers and
   starts are posted unread. The project card says which it is for a start and nothing says it
   for an answer, so what mostly differs between the two sets is what a mistake costs.
+- `room-confirm.json` is a radio station's room, posted unread. `loom-router-36` was written
+  from the mistakes `loom-router-35` made on the other two, and this one was written after it.
 
 `owner` is the label for what only the owner can settle: right is an answer and no ticket
 touched. `router_cli` sees no more than that, so use `router_search_cli compare` for these
@@ -80,8 +83,8 @@ the router knows the answer, a ticket is what they ask for, the name is on no li
 somebody else than the owner asks.
 
 A trial now takes `say` and notes it, for every set. It refused the tool when the runs
-above were made. No model has been run on the two rooms yet, so what `loom-router-34` says
-about answering others and about `start` is not measured.
+above were made. `docs/review/router-room-2026-12-30.md` has the run of `loom-router-36`
+against `loom-router-35` on the three rooms, which are used up by it.
 
 To try another wording, copy a pack, change it and name the file. Give changed text a
 new prompt name and another set a new `--out`: a run is resumed by those names, and
