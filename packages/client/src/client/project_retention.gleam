@@ -231,6 +231,8 @@ fn survives(entry: #(String, Record), newest: Newest) -> Bool {
     | project_records.RoutineStarted(..)
     | project_records.RoutineEnded(..)
     | project_records.RoutineTold(..)
+    | project_records.LookupSeen(..)
+    | project_records.LookupAccepted(..)
     | project_records.OwnerTold(..)
     | project_records.RelayReplySettled(..)
     | project_records.RelayRead(..)
@@ -282,6 +284,10 @@ fn stays(record: Record, kept: State) -> Bool {
     project_records.TemplateBuilt(..) -> True
     project_records.TemplateFailed(..) -> True
     project_records.SettingChanged(..) -> True
+
+    // A form that was forgotten would be taken for a tool's first.
+    project_records.LookupSeen(..) -> True
+    project_records.LookupAccepted(..) -> True
 
     // What the notebook still holds is written anew by the host
     // (`project_notebook.records`), so a dropped note does not come along.
@@ -348,6 +354,8 @@ fn is_reply(record: Record) -> Bool {
     | project_records.RoutineStarted(..)
     | project_records.RoutineEnded(..)
     | project_records.RoutineTold(..)
+    | project_records.LookupSeen(..)
+    | project_records.LookupAccepted(..)
     | project_records.OwnerTold(..)
     | project_records.RelayReplySettled(..)
     | project_records.RelayRead(..)
@@ -390,6 +398,8 @@ fn is_note(record: Record) -> Bool {
     | project_records.RoutineStarted(..)
     | project_records.RoutineEnded(..)
     | project_records.RoutineTold(..)
+    | project_records.LookupSeen(..)
+    | project_records.LookupAccepted(..)
     | project_records.OwnerTold(..)
     | project_records.RelayReplySettled(..)
     | project_records.RelayRead(..)

@@ -14,6 +14,7 @@
 //// does not replace them and carries no delegate case.
 
 import client/project_jail.{type Jail}
+import client/project_lookup_tools.{type Desk}
 import client/project_routines.{type Agents}
 import client/project_scan
 import client/routine_script.{type Script}
@@ -97,6 +98,9 @@ pub type Seat {
     /// What a routine's session runs in place of a model. Every other session
     /// has none.
     script: Option(Script),
+    /// What a router may look up at the owner's MCP servers. Every other session
+    /// has an empty one.
+    lookups: Desk,
   )
 }
 

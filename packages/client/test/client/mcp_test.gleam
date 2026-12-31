@@ -78,6 +78,7 @@ fn layer_of(call: fn(String, json.JsonValue) -> fake_mcp.Answer) -> mcp.Layer {
           surface: "### cap/mcp/alpha\n",
         ),
         tools: 1,
+        listed: [],
       ),
     ],
     call_timeout_ms: 5000,

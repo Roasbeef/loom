@@ -64,6 +64,7 @@ import client/project_conversation
 import client/project_github
 import client/project_jev_judge
 import client/project_judge
+import client/project_lookup.{type Form, type Known}
 import client/project_news
 import client/project_notebook
 import client/project_overrides.{type Change, type View}
@@ -156,6 +157,10 @@ pub type Ports {
     /// the routine's session is built from it. The actor calls it for every
     /// approved routine when it starts, and for one as it is approved.
     remember_routine: fn(String, project_routines.Program) -> Nil,
+    /// Tells the daemon the forms the project knows of the tools its router may
+    /// look things up with, for the same reason: the router's session is built
+    /// from them. The actor calls it when it starts and each time one changes.
+    remember_lookups: fn(List(Known)) -> Nil,
     /// Opens a routine's session, making it the first time, and starts a run in
     /// it. It answers the session, or why the run did not start. It waits for
     /// the session, so the actor calls it only from a task of its own.
@@ -707,6 +712,15 @@ pub opaque type Message {
   ReadReminders(reply: Subject(List(JsonValue)))
 
   /// The router asks for a routine, or takes one back that still waits.
+  SawLookups(forms: List(Form))
+  AdmitLookup(reply: Subject(Result(Nil, String)))
+  ReadLookups(reply: Subject(List(Known)))
+  AcceptLookup(
+    name: String,
+    digest: String,
+    by: String,
+    reply: Subject(Result(Nil, String)),
+  )
   AskForRoutine(
     act: tools.RoutineAct,
     reply: Subject(Result(String, tools.Refusal)),
@@ -952,6 +966,10 @@ type Host {
     /// this outlives the turn: what a stranger wrote is still in front of the
     /// router until the run ends.
     heard: #(asking.Company, Int),
+    /// How many lookups that run has made.
+    looked: Int,
+    /// The forms of the tools the router may look things up with.
+    known: List(Known),
     recovered: Set(#(String, Int)),
     kept_trees: Dict(String, List(KeptTree)),
     /// Where each ticket's work was last put in the owner's own repository, by
@@ -1688,7 +1706,9 @@ fn boot(config: Config, inbox: Subject(Message)) -> Result(Host, String) {
         configure_rules(
           remember_routines(
             remember_mandates(
-              queue_reopens(recover_interrupted(rearm_router_clock(replayed))),
+              remember_lookups(
+                queue_reopens(recover_interrupted(rearm_router_clock(replayed))),
+              ),
             ),
           ),
         ),
@@ -1759,6 +1779,8 @@ fn rebuilt(
       kept_here: set.new(),
       offered_at_ms: 0,
       heard: #(asking.OwnerOnly, 0),
+      looked: 0,
+      known: [],
       recovered: set.new(),
       kept_trees: dict.new(),
       landed: dict.new(),
@@ -1966,6 +1988,12 @@ fn remember_routines(host: Host) -> Host {
         host.ports.remember_routine(routine.id, routine.program)
     }
   })
+  host
+}
+
+/// Tells the daemon the forms of the router's lookups, for the same reason.
+fn remember_lookups(host: Host) -> Host {
+  host.ports.remember_lookups(host.known)
   host
 }
 
@@ -2219,6 +2247,21 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
     }
     RemoveRoutine(id, by, reply) -> {
       let #(next, answer) = remove_routine_now(host, id, by)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    SawLookups(forms) -> actor.continue(saw_lookups_now(host, forms))
+    AdmitLookup(reply) -> {
+      let #(next, answer) = admit_lookup_now(host)
+      process.send(reply, answer)
+      actor.continue(next)
+    }
+    ReadLookups(reply) -> {
+      process.send(reply, host.known)
+      actor.continue(host)
+    }
+    AcceptLookup(name, digest, by, reply) -> {
+      let #(next, answer) = accept_lookup_now(host, name, digest, by)
       process.send(reply, answer)
       actor.continue(next)
     }
@@ -2536,7 +2579,7 @@ fn router_ran_out(host: Host, at_ms: Int) -> Host {
   // The next run starts with nobody's words, unless this end is of a run from
   // before the newest message.
   let host = case at_ms >= host.heard.1 {
-    True -> Host(..host, heard: #(asking.OwnerOnly, 0))
+    True -> Host(..host, heard: #(asking.OwnerOnly, 0), looked: 0)
     False -> host
   }
 
@@ -2996,6 +3039,14 @@ fn keep_record(host: Host, written: Record) -> Host {
       )
     project_records.RoutineTold(id:) ->
       with_routines(host, project_routines.told(host.routines, id))
+    project_records.LookupSeen(name:, digest:, text:) ->
+      Host(..host, known: project_lookup.seen(host.known, name, digest, text))
+    project_records.LookupAccepted(name:, digest:, by: _, at_ms: _) ->
+      Host(
+        ..host,
+        known: project_lookup.accept(host.known, name, digest)
+          |> result.unwrap(host.known),
+      )
   }
 }
 
@@ -4029,6 +4080,75 @@ fn remind_as(
   case outcome {
     Ok(#(next, id)) -> #(next, Ok(id))
     Error(refusal) -> #(host, Error(refusal))
+  }
+}
+
+// --- lookups ------------------------------------------------------------------
+
+/// Lets the router make one lookup, or says why not. The run counts as one that has
+/// read somebody else's words from here on, before the server is asked, so there is
+/// no moment in which the router holds an answer and may still act on it.
+fn admit_lookup_now(host: Host) -> #(Host, Result(Nil, String)) {
+  case host.looked < project_lookup.calls_per_run {
+    True -> #(
+      Host(..host, looked: host.looked + 1, heard: #(
+        asking.OthersToo,
+        host.ports.now_ms(),
+      )),
+      Ok(Nil),
+    )
+    False -> #(
+      host,
+      Error(
+        "you have made all "
+        <> int.to_string(project_lookup.calls_per_run)
+        <> " lookups of this run; answer from what you have",
+      ),
+    )
+  }
+}
+
+/// Keeps the forms that the router's session saw at its start. One that changes
+/// nothing is not written, so a restart adds no line.
+fn saw_lookups_now(host: Host, forms: List(Form)) -> Host {
+  use host, form <- list.fold(forms, host)
+  let digest = project_lookup.digest(form)
+  let text = project_lookup.text(form)
+  let known = project_lookup.seen(host.known, form.name, digest, text)
+  use <- bool.guard(when: known == host.known, return: host)
+
+  // What the ledger does not take is seen again at the session's next start.
+  case
+    record(host, project_records.LookupSeen(name: form.name, digest:, text:))
+  {
+    Ok(next) -> remember_lookups(next)
+    Error(_) -> host
+  }
+}
+
+/// Accepts the form the owner read. The router's session was built without the
+/// tool, and has it from its next start.
+fn accept_lookup_now(
+  host: Host,
+  name: String,
+  digest: String,
+  by: String,
+) -> #(Host, Result(Nil, String)) {
+  let accepted = {
+    use _ <- result.try(
+      project_lookup.accept(host.known, name, digest)
+      |> result.replace_error(
+        "no form of that tool with that digest waits; read it again",
+      ),
+    )
+    let at_ms = host.ports.now_ms()
+    record(host, project_records.LookupAccepted(name:, digest:, by:, at_ms:))
+  }
+
+  // A refusal leaves the host as it was.
+  case accepted {
+    Ok(next) -> #(remember_lookups(next), Ok(Nil))
+    Error(reason) -> #(host, Error(reason))
   }
 }
 
@@ -12232,4 +12352,54 @@ fn gone_card(host: Host, id: model.TriggerId) -> Result(JsonValue, Nil) {
     #("entry", json.Int(found.entry)),
     #("text", json.String("")),
   ])
+}
+
+/// Tells the project which forms the servers of its router's lookups showed. It is
+/// a cast, because the actor may be waiting for the very session that says it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.saw_lookups(handle, forms)
+/// ```
+pub fn saw_lookups(handle: Handle, forms: List(Form)) -> Nil {
+  process.send(handle.commands, SawLookups(forms))
+}
+
+/// Asks the project to let its router make one lookup.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.admit_lookup(handle) == Ok(Nil)
+/// ```
+pub fn admit_lookup(handle: Handle) -> Result(Nil, String) {
+  ask(handle, AdmitLookup) |> result.flatten
+}
+
+/// The forms the project knows, for the owner.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.lookups(handle)
+/// ```
+pub fn lookups(handle: Handle) -> Result(List(Known), String) {
+  ask(handle, ReadLookups)
+}
+
+/// Accepts, for the owner, the form of a tool that has this digest.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.accept_lookup(handle, "tracker_find_item", "sha256-2", "owner")
+/// ```
+pub fn accept_lookup(
+  handle: Handle,
+  name: String,
+  digest: String,
+  by: String,
+) -> Result(Nil, String) {
+  ask(handle, AcceptLookup(name, digest, by, _)) |> result.flatten
 }
