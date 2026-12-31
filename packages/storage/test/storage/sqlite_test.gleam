@@ -1057,6 +1057,45 @@ pub fn register_batch_plan_uses_primary_key_test() {
   assert storage.close(store) == Ok(Nil)
 }
 
+/// What a session used in all is read while a writer holds the lease, as of the last
+/// commit, and another session's id is refused.
+pub fn usage_at_reads_the_whole_total_under_a_held_lease_test() {
+  let path = fresh_path("usage-at")
+  let assert Ok(store) =
+    sqlite.open(
+      sqlite.config(path:, owner: "usage-writer"),
+      clock.fixed(at: 10_000),
+    )
+  let #(session, generator) =
+    ids.mint_session(ids.generator(clock.fixed(at: 1), seed: 48))
+  let #(foreign, _) = ids.mint_session(generator)
+  let assert Ok(Nil) =
+    sqlite.record_identity(
+      store.handle,
+      session_id: ids.session_id_to_string(session),
+      parent_session_id: None,
+    )
+  let read = fn(session) { sqlite.usage_at(path:, session:) }
+  assert read(session) |> result.map(fn(used) { used.input }) == Ok(0)
+
+  let #(entry, ctx) = fixtures.message_entry(fixtures.new_ctx(), None, "a")
+  let #(first, ctx) = fixtures.usage_row(ctx, Some(entry.id), 50)
+  let #(second, _ctx) = fixtures.usage_row(ctx, Some(entry.id), 7)
+  let commit = fn(writes) {
+    let assert Ok(_) = storage.commit(store, Tx(writes:, expected: []))
+      as "the rows are committed"
+    Nil
+  }
+  commit([InsertEntry(entry), InsertUsage(first)])
+  assert read(session) == Ok(first.usage)
+  commit([InsertUsage(second)])
+  assert read(session) |> result.map(fn(used) { used.input })
+    == Ok(first.usage.input + second.usage.input)
+  let assert Error(storage.BackendFault(_)) = read(foreign)
+    as "another session's total is not this one's"
+  let assert Ok(Nil) = storage.close(store)
+}
+
 /// A strand's branch is read from its own leaf while a writer holds the lease:
 /// an entry on another branch is not in it, a cursor reads on from it, a strand
 /// nobody started is empty, and another session's id is refused.

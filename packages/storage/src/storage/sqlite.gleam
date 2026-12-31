@@ -63,6 +63,7 @@ import core/entry.{
 }
 import core/ids.{type EntryId, type Seq}
 import core/json.{type JsonValue}
+import core/message.{type Usage}
 import core/register.{type RegisterNs}
 import core/tx.{
   type CommitError, type CommitResult, type SeqExpectation, type Tx,
@@ -1178,6 +1179,33 @@ pub fn scan_strand_at(
         ),
       )
   }
+}
+
+/// Everything a saved session has used so far, read without a writer lease, after
+/// proving that the file is the session the caller named.
+///
+/// The total is a cell of the session's own row, which each commit of a usage row
+/// moves in the same transaction. So it is as recent as the last commit, a session
+/// that is running is not held up, and the read costs the same however long the
+/// session is.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // sqlite.usage_at(path: saved, session: id)
+/// ```
+pub fn usage_at(
+  path path: String,
+  session session: ids.SessionId,
+) -> Result(Usage, StorageError) {
+  use conn <- with_identified_source(path, session)
+  use found <- result.try(
+    read_session(conn)
+    |> result.replace_error(BackendFault("the session row cannot be read")),
+  )
+
+  // The cell is the codec's, as every total that a commit reads back is.
+  codec.decode_usage(found.usage_total) |> result.map_error(CorruptRow)
 }
 
 /// Lists a session file's register cells under one prefix without acquiring
