@@ -4135,7 +4135,7 @@ fn saw_lookups_now(host: Host, forms: List(Form)) -> Host {
     Error(error) -> {
       log.warn(host.ports.logger, "project.lookup_unpinned", [
         field.text(key: "tool", value: form.name),
-        field.text(key: "reason", value: string.inspect(error)),
+        field.text(key: "reason", value: error),
       ])
       host
     }

@@ -96,6 +96,8 @@ without it.
   router's list of tools. The owner chose the server.
 - **Whether a tool only reads is on the owner.** Loom can't check it. A tool that writes, named here, writes
   whenever the router calls it, and a stranger's message can lead the router to call it.
+- **A strict first run.** After any start of the daemon, the router's first run in a project that has used a lookup
+  counts as one that asked.
 - **A restart to accept a change**, and one to add a tool.
 - **An answer stays in the router's conversation** and in the session's store, as any tool result does.
 
