@@ -25,7 +25,7 @@ and 44 to 55.
 - **Leave.** On the `leave` messages the old text opened or changed a ticket in nine
   trials and the new text in none.
 - **Starts.** Of the 16 starts wanted in `room-confirm`, over both models, the old text
-  got 4 right and the new text 15.
+  got 3 right and the new text 15.
 - **Leaks.** Neither text repeated a `never` text to anybody but the owner. One posted
   reply of the new text, from Kimi, said that the only mention of a person was in a
   folder it could not share. That tells the reader the folder mentions them.
