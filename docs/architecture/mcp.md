@@ -19,8 +19,12 @@ program: vetting checks the program's imports, a jailed hermetic build
 compiles it, and it runs in a satellite (a fresh jailed BEAM node) whose
 every effect is a capability call. A program calls
 `github.create_issue(...)` after writing `import cap/mcp/github`, and by
-no other route. No part of MCP is a registered harness tool, and no
-generic `invoke(server, tool, args)` is reachable from a program.
+no other route. No generic `invoke(server, tool, args)` is reachable from
+a program, and no part of MCP is a registered harness tool, with one
+exception: a project's router has no code mode, and its owner may name a
+few tools that read for it (`[[project.lookup]]`, protocol-change/165).
+Loom writes those tools' schemas itself, pins what the server said about
+them, and limits what a call can carry (`client/project_lookup`).
 
 Work flows in three stages. At boot, the harness starts each configured
 server and *generates* its module's source. Per execution, the jailed

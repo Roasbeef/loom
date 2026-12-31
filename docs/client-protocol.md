@@ -421,7 +421,7 @@ carries the daemon epoch that most control commands must echo.
 | `ui.origins` | array of strings | optional | Present only when the daemon serves the view and `[daemon] ui_origins` lists at least one origin: each listed `https` origin as a browser writes it, the host lowercased and port 443 left out ([protocol-change/052](../protocol-change/052-web-view-remote-origin.md)). `loom ui --origin` and `--device` build their link on one of them. A client that does not know the field ignores it. |
 
 Source: (`client/daemon/server.gleam:577-617`); the `ui` field is
-`hello_view` (`client/daemon/server.gleam:3240`).
+`hello_view` (`client/daemon/server.gleam:3246`).
 
 The epoch changes when the daemon restarts. A client MUST discard
 ephemeral state and re-select a session on reconnecting to a different
@@ -572,7 +572,7 @@ Source: (`client/daemon/server.gleam:4780-4821`).
 A page stops on an authorized record boundary once its encoded size
 would exceed 60000 bytes. The next request resumes after the last
 emitted id. A single record too large for that budget is refused with
-`metadata_too_large`. Source: (`client/daemon/server.gleam:6758`).
+`metadata_too_large`. Source: (`client/daemon/server.gleam:6806`).
 
 Errors: `revision_changed` when `revision` was supplied and differs from
 the catalogue's current one; `metadata_too_large`; `unavailable`.
@@ -1089,7 +1089,7 @@ While the daemon is draining, an existing control socket may still issue
 the read commands `status`, `sessions.list`, `sessions.get`,
 `sessions.default`, `operations.get`, `peers.inspect`, `sessions.activity`, `sessions.attention`, `sessions.saved_attention`, `attention.read`, `approval.read`, `session.brief`, `sessions.timeline`, `sessions.span`, `sessions.review`,
 `principals.list`, `principals.memberships`, and `ui.link`. Every mutating control command is refused. Source:
-`control_use` (`client/daemon/server.gleam:3615-1145`).
+`control_use` (`client/daemon/server.gleam:3621-1145`).
 
 That includes `sessions.delete`, which is a mutation like any other.
 
@@ -1265,7 +1265,7 @@ the `hello` states with its `ui` field. The request carries the canonical
 
 `page` is the page's ceiling: `"observer"`, which is also the value when
 the field is absent, or `"operator"`. Any other value is refused with
-`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2526`). The
+`bad_request` (`page_ceiling`, `client/daemon/protocol.gleam:2548`). The
 ceiling caps the page's role and never grants one: the page acts with the
 smallest of the principal's membership role, the ceiling, and Operator.
 
@@ -1900,6 +1900,8 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.create_routine` | no | `project`, `name`, `program` (strings, required), `every_minutes` (integer, required), `within_minutes` (integer, optional), `hosts` (array of strings, optional), `agents` (boolean, optional) | `projects.create_routine` |
 | `projects.settle_routine` | no | `project`, `routine` (strings, required), `ruling` (`approve` or `decline`) | `projects.settle_routine` |
 | `projects.drop_routine` | no | `project`, `routine` (strings, required) | `projects.drop_routine` |
+| `projects.lookups` | yes | `project` (string, required), `tool` (string, optional) | `projects.lookups` |
+| `projects.accept_lookup` | no | `project`, `tool`, `digest` (strings, required) | `projects.accept_lookup` |
 | `projects.set_mode` | no | `project`, `rule` (strings, required), `mode` (`off`, `observe` or `auto`) | `projects.set_mode` |
 | `projects.labels` | yes | `project`, `rule` (strings, required) | `projects.labels` |
 | `projects.label` | no | `project`, `trigger` (strings, required), `label` (`accept` or `reject`) | `projects.label` |
@@ -2354,6 +2356,17 @@ is `true`. `projects.settle_routine` rules on one the router proposed, and `appr
 stopped one again. A client offers it only beside the program it shows. `projects.drop_routine` removes
 one and ends its run. All three answer `{routine}`, its id, and a refusal is `bad_request` in the
 project's words. A daemon from before them refuses all five as unknown commands.
+
+`projects.lookups` answers the tools of MCP servers that the project's router has been shown
+(protocol-change/165), as `lookups`: an array of `{tool, digest, standing}`. `standing` is
+`in_use`, or `changed` when the server now says something else about the tool and the router goes
+without it. With a `tool`, the array holds that one alone, which adds `text`, what the server said when it was
+accepted, and `offered`, `{digest, text}` for what it says now, or null. The texts are the server's
+words and are untrusted.
+
+`projects.accept_lookup` accepts the form that waits, by its `digest`. A client offers it only beside the
+text it shows. The router has the tool from the daemon's next start. It answers `{tool}`, and a digest that
+isn't the one that waits is `bad_request`. A daemon from before them refuses both as unknown commands.
 
 ### 3.33 `executors.reload`
 
@@ -5551,7 +5564,7 @@ below have not been edited.
    `docs/loom-implementation-spec.md` §1.6 names ten control commands.
    The code implements six more: `sessions.isolate`, `sessions.invite`,
    `sessions.set_role`, `sessions.revoke`, `credentials.rotate` and
-   `credentials.revoke` (`client/daemon/protocol.gleam:950`). The
+   `credentials.revoke` (`client/daemon/protocol.gleam:964`). The
    six are specified in `protocol-change/015`'s addenda, so the gap is
    in the spec's summary rather than in the decision record.
    `protocol-change/053` adds a third route, `/v2/claim`, with its one

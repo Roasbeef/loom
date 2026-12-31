@@ -44,6 +44,11 @@ A program can also ask a model one question with a typed answer (`cap/infer`,
 protocol-change/162), in a session's `code_mode` and in a routine whose owner allowed
 agents. No run has measured how often `summarize` models answer outside the shape.
 
+Step ten is protocol-change/165: `[[project.lookup]]` names read-only tools of an MCP server that
+the router may call (`client/project_lookup`, `client/project_lookup_tools`). Left: the web page does
+not show a tool that waits for the owner, the MCP library drops a tool's annotations, so one that says
+it writes is not refused, and no run has measured how a router uses a lookup.
+
 The owner has also asked for workers on other machines, in two kinds. The first is
 built: `workers_on` puts a project's workers on an executor or a pool, with the model
 loop here (protocol-change/148 and 149). Not yet done for it: the router choosing a
