@@ -296,6 +296,10 @@ UPDATE catalogue_projects SET state = ? WHERE project_id = ?;
 INSERT INTO catalogue_project_workers (session_id, project_id, ticket_id, assignment_seq)
 VALUES (?, ?, ?, ?);
 
+-- name: ProjectWorkerSessions :many
+SELECT session_id FROM catalogue_project_workers WHERE project_id = ?
+ORDER BY session_id;
+
 -- name: ProjectStandingOfSession :many
 SELECT CAST('router' AS TEXT) AS role, project_id, CAST('' AS TEXT) AS ticket_id,
        CAST(0 AS INTEGER) AS assignment_seq

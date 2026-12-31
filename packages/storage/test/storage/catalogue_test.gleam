@@ -219,6 +219,7 @@ pub fn generated_queries_match_the_sqlc_input_test() {
     sql.insert_project("", "", "", "", "", 0).0,
     sql.set_project_state("", "").0,
     sql.insert_project_worker("", "", "", 0).0,
+    sql.project_worker_sessions("").0,
     sql.project_standing_of_session("").0,
     sql.project_details("").0,
     sql.set_project_details("", "", "", "", "", 0).0,
