@@ -8,8 +8,8 @@
 //// ## Flow
 ////
 //// `start` → `transport` (given to every gateway) → `answer` (one request: find
-//// or start an agent, then pass its reply on) → `rested` (the agent can be
-//// found again). The desk also owns the tool server's socket, and `serve`
+//// or start an agent, then pass its reply on). Each agent then tells the desk
+//// that it rests, so that it can be found again. The desk also owns the tool server's socket, and `serve`
 //// passes each call to the agent whose password it carries.
 ////
 //// ## Who does the slow work
@@ -49,6 +49,7 @@ import mist
 import provider/gateway
 import provider/http
 import provider/model.{type ProviderRequest, type ResolvedModel}
+import simplifile
 import weft
 import weft/actor
 
@@ -123,8 +124,9 @@ const most_resting = 12
 const desk_ms = 30_000
 
 /// Starts the desk, with `homes` as the private directory its agents live
-/// under. Whatever a stopped daemon left there is removed. No socket is opened
-/// until an agent is.
+/// under. No socket is opened, and nothing a stopped daemon left there is
+/// touched, until the first agent is needed: only then is it certain that this
+/// daemon holds the state directory.
 ///
 /// ## Examples
 ///
@@ -232,6 +234,8 @@ fn answer(
 ) -> Result(Nil, String) {
   let order =
     Order(head: head(launch, target, request), launch:, target:, request:)
+
+  // A refusal before any agent answers is an ending the gateway can act on.
   case obtain(desk, order) {
     Error(reason) -> {
       process.send(events, http.RequestFailed(reason))
@@ -343,15 +347,19 @@ fn pass_on(
   process.demonitor_process(watch)
 }
 
+/// Waits for one part of the reply at a time, until its last.
 fn pass_each(
   heard: process.Selector(Heard),
   events: Subject(http.HttpEvent),
 ) -> Nil {
+  // The wait has no deadline of its own, because the gateway keeps one.
   case process.selector_receive_forever(heard) {
     AgentGone ->
       process.send(events, http.RequestFailed("the Claude agent ended"))
     Event(event) -> {
       process.send(events, event)
+
+      // Only an ending closes the loop. Anything else has more after it.
       case event {
         http.ResponseStatus(..) | http.ResponseChunk(..) ->
           pass_each(heard, events)
@@ -383,6 +391,8 @@ fn guard(held: Held) -> Result(#(Subject(GuardMessage), process.Pid), String) {
   })
   |> actor.unlinked
   |> actor.on_message(fn(held: Held, message) {
+    // A cancelled request isn't over until the agent is gone, so the guard
+    // stays to see it go.
     case message {
       ReplyOver | AgentEnded -> actor.stop()
       Cancelled -> {
@@ -396,7 +406,10 @@ fn guard(held: Held) -> Result(#(Subject(GuardMessage), process.Pid), String) {
   |> result.replace_error("the Claude agent request could not be guarded")
 }
 
+/// Keeps the table. Every change to who holds an agent passes through here, so
+/// no two requests are ever given the same one.
 fn on_message(state: State, message: Message) -> actor.Next(State, Message) {
+  // Nothing here waits on a model. The slowest step opens a process.
   case message {
     Resting(head:, reply_to:) -> {
       process.send(reply_to, resting(state, head))
@@ -456,6 +469,7 @@ fn put(state: State, token: String, entry: Entry) -> State {
   State(..state, entries: dict.insert(state.entries, token, entry))
 }
 
+/// The agents at rest that were started the way a request needs.
 fn resting(state: State, head: String) -> List(#(String, Rest)) {
   dict.to_list(state.entries)
   |> list.filter_map(fn(one) {
@@ -499,6 +513,7 @@ fn open(
     [] -> session.OneReply
     [_, ..] -> session.Conversation
   }
+
   let desk = state.self
   use started <- result.map(
     session.start(
@@ -530,6 +545,15 @@ fn open(
 fn with_tools(state: State) -> Result(State, String) {
   use <- bool.guard(option.is_some(state.tools), Ok(state))
   let desk = Desk(state.self)
+
+  // No agent of this daemon has a home yet, so any that are here were left by a
+  // daemon that was stopped before it could remove them.
+  let _swept =
+    simplifile.read_directory(state.homes)
+    |> result.unwrap([])
+    |> list.each(fn(name) {
+      simplifile.delete(filepath.join(state.homes, name))
+    })
   use owner <- result.try(listener.prepare(
     process.self(),
     mist.new(fn(request) { serve(desk, request) })
@@ -565,27 +589,34 @@ fn serve(
 ) -> response.Response(mist.ResponseData) {
   let served = {
     use value <- result.try(request.get_header(request, "authorization"))
+
+    // Any other scheme is treated like no password at all.
     use token <- result.try(case value {
       "Bearer " <> token -> Ok(token)
       _ -> Error(Nil)
     })
+
     ask(desk, fn(reply_to) { Find(token, reply_to) }) |> result.flatten
   }
+
+  // The password is checked before the body is read.
   case served, request.method {
     Error(Nil), _ -> plain(401)
     Ok(served), gleam_http.Post ->
+      // A body that is too large or isn't a request is refused the same way.
       case mist.read_body(request, max_body_limit: largest_call) {
         Ok(read) ->
           bit_array.to_string(read.body)
           |> result.try(tool_server.read)
           |> result.map(serve_ask(_, served))
-          |> result.unwrap(plain(400))
+          |> result.lazy_unwrap(fn() { plain(400) })
         Error(_) -> plain(400)
       }
     Ok(_), _ -> plain(405)
   }
 }
 
+/// Answers one request that was read, for the agent that sent it.
 fn serve_ask(
   ask: tool_server.Ask,
   served: Served,

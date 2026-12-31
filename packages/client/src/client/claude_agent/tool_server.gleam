@@ -87,9 +87,12 @@ pub fn catalogue(tools: List(ToolSpec)) -> String {
 ///   == Ok(tool_server.Notice)
 /// ```
 pub fn read(body: String) -> Result(Ask, Nil) {
+  // A batch is an array, which this protocol no longer allows.
   case value.parse(body) {
     Ok(value.Object(fields:)) -> {
       let params = field(fields, "params")
+
+      // Without an id nobody waits for an answer, so nothing is refused.
       case field(fields, "id"), text(fields, "method") {
         None, Some(_) -> Ok(Notice)
         Some(id), Some("initialize") ->
@@ -111,10 +114,13 @@ pub fn read(body: String) -> Result(Ask, Nil) {
 /// arguments. The arguments themselves are not read here, because Loom already
 /// has them from the reply.
 fn call(id: Value, params: Option(Value)) -> Result(Ask, Nil) {
+  // The id travels outside the arguments, so the model can't write it.
   let meta = case params {
     Some(value.Object(fields:)) -> field(fields, "_meta")
     _ -> None
   }
+
+  // An agent too old to send the id would leave the call waiting for good.
   case inner_text(meta, "claudecode/toolUseId") {
     Some(call_id) -> Ok(Call(id:, call_id:))
     None -> Ok(Unknown(id:))
@@ -169,6 +175,7 @@ pub fn result(id: Value, answer: Answer) -> String {
     [] -> [Words("(no output)")]
     content -> content
   }
+
   json.object([
     #("content", json.array(content, content_block)),
     #("isError", json.bool(answer.outcome == dialogue.Refused)),
@@ -209,6 +216,7 @@ fn answered(id: Value, result: String) -> String {
   <> "}"
 }
 
+/// A piece of a tool's answer as the tool protocol writes it.
 fn content_block(block: Block) -> Json {
   case block {
     Words(text:) ->
@@ -222,6 +230,7 @@ fn content_block(block: Block) -> Json {
   }
 }
 
+/// A tool's schema, carried from Loom's JSON type to the encoder's.
 fn from_core(document: core_json.JsonValue) -> Json {
   case document {
     core_json.Object(fields:) ->

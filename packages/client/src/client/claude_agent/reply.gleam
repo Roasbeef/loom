@@ -94,6 +94,7 @@ pub type Opened {
 /// assert reply.read("_claude/sdkMessage", None) == reply.Other
 /// ```
 pub fn read(method: String, params: Option(Value)) -> Event {
+  // Only the raw messages the bridge asked for carry a body.
   let body = case method, params {
     "_claude/sdkMessage", Some(params) -> field(params, "message")
     _, _ -> None
@@ -171,17 +172,21 @@ pub fn step(reply: Reply, kind: String, event: Value) -> Step {
     _, NotOpened -> Broken("the agent's stream began in the middle")
     "content_block_start", Answering -> block(reply, event)
     "content_block_delta", Answering -> {
+      // Only words are kept, to know this reply again in Loom's next request.
       let more = case at(at(Some(event), "delta"), "text") {
         Some(value.Text(text)) -> text
         _ -> ""
       }
+
       More(Reply(..reply, text: reply.text <> more), line(kind, event))
     }
     "message_delta", Answering -> {
+      // A later event without a reason doesn't take the first one back.
       let stop = case text(at(Some(event), "delta"), "stop_reason") {
         Some(reason) -> Some(reason)
         None -> reply.stop
       }
+
       More(Reply(..reply, stop:), line(kind, event))
     }
     "message_stop", Answering ->
@@ -206,6 +211,8 @@ fn begin(reply: Reply, event: Value) -> Step {
 fn block(reply: Reply, event: Value) -> Step {
   let kind = "content_block_start"
   let block = at(Some(event), "content_block")
+
+  // Text and thinking need no change.
   case text(block, "type"), text(block, "id"), text(block, "name"), block {
     Some("tool_use"), Some(id), Some(name), Some(value.Object(fields)) -> {
       let renamed =
@@ -220,6 +227,8 @@ fn block(reply: Reply, event: Value) -> Step {
   }
 }
 
+/// Reads the ending from the reason and the calls together. A reason that
+/// doesn't fit the calls is treated as a reply cut short.
 fn end(reply: Reply) -> End {
   case reply.stop, reply.calls {
     Some("tool_use"), [_, ..] -> Waiting(calls: reply.calls)
@@ -237,6 +246,8 @@ fn end(reply: Reply) -> End {
 /// ```
 pub fn local_name(name: String) -> String {
   let prefix = "mcp__" <> server_name <> "__"
+
+  // A name without the prefix isn't one of Loom's, and is left as it is.
   case string.starts_with(name, prefix) {
     True -> string.drop_start(name, string.length(prefix))
     False -> name

@@ -12,7 +12,7 @@
 ////
 //// `start` opens the process → `ask` gives it a turn → `on_message` folds what
 //// comes back → `settle` ends Loom's request → the session rests until the
-//// next `ask`, or `retire` closes the agent.
+//// next `ask`, or `clean_up` closes the agent.
 ////
 //// | phase | Ask | stream event | prompt ended | asker gone |
 //// |---|---|---|---|---|
@@ -305,7 +305,10 @@ pub fn close(session: Subject(Message)) -> Nil {
   process.send(session, Close)
 }
 
+/// Folds one message. Stopping is how the agent is retired: `clean_up` runs as
+/// the session ends.
 fn on_message(state: State, message: Message) -> actor.Next(State, Message) {
+  // Each arm either keeps the session's copy of the conversation true or stops.
   case message {
     Ask(turn:, asker:) ->
       case state.answering {
@@ -355,6 +358,8 @@ fn take(state: State, turn: Turn, asker: Asker) -> State {
       closing: None,
     )
   let state = State(..state, answering: Some(answering), trouble: None)
+
+  // Words go in as a prompt, and answers go to the calls that wait for them.
   case turn {
     Say(content:) -> say(state, content)
     Reply(answers:, said: []) -> list.fold(answers, state, deliver)
@@ -369,6 +374,7 @@ fn take(state: State, turn: Turn, asker: Asker) -> State {
 
 /// Sends the agent a prompt, or keeps it until the agent is ready.
 fn say(state: State, content: List(Block)) -> State {
+  // Only the first prompt can arrive early, since every other follows a reply.
   case state.opened {
     None -> State(..state, pending: Some(content))
     Some(session_id) -> {
@@ -387,6 +393,7 @@ fn say(state: State, content: List(Block)) -> State {
   }
 }
 
+/// A piece of content as ACP writes it.
 fn prompt_block(block: Block) -> protocol.ContentBlock {
   case block {
     Words(text:) -> protocol.TextBlock(text:, annotations: None, meta: None)
@@ -403,6 +410,8 @@ fn prompt_block(block: Block) -> protocol.ContentBlock {
 
 /// Hands a tool's answer to the agent, or keeps it until the agent asks.
 fn deliver(state: State, answer: Answer) -> State {
+  // The agent calls the tool server a moment after its reply ends, so Loom's
+  // answer to a fast tool can be here first.
   case dict.get(state.calls, answer.call_id) {
     Ok(Waiting(answer_to:)) -> {
       process.send(answer_to, answer)
@@ -422,6 +431,8 @@ fn forget(state: State, call_id: String) -> State {
 
 /// Folds one thing the agent said.
 fn said(state: State, event: acp.Event) -> actor.Next(State, Message) {
+  // The reply is read from the raw events alone. ACP's own account of the same
+  // turn is a second copy with less in it.
   case event {
     acp.Notification(protocol.ClientExtensionNotification(method:, params:)) ->
       case reply.read(method, params), state.answering {
@@ -491,6 +502,8 @@ fn settle(
   calls: List(String),
 ) -> State {
   process.demonitor_process(answering.watch)
+
+  // An agent for one reply has nothing to rest for.
   case state.lifetime {
     Conversation -> state.rested(calls, reply.words(answering.reply))
     OneReply -> process.send(state.self, Close)
@@ -506,10 +519,13 @@ fn did(
   state: State,
   work: weft.Pulled(Work, String),
 ) -> actor.Next(State, Message) {
+  // Two kinds of work end here: opening the agent, and a prompt.
   case work {
     weft.PulledOutcome(weft.Completed(value: Ready(agent:), ..)) -> {
       let pending = state.pending
       let state = State(..state, opened: Some(agent), pending: None)
+
+      // Loom asked before the agent was ready, so its words were kept.
       case pending {
         Some(content) -> actor.continue(say(state, content))
         None -> actor.continue(state)
@@ -563,7 +579,9 @@ fn prompt_ended(
   }
 }
 
+/// Passes lines of the reply on to Loom's request.
 fn forward(answering: Answering, lines: String) -> Nil {
+  // An event that Loom has no use for leaves no lines.
   case lines {
     "" -> Nil
     _ -> {
@@ -574,6 +592,7 @@ fn forward(answering: Answering, lines: String) -> Nil {
           process.send(answering.asker.events, http.ResponseStatus(200, []))
         reply.Answering -> Nil
       }
+
       process.send(
         answering.asker.events,
         http.ResponseChunk(bit_array.from_string(lines)),
@@ -603,6 +622,7 @@ fn fail(state: State, status: Int, kind: String, words: String) -> Nil {
   }
 }
 
+/// A refusal in the form the Messages API gives one, which the adapter reads.
 fn error_body(kind: String, words: String) -> String {
   json.object([
     #("type", json.string("error")),
@@ -622,16 +642,15 @@ fn error_body(kind: String, words: String) -> String {
 fn refusal(state: State, error: acp.CallError) -> #(Int, String) {
   case state.trouble, error {
     Some(_), _ -> trouble_status(state.trouble)
-    None,
-      acp.Rejected(error: jsonrpc.RpcError(
-        code: -32_000,
-        ..,
-      ))
-    -> #(401, "authentication_error")
+    None, acp.Rejected(error: jsonrpc.RpcError(code: -32_000, ..)) -> #(
+      401,
+      "authentication_error",
+    )
     None, _ -> #(502, "agent_error")
   }
 }
 
+/// The status and kind the Messages API uses for each failure the agent names.
 fn trouble_status(trouble: Option(#(String, String))) -> #(Int, String) {
   case trouble {
     Some(#("rate_limit", _)) -> #(429, "rate_limit_error")
@@ -655,6 +674,7 @@ fn trouble_words(state: State, otherwise: String) -> String {
   }
 }
 
+/// A protocol failure in words an operator can act on.
 fn describe(error: acp.CallError) -> String {
   case error {
     acp.Rejected(error:) -> "the Claude agent refused: " <> error.message
@@ -671,6 +691,7 @@ fn describe(error: acp.CallError) -> String {
 /// A request still open is told, so that Loom doesn't wait for its deadline. One
 /// that already heard an ending reads no further, so a second is harmless.
 fn clean_up(state: State) -> Nil {
+  // The request hears first, because closing the program can take seconds.
   case state.answering {
     Some(Answering(asker:, ..)) ->
       process.send(
@@ -679,6 +700,7 @@ fn clean_up(state: State) -> Nil {
       )
     None -> Nil
   }
+
   let _closed = acp.close(state.agent, 5000)
   let _removed = simplifile.delete(state.launch.home)
   Nil

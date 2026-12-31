@@ -288,6 +288,7 @@ fn turn(calls: List(String), news: List(AgentMessage)) -> Result(Turn, Nil) {
   }
 }
 
+/// A tool's result as the agent will be told it.
 fn answer(one: AgentMessage) -> Result(Answer, Nil) {
   case one {
     ToolResultMessage(tool_call_id:, content:, is_error:, ..) ->
@@ -344,6 +345,7 @@ fn record_line(
   one: AgentMessage,
   pictures: List(Block),
 ) -> #(List(Block), JsonValue) {
+  // Each kind keeps only what a reader of the record needs.
   case one {
     UserMessage(..) -> {
       let #(pictures, content) = record_content(user_blocks(one), pictures)
@@ -393,12 +395,15 @@ fn call_line(block: message.AssistantBlock) -> Result(JsonValue, Nil) {
   }
 }
 
+/// A message's content for its line, with each picture's place written where
+/// the picture was.
 fn record_content(
   blocks: List(Block),
   pictures: List(Block),
 ) -> #(List(Block), JsonValue) {
   let #(pictures, parts) =
     list.map_fold(blocks, pictures, fn(pictures, block) {
+      // Words stay in the line. A picture leaves its number there.
       case block {
         Words(text:) -> #(pictures, json.String(text))
         Picture(..) -> {

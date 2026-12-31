@@ -9,7 +9,8 @@
 //// ## Flow
 ////
 //// `spawn` describes the process. `initialize` and `session` are the first two
-//// requests it is sent. `credential` decides which variable carries the login.
+//// requests it is sent. `credential_name` decides which variable carries the
+//// login, and `permit` answers the agent when it asks to use a tool.
 ////
 //// ## The environment
 ////
@@ -87,6 +88,7 @@ const denied = [
 /// // launch.spawn(Launch(..launch, command: [])) == Error("no program is named")
 /// ```
 pub fn spawn(launch: Launch) -> Result(transport.Spawn, String) {
+  // An empty name would start the shell's idea of nothing, so it is refused.
   case launch.command {
     [] | ["", ..] -> Error("no program is named")
     [_, ..] -> {
@@ -119,10 +121,12 @@ const scrub =
 /// // list.key_find(launch.environment(launch), "HOME") == Ok(launch.home)
 /// ```
 pub fn environment(launch: Launch) -> List(#(String, String)) {
+  // With no limit given, the agent uses the model's own.
   let limits = case launch.max_output_tokens {
     Some(most) -> [#("CLAUDE_CODE_MAX_OUTPUT_TOKENS", int.to_string(most))]
     None -> []
   }
+
   list.append(limits, [
     #("HOME", launch.home),
     #("TMPDIR", launch.home),
@@ -221,13 +225,17 @@ pub fn session(launch: Launch) -> protocol.NewSessionRequest {
   )
 }
 
+/// What only the Claude agent reads: its instructions, its options, and which
+/// of its raw messages to repeat.
 fn meta(launch: Launch) -> Value {
+  // Loom's instructions replace the agent's own rather than follow them.
   let system = case launch.system {
     Some(text) if text != "" -> text
 
     // An empty prompt would bring back the agent's own.
     Some(_) | None -> "Follow the user's instructions."
   }
+
   value.object([
     #("systemPrompt", value.Text(system)),
     #(
@@ -246,12 +254,16 @@ fn meta(launch: Launch) -> Value {
   ])
 }
 
+/// The options that turn off everything the agent would bring with it.
 fn options(target: ResolvedModel) -> Value {
   let model = target.model_id
+
+  // A level is written only when Loom chose one.
   let effort = case effort(target.thinking) {
     Some(level) -> [#("effort", value.Text(level))]
     None -> []
   }
+
   value.object(
     list.append(effort, [
       #("settingSources", value.Array([])),
@@ -303,10 +315,14 @@ pub fn permit(
   request: protocol.RequestPermissionRequest,
 ) -> protocol.RequestPermissionResponse {
   let name = option.unwrap(request.tool_call.name, "")
+
+  // Only a name with the bridge's own prefix changes when the prefix is cut.
   let wanted = case reply.local_name(name) != name {
     True -> protocol.AllowOnce
     False -> protocol.RejectOnce
   }
+
+  // An agent that offers no such choice is told that the call is cancelled.
   let outcome = case
     list.find(request.options, fn(one) { one.kind == wanted })
   {
@@ -314,5 +330,6 @@ pub fn permit(
       protocol.PermissionSelected(option_id: choice.option_id, meta: None)
     Error(Nil) -> protocol.PermissionCancelled
   }
+
   protocol.RequestPermissionResponse(outcome:, meta: None)
 }
