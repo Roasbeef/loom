@@ -170,11 +170,14 @@ pub fn a_run_that_heard_others_starts_only_where_it_is_open_test() {
     project_sources.StartsGo,
   ]
   list.each(closed, fn(starts) {
-    assert !tries([], starts, Thread(None))
+    assert !tries([], starts, Thread(Some("ada")))
   })
   assert tries([], project_sources.StartsOpen, Thread(Some("ada")))
   assert tries([], project_sources.StartsOpen, HandOff("build-agent"))
   assert !tries([], project_sources.StartsOpen, team_of(1))
+
+  // The whole room is nobody on the lists.
+  assert !tries([], project_sources.StartsOpen, Thread(None))
 
   let made = fn(count, source, at_ms) {
     list.repeat(Nil, count)
@@ -184,7 +187,7 @@ pub fn a_run_that_heard_others_starts_only_where_it_is_open_test() {
     })
   }
   let open = fn(started) {
-    tries(started, project_sources.StartsOpen, Thread(None))
+    tries(started, project_sources.StartsOpen, Thread(Some("ada")))
   }
   let most = project_starts.max_open_a_day
   assert open(made(most - 1, "room", now))

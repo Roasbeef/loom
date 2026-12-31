@@ -851,7 +851,7 @@ one name on the lists, or hands a piece of work to one name in `bots`, whose own
 whether it is done. With `held` each waits for you beside the replies, five at most, and `loom
 project replies` shows it. It starts nothing on the word of anybody but you. With `open` (protocol-change 168) each
 goes out unread, and the router may also start one after it has read somebody else's message or
-looked something up, at most 20 in a day. What it read may then have led to what it writes, so use
+looked something up, at most 20 in a day and each for a name on the lists. What it read may then have led to what it writes, so use
 `open` only where you would let everybody on the lists read all that the router can. Leave the key out
 until the relay you run knows the item kind `post`.
 

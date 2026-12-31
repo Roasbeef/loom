@@ -240,7 +240,8 @@ pub type Unmoved {
 
 /// Whether a run that has read somebody else's words may start this at a relay
 /// (protocol-change/168). The owner's table has to say so, and the day must have room.
-/// Every start at the relay counts, whoever led to it. A team is never one of them: it
+/// Every start at the relay counts, whoever led to it. The thread names whom it is for,
+/// so that it can't answer a stranger by way of the whole room. A team is never one of them: it
 /// spends the owner's money, so only the owner's word leads to one.
 ///
 /// ## Examples
@@ -260,14 +261,14 @@ pub fn open_to_others(
       start.source == relay.name && start.at_ms > now_ms - day_ms
     })
 
-  // Only the owner's word `open` lets it through, and then only what costs no more than
-  // a post.
+  // Only the owner's word `open` lets it through, and then only for a name on the lists.
+  // A thread for the whole room could answer a stranger whom the host lets nobody answer.
   case relay.starts, kind {
-    project_sources.StartsOpen, Thread(..)
+    project_sources.StartsOpen, Thread(to: Some(_))
     | project_sources.StartsOpen, HandOff(..)
       if today < max_open_a_day
     -> Ok(Nil)
-    project_sources.StartsOpen, Thread(..)
+    project_sources.StartsOpen, Thread(to: Some(_))
     | project_sources.StartsOpen, HandOff(..)
     ->
       Error(
@@ -276,6 +277,11 @@ pub fn open_to_others(
         <> " in a day at `"
         <> relay.name
         <> "`; until there is room, start one only when the owner asks",
+      )
+    project_sources.StartsOpen, Thread(to: None) ->
+      Error(
+        "you have read a message from somebody other than the owner in this "
+        <> "run, so a thread has to name in `to` whom it is for",
       )
     project_sources.StartsOpen, Team(..)
     | project_sources.StartsNothing, _

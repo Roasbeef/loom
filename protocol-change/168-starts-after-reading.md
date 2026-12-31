@@ -1,7 +1,7 @@
 # protocol-change/168: a router may start something after it has read others
 
 **Status**: PROPOSED 2026-12-31.
-**Affects**: `loom.toml` by one more word, `open`, for a relay's `starts`. No wire message, ledger
+**Affects**: `loom.toml` by one more word, `open`, for a relay's `starts`, and the router's text (`loom-router-39`). No wire message, ledger
 record or Part 1 interface changes. Nothing changes for a table that does not use the word.
 **Raised by**: owners whose router watches an intake, such as a list of reports, and should open a
 thread for what it finds without being asked each time.
@@ -45,7 +45,8 @@ rule of 159.
 **`starts = "open"`** is `allowed`, and a run that has read others may also start a thread or a
 hand-off. It needs `share` like the other two.
 
-**What still holds.** `to` is a name on the table's lists. The title and the text have their
+**What still holds.** `to` is a name on the table's lists, and here it is required. A thread for the
+whole room could answer a stranger, whom the host lets the router answer nowhere else. The title and the text have their
 bounds. A team is never started this way, because it spends the owner's money. A reminder, a note
 and a routine keep the stricter rule.
 
@@ -64,8 +65,8 @@ whatever is written. The other two are covered where `share` names them, and not
 ## What it costs
 
 - A message can now lead to words in front of a third person or agent, unread by the owner. Whoever
-  writes to the router can try to have it carry something. The lists bound who hears it, and
-  `share` only guides a model.
+  writes to the router can try to have it carry something. The lists bound whom
+  it is for, everybody in the room can read it, and `share` only guides a model.
 - An agent on `bots` that holds more than the router does can be asked for it in the router's name.
   Its own table and its own owner decide what it answers.
 - Twenty threads a day can still be twenty too many. The owner takes the word out of the table and
@@ -74,6 +75,7 @@ whatever is written. The other two are covered where `share` names them, and not
 
 ## Tests
 
-`project_starts_test`: the word, the team, the limit, another relay's starts and yesterday's.
+`project_starts_test`: the word, the team, the whole room, the limit, another relay's starts and yesterday's.
 `project_source_test`: a run that read a listed person's message starts a hand-off, and still can't
 name a stranger or set a reminder. `project_relay_test`: the table.
+The simulator has no table with the word, and no real model has read the new text.

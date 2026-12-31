@@ -3214,26 +3214,36 @@ pub fn an_open_table_lets_a_run_that_read_others_start_test() {
   let _ = relayed(handle, said("1", "ada", "report 12 arrived"))
   eventually(fn() { list.contains(router_got(drain(rig.seen)), "r~room~1") })
 
-  let assert Ok(#(_, tools.GoesOut)) = hands_off(handle, Some("r~room~1"))
-    as "the owner's table lets it"
-  assert list.length(bridge_reads(handle, project_relay_outbox.start)) == 1
-
-  let assert Error(tools.NotPermitted(_)) =
-    project_host.start_one(
-      handle,
-      tools.Opening(
-        source: "room",
-        opens: tools.OpensThread(Some("mallory")),
-        title: "Hello",
-        text: "You are on no list.",
-        about: None,
-      ),
-    )
+  // This refusal shows that the run counts as one that has read others.
   let assert Error(tools.NotPermitted(_)) =
     project_host.remind(
       handle,
       tools.SetReminder(text: "again", in_minutes: 5, every_hours: None),
     )
+    as "a reminder keeps the stricter rule"
+
+  let opens = fn(to) {
+    project_host.start_one(
+      handle,
+      tools.Opening(
+        source: "room",
+        opens: tools.OpensThread(to),
+        title: "Hello",
+        text: "Report 12 arrived.",
+        about: None,
+      ),
+    )
+  }
+  let assert Error(tools.NotPermitted(whole_room)) = opens(None)
+    as "the whole room is on no list"
+  assert string.contains(whole_room, "`to`")
+  let assert Error(tools.NotPermitted(stranger)) = opens(Some("mallory"))
+    as "a stranger is on no list"
+  assert !string.contains(stranger, "you have read")
+
+  let assert Ok(#(_, tools.GoesOut)) = hands_off(handle, Some("r~room~1"))
+    as "the owner's table lets it"
+  assert list.length(bridge_reads(handle, project_relay_outbox.start)) == 1
 }
 
 // A teammate may ask for one, and the router may not start it on their word. Once

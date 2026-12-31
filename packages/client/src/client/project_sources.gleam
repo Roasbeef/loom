@@ -176,9 +176,9 @@ pub type RelayStarts {
   /// Each goes out unread.
   StartsGo
 
-  /// Each goes out unread, and the router may also start one in a run that has read
-  /// a message of somebody other than the owner, or looked something up
-  /// (protocol-change/168). A day has a limit, `project_starts.max_open_a_day`.
+  /// Each goes out unread, and the router may also start one for a name on the lists
+  /// in a run that has read a message of somebody other than the owner, or looked
+  /// something up (protocol-change/168). A day has a limit, `project_starts.max_open_a_day`.
   StartsOpen
 }
 

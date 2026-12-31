@@ -3667,8 +3667,9 @@ fn outcome_now(
 }
 
 /// Starts a thread or a hand-off for the router. The run must be the owner's or the
-/// router's own (`asking.may_begin`), the relay's table must allow it, and whoever
-/// it is for must be on that table's lists.
+/// router's own (`asking.may_begin`) unless the relay's table is `open`
+/// (`project_starts.open_to_others`), the table must allow it, and whoever it is for
+/// must be on that table's lists.
 ///
 /// The words are one line of the ledger and their ruling another. Where the table
 /// lets them go unread both are one append, as with a reply.
@@ -3687,7 +3688,6 @@ fn start_now(
       })
       |> result.replace_error(tools.NotFound("there is no such source")),
     )
-    use about <- result.try(led_from(host, relay, opening.about))
 
     // Each form the tool has is one kind of the list.
     let kind = case opening.opens {
@@ -3710,6 +3710,8 @@ fn start_now(
         project_starts.open_to_others(host.outbox.started, relay, kind, now)
         |> result.map_error(tools.NotPermitted)
     })
+
+    use about <- result.try(led_from(host, relay, opening.about))
 
     let title = string.trim(opening.title)
     use Nil <- result.try(
@@ -9851,7 +9853,7 @@ fn sharing(relays: List(project_sources.Relay)) -> List(JsonValue) {
         project_sources.StartsWait -> "yes, and the owner reads it first"
         project_sources.StartsGo -> "yes"
         project_sources.StartsOpen ->
-          "yes, also after you read somebody else's message or looked something up"
+          "yes, and for one named in `to` also after you read somebody else's message or looked something up"
       }),
     ),
     #("team_of_at_most", json.Int(relay.team_size)),

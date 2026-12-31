@@ -509,7 +509,7 @@ A third kind of item is about no message (protocol-change/160): a thread the rou
 | `Posted`, `Accepted` | the relay's `projects.relay_outcome` | a later report |
 | `Over` | a report of its end, or that it was not posted | the router is told, once |
 
-- **On whose word.** `start_now` asks `asking.may_begin`, as `remind` does, so nobody in the room can have the router write to a third. Under `starts = "open"` (protocol-change/168) a run that fails that test asks `project_starts.open_to_others`, which lets a thread or a hand-off through while the relay has had fewer than `max_open_a_day` (20) in 24 hours, and never a team.
+- **On whose word.** `start_now` asks `asking.may_begin`, as `remind` does, so nobody in the room can have the router write to a third. Under `starts = "open"` (protocol-change/168) a run that fails that test asks `project_starts.open_to_others`, which lets a thread for a listed name or a hand-off through while the relay has had fewer than `max_open_a_day` (20) in 24 hours, and never a team.
 - **Reports.** A relay reports at least once, and `moved` counts only what goes forward, so a repeat or a late report writes nothing. The words are closed.
 - **Answers.** A delivery that names the start, from the one it was meant for, counts as addressed. `StartHeard` links the two, and the message's card and first line say so.
 - **Checks.** The simulation has the router start things under a table that changes with every restart, and the relay report twice and out of order while the actor dies. What the relay stored is what was let go, reports only go forward, and each end is told once.
